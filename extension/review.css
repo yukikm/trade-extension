@@ -1,0 +1,82 @@
+.review-source,
+.review-status,
+.review-detail p,
+.review-help p {
+  overflow-wrap: anywhere;
+}
+.review-tools {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 0.7rem;
+  margin: 0.6rem 0 1rem;
+}
+.review-tools label {
+  display: grid;
+  gap: 0.3rem;
+  font-size: 0.8rem;
+}
+.review-tools input[type='file'] {
+  max-width: 100%;
+  width: min(20rem, 70vw);
+}
+.review-scroll {
+  overflow: auto;
+  max-width: 100%;
+  margin: 0.65rem 0;
+}
+.review-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+.review-table th,
+.review-table td {
+  padding: 0.55rem 0.7rem;
+  text-align: left;
+  border-bottom: 1px solid #d9d9ce;
+  white-space: nowrap;
+}
+.review-table th {
+  color: #525d55;
+  font-weight: 600;
+}
+.review-table td button {
+  border: 0;
+  background: transparent;
+  color: #006e60;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  padding: 0.25rem 0;
+  cursor: pointer;
+}
+.review-positive {
+  color: #12695d;
+}
+.review-negative {
+  color: #ac4639;
+}
+.review-detail {
+  border-left: 3px solid #34877d;
+  padding: 0.1rem 1rem;
+  margin: 1rem 0;
+}
+.review-help summary {
+  cursor: pointer;
+}
+.review-help pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.78rem;
+}
+.review-status:empty {
+  display: none;
+}
+.review-plan small {
+  display: block;
+  line-height: 1.5;
+}
+.review-help {
+  margin: 1rem 0;
+}

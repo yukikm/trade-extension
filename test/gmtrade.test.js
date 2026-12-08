@@ -1,0 +1,147 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { decodeGmtradeTransaction, gmtradePage, importGmtrade } from '../extension/gmtrade.js';
+
+const program = 'Gmso1uvJnLbawvw7yezdfCDcPydwW2s2iqG3w6MDucLo',
+  pda = '8a4wJ2bMiH6XWDZ7biTnejkss8VG7GMwd9Mg6F5fDfHF';
+const digits = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz',
+  unit = 10n ** 20n;
+function b58(buf) {
+  let n = BigInt('0x' + buf.toString('hex')),
+    encoded = '';
+  while (n) {
+    encoded = digits[Number(n % 58n)] + encoded;
+    n /= 58n;
+  }
+  const first = buf.findIndex((b) => b !== 0);
+  return '1'.repeat(first < 0 ? buf.length : first) + encoded;
+}
+const position = b58(Buffer.alloc(32, 4));
+// Field offsets are from the pinned GMTrade Store IDL (excluding the 16-byte CPI prefix).
+function tx({ id = 2, beforeId = 1, before = 8, after = 6, slot = 512, invalidSize = false } = {}) {
+  const wire = Buffer.alloc(16 + 1232);
+  Buffer.from('e445a52e51cb9a1dbddb7fd34ee661ee', 'hex').copy(wire);
+  const data = wire.subarray(16);
+  function write(offset, n, size = 16) {
+    n = BigInt.asUintN(size * 8, BigInt(n));
+    for (let i = 0; i < size; i++, n >>= 8n) data[offset + i] = Number(n & 255n);
+  }
+  data[0] = 1 | (before < after ? 4 : 0); // Long position, short token collateral.
+  write(8, id, 8);
+  for (let i = 0; i < 7; i++) data.fill(i, 16 + i * 32, 48 + i * 32);
+  write(240, 1770000000, 8);
+  write(248, slot, 8);
+  for (const [offset, trade, quantity] of [
+    [256, beforeId, before],
+    [528, id, after],
+  ]) {
+    write(offset, trade, 8);
+    write(offset + 32, BigInt(quantity) * 10n ** 9n);
+    write(offset + 64, BigInt(quantity) * 100n * unit);
+  }
+  for (const offset of [880, 896, 912, 928]) write(offset, 108n * 10n ** 11n);
+  for (const offset of [944, 960]) write(offset, 10n ** 14n);
+  write(976, 108n * 10n ** 11n);
+  write(1024, -100000000000000000001n);
+  const fees = [100n, 250n, 50n, 10n, 400n, 100n, 200n, 7n, 3n];
+  fees.forEach((f, i) => write(1056 + 16 * i, f));
+  const signature = b58(Buffer.alloc(64, Number(id)));
+  return {
+    version: 0,
+    slot,
+    transaction: { signatures: [signature], message: { accountKeys: [program], addressTableLookups: [{}] } },
+    meta: {
+      err: null,
+      loadedAddresses: { writable: [], readonly: [pda] },
+      innerInstructions: [
+        {
+          index: 1,
+          instructions: [
+            { programIdIndex: 0, accounts: [1], data: b58(invalidSize ? wire.subarray(0, 1200) : wire) },
+          ],
+        },
+      ],
+    },
+  };
+}
+
+test('GMTrade reads a v0 CPI, preserves signed i128 USD and counts subtotal fees once', () => {
+  const {
+    events: [e],
+  } = decodeGmtradeTransaction({ jsonrpc: '2.0', result: tx() });
+  assert.equal(e.action, '部分決済');
+  assert.equal(e.deltaAtoms, '2000000000');
+  assert.equal(e.afterUsd, '600');
+  assert.equal(e.position, position);
+  assert.equal(e.pnl, '-1.00000000000000000001');
+  assert.equal(e.executionPerAtom, '0.000000108');
+  assert.deepEqual(e.fees.order, { atoms: '350', token: 'short', valueUsd: '0.00035' });
+  assert.equal(e.fees.liquidation.atoms, '50');
+  assert.equal(e.fees.borrowing.atoms, '400');
+  assert.equal(e.fees.claimLong.valueUsd, '0.000000756');
+});
+
+test('GMTrade filters foreign or rolled-back CPI and rejects missing metadata and unknown wire layout', () => {
+  const rolled = tx();
+  rolled.meta.err = { InstructionError: [1, 'GenericError'] };
+  assert.deepEqual(decodeGmtradeTransaction(rolled), { failed: true, events: [] });
+  const foreign = tx();
+  foreign.transaction.message.accountKeys[0] = pda;
+  assert.deepEqual(decodeGmtradeTransaction(foreign).events, []);
+  const notPda = tx();
+  notPda.meta.loadedAddresses.readonly[0] = program;
+  assert.deepEqual(decodeGmtradeTransaction(notPda).events, []);
+  const missing = tx();
+  delete missing.meta.loadedAddresses;
+  assert.throws(() => decodeGmtradeTransaction(missing), /参照先/);
+  const statusMissing = tx();
+  delete statusMissing.meta.err;
+  assert.throws(() => decodeGmtradeTransaction(statusMissing), /成否/);
+  assert.throws(() => decodeGmtradeTransaction(tx({ invalidSize: true })), /サイズ/);
+});
+
+test('GMTrade import deduplicates, orders by slot, recognizes partial closes, flags missing states', () => {
+  const open = tx({ id: 1, beforeId: 0, before: 0, after: 8, slot: 510 }),
+    close = tx({ id: 3, beforeId: 2, before: 6, after: 0, slot: 515 });
+  const all = importGmtrade([close, tx(), open, open]);
+  assert.deepEqual(
+    all.events.map((e) => e.action),
+    ['新規', '部分決済', '最終決済']
+  );
+  assert.deepEqual(
+    all.events.map((e) => e.continuous),
+    [true, true, true]
+  );
+  assert.deepEqual(
+    importGmtrade([open, close]).events.map((e) => e.continuous),
+    [true, false]
+  );
+});
+
+test('GMTrade RPC sends only finalized read methods, filters by requested position and resumes with previous signature', async () => {
+  const source = tx(),
+    sig = source.transaction.signatures[0];
+  const calls = [];
+  const fetcher = async (url, opts) => {
+    assert.equal(url, 'https://api.mainnet-beta.solana.com');
+    const { method, params } = JSON.parse(opts.body);
+    calls.push(method);
+    if (method === 'getSignaturesForAddress') {
+      assert.equal(params[1].commitment, 'finalized');
+      assert.equal(params[1].before, '1'.repeat(64));
+      return Response.json({ result: [{ signature: sig, err: null }] });
+    }
+    assert.deepEqual(params, [
+      sig,
+      { encoding: 'json', commitment: 'finalized', maxSupportedTransactionVersion: 0 },
+    ]);
+    return Response.json({ result: source });
+  };
+  const page = await gmtradePage(position, { fetcher, before: '1'.repeat(64) });
+  assert.deepEqual(calls, ['getSignaturesForAddress', 'getTransaction']);
+  assert.equal(page.examined, 1);
+  assert.equal(page.events[0].action, '部分決済');
+  assert.equal(page.next, null);
+  assert.equal((await gmtradePage(program, { fetcher, before: '1'.repeat(64) })).events.length, 0);
+  await assert.rejects(gmtradePage('invalid', { fetcher }), /建玉アドレス/);
+});

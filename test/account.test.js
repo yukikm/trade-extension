@@ -1,0 +1,228 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  loadBulkPositions,
+  loadPacificaHistory,
+  loadJupiterTrades,
+  loadPhoenixPositions,
+} from '../extension/account.js';
+import { parseHistory, reconstructPositions } from '../extension/review.js';
+
+const account = '11111111111111111111111111111111';
+const t = 1796500000000;
+const fill = (id, side, amount, price) => ({
+  history_id: id,
+  symbol: 'SOL',
+  side,
+  amount,
+  price,
+  fee: '0.10',
+  created_at: t + id,
+});
+const funding = {
+  history_id: 99,
+  symbol: 'SOL',
+  side: 'bid',
+  amount: '1',
+  payout: '-0.2',
+  created_at: t + 2,
+};
+const page = (data, next = null) => ({ success: true, data, has_more: next !== null, next_cursor: next });
+function mockPacifica({ trades, payments = [page([])], snapshots = [[], []] }) {
+  return async (url, init) => {
+    assert.equal(init.credentials, 'omit');
+    assert.equal(url.origin, 'https://api.pacifica.fi');
+    assert.equal(url.searchParams.get('account'), account);
+    if (url.pathname.endsWith('/positions')) return Response.json({ success: true, data: snapshots.shift() });
+    const values = url.pathname.endsWith('/trades/history') ? trades : payments;
+    return Response.json(values.shift());
+  };
+}
+
+test('Pacifica reads all cursor pages and reconciles fee and funding signs', async () => {
+  const newest = fill(3, 'close_long', '1', '120');
+  const oldest = fill(1, 'open_long', '1', '100');
+  const fetcher = mockPacifica({
+    trades: [page([newest], 'next'), page([oldest])],
+    payments: [page([funding])],
+  });
+  const history = await loadPacificaHistory(account, { fetcher });
+  const { closed } = reconstructPositions(parseHistory(history));
+  assert.equal(closed.length, 1);
+  assert.equal(closed[0].netExact, '19.6');
+});
+
+test('incomplete Pacifica history and malformed pagination cannot become a flat ledger', async () => {
+  const read = (trades) => loadPacificaHistory(account, { fetcher: mockPacifica({ trades }) });
+  await assert.rejects(read([page([fill(1, 'close_short', '2', '1')])]), /ゼロ/);
+  await assert.rejects(read([page([fill(1, 'open_short', '2', '1')])]), /現在の建玉/);
+  await assert.rejects(read([{ success: true, data: [], has_more: true, next_cursor: null }]), /ページ/);
+  await assert.rejects(
+    read([page([fill(1, 'open_short', '2', '1')], 'A'), page([fill(2, 'open_short', '2', '1')], 'A')]),
+    /ページ/
+  );
+  await assert.rejects(read([page([{ ...fill(1, 'open_short', '2', '1'), fee: null }])]), /手数料/);
+});
+
+test('Pacifica rejects changing account balances and ambiguous funding timestamps', async () => {
+  const open = fill(1, 'open_long', '1', '100');
+  const position = { symbol: 'SOL', side: 'bid', amount: '1', updated_at: t };
+  await assert.rejects(
+    loadPacificaHistory(account, {
+      fetcher: mockPacifica({
+        trades: [page([open])],
+        snapshots: [[], [position]],
+      }),
+    }),
+    /取得中/
+  );
+  await assert.rejects(
+    loadPacificaHistory(account, {
+      fetcher: mockPacifica({
+        trades: [page([open])],
+        payments: [page([{ ...funding, created_at: t + 1 }])],
+        snapshots: [[position], [position]],
+      }),
+    }),
+    /同時刻/
+  );
+});
+
+const bulkRow = {
+  owner: account,
+  symbol: 'SOL-USD',
+  realizedPnl: '2',
+  fees: '0.04',
+  funding: '-0.1',
+  avgOpenPrice: 100,
+  avgClosePrice: 102,
+  openTime: '1796500000000000000',
+  closeTime: '1796500001000000000',
+  closeSlot: 3,
+  sequence: 1,
+  closeReason: 'normal',
+};
+const bulkPage = (data, nextCursor = null) => ({
+  data,
+  page: {
+    nextCursor,
+    hasMore: nextCursor !== null,
+    coverage: 'complete',
+    minAvailableSlot: 1,
+    startSlot: 1,
+    endSlot: 5,
+    asOfSlot: 5,
+  },
+});
+function mockBulk(responses, requests = []) {
+  return async (url, init) => {
+    assert.equal(url, 'https://mainnet-api1.bulk.trade/api/v1/account');
+    assert.equal(init.method, 'POST');
+    const query = JSON.parse(init.body);
+    assert.equal(query.type, 'positions');
+    assert.equal(query.user, account);
+    requests.push(query);
+    return Response.json(responses.shift());
+  };
+}
+
+test('BULK fetches native closed positions across a stable slot window and retains provenance', async () => {
+  const requests = [];
+  const data = await loadBulkPositions(account, {
+    fetcher: mockBulk(
+      [
+        bulkPage([bulkRow], 'next'),
+        bulkPage([{ ...bulkRow, sequence: 0, closeTime: '1796500000001000000' }]),
+      ],
+      requests
+    ),
+  });
+  assert.equal(requests[1].cursor, 'next');
+  assert.equal(data.coverage, 'complete');
+  assert.equal(data.positions.length, 2);
+  assert.equal(data.positions[0].closedAt, t + 1000);
+  assert.equal(data.positions[0].realized, '2');
+  assert.equal(data.positions[0].funding, '-0.1');
+});
+
+test('BULK rejects inconsistent coverage, unexpected owner and repeated settlement rows', async () => {
+  const read = (responses) => loadBulkPositions(account, { fetcher: mockBulk(responses) });
+  await assert.rejects(read([bulkPage([{ ...bulkRow, owner: 'someone else' }])]), /異なる口座/);
+  await assert.rejects(read([bulkPage([bulkRow, bulkRow])]), /重複/);
+  const incomplete = bulkPage([bulkRow]);
+  incomplete.page.minAvailableSlot = 2;
+  await assert.rejects(read([incomplete]), /履歴期間/);
+  assert.equal((await read([[{ positions: bulkRow }]])).coverage, 'unknown');
+});
+
+test('address validation occurs before network access', async () => {
+  const fetcher = () => assert.fail('unexpected network');
+  for (const address of ['secret key', '1'.repeat(44), 'a'.repeat(32)]) {
+    await assert.rejects(loadPacificaHistory(address, { fetcher }), /32バイト/);
+    await assert.rejects(loadBulkPositions(address, { fetcher }), /32バイト/);
+  }
+});
+
+const jupiter = {
+  txHash: 'txhash1',
+  positionPubkey: 'position',
+  owner: account,
+  side: 'long',
+  action: 'Decrease',
+  mint: 'So11111111111111111111111111111111111111112',
+  createdTime: t / 1000,
+  size: '100',
+  price: '101',
+  pnl: null,
+  fee: '0.10',
+  borrowFee: '0.1',
+};
+test('Jupiter reads every page for a fixed cutoff and preserves nullable PnL', async () => {
+  const fetcher = async (url) => {
+    assert.equal(url.searchParams.get('createdAtBefore'), String(t / 1000));
+    const i = +url.searchParams.get('start');
+    return Response.json({ count: 2, dataList: [{ ...jupiter, txHash: 'tx' + i }] });
+  };
+  const rows = await loadJupiterTrades(account, { fetcher, now: t });
+  assert.equal(rows.length, 2);
+  assert.match(rows[0].title, /SOL ロング減少/);
+  assert.match(rows[0].lines[0], /未計上/);
+  await assert.rejects(
+    loadJupiterTrades(account, { fetcher: () => Response.json({ count: 2, dataList: [] }) }),
+    /欠損/
+  );
+});
+
+const phoenix = {
+  positionId: 'p',
+  userPubkey: account,
+  traderPdaIndex: 0,
+  subaccountIndex: 1,
+  marketSymbol: 'SOL',
+  side: 'short',
+  status: 'closed',
+  complete: false,
+  openedAt: new Date(t).toISOString(),
+  closedAt: new Date(t + 360000).toISOString(),
+  avgEntryPrice: '105',
+  avgExitPrice: '100',
+  fees: '0.4',
+  realizedPnl: '5',
+  fundingPayment: '-0.5',
+  netPnl: '4.1',
+};
+test('Phoenix reports position completeness and validates PDA and wallet', async () => {
+  const response = (data) => Response.json({ hasMore: false, nextCursor: null, data });
+  const [p] = await loadPhoenixPositions(account, 0, {
+    fetcher: (url) => {
+      assert.equal(url.searchParams.get('status'), 'closed');
+      assert.equal(url.searchParams.get('traderPdaIndex'), '0');
+      return response([phoenix]);
+    },
+  });
+  assert.match(p.title, /一部履歴の純損益 \$4.1/);
+  await assert.rejects(
+    loadPhoenixPositions(account, 0, { fetcher: () => response([{ ...phoenix, traderPdaIndex: 1 }]) }),
+    /照合/
+  );
+});

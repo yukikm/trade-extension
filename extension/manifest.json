@@ -1,0 +1,56 @@
+{
+  "manifest_version": 3,
+  "name": "Perp Atlas",
+  "description": "Solana PerpDEX の注文前に現物・先物の値動きと損益を試算し、保存した計画と取引履歴を振り返ります。",
+  "version": "0.1.0",
+  "permissions": [
+    "activeTab"
+  ],
+  "optional_host_permissions": [
+    "http://127.0.0.1/*",
+    "https://api.mainnet-beta.solana.com/*"
+  ],
+  "host_permissions": [
+    "https://perps-api.jup.ag/*",
+    "https://api.geckoterminal.com/*",
+    "https://mainnet-api1.bulk.trade/*",
+    "https://api.pacifica.fi/*",
+    "https://perp-api.phoenix.trade/*"
+  ],
+  "action": {
+    "default_title": "Perp Atlas で注文前分析を開く",
+    "default_icon": {
+      "16": "icons/perp-atlas-16.png",
+      "32": "icons/perp-atlas-32.png",
+      "48": "icons/perp-atlas-48.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://app.bulk.trade/*",
+        "https://app.pacifica.fi/*",
+        "https://jup.ag/*",
+        "https://gmtrade.xyz/*",
+        "https://trade.gmtrade.xyz/*",
+        "https://phoenix.trade/*",
+        "https://www.phoenix.trade/*",
+        "https://app.phoenix.trade/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "icons": {
+    "16": "icons/perp-atlas-16.png",
+    "32": "icons/perp-atlas-32.png",
+    "48": "icons/perp-atlas-48.png",
+    "128": "icons/perp-atlas-128.png"
+  }
+}

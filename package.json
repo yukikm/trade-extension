@@ -1,0 +1,19 @@
+{
+  "name": "perp-atlas",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "package": "node scripts/package.js",
+    "start": "node scripts/demo.js",
+    "test:browser": "node scripts/smoke.cjs",
+    "test:launcher": "node scripts/check-launcher.cjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "playwright": "1.62.1"
+  }
+}

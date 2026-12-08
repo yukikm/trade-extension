@@ -1,0 +1,452 @@
+// The SOL amount of a contract differs by venue. This registry identifies only
+// the coin and the spot series. Never infer a derivative from its ticker.
+export const registry = Object.freeze({
+  market: 'orca-sol-usdc',
+  version: '1',
+  coin: 'solana',
+  network: 'solana',
+  token: 'So11111111111111111111111111111111111111112',
+  pool: 'Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE',
+  quote: 'USD',
+  volumeUnit: 'USD',
+  intervalMs: 300_000,
+});
+const step = registry.intervalMs;
+const series = registry.market + ':spot:usd:5m';
+const decimalFormat = new Intl.NumberFormat('en-US', { useGrouping: false, maximumSignificantDigits: 21 });
+const dec = (value) => decimalFormat.format(value);
+const saneTime = (value) => Number.isSafeInteger(value) && value >= 0;
+const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+export class ApiError extends Error {
+  constructor(status, code, retryAfter) {
+    super(code);
+    this.status = status;
+    this.code = code;
+    this.retryAfter = retryAfter;
+  }
+}
+
+function failure(error) {
+  if (error instanceof ApiError) return error;
+  return ['AbortError', 'TimeoutError'].includes(error?.name)
+    ? new ApiError(504, 'source_timeout')
+    : new ApiError(503, 'source_unavailable');
+}
+
+function assertSource(ok) {
+  if (!ok) throw new ApiError(503, 'source_unavailable');
+}
+
+// Bounded process-local history. After restart the first backfilled observation
+// is explicitly hypothetical, even if it equals a previously seen revision.
+function boundedPut(map, key, value, limit) {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > limit) map.delete(map.keys().next().value);
+}
+
+class Cache {
+  values = new Map();
+  pending = new Map();
+  constructor(now) {
+    this.now = now;
+  }
+  async read(key, ttl, fetchValue) {
+    const saved = this.values.get(key);
+    if (saved && this.now() < saved.expiresAt) return saved;
+    if (this.pending.has(key)) return this.pending.get(key);
+    // Install the pending promise before invoking asynchronous upstream work.
+    const task = Promise.resolve()
+      .then(async () => {
+        try {
+          const value = await fetchValue();
+          const fetchedAt = this.now();
+          const record = { value, fetchedAt, expiresAt: fetchedAt + ttl, freshness: 'fresh' };
+          boundedPut(this.values, key, record, 80);
+          return record;
+        } catch (e) {
+          const err = failure(e);
+          if (saved)
+            return { ...saved, freshness: 'stale', failureReason: err.code, retryAfter: err.retryAfter };
+          throw err;
+        }
+      })
+      .finally(() => this.pending.delete(key));
+    this.pending.set(key, task);
+    return task;
+  }
+}
+
+function validateInput(route, query, now) {
+  const keys = {
+    snapshot: ['quote'],
+    bars: ['quote', 'intervalMs', 'from', 'to', 'knownThrough'],
+    materials: ['from', 'to', 'knownThrough'],
+  }[route];
+  const params = {};
+  for (const [key, value] of query) {
+    if (!keys.includes(key) || Object.hasOwn(params, key)) throw new ApiError(400, 'invalid_request');
+    params[key] = value;
+  }
+  for (const key of keys) {
+    if (params[key] == null) throw new ApiError(400, 'invalid_request');
+    if (key === 'quote') {
+      if (params[key] !== 'USD') throw new ApiError(422, 'unsupported_series');
+    } else {
+      if (!/^(0|[1-9]\d{0,15})$/.test(params[key])) throw new ApiError(400, 'invalid_request');
+      params[key] = Number(params[key]);
+      if (!saneTime(params[key])) throw new ApiError(400, 'invalid_request');
+    }
+  }
+  if (route === 'snapshot') return params;
+  const { from, to, knownThrough, intervalMs } = params;
+  if (from >= to || knownThrough > now) throw new ApiError(400, 'invalid_request');
+  if (route === 'bars') {
+    if (intervalMs !== step) throw new ApiError(422, 'unsupported_series');
+    if (from % step || to % step || to - from > 1000 * step || to > (Math.floor(now / step) + 1) * step) {
+      throw new ApiError(400, 'invalid_request');
+    }
+  } else if (to > now + 1) throw new ApiError(400, 'invalid_request');
+  return params;
+}
+
+function timeOf(value) {
+  return typeof value === 'string' && /(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? Date.parse(value) : NaN;
+}
+
+function normalize(row) {
+  if (!Array.isArray(row) || row.length !== 6) return null;
+  const [time, o, h, l, c, v] = row;
+  if (
+    !saneTime(time * 1000) ||
+    (time * 1000) % step !== 0 ||
+    ![o, h, l, c].every((n) => Number.isFinite(n) && n > 0) ||
+    h < Math.max(o, c) ||
+    l > Math.min(o, c) ||
+    !Number.isFinite(v) ||
+    v < 0
+  )
+    return null;
+  return { open: dec(o), high: dec(h), low: dec(l), close: dec(c), volume: dec(v) };
+}
+
+function gap(gaps, from, to, reason) {
+  const last = gaps.at(-1);
+  if (last?.to === from && last.reason === reason) last.to = to;
+  else if (from < to) gaps.push({ from, to, reason });
+}
+
+function metadata(result) {
+  const { fetchedAt, expiresAt, freshness, failureReason } = result;
+  return {
+    market: registry.market,
+    registryVersion: registry.version,
+    source: 'CoinGecko',
+    fetchedAt,
+    expiresAt,
+    freshness,
+    ...(failureReason ? { failureReason } : {}),
+  };
+}
+
+export function createMarketData({
+  fetcher = fetch,
+  now = Date.now,
+  proKey,
+  demoKey,
+  timeoutMs = 9000,
+} = {}) {
+  const cache = new Cache(now);
+  const history = new Map();
+  const articleHistory = new Map();
+  const inflightRequests = new Map();
+  const upstream = proKey ? 'https://pro-api.coingecko.com/api/v3' : 'https://api.coingecko.com/api/v3';
+  const headers = proKey ? { 'x-cg-pro-api-key': proKey } : demoKey ? { 'x-cg-demo-api-key': demoKey } : {};
+  async function get(path, params) {
+    const url = new URL(upstream + path);
+    url.search = new URLSearchParams(params);
+    if (inflightRequests.has(url.href)) return inflightRequests.get(url.href);
+    const request = (async () => {
+      const response = await fetcher(url, {
+        headers,
+        redirect: 'error',
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (response.status === 429)
+        throw new ApiError(429, 'rate_limited', response.headers.get('retry-after'));
+      if (response.status === 504 || response.status === 408) throw new ApiError(504, 'source_timeout');
+      assertSource(response.ok);
+      return response.json();
+    })().finally(() => inflightRequests.delete(url.href));
+    inflightRequests.set(url.href, request);
+    return request;
+  }
+
+  async function snapshot() {
+    const res = await cache.read('coins:solana:usd', 30_000, async () => {
+      const rows = await get('/coins/markets', { vs_currency: 'usd', ids: registry.coin });
+      const row = Array.isArray(rows) && rows.find((r) => r?.id === registry.coin);
+      assertSource(row && saneTime(timeOf(row.last_updated)) && timeOf(row.last_updated) <= now());
+      return row;
+    });
+    const row = res.value;
+    const data = [],
+      gaps = [];
+    for (const [kind, field] of [
+      ['spot_price', 'current_price'],
+      ['coin_volume_24h', 'total_volume'],
+    ]) {
+      const value = row[field],
+        seriesId = 'solana:coin:usd:' + kind;
+      if (!Number.isFinite(value) || value < 0 || (kind === 'spot_price' && value === 0)) {
+        gaps.push({ seriesId, reason: 'upstream_missing' });
+      } else {
+        data.push({
+          seriesId,
+          kind,
+          value: dec(value),
+          unit: 'USD',
+          source: 'CoinGecko /coins/markets',
+          observedAt: timeOf(row.last_updated),
+          fetchedAt: res.fetchedAt,
+          expiresAt: res.expiresAt,
+        });
+      }
+    }
+    gaps.push({ kind: 'derivatives', reason: 'contract_unmapped' });
+    return {
+      ...metadata(res),
+      priceKind: 'coin_aggregate',
+      quote: 'USD',
+      coverage: data.length ? 'partial' : 'none',
+      data,
+      gaps,
+    };
+  }
+
+  function record(startAt, fields, observedAt) {
+    const versions = history.get(startAt) ?? [];
+    const old = versions.at(-1);
+    const endAt = startAt + step;
+    const closed = endAt <= observedAt;
+    if (!old || old.closed !== closed || Object.keys(fields).some((k) => old[k] !== fields[k])) {
+      // Only initial historical backfill uses the end-of-bar assumption.
+      // Once observed, every subsequent change is available at its observation.
+      const initialBackfill = !old && closed;
+      versions.push({
+        startAt,
+        endAt,
+        closed,
+        revision: 'r' + (old ? Number(old.revision.slice(1)) + 1 : 1),
+        observedAt,
+        availableAt: initialBackfill ? endAt : observedAt,
+        availabilityBasis: initialBackfill ? 'assumed' : 'observed',
+        ...fields,
+      });
+      if (versions.length > 16) versions.shift();
+      boundedPut(history, startAt, versions, 12_000);
+    }
+    return [...versions];
+  }
+
+  async function barRange(from, to) {
+    const data = new Map(),
+      issues = new Map(),
+      fields = new Map();
+    let cursor = to;
+    let interruption;
+    for (let page = 0; cursor > from && page < 12; page++) {
+      let rows;
+      try {
+        const result = await get('/onchain/networks/solana/pools/' + registry.pool + '/ohlcv/minute', {
+          aggregate: '5',
+          currency: 'usd',
+          token: registry.token,
+          before_timestamp: String(cursor / 1000 - 1),
+          limit: String(Math.min(1000, (cursor - from) / step)),
+          include_empty_intervals: 'false',
+        });
+        rows = result?.data?.attributes?.ohlcv_list;
+        assertSource(Array.isArray(rows));
+      } catch (err) {
+        if (!fields.size) throw err;
+        interruption = failure(err).code;
+        break;
+      }
+      if (!rows.length) break;
+      let earliest = cursor;
+      for (const row of rows) {
+        const time = Array.isArray(row) ? row[0] * 1000 : NaN;
+        if (!saneTime(time) || time % step || time >= cursor) continue;
+        earliest = Math.min(earliest, time);
+        if (time < from) continue;
+        const value = normalize(row);
+        if (!value) issues.set(time, 'invalid_ohlcv');
+        else if (fields.has(time) && JSON.stringify(fields.get(time)) !== JSON.stringify(value))
+          issues.set(time, 'conflicting_revision');
+        else fields.set(time, value);
+      }
+      if (earliest >= cursor) break;
+      cursor = earliest;
+    }
+    const at = now();
+    for (const [time, value] of fields) {
+      if (!issues.has(time)) data.set(time, record(time, value, at));
+    }
+    return { data, issues, interruption };
+  }
+
+  async function bars({ from, to, knownThrough }) {
+    const res = await cache.read('bars:' + from + ':' + to, 60_000, () => barRange(from, to));
+    const data = [],
+      gaps = [];
+    let covered = 0;
+    for (let t = from; t < to; t += step) {
+      const revisions = res.value.data.get(t);
+      const eligible = revisions?.filter((v) => v.availableAt <= knownThrough) ?? [];
+      if (eligible.length) {
+        covered++;
+        data.push(...eligible);
+      } else
+        gap(
+          gaps,
+          t,
+          t + step,
+          revisions
+            ? 'version_unavailable'
+            : (res.value.issues.get(t) ?? res.value.interruption ?? 'upstream_missing')
+        );
+    }
+    return {
+      ...metadata(res),
+      seriesId: series,
+      priceKind: 'spot',
+      quote: 'USD',
+      volumeUnit: 'USD',
+      intervalMs: step,
+      knownThrough,
+      assumption: 'backfill-close-v1: initial closed OHLCV assumed available at endAt',
+      coverage: !covered ? 'none' : gaps.length ? 'partial' : 'complete',
+      data,
+      gaps,
+      ...(res.value.interruption ? { failureReason: res.value.interruption } : {}),
+    };
+  }
+
+  async function newsRange(from) {
+    const articles = new Map();
+    let oldest = null,
+      partialReason;
+    for (let page = 1; page <= 20; page++) {
+      let rows;
+      try {
+        rows = await get('/news', {
+          coin_id: registry.coin,
+          type: 'news',
+          per_page: '20',
+          page: String(page),
+        });
+        assertSource(Array.isArray(rows));
+      } catch (err) {
+        if (!articles.size) throw err;
+        partialReason = failure(err).code;
+        break;
+      }
+      if (!rows.length) break;
+      let earliest = Infinity;
+      for (const row of rows) {
+        if (
+          !object(row) ||
+          !Array.isArray(row.related_coin_ids) ||
+          !row.related_coin_ids.includes(registry.coin) ||
+          row.type !== 'news'
+        )
+          continue;
+        const publishedAt = timeOf(row.posted_at);
+        if (
+          !saneTime(publishedAt) ||
+          publishedAt > now() ||
+          typeof row.title !== 'string' ||
+          !row.title.trim() ||
+          typeof row.source_name !== 'string' ||
+          !row.source_name.trim()
+        )
+          continue;
+        let url;
+        try {
+          url = new URL(row.url);
+        } catch {
+          continue;
+        }
+        if (url.protocol !== 'https:' || url.username || url.password) continue;
+        earliest = Math.min(earliest, publishedAt);
+        if (articles.has(url.href)) continue;
+        const versions = articleHistory.get(url.href) ?? [];
+        const old = versions.at(-1);
+        if (
+          !old ||
+          old.title !== row.title ||
+          old.source !== row.source_name ||
+          old.publishedAt !== publishedAt
+        ) {
+          versions.push({
+            source: row.source_name,
+            title: row.title,
+            url: url.href,
+            publishedAt,
+            versionAvailableAt: old ? now() : publishedAt,
+            availabilityBasis: old ? 'observed' : 'published',
+          });
+          if (versions.length > 8) versions.shift();
+          boundedPut(articleHistory, url.href, versions, 1600);
+        }
+        articles.set(url.href, [...versions]);
+      }
+      if (!Number.isFinite(earliest) || (oldest !== null && earliest >= oldest)) break;
+      oldest = earliest;
+      if (oldest <= from || rows.length < 20) break;
+    }
+    return { articles: [...articles.values()], oldest, partialReason };
+  }
+
+  async function materials({ from, to, knownThrough }) {
+    const res = await cache.read('news:solana:' + from, 60_000, () => newsRange(from));
+    const data = res.value.articles
+      .map((versions) => versions.findLast((v) => v.versionAvailableAt <= knownThrough))
+      .filter((n) => n && from <= n.publishedAt && n.publishedAt < to && n.publishedAt <= knownThrough)
+      .sort((a, b) => a.publishedAt - b.publishedAt);
+    const gaps = [];
+    // The feed advertises latest results, without an archival retention floor.
+    // An exhausted or empty feed cannot prove older history has no articles.
+    const min = res.value.oldest ?? to;
+    gap(gaps, from, Math.min(to, min), res.value.partialReason ?? 'archive_unverified');
+    const end = Math.min(to, knownThrough + 1, res.fetchedAt + 1);
+    gap(gaps, Math.max(from, end, min), to, 'outside_cutoff');
+    return {
+      ...metadata(res),
+      knownThrough,
+      availableRange: res.value.oldest == null ? null : { from: min, to: res.fetchedAt + 1 },
+      coverage: !gaps.length ? 'complete' : min >= end ? 'none' : 'partial',
+      versionCoverage: 'publisher_timestamp_only',
+      data,
+      gaps,
+    };
+  }
+
+  return async (route, query) => {
+    const args = validateInput(route, query, now());
+    try {
+      if (route === 'snapshot') return await snapshot();
+      if (route === 'bars') return await bars(args);
+      return await materials(args);
+    } catch (error) {
+      const err = failure(error);
+      err.gaps =
+        args.from === undefined
+          ? [{ kind: 'snapshot', reason: err.code }]
+          : [{ from: args.from, to: args.to, reason: err.code }];
+      throw err;
+    }
+  };
+}

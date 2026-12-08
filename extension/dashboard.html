@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Perp Atlas · 注文前分析</title>
+    <link rel="stylesheet" href="dashboard.css" />
+    <link rel="stylesheet" href="chart.css" />
+    <link rel="stylesheet" href="review.css" />
+  </head>
+  <body>
+    <header class="mast">
+      <div class="mast-inner">
+        <a href="#analysis" class="brand"><span class="brandmark" aria-hidden="true">◩</span> Perp Atlas</a>
+        <nav aria-label="ワークスペース">
+          <button class="nav active" data-page="analysis">注文前分析</button
+          ><button class="nav" data-page="journal">取引レビュー</button
+          ><button class="nav" data-page="plans">保存した計画</button>
+        </nav>
+        <span class="terminal"><i></i> 端末内に保存</span>
+      </div>
+    </header>
+    <main>
+      <div class="page-head">
+        <div><h1 id="title">注文前分析</h1></div>
+        <div class="source">
+          <label
+            >取引所<select id="venue">
+              <option value="bulk">BULK</option>
+              <option value="pacifica">Pacifica</option>
+              <option value="jupiter">Jupiter Perps</option>
+              <option value="gmtrade">GMTrade</option>
+              <option value="phoenix">Phoenix Perp</option>
+            </select></label
+          >
+          <label
+            >データ<select id="mode">
+              <option value="demo">リプレイ</option>
+              <option value="live">公開市場</option>
+            </select></label
+          ><label id="window-label" hidden
+            >対象期間<select id="window">
+              <option value="latest">直近3日間</option>
+              <option value="proposal">企画書の12月4〜6日</option>
+              <option value="archive">保存した相場ファイル</option>
+            </select></label
+          ><label id="provider-label" hidden
+            >現物ソース<select id="provider">
+              <option value="public">GeckoTerminal</option>
+              <option value="local">ローカル API</option>
+            </select></label
+          ><button id="reload" hidden>再取得</button>
+        </div>
+      </div>
+      <p id="status" role="status"></p>
+      <div id="archive-import" hidden>
+        <label
+          >企画書の照合コマンドで保存した相場JSONを選択
+          <input id="archive-file" type="file" accept=".json,application/json"
+        /></label>
+      </div>
+      <section id="analysis">
+        <div class="overview" aria-label="今回の元本での条件付き損益">
+          <div><span>利確価格での損益</span><strong id="top-profit">—</strong></div>
+          <div><span>損切価格での損益</span><strong id="top-loss">—</strong></div>
+          <div>
+            <span>過去局面の1回平均 <small>参考</small></span
+            ><strong id="top-mean">—</strong>
+          </div>
+        </div>
+        <div class="workspace">
+          <div class="market-column">
+            <section class="panel market">
+              <div class="market-head">
+                <div class="asset">
+                  <span class="solmark" aria-hidden="true"><b></b><b></b><b></b></span>
+                  <div>
+                    <h2>SOL <small>/ USD</small></h2>
+                    <span id="contract">無期限先物</span>
+                  </div>
+                </div>
+                <div class="quote"><strong id="last">—</strong><span>最終収録足の終値 · USD</span></div>
+              </div>
+              <div id="chart"></div>
+              <div class="candle-foot">
+                <b id="selected">選択足</b>
+                <div><span>現物騰落</span><strong id="spot-change">—</strong></div>
+                <div><span>先物騰落</span><strong id="perp-change">—</strong></div>
+                <div><span>現物出来高比</span><strong id="volume">—</strong></div>
+              </div>
+              <div class="related"><button id="similar" type="button">この足の類似取引を見る →</button></div>
+            </section>
+            <section class="panel result">
+              <div class="row">
+                <h2>サイズ別の損益</h2>
+                <span class="pill">費用控除後 · USD</span>
+              </div>
+              <div id="estimate"></div>
+              <table class="numbers">
+                <thead>
+                  <tr>
+                    <th>市場履歴での再生</th>
+                    <th id="size-a">今回</th>
+                    <th id="size-b">比較</th>
+                  </tr>
+                </thead>
+                <tbody id="metrics"></tbody>
+              </table>
+              <details>
+                <summary>評価期間・費用・対象局面</summary>
+                <div id="evidence"></div>
+              </details>
+            </section>
+          </div>
+          <aside class="panel ticket">
+            <div class="row">
+              <h2>注文の試算</h2>
+              <span class="ticket-symbol">SOL-PERP</span>
+            </div>
+            <form id="draft">
+              <fieldset>
+                <legend>方向</legend>
+                <div class="seg">
+                  <label><input type="radio" name="side" value="long" checked /><span>↗ ロング</span></label
+                  ><label><input type="radio" name="side" value="short" /><span>↘ ショート</span></label>
+                </div>
+              </fieldset>
+              <label
+                >想定元本 <span>USD</span
+                ><input
+                  required
+                  id="notional"
+                  type="number"
+                  step="any"
+                  min="0.01"
+                  max="1000000000"
+                  value="1000"
+              /></label>
+              <label
+                >比較する元本 <span>USD</span
+                ><input
+                  required
+                  id="compareNotional"
+                  type="number"
+                  step="any"
+                  min="0.01"
+                  max="1000000000"
+                  value="500"
+              /></label>
+              <div class="two">
+                <label
+                  >保有時間<select id="holdMinutes">
+                    <option value="5">5 分</option>
+                    <option value="15" selected>15 分</option>
+                    <option value="30">30 分</option>
+                    <option value="60">60 分</option>
+                  </select></label
+                >
+                <label
+                  >現物変動幅 <span>%</span
+                  ><input id="thresholdPct" required type="number" step="any" min="0" max="100" value="0.5"
+                /></label>
+              </div>
+              <details>
+                <summary>過去の局面で使う出口条件</summary>
+                <label
+                  >出口ルール<select id="exitMode">
+                    <option value="time">保有時間で決済</option>
+                    <option value="bracket">利確幅・損切幅または保有期限</option>
+                  </select></label
+                >
+                <div class="two" id="bracket-fields" hidden>
+                  <label
+                    >過去の利確幅 <span>%</span
+                    ><input
+                      id="targetPct"
+                      type="number"
+                      min="0.000001"
+                      max="99.999999"
+                      step="any"
+                      value="2"
+                      required
+                      disabled /></label
+                  ><label
+                    >過去の損切幅 <span>%</span
+                    ><input
+                      id="stopPct"
+                      type="number"
+                      min="0.000001"
+                      max="99.999999"
+                      step="any"
+                      value="1"
+                      required
+                      disabled
+                  /></label>
+                </div>
+                <small>各局面の入口始値を基準に、到達が確定した次の足の始値で手仕舞います。</small>
+              </details>
+              <details open>
+                <summary>出口のシナリオ</summary>
+                <div class="two">
+                  <label
+                    >利確価格 <span>USD</span
+                    ><input id="takeProfitPrice" required min="0.000001" step="any" type="number" /></label
+                  ><label
+                    >損切価格 <span>USD</span
+                    ><input id="stopLossPrice" required min="0.000001" step="any" type="number"
+                  /></label>
+                </div>
+                <small id="entry"></small>
+              </details>
+              <details>
+                <summary>費用の仮定を編集</summary>
+                <div class="two">
+                  <label
+                    >手数料 / 片道 bp<input
+                      id="feeBps"
+                      required
+                      min="0"
+                      max="100"
+                      step="any"
+                      type="number"
+                      value="3.5" /></label
+                  ><label
+                    >滑り / 片道 bp<input
+                      id="slippageBps"
+                      required
+                      min="0"
+                      max="100"
+                      step="any"
+                      type="number"
+                      value="2"
+                  /></label>
+                </div>
+                <label
+                  >保有費用 / 時間 bp<input
+                    id="carryBpsPerHour"
+                    required
+                    type="number"
+                    min="0"
+                    max="100"
+                    value="0"
+                    step="any" /></label
+                ><small>1 bp = 0.01%。保有費用は資金調達料・借入料の仮定。</small>
+              </details>
+              <details>
+                <summary>下振れ後の当日損益</summary>
+                <label
+                  >当日の確定損益（自己申告・USD）<input
+                    id="dailyPnl"
+                    type="number"
+                    step="any"
+                    placeholder="未入力" /></label
+                ><small>他の建玉を固定し、過去の下位10%と同額の損益が生じる場合。</small>
+              </details>
+              <div id="presets"></div>
+              <button id="save" class="primary" type="submit">＋ 計画を保存</button>
+              <p id="save-msg" role="status"></p>
+            </form>
+          </aside>
+        </div>
+        <div id="market-details"></div>
+        <div id="control-lab"></div>
+      </section>
+      <section id="journal" hidden><div class="panel" id="review-body"></div></section>
+      <section id="plans" hidden>
+        <div class="panel">
+          <div class="row">
+            <h2>注文前に保存した計画</h2>
+            <span class="pill" id="plan-count"></span>
+          </div>
+          <div id="plan-list"></div>
+        </div>
+      </section>
+      <footer><span>Perp Atlas</span><span id="sources"></span></footer>
+    </main>
+    <script type="module" src="dashboard.js"></script>
+  </body>
+</html>

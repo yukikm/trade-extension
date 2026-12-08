@@ -1,0 +1,105 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { contextFromUrl, dashboardUrl } from '../extension/venue-context.js';
+
+test('launcher transmits only the recognized venue and route market', () => {
+  for (const [url, venue, symbol, side] of [
+    ['https://app.bulk.trade/trade/SOL-USD?ref=abc', 'bulk', 'SOL'],
+    ['https://app.pacifica.fi/trade/kBONK/', 'pacifica', 'kBONK'],
+    ['https://jup.ag/perps/long/BTC', 'jupiter', 'BTC', 'long'],
+    ['https://jup.ag/perps/short/SOL', 'jupiter', 'SOL', 'short'],
+    ['https://gmtrade.xyz/?symbol=SOL', 'gmtrade', undefined],
+    ['https://www.phoenix.trade/', 'phoenix', undefined],
+    ['https://app.bulk.trade/positions', 'bulk', undefined],
+  ]) {
+    const context = contextFromUrl(url);
+    assert.equal(context.venue, venue);
+    assert.equal(context.symbol, symbol);
+    const target = new URL(dashboardUrl('chrome-extension://abc/', context));
+    assert.equal(target.pathname, '/dashboard.html');
+    assert.equal(target.searchParams.get('side'), side ?? null);
+    assert.deepEqual(
+      [...target.searchParams.keys()],
+      ['venue', ...(symbol ? ['symbol'] : []), ...(side ? ['side'] : [])]
+    );
+  }
+});
+
+test('unsupported pages use the standalone dashboard', () => {
+  for (const url of [
+    undefined,
+    '',
+    'chrome://extensions',
+    'http://app.bulk.trade/',
+    'https://app.bulk.trade:8443/',
+    'https://app.bulk.trade.example.com/',
+    'https://jup.ag/swap/SOL',
+    'https://jup.ag/perps-earn',
+    'https://www.phoenix.trade/learn/something',
+  ]) {
+    assert.equal(contextFromUrl(url), null);
+  }
+  assert.equal(dashboardUrl('chrome-extension://abc/', null), 'chrome-extension://abc/dashboard.html');
+});
+
+test('MV3 launcher host allowlist and context parser match', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../extension/manifest.json', import.meta.url)));
+  assert.equal(manifest.manifest_version, 3);
+  for (const pattern of manifest.content_scripts[0].matches) {
+    const probe = pattern.replace('/*', pattern.includes('jup.ag') ? '/perps' : '/');
+    assert.ok(contextFromUrl(probe), pattern);
+  }
+});
+
+test('service worker binds the launcher to the top-level sender and an internal page', async () => {
+  let handleMessage;
+  let handleAction;
+  const tabs = [];
+  const id = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const base = 'chrome-extension://' + id + '/';
+  globalThis.chrome = {
+    runtime: {
+      id,
+      getURL: () => base,
+      onMessage: {
+        addListener(f) {
+          handleMessage = f;
+        },
+      },
+    },
+    action: {
+      onClicked: {
+        addListener(f) {
+          handleAction = f;
+        },
+      },
+    },
+    tabs: { create: async (options) => tabs.push(options.url) },
+  };
+  try {
+    await import('../extension/background.js');
+    const sender = { id, frameId: 0, tab: { id: 1 }, url: 'https://jup.ag/swap?ref=private' };
+    const message = { type: 'open-analysis', path: '/perps/short/ETH', url: 'https://example.com/' };
+    for (const altered of [
+      { id: 'other' },
+      { frameId: 2 },
+      { tab: null },
+      { url: 'https://fake.example/' },
+    ]) {
+      handleMessage(message, { ...sender, ...altered }, () => {});
+    }
+    assert.deepEqual(tabs, []);
+    const result = await new Promise((resolve) => {
+      assert.equal(handleMessage(message, sender, resolve), true);
+    });
+    assert.deepEqual(result, { opened: true });
+    await handleAction({ url: 'chrome://settings' });
+    assert.deepEqual(tabs, [
+      base + 'dashboard.html?venue=jupiter&symbol=ETH&side=short',
+      base + 'dashboard.html',
+    ]);
+  } finally {
+    delete globalThis.chrome;
+  }
+});
