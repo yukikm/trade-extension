@@ -55,3 +55,11 @@ BULK の銘柄は取引画面への公開リンク、Pacifica と Jupiter のパ
 **検証結果**　2026年12月8日、5社のURLをオフラインの模擬ページに割り当て、Chromium 上でボタンをクリックした。全社で期待する取引所と上表のパラメーターを確認した。Jupiter は同じタブ内で swap → perps → swap と遷移したときも表示が切り替わった。元のフォームのボタンで送信イベントが1回だけ発生し、起動メッセージに取引所ページのクエリが含まれないことを確認した。Chrome ランタイムのメッセージ配送には模擬実装を使い、拡張本体の content script と service worker のハンドラーを通した。
 
 ランチャーのブラウザ回帰確認は Playwright が使える環境で `node scripts/check-launcher.cjs` を実行する。システムの Chromium を使う際は `CHROMIUM_PATH=/usr/bin/chromium` を指定する。開発用拡張のインストールが許可された Chromium では、同じスクリプトに `--installed` を付けて実際の MV3 メッセージ配送も試せる。この作業環境では管理ポリシーが拡張インストールを制限し、取引所ページへの直接接続も拒否された。本番5社の選択足・数量の自動読取および確定操作の休止は未検証で、当版では無効。足と数量は分析画面で指定する。
+
+## v0.2.0 の注文欄連携
+
+BULK の `/trade/SOL-USD` および Pacifica の `/trade/SOL` で、URLから特定した市場に注文前パネルを開く。利用者が実際の数量欄と単位を選ぶと、content script がその欄の変更を観測する。売買方向を表す選択状態がフォーム内で一意なら追従し、それ以外は利用者が方向を指定する。指値の価格入力欄も個別に選べる。
+
+BULK の公開ticker・先物足と Orca の現物足は拡張の service worker が照会する。数量変更のたびに口座や注文内容を外部へ送る処理はない。保存した計画には指値欄・手入力・公開価格の区別と試算時刻が残る。[BULK公式クライアントのticker定義](https://github.com/Bulk-trade/bulk-client/blob/6f4ae725c0d6a8db89381460d626b9a0596ea169/crates/api-rust/src/api/bulk_http.rs#L263)
+
+`npm run test:bulk-live` は本番 URL とインストールした拡張を使う受入試験で、ページ・市場API・メッセージ配送の応答を差し替えない。開発環境では本番ページへのトンネル接続に失敗し、実インストールにも管理制限がある。当該環境での本番受入は未合格のまま。別途 `npm run test:launcher` はブラウザ上で注文欄・content script・worker 間の動作を固定入力で確認する。

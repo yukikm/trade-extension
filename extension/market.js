@@ -186,7 +186,13 @@ function spotRequest(provider, from, until, now) {
 
 export async function loadMarket(
   exchange = 'bulk',
-  { now = Date.now(), fetcher = globalThis.fetch, spotProvider = 'public', endTime = now } = {}
+  {
+    now = Date.now(),
+    fetcher = globalThis.fetch,
+    spotProvider = 'public',
+    endTime = now,
+    allowPerpOnly = false,
+  } = {}
 ) {
   if (!Number.isSafeInteger(now) || now < COUNT * INTERVAL) throw new Error('取得時刻を確認してください。');
   if (!Number.isSafeInteger(endTime) || endTime > now || endTime < COUNT * INTERVAL)
@@ -197,21 +203,27 @@ export async function loadMarket(
   const spotSpec = spotRequest(spotProvider, from, until, now);
   const source = VENUES[exchange];
   const [spotResult, perpResult] = await Promise.all([
-    getRows(spotSpec.url, spotSpec.source, fetcher, spotSpec.extract),
+    getRows(spotSpec.url, spotSpec.source, fetcher, spotSpec.extract).catch((error) => {
+      if (!allowPerpOnly) throw error;
+      return { rows: [], error: error.message };
+    }),
     getRows(perpSpec.url, source, fetcher, perpSpec.extract),
   ]);
   const spot = normalize(spotResult.rows, spotSpec.unpack, from, until, now);
   const perp = normalize(perpResult.rows, perpSpec.unpack, from, until, now);
-  if (!spot.length || !perp.length) {
+  if ((!spot.length && !allowPerpOnly) || !perp.length) {
     throw new Error((!spot.length ? 'CoinGecko' : source) + ' に対象期間の確定した5分足がありません。');
   }
   const spotTimes = new Set(spot.map((bar) => bar.time));
-  if (!perp.some((bar) => spotTimes.has(bar.time)))
-    throw new Error('現物と先物の足に共通する時刻がありません。');
+  const overlaps = perp.some((bar) => spotTimes.has(bar.time));
+  if (!allowPerpOnly && !overlaps) throw new Error('現物と先物の足に共通する時刻がありません。');
   return {
     exchange,
     symbol: 'SOL',
     mode: 'live',
+    ...(allowPerpOnly && !overlaps
+      ? { historyError: spotResult.error || '現物と先物の同時刻の足を取得できません。' }
+      : {}),
     spot,
     perp,
     from,

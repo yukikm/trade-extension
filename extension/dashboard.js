@@ -21,8 +21,8 @@ const query = new URLSearchParams(location.search);
 const sourceVenue = query.get('venue');
 if (Object.hasOwn(venueNames, sourceVenue)) $('venue').value = sourceVenue;
 const sourceSymbol = query.get('symbol');
-const requestedLive = Object.hasOwn(venueNames, sourceVenue);
-if (requestedLive) $('mode').value = 'live';
+const requestedDemo = query.get('mode') === 'demo' && !sourceVenue;
+$('mode').value = requestedDemo ? 'demo' : 'live';
 
 const routeSide = query.get('side');
 if (sourceVenue === 'jupiter' && ['long', 'short'].includes(routeSide))
@@ -94,6 +94,16 @@ function renderPage() {
       demo: $('mode').value === 'demo',
     });
   if (page === 'plans') renderPlans();
+  const tradeUrls = {
+    bulk: 'https://app.bulk.trade/trade/SOL-USD',
+    pacifica: 'https://app.pacifica.fi/trade/SOL',
+  };
+  const hostPage = tradeUrls[$('venue').value];
+  $('native-entry').hidden = page !== 'analysis' || $('mode').value !== 'live' || !hostPage;
+  if (hostPage) {
+    $('trade-tab').href = hostPage;
+    text('trade-tab', venueNames[$('venue').value] + ' のSOL注文画面を開く ↗');
+  }
 }
 function renderPlans() {
   const list = $('plan-list');
@@ -117,9 +127,14 @@ function renderPlans() {
         'p',
         '保存 ' +
           utc(p.time) +
-          (p.dataMode === 'archive' ? ' · 持込履歴' : '') +
-          '　｜　選択足 ' +
-          utc(p.candleTime)
+          (p.dataMode === 'live-order'
+            ? '　｜　注文欄 ' +
+              p.inputValue +
+              ' ' +
+              p.inputUnit +
+              '　｜　入口 ' +
+              (p.quote?.source || '出典不明')
+            : (p.dataMode === 'archive' ? ' · 持込履歴' : '') + '　｜　選択足 ' + utc(p.candleTime))
       ),
       el(
         'p',

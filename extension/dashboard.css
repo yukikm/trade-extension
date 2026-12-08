@@ -691,3 +691,37 @@ footer a {
   text-decoration-color: #9ab1a3;
   text-underline-offset: 2px;
 }
+
+.native-entry {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 10px 0;
+}
+.native-entry span {
+  color: var(--muted);
+  font-size: 13px;
+}
+.native-entry a.primary,
+.setup a.primary {
+  display: inline-block;
+  padding: 9px 15px;
+  border-radius: 6px;
+  text-decoration: none;
+}
+main.setup {
+  max-width: 780px;
+  margin: 40px auto;
+}
+.setup ol {
+  padding-inline-start: 1.75em;
+  line-height: 1.85;
+  margin: 24px 0;
+}
+.setup li {
+  margin-bottom: 12px;
+}
+.setup > p > a {
+  color: var(--green);
+}

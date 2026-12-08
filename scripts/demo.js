@@ -7,7 +7,12 @@ const types = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/htm
 const port = Number(process.env.PORT || 3000);
 const server = createServer(async (req, res) => {
   const path = (req.url || '/').split('?')[0];
-  const file = path === '/' ? 'dashboard.html' : path.slice(1);
+  const file = path === '/' ? 'install.html' : path.slice(1);
+  if (file === 'install.html' && req.method === 'GET') {
+    const html = await readFile(new URL('install.html', import.meta.url));
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' }).end(html);
+    return;
+  }
   if (req.method !== 'GET' || !/^[a-z0-9-]+\.(js|css|html)$/.test(file)) {
     res.writeHead(404).end();
     return;

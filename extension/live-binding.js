@@ -1,0 +1,523 @@
+// Loaded in Chrome's isolated world. Only the field explicitly selected by the user
+// is read. The venue's inputs, event handlers and order form are never written to.
+(() => {
+  const units = {
+    SOL: '注文数量（SOL）',
+    USD: '注文の想定元本（USD）',
+    PRICE: '指値価格（USD / SOL）',
+  };
+  const owners = new WeakMap();
+  let cancelActivePicker = null;
+  const pageKey = () => location.pathname + location.search + location.hash;
+
+  function visible(element) {
+    return (
+      element.isConnected &&
+      !element.closest('[inert], [aria-hidden="true"]') &&
+      element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
+      element.getClientRects().length > 0
+    );
+  }
+
+  // Read attributes and local labels, never the contents of other form controls.
+  function fieldWords(input) {
+    const labelledBy = (input.getAttribute('aria-labelledby') || '').split(/\s+/).slice(0, 4);
+    const nearby = [];
+    let node = input;
+    for (let level = 0; level < 2 && node.parentElement; level++, node = node.parentElement) {
+      if (node.parentElement === input.form || node.parentElement.querySelectorAll('input').length > 1) break;
+      for (const sibling of node.parentElement.children) {
+        if (sibling === node || !sibling.matches('span,label,div,b,strong,small')) continue;
+        const text = badgeText(sibling, 48);
+        if (text && visible(sibling)) nearby.push(text);
+      }
+    }
+    return [
+      input.name,
+      input.id,
+      input.placeholder,
+      input.title,
+      input.getAttribute('aria-label'),
+      ...nearby,
+      ...Array.from(input.labels || [], (label) => label.textContent),
+      ...labelledBy.map((id) => input.ownerDocument.getElementById(id)?.textContent || ''),
+    ]
+      .join(' ')
+      .slice(0, 1200)
+      .replace(/([a-z])([A-Z])/g, '$1 $2')
+      .replace(/[_-]/g, ' ')
+      .toLowerCase();
+  }
+
+  function badgeText(element, maxLength = 16) {
+    // Inspect only tiny, badge-shaped elements. A wrapper can also sit beside
+    // an entire account panel; traversing that text would inspect unrelated data.
+    if (element.children.length > 2) return '';
+    const parts = [];
+    for (const child of element.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE && child.length < maxLength) parts.push(child.textContent);
+      else if (
+        child.nodeType === Node.ELEMENT_NODE &&
+        child.matches('span,b,strong') &&
+        child.childNodes.length === 1 &&
+        child.firstChild.nodeType === Node.TEXT_NODE &&
+        child.firstChild.length < maxLength
+      )
+        parts.push(child.firstChild.textContent);
+      else if (child.nodeType === Node.ELEMENT_NODE && child.matches('svg,img')) continue;
+      else return '';
+    }
+    return parts.join('').trim().toUpperCase();
+  }
+
+  function denomination(input) {
+    // A nearby standalone unit badge often changes while React retains the input.
+    // Check only immediate siblings of the input/wrapper to avoid a page-wide guess.
+    let node = input;
+    for (let level = 0; level < 2 && node.parentElement; level++, node = node.parentElement) {
+      const seen = new Set();
+      for (const sibling of node.parentElement.children) {
+        if (sibling === node || sibling.matches('input,textarea,select,script,style')) continue;
+        const token = badgeText(sibling);
+        if (/^(SOL|USD|USDC|USDT|BTC|ETH|%)$/.test(token) && visible(sibling)) seen.add(token);
+      }
+      if (seen.size) return [...seen].sort().join('/');
+    }
+    return '';
+  }
+
+  function check(input, unit) {
+    if (
+      !(input instanceof HTMLInputElement) ||
+      !['text', 'number'].includes(input.type) ||
+      input.matches(':disabled') ||
+      input.readOnly ||
+      !visible(input)
+    )
+      return '表示中の編集可能な数値入力欄を選んでください。';
+    if (!['', 'off', 'on'].includes(input.autocomplete)) return '取引注文の数値欄を選んでください。';
+    const words = fieldWords(input);
+    const forbidden =
+      /password|passphrase|mnemonic|seed phrase|private key|secret|\b(pin|otp|code|cvv|cvc|card|phone|email|wallet|address|search|leverage|margin|collateral|deposit|withdraw|balance|percent|percentage|take profit|stop loss|trigger)\b|パスワード|認証|アドレス|証拠金|担保|レバレッジ|入金|出金|残高|割合|利確|損切/;
+    if (forbidden.test(words))
+      return 'この欄は対象外です。注文数量・想定元本または指値価格の欄を選んでください。';
+    const isPrice = /\bprice\b|価格|指値/.test(words);
+    const isAmount = /\b(size|amount|quantity|notional|qty)\b|数量|想定元本/.test(words);
+    if ((unit !== 'PRICE' && isPrice) || (unit === 'PRICE' && isAmount))
+      return units[unit] + ' の欄を選んでください。';
+    const numericControl =
+      input.type === 'number' ||
+      ['numeric', 'decimal'].includes(input.inputMode) ||
+      /^0(?:[.,]0+)?$/.test(input.placeholder.trim()) ||
+      isPrice ||
+      isAmount;
+    if (!numericControl) return '数値欄を特定できません。注文画面の数量または価格欄を選び直してください。';
+    const labelUnits = words.match(/\b(sol|usd|usdc|usdt|btc|eth)\b/g) || [];
+    if (unit !== 'PRICE' && labelUnits.some((word) => word.toUpperCase() !== unit)) {
+      return '入力欄に記載された単位を確認してください。';
+    }
+    if (
+      unit === 'PRICE' &&
+      labelUnits.length &&
+      (!labelUnits.includes('usd') || labelUnits.some((word) => word !== 'usd' && word !== 'sol'))
+    ) {
+      return 'USD / SOL 表示の指値価格を選んでください。';
+    }
+    const badge = denomination(input);
+    const expected = unit === 'PRICE' ? 'USD' : unit;
+    if (badge && badge !== expected)
+      return '表示単位 ' + badge + ' と選択した単位 ' + expected + ' が一致しません。';
+    return '';
+  }
+
+  function amount(input) {
+    const raw = input.value.trim();
+    if (!/^(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+)$/.test(raw) || raw.length > 40) return null;
+    const value = Number(raw.replaceAll(',', ''));
+    return Number.isFinite(value) && value > 0 ? value : null;
+  }
+
+  function signature(input) {
+    return JSON.stringify([
+      input.type,
+      input.name,
+      input.id,
+      input.inputMode,
+      fieldWords(input),
+      denomination(input),
+    ]);
+  }
+
+  // A saved mapping contains only fixed enums and SHA-256 digests. Query and hash
+  // parameters are never used as storage keys. Unrecognized routes have no saved scope.
+  function mappingKey(kind) {
+    if (
+      location.origin !== 'https://app.bulk.trade' ||
+      !['size', 'price'].includes(kind) ||
+      !/^\/trade\/SOL-USD\/?$/.test(location.pathname) ||
+      location.search ||
+      location.hash ||
+      window !== window.top
+    )
+      return null;
+    const route = location.pathname.endsWith('/') ? 'sol-usd-slash' : 'sol-usd';
+    return 'perp-atlas:binding:v1:bulk:' + route + ':' + kind;
+  }
+
+  function identifier(input) {
+    if (input.getRootNode() !== document) return null;
+    const stable = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
+    if (stable.test(input.id)) {
+      return document.querySelectorAll('#' + CSS.escape(input.id)).length === 1 ? ['id', input.id] : null;
+    }
+    if (stable.test(input.name) && document.getElementsByName(input.name).length === 1) {
+      return ['name', input.name];
+    }
+    return null;
+  }
+
+  function mappingEvidence(input, unit) {
+    const identity = identifier(input);
+    const form = input.closest('form,[role="form"]');
+    if (!identity || !form || check(input, unit)) return null;
+    const ids = (input.getAttribute('aria-labelledby') || '').trim().split(/\s+/).filter(Boolean);
+    const labels = Array.from(input.labels || []).filter((el) => visible(el) && form.contains(el));
+    const referenced = ids.map((id) => document.getElementById(id));
+    if (referenced.some((el) => !el || !visible(el) || !form.contains(el))) return null;
+    // innerText of the actual labels captures visible denominations, including a
+    // label's suffix. aria-label alone isn't evidence for a visible unit.
+    const shown = [...labels, ...referenced]
+      .map((el) => el.innerText.trim())
+      .join(' ')
+      .trim();
+    const label = (
+      referenced.length
+        ? referenced.map((el) => el.innerText.trim()).join(' ')
+        : input.getAttribute('aria-label') || shown
+    )
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!label || label.length > 128) return null;
+    const amountName = /\b(size|amount|quantity|qty|notional)\b|数量|想定元本/i;
+    const priceName = /\bprice\b|指値|価格/i;
+    if (!(unit === 'PRICE' ? priceName : amountName).test(label)) return null;
+    const badge = denomination(input);
+    const labelUnits = [...new Set(shown.toUpperCase().match(/\b(SOL|USD|USDC|USDT|ETH|BTC)\b/g) || [])];
+    const expected = unit === 'PRICE' ? 'USD' : unit;
+    if (badge !== expected && !labelUnits.includes(expected)) return null;
+    if (labelUnits.some((token) => token !== expected && !(unit === 'PRICE' && token === 'SOL'))) return null;
+    return {
+      identity,
+      meaning: [
+        input.type,
+        input.inputMode,
+        unit,
+        label,
+        badge,
+        shown,
+        form.id,
+        form.getAttribute('aria-label'),
+      ],
+    };
+  }
+
+  async function digest(value) {
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(value)));
+    return Array.from(new Uint8Array(bytes), (x) => x.toString(16).padStart(2, '0')).join('');
+  }
+
+  function create({ onChange = () => {}, ignoreTarget = () => false } = {}) {
+    let target = null,
+      unit = null,
+      picking = null,
+      previous = null,
+      monitor,
+      observer,
+      originalScope;
+    let mark,
+      instruction,
+      trap,
+      consumed = false;
+    let state = {
+      status: 'idle',
+      unit: null,
+      value: null,
+      side: null,
+      message: '注文欄を選択してください。',
+    };
+    let epoch = 0;
+    let pendingWrite = Promise.resolve();
+    const snapshot = () => ({ ...state });
+    function publish(status, selectedUnit, value, message, side = null) {
+      const next = { status, unit: selectedUnit, value, message, side };
+      if (
+        state.status === status &&
+        state.unit === selectedUnit &&
+        state.value === value &&
+        state.side === side &&
+        state.message === message
+      )
+        return;
+      state = next;
+      onChange(snapshot());
+    }
+    function stopTracking() {
+      clearInterval(monitor);
+      observer?.disconnect();
+      if (target) {
+        owners.delete(target);
+        target.removeEventListener('input', sync);
+        target.removeEventListener('change', sync);
+      }
+      target = null;
+      previous = null;
+      unit = null;
+    }
+    function stopPicker() {
+      if (!picking) return;
+      picking = null;
+      if (cancelActivePicker === cancelPick) cancelActivePicker = null;
+      trap?.abort();
+      mark?.remove();
+      mark = null;
+    }
+    function lost(message) {
+      epoch++;
+      const last = unit;
+      stopPicker();
+      stopTracking();
+      publish('lost', last, null, message);
+    }
+    function cancelPick() {
+      stopPicker();
+      if (target) sync();
+      else publish('idle', null, null, '注文欄の選択を取り消しました。');
+    }
+    function bind(input, selectedUnit) {
+      epoch++;
+      stopPicker();
+      stopTracking();
+      target = input;
+      unit = selectedUnit;
+      originalScope = pageKey();
+      previous = { parent: input.parentElement, id: input.id, name: input.name, signature: signature(input) };
+      owners.set(input, api);
+      target.addEventListener('input', sync);
+      target.addEventListener('change', sync);
+      // Order-size sliders and React controlled updates can write the value
+      // property without an input event. Poll only the selected element.
+      monitor = setInterval(sync, 300);
+      observer = new MutationObserver(sync);
+      if (previous.parent)
+        observer.observe(previous.parent, {
+          childList: true,
+          subtree: true,
+          characterData: true,
+          attributes: true,
+        });
+      sync();
+    }
+    function sync() {
+      if (!target) return;
+      if (pageKey() !== originalScope)
+        return lost('取引画面が切り替わりました。注文欄を選び直してください。');
+      if (!target.isConnected) {
+        // Rebind only a uniquely identifiable replacement under the same live parent.
+        // A full ticket remount, unnamed control or semantic change needs a new pick.
+        const { parent, id, name } = previous;
+        const candidates =
+          parent?.isConnected && (id || name)
+            ? Array.from(parent.children).filter(
+                (input) =>
+                  input instanceof HTMLInputElement &&
+                  input.id === id &&
+                  input.name === name &&
+                  !owners.has(input)
+              )
+            : [];
+        if (
+          candidates.length === 1 &&
+          !check(candidates[0], unit) &&
+          signature(candidates[0]) === previous.signature
+        ) {
+          bind(candidates[0], unit);
+        } else lost('選択した注文欄が置き換わりました。注文欄を選び直してください。');
+        return;
+      }
+      if (check(target, unit) || signature(target) !== previous.signature)
+        return lost('欄の表示・用途・単位が変わりました。注文欄を選び直してください。');
+      if (picking) return;
+      const value = amount(target);
+      const direction = unit === 'PRICE' ? null : globalThis.PerpAtlasDirection?.read(target);
+      const side = direction === 'long' || direction === 'short' ? direction : null;
+      publish(
+        'bound',
+        unit,
+        value,
+        value === null ? '注文欄に正の数値を入力してください。' : units[unit] + ' の入力に連動しています。',
+        side
+      );
+    }
+    function pick(selectedUnit) {
+      epoch++;
+      if (!Object.hasOwn(units, selectedUnit)) throw new TypeError('未知の単位です。');
+      if (consumed || window !== window.top) return;
+      if (target && pageKey() !== originalScope) reset();
+      cancelActivePicker?.();
+      cancelActivePicker = cancelPick;
+      originalScope = pageKey();
+      picking = selectedUnit;
+      const prompt = '取引所の ' + units[selectedUnit] + ' 欄をクリックしてください。';
+      publish('picking', selectedUnit, null, prompt);
+      mark = document.createElement('aside');
+      const shadow = mark.attachShadow({ mode: 'closed' });
+      const style = document.createElement('style');
+      style.textContent =
+        ':host{all:initial;position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483647;max-width:calc(100vw - 24px)}.tip{display:flex;align-items:center;gap:12px;background:#153d35;color:#fff;border:1px solid #b5d7bf;border-radius:8px;padding:9px 12px;box-shadow:0 2px 10px #0003;font:600 13px/1.5 system-ui,sans-serif}button{font:inherit;cursor:pointer;color:white;background:transparent;border:1px solid #b5d7bf;border-radius:4px;padding:3px 8px;white-space:nowrap}';
+      const tip = document.createElement('div');
+      tip.className = 'tip';
+      instruction = document.createElement('span');
+      instruction.setAttribute('role', 'status');
+      instruction.textContent = prompt;
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.textContent = '選択を取消';
+      cancel.addEventListener('click', cancelPick);
+      tip.append(instruction, cancel);
+      shadow.append(style, tip);
+      document.documentElement.append(mark);
+      trap = new AbortController();
+      const options = { capture: true, signal: trap.signal };
+      function select(event) {
+        if (!event.isTrusted || !picking) return;
+        if (pageKey() !== originalScope) return reset();
+        const input = event.composedPath()[0];
+        if (!(input instanceof HTMLInputElement) || ignoreTarget(event.target) || event.target === mark)
+          return;
+        const problem =
+          check(input, selectedUnit) ||
+          (owners.has(input) && owners.get(input) !== api ? 'この欄は別の値に連動しています。' : '');
+        if (problem) {
+          instruction.textContent = problem;
+          return;
+        }
+        if (event.type === 'keydown') event.preventDefault();
+        // A picker click on a field is only observed; normal focus and editing continue.
+        bind(input, selectedUnit);
+      }
+      window.addEventListener('click', select, options);
+      window.addEventListener(
+        'keydown',
+        (event) => {
+          if (event.key === 'Escape') cancelPick();
+          else if (event.key === ' ' && !event.repeat) select(event);
+        },
+        options
+      );
+    }
+    function reset() {
+      epoch++;
+      stopPicker();
+      stopTracking();
+      publish('idle', null, null, '注文欄を選択してください。');
+    }
+    function destroy() {
+      consumed = true;
+      reset();
+      window.removeEventListener('pagehide', reset);
+    }
+    window.addEventListener('pagehide', reset);
+    function refresh() {
+      sync();
+      return snapshot();
+    }
+    async function remember() {
+      const local = globalThis.chrome?.storage?.local;
+      const key = mappingKey(unit === 'PRICE' ? 'price' : 'size');
+      const input = target;
+      if (!local || !key || state.status !== 'bound' || !input) return false;
+      const evidence = mappingEvidence(input, unit);
+      if (!evidence) return false;
+      const activeEpoch = epoch,
+        selectedUnit = unit,
+        scope = pageKey();
+      const [field, meaning] = await Promise.all([digest(evidence.identity), digest(evidence.meaning)]);
+      const write = pendingWrite.then(async () => {
+        const current =
+          target === input &&
+          epoch === activeEpoch &&
+          pageKey() === scope &&
+          mappingEvidence(input, selectedUnit);
+        if (!current || JSON.stringify(current) !== JSON.stringify(evidence)) return false;
+        await local.set({ [key]: { version: 1, unit: selectedUnit, field, meaning } });
+        return true;
+      });
+      pendingWrite = write.catch(() => {});
+      return write;
+    }
+
+    async function restore(kind) {
+      const local = globalThis.chrome?.storage?.local;
+      const key = mappingKey(kind);
+      const result = { saved: false, restored: false };
+      if (!local || !key || consumed) return result;
+      const activeEpoch = epoch,
+        scope = pageKey();
+      const current = () => activeEpoch === epoch && !target && !picking && !consumed && pageKey() === scope;
+      await pendingWrite;
+      const record = (await local.get(key))[key];
+      if (!record) return result;
+      result.saved = true;
+      const hash = /^[a-f0-9]{64}$/;
+      if (
+        !current() ||
+        record.version !== 1 ||
+        !hash.test(record.field) ||
+        !hash.test(record.meaning) ||
+        !(kind === 'price' ? ['PRICE'] : ['SOL', 'USD']).includes(record.unit)
+      )
+        return result;
+      const fields = document.querySelectorAll('input:not([type]),input[type=text],input[type=number]');
+      if (fields.length > 200) return result;
+      // Labels and values from other fields are not used to match. First look for
+      // an exact unique structural identifier, then recheck only its live semantics.
+      const matches = (
+        await Promise.all(
+          Array.from(fields, async (input) => {
+            const id = identifier(input);
+            return id && (await digest(id)) === record.field ? input : null;
+          })
+        )
+      ).filter(Boolean);
+      if (!current() || matches.length !== 1 || owners.has(matches[0])) return result;
+      const input = matches[0],
+        evidence = mappingEvidence(input, record.unit);
+      if (!evidence) return result;
+      const [fieldHash, meaningHash] = await Promise.all([digest(evidence.identity), digest(evidence.meaning)]);
+      if (fieldHash !== record.field || meaningHash !== record.meaning) return result;
+      if (
+        !current() ||
+        owners.has(input) ||
+        JSON.stringify(mappingEvidence(input, record.unit)) !== JSON.stringify(evidence)
+      )
+        return result;
+      bind(input, record.unit);
+      result.restored = true;
+      return result;
+    }
+
+    async function forget(kind) {
+      const key = mappingKey(kind),
+        local = globalThis.chrome?.storage?.local;
+      epoch++;
+      if (!local || !key) return false;
+      const write = pendingWrite.then(() => local.remove(key));
+      pendingWrite = write.catch(() => {});
+      await write;
+      return true;
+    }
+    const api = { pick, reset, destroy, snapshot, refresh, remember, restore, forget };
+    return api;
+  }
+  globalThis.PerpAtlasBinding = Object.freeze({ create });
+})();

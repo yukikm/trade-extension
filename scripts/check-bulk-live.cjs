@@ -1,0 +1,124 @@
+// Unmocked BULK acceptance. A fresh profile contains only the local Perp Atlas build.
+// Interactive mode lets the operator bind the actual visible native quantity input.
+// For automation supply BULK_QUANTITY_SELECTOR targeting one native input.
+const assert = require('node:assert/strict');
+const { chromium } = require('playwright');
+const { launchOptions, workerInfo, panelDriver, pauseUntil } = require('./extension-browser.cjs');
+
+const venue = 'https://app.bulk.trade/trade/SOL-USD';
+const inputSelector = process.env.BULK_QUANTITY_SELECTOR;
+const unit = process.env.BULK_QUANTITY_UNIT || 'SOL';
+
+async function main() {
+  if (!['SOL', 'USD'].includes(unit)) throw Error('BULK_QUANTITY_UNIT must be SOL or USD');
+  const options = launchOptions(true, Boolean(inputSelector) && process.env.HEADED !== '1');
+  const context = await chromium.launchPersistentContext('', options);
+  let venueField, previous;
+  try {
+    const page = await context.newPage();
+    // No page.route, worker stubs, fixture data, wallet connection or order submission.
+    const response = await page.goto(venue, { waitUntil: 'domcontentloaded', timeout: 35000 });
+    if (!response?.ok() || new URL(page.url()).origin !== new URL(venue).origin) {
+      throw Error('本番BULK画面を取得できませんでした (HTTP ' + (response?.status() ?? 'unknown') + ')。');
+    }
+    const { manifest } = await workerInfo(context);
+    const panel = await panelDriver(page);
+    const host = page.locator('aside[aria-label="Perp Atlas"]');
+    await host.waitFor({ timeout: 15000 });
+    console.log('Installed MV3', manifest.id, manifest.version, page.url().split(/[?#]/)[0]);
+    if (inputSelector) {
+      venueField = page.locator(inputSelector);
+      await venueField.waitFor({ state: 'visible' });
+      assert.equal(await venueField.count(), 1, 'BULK_QUANTITY_SELECTOR must match exactly one input');
+      assert.ok(
+        await venueField.evaluate(
+          (node) =>
+            node instanceof HTMLInputElement &&
+            ['text', 'number'].includes(node.type) &&
+            !node.disabled &&
+            !node.readOnly &&
+            !node.closest('aside[aria-label="Perp Atlas"]')
+        ),
+        'Select a visible, editable native order quantity input'
+      );
+      previous = await venueField.inputValue();
+      await panel.setUnit(unit);
+      const hasSide = await panel.read((root) => !!root.getElementById('side').value);
+      if (!hasSide) await panel.select('side', 'long');
+      await panel.click('注文数量欄を選択');
+      await venueField.click();
+      if (process.env.BULK_LIMIT_SELECTOR) {
+        const limit = page.locator(process.env.BULK_LIMIT_SELECTOR);
+        assert.equal(await limit.count(), 1, 'BULK_LIMIT_SELECTOR must match one native limit price input');
+        assert.ok(
+          await limit.evaluate(
+            (n) =>
+              n instanceof HTMLInputElement &&
+              ['number', 'text'].includes(n.type) &&
+              n.value.trim() !== '' &&
+              Number.isFinite(Number(n.value.replaceAll(',', ''))) &&
+              Number(n.value.replaceAll(',', '')) > 0
+          ),
+          'The native limit field must already contain a positive price'
+        );
+        await panel.select('source', 'field');
+        await panel.click('#pick-price');
+        await limit.click();
+      }
+    } else {
+      console.log('本番注文画面で単位を確認し、「注文数量欄を選択」から数量欄をクリックしてください。');
+      console.log('方向を選び、試算が出る正の数量を入力し、続いて数量を変えてください。注文送信は不要です。');
+    }
+    async function observation(prior) {
+      return pauseUntil(
+        async () => {
+          const state = await panel.observation();
+          if (
+            !state ||
+            !state.ready ||
+            !Number.isFinite(state.quantity) ||
+            state.quantity <= 0 ||
+            state.quantity === prior?.quantity ||
+            !Number.isFinite(state.notional) ||
+            state.notional <= 0 ||
+            !Number.isFinite(state.entryPrice) ||
+            state.entryPrice <= 0 ||
+            !Number.isFinite(state.takeProfit) ||
+            !Number.isFinite(state.stopLoss)
+          )
+            return;
+          const expected = state.unit === 'USD' ? state.quantity : state.quantity * state.entryPrice;
+          if (Math.abs(state.notional - expected) > 0.02 + Math.abs(expected) * 1e-8) return;
+          return state;
+        },
+        inputSelector ? 20000 : 120000,
+        '実際の数量・入口価格から計算した損益。入力欄・売買方向・単位・価格ソースを確認してください。'
+      );
+    }
+    if (venueField) await venueField.fill(unit === 'SOL' ? '0.5' : '100');
+    const first = await observation();
+    if (venueField) await venueField.fill(unit === 'SOL' ? '1' : '200');
+    const second = await observation(first);
+    if (venueField) {
+      assert.deepEqual([first.quantity, second.quantity], unit === 'SOL' ? [0.5, 1] : [100, 200]);
+      assert.equal(first.unit, unit);
+      assert.equal(second.unit, unit);
+    }
+    assert.notEqual(second.notional, first.notional);
+    assert.notEqual(second.takeProfit, first.takeProfit);
+    assert.notEqual(second.stopLoss, first.stopLoss);
+    for (const item of [first, second]) console.log(JSON.stringify(item));
+    console.log('PASS 本番BULKの数量変更2回を実MV3パネルの損益まで確認しました。');
+  } finally {
+    try {
+      if (venueField && previous !== undefined) await venueField.fill(previous, { timeout: 2000 });
+    } finally {
+      await context.close();
+    }
+  }
+}
+
+main().catch((err) => {
+  console.error('本番受入を完了できませんでした。', err.message);
+  process.exitCode = 1;
+});

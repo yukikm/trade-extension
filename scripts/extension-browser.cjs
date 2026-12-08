@@ -1,0 +1,147 @@
+// Shared browser setup for the two distinct acceptance paths.
+const fs = require('node:fs');
+const path = require('node:path');
+const { chromium } = require('playwright');
+const extension = path.resolve(__dirname, '../extension');
+
+function launchOptions(installed, headless = true) {
+  const configured = process.env.CHROMIUM_PATH;
+  const executablePath = configured || [chromium.executablePath(), '/usr/bin/chromium'].find(fs.existsSync);
+  if (!executablePath) throw Error('Chromiumが必要です。npx playwright install chromium で用意できます。');
+  return {
+    executablePath,
+    headless,
+    viewport: { width: 1440, height: 980 },
+    ...(installed
+      ? {
+          ignoreDefaultArgs: ['--disable-extensions'],
+          args: ['--load-extension=' + extension, '--disable-extensions-except=' + extension],
+        }
+      : {}),
+  };
+}
+
+async function pauseUntil(read, timeout = 10000, label = 'state change') {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    const result = await read();
+    if (result) return result;
+    await new Promise((resolve) => setTimeout(resolve, 120));
+  }
+  throw Error('Timed out waiting for ' + label);
+}
+
+async function workerInfo(context) {
+  const worker = await pauseUntil(
+    () =>
+      context
+        .serviceWorkers()
+        .find((item) => /^chrome-extension:\/\/[a-p]{32}\/background\.js$/.test(item.url())),
+    9000,
+    'the installed Perp Atlas MV3 service worker (check extension installation policy)'
+  );
+  const manifest = await worker.evaluate(() => {
+    const { manifest_version, name, version } = chrome.runtime.getManifest();
+    return { id: chrome.runtime.id, manifest_version, name, version };
+  });
+  if (manifest.manifest_version !== 3 || manifest.name !== 'Perp Atlas') throw Error('Unexpected extension');
+  return { worker, manifest };
+}
+
+// Inspect the rendered closed shadow root through DevTools, as a browser test.
+// Click via the real mouse; it is important that isTrusted checks run unchanged.
+async function panelDriver(page) {
+  const session = await page.context().newCDPSession(page);
+  async function read(fn, ...params) {
+    const { root } = await session.send('DOM.getDocument', { depth: 1 });
+    const { nodeId } = await session.send('DOM.querySelector', {
+      nodeId: root.nodeId,
+      selector: 'aside[aria-label="Perp Atlas"]',
+    });
+    if (!nodeId) return null;
+    const { node } = await session.send('DOM.describeNode', { nodeId, depth: 0, pierce: true });
+    const shadow = node.shadowRoots?.[0];
+    if (!shadow) return null;
+    const { object } = await session.send('DOM.resolveNode', { backendNodeId: shadow.backendNodeId });
+    try {
+      const { result, exceptionDetails } = await session.send('Runtime.callFunctionOn', {
+        objectId: object.objectId,
+        functionDeclaration: 'function(...args) { return (' + fn.toString() + ')(this, ...args); }',
+        arguments: params.map((value) => ({ value })),
+        returnByValue: true,
+      });
+      if (exceptionDetails) throw Error(result.description || exceptionDetails.text);
+      return result.value;
+    } finally {
+      await session.send('Runtime.releaseObject', { objectId: object.objectId });
+    }
+  }
+  async function click(label) {
+    const point = await pauseUntil(
+      () =>
+        read((root, label) => {
+          const node = [...root.querySelectorAll('button')].find(
+            (item) =>
+              item.textContent.trim() === label ||
+              item.getAttribute('aria-label') === label ||
+              '#' + item.id === label
+          );
+          if (!node || node.disabled || !node.checkVisibility()) return null;
+          node.scrollIntoView({ block: 'nearest' });
+          const rect = node.getBoundingClientRect();
+          const x = rect.x + rect.width / 2,
+            y = rect.y + rect.height / 2;
+          if (document.elementFromPoint(x, y) !== root.host || !node.contains(root.elementFromPoint(x, y)))
+            return null;
+          return [x, y];
+        }, label),
+      10000,
+      label
+    );
+    await page.mouse.click(...point);
+  }
+  async function select(id, value) {
+    const index = await read(
+      (root, id, value) => {
+        const field = root.getElementById(id);
+        if (!field || !field.checkVisibility()) return -1;
+        if (field.disabled) return field.value === value ? -2 : -1;
+        field.focus({ preventScroll: true });
+        return root.activeElement === field ? [...field.options].findIndex((o) => o.value === value) : -1;
+      },
+      id,
+      value
+    );
+    if (index === -2) return;
+    if (!Number.isInteger(index) || index < 0) throw Error('Cannot select ' + id + '=' + value);
+    await page.keyboard.press('Home');
+    for (let i = 0; i < index; i++) await page.keyboard.press('ArrowDown');
+    if ((await read((root, id) => root.getElementById(id).value, id)) !== value)
+      throw Error('Selection failed: ' + id);
+  }
+  function observation() {
+    return read((root) => {
+      const get = (id) => root.getElementById(id),
+        text = (id) => get(id)?.textContent.trim() || '';
+      const number = (s) =>
+        /^[-−]?(?:US)?\$?[-−]?\d/.test(s) ? Number(s.replace(/[−]/g, '-').replace(/(?:US)?\$|,/g, '')) : null;
+      const size = text('size').match(/^([\d,.]+) (SOL|USD)$/);
+      const entry = text('basis').match(/入口 ([\d,.]+)/);
+      return {
+        ready: !get('save')?.disabled,
+        quantity: size ? number(size[1]) : null,
+        unit: size?.[2],
+        side: get('side')?.value,
+        entryPrice: entry ? number(entry[1]) : null,
+        entrySource: get('source')?.value,
+        notional: number(text('n1')),
+        compareNotional: number(text('n2')),
+        takeProfit: number(text('t1')),
+        stopLoss: number(text('s1')),
+      };
+    });
+  }
+  return { read, click, select, observation, setUnit: (unit) => select('unit', unit) };
+}
+
+module.exports = { extension, launchOptions, workerInfo, panelDriver, pauseUntil };

@@ -255,6 +255,20 @@ async function main() {
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
     await page.goto(url);
+    await page.getByRole('heading', { name: 'Chrome拡張を読み込む' }).waitFor();
+    const initial = await browser.newPage();
+    try {
+      await initial.route('https://**/*', (route) => route.abort());
+      await initial.goto(new URL('/dashboard.html', url).href);
+      await initial.getByRole('link', { name: /BULK のSOL注文画面を開く/ }).waitFor();
+      assert.equal(await initial.locator('#mode').inputValue(), 'live');
+      await has(initial, '#status', '取得できません');
+      assert.equal(await initial.locator('#mode').inputValue(), 'live');
+      assert.equal(await initial.locator('#save').isDisabled(), true);
+    } finally {
+      await initial.close();
+    }
+    await page.getByRole('link', { name: '合成データのリプレイを開く' }).click();
     await demo(page);
     await live(page);
     await importReview(page);

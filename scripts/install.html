@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Perp Atlas · Chromeへの導入</title>
+    <link rel="stylesheet" href="/dashboard.css" />
+  </head>
+  <body>
+    <header class="mast">
+      <div class="mast-inner">
+        <span class="brand"><span class="brandmark" aria-hidden="true">◩</span> Perp Atlas</span>
+      </div>
+    </header>
+    <main class="setup">
+      <h1>Chrome拡張を読み込む</h1>
+      <p>Perp Atlas は取引所の注文画面に損益の試算を表示します。</p>
+      <ol>
+        <li>Chrome で <code>chrome://extensions</code> を開き、「デベロッパー モード」を有効にします。</li>
+        <li>
+          「パッケージ化されていない拡張機能を読み込む」で
+          <code>extension/</code> を選びます。ZIPを使用する場合は展開し、<code>manifest.json</code>
+          のあるフォルダーを選びます。
+        </li>
+        <li>
+          BULK の SOL-USD
+          を開き、拡張アイコンを押します。注文数量の欄を選ぶと、取引所での入力に試算が追従します。
+        </li>
+      </ol>
+      <a href="https://app.bulk.trade/trade/SOL-USD" class="primary" target="_blank" rel="noopener noreferrer"
+        >BULK のSOL注文画面を開く ↗</a
+      >
+      <p><a href="/dashboard.html?mode=demo">合成データのリプレイを開く</a></p>
+    </main>
+  </body>
+</html>
