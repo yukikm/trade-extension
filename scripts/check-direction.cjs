@@ -43,6 +43,80 @@ async function main() {
         '<div role="group" aria-label="売買方向"><button type="button" aria-pressed="true">ロング</button><button type="button" aria-pressed="false">ショート</button></div></fieldset>',
       'long'
     );
+    const closing = () => page.evaluate(() => PerpAtlasDirection.isClosing(document.querySelector('#qty')));
+    const reduce = '<div><button role="switch" aria-checked="true"></button><span>Reduce Only</span></div>';
+    await check('<form>' + input + reduce + '</form>', null);
+    assert.equal(await closing(), true);
+    await page.getByRole('switch').evaluate((el) => el.setAttribute('aria-checked', 'false'));
+    assert.equal(await closing(), false);
+    await check('<form>' + input + '</form><form>' + reduce + '</form>', null);
+    assert.equal(await closing(), false);
+    await check('<form>' + input + '<div hidden>' + reduce + '</div></form>', null);
+    assert.equal(await closing(), false);
+    const closeTab = '<button role="tab" aria-selected="true">Close</button>';
+    const purposeTabs = '<div role="tablist" aria-label="Order purpose">' +
+      '<button role="tab" aria-selected="false">Open</button>' + closeTab + '</div>';
+    async function checkPurpose(markup, expected) {
+      await check('<form>' + markup + '</form>', null);
+      assert.equal(await closing(), expected, markup);
+    }
+    await checkPurpose(input + '<div role="tablist">' + closeTab + '</div>', true);
+    await checkPurpose(input + purposeTabs.replace(' aria-label="Order purpose"', ''), true);
+    await checkPurpose(input + '<div role="tablist" aria-label="Position history">' + closeTab + '</div>', false);
+    await checkPurpose(input + '<section aria-label="History">' + purposeTabs + '</section>', false);
+    await checkPurpose(input + '<section aria-label="History">' + reduce + '</section>', false);
+    await checkPurpose(input + purposeTabs, true);
+    await checkPurpose(input + '<fieldset><legend>Order options</legend>' + reduce + '</fieldset>', true);
+    await checkPurpose(input + '<section aria-label="Order entry">' + purposeTabs + '</section>', true);
+    await checkPurpose(input + '<fieldset><legend>注文区分</legend><label><input type="radio" checked>決済</label></fieldset>', true);
+    await checkPurpose(input + purposeTabs.replace('true">Close', 'false">Close'), false);
+    await checkPurpose(input + '<div role="group" aria-label="Order purpose"><button aria-pressed="true">Open</button><span>Close</span></div>', false);
+    const linkedTab = '<div role="tablist">' + closeTab.replace('aria-selected', 'aria-controls="close-pane" aria-selected') + '</div>';
+    await checkPurpose(linkedTab + '<div role="tabpanel" id="close-pane">' + input + '</div>', true);
+    await checkPurpose(input + linkedTab + '<div role="tabpanel" id="close-pane">History</div>', false);
+    const pacificaTicket = `<div id="placeorder-section">
+      <div role="group" data-segmented-control="direction">
+        <button type="button" aria-pressed="true">Buy SOL</button>
+        <button type="button" aria-pressed="false">Sell SOL</button>
+      </div>
+      <button aria-haspopup="menu" aria-label="Order Type: Market">Market</button>
+      ${input}
+      <div><button role="switch" aria-checked="false"></button>
+        <input aria-hidden="true" type="checkbox"><span>Reduce Only</span></div>
+      <div><button role="switch" aria-checked="false" aria-label="TP/SL"></button><span>TP/SL</span></div>
+    </div>`;
+    await page.route('https://app.pacifica.fi/**', (route) => route.fulfill({ body: pacificaTicket, contentType: 'text/html' }));
+    await page.goto('https://app.pacifica.fi/trade/SOL');
+    await page.addScriptTag({ path: path.resolve(__dirname, '../extension/live-direction.js') });
+    const order = () => page.evaluate(() => PerpAtlasDirection.pacificaOrder(document.querySelector('#qty')));
+    assert.deepEqual(await order(), { status: 'bound', side: 'long', mode: 'Market' });
+    await page.setContent(pacificaTicket.replace('true">Buy', 'false">Buy').replace('false">Sell', 'true">Sell')
+      .replaceAll('Market', 'Limit'));
+    assert.deepEqual(await order(), { status: 'bound', side: 'short', mode: 'Limit' });
+    for (const html of [
+      pacificaTicket.replace('false">Sell', 'true">Sell'),
+      pacificaTicket.replace('Reduce Only', 'Other switch'),
+      pacificaTicket.replace('aria-checked="false"', 'aria-checked="mixed"'),
+      pacificaTicket.replace('aria-checked="false" aria-label="TP/SL"', 'aria-checked="true" aria-label="TP/SL"'),
+      pacificaTicket.replaceAll('Market', 'Stop Limit'),
+      pacificaTicket.replace('Order Type: Market', 'Order Type: TWAP'),
+      pacificaTicket.replace(input, '<dialog open>' + input + '</dialog>'),
+      pacificaTicket.replace('data-segmented-control="direction"', 'data-segmented-control="period"'),
+    ]) {
+      await page.setContent(html);
+      assert.equal((await order()).status, 'held', html);
+    }
+    await page.setContent(pacificaTicket.replaceAll(' SOL', ' BTC'));
+    assert.equal((await order()).status, 'lost');
+    await page.setContent(pacificaTicket + pacificaTicket.replace('id="qty"', 'id="otherQty"'));
+    assert.equal((await order()).status, 'held');
+    await page.locator('#otherQty').evaluate((node) => node.closest('#placeorder-section').hidden = true);
+    assert.deepEqual(await order(), { status: 'bound', side: 'long', mode: 'Market' });
+    await page.setContent(pacificaTicket.replace('aria-checked="false"', 'aria-checked="true"'));
+    assert.equal((await order()).status, 'closing');
+    await page.setContent(pacificaTicket);
+    await page.evaluate(() => history.pushState({}, '', '/trade/SOL-USDC'));
+    assert.equal((await order()).status, 'held');
     console.log(
       'PASS  Native and ARIA order side selection, form isolation, ambiguity, hidden controls, fallback.'
     );

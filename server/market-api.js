@@ -105,11 +105,12 @@ function originAllowed(origin) {
 
 export function createMarketServer(options = {}) {
   const { now = Date.now, fetcher = fetch } = options;
+  const demoKey = options.demoKey ?? process.env.COINGECKO_DEMO_API_KEY;
   const config = {
     now,
     fetcher,
-    proKey: process.env.COINGECKO_PRO_API_KEY,
-    demoKey: process.env.COINGECKO_DEMO_API_KEY,
+    proKey: process.env.COINGECKO_PRO_API_KEY || (demoKey ? undefined : process.env.COINGECKO_API_KEY),
+    demoKey,
     modelKey: process.env.OPENAI_API_KEY,
     commentaryEnabled: process.env.COMMENTARY_ENABLED === '1',
     ...options,

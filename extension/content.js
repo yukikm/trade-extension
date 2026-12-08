@@ -21,6 +21,14 @@
     if (node.textContent !== value) node.textContent = value;
   };
   const blank = { status: 'idle', unit: null, value: null };
+  const sizeLabels = {
+    idle: '未連携',
+    picking: '数量欄をクリック',
+    bound: '入力待ち',
+    closing: '決済専用',
+    held: '試算を保留中',
+    lost: '再選択が必要',
+  };
   let panel,
     currentUrl,
     hiddenPath,
@@ -176,7 +184,7 @@
       'details',
       { id: 'remembered', hidden: '' },
       el('summary', {}, '次回の注文欄連携'),
-      el('p', { class: 'note' }, '同じ市場で、確認できた入力欄を次回も読み取ります。')
+      el('p', { class: 'note' }, '同じ市場で、識別子・用途・単位を再確認できる欄だけ記憶できます。')
     );
     for (const [kind, name] of [
       ['size', '数量欄'],
@@ -271,6 +279,7 @@
       dead = false,
       market = null,
       expiryTimer,
+      retryTimer,
       debounceTimer;
     let fetching = false,
       request = 0,
@@ -280,13 +289,33 @@
       saving = false;
     let size = blank,
       price = blank;
+    const venueSideRequired = context.venue === 'pacifica';
+
+    function showSide(detected, resetManual = false) {
+      const side = byId('side');
+      const known = detected || context.side;
+      if (known) side.value = known;
+      else if (venueSideRequired || side.disabled || resetManual) side.value = '';
+      side.disabled = Boolean(known) || venueSideRequired;
+      let label = venueSideRequired ? '取引所の方向（確認待ち）' : '試算方向（手動）';
+      if (context.side) label = '方向（取引所URL）';
+      if (detected) label = '取引所の方向';
+      fixed(byId('side-source'), label);
+    }
 
     const memory = { size: { saved: false, busy: false }, price: { saved: false, busy: false } };
     let sourceEdited = false;
     function memoryControls(kind) {
       const state = memory[kind],
         bound = (kind === 'size' ? size : price).status === 'bound';
-      byId('remember-' + kind).disabled = !bound || state.busy;
+      const binder = kind === 'size' ? sizeBinder : priceBinder;
+      const eligible = bound && binder?.canRemember?.();
+      const button = byId('remember-' + kind);
+      button.disabled = !eligible || state.busy;
+      const unavailable = 'この欄には次回も照合できる識別情報がないため、次回は選び直してください。';
+      const note = byId('memory-' + kind);
+      if (bound && !eligible && !state.saved) fixed(note, unavailable);
+      else if (note.textContent === unavailable) fixed(note, '');
       byId('restore-' + kind).hidden = !state.saved || bound;
       byId('restore-' + kind).disabled = state.busy;
       byId('forget-' + kind).hidden = !state.saved;
@@ -322,35 +351,12 @@
         if (state.status === 'bound') byId('unit').value = state.unit;
         const detected =
           state.status === 'bound' && (state.side === 'long' || state.side === 'short') ? state.side : null;
-        const known = detected || context.side;
-        const side = byId('side');
-        if (known) side.value = known;
-        else if (
-          side.disabled ||
-          state.status === 'lost' ||
-          (previous.status === 'bound' && state.status === 'picking')
-        )
-          side.value = '';
-        side.disabled = Boolean(known);
-        fixed(
-          byId('side-source'),
-          detected ? '取引所の方向' : context.side ? '方向（取引所URL）' : '試算方向（手動）'
-        );
+        showSide(detected, state.status === 'lost' || (previous.status === 'bound' && state.status === 'picking'));
         const value =
           state.status === 'bound' && state.value != null && Number.isFinite(state.value)
             ? priceFormat.format(state.value) + ' ' + state.unit
             : null;
-        fixed(
-          byId('size'),
-          value ||
-            (state.status === 'picking'
-              ? '数量欄をクリック'
-              : state.status === 'bound'
-                ? '入力待ち'
-                : state.status === 'lost'
-                  ? '再選択が必要'
-                  : '未連携')
-        );
+        fixed(byId('size'), value || sizeLabels[state.status] || sizeLabels.idle);
         fixed(byId('bound-label'), '取引所の注文数量 · ' + (names[context.venue] || context.venue) + ' SOL');
         fixed(byId('pick-size'), state.status === 'bound' ? '注文数量欄を選び直す' : '注文数量欄を選択');
       } else {
@@ -383,7 +389,8 @@
       if (!byId('unit').value) return status('数量欄に表示されている単位を選んでください。');
       if (size.status !== 'bound' || !Number.isFinite(size.value) || size.value <= 0)
         return status(size.message || '取引所の数量欄を選び、注文数量を入力してください。');
-      if (!byId('side').value) return status('試算する方向を選んでください。');
+      if (!byId('side').value)
+        return status(venueSideRequired ? 'PacificaのSOL注文欄で売買方向を確認してください。' : '試算する方向を選んでください。');
       const source = byId('source').value;
       const draft = {
         unit: size.unit,
@@ -467,9 +474,13 @@
         Math.max(1, quote.validUntil - Date.now())
       );
     }
+    function mayRefreshMarket() {
+      return active() && editing && hasPublic && open && !document.hidden && byId('source').value === 'market';
+    }
     async function refreshMarket() {
       if (!active() || fetching || !editing || !hasPublic) return;
       const own = ++request;
+      clearTimeout(retryTimer);
       fetching = true;
       byId('refresh').disabled = true;
       fixed(byId('market-info'), '取引所の価格を取得中…');
@@ -486,14 +497,12 @@
           fixed(byId('market-info'), result?.error || '期限内の公開価格を取得できませんでした。');
         } else {
           market = result.market;
-          const kind = market.priceKind === 'last-trade' ? '最終取引価格' : '直近5分足の終値';
           fixed(
             byId('market-info'),
             priceFormat.format(market.price) +
               ' USD / SOL · ' +
-              kind +
-              ' · ' +
               market.source +
+              (Number.isFinite(market.observedAt) ? ' · 観測 ' + utc(market.observedAt) : '') +
               ' · 取得 ' +
               utc(market.fetchedAt)
           );
@@ -509,20 +518,27 @@
           fetching = false;
           byId('refresh').disabled = false;
           updateEstimate();
+          if (!market && mayRefreshMarket()) {
+            retryTimer = setTimeout(() => {
+              if (mayRefreshMarket()) refreshMarket();
+            }, 15_000);
+          }
         }
       }
     }
     function sourceChanged() {
       const source = byId('source').value;
+      clearTimeout(retryTimer);
       byId('market-ui').hidden = source !== 'market';
       byId('field-ui').hidden = source !== 'field';
       byId('manual-ui').hidden = source !== 'manual';
       if (source !== 'field') priceBinder?.reset();
-      if (source === 'market' && !market && open && hasPublic) refreshMarket();
+      if (!market && mayRefreshMarket()) refreshMarket();
       updateEstimate();
     }
     function setOpen(value) {
       open = value;
+      if (!value) clearTimeout(retryTimer);
       byId('body').hidden = !value;
       shadow.querySelector('.card').classList.toggle('compact', !value);
       byId('toggle').textContent = value ? '畳む' : '注文前分析';
@@ -619,7 +635,10 @@
     for (const id of ['manual', 'target', 'stop', 'ratio', 'fee', 'slip']) byId(id).oninput = updateEstimate;
     byId('refresh').onclick = refreshMarket;
     const visible = () => {
-      if (document.hidden || !active() || !open || !hasPublic || byId('source').value !== 'market') return;
+      if (!mayRefreshMarket()) {
+        clearTimeout(retryTimer);
+        return;
+      }
       if (!market || market.validUntil <= Date.now()) refreshMarket();
     };
     document.addEventListener('visibilitychange', visible);
@@ -633,6 +652,7 @@
         ++request;
         clearTimeout(debounceTimer);
         clearTimeout(expiryTimer);
+        clearTimeout(retryTimer);
         document.removeEventListener('visibilitychange', visible);
         sizeBinder?.destroy();
         priceBinder?.destroy();
@@ -650,9 +670,7 @@
           ? 'この市場（' + context.symbol + '）の注文連携は未対応です。'
           : 'このURLでは銘柄を特定できません。'
       );
-    byId('side').value = context.side || '';
-    byId('side').disabled = Boolean(context.side);
-    fixed(byId('side-source'), context.side ? '方向（取引所URL）' : '試算方向（手動）');
+    showSide(null);
     if (!hasPublic) {
       byId('source').value = 'field';
       byId('source').options[0].disabled = true;

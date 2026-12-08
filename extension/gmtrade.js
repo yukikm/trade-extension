@@ -6,6 +6,7 @@ const TRADE_TAG = [228, 69, 165, 46, 81, 203, 154, 29, 189, 219, 127, 211, 78, 2
 const RPC = 'https://api.mainnet-beta.solana.com';
 const ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 const PAGE = 8;
+const DISPLAY_PAGE = 100;
 
 function base58Bytes(value, limit) {
   if (typeof value !== 'string' || !value.length || value.length > limit)
@@ -438,14 +439,21 @@ export function renderGmtrade(container) {
   controls.append(field, load, more, fileLabel);
   const status = element('p');
   status.setAttribute('role', 'status');
+  const pager = element('div', undefined, 'review-tools');
+  const newer = element('button', '新しい100件'), older = element('button', '古い100件');
+  const range = element('span');
+  newer.type = older.type = 'button';
+  pager.append(newer, range, older);
+  pager.hidden = true;
   const rows = element('div'),
     note = element(
       'p',
       'PnLは取引所イベントの記録値です。費用のUSD換算にはイベント時点の各トークンの最低オラクル価格を使います。別イベントのビルダー料、請求可能額の実受領、ネットワーク手数料を含む確定純損益は未照合です。'
     );
-  container.replaceChildren(headline, help, controls, status, rows, note);
+  container.replaceChildren(headline, help, controls, status, pager, rows, note);
   let events = [],
     next = null,
+    offset = 0,
     run,
     examined = 0,
     failed = 0,
@@ -453,27 +461,45 @@ export function renderGmtrade(container) {
   function reset() {
     run?.abort();
     next = null;
+    offset = 0;
     events = [];
     examined = failed = unavailable = 0;
     rows.replaceChildren();
+    pager.hidden = true;
     more.hidden = true;
     load.disabled = false;
     status.textContent = '';
   }
+  function drawPage() {
+    const end = events.length - offset;
+    const page = events.slice(Math.max(0, end - DISPLAY_PAGE), end).reverse();
+    rows.replaceChildren(...page.map(eventDetails));
+    range.textContent = (offset + 1) + '〜' + (offset + page.length) + '件目';
+    newer.disabled = offset === 0;
+    older.disabled = end <= DISPLAY_PAGE;
+    pager.hidden = events.length <= DISPLAY_PAGE;
+    more.hidden = !next || !older.disabled;
+  }
+  newer.onclick = () => {
+    offset -= DISPLAY_PAGE;
+    drawPage();
+  };
+  older.onclick = () => {
+    offset += DISPLAY_PAGE;
+    drawPage();
+  };
   function show(extra) {
-    const data = orderAndCheck(events);
-    rows.replaceChildren(...data.toReversed().slice(0, 100).map(eventDetails));
+    drawPage();
     status.textContent =
       '照会 ' +
       examined +
       '取引 · 約定 ' +
-      data.length +
-      '件（最新100件を表示） · 失敗除外 ' +
+      events.length +
+      '件 · 失敗除外 ' +
       failed +
       ' · 取得不能 ' +
       unavailable +
       (extra ? ' · ' + extra : '');
-    more.hidden = !next;
   }
   async function fetchPage(append) {
     if (!append) reset();
@@ -499,7 +525,9 @@ export function renderGmtrade(container) {
       });
       if (!current()) return;
       next = page.next;
-      events.push(...page.events);
+      const previousCount = events.length;
+      events = orderAndCheck([...events, ...page.events]);
+      if (append && events.length > previousCount) offset = Math.floor(previousCount / DISPLAY_PAGE) * DISPLAY_PAGE;
       examined += page.examined;
       failed += page.failed;
       unavailable += page.unavailable;

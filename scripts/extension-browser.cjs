@@ -101,23 +101,24 @@ async function panelDriver(page) {
     await page.mouse.click(...point);
   }
   async function select(id, value) {
-    const index = await read(
+    // Set the native select as Playwright's selectOption does. The controls live
+    // in a closed shadow root, and keyboard navigation varies by operating system.
+    const selected = await read(
       (root, id, value) => {
         const field = root.getElementById(id);
-        if (!field || !field.checkVisibility()) return -1;
-        if (field.disabled) return field.value === value ? -2 : -1;
-        field.focus({ preventScroll: true });
-        return root.activeElement === field ? [...field.options].findIndex((o) => o.value === value) : -1;
+        if (!field?.checkVisibility() || ![...field.options].some((o) => o.value === value && !o.disabled))
+          return false;
+        if (field.value === value) return true;
+        if (field.disabled) return false;
+        field.value = value;
+        field.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+        field.dispatchEvent(new Event('change', { bubbles: true }));
+        return field.value === value;
       },
       id,
       value
     );
-    if (index === -2) return;
-    if (!Number.isInteger(index) || index < 0) throw Error('Cannot select ' + id + '=' + value);
-    await page.keyboard.press('Home');
-    for (let i = 0; i < index; i++) await page.keyboard.press('ArrowDown');
-    if ((await read((root, id) => root.getElementById(id).value, id)) !== value)
-      throw Error('Selection failed: ' + id);
+    if (!selected) throw Error('Cannot select ' + id + '=' + value);
   }
   function observation() {
     return read((root) => {
@@ -138,6 +139,8 @@ async function panelDriver(page) {
         compareNotional: number(text('n2')),
         takeProfit: number(text('t1')),
         stopLoss: number(text('s1')),
+        compareTakeProfit: number(text('t2')),
+        compareStopLoss: number(text('s2')),
       };
     });
   }

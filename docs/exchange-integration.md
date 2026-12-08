@@ -54,7 +54,7 @@ BULK の銘柄は取引画面への公開リンク、Pacifica と Jupiter のパ
 
 **検証結果**　2026年12月8日、5社のURLをオフラインの模擬ページに割り当て、Chromium 上でボタンをクリックした。全社で期待する取引所と上表のパラメーターを確認した。Jupiter は同じタブ内で swap → perps → swap と遷移したときも表示が切り替わった。元のフォームのボタンで送信イベントが1回だけ発生し、起動メッセージに取引所ページのクエリが含まれないことを確認した。Chrome ランタイムのメッセージ配送には模擬実装を使い、拡張本体の content script と service worker のハンドラーを通した。
 
-ランチャーのブラウザ回帰確認は Playwright が使える環境で `node scripts/check-launcher.cjs` を実行する。システムの Chromium を使う際は `CHROMIUM_PATH=/usr/bin/chromium` を指定する。開発用拡張のインストールが許可された Chromium では、同じスクリプトに `--installed` を付けて実際の MV3 メッセージ配送も試せる。この作業環境では管理ポリシーが拡張インストールを制限し、取引所ページへの直接接続も拒否された。本番5社の選択足・数量の自動読取および確定操作の休止は未検証で、当版では無効。足と数量は分析画面で指定する。
+ランチャーのブラウザ回帰確認は Playwright が使える環境で `node scripts/check-launcher.cjs` を実行する。システムの Chromium を使う際は `CHROMIUM_PATH=/usr/bin/chromium` を指定する。開発用拡張のインストールが許可された Chromium では、同じスクリプトに `--installed` を付けて実際の MV3 メッセージ配送も試せる。v0.1.0 の確認では管理ポリシーにより実インストールを検証できなかった。この版では足と数量は分析画面で指定する。
 
 ## v0.2.0 の注文欄連携
 
@@ -62,4 +62,19 @@ BULK の `/trade/SOL-USD` および Pacifica の `/trade/SOL` で、URLから特
 
 BULK の公開ticker・先物足と Orca の現物足は拡張の service worker が照会する。数量変更のたびに口座や注文内容を外部へ送る処理はない。保存した計画には指値欄・手入力・公開価格の区別と試算時刻が残る。[BULK公式クライアントのticker定義](https://github.com/Bulk-trade/bulk-client/blob/6f4ae725c0d6a8db89381460d626b9a0596ea169/crates/api-rust/src/api/bulk_http.rs#L263)
 
-`npm run test:bulk-live` は本番 URL とインストールした拡張を使う受入試験で、ページ・市場API・メッセージ配送の応答を差し替えない。開発環境では本番ページへのトンネル接続に失敗し、実インストールにも管理制限がある。当該環境での本番受入は未合格のまま。別途 `npm run test:launcher` はブラウザ上で注文欄・content script・worker 間の動作を固定入力で確認する。
+`npm run test:bulk-live` は本番 URL とインストールした拡張を使う受入試験で、ページ・市場API・メッセージ配送の応答を差し替えない。12月9日、拡張を入れた新規ChromiumプロファイルでBULK本番の SOL-USD 画面を確認した。USDの数量欄をSOLとして選ぶと連携が拒否され、USDを選ぶと100・200 USDの試算元本がそれぞれ取引所の注文価値と一致した。取引所側で単位をSOLに切り替えた場合も、0.5・1 SOLの数量変更に試算が追従した。「削減のみ」をオンにすると試算と保存が保留され、オフに戻すと再開した。保存した計画を開き直し、今回・比較サイズの利確・損切4金額が保存時の表示と一致した。ウォレットは未接続で、発注・署名は行っていない。別途 `npm run test:launcher` はブラウザ上で注文欄・content script・worker 間の動作を固定入力で確認する。
+
+## v0.3.0 のPacifica本番確認
+
+2026年12月9日、ウォレット未接続のChromiumで英語表示のSOL先物を確認した。`/trade/SOL` の初期表示には一時的にBTCが現れる。拡張は同じ注文フォーム内の `Buy SOL`・`Sell SOL` とその選択状態、Market・Limitの区分、選択した欄の単位を照合する。[Pacifica SOL先物](https://app.pacifica.fi/trade/SOL)
+
+| 本番画面での操作 | 拡張の結果 |
+| --- | --- |
+| USDのAmount欄をSOLとして指定 | 連携を拒否。正しい欄を選び直せる |
+| Marketで0.5 SOLを買い方向に入力し、売り方向に切り替えて1 SOLに変更 | 売買方向と元本が追従。両サイズの費用控除後の利確・損切金額を表示 |
+| Reduce OnlyまたはTP/SLをオンにする | 以前の試算が消え、計画保存を保留。通常注文に戻し、正の数量を入力すると試算が復帰 |
+| Limitの指値に60 USD、売りの元本に60・120 USDを入力 | 元本120 USDの利確は+2.27 USD、損切は−1.33 USD。比較60 USDは+1.13 USDと−0.67 USD。計画を開き直して4金額が一致 |
+
+市場価格には、SOL先物を指定した公開約定のUSD価格と取引所の約定時刻を使う。最新時刻に異なる約定価格があり順序を決められない場合や、約定から60秒を過ぎた場合は直近確定5分足の終値を使い、出典を表示する。[Pacifica公開約定API](https://docs.pacifica.fi/api-documentation/api/rest-api/markets/get-recent-trades)
+
+再実行は `npm run test:pacifica-live`。市場価格の試算が保留された回は、拡張が受け取った公開APIの応答で、直近1分の約定価格を一意に決められず、直前の確定足もないことを照合する。指値に切り替えた後は、同じ本番フォームで両サイズの試算と保存を確認できる。本番受入はデスクトップの未接続フォームでの試算・保存まで。接続済み口座での約定照合は未検証。

@@ -19,8 +19,27 @@
     );
   }
 
+  // Labels and unit selectors can contain hidden copies for other layouts.
+  function displayedText(element) {
+    if (!element || !visible(element) || element.closest('[role="menu"],[role="listbox"]')) return '';
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
+      acceptNode(node) {
+        if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
+        if (
+          node.matches('svg,img,input,textarea,select,script,style,[role="menu"],[role="listbox"]') ||
+          !visible(node)
+        )
+          return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_SKIP;
+      },
+    });
+    const parts = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) parts.push(node.textContent);
+    return parts.join(' ').trim();
+  }
+
   // Read attributes and local labels, never the contents of other form controls.
-  function fieldWords(input) {
+  function fieldWords(input, displayedOnly = false) {
     const labelledBy = (input.getAttribute('aria-labelledby') || '').split(/\s+/).slice(0, 4);
     const nearby = [];
     let node = input;
@@ -29,18 +48,22 @@
       for (const sibling of node.parentElement.children) {
         if (sibling === node || !sibling.matches('span,label,div,b,strong,small')) continue;
         const text = badgeText(sibling, 48);
-        if (text && visible(sibling)) nearby.push(text);
+        if (text && visible(sibling)) nearby.push(displayedOnly ? displayedText(sibling) : text);
       }
     }
-    return [
+    const attributes = displayedOnly ? [] : [
       input.name,
       input.id,
       input.placeholder,
       input.title,
       input.getAttribute('aria-label'),
+    ];
+    const labelText = (el) => displayedOnly ? displayedText(el) : el?.textContent;
+    return [
+      ...attributes,
       ...nearby,
-      ...Array.from(input.labels || [], (label) => label.textContent),
-      ...labelledBy.map((id) => input.ownerDocument.getElementById(id)?.textContent || ''),
+      ...Array.from(input.labels || [], labelText),
+      ...labelledBy.map((id) => labelText(input.ownerDocument.getElementById(id))),
     ]
       .join(' ')
       .slice(0, 1200)
@@ -71,19 +94,44 @@
   }
 
   function denomination(input) {
+    if (location.hostname === 'app.pacifica.fi') {
+      // Amount has an adjacent unit. The limit price wraps USD one level
+      // deeper beside the Mid shortcut. Never use a neighbouring field's unit.
+      const badges = Array.from(input.parentElement.querySelectorAll(
+        ':scope > div > span:only-child, :scope > div > div > span:last-child'
+      )).filter(visible);
+      if (badges.length !== 1 || badges[0].childElementCount) return '';
+      return badgeText(badges[0]);
+    }
     // A nearby standalone unit badge often changes while React retains the input.
     // Check only immediate siblings of the input/wrapper to avoid a page-wide guess.
+    const bulk = location.hostname === 'app.bulk.trade';
+    const unitToken = /^(SOL|USD|USDC|USDT|BTC|ETH|%)$/;
+    const seen = new Set();
     let node = input;
     for (let level = 0; level < 2 && node.parentElement; level++, node = node.parentElement) {
-      const seen = new Set();
+      if (bulk && node.parentElement.querySelectorAll('input').length > 1) break;
       for (const sibling of node.parentElement.children) {
-        if (sibling === node || sibling.matches('input,textarea,select,script,style')) continue;
-        const token = badgeText(sibling);
-        if (/^(SOL|USD|USDC|USDT|BTC|ETH|%)$/.test(token) && visible(sibling)) seen.add(token);
+        if (sibling === node || sibling.matches('input,textarea,select,script,style') || !visible(sibling)) continue;
+        // BULK wraps the visible denomination and caret in a Headless UI menu button.
+        // Read only that trigger, never the menu of alternative units or other controls.
+        const triggers = sibling.matches('[aria-haspopup="menu"]')
+          ? [sibling]
+          : Array.from(sibling.querySelectorAll(':scope > div > [aria-haspopup="menu"]')).filter(visible);
+        if (triggers.length) {
+          for (const trigger of triggers) {
+            const token = displayedText(trigger).toUpperCase();
+            if (unitToken.test(token)) seen.add(token);
+            else if (bulk) return null; // An unreadable unit selector cannot be overridden by a label.
+          }
+        } else if (badgeText(sibling)) {
+          const token = displayedText(sibling).toUpperCase();
+          if (unitToken.test(token)) seen.add(token);
+        }
       }
-      if (seen.size) return [...seen].sort().join('/');
+      if (!bulk && seen.size) break;
     }
-    return '';
+    return [...seen].sort().join('/');
   }
 
   function check(input, unit) {
@@ -96,6 +144,14 @@
     )
       return '表示中の編集可能な数値入力欄を選んでください。';
     if (!['', 'off', 'on'].includes(input.autocomplete)) return '取引注文の数値欄を選んでください。';
+    if (location.hostname === 'app.pacifica.fi') {
+      const ticket = input.closest('#placeorder-section');
+      const expectedField = unit === 'PRICE' ? 'Price' : 'Amount';
+      if (!ticket || ticket.closest('dialog,[role="dialog"]') !== input.closest('dialog,[role="dialog"]') ||
+          input.placeholder !== expectedField)
+        return 'Pacificaの注文フォーム内の' + expectedField + '欄を選んでください。';
+      if (!denomination(input)) return 'Pacificaの入力欄に表示された単位を確認できません。';
+    }
     const words = fieldWords(input);
     const forbidden =
       /password|passphrase|mnemonic|seed phrase|private key|secret|\b(pin|otp|code|cvv|cvc|card|phone|email|wallet|address|search|leverage|margin|collateral|deposit|withdraw|balance|percent|percentage|take profit|stop loss|trigger)\b|パスワード|認証|アドレス|証拠金|担保|レバレッジ|入金|出金|残高|割合|利確|損切/;
@@ -112,7 +168,9 @@
       isPrice ||
       isAmount;
     if (!numericControl) return '数値欄を特定できません。注文画面の数量または価格欄を選び直してください。';
-    const labelUnits = words.match(/\b(sol|usd|usdc|usdt|btc|eth)\b/g) || [];
+    const bulkSize = location.hostname === 'app.bulk.trade' && unit !== 'PRICE';
+    const unitWords = bulkSize ? fieldWords(input, true) : words;
+    const labelUnits = unitWords.match(/\b(sol|usd|usdc|usdt|btc|eth)\b/g) || [];
     if (unit !== 'PRICE' && labelUnits.some((word) => word.toUpperCase() !== unit)) {
       return '入力欄に記載された単位を確認してください。';
     }
@@ -127,6 +185,8 @@
     const expected = unit === 'PRICE' ? 'USD' : unit;
     if (badge && badge !== expected)
       return '表示単位 ' + badge + ' と選択した単位 ' + expected + ' が一致しません。';
+    if (bulkSize && (badge === null || (!badge && !labelUnits.length)))
+      return 'BULKの注文数量欄に表示されている単位を確認できません。';
     return '';
   }
 
@@ -300,7 +360,14 @@
       target = input;
       unit = selectedUnit;
       originalScope = pageKey();
-      previous = { parent: input.parentElement, id: input.id, name: input.name, signature: signature(input) };
+      previous = {
+        parent: input.parentElement,
+        form: input.form || input.closest('[role="form"]'),
+        dialog: input.closest('dialog,[role="dialog"]'),
+        id: input.id,
+        name: input.name,
+        signature: signature(input),
+      };
       owners.set(input, api);
       target.addEventListener('input', sync);
       target.addEventListener('change', sync);
@@ -337,6 +404,8 @@
             : [];
         if (
           candidates.length === 1 &&
+          (candidates[0].form || candidates[0].closest('[role="form"]')) === previous.form &&
+          candidates[0].closest('dialog,[role="dialog"]') === previous.dialog &&
           !check(candidates[0], unit) &&
           signature(candidates[0]) === previous.signature
         ) {
@@ -344,11 +413,32 @@
         } else lost('選択した注文欄が置き換わりました。注文欄を選び直してください。');
         return;
       }
-      if (check(target, unit) || signature(target) !== previous.signature)
+      if (
+        target.parentElement !== previous.parent ||
+        (target.form || target.closest('[role="form"]')) !== previous.form ||
+        target.closest('dialog,[role="dialog"]') !== previous.dialog ||
+        check(target, unit) ||
+        signature(target) !== previous.signature
+      )
         return lost('欄の表示・用途・単位が変わりました。注文欄を選び直してください。');
       if (picking) return;
+      const pacifica = location.hostname === 'app.pacifica.fi';
+      const order = pacifica ? globalThis.PerpAtlasDirection?.pacificaOrder?.(target) : null;
+      if (order?.status === 'lost') return lost(order.message);
+      if (pacifica && order?.status !== 'bound') {
+        publish(order?.status || 'held', unit, null, order?.message || 'Pacificaの注文の状態を確認できません。');
+        return;
+      }
+      if (pacifica && unit === 'PRICE' && order.mode !== 'Limit') {
+        publish('held', unit, null, 'PacificaのLimit注文で指値価格を選んでください。');
+        return;
+      }
+      if (!pacifica && unit !== 'PRICE' && globalThis.PerpAtlasDirection?.isClosing?.(target)) {
+        publish('closing', unit, null, '決済専用の注文では、新規建玉の損益試算と計画の保存を休止します。');
+        return;
+      }
       const value = amount(target);
-      const direction = unit === 'PRICE' ? null : globalThis.PerpAtlasDirection?.read(target);
+      const direction = unit === 'PRICE' ? null : order?.side ?? globalThis.PerpAtlasDirection?.read(target);
       const side = direction === 'long' || direction === 'short' ? direction : null;
       publish(
         'bound',
@@ -394,9 +484,13 @@
         const input = event.composedPath()[0];
         if (!(input instanceof HTMLInputElement) || ignoreTarget(event.target) || event.target === mark)
           return;
-        const problem =
+        let problem =
           check(input, selectedUnit) ||
           (owners.has(input) && owners.get(input) !== api ? 'この欄は別の値に連動しています。' : '');
+        if (!problem && location.hostname === 'app.pacifica.fi') {
+          const order = globalThis.PerpAtlasDirection?.pacificaOrder?.(input);
+          if (order?.status === 'lost') problem = order.message;
+        }
         if (problem) {
           instruction.textContent = problem;
           return;
@@ -516,7 +610,8 @@
       await write;
       return true;
     }
-    const api = { pick, reset, destroy, snapshot, refresh, remember, restore, forget };
+    const canRemember = () => Boolean(target && state.status === 'bound' && mappingEvidence(target, unit));
+    const api = { pick, reset, destroy, snapshot, refresh, canRemember, remember, restore, forget };
     return api;
   }
   globalThis.PerpAtlasBinding = Object.freeze({ create });

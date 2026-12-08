@@ -10,7 +10,7 @@ node server/market-api.js
 
 ### 認証
 
-`COINGECKO_PRO_API_KEY` があれば Pro のホストと認証ヘッダーを使う。Demo のキーは `COINGECKO_DEMO_API_KEY` で指定する。両方省略すると公開ホストへ匿名で照会する。契約プランによってニュースや履歴の参照可能範囲が異なる。キーはサーバーのプロセスに渡す。環境変数ファイルを使う場合は `node --env-file=.env server/market-api.js` で起動できる。
+`COINGECKO_PRO_API_KEY` があれば Pro のホストと認証ヘッダーを使う。Demo のキーは `COINGECKO_DEMO_API_KEY` で指定する。どちらも未指定の場合は `COINGECKO_API_KEY` を Pro キーとして使う。全て省略すると公開ホストへ匿名で照会する。契約プランによってニュースや履歴の参照可能範囲が異なる。キーはサーバーのプロセスに渡す。環境変数ファイルを使う場合は `node --env-file=.env server/market-api.js` で起動できる。
 
 ### REST
 

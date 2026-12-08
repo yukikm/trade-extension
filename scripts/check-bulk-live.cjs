@@ -7,13 +7,58 @@ const { launchOptions, workerInfo, panelDriver, pauseUntil } = require('./extens
 
 const venue = 'https://app.bulk.trade/trade/SOL-USD';
 const inputSelector = process.env.BULK_QUANTITY_SELECTOR;
-const unit = process.env.BULK_QUANTITY_UNIT || 'SOL';
+const requestedUnit = process.env.BULK_QUANTITY_UNIT;
+
+async function verifyNativeOrderValue(page, state) {
+  const nativeValue = page.getByRole('heading', { name: /^(注文価値|Order Value)$/i });
+  await pauseUntil(async () => {
+    const value = await nativeValue.evaluate((heading) => heading.nextElementSibling.textContent);
+    return Number(value.replace(/[$,\s]/g, '')) === state.notional;
+  }, 10000, 'BULK order value matching the extension');
+}
+
+async function verifyReduceOnly(page, panel) {
+  const label = page.locator('label').filter({ hasText: /^(削減のみ|Reduce[ -]Only)$/i });
+  const checkbox = label.locator('input[type=checkbox]');
+  assert.equal(await checkbox.isChecked(), false);
+  await label.click();
+  assert.equal(await checkbox.isChecked(), true);
+  await pauseUntil(
+    () => panel.read((root) =>
+      root.getElementById('status').textContent.includes('決済専用') &&
+      root.getElementById('save').disabled &&
+      root.getElementById('t1').textContent === '—'
+    ),
+    5000,
+    'holding the reduce-only estimate'
+  );
+  await label.click();
+  assert.equal(await checkbox.isChecked(), false);
+}
+
+async function verifySavedPlan(context, panel, state) {
+  await panel.click('#save');
+  await pauseUntil(() => panel.read((root) => root.getElementById('status').textContent.includes('保存しました')));
+  const [plans] = await Promise.all([context.waitForEvent('page'), panel.click('#saved-plans')]);
+  await plans.waitForURL('chrome-extension://**/dashboard.html*');
+  const saved = plans.locator('.plan-item table tbody tr');
+  await saved.first().waitFor();
+  const amounts = await saved.evaluateAll((rows) =>
+    rows.map((row) => Array.from(row.cells).slice(1).map((cell) =>
+      Number(cell.textContent.replace(/[$,\s]/g, '').replace('−', '-'))
+    ))
+  );
+  assert.deepEqual(amounts, [
+    [state.takeProfit, state.compareTakeProfit],
+    [state.stopLoss, state.compareStopLoss],
+  ]);
+}
 
 async function main() {
-  if (!['SOL', 'USD'].includes(unit)) throw Error('BULK_QUANTITY_UNIT must be SOL or USD');
+  if (requestedUnit && !['SOL', 'USD'].includes(requestedUnit)) throw Error('BULK_QUANTITY_UNIT must be SOL or USD');
   const options = launchOptions(true, Boolean(inputSelector) && process.env.HEADED !== '1');
   const context = await chromium.launchPersistentContext('', options);
-  let venueField, previous;
+  let venueField, previous, unit;
   try {
     const page = await context.newPage();
     // No page.route, worker stubs, fixture data, wallet connection or order submission.
@@ -27,6 +72,14 @@ async function main() {
     await host.waitFor({ timeout: 15000 });
     console.log('Installed MV3', manifest.id, manifest.version, page.url().split(/[?#]/)[0]);
     if (inputSelector) {
+      const welcome = page.getByRole('dialog').filter({ hasText: /ログイン|log in|sign in/i }).first();
+      await welcome.waitFor({ timeout: 4000 }).catch((error) => {
+        if (error.name !== 'TimeoutError') throw error;
+      });
+      if (await welcome.isVisible()) {
+        await page.keyboard.press('Escape');
+        await welcome.waitFor({ state: 'hidden' });
+      }
       venueField = page.locator(inputSelector);
       await venueField.waitFor({ state: 'visible' });
       assert.equal(await venueField.count(), 1, 'BULK_QUANTITY_SELECTOR must match exactly one input');
@@ -42,6 +95,17 @@ async function main() {
         'Select a visible, editable native order quantity input'
       );
       previous = await venueField.inputValue();
+      unit = await venueField.evaluate((field) =>
+        field.parentElement.parentElement.querySelector('[aria-haspopup="menu"]')?.innerText.trim()
+      );
+      assert.ok(['SOL', 'USD'].includes(unit), 'Cannot verify the native quantity unit');
+      if (requestedUnit) assert.equal(unit, requestedUnit, 'Native BULK order field has a different unit');
+      await panel.setUnit(unit === 'USD' ? 'SOL' : 'USD');
+      await panel.click('#pick-size');
+      await venueField.click();
+      assert.equal(await panel.read((root) => root.getElementById('size').textContent), '数量欄をクリック');
+      assert.equal((await panel.observation()).ready, false);
+      await page.keyboard.press('Escape');
       await panel.setUnit(unit);
       const hasSide = await panel.read((root) => !!root.getElementById('side').value);
       if (!hasSide) await panel.select('side', 'long');
@@ -97,12 +161,19 @@ async function main() {
     }
     if (venueField) await venueField.fill(unit === 'SOL' ? '0.5' : '100');
     const first = await observation();
+    if (venueField && unit === 'USD') await verifyNativeOrderValue(page, first);
     if (venueField) await venueField.fill(unit === 'SOL' ? '1' : '200');
     const second = await observation(first);
+    if (venueField && unit === 'USD') await verifyNativeOrderValue(page, second);
     if (venueField) {
       assert.deepEqual([first.quantity, second.quantity], unit === 'SOL' ? [0.5, 1] : [100, 200]);
       assert.equal(first.unit, unit);
       assert.equal(second.unit, unit);
+      await verifyReduceOnly(page, panel);
+      const resumed = await observation();
+      assert.equal(resumed.quantity, second.quantity);
+      await verifySavedPlan(context, panel, resumed);
+      console.log('PASS 本番の単位不一致と決済専用で試算を保留し、通常注文の2サイズの損益を保存・再表示しました。');
     }
     assert.notEqual(second.notional, first.notional);
     assert.notEqual(second.takeProfit, first.takeProfit);

@@ -1,3 +1,5 @@
+import { priceIndex } from './analysis.js';
+
 const STEP = 5 * 60_000;
 const SVG = 'http://www.w3.org/2000/svg';
 const charts = new WeakMap();
@@ -137,7 +139,6 @@ function makeChart(container) {
     index: 0,
     start: null,
     perp: [],
-    spot: [],
     width: Math.max(240, container.clientWidth || 640),
     intervalButtons: [],
   };
@@ -189,7 +190,7 @@ function makeChart(container) {
 }
 
 function draw(chart) {
-  const { surface, perp, spot, slots, width } = chart;
+  const { surface, perp, slots, width } = chart;
   const isEmpty = !perp.length;
   chart.empty.hidden = !isEmpty;
   surface.style.display = isEmpty ? 'none' : '';
@@ -199,8 +200,14 @@ function draw(chart) {
   const start = chart.start;
   const end = start + slots * STEP;
   const series = perp.slice(lowerBound(perp, start), lowerBound(perp, end));
-  const spotSeries = spot.slice(lowerBound(spot, start), lowerBound(spot, end));
   const selected = chosen(chart);
+  // Earlier candles use the versions known by the selected close. For candles
+  // to its right, show what would have been visible at their own close.
+  const spotSeries = [];
+  for (let time = start; time < end; time += STEP) {
+    const bar = chart.spotIndex.get(time, Math.max(time, selected.time) + STEP);
+    if (bar) spotSeries.push(bar);
+  }
   const left = 4,
     right = width - 58,
     top = 12,
@@ -340,7 +347,7 @@ export function renderChart(container, { perp = [], spot = [], selectedTime, onS
   }
   if (spot !== chart.spotInput) {
     chart.spotInput = spot;
-    chart.spot = bars(spot);
+    chart.spotIndex = priceIndex(spot, Infinity);
   }
   chart.onSelect = onSelect;
   if (chart.perp.length) {

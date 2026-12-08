@@ -52,15 +52,16 @@ async function request(fetcher, url, init = {}) {
   }
 }
 
-async function collectPages(readPage, decode, maxRows = MAX_ROWS) {
+async function collectPages(readPage, decode, keepRow) {
   const rows = [],
     seen = new Set();
   let cursor = null;
   for (let page = 0; page < 300; page++) {
     const { data, next } = decode(await readPage(cursor));
     if (!Array.isArray(data)) fail('履歴ページの明細が欠けています。');
-    if (rows.length + data.length > maxRows) fail('履歴が取込上限を超えています。');
-    rows.push(...data);
+    const selected = keepRow ? data.filter(keepRow) : data;
+    if (rows.length + selected.length > MAX_ROWS) fail('履歴が取込上限を超えています。');
+    rows.push(...selected);
     if (next == null) return rows;
     if (!data.length || typeof next !== 'string' || !next || seen.has(next))
       fail('履歴のページ送りを完了できません。');
@@ -113,6 +114,17 @@ function instrument(row) {
 function pacificaPage(body) {
   if (body?.success !== true) fail('Pacificaが履歴取得に失敗しました。');
   return { data: body.data, next: nextCursor(body.has_more, body.next_cursor) };
+}
+
+function pacificaInstrumentTypes(body) {
+  if (body?.success !== true || !Array.isArray(body.data)) fail('Pacificaの市場種別を取得できません。');
+  const types = new Map();
+  for (const row of body.data) {
+    const symbol = instrument(row);
+    if (types.has(symbol)) fail('Pacificaの市場種別を一意に確認できません。');
+    types.set(symbol, row.instrument_type);
+  }
+  return types;
 }
 
 function positions(envelope) {
@@ -196,12 +208,21 @@ export async function loadPacificaHistory(input, { fetcher = globalThis.fetch } 
     if (cursor) url.searchParams.set('cursor', cursor);
     return request(fetcher, url);
   };
-  const before = positions(await get('positions'));
-  const [fills, funding] = await Promise.all(
-    ['trades/history', 'funding/history'].map((path) =>
-      collectPages((cursor) => get(path, cursor, true), pacificaPage)
-    )
-  );
+  const [before, types] = await Promise.all([
+    get('positions').then(positions),
+    request(fetcher, new URL('info', PACIFICA)).then(pacificaInstrumentTypes),
+  ]);
+  const isPerpetual = (row) => {
+    const symbol = instrument(row);
+    const type = types.get(symbol);
+    if (type === 'spot') return false;
+    if (type !== 'perpetual') fail(symbol + ' の市場種別を確認できません。');
+    return true;
+  };
+  const [fills, funding] = await Promise.all([
+    collectPages((cursor) => get('trades/history', cursor, true), pacificaPage, isPerpetual),
+    collectPages((cursor) => get('funding/history', cursor, true), pacificaPage),
+  ]);
   const after = positions(await get('positions'));
   for (const symbol of new Set([...before.keys(), ...after.keys()])) {
     const a = before.get(symbol),
@@ -416,7 +437,11 @@ export function renderAccount(container, { venue, onHistory }) {
         status.textContent = '取得しました。';
       } else if (venue === 'jupiter') {
         const rows = await loadJupiterTrades(input.value);
-        output.append(el('p', 'Jupiter 約定履歴 ' + rows.length + '件（APIの件数と照合済み）'));
+        const fills = rows.filter((r) => r.kind === 'fill').length;
+        const collateralMoves = rows.filter((r) => r.kind === 'collateral').length;
+        const other = rows.length - fills - collateralMoves;
+        const otherCount = other ? `・変動額未確認 ${other}件` : '';
+        output.append(el('p', `Jupiter 約定 ${fills}件・担保移動 ${collateralMoves}件${otherCount}（全${rows.length}件をAPIと照合済み）`));
         rowsByHundred(output, rows, (row) => nativeDetails(row.title, row.lines));
         status.textContent = '取得しました。';
       } else if (venue === 'phoenix') {
@@ -500,27 +525,41 @@ export async function loadJupiterTrades(input, { fetcher = globalThis.fetch, now
         !t.mint
       )
         fail('Jupiterの口座・約定を確認できません。');
-      const key = JSON.stringify([t.txHash, t.positionPubkey, t.action, t.size, t.price]);
+      const key = JSON.stringify([t.txHash, t.positionPubkey, t.action, t.size, t.price, t.collateralUsdDelta]);
       if (ids.has(key)) fail('Jupiterの約定記録が重複しています。');
       ids.add(key);
       const time = timestamp(t.createdTime * 1000);
-      const pnl = t.pnl == null ? '未計上' : '$' + decimal(t.pnl, '取引損益');
+      const size = decimal(t.size, '取引サイズ');
+      let kind = 'fill';
+      let action = t.action === 'Increase' ? '増加' : '減少';
+      let detail;
+      if (units(size) === 0n) {
+        const delta = t.collateralUsdDelta == null ? null : decimal(t.collateralUsdDelta, '担保変動額');
+        if (delta != null && units(delta) !== 0n) {
+          kind = 'collateral';
+          action = delta.startsWith('-') ? '担保追加' : '担保引出';
+          detail = action + ' $' + delta.replace(/^-/, '');
+        } else {
+          kind = 'unclassified';
+          action = 'サイズ変動なし';
+          detail = '担保の変動額を確認できません。';
+        }
+      } else {
+        const pnl = t.pnl == null ? '未計上' : '$' + decimal(t.pnl, '取引損益');
+        detail = `サイズ $${size}　約定価格 $${decimal(t.price, '価格', true)}　取引所計上の損益 ${pnl}`;
+      }
       rows.push({
+        kind,
         time,
         title:
           (MINTS[t.mint] ?? t.mint) +
           ' ' +
           (t.side === 'long' ? 'ロング' : 'ショート') +
-          (t.action === 'Increase' ? '増加' : '減少') +
+          action +
           ' ｜ ' +
           iso(time),
         lines: [
-          'サイズ $' +
-            decimal(t.size, '取引サイズ') +
-            '　約定価格 $' +
-            decimal(t.price, '価格', true) +
-            '　取引所計上の損益 ' +
-            pnl,
+          detail,
           '手数料 $' +
             decimal(t.fee, '手数料') +
             '　借入料 $' +

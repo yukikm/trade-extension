@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { decodeGmtradeTransaction, gmtradePage, importGmtrade } from '../extension/gmtrade.js';
+import { decodeGmtradeTransaction, gmtradePage, importGmtrade, renderGmtrade } from '../extension/gmtrade.js';
 
 const program = 'Gmso1uvJnLbawvw7yezdfCDcPydwW2s2iqG3w6MDucLo',
   pda = '8a4wJ2bMiH6XWDZ7biTnejkss8VG7GMwd9Mg6F5fDfHF';
@@ -144,4 +144,53 @@ test('GMTrade RPC sends only finalized read methods, filters by requested positi
   assert.equal(page.next, null);
   assert.equal((await gmtradePage(program, { fetcher, before: '1'.repeat(64) })).events.length, 0);
   await assert.rejects(gmtradePage('invalid', { fetcher }), /建玉アドレス/);
+});
+
+test('GMTrade shows events beyond the first hundred for both saved files and older RPC pages', async (t) => {
+  function element(tag) {
+    return {
+      tag, children: [], style: {}, isConnected: true,
+      append(...items) { this.children.push(...items); },
+      replaceChildren(...items) { this.children = items; },
+      setAttribute() {},
+    };
+  }
+  globalThis.document = { createElement: element };
+  t.after(() => { delete globalThis.document; });
+  const transactions = Array.from({ length: 104 }, (_, i) => tx({ id: i + 2, slot: 500 + i })).reverse();
+  const signatures = transactions.map((r) => r.transaction.signatures[0]);
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    const { method, params } = JSON.parse(init.body);
+    if (method === 'getTransaction') return Response.json({ result: transactions[signatures.indexOf(params[0])] });
+    const start = params[1].before ? signatures.indexOf(params[1].before) + 1 : 0;
+    return Response.json({ result: signatures.slice(start, start + params[1].limit).map((signature) => ({ signature, err: null })) });
+  });
+  const container = element('div');
+  renderGmtrade(container);
+  const [, , controls, status, pager, rows] = container.children;
+  const [field, load, more, fileLabel] = controls.children;
+  const [newer, range, older] = pager.children;
+  const file = fileLabel.children[0];
+  const visibleSignatures = () => rows.children.map((row) => row.children.at(-1).href.split('/').at(-1));
+  file.files = [new File([JSON.stringify(transactions)], 'history.json')];
+  await file.onchange();
+  assert.equal(pager.hidden, false);
+  assert.deepEqual(visibleSignatures(), signatures.slice(0, 100));
+  older.onclick();
+  assert.deepEqual(visibleSignatures(), signatures.slice(100));
+  assert.equal(range.textContent, '101〜104件目');
+  assert.equal(more.hidden, true);
+  newer.onclick();
+  assert.deepEqual(visibleSignatures(), signatures.slice(0, 100));
+
+  field.children[0].value = position;
+  await load.onclick();
+  for (let i = 1; i < 13; i++) await more.onclick();
+  assert.match(status.textContent, /約定 104件/);
+  assert.equal(older.disabled, false);
+  older.onclick();
+  assert.deepEqual(visibleSignatures(), signatures.slice(100));
+  assert.equal(more.hidden, false);
+  await more.onclick();
+  assert.equal(more.hidden, true);
 });

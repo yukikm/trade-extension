@@ -151,11 +151,10 @@ function comparePlans(p, plans, mode) {
           )
         );
       }
-      const net = plan.status === 'estimated' ? plan.mean : null;
       section.append(
         el(
           'p',
-          `計画の利確 ${money(plan.takeProfitPrice)}・損切り ${money(plan.stopLossPrice)} ／ 実際の平均出口 ${money(p.avgExit)}。試算の1回平均 ${money(net)}、今回の実現純損益 ${money(p.net)}。`
+          `計画の利確 ${money(plan.takeProfitPrice)}・損切り ${money(plan.stopLossPrice)} ／ 実際の平均出口 ${money(p.avgExit)}。保存時の過去局面の平均 ${money(plan.mean)}、今回の実現純損益 ${money(p.net)}。`
         )
       );
     }
@@ -273,15 +272,20 @@ function importHelp() {
   return help;
 }
 
+export function disposeReview(container) {
+  activeViews.get(container)?.abort();
+  activeViews.delete(container);
+  container.replaceChildren();
+}
+
 export function renderReview(
   container,
   { plans = [], spot = [], perp = [], venue = '', demo = false, similarAt = null } = {}
 ) {
-  activeViews.get(container)?.abort();
+  disposeReview(container);
   const token = new AbortController();
   const current = () => activeViews.get(container) === token && container.isConnected;
   activeViews.set(container, token);
-  container.replaceChildren();
   const asOf = spot.at(-1)?.time ?? Date.now();
   let file, positions;
   let similar = Number.isFinite(similarAt);

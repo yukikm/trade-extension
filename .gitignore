@@ -1,5 +1,6 @@
 
 /.env
+/.env.sw?
 
 /dist/
 /node_modules/

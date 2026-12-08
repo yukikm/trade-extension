@@ -28,10 +28,17 @@ const funding = {
   created_at: t + 2,
 };
 const page = (data, next = null) => ({ success: true, data, has_more: next !== null, next_cursor: next });
-function mockPacifica({ trades, payments = [page([])], snapshots = [[], []] }) {
+function mockPacifica({
+  trades, payments = [page([])], snapshots = [[], []],
+  markets = [{ symbol: 'SOL', instrument_type: 'perpetual' }, { symbol: 'SOL-USDC', instrument_type: 'spot' }],
+}) {
   return async (url, init) => {
     assert.equal(init.credentials, 'omit');
     assert.equal(url.origin, 'https://api.pacifica.fi');
+    if (url.pathname.endsWith('/info')) {
+      assert.equal(url.searchParams.size, 0);
+      return Response.json({ success: true, data: markets });
+    }
     assert.equal(url.searchParams.get('account'), account);
     if (url.pathname.endsWith('/positions')) return Response.json({ success: true, data: snapshots.shift() });
     const values = url.pathname.endsWith('/trades/history') ? trades : payments;
@@ -50,6 +57,20 @@ test('Pacifica reads all cursor pages and reconciles fee and funding signs', asy
   const { closed } = reconstructPositions(parseHistory(history));
   assert.equal(closed.length, 1);
   assert.equal(closed[0].netExact, '19.6');
+});
+
+test('Pacifica imports only perpetual fills, including when an intermediate page contains only spot', async () => {
+  const spot = (id, side) => ({ ...fill(id, side, '2', '60'), symbol: 'SOL-USDC', spot_fee: null });
+  const trades = [
+    page([fill(4, 'close_long', '1', '110')], 'A'),
+    page([spot(3, 'open_short'), spot(2, 'open_long')], 'B'),
+    page([fill(1, 'open_long', '1', '100')]),
+  ];
+  const history = await loadPacificaHistory(account, { fetcher: mockPacifica({ trades }) });
+  assert.deepEqual(history.events.map((event) => event.symbol), ['SOL', 'SOL']);
+  assert.equal(reconstructPositions(parseHistory(history)).closed[0].netExact, '9.8');
+  const unknown = [{ ...fill(1, 'open_long', '1', '10'), symbol: 'UNKNOWN' }];
+  await assert.rejects(loadPacificaHistory(account, { fetcher: mockPacifica({ trades: [page(unknown)] }) }), /市場種別/);
 });
 
 test('incomplete Pacifica history and malformed pagination cannot become a flat ledger', async () => {
@@ -191,6 +212,22 @@ test('Jupiter reads every page for a fixed cutoff and preserves nullable PnL', a
     loadJupiterTrades(account, { fetcher: () => Response.json({ count: 2, dataList: [] }) }),
     /欠損/
   );
+});
+
+test('Jupiter distinguishes trades from collateral-only rows and preserves deposit/withdrawal direction', async () => {
+  const data = [
+    { ...jupiter, collateralUsdDelta: '-3.50' },
+    { ...jupiter, txHash: 'deposit', size: '0', collateralUsdDelta: '-5.61', action: 'Increase' },
+    { ...jupiter, txHash: 'withdraw', size: '0.00', collateralUsdDelta: '1.14' },
+    { ...jupiter, txHash: 'no-delta', size: '0.00', collateralUsdDelta: '0.00' },
+  ];
+  const rows = await loadJupiterTrades(account, {
+    fetcher: () => Response.json({ count: data.length, dataList: data }),
+  });
+  assert.deepEqual(rows.map((r) => r.kind), ['fill', 'collateral', 'collateral', 'unclassified']);
+  assert.equal(rows[1].lines[0], '担保追加 $5.61');
+  assert.equal(rows[2].lines[0], '担保引出 $1.14');
+  assert.doesNotMatch(rows[1].lines.join(' '), /約定価格/);
 });
 
 const phoenix = {

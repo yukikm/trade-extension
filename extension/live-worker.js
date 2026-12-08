@@ -6,38 +6,76 @@ import { addPlan } from './storage.js';
 
 const BAR = 300_000;
 const MINUTE = 60_000;
-const TICKER = 'https://mainnet-api1.bulk.trade/api/v1/ticker/SOL-USD';
+const TICKER = {
+  bulk: 'https://mainnet-api1.bulk.trade/api/v1/ticker/SOL-USD',
+  pacifica: 'https://api.pacifica.fi/api/v1/trades?symbol=SOL',
+};
 const finite = (value) => typeof value === 'number' && Number.isFinite(value);
 
-async function fetchTicker(fetcher, clock) {
-  const response = await fetcher(TICKER, {
+function bulkLastTrade(row) {
+  if (!row || row.symbol !== 'SOL-USD' || !['number', 'string'].includes(typeof row.lastPrice))
+    throw new Error('BULKの市場・価格を照合できません。');
+  const price = Number(row.lastPrice);
+  if (!Number.isFinite(price) || price <= 0) throw new Error('BULKの約定価格を読み取れません。');
+  // BULK timestamps its ticker snapshots in Unix nanoseconds.
+  const nanoseconds = typeof row.timestamp === 'string' && /^\d{1,20}$/.test(row.timestamp)
+    ? Number(row.timestamp)
+    : row.timestamp;
+  const observedAt = Number.isInteger(nanoseconds) ? Math.floor(nanoseconds / 1_000_000) : NaN;
+  return { price, observedAt, source: 'BULK 公開ticker・最終約定値' };
+}
+
+function pacificaLastTrade(payload) {
+  if (payload?.success !== true || !Array.isArray(payload.data))
+    throw new Error('Pacificaの約定履歴を読み取れません。');
+  // The API scopes rows to the symbol in the URL. Its last_order_id belongs
+  // to the whole response; individual fills are timestamped in milliseconds.
+  const fills = payload.data.filter(
+    (row) => row && ['fulfill_maker', 'fulfill_taker'].includes(row.event_type)
+  );
+  if (!fills.length || fills.some((row) =>
+    !Number.isSafeInteger(row.created_at) || (row.symbol != null && row.symbol !== 'SOL')
+  )) throw new Error('Pacificaの市場・約定時刻を照合できません。');
+  const observedAt = fills.reduce((latest, row) => Math.max(latest, row.created_at), 0);
+  const prices = new Set(fills.filter((row) => row.created_at === observedAt).map((row) =>
+    typeof row.price === 'string' && /^\d+(?:\.\d+)?$/.test(row.price) ? Number(row.price) : NaN
+  ));
+  // Maker and taker can report the same fill. Different prices in the same
+  // millisecond cannot be ordered using the documented response fields.
+  const [price] = prices;
+  if (prices.size !== 1 || !finite(price) || price <= 0)
+    throw new Error('Pacificaの最終約定価格を特定できません。');
+  return { price, observedAt, source: 'Pacifica 公開約定履歴・最終約定値' };
+}
+
+async function fetchTicker(venue, fetcher, clock) {
+  const response = await fetcher(TICKER[venue], {
     credentials: 'omit',
     referrerPolicy: 'no-referrer',
     redirect: 'error',
     cache: 'no-store',
     signal: AbortSignal.timeout(6000),
   });
-  if (!response.ok) throw new Error('BULKの価格照会に失敗しました。');
-  const row = await response.json();
-  if (!row || row.symbol !== 'SOL-USD' || !['number', 'string'].includes(typeof row.lastPrice))
-    throw new Error('BULKの市場・価格を照合できません。');
-  const price = Number(row.lastPrice);
-  if (!Number.isFinite(price) || price <= 0) throw new Error('BULKの約定価格を読み取れません。');
+  if (!response.ok) throw new Error('取引所の価格照会に失敗しました。');
+  const data = await response.json();
+  const trade = venue === 'bulk' ? bulkLastTrade(data) : pacificaLastTrade(data);
+  const { observedAt } = trade;
   const fetchedAt = clock();
+  if (!Number.isSafeInteger(observedAt) || observedAt > fetchedAt || observedAt + MINUTE <= fetchedAt)
+    throw new Error('最新の約定時刻を確認できません。');
   return {
-    venue: 'bulk',
-    price,
+    ...trade,
+    venue,
     priceKind: 'last-trade',
-    source: 'BULK 公開ticker・最終約定値',
     fetchedAt,
     candleTime: null,
-    validUntil: fetchedAt + MINUTE,
+    validUntil: observedAt + MINUTE,
   };
 }
 
 // Cache successful reads, coalesce concurrent requests, and briefly back off
 // after upstream errors. Requests never await other tabs' UI or a page port.
-function cachedRead(cache, key, clock, ttl, load) {
+function cachedRead(cache, key, clock, expiresAt, load) {
   const current = cache.get(key);
   if (current && clock() < current.expires) return current.promise;
   const record = { expires: Infinity };
@@ -45,7 +83,7 @@ function cachedRead(cache, key, clock, ttl, load) {
     .then(load)
     .then(
       (value) => {
-        record.expires = clock() + (value?.historyError ? 15_000 : ttl);
+        record.expires = expiresAt(value, clock());
         return value;
       },
       (err) => {
@@ -120,9 +158,9 @@ export function createLiveService({
     views = new Map();
   const tabOf = (scope) => scope.split(':', 1)[0];
   const slot = (type, tabId) => 'perp-atlas/live/' + tabId + '/' + type;
+  const historyKey = (venue) => 'perp-atlas/public-history/' + venue;
 
-  // chrome.storage.session lives only in browser memory. Keep one quote and
-  // one pending calculation per tab across MV3 suspension, never full history.
+  // Quotes and pending plans belong to individual tabs and documents.
   async function write(type, scope, value, validUntil) {
     const key = slot(type, tabOf(scope));
     const receipt = { scope, validUntil, value };
@@ -157,28 +195,93 @@ export function createLiveService({
     });
   }
 
+  async function rememberHistory(venue, data, historyError, requestedAt) {
+    // A reawakened worker may receive a failed refresh before its first estimate.
+    // Recover the saved replay window before replacing it with an error.
+    if (historyError && !markets.has(venue)) await getHistory(venue);
+    const previous = markets.get(venue);
+    if (historyError && previous?.data && !previous.historyError && previous.data.until + 2 * BAR > clock())
+      return;
+    if (previous?.requestedAt > requestedAt && (historyError || !previous.historyError)) return;
+    if (previous && previous.data === data && previous.historyError === historyError) {
+      previous.requestedAt = requestedAt;
+      return;
+    }
+    markets.set(venue, { data, historyError, requestedAt, stats: new Map() });
+    if (session) {
+      // Keep one public three-day window per venue, shared by all its tabs.
+      // This lets an awakened worker recalculate with changed fees and direction.
+      const history =
+        data && !historyError
+          ? {
+              until: data.until,
+              spot: data.spot,
+              perp: data.perp,
+              spotSource: data.spotSource,
+              perpSource: data.perpSource,
+            }
+          : null;
+      await session.set({
+        [historyKey(venue)]: {
+          data: history,
+          historyError: historyError ?? null,
+          requestedAt,
+          validUntil: history ? history.until + 2 * BAR : clock() + 15_000,
+        },
+      });
+    }
+  }
+
+  async function getHistory(venue) {
+    const current = markets.get(venue);
+    if (current || !session) return current;
+    const key = historyKey(venue);
+    const saved = (await session.get(key))[key];
+    // A refresh in another tab may have completed during the storage read.
+    if (!markets.has(venue) && saved?.validUntil > clock())
+      markets.set(venue, { ...saved, stats: new Map() });
+    return markets.get(venue);
+  }
+
   async function refresh(venue, scope) {
     const tabId = tabOf(scope);
     const view = views.get(tabId)?.scope === scope ? views.get(tabId) : { scope };
     views.set(tabId, view);
     const ticker =
-      venue === 'bulk'
-        ? cachedRead(requests, 'ticker', clock, 15_000, () => fetchTicker(fetcher, clock))
+      Object.hasOwn(TICKER, venue)
+        ? cachedRead(
+            requests,
+            venue + '-ticker',
+            clock,
+            (quote, at) => Math.min(at + 15_000, quote.validUntil),
+            () => fetchTicker(venue, fetcher, clock)
+          )
         : Promise.resolve(null);
-    const history = cachedRead(requests, venue + '-bars', clock, BAR, () =>
-      load(venue, { now: clock(), fetcher, allowPerpOnly: true })
+    const requestedAt = clock();
+    const until = Math.floor(requestedAt / BAR) * BAR;
+    const history = cachedRead(
+      requests,
+      venue + '-bars',
+      clock,
+      (data, at) => {
+        const incomplete = data.historyError || data.perp.at(-1)?.time !== until - BAR;
+        return Math.min(until + BAR, incomplete ? at + 15_000 : Infinity);
+      },
+      () => load(venue, { now: requestedAt, fetcher, allowPerpOnly: true })
     );
     const [tick, bars] = await Promise.allSettled([ticker, history]);
     const data = bars.status === 'fulfilled' ? bars.value : null;
     const historyError = bars.status === 'rejected' ? bars.reason.message : data.historyError;
     const latest = data?.perp.at(-1);
-    let market = tick.status === 'fulfilled' ? tick.value : null;
+    await rememberHistory(venue, data, historyError, requestedAt);
+    let market = tick.status === 'fulfilled' && tick.value?.validUntil > clock() ? tick.value : null;
     if (!market && latest && clock() < latest.time + 2 * BAR) {
       market = {
         venue,
         price: latest.close,
         priceKind: 'candle-close',
         source: data.perpSource + '・5分足終値',
+        observedAt: latest.time + BAR,
         fetchedAt: data.perpFetchedAt,
         candleTime: latest.time,
         validUntil: latest.time + 2 * BAR,
@@ -186,17 +289,9 @@ export function createLiveService({
     }
     if (!market || clock() >= market.validUntil) {
       await ordered(tabId, () => (views.get(tabId) === view ? erase('quote', tabId) : undefined));
-      throw new Error(
-        (historyError || '新しい約定価格を取得できません。') + ' 指値欄または想定入口価格で試算できます。'
-      );
+      const reason = bars.status === 'rejected' ? historyError : '直近の確定5分足や新しい約定価格を取得できません。';
+      throw new Error(reason + ' 指値欄または想定入口価格で試算できます。');
     }
-    const previous = markets.get(venue);
-    markets.set(venue, {
-      market,
-      data,
-      historyError,
-      stats: previous?.data === data ? previous.stats : new Map(),
-    });
     await ordered(tabId, () => {
       if (views.get(tabId) !== view) throw new Error('取引タブが移動しました。');
       return write('quote', scope, market, market.validUntil);
@@ -206,8 +301,7 @@ export function createLiveService({
 
   async function calculate(venue, scope, draft) {
     const input = validateDraft(draft);
-    const now = clock(),
-      feed = markets.get(venue);
+    const now = clock();
     const reference =
       input.entryPrice != null
         ? {
@@ -245,6 +339,7 @@ export function createLiveService({
     const fillFactor = input.unit === 'SOL' ? 1 + (direction * input.slippageBps) / 10_000 : 1;
     const exits = scenario({ ...terms, notional: notional * fillFactor });
     const comparisonExits = scenario({ ...terms, notional: compareNotional * fillFactor });
+    const feed = await getHistory(venue);
     const data = feed?.data;
     let sim = null,
       historyReason = feed?.historyError ?? '公開市場の履歴を取得してください。';

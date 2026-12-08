@@ -32,12 +32,14 @@
     );
   }
 
+  function groupLabel(element) {
+    const legend = element.matches('fieldset') ? element.querySelector(':scope > legend')?.textContent : '';
+    return (labelText(element) || legend || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  }
+
   function directionGroup(element) {
-    const label =
-      labelText(element) ||
-      (element.matches('fieldset') ? element.querySelector(':scope > legend')?.textContent : '');
-    if (!label?.trim()) return true;
-    const name = label.trim().toLowerCase().replace(/\s+/g, ' ');
+    const name = groupLabel(element);
+    if (!name) return true;
     return (
       /^(?:(?:order|trade|trading) )?(?:side|direction)$/.test(name) ||
       /^(?:long\s*[/／]\s*short|buy\s*[/／]\s*sell|売買方向|注文方向|売買|方向|ロング\s*[/／]\s*ショート)$/.test(
@@ -46,12 +48,138 @@
     );
   }
 
-  function separateLabelledSection(control, input, scope) {
-    // Position lists and charts can expose their own Long/Short tablist inside a ticket.
+  function separateLabelledSection(control, input, scope, acceptsGroup) {
+    // Position lists and charts can expose their own controls inside a ticket.
     let node = control.parentElement;
     while (node && node !== scope && !node.contains(input)) {
-      if (node.matches(group + ',section,[role="region"]') && !directionGroup(node)) return true;
+      if (node.matches(group + ',section,[role="region"]') && !acceptsGroup(node)) return true;
       node = node.parentElement;
+    }
+    return false;
+  }
+
+  const purposeControl =
+    'input[type="checkbox"],input[type="radio"],[role="switch"],[role="checkbox"],[role="radio"],[role="tab"],button[aria-pressed]';
+  const closeLabel = /^(?:reduce[-\s]?only|close(?:\s+(?:position|long|short))?|決済(?:専用)?|削減のみ|クローズ|リデュースオンリー)$/i;
+  const orderAction =
+    /^(?:buy\s*\/\s*long|long\s*\/\s*buy|sell\s*\/\s*short|short\s*\/\s*sell|買い\s*\/\s*ロング|売り\s*\/\s*ショート|close\s+(?:long|short)|(?:ロング|ショート)(?:を)?決済)$/i;
+
+  function pacificaOrder(input) {
+    const scope = input.closest('#placeorder-section');
+    const unknown = { status: 'held', message: 'PacificaのSOL注文欄で市場と売買方向を確認できません。' };
+    if (!scope || location.origin !== 'https://app.pacifica.fi' || !/^\/trade\/SOL\/?$/.test(location.pathname))
+      return unknown;
+    // Size and price are picked independently. Both must belong to the single
+    // visible ticket, including while desktop/mobile layouts are switching.
+    const tickets = Array.from(document.querySelectorAll('#placeorder-section')).filter(usable);
+    if (tickets.length !== 1 || tickets[0] !== scope)
+      return { status: 'held', message: 'Pacificaの注文フォームを一つに特定できません。' };
+    const dialog = input.closest('dialog,[role="dialog"]');
+    if (scope.closest('dialog,[role="dialog"]') !== dialog) return unknown;
+    const controls = (selector) => Array.from(scope.querySelectorAll(selector)).filter(
+      (node) => node.closest('dialog,[role="dialog"]') === dialog && usable(node)
+    );
+    // The server initially renders BTC even on /trade/SOL. Require both SOL buttons
+    // in the same direction selector, with opposite explicit pressed states.
+    const groups = controls('[role="group"][data-segmented-control="direction"]');
+    if (groups.length !== 1) return unknown;
+    const buttons = Array.from(groups[0].querySelectorAll('button')).filter(usable);
+    const buy = buttons.find((b) => /^Buy \S+$/.test(b.innerText.trim()));
+    const sell = buttons.find((b) => /^Sell \S+$/.test(b.innerText.trim()));
+    if (buttons.length !== 2 || !buy || !sell) return unknown;
+    const market = buy.innerText.trim().slice(4);
+    if (market !== sell.innerText.trim().slice(5)) return unknown;
+    if (market !== 'SOL')
+      return { status: 'lost', message: 'Pacificaの注文欄はSOL市場と一致しません。SOLの表示を確認して欄を選び直してください。' };
+    const states = [buy, sell].map((b) => b.getAttribute('aria-pressed')).join('/');
+    if (states !== 'true/false' && states !== 'false/true') return unknown;
+    const modes = controls('button[aria-haspopup="menu"][aria-label^="Order Type:"]');
+    const mode = modes.length === 1 ? modes[0].innerText.trim() : '';
+    if (!['Market', 'Limit'].includes(mode) || modes[0].getAttribute('aria-label') !== 'Order Type: ' + mode)
+      return { status: 'held', message: 'PacificaではMarketまたはLimitの注文を選んでください。' };
+
+    // Radix can render an aria-hidden proxy input between the switch and its
+    // visible label. Ignore that input and read the state of the switch itself.
+    const switches = controls('button[role="switch"]');
+    function switchState(name) {
+      const matches = switches.filter((control) => {
+        const aria = control.getAttribute('aria-label');
+        if (aria) return aria === name;
+        let label = control.nextElementSibling;
+        if (label?.matches('input[type="checkbox"][aria-hidden="true"]')) label = label.nextElementSibling;
+        return label?.matches('span,label') && usable(label) && label.innerText.trim() === name;
+      });
+      return matches.length === 1 ? matches[0].getAttribute('aria-checked') : null;
+    }
+    const reduce = switchState('Reduce Only');
+    if (reduce === 'true')
+      return { status: 'closing', message: '決済専用の注文では、新規建玉の損益試算と計画の保存を休止します。' };
+    const exits = switchState('TP/SL');
+    if (reduce !== 'false' || !['true', 'false'].includes(exits))
+      return { status: 'held', message: 'PacificaのReduce Only・TP/SLの状態を確認できません。' };
+    if (exits === 'true')
+      return { status: 'held', message: 'PacificaのTP/SLがオンです。取引所の出口条件を含む試算は保留します。' };
+    return { status: 'bound', side: states === 'true/false' ? 'long' : 'short', mode };
+  }
+
+  function purposeScope(input) {
+    const form = input.closest(ticket);
+    if (form) return form;
+    // BULK uses divs for tickets. Find the nearest container
+    // containing both the picked field and the venue's order actions.
+    if (location.hostname !== 'app.bulk.trade') return input.closest(group);
+    let node = input.parentElement;
+    const dialog = input.closest('dialog,[role="dialog"]');
+    for (let depth = 0; node && depth < 8; depth++, node = node.parentElement) {
+      if (node.matches('body,html,main,[role="main"]') || node.closest('dialog,[role="dialog"]') !== dialog)
+        break;
+      const hasOrderAction = Array.from(node.querySelectorAll('button')).some((button) => {
+        if (button.closest(ticket) || button.closest('dialog,[role="dialog"]') !== dialog) return false;
+        return orderAction.test(button.textContent.trim());
+      });
+      if (hasOrderAction) return node;
+    }
+    return input.closest(group);
+  }
+
+  function orderPurposeGroup(element) {
+    const label = groupLabel(element);
+    if (!label) return true;
+    return (
+      /^(?:order|trade)(?: (?:purpose|intent|action|mode|type|options|settings|entry|ticket|form|controls))?$/.test(label) ||
+      /^(?:position (?:mode|action)|open\s*[/／]\s*close|注文(?:区分|目的|用途|設定|オプション|フォーム)?|新規\s*[/／]\s*決済)$/.test(label)
+    );
+  }
+
+  function isClosing(input) {
+    const scope = purposeScope(input);
+    if (!scope) return false;
+    for (const control of scope.querySelectorAll(purposeControl)) {
+      if (
+        control.closest(ticket) !== input.closest(ticket) ||
+        (control instanceof HTMLInputElement && control.form !== input.form) ||
+        control.closest('dialog,[role="dialog"]') !== input.closest('dialog,[role="dialog"]') ||
+        control.closest('[inert],[hidden],[aria-hidden="true"]') ||
+        !control.checkVisibility({ checkVisibilityCSS: true })
+      )
+        continue;
+      const sibling = control.nextElementSibling;
+      const label =
+        labelText(control) ||
+        (control.labels?.length && Array.from(control.labels, (el) => el.innerText).join(' ')) ||
+        control.textContent.trim() ||
+        (sibling?.matches('span,label') && sibling.childElementCount === 0 ? sibling.innerText : '');
+      if (!closeLabel.test(label?.trim())) continue;
+      const selected = control instanceof HTMLInputElement
+        ? control.checked
+        : ['aria-checked', 'aria-selected', 'aria-pressed'].some((key) => control.getAttribute(key) === 'true');
+      if (!selected || separateLabelledSection(control, input, scope, orderPurposeGroup)) continue;
+      if (control.matches('[role="tab"][aria-controls]')) {
+        const root = control.getRootNode();
+        const panels = control.getAttribute('aria-controls').trim().split(/\s+/);
+        if (!panels.some((id) => root.getElementById(id)?.contains(input))) continue;
+      }
+      return true;
     }
     return false;
   }
@@ -70,7 +198,7 @@
         control.closest('dialog,[role="dialog"]') !== input.closest('dialog,[role="dialog"]')
       )
         continue;
-      if (!usable(control) || separateLabelledSection(control, input, scope)) continue;
+      if (!usable(control) || separateLabelledSection(control, input, scope, directionGroup)) continue;
       let key, state, label;
       if (control.matches(native)) {
         if (!control.name || control.form !== input.form) continue;
@@ -106,5 +234,5 @@
     const selected = options.filter((o) => o.state);
     return selected.length === 1 ? selected[0].side : null;
   }
-  globalThis.PerpAtlasDirection = Object.freeze({ read });
+  globalThis.PerpAtlasDirection = Object.freeze({ read, isClosing, pacificaOrder });
 })();

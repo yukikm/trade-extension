@@ -23,6 +23,43 @@ const jsonPost = (body) => ({
   body: JSON.stringify(body),
 });
 
+test('the generic CoinGecko key uses the Pro API and explicit plan keys take precedence', async (t) => {
+  const names = ['COINGECKO_PRO_API_KEY', 'COINGECKO_DEMO_API_KEY', 'COINGECKO_API_KEY'];
+  const saved = names.map((name) => process.env[name]);
+  t.after(() => {
+    names.forEach((name, i) => {
+      if (saved[i] === undefined) delete process.env[name];
+      else process.env[name] = saved[i];
+    });
+  });
+  for (const name of names) delete process.env[name];
+  process.env.COINGECKO_API_KEY = 'generic-key';
+  for (const [name, value, host, header] of [
+    ['COINGECKO_API_KEY', 'generic-key', 'pro-api.coingecko.com', 'x-cg-pro-api-key'],
+    ['COINGECKO_DEMO_API_KEY', 'demo-key', 'api.coingecko.com', 'x-cg-demo-api-key'],
+    ['COINGECKO_PRO_API_KEY', 'pro-key', 'pro-api.coingecko.com', 'x-cg-pro-api-key'],
+  ]) {
+    process.env[name] = value;
+    let observed;
+    const api = createMarketServer({
+      fetcher: async (url, options) => {
+        observed = [url.hostname, options.headers];
+        return response([
+          { id: 'solana', current_price: 99, total_volume: 1, last_updated: new Date(0).toISOString() },
+        ]);
+      },
+    });
+    await new Promise((resolve) => api.listen(0, '127.0.0.1', resolve));
+    try {
+      const result = await fetch('http://127.0.0.1:' + api.address().port + path + 'snapshot?quote=USD');
+      assert.equal(result.status, 200);
+      assert.deepEqual(observed, [host, { [header]: value }]);
+    } finally {
+      await new Promise((resolve) => api.close(resolve));
+    }
+  }
+});
+
 test('market API validates fields, duplicate arguments, boundaries and caller origin before upstream calls', async (t) => {
   const request = await server(t, { fetcher: () => assert.fail('should not call upstream') });
   for (const [route, status, code] of [

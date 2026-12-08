@@ -1,7 +1,7 @@
 import { demoMarket, loadMarket } from './market.js';
 import { candleContext, replay, scenario } from './analysis.js';
 import { renderChart } from './chart.js';
-import { renderReview } from './review-ui.js';
+import { disposeReview, renderReview } from './review-ui.js';
 import { parseArchive, maxArchiveBytes } from './archive.js';
 import { renderMarketDetails } from './market-details.js';
 import { renderPresets, activePreset } from './presets.js';
@@ -70,11 +70,7 @@ function contextPlans() {
 }
 function renderPage() {
   const requested = location.hash.slice(1);
-  if (page === 'journal' && requested !== 'journal') {
-    // Invalidate outstanding account imports before leaving their venue context.
-    const old = $('review-body');
-    old.replaceWith(old.cloneNode(false));
-  }
+  if (page === 'journal' && requested !== 'journal') disposeReview($('review-body'));
   page = Object.hasOwn(pages, requested) ? requested : 'analysis';
   for (const name of Object.keys(pages)) $(name).hidden = name !== page;
   for (const button of document.querySelectorAll('[data-page]')) {
@@ -114,6 +110,13 @@ function renderPlans() {
     list.append(el('p', 'この取引所・データモードの計画はまだありません。注文前分析から保存できます。'));
   for (const p of shown) {
     const box = el('article', undefined, 'plan-item');
+    const scenarios = el('table');
+    scenarios.createCaption().textContent = '保存時の条件付き損益（費用控除後）';
+    const head = scenarios.createTHead().insertRow();
+    for (const label of ['出口', '今回', '比較']) head.append(el('th', label));
+    const body = scenarios.createTBody();
+    metric(body, '利確時', p.exits?.takeProfit, p.comparisonExits?.takeProfit);
+    metric(body, '損切時', p.exits?.stopLoss, p.comparisonExits?.stopLoss);
     box.append(
       el(
         'h3',
@@ -147,6 +150,7 @@ function renderPlans() {
           '　比較元本 ' +
           number(p.compareNotional)
       ),
+      scenarios,
       el(
         'p',
         '過去の出口条件　' +
@@ -233,8 +237,7 @@ function selectTime(time) {
 }
 function drawMarket() {
   const candle = data?.perp.find((c) => c.time === selectedTime);
-  if (!data) $('chart').replaceChildren(el('p', 'この市場の先物足を表示できません。'));
-  else renderChart($('chart'), { perp: data.perp, spot: data.spot, selectedTime, onSelect: selectTime });
+  renderChart($('chart'), { perp: data?.perp, spot: data?.spot, selectedTime, onSelect: selectTime });
   const ctx = (context =
     data && candle
       ? candleContext({ spot: data.spot, perp: data.perp, time: selectedTime, asOf: selectedTime + 300000 })

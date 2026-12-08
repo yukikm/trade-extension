@@ -2,9 +2,10 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const { launchOptions } = require('./extension-browser.cjs');
 
 async function main() {
-  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, headless: true });
+  const browser = await chromium.launch(launchOptions(false));
   try {
     const page = await browser.newPage();
     const errors = [];
@@ -141,6 +142,70 @@ async function main() {
       binding.destroy();
       priceBinding.destroy();
     });
+    await page.evaluate(() => history.replaceState({}, '', '/trade/SOL-USD'));
+    await page.setContent(`
+      <main style="margin-top:100px"><div>
+        <div><div><input inputmode="decimal" value="10"></div><div><div>
+          <div aria-haspopup="menu"><div hidden><span id="bulk-alt-unit">SOL</span></div>
+            <div><span id="bulk-unit">USD</span></div><div><svg></svg></div></div>
+        </div></div></div>
+        <label><input id="reduce" type="checkbox" name="orderOption"><span>削減のみ</span></label>
+        <button type="button">買い / ロング</button><button type="button">売り / ショート</button>
+      </div><div><label><input type="checkbox" checked>Reduce Only</label><button>Long / Buy</button></div></main>`);
+    await page.addScriptTag({ path: path.join(__dirname, '../extension/live-direction.js') });
+    await page.evaluate(() => { window.binding = PerpAtlasBinding.create(); });
+    const bulkSize = page.locator('input[inputmode=decimal]');
+    await choose('SOL');
+    await bulkSize.click();
+    assert.equal((await value()).status, 'picking');
+    await choose('USD');
+    await bulkSize.click();
+    await waitValue(10);
+    assert.equal(await page.evaluate(() => binding.canRemember()), false);
+    const held = await page.evaluate(() => {
+      document.querySelector('#reduce').checked = true;
+      return binding.refresh(); // Same synchronous check the Save button performs.
+    });
+    assert.equal(held.status, 'closing');
+    assert.equal(held.value, null);
+    await page.locator('#reduce').uncheck();
+    await waitValue(10);
+    await page.locator('#bulk-alt-unit').evaluate((el) => { el.parentElement.hidden = false; });
+    assert.equal((await page.evaluate(() => binding.refresh())).status, 'lost');
+    for (const unit of ['SOL', 'USD']) {
+      await choose(unit);
+      await bulkSize.click();
+      assert.equal((await value()).status, 'picking', 'conflicting visible denominations');
+    }
+    await page.locator('#bulk-unit').evaluate((el) => { el.parentElement.hidden = true; });
+    await choose('SOL');
+    await bulkSize.click();
+    await waitValue(10);
+    await bulkSize.evaluate((el) => {
+      el.insertAdjacentHTML('afterend', '<span id="conflicting-badge">USD</span>');
+    });
+    assert.equal((await page.evaluate(() => binding.refresh())).status, 'lost');
+    await choose('USD');
+    await bulkSize.click();
+    assert.equal((await value()).status, 'picking', 'nearby badge conflicts with the unit selector');
+    await page.evaluate(() => {
+      document.querySelector('#conflicting-badge').remove();
+      document.querySelector('[aria-haspopup="menu"]').remove();
+      const input = document.querySelector('input[inputmode=decimal]');
+      input.id = 'amount_usd';
+      input.name = 'size_usd';
+      input.setAttribute('aria-label', 'Notional USD');
+      const label = document.createElement('label');
+      label.htmlFor = input.id;
+      label.innerHTML = 'Order size <span hidden>USD</span>';
+      input.before(label);
+    });
+    await bulkSize.click();
+    assert.equal((await value()).status, 'picking', 'internal attributes and hidden label text cannot establish a unit');
+    await page.locator('label[for=amount_usd] span').evaluate((el) => { el.hidden = false; });
+    await bulkSize.click();
+    await waitValue(10);
+    await page.evaluate(() => binding.destroy());
     async function reload(url = 'https://app.bulk.trade/trade/SOL-USD') {
       await page.goto(url);
       await page.addScriptTag({ path: path.join(__dirname, '../extension/live-binding.js') });
@@ -198,6 +263,72 @@ async function main() {
     assert.deepEqual(persisted, {});
     await reload();
     assert.deepEqual(await restore(), { saved: false, restored: false });
+    await page.route('https://app.pacifica.fi/**', (route) => route.fulfill({
+      contentType: 'text/html',
+      body: `<main style="margin-top:140px"><div id="placeorder-section">
+        <div role="group" data-segmented-control="direction">
+          <button type="button" aria-pressed="false">Buy SOL</button>
+          <button type="button" aria-pressed="true">Sell SOL</button>
+        </div>
+        <button aria-haspopup="menu" aria-label="Order Type: Limit">Limit</button>
+        <div><input id="price" placeholder="Price" value="150"><span></span><div><div><a>Mid</a><span>USD</span></div></div></div>
+        <div><div><input id="sol" placeholder="Amount" value="1.25"><div><span>SOL</span></div></div>
+          <div><input id="usd" placeholder="Amount" value="200"><div><span>USD</span></div></div></div>
+        <div><input id="tp" placeholder="TP Price" value="160"><div><span>USD</span></div></div>
+        <div><input id="pct" value="100"><div><span>%</span></div></div>
+        <div><button id="reduce" role="switch" aria-checked="false"></button><input type="checkbox" aria-hidden="true"><span>Reduce Only</span></div>
+        <button id="exits" role="switch" aria-label="TP/SL" aria-checked="false"></button>
+      </div></main>`,
+    }));
+    await page.goto('https://app.pacifica.fi/trade/SOL');
+    for (const file of ['live-direction.js', 'live-binding.js'])
+      await page.addScriptTag({ path: path.resolve(__dirname, '../extension', file) });
+    await page.evaluate(() => {
+      window.binding = PerpAtlasBinding.create();
+      window.priceBinding = PerpAtlasBinding.create();
+    });
+    await choose('SOL');
+    for (const selector of ['#usd', '#pct', '#tp']) {
+      await page.locator(selector).click();
+      assert.equal((await value()).status, 'picking');
+    }
+    await page.locator('#sol').click();
+    await waitValue(1.25);
+    assert.equal((await value()).side, 'short');
+    await choose('PRICE', 'priceBinding');
+    await page.locator('#tp').click();
+    assert.equal((await value('priceBinding')).status, 'picking');
+    await page.locator('#price').click();
+    await waitValue(150, 'priceBinding');
+    await choose('USD');
+    await page.locator('#usd').click();
+    await waitValue(200);
+    const refresh = () => page.evaluate(() => [binding.refresh(), priceBinding.refresh()]);
+    for (const [control, status] of [['#reduce', 'closing'], ['#exits', 'held']]) {
+      await page.locator(control).evaluate((el) => el.setAttribute('aria-checked', 'true'));
+      assert.deepEqual((await refresh()).map((s) => [s.status, s.value]), [[status, null], [status, null]]);
+      await page.locator(control).evaluate((el) => el.setAttribute('aria-checked', 'false'));
+      assert.deepEqual((await refresh()).map((s) => s.value), [200, 150]);
+    }
+    const setMarket = (symbol) => page.locator('[data-segmented-control="direction"] button')
+      .evaluateAll((buttons, symbol) => {
+        buttons[0].textContent = 'Buy ' + symbol;
+        buttons[1].textContent = 'Sell ' + symbol;
+      }, symbol);
+    await setMarket('BTC');
+    assert.deepEqual((await refresh()).map((s) => [s.status, s.value]), [['lost', null], ['lost', null]]);
+    await choose('USD');
+    await page.locator('#usd').click();
+    assert.equal((await value()).status, 'picking');
+    await setMarket('SOL');
+    assert.equal((await value()).status, 'picking');
+    await page.locator('#usd').click();
+    await waitValue(200);
+    await page.locator('#usd + div').evaluate((el) => el.remove());
+    assert.equal((await refresh())[0].status, 'lost');
+    await choose('USD');
+    await page.locator('#usd').click();
+    assert.equal((await value()).status, 'picking');
     assert.deepEqual(errors, []);
     console.log(
       'PASS  User-chosen order fields, programmatic sizing, separate limit price, unit and route changes, guarded selection, verified opt-in restoration and venue form.'

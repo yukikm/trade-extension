@@ -15,6 +15,18 @@ const fixture = `<!doctype html><html lang="ja"><body style="margin-left:45vw">
 <label>Order size in SOL <input id="quantity" type="number" step="any" value="1"></label>
 <label>Limit price <input id="limit" type="number" step="any" value="120"></label>
 <button>Venue control</button></form></body></html>`;
+// Pacifica can render a BTC ticket on the SOL route while the market is loading.
+const pacificaFixture = `<!doctype html><body style="margin-left:45vw">
+<section id="placeorder-section">
+<button aria-haspopup="menu" aria-label="Order Type: Limit">Limit</button>
+<div role="group" data-segmented-control="direction">
+  <button aria-pressed="true">Buy BTC</button><button aria-pressed="false">Sell BTC</button>
+</div>
+<div><input placeholder="Price" value="120"><div><div><a>Mid</a><span>USD</span></div></div></div>
+<div><input placeholder="Amount" value="200"><div><span>USD</span></div></div>
+<div><button role="switch" aria-checked="false"></button><span>Reduce Only</span></div>
+<div><button role="switch" aria-label="TP/SL" aria-checked="false"></button><span>TP/SL</span></div>
+</section></body>`;
 
 async function main() {
   const context = await chromium.launchPersistentContext('', launchOptions(installed));
@@ -22,9 +34,11 @@ async function main() {
     context.setDefaultTimeout(12000);
     const launched = [],
       unexpected = [];
+    let installedId;
     let totalMarketReads = 0;
     await context.route('**/*', async (route) => {
       const url = new URL(route.request().url());
+      if (url.protocol === 'chrome-extension:' && url.hostname === installedId) return route.continue();
       if (url.origin === fixtureWorker) {
         if (url.pathname === '/')
           return route.fulfill({ contentType: 'text/html', body: '<title>Worker transport fixture</title>' });
@@ -40,7 +54,7 @@ async function main() {
       )
         return route.fulfill({
           contentType: 'text/html',
-          body: fixture,
+          body: url.hostname === 'app.pacifica.fi' && url.pathname === '/trade/SOL' ? pacificaFixture : fixture,
           ...(installed
             ? {
                 headers: {
@@ -54,7 +68,7 @@ async function main() {
         totalMarketReads++;
         return route.fulfill({
           headers: { 'access-control-allow-origin': '*' },
-          json: { symbol: 'SOL-USD', lastPrice: '101' },
+          json: { symbol: 'SOL-USD', lastPrice: '101', timestamp: Date.now() * 1_000_000 },
         });
       }
       if (
@@ -134,17 +148,17 @@ async function main() {
       await venue.goto(url);
       await venue.evaluate(() => {
         window.submits = 0;
-        document.querySelector('form').onsubmit = (event) => {
+        document.addEventListener('submit', (event) => {
           event.preventDefault();
           window.submits++;
-        };
+        });
       });
       if (!installed)
         for (const script of manifest.content_scripts[0].js)
           await venue.addScriptTag({ path: path.join(extension, script) });
     }
     await navigate('https://app.bulk.trade/trade/SOL-USD?wallet=private');
-    if (installed) await workerInfo(context);
+    if (installed) installedId = (await workerInfo(context)).manifest.id;
     await host.waitFor();
 
     await panel.setUnit('SOL');
@@ -227,6 +241,46 @@ async function main() {
       assert.ok(!url.href.includes('private'));
     }
     await review('?venue=bulk&symbol=SOL');
+    await navigate('https://app.pacifica.fi/trade/SOL');
+    await host.waitFor();
+    await panel.setUnit('USD');
+    await panel.click('#pick-size');
+    await venue.getByPlaceholder('Amount').click();
+    async function held(reason) {
+      await pauseUntil(() => panel.read((root, reason) =>
+        root.getElementById('save').disabled &&
+        root.getElementById('n1').textContent === '—' &&
+        root.getElementById('side').disabled && !root.getElementById('side').value &&
+        root.getElementById('status').textContent.includes(reason), reason
+      ), 10000, 'Pacifica hold: ' + reason);
+    }
+    assert.equal(await panel.read((root) => root.getElementById('size').textContent), '数量欄をクリック');
+    assert.equal((await panel.observation()).ready, false);
+    await venue.getByRole('group').evaluate((group) => {
+      const [buy, sell] = group.querySelectorAll('button');
+      buy.textContent = 'Buy SOL';
+      sell.textContent = 'Sell SOL';
+    });
+    await venue.getByPlaceholder('Amount').click();
+    await panel.select('source', 'field');
+    await panel.click('#pick-price');
+    await venue.getByPlaceholder('Price').click();
+    const ready = () => pauseUntil(async () => {
+      const plan = await panel.observation();
+      return plan?.ready && plan.unit === 'USD' && plan.notional === 200 && plan.entryPrice === 120 && plan;
+    });
+    assert.equal((await ready()).side, 'long');
+    const exits = venue.getByRole('switch', { name: 'TP/SL' });
+    await exits.evaluate((el) => el.setAttribute('aria-checked', 'true'));
+    await held('TP/SL');
+    await exits.evaluate((el) => el.setAttribute('aria-checked', 'false'));
+    assert.equal((await ready()).compareNotional, 100);
+    await venue.getByRole('group').evaluate((group) => {
+      const [buy, sell] = group.querySelectorAll('button');
+      buy.textContent = 'Buy BTC';
+      sell.textContent = 'Sell BTC';
+    });
+    await held('市場');
     await navigate('https://jup.ag/swap');
     assert.equal(await host.count(), 0);
     await venue.evaluate(() => history.pushState({}, '', '/perps/short/SOL?ref=private'));

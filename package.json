@@ -1,6 +1,6 @@
 {
   "name": "perp-atlas",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,7 +9,8 @@
     "start": "node scripts/demo.js",
     "test:browser": "node scripts/smoke.cjs",
     "test:launcher": "node scripts/check-launcher.cjs",
-    "test:bulk-live": "node scripts/check-bulk-live.cjs"
+    "test:bulk-live": "node scripts/check-bulk-live.cjs",
+    "test:pacifica-live": "node scripts/check-pacifica-live.cjs"
   },
   "engines": {
     "node": ">=22"

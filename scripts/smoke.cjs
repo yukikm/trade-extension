@@ -80,11 +80,46 @@ async function demo(page) {
   await page.reload();
   await has(page, '#plan-list', '1,200.00');
   assert.equal(await text(page, '#plan-count'), '1 件');
+  const savedExits = await page.locator('.plan-item tbody tr').evaluateAll((rows) =>
+    rows.map((row) => [...row.cells].slice(1).map((cell) => cell.textContent))
+  );
+  assert.deepEqual(savedExits.map((pair) => pair.map(amount)), [take, stop]);
   await clickNav(page, 'analysis');
   await page.locator('#presets summary').click();
   await page.getByRole('button', { name: '選択した版を適用' }).click();
   assert.equal(await page.locator('#notional').inputValue(), '1200');
   assert.equal(await page.locator('#compareNotional').inputValue(), '600');
+}
+
+async function chartRevisions(page) {
+  const result = await page.evaluate(async () => {
+    const { renderChart } = await import('/chart.js');
+    const step = 300_000;
+    const candle = (time, close, availableAt = time + step) =>
+      ({ time, open: 100, high: 110, low: 90, close, availableAt, volume: 1 });
+    const perp = [candle(0, 100), candle(step, 101)];
+    const original = candle(0, 99);
+    const correction = candle(0, 104, 2 * step);
+    const next = candle(step, 98);
+    const chart = document.createElement('div');
+    document.body.append(chart);
+    function spotPath(spot, selectedTime) {
+      renderChart(chart, { perp, spot, selectedTime });
+      return chart.querySelector('.mc-spot').getAttribute('d');
+    }
+    try {
+      const revisions = [original, correction, next];
+      return [
+        spotPath(revisions, 0), spotPath([original, next], 0),
+        spotPath(revisions, step), spotPath([correction, next], step),
+      ];
+    } finally {
+      chart.remove();
+    }
+  });
+  assert.equal(result[0], result[1]);
+  assert.equal(result[2], result[3]);
+  assert.notEqual(result[0], result[2]);
 }
 
 async function live(page) {
@@ -173,8 +208,17 @@ async function live(page) {
 }
 
 async function importReview(page) {
+  const session = await page.context().newCDPSession(page);
+  const storageListeners = async () => {
+    const { result } = await session.send('Runtime.evaluate', {
+      expression: '(getEventListeners(window).storage || []).length', includeCommandLineAPI: true,
+    });
+    return result.value;
+  };
+  const initialListeners = await storageListeners();
   await clickNav(page, 'journal');
   await has(page, '#review-body', 'この取引所の履歴はまだありません');
+  assert.equal(await storageListeners(), initialListeners + 1);
   const file = page.getByLabel('正規化済みの履歴JSON');
   const trade = {
     venue: 'pacifica',
@@ -207,6 +251,9 @@ async function importReview(page) {
   await page.getByRole('button', { name: '表示口座の履歴を消去' }).click();
   await has(page, '.review-status', '削除しました');
   await has(page, '#review-body', 'この取引所の履歴はまだありません');
+  await clickNav(page, 'analysis');
+  assert.equal(await storageListeners(), initialListeners);
+  await session.detach();
 }
 
 async function mobile(page) {
@@ -270,6 +317,7 @@ async function main() {
     }
     await page.getByRole('link', { name: '合成データのリプレイを開く' }).click();
     await demo(page);
+    await chartRevisions(page);
     await live(page);
     await importReview(page);
     await mobile(page);
