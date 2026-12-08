@@ -2,6 +2,8 @@
 
 2026年12月8日 初稿レビュー反映。BULK、Jupiter Perps、GMTrade、Pacifica、Phoenix Perpを対象とする。以下は提出版の実装仕様案。最初の動作確認には、現物と先物の足を照合済みのBULKのSOL市場を使う。[企画と実データによる試算](product-proposal.md)・[5社の接続仕様と検証状況](exchange-integration.md)
 
+各機能の実装契約、保存形式、結合試験は[詳細設計](detailed-design.md)を参照する。
+
 ## 画面でたどる流れ
 
 | 利用者の操作 | 表示と操作の結果 |
