@@ -66,6 +66,15 @@ function timestamp(value) {
   return { time: value, subMs };
 }
 
+export { canonical as canonicalAmount, timestamp as historyTimestamp };
+
+// A later fill can share the candle's last millisecond when the venue
+// records microseconds or nanoseconds.
+export function closedBy(position, cutoff) {
+  return Number.isSafeInteger(position.closedAt) &&
+    (position.closedAt < cutoff || (position.closedAt === cutoff && !position.closedAfterMs));
+}
+
 export function parseHistory(input, { allowSettlements = false } = {}) {
   let file = input;
   if (typeof input === 'string') {
@@ -91,7 +100,11 @@ export function parseHistory(input, { allowSettlements = false } = {}) {
       if (!row || typeof row !== 'object' || !['fill', 'funding', 'borrow'].includes(row.type)) {
         throw new Error('type は fill、funding、borrow のいずれかです。');
       }
-      const { time, subMs } = timestamp(row.time);
+      const { time, subMs: isoTail } = timestamp(row.time);
+      // Keep numeric millisecond timestamps compatible with existing order links.
+      const subMs = typeof row.time === 'number' ? row.subMs ?? '' : isoTail;
+      if (typeof subMs !== 'string' || (subMs && !/^\d*[1-9]$/.test(subMs)))
+        throw new Error('subMs はミリ秒未満の末尾のゼロを除いた数字で指定してください。');
       const event = {
         type: row.type,
         id: label(row.id, 'id'),
@@ -100,6 +113,7 @@ export function parseHistory(input, { allowSettlements = false } = {}) {
         subaccount: row.subaccount == null ? null : label(row.subaccount, 'subaccount'),
         symbol: label(row.symbol, 'symbol').toUpperCase(),
         time,
+        ...(subMs && { subMs }),
       };
       if (!venues.has(event.venue))
         throw new Error('venue は bulk / pacifica / jupiter / gmtrade / phoenix のいずれかです。');
@@ -128,8 +142,7 @@ export function parseHistory(input, { allowSettlements = false } = {}) {
       throw new Error(`events[${index}]　${error.message}`);
     }
   });
-  // Persist the sorted order in the existing millisecond ledger. Stable ties
-  // preserve the export's sequence on import and that same sequence on reload.
+  // Stable ties preserve the export's sequence on import and reload.
   rows.sort((a, b) => a.event.time - b.event.time || (a.subMs < b.subMs ? -1 : a.subMs > b.subMs ? 1 : 0));
   return { version: 1, startsFlat: true, events: rows.map(row => row.event) };
 }
@@ -143,6 +156,7 @@ function startPosition(e, side) {
     symbol: e.symbol,
     side,
     openedAt: e.time,
+    ...(e.subMs && { openedAfterMs: true }),
     closedAt: null,
     quantity: 0n,
     entryQty: 0n,
@@ -195,7 +209,11 @@ function result(p) {
       out.settlementSource = settled.source;
       cost = fees + funding + p.borrow;
     }
-    out.gross = Number(decimalString(gross));
+    out.grossExact = decimalString(gross);
+    out.feesExact = settled?.fees ?? decimalString(p.fees);
+    out.fundingExact = settled?.funding ?? decimalString(p.funding);
+    out.borrowExact = decimalString(p.borrow);
+    out.gross = Number(out.grossExact);
     out.costExact = decimalString(cost);
     out.cost = Number(out.costExact);
     out.netExact = decimalString(gross - cost);
@@ -245,6 +263,7 @@ export function reconstructPositions(history) {
     });
     if (p.quantity === 0n) {
       p.closedAt = e.time;
+      if (e.subMs) p.closedAfterMs = true;
       closed.push(result(p));
       active.delete(group);
       if (quantity > qty) {
@@ -296,14 +315,18 @@ export function spotContext(candles, symbol = 'SOL') {
   };
 }
 
+export function hasSpotRegime(features) {
+  return Number.isFinite(features?.volumeRatio) && features.volumeRatio >= 0 &&
+    [-1, 0, 1].includes(features.move);
+}
+
 // Compare confirmed five-minute SOL spot features at both decision times.
 export function matchesSpotRegime(reference, entry) {
-  return Number.isFinite(reference?.volumeRatio) && Number.isFinite(entry?.volumeRatio) &&
-    [-1, 0, 1].includes(reference.move) && reference.move === entry.move &&
+  return hasSpotRegime(reference) && hasSpotRegime(entry) && reference.move === entry.move &&
     (reference.volumeRatio >= 1) === (entry.volumeRatio >= 1);
 }
 
-export function summarizePositions(positions) {
+export function summarizePositions(positions, { exact = false } = {}) {
   // Position totals may exceed the size limit of an individual input row.
   const units = (text) => {
     const [whole, fraction = ''] = text.split('.');
@@ -318,7 +341,7 @@ export function summarizePositions(positions) {
     cost += units(p.costExact);
     if (worst === null || net < worst) worst = net;
   }
-  const display = (amount) => Number(decimalString(amount));
+  const display = exact ? decimalString : (amount) => Number(decimalString(amount));
   return {
     count: positions.length,
     total: display(total),

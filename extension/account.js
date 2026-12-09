@@ -1,6 +1,7 @@
 // Read-only public schemas from pacifica-fi/pacifica-mcp (account.ts, orders.ts)
 // and Bulk-trade/bulk-client (bulk_api/messages/history.py).
 import { decimal as fixedDecimal, textAmount } from './decimal.js';
+import { canonicalAmount, historyTimestamp } from './review.js';
 import './order-decision.js';
 import { groupJupiterPositions } from './jupiter-history.js';
 import { nativePositionList, phoenixReplayPosition } from './native-position-review.js';
@@ -19,7 +20,16 @@ export function publicKey(input) {
   fail('32バイトのSolana公開アドレスを入力してください。');
 }
 
-export async function request(fetcher, url, init = {}) {
+const nativeAmounts = new Set([
+  'size', 'price', 'fee', 'borrowFee', 'pnl', 'collateralUsdDelta', 'fees', 'fundingPayment',
+  'realizedPnl', 'netPnl', 'avgEntryPrice', 'avgExitPrice', 'entrySize', 'exitSize', 'sizeAfter', 'funding',
+]);
+const pacificaAmounts = new Set(['price', 'amount', 'fee', 'payout', 'pnl']);
+const bulkSettlementAmounts = new Set([
+  'realizedPnl', 'fees', 'funding', 'avgOpenPrice', 'avgClosePrice', 'quantity', 'totalVolume',
+]);
+
+export async function request(fetcher, url, init = {}, amountFields) {
   let response;
   try {
     response = await fetcher(url, {
@@ -44,7 +54,10 @@ export async function request(fetcher, url, init = {}) {
   const raw = await response.text();
   try {
     // BULK timestamps are u64 nanoseconds. Preserve large integer literals before conversion.
-    return JSON.parse(raw, (_key, value, context) => {
+    return JSON.parse(raw, (key, value, context) => {
+      // Preserve native close boundaries and fee discrepancies down to 18 decimal places.
+      if (typeof value === 'number' && amountFields?.has(key))
+        return canonicalAmount(context?.source ?? value, key);
       if (Number.isInteger(value) && !Number.isSafeInteger(value)) {
         if (context?.source && /^\d+$/.test(context.source)) return context.source;
         throw new Error('unsupported integer');
@@ -211,7 +224,7 @@ export async function loadPacificaHistory(input, { fetcher = globalThis.fetch, w
     url.searchParams.set('account', account);
     if (paginated) url.searchParams.set('limit', '200');
     if (cursor) url.searchParams.set('cursor', cursor);
-    return request(fetcher, url);
+    return request(fetcher, url, {}, pacificaAmounts);
   };
   const [before, types] = await Promise.all([
     get('positions').then(positions),
@@ -261,7 +274,7 @@ export async function loadBulkPositions(input, { fetcher = globalThis.fetch } = 
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ type: 'positions', user: account, limit: 200, ...(cursor && { cursor }) }),
-      }),
+      }, bulkSettlementAmounts),
     (body) => {
       // Older BULK API returns a bounded list, without a continuation token.
       if (Array.isArray(body)) {
@@ -408,7 +421,7 @@ function bulkOpenSummary({ importedOpenCount, openReview }) {
     '直前の決済・取得範囲・残数量・建値を確認できない場合や、部分決済後は対象外です。';
 }
 
-export function renderAccount(container, { venue, onHistory, spot = [], signal, renderExit, selection }) {
+export function renderAccount(container, { venue, onHistory, spot = [], signal, renderExit, selection, spotCache, onSpotChange }) {
   const name = { pacifica: 'Pacifica', bulk: 'BULK', jupiter: 'Jupiter Perps', phoenix: 'Phoenix Perp' }[
     venue
   ];
@@ -458,6 +471,16 @@ export function renderAccount(container, { venue, onHistory, spot = [], signal, 
   );
   container.replaceChildren(details);
   let inquiry, updatePositions;
+  if (venue === 'phoenix' || venue === 'jupiter') {
+    const clearResult = () => {
+      inquiry?.abort();
+      updatePositions = null;
+      output.replaceChildren();
+      status.textContent = '';
+    };
+    input.addEventListener('input', clearResult);
+    if (venue === 'phoenix') index.addEventListener('input', clearResult);
+  }
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (button.disabled) return;
@@ -467,6 +490,7 @@ export function renderAccount(container, { venue, onHistory, spot = [], signal, 
     const active = signal ? AbortSignal.any([signal, inquiry.signal]) : inquiry.signal;
     button.disabled = true;
     input.disabled = true;
+    index.disabled = true;
     output.replaceChildren();
     status.textContent = '履歴を照会中…';
     try {
@@ -508,14 +532,16 @@ export function renderAccount(container, { venue, onHistory, spot = [], signal, 
         };
       } else if (venue === 'jupiter') {
         const review = await loadJupiterPositionReview(input.value);
-        updatePositions = showJupiterReview(output, review, { spot, signal:active, selection });
+        if (active.aborted) return;
+        updatePositions = showJupiterReview(output, review, { spot, signal:active, selection, spotCache, onSpotChange });
         status.textContent = '取得しました。';
       } else if (venue === 'phoenix') {
         const account = publicKey(input.value),
           pdaIndex = Number(index.value);
         const rows = await loadPhoenixPositions(account, pdaIndex);
+        if (active.aborted) return;
         output.append(el('p', 'Phoenix 決済済み建玉 ' + rows.length + '件 ｜ Trader PDA index ' + pdaIndex));
-        updatePositions = nativePositionList(output, { venue, positions:rows, spot, signal:active, selection,
+        updatePositions = nativePositionList(output, { venue, positions:rows, spot, signal:active, selection, spotCache, onSpotChange,
           draw:(row) => showPhoenixPosition(account, pdaIndex, row, renderExit) });
         status.textContent = '取得しました。';
       } else {
@@ -527,10 +553,11 @@ export function renderAccount(container, { venue, onHistory, spot = [], signal, 
         } else status.textContent = '取引所から取得できた履歴は0件です。';
       }
     } catch (error) {
-      status.textContent = error.message;
+      if (!active.aborted) status.textContent = error.message;
     } finally {
       button.disabled = false;
       input.disabled = false;
+      index.disabled = false;
     }
   });
   return bars => {
@@ -571,7 +598,7 @@ export async function loadJupiterTrades(input, { fetcher = globalThis.fetch, now
       end: String(rows.length + 100),
       createdAtBefore: until,
     });
-    const body = await request(fetcher, url);
+    const body = await request(fetcher, url, {}, nativeAmounts);
     if (
       !Array.isArray(body?.dataList) ||
       !Number.isSafeInteger(body.count) ||
@@ -733,9 +760,8 @@ function showJupiterReview(output, { rows, positions, open, unmatched, warning }
 }
 
 function dateValue(str) {
-  if (typeof str !== 'string' || !/(?:Z|[+-]\d\d:\d\d)$/i.test(str))
-    fail('日時のタイムゾーンを確認できません。');
-  return timestamp(Date.parse(str));
+  if (typeof str !== 'string') fail('日時のタイムゾーンを確認できません。');
+  return historyTimestamp(str);
 }
 
 // @ellipsis-labs/rise 0.14.1 src/api/positions/client.ts and types.ts.
@@ -751,7 +777,7 @@ async function phoenixPages(input, index, suffix, params, fetcher) {
         limit: '100',
         ...(cursor && { cursor }),
       });
-      return request(fetcher, url);
+      return request(fetcher, url, {}, nativeAmounts);
     },
     (body) => ({ data: body?.data, next: nextCursor(body?.hasMore, body?.nextCursor) })
   );
@@ -798,14 +824,18 @@ export async function loadPhoenixPositions(input, index = 0, { fetcher = globalT
       )
         fail('Phoenixの口座・決済記録を照合できません。');
       ids.add(p.positionId);
-      const closed = dateValue(p.closedAt),
-        opened = dateValue(p.openedAt);
-      if (opened > closed) fail('開閉時刻の順序が不正です。');
+      const { time: closed, subMs: closedSubMs } = dateValue(p.closedAt),
+        { time: opened, subMs: openedSubMs } = dateValue(p.openedAt);
+      if (opened > closed || (opened === closed && openedSubMs > closedSubMs))
+        fail('開閉時刻の順序が不正です。');
       const completeness = p.complete ? '純損益' : '一部履歴の純損益';
       return {
         id: p.positionId,
         symbol:p.marketSymbol, side:p.side, openedAt:opened, closedAt:closed,
-        openKey:p.openKey, closeKey:p.closeKey, entrySize:p.entrySize, exitSize:p.exitSize, totalFees:p.fees,
+        closedSubMs, closedAfterMs: Boolean(closedSubMs),
+        openKey:p.openKey, closeKey:p.closeKey, entrySize:p.entrySize, exitSize:p.exitSize,
+        totalFees:decimal(p.fees, '手数料'), funding:decimal(p.fundingPayment, '資金調達'),
+        gross:decimal(p.realizedPnl, '価格損益'),
         closed, subaccount: p.subaccountIndex, complete:p.complete,
         net:p.complete ? decimal(p.netPnl, '純損益') : null,
         title:
@@ -836,7 +866,8 @@ export async function loadPhoenixPositions(input, index = 0, { fetcher = globalT
         ],
       };
     })
-    .sort((a, b) => b.closed - a.closed);
+    .sort((a, b) => b.closed - a.closed ||
+      (a.closedSubMs < b.closedSubMs ? 1 : a.closedSubMs > b.closedSubMs ? -1 : 0));
 }
 
 async function phoenixTrades(account, index, id) {
@@ -854,7 +885,7 @@ async function phoenixTrades(account, index, id) {
     seen.add(key);
     const action =
       { open: '新規', increase: '増玉', reduce: '部分決済', close: '決済' }[t.action] ?? '区分不明';
-    const time = dateValue(t.timestamp), quantity = decimal(t.size, '約定数量', true),
+    const { time } = dateValue(t.timestamp), quantity = decimal(t.size, '約定数量', true),
       price = decimal(t.price, '約定価格', true), fee = decimal(t.fees, '手数料'),
       sizeAfter = decimal(t.sizeAfter, '約定後数量');
     return {

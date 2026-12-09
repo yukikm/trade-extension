@@ -1,9 +1,8 @@
 // GMTrade Store IDL and SDK revision 15bedeb8be949184e248bd502a2d46b154176e0b.
 // See docs/gmtrade-history.md for the wire format and conversion sources.
 import { UNIT, decimal, textAmount } from './decimal.js';
-import { spotContext } from './review.js';
-import { reviewSpotWindows, backfillReviewSpot } from './review-spot.js';
-import { nativeScope, selectionNote } from './native-position-review.js';
+import { backfillReviewSpot } from './review-spot.js';
+import { nativeScope, nativeSpotSource, selectionNote } from './native-position-review.js';
 
 const PROGRAM = 'Gmso1uvJnLbawvw7yezdfCDcPydwW2s2iqG3w6MDucLo';
 const AUTHORITY = '8a4wJ2bMiH6XWDZ7biTnejkss8VG7GMwd9Mg6F5fDfHF';
@@ -274,7 +273,7 @@ function orderAndCheck(events) {
         ? prior.store === e.store &&
           prior.market === e.market &&
           prior.user === e.user &&
-          prior.side === e.side &&
+          prior.side === e.side && prior.time <= e.time &&
           prior.afterAtoms === e.beforeAtoms &&
           prior.afterUsd === e.beforeUsd &&
           (prior.tradeId === e.previousId || (prior.afterAtoms === '0' && e.previousId === '0'))
@@ -399,7 +398,8 @@ function indexedTrade(row, owner) {
   const slot = Number(integer('slot'));
   const time = typeof row.ts === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.0+)?Z$/.test(row.ts)
     ? Date.parse(row.ts) : NaN;
-  if (!Number.isSafeInteger(slot) || !Number.isSafeInteger(time) || Number(row.id.split('-')[0]) !== slot)
+  if (!Number.isSafeInteger(slot) || !Number.isSafeInteger(time) ||
+      new Date(time).toISOString().slice(0, 19) !== row.ts.slice(0, 19) || Number(row.id.split('-')[0]) !== slot)
     throw new Error('GMTradeイベントの時刻・スロットが不正です。');
   const state = (prefix) => ({
     id: integer(prefix + 'TradeId'), tokens: integer(prefix + 'SizeInTokens'), usd: integer(prefix + 'SizeInUsd'),
@@ -584,7 +584,7 @@ function positionDetails(p, marketContext, labels) {
   return outer;
 }
 
-export function renderGmtrade(container, { spot = [], selection } = {}) {
+export function renderGmtrade(container, { spot = [], selection, spotCache, onSpotChange, signal } = {}) {
   const headline = element('h3', 'GMTrade 約定イベント');
   const help = element(
     'p',
@@ -646,9 +646,9 @@ export function renderGmtrade(container, { spot = [], selection } = {}) {
   spotButton.hidden = true;
   const matchStatus = element('p');
   matchStatus.setAttribute('role', 'status');
-  const spotByTime = new Map(), originalTimes = new Set(spot.map((bar) => bar.time)), checkedTimes = new Set();
+  const market = nativeSpotSource(spot, selection, spotCache), { context } = market;
   const marketLabels = new Map();
-  let context = spotContext(spot), spotController, spotNote = '';
+  let spotController, spotNote = '', displayed = new Map();
   controls.append(spotButton);
   container.replaceChildren(headline, help, controls, status, pager, rows, matchStatus, note);
   let events = [],
@@ -674,15 +674,17 @@ export function renderGmtrade(container, { spot = [], selection } = {}) {
     originLabel = '';
     examined = failed = unavailable = 0;
     marketLabels.clear();
+    displayed.clear();
     rows.replaceChildren();
     pager.hidden = true;
     more.hidden = true;
     load.disabled = allPages.disabled = false;
     status.textContent = '';
   }
+  signal?.addEventListener('abort', reset, { once: true });
   function positionScope() {
     const source = view.value === 'recent' ? positions.filter((p) => p.closed) : positions;
-    return nativeScope('gmtrade', source, view.value === 'recent', selection, context);
+    return nativeScope('gmtrade', source, view.value === 'recent', market.selection(), context);
   }
   function drawPage() {
     const { shown } = positionScope();
@@ -691,10 +693,13 @@ export function renderGmtrade(container, { spot = [], selection } = {}) {
       const visible = selection && new Set(shown.flatMap((p) => p.events.map(eventKey)));
       items = [...events].reverse().filter((e) => !visible || visible.has(eventKey(e)));
     }
+    offset = Math.min(offset, Math.floor(Math.max(0, items.length - 1) / DISPLAY_PAGE) * DISPLAY_PAGE);
     const page = items.slice(offset, offset + DISPLAY_PAGE);
-    marketLabels.clear();
-    rows.replaceChildren(...page.map((item) => view.value === 'events' ? eventDetails(item) :
-      positionDetails(item, item.complete && item.symbol === 'SOL' ? context(item) : null, marketLabels)));
+    const previous = displayed;
+    displayed = new Map(page.map((item) => [item, previous.get(item) ?? (view.value === 'events' ? eventDetails(item) :
+      positionDetails(item, item.complete && item.symbol === 'SOL' ? context(item) : null, marketLabels))]));
+    for (const p of marketLabels.keys()) if (!displayed.has(p)) marketLabels.delete(p);
+    rows.replaceChildren(...displayed.values());
     range.textContent = (offset + 1) + '〜' + (offset + page.length) + '件目';
     newer.disabled = offset === 0;
     older.disabled = offset + DISPLAY_PAGE >= items.length;
@@ -706,36 +711,32 @@ export function renderGmtrade(container, { spot = [], selection } = {}) {
   }
   function refreshMarketLabels() {
     spotCoverage();
-    if (selection) {
-      offset = 0;
-      drawPage();
-    } else {
-      // Prices alone do not change the rows. Keep expanded trades and keyboard focus.
-      for (const [p, label] of marketLabels) label.textContent = marketLabel(p, context(p));
-    }
+    if (selection) drawPage();
+    for (const [p, label] of marketLabels) label.textContent = marketLabel(p, context(p));
   }
   function spotCoverage() {
-    const sol = solPositions(), windows = reviewSpotWindows(sol, context, Date.now(), 'SOL', null, checkedTimes);
+    const { eligible: sol, shown } = positionScope();
+    const windows = market.windows(sol);
     spotButton.hidden = !windows.length;
     spotButton.disabled = Boolean(spotController);
     matchStatus.textContent = (sol.length ? '開始を確認できたSOL建玉 ' + sol.length + '件 · CoinGecko現物足照合 ' +
       sol.filter((item) => context(item)).length + '件（Orca SOL/USDC、5分足の確定時に利用可能と仮定）。' : '') +
-      selectionNote(selection, positionScope().shown.length) + spotNote;
+      selectionNote(market.selection(), shown.length) +
+      (selection && shown.length ? '費用はオラクルによる参考換算で、請求可能な資金調達額の受領も未確認のため、類似取引の純損益集計を保留しています。' : '') + spotNote;
   }
   spotButton.onclick = async () => {
-    if (spotController) return;
+    if (spotController || signal?.aborted) return;
     const controller = new AbortController();
     spotController = controller;
     spotNote = ' SOL現物履歴を取得しています。';
     spotCoverage();
-    const result = await backfillReviewSpot(reviewSpotWindows(solPositions(), context, Date.now(), 'SOL', null, checkedTimes), {
-      signal: controller.signal, onWindow(bars, _asset, times) {
+    const result = await backfillReviewSpot(market.windows(solPositions()), {
+      signal: controller.signal, onWindow(bars, asset, times) {
         if (!container.isConnected) return controller.abort();
-        for (const bar of bars) if (!originalTimes.has(bar.time)) spotByTime.set(bar.time, bar);
-        for (const time of times) checkedTimes.add(time);
-        context = spotContext([...spotByTime.values(), ...spot]);
+        market.add(bars, asset, times);
       },
     });
+    if (result.completed && container.isConnected) onSpotChange?.();
     if (controller.signal.aborted || !container.isConnected || spotController !== controller) return;
     spotController = null;
     spotNote = result.lastError;
@@ -802,7 +803,8 @@ export function renderGmtrade(container, { spot = [], selection } = {}) {
         if (!current()) return;
         next = cursor = page.next;
         merged.push(...page.events);
-        closesRead += page.events.filter((e) => e.action === '最終決済' && e.afterUsd === '0').length;
+        closesRead += page.events.filter((e) => e.action === '最終決済' && e.afterUsd === '0' &&
+          (!selection || e.time <= selection.cutoff)).length;
         examined += page.examined;
         failed += page.failed;
         unavailable += page.unavailable;
@@ -813,7 +815,7 @@ export function renderGmtrade(container, { spot = [], selection } = {}) {
           status.textContent = originLabel + 'を照会中 · 取得済み ' + examined + '件';
         } else {
           events = orderAndCheck(merged);
-          if (view.value === 'events' && append && events.length > previousCount)
+          if (!selection && view.value === 'events' && append && events.length > previousCount)
             offset = Math.floor(previousCount / DISPLAY_PAGE) * DISPLAY_PAGE;
           show(page.stopReason ?? (next ? '続きあり' : '取得元が返した範囲の末尾'));
           break;
@@ -861,13 +863,7 @@ export function renderGmtrade(container, { spot = [], selection } = {}) {
     }
   };
   return bars => {
-    spot = bars;
-    originalTimes.clear();
-    for (const bar of bars) {
-      originalTimes.add(bar.time);
-      spotByTime.delete(bar.time);
-    }
-    context = spotContext([...spotByTime.values(), ...spot]);
+    market.refresh(bars);
     if (events.length) refreshMarketLabels();
   };
 }

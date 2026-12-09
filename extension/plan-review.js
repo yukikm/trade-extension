@@ -1,4 +1,4 @@
-import { decimal, displayValue, numeric, positive, textAmount, UNIT } from './decimal.js';
+import { BPS, decimal, displayValue, numeric, positive, textAmount, UNIT } from './decimal.js';
 import { entryNotional, scenarioSettlement } from './analysis.js';
 
 // Keep the saved net estimates authoritative. Only reconstruct their cost
@@ -28,6 +28,65 @@ const pair = (planned, actual) => ({
   actual: actual == null ? null : textAmount(actual),
   delta: planned == null || actual == null ? null : textAmount(actual - planned),
 });
+
+// Reconstruct the exit from the actual position legs. The ledger has already
+// split reversals; rounded display averages would lose precision on split fills.
+function closingValue(position, plan, quantity) {
+  if (plan.symbol !== 'SOL' || plan.side !== position.side || quantity <= 0n) return null;
+  const sell = plan.side === 'long';
+  let closed = 0n, value = 0n;
+  for (const e of position.events) {
+    if (e.type !== 'fill' || ['新規', '増玉'].includes(e.action)) continue;
+    if (!['部分決済', '決済'].includes(e.action) || e.side !== (sell ? 'sell' : 'buy') ||
+        !positive(e.quantity) || !positive(e.price)) return null;
+    const size = decimal(e.quantity);
+    closed += size;
+    value += size * decimal(e.price);
+  }
+  return closed === quantity ? value : null;
+}
+
+// First change quantity at the planned spread, then replace each execution
+// price at the actual quantity. Both planned prices include adverse slippage.
+// Keep price × quantity products intact until converting each effect to USD.
+function attribution(plan, row, quantity, target, entryValue, exitValue) {
+  if (row.cost.delta == null || exitValue == null) return null;
+  const raw = plan.capture?.rawQuantity ?? plan.inputValue;
+  if (plan.capture?.rawQuantity != null && (!positive(raw) || !positive(plan.inputValue) ||
+      decimal(raw) !== decimal(plan.inputValue))) return null;
+  if (plan.inputUnit === 'SOL') {
+    // The worker stores a JS numeric product. Some exact decimal inputs
+    // produce a neighboring number when the worker multiplies them.
+    const workerProduct = Number.isFinite(plan.inputValue) && Number.isFinite(plan.entryPrice) &&
+      plan.inputValue * plan.entryPrice === plan.notional;
+    if (!target || (!workerProduct && target * decimal(plan.entryPrice) / UNIT !== decimal(plan.notional)))
+      return null;
+  } else if (plan.inputUnit === 'USD') {
+    if (!positive(raw) || decimal(raw) !== decimal(plan.notional)) return null;
+  } else if (plan.inputUnit != null || raw != null || plan.dataMode === 'live-order') return null;
+
+  const sign = plan.side === 'long' ? 1n : -1n;
+  const slip = sign * decimal(plan.slippageBps);
+  const plannedEntry = decimal(plan.entryPrice) * (BPS + slip);
+  const plannedExit = decimal(row.price) * (BPS - slip);
+  const scale = BPS * UNIT;
+  // For USD plans, compare notionals at the same slipped entry before dividing.
+  // Rounding gross P&L first can create a nonzero size effect for an exact fill.
+  const valueDifference = target == null
+    ? quantity * plannedEntry - decimal(plan.notional) * scale
+    : (quantity - target) * plannedEntry;
+  const size = sign * valueDifference * (plannedExit - plannedEntry) / (plannedEntry * scale);
+  const entry = sign * (quantity * plannedEntry - entryValue * BPS) / scale;
+  const exit = sign * (exitValue * BPS - quantity * plannedExit) / scale;
+  const cost = -decimal(row.cost.delta);
+  // Preserve the actual venue settlement and the original saved net, including
+  // exchange adjustments and any differences from numeric rounding.
+  const residual = decimal(row.net.delta) - size - entry - exit - cost;
+  return {
+    size: textAmount(size), entry: textAmount(entry), exit: textAmount(exit),
+    cost: textAmount(cost), residual: textAmount(residual),
+  };
+}
 
 // "fills" contains only the entry legs of this one verified association.
 // An order's filled size never shrinks when the trader later takes profit.
@@ -67,14 +126,17 @@ export function compareExecution(position, plan, fills) {
     report.reason = '確定した費用・純損益がありません。';
   else {
     const costs = plannedCosts(plan);
+    const exitValue = closingValue(position, plan, quantity);
     for (const key of ['takeProfit', 'stopLoss']) {
       if (!numeric(plan.exits?.[key])) continue;
-      report.scenarios.push({
+      const row = {
         key,
         price: plan[key + 'Price'],
         cost: pair(costs[key], decimal(position.costExact)),
         net: pair(decimal(plan.exits[key]), decimal(position.netExact)),
-      });
+      };
+      row.attribution = attribution(plan, row, quantity, target, value, exitValue);
+      report.scenarios.push(row);
     }
     if (!report.scenarios.length) report.reason = '保存時の出口試算がありません。';
   }

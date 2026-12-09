@@ -1,6 +1,8 @@
-import { decimal, numeric, positivePrice } from './decimal.js';
-import { matchesSpotRegime, spotContext } from './review.js';
-import { backfillReviewSpot, reviewSpotWindows } from './review-spot.js';
+import { decimal, numeric, positivePrice, textAmount } from './decimal.js';
+import { closedBy, matchesSpotRegime } from './review.js';
+import { backfillReviewSpot, reviewSpotWindows, reviewSpotCache } from './review-spot.js';
+import { reviewUsd as money, reviewAmounts } from './review-money.js';
+import { summarizeTrades } from './similar-trades.js';
 
 const SOL_MINT = 'So11111111111111111111111111111111111111112';
 
@@ -19,13 +21,33 @@ const element = (tag, text) => {
 // The venue adapter supplies closed positions in newest-close-first order.
 export function nativeScope(venue, positions, recent, selection, context) {
   const beforeCutoff = selection ? positions.filter((p) => {
-    const closedAt = venue === 'gmtrade' ? p.closed && p.lastAt : p.closedAt;
-    return Number.isSafeInteger(closedAt) && closedAt <= selection.cutoff;
+    if (venue === 'gmtrade') return p.closed && Number.isSafeInteger(p.lastAt) &&
+      p.openedAt <= p.lastAt && p.lastAt <= selection.cutoff;
+    return p.openedAt <= p.closedAt && closedBy(p, selection.cutoff);
   }) : positions;
   const scoped = recent ? beforeCutoff.slice(0,100) : beforeCutoff;
   const eligible = scoped.filter((p) => nativeSolEntry(venue, p) && (!selection?.side || selection.side === p.side));
   const shown = selection ? eligible.filter((p) => matchesSpotRegime(selection.reference, context(p))) : scoped;
   return { scoped, eligible, shown };
+}
+
+// Only public candles are shared. Native accounts, fills and balances stay in
+// the requesting panel. A backfill may supply the reference's baseline too.
+export function nativeSpotSource(spot, selection, cache = reviewSpotCache()) {
+  const decision = selection && { symbol: 'SOL', openedAt: selection.cutoff };
+  cache.setSource(spot);
+  const context = p => cache.context(spot)(p);
+  return {
+    context,
+    selection: () => selection && { ...selection, reference: context(decision) },
+    windows: rows => reviewSpotWindows(decision && rows.length ? [decision, ...rows] : rows,
+      context, Date.now(), 'SOL', null, cache.checked.get('SOL')),
+    add: cache.add,
+    refresh(bars) {
+      if (spot !== bars) cache.setSource(bars);
+      spot = bars;
+    },
+  };
 }
 
 export function selectionNote(selection, count) {
@@ -36,7 +58,65 @@ export function selectionNote(selection, count) {
     count + '件。' + (selection.reference?.volumeRatio == null ? '比較基準の現物足または出来高が不足しています。' : '');
 }
 
-export function nativePositionList(root, { venue, positions, spot, signal, draw, selection }) {
+// A valid entry and spot match do not guarantee a reconciled closing amount.
+// Normalize only the money columns, without reconstructing base fills or
+// deducting any component already included in a venue's reported result.
+function nativeAmounts(venue, p) {
+  if (!nativeSolEntry(venue, p) || !numeric(p.gross) || !numeric(p.net)) return null;
+  const { closedAt } = p;
+  if (!Number.isSafeInteger(closedAt) || closedAt < p.openedAt) return null;
+  let cost;
+  if (venue === 'phoenix') {
+    if (!numeric(p.totalFees) || !numeric(p.funding) || !Number.isSafeInteger(p.subaccount)) return null;
+    cost = decimal(p.totalFees) - decimal(p.funding);
+  } else if (venue === 'jupiter') {
+    if (p.verified !== true || !numeric(p.fees)) return null;
+    cost = decimal(p.fees); // Includes the borrow fee.
+  } else return null;
+  if (decimal(p.gross) - cost !== decimal(p.net)) return null;
+  return { closedAt, netExact: p.net, costExact: textAmount(cost) };
+}
+
+// Each request verifies a single wallet. Phoenix also verifies the Trader PDA,
+// which can cover distinct subaccounts. GMTrade lacks settled net amounts.
+export function nativeSummaryGroups(venue, shown) {
+  if (venue !== 'phoenix' && venue !== 'jupiter') return [];
+  const groups = new Map();
+  for (const p of shown) {
+    const key = venue === 'phoenix' ? p.subaccount : null;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(p);
+  }
+  return [...groups].map(([key, rows]) => ({
+    key,
+    matched: rows.length,
+    stats: summarizeTrades(rows.map((p) => nativeAmounts(venue, p)).filter(Boolean)),
+  }));
+}
+
+function drawSummary(container, venue, shown) {
+  container.replaceChildren();
+  if (!shown.length) return;
+  container.append(element('small', venue === 'phoenix'
+    ? '費用は手数料から資金調達の受取額を引き、支払額を加算。1 USDC＝1 USDと仮定します。'
+    : '取引所の最新建玉と照合できた決済が対象です。借入料は合計手数料に含みます。'));
+  for (const { key, matched, stats } of nativeSummaryGroups(venue, shown)) {
+    const s = reviewAmounts(stats);
+    const account = venue === 'phoenix' ? 'サブ口座 ' + key + ' ／ ' : '';
+    const excluded = matched - s.count;
+    container.append(element('p', account + '類似 ' + matched + '件のうち集計 ' + s.count + '件。' +
+      (excluded ? '決済・費用・純損益を照合できない ' + excluded + '件は集計外です。' : '')));
+    if (!s.count) continue;
+    container.append(element('p',
+      '純損益合計 ' + money(s.total) + ' ／ 1回平均 ' + money(s.mean) + ' ／ 下位10%平均 ' +
+      money(s.tailMean) + '（' + s.tailCount + '件） ／ 費用合計 ' + money(s.cost, false)),
+    element('p',
+      '勝ち ' + s.wins + '件（平均 ' + money(s.winMean) + '） ／ 負け ' + s.losses +
+      '件（平均 ' + money(s.lossMean) + '） ／ 損益ゼロ ' + s.flat + '件'));
+  }
+}
+
+export function nativePositionList(root, { venue, positions, spot, signal, draw, selection, spotCache, onSpotChange }) {
   const controls = element('div'), scope = element('select'), status = element('p'), list = element('div');
   const label = element('label', '表示対象 ');
   for (const [value, text] of [['recent','直近100件'],['all','取得した全期間']]) {
@@ -49,20 +129,23 @@ export function nativePositionList(root, { venue, positions, spot, signal, draw,
   lookup.type = next.type = 'button';
   status.setAttribute('role','status');
   controls.append(label, lookup);
-  root.append(controls, status, list, next);
-  const original = new Set(spot.map((b) => b.time)), historical = new Map(), labels = new Map(), checkedTimes = new Set();
-  let context = spotContext(spot), run, note = '', offset = 0;
-  const scopeRows = () => nativeScope(venue, positions, scope.value !== 'all', selection, context);
-  const missingWindows = (positions) => reviewSpotWindows(positions, context, Date.now(), 'SOL', null, checkedTimes);
+  const summary = element('div');
+  summary.className = 'review-similar';
+  root.append(controls, status, summary, list, next);
+  const source = nativeSpotSource(spot, selection, spotCache), labels = new Map();
+  const { context, windows: missingWindows } = source;
+  let run, note = '', offset = 0;
+  const scopeRows = () => nativeScope(venue, positions, scope.value !== 'all', source.selection(), context);
   function update() {
     const {scoped, eligible:sol, shown} = scopeRows();
     const matched = sol.map(context).filter(Boolean);
     status.textContent = '表示対象 ' + scoped.length + ' / 取得 ' + positions.length + '件　｜　入口を確認したSOL ' +
       sol.length + '件　｜　直前5分の現物足 ' + matched.length + '件・出来高中央値比 ' +
-      matched.filter((c) => c.volumeRatio != null).length + '件。' + selectionNote(selection,shown.length) + note;
+      matched.filter((c) => c.volumeRatio != null).length + '件。' + selectionNote(source.selection(),shown.length) + note;
+    if (selection) drawSummary(summary, venue, shown);
     lookup.hidden = !missingWindows(sol).length;
     lookup.disabled = Boolean(run);
-    for (const [position,node] of labels) {
+    for (const [position, { line: node }] of labels) {
       const c = context(position);
       node.textContent = c ? '入口直前のOrca SOL/USDC現物足　' + new Date(c.time).toISOString() +
         '開始　値幅 ' + c.rangePct.toFixed(2) + '%　出来高の直前12本中央値比 ' +
@@ -70,27 +153,34 @@ export function nativePositionList(root, { venue, positions, spot, signal, draw,
         '入口直前の現物足は未照合です。';
     }
   }
-  function page() {
+  function page(previous = null, count = 100) {
     const rows = scopeRows().shown;
-    for (const p of rows.slice(offset, offset + 100)) {
-      const details = draw(p);
-      if (nativeSolEntry(venue, p)) {
+    // Reuse visible fills, exit settings and pending requests. Keep pagination
+    // bounded even when the backfill inserts many earlier matches.
+    const end = offset + count;
+    for (const p of rows.slice(offset, end)) {
+      const retained = previous?.get(p);
+      const details = retained?.details ?? draw(p);
+      if (retained) labels.set(p, retained);
+      else if (nativeSolEntry(venue, p)) {
         const line = element('p');
-        labels.set(p, line);
+        labels.set(p, { line, details });
         details.append(line);
       }
       list.append(details);
     }
-    offset += 100;
+    offset = end;
     next.hidden = offset >= rows.length;
     update();
   }
-  next.onclick = page;
-  function resetPage() {
+  next.onclick = () => page();
+  function resetPage(keepMatches = false) {
+    const previous = keepMatches ? new Map(labels) : null;
+    const count = keepMatches ? offset : 100;
     list.replaceChildren();
     labels.clear();
     offset = 0;
-    page();
+    page(previous, count);
   }
   scope.onchange = () => {
     run?.abort();
@@ -106,29 +196,22 @@ export function nativePositionList(root, { venue, positions, spot, signal, draw,
     note = 'CoinGeckoのOrca SOL/USDC現物5分足を照会しています。';
     update();
     const result = await backfillReviewSpot(missingWindows(scopeRows().eligible), {
-      signal:active, onWindow(bars, _asset, times) {
+      signal:active, onWindow(bars, asset, times) {
         if (!root.isConnected) return controller.abort();
-        for (const b of bars) if (!original.has(b.time)) historical.set(b.time, b);
-        for (const time of times) checkedTimes.add(time);
-        context = spotContext([...historical.values(), ...spot]);
+        source.add(bars, asset, times);
       },
     });
+    if (result.completed && root.isConnected) onSpotChange?.();
     if (run !== controller || active.aborted || !root.isConnected) return;
     run = null;
     note = result.completed + '期間取得・失敗 ' + result.failed + '期間・未照会 ' + result.remaining + '期間。' + result.lastError;
-    if (selection) resetPage();
+    if (selection) resetPage(true);
     else update();
   };
   page();
   return bars => {
-    spot = bars;
-    original.clear();
-    for (const bar of bars) {
-      original.add(bar.time);
-      historical.delete(bar.time);
-    }
-    context = spotContext([...historical.values(), ...spot]);
-    if (selection) resetPage();
+    source.refresh(bars);
+    if (selection) resetPage(true);
     else update();
   };
 }

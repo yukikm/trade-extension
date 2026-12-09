@@ -2,7 +2,9 @@ import { demoMarket, loadMarket, loadChartMinute, PHOENIX_USD_ASSUMPTION } from 
 import { dailyProjection } from './daily-pnl.js';
 import { candleContext, replay, scenario } from './analysis.js';
 import { chartBar, matchChartBar, matchChartSelection, simulationBar } from './live-chart.js';
-import { spotContext } from './review.js';
+import { historyKey } from './review-history.js';
+import { reviewSpotCache } from './review-spot.js';
+import { mountSimilarPreview, savedSimilar } from './similar-preview.js';
 import { renderChart } from './chart.js';
 import { disposeReview, planDestinations, renderReview } from './review-ui.js';
 import { parseArchive, maxArchiveBytes } from './archive.js';
@@ -68,6 +70,25 @@ let data,
   revision = 0,
   plansRequest = 0;
 let plans = [], reviewSelection = null, focusPlan = null;
+let preview, previewPreferences = {}, spotCache = reviewSpotCache();
+function clearPreview() {
+  preview?.dispose();
+  preview = null;
+  $('similar-preview').hidden = true;
+}
+function showPreview() {
+  if (page !== 'analysis' || !data || !Number.isFinite(selectedTime)) {
+    clearPreview();
+    return;
+  }
+  if ($('similar-preview').hidden) {
+    preview = mountSimilarPreview({
+      data, venue: $('venue').value, cache: spotCache, preferences: previewPreferences,
+      onChange: () => text('save-msg', ''), openTrade: openSimilar,
+    });
+  }
+  preview?.update(historySelection());
+}
 function selectedCutoff() {
   return nativeContext && nativeContext.simulationTime === selectedTime ? nativeContext.end : selectedTime + 300_000;
 }
@@ -76,7 +97,7 @@ function historySelection() {
   return {
     start: nativeContext && nativeContext.simulationTime === selectedTime ? nativeContext.start : selectedTime,
     cutoff, side: $('draft').elements.side.value,
-    reference: spotContext(data.spot)({symbol:'SOL', openedAt:cutoff}),
+    ...previewPreferences,
   };
 }
 const money = new Intl.NumberFormat('ja-JP', {
@@ -125,6 +146,7 @@ function renderPage({ preserveReview = false } = {}) {
     button.setAttribute('aria-current', button.dataset.page === page ? 'page' : 'false');
   }
   showDetails();
+  showPreview();
   text('title', pages[page]);
   document.title = pages[page] + ' · Perp Atlas';
   if (page === 'journal' && missingOrder && $('venue').value === sourceVenue && $('mode').value === 'live') {
@@ -145,6 +167,7 @@ function renderPage({ preserveReview = false } = {}) {
       spot: data?.spot || [],
       perp: data?.perp || [],
       selection: reviewSelection,
+      spotCache,
       focusPlan,
       preserveView: preserveReview,
       demo: $('mode').value === 'demo',
@@ -283,6 +306,7 @@ function renderPlans() {
           p.id
       )
     );
+    if (p.similarSnapshot) box.append(savedSimilar(p.similarSnapshot));
     if (destinations) {
       const state = destinations.get(p.id);
       if (state === 'closed' || state === 'open') {
@@ -433,6 +457,7 @@ function calculate() {
     compute();
   } finally {
     showDetails();
+    showPreview();
   }
 }
 function compute() {
@@ -587,6 +612,9 @@ async function load() {
   $('window-label').hidden = mode !== 'live' || venue !== 'bulk';
   $('archive-import').hidden = !fileMode;
   reviewSelection = null;
+  clearPreview();
+  previewPreferences = {};
+  spotCache = reviewSpotCache();
   $('dailyPnl').value = '';
   if (nativeOrder && venue === sourceVenue && mode === 'live') {
     if (!nativeOrder.applied) {
@@ -713,6 +741,7 @@ async function load() {
         ' 開始） ／ 先物終値 ' + number(perp.close) + '（' + utc(perp.time) + ' 開始）'));
     }
     data = result;
+    spotCache.setSource(data.spot);
     const proposalCandle = Date.UTC(2026, 11, 6, 0, 25);
     selectedTime = selectedBar ? nativeContext.simulationTime :
       historical && result.perp.some((bar) => bar.time === proposalCandle)
@@ -801,17 +830,19 @@ $('draft').onsubmit = async (e) => {
     },
     dailyPnl: calc.daily?.baseline ?? null,
     dailyProjection: calc.daily,
+    similarSnapshot: preview?.snapshot() ?? null,
     version: 1,
   };
-  // The user can change the candle or declaration while IndexedDB is writing.
+  // History, account and range can change without a new simulation.
   const submitted = calc;
+  const stillShown = () => submitted === calc && (preview?.snapshot() ?? null) === record.similarSnapshot;
   $('save').disabled = true;
   try {
     await addPlan(record);
     await refreshPlans();
-    if (submitted === calc) text('save-msg', '計画を保存しました。');
+    if (stillShown()) text('save-msg', '計画を保存しました。');
   } catch {
-    if (submitted === calc) text('save-msg', '端末に保存できませんでした。空き容量を確認してください。');
+    if (stillShown()) text('save-msg', '端末に保存できませんでした。空き容量を確認してください。');
   } finally {
     if (submitted === calc) $('save').disabled = false;
   }
@@ -827,7 +858,12 @@ window.addEventListener('hashchange', () => {
   // A completed read may already have rendered the new hash before this event.
   if (location.hash.slice(1) !== page) renderPage();
 });
-window.addEventListener('storage', () => {
+window.addEventListener('storage', event => {
+  if ((event.key === null || event.key === historyKey) && page === 'analysis' && $('mode').value === 'live') {
+    text('save-msg', '');
+    clearPreview();
+    showPreview();
+  }
   if (page === 'plans' && $('mode').value === 'live') renderPlans();
 });
 window.addEventListener('focus', refreshPlans);
@@ -852,10 +888,11 @@ function applyPreset(rule) {
   updateExitControls();
   calculate();
 }
-$('similar').onclick = () => {
-  reviewSelection = historySelection();
+function openSimilar(positionId) {
+  reviewSelection = { ...historySelection(), positionId };
   location.hash = 'journal';
-};
+}
+$('similar').onclick = () => openSimilar();
 $('provider').onchange = async () => {
   if ($('provider').value === 'local' && globalThis.chrome?.permissions) {
     try {

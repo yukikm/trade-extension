@@ -66,6 +66,7 @@ async function records(type, owner, fetcher) {
       if (typeof row.iso !== 'boolean' || (!row.iso && row.isoPubkey != null)) invalid('口座区分');
       seen.add(identity);
       const nano = u64(row.timestamp);
+      const subMs = String(nano % 1000000n).padStart(6, '0').replace(/0+$/, '');
       const event = {
         venue: 'bulk',
         account: owner,
@@ -73,6 +74,7 @@ async function records(type, owner, fetcher) {
         symbol: row.symbol,
         id,
         time: Number(nano / 1000000n),
+        ...(subMs && { subMs }),
       };
       if (fill) {
         if (typeof row.isBuy !== 'boolean' || !numeric(row.fee)) invalid('約定と費用');

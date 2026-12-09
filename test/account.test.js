@@ -145,6 +145,19 @@ const bulkPage = (data, nextCursor = null) => ({
     asOfSlot: 5,
   },
 });
+test('Pacifica fills and BULK settlements retain JSON literals just below a half-cent', async () => {
+  const literal = (payload) => new Response(JSON.stringify(payload).replace('"exact"', '101.004999999999999999'));
+  const trades = [fill(1, 'open_long', 1, 100), fill(2, 'close_long', 1, 'exact')];
+  const api = mockPacifica({ trades: [] });
+  const history = await loadPacificaHistory(account, {
+    fetcher: (url, init) => url.pathname.endsWith('/trades/history') ? literal(page(trades)) : api(url, init),
+  });
+  assert.equal(reconstructPositions(parseHistory(history)).closed[0].netExact, '0.804999999999999999');
+  const response = await loadBulkPositions(account, {
+    fetcher: async () => literal(bulkPage([{ ...bulkRow, realizedPnl: 'exact' }])),
+  });
+  assert.equal(response.positions[0].realized, '101.004999999999999999');
+});
 function mockBulk(responses, requests = []) {
   return async (url, init) => {
     assert.equal(url, 'https://mainnet-api1.bulk.trade/api/v1/account');

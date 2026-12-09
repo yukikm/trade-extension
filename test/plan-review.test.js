@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { entryNotional, scenario } from '../extension/analysis.js';
+import { decimal } from '../extension/decimal.js';
 import { parseHistory, reconstructPositions } from '../extension/review.js';
 import { compareExecution } from '../extension/plan-review.js';
 import { indexPlanFills, orderIndex } from '../extension/plan-link.js';
@@ -62,6 +63,8 @@ test('one matched order uses actual settlement totals and the full original scen
   assert.deepEqual(win.net, { planned: '19.48', actual: '5.93', delta: '-13.55' });
   assert.deepEqual(loss.cost, { planned: '0.48', actual: '0.1', delta: '-0.38' });
   assert.deepEqual(loss.net, { planned: '-20.48', actual: '5.93', delta: '26.41' });
+  assert.deepEqual(win.attribution, { size: '-5', entry: '-3', exit: '-6', cost: '0.42', residual: '0.03' });
+  assert.deepEqual(loss.attribution, { size: '5', entry: '-3', exit: '24', cost: '0.38', residual: '0.03' });
 });
 
 test('USD orders compare notional only, no-estimate SOL captures preserve the unrounded quantity', () => {
@@ -84,8 +87,10 @@ test('incomplete cost settings and mixed entries do not assign costs to the wron
   const [legacy] = review([entry, add, trim, exit], { ...saved, feeBps: undefined });
   assert.equal(legacy.scenarios[0].cost.delta, null);
   assert.equal(legacy.scenarios[0].net.actual, '5.9');
+  assert.equal(legacy.scenarios[0].attribution, null);
   const [changed] = review([entry, add, trim, exit], { ...saved, feeBps: 11 });
   assert.equal(changed.scenarios[0].cost.planned, null);
+  assert.equal(changed.scenarios[0].attribution, null);
   const [mixed] = review([entry, { ...add, orderId: 'other', planId: null }, trim, exit]);
   assert.equal(mixed.quantity.actual, '0.5');
   assert.match(mixed.reason, /配分できません/);
@@ -115,6 +120,98 @@ test('short SOL scenario cost uses the slipped quote amount for a fixed SOL quan
   })), plan);
   assert.equal(short.scenarios[0].cost.planned, '0.4788');
   assert.equal(short.scenarios[0].net.actual, '-6.1');
+  assert.deepEqual(short.scenarios[0].attribution, {
+    size: '-4.05', entry: '4.5', exit: '-22.65', cost: '0.3788', residual: '0',
+  });
+});
+
+test('USD and dashboard plans use quote value at the slipped entry and every closing fill', () => {
+  const events = [entry, add, { ...trim, price: '102' }, { ...exit, price: '106.8' }];
+  for (const unit of ['USD', undefined]) {
+    const plan = { ...saved, inputUnit: unit, inputValue: unit && 202, notional: 202, slippageBps: 100 };
+    plan.exits = scenario(plan);
+    const [report] = review(events, plan);
+    assert.deepEqual(report.scenarios[0].attribution, {
+      size: '-3.95', entry: '-1.5', exit: '-4.35', cost: '0.4208', residual: '0',
+    });
+  }
+});
+
+test('the effects retain 18-decimal execution prices even when displayed averages round to plan', () => {
+  const [report] = review([
+    { ...entry, quantity: '2', price: '100.000000000000000001' },
+    { ...exit, quantity: '2', price: '110.000000000000000002' },
+  ]);
+  assert.deepEqual(report.scenarios[0].attribution, {
+    size: '0', entry: '-0.000000000000000002', exit: '0.000000000000000004', cost: '0.42', residual: '0',
+  });
+});
+
+test('effects and explicit residual reconcile exactly to the saved net difference', () => {
+  const plan = { ...saved, inputUnit: 'USD', inputValue: 200, slippageBps: 3.5 };
+  plan.exits = scenario(plan);
+  const [report] = review([
+    entry, add, trim,
+    { ...exit, price: '106.000000000000000019' },
+  ], plan);
+  for (const row of report.scenarios) {
+    const sum = Object.values(row.attribution).reduce((acc, value) => acc + decimal(value), 0n);
+    assert.equal(sum, decimal(row.net.delta));
+    assert.notEqual(row.attribution.residual, '0');
+  }
+});
+
+test('a numeric live notional rounded at multiplication does not fabricate a SOL size change', () => {
+  const plan = { ...saved, inputValue: 0.1, entryPrice: 99.2, notional: 0.1 * 99.2,
+    capture: { rawQuantity: '0.10' } };
+  assert.notEqual(plan.notional, 9.92);
+  plan.exits = scenario(plan);
+  const [report] = review([{ ...entry, quantity: '0.1' }, { ...exit, quantity: '0.1' }], plan);
+  assert.equal(report.scenarios[0].attribution.size, '0');
+});
+
+test('an exact USD fill has no size effect even when modeled proceeds need rounding', () => {
+  // 0.123456789 SOL at the slipped price of 100.000001 USD.
+  const quantity = '0.123456789';
+  const notional = 12.345679023456789;
+  for (const inputUnit of ['USD', undefined]) {
+    const plan = { ...saved, inputUnit, inputValue: inputUnit && notional, notional,
+      slippageBps: 0.0001, stopLossPrice: 98.99999999999999 };
+    plan.exits = scenario(plan);
+    const [result] = review([{ ...entry, quantity, price: '100.000001' }, { ...exit, quantity }], plan);
+    for (const row of result.scenarios) {
+      assert.equal(row.attribution.size, '0');
+      assert.equal(row.attribution.entry, '0');
+      const sum = Object.values(row.attribution).reduce((total, value) => total + decimal(value), 0n);
+      assert.equal(sum, decimal(row.net.delta));
+    }
+  }
+});
+
+test('a reversal attributes only the closing leg and its share of the fee', () => {
+  const [result] = review([entry, { ...exit, quantity: '2', fee: '0.08' }]);
+  assert.equal(result.scenarios[0].cost.actual, '0.07');
+  assert.deepEqual(result.scenarios[0].attribution, {
+    size: '-15', entry: '0', exit: '-2', cost: '0.45', residual: '0',
+  });
+});
+
+test('unverifiable size, missing exit legs or an altered scenario cannot explain a net difference', () => {
+  const events = [entry, add, trim, exit];
+  for (const patch of [{ inputValue: 3 }, { inputUnit: 'USD', inputValue: 150 },
+    { capture: { rawQuantity: '2.000000000000000001' } },
+    { inputUnit: 'BTC' }, { inputUnit: undefined, dataMode: 'live-order', savedAt: time }]) {
+    const [report] = review(events, { ...saved, ...patch });
+    assert.equal(report.scenarios[0].attribution, null);
+    assert.equal(report.scenarios[0].net.delta, '-13.58');
+  }
+  const [changed] = review(events, { ...saved, exits: { ...saved.exits, stopLoss: -18 } });
+  assert.ok(changed.scenarios[0].attribution);
+  assert.equal(changed.scenarios[1].attribution, null);
+  const [closed] = reconstructPositions(parseHistory({ version: 1, startsFlat: true, events })).closed;
+  const incomplete = { ...closed, events: closed.events.filter(e => e.id !== trim.id) };
+  const report = compareExecution(incomplete, saved, closed.events.slice(0, 2));
+  assert.equal(report.scenarios[0].attribution, null);
 });
 
 test('a plan ID claimed only by a partial or final exit is visible as a conflict on that position', () => {

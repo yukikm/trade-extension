@@ -3,6 +3,7 @@ import { scenario } from '../extension/analysis.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  closedBy,
   parseHistory,
   reconstructPositions,
   previousOutcomes,
@@ -169,6 +170,23 @@ test('exact milliseconds sort before their ISO fractional tails and preserve tie
   const history = parse(rows.map((time, i) => fill(i, 'buy', 1, 10, { time })));
   assert.deepEqual(history.events.map(e => e.id), ['1', '3', '2', '5', '4', '0']);
   assert.ok(history.events.every(e => e.time === base));
+});
+test('a fractional close stays after the exact candle boundary through merge and storage', () => {
+  const history = parse([
+    fill(1, 'buy', 1, 10, { time: base - 1 }),
+    fill(2, 'sell', 2, '11.004999999999999999', { time: '2026-12-01T09:00:00.000000001+09:00' }),
+  ]);
+  const reloaded = parseHistory(JSON.stringify(parseHistory(history)));
+  assert.equal(reloaded.events[1].subMs, '000001');
+  const { closed, open } = reconstructPositions(reloaded);
+  assert.equal(closedBy(closed[0], base), false);
+  assert.equal(closedBy(closed[0], base + 1), true);
+  assert.equal(open[0].openedAfterMs, true);
+  assert.equal(closed[0].grossExact, '1.004999999999999999');
+  assert.equal(summarizePositions(closed, { exact: true }).total, closed[0].grossExact);
+  for (const subMs of ['000', -1, '1.2', '1e3']) {
+    assert.throws(() => parse([fill(1, 'buy', 1, 1, { subMs })]), /subMs/);
+  }
 });
 test('spot comparison uses a closed candle plus twelve contiguous predecessors for volume', () => {
   const bars = Array.from({ length: 14 }, (_, i) => ({

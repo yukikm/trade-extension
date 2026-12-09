@@ -1,11 +1,10 @@
 import {
+  closedBy,
   demoHistory,
   demoOrderPlan,
   parseHistory,
   reconstructPositions,
   previousOutcomes,
-  matchesSpotRegime,
-  spotContext,
   summarizePositions,
 } from './review.js';
 import { getPlan } from './storage.js';
@@ -13,17 +12,18 @@ import { compareExecution } from './plan-review.js';
 import { orderIndex, indexPlanFills, retainOrderLinks, applyOrderLinks, eligiblePlans, confirmPlanOrder } from './plan-link.js';
 import { bulkExitMarket, loadExitDay, PHOENIX_USD_ASSUMPTION } from './market.js';
 import { replayExit } from './exit-replay.js';
-import { reviewSpotWindows, backfillReviewSpot } from './review-spot.js';
+import { reviewSpotWindows, backfillReviewSpot, reviewSpotCache } from './review-spot.js';
 import { spotReferenceAsset, reviewMarkets } from './review-markets.js';
+import { reviewAmounts, reviewUsd } from './review-money.js';
+import { savedSimilar } from './similar-preview.js';
+import { historyKey as STORE, reviewHistory, storedHistory } from './review-history.js';
+import { accountKey as identity, similarTrades, summarizeTrades } from './similar-trades.js';
 
-const STORE = 'perp-review.history.v1';
 const pageSize = 20;
 const activeViews = new WeakMap();
-const usd = new Intl.NumberFormat('ja-JP', { style: 'currency', currency: 'USD' });
 const direction = (side) => (side === 'long' ? 'ロング' : 'ショート');
 const day = (t) => new Date(t).toISOString().slice(0, 16).replace('T', ' ');
 const sign = (n) => (n < 0 ? 'review-negative' : n > 0 ? 'review-positive' : '');
-const identity = (p) => JSON.stringify([p.venue, p.account, p.subaccount ?? null]);
 const market = (p) => JSON.stringify([identity(p), p.symbol]);
 const accountName = (p) => (p.subaccount ? `${p.account} / ${p.subaccount}` : p.account);
 
@@ -74,13 +74,6 @@ function button(caption, action) {
   b.addEventListener('click', action);
   return b;
 }
-function storedHistory() {
-  const raw = localStorage.getItem(STORE);
-  if (raw == null) return { version: 1, startsFlat: true, events: [], revision: null };
-  const data = JSON.parse(raw);
-  return { ...parseHistory(data, { allowSettlements: true }), revision: data.revision ?? null, orderLinks: data.orderLinks ?? [] };
-}
-
 function reviewIndex(file, plans, mode) {
   const positions = reconstructPositions(file);
   const indexedOrders = orderIndex(positions);
@@ -117,16 +110,36 @@ async function editStore(change, planId) {
 }
 
 const preciseQuantity = new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 30 });
-const money = (value) => {
-  if (value == null || !Number.isFinite(Number(value))) return '—';
-  if (Number(value) !== 0 && Math.abs(Number(value)) < 0.005) return Number(value) < 0 ? '−<$0.01' : '<$0.01';
-  return usd.format(Number(value) === 0 ? 0 : value);
-};
+const money = value => reviewUsd(value, false);
 const quantity = (value) => value == null || !Number.isFinite(Number(value)) ? '—' : preciseQuantity.format(value);
 const difference = (value, format = money) => (Number(value) > 0 ? '+' : '') + format(value);
 function linkStatus(claims) {
   if (!claims?.size) return '未照合';
   return [...claims.values()].some((claim) => claim.reason) ? '要確認' : '照合あり';
+}
+
+function renderAttribution(scenarios) {
+  const block = el('section', null, 'review-attribution');
+  block.append(el('h4', '純損益差の内訳'));
+  const effects = [
+    ['数量', 'size'], ['入口価格', 'entry'], ['出口価格', 'exit'], ['費用', 'cost'],
+    ['決済集計・丸めの差', 'residual'], ['純損益差', 'delta'],
+  ];
+  if (scenarios.some(row => row.attribution)) {
+    block.append(
+      table(
+        ['損益への影響', ...scenarios.map(row => row.key === 'takeProfit' ? '利確計画比' : '損切計画比')],
+        effects.map(([label, key]) => [label, ...scenarios.map(row => {
+          const amount = key === 'delta' ? row.net.delta : row.attribution?.[key];
+          return el('span', difference(amount), sign(amount));
+        })])
+      ),
+      el('small', '計画の値幅で数量差を計算し、成立数量で入口と出口の価格差を計算します。計画価格には滑りを反映しています。費用が予定より少ないと損益にはプラスです。表示は項目ごとに丸めています。')
+    );
+  }
+  if (scenarios.some(row => !row.attribution))
+    block.append(el('small', '保存時の試算条件または決済数量を照合できないシナリオは内訳を保留します。'));
+  return block;
 }
 
 function comparePlans(p, claims) {
@@ -159,6 +172,7 @@ function comparePlans(p, claims) {
         ].map(([title, row, format]) => [title, format(row.planned), format(row.actual), difference(row.delta, format)])
       )
     );
+    if (plan.similarSnapshot) section.append(savedSimilar(plan.similarSnapshot));
     const delta = report.quantity.delta;
     let summary = '入口の約定手数料 ' + money(report.fees) + '。';
     if (delta == null && plan.capture?.purpose !== 'reverse')
@@ -186,6 +200,7 @@ function comparePlans(p, claims) {
       ),
       el('small', '差は実績から保存時の計画全額を引いた値です。数量差も含みます。費用は支払が正、受取が負で、滑りは価格に反映します。')
     );
+    section.append(renderAttribution(report.scenarios));
     if (report.scenarios.some((row) => row.cost.planned == null))
       section.append(el('small', '保存時の費用を再現できないため、該当する費用差は保留しました。'));
     else section.append(el('small', '計画の保有時間 ' + plan.holdMinutes + '分、片道手数料 ' + quantity(plan.feeBps) +
@@ -203,7 +218,7 @@ function detail(p, context, claims, mode, perp, venue, asOf, historicalExits, dr
     p.closedAt == null
       ? el('p', '累計成立数量 ' + quantity(p.entryQtyExact) + ' ／ 決済済み数量 ' + quantity(p.exitQtyExact) +
         ' ／ 保有数量 ' + quantity(p.quantityExact) + '。決済済みの集計には含めません。')
-      : el('p', `値動きによる損益 ${money(p.gross)} ／ 手数料 ${money(p.fees)}・資金調達 ${money(p.funding)}・借入 ${money(p.borrow)}`),
+      : el('p', `純損益 ${difference(p.netExact)} ／ 値動きによる損益 ${money(p.grossExact)} ／ 手数料 ${money(p.feesExact)}・資金調達 ${money(p.fundingExact)}・借入 ${money(p.borrowExact)}`),
     table(
       ['時刻 UTC', '明細', '数量 @ USD / 受払費用', '手数料', '直前の現物値幅', '注文ID', '元明細ID'],
       p.events.map((e) => {
@@ -324,7 +339,7 @@ function previousResults(rows, all) {
     table(
       ['直前の決済', '件数', '純損益合計', '1回平均', '最も低い損益', '費用合計'],
       groups.map(([k, label]) => {
-        const s = summarizePositions(rows.filter((p) => outcomes.get(p.id) === k));
+        const s = summarizePositions(rows.filter((p) => outcomes.get(p.id) === k), { exact: true });
         return [label, s.count, money(s.total), money(s.average), money(s.worst), money(s.cost)];
       })
     ),
@@ -370,7 +385,7 @@ export function disposeReview(container) {
 
 export function renderReview(
   container,
-  { plans = [], spot = [], perp = [], venue = '', demo = false, selection = null, focusPlan = null, preserveView = false } = {}
+  { plans = [], spot = [], perp = [], venue = '', demo = false, selection = null, focusPlan = null, spotCache = reviewSpotCache(), preserveView = false } = {}
 ) {
   // A delayed market or plan read should preserve what is open now, including
   // a manual close or a switch to a different account after following a plan.
@@ -386,8 +401,8 @@ export function renderReview(
   const asOf = spot.at(-1)?.time ?? Date.now();
   let file, positions, indexedOrders, linkedPlans;
   const cutoff = selection?.cutoff ?? null;
-  let similar = Number.isFinite(cutoff), range = '100', group = '', asset = '',
-    side = selection?.side ?? '', regime = '', planFilter = '', page = 0, selected = '';
+  let similar = Number.isFinite(cutoff), range = selection?.range === 'all' ? 'all' : '100', group = selection?.group, asset = '',
+    side = selection?.side ?? '', regime = '', planFilter = '', page = 0, selected = selection?.positionId ?? '';
   let detailDraft, updateAccountSpot, updateGmtradeSpot;
   activeViews.set(container, { token, venue, demo, selection, refresh, perp });
   const groupName = demo ? 'デモ口座 · 架空の約定' : '端末に保存した口座履歴';
@@ -398,16 +413,19 @@ export function renderReview(
     account = el('div'),
     controls = el('div', null, 'review-tools'),
     listing = el('div');
-  let context = spotContext(spot);
-  const additional = new Map();
-  const checkedSpotTimes = new Map();
-  const initialTimes = new Set(spot.map((bar) => bar.time));
+  spotCache.setSource(spot);
+  let context = spotCache.context(spot);
   function refreshSpotContext() {
-    const lookups = new Map([['SOL',spotContext([...(additional.get('SOL')?.values() ?? []), ...spot])]]);
-    for (const [asset, bars] of additional) {
-      if (asset !== 'SOL') lookups.set(asset, spotContext([...bars.values()], asset));
+    context = spotCache.context(spot);
+    if (current() && !token.signal.aborted) {
+      updateAccountSpot?.(spot);
+      updateGmtradeSpot?.(spot);
     }
-    context = p => lookups.get(spotReferenceAsset(p))?.(p) ?? null;
+  }
+  function onSpotChange() {
+    if (!current() || token.signal.aborted || !positions) return;
+    context = spotCache.context(spot);
+    draw();
   }
   let spotRun, spotStatus = '';
   function cancelSpot() {
@@ -427,8 +445,6 @@ export function renderReview(
     nativeExits.set(section, draft.exit.refresh);
     return section;
   }
-  if (selection) source.append(' ／ 選択足 ' + day(selection.start) + ' UTC開始、決済締切 ' + day(cutoff) +
-    ' UTC。' + direction(selection.side) + 'の取引を、入口直前の確定SOL現物5分足で照合します。');
   let reviewPlans = demo ? [demoOrderPlan(venue), ...plans] : plans;
   // Keep the mounted form, pending account requests and backfilled history.
   // The plan list and market data finish independently of user interactions.
@@ -438,14 +454,8 @@ export function renderReview(
     perp = nextPerp;
     if (spot !== nextSpot && (spot.length || nextSpot.length)) {
       spot = nextSpot;
-      initialTimes.clear();
-      for (const bar of spot) {
-        initialTimes.add(bar.time);
-        additional.get('SOL')?.delete(bar.time);
-      }
+      spotCache.setSource(spot);
       refreshSpotContext();
-      updateAccountSpot?.(spot);
-      updateGmtradeSpot?.(spot);
     }
     if (changed) {
       for (const section of account.querySelectorAll('section.review-plan'))
@@ -500,7 +510,7 @@ export function renderReview(
     });
     if (current()) {
       const target = imported.events.find((e) => !venue || e.venue === venue);
-      group = target ? identity(target) : '';
+      if (target) group = identity(target);
       page = 0;
       selected = '';
       apply(next);
@@ -572,15 +582,32 @@ export function renderReview(
   }
 
   function draw() {
+    source.textContent = groupName;
+    if (similar) source.append(' ／ 選択足 ' + day(selection.start) + ' UTC開始、決済締切 ' + day(cutoff) +
+      ' UTC。' + (side ? direction(side) : '両方向') + 'の取引を、入口直前の確定SOL現物5分足で照合します。');
     if (detailDraft?.positionId !== selected) detailDraft = { positionId: selected };
     controls.replaceChildren();
     listing.replaceChildren();
     const groups = new Map(
       file.events.filter((e) => !venue || e.venue === venue).map((e) => [identity(e), e])
     );
-    if (!groups.has(group)) group = groups.keys().next().value ?? '';
-    if (!group) {
+    // Only a first visit may choose the default. If a prior account was
+    // removed, never show or delete another account's trades in its place.
+    if (group === undefined) group = groups.keys().next().value;
+    if (!groups.size) {
+      if (group !== undefined) group = '';
       listing.append(el('p', 'この取引所の履歴はまだありません。'));
+      return;
+    }
+    if (!groups.has(group)) group = '';
+    const accounts = [...groups].map(([id, p]) => [id, accountName(p)]);
+    if (!group) accounts.unshift(['', '口座を選択']);
+    controls.append(choice('口座', accounts, group, redraw((v) => {
+      group = v;
+      asset = '';
+    })));
+    if (!group) {
+      listing.append(el('p', '参照していた口座の履歴が変更されました。口座を選んでください。'));
       return;
     }
     const active = positions.open.filter((p) => identity(p) === group).sort((a, b) => b.openedAt - a.openedAt);
@@ -590,15 +617,6 @@ export function renderReview(
     if (allowOpen && !all.length) range = 'open';
     const showingOpen = range === 'open';
     controls.append(
-      choice(
-        '口座',
-        [...groups].map(([id, p]) => [id, accountName(p)]),
-        group,
-        redraw((v) => {
-          group = v;
-          asset = '';
-        })
-      ),
       choice(
         '期間',
         [
@@ -611,9 +629,10 @@ export function renderReview(
         })
       )
     );
-    const open = active.filter((p) => !similar || p.openedAt <= cutoff).length +
-      (similar ? all.filter((p) => p.openedAt <= cutoff && p.closedAt > cutoff).length : 0);
-    const historical = similar ? all.filter((p) => p.closedAt <= cutoff) : all;
+    const opened = p => p.openedAt < cutoff || (p.openedAt === cutoff && !p.openedAfterMs);
+    const open = active.filter((p) => !similar || opened(p)).length +
+      (similar ? all.filter((p) => opened(p) && !closedBy(p, cutoff)).length : 0);
+    const historical = similar ? all.filter((p) => closedBy(p, cutoff)) : all;
     const scoped = showingOpen ? active : range === '100' ? historical.slice(0, 100) : historical;
     const symbols = [...new Set(scoped.map((p) => p.symbol))];
     if (!symbols.includes(asset)) asset = '';
@@ -660,9 +679,12 @@ export function renderReview(
       )
     );
     const contexts = new Map(scoped.map((p) => [p, context(p)]));
+    const decision = similar ? { symbol: 'SOL', openedAt: cutoff } : null;
+    const reference = decision && context(decision);
     if (!demo) {
-      const assets = [...new Set(scoped.map(spotReferenceAsset).filter(Boolean))];
-      const windows = assets.flatMap(key => reviewSpotWindows(scoped, context, Date.now(), key, selected, checkedSpotTimes.get(key))
+      const lookups = decision ? [decision, ...scoped] : scoped;
+      const assets = [...new Set(lookups.map(spotReferenceAsset).filter(Boolean))];
+      const windows = assets.flatMap(key => reviewSpotWindows(lookups, context, Date.now(), key, selected, spotCache.checked.get(key))
         .map(([until,times]) => [until,times,key]));
       if (windows.length && !spotRun) {
         const title = assets.length === 1 && assets[0] === 'SOL' ? '過去のSOL現物足を取得' : '銘柄別の過去の現物足を取得';
@@ -685,12 +707,7 @@ export function renderReview(
                 Math.ceil(ms / 1000) + '秒後に残りの照会を再開します。');
             },
             onWindow(bars, key, times) {
-              // Preserve observed or published revisions, including when the
-              // original feed places their availability after the user's entry.
-              if (!additional.has(key)) additional.set(key,new Map());
-              for (const bar of bars) if (key !== 'SOL' || !initialTimes.has(bar.time)) additional.get(key).set(bar.time,bar);
-              if (!checkedSpotTimes.has(key)) checkedSpotTimes.set(key,new Set());
-              for (const time of times) checkedSpotTimes.get(key).add(time);
+              spotCache.add(bars, key, times);
               progress('公開現物足を照会中　' + (++completed) + ' / ' + windows.length + '期間');
             },
           });
@@ -720,7 +737,6 @@ export function renderReview(
         listing.append(progress);
       }
     }
-    const reference = selection?.reference;
     if (cutoff != null)
       controls.append(
         choice(
@@ -747,11 +763,13 @@ export function renderReview(
         )
       );
     }
-    const rows = scoped.filter((p) => {
+    const comparison = similar
+      ? similarTrades({ closed: all, group, selection: { cutoff, side, reference }, range, context: p => contexts.get(p) })
+      : null;
+    const candidates = comparison?.rows ?? scoped;
+    const rows = candidates.filter((p) => {
       const c = contexts.get(p);
-      const matches = !similar || (spotReferenceAsset(p) === 'SOL' && matchesSpotRegime(reference, c));
       return (
-        matches &&
         (!planFilter || linkStatus(linkedPlans.get(p)) === planFilter) &&
         (!asset || p.symbol === asset) &&
         (!side || p.side === side) &&
@@ -770,7 +788,8 @@ export function renderReview(
       listing.append(el('p', '取込時点で保有中 ' + active.length + '件 ／ 該当 ' + rows.length +
         '件。最新の状態を確認するには履歴を再取得してください。'));
     } else {
-      const stats = summarizePositions(rows);
+      const stats = !comparison ? summarizePositions(rows, { exact: true })
+        : reviewAmounts(rows.length === candidates.length ? comparison.stats : summarizeTrades(rows));
       listing.append(
         el(
           'p',
@@ -782,13 +801,19 @@ export function renderReview(
             [
               `${stats.count}件`,
               el('span', money(stats.total), sign(stats.total)),
-              money(stats.average),
+              money(similar ? stats.mean : stats.average),
               money(stats.worst),
               money(stats.cost),
             ],
           ]
         )
       );
+      if (similar && rows.length) {
+        listing.append(el('p',
+          '勝ち ' + stats.wins + '件（平均 ' + difference(stats.winMean) + '） ／ 負け ' + stats.losses +
+          '件（平均 ' + difference(stats.lossMean) + '） ／ 損益ゼロ ' + stats.flat + '件 ／ 下位10%平均 ' +
+          difference(stats.tailMean) + '（' + stats.tailCount + '件）', 'review-similar'));
+      }
     }
     if (!rows.length) {
       listing.append(el('p', '条件に合う建玉はありません。'));
@@ -927,7 +952,7 @@ export function renderReview(
       import('./account.js')
         .then(({ renderAccount }) => {
           if (current() && panel.isConnected)
-            updateAccountSpot = renderAccount(panel, { venue, spot, selection, signal: token.signal,
+            updateAccountSpot = renderAccount(panel, { venue, spot, selection, spotCache, onSpotChange, signal: token.signal,
               renderExit: renderNativeExit,
               onHistory: (input, keepExisting) => accept(input, accountVersion, { keepExisting, allowSettlements: venue === 'bulk' }) });
         })
@@ -941,7 +966,8 @@ export function renderReview(
       controls.before(panel);
       import('./gmtrade.js')
         .then(({ renderGmtrade }) => {
-          if (current() && panel.isConnected) updateGmtradeSpot = renderGmtrade(panel, { spot, selection });
+          if (current() && panel.isConnected)
+            updateGmtradeSpot = renderGmtrade(panel, { spot, selection, spotCache, onSpotChange, signal: token.signal });
         })
         .catch((error) => {
           panel.textContent = `GMTrade履歴を読み込めません。 ${error.message}`;
@@ -959,6 +985,11 @@ export function renderReview(
           apply(storedHistory());
           status.textContent = '別の画面で更新された口座履歴を読み込みました。';
         } catch (error) {
+          cancelSpot();
+          positions = file = null;
+          group = '';
+          controls.replaceChildren();
+          listing.replaceChildren();
           status.textContent = error.message;
         }
       },
@@ -966,13 +997,16 @@ export function renderReview(
     );
   }
   try {
-    apply(demo ? parseHistory(demoHistory(asOf, venue || 'bulk', perp)) : storedHistory());
+    apply(reviewHistory({ demo, venue, spot, perp }));
     if (selected) {
-      const section = listing.querySelector('.review-comparison');
+      const section = listing.querySelector(selection?.positionId ? '.review-detail' : '.review-comparison');
       if (section) {
         section.tabIndex = -1;
         section.focus({ preventScroll: true });
-        section.scrollIntoView({ block: 'nearest' });
+        section.scrollIntoView({ block: selection?.positionId ? 'start' : 'nearest' });
+      } else if (selection?.positionId) {
+        selected = '';
+        status.textContent = '選択した取引を現在の履歴と照合できません。口座と絞り込み条件をご確認ください。';
       }
     }
   } catch (e) {

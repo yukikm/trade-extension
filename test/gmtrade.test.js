@@ -146,7 +146,7 @@ test('GMTrade RPC sends only finalized read methods, filters by requested positi
   await assert.rejects(gmtradePage('invalid', { fetcher }), /建玉アドレス/);
 });
 
-function mountGmtrade(t) {
+function mountGmtrade(t, options) {
   function element(tag) {
     return {
       tag, children: [], style: {}, isConnected: true,
@@ -158,7 +158,7 @@ function mountGmtrade(t) {
   globalThis.document = { createElement: element };
   t.after(() => { delete globalThis.document; });
   const container = element('div');
-  const refresh = renderGmtrade(container);
+  const refresh = renderGmtrade(container, options);
   return { container, refresh };
 }
 
@@ -241,9 +241,7 @@ test('GMTrade reconstructs closed lifecycles with exact recorded fee totals and 
   assert.equal(latest.closed, true);
 });
 
-test('GMTrade owner pages reject cross-owner rows and preserve exact event values', async () => {
-  const { gmtradeOwnerPage } = await import('../extension/gmtrade.js');
-  const record = {
+const ownerRecord = {
     id: '000000000515-Abcde-000001-000000-000001', user: program, store: pda, position,
     marketToken: position, order: program, ts: '2026-12-08T17:27:17.000Z', slot: '515', flags: '1',
     tradeId: '3', beforeTradeId: '2', afterTradeId: '3', beforeSizeInTokens: '2000000000', afterSizeInTokens: '0',
@@ -253,7 +251,11 @@ test('GMTrade owner pages reject cross-owner rows and preserve exact event value
     feesOrderFeeForReceiverAmount: '100', feesOrderFeeForPoolAmount: '250', feesLiquidationFeeAmount: '50',
     feesLiquidationFeeForReceiverAmount: '10', feesTotalBorrowingFeeAmount: '400', feesBorrowingFeeForReceiverAmount: '100',
     feesFundingFeeAmount: '200', feesClaimableFundingFeeLongTokenAmount: '7', feesClaimableFundingFeeShortTokenAmount: '3',
-  };
+};
+
+test('GMTrade owner pages reject cross-owner rows and preserve exact event values', async () => {
+  const { gmtradeOwnerPage } = await import('../extension/gmtrade.js');
+  const record = ownerRecord;
   const load = (rows, extra = {}) => gmtradeOwnerPage(program, { ...extra, fetcher: async (url, init) => {
     assert.equal(new URL(url).hostname, 'gmx-solana-sqd.squids.live');
     assert.equal(init.credentials, 'omit');
@@ -273,5 +275,45 @@ test('GMTrade owner pages reject cross-owner rows and preserve exact event value
   assert.equal(page.events[0].symbol, undefined);
   await assert.rejects(load([{ ...record, user: position }]), /口座/);
   await assert.rejects(load([{ ...record, ts: 'now' }]), /時刻/);
+  await assert.rejects(load([{ ...record, ts: '2026-02-30T12:00:00Z' }]), /時刻/);
   await assert.rejects(load([record, record]), /取得順/);
+});
+
+test('GMTrade recent closes skip later pages and preserve expanded matches when spot coverage changes', async t => {
+  const time = Date.UTC(2026, 9, 15), bar = 300000;
+  const spot = Array.from({ length: 13 }, (_, i) => ({
+    time: time + (i - 13) * bar, open: 50, high: 51, low: 50, close: 51, volume: 20,
+  }));
+  const { container, refresh } = mountGmtrade(t, { spot, selection: { cutoff: time + bar, side: 'long' } });
+  const record = (slot, when) => ({
+    ...ownerRecord, marketToken: '6UU9sF5fryafHDYPcmVcV7ucfnYs6iMVcvb8p7SBQgTc',
+    slot: String(slot), id: String(slot).padStart(12, '0') + '-Abcde-000001-000000-000001',
+    ts: new Date(when).toISOString(),
+  });
+  const later = Array.from({ length: 100 }, (_, i) => record(615 - i, time + 2 * bar));
+  const open = {
+    ...record(514, time), flags: '5', tradeId: '2', beforeTradeId: '0', afterTradeId: '2',
+    beforeSizeInTokens: '0', afterSizeInTokens: ownerRecord.beforeSizeInTokens,
+    beforeSizeInUsd: '0', afterSizeInUsd: ownerRecord.beforeSizeInUsd,
+  };
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    data: { tradeEvents: calls++ === 0 ? later : [record(515, time + bar), open] },
+  }));
+  const [, , controls, , , rows, status] = container.children;
+  const [, field, load] = controls.children;
+  field.children[1].value = program;
+  await load.onclick();
+  assert.equal(calls, 2);
+  assert.match(status.textContent, /比較基準の現物足または出来高が不足/);
+  assert.equal(rows.children.length, 0);
+  const complete = [...spot, { ...spot[0], time }];
+  refresh(complete);
+  assert.match(status.textContent, /一致 1件。.*純損益集計を保留/);
+  assert.equal(rows.children.length, 1);
+  const [position] = rows.children;
+  position.open = true;
+  refresh([...complete]);
+  assert.equal(rows.children[0], position);
+  assert.ok(position.open);
 });

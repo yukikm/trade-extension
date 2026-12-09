@@ -77,7 +77,7 @@
           <div><span>利確価格での損益</span><strong id="top-profit">—</strong></div>
           <div><span>損切価格での損益</span><strong id="top-loss">—</strong></div>
           <div>
-            <span>過去局面の1回平均 <small>参考</small></span
+            <span>市場再生の1回平均 <small>参考</small></span
             ><strong id="top-mean">—</strong>
           </div>
         </div>
@@ -102,7 +102,33 @@
                 <div><span>先物騰落</span><strong id="perp-change">—</strong></div>
                 <div><span>現物出来高比</span><strong id="volume">—</strong></div>
               </div>
-              <div class="related"><button id="similar" type="button">この足の類似取引を見る →</button></div>
+              <section id="similar-preview" aria-labelledby="similar-heading" hidden>
+                <div class="row">
+                  <h2 id="similar-heading">似た局面の取引</h2>
+                  <span class="pill" id="similar-source"></span>
+                </div>
+                <div id="similar-filters">
+                  <label>参照する口座<select id="similar-account" autocomplete="off"></select></label>
+                  <label>集計範囲<select id="similar-range" autocomplete="off">
+                    <option value="100">直近100件</option>
+                    <option value="all">取得済み全期間</option>
+                  </select></label>
+                </div>
+                <div aria-live="polite" aria-atomic="true">
+                  <p id="similar-regime"></p>
+                  <div id="similar-stats"></div>
+                  <p id="similar-coverage"></p>
+                </div>
+                <details id="similar-outcomes" hidden>
+                  <summary>直近の決済ごとの純損益</summary>
+                  <div id="similar-trades"></div>
+                </details>
+                <div class="similar-actions">
+                  <button id="similar-backfill" type="button" hidden></button>
+                  <button id="similar" type="button">この足の類似取引を見る →</button>
+                </div>
+                <p id="similar-status" role="status"></p>
+              </section>
             </section>
             <section class="panel result">
               <div class="row">

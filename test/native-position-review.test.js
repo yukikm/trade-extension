@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { nativeSolEntry, nativeScope, phoenixReplayPosition } from '../extension/native-position-review.js';
+import { nativeSolEntry, nativeScope, nativeSummaryGroups, phoenixReplayPosition } from '../extension/native-position-review.js';
+import { loadJupiterPositionReview, loadPhoenixPositions } from '../extension/account.js';
 import { loadExitDay } from '../extension/market.js';
 import { replayExit } from '../extension/exit-replay.js';
 
@@ -68,4 +69,90 @@ test('native selected-candle scope excludes later closes, wrong side and unverif
   const gm = [{...p,closed:false,lastAt:t},{...p,closed:true,lastAt:p.closedAt}];
   assert.deepEqual(nativeScope('gmtrade',gm,true,selected,getContext).shown,[gm[1]]);
   assert.equal(nativeScope('phoenix',closed,true,{...selected,reference:null},getContext).shown.length,0);
+});
+
+test('Phoenix sums signed funding as a payment or credit per subaccount and excludes inconsistent totals', async () => {
+  const wallet = '11111111111111111111111111111111';
+  const position = {
+    userPubkey: wallet, traderPdaIndex: 0, status: 'closed', marketSymbol: 'SOL', complete: true, side: 'long',
+    openedAt: new Date(t).toISOString(), closedAt: new Date(t + bar).toISOString(),
+    avgEntryPrice: '100', avgExitPrice: '105', realizedPnl: '5', fees: '0.4',
+  };
+  const data = [
+    { ...position, positionId: 'a', subaccountIndex: 0, fundingPayment: '-0.5', netPnl: '4.1' },
+    { ...position, positionId: 'b', subaccountIndex: 1, fundingPayment: '0.7', netPnl: '5.3' },
+    { ...position, positionId: 'c', subaccountIndex: 1, fundingPayment: '0.7', netPnl: '5.299999999999999999' },
+    { ...position, positionId: 'd', subaccountIndex: 0, fundingPayment: '0', netPnl: '4.6', complete: false },
+  ];
+  const positions = await loadPhoenixPositions(wallet, 0, {
+    fetcher: async () => Response.json({ data, hasMore: false, nextCursor: null }),
+  });
+  const reference = { move: 1, volumeRatio: 1 };
+  const selection = { cutoff: t + bar, side: 'long', reference };
+  const { shown } = nativeScope('phoenix', positions, true, selection, () => reference);
+  const groups = nativeSummaryGroups('phoenix', shown);
+  assert.deepEqual(groups.map(({ key, matched, stats }) => [key, matched, stats.count, stats.cost, stats.mean]),
+    [[0, 1, 1, 0.9, 4.1], [1, 2, 1, -0.3, 5.3]]);
+});
+
+test('Jupiter only includes reconciled closes and counts borrow once within aggregate fees', () => {
+  const row = { ...p, verifiedOpening: true, verified: true, mint: 'So11111111111111111111111111111111111111112',
+    gross: '10', net: '8', fees: '2', borrow: '1.5' };
+  const [group] = nativeSummaryGroups('jupiter', [
+    row, { ...row, gross: '-1', net: '-3' }, { ...row, verified: false },
+    { ...row, net: null }, { ...row, fees: null }, { ...row, net: '6.5' }, { ...row, verifiedOpening: false },
+  ]);
+  assert.equal(group.matched, 7);
+  assert.equal(group.stats.count, 2);
+  assert.equal(group.stats.mean, 2.5);
+  assert.equal(group.stats.cost, 4);
+  assert.equal(group.stats.winMean, 8);
+  assert.equal(group.stats.lossMean, -3);
+  assert.equal(group.stats.tailMean, -3);
+});
+
+test('Phoenix keeps numeric JSON precision and tests a microsecond close against the exact cutoff', async () => {
+  const userPubkey = '1'.repeat(32), cutoff = t + bar, reference = { move: 1, volumeRatio: 1 };
+  const base = {
+    userPubkey, traderPdaIndex: 0, subaccountIndex: 0, status: 'closed', marketSymbol: 'SOL',
+    complete: true, side: 'long', openedAt: new Date(t).toISOString(), closedAt: new Date(cutoff).toISOString(),
+    avgEntryPrice: 100, avgExitPrice: 105, realizedPnl: 5, fees: 0.4, fundingPayment: 0.7, netPnl: 5.3,
+  };
+  const load = (rows) => loadPhoenixPositions(userPubkey, 0, {
+    fetcher: async () => new Response(JSON.stringify({
+      data: rows.map((row, i) => ({ ...base, positionId: String(i), ...row })), hasMore: false, nextCursor: null,
+    }).replace('"rounded"', '5.299999999999999999')),
+  });
+  const positions = await load([{}, { netPnl: 'rounded' }, { closedAt: base.closedAt.replace('.000Z', '.000001Z') }]);
+  assert.equal(positions[0].id, '2');
+  const { shown } = nativeScope('phoenix', positions, true, { cutoff, reference }, () => reference);
+  assert.deepEqual(shown.map(p => p.id), ['0', '1']);
+  assert.equal(shown[1].net, '5.299999999999999999');
+  assert.equal(nativeSummaryGroups('phoenix', shown)[0].stats.count, 1);
+  await assert.rejects(load([{ openedAt: '2026-02-30T12:00:00Z' }]), /日時/);
+  await assert.rejects(load([{ openedAt: base.closedAt.replace('.000Z', '.000002Z') }]), /順序/);
+});
+
+test('Jupiter numeric USD deltas cannot round an incomplete exit to a verified close', async () => {
+  const owner = '1'.repeat(32), mint = 'So11111111111111111111111111111111111111112';
+  const trade = { owner, mint, positionPubkey: 'a', side: 'long', price: 123, fee: 1e-7, borrowFee: 0 };
+  const result = await loadJupiterPositionReview(owner, {
+    now: t + 2 * bar,
+    fetcher: async url => {
+      const dataList = url.pathname === '/v2/positions'
+        ? [{ ...trade, assetMint: mint, asset: 'SOL', sizeUsd: '0', createdTime: t/1000, updatedTime: (t+bar)/1000 }]
+        : [{ ...trade, txHash: 'x', action: 'Increase', size: 1, createdTime: t/1000 },
+          { ...trade, txHash: 'y', action: 'Decrease', size: 'rounded', pnl: 2, createdTime: (t+bar)/1000 }];
+      return new Response(JSON.stringify({ dataList, count: dataList.length }).replace('"rounded"', '0.999999999999999999'));
+    },
+  });
+  assert.equal(result.rows[0].fee, '0.0000001');
+  assert.equal(result.positions.length, 0);
+  assert.equal(result.unmatched, 2);
+});
+
+test('GMTrade oracle conversions and claimable funding never substitute for verified net settlement', () => {
+  const fees = { order: '0.2', funding: '0.05', borrowing: '0.1', liquidation: '0', claimLong: '9', claimShort: null };
+  const row = { ...p, user: 'a', lastAt: t + bar, closed: true, gross: '3', afterCosts: '2.65', fees };
+  assert.deepEqual(nativeSummaryGroups('gmtrade', [row]), []);
 });

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadSpotWindow } from '../extension/market.js';
-import { reviewSpotWindows, backfillReviewSpot } from '../extension/review-spot.js';
+import { reviewSpotCache, reviewSpotWindows, backfillReviewSpot } from '../extension/review-spot.js';
 import { spotContext } from '../extension/review.js';
 
 const bar = 300000, window = 864 * bar;
@@ -90,4 +90,25 @@ test('after a successful window, a rate-limited read resumes once at the provide
   assert.deepEqual(got,[1,1]);
   assert.deepEqual(waits,[[5,1]]);
   assert.equal(result.completed,2);
+});
+
+test('backfilled context is shared for one market load but cannot override a late observed source', () => {
+  const cache = reviewSpotCache();
+  const bars = Array.from({length:13}, (_, i) => ({
+    time:start+i*bar, open:100, close:102, high:105, low:99, volume:12,
+  }));
+  const entry = { symbol:'SOL', openedAt:start+13*bar };
+  const last = bars.at(-1);
+  const delayed = [{ ...last, close:99, availableAt:entry.openedAt+1 }];
+  cache.setSource([]);
+  cache.add(bars, 'SOL', new Set([last.time]));
+  assert.equal(cache.context([])(entry).volumeRatio, 1);
+  assert.equal(cache.context([])(entry).move, 1);
+  cache.setSource(delayed);
+  cache.add(bars, 'SOL', new Set([last.time]));
+  const lookup = cache.context(delayed);
+  assert.equal(lookup(entry), null);
+  assert.equal(lookup({...entry, openedAt:entry.openedAt+1}).move, -1);
+  assert.deepEqual(cache.checked.get('SOL'), new Set([last.time]));
+  assert.equal(reviewSpotCache().context([])(entry), null);
 });

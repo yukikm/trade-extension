@@ -95,8 +95,23 @@
 .review-comparison small {
   color: var(--muted);
 }
-.review-detail .review-tools > *,
-.review-detail .review-tools :is(label, select) {
+.review-tools > *,
+.review-tools :is(label, select) {
   min-width: 0;
   max-width: 100%;
+}
+.review-tools label { grid-template-columns: minmax(0, 1fr); }
+.review-attribution {
+  max-width: 44rem;
+  margin-block: 1.25rem;
+}
+.review-attribution h4 { margin: 0; }
+.review-attribution tr:last-child td {
+  font-weight: 700;
+  border-top: 2px solid var(--rule);
+}
+.review-similar {
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.7;
 }

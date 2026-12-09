@@ -167,6 +167,15 @@ async function verifyOpenLink(detail) {
       ['利確', '$15.00', '$0.56', '-$0.46', '$3.44', '-$0.54']);
     assert.deepEqual(await scenarios.nth(1).locator('td').allTextContents(),
       ['損切', '$12.00', '$0.50', '-$0.40', '-$2.50', '+$5.40']);
+    const impacts = comparison.locator('.review-attribution tbody tr');
+    assert.deepEqual(await impacts.evaluateAll(rows => rows.map(row => [...row.cells].map(cell => cell.textContent))), [
+      ['数量', '-$2.00', '+$1.00'],
+      ['入口価格', '-$0.50', '-$0.50'],
+      ['出口価格', '+$1.50', '+$4.50'],
+      ['費用', '+$0.46', '+$0.40'],
+      ['決済集計・丸めの差', '$0.00', '$0.00'],
+      ['純損益差', '-$0.54', '+$5.40'],
+    ]);
     assert.deepEqual(errors, []);
     console.log('PASS installed BULK split order, saved link, tab restart, settlement and plan differences');
   } finally {

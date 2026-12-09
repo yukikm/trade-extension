@@ -85,6 +85,16 @@ test('reversal assigns native fee and funding receipts once per closed position'
   assert.equal(result.history.events[0].orderId, 'order-1');
   assert.equal(result.history.events[0].quantity, '1');
 });
+test('BULK nanoseconds survive a reversal at a candle cutoff', async () => {
+  const time = String(BigInt(nano(3)) + 1n);
+  const positions = [{ ...closed[0], closeTime: time }, { ...closed[1], openTime: time }];
+  const trades = [fills[0], { ...fills[1], timestamp: time }, fills[2]];
+  const { confirmedHistory } = await loadBulkHistory(account, { fetcher: fixture(positions, trades) });
+  const [short, long] = reconstructPositions(confirmedHistory).closed;
+  assert.equal(long.closedAfterMs, true);
+  assert.equal(short.openedAfterMs, true);
+  assert.equal(long.events.at(-1).subMs, '000001');
+});
 test('unreconciled scopes cannot partially overwrite their previously imported fills', async () => {
   const mismatch = [{ ...closed[0], avgClosePrice: 9 }, closed[1]];
   const result = await loadBulkHistory(account, { fetcher: fixture(mismatch) });
