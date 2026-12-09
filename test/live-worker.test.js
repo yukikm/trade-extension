@@ -618,6 +618,7 @@ test('native activations fix the verified account, click time and exact snapshot
   assert.equal(p.capture.estimateId, estimate.id);
   assert.equal(p.capture.rawQuantity, '2.00');
   assert.equal(p.subaccount, null);
+  assert.equal(p.savedAt, undefined);
   assert.equal(rows.get(estimate.id).capture, undefined);
   const retry = await service.capture('bulk','1:document',{...action, estimateId:null});
   assert.deepEqual(retry, first);
@@ -684,4 +685,18 @@ test('the applied stored preset version certifies the rule conditions while nati
     assert.equal((await calc('bulk',{...input,...change})).preset, null);
   }
   assert.equal((await calc('pacifica',input)).preset, null);
+});
+
+test('manual plan uses the save action time, separate from the estimate and any later retry', async () => {
+  const f = fixture();
+  await f.service.refresh('bulk', 'tab');
+  const { estimate } = await f.service.estimate('bulk', 'tab', draft);
+  f.advance(40_000);
+  await f.service.save('tab', estimate.id);
+  f.advance(1_000);
+  await f.service.save('tab', estimate.id);
+  assert.equal(f.stored.length, 1);
+  assert.equal(f.stored[0].time, start + 40_000);
+  assert.equal(f.stored[0].savedAt, start + 40_000);
+  assert.equal(f.stored[0].asOf, start);
 });

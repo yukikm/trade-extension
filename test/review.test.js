@@ -102,6 +102,27 @@ test('precise decimals and rebates survive reimport and reversal', () => {
   assert.deepEqual(parseHistory(JSON.stringify(history)), history);
   assert.equal(reconstructPositions(history).closed[0].netExact, '0.009007199254740994');
 });
+test('numeric JSON literals keep the same execution prices, fees and carry as exact decimal strings', () => {
+  const rows = [
+    fill(1, 'buy', 1, '100.000000000000000001', { fee: '-0.010000000000000001' }),
+    { ...fill(2, 'buy', 1, 100), type: 'funding', amount: '0.100000000000000002' },
+    fill(3, 'sell', 1, '110.000000000000000002', { fee: '0.020000000000000001' }),
+  ];
+  const raw = JSON.stringify({ version: 1, startsFlat: true, events: rows })
+    .replace(/"(-?\d+\.\d+)"/g, '$1');
+  const history = parseHistory(raw);
+  assert.deepEqual(history, parse(rows));
+  const [position] = reconstructPositions(history).closed;
+  assert.equal(position.costExact, '0.110000000000000002');
+  assert.equal(position.netExact, '9.889999999999999999');
+});
+test('impossible local dates cannot shift fills past a plan save time, even with a UTC offset', () => {
+  for (const time of ['2026-02-30T00:00:00Z', '2026-02-29T10:00+09:00', '2026-04-31T23:30:00-05:00',
+    '2026-12-01T24:00:00.000001Z'])
+    assert.throws(() => parse([fill(1, 'buy', 1, 100, { time })]), /time/);
+  const time = '2024-02-29T23:30:00-05:00';
+  assert.equal(parse([fill(1, 'buy', 1, 100, { time })]).events[0].time, Date.UTC(2024, 2, 1, 4, 30));
+});
 test('malformed or unassignable source rows are rejected', () => {
   const first = fill(1, 'buy', 1, 100);
   for (const bad of [
@@ -121,6 +142,33 @@ test('stable input order within a timestamp is preserved, independent of ID orde
   const { closed } = build([fill(8, 'buy', 1, 10, { time: base }), fill(7, 'sell', 1, 15, { time: base })]);
   assert.equal(closed[0].side, 'long');
   assert.equal(closed[0].net, 5);
+});
+test('newest-first ISO fills retain submillisecond order and identifiers after import and reload', () => {
+  const rows = [
+    fill(1, 'sell', 1, 110, { time: '2026-12-08T01:02:03.123900Z', orderId: 'exit' }),
+    fill(9, 'buy', 0.5, 100, { time: '2026-12-08T10:02:03.123100+09:00', orderId: 'split', planId: 'p' }),
+    fill(5, 'buy', 0.5, 100, { time: '2026-12-08T01:02:03.1231Z', orderId: 'split', planId: 'p' }),
+  ];
+  const raw = JSON.stringify({ version: 1, startsFlat: true, events: rows });
+  const history = parseHistory(raw);
+  assert.deepEqual(history.events.map(e => [e.id, e.orderId, e.planId]), [
+    ['9', 'split', 'p'], ['5', 'split', 'p'], ['1', 'exit', undefined],
+  ]);
+  assert.deepEqual(parseHistory(raw), history);
+  assert.deepEqual(parseHistory(JSON.stringify(history)), history);
+  const { closed, open } = reconstructPositions(history);
+  assert.deepEqual(open, []);
+  assert.equal(closed.length, 1);
+  assert.equal(closed[0].side, 'long');
+  assert.equal(closed[0].netExact, '10');
+});
+test('exact milliseconds sort before their ISO fractional tails and preserve ties across formats', () => {
+  const rows = ['2026-12-01T00:00:00.000010001Z', '2026-12-01T00:00:00.0000Z',
+    '2026-12-01T00:00:00.000009Z', base, '2026-12-01T00:00:00.000010Z',
+    '2026-12-01T00:00:00.000009876543Z'];
+  const history = parse(rows.map((time, i) => fill(i, 'buy', 1, 10, { time })));
+  assert.deepEqual(history.events.map(e => e.id), ['1', '3', '2', '5', '4', '0']);
+  assert.ok(history.events.every(e => e.time === base));
 });
 test('spot comparison uses a closed candle plus twelve contiguous predecessors for volume', () => {
   const bars = Array.from({ length: 14 }, (_, i) => ({

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>確定損益の入力 · Perp Atlas</title>
+    <style>
+      :root { color-scheme: dark; background: #112723; color: #eef7f1; font: 14px/1.55 system-ui, sans-serif; }
+      body { margin: 0 auto; max-width: 31rem; padding: 20px 24px; }
+      h1 { margin: 3px 0; font-size: 21px; }
+      p { margin: 6px 0; color: #c7dacd; font-size: 13px; }
+      strong { color: #d3e79f; }
+      form { margin-top: 18px; }
+      input, button { min-height: 42px; border-radius: 8px; border: 1px solid #65887a; padding: 7px 12px;
+        background: #1c352e; color: inherit; font: inherit; box-sizing: border-box; }
+      input { display: block; width: 100%; margin-top: 5px; font-size: 18px; font-variant-numeric: tabular-nums; }
+      :focus-visible { outline: 2px solid #d3e79f; outline-offset: 2px; }
+      #error { color: #ffb6a8; }
+      footer { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+      button { cursor: pointer; }
+      button[type=submit] { flex: 1; font-weight: 650; background: #d3e79f; color: #1d362c; }
+      button:disabled { opacity: .55; cursor: default; }
+    </style>
+    <script type="module" src="daily-editor.js"></script>
+  </head>
+  <body>
+    <strong>Perp Atlas</strong>
+    <h1>当日の確定損益</h1>
+    <p id="context">注文パネルを確認中…</p>
+    <form autocomplete="off">
+      <label for="baseline">確定損益（USD）</label>
+      <input id="baseline" type="text" inputmode="decimal" autocomplete="off" spellcheck="false"
+        placeholder="例　-25.50" aria-describedby="help error" required disabled />
+      <p id="help">損失はマイナスで入力してください。申告額はこのタブの試算に使い、計画の保存時に記録します。</p>
+      <p id="error" role="alert"></p>
+      <footer>
+        <button type="button" id="cancel">キャンセル</button>
+        <button type="submit" disabled>試算に反映</button>
+      </footer>
+    </form>
+  </body>
+</html>

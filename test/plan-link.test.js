@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseHistory, reconstructPositions } from '../extension/review.js';
-import { applyOrderLinks, confirmPlanOrder, orderIndex, retainOrderLinks } from '../extension/plan-link.js';
+import {
+  applyOrderLinks, confirmPlanOrder, eligiblePlans, indexPlanFills, orderIndex, retainOrderLinks,
+} from '../extension/plan-link.js';
 
 const t = Date.UTC(2026, 11, 1);
 const fill = { venue: 'bulk', account: 'first', subaccount: 'a', symbol: 'SOL-USD',
@@ -51,4 +53,62 @@ test('exit/reversal, already assigned plans and mismatching account/time/side ca
   const imported = ledger(events.map((e) => e.id === 'entry-1' ? { ...e, planId: 'source-plan' } : e));
   assert.throws(() => bind(imported));
   assert.deepEqual(retainOrderLinks([bind(initial)], imported.index, imported.history), []);
+});
+
+test('a conflicting import in a second account does not erase the first user confirmation', () => {
+  const first = ledger();
+  const link = bind(first);
+  const combined = ledger([...events, ...events.map((e) => ({
+    ...e, account: 'second', planId: e.side === 'buy' ? plan.id : undefined,
+  }))]);
+  const links = retainOrderLinks([link], combined.index);
+  assert.deepEqual(links, [link]);
+  const restored = ledger();
+  assert.deepEqual(retainOrderLinks(links, restored.index), [link]);
+});
+
+test('confirmation made while open survives additional fills, a partial close and the final close', () => {
+  const tracks = events.slice(0, 1);
+  const history = parseHistory({version: 1, startsFlat: true, events: tracks});
+  const positions = reconstructPositions(history);
+  const link = confirmPlanOrder(plan, positions.open[0], tracks[0].orderId, orderIndex(positions), history, []);
+  const final = ledger([...events.slice(0, 2), { ...events[2], id: 'trim', quantity: '0.5', time: t + 2 },
+    { ...events[2], quantity: '1.5' }]);
+  assert.deepEqual(retainOrderLinks([link], final.index), [link]);
+  applyOrderLinks([link], final.index);
+  assert.deepEqual(final.position.events.map((e) => e.planId), ['p','p',undefined,undefined]);
+});
+
+test('manual candidates and imported IDs require the same evidence of saving before the first fill', () => {
+  const original = ledger();
+  const imported = ledger(events.map(e => e.side === 'buy' ? { ...e, planId: plan.id } : e));
+  const legacy = { ...plan, dataMode: 'live-order', time: t - 5000, asOf: t - 5000 };
+  const fills = [...original.index.values()][0].fills;
+  for (const [item, allowed] of [
+    [legacy, false],
+    [{ ...legacy, quote: { validUntil: t + 1 } }, false],
+    [{ ...legacy, quote: { validUntil: t } }, true],
+    [{ ...legacy, quote: { validUntil: legacy.time } }, false],
+    [{ ...legacy, savedAt: t + 1, quote: { validUntil: t } }, false],
+    [{ ...legacy, savedAt: t - 1, quote: { validUntil: t + 1 } }, true],
+    [{ ...legacy, capture: { purpose: 'open' } }, true],
+    [{ ...plan, dataMode: 'live' }, true],
+  ]) {
+    const candidates = eligiblePlans([item], original.position, fills, original.history, []);
+    assert.deepEqual(candidates, allowed ? [item] : []);
+    if (allowed) assert.equal(bind(original, item).planId, item.id);
+    else assert.throws(() => bind(original, item));
+    const claims = indexPlanFills({ closed: [imported.position], open: [] }, [item], 'live', imported.index);
+    assert.equal(!claims.get(imported.position).get(item.id).reason, allowed);
+  }
+});
+
+test('recheck retained links to older estimates without discarding the user confirmation', () => {
+  const snapshot = ledger();
+  const links = retainOrderLinks([bind(snapshot)], snapshot.index);
+  applyOrderLinks(links, snapshot.index);
+  const legacy = { ...plan, dataMode: 'live-order', asOf: plan.time, quote: { validUntil: t + 100 } };
+  const claims = indexPlanFills({ closed: [snapshot.position], open: [] }, [legacy], 'live', snapshot.index);
+  assert.match(claims.get(snapshot.position).get(plan.id).reason, /最初の約定以前/);
+  assert.equal(links.length, 1);
 });

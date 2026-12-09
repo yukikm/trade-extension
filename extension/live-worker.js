@@ -1,9 +1,10 @@
 // This service is used only by the extension worker. A venue is recovered from
 // the sending tab; the page never supplies a fetch URL, a stored plan, or a price feed.
 import { readLivePreset, livePresetProvenance } from './presets.js';
+import { dailyProjection } from './daily-pnl.js';
 import { nativeEntryPlan } from './native-plan.js';
 import { loadMarket, PHOENIX_USD_ASSUMPTION } from './market.js';
-import { replay, scenario } from './analysis.js';
+import { entryNotional, replay, scenario } from './analysis.js';
 import { gmtradeTicker } from './gmtrade-live-market.js';
 import { addPlan, getPlan } from './storage.js';
 
@@ -402,9 +403,11 @@ export function createLiveService({
     };
     // The model normally fixes USD spent at the slipped entry. A SOL order
     // instead fixes base units, so keep that exact quantity after entry slippage.
-    const fillFactor = input.unit === 'SOL' ? 1 + (direction * input.slippageBps) / 10_000 : 1;
-    const exits = scenario({ ...terms, notional: notional * fillFactor });
-    const comparisonExits = scenario({ ...terms, notional: compareNotional * fillFactor });
+    const sizeExits = (size) => scenario({
+      ...terms, notional: entryNotional(size, input.unit, input.side, input.slippageBps),
+    });
+    const exits = sizeExits(notional);
+    const comparisonExits = sizeExits(compareNotional);
     const feed = await getHistory(venue);
     const data = feed?.data;
     let sim = null,
@@ -432,7 +435,7 @@ export function createLiveService({
     // are compared at the USD notional equivalent shown in the panel.
     function sizedResult(exits, size) {
       const result = { ...exits };
-      for (const field of ['winMean', 'mean', 'worstDecileMean']) {
+      for (const field of ['winMean', 'lossMean', 'mean', 'worstDecileMean']) {
         const value = sim?.current[field];
         result[field] = finite(value) ? value * size / 1000 : null;
       }
@@ -440,10 +443,17 @@ export function createLiveService({
     }
     const current = sizedResult(exits, notional);
     const comparison = sizedResult(comparisonExits, compareNotional);
+    const daily = dailyProjection({
+      baseline: draft.dailyPnl, timeZone: draft.dailyTimeZone, asOf: now,
+      enteredAt: draft.dailyEnteredAt, holdMinutes: terms.holdMinutes,
+      current: current.worstDecileMean, comparison: comparison.worstDecileMean,
+    });
+    const validUntil = Math.min(reference.validUntil, daily?.validUntil ?? Infinity);
     const usdAssumption = venue === 'phoenix' ? PHOENIX_USD_ASSUMPTION : null;
     const result = {
       id: uuid(),
-      validUntil: reference.validUntil,
+      validUntil,
+      dailyProjection: daily,
       entryPrice,
       entrySource: reference.source,
       candleTime: reference.candleTime,
@@ -465,6 +475,7 @@ export function createLiveService({
       id: result.id,
       time: now,
       asOf: now,
+      dailyProjection: daily,
       version: 1,
       venue,
       symbol: 'SOL',
@@ -497,7 +508,7 @@ export function createLiveService({
       ],
       source: [reference.source, ...(sim ? [data.spotSource, data.perpSource] : [])],
     };
-    await write('pending', scope, record, reference.validUntil);
+    await write('pending', scope, record, validUntil);
     return { ok: true, estimate: result };
   }
 
@@ -517,14 +528,19 @@ export function createLiveService({
       const record = await read('pending', scope);
       if (!record || record.id !== id) throw new Error('試算を更新してから計画を保存してください。');
       if (!record.saved) {
+        const validUntil = Math.min(record.quote.validUntil, record.dailyProjection?.validUntil ?? Infinity);
+        // Check the timestamp written to the plan, including a cutoff crossed
+        // between reading the session receipt and starting the IndexedDB write.
+        const savedAt = clock();
+        if (savedAt >= validUntil) throw new Error('試算を更新してから計画を保存してください。');
         try {
-          await savePlan(record);
+          await savePlan({ ...record, time: savedAt, savedAt });
         } catch (error) {
           // The worker might have stopped after committing the IndexedDB write
           // but before acknowledging the click. The UUID identifies that snapshot.
           if (error.name !== 'ConstraintError') throw error;
         }
-        await write('pending', scope, { ...record, saved: true }, record.quote.validUntil);
+        await write('pending', scope, { ...record, saved: true }, validUntil);
       }
       return { ok: true, id };
     });

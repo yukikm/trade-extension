@@ -1,9 +1,10 @@
 import { demoMarket, loadMarket, loadChartMinute, PHOENIX_USD_ASSUMPTION } from './market.js';
+import { dailyProjection } from './daily-pnl.js';
 import { candleContext, replay, scenario } from './analysis.js';
 import { chartBar, matchChartBar, matchChartSelection, simulationBar } from './live-chart.js';
 import { spotContext } from './review.js';
 import { renderChart } from './chart.js';
-import { disposeReview, renderReview } from './review-ui.js';
+import { disposeReview, planDestinations, renderReview } from './review-ui.js';
 import { parseArchive, maxArchiveBytes } from './archive.js';
 import { renderMarketDetails } from './market-details.js';
 import { renderPresets, activePreset, matchesLiveConditions } from './presets.js';
@@ -12,6 +13,8 @@ import { renderControlLab } from './control-lab.js';
 import { addPlan, allPlans, removePlan } from './storage.js';
 
 const $ = (id) => document.getElementById(id);
+const dailyZones = new Set([Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', 'Asia/Tokyo', 'UTC']);
+for (const zone of dailyZones) $('dailyZone').append(new Option(zone, zone));
 const venueNames = {
   bulk: 'BULK',
   pacifica: 'Pacifica',
@@ -64,7 +67,7 @@ let data,
   calc,
   revision = 0,
   plansRequest = 0;
-let plans = [], reviewSelection = null;
+let plans = [], reviewSelection = null, focusPlan = null;
 function selectedCutoff() {
   return nativeContext && nativeContext.simulationTime === selectedTime ? nativeContext.end : selectedTime + 300_000;
 }
@@ -86,6 +89,20 @@ const number = (value) => (Number.isFinite(value) ? money.format(value) : '—')
 const pct = (value) => (Number.isFinite(value) ? (value > 0 ? '+' : '') + value.toFixed(2) + '%' : '—');
 const utc = (time) =>
   Number.isFinite(time) ? new Date(time).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '—';
+function dailyTime(asOf, timeZone) {
+  const local = new Intl.DateTimeFormat('ja-JP', {
+    timeZone, dateStyle: 'short', timeStyle: 'short',
+  }).format(asOf);
+  return local + ' ' + timeZone;
+}
+function dailyContext(daily) {
+  return '自己申告 ' + number(daily.baseline) + '（' + dailyTime(daily.asOf, daily.timeZone) + '）';
+}
+function showDailyTime() {
+  text('dailyAt', $('dailyPnl').disabled
+    ? '分析する足が決まると入力できます。'
+    : '基準時刻 ' + dailyTime(selectedCutoff(), $('dailyZone').value));
+}
 const text = (id, value) => {
   $(id).textContent = value;
 };
@@ -98,7 +115,7 @@ function el(tag, value, cls) {
 function contextPlans() {
   return plans.filter((p) => p.mode === $('mode').value && p.venue === $('venue').value);
 }
-function renderPage() {
+function renderPage({ preserveReview = false } = {}) {
   const requested = location.hash.slice(1);
   if (page === 'journal' && requested !== 'journal') disposeReview($('review-body'));
   page = Object.hasOwn(pages, requested) ? requested : 'analysis';
@@ -121,15 +138,19 @@ function renderPage() {
       renderPage();
     };
     $('review-body').append(el('p', '類似取引の表示には基準となる確定足が必要です。'), all);
-  } else if (page === 'journal')
+  } else if (page === 'journal') {
     renderReview($('review-body'), {
       plans: contextPlans(),
       venue: $('venue').value,
       spot: data?.spot || [],
       perp: data?.perp || [],
       selection: reviewSelection,
+      focusPlan,
+      preserveView: preserveReview,
       demo: $('mode').value === 'demo',
     });
+    focusPlan = null;
+  }
   if (page === 'plans') renderPlans();
   const tradeUrls = {
     bulk: 'https://app.bulk.trade/trade/SOL-USD',
@@ -152,15 +173,29 @@ function renderPlans() {
   text('plan-count', shown.length + ' 件');
   if (!shown.length)
     list.append(el('p', 'この取引所・データモードの計画はまだありません。注文前分析から保存できます。'));
+  let destinations;
+  if (shown.length && $('mode').value === 'live' && !(missingOrder && $('venue').value === sourceVenue)) {
+    try {
+      destinations = planDestinations(shown);
+    } catch {
+      list.append(el('p', '取込履歴を読み込めないため、約定の照合状態を表示できません。'));
+    }
+  }
   for (const p of shown) {
     const box = el('article', undefined, 'plan-item');
     const scenarios = el('table');
+    const amounts = el('div', undefined, 'amount-scroll');
+    amounts.append(scenarios);
     scenarios.createCaption().textContent = '保存時の条件付き損益（費用控除後）';
     const head = scenarios.createTHead().insertRow();
     for (const label of ['出口', '今回', '比較']) head.append(el('th', label));
     const body = scenarios.createTBody();
     metric(body, '利確時', p.exits?.takeProfit, p.comparisonExits?.takeProfit);
     metric(body, '損切時', p.exits?.stopLoss, p.comparisonExits?.stopLoss);
+    const daily = p.dailyProjection;
+    if (daily) {
+      metric(body, '下振れ後の当日損益', daily.current, daily.comparison);
+    }
     if (p.capture) {
       const why = {open:'新規', increase:'増玉', reverse:'反転', 'open-or-increase':'新規または増玉'};
       box.append(el('p', '取引所の注文ボタン操作 · ' + (why[p.capture.purpose] || '新規分あり') +
@@ -205,7 +240,8 @@ function renderPlans() {
           '　比較元本 ' +
           number(p.compareNotional)
       ),
-      scenarios,
+      amounts,
+      ...(daily ? [el('p', dailyContext(daily) + ' · ' + (daily.reason || '下位10%の平均を加算。他の建玉は固定。'))] : []),
       ...(p.venue === 'jupiter' && p.dataMode === 'live-order' ? [el('p','取引所の注文ボタンに表示された丸め済みのSOL建玉数量を使用。')] : []),
       ...(p.usdAssumption ? [el('p', p.usdAssumption)] : []),
       el(
@@ -247,6 +283,19 @@ function renderPlans() {
           p.id
       )
     );
+    if (destinations) {
+      const state = destinations.get(p.id);
+      if (state === 'closed' || state === 'open') {
+        const open = el('button', state === 'open' ? '保有中の約定を見る' : '決済結果と比較する');
+        open.onclick = () => {
+          requestedSimilar = false;
+          reviewSelection = null;
+          focusPlan = p.id;
+          location.hash = 'journal';
+        };
+        box.append(open);
+      } else box.append(el('p', state === 'conflict' ? '取引レビューで照合内容を確認してください。' : '計画未照合'));
+    }
     const button = el('button', 'この計画を削除');
     button.onclick = async () => {
       if (confirm('この計画を端末から削除しますか？')) {
@@ -280,7 +329,7 @@ async function refreshPlans() {
   } catch {
     text('status', 'この端末の保存済み計画を読み込めませんでした。');
   }
-  if (page === 'plans' || page === 'journal') renderPage();
+  if (page === 'plans' || page === 'journal') renderPage({ preserveReview: true });
 }
 function defaults() {
   const c = data?.perp.find((c) => c.time === selectedTime);
@@ -294,6 +343,7 @@ function defaults() {
     $(id).value = c ? Number((c.close * factor).toPrecision(15)) : '';
 }
 function selectTime(time) {
+  if (time !== selectedTime) $('dailyPnl').value = '';
   selectedTime = time;
   defaults();
   drawMarket();
@@ -318,6 +368,8 @@ function drawMarket() {
       ? candleContext({ spot: data.spot, perp: data.perp, time: selectedTime, asOf: selectedCutoff() })
       : {});
   $('similar').disabled = !candle;
+  $('dailyPnl').disabled = !candle;
+  showDailyTime();
   text('last', number(data?.perp.at(-1)?.close));
   text('contract', venueNames[$('venue').value] + ' · 無期限先物');
   text('selected', candle ? '選択足 ' + utc(selectedTime) : '選択足 —');
@@ -419,7 +471,12 @@ function compute() {
     const sim = replay({ ...draft, priceBasis: data.priceBasis, spot: data.spot, perp: data.perp, asOf: selectedCutoff() });
     const exits = scenario({ ...draft, entryPrice });
     const other = scenario({ ...draft, entryPrice, notional: draft.compareNotional });
-    calc = { sim, draft, entryPrice, exits, other };
+    const daily = dailyProjection({
+      baseline: $('dailyPnl').value === '' ? null : $('dailyPnl').valueAsNumber,
+      timeZone: $('dailyZone').value, asOf: selectedCutoff(), holdMinutes: draft.holdMinutes,
+      current: sim.current.worstDecileMean, comparison: sim.comparison.worstDecileMean,
+    });
+    calc = { sim, draft, entryPrice, exits, other, daily };
     for (const [id, v] of [
       ['top-profit', exits.takeProfit],
       ['top-loss', exits.stopLoss],
@@ -440,20 +497,10 @@ function compute() {
       ['下位10%の平均', 'worstDecileMean'],
     ])
       metric($('metrics'), label, sim.current[key], sim.comparison[key]);
-    const daily = $('dailyPnl').valueAsNumber;
-    const decisionTime = selectedCutoff();
-    const sameDay =
-      Math.floor(decisionTime / 86400000) ===
-      Math.floor((decisionTime + draft.holdMinutes * 60000) / 86400000);
-    if (Number.isFinite(daily) && !sameDay)
-      metric($('metrics'), '当日損益（翌日決済のため保留）', null, null);
-    if (Number.isFinite(daily) && sameDay && sim.evaluated)
-      metric(
-        $('metrics'),
-        '下振れ後の当日損益（申告額基準）',
-        daily + sim.current.worstDecileMean,
-        daily + sim.comparison.worstDecileMean
-      );
+    if (daily) {
+      metric($('metrics'), '下振れ後の当日損益 · ' + dailyContext(daily) +
+        (daily.reason ? ' · ' + daily.reason : ''), daily.current, daily.comparison);
+    }
     const evidence = $('evidence');
     evidence.append(
       el('p', '対象 ' + utc(sim.period.start) + ' 〜 ' + utc(sim.period.end)),
@@ -692,13 +739,17 @@ async function load() {
     defaults();
     drawMarket();
     calculate();
-    renderPage();
+    renderPage({ preserveReview: true });
   } catch (err) {
     if (req === revision)
       text('status', '取得できませんでした。' + err.message + '　リプレイはオフラインで利用できます。');
   }
 }
 $('draft').oninput = (e) => {
+  if (e.target.id === 'dailyZone') {
+    $('dailyPnl').value = '';
+    showDailyTime();
+  }
   if (nativeOrder?.preset && ['notional','compareNotional','thresholdPct','holdMinutes','feeBps','slippageBps',
     'carryBpsPerHour','exitMode','targetPct','stopPct','takeProfitPrice','stopLossPrice'].includes(e.target.id)) {
     nativeOrder.preset = null;
@@ -710,7 +761,7 @@ $('draft').oninput = (e) => {
 };
 $('draft').onsubmit = async (e) => {
   e.preventDefault();
-  if (!calc) return;
+  if (!calc || $('save').disabled) return;
   const { draft, sim, entryPrice, exits, other } = calc;
   const record = {
     ...draft,
@@ -748,19 +799,21 @@ $('draft').onsubmit = async (e) => {
         comparisonNet: c.comparisonAmount,
       })),
     },
-    dailyPnl: Number.isFinite($('dailyPnl').valueAsNumber) ? $('dailyPnl').valueAsNumber : null,
+    dailyPnl: calc.daily?.baseline ?? null,
+    dailyProjection: calc.daily,
     version: 1,
   };
-  const req = revision;
+  // The user can change the candle or declaration while IndexedDB is writing.
+  const submitted = calc;
   $('save').disabled = true;
   try {
     await addPlan(record);
     await refreshPlans();
-    if (req === revision) text('save-msg', '計画を保存しました。');
+    if (submitted === calc) text('save-msg', '計画を保存しました。');
   } catch {
-    if (req === revision) text('save-msg', '端末に保存できませんでした。空き容量を確認してください。');
+    if (submitted === calc) text('save-msg', '端末に保存できませんでした。空き容量を確認してください。');
   } finally {
-    if (req === revision) $('save').disabled = !calc;
+    if (submitted === calc) $('save').disabled = false;
   }
 };
 for (const btn of document.querySelectorAll('[data-page]'))
@@ -770,7 +823,13 @@ for (const btn of document.querySelectorAll('[data-page]'))
     if (location.hash === '#' + btn.dataset.page) renderPage();
     else location.hash = btn.dataset.page;
   };
-window.addEventListener('hashchange', renderPage);
+window.addEventListener('hashchange', () => {
+  // A completed read may already have rendered the new hash before this event.
+  if (location.hash.slice(1) !== page) renderPage();
+});
+window.addEventListener('storage', () => {
+  if (page === 'plans' && $('mode').value === 'live') renderPlans();
+});
 window.addEventListener('focus', refreshPlans);
 function applyPreset(rule) {
   if (rule.side === 'long' || rule.side === 'short') {

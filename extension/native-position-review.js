@@ -120,6 +120,17 @@ export function nativePositionList(root, { venue, positions, spot, signal, draw,
     else update();
   };
   page();
+  return bars => {
+    spot = bars;
+    original.clear();
+    for (const bar of bars) {
+      original.add(bar.time);
+      historical.delete(bar.time);
+    }
+    context = spotContext([...historical.values(), ...spot]);
+    if (selection) resetPage();
+    else update();
+  };
 }
 
 function tradeKey(k) {

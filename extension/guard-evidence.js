@@ -133,7 +133,7 @@ async function historyEvidence(venue, account, pdaIndex, subaccount, fetcher) {
       closesComplete:
         r.native.coverage === 'complete' &&
         r.matched.length === r.native.positions.length &&
-        r.confirmedHistory.events.length === r.history.events.length,
+        r.confirmedHistory.events.length === r.sourceEventCount,
       coverage:
         'BULK 決済集計と照合した通常口座の建玉 ' +
         native.length +

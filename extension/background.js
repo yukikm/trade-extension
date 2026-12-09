@@ -14,7 +14,7 @@ const guardSettings = createGuardSettings();
 chrome.tabs.onRemoved?.addListener((tabId) => {
   void live.closeTab(tabId);
 });
-const requests = new Set(['read-venue', 'open-analysis', 'live-chart', 'live-market', 'live-estimate', 'live-save', 'live-entry-save', 'live-guard', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis']);
+const requests = new Set(['read-venue', 'open-analysis', 'live-chart', 'live-market', 'live-estimate', 'live-save', 'live-entry-save', 'live-guard', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
 
 function openDashboard(context, section, bar) {
   const url = new URL(dashboardUrl(chrome.runtime.getURL('/'), context));
@@ -101,6 +101,16 @@ async function handle(message, sender) {
   }
   if (context.symbol !== 'SOL' || !Number.isInteger(sender.tab.id))
     throw new Error('SOLの市場を取引所URLから確認できません。');
+  if (message.type === 'live-daily-editor') {
+    if (typeof message.token !== 'string' || !/^[a-f0-9-]{36}$/.test(message.token))
+      throw Error('入力元の注文パネルを確認できません。');
+    // Only routing information goes in the URL. The editor talks directly to
+    // this panel over the extension channel, even if the worker goes to sleep.
+    const editor = new URL(chrome.runtime.getURL('daily-editor.html'));
+    editor.hash = sender.tab.id + '/' + message.token;
+    await chrome.windows.create({ url: editor.href, type: 'popup', width: 430, height: 405 });
+    return { opened: true };
+  }
   if (message.type === 'live-chart') {
     const target = sender.documentId ? { tabId: sender.tab.id, documentIds: [sender.documentId] }
       : { tabId: sender.tab.id, frameIds: [0] };

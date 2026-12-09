@@ -4,10 +4,57 @@ const entry = (event) => event.type === 'fill' && ['新規', '増玉'].includes(
 const scope = (value) => JSON.stringify([value.venue, value.account, value.subaccount ?? null, value.symbol]);
 const orderKey = (value, orderId) => JSON.stringify([scope(value), orderId]);
 
-function samePlanScope(plan, p) {
+function samePlanScope(plan, p, mode = 'live') {
   const asset = p.symbol.replace(/(?:[-/](?:USD|USDC|USDT|PERP))+$/, '');
-  return plan?.mode === 'live' && plan.venue === p.venue && plan.side === p.side && plan.symbol === asset &&
+  return plan?.mode === mode && plan.venue === p.venue && plan.side === p.side && plan.symbol === asset &&
     (!plan.account || (plan.account === p.account && (plan.subaccount ?? null) === (p.subaccount ?? null)));
+}
+
+function savedBy(plan, firstFillTime) {
+  if (!Number.isSafeInteger(plan.time) || plan.time > firstFillTime) return false;
+  if (plan.dataMode !== 'live-order' || plan.capture) return true;
+  if (plan.savedAt !== undefined)
+    return Number.isSafeInteger(plan.savedAt) && plan.time <= plan.savedAt && plan.savedAt <= firstFillTime;
+  // Older manual panel plans recorded the estimate time. Their save action
+  // required an unexpired quote, so its expiry bounds the latest possible save.
+  const until = plan.quote?.validUntil;
+  return Number.isSafeInteger(until) && plan.time < until && until <= firstFillTime;
+}
+
+// Imported IDs are assertions, not proof of a unique order. The same ID on
+// both legs of a reversal, several positions or conflicting orders is unsafe.
+export function indexPlanFills(positions, plans, mode, orders) {
+  const saved = new Map(plans.map((plan) => [plan.id, plan]));
+  const claims = new Map();
+  const byPosition = new Map();
+  for (const p of [...positions.closed, ...positions.open]) {
+    for (const e of p.events) {
+      if (!e.planId) continue;
+      const id = e.planId;
+      const order = e.orderId && orders.get(orderKey(p, e.orderId));
+      const claim = claims.get(id) ?? { plan: saved.get(id), position: p, order, fills: [] };
+      claims.set(id, claim);
+      if (!entry(e) || claim.position !== p || order !== claim.order || (order && order.position !== p))
+        claim.conflict = true;
+      if (entry(e)) claim.fills.push(e);
+      if (!byPosition.has(p)) byPosition.set(p, new Map());
+      byPosition.get(p).set(id, claim);
+    }
+  }
+  for (const [id, claim] of claims) {
+    const { plan, position, fills, order, conflict } = claim;
+    if (!fills.length)
+      claim.reason = '計画IDが決済だけに付いています。決済から外し、新規・増玉の明細に指定してください。';
+    else if (conflict || (order && order.fills.some((e) => e.planId && e.planId !== id)))
+      claim.reason = '複数の注文・建玉または決済に同じ計画や注文のIDが含まれています。';
+    else if (!samePlanScope(plan, position, mode))
+      claim.reason = '保存計画がないか、口座・市場・方向が一致しません。';
+    else if (!savedBy(plan, (order?.fills ?? fills)[0].time))
+      claim.reason = '最初の約定以前に保存された計画を確認できません。';
+    else if (order && order.fills.length !== fills.length)
+      claim.reason = '同じ注文IDの一部の約定に計画IDがありません。';
+  }
+  return byPosition;
 }
 
 export function orderIndex(positions) {
@@ -34,17 +81,11 @@ function current(link, index) {
     order.fills.every((e) => !e.planId || e.planId === link.planId);
 }
 
-export function retainOrderLinks(links, index, history) {
+export function retainOrderLinks(links, index) {
   if (!Array.isArray(links)) return [];
-  const occupied = new Map();
-  for (const e of history.events) {
-    if (!e.planId) continue;
-    const key = orderKey(e, e.orderId);
-    if (!occupied.has(e.planId)) occupied.set(e.planId, key);
-    else if (occupied.get(e.planId) !== key) occupied.set(e.planId, null);
-  }
-  return links.filter((link) => current(link, index) &&
-    (!occupied.has(link.planId) || occupied.get(link.planId) === orderKey(link, link.orderId)));
+  // A competing claim in another account can suspend comparison, but must
+  // never erase the user's choice for an otherwise unchanged order.
+  return links.filter((link) => current(link, index));
 }
 
 export function applyOrderLinks(links, index) {
@@ -63,8 +104,8 @@ export function eligiblePlans(plans, position, fills, history, links) {
   if (!fills.length || fills.some((e) => e.planId)) return [];
   const taken = new Set(links.map((l) => l.planId));
   for (const event of history.events) if (event.planId) taken.add(event.planId);
-  return plans.filter((plan) => samePlanScope(plan, position) && Number.isSafeInteger(plan.time) &&
-    plan.time <= fills[0].time && !taken.has(plan.id)).sort((a, b) => b.time - a.time);
+  return plans.filter((plan) => samePlanScope(plan, position) && savedBy(plan, fills[0].time) &&
+    !taken.has(plan.id)).sort((a, b) => b.time - a.time);
 }
 
 export function confirmPlanOrder(plan, position, orderId, index, history, links) {

@@ -3,7 +3,7 @@
 // For automation supply BULK_QUANTITY_SELECTOR targeting one native input.
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
-const { launchOptions, workerInfo, panelDriver, pauseUntil } = require('./extension-browser.cjs');
+const { launchOptions, workerInfo, panelDriver, pauseUntil, openDailyEditor } = require('./extension-browser.cjs');
 
 const venue = 'https://app.bulk.trade/trade/SOL-USD';
 const inputSelector = process.env.BULK_QUANTITY_SELECTOR;
@@ -36,7 +36,30 @@ async function verifyReduceOnly(page, panel) {
   assert.equal(await checkbox.isChecked(), false);
 }
 
-async function verifySavedPlan(context, panel, state) {
+async function verifyDaily(page, panel) {
+  const editor = await openDailyEditor(page, panel);
+  await editor.locator('#baseline').fill('50');
+  await Promise.all([editor.waitForEvent('close'), editor.getByRole('button', { name: '試算に反映' }).click()]);
+  const projection = await pauseUntil(() => panel.read(root => {
+    const text = id => {
+      const node = root.getElementById(id);
+      return node.textContent + (node.querySelector('.private-amount')?.getAttribute('aria-label') ?? '');
+    };
+    if (root.getElementById('save').disabled || !text('daily-status').includes('50.00')) return null;
+    return { daily: ['d1', 'd2'].map(text), tail: ['l1', 'l2'].map(text), status: text('daily-status') };
+  }), 10000, 'the two daily results');
+  if (projection.status.includes('保留')) {
+    assert.deepEqual(projection.daily, ['—', '—']);
+  } else {
+    const value = text => Number(text.replace(/[$,+\s]/g, '').replace('−', '-'));
+    for (const i of [0, 1]) {
+      assert.ok(Math.abs(value(projection.daily[i]) - value(projection.tail[i]) - 50) < 0.011);
+    }
+  }
+  return projection;
+}
+
+async function verifySavedPlan(context, panel, state, projection) {
   await panel.click('#save');
   await pauseUntil(() => panel.read((root) => root.getElementById('status').textContent.includes('保存しました')));
   const [plans] = await Promise.all([context.waitForEvent('page'), panel.click('#saved-plans')]);
@@ -48,10 +71,17 @@ async function verifySavedPlan(context, panel, state) {
       Number(cell.textContent.replace(/[$,\s]/g, '').replace('−', '-'))
     ))
   );
-  assert.deepEqual(amounts, [
+  assert.deepEqual(amounts.slice(0, 2), [
     [state.takeProfit, state.compareTakeProfit],
     [state.stopLoss, state.compareStopLoss],
   ]);
+  assert.equal(amounts.length, projection ? 3 : 2);
+  if (projection) {
+    const shown = await saved.nth(2).locator('td').allTextContents();
+    const value = text => text.replace(/[+\s]/g, '').replace('−', '-');
+    assert.deepEqual(shown.slice(1).map(value), projection.daily.map(value));
+    console.log('PASS 下振れ後の当日損益を保存・再表示', projection);
+  }
 }
 
 async function main() {
@@ -172,7 +202,8 @@ async function main() {
       await verifyReduceOnly(page, panel);
       const resumed = await observation();
       assert.equal(resumed.quantity, second.quantity);
-      await verifySavedPlan(context, panel, resumed);
+      const projection = process.argv.includes('--daily') ? await verifyDaily(page, panel) : null;
+      await verifySavedPlan(context, panel, projection ? await observation() : resumed, projection);
       console.log('PASS 本番の単位不一致と決済専用で試算を保留し、通常注文の2サイズの損益を保存・再表示しました。');
     }
     assert.notEqual(second.notional, first.notional);

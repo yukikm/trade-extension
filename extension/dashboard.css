@@ -447,6 +447,12 @@ table {
   border-collapse: collapse;
   font-variant-numeric: tabular-nums;
 }
+.amount-scroll {
+  overflow-x: auto;
+}
+.amount-scroll td:first-child {
+  min-width: 7em;
+}
 td,
 th {
   text-align: left;
@@ -501,6 +507,10 @@ th {
   color: var(--muted);
   overflow-wrap: anywhere;
 }
+.plan-item button + button {
+  margin-inline-start: 0.5rem;
+  margin-top: 0.5rem;
+}
 #plan-list {
   margin-top: 15px;
 }
@@ -548,7 +558,8 @@ footer > span:last-child {
     display: flex;
     flex-direction: column;
   }
-  .workspace > * {
+  .workspace > *,
+  .result {
     width: 100%;
   }
   .market-column {

@@ -146,7 +146,7 @@ test('GMTrade RPC sends only finalized read methods, filters by requested positi
   await assert.rejects(gmtradePage('invalid', { fetcher }), /建玉アドレス/);
 });
 
-test('GMTrade shows events beyond the first hundred for both saved files and older RPC pages', async (t) => {
+function mountGmtrade(t) {
   function element(tag) {
     return {
       tag, children: [], style: {}, isConnected: true,
@@ -157,6 +157,29 @@ test('GMTrade shows events beyond the first hundred for both saved files and old
   }
   globalThis.document = { createElement: element };
   t.after(() => { delete globalThis.document; });
+  const container = element('div');
+  const refresh = renderGmtrade(container);
+  return { container, refresh };
+}
+
+test('GMTrade keeps expanded positions and fills when market data arrives late', async (t) => {
+  const { container, refresh } = mountGmtrade(t);
+  const [, , controls, , , rows] = container.children;
+  const file = controls.children[4].children[0];
+  const open = tx({ id: 1, beforeId: 0, before: 0, after: 8, slot: 510 });
+  const close = tx({ id: 3, beforeId: 2, before: 6, after: 0, slot: 515 });
+  file.files = [new File([JSON.stringify([open, tx(), close])], 'history.json')];
+  await file.onchange();
+  const [position] = rows.children;
+  const fill = position.children.find(node => node.tag === 'details');
+  position.open = fill.open = true;
+  refresh([{ time: 1770000000000, open: 54, close: 54, high: 55, low: 53, volume: 3 }]);
+  assert.equal(rows.children[0], position);
+  assert.ok(position.children.includes(fill) && position.open && fill.open);
+});
+
+test('GMTrade shows events beyond the first hundred for both saved files and older RPC pages', async (t) => {
+  const { container } = mountGmtrade(t);
   const transactions = Array.from({ length: 104 }, (_, i) => tx({ id: i + 2, slot: 500 + i })).reverse();
   const signatures = transactions.map((r) => r.transaction.signatures[0]);
   t.mock.method(globalThis, 'fetch', async (_url, init) => {
@@ -165,8 +188,6 @@ test('GMTrade shows events beyond the first hundred for both saved files and old
     const start = params[1].before ? signatures.indexOf(params[1].before) + 1 : 0;
     return Response.json({ result: signatures.slice(start, start + params[1].limit).map((signature) => ({ signature, err: null })) });
   });
-  const container = element('div');
-  renderGmtrade(container);
   const [, , controls, status, pager, rows] = container.children;
   const [sourceLabel, field, load, more, fileLabel, viewLabel] = controls.children;
   viewLabel.children[0].value = 'events';

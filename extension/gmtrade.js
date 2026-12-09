@@ -556,15 +556,21 @@ function eventDetails(e) {
   return details;
 }
 
-function positionDetails(p, marketContext) {
+function marketLabel(p, c) {
+  return p.marketName + (c ? ' · 開始直前の現物値幅 ' + c.rangePct.toFixed(2) + '%' +
+    (c.volumeRatio == null ? '' : ' · 出来高は直前12本の中央値の' + c.volumeRatio.toFixed(2) + '倍') : ' · 開始直前の現物は未照合');
+}
+
+function positionDetails(p, marketContext, labels) {
   const outer = element('details');
   const stamp = new Date(p.lastAt).toISOString().slice(0, 19).replace('T', ' ');
   const state = !p.complete ? '履歴不完全' : p.closed ? '決済済み' : '建玉継続';
   outer.append(element('summary', stamp + ' UTC · ' + (p.side === 'long' ? 'ロング' : 'ショート') +
     ' · ' + state + ' · 約定PnL ' + (p.gross ?? '未確定') + (p.gross === null ? '' : ' USD')));
   if (p.marketName) {
-    outer.append(element('p', p.marketName + (marketContext ? ' · 開始直前の現物値幅 ' + marketContext.rangePct.toFixed(2) + '%' +
-      (marketContext.volumeRatio == null ? '' : ' · 出来高は直前12本の中央値の' + marketContext.volumeRatio.toFixed(2) + '倍') : ' · 開始直前の現物は未照合')));
+    const label = element('p', marketLabel(p, marketContext));
+    if (p.complete && p.symbol === 'SOL') labels.set(p, label);
+    outer.append(label);
   }
   outer.append(element('p', '建玉 ' + p.position + ' · 市場トークン ' + p.market));
   if (p.closed && p.complete) {
@@ -641,6 +647,7 @@ export function renderGmtrade(container, { spot = [], selection } = {}) {
   const matchStatus = element('p');
   matchStatus.setAttribute('role', 'status');
   const spotByTime = new Map(), originalTimes = new Set(spot.map((bar) => bar.time)), checkedTimes = new Set();
+  const marketLabels = new Map();
   let context = spotContext(spot), spotController, spotNote = '';
   controls.append(spotButton);
   container.replaceChildren(headline, help, controls, status, pager, rows, matchStatus, note);
@@ -666,6 +673,7 @@ export function renderGmtrade(container, { spot = [], selection } = {}) {
     positions = [];
     originLabel = '';
     examined = failed = unavailable = 0;
+    marketLabels.clear();
     rows.replaceChildren();
     pager.hidden = true;
     more.hidden = true;
@@ -684,8 +692,9 @@ export function renderGmtrade(container, { spot = [], selection } = {}) {
       items = [...events].reverse().filter((e) => !visible || visible.has(eventKey(e)));
     }
     const page = items.slice(offset, offset + DISPLAY_PAGE);
+    marketLabels.clear();
     rows.replaceChildren(...page.map((item) => view.value === 'events' ? eventDetails(item) :
-      positionDetails(item, item.complete && item.symbol === 'SOL' ? context(item) : null)));
+      positionDetails(item, item.complete && item.symbol === 'SOL' ? context(item) : null, marketLabels)));
     range.textContent = (offset + 1) + '〜' + (offset + page.length) + '件目';
     newer.disabled = offset === 0;
     older.disabled = offset + DISPLAY_PAGE >= items.length;
@@ -694,6 +703,16 @@ export function renderGmtrade(container, { spot = [], selection } = {}) {
   }
   function solPositions() {
     return positionScope().eligible;
+  }
+  function refreshMarketLabels() {
+    spotCoverage();
+    if (selection) {
+      offset = 0;
+      drawPage();
+    } else {
+      // Prices alone do not change the rows. Keep expanded trades and keyboard focus.
+      for (const [p, label] of marketLabels) label.textContent = marketLabel(p, context(p));
+    }
   }
   function spotCoverage() {
     const sol = solPositions(), windows = reviewSpotWindows(sol, context, Date.now(), 'SOL', null, checkedTimes);
@@ -720,9 +739,7 @@ export function renderGmtrade(container, { spot = [], selection } = {}) {
     if (controller.signal.aborted || !container.isConnected || spotController !== controller) return;
     spotController = null;
     spotNote = result.lastError;
-    if (selection) offset = 0;
-    spotCoverage();
-    drawPage();
+    refreshMarketLabels();
   };
   view.onchange = () => { offset = 0; drawPage(); spotCoverage(); };
   source.onchange = () => {
@@ -842,5 +859,15 @@ export function renderGmtrade(container, { spot = [], selection } = {}) {
     } finally {
       file.value = '';
     }
+  };
+  return bars => {
+    spot = bars;
+    originalTimes.clear();
+    for (const bar of bars) {
+      originalTimes.add(bar.time);
+      spotByTime.delete(bar.time);
+    }
+    context = spotContext([...spotByTime.values(), ...spot]);
+    if (events.length) refreshMarketLabels();
   };
 }

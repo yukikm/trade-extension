@@ -1,29 +1,8 @@
+import { dayBounds } from './daily-pnl.js';
 import './order-decision.js';
 const { decimal, validTime, evaluateOrder } = globalThis.PerpAtlasOrderDecision;
 export { evaluateOrder };
 const disabled = (value) => value === undefined || value === null || value === '';
-const hour = 3600000;
-function dayBounds(now, timeZone) {
-  const format = new Intl.DateTimeFormat('en-US', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    timeZone,
-  });
-  const today = format.format(now);
-  // Search for the first matching instant, then the first nonmatching instant.
-  // A local date can contain 23 or 25 hours or begin after a skipped midnight.
-  function boundary(first, last, lookingForToday) {
-    while (last - first > 1) {
-      const middle = first + Math.floor((last - first) / 2);
-      if ((format.format(middle) === today) === lookingForToday) last = middle;
-      else first = middle;
-    }
-    return last;
-  }
-  return [boundary(now - 48 * hour, now, true), boundary(now, now + 48 * hour, false)];
-}
-
 function dailyRule({ now, timeZone, dailyLimit, cashflows, dailyComplete }) {
   const label = '日次損失上限';
   const unknown = { label, status: 'unknown' };

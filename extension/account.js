@@ -392,6 +392,22 @@ function showBulk(container, result) {
   });
 }
 
+const bulkSymbols = (symbols) => symbols.slice(0, 5).join('、') + (symbols.length > 5 ? ' ほか' : '');
+
+function bulkOpenSummary({ importedOpenCount, openReview }) {
+  const { snapshotsComplete, candidateCount, heldSymbols } = openReview;
+  const symbols = bulkSymbols(heldSymbols);
+  if (!snapshotsComplete)
+    return ' 履歴取得の前後で現在の建玉を確認できず、保有中の総件数は不明です。' +
+      '保有中の建玉' + (symbols ? '（' + symbols + '）' : '') + 'の取り込みを保留しました。';
+  if (!candidateCount) return '';
+  const summary = ' 保有中 ' + importedOpenCount + ' / ' + candidateCount + '件を照合。';
+  if (importedOpenCount === candidateCount) return summary;
+  return summary + '取得前後の建玉と履歴から見つかった候補のうち、残り' +
+    (candidateCount - importedOpenCount) + '件（' + symbols + '）は取り込みを保留しました。' +
+    '直前の決済・取得範囲・残数量・建値を確認できない場合や、部分決済後は対象外です。';
+}
+
 export function renderAccount(container, { venue, onHistory, spot = [], signal, renderExit, selection }) {
   const name = { pacifica: 'Pacifica', bulk: 'BULK', jupiter: 'Jupiter Perps', phoenix: 'Phoenix Perp' }[
     venue
@@ -441,11 +457,12 @@ export function renderAccount(container, { venue, onHistory, spot = [], signal, 
     output
   );
   container.replaceChildren(details);
-  let inquiry;
+  let inquiry, updatePositions;
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (button.disabled) return;
     inquiry?.abort();
+    updatePositions = null;
     inquiry = new AbortController();
     const active = signal ? AbortSignal.any([signal, inquiry.signal]) : inquiry.signal;
     button.disabled = true;
@@ -462,30 +479,43 @@ export function renderAccount(container, { venue, onHistory, spot = [], signal, 
         sync.type = 'button';
         output.prepend(sync);
         sync.onclick = async () => {
-          sync.disabled = true;
+          if (sync.disabled || active.aborted || !sync.isConnected) return;
+          if (owner !== input.value.trim()) {
+            status.textContent = 'アドレスが変わりました。履歴を取得し直してください。';
+            return;
+          }
+          sync.disabled = button.disabled = input.disabled = true;
           try {
-            status.textContent = '約定と決済済み建玉を照合中…';
+            status.textContent = '約定・決済履歴と現在の建玉を照合中…';
             const { loadBulkHistory, keepBulkHistory } = await import('./bulk-history.js');
-            const r = await loadBulkHistory(owner);
-            if (!sync.isConnected) return;
-            if (!r.confirmedHistory.events.length) throw new Error('取り込める照合済みの建玉がありません。');
+            const r = await loadBulkHistory(owner, { includeOpen: true });
+            if (!sync.isConnected || active.aborted || owner !== input.value.trim()) return;
+            // The first preview can predate a close that the import just fetched.
+            showBulk(output, r.native);
+            output.prepend(sync);
+            let summary = bulkOpenSummary(r);
+            if (r.unassignedFundingSymbols.length)
+              summary += ' 資金調達を建玉に対応付けられない市場の履歴は保留しました（' + bulkSymbols(r.unassignedFundingSymbols) + '）。';
+            if (r.offGridSymbols.length)
+              summary += ' 約定数量が最小単位に合わない口座・市場の履歴は保留しました（' + bulkSymbols(r.offGridSymbols) + '）。';
+            if (!r.confirmedHistory.events.length) throw new Error('取り込める照合済みの建玉がありません。' + summary);
             await onHistory(r.confirmedHistory, keepBulkHistory);
             status.textContent = r.importedCount + ' / ' + r.native.positions.length +
-              '件の決済済み建玉を照合し、約定・資金調達の明細を取り込みました。';
+              '件の決済済み建玉を照合し、約定・資金調達の明細を取り込みました。' + summary;
           } catch (error) {
             if (sync.isConnected) status.textContent = error.message;
-          } finally { sync.disabled = false; }
+          } finally { sync.disabled = button.disabled = input.disabled = false; }
         };
       } else if (venue === 'jupiter') {
         const review = await loadJupiterPositionReview(input.value);
-        showJupiterReview(output, review, { spot, signal:active, selection });
+        updatePositions = showJupiterReview(output, review, { spot, signal:active, selection });
         status.textContent = '取得しました。';
       } else if (venue === 'phoenix') {
         const account = publicKey(input.value),
           pdaIndex = Number(index.value);
         const rows = await loadPhoenixPositions(account, pdaIndex);
         output.append(el('p', 'Phoenix 決済済み建玉 ' + rows.length + '件 ｜ Trader PDA index ' + pdaIndex));
-        nativePositionList(output, { venue, positions:rows, spot, signal:active, selection,
+        updatePositions = nativePositionList(output, { venue, positions:rows, spot, signal:active, selection,
           draw:(row) => showPhoenixPosition(account, pdaIndex, row, renderExit) });
         status.textContent = '取得しました。';
       } else {
@@ -503,6 +533,10 @@ export function renderAccount(container, { venue, onHistory, spot = [], signal, 
       input.disabled = false;
     }
   });
+  return bars => {
+    spot = bars;
+    updatePositions?.(bars);
+  };
 }
 
 function nativeDetails(title, lines) {
@@ -675,7 +709,7 @@ function showJupiterReview(output, { rows, positions, open, unmatched, warning }
   output.append(el('p', `保有中の照合 ${open.length}件・建玉への帰属未確定の明細 ${unmatched}件。取得した明細 ${rows.length}件（約定 ${fills}件・担保移動 ${collateral}件）。`));
   if (warning) output.append(el('p', warning));
   if (positions.length) output.append(el('p', '取引純損益は取引所の費用控除前損益から各明細の合計手数料を一度控除したUSD額です。借入料は内訳です。ウォレットのネットワーク費用・外部スワップ費用は集計対象外です。'));
-  nativePositionList(output, { venue:'jupiter', positions, ...options, draw(p) {
+  const updatePositions = nativePositionList(output, { venue:'jupiter', positions, ...options, draw(p) {
     const title = p.symbol + (p.side === 'long' ? ' ロング' : ' ショート') + ' ｜ ' + iso(p.closedAt);
     const position = nativeDetails(title + ' ｜ 取引純損益 ' + (p.net == null ? '未確定' : '$' + p.net), [
       p.verified ? '取引所の最新建玉の残高ゼロ・決済時刻を照合' : '取引所のUSDサイズ明細の表示精度で復元。過去の決済境界は未照合。',
@@ -690,11 +724,12 @@ function showJupiterReview(output, { rows, positions, open, unmatched, warning }
       el('p','試算保留　Jupiterの約定明細はUSD建てのサイズ変動です。入口の原資産数量と出口の約定出来高を確認できません。'));
     return position;
   } });
-  if (options.selection) return;
+  if (options.selection) return updatePositions;
   const trades = el('details');
   trades.append(el('summary', '全約定・担保移動の元明細を見る'));
   rowsByHundred(trades, rows, (row) => nativeDetails(row.title, row.lines));
   output.append(trades);
+  return updatePositions;
 }
 
 function dateValue(str) {

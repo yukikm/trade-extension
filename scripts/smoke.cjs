@@ -262,6 +262,68 @@ async function live(page) {
   assert.deepEqual(unexpected, []);
 }
 
+async function delayedPlanComparison(page) {
+  const plans = new URL('/dashboard.html?venue=pacifica#plans', page.url()).href;
+  const review = page.locator('#review-body');
+  const account = review.locator('select').first();
+  await page.evaluate(async () => {
+    const { addPlan, getPlan } = await import('./storage.js');
+    await addPlan({ ...await getPlan('fixture-saved-plan'), id: 'pending-choice' });
+  });
+  for (const action of ['keep', 'choose', 'close', 'navigate']) {
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    await page.route('https://api.pacifica.fi/api/v1/kline?**', async route => {
+      const t = Number(new URL(route.request().url()).searchParams.get('end_time')) + 1 - BAR;
+      await gate;
+      await route.fulfill({ json: { success: true, data: [
+        { s: 'SOL', i: '5m', t, o: 162, h: 164, l: 161, c: 163, v: 20 },
+      ] } });
+    }, { times: 1 });
+    try {
+      if (action === 'keep') await page.goto(plans);
+      else {
+        await clickNav(page, 'plans');
+        await page.reload();
+      }
+      await has(page, '#status', '公開市場の5分足を取得しています');
+      await page.getByRole('button', { name: '決済結果と比較する' }).click();
+      await has(page, '.review-comparison', '本人が照合した注文 offline-entry-order');
+      if (action === 'keep') {
+        await page.getByLabel('出口を試す保有時間').selectOption('30');
+        await review.getByText('Pacifica 公開アドレスで履歴を読む').click();
+        await review.getByLabel('Solana公開アドレス').fill('11111111111111111111111111111111');
+      }
+      if (action === 'choose') {
+        await review.getByRole('button', { name: '前へ', exact: true }).click();
+        await review.locator('.review-table button').first().click();
+        await review.getByLabel('入口の注文ID').selectOption('later-order-20-0');
+        await review.getByLabel('保存済みの計画').selectOption('pending-choice');
+      }
+      if (action === 'close') await review.locator('button[aria-expanded=true]').click();
+      if (action === 'navigate') {
+        await clickNav(page, 'analysis');
+        await clickNav(page, 'journal');
+      }
+    } finally { release(); }
+    await has(page, '#status', '公開市場 · Pacifica');
+    const expectedAccount = action === 'navigate' ? 'first-account' : 'test-account';
+    assert.equal(await account.locator('option:checked').textContent(), expectedAccount);
+    if (action !== 'navigate') await has(page, '#review-body', action === 'choose' ? '1 / 2' : '2 / 2');
+    assert.equal(await review.locator('.review-comparison').count(), ['keep', 'choose'].includes(action) ? 1 : 0);
+    if (action === 'choose') {
+      assert.equal(await review.getByLabel('入口の注文ID').inputValue(), 'later-order-20-0');
+      assert.equal(await review.getByLabel('保存済みの計画').inputValue(), 'pending-choice');
+      assert.equal(await review.getByRole('button', { name: 'この注文と計画を照合して保存' }).isEnabled(), true);
+    }
+    if (action === 'keep') {
+      assert.equal(await review.getByLabel('Solana公開アドレス').inputValue(), '11111111111111111111111111111111');
+      assert.equal(await review.getByLabel('Solana公開アドレス').evaluate(node => document.activeElement === node), true);
+      assert.equal(await page.getByLabel('出口を試す保有時間').inputValue(), '30');
+    }
+  }
+}
+
 async function importReview(page) {
   const session = await page.context().newCDPSession(page);
   const storageListeners = async () => {
@@ -273,10 +335,12 @@ async function importReview(page) {
   const initialListeners = await storageListeners();
   await page.evaluate(async () => {
     const { addPlan } = await import('./storage.js');
+    const time = Date.UTC(2026, 10, 30);
     await addPlan({ id: 'fixture-saved-plan', mode: 'live', dataMode: 'live-order', venue: 'pacifica',
-      symbol: 'SOL', side: 'long', time: Date.UTC(2026, 10, 30), notional: 300, entryPrice: 150 });
+      symbol: 'SOL', side: 'long', time, savedAt: time, notional: 300, entryPrice: 150,
+      inputUnit: 'SOL', inputValue: 2, holdMinutes: 15, feeBps: 0, slippageBps: 0, carryBpsPerHour: 0,
+      takeProfitPrice: 160, stopLossPrice: 140, exits: {takeProfit: 20, stopLoss: -20} });
     const {nativeEntryPlan} = await import('./native-plan.js');
-    const time = Date.UTC(2026,10,30);
     await addPlan(nativeEntryPlan('pacifica', {eventId:crypto.randomUUID(), clickedAt:time,
       account:'11111111111111111111111111111111', side:'long', unit:'SOL', value:2, purpose:'open',
       pdaIndex:0, subaccount:0, rawQuantity:'2.00', timeZone:'UTC', dailyLimit:'10', lossThreshold:'', cooldownMs:0},
@@ -306,8 +370,17 @@ async function importReview(page) {
   ];
   const upload = (content) =>
     file.setInputFiles({ name: 'history.json', mimeType: 'application/json', buffer: Buffer.from(content) });
+  await upload(JSON.stringify({ version: 1, startsFlat: true,
+    events: [rows[0], { ...rows[1], planId: 'fixture-saved-plan' }] }));
+  await has(page, '.review-status', '2件の明細を保存');
+  await page.getByRole('combobox', { name: '注文計画' }).selectOption('要確認');
+  await page.locator('.review-table button').first().click();
+  await has(page, '.review-comparison', '計画IDが決済だけ');
+  assert.equal(await page.locator('.review-comparison table').count(), 0);
+  await page.getByRole('combobox', { name: '注文計画' }).selectOption('');
   await upload(JSON.stringify({ version: 1, startsFlat: true, events: rows }));
   await has(page, '.review-status', '2件の明細を保存');
+  await page.getByRole('cell', { name: '未照合', exact: true }).waitFor();
   await has(page, '.review-table', '$19.80');
   const historical = page.getByRole('button', { name: '過去のSOL現物足を取得' });
   let reads = 0;
@@ -336,6 +409,35 @@ async function importReview(page) {
   await page.getByLabel('保存済みの計画').selectOption('fixture-saved-plan');
   await page.getByRole('button', { name: 'この注文と計画を照合して保存' }).click();
   await has(page, '.review-detail', '本人が照合した注文 offline-entry-order');
+  await has(page, '.review-comparison', '純損益差');
+  await has(page, '.review-comparison', '-$0.20');
+  // A normalized file can end with an open position after a partial exit.
+  const partial = [{ ...rows[0], quantity: '1.500000000000000001' }, { ...rows[1], quantity: '1' }];
+  await upload(JSON.stringify({ version: 1, startsFlat: true, events: partial }));
+  await has(page, '#review-body', '取込時点で保有中 1件');
+  await clickNav(page, 'plans');
+  await page.getByRole('button', { name: '保有中の約定を見る' }).click();
+  await has(page, '.review-detail', '保有数量 0.500000000000000001');
+  await has(page, '.review-comparison', '未確認 0.499999999999999999 SOL');
+  assert.equal(await page.getByText('純損益差').count(), 0);
+  assert.equal(await page.getByLabel('出口を試す保有時間').count(), 0);
+  // A later import closes that order and moves it beyond the first page.
+  const later = Array.from({ length: 21 }, (_, index) => rows.map((row, leg) => ({
+    ...row, id: 'later-' + index + '-' + leg, orderId: 'later-order-' + index + '-' + leg,
+    time: Date.UTC(2026, 11, 1, 1 + index, leg * 15),
+  }))).flat();
+  const earlier = rows.map((row) => ({ ...row, account: 'first-account', time: Date.parse(row.time) - 86400000 }));
+  await upload(JSON.stringify({ version: 1, startsFlat: true, events: [...earlier, ...rows, ...later] }));
+  await has(page, '.review-status', '46件の明細を保存');
+  await clickNav(page, 'plans');
+  await page.getByRole('button', { name: '決済結果と比較する' }).click();
+  await has(page, '#review-body', '2 / 2');
+  await has(page, '.review-comparison', '本人が照合した注文 offline-entry-order');
+  await has(page, '.review-comparison', '実現純損益 $19.80');
+  await delayedPlanComparison(page);
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: '表示口座の履歴を消去' }).click();
+  await has(page, '.review-status', '削除しました');
   await upload(JSON.stringify({ version: 1, startsFlat: true, events: rows }));
   await has(page, '.review-status', '2件の明細を保存');
   await openPosition();

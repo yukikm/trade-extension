@@ -27,7 +27,7 @@ async function records(type, owner, fetcher) {
   const rows = [],
     seen = new Set(),
     cursors = new Set();
-  let cursor, range;
+  let cursor, range, coverage, complete = true;
   do {
     const result = await request(fetcher, endpoint, {
       method: 'POST',
@@ -39,9 +39,14 @@ async function records(type, owner, fetcher) {
       invalid('履歴の範囲');
     const lower = u64(page.startSlot),
       upper = u64(page.endSlot);
-    const key = [lower, upper, u64(page.asOfSlot), page.coverage].join('/');
-    if ((range && range !== key) || upper < lower || upper > u64(page.asOfSlot)) invalid('履歴のページ境界');
+    const asOf = u64(page.asOfSlot);
+    const key = [lower, upper, asOf].join('/');
+    if ((range && (range !== key || coverage !== page.coverage)) || upper < lower || upper > asOf)
+      invalid('履歴のページ境界');
+    if (page.coverage !== 'complete' || upper !== asOf ||
+        (page.minAvailableSlot != null && u64(page.minAvailableSlot) > lower)) complete = false;
     range = key;
+    coverage = page.coverage;
     for (const row of result.data) {
       const slot = u64(row.slot),
         seq = u64(row.sequence);
@@ -98,10 +103,11 @@ async function records(type, owner, fetcher) {
       invalid('継続カーソル');
     cursors.add(cursor);
   } while (cursor);
-  return rows;
+  return { rows, interval: complete ? range : null };
 }
 
 const positionKey = (p) => JSON.stringify([p.subaccount ?? null, p.symbol, p.closedAt]);
+const scope = (p) => JSON.stringify([p.symbol, p.subaccount ?? null]);
 const marketKey = (p) => JSON.stringify([p.venue, p.account, p.subaccount ?? null, p.symbol]);
 const eventKey = (e) => JSON.stringify([marketKey(e), e.type, e.id]);
 
@@ -116,6 +122,9 @@ export function keepBulkHistory(saved, imported) {
     window.last = Math.max(window.last, event.time);
     windows.set(key, window);
   }
+  // An incoming open tail extends past its last fill. A newer saved lifecycle
+  // must not be appended to it, which would silently join different positions.
+  for (const position of reconstructPositions(imported).open) windows.get(marketKey(position)).last = Infinity;
   const incoming = new Set(imported.events.map(eventKey));
   const overlapping = new Set();
   const { closed, open } = reconstructPositions(saved);
@@ -136,14 +145,79 @@ export function keepBulkHistory(saved, imported) {
 // The venue publishes USD PnL and fees to a limited precision.
 const agrees = (a, b, tolerance) => a != null && b != null && Math.abs(Number(a) - Number(b)) <= tolerance;
 
-export async function loadBulkHistory(input, { fetcher = fetch } = {}) {
+async function masterPositions(owner, fetcher) {
+  const payload = await request(fetcher, endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type: 'fullAccount', user: owner }),
+  });
+  const state = Array.isArray(payload) && payload.length === 1 && payload[0]?.fullAccount;
+  if (state?.kind !== 'MasterEOA' || state.parent != null || (state.owner != null && state.owner !== owner) ||
+      !Array.isArray(state.positions)) return null;
+  const positions = new Map();
+  for (const p of state.positions) {
+    if (typeof p?.symbol !== 'string' || !p.symbol || positions.has(p.symbol)) return null;
+    if (p.iso || p.isoPubkey != null || (p.owner != null && p.owner !== owner) ||
+        !numeric(p.size) || !numeric(p.price) || decimal(p.price) <= 0n || !decimal(p.size)) return null;
+    positions.set(p.symbol, { size: decimal(p.size), price: decimal(p.price) });
+  }
+  return positions;
+}
+
+// fullAccount supplies a signed size and entry price, but no reliable opening
+// timestamp. Only a previously reconciled flat boundary and complete following
+// streams can establish the beginning of the current position.
+function verifiedOpen(p, previous, interval, before, after, started) {
+  if (p.subaccount != null || !previous || !interval || p.openedAt <= previous.closedAt ||
+      p.events.at(-1).time > started || p.exitQty !== 0) return false;
+  const first = before?.get(p.symbol), last = after?.get(p.symbol);
+  if (!first || !last || first.size !== last.size || first.price !== last.price) return false;
+  const previousSlot = u64(previous.events.at(-1).id.split(':')[0]);
+  let quantity = 0n, value = 0n;
+  for (const e of p.events) {
+    if (u64(e.id.split(':')[0]) <= previousSlot) return false;
+    if (e.type !== 'fill') continue;
+    const q = decimal(e.quantity);
+    quantity += q;
+    value += q * decimal(e.price);
+  }
+  const priceDiff = first.price * quantity - value;
+  const error = priceDiff < 0n ? -priceDiff : priceDiff;
+  return first.size === (p.side === 'long' ? quantity : -quantity) &&
+    error <= decimal('0.000001') * quantity && error * 10000000n <= value;
+}
+
+// A bounded window may start during a position and contain funding before
+// any of its fills. Keep that entire market out of the import, but replay its
+// fills for candidate counts and let unrelated markets reconcile normally.
+function reviewEvents(history, excluded, unassignedFunding) {
+  const balances = new Map();
+  return history.events.filter(event => {
+    const key = scope(event);
+    const balance = balances.get(key) ?? 0n;
+    if (event.type === 'fill') {
+      const size = decimal(event.quantity);
+      balances.set(key, balance + (event.side === 'buy' ? size : -size));
+    } else if (!balance) {
+      excluded.add(key);
+      unassignedFunding.add(event.symbol);
+      return false;
+    }
+    return true;
+  });
+}
+
+export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = false, clock = Date.now } = {}) {
   const owner = publicKey(input);
-  const [trades, funding, native, markets] = await Promise.all([
+  const started = clock();
+  const before = includeOpen ? await masterPositions(owner, fetcher).catch(() => null) : null;
+  const [fills, payments, native, markets] = await Promise.all([
     records('fills', owner, fetcher),
     records('fundingHistory', owner, fetcher),
     loadBulkPositions(owner, { fetcher }),
     request(fetcher, 'https://mainnet-api1.bulk.trade/api/v1/exchangeInfo'),
   ]);
+  const trades = fills.rows, funding = payments.rows;
   if (!Array.isArray(markets)) invalid('銘柄台帳');
   const increments = new Map();
   for (const m of markets) {
@@ -158,11 +232,17 @@ export async function loadBulkHistory(input, { fetcher = fetch } = {}) {
     )
       increments.set(m.symbol, decimal(m.sizeIncrement));
   }
+  const offGrid = new Map();
   for (const { event } of trades) {
     const step = increments.get(event.symbol);
-    if (!step || !numeric(event.quantity) || decimal(event.quantity) <= 0n) invalid('銘柄の数量精度');
+    if (!step || !numeric(event.quantity) || Number(event.quantity) <= 0) invalid('銘柄の数量精度');
     const qty = decimal(event.quantity);
-    event.quantity = textAmount(((qty + step / 2n) / step) * step);
+    const rounded = ((qty + step / 2n) / step) * step;
+    // A material correction anywhere in the lane could manufacture a flat
+    // boundary, including at a previously closed position or a reversal.
+    const difference = qty > rounded ? qty - rounded : rounded - qty;
+    if (!rounded || difference > step / 1000000n) offGrid.set(scope(event), event.symbol);
+    else event.quantity = textAmount(rounded);
   }
   const all = [...trades, ...funding].sort((a, b) => {
     for (const k of ['nano', 'slot', 'seq']) if (a[k] !== b[k]) return a[k] < b[k] ? -1 : 1;
@@ -180,8 +260,17 @@ export async function loadBulkHistory(input, { fetcher = fetch } = {}) {
     )
       invalid('同時刻の明細順序');
   }
-  const history = parseHistory({ version: 1, startsFlat: true, events: all.map((row) => row.event) });
-  const { closed, open } = reconstructPositions(history);
+  // Keep rejected source rows in the coverage count used by the cooldown.
+  // Never replay them, even if a sub-lot quantity would round to zero.
+  if (all.length > 30_000) invalid('取得上限（3万明細）');
+  const source = all.map(row => row.event);
+  const history = parseHistory({
+    version: 1, startsFlat: true,
+    events: offGrid.size ? source.filter(e => !offGrid.has(scope(e))) : source,
+  });
+  const excluded = new Set(offGrid.keys()), unassignedFunding = new Set();
+  const events = includeOpen ? reviewEvents(history, excluded, unassignedFunding) : history.events;
+  const { closed, open } = reconstructPositions({ events });
   const nativeByKey = new Map(native.positions.map((p) => [positionKey(p), p]));
   if (nativeByKey.size !== native.positions.length) invalid('決済済み建玉ID');
   const endCounts = new Map();
@@ -215,12 +304,31 @@ export async function loadBulkHistory(input, { fetcher = fetch } = {}) {
   // An incomplete account read must never replace an existing market history.
   // Keep a whole market/lane only if every native closure and every replayed
   // closure reconciled, and there is no unverified open tail in this window.
-  const scope = (p) => JSON.stringify([p.symbol, p.subaccount ?? null]);
   const matchedSet = new Set(matched);
-  const excluded = new Set(open.map(scope));
   for (const p of closed) if (!matchedSet.has(p)) excluded.add(scope(p));
   const matchedKeys = new Set(matched.map(positionKey));
   for (const p of native.positions) if (!matchedKeys.has(positionKey(p))) excluded.add(scope(p));
+  const interval = native.coverage === 'complete' && native.interval &&
+    fills.interval === native.interval && payments.interval === native.interval;
+  // A market can appear only in the second snapshot, even when the fills
+  // reconstructed no open positions. Keep both reads independent of coverage.
+  const after = includeOpen ? await masterPositions(owner, fetcher).catch(() => null) : null;
+  const elapsed = clock() - started;
+  const previous = new Map(matched.map((p) => [scope(p), p]).reverse());
+  const openCandidates = new Map(open.map((p) => [scope(p), p.symbol]));
+  for (const snapshot of [before, after]) {
+    for (const symbol of snapshot?.keys() ?? []) {
+      const key = scope({ symbol });
+      if (!openCandidates.has(key)) {
+        excluded.add(key);
+        openCandidates.set(key, symbol);
+      }
+    }
+  }
+  for (const p of open) {
+    if (elapsed < 0 || elapsed > 30_000 || !verifiedOpen(p, previous.get(scope(p)), interval, before, after, started))
+      excluded.add(scope(p));
+  }
   const allowed = new Set(matched.map(scope).filter((k) => !excluded.has(k)));
   const settlements = new Map();
   for (const p of matched) {
@@ -239,5 +347,13 @@ export async function loadBulkHistory(input, { fetcher = fetch } = {}) {
     confirmedHistory.events.push(settlement ? { ...event, settlement } : event);
   }
   const importedCount = matched.filter((p) => allowed.has(scope(p))).length;
-  return { history, closed, open, matched, native, confirmedHistory, importedCount };
+  const importedOpenCount = open.filter((p) => allowed.has(scope(p))).length;
+  const openReview = includeOpen ? {
+    snapshotsComplete: Boolean(before && after),
+    candidateCount: openCandidates.size,
+    heldSymbols: [...new Set([...openCandidates].filter(([key]) => !allowed.has(key)).map(([, symbol]) => symbol))],
+  } : null;
+  return { history, sourceEventCount: all.length, closed, open, matched, native, confirmedHistory,
+    importedCount, importedOpenCount, openReview,
+    unassignedFundingSymbols: [...unassignedFunding], offGridSymbols: [...new Set(offGrid.values())] };
 }

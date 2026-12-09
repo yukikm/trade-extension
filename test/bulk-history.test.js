@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { keepBulkHistory, loadBulkHistory } from '../extension/bulk-history.js';
+import { createGuardService } from '../extension/guard-evidence.js';
 import { reconstructPositions } from '../extension/review.js';
 
 const account = '11111111111111111111111111111111';
@@ -46,7 +47,7 @@ const closed = [
 function fixture(positions, trades = fills) {
   return async (url, init) => {
     if (String(url).endsWith('/exchangeInfo'))
-      return Response.json([{ symbol: 'SOL-USD', sizeDecimals: 3, sizeIncrement: '0.001' }]);
+      return Response.json(['SOL-USD', 'HYPE-USD'].map(symbol => ({ symbol, sizeDecimals: 3, sizeIncrement: '0.001' })));
     const type = JSON.parse(init.body).type;
     const data = {
       positions,
@@ -106,4 +107,233 @@ test('a matching exit cannot verify a different opening, and a bounded refresh p
   assert.deepEqual(keepBulkHistory(saved, confirmedHistory), [...older, later]);
   const incomplete = { ...confirmedHistory, events: confirmedHistory.events.slice(2) };
   assert.throws(() => keepBulkHistory(saved, incomplete), /既存の建玉/);
+});
+
+const openFills = [
+  ...fills,
+  { ...fills[0], slot: 6, timestamp: nano(6), amount: '0.25', price: '12', orderIdTaker: 'split' },
+  { ...fills[0], slot: 7, timestamp: nano(7), amount: '0.75', price: '14', orderIdTaker: 'split' },
+];
+const current = { symbol: 'SOL-USD', iso: false, size: '1', price: '13.5' };
+const moment = Number(BigInt(nano(10)) / 1000000n);
+
+async function reviewBulk({ trades = openFills, positions = closed, snapshots = [current, current],
+  extraFunding = [], page = () => ({}), elapsed = 1000, includeOpen = true, now = moment } = {}) {
+  let reads = 0, start = true;
+  const defaultFetch = fixture(positions, trades);
+  const result = await loadBulkHistory(account, {
+    includeOpen,
+    clock: () => {
+      if (start) { start = false; return now; }
+      return now + elapsed;
+    },
+    fetcher: async (url, init) => {
+      if (!init.body) return defaultFetch(url, init);
+      const { type, user } = JSON.parse(init.body);
+      assert.equal(user, account);
+      if (type === 'fullAccount') {
+        const snapshot = snapshots[reads++];
+        if (snapshot instanceof Error) throw snapshot;
+        return Response.json([{ fullAccount: { kind: 'MasterEOA', owner: account,
+          positions: [snapshot], ...snapshot?.state } }]);
+      }
+      const result = await (await defaultFetch(url, init)).json();
+      if (type === 'fundingHistory') result.data.push(...extraFunding);
+      Object.assign(result.page, { coverage: 'complete' }, page(type));
+      return Response.json(result);
+    },
+  });
+  return { ...result, reads };
+}
+
+test('review imports split entries only after an independent flat boundary and stable master snapshots', async () => {
+  const result = await reviewBulk();
+  assert.equal(result.reads, 2);
+  assert.equal(result.importedCount, 2);
+  assert.equal(result.importedOpenCount, 1);
+  assert.deepEqual(result.openReview, { snapshotsComplete: true, candidateCount: 1, heldSymbols: [] });
+  const { open, closed } = reconstructPositions(result.confirmedHistory);
+  assert.equal(closed.length, 2);
+  assert.equal(open.length, 1);
+  assert.equal(open[0].avgEntry, 13.5);
+  assert.equal(open[0].quantity, 1);
+  assert.deepEqual(open[0].events.map(e => e.orderId), ['split', 'split']);
+  const short = await reviewBulk({
+    trades: openFills.map((e) => e.slot < 6 ? e : { ...e, isBuy: false }),
+    snapshots: Array(2).fill({ ...current, size: '-1' }),
+  });
+  assert.equal(reconstructPositions(short.confirmedHistory).open[0].side, 'short');
+  const guard = await reviewBulk({ includeOpen: false });
+  assert.equal(guard.reads, 0);
+  assert.equal(guard.openReview, null);
+  assert.equal(guard.confirmedHistory.events.length, 0);
+});
+
+test('funding without an opening fill holds only the affected market in a review', async () => {
+  const hype = { ...current, symbol: 'HYPE-USD' };
+  const snapshots = Array(2).fill({ state: { positions: [current, hype] } });
+  const extraFunding = [{ owner: account, iso: false, symbol: hype.symbol, slot: 5, sequence: 1,
+    timestamp: nano(5), payment: '-0.02' }];
+  const result = await reviewBulk({ snapshots, extraFunding });
+  assert.equal(result.importedCount, 2);
+  assert.equal(result.importedOpenCount, 1);
+  assert.deepEqual(result.openReview, { snapshotsComplete: true, candidateCount: 2, heldSymbols: ['HYPE-USD'] });
+  assert.deepEqual(result.unassignedFundingSymbols, ['HYPE-USD']);
+  assert.ok(result.confirmedHistory.events.every(e => e.symbol === current.symbol));
+  const gap = await reviewBulk({ extraFunding: [{ ...extraFunding[0], symbol: current.symbol }] });
+  assert.equal(gap.importedCount, 0);
+  assert.equal(gap.importedOpenCount, 0);
+  assert.deepEqual(gap.openReview.heldSymbols, ['SOL-USD']);
+  assert.deepEqual(gap.confirmedHistory.events, []);
+  await assert.rejects(reviewBulk({ extraFunding, includeOpen: false }), /費用を建玉に対応付けられません/);
+});
+
+test('open review counts each market from either snapshot or the ledger once, including missing fills', async () => {
+  const hype = { ...current, symbol: 'HYPE-USD' };
+  const both = { state: { positions: [current, hype] } };
+  for (const snapshots of [[both, current], [current, both], [both, both]]) {
+    const result = await reviewBulk({ snapshots });
+    assert.equal(result.importedOpenCount, 1);
+    assert.deepEqual(result.openReview, { snapshotsComplete: true, candidateCount: 2, heldSymbols: ['HYPE-USD'] });
+    assert.deepEqual(reconstructPositions(result.confirmedHistory).open.map((p) => p.symbol), ['SOL-USD']);
+  }
+  const empty = { state: { positions: [] } };
+  const unseen = await reviewBulk({ trades: fills, snapshots: [empty, hype] });
+  assert.equal(unseen.reads, 2);
+  assert.equal(unseen.importedCount, 2);
+  assert.equal(unseen.importedOpenCount, 0);
+  assert.deepEqual(unseen.openReview, { snapshotsComplete: true, candidateCount: 1, heldSymbols: ['HYPE-USD'] });
+  const onlyHistory = await reviewBulk({ snapshots: [empty, empty] });
+  assert.equal(onlyHistory.importedOpenCount, 0);
+  assert.deepEqual(onlyHistory.openReview, { snapshotsComplete: true, candidateCount: 1, heldSymbols: ['SOL-USD'] });
+});
+
+test('rounding materially off-grid fills must not manufacture a matching open balance', async () => {
+  const trades = openFills.map(e => e.slot === 6 ? { ...e, amount: '0.2504' } : e);
+  const mismatch = await reviewBulk({ trades });
+  assert.equal(mismatch.importedOpenCount, 0);
+  assert.deepEqual(mismatch.openReview.heldSymbols, ['SOL-USD']);
+  assert.deepEqual(mismatch.confirmedHistory.events, []);
+  const noise = await reviewBulk({
+    trades: openFills.map(e => e.slot === 6 ? { ...e, amount: '0.25000000001' } : e),
+  });
+  assert.equal(noise.importedOpenCount, 1);
+});
+
+test('a rounded prior close cannot certify a flat boundary or replace saved history', async () => {
+  const saved = (await reviewBulk()).confirmedHistory;
+  for (const slot of [1, 3, 4]) {
+    const trades = openFills.map(e => e.slot === slot ? { ...e, amount: slot === 3 ? '2.0004' : '1.0004' } : e);
+    const result = await reviewBulk({ trades });
+    assert.equal(result.importedCount, 0);
+    assert.equal(result.importedOpenCount, 0);
+    assert.deepEqual(result.openReview.heldSymbols, ['SOL-USD']);
+    assert.deepEqual(keepBulkHistory(saved, result.confirmedHistory), saved.events);
+  }
+});
+
+test('off-grid and sub-lot fills quarantine only their own market, even below ledger precision', async () => {
+  const hype = { ...current, symbol: 'HYPE-USD' };
+  const snapshots = Array(2).fill({ state: { positions: [current, hype] } });
+  for (const amount of ['1.0004', '0.0004', '0.0000000000000000001', '1e-31']) {
+    const trades = [...openFills, { ...fills[0], symbol: hype.symbol, amount }];
+    const result = await reviewBulk({ trades, snapshots });
+    assert.equal(result.importedCount, 2);
+    assert.equal(result.importedOpenCount, 1);
+    assert.deepEqual(result.openReview.heldSymbols, ['HYPE-USD']);
+    assert.ok(result.confirmedHistory.events.every(e => e.symbol === current.symbol));
+    assert.deepEqual(result.offGridSymbols, ['HYPE-USD']);
+    assert.equal(result.sourceEventCount, result.confirmedHistory.events.length + 1);
+    assert.ok(result.history.events.every(e => e.symbol === current.symbol));
+  }
+});
+
+test('a sub-lot fill in an isolated account does not exclude the same master market', async () => {
+  const trades = [...openFills, { ...fills[0], iso: true,
+    isoPubkey: 'So11111111111111111111111111111111111111112', amount: '0.0004' }];
+  const result = await reviewBulk({ trades });
+  assert.deepEqual(result.offGridSymbols, ['SOL-USD']);
+  assert.equal(result.importedCount, 2);
+  assert.equal(result.importedOpenCount, 1);
+  assert.ok(result.confirmedHistory.events.every(e => e.subaccount == null));
+});
+
+test('the cooldown ignores an off-grid loss, stays uncertain on gaps and still sees other verified losses', async () => {
+  const loss = { ...closed[1], realizedPnl: '-5' };
+  const other = row => ({ ...row, symbol: 'HYPE-USD' });
+  async function status(positions, trades) {
+    const source = fixture(positions, trades);
+    const guard = createGuardService({
+      clock: () => moment, readPosition: async () => '0',
+      fetcher: async (url, init) => {
+        const body = await (await source(url, init)).json();
+        if (body.page) body.page.coverage = 'complete';
+        return Response.json(body);
+      },
+    });
+    const result = await guard('bulk', { account, timeZone: 'UTC', lossThreshold: '1', cooldownMs: 60000 });
+    return result.rules[0].status;
+  }
+  const losses = [closed[0], loss];
+  const adjusted = amount => fills.map(e => e.slot === 4 ? { ...e, amount } : e);
+  assert.equal(await status(losses, adjusted('1.00000000001')), 'active');
+  assert.equal(await status(losses, adjusted('1.0004')), 'unknown');
+  assert.equal(await status(losses, adjusted('0.0004')), 'unknown');
+  assert.equal(await status([...losses, ...losses.map(other)], [...adjusted('1.0004'), ...fills.map(other)]), 'active');
+  assert.equal(await status(closed, fills), 'inactive');
+  assert.equal(await status(closed, [...fills, { ...other(fills[0]), amount: '0.0004' }]), 'unknown');
+});
+
+test('a failed snapshot leaves the open total unknown even when fills show no open position', async () => {
+  const failure = new Error('unavailable');
+  const empty = { state: { positions: [] } };
+  for (const snapshots of [[empty, failure], [failure, empty], [failure, failure]]) {
+    const result = await reviewBulk({ trades: fills, snapshots });
+    assert.equal(result.importedCount, 2);
+    assert.deepEqual(result.openReview, { snapshotsComplete: false, candidateCount: 0, heldSymbols: [] });
+  }
+  const partial = await reviewBulk({ snapshots: [failure, current] });
+  assert.equal(partial.importedOpenCount, 0);
+  assert.deepEqual(partial.openReview, { snapshotsComplete: false, candidateCount: 1, heldSymbols: ['SOL-USD'] });
+});
+
+test('changed or missing current position, history gaps and unverified openings hold the entire lane', async () => {
+  const different = [
+    null, new Error('unavailable'), { size: '2' }, { size: '-1' }, { price: '13.45' }, { iso: true },
+    { state: { owner: 'other' } }, { state: { kind: 'SubAccount' } }, { state: { positions: [current, current] } },
+  ];
+  for (const options of [
+    ...different.map((p) => ({ snapshots: [current, p instanceof Error || !p ? p : { ...current, ...p }] })),
+    { snapshots: [{ ...current, price: '13.5000001' }, current] },
+    { snapshots: [null, current] },
+    { trades: fills },
+    { positions: [], trades: [fills[0]], snapshots: Array(2).fill({ ...current, price: '10' }) },
+    { elapsed: 30001 },
+    { now: Number(BigInt(nano(6)) / 1000000n) },
+    { positions: [{ ...closed[0], avgOpenPrice: '999' }, closed[1]] },
+    { page: (type) => type === 'fundingHistory' ? { coverage: 'unknown' } : {} },
+    { page: (type) => type === 'fills' ? { startSlot: 1 } : {} },
+    { page: () => ({ endSlot: 9 }) },
+    { trades: openFills.map(e => e.slot === 6 ? { ...e, timestamp: nano(4) } : e) },
+    { trades: [...openFills, { ...fills[1], slot: 8, timestamp: nano(8), amount: '0.5' }],
+      snapshots: Array(2).fill({ ...current, size: '0.5' }) },
+  ]) {
+    const result = await reviewBulk(options);
+    assert.equal(result.importedOpenCount, 0, JSON.stringify(options));
+    assert.deepEqual(result.confirmedHistory.events, [], JSON.stringify(options));
+  }
+});
+
+test('an older open snapshot cannot absorb a newer saved round trip or erase a later close', async () => {
+  const { confirmedHistory } = await reviewBulk();
+  const tail = confirmedHistory.events.at(-1);
+  for (const later of [
+    [{ ...tail, id: '8:0', side: 'sell', quantity: '1', time: tail.time + 1 }],
+    [{ ...tail, id: '9:0', side: 'buy', quantity: '1', time: tail.time + 2 },
+      { ...tail, id: '10:0', side: 'sell', quantity: '1', time: tail.time + 3 }],
+  ]) {
+    const saved = { ...confirmedHistory, events: later.length === 1 ? [...confirmedHistory.events, ...later] : later };
+    assert.throws(() => keepBulkHistory(saved, confirmedHistory), /既存の建玉/);
+  }
+  assert.deepEqual(keepBulkHistory(confirmedHistory, confirmedHistory), []);
 });

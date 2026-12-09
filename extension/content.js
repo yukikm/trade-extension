@@ -62,13 +62,14 @@
     .chosen strong {font-size:17px;font-weight:650;overflow-wrap:anywhere}
     .chosen button {display:block;width:100%;margin-top:7px}
     .quote,.note {font-size:11px;color:#c7dacd;margin:0;overflow-wrap:anywhere}
+    .private-amount::after {content:attr(aria-label);font-variant-numeric:tabular-nums;user-select:none}
     .quote-line {display:flex;gap:6px;align-items:center}
     .quote-line:first-child {color:#d3e6db}
     .quote-line .quote {flex:1}.quote-line button {padding:2px 7px;min-height:25px;font-size:11px}
     summary {cursor:pointer;color:#d2e7d8;font-size:12px}
     details[open] summary {margin-bottom:6px}
     .fields {display:grid;gap:7px}
-    .results {border-collapse:collapse;width:100%;font-size:12px;font-variant-numeric:tabular-nums}
+    .results {border-collapse:collapse;width:100%;font-size:12px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
     th,td {padding:4px 2px;border-bottom:1px solid #304b40;text-align:right}
     th:first-child {text-align:left;color:#bdcfc2;font-weight:500}
     thead th {color:#d9e8de;font-weight:600}
@@ -216,15 +217,28 @@
       label('保存した版',choice('rule-list',[])),
       button('apply-rule','この注文の検証に適用'),
       p('rule-status','note'));
-    form.append(remembered,rules);
+    const zones = new Set([Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', 'Asia/Tokyo', 'UTC']);
+    const daily = el('details', { id: 'daily' },
+      el('summary', {}, '下振れ後の当日損益'),
+      box('row',
+        label('日付の基準', choice('daily-zone', [...zones].map(zone => [zone, zone]))),
+        button('edit-daily', '確定損益を入力 ↗')
+      ),
+      el('p', { id: 'daily-note', class: 'note', role: 'status' }, '拡張の別ウィンドウで入力します（USD・任意）。'),
+      button('clear-daily', '申告額を消去', { hidden: '' }),
+      p('daily-help', 'note', '自己申告額に過去の下位10%の平均を加えます。他の建玉は固定し、休止判定には使いません。')
+    );
+    form.append(remembered, rules, daily);
     form.id = 'trade';
     const cells = [
       ['想定元本', 'n1', 'n2'],
       ['利確時', 't1', 't2'],
       ['損切時', 's1', 's2'],
       ['利益が出た局面の平均', 'w1', 'w2'],
+      ['損失が出た局面の平均', 'loss1', 'loss2'],
       ['過去局面の平均', 'h1', 'h2'],
       ['下位10%の平均', 'l1', 'l2'],
+      ['下振れ後の当日損益', 'd1', 'd2'],
     ];
     form.append(
       el(
@@ -249,6 +263,7 @@
           )
         )
       ),
+      el('p', { id: 'daily-status', class: 'note', role: 'status', hidden: '' }),
       p('basis', 'note'),
       box('row',button('order-history','この方向の類似取引 ↗',{disabled:''}),
         button('order-analysis','この数量でバックテスト ↗',{disabled:''})),
@@ -296,6 +311,35 @@
     document.documentElement.append(host);
     const byId = (id) => shadow.getElementById(id);
     byId('hold').value = '15';
+    const dailyEdit = byId('edit-daily');
+    const dailyClear = byId('clear-daily');
+    const dailyNote = byId('daily-note');
+    const dailyZone = byId('daily-zone');
+    const dailyRow = byId('d1').parentElement;
+    const dailyStatus = byId('daily-status');
+    const resultCells = shadow.querySelectorAll('.results tbody td');
+    // Chromium's page find and selection can reach text nodes even in a
+    // closed shadow tree. Keep both the baseline and its derived totals out
+    // of searchable text while giving each visible value an accessible name.
+    function privateAmount(value) {
+      const span = document.createElement('span');
+      span.className = 'private-amount';
+      span.setAttribute('role', 'img');
+      span.setAttribute('aria-label', amount(value));
+      return span;
+    }
+    let declaration = null, editor = null;
+    const localDate = time => new Intl.DateTimeFormat('ja-JP', { timeZone: dailyZone.value }).format(time);
+    function resetDaily(reason) {
+      editor = declaration = null;
+      dailyClear.hidden = true;
+      fixed(dailyEdit, '確定損益を入力 ↗');
+      fixed(dailyNote, reason);
+    }
+    function resetPastDate() {
+      if (declaration && localDate(declaration.enteredAt) !== localDate(Date.now()))
+        resetDaily('日付が変わりました。確定損益を入力し直してください。');
+    }
     const editing = context.symbol === 'SOL';
     const priceUnit = context.venue === 'phoenix' ? 'USDC / SOL' : 'USD / SOL';
     const hasPublic = Object.hasOwn(names, context.venue);
@@ -373,8 +417,9 @@
       estimate = null;
       for (const id of ['order-history','order-analysis','store-rule']) byId(id).disabled = true;
       byId('save').disabled = true;
-      for (const id of ['n1', 'n2', 't1', 't2', 's1', 's2', 'h1', 'h2', 'w1', 'w2', 'l1', 'l2']) {
-        const node = byId(id);
+      dailyRow.hidden = dailyStatus.hidden = true;
+      fixed(dailyStatus, '');
+      for (const node of resultCells) {
         fixed(node, '—');
         node.className = '';
       }
@@ -464,6 +509,7 @@
       const own = ++generation;
       clearTimeout(debounceTimer);
       if (!active() || !editing) return;
+      resetPastDate();
       clearOutputs('');
       fixed(byId('compare-label'), '比較 ' + (byId('ratio').value || '—') + '%');
       if (!open) return;
@@ -477,6 +523,11 @@
       const draft = {unit:size.unit, value:size.value, side:byId('side').value, ...ruleInputs()};
       if (Object.values(draft).includes(null) || draft.compareRatio <= 0)
         return status('出口幅、比較サイズ、費用の値を確認してください。');
+      if (declaration) {
+        draft.dailyPnl = declaration.baseline;
+        draft.dailyEnteredAt = declaration.enteredAt;
+        draft.dailyTimeZone = dailyZone.value;
+      }
       if (appliedRuleId) draft.ruleId = appliedRuleId;
       if (source === 'market') {
         if (!market || market.validUntil <= Date.now())
@@ -495,7 +546,8 @@
           if (!active() || own !== generation || !open) return;
           if (!result?.ok) return clearOutputs(result?.error || '試算に必要なデータがありません。');
           estimate = result.estimate;
-          if (source !== 'market' && Number.isFinite(estimate.validUntil)) {
+          if (estimate.validUntil <= Date.now()) return updateEstimate();
+          if ((source !== 'market' || estimate.validUntil < market?.validUntil) && Number.isFinite(estimate.validUntil)) {
             estimateTimer = setTimeout(() => {
               if (!active() || own !== generation) return;
               if (document.hidden) clearOutputs('取引タブに戻ると、現在の入力で再試算します。');
@@ -507,7 +559,17 @@
             ruleStatus('保存版と条件が一致しないため、手動設定で試算しました。');
           }
           for (const id of ['order-history','order-analysis','store-rule']) byId(id).disabled = false;
-          const { current, comparison } = estimate;
+          const { current, comparison, dailyProjection: daily } = estimate;
+          if (daily) {
+            dailyRow.hidden = dailyStatus.hidden = false;
+            dailyStatus.replaceChildren('自己申告 ', privateAmount(daily.baseline), '（' + daily.timeZone + '）' +
+              (daily.reason ? ' · ' + daily.reason : ' ＋ 下位10%の平均'));
+            for (const [id, value] of [['d1', daily.current], ['d2', daily.comparison]]) {
+              const cell = byId(id);
+              cell.replaceChildren(privateAmount(value));
+              cell.className = value > 0 ? 'up' : value < 0 ? 'down' : '';
+            }
+          }
           for (const [id, v] of [
             ['n1', estimate.notional],
             ['n2', estimate.compareNotional],
@@ -518,6 +580,7 @@
             ['h1', current.mean],
             ['h2', comparison.mean],
             ['w1', current.winMean], ['w2', comparison.winMean],
+            ['loss1', current.lossMean], ['loss2', comparison.lossMean],
             ['l1', current.worstDecileMean], ['l2', comparison.worstDecileMean],
           ]) {
             const node = byId(id);
@@ -809,6 +872,35 @@
       sourceChanged();
     };
     byId('manual').oninput = updateEstimate;
+    // Even a closed shadow tree exposes keystrokes to page capture listeners.
+    // Keep the editable field in a private extension page, never in this document.
+    dailyEdit.onclick = async event => {
+      if (!event.isTrusted || !active() || dailyEdit.disabled) return;
+      resetPastDate();
+      const token = crypto.randomUUID();
+      editor = { token, date: localDate(Date.now()) };
+      dailyEdit.disabled = true;
+      try {
+        const result = await send('live-daily-editor', { token });
+        if (!result?.opened) throw Error();
+      } catch {
+        if (active() && editor?.token === token) {
+          editor = null;
+          fixed(dailyNote, '入力画面を開けません。取引タブを再読み込みしてください。');
+        }
+      } finally {
+        dailyEdit.disabled = false;
+      }
+    };
+    dailyClear.onclick = event => {
+      if (!event.isTrusted || !active()) return;
+      resetDaily('申告額を消去しました。');
+      updateEstimate();
+    };
+    dailyZone.onchange = () => {
+      resetDaily('日付の基準を変更しました。確定損益は別ウィンドウで入力できます。');
+      updateEstimate();
+    };
     for (const id of ['target','stop','ratio','fee','slip','hold','carry','threshold','exit-mode']) byId(id).oninput = () => {
       if (appliedRuleId) ruleStatus('条件を変更したため、手動設定で試算します。');
       appliedRuleId = null;
@@ -816,8 +908,7 @@
     };
     byId('refresh').onclick = refreshMarket;
     const visible = () => {
-      if (!document.hidden && open && byId('source').value !== 'market' &&
-          (!estimate || estimate.validUntil <= Date.now())) updateEstimate();
+      if (!document.hidden && open && (!estimate || estimate.validUntil <= Date.now())) updateEstimate();
       if (!mayRefreshMarket()) {
         clearTimeout(retryTimer);
         return;
@@ -826,6 +917,30 @@
     };
     document.addEventListener('visibilitychange', visible);
     const controller = {
+      dailyMessage(message) {
+        const now = Date.now();
+        if (!active() || !editor || message.token !== editor.token || editor.date !== localDate(now))
+          return { ok: false };
+        if (message.type === 'daily-read') {
+          // Consume the URL token on first read. Only that document has the
+          // replacement, so a canceled or reloaded window cannot replay it.
+          if (editor.ready) return { ok: false };
+          editor.token = crypto.randomUUID();
+          editor.ready = true;
+          return { ok: true, token: editor.token, venue: names[context.venue], date: editor.date, timeZone: dailyZone.value,
+            baseline: declaration?.baseline ?? null };
+        }
+        if (!editor.ready) return { ok: false };
+        const { baseline } = message;
+        if (!Number.isFinite(baseline) || Math.abs(baseline) > 1e9) return { ok: false };
+        editor = null;
+        declaration = { baseline, enteredAt: now };
+        dailyClear.hidden = false;
+        fixed(dailyEdit, '確定損益を変更 ↗');
+        fixed(dailyNote, 'このタブの試算に申告額を反映しました。');
+        updateEstimate();
+        return { ok: true };
+      },
       reveal() {
         setOpen(true);
       },
@@ -964,7 +1079,13 @@
     }
   }
   chrome.runtime.onMessage?.addListener((message, sender, reply) => {
-    if (message?.type !== 'show-analysis-panel' || sender.id !== chrome.runtime.id) return;
+    if (sender.id !== chrome.runtime.id) return;
+    if (message?.type === 'daily-read' || message?.type === 'daily-apply') {
+      if (sender.url?.split('#')[0] !== chrome.runtime.getURL('daily-editor.html')) return;
+      reply(panel?.dailyMessage(message) ?? { ok: false });
+      return;
+    }
+    if (message?.type !== 'show-analysis-panel') return;
     update(true).then(() => reply({ opened: !!panel }));
     return true;
   });

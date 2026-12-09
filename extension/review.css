@@ -80,3 +80,23 @@
 .review-help {
   margin: 1rem 0;
 }
+.review-comparison {
+  margin-block: 1.5rem;
+}
+.review-comparison .review-table :is(th, td):not(:first-child) {
+  text-align: right;
+}
+.review-comparison .review-table td:not(:first-child) {
+  font-family: ui-monospace, monospace;
+}
+.review-comparison .review-table thead {
+  background: var(--soft);
+}
+.review-comparison small {
+  color: var(--muted);
+}
+.review-detail .review-tools > *,
+.review-detail .review-tools :is(label, select) {
+  min-width: 0;
+  max-width: 100%;
+}

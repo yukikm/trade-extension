@@ -19,8 +19,9 @@ const jup = (action,slot) => ({owner,positionPubkey:'fixture',txHash:'fake'+slot
   size:'100',pnl:slot===1?null:'10',fee:'0.15',borrowFee:'0',price:'50',createdTime:(t+(slot-1)*bar)/1000});
 const envelope = (data) => ({data,hasMore:false,nextCursor:null});
 
-async function check(page, id, venue) {
+async function check(page, id, venue, market) {
   const historyCalls=[];
+  if (market) await page.clock.setFixedTime(new Date(t+12*bar));
   await page.route('https://**/*',async route=>{
     const u = new URL(route.request().url()), q = u.searchParams;
     let body;
@@ -31,19 +32,23 @@ async function check(page, id, venue) {
     } else if (u.pathname.includes('/positions/fixture/trades')) body=envelope([trade(2,'close','55','0'),trade(1,'open','50','2')]);
     else if (u.pathname==='/v2/positions') body={count:1,dataList:[snapshot]};
     else if (u.pathname==='/v2/trades') body={count:2,dataList:[jup('Decrease',2),jup('Increase',1)]};
-    else if (u.hostname==='api.geckoterminal.com' && q.get('limit')==='876') {
+    else if (market && u.hostname==='api.geckoterminal.com' && q.get('limit')==='864') {
+      await market.promise;
+      body={data:{attributes:{ohlcv_list:[[(t+3*bar)/1000,54,55,53,54,30]]}}};
+    } else if (u.hostname==='api.geckoterminal.com' && q.get('limit')==='876') {
       historyCalls.push(u);
       const until=(Number(q.get('before_timestamp'))+1)*1000;
       const rows=Array.from({length:876},(_,i)=>[(until-(i+1)*bar)/1000,50,51,50,50.5,20]);
       body={data:{attributes:{ohlcv_list:rows}}};
-    } else if (u.pathname==='/v1/candles_v2/SOL' && q.get('from')===String(t)) {
-      body={symbol:'SOL',timeframe:'5m',from:t,to:Number(q.get('to')),bars:[
-        {time:t+3*bar,open:54,high:55,low:53,close:54,volume:30,isFinal:true,tradeCount:5}]};
+    } else if (u.pathname==='/v1/candles_v2/SOL' && q.get('from')===String(market?t+(12-864)*bar:t)) {
+      body={symbol:'SOL',timeframe:'5m',from:Number(q.get('from')),to:Number(q.get('to')),bars:[
+        {time:t+3*bar,open:54,high:55,low:53,close:54,volume:30,isFinal:true,tradeCount:5},
+        {time:t+6*bar,open:56,high:57,low:55,close:56,volume:30,isFinal:true,tradeCount:5}]};
     } else return route.abort();
     return route.fulfill({json:body});
   });
   await page.goto('chrome-extension://'+id+'/dashboard.html?venue='+venue+'&symbol=SOL#journal');
-  await page.getByText(/取得できませんでした/).first().waitFor();
+  await page.locator('#status').filter({hasText:market?'公開市場の5分足を取得しています':'取得できませんでした'}).waitFor();
   const name = venue==='phoenix'?'Phoenix Perp':'Jupiter Perps';
   const panel = page.locator('details').filter({has:page.locator('summary',{hasText:name+' 公開アドレスで履歴を読む'})}).last();
   await panel.locator('summary').first().click();
@@ -65,7 +70,18 @@ async function check(page, id, venue) {
   await panel.getByText(/入口直前のOrca SOL\/USDC現物足/).first().waitFor();
   if (venue==='phoenix') {
     await panel.getByRole('button',{name:'この建玉の約定を取得'}).first().click();
-    await panel.getByRole('button',{name:'Phoenixの出口日の5分足を取得'}).click();
+    const load=panel.getByRole('button',{name:'Phoenixの出口日の5分足を取得'});
+    if (market) {
+      // Fills and the selected hold time must survive the initial market response.
+      await load.waitFor();
+      const hold=panel.getByLabel('出口を試す保有時間');
+      await hold.selectOption('30');
+      market.resolve();
+      await page.locator('#status').filter({hasText:'公開市場 · Phoenix Perp'}).waitFor();
+      await panel.getByText('$11.79',{exact:true}).waitFor();
+      assert.equal(await hold.inputValue(),'30');
+      await hold.selectOption('15');
+    } else await load.click();
     await panel.getByRole('columnheader',{name:'仮想の純損益'}).waitFor();
     await panel.getByText('$7.79',{exact:true}).waitFor();
   } else await panel.getByText(/試算保留　Jupiterの約定明細はUSD建て/).waitFor();
@@ -74,11 +90,11 @@ async function check(page, id, venue) {
   const context=await chromium.launchPersistentContext('',launchOptions(true));
   try {
     const {manifest}=await workerInfo(context);
-    for(const venue of ['phoenix','jupiter']){
+    for(const [venue,market] of [['phoenix'],['jupiter'],['phoenix',Promise.withResolvers()]]){
       const page=await context.newPage();
       page.setDefaultTimeout(9000);
-      try{await check(page,manifest.id,venue);console.log('PASS '+venue+' installed native review fixture');}
-      finally{await page.close();}
+      try{await check(page,manifest.id,venue,market);console.log('PASS '+venue+' installed native review fixture'+(market?' with delayed market':''));}
+      finally{market?.resolve();await page.close();}
     }
   } finally {await context.close();}
 })().catch(error=>{console.error(error.message);process.exitCode=1;});

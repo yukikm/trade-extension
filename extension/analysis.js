@@ -97,7 +97,14 @@ function settlement(entry, exit, model) {
   return { gross, entryFee, exitFee, carry, net: gross + entryFee + exitFee + carry };
 }
 
-export function scenario(options) {
+// The live form fixes SOL units even at a slipped entry. USD-sized simulations
+// instead keep the quote value fixed. Reuse this basis when reviewing fees.
+export function entryNotional(notional, unit, side, slippageBps) {
+  if (unit !== 'SOL') return notional;
+  return notional * (1 + ((side === 'long' ? 1 : -1) * slippageBps) / 10_000);
+}
+
+export function scenarioSettlement(options) {
   const model = tradeModel(options);
   const { entryPrice, takeProfitPrice, stopLossPrice } = options;
   function atLevel(price, direction) {
@@ -107,11 +114,19 @@ export function scenario(options) {
       (decimal(price) - decimal(entryPrice)) * BigInt(direction) <= 0n
     )
       return null;
-    return displayValue(settlement(entryPrice, price, model).net);
+    return settlement(entryPrice, price, model);
   }
   return {
     takeProfit: atLevel(takeProfitPrice, model.direction),
     stopLoss: atLevel(stopLossPrice, -model.direction),
+  };
+}
+
+export function scenario(options) {
+  const { takeProfit, stopLoss } = scenarioSettlement(options);
+  return {
+    takeProfit: takeProfit ? displayValue(takeProfit.net) : null,
+    stopLoss: stopLoss ? displayValue(stopLoss.net) : null,
   };
 }
 

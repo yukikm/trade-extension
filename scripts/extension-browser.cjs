@@ -147,4 +147,19 @@ async function panelDriver(page) {
   return { read, click, select, observation, setUnit: (unit) => select('unit', unit) };
 }
 
-module.exports = { extension, launchOptions, workerInfo, panelDriver, pauseUntil };
+async function openDailyEditor(page, panel) {
+  const context = page.context();
+  const { manifest } = await workerInfo(context);
+  await panel.read(root => { root.getElementById('daily').open = true; });
+  const [editor] = await Promise.all([
+    context.waitForEvent('page', { timeout: 8000 }),
+    panel.click('#edit-daily'),
+  ]);
+  // Never type test data into a page opened by the venue itself.
+  await editor.waitForURL(url => url.protocol === 'chrome-extension:' &&
+    url.hostname === manifest.id && url.pathname === '/daily-editor.html', { timeout: 8000 });
+  await editor.locator('#baseline:enabled').waitFor({ timeout: 5000 });
+  return editor;
+}
+
+module.exports = { extension, launchOptions, workerInfo, panelDriver, pauseUntil, openDailyEditor };

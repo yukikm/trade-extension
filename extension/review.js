@@ -2,6 +2,7 @@ import { priceIndex } from './analysis.js';
 // Linear, USD-settled positions. Quantities are base units and costs are signed USD.
 const FIVE_MINUTES = 300_000;
 const venues = new Set(['bulk', 'pacifica', 'jupiter', 'gmtrade', 'phoenix']);
+const amountFields = new Set(['quantity', 'price', 'fee', 'amount', 'gross', 'fees', 'funding']);
 const key = (...parts) => JSON.stringify(parts);
 
 function label(value, field) {
@@ -41,19 +42,39 @@ function canonical(value, field, positive = false) {
 }
 
 function timestamp(value) {
-  if (typeof value === 'string' && /^\d{4}-\d\d-\d\dT.+(?:Z|[+-]\d\d:\d\d)$/i.test(value))
-    value = Date.parse(value);
+  let subMs = '';
+  if (typeof value === 'string') {
+    // Check the supplied calendar date before applying the offset. Date.parse
+    // otherwise moves e.g. February 30 into March and can change plan eligibility.
+    const parts = /^(\d{4}-\d\d-\d\d)T\d\d:\d\d(?::\d\d(?:\.(\d+))?)?(?:Z|[+-]\d\d:\d\d)$/i.exec(value);
+    const date = parts?.[1];
+    const day = Date.parse(date);
+    // Some engines misread long fractions with leading zeros. Parse only the
+    // milliseconds and keep the exact remainder for the stable sort.
+    const fraction = parts?.[2] ?? '';
+    let end = fraction.length;
+    while (end > 3 && fraction[end - 1] === '0') end--;
+    subMs = fraction.slice(3, end);
+    if (Number.isFinite(day) && new Date(day).toISOString().slice(0, 10) === date &&
+        !(subMs && value.slice(11, 13) === '24')) {
+      value = Date.parse(fraction ? value.replace(/\.\d+/, '.' + fraction.slice(0, 3).padEnd(3, '0')) : value);
+    }
+  }
   if (!Number.isSafeInteger(value) || value < Date.UTC(2000, 0) || value > 8.64e15) {
     throw new Error('time はUnixミリ秒またはタイムゾーン付きのISO日時で指定してください。');
   }
-  return value;
+  return { time: value, subMs };
 }
 
 export function parseHistory(input, { allowSettlements = false } = {}) {
   let file = input;
   if (typeof input === 'string') {
     try {
-      file = JSON.parse(input);
+      // Read the decimal token before conversion through binary floating point
+      // can turn a partial close into a full one or round away fees.
+      file = JSON.parse(input, (field, value, context) =>
+        typeof value === 'number' && amountFields.has(field) ? context?.source ?? value : value
+      );
     } catch {
       throw new Error('JSONを読み取れません。形式を確認してください。');
     }
@@ -65,11 +86,12 @@ export function parseHistory(input, { allowSettlements = false } = {}) {
   }
   if (file.events.length > 30_000) throw new Error('1ファイルの上限は30,000件です。');
   const seen = new Set();
-  const events = file.events.map((row, index) => {
+  const rows = file.events.map((row, index) => {
     try {
       if (!row || typeof row !== 'object' || !['fill', 'funding', 'borrow'].includes(row.type)) {
         throw new Error('type は fill、funding、borrow のいずれかです。');
       }
+      const { time, subMs } = timestamp(row.time);
       const event = {
         type: row.type,
         id: label(row.id, 'id'),
@@ -77,7 +99,7 @@ export function parseHistory(input, { allowSettlements = false } = {}) {
         account: label(row.account, 'account'),
         subaccount: row.subaccount == null ? null : label(row.subaccount, 'subaccount'),
         symbol: label(row.symbol, 'symbol').toUpperCase(),
-        time: timestamp(row.time),
+        time,
       };
       if (!venues.has(event.venue))
         throw new Error('venue は bulk / pacifica / jupiter / gmtrade / phoenix のいずれかです。');
@@ -101,13 +123,15 @@ export function parseHistory(input, { allowSettlements = false } = {}) {
       } else {
         event.amount = canonical(row.amount, 'amount');
       }
-      return event;
+      return { event, subMs };
     } catch (error) {
       throw new Error(`events[${index}]　${error.message}`);
     }
   });
-  // Stable sort preserves the export's execution order at an identical timestamp.
-  return { version: 1, startsFlat: true, events: events.sort((a, b) => a.time - b.time) };
+  // Persist the sorted order in the existing millisecond ledger. Stable ties
+  // preserve the export's sequence on import and that same sequence on reload.
+  rows.sort((a, b) => a.event.time - b.event.time || (a.subMs < b.subMs ? -1 : a.subMs > b.subMs ? 1 : 0));
+  return { version: 1, startsFlat: true, events: rows.map(row => row.event) };
 }
 
 function startPosition(e, side) {
@@ -148,6 +172,11 @@ function enter(p, e, qty, price, fee) {
 function result(p) {
   // Keep products at scale² until the position is closed; convert only for display.
   const out = { ...p };
+  if (p.closedAt == null) {
+    out.quantityExact = decimalString(p.quantity);
+    out.entryQtyExact = decimalString(p.entryQty);
+    out.exitQtyExact = decimalString(p.exitQty);
+  }
   for (const field of ['quantity', 'entryQty', 'exitQty', 'fees', 'borrow', 'funding'])
     out[field] = Number(decimalString(p[field]));
   out.avgEntry = Number(decimalString(p.entryValue / p.entryQty));

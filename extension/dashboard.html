@@ -23,9 +23,11 @@
     <main>
       <div class="page-head">
         <div><h1 id="title">注文前分析</h1></div>
+        <!-- A history traversal can restore controls after the initial calculation
+             without firing input/change. Keep the market and draft in sync. -->
         <div class="source">
           <label
-            >取引所<select id="venue">
+            >取引所<select id="venue" autocomplete="off">
               <option value="bulk">BULK</option>
               <option value="pacifica">Pacifica</option>
               <option value="jupiter">Jupiter Perps</option>
@@ -34,18 +36,18 @@
             </select></label
           >
           <label
-            >データ<select id="mode">
+            >データ<select id="mode" autocomplete="off">
               <option value="demo">リプレイ</option>
               <option value="live">公開市場</option>
             </select></label
           ><label id="window-label" hidden
-            >対象期間<select id="window">
+            >対象期間<select id="window" autocomplete="off">
               <option value="latest">直近3日間</option>
               <option value="proposal">企画書の12月4〜6日</option>
               <option value="archive">保存した相場ファイル</option>
             </select></label
           ><label id="provider-label" hidden
-            >現物ソース<select id="provider">
+            >現物ソース<select id="provider" autocomplete="off">
               <option value="public">GeckoTerminal</option>
               <option value="local">ローカル API</option>
             </select></label
@@ -108,16 +110,18 @@
                 <span class="pill">費用控除後 · USD</span>
               </div>
               <div id="estimate"></div>
-              <table class="numbers">
-                <thead>
-                  <tr>
-                    <th>市場履歴での再生</th>
-                    <th id="size-a">今回</th>
-                    <th id="size-b">比較</th>
-                  </tr>
-                </thead>
-                <tbody id="metrics"></tbody>
-              </table>
+              <div class="amount-scroll">
+                <table class="numbers">
+                  <thead>
+                    <tr>
+                      <th>市場履歴での再生</th>
+                      <th id="size-a">今回</th>
+                      <th id="size-b">比較</th>
+                    </tr>
+                  </thead>
+                  <tbody id="metrics"></tbody>
+                </table>
+              </div>
               <details>
                 <summary>評価期間・費用・対象局面</summary>
                 <div id="evidence"></div>
@@ -129,7 +133,7 @@
               <h2>注文の試算</h2>
               <span class="ticket-symbol">SOL-PERP</span>
             </div>
-            <form id="draft">
+            <form id="draft" autocomplete="off">
               <fieldset>
                 <legend>方向</legend>
                 <div class="seg">
@@ -257,13 +261,13 @@
               </details>
               <details>
                 <summary>下振れ後の当日損益</summary>
-                <label
-                  >当日の確定損益（自己申告・USD）<input
-                    id="dailyPnl"
-                    type="number"
-                    step="any"
-                    placeholder="未入力" /></label
-                ><small>他の建玉を固定し、過去の下位10%と同額の損益が生じる場合。</small>
+                <label>日付の基準<select id="dailyZone"></select></label>
+                <small id="dailyAt"></small>
+                <label>選択時点の確定損益（自己申告・USD）
+                  <input id="dailyPnl" type="number" step="any" min="-1000000000" max="1000000000"
+                    disabled autocomplete="off" aria-describedby="dailyAt dailyHelp" placeholder="未入力" />
+                </label>
+                <small id="dailyHelp">他の建玉を固定し、自己申告額に過去の下位10%の平均を加えます。足や日付の基準を変えると入力を消去します。</small>
               </details>
               <div id="presets"></div>
               <button id="save" class="primary" type="submit">＋ 計画を保存</button>

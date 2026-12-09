@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Perp Atlas",
   "description": "Solana PerpDEX の注文前に現物・先物の値動きと損益を試算し、保存した計画と取引履歴を振り返ります。",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "permissions": [
     "activeTab",
     "scripting",
