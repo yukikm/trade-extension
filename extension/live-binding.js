@@ -1,15 +1,19 @@
 // Loaded in Chrome's isolated world. Only the field explicitly selected by the user
 // is read. The venue's inputs, event handlers and order form are never written to.
 (() => {
+  const tr = globalThis.PerpAtlasI18n?.tr ?? ((ja) => ja);
   const phoenix = location.origin === 'https://www.phoenix.trade';
   const pacifica = location.origin === 'https://app.pacifica.fi';
   const jupiter = location.origin === 'https://jup.ag';
   const gmtrade = location.origin === 'https://gmtrade.xyz';
   const strictOrder = phoenix || pacifica || jupiter || gmtrade;
   const units = {
-    SOL: '注文数量（SOL）',
-    USD: '注文の想定元本（USD）',
-    PRICE: phoenix ? 'Limit Price（USDC / SOL）' : '指値価格（USD / SOL）',
+    get SOL() { return tr('注文数量（SOL）', 'order size (SOL)'); },
+    get USD() { return tr('注文の想定元本（USD）', 'order notional (USD)'); },
+    get PRICE() {
+      return phoenix ? tr('Limit Price（USDC / SOL）', 'Limit Price (USDC / SOL)')
+        : tr('指値価格（USD / SOL）', 'limit price (USD / SOL)');
+    },
   };
   const owners = new WeakMap();
   let cancelActivePicker = null;
@@ -185,62 +189,64 @@
       input.readOnly ||
       !visible(input)
     )
-      return '表示中の編集可能な数値入力欄を選んでください。';
-    if (!['', 'off', 'on'].includes(input.autocomplete)) return '取引注文の数値欄を選んでください。';
+      return tr('表示中の編集可能な数値入力欄を選んでください。', 'Select a visible, editable number field.');
+    if (!['', 'off', 'on'].includes(input.autocomplete)) return tr('取引注文の数値欄を選んでください。', 'Select a number field on the order form.');
     if (jupiter || gmtrade) {
       if (denomination(input) === unit) return '';
-      if (jupiter) return unit === 'PRICE' ? 'Jupiterの指値価格欄を選んでください。' : 'JupiterのAmount（担保）欄を選んでください。';
-      return unit === 'PRICE' ? 'GMTradeのLimitのPrice欄を選んでください。' : 'GMTradeのSize欄と表示単位を確認してください。';
+      if (jupiter) return unit === 'PRICE' ? tr('Jupiterの指値価格欄を選んでください。', 'Select the limit price field on Jupiter.') : tr('JupiterのAmount（担保）欄を選んでください。', 'Select the Amount (collateral) field on Jupiter.');
+      return unit === 'PRICE' ? tr('GMTradeのLimitのPrice欄を選んでください。', 'Select the Price field under Limit on GMTrade.') : tr('GMTradeのSize欄と表示単位を確認してください。', 'Check the Size field and its unit on GMTrade.');
     }
     if (phoenix) {
       const shownUnit = denomination(input);
-      if (unit === 'PRICE') return shownUnit === 'PRICE' ? '' : 'PhoenixのLimit Price（$）欄を選んでください。';
+      if (unit === 'PRICE') return shownUnit === 'PRICE' ? '' : tr('PhoenixのLimit Price（$）欄を選んでください。', 'Select the Limit Price ($) field on Phoenix.');
       if (shownUnit === 'SOL' && unit === 'SOL') return '';
-      return 'PhoenixのOrder Sizeの単位をSOLに切り替え、数量欄を選んでください。';
+      return tr('PhoenixのOrder Sizeの単位をSOLに切り替え、数量欄を選んでください。', 'Switch Order Size to SOL on Phoenix, then select the field.');
     }
     if (pacifica) {
       const ticket = input.closest('#placeorder-section');
       const expectedField = unit === 'PRICE' ? 'Price' : 'Amount';
       if (!ticket || ticket.closest('dialog,[role="dialog"]') !== input.closest('dialog,[role="dialog"]') ||
           input.placeholder !== expectedField)
-        return 'Pacificaの注文フォーム内の' + expectedField + '欄を選んでください。';
-      if (!denomination(input)) return 'Pacificaの入力欄に表示された単位を確認できません。';
+        return tr('Pacificaの注文フォーム内の' + expectedField + '欄を選んでください。',
+          'Select the ' + expectedField + ' field on the Pacifica order form.');
+      if (!denomination(input)) return tr('Pacificaの入力欄に表示された単位を確認できません。', 'Could not verify the unit shown in the Pacifica field.');
     }
     const words = fieldWords(input);
     const forbidden =
       /password|passphrase|mnemonic|seed phrase|private key|secret|\b(pin|otp|code|cvv|cvc|card|phone|email|wallet|address|search|leverage|margin|collateral|deposit|withdraw|balance|percent|percentage|take profit|stop loss|trigger)\b|パスワード|認証|アドレス|証拠金|担保|レバレッジ|入金|出金|残高|割合|利確|損切/;
     if (forbidden.test(words))
-      return 'この欄は対象外です。注文数量・想定元本または指値価格の欄を選んでください。';
+      return tr('この欄は対象外です。注文数量・想定元本または指値価格の欄を選んでください。', 'Unsupported field. Select the order size, notional or limit price field.');
     const isPrice = /\bprice\b|価格|指値/.test(words);
     const isAmount = /\b(size|amount|quantity|notional|qty)\b|数量|想定元本/.test(words);
     if ((unit !== 'PRICE' && isPrice) || (unit === 'PRICE' && isAmount))
-      return units[unit] + ' の欄を選んでください。';
+      return tr(units[unit] + ' の欄を選んでください。', 'Select the ' + units[unit] + ' field.');
     const numericControl =
       input.type === 'number' ||
       ['numeric', 'decimal'].includes(input.inputMode) ||
       /^0(?:[.,]0+)?$/.test(input.placeholder.trim()) ||
       isPrice ||
       isAmount;
-    if (!numericControl) return '数値欄を特定できません。注文画面の数量または価格欄を選び直してください。';
+    if (!numericControl) return tr('数値欄を特定できません。注文画面の数量または価格欄を選び直してください。', 'Could not identify a number field. Reselect the size or price field on the order form.');
     const bulkSize = location.hostname === 'app.bulk.trade' && unit !== 'PRICE';
     const unitWords = bulkSize ? fieldWords(input, true) : words;
     const labelUnits = unitWords.match(/\b(sol|usd|usdc|usdt|btc|eth)\b/g) || [];
     if (unit !== 'PRICE' && labelUnits.some((word) => word.toUpperCase() !== unit)) {
-      return '入力欄に記載された単位を確認してください。';
+      return tr('入力欄に記載された単位を確認してください。', 'Check the unit shown in the field.');
     }
     if (
       unit === 'PRICE' &&
       labelUnits.length &&
       (!labelUnits.includes('usd') || labelUnits.some((word) => word !== 'usd' && word !== 'sol'))
     ) {
-      return 'USD / SOL 表示の指値価格を選んでください。';
+      return tr('USD / SOL 表示の指値価格を選んでください。', 'Select the limit price in USD / SOL.');
     }
     const badge = denomination(input);
     const expected = unit === 'PRICE' ? 'USD' : unit;
     if (badge && badge !== expected)
-      return '表示単位 ' + badge + ' と選択した単位 ' + expected + ' が一致しません。';
+      return tr('表示単位 ' + badge + ' と選択した単位 ' + expected + ' が一致しません。',
+        'The displayed unit (' + badge + ') does not match the selected unit (' + expected + ').');
     if (bulkSize && (badge === null || (!badge && !labelUnits.length)))
-      return 'BULKの注文数量欄に表示されている単位を確認できません。';
+      return tr('BULKの注文数量欄に表示されている単位を確認できません。', 'Could not verify the unit in the BULK order size field.');
     return '';
   }
 
@@ -357,7 +363,7 @@
       unit: null,
       value: null,
       side: null,
-      message: '注文欄を選択してください。',
+      message: tr('注文欄を選択してください。', 'Select an order field.'),
     };
     let epoch = 0;
     let pendingWrite = Promise.resolve();
@@ -405,7 +411,7 @@
     function cancelPick() {
       stopPicker();
       if (target) sync();
-      else publish('idle', null, null, '注文欄の選択を取り消しました。');
+      else publish('idle', null, null, tr('注文欄の選択を取り消しました。', 'Field selection canceled.'));
     }
     function bind(input, selectedUnit) {
       epoch++;
@@ -441,7 +447,7 @@
     function sync() {
       if (!target) return;
       if (pageKey() !== originalScope)
-        return lost('取引画面が切り替わりました。注文欄を選び直してください。');
+        return lost(tr('取引画面が切り替わりました。注文欄を選び直してください。', 'The trading page changed. Reselect the order field.'));
       if (!target.isConnected) {
         // Rebind only a uniquely identifiable replacement under the same live parent.
         // A full ticket remount, unnamed control or semantic change needs a new pick.
@@ -464,7 +470,7 @@
           signature(candidates[0]) === previous.signature
         ) {
           bind(candidates[0], unit);
-        } else lost('選択した注文欄が置き換わりました。注文欄を選び直してください。');
+        } else lost(tr('選択した注文欄が置き換わりました。注文欄を選び直してください。', 'The selected order field was replaced. Reselect it.'));
         return;
       }
       if (
@@ -474,25 +480,25 @@
         check(target, unit) ||
         signature(target) !== previous.signature
       )
-        return lost('欄の表示・用途・単位が変わりました。注文欄を選び直してください。');
+        return lost(tr('欄の表示・用途・単位が変わりました。注文欄を選び直してください。', 'The field display, purpose or unit changed. Reselect the order field.'));
       if (picking) return;
       const order = venueOrder(target);
       if (order?.status === 'lost') return lost(order.message);
       if (strictOrder && order?.status !== 'bound') {
-        publish(order?.status || 'held', unit, null, order?.message || '取引所の注文の状態を確認できません。');
+        publish(order?.status || 'held', unit, null, order?.message || tr('取引所の注文の状態を確認できません。', 'Could not verify the order status on the exchange.'));
         return;
       }
       if (order && unit === 'PRICE' && order.mode !== 'Limit') {
-        publish('held', unit, null, '取引所のLimit注文で指値価格を選んでください。');
+        publish('held', unit, null, tr('取引所のLimit注文で指値価格を選んでください。', 'Select the price field in a Limit order on the exchange.'));
         return;
       }
       if (phoenix && (target.matches(':invalid,[aria-invalid="true"]') ||
           target.closest('[data-disabled][data-state]')?.matches('[data-state="error"],[aria-invalid="true"]'))) {
-        publish('held', unit, null, 'Phoenixの選択した欄に入力エラーがあります。値を修正してください。');
+        publish('held', unit, null, tr('Phoenixの選択した欄に入力エラーがあります。値を修正してください。', 'Correct the value in the selected Phoenix field.'));
         return;
       }
       if (!order && unit !== 'PRICE' && globalThis.PerpAtlasDirection?.isClosing?.(target)) {
-        publish('closing', unit, null, '決済専用の注文では、新規建玉の損益試算と計画の保存を休止します。');
+        publish('closing', unit, null, tr('決済専用の注文では、新規建玉の損益試算と計画の保存を休止します。', 'New position estimates and plan saving are paused for reduce-only orders.'));
         return;
       }
       const value = jupiter
@@ -504,22 +510,25 @@
         'bound',
         unit,
         value,
-        value === null ? '注文欄に正の数値を入力してください。' : units[unit] + ' の入力に連動しています。',
+        value === null ? tr('注文欄に正の数値を入力してください。', 'Enter a positive number in the order field.')
+          : tr(units[unit] + ' の入力に連動しています。', 'Linked to the ' + units[unit] + ' field.'),
         side
       );
     }
     function pick(selectedUnit) {
       epoch++;
-      if (!Object.hasOwn(units, selectedUnit)) throw new TypeError('未知の単位です。');
+      if (!Object.hasOwn(units, selectedUnit)) throw new TypeError(tr('未知の単位です。', 'Unknown unit.'));
       if (consumed || window !== window.top) return;
       if (target && pageKey() !== originalScope) reset();
       cancelActivePicker?.();
       cancelActivePicker = cancelPick;
       originalScope = pageKey();
       picking = selectedUnit;
-      const prompt = '取引所の ' + units[selectedUnit] + ' 欄をクリックしてください。';
+      const prompt = tr('取引所の ' + units[selectedUnit] + ' 欄をクリックしてください。',
+        'Click the ' + units[selectedUnit] + ' field on the exchange.');
       publish('picking', selectedUnit, null, prompt);
       mark = document.createElement('aside');
+      mark.lang = globalThis.PerpAtlasI18n?.language || 'ja';
       const shadow = mark.attachShadow({ mode: 'closed' });
       const style = document.createElement('style');
       style.textContent =
@@ -531,7 +540,7 @@
       instruction.textContent = prompt;
       const cancel = document.createElement('button');
       cancel.type = 'button';
-      cancel.textContent = '選択を取消';
+      cancel.textContent = tr('選択を取消', 'Cancel');
       cancel.addEventListener('click', cancelPick);
       tip.append(instruction, cancel);
       shadow.append(style, tip);
@@ -546,7 +555,7 @@
           return;
         let problem =
           check(input, selectedUnit) ||
-          (owners.has(input) && owners.get(input) !== api ? 'この欄は別の値に連動しています。' : '');
+          (owners.has(input) && owners.get(input) !== api ? tr('この欄は別の値に連動しています。', 'This field is already linked to another value.') : '');
         if (!problem && strictOrder) {
           const order = venueOrder(input);
           if (order?.status === 'lost') problem = order.message;
@@ -573,7 +582,7 @@
       epoch++;
       stopPicker();
       stopTracking();
-      publish('idle', null, null, '注文欄を選択してください。');
+      publish('idle', null, null, tr('注文欄を選択してください。', 'Select an order field.'));
     }
     function destroy() {
       consumed = true;
@@ -677,8 +686,15 @@
         ? target.value.trim().replaceAll(',', '').replace(/^\./, '0.').replace(/\.$/, '') : null;
       return { ...state, input: target, rawValue };
     }
-    const api = { orderSnapshot, pick, reset, destroy, snapshot, refresh, canRemember, remember, restore, forget };
+    const api = { orderSnapshot, pick, reset, destroy, snapshot, refresh, canRemember, remember, restore, forget,
+      tracks: input => target === input };
     return api;
   }
-  globalThis.PerpAtlasBinding = Object.freeze({ create });
+  // Identify the control without reading its contents or implicitly binding it.
+  function isOrderField(input) {
+    if (!(input instanceof HTMLInputElement) || !['number', 'text'].includes(input.type)) return false;
+    if (!strictOrder && !/\b(size|quantity|qty|notional|amount|price)\b|数量|元本|価格|指値/i.test(fieldWords(input))) return false;
+    return ['SOL', 'USD', 'PRICE'].some(unit => !check(input, unit));
+  }
+  globalThis.PerpAtlasBinding = Object.freeze({ create, isOrderField });
 })();

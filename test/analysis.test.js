@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { candleContext, replay, scenario } from '../extension/analysis.js';
+import { replaySummary, periodGap } from '../extension/replay-summary.js';
+import { reviewUsd } from '../extension/review-money.js';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -69,6 +71,17 @@ test('共通局面の平均・下位10%と後期間を再現する', () => {
   assert.equal(result.training.count, 70);
   assert.equal(result.missingRate, 0);
   assert.equal(result.status, 'held');
+});
+
+test('期間平均の差は丸め前の純額から求め、半セントを切り捨てない', () => {
+  const sim = replay(series([0.01, 0.015]));
+  const { split } = replaySummary(sim);
+  assert.equal(periodGap(split, 'mean'), '0.005');
+  assert.equal(reviewUsd(periodGap(split, 'mean'), false), '$0.01');
+  assert.equal(periodGap(split, 'comparisonMean'), '0.01');
+  const resized = replay({ ...series([0.01, 0.015]), notional: 200, compareNotional: 50 });
+  assert.equal(periodGap(replaySummary(resized).split, 'comparisonMean'), '0.0025');
+  assert.equal(periodGap(replaySummary(replay(series([0]))).split, 'mean'), null);
 });
 
 test('判定後に公表された訂正と形成中の足は採否に使わない', () => {

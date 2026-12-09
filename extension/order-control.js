@@ -1,10 +1,11 @@
+import { tr } from './i18n.js';
 import { dayBounds } from './daily-pnl.js';
 import './order-decision.js';
 const { decimal, validTime, evaluateOrder } = globalThis.PerpAtlasOrderDecision;
 export { evaluateOrder };
 const disabled = (value) => value === undefined || value === null || value === '';
 function dailyRule({ now, timeZone, dailyLimit, cashflows, dailyComplete }) {
-  const label = '日次損失上限';
+  const label = tr('日次損失上限', 'Daily loss limit');
   const unknown = { label, status: 'unknown' };
   const limit = decimal(dailyLimit);
   if (limit === null || limit <= 0n || !validTime(now) || !dailyComplete || !Array.isArray(cashflows))
@@ -44,7 +45,7 @@ function dailyRule({ now, timeZone, dailyLimit, cashflows, dailyComplete }) {
 }
 
 function waitingRule({ now, lossThreshold, cooldownMs, closes, closesComplete }) {
-  const label = '損失決済後の待機';
+  const label = tr('損失決済後の待機', 'Cooldown after a loss');
   const threshold = decimal(lossThreshold);
   const unknown = { label, status: 'unknown' };
   if (

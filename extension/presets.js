@@ -1,3 +1,4 @@
+import { tr } from './i18n.js';
 import { historicalExitRule } from './replay-exit.js';
 const venues = new Set(['bulk', 'pacifica', 'jupiter', 'gmtrade', 'phoenix']);
 const modes = new Set(['live', 'demo']);
@@ -15,11 +16,16 @@ const views = new WeakMap();
 let connection;
 
 function scope(venue, mode) {
-  if (!venues.has(venue) || !modes.has(mode)) throw new Error('取引所とデータモードを確認してください。');
+  if (!venues.has(venue) || !modes.has(mode)) throw new Error(tr('取引所とデータモードを確認してください。', 'Check the exchange and data mode.'));
   return [venue, mode];
 }
 
 export function presetDraft(input) {
+  const { signalMode = 'threshold' } = input;
+  if (!['threshold', 'similar'].includes(signalMode)) throw new Error(tr('過去の局面の入口条件を選択してください。', 'Select a backtest entry signal.'));
+  // Keep the legacy shape for threshold rules. A similar rule selects a
+  // fresh reference on each run and must not depend on a hidden input.
+  if (signalMode === 'similar') input = { ...input, thresholdPct: 0.5 };
   const bounded = (field, min, max) =>
     Number.isFinite(input[field]) && input[field] >= min && input[field] <= max;
   if (
@@ -29,13 +35,14 @@ export function presetDraft(input) {
     !bounded('compareNotional', 0.00000001, 1e9) ||
     !['thresholdPct', 'feeBps', 'slippageBps', 'carryBpsPerHour'].every((key) => bounded(key, 0, 100))
   ) {
-    throw new Error('注文元本・保有時間・変動幅・費用に有効な値を入力してください。');
+    throw new Error(tr('注文元本・保有時間・変動幅・費用に有効な値を入力してください。', 'Enter valid notional, holding time, price change and costs.'));
   }
   const rule = historicalExitRule(input);
   if (rule.exitMode === 'time' && (input.targetPct != null || input.stopPct != null)) {
     const { targetPct, stopPct } = historicalExitRule({ ...input, exitMode: 'bracket' });
     Object.assign(rule, { targetPct, stopPct });
   }
+  if (signalMode === 'similar') rule.signalMode = signalMode;
   return { ...Object.fromEntries(fields.map((key) => [key, input[key]])), ...rule };
 }
 
@@ -70,7 +77,7 @@ export async function savePreset({ venue, mode, name, draft }) {
   const context = scope(venue, mode);
   const rule = presetDraft(draft);
   const title = name.trim();
-  if (!title || title.length > 48) throw new Error('ルール名は1〜48文字で入力してください。');
+  if (!title || title.length > 48) throw new Error(tr('ルール名は1〜48文字で入力してください。', 'Enter a rule name of 1–48 characters.'));
   const db = await database();
   return new Promise((resolve, reject) => {
     // Looking up the last revision and inserting its successor share a write transaction across tabs.
@@ -92,7 +99,7 @@ export async function savePreset({ venue, mode, name, draft }) {
       store.add(record);
     };
     tx.oncomplete = () => resolve(record);
-    tx.onabort = () => reject(tx.error || new Error('ルールの保存を中断しました。'));
+    tx.onabort = () => reject(tx.error || new Error(tr('ルールの保存を中断しました。', 'Saving the rule was interrupted.')));
   });
 }
 
@@ -121,6 +128,7 @@ export async function readLivePreset(venue, id) {
 }
 
 export function matchesLiveConditions(conditions, input) {
+  if ((conditions.signalMode ?? 'threshold') !== (input.signalMode ?? 'threshold')) return false;
   const ratio = input.compareRatio ?? input.compareNotional / input.notional;
   // Reconstructing a ratio from two USD amounts may differ by a few ULPs
   // from the same percentage typed into the panel.
@@ -134,7 +142,7 @@ export function livePresetProvenance(record, venue, id, input) {
       record.id !== JSON.stringify([venue, 'live', record.name, record.version])) return null;
   const rule = presetDraft(record.draft);
   const conditions = {compareRatio:rule.compareNotional / rule.notional};
-  for (const field of ['thresholdPct','holdMinutes','feeBps','slippageBps','carryBpsPerHour','exitMode','targetPct','stopPct'])
+  for (const field of ['signalMode','thresholdPct','holdMinutes','feeBps','slippageBps','carryBpsPerHour','exitMode','targetPct','stopPct'])
     if (rule[field] !== undefined) conditions[field] = rule[field];
   return matchesLiveConditions(conditions,input) ? {id, name:record.name, version:record.version, conditions} : null;
 }
@@ -144,9 +152,12 @@ export function activePreset(container) {
   if (!view?.selected) return view?.getOrderPreset?.() ?? null;
   const { name, version, id, draft } = view.selected;
   try {
-    const current = presetDraft(view.getDraft());
     const saved = presetDraft(draft);
-    return Object.keys(current).every((field) => current[field] === saved[field])
+    // Panel rules can also specify scenario widths in time mode. Check
+    // these even if the dashboard has hidden the bracket editor again.
+    const current = presetDraft(view.getDraft({ includeExitWidths: saved.targetPct != null }));
+    return current.signalMode === saved.signalMode &&
+      Object.keys(saved).every((field) => current[field] === saved[field])
       ? { id, name, version }
       : null;
   } catch {
@@ -155,26 +166,30 @@ export function activePreset(container) {
 }
 
 export function renderPresets(container, { getDraft, applyDraft, venue, mode, getOrderPreset, onSelect }) {
-  const view = { getDraft, getOrderPreset, selected: null };
+  // A market refresh rebuilds these controls, but it does not change the
+  // rule. Preserve only a matching draft in the original venue and mode.
+  const previous = views.get(container)?.selected;
+  const selected = previous?.venue === venue && previous.mode === mode && activePreset(container) ? previous : null;
+  const view = { getDraft, getOrderPreset, selected };
   views.set(container, view);
   const details = document.createElement('details');
   const summary = document.createElement('summary');
-  summary.textContent = 'バックテスト条件の保存・呼び出し';
+  summary.textContent = tr('バックテスト条件の保存・呼び出し', 'Save or load backtest settings');
   const label = document.createElement('label');
-  label.textContent = 'ルール名';
+  label.textContent = tr('ルール名', 'Rule name');
   const name = document.createElement('input');
   name.type = 'text';
   name.maxLength = 48;
   label.append(name);
   const versions = document.createElement('label');
-  versions.textContent = '保存したルール';
+  versions.textContent = tr('保存したルール', 'Saved rules');
   const select = document.createElement('select');
   versions.append(select);
   const save = document.createElement('button'),
     apply = document.createElement('button');
   save.type = apply.type = 'button';
-  save.textContent = '条件を新しい版として保存';
-  apply.textContent = '選択した版を適用';
+  save.textContent = tr('条件を新しい版として保存', 'Save as a new version');
+  apply.textContent = tr('選択した版を適用', 'Apply selected version');
   const status = document.createElement('small');
   status.setAttribute('role', 'status');
   const update = (message) => {
@@ -185,7 +200,7 @@ export function renderPresets(container, { getDraft, applyDraft, venue, mode, ge
     records = await listPresets(venue, mode);
     select.replaceChildren(...records.map((rule) => new Option(rule.name + ' · v' + rule.version, rule.id)));
     if (wanted) select.value = wanted;
-    if (!records.length) select.append(new Option('保存したルールはありません', ''));
+    if (!records.length) select.append(new Option(tr('保存したルールはありません', 'No saved rules'), ''));
     apply.disabled = select.disabled = !records.length;
   }
   apply.disabled = true;
@@ -193,10 +208,11 @@ export function renderPresets(container, { getDraft, applyDraft, venue, mode, ge
     save.disabled = true;
     try {
       const rule = await savePreset({ venue, mode, name: name.value, draft: getDraft() });
+      if (views.get(container) !== view) return;
       onSelect?.();
       view.selected = rule;
       await refresh(rule.id);
-      update(rule.name + ' v' + rule.version + ' を保存しました。');
+      update(rule.name + ' v' + rule.version + tr(' を保存しました。', ' saved.'));
     } catch (error) {
       update(error.message);
     } finally {
@@ -217,7 +233,7 @@ export function renderPresets(container, { getDraft, applyDraft, venue, mode, ge
       onSelect?.();
       view.selected = rule;
       name.value = rule.name;
-      update(rule.name + ' v' + rule.version + ' を適用しました。');
+      update(rule.name + ' v' + rule.version + tr(' を適用しました。', ' applied.'));
     } catch (error) {
       update(error.message);
     }
@@ -225,7 +241,10 @@ export function renderPresets(container, { getDraft, applyDraft, venue, mode, ge
   details.append(summary, label, save, versions, apply, status);
   container.replaceChildren(details);
   const inherited = getOrderPreset?.();
-  if (inherited) update('注文パネルで適用した ' + inherited.name + ' v' + inherited.version + ' の条件を引き継ぎました。');
-  refresh(inherited?.id).catch((error) => update(error.message));
+  if (selected) {
+    name.value = selected.name;
+    update(selected.name + ' v' + selected.version + tr(' を適用しています。', ' is active.'));
+  } else if (inherited) update(tr('注文パネルで適用した ', 'Imported settings for ') + inherited.name + ' v' + inherited.version + tr(' の条件を引き継ぎました。', ' from the order panel.'));
+  refresh(selected?.id ?? inherited?.id).catch((error) => update(error.message));
   return () => activePreset(container);
 }

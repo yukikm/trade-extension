@@ -1,6 +1,6 @@
 {
   "name": "perp-atlas",
-  "version": "0.7.0",
+  "version": "0.12.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -17,9 +17,15 @@
     "test:chart-live": "node scripts/check-live-chart.cjs",
     "test:bulk-review": "node scripts/check-bulk-review.cjs",
     "test:guard": "node scripts/check-live-guard.cjs && node scripts/check-guard-settings.cjs",
+    "test:exit-comparison": "node scripts/check-exit-comparison.cjs",
+    "test:exit-comparison-live": "node scripts/check-exit-comparison-live.cjs",
     "test:review": "node scripts/check-bulk-open.cjs && node scripts/check-native-review.cjs && node scripts/check-review-refresh.cjs",
     "test:similar": "node scripts/check-similar.cjs",
-    "test:daily": "node scripts/check-daily-pnl.cjs"
+    "test:similar-replay": "node scripts/check-similar-replay.cjs",
+    "test:daily": "node scripts/check-daily-pnl.cjs",
+    "test:streaks": "node scripts/check-streaks.cjs",
+    "test:english": "node scripts/check-english.cjs && node scripts/check-english-panel.cjs",
+    "test:clicks": "node scripts/check-click-rows.cjs && node scripts/check-click-panel.cjs"
   },
   "engines": {
     "node": ">=22"

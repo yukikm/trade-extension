@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chartBar, matchChartBar, matchChartSelection, simulationBar } from '../extension/live-chart.js';
 import { loadMarket } from '../extension/market.js';
+import { formatVolumeRatio } from '../extension/spot-regime.js';
 
 const t = Date.UTC(2026, 11, 6);
 const step = 300_000;
@@ -42,6 +43,20 @@ test('native timeframe requires every component and all four prices, never a nei
   const revised = { ...perp[1], high: 80, availableAt: t + 3 * step + 1 };
   assert.equal(matchChartBar(selection, { perp: [...perp, revised], spot: [] }).spot, null);
   assert.equal(matchChartBar(selection, { perp, spot: spot.slice(1) }).volumeRatio, null);
+});
+
+test('chart and replay agree at the volume median and do not display a below-median value as 1.00', () => {
+  const spot = Array.from({ length: 13 }, (_, i) => {
+    const time = t - (12 - i) * step;
+    return { ...five, time, availableAt: time + step, volume: i < 6 ? 0.1 : i < 12 ? 0.2 : 0.15 };
+  });
+  const ratio = () => matchChartBar(raw, { perp: [five], spot }).volumeRatio;
+  assert.equal(ratio(), 1);
+  assert.equal(formatVolumeRatio(ratio()), '1.00');
+  spot.at(-1).volume = 0.1497;
+  assert.equal(formatVolumeRatio(ratio()), '<1.00');
+  assert.equal(formatVolumeRatio(0), '0.00');
+  assert.equal(formatVolumeRatio(0.001), '<0.01');
 });
 
 test('Phoenix continuous chart opens only match when the prior close explains all four fields', () => {

@@ -1,3 +1,4 @@
+import { tr } from './i18n.js';
 import { decimal, numeric, positive, UNIT } from './decimal.js';
 
 const BAR = 300_000;
@@ -10,7 +11,7 @@ export function historicalExitRule({ exitMode = 'time', targetPct, stopPct }) {
     exitMode !== 'bracket' ||
     ![targetPct, stopPct].every((v) => numeric(v) && Number(v) > 0 && Number(v) < 100 && decimal(v) > 0n)
   ) {
-    throw new RangeError('過去の利確幅・損切幅は0より大きく100%未満にしてください。');
+    throw new RangeError(tr('過去の利確幅・損切幅は0より大きく100%未満にしてください。', 'Take-profit and stop-loss distances must be greater than 0% and less than 100%.'));
   }
   return { exitMode, targetPct: Number(targetPct), stopPct: Number(stopPct) };
 }

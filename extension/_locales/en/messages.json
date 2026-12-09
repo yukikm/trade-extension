@@ -1,0 +1,4 @@
+{
+  "description": { "message": "Estimate P&L on Solana perpetual exchanges, backtest trade setups and compare saved plans with actual fills." },
+  "openPanel": { "message": "Open Perp Atlas on the exchange order screen" }
+}

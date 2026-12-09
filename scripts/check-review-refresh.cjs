@@ -92,7 +92,7 @@ async function main() {
       await addPlan({ ...plan, id: 'plan-b' });
       localStorage.setItem(store, JSON.stringify({ version: 1, startsFlat: true, events }));
     }, { plan, store, events });
-    for (const action of ['exit', 'order', 'plan', 'position', 'delete', 'keep']) {
+    for (const action of ['exit', 'switch-hold', 'order', 'plan', 'position', 'delete', 'keep']) {
       market = Promise.withResolvers();
       exits = Promise.withResolvers();
       const finishMarket = async () => {
@@ -103,19 +103,22 @@ async function main() {
         if (action === 'exit') await page.goto(dashboard + '?venue=bulk#journal');
         else await page.reload();
         await page.getByRole('button', { name: '2026-12-01 00:02' }).click();
-        if (action !== 'exit') {
+        if (action !== 'exit' && action !== 'switch-hold') {
           await saveWhileLocked(page, action, finishMarket);
           continue;
         }
-        await page.getByLabel('出口を試す保有時間').selectOption('30');
+        const hold = page.getByLabel('出口を試す保有時間');
+        if (action === 'exit') await hold.selectOption('30');
         const request = page.waitForRequest(req => new URL(req.url()).searchParams.get('startTime') === String(start));
         await page.getByRole('button', { name: 'BULKの出口日の5分足を取得' }).click();
         await request;
+        // One day response can also supply a different horizon selected in flight.
+        if (action === 'switch-hold') await hold.selectOption('30');
         await finishMarket();
         exits.resolve();
         await page.getByRole('columnheader', { name: '仮想の純損益' }).waitFor();
         assert.equal(await page.getByLabel('出口を試す保有時間').inputValue(), '30');
-        assert.equal(exitReads, 1);
+        assert.equal(exitReads, action === 'exit' ? 1 : 2);
       } finally {
         market.resolve();
         exits.resolve();

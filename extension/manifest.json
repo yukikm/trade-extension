@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
   "name": "Perp Atlas",
-  "description": "Solana PerpDEX の注文前に現物・先物の値動きと損益を試算し、保存した計画と取引履歴を振り返ります。",
-  "version": "0.7.0",
+  "default_locale": "en",
+  "description": "__MSG_description__",
+  "version": "0.12.0",
   "permissions": [
     "activeTab",
     "scripting",
@@ -27,7 +28,7 @@
     "https://perp-api.phoenix.trade/*"
   ],
   "action": {
-    "default_title": "取引所の注文画面で Perp Atlas を開く",
+    "default_title": "__MSG_openPanel__",
     "default_icon": {
       "16": "icons/perp-atlas-16.png",
       "32": "icons/perp-atlas-32.png",
@@ -51,6 +52,7 @@
         "https://app.phoenix.trade/*"
       ],
       "js": [
+        "i18n-core.js",
         "jupiter-binding.js",
         "gmtrade-live-form.js",
         "live-direction.js",
@@ -59,6 +61,8 @@
         "bulk-guard-form.js",
         "guard-settings-ui.js",
         "live-guard-ui.js",
+        "click-rows.js",
+        "click-panel.js",
         "content.js"
       ],
       "run_at": "document_idle"

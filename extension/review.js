@@ -1,4 +1,7 @@
+import { tr } from './i18n.js';
 import { priceIndex } from './analysis.js';
+import { spotFeatures } from './spot-regime.js';
+export { hasSpotRegime, matchesSpotRegime } from './spot-regime.js';
 // Linear, USD-settled positions. Quantities are base units and costs are signed USD.
 const FIVE_MINUTES = 300_000;
 const venues = new Set(['bulk', 'pacifica', 'jupiter', 'gmtrade', 'phoenix']);
@@ -7,7 +10,7 @@ const key = (...parts) => JSON.stringify(parts);
 
 function label(value, field) {
   if (typeof value !== 'string' || !value.trim() || value.trim().length > 160) {
-    throw new Error(`${field} は1〜160文字で指定してください。`);
+    throw new Error(tr(`${field} は1〜160文字で指定してください。`, `${field} must contain 1 to 160 characters.`));
   }
   return value.trim();
 }
@@ -16,18 +19,18 @@ const SCALE = 10n ** 18n;
 
 // Expand the JSON number's scientific notation, also accepting exact decimal strings.
 function decimal(value, field, positive = false) {
-  if (typeof value !== 'number' && typeof value !== 'string') throw new Error(`${field} に数値が必要です。`);
+  if (typeof value !== 'number' && typeof value !== 'string') throw new Error(tr(`${field} に数値が必要です。`, `${field} must be a number.`));
   const match = /^(-?)(\d{1,32})(?:\.(\d{1,32}))?(?:[eE]([+-]?\d{1,2}))?$/.exec(String(value));
-  if (!match) throw new Error(`${field} の数値形式が不正です。`);
+  if (!match) throw new Error(tr(`${field} の数値形式が不正です。`, `Invalid number format for ${field}.`));
   const [, sign, whole, fraction = '', power = 0] = match;
   const digits = whole + fraction;
   const shift = 18 + Number(power) - fraction.length;
   let amount = BigInt(digits);
-  if (shift < 0 && amount % 10n ** BigInt(-shift) !== 0n) throw new Error(`${field} は小数18桁までです。`);
+  if (shift < 0 && amount % 10n ** BigInt(-shift) !== 0n) throw new Error(tr(`${field} は小数18桁までです。`, `${field} allows up to 18 decimal places.`));
   amount = shift < 0 ? amount / 10n ** BigInt(-shift) : amount * 10n ** BigInt(shift);
-  if (amount >= 10n ** 50n) throw new Error(`${field} が大きすぎます。`);
+  if (amount >= 10n ** 50n) throw new Error(tr(`${field} が大きすぎます。`, `${field} is too large.`));
   if (sign) amount = -amount;
-  if (positive && amount <= 0n) throw new Error(`${field} は正の値で指定してください。`);
+  if (positive && amount <= 0n) throw new Error(tr(`${field} は正の値で指定してください。`, `${field} must be positive.`));
   return amount;
 }
 
@@ -61,12 +64,16 @@ function timestamp(value) {
     }
   }
   if (!Number.isSafeInteger(value) || value < Date.UTC(2000, 0) || value > 8.64e15) {
-    throw new Error('time はUnixミリ秒またはタイムゾーン付きのISO日時で指定してください。');
+    throw new Error(tr('time はUnixミリ秒またはタイムゾーン付きのISO日時で指定してください。', 'Use Unix milliseconds or an ISO timestamp with a time zone for time.'));
   }
   return { time: value, subMs };
 }
 
 export { canonical as canonicalAmount, timestamp as historyTimestamp };
+
+// Canonical fractional digits have no trailing zeros, so lexical comparison
+// preserves their order without rounding long fractions through Number.
+const compareSubMs = (a = '', b = '') => a < b ? -1 : a > b ? 1 : 0;
 
 // A later fill can share the candle's last millisecond when the venue
 // records microseconds or nanoseconds.
@@ -85,26 +92,26 @@ export function parseHistory(input, { allowSettlements = false } = {}) {
         typeof value === 'number' && amountFields.has(field) ? context?.source ?? value : value
       );
     } catch {
-      throw new Error('JSONを読み取れません。形式を確認してください。');
+      throw new Error(tr('JSONを読み取れません。形式を確認してください。', 'Cannot read the JSON. Check the file format.'));
     }
   }
   if (file?.version !== 1 || file?.startsFlat !== true || !Array.isArray(file.events)) {
     throw new Error(
-      'version: 1、startsFlat: true、events 配列が必要です。各銘柄の建玉がゼロの時点から取り込んでください。'
+      tr('version: 1、startsFlat: true、events 配列が必要です。各銘柄の建玉がゼロの時点から取り込んでください。', 'The file requires version: 1, startsFlat: true and an events array. Start with a zero position in each market.')
     );
   }
-  if (file.events.length > 30_000) throw new Error('1ファイルの上限は30,000件です。');
+  if (file.events.length > 30_000) throw new Error(tr('1ファイルの上限は30,000件です。', 'Each file can contain up to 30,000 events.'));
   const seen = new Set();
   const rows = file.events.map((row, index) => {
     try {
       if (!row || typeof row !== 'object' || !['fill', 'funding', 'borrow'].includes(row.type)) {
-        throw new Error('type は fill、funding、borrow のいずれかです。');
+        throw new Error(tr('type は fill、funding、borrow のいずれかです。', 'Use fill, funding or borrow for type.'));
       }
       const { time, subMs: isoTail } = timestamp(row.time);
       // Keep numeric millisecond timestamps compatible with existing order links.
       const subMs = typeof row.time === 'number' ? row.subMs ?? '' : isoTail;
       if (typeof subMs !== 'string' || (subMs && !/^\d*[1-9]$/.test(subMs)))
-        throw new Error('subMs はミリ秒未満の末尾のゼロを除いた数字で指定してください。');
+        throw new Error(tr('subMs はミリ秒未満の末尾のゼロを除いた数字で指定してください。', 'For subMs, use digits after the millisecond with trailing zeros removed.'));
       const event = {
         type: row.type,
         id: label(row.id, 'id'),
@@ -116,19 +123,19 @@ export function parseHistory(input, { allowSettlements = false } = {}) {
         ...(subMs && { subMs }),
       };
       if (!venues.has(event.venue))
-        throw new Error('venue は bulk / pacifica / jupiter / gmtrade / phoenix のいずれかです。');
+        throw new Error(tr('venue は bulk / pacifica / jupiter / gmtrade / phoenix のいずれかです。', 'Use bulk, pacifica, jupiter, gmtrade or phoenix for venue.'));
       const identity = key(event.venue, event.account, event.subaccount, event.symbol, event.type, event.id);
-      if (seen.has(identity)) throw new Error('同じIDの履歴が重複しています。');
+      if (seen.has(identity)) throw new Error(tr('同じIDの履歴が重複しています。', 'Duplicate event ID in the same market.'));
       seen.add(identity);
       if (row.type === 'fill') {
-        if (!['buy', 'sell'].includes(row.side)) throw new Error('side は buy または sell です。');
+        if (!['buy', 'sell'].includes(row.side)) throw new Error(tr('side は buy または sell です。', 'Use buy or sell for side.'));
         event.side = row.side;
         event.quantity = canonical(row.quantity, 'quantity', true);
         event.price = canonical(row.price, 'price', true);
         event.fee = canonical(row.fee, 'fee');
         if (allowSettlements && row.settlement != null) {
           const v = row.settlement;
-          if (event.venue !== 'bulk' || v.source !== 'BULK closed positions') throw new Error('決済集計の出典が不正です。');
+          if (event.venue !== 'bulk' || v.source !== 'BULK closed positions') throw new Error(tr('決済集計の出典が不正です。', 'Invalid settlement source.'));
           event.settlement = {source:v.source, gross:canonical(v.gross, 'gross'),
             fees:canonical(v.fees, 'fees'), funding:canonical(v.funding, 'funding')};
         }
@@ -143,7 +150,7 @@ export function parseHistory(input, { allowSettlements = false } = {}) {
     }
   });
   // Stable ties preserve the export's sequence on import and reload.
-  rows.sort((a, b) => a.event.time - b.event.time || (a.subMs < b.subMs ? -1 : a.subMs > b.subMs ? 1 : 0));
+  rows.sort((a, b) => a.event.time - b.event.time || compareSubMs(a.subMs, b.subMs));
   return { version: 1, startsFlat: true, events: rows.map(row => row.event) };
 }
 
@@ -231,7 +238,7 @@ export function reconstructPositions(history) {
     if (e.type !== 'fill') {
       if (!p)
         throw new Error(
-          `${e.id} の費用を建玉に対応付けられません。保有中の発生日時と同時刻の履歴順を確認してください。`
+          tr(`${e.id} の費用を建玉に対応付けられません。保有中の発生日時と同時刻の履歴順を確認してください。`, `Cannot match cost ${e.id} to a position. Check the holding period and the order of events with identical timestamps.`)
         );
       p[e.type] += decimal(e.amount, 'amount');
       p.events.push({ ...e, action: e.type === 'funding' ? '資金調達' : '借入料' });
@@ -283,47 +290,8 @@ export function spotContext(candles, symbol = 'SOL') {
     const asset = p.symbol.toUpperCase().replace(/(?:[-/](?:USD|USDC|USDT|PERP))+$/, '');
     if (asset !== symbol.toUpperCase()) return null;
     const start = Math.floor(p.openedAt / FIVE_MINUTES) * FIVE_MINUTES - FIVE_MINUTES;
-    const bar = bars.get(start, p.openedAt);
-    if (
-      !bar ||
-      (bar.availableAt ?? start + FIVE_MINUTES) > p.openedAt ||
-      !(bar.open > 0 && bar.close > 0 && bar.high >= bar.low && bar.low > 0)
-    )
-      return null;
-    const previous = Array.from({ length: 12 }, (_, i) => {
-      const earlier = bars.get(start - (i + 1) * FIVE_MINUTES, p.openedAt);
-      return earlier && (earlier.availableAt ?? earlier.time + FIVE_MINUTES) <= p.openedAt
-        ? earlier.volume
-        : null;
-    });
-    let ratio = null;
-    if (
-      Number.isFinite(bar.volume) &&
-      bar.volume >= 0 &&
-      previous.every((value) => Number.isFinite(value) && value >= 0)
-    ) {
-      previous.sort((a, b) => a - b);
-      const median = (previous[5] + previous[6]) / 2;
-      if (median > 0) ratio = bar.volume / median;
-    }
-    return {
-      time: start,
-      move: Math.sign(bar.close - bar.open),
-      rangePct: ((bar.high - bar.low) / bar.open) * 100,
-      volumeRatio: ratio,
-    };
+    return spotFeatures(bars, start, p.openedAt);
   };
-}
-
-export function hasSpotRegime(features) {
-  return Number.isFinite(features?.volumeRatio) && features.volumeRatio >= 0 &&
-    [-1, 0, 1].includes(features.move);
-}
-
-// Compare confirmed five-minute SOL spot features at both decision times.
-export function matchesSpotRegime(reference, entry) {
-  return hasSpotRegime(reference) && hasSpotRegime(entry) && reference.move === entry.move &&
-    (reference.volumeRatio >= 1) === (entry.volumeRatio >= 1);
 }
 
 export function summarizePositions(positions, { exact = false } = {}) {
@@ -448,9 +416,22 @@ export function demoHistory(asOf, venue = 'bulk', perp = []) {
   };
 }
 
-// Attribute a prior outcome from this ledger only when order and account are
-// unambiguous. Settlement at the exact next entry timestamp has no known order.
-export function previousClosedPositions(positions) {
+const entryTail = p => p.events?.[0]?.subMs;
+const exitTail = p => p.events?.at(-1)?.subMs;
+const byEntry = (a, b) => a.openedAt - b.openedAt || compareSubMs(entryTail(a), entryTail(b));
+const byClose = (a, b) => a.closedAt - b.closedAt || compareSubMs(exitTail(a), exitTail(b));
+const closeVsEntry = (previous, current, delay = 0) =>
+  previous.closedAt - current.openedAt + delay || compareSubMs(exitTail(previous), entryTail(current));
+
+export function withinSettlementWait(current, previous, waitMinutes) {
+  return closeVsEntry(previous, current, waitMinutes * 60_000) > 0;
+}
+
+// Scan by entry time, keeping a cursor into each account's settlement order.
+// A prior position may have overlapped several others, so following its own
+// predecessor would skip settlements that occurred while it was open.
+export function previousSettlements(positions, depth = 1) {
+  if (!Number.isSafeInteger(depth) || depth < 1) throw new RangeError(tr('決済件数は正の整数で指定してください。', 'The number of closed positions must be a positive integer.'));
   const groups = new Map();
   for (const p of positions) {
     const account = key(p.venue, p.account, p.subaccount ?? null);
@@ -459,18 +440,31 @@ export function previousClosedPositions(positions) {
   }
   const outcomes = new Map();
   for (const records of groups.values()) {
-    const byExit = records.toSorted((a, b) => a.closedAt - b.closedAt);
+    const settled = records.filter(p => Number.isFinite(p.closedAt)).sort(byClose);
     let cursor = 0;
-    for (const p of records.toSorted((a, b) => a.openedAt - b.openedAt)) {
-      while (cursor < byExit.length && byExit[cursor].closedAt < p.openedAt) cursor++;
-      const previous = byExit[cursor - 1];
-      const ambiguous =
-        byExit[cursor]?.closedAt === p.openedAt ||
-        (cursor >= 2 && byExit[cursor - 2].closedAt === previous.closedAt);
-      outcomes.set(p.id, ambiguous ? null : (previous ?? null));
+    for (const p of records.sort(byEntry)) {
+      while (cursor < settled.length && closeVsEntry(settled[cursor], p) < 0) cursor++;
+      const prior = [];
+      // Its own same-timestamp exit cannot have occurred before the entry.
+      // A different position closing then (including a reversal) is ambiguous.
+      const concurrent = settled[cursor] === p ? settled[cursor + 1] : settled[cursor];
+      let reason = concurrent && closeVsEntry(concurrent, p) === 0 ? 'tie' : null;
+      for (let i = cursor - 1; !reason && prior.length < depth; i--) {
+        // Even the oldest requested close may be tied with one outside the window.
+        if (i < 0) reason = 'short';
+        else if (i > 0 && byClose(settled[i - 1], settled[i]) === 0) reason = 'tie';
+        else prior.push(settled[i]);
+      }
+      outcomes.set(p.id, { prior, reason });
     }
   }
   return outcomes;
+}
+
+export function previousClosedPositions(positions) {
+  const previous = new Map();
+  for (const [id, { prior }] of previousSettlements(positions)) previous.set(id, prior[0] ?? null);
+  return previous;
 }
 
 export function previousOutcomes(positions) {

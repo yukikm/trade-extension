@@ -1,6 +1,8 @@
+import { tr, ready, currentLanguage } from './i18n.js';
 import { contextFromUrl, dashboardUrl } from './venue-context.js';
 import { chartBar, pickChartBar } from './live-chart.js';
 import { createLiveService } from './live-worker.js';
+import { clickAnalysis, marketSymbol } from './click-service.js';
 
 import { listPresets, savePreset } from './presets.js';
 import { createGuardService } from './guard-evidence.js';
@@ -15,6 +17,7 @@ chrome.tabs.onRemoved?.addListener((tabId) => {
   void live.closeTab(tabId);
 });
 const requests = new Set(['read-venue', 'open-analysis', 'live-chart', 'live-market', 'live-estimate', 'live-save', 'live-entry-save', 'live-guard', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
+const clickRequests = new Set(['live-click-market', 'live-click-history', 'live-click-exits']);
 
 function openDashboard(context, section, bar) {
   const url = new URL(dashboardUrl(chrome.runtime.getURL('/'), context));
@@ -42,7 +45,7 @@ async function showInTab(tab) {
   } catch {
     const current = await chrome.tabs.get(tab.id);
     if (!current.url || current.url !== tab.url || !contextFromUrl(current.url))
-      throw new Error('取引タブが移動しました。');
+      throw new Error(tr('取引タブが移動しました。', 'The trading tab has navigated away.'));
     const manifest = chrome.runtime.getManifest();
     const files = manifest.content_scripts.find((s) => s.js.includes('content.js')).js;
     await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files });
@@ -74,6 +77,7 @@ function contentUrl(message, sender) {
 }
 
 async function handle(message, sender) {
+  await ready;
   let url = contentUrl(message, sender);
   // Confirm live-data and persistence requests against the current tab when
   // Chrome discloses its URL. A tab switched during the request cannot save an
@@ -86,24 +90,33 @@ async function handle(message, sender) {
     if (tab.url) {
       const current = new URL(tab.url);
       if (current.origin !== url.origin || current.pathname !== url.pathname)
-        throw new Error('市場が切り替わりました。取引画面で再試算してください。');
+        throw new Error(tr('市場が切り替わりました。取引画面で再試算してください。', 'The market changed. Recalculate on the trading page.'));
       url = current;
     }
   }
   const context = contextFromUrl(url);
-  if (message.type === 'read-venue') return { available: Boolean(context), context };
-  if (!context) throw new Error('この画面は取引所の分析対象外です。');
+  if (message.type === 'read-venue') {
+    const from = message.fromPath && contentUrl({ path: message.fromPath }, sender);
+    const previous = from && contextFromUrl(from);
+    return {
+      available: Boolean(context), context, marketSymbol: context && marketSymbol(context, url),
+      previousMarket: previous && marketSymbol(previous, from),
+    };
+  }
+  if (!context) throw new Error(tr('この画面は取引所の分析対象外です。', 'This page is not supported for exchange analysis.'));
+  if (clickRequests.has(message.type) && Number.isInteger(sender.tab.id))
+    return clickAnalysis(context, url, message, live.marketBars);
   if (message.type === 'open-analysis') {
     const bar = message.bar && chartBar(context.venue, message.bar);
-    if (message.bar && (!bar || context.symbol !== 'SOL')) throw Error('選択足の市場または時刻を確認できません。');
+    if (message.bar && (!bar || context.symbol !== 'SOL')) throw Error(tr('選択足の市場または時刻を確認できません。', 'Cannot verify the selected candle’s market or time.'));
     await openDashboard(context, message.section, bar);
     return { opened: true };
   }
   if (context.symbol !== 'SOL' || !Number.isInteger(sender.tab.id))
-    throw new Error('SOLの市場を取引所URLから確認できません。');
+    throw new Error(tr('SOLの市場を取引所URLから確認できません。', 'Cannot confirm the SOL market from the exchange URL.'));
   if (message.type === 'live-daily-editor') {
     if (typeof message.token !== 'string' || !/^[a-f0-9-]{36}$/.test(message.token))
-      throw Error('入力元の注文パネルを確認できません。');
+      throw Error(tr('入力元の注文パネルを確認できません。', 'Cannot verify the originating order panel.'));
     // Only routing information goes in the URL. The editor talks directly to
     // this panel over the extension channel, even if the worker goes to sleep.
     const editor = new URL(chrome.runtime.getURL('daily-editor.html'));
@@ -115,10 +128,10 @@ async function handle(message, sender) {
     const target = sender.documentId ? { tabId: sender.tab.id, documentIds: [sender.documentId] }
       : { tabId: sender.tab.id, frameIds: [0] };
     const [{ result } = {}] = await chrome.scripting.executeScript({
-      target, world: 'MAIN', func: pickChartBar, args: [url.pathname],
+      target, world: 'MAIN', func: pickChartBar, args: [url.pathname, currentLanguage()],
     });
     const bar = chartBar(context.venue, result?.bar);
-    if (!bar) throw Error(result?.error || '選択した足の市場・時間足・四本値を特定できません。');
+    if (!bar) throw Error(result?.error || tr('選択した足の市場・時間足・四本値を特定できません。', 'Cannot identify the market, timeframe or OHLC prices of the selected candle.'));
     return { bar };
   }
   const scope =
@@ -167,24 +180,24 @@ async function handle(message, sender) {
   if (message.type === 'live-rule-save' || message.type === 'live-analysis') {
     const draft = await live.pendingDraft(scope, message.id);
     if (message.type === 'live-rule-save') {
-      if (typeof message.name !== 'string') throw Error('ルール名を指定してください。');
+      if (typeof message.name !== 'string') throw Error(tr('ルール名を指定してください。', 'Enter a rule name.'));
       const record = await savePreset({venue:context.venue,mode:'live',name:message.name,draft});
       return {ok:true,id:record.id};
     }
     const url = new URL(dashboardUrl(chrome.runtime.getURL('/'),context));
     if (message.bar) {
       const bar = chartBar(context.venue, message.bar);
-      if (!bar) throw Error('選択足の市場または時刻を確認できません。');
+      if (!bar) throw Error(tr('選択足の市場または時刻を確認できません。', 'Cannot verify the selected candle’s market or time.'));
       url.searchParams.set('bar', JSON.stringify(bar));
     }
     const token = crypto.randomUUID();
     const key = orderViewPrefix + token;
     await discardExpiredOrderViews(chrome.storage.session);
-    const fields = ['side','notional','compareNotional','thresholdPct','holdMinutes','feeBps','slippageBps','carryBpsPerHour','targetPct','stopPct','exitMode'];
+    const fields = ['side','notional','compareNotional','signalMode','thresholdPct','holdMinutes','feeBps','slippageBps','carryBpsPerHour','targetPct','stopPct','exitMode'];
     const values = Object.fromEntries(fields.map(key=>[key,draft[key]]));
     const similar = message.section === 'similar';
     await chrome.storage.session.set({[key]:{venue:context.venue,values,similar,
-      inputValue:draft.inputValue,inputUnit:draft.inputUnit,preset:draft.preset ?? null,until:draft.quote.validUntil}});
+      inputValue:draft.inputValue,inputUnit:draft.inputUnit,preset:draft.preset ?? null,until:draft.validUntil ?? draft.quote.validUntil}});
     url.searchParams.set('order',token);
     if (similar) url.hash = 'journal';
     try { await chrome.tabs.create({url:url.href}); }
@@ -198,7 +211,8 @@ async function handle(message, sender) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (sender.id !== chrome.runtime.id || !sender.tab || sender.frameId !== 0 || !requests.has(message?.type))
+  if (sender.id !== chrome.runtime.id || !sender.tab || sender.frameId !== 0 ||
+      (!requests.has(message?.type) && !clickRequests.has(message?.type)))
     return;
   let url;
   try {
@@ -208,7 +222,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   }
   if (!contextFromUrl(url) && message.type !== 'read-venue') return;
   handle(message, sender).then(respond, (error) =>
-    respond({ ok: false, error: error.message || '照会に失敗しました。' })
+    respond({ ok: false, error: error.message || tr('照会に失敗しました。', 'Request failed.') })
   );
   return true;
 });

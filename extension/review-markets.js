@@ -1,3 +1,4 @@
+import { tr } from './i18n.js';
 // These mappings name the token whose USD OHLC is used as a public spot
 // reference. A wrapped spot token can differ from the perpetual's index.
 const nearUsdc = '17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1';
@@ -22,7 +23,10 @@ export const reviewMarkets = {
     counterCoin: 'usd-coin',
   },
   ZEC: {
-    label: 'Aerodrome Slipstream・BaseのCoinbase Wrapped ZEC（cbZEC）/USDC',
+    get label() {
+      return tr('Aerodrome Slipstream・BaseのCoinbase Wrapped ZEC（cbZEC）/USDC',
+        'Aerodrome Slipstream · Coinbase Wrapped ZEC (cbZEC)/USDC on Base');
+    },
     network: 'base',
     pool: '0xe7030be388b8e247abe0c9fa876673e83fbcbd3c',
     token: '0xb2000000000000000000008501b13360000cb2ec',
@@ -41,7 +45,7 @@ export function spotReferenceAsset(position) {
 
 export function reviewPoolRequest(asset, until, count) {
   const spec = reviewMarkets[asset];
-  if (!spec?.pool) throw Error('対応する現物プールを特定できません。');
+  if (!spec?.pool) throw Error(tr('対応する現物プールを特定できません。', 'No matching spot pool was found.'));
   const url = new URL(
     'https://api.geckoterminal.com/api/v2/networks/' +
       spec.network +
@@ -58,7 +62,7 @@ export function reviewPoolRequest(asset, until, count) {
   });
   return {
     url,
-    source: 'CoinGecko（GeckoTerminal） · ' + spec.label,
+    source: tr('CoinGecko（GeckoTerminal） · ', 'CoinGecko (GeckoTerminal) · ') + spec.label,
     extract(payload) {
       // GeckoTerminal returns the selected token in meta.base even when it
       // occupies the pool's quote side. Check both identities before joining.

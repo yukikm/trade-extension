@@ -1,3 +1,4 @@
+import { tr } from './i18n.js';
 // Recognize the public, fixed-window format written by verify-proposal --save.
 // Matching a source label and request identifies the format, not its author.
 const intervalMs = 300_000;
@@ -33,10 +34,10 @@ function isRequest(value, endpoint, params) {
 
 function readSeries(series, knownThrough) {
   if (!Array.isArray(series) || !series.length || series.length > count)
-    throw Error('5分足の件数が不正です。');
+    throw Error(tr('5分足の件数が不正です。', 'Invalid number of 5-minute candles.'));
   let previous = from - intervalMs;
   return series.map((row) => {
-    if (!row || typeof row !== 'object' || Array.isArray(row)) throw Error('5分足の形式を確認してください。');
+    if (!row || typeof row !== 'object' || Array.isArray(row)) throw Error(tr('5分足の形式を確認してください。', 'Check the 5-minute candle format.'));
     const { time, open, high, low, close, volume, availableAt, availabilityBasis } = row;
     if (
       !Number.isSafeInteger(time) ||
@@ -45,10 +46,10 @@ function readSeries(series, knownThrough) {
       time % intervalMs ||
       time <= previous
     ) {
-      throw Error('5分足の時刻・順序・重複を確認してください。');
+      throw Error(tr('5分足の時刻・順序・重複を確認してください。', 'Check 5-minute candle timestamps, order and duplicates.'));
     }
     if (availabilityBasis !== 'assumed' || availableAt !== time + intervalMs || availableAt > knownThrough) {
-      throw Error('公開足の利用可能時刻が資料と一致しません。');
+      throw Error(tr('公開足の利用可能時刻が資料と一致しません。', 'Candle availability times do not match the archive.'));
     }
     if (
       ![open, high, low, close].every((value) => Number.isFinite(value) && value > 0) ||
@@ -56,7 +57,7 @@ function readSeries(series, knownThrough) {
       high < Math.max(open, close) ||
       (volume !== null && (!Number.isFinite(volume) || volume < 0))
     ) {
-      throw Error('価格または出来高が不正な5分足があります。');
+      throw Error(tr('価格または出来高が不正な5分足があります。', 'A 5-minute candle has an invalid price or volume.'));
     }
     previous = time;
     return { time, open, high, low, close, volume, availableAt, availabilityBasis };
@@ -66,11 +67,11 @@ function readSeries(series, knownThrough) {
 export function parseArchive(raw) {
   let input = raw;
   if (typeof raw === 'string') {
-    if (raw.length > maxArchiveBytes) throw Error('保存資料は2 MiBまで読み込めます。');
+    if (raw.length > maxArchiveBytes) throw Error(tr('保存資料は2 MiBまで読み込めます。', 'Archives must be 2 MiB or smaller.'));
     try {
       input = JSON.parse(raw);
     } catch {
-      throw Error('保存資料のJSONを読み取れません。');
+      throw Error(tr('保存資料のJSONを読み取れません。', 'Cannot read the archived JSON.'));
     }
   }
   if (
@@ -83,7 +84,7 @@ export function parseArchive(raw) {
     input.availabilityBasis !== 'assumed' ||
     (Object.hasOwn(input, 'intervalMs') && input.intervalMs !== intervalMs)
   ) {
-    throw Error('BULK SOL の2026年12月4日〜6日（UTC）の公開5分足資料を選んでください。');
+    throw Error(tr('BULK SOL の2026年12月4日〜6日（UTC）の公開5分足資料を選んでください。', 'Select the BULK SOL public 5-minute candle archive for Dec 4–6, 2026 (UTC).'));
   }
   if (
     input.spotSource !== spotSource ||
@@ -103,7 +104,7 @@ export function parseArchive(raw) {
       limit: count,
     })
   ) {
-    throw Error('取得元、銘柄、または取得条件が公開市場APIの形式と一致しません。');
+    throw Error(tr('取得元、銘柄、または取得条件が公開市場APIの形式と一致しません。', 'The source, symbol or request parameters do not match the public market API format.'));
   }
   const { fetchedAt, spotFetchedAt, perpFetchedAt } = input;
   const knownThrough = Object.hasOwn(input, 'knownThrough') ? input.knownThrough : fetchedAt;
@@ -116,16 +117,16 @@ export function parseArchive(raw) {
     knownThrough > fetchedAt ||
     knownThrough < from
   ) {
-    throw Error('取得時刻とデータの参照期限を確認してください。');
+    throw Error(tr('取得時刻とデータの参照期限を確認してください。', 'Check the retrieval time and data cutoff.'));
   }
   const spot = readSeries(input.spot, knownThrough);
   const perp = readSeries(input.perp, knownThrough);
   const spotTimes = new Set(spot.map((bar) => bar.time));
-  if (!perp.some((bar) => spotTimes.has(bar.time))) throw Error('現物と先物の足に共通する時刻がありません。');
+  if (!perp.some((bar) => spotTimes.has(bar.time))) throw Error(tr('現物と先物の足に共通する時刻がありません。', 'Spot and perp candles have no matching timestamps.'));
   const missingSpot = count - spot.length;
   const missingPerp = count - perp.length;
   if (input.missingSpot !== missingSpot || input.missingPerp !== missingPerp)
-    throw Error('足の欠損件数が一致しません。');
+    throw Error(tr('足の欠損件数が一致しません。', 'Missing candle counts do not match.'));
   return {
     exchange: 'bulk',
     symbol: 'SOL',
@@ -138,8 +139,8 @@ export function parseArchive(raw) {
     perpFetchedAt,
     knownThrough,
     availabilityBasis: 'assumed',
-    spotSource,
-    perpSource,
+    spotSource: tr(spotSource, 'CoinGecko (GeckoTerminal) · Orca SOL/USDC · USD equivalent'),
+    perpSource: tr(perpSource, 'BULK · SOL perpetual trade candles'),
     spot,
     perp,
     missingSpot,

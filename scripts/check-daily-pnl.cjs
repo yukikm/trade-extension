@@ -118,7 +118,7 @@ async function installedEditor() {
 async function main() {
   const browser = await chromium.launch(launchOptions(false));
   try {
-    const page = await browser.newPage({ timezoneId: 'Asia/Tokyo' });
+    const page = await browser.newPage({ locale: 'ja-JP', timezoneId: 'Asia/Tokyo' });
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     page.setDefaultTimeout(8000);
@@ -135,7 +135,7 @@ async function main() {
         contentType: 'text/html',
         body: '<main style="margin:150px 0 0 50vw"><label>Order size in SOL <input id="size" type="number" value="2"></label></main>',
       });
-      if (!/^\/[a-z-]+\.(js|css|html)$/.test(url.pathname)) return route.abort();
+      if (!/^\/[a-z0-9-]+\.(js|css|html)$/.test(url.pathname)) return route.abort();
       return route.fulfill({ path: path.join(extension, url.pathname.slice(1)) });
     });
     await page.clock.setFixedTime(new Date('2026-12-07T12:02:00Z'));
@@ -212,6 +212,25 @@ async function main() {
     await panel.select('daily-zone', 'UTC');
     assert.equal((await values()).empty, true);
     assert.equal((await values()).hidden, true);
+    // A ticker fetched just before a five-minute boundary is still valid
+    // after it. Reopening the panel must nonetheless refresh the spot window.
+    await page.clock.setFixedTime(new Date('2026-12-07T12:04:45Z'));
+    await panel.click('#refresh');
+    await panel.read(root => { root.getElementById('signal-mode').closest('details').open = true; });
+    await panel.select('signal-mode', 'similar');
+    const reference = () => panel.read(root => root.getElementById('signal-status').textContent);
+    await pauseUntil(async () => (await reference()).includes('11:55:00 UTC'));
+    await panel.click('#toggle');
+    await page.clock.setFixedTime(new Date('2026-12-07T12:05:05Z'));
+    await panel.click('#toggle');
+    await pauseUntil(async () => (await panel.observation())?.ready);
+    assert.match(await reference(), /12:00:00 UTC/);
+    await page.locator('#size').fill('0.0001');
+    await pauseUntil(async () => (await panel.observation())?.ready);
+    assert.equal(await panel.read(root => root.getElementById('s1').textContent), '-<$0.01');
+    await page.locator('#size').fill('2');
+    await panel.select('signal-mode', 'threshold');
+    await panel.read(root => { root.getElementById('signal-mode').closest('details').open = false; });
     await page.clock.setFixedTime(new Date('2026-12-07T23:55:00Z'));
     await panel.click('#refresh');
     await applyDaily(-15);

@@ -1,3 +1,4 @@
+import { tr } from './i18n.js';
 import { decimal, numeric, positivePrice, textAmount } from './decimal.js';
 import { closedBy, matchesSpotRegime } from './review.js';
 import { backfillReviewSpot, reviewSpotWindows, reviewSpotCache } from './review-spot.js';
@@ -52,10 +53,12 @@ export function nativeSpotSource(spot, selection, cache = reviewSpotCache()) {
 
 export function selectionNote(selection, count) {
   if (!selection) return '';
-  const side = selection.side === 'long' ? 'ロング' : selection.side === 'short' ? 'ショート' : '両方向';
+  const side = selection.side === 'long' ? tr('ロング', 'long') : selection.side === 'short' ? tr('ショート', 'short') : tr('両方向', 'long and short');
   const cutoff = new Date(selection.cutoff).toISOString();
-  return '選択時点 ' + cutoff + ' までに決済した' + side + 'のSOL建玉のうち、入口直前の現物5分足の騰落方向と出来高区分が一致 ' +
-    count + '件。' + (selection.reference?.volumeRatio == null ? '比較基準の現物足または出来高が不足しています。' : '');
+  return tr(
+    `選択時点 ${cutoff} までに決済した${side}のSOL建玉のうち、入口直前の現物5分足の騰落方向と出来高区分が一致 ${count}件。`,
+    `Among ${side} SOL positions closed by ${cutoff}, ${count} matched the direction and volume category of the 5-minute spot candle before entry. `
+  ) + (selection.reference?.volumeRatio == null ? tr('比較基準の現物足または出来高が不足しています。', 'Missing reference spot candle or volume.') : '');
 }
 
 // A valid entry and spot match do not guarantee a reconciled closing amount.
@@ -98,34 +101,41 @@ function drawSummary(container, venue, shown) {
   container.replaceChildren();
   if (!shown.length) return;
   container.append(element('small', venue === 'phoenix'
-    ? '費用は手数料から資金調達の受取額を引き、支払額を加算。1 USDC＝1 USDと仮定します。'
-    : '取引所の最新建玉と照合できた決済が対象です。借入料は合計手数料に含みます。'));
+    ? tr('費用は手数料から資金調達の受取額を引き、支払額を加算。1 USDC＝1 USDと仮定します。', 'Costs include fees and funding paid, less funding received. Assumes 1 USDC = 1 USD.')
+    : tr('取引所の最新建玉と照合できた決済が対象です。借入料は合計手数料に含みます。', 'Only closes verified against the latest exchange positions are included. Total fees include borrow fees.')));
   for (const { key, matched, stats } of nativeSummaryGroups(venue, shown)) {
     const s = reviewAmounts(stats);
-    const account = venue === 'phoenix' ? 'サブ口座 ' + key + ' ／ ' : '';
+    const account = venue === 'phoenix' ? tr(`サブ口座 ${key} ／ `, `Subaccount ${key} · `) : '';
     const excluded = matched - s.count;
-    container.append(element('p', account + '類似 ' + matched + '件のうち集計 ' + s.count + '件。' +
-      (excluded ? '決済・費用・純損益を照合できない ' + excluded + '件は集計外です。' : '')));
+    container.append(element('p', account + tr(
+      `類似 ${matched}件のうち集計 ${s.count}件。`, `Included ${s.count} of ${matched} similar trades. `
+    ) + (excluded ? tr(
+      `決済・費用・純損益を照合できない ${excluded}件は集計外です。`,
+      `Excluded ${excluded} with unverified closes, costs or net P&L.`
+    ) : '')));
     if (!s.count) continue;
-    container.append(element('p',
-      '純損益合計 ' + money(s.total) + ' ／ 1回平均 ' + money(s.mean) + ' ／ 下位10%平均 ' +
-      money(s.tailMean) + '（' + s.tailCount + '件） ／ 費用合計 ' + money(s.cost, false)),
-    element('p',
-      '勝ち ' + s.wins + '件（平均 ' + money(s.winMean) + '） ／ 負け ' + s.losses +
-      '件（平均 ' + money(s.lossMean) + '） ／ 損益ゼロ ' + s.flat + '件'));
+    const total = money(s.total), mean = money(s.mean), tail = money(s.tailMean), cost = money(s.cost, false);
+    const win = money(s.winMean), loss = money(s.lossMean);
+    container.append(element('p', tr(
+      `純損益合計 ${total} ／ 1回平均 ${mean} ／ 下位10%平均 ${tail}（${s.tailCount}件） ／ 費用合計 ${cost}`,
+      `Net P&L ${total} · Average ${mean} · Bottom 10% average ${tail} (${s.tailCount}) · Total costs ${cost}`
+    )), element('p', tr(
+      `勝ち ${s.wins}件（平均 ${win}） ／ 負け ${s.losses}件（平均 ${loss}） ／ 損益ゼロ ${s.flat}件`,
+      `Wins ${s.wins} (avg. ${win}) · Losses ${s.losses} (avg. ${loss}) · Break-even ${s.flat}`
+    )));
   }
 }
 
 export function nativePositionList(root, { venue, positions, spot, signal, draw, selection, spotCache, onSpotChange }) {
   const controls = element('div'), scope = element('select'), status = element('p'), list = element('div');
-  const label = element('label', '表示対象 ');
-  for (const [value, text] of [['recent','直近100件'],['all','取得した全期間']]) {
+  const label = element('label', tr('表示対象 ', 'Show '));
+  for (const [value, text] of [['recent',tr('直近100件', 'Latest 100')],['all',tr('取得した全期間', 'All loaded history')]]) {
     const option = element('option', text);
     option.value = value;
     scope.append(option);
   }
   label.append(scope);
-  const lookup = element('button','過去のSOL現物足を取得'), next = element('button','次の100件');
+  const lookup = element('button',tr('過去のSOL現物足を取得', 'Load historical SOL spot candles')), next = element('button',tr('次の100件', 'Next 100'));
   lookup.type = next.type = 'button';
   status.setAttribute('role','status');
   controls.append(label, lookup);
@@ -139,18 +149,26 @@ export function nativePositionList(root, { venue, positions, spot, signal, draw,
   function update() {
     const {scoped, eligible:sol, shown} = scopeRows();
     const matched = sol.map(context).filter(Boolean);
-    status.textContent = '表示対象 ' + scoped.length + ' / 取得 ' + positions.length + '件　｜　入口を確認したSOL ' +
-      sol.length + '件　｜　直前5分の現物足 ' + matched.length + '件・出来高中央値比 ' +
-      matched.filter((c) => c.volumeRatio != null).length + '件。' + selectionNote(source.selection(),shown.length) + note;
+    const volumes = matched.filter(c => c.volumeRatio != null).length;
+    status.textContent = tr(
+      `表示対象 ${scoped.length} / 取得 ${positions.length}件　｜　入口を確認したSOL ${sol.length}件　｜　直前5分の現物足 ${matched.length}件・出来高中央値比 ${volumes}件。`,
+      `In scope ${scoped.length} of ${positions.length} loaded · Verified SOL entries ${sol.length} · Prior 5-minute spot candles ${matched.length} · Volume ratios ${volumes}. `
+    ) + selectionNote(source.selection(), shown.length) + note;
     if (selection) drawSummary(summary, venue, shown);
     lookup.hidden = !missingWindows(sol).length;
     lookup.disabled = Boolean(run);
     for (const [position, { line: node }] of labels) {
       const c = context(position);
-      node.textContent = c ? '入口直前のOrca SOL/USDC現物足　' + new Date(c.time).toISOString() +
-        '開始　値幅 ' + c.rangePct.toFixed(2) + '%　出来高の直前12本中央値比 ' +
-        (c.volumeRatio == null ? '取得できず' : c.volumeRatio.toFixed(2) + '倍') + '（確定時に利用可能と仮定）' :
-        '入口直前の現物足は未照合です。';
+      if (!c) {
+        node.textContent = tr('入口直前の現物足は未照合です。', 'No matching spot candle before entry.');
+        continue;
+      }
+      const start = new Date(c.time).toISOString(), range = c.rangePct.toFixed(2);
+      const ratio = c.volumeRatio == null ? tr('取得できず', 'unavailable') : c.volumeRatio.toFixed(2) + tr('倍', '×');
+      node.textContent = tr(
+        `入口直前のOrca SOL/USDC現物足　${start}開始　値幅 ${range}%　出来高の直前12本中央値比 ${ratio}（確定時に利用可能と仮定）`,
+        `Orca SOL/USDC spot candle before entry · Start ${start} · Range ${range}% · Volume vs. median of prior 12 candles ${ratio} (assumed available at candle close)`
+      );
     }
   }
   function page(previous = null, count = 100) {
@@ -193,7 +211,7 @@ export function nativePositionList(root, { venue, positions, spot, signal, draw,
     const controller = new AbortController();
     const active = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
     run = controller;
-    note = 'CoinGeckoのOrca SOL/USDC現物5分足を照会しています。';
+    note = tr('CoinGeckoのOrca SOL/USDC現物5分足を照会しています。', 'Loading Orca SOL/USDC 5-minute spot candles from CoinGecko…');
     update();
     const result = await backfillReviewSpot(missingWindows(scopeRows().eligible), {
       signal:active, onWindow(bars, asset, times) {
@@ -204,7 +222,10 @@ export function nativePositionList(root, { venue, positions, spot, signal, draw,
     if (result.completed && root.isConnected) onSpotChange?.();
     if (run !== controller || active.aborted || !root.isConnected) return;
     run = null;
-    note = result.completed + '期間取得・失敗 ' + result.failed + '期間・未照会 ' + result.remaining + '期間。' + result.lastError;
+    note = tr(
+      `${result.completed}期間取得・失敗 ${result.failed}期間・未照会 ${result.remaining}期間。`,
+      `Periods loaded ${result.completed} · Failed ${result.failed} · Not requested ${result.remaining}. `
+    ) + result.lastError;
     if (selection) resetPage(true);
     else update();
   };
@@ -228,22 +249,27 @@ function compareKeys(a,b) {
 // The public summary supplies the opening/closing keys, both base-size totals
 // and the fee total, including the position's share of a reversing fill.
 export function phoenixReplayPosition(p, trades) {
-  const incomplete = 'Phoenixの開閉約定、建玉数量、または費用の合計を照合できません。';
-  if (!nativeSolEntry('phoenix', p)) return { reason: '開始から完全なSOL建玉が必要です。' };
+  const incomplete = tr('Phoenixの開閉約定、建玉数量、または費用の合計を照合できません。', 'Could not verify Phoenix entry and exit fills, position size or total fees.');
+  if (!nativeSolEntry('phoenix', p)) return { reason: tr('開始から完全なSOL建玉が必要です。', 'A complete SOL position history from entry is required.') };
+  const settlement = nativeAmounts('phoenix', p);
+  if (!settlement) return { reason: tr('Phoenixの価格損益・手数料・資金調達と純損益を照合できません。', 'Phoenix price P&L, fees and funding do not reconcile with net P&L.') };
   const open = tradeKey(p.openKey), close = tradeKey(p.closeKey);
   if (!open || !close || !positivePrice(p.entrySize) || !positivePrice(p.exitSize) ||
-      !numeric(p.totalFees) || !numeric(p.net) || !['long','short'].includes(p.side) || !trades.length ||
+      !['long','short'].includes(p.side) || !trades.length ||
       trades.some((t) => !tradeKey(t))) return {reason:incomplete};
   const records = trades.slice().sort((a,b) => compareKeys(tradeKey(a),tradeKey(b)));
   const last = records.at(-1);
   if (compareKeys(open,tradeKey(records[0])) || compareKeys(close,tradeKey(last)) ||
-      records[0].time !== p.openedAt || last.time !== p.closedAt) return {reason:incomplete};
+      records[0].time !== p.openedAt || last.time !== p.closedAt ||
+      (records[0].subMs ?? '') !== (p.openedSubMs ?? '') || (last.subMs ?? '') !== (p.closedSubMs ?? ''))
+    return {reason:incomplete};
   const side = p.side === 'long' ? 1n : -1n;
   let size = 0n, entry = 0n, exit = 0n, fees = 0n;
   const events = [];
   for (let i = 0; i < records.length; i++) {
     const t = records[i], previous = records[i-1];
     if (!Number.isSafeInteger(t.time) || (previous && (previous.time > t.time ||
+        (previous.time === t.time && (previous.subMs ?? '') > (t.subMs ?? '')) ||
         !compareKeys(tradeKey(previous), tradeKey(t)))) || !positivePrice(t.quantity) ||
         !positivePrice(t.price) || !numeric(t.fee) || !numeric(t.sizeAfter)) return {reason:incomplete};
     const qty = decimal(t.quantity), adding = t.action === 'open' || t.action === 'increase';
@@ -256,11 +282,11 @@ export function phoenixReplayPosition(p, trades) {
     if (adding) {
       entry += qty;
       events.push({ type:'fill', action:t.action === 'open' ? '新規' : '増玉', time:t.time,
-        quantity:t.quantity, price:t.price, fee:t.fee });
+        ...(t.subMs && {subMs:t.subMs}), quantity:t.quantity, price:t.price, fee:t.fee });
     } else exit += qty;
   }
   if (size || entry !== decimal(p.entrySize) || exit !== decimal(p.exitSize) || fees !== decimal(p.totalFees))
     return {reason:incomplete};
   return { position:{ venue:'phoenix', symbol:'SOL', side:p.side, openedAt:p.openedAt,
-    closedAt:p.closedAt, netExact:p.net, events } };
+    openedAfterMs:Boolean(p.openedSubMs), closedAfterMs:Boolean(p.closedSubMs), ...settlement, events } };
 }

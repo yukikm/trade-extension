@@ -54,7 +54,7 @@ async function main() {
       if (url.origin === fixtureWorker) {
         if (url.pathname === '/')
           return route.fulfill({ contentType: 'text/html', body: '<title>Worker transport fixture</title>' });
-        if (!/^\/[a-z-]+\.js$/.test(url.pathname)) return route.abort();
+        if (!/^\/[a-z0-9-]+\.js$/.test(url.pathname)) return route.abort();
         return route.fulfill({
           contentType: 'application/javascript',
           body: await fs.readFile(path.join(extension, url.pathname.slice(1))),

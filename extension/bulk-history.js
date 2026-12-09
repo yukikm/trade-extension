@@ -1,3 +1,4 @@
+import { tr } from './i18n.js';
 // BULK's paginated account endpoint reports quantities in base units and fees as signed receipts.
 import { loadBulkPositions, publicKey, request } from './account.js';
 import { UNIT, decimal, numeric, textAmount } from './decimal.js';
@@ -13,13 +14,13 @@ function signedCost(receipt) {
 
 const endpoint = 'https://mainnet-api1.bulk.trade/api/v1/account';
 const invalid = (field) => {
-  throw new Error('BULKの' + field + 'を照合できません。');
+  throw new Error(tr('BULKの' + field + 'を照合できません。', 'Could not verify the BULK ' + field + '.'));
 };
 function u64(value) {
   if (!/^\d{1,20}$/.test(String(value)) || (typeof value === 'number' && !Number.isSafeInteger(value)))
-    invalid('スロット・順序・時刻');
+    invalid(tr('スロット・順序・時刻', 'slot, sequence or timestamp'));
   const integer = BigInt(value);
-  if (integer > 0xffffffffffffffffn) invalid('スロット・順序・時刻');
+  if (integer > 0xffffffffffffffffn) invalid(tr('スロット・順序・時刻', 'slot, sequence or timestamp'));
   return integer;
 }
 
@@ -36,13 +37,13 @@ async function records(type, owner, fetcher) {
     });
     const page = result?.page;
     if (!Array.isArray(result?.data) || !page || !['unknown', 'partial', 'complete'].includes(page.coverage))
-      invalid('履歴の範囲');
+      invalid(tr('履歴の範囲', 'history coverage'));
     const lower = u64(page.startSlot),
       upper = u64(page.endSlot);
     const asOf = u64(page.asOfSlot);
     const key = [lower, upper, asOf].join('/');
     if ((range && (range !== key || coverage !== page.coverage)) || upper < lower || upper > asOf)
-      invalid('履歴のページ境界');
+      invalid(tr('履歴のページ境界', 'history page boundaries'));
     if (page.coverage !== 'complete' || upper !== asOf ||
         (page.minAvailableSlot != null && u64(page.minAvailableSlot) > lower)) complete = false;
     range = key;
@@ -62,8 +63,8 @@ async function records(type, owner, fetcher) {
           ? ![owner, lane].some((address) => address && (row.maker === address || row.taker === address))
           : row.owner !== owner && (!lane || row.owner !== lane))
       )
-        invalid('所有者・イベントID');
-      if (typeof row.iso !== 'boolean' || (!row.iso && row.isoPubkey != null)) invalid('口座区分');
+        invalid(tr('所有者・イベントID', 'owner or event ID'));
+      if (typeof row.iso !== 'boolean' || (!row.iso && row.isoPubkey != null)) invalid(tr('口座区分', 'account type'));
       seen.add(identity);
       const nano = u64(row.timestamp);
       const subMs = String(nano % 1000000n).padStart(6, '0').replace(/0+$/, '');
@@ -77,7 +78,7 @@ async function records(type, owner, fetcher) {
         ...(subMs && { subMs }),
       };
       if (fill) {
-        if (typeof row.isBuy !== 'boolean' || !numeric(row.fee)) invalid('約定と費用');
+        if (typeof row.isBuy !== 'boolean' || !numeric(row.fee)) invalid(tr('約定と費用', 'fills and fees'));
         Object.assign(event, {
           type: 'fill',
           side: row.isBuy ? 'buy' : 'sell',
@@ -87,12 +88,12 @@ async function records(type, owner, fetcher) {
           fee: signedCost(row.fee),
         });
       } else {
-        if (!numeric(row.payment)) invalid('資金調達額');
+        if (!numeric(row.payment)) invalid(tr('資金調達額', 'funding amount'));
         Object.assign(event, { type: 'funding', amount: signedCost(row.payment) });
       }
       rows.push({ nano, slot, seq, event });
     }
-    if (rows.length > 30000) invalid('取得上限（3万明細）');
+    if (rows.length > 30000) invalid(tr('取得上限（3万明細）', 'import limit (30,000 records)'));
     cursor = page.nextCursor;
     if (page.hasMore === false && cursor == null) break;
     if (
@@ -102,7 +103,7 @@ async function records(type, owner, fetcher) {
       !cursor ||
       cursors.has(cursor)
     )
-      invalid('継続カーソル');
+      invalid(tr('継続カーソル', 'pagination cursor'));
     cursors.add(cursor);
   } while (cursor);
   return { rows, interval: complete ? range : null };
@@ -140,7 +141,7 @@ export function keepBulkHistory(saved, imported) {
     const key = eventKey(event);
     if (incoming.has(key)) return false;
     if (overlapping.has(key))
-      throw Error('取得した期間に既存の建玉の一部しか含まれないため、保存済みの履歴を維持しました。');
+      throw Error(tr('取得した期間に既存の建玉の一部しか含まれないため、保存済みの履歴を維持しました。', 'The requested period covers only part of an existing position. Saved history is unchanged.'));
     return true;
   });
 }
@@ -220,10 +221,10 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
     request(fetcher, 'https://mainnet-api1.bulk.trade/api/v1/exchangeInfo'),
   ]);
   const trades = fills.rows, funding = payments.rows;
-  if (!Array.isArray(markets)) invalid('銘柄台帳');
+  if (!Array.isArray(markets)) invalid(tr('銘柄台帳', 'market registry'));
   const increments = new Map();
   for (const m of markets) {
-    if (m && increments.has(m.symbol)) invalid('重複する市場');
+    if (m && increments.has(m.symbol)) invalid(tr('重複する市場', 'market uniqueness'));
     if (
       m &&
       Number.isInteger(m.sizeDecimals) &&
@@ -237,7 +238,7 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
   const offGrid = new Map();
   for (const { event } of trades) {
     const step = increments.get(event.symbol);
-    if (!step || !numeric(event.quantity) || Number(event.quantity) <= 0) invalid('銘柄の数量精度');
+    if (!step || !numeric(event.quantity) || Number(event.quantity) <= 0) invalid(tr('銘柄の数量精度', 'quantity precision'));
     const qty = decimal(event.quantity);
     const rounded = ((qty + step / 2n) / step) * step;
     // A material correction anywhere in the lane could manufacture a flat
@@ -260,11 +261,11 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
       a.event.symbol === b.event.symbol &&
       a.event.subaccount === b.event.subaccount
     )
-      invalid('同時刻の明細順序');
+      invalid(tr('同時刻の明細順序', 'order of simultaneous events'));
   }
   // Keep rejected source rows in the coverage count used by the cooldown.
   // Never replay them, even if a sub-lot quantity would round to zero.
-  if (all.length > 30_000) invalid('取得上限（3万明細）');
+  if (all.length > 30_000) invalid(tr('取得上限（3万明細）', 'import limit (30,000 records)'));
   const source = all.map(row => row.event);
   const history = parseHistory({
     version: 1, startsFlat: true,
@@ -274,7 +275,7 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
   const events = includeOpen ? reviewEvents(history, excluded, unassignedFunding) : history.events;
   const { closed, open } = reconstructPositions({ events });
   const nativeByKey = new Map(native.positions.map((p) => [positionKey(p), p]));
-  if (nativeByKey.size !== native.positions.length) invalid('決済済み建玉ID');
+  if (nativeByKey.size !== native.positions.length) invalid(tr('決済済み建玉ID', 'closed position ID'));
   const endCounts = new Map();
   for (const p of closed) endCounts.set(positionKey(p), (endCounts.get(positionKey(p)) ?? 0) + 1);
   const matched = closed.filter((p) => {

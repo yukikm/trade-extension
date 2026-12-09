@@ -1,0 +1,161 @@
+// Installed extension, disposable profile. No exchange or wallet requests.
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { launchInstalled, workerInfo, pauseUntil, panelDriver } = require('./extension-browser.cjs');
+const origin = 'https://app.bulk.trade';
+const start = Date.UTC(2026, 11, 2), bar = 300_000;
+const leg = { type: 'fill', account: 'fixture-wallet', venue: 'bulk', symbol: 'SOL-USD', quantity: '2', fee: '0.10' };
+const ledger = { version:1, startsFlat:true, events:[
+  { ...leg, id:'open-1', orderId:'order-A', time:start, side:'buy', price:'100' },
+  { ...leg, id:'close-1', orderId:'order-B', time:start + 3 * bar, side:'sell', price:'105' },
+] };
+const fixture = `<!doctype html><html lang="en"><meta charset="utf-8">
+<style>body{margin:20px 10px 20px 410px;font:14px system-ui;color:#e4efe9;background:#131c1e}
+button,input,td,th{padding:6px}table{margin:20px 0}input{width:105px}</style>
+<h1 id="sol">SOL-USD</h1>
+<button id="btc">BTC-USD</button><a href="/trade/ETH-USD" id="eth">ETH-USD</a>
+<label>Order size in SOL <input type="number" id="qty" value="2"></label>
+<label>Search <input type="search" id="search"></label>
+<div role="tablist"><button role="tab" id="positions">Positions (1)</button><button role="tab" id="history">Trade History</button></div>
+<table aria-label="Positions"><thead><tr><th>Market</th><th>Side</th><th>Size</th><th>Entry</th><th>Mark</th><th>Liq. price</th><th>Unrealized PnL</th><th>Action</th></tr></thead>
+<tbody><tr><td>SOL-USD</td><td>Short</td><td id="open">2 SOL</td><td>110</td><td>105</td><td>$150</td><td>+$10.00</td><td><button id="close">Close</button></td></tr></tbody></table>
+<table aria-label="Trade History"><thead><tr><th>Market</th><th>Side</th><th>Quantity</th><th>Entry price</th><th>Exit price</th><th>Realized PnL</th><th>Order ID</th></tr></thead>
+<tbody><tr><td>SOL-USD</td><td>Long</td><td>2 SOL</td><td>100</td><td id="closed">105</td><td>$9.80</td><td>order-B</td></tr>
+<tr><td>ETH-USD</td><td>Long</td><td>1 ETH</td><td>3000</td><td id="other">3010</td><td>+$9</td><td>order-Z</td></tr></tbody></table>
+<script>
+window.seen = [];
+document.addEventListener('click', e => { if (e.target.id) seen.push([e.target.id,e.defaultPrevented]); });
+document.querySelector('#btc').onclick=()=>history.pushState({}, '', '/trade/BTC-USD');
+</script></html>`;
+
+async function check(locale) {
+  const browser = await launchInstalled(locale, ['--host-resolver-rules=MAP * ~NOTFOUND']);
+  const lang = locale.startsWith('en') ? 'en' : 'ja';
+  const errors = [], requests = [];
+  try {
+    browser.setDefaultTimeout(7000);
+    browser.on('weberror', e => errors.push(e.error().message));
+    await browser.route(/^https?:/, route => {
+      const url = new URL(route.request().url());
+      if (url.origin === origin) return route.fulfill({ contentType:'text/html', body:fixture });
+      requests.push(url.href);
+      if (url.hostname === 'mainnet-api1.bulk.trade' && url.pathname === '/api/v1/ticker/SOL-USD')
+        return route.fulfill({ json:{symbol:'SOL-USD',lastPrice:'105',timestamp:Date.now() * 1_000_000} });
+      const spot = url.hostname === 'api.geckoterminal.com';
+      if (!spot && (url.hostname !== 'mainnet-api1.bulk.trade' || url.pathname !== '/api/v1/klines'))
+        return route.abort();
+      const before = spot ? (Number(url.searchParams.get('before_timestamp')) + 1) * 1000 :
+        Number(url.searchParams.get('endTime')) + 1;
+      if (Number(url.searchParams.get('startTime')) === start)
+        return route.fulfill({ json:[3,6,12].map(i => [start + bar*i,100+i,120,99,105,4]) });
+      const base = url.searchParams.get('symbol') === 'BTC-USD' ? 90000 : 100;
+      const rows = Array.from({length:36},(_,i)=>{
+        const price = base + i * 0.25;
+        return [(before - bar * (36-i))/(spot?1000:1),price,price+1,price-1,price,6];
+      });
+      return route.fulfill({ json:spot ? {data:{attributes:{ohlcv_list:rows}}} : rows });
+    });
+    const { manifest } = await workerInfo(browser);
+    const dashboard = await browser.newPage();
+    await dashboard.goto('chrome-extension://' + manifest.id + '/dashboard.html?mode=demo');
+    await dashboard.locator('#save:enabled').waitFor();
+    const write = file => dashboard.evaluate(async data => {
+      const { writeReviewHistory } = await import('./click-history.js');
+      await writeReviewHistory(data);
+    }, file);
+    await write(ledger);
+    const page = await browser.newPage();
+    await page.goto(origin + '/trade/SOL-USD');
+    const card = page.locator('aside[aria-label="Perp Atlas"]');
+    await card.waitFor();
+    const panel = await panelDriver(page);
+    const display = () => panel.read(root => {
+      const area = root.getElementById('insight');
+      return {
+        active: root.querySelector('#context-nav [aria-pressed=true]')?.textContent,
+        headline: area.querySelector('h2')?.textContent,
+        labels: area.innerText,
+        amounts: [...area.querySelectorAll('b[aria-label]')].map(n=>n.getAttribute('aria-label')),
+        scenario: [...area.querySelectorAll('#scenario-output b')].map(n=>n.getAttribute('aria-label')),
+        overflow: area.scrollWidth - area.clientWidth,
+        rows: area.querySelectorAll('tbody tr').length,
+      };
+    });
+    const until = async (predicate, label) => {
+      try {
+        return await pauseUntil(async () => { const state = await display(); return state && predicate(state) && state; }, 5000, label);
+      } catch (error) { console.error(await display(), errors); throw error; }
+    };
+    const screen = async label => {
+      assert.ok((await display()).overflow <= 1);
+      if (lang === 'en' && process.env.PANEL_SCREENSHOTS)
+        await card.screenshot({ path: path.join(process.env.PANEL_SCREENSHOTS, label + '.png') });
+    };
+    assert.equal((await display()).active, lang === 'en' ? 'Order' : '注文前');
+    await panel.setUnit('SOL');
+    await panel.select('side','long');
+    await panel.click('#pick-size');
+    await page.locator('#qty').click();
+    await pauseUntil(async () => (await panel.observation())?.ready);
+    await screen('order');
+    await page.locator('#sol').click();
+    const market = await until(s => s.amounts.includes('100.0%') && s.labels.includes('$108.75'), 'market');
+    assert.ok(market.amounts.includes('+$9.80'));
+    await screen('market');
+    await page.locator('#close').click();
+    await page.locator('#search').click();
+    await page.locator('#other').evaluate(el => el.click());
+    assert.deepEqual(await display(), market, 'actions, unrelated inputs and script clicks must not switch views');
+    await page.locator('#positions').click();
+    await until(s => s.labels.match(/Select an open position|保有建玉/), 'positions tab');
+    await page.locator('#open').click();
+    const pos = await until(s => s.scenario[0] === '+$10.00', 'short position');
+    assert.ok(pos.amounts.includes('42.86%'));
+    await panel.click('+1%');
+    assert.deepEqual((await display()).scenario, ['+$7.90','-$2.10']);
+    await screen('position');
+    await panel.read(root => {
+      const field = root.querySelector('#insight input');
+      field.value = '155';
+      field.dispatchEvent(new Event('input'));
+    });
+    assert.match((await display()).labels, /liquidation level|清算価格/);
+    await page.locator('#history').click();
+    await until(s => s.labels.match(/Select a history row|履歴から明細/), 'history tab');
+    await page.locator('#closed').click();
+    await until(s => s.labels.match(/Matched to imported|取込履歴と一致/), 'matching imported round trip');
+    assert.equal(requests.some(url => url.includes('startTime=' + start)), false);
+    await panel.click('#compare-exits');
+    const comparison = await until(s => s.rows === 3, 'exit scenarios');
+    for (const change of ['-$4.00','+$2.00','+$14.00']) assert.ok(comparison.amounts.includes(change), change);
+    await screen('history');
+    await page.locator('#other').click();
+    await until(s => s.headline.includes('ETH') && !s.rows && s.labels.match(/No unique|一意に/), 'other market');
+    await page.locator('#qty').click();
+    await page.locator('#qty').fill('3');
+    await until(s => s.active === (lang === 'en' ? 'Order' : '注文前'), 'return to order');
+    await pauseUntil(async () => (await panel.observation())?.notional === 315);
+    await page.locator('#closed').click();
+    await until(s => s.labels.match(/Matched to imported|取込履歴と一致/), 'match before deletion');
+    await write({version:1,startsFlat:true,events:[]});
+    await panel.click('#compare-exits');
+    await until(s => !s.rows && s.labels.match(/No verified|照合できる取引/), 'deletion before request');
+    await page.locator('#btc').click();
+    const btc = await until(s => s.headline === 'BTC' && s.labels.includes('90,008.75'), 'SPA market switch');
+    assert.ok(!btc.amounts.includes('+$9.80'));
+    assert.deepEqual(await card.count(), 1);
+    assert.equal(await page.locator('#qty').inputValue(), '3');
+    const seen = await page.evaluate(() => window.seen);
+    for (const id of ['positions','closed','history','open','close','btc'])
+      assert.ok(seen.some(([target,prevented]) => target === id && !prevented), id);
+    await page.locator('#eth').click();
+    await page.waitForURL(origin + '/trade/ETH-USD');
+    await card.waitFor();
+    await until(s => s.headline === 'ETH' && s.labels.includes('$108.75'), 'full document market switch');
+    assert.equal(requests.some(url => /order-B|fixture-wallet|close-1|order-A/.test(url)),false);
+    assert.deepEqual(errors, []);
+    console.log('PASS '+lang+' market, trade match, exits, position, order restore and SPA navigation');
+  } finally { await browser.close(); }
+}
+(async () => { for (const locale of ['en-US','ja-JP']) await check(locale); })()
+  .catch(error => { console.error(error); process.exitCode=1; });

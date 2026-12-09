@@ -1,0 +1,57 @@
+# Perp Atlas for Chrome
+
+Perp Atlas adds a pre-trade P&L panel to supported SOL perpetual markets on BULK, Pacifica, Phoenix Perp, Jupiter Perps and GMTrade. Its built-in dashboard lets you replay setups, review trades and compare outcomes with saved plans. You can use the extension without running a server or connecting a wallet.
+
+[日本語の使い方](README.md)
+
+## Install the extension
+
+1. Unzip `perp-atlas-0.12.0.zip` into a folder you can keep. If you have the source code, use the `extension/` folder directly.
+2. In desktop Chrome, open `chrome://extensions` and turn on **Developer mode**.
+3. Click **Load unpacked** and select the folder containing `manifest.json`. Pin **Perp Atlas** from Chrome’s Extensions menu for quick access.
+4. Reload any exchange tabs you already had open.
+
+To update an unpacked installation, keep the same folder path, replace its contents with the new version and click **Reload** on the extension card. Removing the extension can erase its local data.
+
+## Try a replay
+
+On a tab outside the supported exchanges, click the Perp Atlas toolbar icon. In the dashboard, set **Data** to **Replay** to use synthetic prices and fills. Select a candle, change the notional and compare the two sizes. **Save plan** stores a snapshot. **Trade review** includes win and loss streaks and a comparison of exit scenarios.
+
+![Pre-trade analysis in the English extension using synthetic data](docs/images/english-analysis.png)
+
+## Explore a market, a trade or an open position
+
+Click a market or a row in the exchange’s own interface. Perp Atlas changes the analysis in the same panel. If the panel covers a tab, use **Move right**. You can also switch between **Order**, **Market** and your last selected row in the panel.
+
+| On the exchange | What appears in Perp Atlas |
+| --- | --- |
+| Click the current market name or switch markets | The latest closed five-minute price, 15-minute and one-hour changes, and the past hour’s range. Jupiter and GMTrade use oracle prices. A unique imported account for the market also provides win rate and net P&L over up to 100 recent closes. |
+| Open order or trade history and click a row | The prices, size and P&L the row identifies. For a verified single entry and exit, **Compare 15, 30 and 60 min exits** checks available historical candles on BULK or on SOL markets at Pacifica and Phoenix. |
+| Open Positions and click a row | A snapshot of the selected position. Where available, see the distance from mark to liquidation. Type a hypothetical exit price or use **−1%** and **+1%** to change it without editing the exchange order. |
+| Return to a supported SOL order field | Your pre-trade estimate and the settings for that market. The first link to a size field requires your selection. |
+
+The panel reads recognized rows, including their visible units. A row with missing or ambiguous information may have no estimate. Select a row again to refresh its snapshot. Price scenarios assume a full exit before fees, funding and slippage. Timed comparisons use the first five-minute candle opening at or after each target time and require a closed candle with positive volume. **Change** compares gross P&L with the original exit.
+
+If you imported history before upgrading, open **Trade review** with **Data** set to **Public market** once. The extension builds a local lookup from your imported fills. It does not assume that the imported account is the wallet currently connected to the exchange. The comparison button requests public candles for the relevant market and UTC day. Trade IDs, position sizes and wallet addresses stay out of those requests.
+
+| Market | History | Position |
+| --- | --- | --- |
+| ![Market snapshot](docs/images/click-market.png) | ![Exit comparison](docs/images/click-history.png) | ![Position scenario](docs/images/click-position.png) |
+
+These examples use synthetic data.
+
+## Estimate an order before placing it
+
+1. Open a supported SOL order screen, for example [BULK SOL-USD](https://app.bulk.trade/trade/SOL-USD). Look for the panel in the lower left. Click the extension icon to reopen it.
+2. Match the unit to the exchange, click **Select order size field**, then click the exchange’s size input. On Jupiter, select the collateral **Amount** field instead. The extension reads the resulting SOL size shown on the order button.
+3. Check the direction, size, price source and timestamp. Change the comparison size, exit prices or estimated costs to see how they affect P&L. **Backtest this size** opens the dashboard with the current settings.
+
+![English order panel in a simulated BULK tab with synthetic prices](docs/images/english-panel.png)
+
+Estimates depend on the price reference and cost assumptions. They cannot guarantee an execution price or account for every liquidation or liquidity constraint. Perp Atlas does not sign transactions or submit orders.
+
+## Language and data
+
+The interface opens in English unless Chrome’s display language is Japanese. To switch, save any unfinished plan, click **English** or **日本語** at the top right of the dashboard, confirm and refresh existing exchange tabs. The choice is saved in that Chrome profile. Exchange controls, custom rule names and imported text keep their original language. The extension listing and toolbar tooltip follow Chrome’s own language.
+
+Plans, rules and imported history stay in the browser. Replay and public-market plans are separate. Live prices use public data providers. Account lookups send the selected public address to the relevant data provider. The optional local API is only needed for additional market context and on-demand commentary.

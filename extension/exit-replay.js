@@ -1,9 +1,49 @@
+import { tr } from './i18n.js';
 import { priceIndex } from './analysis.js';
-import { BPS, UNIT, decimal, displayValue, numeric, positive, positivePrice } from './decimal.js';
+import { BPS, UNIT, decimal, displayValue, numeric, positive, positivePrice, textAmount } from './decimal.js';
+import { closedBy } from './review.js';
 
 const BAR = 300_000;
 const HOUR = 3_600_000;
-const held = (reason) => ({ status: 'held', reason, net: null, difference: null, assumptions: '' });
+// review.js settles the gross P&L of a reconstructed position at 18 decimals.
+const HISTORY_STEP = UNIT / (10n ** 18n);
+export const heldExit = (reason) => ({
+  status: 'held', reason, net: null, netExact: null, difference: null, differenceExact: null, assumptions: '',
+});
+
+function validRate(value, signed = false) {
+  if (!numeric(value)) return false;
+  if (typeof value === 'number') return value >= (signed ? -100 : 0) && value <= 100;
+  // Check the original digits before conversion rounds an out-of-range rate
+  // to 100 or a tiny negative fee to zero. Accept decimal exponents too.
+  const [mantissa, exponent = '0'] = value.split(/[eE]/);
+  const [whole, fraction = ''] = mantissa.replace(/^[-+]/, '').split('.');
+  const digits = (whole + fraction).replace(/^0+/, '');
+  if (!digits) return true;
+  if (!signed && value.startsWith('-')) return false;
+  const places = digits.length + Number(exponent) - fraction.length;
+  return places < 3 || (places === 3 && /^10*$/.test(digits));
+}
+
+export function validExitCosts({ feeBps = 3.5, slippageBps = 2, carryBpsPerHour = 0 }) {
+  return validRate(feeBps) && validRate(slippageBps) && validRate(carryBpsPerHour, true);
+}
+
+export function validExitSettings({ holdMinutes, ...costs }) {
+  return Number.isSafeInteger(holdMinutes) && holdMinutes > 0 && holdMinutes % 5 === 0 &&
+    Number.isSafeInteger(holdMinutes * 60_000) && validExitCosts(costs);
+}
+
+// Only absent bars are candidates for backfill. A later revision or a
+// conflicting price must not turn into a fill after fetching a day again.
+export function indexExitBars(perp, asOf) {
+  const index = priceIndex(perp, asOf);
+  const observed = new Set(perp.map((bar) => bar?.time));
+  return {
+    get: (time) => index.get(time, time + BAR),
+    has: (time) => observed.has(time),
+  };
+}
 
 export function replayExit({
   position,
@@ -12,78 +52,91 @@ export function replayExit({
   symbol = 'SOL',
   holdMinutes,
   asOf = Date.now(),
+  bars,
   feeBps = 3.5,
   slippageBps = 2,
   carryBpsPerHour = 0,
 }) {
   if (
-    !position ||
+    typeof position?.symbol !== 'string' ||
     position.venue !== venue ||
     position.symbol.replace(/(?:[-/](?:USD|USDC|USDT|PERP))+$/, '') !== symbol
   ) {
-    return held('建玉に対応する取引所・銘柄の先物足がありません。');
+    return heldExit(tr('建玉に対応する取引所・銘柄の先物足がありません。', 'No perp trade candles are available for this exchange and market.'));
   }
-  if (
-    !Number.isSafeInteger(holdMinutes) ||
-    holdMinutes <= 0 ||
-    holdMinutes % 5 !== 0 ||
-    ![feeBps, slippageBps].every((value) => numeric(value) && value >= 0 && value < 10_000) ||
-    !numeric(carryBpsPerHour)
-  )
-    return held('保有時間と仮定する費用を確認してください。');
+  if (!validExitSettings({ holdMinutes, feeBps, slippageBps, carryBpsPerHour }))
+    return heldExit(tr('保有時間と仮定する費用を確認してください。', 'Check the holding time and assumed costs.'));
   if (
     !['long', 'short'].includes(position.side) ||
-    !Number.isSafeInteger(position.closedAt) ||
-    position.closedAt > asOf
+    !Number.isSafeInteger(asOf) || !closedBy(position, asOf) ||
+    !Number.isSafeInteger(position.openedAt) || position.openedAt < 0 || position.openedAt > position.closedAt
   ) {
-    return held('評価時点までに確定した決済履歴が必要です。');
+    return heldExit(tr('評価時点までに確定した決済履歴が必要です。', 'The position must have closed by the evaluation time.'));
   }
-  const entries = position.events.filter((e) => e.type === 'fill' && ['新規', '増玉'].includes(e.action));
+  const entries = position.events?.filter((e) => e.type === 'fill' && ['新規', '増玉'].includes(e.action)) ?? [];
   if (
-    !entries.length ||
-    entries.some((e) => !positivePrice(e.quantity) || !positivePrice(e.price) || !numeric(e.fee))
+    entries[0]?.action !== '新規' || entries[0].time !== position.openedAt ||
+    entries.some((e) => !positivePrice(e.quantity) || !positivePrice(e.price) || !numeric(e.fee) ||
+      !Number.isSafeInteger(e.time) || e.time < position.openedAt || e.time > position.closedAt)
   ) {
-    return held('全入口の数量・価格・手数料が必要です。');
+    return heldExit(tr('全入口の時刻・数量・価格・手数料が必要です。', 'Each entry needs a timestamp, quantity, price and fee.'));
   }
-  const exitTime = Math.ceil((position.openedAt + holdMinutes * 60_000) / BAR) * BAR;
+  // A first fill even one microsecond after a boundary must wait for the
+  // following five-minute open after the full holding time has elapsed.
+  const afterMs = position.openedAfterMs || entries[0].subMs ? 1 : 0;
+  const exitTime = Math.ceil((position.openedAt + afterMs) / BAR) * BAR + holdMinutes * 60_000;
   if (entries.some((e) => e.time >= exitTime))
-    return held('仮の決済時刻以降に増玉があります。全入口を固定できません。');
-  if (exitTime + BAR > asOf) return held('仮の出口に使う5分足は評価時点で未確定です。');
-  const bar = priceIndex(perp, asOf).get(exitTime);
-  if (!bar) return { ...held('仮の出口に使う5分足を取得できていません。'), missingExitBarAt: exitTime };
-  if (!positive(bar.volume)) return held('仮の出口に使う5分足の正の出来高を確認できません。');
+    return heldExit(tr('仮の決済時刻以降に増玉があります。全入口を固定できません。', 'The position increased at or after the simulated exit. This would omit an entry.'));
+  if (exitTime + BAR > asOf) return heldExit(tr('仮の出口に使う5分足は評価時点で未確定です。', 'The exit candle had not closed by the evaluation time.'));
+  const index = bars ?? indexExitBars(perp, asOf);
+  const bar = index.get(exitTime);
+  if (!bar && index.has(exitTime)) return heldExit(tr('5分足の終了までに有効な出口価格を確認できません。', 'No valid exit price was available by the end of the 5-minute candle.'));
+  if (!bar) return { ...heldExit(tr('仮の出口に使う5分足を取得できていません。', 'The 5-minute exit candle is missing.')), missingExitBarAt: exitTime };
+  if (!positive(bar.volume)) return heldExit(tr('仮の出口に使う5分足の正の出来高を確認できません。', 'The 5-minute exit candle has no confirmed positive volume.'));
   const direction = position.side === 'long' ? 1n : -1n;
-  const exitPrice = (decimal(bar.open) * (BPS - direction * decimal(slippageBps))) / BPS;
+  const slippedPrice = decimal(bar.open) * (BPS - direction * decimal(slippageBps));
+  const exitPrice = slippedPrice / BPS;
   let quantity = 0n,
     entryValue = 0n,
     entryFees = 0n,
     exposureTime = 0n;
   for (const entry of entries) {
     const qty = decimal(entry.quantity);
-    const value = (qty * decimal(entry.price)) / UNIT;
+    // Keep products at scale² until settlement. Rounding each entry separately
+    // would turn splitting a flat trade into a non-zero gain or loss.
+    const value = qty * decimal(entry.price);
     quantity += qty;
     entryValue += value;
     entryFees += decimal(entry.fee);
-    exposureTime += value * BigInt(exitTime - entry.time);
+    const fraction = entry.subMs ? decimal('0.' + entry.subMs.slice(0, 30)) : 0n;
+    exposureTime += value * (BigInt(exitTime - entry.time) * UNIT - fraction);
   }
-  const exitValue = (exitPrice * quantity) / UNIT;
-  const gross = direction * (exitValue - entryValue);
-  const exitFee = (exitValue * decimal(feeBps)) / BPS;
-  const carry = (exposureTime * decimal(carryBpsPerHour)) / (BPS * BigInt(HOUR));
+  // Apply slippage to the whole exit before reducing to the ledger scale.
+  const exitValue = (slippedPrice * quantity) / BPS;
+  // Match the ledger's precision when comparing with a reconstructed gross.
+  // Exchange settlements supply their own amounts, independent of this rule.
+  const step = position.grossExact != null && !position.settlementSource ? HISTORY_STEP : 1n;
+  const gross = direction * (exitValue - entryValue) / (UNIT * step) * step;
+  const exitFee = (exitValue * decimal(feeBps)) / (BPS * UNIT);
+  const carry = (exposureTime * decimal(carryBpsPerHour)) / (BPS * BigInt(HOUR) * UNIT * UNIT);
   const net = gross - entryFees - exitFee - carry;
   const actual = position.netExact ?? position.net;
+  const difference = numeric(actual) ? net - decimal(actual) : null;
   return {
     status: 'reference',
     reason: '',
     net: displayValue(net),
+    netExact: textAmount(net),
     gross: displayValue(gross),
     entryFees: displayValue(entryFees),
     exitFee: displayValue(exitFee),
     carry: displayValue(carry),
     quantity: displayValue(quantity),
     exitPrice: displayValue(exitPrice),
+    exitPriceExact: textAmount(exitPrice),
     exitTime,
-    difference: numeric(actual) ? displayValue(net - decimal(actual)) : null,
-    assumptions: `新規・増玉の実約定と入口手数料を固定。全数量を最初の入口から${holdMinutes}分後以降の最初の5分足始値で一括決済。出口手数料${feeBps} bps、滑り${slippageBps} bps、各入口元本の保有費用${carryBpsPerHour} bps/時を仮定。流動性・清算は未反映。`,
+    difference: difference == null ? null : displayValue(difference),
+    differenceExact: difference == null ? null : textAmount(difference),
+    assumptions: tr(`新規・増玉の実約定と入口手数料を固定。全数量を最初の入口から${holdMinutes}分後以降の最初の5分足始値で一括決済。出口手数料${feeBps} bps、滑り${slippageBps} bps、各入口元本の保有費用${carryBpsPerHour} bps/時を仮定。流動性・清算は未反映。`, `Uses actual entry fills, additions and entry fees. Exits the full position at the first 5-minute candle open at least ${holdMinutes} min after entry. Assumes a ${feeBps} bp exit fee, ${slippageBps} bp slippage and ${carryBpsPerHour} bp/hour on each entry’s notional. Excludes liquidity and liquidation effects.`),
   };
 }

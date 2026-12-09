@@ -1,3 +1,4 @@
+import { tr } from './i18n.js';
 const ROOT = 'http://127.0.0.1:8787/v1/';
 const MARKET = 'orca-sol-usdc';
 const INTERVAL = 300000;
@@ -5,14 +6,14 @@ const active = new WeakMap();
 const utc = (value) =>
   Number.isSafeInteger(value) && value >= 0 && value <= 8.64e15
     ? new Date(value).toISOString().slice(0, 19).replace('T', ' ') + ' UTC'
-    : '時刻不明';
+    : tr('時刻不明', 'Unknown time');
 
 const names = {
-  spotReturnPct: '現物の騰落率 (%)',
-  perpReturnPct: '先物の騰落率 (%)',
-  volumeVsMedianRatio: '現物出来高の中央値比 (倍)',
-  baselineBarCount: '出来高比較に使った足 (本)',
-  evaluatedCount: '参考試算の評価件数 (件)',
+  spotReturnPct: tr('現物の騰落率 (%)', 'Spot change (%)'),
+  perpReturnPct: tr('先物の騰落率 (%)', 'Perp change (%)'),
+  volumeVsMedianRatio: tr('現物出来高の中央値比 (倍)', 'Spot volume vs. median (×)'),
+  baselineBarCount: tr('出来高比較に使った足 (本)', 'Candles in volume baseline'),
+  evaluatedCount: tr('参考試算の評価件数 (件)', 'Evaluated setups'),
 };
 
 // Build a fresh payload exclusively from the public market context. In
@@ -53,7 +54,7 @@ function validatedReply(reply, sent) {
     !reply.evidence.length ||
     !reply.evidence.every((k) => typeof k === 'string' && Object.hasOwn(sent.metrics, k))
   ) {
-    throw new Error('短評の本文または指標の対応を確認できません。');
+    throw new Error(tr('短評の本文または指標の対応を確認できません。', 'Cannot verify the commentary or its supporting metrics.'));
   }
   return { text: reply.text.trim(), evidence: [...new Set(reply.evidence)] };
 }
@@ -70,12 +71,12 @@ async function localRequest(fetcher, route, options, lifetime) {
       signal: AbortSignal.any([lifetime, AbortSignal.timeout(18000)]),
     });
   } catch {
-    throw new Error('ローカル市場APIに接続できません。');
+    throw new Error(tr('ローカル市場APIに接続できません。', 'Cannot connect to the local market API.'));
   }
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
-    if (error.code === 'commentary_disabled') throw new Error('ローカルサーバーの短評機能は無効です。');
-    throw new Error('ローカル市場APIの応答は HTTP ' + response.status + ' でした。');
+    if (error.code === 'commentary_disabled') throw new Error(tr('ローカルサーバーの短評機能は無効です。', 'Commentary is disabled on the local server.'));
+    throw new Error(tr('ローカル市場APIの応答は HTTP ', 'Local market API returned HTTP ') + response.status + tr(' でした。', '.'));
   }
   return response.json();
 }
@@ -92,9 +93,9 @@ function snapshotLines(doc, response) {
     response.priceKind !== 'coin_aggregate' ||
     !Array.isArray(response.data)
   ) {
-    throw new Error('市場指標の応答を読み取れません。');
+    throw new Error(tr('市場指標の応答を読み取れません。', 'Cannot read the market metrics response.'));
   }
-  const labels = { spot_price: 'SOL の集計現物価格', coin_volume_24h: 'SOL の24時間出来高' };
+  const labels = { spot_price: tr('SOL の集計現物価格', 'Aggregate SOL spot price'), coin_volume_24h: tr('SOL の24時間出来高', 'SOL 24-hour volume') };
   const lines = [];
   for (const metric of response.data) {
     if (
@@ -106,17 +107,17 @@ function snapshotLines(doc, response) {
     )
       continue;
     lines.push(
-      element(doc, 'p', labels[metric.kind] + '　' + metric.value + ' USD　' + utc(metric.observedAt))
+      element(doc, 'p', labels[metric.kind] + tr('　', ' ') + metric.value + tr(' USD　', ' USD · ') + utc(metric.observedAt))
     );
   }
-  if (!lines.length) lines.push(element(doc, 'p', '現在の現物価格と出来高を照会できませんでした。'));
+  if (!lines.length) lines.push(element(doc, 'p', tr('現在の現物価格と出来高を照会できませんでした。', 'Could not retrieve the current spot price and volume.')));
   lines.push(
     element(
       doc,
       'small',
-      'CoinGecko · 銘柄全体 · 取得 ' +
+      tr('CoinGecko · 銘柄全体 · 取得 ', 'CoinGecko · All markets · Retrieved ') +
         utc(response.fetchedAt) +
-        (response.freshness === 'stale' ? ' · 期限切れの値' : '')
+        (response.freshness === 'stale' ? tr(' · 期限切れの値', ' · Stale data') : '')
     )
   );
   return lines;
@@ -124,7 +125,7 @@ function snapshotLines(doc, response) {
 
 function materialLines(doc, response, from, cutoff) {
   if (response?.market !== MARKET || response.knownThrough !== cutoff || !Array.isArray(response.data)) {
-    throw new Error('記事の応答を読み取れません。');
+    throw new Error(tr('記事の応答を読み取れません。', 'Cannot read the news response.'));
   }
   const lines = [];
   for (const item of response.data) {
@@ -150,7 +151,7 @@ function materialLines(doc, response, from, cutoff) {
     link.href = url.href;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
-    const row = element(doc, 'p', utc(item.publishedAt) + ' · ' + item.source + '　');
+    const row = element(doc, 'p', utc(item.publishedAt) + ' · ' + item.source + tr('　', ' '));
     row.append(link);
     lines.push(row);
   }
@@ -160,18 +161,18 @@ function materialLines(doc, response, from, cutoff) {
         doc,
         'p',
         response.coverage === 'complete' && response.freshness === 'fresh'
-          ? '選択足の時間内に公表された材料を特定できませんでした。'
-          : 'この時間帯の材料を照会できませんでした。'
+          ? tr('選択足の時間内に公表された材料を特定できませんでした。', 'No relevant publications found during this candle.')
+          : tr('この時間帯の材料を照会できませんでした。', 'Could not retrieve news for this interval.')
       )
     );
   lines.push(
     element(
       doc,
       'small',
-      'CoinGecko · 公開時刻の上限 ' +
+      tr('CoinGecko · 公開時刻の上限 ', 'CoinGecko · Published through ') +
         utc(cutoff) +
-        (response.coverage !== 'complete' ? ' · 収録範囲に欠損あり' : '') +
-        (response.freshness === 'stale' ? ' · 期限切れの値' : '')
+        (response.coverage !== 'complete' ? tr(' · 収録範囲に欠損あり', ' · Incomplete coverage') : '') +
+        (response.freshness === 'stale' ? tr(' · 期限切れの値', ' · Stale data') : '')
     )
   );
   return lines;
@@ -202,7 +203,7 @@ export function renderMarketDetails(
   const base = 'markets/' + MARKET + '/';
   const create = (tag, text) => element(doc, tag, text);
   const section = create('details');
-  section.append(create('summary', '現物市場・公開記事・短評'));
+  section.append(create('summary', tr('現物市場・公開記事・短評', 'Spot market, news and commentary')));
   container.append(section);
 
   function action(label, request) {
@@ -214,7 +215,7 @@ export function renderMarketDetails(
     button.onclick = async () => {
       if (controller.signal.aborted || button.disabled) return;
       button.disabled = true;
-      output.replaceChildren(create('p', '取得中…'));
+      output.replaceChildren(create('p', tr('取得中…', 'Loading…')));
       try {
         const nodes = await request();
         if (!controller.signal.aborted) output.replaceChildren(...nodes);
@@ -225,10 +226,10 @@ export function renderMarketDetails(
       }
     };
   }
-  action('現在の現物市場を照会', async () =>
+  action(tr('現在の現物市場を照会', 'Get current spot data'), async () =>
     snapshotLines(doc, await localRequest(fetcher, base + 'snapshot?quote=USD', {}, controller.signal))
   );
-  action('選択した' + minutes + '分間の公開記事を照会', async () => {
+  action(tr('選択した', 'Find news for the selected ') + minutes + tr('分間の公開記事を照会', '-minute candle'), async () => {
     const query = new URLSearchParams({ from: intervalStart, to: cutoff + 1, knownThrough: cutoff });
     return materialLines(
       doc,
@@ -250,16 +251,16 @@ export function renderMarketDetails(
   const label = create('label');
   const check = create('input');
   check.type = 'checkbox';
-  label.append(check, create('span', '選択足のAI短評を有効にする'));
+  label.append(check, create('span', tr('選択足のAI短評を有効にする', 'Enable AI commentary on this candle')));
   const preview = create('div');
   preview.hidden = true;
-  const send = create('button', 'この内容で短評を取得');
+  const send = create('button', tr('この内容で短評を取得', 'Request commentary'));
   send.type = 'button';
   const result = create('div');
   result.setAttribute('aria-live', 'polite');
-  preview.append(create('p', '選択した' + minutes + '分足の短評。ローカルサーバーから OpenAI に送る値　' + MARKET + ' · ' + utc(cutoff)));
+  preview.append(create('p', tr('選択した', 'Selected ') + minutes + tr('分足の短評。ローカルサーバーから OpenAI に送る値　', '-minute candle. The local server will send these values to OpenAI: ') + MARKET + ' · ' + utc(cutoff)));
   for (const [key, value] of Object.entries(input.metrics))
-    preview.append(create('small', names[key] + '　' + value));
+    preview.append(create('small', names[key] + tr('　', ' ') + value));
   preview.append(send, result);
   section.append(label, preview);
   let pending;
@@ -274,14 +275,14 @@ export function renderMarketDetails(
     pending = new AbortController();
     const signal = AbortSignal.any([pending.signal, controller.signal]);
     send.disabled = true;
-    result.replaceChildren(create('p', '短評を取得中…'));
+    result.replaceChildren(create('p', tr('短評を取得中…', 'Requesting commentary…')));
     try {
       const reply = await localRequest(
         fetcher,
         'commentaries',
         {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers: { 'content-type': 'application/json', 'accept-language': tr('ja', 'en') },
           body: JSON.stringify(input),
         },
         signal
@@ -290,10 +291,10 @@ export function renderMarketDetails(
       const checked = validatedReply(reply, input);
       result.replaceChildren(
         create('p', checked.text),
-        create('small', '根拠　' + checked.evidence.map((k) => names[k] + ' ' + input.metrics[k]).join(' · '))
+        create('small', tr('根拠　', 'Based on ') + checked.evidence.map((k) => names[k] + ' ' + input.metrics[k]).join(' · '))
       );
     } catch (err) {
-      if (!signal.aborted) result.replaceChildren(create('p', '短評を取得できませんでした。' + err.message));
+      if (!signal.aborted) result.replaceChildren(create('p', tr('短評を取得できませんでした。', 'Could not retrieve commentary. ') + err.message));
     } finally {
       if (!signal.aborted) send.disabled = false;
     }

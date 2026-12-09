@@ -1,3 +1,4 @@
+import { tr } from './i18n.js';
 import { evaluateRules, evaluateOrder } from './order-control.js';
 
 function node(type, value) {
@@ -31,35 +32,35 @@ export function renderControlLab(container, mode) {
   details.className = 'panel';
   const description = node(
     'p',
-    '架空口座の損失直後の注文を再生します。待機条件に達したとき、操作・方向・数量によって通過または休止になる理由を確認できます。'
+    tr('架空口座の損失直後の注文を再生します。待機条件に達したとき、操作・方向・数量によって通過または休止になる理由を確認できます。', 'Replay an order after a simulated loss. See how the action, direction and size affect whether the order goes through during a cooldown.')
   );
-  details.append(node('summary', '休止ルールをリプレイで試す'), description);
+  details.append(node('summary', tr('休止ルールをリプレイで試す', 'Test order safeguards in replay')), description);
   const grid = node('div');
   grid.className = 'lab-grid';
-  const position = field(grid, '現在の建玉（SOL、ショートは負）', null, '2');
+  const position = field(grid, tr('現在の建玉（SOL、ショートは負）', 'Current position in SOL (negative for short)'), null, '2');
   const operation = field(
     grid,
-    '操作',
+    tr('操作', 'Action'),
     [
-      ['order', '通常注文'],
-      ['reduceOnly', '決済専用'],
-      ['cancel', '単純取消'],
+      ['order', tr('通常注文', 'Regular order')],
+      ['reduceOnly', tr('決済専用', 'Reduce only')],
+      ['cancel', tr('単純取消', 'Cancel order')],
     ],
     'order'
   );
   const side = field(
     grid,
-    '方向',
+    tr('方向', 'Direction'),
     [
-      ['buy', '買い'],
-      ['sell', '売り'],
+      ['buy', tr('買い', 'Buy')],
+      ['sell', tr('売り', 'Sell')],
     ],
     'sell'
   );
-  const quantity = field(grid, '注文数量（SOL）', null, '3');
-  const dailyLimit = field(grid, '日次損失上限（USD）', null, '100');
-  const lossThreshold = field(grid, '待機を発動する損失（USD）', null, '50');
-  const elapsed = field(grid, '最終決済からの経過（分）', null, '10');
+  const quantity = field(grid, tr('注文数量（SOL）', 'Order size (SOL)'), null, '3');
+  const dailyLimit = field(grid, tr('日次損失上限（USD）', 'Daily loss limit (USD)'), null, '100');
+  const lossThreshold = field(grid, tr('待機を発動する損失（USD）', 'Loss that starts a cooldown (USD)'), null, '50');
+  const elapsed = field(grid, tr('最終決済からの経過（分）', 'Minutes since last close'), null, '10');
   elapsed.min = '0';
   elapsed.max = '10080';
   const result = node('p');
@@ -72,7 +73,7 @@ export function renderControlLab(container, mode) {
       dailyLimit.valueAsNumber <= 0 ||
       lossThreshold.valueAsNumber <= 0
     ) {
-      result.textContent = '有効な数量・損失額・経過時間を指定してください。';
+      result.textContent = tr('有効な数量・損失額・経過時間を指定してください。', 'Enter a valid size, loss and elapsed time.');
       return;
     }
     const now = start + elapsed.valueAsNumber * 60000;
@@ -99,27 +100,27 @@ export function renderControlLab(container, mode) {
       rules,
     });
     const type = {
-      open: '新規',
-      increase: '増玉',
-      reduce: '縮小',
-      close: '全決済',
-      reverse: '反転',
-      cancel: '取消',
-      reduceOnly: '決済専用',
-      unknown: '判定不能',
+      open: tr('新規', 'Open'),
+      increase: tr('増玉', 'Add'),
+      reduce: tr('縮小', 'Reduce'),
+      close: tr('全決済', 'Close'),
+      reverse: tr('反転', 'Reverse'),
+      cancel: tr('取消', 'Cancel'),
+      reduceOnly: tr('決済専用', 'Reduce only'),
+      unknown: tr('判定不能', 'Unknown'),
     };
     result.textContent =
-      { pass: '通過', pause: '休止', unknown: '判定不能で通過' }[res.decision] +
+      { pass: tr('通過', 'Allowed'), pause: tr('休止', 'Paused'), unknown: tr('判定不能で通過', 'Allowed (unable to verify)') }[res.decision] +
       ' · ' +
       (type[res.purpose] || res.purpose) +
-      '　' +
+      tr('　', ' ') +
       res.reason;
   }
   grid.addEventListener('input', update);
   details.append(
     node(
       'small',
-      '12月6日 23:50 UTCに −100 USD で全決済。待機時間30分。時刻・明細・経路が揃った相殺方式のデモです。'
+      tr('12月6日 23:50 UTCに −100 USD で全決済。待機時間30分。時刻・明細・経路が揃った相殺方式のデモです。', 'Closed for −100 USD at 23:50 UTC on Dec 6. Cooldown is 30 minutes. This demo uses a net position with verified timestamps, trades and order routing.')
     ),
     grid,
     result

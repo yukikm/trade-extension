@@ -1,3 +1,4 @@
+import { tr } from './i18n.js';
 import { numeric } from './decimal.js';
 
 const form = document.querySelector('form');
@@ -20,8 +21,8 @@ async function contact(type, token, baseline) {
 
 function expired() {
   input.disabled = submit.disabled = true;
-  context.textContent = 'この入力画面は無効です。';
-  error.textContent = '日付と取引タブを確認し、注文パネルから開き直してください。';
+  context.textContent = tr('この入力画面は無効です。', 'This editor has expired.');
+  error.textContent = tr('日付と取引タブを確認し、注文パネルから開き直してください。', 'Check the date and trading tab, then reopen the editor from the order panel.');
 }
 
 document.getElementById('cancel').onclick = () => window.close();
@@ -35,7 +36,7 @@ form.onsubmit = async event => {
   const value = Number(raw);
   if (!numeric(raw) || Math.abs(value) > 1e9) {
     input.setAttribute('aria-invalid', 'true');
-    error.textContent = '±10億 USD以内の金額を半角数字で入力してください。';
+    error.textContent = tr('±10億 USD以内の金額を半角数字で入力してください。', 'Enter a number between −1 billion and +1 billion USD.');
     input.focus();
     return;
   }
@@ -51,7 +52,7 @@ input.oninput = () => {
 const state = await contact('daily-read', route?.[2]);
 if (!state) expired();
 else {
-  context.textContent = state.venue + ' · SOL　' + state.date + '（' + state.timeZone + '）';
+  context.textContent = state.venue + tr(' · SOL　', ' · SOL · ') + state.date + tr('（', ' (') + state.timeZone + tr('）', ')');
   input.value = state.baseline ?? '';
   input.disabled = submit.disabled = false;
   input.focus();

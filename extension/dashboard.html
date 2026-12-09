@@ -8,7 +8,7 @@
     <link rel="stylesheet" href="chart.css" />
     <link rel="stylesheet" href="review.css" />
   </head>
-  <body>
+  <body hidden>
     <header class="mast">
       <div class="mast-inner">
         <a href="#analysis" class="brand"><span class="brandmark" aria-hidden="true">◩</span> Perp Atlas</a>
@@ -18,6 +18,7 @@
           ><button class="nav" data-page="plans">保存した計画</button>
         </nav>
         <span class="terminal"><i></i> 端末内に保存</span>
+        <button type="button" id="language"></button>
       </div>
     </header>
     <main>
@@ -77,7 +78,7 @@
           <div><span>利確価格での損益</span><strong id="top-profit">—</strong></div>
           <div><span>損切価格での損益</span><strong id="top-loss">—</strong></div>
           <div>
-            <span>市場再生の1回平均 <small>参考</small></span
+            <span><span id="replay-label">市場再生の1回平均</span> <small>参考</small></span
             ><strong id="top-mean">—</strong>
           </div>
         </div>
@@ -135,6 +136,7 @@
                 <h2>サイズ別の損益</h2>
                 <span class="pill">費用控除後 · USD</span>
               </div>
+              <p id="sample" role="status"></p>
               <div id="estimate"></div>
               <div class="amount-scroll">
                 <table class="numbers">
@@ -189,6 +191,13 @@
                   max="1000000000"
                   value="500"
               /></label>
+              <label>過去の局面の入口条件
+                <select id="signalMode" aria-describedby="signal-note">
+                  <option value="threshold">直近15分の現物変動幅</option>
+                  <option value="similar">選択足に似た局面</option>
+                </select>
+              </label>
+              <small id="signal-note">UTC毎時20分に、売買方向への変動幅を判定します。</small>
               <div class="two">
                 <label
                   >保有時間<select id="holdMinutes">
@@ -198,7 +207,7 @@
                     <option value="60">60 分</option>
                   </select></label
                 >
-                <label
+                <label id="threshold-field"
                   >現物変動幅 <span>%</span
                   ><input id="thresholdPct" required type="number" step="any" min="0" max="100" value="0.5"
                 /></label>
@@ -296,7 +305,7 @@
                 <small id="dailyHelp">他の建玉を固定し、自己申告額に過去の下位10%の平均を加えます。足や日付の基準を変えると入力を消去します。</small>
               </details>
               <div id="presets"></div>
-              <button id="save" class="primary" type="submit">＋ 計画を保存</button>
+              <button id="save" class="primary" type="submit" disabled>＋ 計画を保存</button>
               <p id="save-msg" role="status"></p>
             </form>
           </aside>
@@ -317,6 +326,6 @@
       </section>
       <footer><span>Perp Atlas</span><span id="sources"></span></footer>
     </main>
-    <script type="module" src="dashboard.js"></script>
+    <script type="module" src="page-language.js"></script>
   </body>
 </html>

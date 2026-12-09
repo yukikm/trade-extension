@@ -1,0 +1,143 @@
+// Real MV3 routing and storage, fresh browser profile, no live exchange traffic.
+const assert = require('node:assert/strict');
+const { launchInstalled, openDailyEditor, panelDriver, pauseUntil, workerInfo } = require('./extension-browser.cjs');
+
+const venue = 'https://app.bulk.trade/trade/SOL-USD';
+const fixture = `<!doctype html><html lang="ja"><meta charset="utf-8">
+  <body style="margin-left:50vw"><form>
+    <fieldset><legend>売買方向</legend>
+      <label><input type="radio" name="side" checked>買い / ロング</label>
+      <label><input type="radio" name="side" id="short">売り / ショート</label>
+    </fieldset>
+    <label>数量 <input id="quantity" type="number" value="1"><span>SOL</span></label>
+    <label><input type="checkbox" id="reduce">削減のみ</label>
+  </form></body></html>`;
+
+async function checkEnglish(panel) {
+  const display = await panel.read(root => ({
+    text: root.textContent,
+    labels: Array.from(root.querySelectorAll('[aria-label]'), node => node.getAttribute('aria-label')),
+    lang: root.host.lang,
+  }));
+  assert.equal(display.lang, 'en');
+  assert.ok(display.labels.includes('Pre-trade analysis'));
+  assert.ok(display.labels.includes('Close analysis panel'));
+  assert.doesNotMatch([display.text, ...display.labels].join(' '), /[ぁ-んァ-ヶ一-龥]/);
+  for (const label of ['Backtest this size', 'Daily P&L after downside',
+    'Order safeguards', 'Save plan', 'Trade review', 'Saved plans']) assert.ok(display.text.includes(label), label);
+}
+
+async function editorCheck(page, panel) {
+  const editor = await openDailyEditor(page, panel);
+  assert.equal(await editor.locator('html').getAttribute('lang'), 'en');
+  const amount = editor.getByLabel('Realized P&L (USD)');
+  await amount.fill('1000000001');
+  await editor.getByRole('button', { name: 'Apply to estimate' }).click();
+  await editor.getByRole('alert').filter({ hasText: 'billion' }).waitFor();
+  assert.doesNotMatch(await editor.locator('body').innerText(), /[ぁ-んァ-ヶ一-龥]/);
+  await amount.fill('-127.45');
+  await Promise.all([editor.waitForEvent('close'), editor.keyboard.press('Enter')]);
+  await page.bringToFront();
+  await pauseUntil(() => panel.read(root =>
+    root.querySelector('#daily-status .private-amount')?.getAttribute('aria-label') === '-$127.45'));
+  assert.equal(await page.evaluate(() => window.find('127.45', false, false, true)), false);
+}
+
+(async () => {
+  const context = await launchInstalled('en-US', ['--host-resolver-rules=MAP * ~NOTFOUND']);
+  try {
+    context.setDefaultTimeout(8000);
+    const errors = [];
+    context.on('weberror', event => errors.push(event.error().message));
+    await context.route(/^https?:/, route => {
+      const request = route.request(), url = new URL(request.url());
+      if (request.url() === venue) return route.fulfill({ contentType: 'text/html; charset=utf-8', body: fixture });
+      if (request.method() !== 'GET' || !['mainnet-api1.bulk.trade', 'api.geckoterminal.com'].includes(url.hostname))
+        errors.push(request.method() + ' ' + url.hostname);
+      return route.fulfill({ status: 503, body: 'Offline fixture' });
+    });
+    const { worker } = await workerInfo(context);
+    const info = await worker.evaluate(async () => ({
+      locale: chrome.i18n.getUILanguage(), saved: await chrome.storage.local.get('perp-atlas/language'),
+      title: await chrome.action.getTitle({}), description: chrome.runtime.getManifest().description,
+    }));
+    assert.match(info.locale, /^en\b/);
+    assert.deepEqual(info.saved, {});
+    assert.match(info.title, /Open Perp Atlas/);
+    assert.match(info.description, /Estimate P&L/);
+
+    const page = await context.newPage();
+    await page.goto(venue);
+    await page.locator('aside[aria-label="Perp Atlas"]').waitFor();
+    const panel = await panelDriver(page);
+    await pauseUntil(() => panel.read(root => root.getElementById('market-info').textContent.includes('Use a limit price')));
+    await checkEnglish(panel);
+    await panel.setUnit('SOL');
+    await panel.click('Select order size field');
+    const size = page.locator('#quantity');
+    await size.click();
+    await panel.select('source', 'manual');
+    await panel.read(root => {
+      const price = root.getElementById('manual');
+      price.value = '120';
+      price.dispatchEvent(new Event('input'));
+    });
+    await pauseUntil(async () => {
+      const state = await panel.observation();
+      return state.ready && state.notional === 120 && state.side === 'long';
+    });
+    assert.ok(await panel.read(root =>
+      getComputedStyle(root.getElementById('n1')).color === getComputedStyle(root.querySelector('.card')).color),
+    'neutral amounts should inherit the panel foreground');
+    await size.fill('2');
+    await page.locator('#short').check();
+    await pauseUntil(async () => {
+      const state = await panel.observation();
+      return state.ready && state.notional === 240 && state.compareNotional === 120 && state.side === 'short';
+    });
+    await page.locator('#reduce').check();
+    await pauseUntil(() => panel.read(root => root.getElementById('save').disabled &&
+      root.getElementById('status').textContent.includes('reduce-only')));
+    await page.locator('#reduce').uncheck();
+    await pauseUntil(async () => (await panel.observation()).ready);
+    await panel.read(root => {
+      const summary = [...root.querySelectorAll('summary')].find(node => node.textContent === 'Order safeguards');
+      summary.parentElement.open = true;
+    });
+    await panel.click('Enable in this tab');
+    await pauseUntil(() => panel.read(root => root.textContent.includes('Check the public address')));
+    await editorCheck(page, panel);
+    await panel.click('Save plan');
+    await pauseUntil(() => panel.read(root => root.getElementById('status').textContent.includes('Plan saved on this device')));
+    await checkEnglish(panel);
+    const [plans] = await Promise.all([context.waitForEvent('page'), panel.click('Saved plans ↗')]);
+    await plans.locator('.plan-item').filter({ hasText: '127.45' }).waitFor();
+    const [saved] = await plans.evaluate(async () => (await import('./storage.js')).allPlans());
+    assert.deepEqual([saved.side, saved.inputValue, saved.notional, saved.quote.priceKind, saved.dailyProjection.baseline],
+      ['short', 2, 240, 'manual', -127.45]);
+
+    // The preference wins over the browser language on a fresh tab. The
+    // existing English panel keeps its inputs, and the venue stays Japanese.
+    await worker.evaluate(() => chrome.storage.local.set({ 'perp-atlas/language': 'ja' }));
+    const other = await context.newPage();
+    await other.goto(venue);
+    await other.locator('aside[aria-label="Perp Atlas"][lang="ja"]').waitFor();
+    const jp = await panelDriver(other);
+    assert.equal(await jp.read(root => root.getElementById('pick-size').textContent), '注文数量欄を選択');
+    assert.equal(await jp.read(root => root.querySelector('.card').getAttribute('aria-label')), '注文前分析');
+    // The worker briefly caches failed reads. Its previous English failure
+    // must not be combined with the Japanese recovery instructions here.
+    const failure = await pauseUntil(() => jp.read(root => {
+      const text = root.getElementById('market-info').textContent;
+      return text.includes('503') && text;
+    }), 8000, 'Japanese market failure after switching language');
+    assert.match(failure, /市場APIが HTTP 503.*指値欄または想定入口価格/);
+    assert.equal(await page.locator('html').getAttribute('lang'), 'ja');
+    assert.equal(await size.inputValue(), '2');
+    assert.equal(await panel.read(root => root.getElementById('save').textContent), 'Save plan');
+    assert.deepEqual(errors, []);
+    console.log('PASS English MV3 panel, Japanese venue controls, manual estimate, daily editor, saved plan and language override');
+  } finally {
+    await context.close();
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });

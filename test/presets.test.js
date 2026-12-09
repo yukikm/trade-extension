@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { presetDraft, savePreset } from '../extension/presets.js';
+import { presetDraft, savePreset, livePresetProvenance } from '../extension/presets.js';
 const draft = {
   side: 'short',
   notional: 1000,
@@ -32,4 +32,21 @@ test('無効な入力を保存トランザクション前に拒否する', async
   assert.throws(() => presetDraft({ ...draft, feeBps: NaN }));
   await assert.rejects(savePreset({ venue: 'unknown', mode: 'demo', name: 'a', draft }));
   await assert.rejects(savePreset({ venue: 'bulk', mode: 'demo', name: '   ', draft }));
+});
+
+test('類似局面は入口条件だけを保存し、従来の変動幅ルールと区別する', () => {
+  const similar = { ...draft, signalMode: 'similar' };
+  assert.deepEqual(presetDraft({ ...similar, thresholdPct: NaN, reference: { move: -1 } }),
+    { ...similar, exitMode: 'time' });
+  assert.deepEqual(presetDraft({ ...draft, signalMode: 'threshold' }), presetDraft(draft));
+  assert.throws(() => presetDraft({ ...draft, signalMode: 'unknown' }));
+  const id = JSON.stringify(['bulk', 'live', 'test', 1]);
+  const provenance = (saved, current) => livePresetProvenance(
+    { venue: 'bulk', mode: 'live', name: 'test', version: 1, id, draft: saved },
+    'bulk', id, { ...current, exitMode: 'time' }
+  );
+  assert.equal(provenance(similar, draft), null);
+  assert.equal(provenance(draft, similar), null);
+  assert.equal(provenance(similar, similar).conditions.signalMode, 'similar');
+  assert.equal(provenance(draft, { ...draft, signalMode: 'threshold' }).id, id);
 });

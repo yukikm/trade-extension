@@ -230,6 +230,30 @@ async function live(page, dashboard) {
   await page.locator('#similar-backfill').click();
   await preview(page, { count: 1, mean: 300 });
   await journal(page, { count: 1, mean: 300, cost: 1, tailMean: 300, side: 'long', range: '100' });
+  // The trade has settled, but none of its hypothetical exits has closed
+  // yet at the chosen candle. The tab already has all of those future bars.
+  const comparison = page.locator('#review-body .exit-comparison');
+  const streaks = page.locator('#review-body .review-streaks');
+  await streaks.locator(':scope > summary').press('Enter');
+  const held = streaks.locator('[data-streak-stats] tbody tr').last();
+  await held.waitFor();
+  assert.deepEqual((await held.locator('td').allTextContents()).slice(0, 3), ['判定保留', '1', '+$300.00']);
+  await comparison.locator(':scope > summary').press('Enter');
+  await comparison.getByText(/共通 0件 ／ 対象 1件/).waitFor();
+  assert.match(await comparison.innerText(), /評価時点で未確定/);
+  assert.equal(await comparison.locator('[data-exit-stats]').count(), 0);
+  assert.equal(await comparison.getByRole('button', { name: /不足する先物足/ }).count(), 0);
+  await comparison.locator('.exit-breakdown summary').press('Enter');
+  await comparison.locator('table button').press('Enter');
+  await page.locator('.review-detail').getByText(/評価時点で未確定/).waitFor();
+  await page.getByLabel('選択足との比較').selectOption('off');
+  await comparison.getByText(/共通 3件 ／ 対象 4件/).waitFor();
+  assert.match(await streaks.innerText(), /判定 2件 ／ 対象 4件/);
+  await page.getByLabel('選択足との比較').selectOption('on');
+  await comparison.getByText(/共通 0件 ／ 対象 1件/).waitFor();
+  assert.match(await streaks.innerText(), /判定 0件 ／ 対象 1件/);
+  assert.doesNotMatch(await streaks.innerText(), /\$400\.00/);
+  assert.equal(await comparison.locator('[data-exit-stats]').count(), 0);
   await other.close();
 }
 

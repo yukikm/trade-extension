@@ -1,3 +1,4 @@
+import { tr } from './i18n.js';
 import { BPS, decimal, displayValue, numeric, positive, textAmount, UNIT } from './decimal.js';
 import { entryNotional, scenarioSettlement } from './analysis.js';
 
@@ -116,14 +117,14 @@ export function compareExecution(position, plan, fills) {
     fees: textAmount(fees),
     scenarios: [],
   };
-  if (reverse) report.reason = '反転注文は決済分と新規分の予定数量を分離できません。';
-  else if (plan.status === 'no-estimate') report.reason = '操作時点の試算がありません。';
-  else if (position.closedAt == null) report.reason = '保有中のため、決済後に純損益を比較できます。';
+  if (reverse) report.reason = tr('反転注文は決済分と新規分の予定数量を分離できません。', 'The planned size of a reversal cannot be split between the closing and opening trades.');
+  else if (plan.status === 'no-estimate') report.reason = tr('操作時点の試算がありません。', 'No estimate was available when the order button was pressed.');
+  else if (position.closedAt == null) report.reason = tr('保有中のため、決済後に純損益を比較できます。', 'This position is open. Net P&L can be compared after it closes.');
   else if (position.events.some((e) =>
     e.planId !== plan.id && (e.planId != null || ['新規', '増玉'].includes(e.action))))
-    report.reason = '別の計画IDまたは未照合の入口を含むため、建玉全体の費用・損益をこの計画に配分できません。';
+    report.reason = tr('別の計画IDまたは未照合の入口を含むため、建玉全体の費用・損益をこの計画に配分できません。', 'This position includes another plan ID or an unmatched entry. Its full costs and P&L cannot be attributed to this plan.');
   else if (!numeric(position.netExact) || !numeric(position.costExact))
-    report.reason = '確定した費用・純損益がありません。';
+    report.reason = tr('確定した費用・純損益がありません。', 'Final costs or net P&L are unavailable.');
   else {
     const costs = plannedCosts(plan);
     const exitValue = closingValue(position, plan, quantity);
@@ -138,7 +139,7 @@ export function compareExecution(position, plan, fills) {
       row.attribution = attribution(plan, row, quantity, target, value, exitValue);
       report.scenarios.push(row);
     }
-    if (!report.scenarios.length) report.reason = '保存時の出口試算がありません。';
+    if (!report.scenarios.length) report.reason = tr('保存時の出口試算がありません。', 'No exit estimate was saved.');
   }
   return report;
 }

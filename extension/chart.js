@@ -1,3 +1,4 @@
+import { tr } from './i18n.js';
 import { priceIndex } from './analysis.js';
 
 const STEP = 5 * 60_000;
@@ -106,17 +107,17 @@ function makeChart(container) {
   const root = html('div', 'mc-chart');
   const toolbar = html('div', 'mc-tools');
   const legend = html('div', 'mc-legend');
-  legend.append(html('span', 'mc-perp-legend', '先物'), html('span', 'mc-spot-legend', '現物終値'));
+  legend.append(html('span', 'mc-perp-legend', tr('先物', 'Perp')), html('span', 'mc-spot-legend', tr('現物終値', 'Spot close')));
   const intervals = html('div', 'mc-intervals');
   intervals.setAttribute('role', 'group');
-  intervals.setAttribute('aria-label', 'チャートの表示期間');
+  intervals.setAttribute('aria-label', tr('チャートの表示期間', 'Chart range'));
   toolbar.append(legend, intervals);
 
   const surface = svg('svg', {
     class: 'mc-surface',
     role: 'slider',
     tabindex: '0',
-    'aria-label': '先物5分足を選択。左右キーで1本移動、HomeとEndで先頭または最新の足に移動',
+    'aria-label': tr('先物5分足を選択。左右キーで1本移動、HomeとEndで先頭または最新の足に移動', 'Select a 5-minute perp candle. Use arrow keys to move one candle, Home for the first and End for the latest.'),
     'aria-orientation': 'horizontal',
     'aria-valuemin': '1',
   });
@@ -124,7 +125,7 @@ function makeChart(container) {
   const range = html('span', 'mc-date');
   const nav = html('div', 'mc-nav');
   footer.append(range, nav);
-  const empty = html('p', 'mc-empty', 'この期間の先物ローソク足を取得できませんでした。');
+  const empty = html('p', 'mc-empty', tr('この期間の先物ローソク足を取得できませんでした。', 'No perp candles available for this period.'));
   root.append(toolbar, surface, footer, empty);
   container.replaceChildren(root);
 
@@ -143,7 +144,7 @@ function makeChart(container) {
     intervalButtons: [],
   };
   for (const hours of [1, 3, 6]) {
-    const control = button('mc-interval', hours + 'H', hours + '時間を表示', () => {
+    const control = button('mc-interval', hours + 'H', hours + tr('時間を表示', ' hours'), () => {
       chart.slots = hours * 12;
       chart.start = null;
       ensureVisible(chart);
@@ -152,8 +153,8 @@ function makeChart(container) {
     intervals.append(control);
     chart.intervalButtons.push(control);
   }
-  chart.prev = button('mc-arrow', '‹', '前の期間へ', () => page(chart, -1));
-  chart.next = button('mc-arrow', '›', '次の期間へ', () => page(chart, 1));
+  chart.prev = button('mc-arrow', '‹', tr('前の期間へ', 'Previous period'), () => page(chart, -1));
+  chart.next = button('mc-arrow', '›', tr('次の期間へ', 'Next period'), () => page(chart, 1));
   nav.append(chart.prev, chart.next);
   surface.addEventListener('keydown', (event) => {
     if (event.ctrlKey || event.metaKey || event.altKey || !chart.perp.length) return;
@@ -233,13 +234,13 @@ function draw(chart) {
     chartDate(selected.time) +
       ' ' +
       clock.format(selected.time) +
-      ' UTC 始値 ' +
+      tr(' UTC 始値 ', ' UTC · Open ') +
       price.format(selected.open) +
-      ' 高値 ' +
+      tr(' 高値 ', ' High ') +
       price.format(selected.high) +
-      ' 安値 ' +
+      tr(' 安値 ', ' Low ') +
       price.format(selected.low) +
-      ' 終値 ' +
+      tr(' 終値 ', ' Close ') +
       price.format(selected.close) +
       ' USD'
   );
@@ -312,7 +313,7 @@ function draw(chart) {
       price.format(selected.close)
     )
   );
-  label(left + 1, volumeTop - 4, '先物出来高');
+  label(left + 1, volumeTop - 4, tr('先物出来高', 'Perp volume'));
   const divisions = width >= 550 ? 5 : width >= 375 ? 4 : 2;
   for (let i = 0; i <= divisions; i++) {
     const time = start + Math.round((i * (slots - 1)) / divisions) * STEP;

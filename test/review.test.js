@@ -6,7 +6,9 @@ import {
   closedBy,
   parseHistory,
   reconstructPositions,
+  previousSettlements,
   previousOutcomes,
+  withinSettlementWait,
   spotContext,
   summarizePositions,
   demoHistory,
@@ -233,6 +235,72 @@ test('prior win/loss excludes overlapping positions, other accounts and ambiguou
     [...records.map((e) => outcomes.get(e.id))],
     ['unknown', 'unknown', 'unknown', 'loss', 'unknown', 'unknown', 'win']
   );
+});
+
+test('prior settlements follow account-wide close order across overlapping markets', () => {
+  const a = { venue: 'bulk', account: 'alice', symbol: 'SOL', id: 'a', openedAt: 1, closedAt: 8 };
+  const b = { ...a, symbol: 'BTC', id: 'b', openedAt: 2, closedAt: 6 };
+  const c = { ...a, symbol: 'ETH', id: 'c', openedAt: 3, closedAt: 12 };
+  const entry = { ...a, id: 'new', openedAt: 10, closedAt: 15 };
+  const outside = { ...a, closedAt: 9 };
+  const records = [
+    entry, c, b, a, { ...a, id: 'open', closedAt: null },
+    { ...outside, id: 'wallet', account: 'bob' },
+    { ...outside, id: 'sub', subaccount: 'other' },
+    { ...outside, id: 'exchange', venue: 'pacifica' },
+  ];
+  const windows = previousSettlements(records, 2);
+  assert.deepEqual(windows.get(entry.id), { prior: [a, b], reason: null });
+  assert.deepEqual(windows.get(a.id), { prior: [], reason: 'short' });
+  assert.deepEqual(previousSettlements(records, 3).get(entry.id), { prior: [a, b], reason: 'short' });
+  assert.equal(records[0], entry);
+  for (const depth of [0, -1, 1.5, Infinity]) assert.throws(() => previousSettlements(records, depth), RangeError);
+});
+
+test('a tie across the depth boundary stops history without hiding more recent unique closes', () => {
+  const a = { venue: 'bulk', account: 'alice', id: 'a', openedAt: 1, closedAt: 3 };
+  const b = { ...a, id: 'b' };
+  const c = { ...a, id: 'c', openedAt: 4, closedAt: 5 };
+  const d = { ...a, id: 'd', openedAt: 6, closedAt: 7 };
+  const e = { ...a, id: 'e', openedAt: 8, closedAt: 9 };
+  const windows = previousSettlements([e, a, c, d, b], 2);
+  assert.deepEqual(windows.get(c.id), { prior: [], reason: 'tie' });
+  assert.deepEqual(windows.get(d.id), { prior: [c], reason: 'tie' });
+  assert.deepEqual(windows.get(e.id), { prior: [d, c], reason: null });
+});
+
+test('submillisecond entry and close order excludes later settlements in the same millisecond', () => {
+  const eth = { symbol: 'ETH' };
+  const { closed } = build([
+    fill(1, 'buy', 1, 10, { time: base - 1 }),
+    fill(2, 'buy', 1, 10, { ...eth, time: base - 2 }),
+    fill(3, 'sell', 1, 11, { time: '2026-12-01T00:00:00.000010Z' }),
+    fill(4, 'sell', 1, 9, { ...eth, time: '2026-12-01T00:00:00.000010001Z' }),
+    fill(5, 'buy', 1, 10, { time: '2026-12-01T00:00:00.0000100001Z' }),
+    fill(6, 'sell', 1, 12),
+    fill(7, 'buy', 1, 10, { ...eth, time: '2026-12-01T00:00:00.000010002Z' }),
+    fill(8, 'sell', 1, 12, eth),
+  ]);
+  const [later, earlier, loss, win] = closed;
+  const windows = previousSettlements(closed, 2);
+  assert.deepEqual(windows.get(earlier.id), { prior: [win], reason: 'short' });
+  assert.deepEqual(windows.get(later.id), { prior: [loss, win], reason: null });
+  const outcomes = previousOutcomes(closed);
+  assert.equal(outcomes.get(earlier.id), 'win');
+  assert.equal(outcomes.get(later.id), 'loss');
+});
+
+test('a reversal coincides with settlement, and the wait expires at its exact fractional boundary', () => {
+  const { closed, open } = build([
+    fill(1, 'buy', 1, 10, { time: base - 1 }),
+    fill(2, 'sell', 2, 9, { time: base, subMs: '000001' }),
+  ]);
+  const [previous] = closed;
+  assert.deepEqual(previousSettlements([...closed, ...open], 2).get(open[0].id), { prior: [], reason: 'tie' });
+  const current = subMs => ({ openedAt: base + 60_000, events: [{ subMs }] });
+  assert.equal(withinSettlementWait(current(''), previous, 1), true);
+  assert.equal(withinSettlementWait(current('000001'), previous, 1), false);
+  assert.equal(withinSettlementWait(current('00000101'), previous, 1), false);
 });
 
 test('bundled pre-entry plan explicitly matches just two entries; scenarios reproduce', () => {

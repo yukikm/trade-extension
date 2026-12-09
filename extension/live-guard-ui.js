@@ -2,6 +2,7 @@
 // native account and order. Page changes, incomplete evidence and expired
 // observations let the venue handle the operation normally.
 (() => {
+  const tr = globalThis.PerpAtlasI18n?.tr ?? ((ja) => ja);
   const { validPublicKey } = globalThis.PerpAtlasOrderDecision;
   const panelSelector = '[role="tabpanel"][id$="-content-orderEntry"]';
   const visible = (el) => el?.isConnected && !el.closest('[inert],[hidden],[aria-hidden="true"]') &&
@@ -123,13 +124,13 @@
     }), side:data.side };
   }
 
-  function mount({ container, venue, active, getOrder, onEntry }) {
+  function mount({ container, venue, active, getOrder, onEntry, onPause }) {
     const make = (tag, text) => {
       const el = document.createElement(tag);
       if (text) el.textContent = text;
       return el;
     };
-    const details = make('details'), header = make('summary','休止ルール'), fields = make('div');
+    const details = make('details'), header = make('summary',tr('休止ルール', 'Order safeguards')), fields = make('div');
     fields.className = 'fields';
     function field(label, type, initial) {
       const wrapper = make('label', label), input = make('input');
@@ -141,19 +142,22 @@
       fields.append(wrapper);
       return input;
     }
-    const account = field('取引口座の公開アドレス','text','');
+    const account = field(tr('取引口座の公開アドレス', 'Public trading account address'),'text','');
     account.maxLength = 44;
-    const daily = field('日次損失上限（USD）','number','');
-    const loss = field('待機を始める決済損失（USD）','number','');
-    const minutes = field('待機時間（分）','number','30');
-    const zone = field('日付を区切るタイムゾーン','text',Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+    const daily = field(tr('日次損失上限（USD）', 'Daily loss limit (USD)'),'number','');
+    const loss = field(tr('待機を始める決済損失（USD）', 'Loss on close that triggers a pause (USD)'),'number','');
+    const minutes = field(tr('待機時間（分）', 'Pause duration (min)'),'number','30');
+    const zone = field(tr('日付を区切るタイムゾーン', 'Time zone for daily limits'),'text',Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
     const pda = venue === 'phoenix' ? field('Trader PDA index','number','0') : null;
     const sub = venue === 'phoenix' ? field('Subaccount index','number','0') : null;
-    const scenery = field('休止中に風景を表示','checkbox','');
-    const apply = make('button','このタブで有効にする'), disable = make('button','解除');
+    const scenery = field(tr('休止中に風景を表示', 'Show a landscape during a pause'),'checkbox','');
+    const apply = make('button',tr('このタブで有効にする', 'Enable in this tab')), disable = make('button',tr('解除', 'Disable'));
     apply.type = disable.type = 'button';
     disable.hidden = true;
-    const consentText = '有効にすると取引所の公開APIにアドレスを送信します。新規建玉を含む注文ボタンを認識すると、口座・操作時刻・数量と、その時点で照合できた試算をこの端末に保存します。';
+    const consentText = tr(
+      '有効にすると取引所の公開APIにアドレスを送信します。新規建玉を含む注文ボタンを認識すると、口座・操作時刻・数量と、その時点で照合できた試算をこの端末に保存します。',
+      'Enabling safeguards sends your address to the exchange’s public API. When we detect an order click that adds exposure, we save the account, time, size and any matching estimate on this device.'
+    );
     const status = make('p',consentText);
     status.className = 'note';
     const planStatus = make('p');
@@ -173,7 +177,7 @@
       for (let x = 0; x <= 270; x++) landscape.lineTo(x, base + amplitude * Math.sin(x / 28 + phase) + 2 * Math.cos(x / 9));
       landscape.lineTo(270,64); landscape.closePath(); landscape.fillStyle = shade; landscape.fill();
     }
-    scene.setAttribute('aria-label','夕陽と山並みの風景');
+    scene.setAttribute('aria-label',tr('夕陽と山並みの風景', 'Sunset over mountains'));
     scene.hidden = true;
     details.append(header,fields,apply,disable,status,scene,planStatus);
     container.append(details);
@@ -188,7 +192,7 @@
       disable.hidden = true;
       apply.hidden = false;
       scene.hidden = true;
-      header.textContent = '休止ルール';
+      header.textContent = tr('休止ルール', 'Order safeguards');
       status.textContent = consentText;
       lastReason = '';
     }
@@ -197,37 +201,39 @@
       const now = Date.now();
       if (!config.dailyLimit && !config.lossThreshold) {
         scene.hidden = true;
-        header.textContent = '休止ルール · 条件なし';
-        status.textContent = '保存した条件は両方とも無効です。注文操作は通過します。';
+        header.textContent = tr('休止ルール · 条件なし', 'Order safeguards · No rules');
+        status.textContent = tr('保存した条件は両方とも無効です。注文操作は通過します。', 'Both saved rules are off. Orders can proceed.');
         return;
       }
       if (!evidence || now >= evidence.validUntil) {
         scene.hidden = true;
-        header.textContent = '休止ルール · 根拠を確認中';
-        status.textContent = lastReason || '取引所の最新状態を確認中です。注文操作は通過します。';
+        header.textContent = tr('休止ルール · 根拠を確認中', 'Order safeguards · Checking data');
+        status.textContent = lastReason || tr('取引所の最新状態を確認中です。注文操作は通過します。', 'Checking the latest exchange data. Orders can proceed.');
         return;
       }
       const data = getOrder(), scope = data?.input && ticket(venue, data.input);
       const matched = scope && accountMatches(config, venue, evidence);
       const rules = evidence.rules.map((rule) => {
         if (rule.status === 'active' && rule.until > now) {
-          const until = new Intl.DateTimeFormat('ja-JP', {timeZone:config.timeZone, month:'numeric',
+          const until = new Intl.DateTimeFormat(tr('ja-JP', 'en-US'), {timeZone:config.timeZone, month:'numeric',
             day:'numeric', hour:'2-digit', minute:'2-digit', second:'2-digit'}).format(rule.until);
-          return rule.label + '：' + until + ' ' + config.timeZone + ' まで（残り' + Math.ceil((rule.until - now) / 60000) + '分）';
+          const remaining = Math.ceil((rule.until - now) / 60000);
+          return rule.label + tr('：' + until + ' ' + config.timeZone + ' まで（残り' + remaining + '分）',
+            ' · Until ' + until + ' ' + config.timeZone + ' (' + remaining + ' min left)');
         }
-        return rule.label + (rule.status === 'unknown' ? '：判定保留' : '：待機なし');
+        return rule.label + (rule.status === 'unknown' ? tr('：判定保留', ' · Unverified') : tr('：待機なし', ' · No pause'));
       });
       const waiting = evidence.rules.some((rule) => rule.status === 'active' && rule.until > now);
       scene.hidden = !scenery.checked || !waiting;
-      header.textContent = '休止ルール' + (waiting ? ' · 待機条件に到達' : ' · 有効') + (config.ruleVersion ? ' · v' + config.ruleVersion : '');
+      header.textContent = tr('休止ルール', 'Order safeguards') + (waiting ? tr(' · 待機条件に到達', ' · Pause triggered') : tr(' · 有効', ' · Enabled')) + (config.ruleVersion ? ' · v' + config.ruleVersion : '');
       let scopeNote = '';
-      if (!matched) scopeNote = '取引口座を照合できません。注文操作は通過します。';
+      if (!matched) scopeNote = tr('取引口座を照合できません。注文操作は通過します。', 'Could not verify the trading account. Orders can proceed.');
       else if (data?.status !== 'bound' || data.value == null ||
                (evidence.mode === 'net' && (evidence.position == null || data.unit !== 'SOL')))
-        scopeNote = '建玉またはSOLの注文数量を照合できません。注文操作は通過します。';
+        scopeNote = tr('建玉またはSOLの注文数量を照合できません。注文操作は通過します。', 'Could not verify the position or SOL order size. Orders can proceed.');
       const selected = config.account.slice(0, 5) + '…' + config.account.slice(-5) +
         (venue === 'phoenix' ? ' / PDA ' + config.pdaIndex + ' / sub ' + config.subaccount : '');
-      status.textContent = [lastReason, selected, ...rules, evidence.coverage, scopeNote].filter(Boolean).join(' ｜ ');
+      status.textContent = [lastReason, selected, ...rules, evidence.coverage, scopeNote].filter(Boolean).join(tr(' ｜ ', ' | '));
     }
     async function refresh() {
       if (!config || !(config.dailyLimit || config.lossThreshold) || busy || !active() || Date.now() < nextRead) return;
@@ -240,13 +246,13 @@
         if (settings && result?.settingsChanged) { settings.follow(result.record); return; }
         if (!result?.ok || result.account !== config.account || !Array.isArray(result.rules) ||
             (settings && result.ruleRevision !== config.ruleRevision))
-          throw Error(result?.error || '休止ルールの根拠を取得できません。');
+          throw Error(result?.error || tr('休止ルールの根拠を取得できません。', 'Could not load data for the safeguards.'));
         evidence = result;
         lastReason = '';
       } catch (error) {
         if (seq !== version) return;
         evidence = null;
-        lastReason = error.message + ' 注文操作は通過します。';
+        lastReason = error.message + tr(' 注文操作は通過します。', ' Orders can proceed.');
         nextRead = Date.now() + 30000;
       } finally {
         if (seq === version) { busy = false; paint(); }
@@ -255,17 +261,17 @@
     function getScope() {
       if (!validPublicKey(account.value.trim()) ||
           [pda,sub].some(input => input && (!Number.isInteger(input.valueAsNumber) || input.valueAsNumber < 0 || input.valueAsNumber > 255)))
-        throw Error('公開アドレスと0〜255のサブ口座番号を確認してください。');
+        throw Error(tr('公開アドレスと0〜255のサブ口座番号を確認してください。', 'Check the public address and any account indices (0–255).'));
       return {account:account.value.trim(), pdaIndex:pda?.valueAsNumber ?? 0, subaccount:sub?.valueAsNumber ?? 0};
     }
     function readForm(allowDisabled) {
       const selected = getScope();
-      if (!allowDisabled && !(daily.value || loss.value)) throw Error('使用する損失条件を入力してください。');
+      if (!allowDisabled && !(daily.value || loss.value)) throw Error(tr('使用する損失条件を入力してください。', 'Enter at least one loss threshold.'));
       if ([daily, loss].some(input => input.validity.badInput || (input.value && (!/^\d{1,32}(?:\.\d{1,18})?$/.test(input.value) || Number(input.value) <= 0))) ||
           (loss.value && (!Number.isInteger(minutes.valueAsNumber) || minutes.valueAsNumber < 1 || minutes.valueAsNumber > 1440)))
-        throw Error('正の損失額と1〜1440分の待機時間を指定してください。');
+        throw Error(tr('正の損失額と1〜1440分の待機時間を指定してください。', 'Enter a positive loss amount and a pause of 1–1,440 minutes.'));
       try { new Intl.DateTimeFormat('ja-JP', {timeZone:zone.value.trim()}); }
-      catch { throw Error('日付を区切るタイムゾーンを確認してください。'); }
+      catch { throw Error(tr('日付を区切るタイムゾーンを確認してください。', 'Check the time zone for daily limits.')); }
       return {...selected, dailyLimit:daily.value, lossThreshold:loss.value,
         cooldownMs:loss.value ? Number(minutes.value) * 60000 : 0, timeZone:zone.value.trim()};
     }
@@ -305,7 +311,7 @@
       if (!event.isTrusted) return;
       editVersion++;
       clear();
-      status.textContent = 'このタブの休止ルールを解除しました。';
+      status.textContent = tr('このタブの休止ルールを解除しました。', 'Safeguards disabled in this tab.');
     }, {signal:signal.signal});
     fields.addEventListener('input',event => {
       if (event.target === scenery) return paint();
@@ -313,10 +319,10 @@
       if (!config) return;
       if ([account,pda,sub].includes(event.target)) {
         clear();
-        status.textContent = '別の口座を照会するには、このタブで有効にしてください。';
+        status.textContent = tr('別の口座を照会するには、このタブで有効にしてください。', 'Enable safeguards in this tab to check a different account.');
       } else {
         apply.hidden = false;
-        status.textContent = '現在の条件で照会中です。変更するには保存または有効化してください。';
+        status.textContent = tr('現在の条件で照会中です。変更するには保存または有効化してください。', 'Checks are using the current rules. Save or enable your changes to apply them.');
       }
     }, {signal:signal.signal});
     function discardObservation() {
@@ -324,7 +330,7 @@
       evidence = null;
       busy = false;
       nextRead = Date.now() + 4000;
-      lastReason = '注文操作後の口座状態を再確認しています。注文操作は通過します。';
+      lastReason = tr('注文操作後の口座状態を再確認しています。注文操作は通過します。', 'Rechecking the account after an order action. Orders can proceed.');
     }
     function notice(message) {
       if (message?.type === 'guard-invalidated' && message.venue === venue && config &&
@@ -369,23 +375,24 @@
             pending = onEntry({...config, eventId:crypto.randomUUID(), clickedAt, side:result.side, unit:data.unit,
               value:data.value, rawQuantity:data.rawValue, purpose:result.purpose});
           } catch {
-            planStatus.textContent = '注文ボタン操作を保存できませんでした。';
+            planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.');
             return;
           }
           void Promise.resolve(pending).then((saved) => {
             if (seq === version) planStatus.textContent = saved
-              ? (saved.estimated === false ? '注文ボタン操作を試算なしで保存しました。実約定は未照合です。'
-                : '注文ボタン操作時の試算を保存しました。実約定は未照合です。')
-              : '注文ボタン操作を保存できませんでした。';
-          }).catch(() => { if (seq === version) planStatus.textContent = '注文ボタン操作を保存できませんでした。'; });
+              ? (saved.estimated === false ? tr('注文ボタン操作を試算なしで保存しました。実約定は未照合です。', 'Saved the order click without an estimate. Fills have not been verified.')
+                : tr('注文ボタン操作時の試算を保存しました。実約定は未照合です。', 'Saved the estimate at the time of the order click. Fills have not been verified.'))
+              : tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.');
+          }).catch(() => { if (seq === version) planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.'); });
         }
         return;
       }
       event.preventDefault();
       event.stopImmediatePropagation();
-      lastReason = 'この注文には新規建玉が含まれるため、このタブで確定を一時停止しました。';
+      lastReason = tr('この注文には新規建玉が含まれるため、このタブで確定を一時停止しました。', 'Confirmation paused in this tab because this order adds exposure.');
       details.open = true;
       paint();
+      onPause?.(details);
     }
     const configPath = location.pathname;
     for (const type of ['click','submit']) window.addEventListener(type,capture,{ capture:true, signal:signal.signal });

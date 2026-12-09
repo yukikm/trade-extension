@@ -1,3 +1,4 @@
+import { tr } from './i18n.js';
 // Individual immutable records keep concurrent dashboard tabs from replacing each other's plans.
 let connection;
 function database() {
@@ -26,7 +27,7 @@ async function request(mode, operation) {
     const tx = db.transaction('plans', mode);
     const req = operation(tx.objectStore('plans'));
     tx.oncomplete = () => resolve(req.result);
-    tx.onabort = () => reject(tx.error || new Error('保存を中断しました'));
+    tx.onabort = () => reject(tx.error || new Error(tr('保存を中断しました', 'Save interrupted')));
   });
 }
 export const addPlan = (plan) => request('readwrite', (store) => store.add(plan));

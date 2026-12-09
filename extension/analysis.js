@@ -1,3 +1,6 @@
+import { tr } from './i18n.js';
+import { replayNotes } from './plan-labels.js';
+import { hasSpotRegime, matchesSpotRegime, spotFeatures } from './spot-regime.js';
 import { findExit, historicalExitRule, usableReplayBar } from './replay-exit.js';
 import { numeric, positive, positivePrice, decimal, textAmount, displayValue, BPS, UNIT } from './decimal.js';
 const MINUTE = 60_000;
@@ -43,17 +46,7 @@ export function candleContext({ spot, perp, time, asOf = Date.now() }) {
   const spotIndex = priceIndex(spot, asOf);
   const spotBar = spotIndex.get(time);
   const perpBar = priceIndex(perp, asOf).get(time);
-  const previous = Array.from({ length: 12 }, (_, i) => spotIndex.get(time - (i + 1) * BAR)?.volume);
-  let volumeRatio = null;
-  if (
-    numeric(spotBar?.volume) &&
-    spotBar.volume >= 0 &&
-    previous.every((value) => numeric(value) && value >= 0)
-  ) {
-    previous.sort((a, b) => a - b);
-    const median = (Number(previous[5]) + Number(previous[6])) / 2;
-    if (median > 0) volumeRatio = spotBar.volume / median;
-  }
+  const volumeRatio = spotFeatures(spotIndex, time, asOf)?.volumeRatio ?? null;
   const change = (bar) => (bar ? 100 * (bar.close / bar.open - 1) : null);
   return { time, spotChangePct: change(spotBar), perpChangePct: change(perpBar), volumeRatio };
 }
@@ -66,13 +59,13 @@ function tradeModel({
   slippageBps = 2,
   carryBpsPerHour = 0,
 }) {
-  if (!['long', 'short'].includes(side)) throw new RangeError('方向を選択してください。');
-  if (!positive(notional) || !decimal(notional)) throw new RangeError('想定元本は正の数で指定してください。');
+  if (!['long', 'short'].includes(side)) throw new RangeError(tr('方向を選択してください。', 'Choose a direction.'));
+  if (!positive(notional) || !decimal(notional)) throw new RangeError(tr('想定元本は正の数で指定してください。', 'Enter a positive notional value.'));
   if (!Number.isSafeInteger(holdMinutes) || holdMinutes <= 0 || holdMinutes % 5 !== 0) {
-    throw new RangeError('保有時間は5分の倍数で指定してください。');
+    throw new RangeError(tr('保有時間は5分の倍数で指定してください。', 'Use a multiple of 5 minutes for the holding time.'));
   }
   if (![feeBps, slippageBps].every((v) => numeric(v) && v >= 0 && v < 10_000) || !numeric(carryBpsPerHour)) {
-    throw new RangeError('費用設定を確認してください。');
+    throw new RangeError(tr('費用設定を確認してください。', 'Check the cost settings.'));
   }
   return {
     side,
@@ -135,8 +128,9 @@ function summarize(values, notional) {
   const losses = sorted.filter((v) => v < 0n);
   const wins = sorted.filter((v) => v > 0n);
   const sum = (amounts) => amounts.reduce((total, amount) => total + amount, 0n);
-  const meanOf = (amounts) => (amounts.length ? displayValue(sum(amounts) / BigInt(amounts.length)) : null);
-  const mean = meanOf(sorted);
+  const meanOf = (amounts) => amounts.length ? displayValue(sum(amounts) / BigInt(amounts.length)) : null;
+  const total = sum(sorted);
+  const mean = sorted.length ? displayValue(total / BigInt(sorted.length)) : null;
   const sumSquares = sorted.reduce((total, pnl) => total + (displayValue(pnl) - mean) ** 2, 0);
   return {
     notional: Number(notional),
@@ -146,7 +140,8 @@ function summarize(values, notional) {
     winMean: meanOf(wins),
     lossMean: meanOf(losses),
     mean,
-    total: displayValue(sum(sorted)),
+    totalExact: textAmount(total),
+    total: displayValue(total),
     worstDecileMean: meanOf(sorted.slice(0, Math.ceil(sorted.length / 10))),
     standardDeviation: sorted.length > 1 ? Math.sqrt(sumSquares / (sorted.length - 1)) : null,
   };
@@ -162,34 +157,69 @@ function bounds(index) {
   return { first, last };
 }
 
+// A missing signal is different from a known non-match. In both modes the
+// signal uses only revisions available when that historical decision was made.
+function signalAt(index, time, reference, direction, thresholdPct) {
+  const t = time - BAR;
+  if (reference) {
+    const features = spotFeatures(index, t, time);
+    if (!hasSpotRegime(features)) return null;
+    if (!matchesSpotRegime(reference, features)) return { match: false };
+    const bar = index.get(t, time);
+    const open = decimal(bar.open);
+    return {
+      match: true,
+      changePct: displayValue(((decimal(bar.close) - open) * 100n * UNIT) / open),
+      volumeRatio: features.volumeRatio,
+    };
+  }
+  const bars = Array.from({ length: 4 }, (_, i) => index.get(t - i * BAR, time));
+  if (!bars.every(Boolean)) return null;
+  const oldClose = decimal(bars[3].close);
+  const change = decimal(bars[0].close) - oldClose;
+  return {
+    match: BigInt(direction) * change * 100n * UNIT >= decimal(thresholdPct) * oldClose,
+    changePct: displayValue((change * 100n * UNIT) / oldClose),
+  };
+}
+
 export function replay(options) {
-  const { spot, perp, asOf = Date.now(), thresholdPct = 0.5 } = options;
+  const { spot, perp, asOf = Date.now(), thresholdPct = 0.5, signalMode = 'threshold' } = options;
+  if (!['threshold', 'similar'].includes(signalMode)) throw new RangeError(tr('局面の選び方を確認してください。', 'Check the entry signal.'));
+  const similar = signalMode === 'similar';
   const model = tradeModel(options);
   const exitRule = historicalExitRule(options);
   const referencePrice = options.priceBasis === 'oracle';
   const compare = tradeModel({ ...model, notional: options.compareNotional ?? model.notional / 2 });
-  if (!validTime(asOf) || !numeric(thresholdPct) || thresholdPct < 0) {
-    throw new RangeError('評価時刻と変化率の条件を確認してください。');
+  if (!validTime(asOf) || (!similar && (!numeric(thresholdPct) || thresholdPct < 0))) {
+    throw new RangeError(tr('評価時刻と変化率の条件を確認してください。', 'Check the evaluation time and price change threshold.'));
   }
   const spotIndex = priceIndex(spot, asOf);
   const perpIndex = priceIndex(perp, asOf);
+  // Freeze executions at each candle's close in both modes. Later corrections
+  // must not move a trigger or leak from the holdout into the training sample.
+  const executions = { get: (time) => perpIndex.get(time, time + BAR) };
+  const latest = similar ? spotFeatures(spotIndex, Math.floor(asOf / BAR) * BAR - BAR, asOf) : null;
+  const reference = hasSpotRegime(latest) ? latest : null;
   const spotRange = bounds(spotIndex);
   const perpRange = bounds(perpIndex);
   const hold = model.holdMinutes * MINUTE;
-  const firstDecision = Math.max(
-    spotRange.first + 4 * BAR,
-    Number.isFinite(perpRange.first) ? perpRange.first - BAR : -Infinity
-  );
-  const lastDecision = Math.min(
-    spotRange.last + BAR,
-    Number.isFinite(perpRange.last) ? perpRange.last + BAR : Infinity,
-    asOf
-  );
-  const offset = 20 * MINUTE;
-  const start = Math.ceil((firstDecision - offset) / HOUR) * HOUR + offset;
-  const end = Math.floor((lastDecision - offset) / HOUR) * HOUR + offset;
-  const slots = Math.max(0, (end - start) / HOUR + 1);
-  const holdoutStart = slots ? start + Math.floor(slots * 0.7) * HOUR : null;
+  // For similar replay, the spot window alone defines the candidates. Missing
+  // execution bars at either edge must count as missing, not shrink the window.
+  const firstDecision = similar
+    ? spotRange.first + 13 * BAR
+    : Math.max(spotRange.first + 4 * BAR, Number.isFinite(perpRange.first) ? perpRange.first - BAR : -Infinity);
+  // The latest closed spot candle is the reference, never a historical
+  // candidate. Do not fall back to the threshold rule if that candle is missing.
+  const lastDecision = similar
+    ? reference?.time ?? -Infinity
+    : Math.min(spotRange.last + BAR, Number.isFinite(perpRange.last) ? perpRange.last + BAR : Infinity, asOf);
+  const offset = similar ? 0 : 20 * MINUTE;
+  const interval = similar ? BAR : HOUR;
+  const start = Math.ceil((firstDecision - offset) / interval) * interval + offset;
+  const end = Math.floor((lastDecision - offset) / interval) * interval + offset;
+  const slots = Math.max(0, (end - start) / interval + 1);
+  const holdoutStart = slots ? start + Math.floor(slots * 7 / 10) * interval : null;
   const cases = [];
   let missingSpot = 0;
   let missingPerp = 0;
@@ -197,24 +227,21 @@ export function replay(options) {
   let pending = 0;
   const exclusions = { missingBar: 0, gap: 0, ambiguous: 0 };
 
-  // Enumerate only hours with a candidate signal bar. Account for wholly missing hours below.
+  // Count wholly missing decision bars below, without iterating over large gaps.
   let observed = 0;
   for (const t of spotIndex.keys()) {
     const time = t + BAR;
-    if (time % HOUR !== offset || time < start || time > end) continue;
+    if (time % interval !== offset || time < start || time > end) continue;
     observed++;
-    const bars = Array.from({ length: 4 }, (_, i) => spotIndex.get(t - i * BAR, time));
-    if (!bars.every(Boolean)) {
+    const signal = signalAt(spotIndex, time, reference, model.direction, thresholdPct);
+    if (!signal) {
       missingSpot++;
       continue;
     }
-    const oldClose = decimal(bars[3].close);
-    const change = decimal(bars[0].close) - oldClose;
-    if (BigInt(model.direction) * change * 100n * UNIT < decimal(thresholdPct) * oldClose) continue;
-    const changePct = displayValue((change * 100n * UNIT) / oldClose);
+    if (!signal.match) continue;
     signals++;
     const entryTime = time + BAR;
-    const entryBar = perpIndex.get(entryTime);
+    const entryBar = executions.get(entryTime);
     if (entryTime + BAR > asOf || (exitRule.exitMode === 'time' && entryTime + hold + BAR > asOf)) {
       pending++;
       continue;
@@ -226,7 +253,7 @@ export function replay(options) {
     }
     const entryPrice = entryBar.open;
     const exit = findExit(
-      perpIndex,
+      executions,
       entryTime,
       entryTime + hold,
       entryPrice,
@@ -258,7 +285,8 @@ export function replay(options) {
       exitTime,
       entryPrice,
       exitPrice,
-      changePct,
+      changePct: signal.changePct,
+      ...(similar ? { volumeRatio: signal.volumeRatio } : {}),
       exitReason: exit.reason,
       net: displayValue(result.net),
       comparisonNet: displayValue(comparison.net),
@@ -268,34 +296,40 @@ export function replay(options) {
   }
   missingSpot += slots - observed;
   cases.sort((a, b) => a.time - b.time);
-  const current = summarize(
-    cases.map((row) => decimal(row.cashflows.net)),
-    model.notional
-  );
-  const comparison = summarize(
-    cases.map((row) => decimal(row.comparisonAmount)),
-    compare.notional
-  );
-  const training = summarize(
-    cases.filter((row) => row.exitTime + BAR <= holdoutStart).map((row) => decimal(row.cashflows.net)),
-    model.notional
-  );
-  const holdout = summarize(
-    cases.filter((row) => row.time >= holdoutStart).map((row) => decimal(row.cashflows.net)),
-    model.notional
-  );
+  function summarizeBoth(rows) {
+    return [
+      summarize(rows.map((row) => decimal(row.cashflows.net)), model.notional),
+      summarize(rows.map((row) => decimal(row.comparisonAmount)), compare.notional),
+    ];
+  }
+  const [current, comparison] = summarizeBoth(cases);
+  const [training, trainingComparison] = summarizeBoth(cases.filter((row) => row.exitTime + BAR <= holdoutStart));
+  const [holdout, holdoutComparison] = summarizeBoth(cases.filter((row) => row.time >= holdoutStart));
   const denominator = missingSpot + signals;
   const missingRate = denominator ? (denominator - cases.length) / denominator : null;
-  const reasons = ['板・清算とサイズ別の執行を検証できず、表示基準も未校正のため参考試算です。'];
-  if (referencePrice) reasons.push('オラクルの参照価格で全数量が約定すると仮定しています。取引高・実約定価格は未確認です。');
-  if (training.count === 0 || holdout.count === 0) reasons.push('期間を分けた評価に十分な履歴がありません。');
-  if (exclusions.missingBar) reasons.push('執行価格または出来高が不明な局面があります。');
+  const reasons = [tr(...replayNotes.estimate)];
+  if (similar && !reference) {
+    reasons.unshift(tr(...replayNotes.reference));
+  } else if (similar && slots === missingSpot) {
+    reasons.unshift(tr(...replayNotes.history));
+  } else if (similar && !signals) {
+    reasons.unshift(tr(...replayNotes.unmatched));
+  } else if (similar && !cases.length) {
+    reasons.unshift(tr(...replayNotes.pending));
+  }
+  if (referencePrice) reasons.push(tr(...replayNotes.oracle));
+  if (training.count === 0 || holdout.count === 0) reasons.push(tr(...replayNotes.split));
+  if (exclusions.missingBar) reasons.push(tr(...replayNotes.price));
   const reason = reasons.join(' ');
   return {
     current,
     comparison,
     training,
+    trainingComparison,
     holdout,
+    holdoutComparison,
+    signalMode,
+    reference,
     cases,
     signals,
     evaluated: cases.length,
@@ -311,26 +345,30 @@ export function replay(options) {
     status: 'held',
     reason,
     assumptions: [
-      ...(referencePrice ? ['オラクル参照足の始値を仮の執行価格として使用。先物の約定出来高・サイズ別流動性は未確認。'] : []),
-      'UTC毎時20分に確定済みの現物終値を15分前と比較し、25分の先物始値で入る。',
+      ...(referencePrice ? [tr('オラクル参照足の始値を仮の執行価格として使用。先物の約定出来高・サイズ別流動性は未確認。', 'Uses the opening oracle price as a simulated fill. Perp volume and liquidity by order size are unverified.')] : []),
+      ...(similar ? [
+        tr('現物5分足の騰落方向と出来高区分（直前12本の中央値以上・未満）を基準足と比較。5分ごとに判定し、判定の5分後に先物始値で入る。', 'Every 5 minutes, compare the spot candle’s direction and volume with the reference. Volume is grouped above or at the median of the prior 12 candles, or below it. Enter at the perp open 5 minutes later.'),
+        tr('保有期間が重なる局面も別々に試算。連続して売買した成績ではありません。', 'Overlapping positions count separately. These results do not represent sequential trades.'),
+      ] : [tr('UTC毎時20分に確定済みの現物終値を15分前と比較し、25分の先物始値で入る。', 'At 20 minutes past each UTC hour, compare the latest closed spot price with its value 15 minutes earlier. Enter at the perp open 5 minutes later.')]),
+      tr('先物は各足の終了までに公表された値を使用。', 'Perp prices must be available by candle close.'),
       exitRule.exitMode === 'time'
-        ? model.holdMinutes + '分後の始値で決済。'
-        : '入口始値を基準に利確幅 ' +
+        ? tr(model.holdMinutes + '分後の始値で決済。', 'Exit at the candle open after ' + model.holdMinutes + ' minutes.')
+        : tr('入口始値を基準に利確幅 ', 'Take profit at ') +
           exitRule.targetPct +
-          '%・損切幅 ' +
+          tr('%・損切幅 ', '% and stop at ') +
           exitRule.stopPct +
-          '%。5分足で到達を確認した次の足の始値で決済。未到達なら' +
+          tr('%。5分足で到達を確認した次の足の始値で決済。未到達なら', '% from the entry open. Exit at the next candle’s open after a 5-minute candle confirms a hit. Otherwise exit after ') +
           model.holdMinutes +
-          '分で決済。両方に達した足・価格が水準を飛び越えた足・欠損は除外。',
-      '片道手数料 ' +
+          tr('分で決済。両方に達した足・価格が水準を飛び越えた足・欠損は除外。', ' minutes. Excludes missing candles, gaps across a level and candles that hit both levels.'),
+      tr('片道手数料 ', 'Fee per side ') +
         model.feeBps +
-        ' bps・片道スリッページ ' +
+        tr(' bps・片道スリッページ ', ' bps · Slippage per side ') +
         model.slippageBps +
-        ' bps。両サイズとも同じ価格インパクトを仮定。',
-      '資金調達・借入の純費用を元本の ' +
+        tr(' bps。両サイズとも同じ価格インパクトを仮定。', ' bps. Assumes the same price impact for both sizes.'),
+      tr('資金調達・借入の純費用を元本の ', 'Net funding and borrowing cost on notional is ') +
         model.carryBpsPerHour +
-        ' bps/時と仮定。板の厚み、実際の約定可能性、清算は未反映。',
-      '公表時刻の記録がない足は終了時に利用可能と仮定。後ろ30%の時刻を検証期間に使用。掲載値は固定条件による仮想損益（米ドル）。',
+        tr(' bps/時と仮定。板の厚み、実際の約定可能性、清算は未反映。', ' bps/hour. Excludes market depth, fill certainty and liquidation.'),
+      tr('公表時刻の記録がない足は終了時に利用可能と仮定。後ろ30%の時刻を検証期間に使用。掲載値は固定条件による仮想損益（米ドル）。', 'Assumes candles without publication times were available at close. The last 30% of the timeline is reserved for validation. Results are simulated in USD under fixed assumptions.'),
     ],
   };
 }

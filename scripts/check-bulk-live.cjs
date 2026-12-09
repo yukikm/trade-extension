@@ -64,7 +64,7 @@ async function verifySavedPlan(context, panel, state, projection) {
   await pauseUntil(() => panel.read((root) => root.getElementById('status').textContent.includes('保存しました')));
   const [plans] = await Promise.all([context.waitForEvent('page'), panel.click('#saved-plans')]);
   await plans.waitForURL('chrome-extension://**/dashboard.html*');
-  const saved = plans.locator('.plan-item table tbody tr');
+  const saved = plans.locator('.plan-item > .amount-scroll table tbody tr');
   await saved.first().waitFor();
   const amounts = await saved.evaluateAll((rows) =>
     rows.map((row) => Array.from(row.cells).slice(1).map((cell) =>
@@ -76,6 +76,19 @@ async function verifySavedPlan(context, panel, state, projection) {
     [state.stopLoss, state.compareStopLoss],
   ]);
   assert.equal(amounts.length, projection ? 3 : 2);
+  if (process.argv.includes('--similar')) {
+    const savedReplay = await plans.evaluate(async () => {
+      const [record] = await (await import('./storage.js')).allPlans();
+      return { mode: record.signalMode, reference: record.reference, evaluated: record.evaluated,
+        split: record.results?.split, reason: record.historyReason };
+    });
+    assert.equal(savedReplay.mode, 'similar');
+    assert.ok(savedReplay.reference && savedReplay.evaluated > 0, savedReplay.reason);
+    assert.ok(savedReplay.split.earlier.count + savedReplay.split.later.count <= savedReplay.evaluated);
+    await plans.locator('.plan-item summary').filter({ hasText: '期間別の成績' }).click();
+    assert.match(await plans.locator('.plan-item .replay-periods').innerText(), /平均の開き/);
+    console.log('PASS 本番の類似局面を保存・再表示', new Date(savedReplay.reference.time).toISOString(), savedReplay.evaluated);
+  }
   if (projection) {
     const shown = await saved.nth(2).locator('td').allTextContents();
     const value = text => text.replace(/[+\s]/g, '').replace('−', '-');
@@ -188,6 +201,11 @@ async function main() {
         inputSelector ? 20000 : 120000,
         '実際の数量・入口価格から計算した損益。入力欄・売買方向・単位・価格ソースを確認してください。'
       );
+    }
+    if (venueField && process.argv.includes('--similar')) {
+      await panel.read(root => { root.getElementById('signal-mode').closest('details').open = true; });
+      await panel.select('signal-mode', 'similar');
+      await panel.read(root => { root.getElementById('signal-mode').closest('details').open = false; });
     }
     if (venueField) await venueField.fill(unit === 'SOL' ? '0.5' : '100');
     const first = await observation();

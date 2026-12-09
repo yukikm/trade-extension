@@ -550,6 +550,244 @@ test('a resumed worker can recalculate history with new terms without fetching a
   assert.equal(expired.current.mean, null);
 });
 
+test('live replay separates entry modes in the cache and freezes the reference and both sized period means', async () => {
+  const until = Math.floor(start / barMs) * barMs;
+  const data = replayWindow(until);
+  const { session } = sessionStorage();
+  const plans = [];
+  const options = {
+    clock: () => start, session, fetcher: fixture().fetcher, load: async () => data,
+    savePlan: async plan => plans.push(plan),
+  };
+  const service = createLiveService(options);
+  const scope = '1:doc';
+  await service.refresh('bulk', scope);
+  const calculate = async input => (await service.estimate('bulk', scope, { ...draft, ...input })).estimate;
+  const first = await calculate({});
+  assert.equal(first.signalMode, 'threshold');
+  assert.equal(first.reference, null);
+  assert.equal(first.evaluated, 11);
+  const similar = await calculate({ signalMode: 'similar', compareRatio: 2, thresholdPct: null });
+  assert.equal(similar.reference.time, until - barMs);
+  assert.equal(similar.reference.move, -1);
+  assert.ok(similar.reference.volumeRatio >= 1);
+  assert.equal(similar.evaluated, 193);
+  assert.equal(similar.current.mean * 2, similar.comparison.mean);
+  const resumed = createLiveService(options);
+  await resumed.save(scope, similar.id);
+  const [plan] = plans;
+  assert.equal(plan.signalMode, 'similar');
+  assert.equal(plan.thresholdPct, 0.5);
+  assert.deepEqual(plan.reference, similar.reference);
+  assert.equal(plan.results.evaluated, similar.evaluated);
+  assert.equal(plan.results.cases, undefined);
+  for (const segment of Object.values(plan.results.split)) {
+    assert.ok(segment.count > 0);
+    assert.equal(segment.comparisonMean, segment.mean * 2);
+  }
+  assert.ok(plan.assumptions.some(text => text.includes('中央値')));
+  const changed = await calculate({ signalMode: 'similar', value: 4, thresholdPct: 99 });
+  assert.equal(changed.current.mean, similar.comparison.mean);
+  assert.deepEqual((await calculate({ signalMode: 'threshold' })).current, first.current);
+  const latest = await calculate({ signalMode: 'similar' });
+  await assert.rejects(calculate({ signalMode: 'unknown' }), /入口条件/);
+  await assert.rejects(service.save(scope, latest.id), /更新/);
+});
+
+test('half-cent replay means agree across the order panel, daily projection and saved periods', async () => {
+  const until = Math.floor(start / barMs) * barMs;
+  const data = replayWindow(until);
+  // Identical $100 fills. A 41 bp fee on each side costs $0.205 per $25 order.
+  data.perp = data.perp.map(row => ({ ...row, open: 100, high: 100, low: 100, close: 100 }));
+  const service = createLiveService({
+    clock: () => start, fetcher: fixture().fetcher, load: async () => data,
+  });
+  await service.refresh('bulk', 'tab');
+  const { estimate } = await service.estimate('bulk', 'tab', {
+    ...draft, unit: 'USD', value: 25, feeBps: 41, compareRatio: 2, signalMode: 'similar',
+    dailyPnl: 0, dailyTimeZone: 'UTC',
+  });
+  const plan = await service.pendingDraft('tab', estimate.id);
+  for (const key of ['mean', 'lossMean', 'worstDecileMean']) {
+    assert.equal(estimate.current[key], -0.205);
+    assert.equal(estimate.comparison[key], -0.41);
+  }
+  assert.equal(estimate.current.winMean, null);
+  assert.equal(estimate.dailyProjection.current, -0.205);
+  for (const part of Object.values(plan.results.split)) {
+    assert.equal(part.mean, plan.mean);
+    assert.equal(part.comparisonMean, plan.comparisonMean);
+  }
+});
+
+test('repeating price ratios are settled at the actual order sizes before period aggregation', async () => {
+  const until = Math.floor(start / barMs) * barMs;
+  const spot = Array.from({ length: 48 }, (_, i) => ({
+    time: until - (48 - i) * barMs, open: 150, high: 151, low: 149, close: i % 4 === 3 ? 151 : 149, volume: 1,
+  }));
+  const perp = spot.map((bar, i) => ({ ...bar, open: i % 4 === 1 ? 150 : 151 }));
+  const service = createLiveService({
+    clock: () => start, fetcher: fixture().fetcher, load: async () => ({ until, spot, perp }),
+  });
+  await service.refresh('bulk', 'tab');
+  for (const value of [1000, 150.75]) {
+    const { estimate } = await service.estimate('bulk', 'tab', {
+      ...draft, unit: 'USD', value, compareRatio: 3, holdMinutes: 5, signalMode: 'similar',
+    });
+    assert.equal(estimate.evaluated, 8);
+    if (value === 1000) continue;
+    const plan = await service.pendingDraft('tab', estimate.id);
+    assert.equal(plan.mean, 1.005);
+    for (const part of Object.values(plan.results.split)) {
+      assert.deepEqual(part.exact, { mean: '1.005', comparisonMean: '3.015' });
+    }
+  }
+});
+
+test('live similar replay expires at the next spot close and cannot reuse old bars after a missed refresh', async () => {
+  const until = Math.floor(start / barMs) * barMs;
+  let now = until + barMs - 1000;
+  const plans = [];
+  const service = createLiveService({
+    clock: () => now, fetcher: async () => json({}, 503),
+    load: async () => replayWindow(Math.floor(now / barMs) * barMs),
+    savePlan: async plan => plans.push(plan),
+  });
+  const scope = '1:doc';
+  const manual = { ...draft, signalMode: 'similar', entryPrice: 100 };
+  const calculate = async () => (await service.estimate('bulk', scope, manual)).estimate;
+  await service.refresh('bulk', scope);
+  const first = await calculate();
+  assert.equal(first.validUntil, until + barMs);
+  await service.save(scope, first.id);
+  now = first.validUntil;
+  const action = { eventId: crypto.randomUUID(), estimateId: first.id, clickedAt: now - 1,
+    account: '11111111111111111111111111111111', pdaIndex: 0, subaccount: 0,
+    side: 'long', unit: 'SOL', value: 2, purpose: 'open', signalMode: 'similar' };
+  await service.capture('bulk', scope, action);
+  assert.deepEqual(plans[1].reference, first.reference);
+  assert.equal(plans[1].signalMode, 'similar');
+  await service.capture('bulk', scope, { ...action, eventId: crypto.randomUUID(), clickedAt: now });
+  assert.equal(plans[2].status, 'no-estimate');
+  assert.equal(plans[2].signalMode, 'similar');
+  assert.equal(plans[2].reference, undefined);
+  await assert.rejects(service.save(scope, first.id), /更新/);
+  const stale = await calculate();
+  assert.equal(stale.reference, null);
+  assert.equal(stale.current.mean, null);
+  assert.equal(stale.current.takeProfit, first.current.takeProfit);
+  assert.match(stale.historyReason, /再取得/);
+  await service.refresh('bulk', scope);
+  assert.equal((await calculate()).reference.time, until);
+});
+
+test('an incomplete latest spot candle holds similar replay until the missing bar is refreshed', async () => {
+  const until = Math.floor(start / barMs) * barMs;
+  let now = start;
+  const service = createLiveService({
+    clock: () => now, fetcher: async () => json({}, 503),
+    load: async () => {
+      const data = replayWindow(until);
+      if (now === start) data.spot.pop();
+      return data;
+    },
+  });
+  const calculate = async () => (await service.estimate('bulk', 'tab', { ...draft, signalMode: 'similar' })).estimate;
+  await service.refresh('bulk', 'tab');
+  const missing = await calculate();
+  assert.equal(missing.reference, null);
+  assert.equal(missing.evaluated, 0);
+  assert.equal(missing.current.mean, null);
+  assert.match(missing.historyReason, /現物5分足/);
+  now += 15_000;
+  await service.refresh('bulk', 'tab');
+  assert.equal((await calculate()).reference.time, until - barMs);
+});
+
+test('refresh retries incomplete volume windows before the next close and then reuses the complete window', async () => {
+  const until = Math.floor(start / barMs) * barMs;
+  for (const damage of [
+    spot => spot.splice(-13, 1),
+    spot => { spot.at(-1).volume = null; },
+    spot => { spot.at(-6).volume = null; },
+  ]) {
+    let now = start, reads = 0;
+    const service = createLiveService({
+      clock: () => now, fetcher: async () => json({}, 503),
+      load: async () => {
+        const data = replayWindow(until);
+        if (++reads === 1) damage(data.spot);
+        return data;
+      },
+    });
+    const refresh = async () => {
+      await service.refresh('bulk', 'tab');
+      return (await service.estimate('bulk', 'tab', { ...draft, signalMode: 'similar' })).estimate;
+    };
+    assert.equal((await refresh()).reference, null);
+    now += 14_999;
+    assert.equal((await refresh()).reference, null);
+    assert.equal(reads, 1);
+    now++;
+    assert.equal((await refresh()).reference.time, until - barMs);
+    now += 15_000;
+    assert.ok((await refresh()).evaluated > 0);
+    assert.equal(reads, 2);
+  }
+});
+
+test('a single refresh spanning a close renews the window even when its ticker is still valid', async () => {
+  const boundary = Math.floor(start / barMs) * barMs + barMs;
+  let now = boundary - 1_000;
+  const service = createLiveService({
+    clock: () => now,
+    fetcher: async () => json({ symbol: 'SOL-USD', lastPrice: '100', timestamp: now * 1e6 }),
+    load: async (_venue, { now: requestedAt }) => {
+      now = boundary;
+      return replayWindow(Math.floor(requestedAt / barMs) * barMs);
+    },
+  });
+  const { market } = await service.refresh('bulk', 'tab');
+  assert.equal(market.priceKind, 'last-trade');
+  const { estimate } = await service.estimate('bulk', 'tab', { ...draft, signalMode: 'similar' });
+  assert.equal(estimate.reference.time, boundary - barMs);
+});
+
+test('a market request spanning a close shares the new window with the next tab, never the previous one', async () => {
+  const boundary = Math.floor(start / barMs) * barMs + barMs;
+  let now = boundary - 1_000;
+  const awaitingOldBars = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const reads = [];
+  const service = createLiveService({
+    clock: () => now,
+    fetcher: async () => json({ symbol: 'SOL-USD', lastPrice: '100', timestamp: now * 1e6 }),
+    load: async (_venue, { now: requestedAt }) => {
+      const until = Math.floor(requestedAt / barMs) * barMs;
+      reads.push(until);
+      if (until < boundary) {
+        awaitingOldBars.resolve();
+        await release.promise;
+      }
+      return replayWindow(until);
+    },
+  });
+  const before = service.refresh('bulk', 'tab-a');
+  await awaitingOldBars.promise;
+  now = boundary;
+  const after = service.refresh('bulk', 'tab-b');
+  await new Promise(resolve => setImmediate(resolve));
+  const pendingReads = [...reads];
+  release.resolve();
+  await Promise.all([before, after]);
+  assert.deepEqual(pendingReads, [boundary - barMs, boundary]);
+  assert.deepEqual(reads, [boundary - barMs, boundary]);
+  for (const tab of ['tab-a', 'tab-b']) {
+    const { estimate } = await service.estimate('bulk', tab, { ...draft, signalMode: 'similar' });
+    assert.equal(estimate.reference.time, boundary - barMs);
+  }
+});
+
 test('a failed or perp-only refresh in another tab preserves replay until its original deadline', async () => {
   const { session } = sessionStorage();
   const until = Math.floor(start / barMs) * barMs;
@@ -626,6 +864,7 @@ test('native activations fix the verified account, click time and exact snapshot
   assert.notEqual(repeated.id, first.id);
   assert.equal(rows.size, 3);
   await assert.rejects(service.capture('bulk','1:document',{...action,value:3}), /操作ID/);
+  await assert.rejects(service.capture('bulk','1:document',{...action,signalMode:'similar'}), /操作ID/);
   for (const [scope, change] of [['1:other-doc',{}], ['1:document',{side:'short'}], ['1:document',{value:3}],
     ['1:document',{estimateId:null}], ['1:document',{rawQuantity:'2.000000000000000001'}]]) {
     const result = await service.capture('bulk',scope,{...action,...change,eventId:crypto.randomUUID()});
@@ -679,8 +918,11 @@ test('the applied stored preset version certifies the rule conditions while nati
   assert.deepEqual(saved[2].preset, expected);
   await service.capture('bulk','1:doc',{...noEstimate,eventId:crypto.randomUUID(),ruleInputs:{...input,compareRatio:0.5}});
   assert.equal(saved[3].preset, null);
+  await service.capture('bulk','1:doc',{...noEstimate,eventId:crypto.randomUUID(),signalMode:'similar'});
+  assert.equal(saved[4].signalMode, 'similar');
+  assert.equal(saved[4].preset, null);
   for (const change of [{ruleId:undefined}, {ruleId:'test'}, {ruleId:'["bulk","live","test",1]'},
-    {compareRatio:0.34}, {holdMinutes:30}, {exitMode:'bracket'}, {targetPct:7}, {stopPct:3},
+    {compareRatio:0.34}, {holdMinutes:30}, {signalMode:'similar'}, {exitMode:'bracket'}, {targetPct:7}, {stopPct:3},
     {carryBpsPerHour:1}, {thresholdPct:1}, {feeBps:2}, {slippageBps:1}]) {
     assert.equal((await calc('bulk',{...input,...change})).preset, null);
   }

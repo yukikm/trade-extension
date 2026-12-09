@@ -1,24 +1,44 @@
 // Shared browser setup for the two distinct acceptance paths.
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const extension = path.resolve(__dirname, '../extension');
 
-function launchOptions(installed, headless = true) {
+function launchOptions(installed, headless = true, locale = 'ja-JP') {
   const configured = process.env.CHROMIUM_PATH;
   const executablePath = configured || [chromium.executablePath(), '/usr/bin/chromium'].find(fs.existsSync);
   if (!executablePath) throw Error('Chromiumが必要です。npx playwright install chromium で用意できます。');
   return {
     executablePath,
     headless,
+    locale,
     viewport: { width: 1440, height: 980 },
-    ...(installed
-      ? {
-          ignoreDefaultArgs: ['--disable-extensions'],
-          args: ['--load-extension=' + extension, '--disable-extensions-except=' + extension],
-        }
-      : {}),
+    // The original fixture assertions exercise Japanese captions.
+    args: ['--lang=' + locale, ...(installed
+      ? ['--load-extension=' + extension, '--disable-extensions-except=' + extension] : [])],
+    ...(installed ? { ignoreDefaultArgs: ['--disable-extensions'] } : {}),
   };
+}
+
+// Launch an installed extension with a specific Chrome UI language. On macOS
+// --lang alone does not reliably localize the manifest. Pass AppleLanguages to
+// just this process. Playwright treats its separate argument as a second URL.
+async function launchInstalled(locale, extraArgs = []) {
+  const options = launchOptions(true, true, locale);
+  options.args.push(...extraArgs);
+  if (process.platform !== 'darwin') return chromium.launchPersistentContext('', options);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'perp-atlas-locale-'));
+  try {
+    const launcher = path.join(dir, 'chromium');
+    fs.writeFileSync(launcher, '#!/bin/sh\nexec "$TEST_CHROME" -AppleLanguages "($TEST_UI_LANGUAGE)" "$@"\n', { mode: 0o700 });
+    options.ignoreDefaultArgs.push('about:blank');
+    options.env = { ...process.env, TEST_CHROME: options.executablePath, TEST_UI_LANGUAGE: options.locale };
+    options.executablePath = launcher;
+    return await chromium.launchPersistentContext('', options);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 async function pauseUntil(read, timeout = 10000, label = 'state change') {
@@ -162,4 +182,4 @@ async function openDailyEditor(page, panel) {
   return editor;
 }
 
-module.exports = { extension, launchOptions, workerInfo, panelDriver, pauseUntil, openDailyEditor };
+module.exports = { extension, launchOptions, launchInstalled, workerInfo, panelDriver, pauseUntil, openDailyEditor };

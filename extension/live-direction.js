@@ -1,5 +1,6 @@
 // Read only an explicit direction selector that belongs to the picked order input's ticket.
 (() => {
+  const tr = globalThis.PerpAtlasI18n?.tr ?? ((ja) => ja);
   const ticket = 'form,[role="form"]';
   const group = 'fieldset,[role="group"],[role="radiogroup"],[role="tablist"]';
   const native = 'input[type="radio"]';
@@ -69,14 +70,14 @@
 
   function pacificaOrder(input) {
     const scope = input.closest('#placeorder-section');
-    const unknown = { status: 'held', message: 'PacificaのSOL注文欄で市場と売買方向を確認できません。' };
+    const unknown = { status: 'held', message: tr('PacificaのSOL注文欄で市場と売買方向を確認できません。', 'Could not verify the market and side on the Pacifica SOL order form.') };
     if (!scope || location.origin !== 'https://app.pacifica.fi' || !/^\/trade\/SOL\/?$/.test(location.pathname))
       return unknown;
     // Size and price are picked independently. Both must belong to the single
     // visible ticket, including while desktop/mobile layouts are switching.
     const tickets = Array.from(document.querySelectorAll('#placeorder-section')).filter(usable);
     if (tickets.length !== 1 || tickets[0] !== scope)
-      return { status: 'held', message: 'Pacificaの注文フォームを一つに特定できません。' };
+      return { status: 'held', message: tr('Pacificaの注文フォームを一つに特定できません。', 'Could not identify a single Pacifica order form.') };
     const dialog = input.closest('dialog,[role="dialog"]');
     if (scope.closest('dialog,[role="dialog"]') !== dialog) return unknown;
     const controls = (selector) => Array.from(scope.querySelectorAll(selector)).filter(
@@ -93,13 +94,13 @@
     const market = buy.innerText.trim().slice(4);
     if (market !== sell.innerText.trim().slice(5)) return unknown;
     if (market !== 'SOL')
-      return { status: 'lost', message: 'Pacificaの注文欄はSOL市場と一致しません。SOLの表示を確認して欄を選び直してください。' };
+      return { status: 'lost', message: tr('Pacificaの注文欄はSOL市場と一致しません。SOLの表示を確認して欄を選び直してください。', 'The Pacifica order form does not match SOL. Check the market and reselect the field.') };
     const states = [buy, sell].map((b) => b.getAttribute('aria-pressed')).join('/');
     if (states !== 'true/false' && states !== 'false/true') return unknown;
     const modes = controls('button[aria-haspopup="menu"][aria-label^="Order Type:"]');
     const mode = modes.length === 1 ? modes[0].innerText.trim() : '';
     if (!['Market', 'Limit'].includes(mode) || modes[0].getAttribute('aria-label') !== 'Order Type: ' + mode)
-      return { status: 'held', message: 'PacificaではMarketまたはLimitの注文を選んでください。' };
+      return { status: 'held', message: tr('PacificaではMarketまたはLimitの注文を選んでください。', 'Choose a Market or Limit order on Pacifica.') };
 
     // Radix can render an aria-hidden proxy input between the switch and its
     // visible label. Ignore that input and read the state of the switch itself.
@@ -116,17 +117,17 @@
     }
     const reduce = switchState('Reduce Only');
     if (reduce === 'true')
-      return { status: 'closing', message: '決済専用の注文では、新規建玉の損益試算と計画の保存を休止します。' };
+      return { status: 'closing', message: tr('決済専用の注文では、新規建玉の損益試算と計画の保存を休止します。', 'New position estimates and plan saving are paused for reduce-only orders.') };
     const exits = switchState('TP/SL');
     if (reduce !== 'false' || !['true', 'false'].includes(exits))
-      return { status: 'held', message: 'PacificaのReduce Only・TP/SLの状態を確認できません。' };
+      return { status: 'held', message: tr('PacificaのReduce Only・TP/SLの状態を確認できません。', 'Could not verify Reduce Only and TP/SL on Pacifica.') };
     if (exits === 'true')
-      return { status: 'held', message: 'PacificaのTP/SLがオンです。取引所の出口条件を含む試算は保留します。' };
+      return { status: 'held', message: tr('PacificaのTP/SLがオンです。取引所の出口条件を含む試算は保留します。', 'Estimates are paused while TP/SL is on in Pacifica.') };
     return { status: 'bound', side: states === 'true/false' ? 'long' : 'short', mode };
   }
 
   function phoenixOrder(input) {
-    const unknown = { status: 'held', message: 'PhoenixのSOL注文フォームと売買方向を一つに特定できません。' };
+    const unknown = { status: 'held', message: tr('PhoenixのSOL注文フォームと売買方向を一つに特定できません。', 'Could not identify a single SOL order form and side on Phoenix.') };
     const panel = '[role="tabpanel"][id$="-content-orderEntry"]';
     const scope = input.closest(panel);
     if (location.origin !== 'https://www.phoenix.trade' || !/^\/SOL\/?$/.test(location.pathname) ||
@@ -139,7 +140,7 @@
     const markets = Array.from(document.querySelectorAll('[data-testid="market-selector-controls"] button[role="combobox"]')).filter(usable);
     const symbol = markets.length === 1 && markets[0].innerText.trim().match(/^(\S+)\s+\d+(?:\.\d+)?x$/)?.[1];
     if (!symbol) return unknown;
-    if (symbol !== 'SOL') return { status: 'lost', message: 'Phoenixの表示銘柄がSOLと一致しません。SOL市場で注文欄を選び直してください。' };
+    if (symbol !== 'SOL') return { status: 'lost', message: tr('Phoenixの表示銘柄がSOLと一致しません。SOL市場で注文欄を選び直してください。', 'Phoenix is not showing SOL. Reselect the order field on the SOL market.') };
 
     const controls = (selector) => Array.from(scope.querySelectorAll(selector)).filter(
       (node) => node.closest(panel) === scope && !node.closest('dialog,[role="dialog"]') && shown(node)
@@ -150,7 +151,7 @@
     if (!['Market', 'Limit'].includes(mode) || tabs.some((node) =>
         node.closest('[role="tablist"]') !== activeTabs[0].closest('[role="tablist"]') ||
         !['false', 'true'].includes(node.getAttribute('aria-selected'))))
-      return { status: 'held', message: 'PhoenixではMarket・Limitの通常注文を選んでください。' };
+      return { status: 'held', message: tr('PhoenixではMarket・Limitの通常注文を選んでください。', 'Choose a standard Market or Limit order on Phoenix.') };
 
     const radios = controls('[role="radiogroup"] button[role="radio"]');
     const buy = radios.find((node) => node.innerText.trim() === 'Long/Buy');
@@ -167,10 +168,10 @@
       return matches.length === 1 ? matches[0].getAttribute('aria-checked') : null;
     }
     const reduce = checked('Reduce Only'), exits = checked('Take Profit / Stop Loss');
-    if (reduce === 'true') return { status: 'closing', message: '決済専用の注文では、新規建玉の損益試算と計画の保存を休止します。' };
-    if (exits === 'true') return { status: 'held', message: 'PhoenixのTP/SLがオンです。取引所の出口条件を含む試算は保留します。' };
+    if (reduce === 'true') return { status: 'closing', message: tr('決済専用の注文では、新規建玉の損益試算と計画の保存を休止します。', 'New position estimates and plan saving are paused for reduce-only orders.') };
+    if (exits === 'true') return { status: 'held', message: tr('PhoenixのTP/SLがオンです。取引所の出口条件を含む試算は保留します。', 'Estimates are paused while TP/SL is on in Phoenix.') };
     if (reduce !== 'false' || exits !== 'false')
-      return { status: 'held', message: 'PhoenixのReduce Only・TP/SLの状態を確認できません。' };
+      return { status: 'held', message: tr('PhoenixのReduce Only・TP/SLの状態を確認できません。', 'Could not verify Reduce Only and TP/SL on Phoenix.') };
     return { status: 'bound', side: states === 'true/false' ? 'long' : 'short', mode };
   }
 

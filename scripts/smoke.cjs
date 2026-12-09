@@ -80,7 +80,7 @@ async function demo(page) {
   await page.reload();
   await has(page, '#plan-list', '1,200.00');
   assert.equal(await text(page, '#plan-count'), '1 件');
-  const savedExits = await page.locator('.plan-item tbody tr').evaluateAll((rows) =>
+  const savedExits = await page.locator('.plan-item > .amount-scroll tbody tr').evaluateAll((rows) =>
     rows.map((row) => [...row.cells].slice(1).map((cell) => cell.textContent))
   );
   assert.deepEqual(savedExits.map((pair) => pair.map(amount)), [take, stop]);
@@ -528,13 +528,13 @@ async function main() {
   try {
     const url = await dashboard(server);
     browser = await chromium.launch({ executablePath: binary, headless: true });
-    const page = await browser.newPage({ viewport: { width: 1250, height: 900 } });
+    const page = await browser.newPage({ locale: 'ja-JP', viewport: { width: 1250, height: 900 } });
     page.setDefaultTimeout(6_000);
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
     await page.goto(url);
     await page.getByRole('heading', { name: 'Chrome拡張を読み込む' }).waitFor();
-    const initial = await browser.newPage();
+    const initial = await browser.newPage({ locale: 'ja-JP' });
     try {
       await initial.route('https://**/*', (route) => route.abort());
       await initial.goto(new URL('/dashboard.html', url).href);

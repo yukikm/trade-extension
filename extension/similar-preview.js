@@ -1,3 +1,4 @@
+import { tr } from './i18n.js';
 import { numeric } from './decimal.js';
 import { reconstructPositions } from './review.js';
 import { reviewHistory } from './review-history.js';
@@ -5,26 +6,26 @@ import { accountKey, similarTrades } from './similar-trades.js';
 import { backfillReviewSpot, reviewSpotWindows } from './review-spot.js';
 import { reviewAmounts, reviewUsd as money } from './review-money.js';
 
-const count = n => n.toLocaleString('ja-JP') + '件';
-const scopeName = range => range === 'all' ? '取得済み全期間' : '直近100件';
-const sideName = side => side === 'long' ? 'ロング' : 'ショート';
-function regime(reference) {
-  const move = reference.move > 0 ? '上昇' : reference.move < 0 ? '下落' : '横ばい';
-  return move + '・出来高が直前12本の中央値' + (reference.volumeRatio >= 1 ? '以上' : '未満');
+const count = n => n.toLocaleString(tr('ja-JP', 'en-US')) + tr('件', '');
+const scopeName = range => range === 'all' ? tr('取得済み全期間', 'All imported history') : tr('直近100件', 'Last 100 closes');
+const sideName = side => side === 'long' ? tr('ロング', 'Long') : tr('ショート', 'Short');
+export function regime(reference) {
+  const move = reference.move > 0 ? tr('上昇', 'Up') : reference.move < 0 ? tr('下落', 'Down') : tr('横ばい', 'Flat');
+  return tr(move + '・出来高が直前12本の中央値' + (reference.volumeRatio >= 1 ? '以上' : '未満'), `${move} · volume ${reference.volumeRatio >= 1 ? 'at or above' : 'below'} the median of the previous 12 candles`);
 }
 
 function showStats(box, results) {
   const stats = reviewAmounts(results);
   box.replaceChildren();
   for (const [key, label, value] of [
-    ['count', '確定した取引', count(stats.count)],
-    ['mean', '1回平均', money(stats.mean)],
-    ['tailMean', '下位10%平均', money(stats.tailMean)],
-    ['cost', '費用合計', money(stats.cost, false)],
-    ['winMean', '勝ち平均（' + count(stats.wins) + '）', money(stats.winMean)],
-    ['lossMean', '負け平均（' + count(stats.losses) + '）', money(stats.lossMean)],
-    ['flat', '損益ゼロ', count(stats.flat)],
-    ['total', '純損益合計', money(stats.total)],
+    ['count', tr('確定した取引', 'Settled trades'), count(stats.count)],
+    ['mean', tr('1回平均', 'Avg. per trade'), money(stats.mean)],
+    ['tailMean', tr('下位10%平均', 'Worst 10% avg.'), money(stats.tailMean)],
+    ['cost', tr('費用合計', 'Total costs'), money(stats.cost, false)],
+    ['winMean', tr('勝ち平均（' + count(stats.wins) + '）', `Avg. gain (${count(stats.wins)})`), money(stats.winMean)],
+    ['lossMean', tr('負け平均（' + count(stats.losses) + '）', `Avg. loss (${count(stats.losses)})`), money(stats.lossMean)],
+    ['flat', tr('損益ゼロ', 'Break-even'), count(stats.flat)],
+    ['total', tr('純損益合計', 'Total net P&L'), money(stats.total)],
   ]) {
     const cell = document.createElement('div');
     const caption = document.createElement('span');
@@ -61,7 +62,7 @@ function showTrades(box, rows, openTrade) {
     const amount = document.createElement('strong');
     amount.textContent = money(p.netExact);
     button.className = p.net > 0 ? 'profit' : p.net < 0 ? 'loss' : '';
-    button.setAttribute('aria-label', time.textContent + ' 決済 ' + amount.textContent + ' の約定を見る');
+    button.setAttribute('aria-label', tr(time.textContent + ' 決済 ' + amount.textContent + ' の約定を見る', `View fills for ${amount.textContent} closed at ${time.textContent}`));
     button.append(time, plot, amount);
     button.onclick = () => openTrade(p.id);
     box.append(button);
@@ -69,10 +70,12 @@ function showTrades(box, rows, openTrade) {
 }
 
 function coverageText(c) {
-  return '決済済み ' + count(c.historical) + 'のうち対象 ' + count(c.scoped) +
+  return tr('決済済み ' + count(c.historical) + 'のうち対象 ' + count(c.scoped) +
     '。同方向のSOL ' + count(c.eligible) + '、現物照合 ' + count(c.available) +
     '、現物不足 ' + count(c.missing) + '、類似 ' + count(c.matched) + '。' +
-    (c.incomplete ? 'うち損益・費用未確定 ' + count(c.incomplete) + 'は集計外。' : '');
+    (c.incomplete ? 'うち損益・費用未確定 ' + count(c.incomplete) + 'は集計外。' : ''),
+    `${count(c.scoped)} of ${count(c.historical)} closed positions in scope. SOL on the same side ${count(c.eligible)} · spot matched ${count(c.available)} · spot missing ${count(c.missing)} · similar ${count(c.matched)}. ` +
+    (c.incomplete ? `Excluded ${count(c.incomplete)} with unconfirmed P&L or costs. ` : ''));
 }
 
 export function savedSimilar(snapshot) {
@@ -80,12 +83,14 @@ export function savedSimilar(snapshot) {
   const detail = document.createElement('details');
   detail.className = 'plan-similar';
   const summary = document.createElement('summary');
-  summary.textContent = '保存時の類似取引' + (demo ? '（架空の約定）' : '（取込履歴）') +
-    '　' + count(stats.count) + ' ／ 1回平均 ' + money(reviewAmounts(stats).mean);
+  summary.textContent = tr('保存時の類似取引' + (demo ? '（架空の約定）' : '（取込履歴）') +
+    '　' + count(stats.count) + ' ／ 1回平均 ' + money(reviewAmounts(stats).mean),
+    `Similar trades when saved (${demo ? 'simulated fills' : 'imported history'}) · ${count(stats.count)} · Avg. per trade ${money(reviewAmounts(stats).mean)}`);
   const description = document.createElement('p');
   description.textContent = new Date(cutoff).toISOString().slice(0, 16).replace('T', ' ') +
-    ' UTCまでの' + scopeName(range) + ' ／ SOL ' + sideName(side) + ' ／ 現物5分足が' + regime(reference) + '。' +
-    coverageText(coverage) + '保存時に参照した1口座の約定数量で集計しています。';
+    tr(' UTCまでの' + scopeName(range) + ' ／ SOL ' + sideName(side), ` UTC · ${scopeName(range)} · SOL ${sideName(side)}`) +
+    tr(' ／ 現物5分足が', ' · 5-minute spot candle · ') + regime(reference) + tr('。', '. ') +
+    coverageText(coverage) + tr('保存時に参照した1口座の約定数量で集計しています。', 'Based on fills from the single account selected when the plan was saved.');
   const box = document.createElement('div');
   showStats(box, stats);
   detail.append(summary, description, box);
@@ -105,7 +110,7 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
   outcomes.hidden = true;
   trades.replaceChildren();
   $('preview').hidden = false;
-  $('source').textContent = demo ? 'リプレイ · 架空の約定' : '取込履歴 · 費用控除後';
+  $('source').textContent = demo ? tr('リプレイ · 架空の約定', 'Replay · simulated fills') : tr('取込履歴 · 費用控除後', 'Imported history · net of costs');
   $('filters').hidden = stats.hidden = backfill.hidden = true;
   status.textContent = coverage.textContent = $('regime').textContent = '';
   stats.replaceChildren();
@@ -117,24 +122,24 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
     const groups = new Map(events.map(e => [accountKey(e), e]));
     if (!groups.size) {
       if (preferences.group !== undefined) preferences.group = '';
-      coverage.textContent = '取引レビューでこの取引所の約定履歴を取り込むと、似た局面の損益を確認できます。';
+      coverage.textContent = tr('取引レビューでこの取引所の約定履歴を取り込むと、似た局面の損益を確認できます。', 'Import this exchange’s fills in Trade review to see P&L for similar trades.');
       return;
     }
     closed = reconstructPositions({ events }).closed;
     for (const [key, e] of groups) {
-      const label = demo ? 'デモ口座' : e.account + (e.subaccount ? ' / ' + e.subaccount : '');
+      const label = demo ? tr('デモ口座', 'Demo account') : e.account + (e.subaccount ? ' / ' + e.subaccount : '');
       account.append(new Option(label, key));
     }
     if (groups.has(preferences.group)) account.value = preferences.group;
     else if (preferences.group !== undefined) {
-      account.prepend(new Option('口座を選択', ''));
+      account.prepend(new Option(tr('口座を選択', 'Select account'), ''));
       account.value = '';
     }
     preferences.group = account.value;
     $('filters').hidden = false;
     context = cache.context(data.spot);
   } catch {
-    coverage.textContent = '取込履歴を読み込めません。取引レビューで履歴を確認してください。';
+    coverage.textContent = tr('取込履歴を読み込めません。取引レビューで履歴を確認してください。', 'Cannot load the imported history. Check it in Trade review.');
     return;
   }
   function stop() {
@@ -151,7 +156,7 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
     stats.replaceChildren();
     $('regime').textContent = '';
     if (!group) {
-      coverage.textContent = '参照していた口座の履歴が変更されました。口座を選んでください。';
+      coverage.textContent = tr('参照していた口座の履歴が変更されました。口座を選んでください。', 'The account history changed. Select an account.');
       return;
     }
     const { cutoff, side } = selection;
@@ -163,25 +168,25 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
     if (!demo && (c.missing || !c.referenceReady)) {
       windows = reviewSpotWindows([decision, ...eligibleRows], context, Date.now(), 'SOL', null, cache.checked.get('SOL'));
       backfill.hidden = !windows.length;
-      backfill.textContent = '不足分の現物足を取得（' + windows.length + '期間）';
+      backfill.textContent = tr('不足分の現物足を取得（' + windows.length + '期間）', `Load missing spot candles (${windows.length} ${windows.length === 1 ? 'period' : 'periods'})`);
     }
     if (!c.referenceReady) {
-      coverage.textContent = '選択時点の現物5分足または出来高が不足しています。' +
-        (backfill.hidden ? '別の足を選んでください。' : '不足分を取得するか、別の足を選んでください。');
+      coverage.textContent = tr('選択時点の現物5分足または出来高が不足しています。', 'Missing 5-minute spot candles or volume for this time. ') +
+        (backfill.hidden ? tr('別の足を選んでください。', 'Choose another candle.') : tr('不足分を取得するか、別の足を選んでください。', 'Load the missing data or choose another candle.'));
       return;
     }
-    $('regime').textContent = 'SOL ' + sideName(side) + ' ／ 現物5分足が' + regime(reference);
+    $('regime').textContent = 'SOL ' + sideName(side) + tr(' ／ 現物5分足が', ' · 5-minute spot candle · ') + regime(reference);
     stats.hidden = false;
     showStats(stats, results);
     if (results.count) {
       outcomes.hidden = false;
-      outcomes.querySelector('summary').textContent = '直近' + count(Math.min(10, results.count)) + 'の純損益と約定を見る';
+      outcomes.querySelector('summary').textContent = tr('直近' + count(Math.min(10, results.count)) + 'の純損益と約定を見る', `View net P&L and fills for the latest ${count(Math.min(10, results.count))} ${results.count === 1 ? 'trade' : 'trades'}`);
       showTrades(trades, rows, openTrade);
     }
     coverage.textContent = coverageText(c) +
-      (results.count ? '当時の数量で集計。下位10%は' + count(results.tailCount) + '。' :
-        c.missing ? '照合できた範囲に確定した類似取引はありません。' : 'この条件で損益が確定した取引はありません。') +
-      (demo ? '' : ' 計画には口座名を除いた集計を保存します。');
+      (results.count ? tr('当時の数量で集計。下位10%は' + count(results.tailCount) + '。', `Uses historical sizes. Worst 10% includes ${count(results.tailCount)} ${results.tailCount === 1 ? 'trade' : 'trades'}.`) :
+        c.missing ? tr('照合できた範囲に確定した類似取引はありません。', 'No settled similar trades were found in the matched history.') : tr('この条件で損益が確定した取引はありません。', 'No trades with settled P&L match these conditions.')) +
+      (demo ? '' : tr(' 計画には口座名を除いた集計を保存します。', ' The plan saves the totals without the account name.'));
     // A reference account is not proof that the user placed this order on it.
     // Preserve only the aggregate and selection, never its ID or raw fills.
     snapshot = { demo, cutoff, side, range: range.value, reference, stats: results, coverage: c };
@@ -198,29 +203,30 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
   backfill.onclick = async () => {
     if (run) {
       changed();
-      status.textContent = '照会を中断しました。取得済みの期間を反映しています。';
+      status.textContent = tr('照会を中断しました。取得済みの期間を反映しています。', 'Loading stopped. The results include periods already loaded.');
       return;
     }
     const controller = new AbortController();
     run = controller;
-    backfill.textContent = '現物足の照会を中断';
+    backfill.textContent = tr('現物足の照会を中断', 'Stop loading spot candles');
     const total = windows.length;
     let completed = 0;
-    status.textContent = 'CoinGecko（GeckoTerminal）のOrca SOL/USDCを照会中です。';
+    status.textContent = tr('CoinGecko（GeckoTerminal）のOrca SOL/USDCを照会中です。', 'Loading Orca SOL/USDC from CoinGecko (GeckoTerminal)…');
     const result = await backfillReviewSpot(windows, {
       signal: controller.signal,
       onRateLimit: ms => {
-        status.textContent = '利用制限のため、' + Math.ceil(ms / 1000) + '秒後に再開します。';
+        status.textContent = tr('利用制限のため、' + Math.ceil(ms / 1000) + '秒後に再開します。', `Rate limited. Resuming in ${Math.ceil(ms / 1000)} s.`);
       },
       onWindow(bars, key, times) {
         cache.add(bars, key, times);
-        status.textContent = '現物足を照会中　' + (++completed) + ' / ' + total + '期間';
+        completed++;
+        status.textContent = tr('現物足を照会中　' + completed + ' / ' + total + '期間', `Loading spot candles ${completed} / ${total}`);
       },
     });
     if (controller !== run) return;
     changed();
-    status.textContent = '現物足の照会 ' + result.completed + ' / ' + total + '期間。' +
-      (result.lastError || '公開履歴にない足は未照合です。');
+    status.textContent = tr('現物足の照会 ' + result.completed + ' / ' + total + '期間。', `Spot candles loaded for ${result.completed} of ${total} periods. `) +
+      (result.lastError || tr('公開履歴にない足は未照合です。', 'Candles missing from public history remain unmatched.'));
   };
   return {
     update(next) {

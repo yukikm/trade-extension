@@ -228,13 +228,16 @@ test('commentary is opt-in, rejects unknown metrics and only returns evidence pr
     'commentary_disabled'
   );
   let count = 0;
+  const prompts = [];
   const request = await server(t, {
     commentaryEnabled: true,
     modelKey: 'test-model-key',
     fetcher: async (url, opts) => {
       assert.equal(url, 'https://api.openai.com/v1/chat/completions');
       assert.equal(opts.headers.authorization, 'Bearer test-model-key');
-      const passed = JSON.parse(JSON.parse(opts.body).messages[1].content);
+      const { messages } = JSON.parse(opts.body);
+      prompts.push(messages[0].content);
+      const passed = JSON.parse(messages[1].content);
       assert.deepEqual(passed, input);
       count++;
       const evidence = count === 1 ? ['arbitrary'] : ['spotReturnPct'];
@@ -254,4 +257,12 @@ test('commentary is opt-in, rejects unknown metrics and only returns evidence pr
   assert.equal(ok.status, 200);
   assert.equal(ok.headers.get('cache-control'), 'no-store');
   assert.deepEqual((await ok.json()).evidence, ['spotReturnPct']);
+  for (const language of ['en', 'en, arbitrary']) {
+    const post = jsonPost(input);
+    post.headers['accept-language'] = language;
+    assert.equal((await request('/v1/commentaries', post)).status, 200);
+  }
+  assert.match(prompts[2], /in English/);
+  assert.match(prompts[1], /日本語/);
+  assert.equal(prompts[3], prompts[1]);
 });

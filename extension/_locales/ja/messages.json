@@ -1,0 +1,4 @@
+{
+  "description": { "message": "Solana PerpDEX の注文前に現物・先物の値動きと損益を試算し、保存した計画と取引履歴を振り返ります。" },
+  "openPanel": { "message": "取引所の注文画面で Perp Atlas を開く" }
+}

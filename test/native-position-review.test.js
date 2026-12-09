@@ -8,7 +8,8 @@ import { replayExit } from '../extension/exit-replay.js';
 const bar = 300_000, t = Date.UTC(2026, 10, 11);
 const key = (slot) => ({slot,slotIndex:0,eventIndex:1});
 const p = {symbol:'SOL', complete:true, openedAt:t, closedAt:t+240000, side:'short',
-  entrySize:'3', exitSize:'3', openKey:key(1), closeKey:key(4), net:'-2', totalFees:'0.14'};
+  entrySize:'3', exitSize:'3', openKey:key(1), closeKey:key(4), net:'-2', totalFees:'0.14',
+  subaccount:0, gross:'-2', funding:'0.14'};
 const trades = [
   ['open','2','100','-2','0.10'], ['increase','1','99','-3','-0.01'],
   ['reduce','2','100.5','-1','0.03'], ['close','1','100','0','0.02'],
@@ -48,6 +49,15 @@ test('Phoenix exit replay reconciles exact base sizes, short residuals, signed f
     assert.ok(phoenixReplayPosition(p,bad).reason);
 });
 
+
+test('Phoenix single replay and the summary require the same reconciled settlement', () => {
+  for (const changed of [{net:'-2.000000000000000001'}, {gross:'-1.99'}, {funding:'-0.14'}, {funding:null}]) {
+    const row = {...p, ...changed};
+    assert.equal(nativeSummaryGroups('phoenix', [row])[0].stats.count, 0);
+    assert.match(phoenixReplayPosition(row, trades).reason, /純損益/);
+  }
+  assert.equal(phoenixReplayPosition(p, trades).position.netExact, '-2');
+});
 
 test('native selected-candle scope excludes later closes, wrong side and unverified or unobserved spot regimes', () => {
   const ref = {move:1,volumeRatio:1};
@@ -155,4 +165,17 @@ test('GMTrade oracle conversions and claimable funding never substitute for veri
   const fees = { order: '0.2', funding: '0.05', borrowing: '0.1', liquidation: '0', claimLong: '9', claimShort: null };
   const row = { ...p, user: 'a', lastAt: t + bar, closed: true, gross: '3', afterCosts: '2.65', fees };
   assert.deepEqual(nativeSummaryGroups('gmtrade', [row]), []);
+});
+
+test('Phoenix exit replay retains fractional opening and closing times and verifies them against fills', () => {
+  const precise = { ...p, openedSubMs: '001', closedSubMs: '009' };
+  const fills = trades.map((trade, i) => ({ ...trade, subMs: ['001', '', '', '009'][i] }));
+  assert.ok(phoenixReplayPosition(precise, trades).reason);
+  const { position } = phoenixReplayPosition(precise, fills);
+  assert.equal(position.events[0].subMs, '001');
+  assert.equal(position.closedAfterMs, true);
+  const result = replayExit({ position, venue: 'phoenix', holdMinutes: 15, asOf: t + 6 * bar, perp: [] });
+  assert.equal(result.missingExitBarAt, t + 4 * bar);
+  const outOfOrder = fills.map((trade, i) => i === 1 ? { ...trade, time: t, subMs: '0001' } : trade);
+  assert.ok(phoenixReplayPosition(precise, outOfOrder).reason);
 });

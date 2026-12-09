@@ -1,3 +1,6 @@
+import { tr } from './i18n.js';
+import { relativeVolume } from './spot-regime.js';
+
 // Only these venue/symbol pairs have been observed on the corresponding SOL order routes.
 const series = {
   bulk: ['BULK', 'SOL-USD'],
@@ -37,12 +40,14 @@ export function chartBar(venue, raw, now = Date.now()) {
 
 // This function is serialized by chrome.scripting and runs in the venue's MAIN world.
 // It reads the existing chart on a user click and returns plain values to the worker.
-export async function pickChartBar(path) {
+export async function pickChartBar(path, language = 'ja') {
+  // Chrome serializes this function without its module bindings.
+  const tr = (ja, en) => language === 'en' ? en : ja;
   const fail = (error) => ({ error });
   const frames = [...document.querySelectorAll('iframe[id^="tradingview_"]')]
     .filter((frame) => frame.checkVisibility() && frame.getBoundingClientRect().width > 0);
   if (frames.length !== 1 || location.pathname !== path)
-    return fail('取引所チャートが1つ表示された状態で選び直してください。');
+    return fail(tr('取引所チャートが1つ表示された状態で選び直してください。', 'Display one exchange chart and try again.'));
   const frame = frames[0];
   let chart, doc, pane;
   try {
@@ -51,7 +56,7 @@ export async function pickChartBar(path) {
     pane = doc.querySelector('[data-name="legend-series-item"]')?.closest('[data-name="pane-widget-chart-gui-wrapper"]');
     if (!pane || !chart.getTimeScale || !chart.exportData) throw Error();
   } catch {
-    return fail('チャートの価格欄を読み取れません。読み込み後に選び直してください。');
+    return fail(tr('チャートの価格欄を読み取れません。読み込み後に選び直してください。', 'Cannot read chart prices. Wait for the chart to load and try again.'));
   }
   const route = location.href;
   return new Promise((resolve) => {
@@ -61,25 +66,25 @@ export async function pickChartBar(path) {
       listeners.abort();
       resolve(value);
     };
-    const timer = setTimeout(() => finish(fail('足の選択を終了しました。')), 30_000);
-    const cancel = (event) => { if (event.key === 'Escape') finish(fail('足の選択を終了しました。')); };
+    const timer = setTimeout(() => finish(fail(tr('足の選択を終了しました。', 'Candle selection ended.'))), 30_000);
+    const cancel = (event) => { if (event.key === 'Escape') finish(fail(tr('足の選択を終了しました。', 'Candle selection ended.'))); };
     for (const target of [document, doc]) target.addEventListener('keydown', cancel, { signal: listeners.signal });
     doc.addEventListener('click', async (event) => {
       if (!event.isTrusted || event.button !== 0 || event.target.tagName !== 'CANVAS' || !pane.contains(event.target)) return;
       listeners.abort();
       try {
         if (!frame.isConnected || route !== location.href || doc !== frame.contentDocument || !pane.isConnected)
-          throw Error('市場が切り替わりました。選び直してください。');
-        if (chart.chartType() !== 1) throw Error('通常のローソク足に切り替えて選んでください。');
+          throw Error(tr('市場が切り替わりました。選び直してください。', 'The market changed. Select a candle again.'));
+        if (chart.chartType() !== 1) throw Error(tr('通常のローソク足に切り替えて選んでください。', 'Switch to standard candlesticks and try again.'));
         const resolution = chart.resolution();
         const minutes = resolution === '1D' ? 1440 : Number(resolution);
         if (!Number.isSafeInteger(minutes) || minutes <= 0 || minutes > 1440 || (minutes !== 1 && minutes % 5))
-          throw Error('1分足、5分の倍数の分足、または日足で選んでください。');
+          throw Error(tr('1分足、5分の倍数の分足、または日足で選んでください。', 'Select a 1-minute candle, a multiple of 5 minutes or a daily candle.'));
         const scale = chart.getTimeScale();
         const rect = pane.getBoundingClientRect();
         const seconds = scale.coordinateToTime((event.clientX - rect.left) * scale.width() / rect.width);
-        if (!Number.isSafeInteger(seconds) || seconds <= 0) throw Error('選択位置に足がありません。');
-        if ((seconds + minutes * 60) * 1000 > Date.now()) throw Error('形成中の足です。確定した足を選んでください。');
+        if (!Number.isSafeInteger(seconds) || seconds <= 0) throw Error(tr('選択位置に足がありません。', 'No candle at this location.'));
+        if ((seconds + minutes * 60) * 1000 > Date.now()) throw Error(tr('形成中の足です。確定した足を選んでください。', 'This candle is still forming. Select a closed candle.'));
         const symbol = chart.symbol();
         const exchange = chart.symbolExt()?.exchange;
         const { schema, data } = await chart.exportData({
@@ -88,17 +93,17 @@ export async function pickChartBar(path) {
         if (route !== location.href || !frame.isConnected || frame.contentDocument !== doc ||
             frame.contentWindow.tradingViewApi.activeChart() !== chart || chart.symbol() !== symbol ||
             chart.symbolExt()?.exchange !== exchange || chart.resolution() !== resolution || chart.chartType() !== 1)
-          throw Error('チャートが切り替わりました。選び直してください。');
+          throw Error(tr('チャートが切り替わりました。選び直してください。', 'The chart changed. Select a candle again.'));
         const timeColumn = schema.findIndex((col) => col.type === 'time');
-        if (data.length !== 1 || data[0][timeColumn] !== seconds) throw Error('その時刻の価格足を特定できません。');
+        if (data.length !== 1 || data[0][timeColumn] !== seconds) throw Error(tr('その時刻の価格足を特定できません。', 'Cannot identify the candle for this time.'));
         const bar = { exchange, symbol, start: seconds * 1000, minutes };
         for (const key of ['open', 'high', 'low', 'close']) {
           const ix = schema.findIndex((col) => col.sourceType === 'series' && col.plotTitle === key);
-          if (ix < 0 || !Number.isFinite(data[0][ix])) throw Error('ローソク足の四本値を確認できません。');
+          if (ix < 0 || !Number.isFinite(data[0][ix])) throw Error(tr('ローソク足の四本値を確認できません。', 'Cannot verify the candle’s OHLC prices.'));
           bar[key] = data[0][ix];
         }
         finish({ bar });
-      } catch (err) { finish(fail(err.message || 'チャートの読み取りに失敗しました。')); }
+      } catch (err) { finish(fail(err.message || tr('チャートの読み取りに失敗しました。', 'Could not read the chart.'))); }
     }, { capture: true, signal: listeners.signal });
   });
 }
@@ -133,11 +138,11 @@ export async function pacificaIntervalBar(selection, fetcher = fetch) {
   url.search = new URLSearchParams({ symbol: 'SOL', interval, start_time: selection.start, end_time: end - 1 });
   const response = await fetcher(url, { credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
     signal: AbortSignal.timeout(12000) });
-  if (!response.ok) throw Error('Pacificaの選択時間足を照会できません。');
+  if (!response.ok) throw Error(tr('Pacificaの選択時間足を照会できません。', 'Could not fetch the selected Pacifica timeframe.'));
   const payload = await response.json();
   const rows = payload.success === true && Array.isArray(payload.data) ?
     payload.data.filter((r) => r.s === 'SOL' && r.i === interval && r.t === selection.start && r.T === end) : [];
-  if (rows.length !== 1) throw Error('Pacificaの選択時間足を特定できません。');
+  if (rows.length !== 1) throw Error(tr('Pacificaの選択時間足を特定できません。', 'Cannot identify the selected Pacifica timeframe.'));
   const [r] = rows;
   return { open: Number(r.o), high: Number(r.h), low: Number(r.l), close: Number(r.c) };
 }
@@ -153,19 +158,19 @@ export function matchChartBar(selection, data, venueInterval = null) {
   const width = selection.minutes * 60_000;
   const end = selection.start + width;
   const interval = selection.minutes === 1 ? 60000 : step;
-  if ((data.intervalMs ?? step) !== interval) throw Error('選択足と照合元の時間足が一致しません。');
+  if ((data.intervalMs ?? step) !== interval) throw Error(tr('選択足と照合元の時間足が一致しません。', 'The selected and reference timeframes do not match.'));
   const perp = venueInterval ?? aggregate(data.perp, selection.start, end, interval);
   const agrees = (bar) => prices.every((k) => Number.isFinite(bar[k]) && bar[k] > 0 &&
     Math.abs(bar[k] - selection[k]) <= 1e-9 * Math.max(1, bar[k]));
   let previousClose = null;
-  if (!perp) throw Error('選択区間の公開価格足が不足しています。');
+  if (!perp) throw Error(tr('選択区間の公開価格足が不足しています。', 'Some public candles are missing for this interval.'));
   if (!agrees(perp)) {
     // Phoenix can render its candle from the previous close. Check the complete
     // displayed OHLC independently; keep the unmodified trade bar for analysis.
     const prior = data.exchange === 'phoenix' && aggregate(data.perp, selection.start - interval, selection.start, interval, end);
     if (!prior || !agrees({ open: prior.close, high: Math.max(prior.close, perp.high),
       low: Math.min(prior.close, perp.low), close: perp.close }))
-      throw Error('選択足の時刻・四本値と取引所の公開価格足が一致しません。');
+      throw Error(tr('選択足の時刻・四本値と取引所の公開価格足が一致しません。', 'The selected candle’s time or OHLC prices do not match the exchange’s public data.'));
     previousClose = prior.close;
   }
   const spot = aggregate(data.spot, selection.start, end, interval);
@@ -178,7 +183,5 @@ export function matchChartBar(selection, data, venueInterval = null) {
       previousVolumes.push(previous.volume);
     }
   }
-  previousVolumes.sort((a, b) => a - b);
-  const median = previousVolumes.length === 12 ? (previousVolumes[5] + previousVolumes[6]) / 2 : null;
-  return { end, spot, perp, previousClose, volumeRatio: median > 0 ? spot.volume / median : null };
+  return { end, spot, perp, previousClose, volumeRatio: relativeVolume(spot?.volume, previousVolumes) };
 }

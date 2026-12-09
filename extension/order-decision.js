@@ -1,5 +1,6 @@
 // Shared by the order-rule simulator and the isolated content script.
 (() => {
+  const tr = globalThis.PerpAtlasI18n?.tr ?? ((ja) => ja);
   const factor = 10n ** 18n;
   function decimal(value) {
     if (typeof value !== 'string' && typeof value !== 'number') return null;
@@ -48,19 +49,19 @@
     const purpose = purposeOf(order);
     const result = (decision, reason, activeRules = []) => ({ decision, purpose, reason, activeRules });
     if (purpose === 'unknown')
-      return result('unknown', '確定経路・建玉・注文数量を照合できないため通過します。');
+      return result('unknown', tr('確定経路・建玉・注文数量を照合できないため通過します。', 'Allowed. Could not verify the confirmation step, position or order size.'));
     if (['cancel', 'reduceOnly', 'reduce', 'close'].includes(purpose)) {
-      return result('pass', '取消または建玉を減らす操作のため通過します。');
+      return result('pass', tr('取消または建玉を減らす操作のため通過します。', 'Allowed. This action cancels an order or reduces a position.'));
     }
     if (!validTime(order.now) || !Array.isArray(order.rules))
-      return result('unknown', '休止条件を照合できないため通過します。');
+      return result('unknown', tr('休止条件を照合できないため通過します。', 'Allowed. Could not verify the pause conditions.'));
     const active = order.rules.filter(
       (rule) => rule?.status === 'active' && validTime(rule.until) && rule.until > order.now
     );
-    if (active.length) return result('pause', '新規建玉を含み、休止条件に達しています。', active);
+    if (active.length) return result('pause', tr('新規建玉を含み、休止条件に達しています。', 'Paused. This order adds exposure and a pause condition was met.'), active);
     if (order.rules.some((rule) => rule?.status !== 'inactive'))
-      return result('unknown', '休止条件の根拠が不足しているため通過します。');
-    return result('pass', '有効な休止条件に達していないため通過します。');
+      return result('unknown', tr('休止条件の根拠が不足しているため通過します。', 'Allowed. Insufficient data to verify a pause condition.'));
+    return result('pass', tr('有効な休止条件に達していないため通過します。', 'Allowed. No enabled pause condition was met.'));
   }
   globalThis.PerpAtlasOrderDecision = Object.freeze({ decimal, validTime, validPublicKey, evaluateOrder });
 })();

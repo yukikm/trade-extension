@@ -2,6 +2,7 @@
 // these requests solely from local storage. Only a trusted Apply click grants
 // a new tab permission to enter the evidence refresh loop.
 (() => {
+  const tr = globalThis.PerpAtlasI18n?.tr ?? ((ja) => ja);
   const sameScope = (a,b) => a && b && a.account === b.account && a.pdaIndex === b.pdaIndex && a.subaccount === b.subaccount;
   const sameRules = (a,b) => ['dailyLimit','lossThreshold','timeZone'].every(k => a[k] === b[k]) &&
     (!a.lossThreshold || a.cooldownMs === b.cooldownMs);
@@ -23,13 +24,13 @@
     };
     const api = async (operation, values = {}) => {
       const reply = await chrome.runtime.sendMessage({type:'live-guard-settings', path:location.pathname, operation, ...values});
-      if (!reply?.ok) throw Error(reply?.error || 'この端末の保存条件を読み込めません。');
-      if (signal.aborted || !active()) throw Error('取引画面が切り替わりました。');
+      if (!reply?.ok) throw Error(reply?.error || tr('この端末の保存条件を読み込めません。', 'Could not read settings on this device.'));
+      if (signal.aborted || !active()) throw Error(tr('取引画面が切り替わりました。', 'The trading page changed.'));
       return reply;
     };
     const named = c => c.account + (venue === 'phoenix' ? ' · PDA ' + c.pdaIndex + ' / sub ' + c.subaccount : '');
-    const describe = c => '日次 ' + (c.dailyLimit ? c.dailyLimit + ' USD' : '無効') +
-      ' / 決済損失 ' + (c.lossThreshold ? c.lossThreshold + ' USD・' + c.cooldownMs / 60000 + ' 分' : '無効') + ' / ' + c.timeZone;
+    const describe = c => tr('日次 ', 'Daily limit ') + (c.dailyLimit ? c.dailyLimit + ' USD' : tr('無効', 'Off')) +
+      tr(' / 決済損失 ', ' / Loss on close ') + (c.lossThreshold ? c.lossThreshold + tr(' USD・', ' USD · ') + c.cooldownMs / 60000 + tr(' 分', ' min') : tr('無効', 'Off')) + ' / ' + c.timeZone;
     let pending = null, choices = [], generation = 0;
     function cancelConfirmation() {
       pending = null;
@@ -46,35 +47,35 @@
       select.hidden = true;
       choices = [];
       note.textContent = result.record
-        ? 'この端末に保存しました（v' + result.record.version + '）。'
-        : 'この口座の保存条件を削除しました。';
+        ? tr('この端末に保存しました（v' + result.record.version + '）。', 'Saved on this device (v' + result.record.version + ').')
+        : tr('この口座の保存条件を削除しました。', 'Deleted the saved settings for this account.');
     }
     async function change(operation) {
       edit();
       const seq = generation, draft = operation === 'save' ? readForm(true) : getScope();
       const {record} = await api('read', draft);
       if (seq !== generation) return;
-      if (!record && operation === 'delete') throw Error('この口座には保存条件がありません。');
+      if (!record && operation === 'delete') throw Error(tr('この口座には保存条件がありません。', 'No settings saved for this account.'));
       const payload = {operation, ...draft, expectedRevision:record?.revision ?? null};
       if (!record) return store(payload);
       pending = payload;
-      confirm.textContent = operation === 'save' ? '変更を確定する' : '削除を確定する';
+      confirm.textContent = operation === 'save' ? tr('変更を確定する', 'Confirm changes') : tr('削除を確定する', 'Confirm deletion');
       confirm.hidden = cancel.hidden = false;
-      note.textContent = named(draft) + '（v' + record.version + '） ' + describe(record.config) +
-        (operation === 'save' ? ' → ' + describe(draft) : ' の保存条件を削除し、この口座で有効なタブの照会を終了します。');
+      note.textContent = named(draft) + tr('（v', ' (v') + record.version + tr('） ', ') ') + describe(record.config) +
+        (operation === 'save' ? ' → ' + describe(draft) : tr(' の保存条件を削除し、この口座で有効なタブの照会を終了します。', '. Deleting these settings will stop checks in every tab using this account.'));
     }
-    button('保存した口座を選ぶ', async () => {
+    button(tr('保存した口座を選ぶ', 'Choose a saved account'), async () => {
       edit();
       const seq = generation;
       const {records} = await api('list');
       if (generation !== seq) return;
       choices = records;
-      select.replaceChildren(new Option('口座を選択', ''));
+      select.replaceChildren(new Option(tr('口座を選択', 'Select an account'), ''));
       choices.forEach((r,i) => select.add(new Option(named(r.config) + ' · v' + r.version, String(i))));
       select.hidden = !choices.length;
-      note.textContent = choices.length ? 'この端末に保存した条件を読み込みます。' : 'この取引所の保存条件はありません。';
+      note.textContent = choices.length ? tr('この端末に保存した条件を読み込みます。', 'Select an account to load its settings from this device.') : tr('この取引所の保存条件はありません。', 'No settings saved for this exchange.');
     });
-    select.setAttribute('aria-label','保存した休止ルールの口座');
+    select.setAttribute('aria-label',tr('保存した休止ルールの口座', 'Account with saved safeguards'));
     select.hidden = true;
     box.append(select);
     select.addEventListener('change', () => {
@@ -84,16 +85,18 @@
       edit();
       if (getActive() && !sameScope(r.config, getActive())) clear();
       setForm(r.config);
-      note.textContent = named(r.config) + '（v' + r.version + '）の条件を読み込みました。';
+      const account = named(r.config);
+      note.textContent = tr(account + '（v' + r.version + '）の条件を読み込みました。',
+        'Loaded settings for ' + account + ' (v' + r.version + ').');
     }, {signal});
-    button('この端末に条件を保存', () => change('save'));
-    button('保存条件を削除', () => change('delete'));
-    const confirm = button('変更を確定する', async () => {
+    button(tr('この端末に条件を保存', 'Save settings on this device'), () => change('save'));
+    button(tr('保存条件を削除', 'Delete saved settings'), () => change('delete'));
+    const confirm = button(tr('変更を確定する', 'Confirm changes'), async () => {
       const payload = pending;
       cancelConfirmation();
       if (payload) await store({...payload, confirmed:true});
     });
-    const cancel = button('変更を取りやめる', () => { edit(); note.textContent = '変更を取りやめました。'; });
+    const cancel = button(tr('変更を取りやめる', 'Cancel changes'), () => { edit(); note.textContent = tr('変更を取りやめました。', 'Changes canceled.'); });
     cancelConfirmation();
     note.className = 'note';
     note.setAttribute('role', 'status');
@@ -105,7 +108,7 @@
       if (!c || (record && (record.venue !== venue || !sameScope(c, record.config)))) return;
       if (!record) {
         clear();
-        note.textContent = 'この口座の保存条件を削除したため、照会を終了しました。';
+        note.textContent = tr('この口座の保存条件を削除したため、照会を終了しました。', 'Checks stopped because the saved settings for this account were deleted.');
         return;
       }
       if (record.revision === c.ruleRevision) return;
@@ -126,7 +129,10 @@
       async prepare(draft) {
         const {record} = await api('read', draft);
         if (record && !sameRules(record.config, draft))
-          throw Error('この口座には別の条件が保存されています。「保存した口座を選ぶ」で読み込むか、変更を保存してください。');
+          throw Error(tr(
+            'この口座には別の条件が保存されています。「保存した口座を選ぶ」で読み込むか、変更を保存してください。',
+            'This account has different settings. Use “Choose a saved account” to load them or save your changes.'
+          ));
         return record ? {...record.config, ruleRevision:record.revision, ruleVersion:record.version}
           : {...draft, ruleRevision:null};
       },

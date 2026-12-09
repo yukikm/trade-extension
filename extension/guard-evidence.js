@@ -1,3 +1,4 @@
+import { tr, currentLanguage } from './i18n.js';
 import {
   publicKey,
   request,
@@ -135,9 +136,9 @@ async function historyEvidence(venue, account, pdaIndex, subaccount, fetcher) {
         r.matched.length === r.native.positions.length &&
         r.confirmedHistory.events.length === r.sourceEventCount,
       coverage:
-        'BULK 決済集計と照合した通常口座の建玉 ' +
+        tr('BULK 決済集計と照合した通常口座の建玉 ', 'BULK standard account positions matched to settlement records: ') +
         native.length +
-        '件。日次の費用計上時刻・全期間の網羅性は未確定。',
+        tr('件。日次の費用計上時刻・全期間の網羅性は未確定。', '. Daily cost timestamps and full coverage are unverified.'),
     };
   }
   if (venue === 'pacifica') {
@@ -149,7 +150,7 @@ async function historyEvidence(venue, account, pdaIndex, subaccount, fetcher) {
       cashflows,
       dailyComplete: true,
       closesComplete: true,
-      coverage: 'Pacificaの先物約定と資金調達を全ページ取得し、残数量を現在建玉と照合。',
+      coverage: tr('Pacificaの先物約定と資金調達を全ページ取得し、残数量を現在建玉と照合。', 'All Pacifica perp fills and funding pages loaded. Remaining size matches the current position.'),
     };
   }
   if (venue === 'phoenix') {
@@ -159,7 +160,7 @@ async function historyEvidence(venue, account, pdaIndex, subaccount, fetcher) {
       ...unknown,
       closes: selected.map((row) => ({ time: row.closed, pnl: row.net })),
       closesComplete: selected.every((row) => row.complete),
-      coverage: 'Phoenixの選択サブ口座の決済集計を使用（1 USDC＝1 USDの仮定）。日次の計上時刻は未確定。',
+      coverage: tr('Phoenixの選択サブ口座の決済集計を使用（1 USDC＝1 USDの仮定）。日次の計上時刻は未確定。', 'Using closed positions for the selected Phoenix subaccount at 1 USDC = 1 USD. Daily posting times are unconfirmed.'),
     };
   }
   if (venue === 'jupiter') {
@@ -176,12 +177,12 @@ async function historyEvidence(venue, account, pdaIndex, subaccount, fetcher) {
         rows.length === r.positions.length &&
         rows.every((p) => p.net != null),
       coverage:
-        'Jupiter JLPのSOL・BTC・ETHを対象に、公開履歴の損益から取引・借入・清算料を控除。ネットワーク費用と外部スワップ費用は対象外。照合済み決済 ' +
+        tr('Jupiter JLPのSOL・BTC・ETHを対象に、公開履歴の損益から取引・借入・清算料を控除。ネットワーク費用と外部スワップ費用は対象外。照合済み決済 ', 'Jupiter JLP SOL, BTC and ETH P&L after trading, borrowing and liquidation fees. Excludes network and external swap fees. Verified closes: ') +
         rows.length +
-        '件。',
+        tr('件。', '.'),
     };
   }
-  return { ...unknown, coverage: 'GMTradeのイベントだけでは全費用を含む決済損益を確認できません。' };
+  return { ...unknown, coverage: tr('GMTradeのイベントだけでは全費用を含む決済損益を確認できません。', 'GMTrade events alone do not verify realized P&L after all costs.') };
 }
 
 export function createGuardService({
@@ -197,20 +198,20 @@ export function createGuardService({
     const pdaIndex = msg.pdaIndex ?? 0,
       subaccount = msg.subaccount ?? 0;
     if (![pdaIndex, subaccount].every((n) => Number.isInteger(n) && n >= 0 && n <= 255))
-      throw Error('サブ口座の番号を確認してください。');
+      throw Error(tr('サブ口座の番号を確認してください。', 'Check the subaccount number.'));
     const { dailyLimit, lossThreshold, cooldownMs, timeZone } = msg;
     for (const n of [dailyLimit, lossThreshold]) {
       if (n != null && n !== '' && (!amount(n) || Number(n) <= 0))
-        throw Error('損失額には正のUSD額を指定してください。');
+        throw Error(tr('損失額には正のUSD額を指定してください。', 'Enter a positive loss amount in USD.'));
     }
-    if (!dailyLimit && !lossThreshold) throw Error('使用する休止条件を設定してください。');
+    if (!dailyLimit && !lossThreshold) throw Error(tr('使用する休止条件を設定してください。', 'Set a condition for pausing orders.'));
     if (lossThreshold && (!Number.isInteger(cooldownMs) || cooldownMs < 60000 || cooldownMs > 86400000))
-      throw Error('待機時間は1〜1440分です。');
+      throw Error(tr('待機時間は1〜1440分です。', 'Choose a cooldown of 1 to 1,440 minutes.'));
     if (typeof timeZone !== 'string' || timeZone.length > 100)
-      throw Error('タイムゾーンを指定してください。');
+      throw Error(tr('タイムゾーンを指定してください。', 'Specify a time zone.'));
     new Intl.DateTimeFormat('en', { timeZone });
     const scope = scopeKey(venue, msg);
-    const key = JSON.stringify([scope, msg.ruleRevision ?? null]);
+    const key = JSON.stringify([scope, msg.ruleRevision ?? null, currentLanguage()]);
     const now = clock();
     for (const [k, v] of cache) if (v.until <= now) cache.delete(k);
     let item = cache.get(key);

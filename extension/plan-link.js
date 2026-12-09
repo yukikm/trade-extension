@@ -1,3 +1,4 @@
+import { tr } from './i18n.js';
 // A user's association is kept beside the imported records. An exchange re-import
 // can update fills without erasing the choice or changing which account/order it means.
 const entry = (event) => event.type === 'fill' && ['新規', '増玉'].includes(event.action);
@@ -44,15 +45,15 @@ export function indexPlanFills(positions, plans, mode, orders) {
   for (const [id, claim] of claims) {
     const { plan, position, fills, order, conflict } = claim;
     if (!fills.length)
-      claim.reason = '計画IDが決済だけに付いています。決済から外し、新規・増玉の明細に指定してください。';
+      claim.reason = tr('計画IDが決済だけに付いています。決済から外し、新規・増玉の明細に指定してください。', 'The plan ID appears only on exit fills. Move it to the opening and add-on fills.');
     else if (conflict || (order && order.fills.some((e) => e.planId && e.planId !== id)))
-      claim.reason = '複数の注文・建玉または決済に同じ計画や注文のIDが含まれています。';
+      claim.reason = tr('複数の注文・建玉または決済に同じ計画や注文のIDが含まれています。', 'A plan or order ID appears on multiple orders, positions or exits.');
     else if (!samePlanScope(plan, position, mode))
-      claim.reason = '保存計画がないか、口座・市場・方向が一致しません。';
+      claim.reason = tr('保存計画がないか、口座・市場・方向が一致しません。', 'No saved plan matches the account, market and side.');
     else if (!savedBy(plan, (order?.fills ?? fills)[0].time))
-      claim.reason = '最初の約定以前に保存された計画を確認できません。';
+      claim.reason = tr('最初の約定以前に保存された計画を確認できません。', 'No matching plan was saved by the first fill.');
     else if (order && order.fills.length !== fills.length)
-      claim.reason = '同じ注文IDの一部の約定に計画IDがありません。';
+      claim.reason = tr('同じ注文IDの一部の約定に計画IDがありません。', 'Some fills for this order are missing the plan ID.');
   }
   return byPosition;
 }
@@ -112,7 +113,7 @@ export function confirmPlanOrder(plan, position, orderId, index, history, links)
   const order = index.get(orderKey(position, orderId));
   if (order?.position !== position || links.some((l) => orderKey(l, l.orderId) === orderKey(position, orderId)) ||
       !eligiblePlans([plan], position, order.fills, history, links).length)
-    throw Error('注文と計画の口座・市場・方向・時刻または既存の照合を確認してください。');
+    throw Error(tr('注文と計画の口座・市場・方向・時刻または既存の照合を確認してください。', 'Check the account, market, side, timestamps and existing links for the order and plan.'));
   const first = order.fills[0];
   return { venue: position.venue, account: position.account, subaccount: position.subaccount ?? null,
     symbol: position.symbol, positionId: position.id, orderId, firstId: first.id, firstTime: first.time,

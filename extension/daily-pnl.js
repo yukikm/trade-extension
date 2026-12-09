@@ -1,3 +1,5 @@
+import { tr } from './i18n.js';
+import { planNotes } from './plan-labels.js';
 import { decimal, displayValue } from './decimal.js';
 
 const hour = 3600000;
@@ -27,25 +29,25 @@ export function dayBounds(now, timeZone) {
 export function dailyProjection({ baseline, timeZone, asOf, enteredAt = asOf, holdMinutes, current, comparison }) {
   if (baseline == null) return null;
   if (!Number.isFinite(baseline) || Math.abs(baseline) > 1e9)
-    throw Error('当日の確定損益は±10億 USD以内で入力してください。');
+    throw Error(tr('当日の確定損益は±10億 USD以内で入力してください。', 'Enter realized daily P&L between −1 billion and +1 billion USD.'));
   if (!Number.isSafeInteger(asOf) || ![5, 15, 30, 60].includes(holdMinutes))
-    throw Error('試算の基準時刻と保有時間を確認してください。');
+    throw Error(tr('試算の基準時刻と保有時間を確認してください。', 'Check the reference time and holding period.'));
   if (typeof timeZone !== 'string' || !timeZone || timeZone.length > 100)
-    throw Error('当日損益のタイムゾーンを確認してください。');
+    throw Error(tr('当日損益のタイムゾーンを確認してください。', 'Check the time zone for daily P&L.'));
   let bounds;
   try {
     bounds = dayBounds(asOf, timeZone);
   } catch {
-    throw Error('当日損益のタイムゾーンを確認してください。');
+    throw Error(tr('当日損益のタイムゾーンを確認してください。', 'Check the time zone for daily P&L.'));
   }
   const [start, dayEnd] = bounds;
   if (!Number.isSafeInteger(enteredAt) || enteredAt < start || enteredAt > asOf)
-    throw Error('日付が変わりました。当日の確定損益を入力し直してください。');
+    throw Error(tr('日付が変わりました。当日の確定損益を入力し直してください。', 'A new day has started. Enter today’s realized P&L again.'));
   // The projection changes when the holding deadline first reaches midnight,
   // even if the price used to calculate the original estimate is still valid.
   const cutoff = dayEnd - holdMinutes * 60_000;
-  const reason = asOf >= cutoff ? '保有期限が翌日のため保留' :
-    ![current, comparison].every(Number.isFinite) ? '評価できる過去の局面がないため保留' : null;
+  const reason = asOf >= cutoff ? tr(...planNotes.midnight) :
+    ![current, comparison].every(Number.isFinite) ? tr(...planNotes.noCases) : null;
   const total = value => reason ? null : displayValue(decimal(baseline) + decimal(value));
   return {
     baseline, timeZone, asOf, enteredAt, validUntil: asOf < cutoff ? cutoff : dayEnd,

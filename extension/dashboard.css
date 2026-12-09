@@ -496,6 +496,38 @@ th {
   padding: 9px 12px;
   margin: 12px 0;
 }
+#sample {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.65;
+  font-variant-numeric: tabular-nums;
+}
+#signal-note {
+  margin-top: -9px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.overview #replay-label {
+  display: inline;
+}
+.replay-periods {
+  font-variant-numeric: tabular-nums;
+}
+.replay-periods caption {
+  text-align: left;
+  color: var(--ink);
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.replay-periods td {
+  white-space: nowrap;
+}
+.replay-periods small {
+  line-height: 1.6;
+}
+.plan-item > details {
+  margin: 14px 0;
+}
 .plan-item {
   padding: 14px 0;
   border-top: 1px solid var(--rule);
@@ -855,3 +887,30 @@ main.setup {
   .trade-plot { grid-row: 2; grid-column: 1 / -1; height: 12px; }
   .trade-plot i { top: 2px; height: 8px; }
 }
+
+/* Keep the language control reachable alongside both sets of navigation labels. */
+#language {
+  flex: none;
+  color: inherit;
+  background: transparent;
+  border-color: #739087;
+  font-size: 13px;
+  min-height: 40px;
+  margin-inline-start: auto;
+}
+#language:hover { border-color: currentColor; }
+.mast-inner { gap: clamp(12px, 3vw, 44px); }
+.mast .terminal + #language { margin-inline-start: 0; }
+@media (max-width: 960px) {
+  .mast .terminal { display: none; }
+  .mast .terminal + #language { margin-inline-start: auto; }
+}
+@media (max-width: 720px) {
+  .mast-inner { gap: 0 8px; padding-top: 10px; }
+  .mast nav { order: 3; width: 100%; justify-content: space-between; gap: 6px; }
+  .mast .nav { font-size: clamp(11px, 3.3vw, 13px); }
+}
+:lang(en) .page-head { flex-wrap: wrap; }
+:lang(en) .source select { max-width: 100%; }
+:lang(en) .ticket select { min-width: 0; max-width: 100%; }
+:lang(en) #selected { max-width: 145px; }

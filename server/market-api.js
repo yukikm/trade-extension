@@ -65,7 +65,7 @@ function validateCommentary(data, input) {
   return { text: data.text.trim(), evidence: [...new Set(data.evidence)] };
 }
 
-async function summarize(input, config) {
+async function summarize(input, config, english) {
   if (!config.commentaryEnabled || !config.modelKey) throw new ApiError(503, 'commentary_disabled');
   const response = await config.fetcher('https://api.openai.com/v1/chat/completions', {
     method: 'POST',
@@ -80,8 +80,9 @@ async function summarize(input, config) {
       messages: [
         {
           role: 'system',
-          content:
-            '許可された数値だけから日本語で市場を説明してください。投資助言、原因の推測、注文の提案は禁止です。text（240文字以内のプレーンテキスト）とevidence（使用したmetricsキーの配列）のJSONを返してください。',
+          content: english
+            ? 'Explain the market in English using only the supplied metrics. Do not give investment advice, suggest orders or speculate about causes. Return JSON with text (plain text, maximum 240 characters) and evidence (an array of the metrics keys used).'
+            : '許可された数値だけから日本語で市場を説明してください。投資助言、原因の推測、注文の提案は禁止です。text（240文字以内のプレーンテキスト）とevidence（使用したmetricsキーの配列）のJSONを返してください。',
         },
         { role: 'user', content: JSON.stringify(input) },
       ],
@@ -153,7 +154,7 @@ export function createMarketServer(options = {}) {
           if (url.search) throw new ApiError(400, 'invalid_request');
           const input = await readBody(req);
           checkCommentary(input, now());
-          send(200, await summarize(input, config));
+          send(200, await summarize(input, config, req.headers['accept-language'] === 'en'));
           return;
         }
         const match = /^\/v1\/markets\/([^/]+)\/(snapshot|bars|materials)$/.exec(url.pathname);
