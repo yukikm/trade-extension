@@ -611,7 +611,10 @@ export function createLiveService({
         if (!original?.capture || original.account !== record.account || original.venue !== venue ||
             (original.signalMode ?? 'threshold') !== record.signalMode ||
             original.time !== record.time || original.side !== record.side || original.inputValue !== record.inputValue ||
-            original.inputUnit !== record.inputUnit || original.capture.purpose !== record.capture.purpose)
+            original.inputUnit !== record.inputUnit || original.capture.purpose !== record.capture.purpose ||
+            original.capture.orderType !== record.capture.orderType ||
+            original.capture.limitPrice !== record.capture.limitPrice ||
+            original.capture.rawQuantity !== record.capture.rawQuantity)
           throw Error(tr('操作IDと保存済み計画の内容が一致しません。', 'The action ID does not match the saved plan.'));
         record = original;
       }

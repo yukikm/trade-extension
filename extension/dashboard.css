@@ -914,3 +914,22 @@ main.setup {
 :lang(en) .source select { max-width: 100%; }
 :lang(en) .ticket select { min-width: 0; max-width: 100%; }
 :lang(en) #selected { max-width: 145px; }
+
+.bulk-order-match {
+  display: grid;
+  justify-items: start;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  margin-block: 14px;
+  padding: 14px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--soft);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.bulk-order-match :is(p, div, label, select) { min-width: 0; max-width: 100%; margin: 0; }
+.bulk-order-match p:empty, .bulk-order-match div:empty { display: none; }
+.bulk-order-match select { display: block; margin-top: 4px; width: 100%; }
+.bulk-order-match :is(select, button) { min-height: 40px; }
+.bulk-order-match small { color: var(--muted); }

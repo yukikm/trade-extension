@@ -6,7 +6,7 @@ Perp Atlas adds a pre-trade P&L panel to supported SOL perpetual markets on BULK
 
 ## Install the extension
 
-1. Unzip `perp-atlas-0.14.0.zip` into a folder you can keep. If you have the source code, use the `extension/` folder directly.
+1. Unzip `perp-atlas-0.15.0.zip` into a folder you can keep. If you have the source code, use the `extension/` folder directly.
 2. In desktop Chrome, open `chrome://extensions` and turn on **Developer mode**.
 3. Click **Load unpacked** and select the folder containing `manifest.json`. Pin **Perp Atlas** from Chrome’s Extensions menu for quick access.
 4. Reload any exchange tabs you already had open.
@@ -74,6 +74,15 @@ The daily total counts realized changes on reductions and closes, signed fees, r
 The pause applies only to verified SOL-sized entry actions in this tab. Opposite-side orders, reductions, exits, cancellations and unverified actions pass through. A separate cooldown after a loss can still apply if daily history is unavailable.
 
 Switching accounts clears any manual fallback and invalidates the previous entry window. Deleting a saved account’s settings stops checks in every tab using that account. Updating a saved limit leaves tracking-only tabs in tracking mode.
+
+## Track a BULK order and match its fills
+
+1. Enable safeguards for the BULK master account and link the SOL size field. Perp Atlas records recognized clicks to open or add to a position, even when an estimate is unavailable. If you link the limit price field, it also saves the limit price at the time of the click. **Track daily P&L only** does not record clicks.
+2. Open **Trade review** for BULK in public market mode. Enter the same address, choose **Load history**, then **Verify fills and funding, then import into Trade review**. If there are saved clicks for that account, the import also checks open and completed orders.
+3. In **Saved plans**, check the full order ID against BULK before choosing **Confirm order ID**. A suggestion alone never links a trade. Use **Unlink order ID** to correct a choice.
+4. Import again to refresh the status. The confirmed ID automatically groups split fills. If 1 SOL of a 2 SOL order fills before cancellation, the remaining 1 SOL is shown separately. Orders canceled without fills and rejected orders have no realized P&L.
+
+The extension does not intercept submissions. Status reflects the last lookup. If the order feed is unavailable or the fills disagree, the ID stays saved and the comparison is withheld. Deleting the account’s imported history clears its order records and links.
 
 ## Language and data
 

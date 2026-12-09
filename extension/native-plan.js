@@ -5,6 +5,9 @@ import { tr } from './i18n.js';
 import {publicKey} from './account.js';
 import {decimal} from './decimal.js';
 
+const fieldAmount = value => typeof value === 'string' && /^\d{1,32}(\.\d{1,30})?$/.test(value) &&
+  decimal(value) > 0n ? value : null;
+
 export function nativeEntryPlan(venue, input, draft, now) {
   const {eventId, clickedAt, side, value, unit, purpose, ruleRevision, ruleVersion} = input;
   const signalMode = input.signalMode ?? input.ruleInputs?.signalMode ?? draft?.signalMode ?? 'threshold';
@@ -19,11 +22,12 @@ export function nativeEntryPlan(venue, input, draft, now) {
   const account = publicKey(input.account);
   // The account of Pacifica's selected subaccount is already its public key.
   // BULK's verified action is specifically its cross-margin master account.
-  const rawQuantity = typeof input.rawQuantity === 'string' &&
-    /^\d{1,32}(\.\d{1,30})?$/.test(input.rawQuantity) ? input.rawQuantity : null;
+  const rawQuantity = fieldAmount(input.rawQuantity);
+  const limitPrice = venue === 'bulk' && input.orderType === 'limit' && fieldAmount(input.limitPrice);
   const sameQuantity = input.rawQuantity == null || (rawQuantity && decimal(rawQuantity) === decimal(value));
   const matched = sameQuantity && draft && draft.id === input.estimateId && draft.venue === venue &&
     draft.time <= clickedAt && draft.quote?.validUntil > clickedAt && (draft.validUntil ?? Infinity) > clickedAt &&
+    (!limitPrice || draft.quote.priceKind !== 'limit-field' || decimal(draft.quote.price) === decimal(limitPrice)) &&
     (draft.signalMode ?? 'threshold') === signalMode &&
     draft.side === side && draft.inputUnit === unit && draft.inputValue === value;
   const plan = matched ? {...draft} : {};
@@ -33,6 +37,8 @@ export function nativeEntryPlan(venue, input, draft, now) {
     mode:'live', dataMode:'live-order', version:1, status:matched ? draft.status : 'no-estimate',
     capture:{purpose, estimateId:matched ? draft.id : null, ruleRevision:ruleRevision ?? null,
       ruleVersion:ruleVersion ?? null, rawQuantity,
+      ...(venue === 'bulk' && ['market','limit'].includes(input.orderType) ? { orderType:input.orderType } : {}),
+      ...(limitPrice ? { limitPrice } : {}),
       rules:{dailyLimit:input.dailyLimit, lossThreshold:input.lossThreshold, cooldownMs:input.cooldownMs,
         timeZone:input.timeZone}}};
 }

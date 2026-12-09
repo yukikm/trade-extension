@@ -13,7 +13,8 @@ import { replaySummary, periodGap } from './replay-summary.js';
 import { formatVolumeRatio } from './spot-regime.js';
 import { reviewUsd } from './review-money.js';
 import { renderChart } from './chart.js';
-import { disposeReview, planDestinations, renderReview } from './review-ui.js';
+import { disposeReview, planDestinations, renderReview, saveBulkLink } from './review-ui.js';
+import { bulkClickLabel, bulkOrderPanel } from './bulk-order-ui.js';
 import { parseArchive, maxArchiveBytes } from './archive.js';
 import { renderMarketDetails } from './market-details.js';
 import { renderPresets, activePreset, matchesLiveConditions } from './presets.js';
@@ -204,6 +205,8 @@ function contextPlans() {
 }
 function renderPage({ preserveReview = false } = {}) {
   const requested = location.hash.slice(1);
+  // The worker may have saved a click while this dashboard stayed focused.
+  if (page && page !== requested && (requested === 'plans' || requested === 'journal')) void refreshPlans();
   if (page === 'journal' && requested !== 'journal') disposeReview($('review-body'));
   page = Object.hasOwn(pages, requested) ? requested : 'analysis';
   for (const name of Object.keys(pages)) $(name).hidden = name !== page;
@@ -289,6 +292,7 @@ function renderPlans() {
     if (p.capture) {
       const why = {open:tr('新規', 'Open'), increase:tr('増玉', 'Add'), reverse:tr('反転', 'Reverse'), 'open-or-increase':tr('新規または増玉', 'Open or add')};
       box.append(el('p', tr('取引所の注文ボタン操作 · ', 'Exchange order button · ') + (why[p.capture.purpose] || tr('新規分あり', 'Includes new exposure')) +
+        (p.venue === 'bulk' ? ' · ' + bulkClickLabel(p) : '') +
         tr(' · 取引口座 ', ' · Account ') + p.account + ' · ' + (p.capture.ruleVersion ? tr('休止ルール v', 'Order safeguards v') + p.capture.ruleVersion : tr('このタブの休止条件', 'Safeguards for this tab'))));
     }
     if (p.capture && p.status === 'no-estimate') {
@@ -383,7 +387,15 @@ function renderPlans() {
     if (!p.evaluated && p.historyReason) box.append(el('p', p.historyReason));
     if (p.similarSnapshot) box.append(savedSimilar(p.similarSnapshot));
     if (destinations) {
-      const state = destinations.get(p.id);
+      const state = destinations.matches.get(p.id);
+      const tracking = destinations.tracking.get(p.id);
+      if (tracking) box.append(bulkOrderPanel(tracking, async (orderId, remove, current) => {
+        await saveBulkLink(p.id, orderId, remove, destinations.revision, current);
+        if (page !== 'plans') return;
+        const index = [...list.children].indexOf(box);
+        renderPlans();
+        list.children[index]?.querySelector('.bulk-order-match button, .bulk-order-match select')?.focus({ preventScroll: true });
+      }));
       if (state === 'closed' || state === 'open') {
         const open = el('button', state === 'open' ? tr('保有中の約定を見る', 'View fills for open position') : tr('決済結果と比較する', 'Compare with realized P&L'));
         open.onclick = () => {
@@ -393,7 +405,7 @@ function renderPlans() {
           location.hash = 'journal';
         };
         box.append(open);
-      } else box.append(el('p', state === 'conflict' ? tr('取引レビューで照合内容を確認してください。', 'Check the match in Trade review.') : tr('計画未照合', 'Plan unmatched')));
+      } else if (!tracking || state === 'conflict') box.append(el('p', state === 'conflict' ? tr('取引レビューで照合内容を確認してください。', 'Check the match in Trade review.') : tr('計画未照合', 'Plan unmatched')));
     }
     const button = el('button', tr('この計画を削除', 'Delete plan'));
     button.onclick = async () => {

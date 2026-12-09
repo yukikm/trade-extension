@@ -3,7 +3,7 @@ import { tr } from './i18n.js';
 // can update fills without erasing the choice or changing which account/order it means.
 const entry = (event) => event.type === 'fill' && ['新規', '増玉'].includes(event.action);
 const scope = (value) => JSON.stringify([value.venue, value.account, value.subaccount ?? null, value.symbol]);
-const orderKey = (value, orderId) => JSON.stringify([scope(value), orderId]);
+export const orderKey = (value, orderId) => JSON.stringify([scope(value), orderId]);
 
 function samePlanScope(plan, p, mode = 'live') {
   const asset = p.symbol.replace(/(?:[-/](?:USD|USDC|USDT|PERP))+$/, '');

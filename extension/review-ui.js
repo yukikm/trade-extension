@@ -8,9 +8,10 @@ import {
   previousOutcomes,
   summarizePositions,
 } from './review.js';
-import { getPlan } from './storage.js';
+import { allPlans, getPlan } from './storage.js';
+import { changeBulkLink, orderSummary, reconcileBulkPlans, updateBulkOrders } from './bulk-plan-match.js';
 import { compareExecution } from './plan-review.js';
-import { orderIndex, indexPlanFills, retainOrderLinks, applyOrderLinks, eligiblePlans, confirmPlanOrder } from './plan-link.js';
+import { orderIndex, orderKey, indexPlanFills, retainOrderLinks, applyOrderLinks, eligiblePlans, confirmPlanOrder } from './plan-link.js';
 import { PHOENIX_USD_ASSUMPTION } from './market.js';
 import { button, choice, el, table } from './review-elements.js';
 import { createExitMarkets, loadExitDays, missingExitDays } from './exit-markets.js';
@@ -28,6 +29,7 @@ import { accountKey as identity, similarTrades, summarizeTrades } from './simila
 
 const pageSize = 20;
 const activeViews = new WeakMap();
+const orderLinksChanged = new EventTarget();
 const direction = (side) => (side === 'long' ? tr('ロング', 'Long') : tr('ショート', 'Short'));
 const day = (t) => new Date(t).toISOString().slice(0, 16).replace('T', ' ');
 const sign = (n) => (n < 0 ? 'review-negative' : n > 0 ? 'review-positive' : '');
@@ -39,20 +41,35 @@ function reviewIndex(file, plans, mode) {
   const indexedOrders = orderIndex(positions);
   file.orderLinks = retainOrderLinks(file.orderLinks, indexedOrders);
   applyOrderLinks(file.orderLinks, indexedOrders);
-  return { positions, indexedOrders, linkedPlans: indexPlanFills(positions, plans, mode, indexedOrders) };
+  const tracking = mode === 'live' ? reconcileBulkPlans(file, plans, indexedOrders) : new Map();
+  return { positions, indexedOrders, tracking, linkedPlans: indexPlanFills(positions, plans, mode, indexedOrders) };
 }
 
 // Re-evaluate the link both when listing plans and when the user opens one.
 // An import in another tab can change the order, account, or closing status.
 export function planDestinations(plans) {
-  const { linkedPlans } = reviewIndex(storedHistory(), plans, 'live');
+  const file = storedHistory();
+  const { linkedPlans, tracking } = reviewIndex(file, plans, 'live');
   const matches = new Map();
   for (const [position, claims] of linkedPlans) {
     for (const [id, claim] of claims) {
       if (claim.plan) matches.set(id, claim.reason ? 'conflict' : position.closedAt == null ? 'open' : 'closed');
     }
   }
-  return matches;
+  return { matches, tracking, revision: file.revision };
+}
+
+export async function saveBulkLink(planId, orderId, remove, revision, current) {
+  const saved = await editStore(async (file, plan) => {
+    const plans = await allPlans();
+    if (!current() || file.revision !== revision || !plans.some(p => p.id === planId))
+      throw Error(tr('履歴または計画が変わりました。再度確認してください。', 'History or plans changed. Review them again.'));
+    const { tracking } = reviewIndex(file, plans, 'live');
+    return changeBulkLink(file, plan, orderId, remove, tracking.get(planId));
+  }, planId);
+  // Local storage only notifies other documents. The user may already have
+  // opened the journal here while a different tab held the write lock.
+  orderLinksChanged.dispatchEvent(new CustomEvent('change', { detail: saved }));
 }
 
 async function editStore(change, planId) {
@@ -60,7 +77,7 @@ async function editStore(change, planId) {
     // Another tab may have removed the selected plan while we waited for the lock.
     const plan = planId ? await getPlan(planId) : null;
     if (planId && !plan) throw Error(tr('保存済み計画が見つかりません。', 'Saved plan not found.'));
-    const history = change(storedHistory(), plan);
+    const history = await change(storedHistory(), plan);
     if (history.events.length > 30_000) throw new Error(tr('保存済み履歴が30,000件を超えます。', 'This would exceed the limit of 30,000 saved events.'));
     history.revision = crypto.randomUUID();
     await writeReviewHistory(history);
@@ -121,7 +138,9 @@ function comparePlans(p, claims) {
     const report = compareExecution(p, plan, fills);
     if (plan.example)
       section.append(el('p', tr('デモ用の注文計画。入口前に固定したシナリオと架空の約定を比較します。', 'Demo plan. Compares scenarios fixed before entry with simulated fills.')));
-    const label = fills.some((e) => e.confirmedOrder) ? tr('本人が照合した注文 ', 'Manually linked order ') + fills[0].orderId + tr(' ／ 計画 ', ' / Plan ') :
+    const tracked = fills[0].bulkOrder;
+    const label = tracked ? tr('確認済みの注文IDで自動照合 ', 'Matched by confirmed order ID ') + tracked.orderId + tr(' ／ 計画 ', ' / Plan ') :
+      fills.some((e) => e.confirmedOrder) ? tr('本人が照合した注文 ', 'Manually linked order ') + fills[0].orderId + tr(' ／ 計画 ', ' / Plan ') :
       tr('明細が指定した計画 ', 'Plan from the imported fills ');
     section.append(
       el('p', label + id + tr('　', ' · ') + day(plan.time) + ' UTC'),
@@ -140,7 +159,8 @@ function comparePlans(p, claims) {
     if (plan.similarSnapshot) section.append(savedSimilar(plan.similarSnapshot));
     const delta = report.quantity.delta;
     let summary = tr('入口の約定手数料 ' + money(report.fees) + '。', `Entry fees ${money(report.fees)}. `);
-    if (delta == null && plan.capture?.purpose !== 'reverse')
+    if (tracked) summary += orderSummary(tracked);
+    else if (delta == null && plan.capture?.purpose !== 'reverse')
       summary += tr('USD建ての計画は約定代金で比較します。数量の未成立分は判定できません。', 'USD plans use the fill value for comparison. The unfilled quantity is unknown.');
     else if (Number(delta) < 0)
       summary += tr('計画数量のうち未確認 ' + quantity(delta.slice(1)) + ' ' + plan.symbol + '。残注文や取消の有無は取引所で確認してください。', `${quantity(delta.slice(1))} ${plan.symbol} of the planned size is unconfirmed. Check open and canceled orders on the exchange.`);
@@ -468,7 +488,7 @@ export function renderReview(
     }
     if (changed) refreshNativeExits();
     if (!positions) return;
-    linkedPlans = indexPlanFills(positions, reviewPlans, demo ? 'demo' : 'live', indexedOrders);
+    ({ positions, indexedOrders, linkedPlans } = reviewIndex(file, reviewPlans, demo ? 'demo' : 'live'));
     // Replacing the linked detail when market data or plans arrive would
     // return keyboard users to the top of the page. Never steal focus back
     // once they have moved to a different control.
@@ -521,9 +541,9 @@ export function renderReview(
     }
     draw();
   }
-  async function accept(input, version = importVersion, { keepExisting, allowSettlements = false } = {}) {
+  async function accept(input, version = importVersion, { keepExisting, allowSettlements = false, bulk } = {}) {
     const imported = parseHistory(input, { allowSettlements });
-    if (!imported.events.length) throw new Error(tr('取込ファイルに明細がありません。', 'The file contains no events.'));
+    if (!imported.events.length && !bulk?.plans?.length) throw new Error(tr('取込ファイルに明細がありません。', 'The file contains no events.'));
     reconstructPositions(imported);
     const touched = new Set(imported.events.map(market));
     const expectedRevision = file?.revision ?? null;
@@ -533,15 +553,25 @@ export function renderReview(
       const kept = keepExisting ? keepExisting(old, imported) : old.events.filter((e) => !touched.has(market(e)));
       const combined = parseHistory({ ...old, events: [...kept, ...imported.events] }, { allowSettlements: true });
       const orderLinks = retainOrderLinks(old.orderLinks, orderIndex(reconstructPositions(combined)));
-      return { ...combined, orderLinks };
+      let bulkOrders = old.bulkOrders ?? [];
+      if (bulk) {
+        bulkOrders = updateBulkOrders(bulkOrders, bulk.account, bulk.orders, bulk.plans, imported, bulk.orderFills);
+      } else {
+        // A JSON replacement is not a fresh BULK lookup. Retain the user's
+        // chosen IDs, but never apply the previous exchange proof to new rows.
+        bulkOrders = bulkOrders.map(book => touched.has(market({venue:'bulk', account:book.account, symbol:'SOL-USD'}))
+          ? { ...book, orders: [], asOf: null } : book);
+      }
+      return { ...combined, orderLinks, bulkOrders };
     });
     if (current()) {
-      const target = imported.events.find((e) => !venue || e.venue === venue);
+      const target = bulk?.plans?.length ? { venue:'bulk', account:bulk.account } :
+        imported.events.find((e) => !venue || e.venue === venue);
       if (target) group = identity(target);
       page = 0;
       selected = '';
       apply(next);
-      status.textContent = target
+      status.textContent = !imported.events.length ? '' : target
         ? tr(`${imported.events.length}件の明細を保存しました。`, `Saved ${imported.events.length} ${imported.events.length === 1 ? "event" : "events"}.`)
         : tr(`${imported.events.length}件の明細を保存しました。該当する取引所に切り替えてください。`, `Saved ${imported.events.length} ${imported.events.length === 1 ? "event" : "events"}. Switch to the corresponding exchange.`);
     }
@@ -550,7 +580,11 @@ export function renderReview(
   function planLinkControls(p, draft) {
     const section = el('div', null, 'review-plan');
     draft.form = section;
-    const rows = [...indexedOrders.values()].filter((o) => o.position === p && o.fills.every((f) => !f.planId));
+    const tracked = (file.bulkOrders ?? []).flatMap(book => book.links
+      .filter(l => reviewPlans.some(v => v.id === l.planId)).map(l => ({ ...l, account: book.account })));
+    const rows = [...indexedOrders.values()].filter((o) => o.position === p && o.fills.every((f) => !f.planId) &&
+      !(p.venue === 'bulk' && p.symbol === 'SOL-USD' && p.subaccount == null &&
+        tracked.some(l => l.account === p.account && l.orderId === o.fills[0].orderId)));
     const existing = file.orderLinks.filter((link) => link.positionId === p.id);
     const version = file.revision;
     async function saveChange(orderId, plan, remove) {
@@ -561,7 +595,12 @@ export function renderReview(
             throw Error(tr('履歴または表示中の建玉が変わりました。選び直してください。', 'The history or selected position changed. Select it again.'));
           const links = file.orderLinks;
           if (remove) return { ...old, orderLinks: links.filter((l) => l.positionId !== p.id || l.orderId !== orderId) };
-          return { ...old, orderLinks: [...links, confirmPlanOrder(storedPlan, p, orderId, indexedOrders, old, links)] };
+          // A plan refresh can rebuild the positions while waiting for the
+          // history lock. Recheck the original position ID in the new index.
+          const position = indexedOrders.get(orderKey(p, orderId))?.position;
+          if (position?.id !== p.id)
+            throw Error(tr('建玉が変わりました。選び直してください。', 'The position changed. Select it again.'));
+          return { ...old, orderLinks: [...links, confirmPlanOrder(storedPlan, position, orderId, indexedOrders, old, links)] };
         }, plan?.id);
         if (current()) {
           planFilter = '';
@@ -583,7 +622,7 @@ export function renderReview(
       draft.orderId = id;
       planField.replaceChildren();
       if (!orders.has(id)) return;
-      const candidates = eligiblePlans(reviewPlans, p, orders.get(id), file, file.orderLinks);
+      const candidates = eligiblePlans(reviewPlans, p, orders.get(id), file, [...file.orderLinks, ...tracked]);
       if (!candidates.length) {
         draft.planId = '';
         planField.append(el('p', tr('この入口までに保存した同じ市場・方向の未照合計画はありません。', 'No unlinked plans for this market and side were saved by the entry time.')));
@@ -625,6 +664,10 @@ export function renderReview(
     const groups = new Map(
       file.events.filter((e) => !venue || e.venue === venue).map((e) => [identity(e), e])
     );
+    if (venue === 'bulk') for (const book of file.bulkOrders ?? []) {
+      const account = { venue, account: book.account };
+      groups.set(identity(account), account);
+    }
     // Only a first visit may choose the default. If a prior account was
     // removed, never show or delete another account's trades in its place.
     if (group === undefined) group = groups.keys().next().value;
@@ -973,6 +1016,7 @@ export function renderReview(
             if (old.revision !== expectedRevision)
               throw new Error(tr('別の画面で履歴が更新されました。再度確認してください。', 'The history changed in another tab. Review it again.'));
             return { ...old, events: old.events.filter((e) => identity(e) !== target),
+              bulkOrders: (old.bulkOrders ?? []).filter(book => identity({ venue:'bulk', account:book.account }) !== target),
               orderLinks: (old.orderLinks ?? []).filter((link) => identity(link) !== target) };
           });
           if (current()) {
@@ -985,7 +1029,11 @@ export function renderReview(
       })
     );
     container.append(importHelp());
+    let accountInquiry;
     function mountAccount() {
+      accountInquiry?.abort();
+      accountInquiry = new AbortController();
+      const signal = AbortSignal.any([token.signal, accountInquiry.signal]);
       updateAccountSpot = null;
       const panel = el('div');
       account.replaceChildren(panel);
@@ -993,15 +1041,18 @@ export function renderReview(
       import('./account.js')
         .then(({ renderAccount }) => {
           if (current() && panel.isConnected)
-            updateAccountSpot = renderAccount(panel, { venue, spot, selection, spotCache, onSpotChange, signal: token.signal,
+            updateAccountSpot = renderAccount(panel, { venue, spot, selection, spotCache, onSpotChange, signal,
               renderExit: renderNativeExit,
-              onHistory: (input, keepExisting) => accept(input, accountVersion, { keepExisting, allowSettlements: venue === 'bulk' }) });
+              onHistory: (input, keepExisting, bulk) => accept(input, accountVersion, { keepExisting, bulk, allowSettlements: venue === 'bulk' }) });
         })
         .catch((error) => {
           panel.textContent = tr(`口座の照会を開始できませんでした。 ${error.message}`, `Could not start the account lookup. ${error.message}`);
         });
     }
     mountAccount();
+    orderLinksChanged.addEventListener('change', ({ detail }) => {
+      if (current() && detail.revision !== file?.revision) apply(detail);
+    }, { signal: token.signal });
     if (venue === 'gmtrade') {
       const panel = el('div');
       controls.before(panel);

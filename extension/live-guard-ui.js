@@ -39,8 +39,13 @@
     if (venue === 'bulk') {
       if (!/^[a-f0-9-]{36}$/.test(evidence?.identityChannel)) return false;
       const detail = data ? JSON.stringify({ quantity:data.rawValue, side:data.side }) : null;
-      return !window.dispatchEvent(new CustomEvent('perp-atlas-bulk-wallet-' + evidence.identityChannel,
-        { cancelable:true, detail }));
+      const channel = 'perp-atlas-bulk-wallet-' + evidence.identityChannel;
+      const observe = event => {
+        if (['market','limit'].includes(event.detail)) data.orderType = event.detail;
+      };
+      if (data) window.addEventListener(channel + '-type', observe, { once: true });
+      try { return !window.dispatchEvent(new CustomEvent(channel, { cancelable:true, detail })); }
+      finally { if (data) window.removeEventListener(channel + '-type', observe); }
     }
     if (venue === 'jupiter') {
       if (!/^[a-f0-9-]{36}$/.test(evidence?.identityChannel)) return false;
@@ -121,7 +126,7 @@
       routeVerified: true, positionFresh: true, operation: 'order', mode: 'net',
       quantity: data.rawValue, position: evidence.position, side: data.side === 'long' ? 'buy' : 'sell',
       now, rules: evidence.rules,
-    }), side:data.side };
+    }), side:data.side, orderType: data.orderType };
   }
 
   function mount({ container, venue, active, getOrder, onEntry, onPause, onDaily }) {
@@ -168,6 +173,10 @@
     const consent = make('p', tr(
       '「このタブで有効にする」を押すと取引所の公開APIにアドレスを送信します。新規建玉を含む注文ボタンを認識すると、口座・操作時刻・数量と、その時点で照合できた試算をこの端末に保存します。',
       'Enabling safeguards sends your address to the exchange’s public API. When we detect an order click that adds exposure, we save the account, time, size and any matching estimate on this device.'
+    ));
+    if (venue === 'bulk') consent.append(tr(
+      'BULKでは注文種別と、連携した指値欄の価格も保存します。',
+      ' For BULK we also save the order type and any linked limit price.'
     ));
     // The live status repaints every second, independently of form feedback.
     const status = make('p'), formError = make('p');
@@ -449,7 +458,7 @@
           let pending;
           try {
             pending = onEntry({...config, eventId:crypto.randomUUID(), clickedAt, side:result.side, unit:data.unit,
-              value:data.value, rawQuantity:data.rawValue, purpose:result.purpose});
+              value:data.value, rawQuantity:data.rawValue, purpose:result.purpose, orderType:result.orderType});
           } catch {
             planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.');
             return;

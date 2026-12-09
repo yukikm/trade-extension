@@ -28,15 +28,26 @@ function fixture(position = '1') {
   const location = { origin: 'https://app.bulk.trade', pathname: '/trade/SOL-USD', search: '', hash: '' };
   vm.runInNewContext('(' + installBulkGuardIdentity.toString() + ')(owner,channel,location.pathname,Date.now()+5000,net)', {
     document: { querySelectorAll: () => [scope] }, location, window: target, setTimeout: () => {},
-    owner: expected, channel, net: position,
+    owner: expected, channel, net: position, CustomEvent,
   });
+  const types = [];
+  target.addEventListener('perp-atlas-bulk-wallet-' + channel + '-type', event => types.push(event.detail));
   function ask(side = 'long', quantity = '2') {
     return !target.dispatchEvent(new CustomEvent('perp-atlas-bulk-wallet-' + channel, {
       cancelable: true, detail: JSON.stringify({ quantity, side }),
     }));
   }
-  return { ask, order, publicRisk, risk, modal, location, buy, sell, root, tabs };
+  return { ask, order, publicRisk, risk, modal, location, buy, sell, root, tabs, types };
 }
+
+test('BULK returns the active order type only with a verified ticket', () => {
+  const s = fixture();
+  s.ask();
+  s.tabs.activeTab = 'limit';
+  s.ask();
+  s.ask('short');
+  assert.deepEqual(s.types, ['market', 'limit']);
+});
 
 test('verified cross-margin master and native handlers permit pause of same-direction SOL entry only', () => {
   const s = fixture();

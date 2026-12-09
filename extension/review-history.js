@@ -10,6 +10,7 @@ export function storedHistory() {
     ...parseHistory(data, { allowSettlements: true }),
     revision: data.revision ?? null,
     orderLinks: data.orderLinks ?? [],
+    bulkOrders: data.bulkOrders ?? [],
   };
 }
 

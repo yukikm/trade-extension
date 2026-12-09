@@ -92,7 +92,8 @@ async function records(type, owner, fetcher) {
       const unsupported = fill && (row.maker === row.taker ||
         row.reasonCode !== 0 || (row.reason != null && row.reason !== 'normal') ||
         (ownFee != null && (!numeric(ownFee) || signedCost(ownFee) !== event.fee)));
-      rows.push({ nano, slot, seq, event, unsupported, fundingSize: fill ? null : row.size });
+      rows.push({ nano, slot, seq, event, unsupported, fundingSize: fill ? null : row.size,
+        ...(fill && row.maker === row.taker && { otherOrderId: row.orderIdTaker }) });
     }
     if (rows.length > 30000) invalid(tr('取得上限（3万明細）', 'import limit (30,000 records)'));
     cursor = page.nextCursor;
@@ -405,6 +406,17 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
   }
   const importedCount = matched.filter((p) => allowed.has(scope(p))).length;
   const importedOpenCount = open.filter((p) => allowed.has(scope(p))).length;
+  // A settlement can reconcile even if the entry was a liquidation or the
+  // account appears on both sides. Check every source leg before associating
+  // a normal order click, including rows withheld from the saved ledger.
+  const orderFills = new Map();
+  if (includeOpen) for (const { event, unsupported, otherOrderId } of trades) {
+    if (event.subaccount != null || event.symbol !== 'SOL-USD') continue;
+    if (otherOrderId) orderFills.set(otherOrderId, false);
+    if (!event.orderId) continue;
+    const verified = Boolean(fills.interval && !unsupported && allowed.has(scope(event)));
+    orderFills.set(event.orderId, verified && orderFills.get(event.orderId) !== false);
+  }
   const openReview = includeOpen ? {
     snapshotsComplete: Boolean(before && after),
     candidateCount: openCandidates.size,
@@ -417,6 +429,6 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
   });
   return { history, sourceEventCount: all.length, closed, open, matched, native, confirmedHistory,
     ...(daily && { dailyEvidence, cooldownCloses, closesCoveredFrom }),
-    importedCount, importedOpenCount, openReview,
+    importedCount, importedOpenCount, openReview, ...(includeOpen && { orderFills }),
     unassignedFundingSymbols: [...unassignedFunding], offGridSymbols: [...new Set(offGrid.values())] };
 }

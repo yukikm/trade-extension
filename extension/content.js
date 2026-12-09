@@ -551,7 +551,15 @@
       async onEntry(action) {
         const own = generation;
         sizeBinder?.refresh();
-        if (byId('source').value === 'field') priceBinder?.refresh();
+        if (byId('source').value === 'field') {
+          // The linked limit is evidence about the order even when the
+          // estimate is stale or was calculated for the other side.
+          if (context.venue === 'bulk' && action.orderType === 'limit') {
+            const field = priceBinder?.orderSnapshot();
+            if (field?.rawValue && globalThis.PerpAtlasBulkGuard?.ticket(field.input))
+              action.limitPrice = field.rawValue;
+          } else priceBinder?.refresh();
+        }
         if (!active()) return false;
         const matches = estimate && own === generation && size.status === 'bound' &&
           size.unit === action.unit && size.value === action.value && byId('side').value === action.side &&

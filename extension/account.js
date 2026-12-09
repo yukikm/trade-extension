@@ -506,6 +506,8 @@ export function renderAccount(container, { venue, onHistory, spot = [], signal, 
         tr('の公開APIに送ります。', ' public API. ') +
         (venue === 'pacifica'
           ? tr('数量を照合できた約定と資金調達履歴は、この端末に取り込みます。', 'Fills and funding records with verified quantities are imported on this device.')
+          : venue === 'bulk' ? tr('取り込み時に、この口座の注文操作の記録があれば、注文履歴と未約定注文も照会し、該当する注文を端末に保存します。',
+            'If this account has saved order clicks, importing also checks order history and open orders and saves relevant orders on this device.')
           : tr('取引所の履歴をこの画面に表示します。', 'Exchange history is displayed here.'))
     ),
     form,
@@ -555,7 +557,25 @@ export function renderAccount(container, { venue, onHistory, spot = [], signal, 
           try {
             status.textContent = tr('約定・決済履歴と現在の建玉を照合中…', 'Verifying fills, closes and current positions…');
             const { loadBulkHistory, keepBulkHistory } = await import('./bulk-history.js');
-            const r = await loadBulkHistory(owner, { includeOpen: true });
+            const { allPlans } = await import('./storage.js');
+            const { trackedPlan } = await import('./bulk-plan-match.js');
+            const plans = (await allPlans().catch(() => null))?.filter(p => p.account === owner && trackedPlan(p));
+            if (!sync.isConnected || active.aborted || owner !== input.value.trim()) return;
+            // Stop both paginated walks if the source view closes or another
+            // tab invalidates it. A failed ledger read also cancels the order walk.
+            const run = new AbortController();
+            const signal = AbortSignal.any([active, run.signal]);
+            let partial = false;
+            const fetcher = async (url, init) => {
+              const response = await fetch(url, { ...init, signal: AbortSignal.any([init.signal, signal]) });
+              partial ||= response.status === 206;
+              return response;
+            };
+            const [r, snapshot] = await Promise.all([
+              loadBulkHistory(owner, { includeOpen: true, fetcher }),
+              plans?.length ? import('./bulk-orders.js').then(m => m.loadBulkOrders(owner, { signal })).catch(() => null) : null,
+            ]).finally(() => run.abort());
+            const orders = partial ? null : snapshot;
             if (!sync.isConnected || active.aborted || owner !== input.value.trim()) return;
             // The first preview can predate a close that the import just fetched.
             showBulk(output, r.native);
@@ -575,10 +595,24 @@ export function renderAccount(container, { venue, onHistory, spot = [], signal, 
                 ` Skipped accounts and markets with fill sizes outside the quantity increment (${symbols}).`
               );
             }
-            if (!r.confirmedHistory.events.length) throw new Error(tr('取り込める照合済みの建玉がありません。', 'No verified positions are available to import.') + summary);
-            await onHistory(r.confirmedHistory, keepBulkHistory);
-            status.textContent = r.importedCount + ' / ' + r.native.positions.length +
-              tr('件の決済済み建玉を照合し、約定・資金調達の明細を取り込みました。', ' closed positions verified. Fills and funding imported.') + summary;
+            const hasEvents = r.confirmedHistory.events.length > 0;
+            if (!hasEvents && !plans?.length)
+              throw new Error(tr('取り込める照合済みの建玉がありません。', 'No verified positions are available to import.') + summary);
+            await onHistory(r.confirmedHistory, keepBulkHistory, { account: owner, orders, plans,
+              orderFills: r.orderFills });
+            if (!plans || plans.length) {
+              summary += orders ? tr(' 注文状況を更新しました。「保存した計画」で注文IDを確認できます。',
+                ' Order status updated. Review order IDs in Saved plans.')
+                : tr(' 注文状況は照合できません。再取得してください。', ' Order status is unavailable. Reload the history.');
+            }
+            if (plans?.length && orders) {
+              const link = el('a', tr('保存した計画で注文IDを確認 →', 'Review order IDs in Saved plans →'));
+              link.href = '#plans';
+              sync.after(link);
+            }
+            status.textContent = (hasEvents ? r.importedCount + ' / ' + r.native.positions.length +
+              tr('件の決済済み建玉を照合し、約定・資金調達の明細を取り込みました。', ' closed positions verified. Fills and funding imported.')
+              : tr('今回取り込める照合済みの建玉はありません。', 'No verified positions to import this time.')) + summary;
           } catch (error) {
             if (sync.isConnected) status.textContent = error.message;
           } finally { sync.disabled = button.disabled = input.disabled = false; }

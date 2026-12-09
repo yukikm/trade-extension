@@ -62,7 +62,7 @@ export function installBulkGuardIdentity(expectedAccount, channel, path, until, 
       }
       if (stack.length || !modal || modal.subaccountAddress !== null || modal.pendingOrder != null ||
           modal.isOrderConfirmationOpen !== false) return null;
-      return { order, risk: risk.crossAccountRisk };
+      return { order, risk: risk.crossAccountRisk, tab };
     }
     return null;
   }
@@ -94,11 +94,18 @@ export function installBulkGuardIdentity(expectedAccount, channel, path, until, 
     if (!Number.isFinite(net) || net !== Number(position)) return false;
     // For opposite-side orders the venue rounds the requested size to its lot.
     // Let all those orders pass, including any which might only reduce the position.
-    return net === 0 || (net > 0) === (request.side === 'long');
+    return net === 0 || (net > 0) === (request.side === 'long') ? binding.tab : false;
   }
   const name = 'perp-atlas-bulk-wallet-' + channel;
   const listener = (event) => {
-    try { if (event.cancelable && matches(event.detail)) event.preventDefault(); } catch { /* fail open */ }
+    try {
+      if (!event.cancelable) return;
+      const result = matches(event.detail);
+      if (!result) return;
+      event.preventDefault();
+      // Report only the public ticket type, never the wallet or order body.
+      if (typeof result === 'string') window.dispatchEvent(new CustomEvent(name + '-type', { detail: result }));
+    } catch { /* fail open */ }
   };
   window.addEventListener(name, listener);
   setTimeout(() => window.removeEventListener(name, listener), Math.max(0, until - Date.now()));

@@ -844,7 +844,7 @@ test('native activations fix the verified account, click time and exact snapshot
   await service.save('1:document', estimate.id);
   now += 500;
   const action = {eventId:crypto.randomUUID(), estimateId:estimate.id, side:'long', unit:'SOL', value:2, account,
-    purpose:'increase', clickedAt:now, rawQuantity:'2.00', ruleRevision:'one', ruleVersion:2, timeZone:'UTC',
+    purpose:'increase', orderType:'limit', clickedAt:now, rawQuantity:'2.00', ruleRevision:'one', ruleVersion:2, timeZone:'UTC',
     pdaIndex:0, subaccount:0, dailyLimit:'10', lossThreshold:'', cooldownMs:0};
   const first = await service.capture('bulk','1:document',action);
   assert.equal(first.estimated, true);
@@ -855,6 +855,9 @@ test('native activations fix the verified account, click time and exact snapshot
   assert.equal(p.asOf, start);
   assert.equal(p.capture.estimateId, estimate.id);
   assert.equal(p.capture.rawQuantity, '2.00');
+  assert.equal(p.capture.orderType, 'limit');
+  await assert.rejects(service.capture('bulk','1:document',{...action,orderType:'market'}), /操作ID/);
+  await assert.rejects(service.capture('bulk','1:document',{...action,rawQuantity:'2.000000000000000001'}), /操作ID/);
   assert.equal(p.subaccount, null);
   assert.equal(p.savedAt, undefined);
   assert.equal(rows.get(estimate.id).capture, undefined);
@@ -873,6 +876,33 @@ test('native activations fix the verified account, click time and exact snapshot
     assert.equal(rows.get(result.id).exits, undefined);
   }
   await assert.rejects(service.capture('bulk','1:document',{...action,subaccount:1}), /確認/);
+});
+
+test('a bound BULK limit survives a missing or mismatched estimate and cannot change on retry', async () => {
+  const rows = new Map();
+  const service = createLiveService({ clock: () => start, savePlan: async plan => {
+    if (rows.has(plan.id)) throw new DOMException('duplicate', 'ConstraintError');
+    rows.set(plan.id, plan);
+  }, readPlan: async id => rows.get(id) });
+  const scope = '7:document';
+  const { estimate } = await service.estimate('bulk', scope, { ...draft, entrySource: 'limit-field', entryPrice: 105 });
+  const action = { eventId: crypto.randomUUID(), estimateId: estimate.id, clickedAt: start,
+    account: '11111111111111111111111111111111', pdaIndex: 0, subaccount: 0,
+    side: 'long', unit: 'SOL', value: 2, rawQuantity: '2', purpose: 'open', orderType: 'limit', limitPrice: '105.00' };
+  const first = await service.capture('bulk', scope, action);
+  assert.equal(first.estimated, true);
+  assert.equal(rows.get(first.id).capture.limitPrice, '105.00');
+  await assert.rejects(service.capture('bulk', scope, { ...action, limitPrice: '106' }), /操作ID/);
+  for (const estimateId of [estimate.id, null]) {
+    const result = await service.capture('bulk', scope, { ...action, eventId: crypto.randomUUID(),
+      estimateId, limitPrice: '106' });
+    assert.equal(result.estimated, false);
+    assert.equal(rows.get(result.id).capture.limitPrice, '106');
+  }
+  for (const change of [{ orderType: 'market' }, { orderType: undefined }, { limitPrice: '0' }, { limitPrice: 'invalid' }]) {
+    const result = await service.capture('bulk', scope, { ...action, ...change, eventId: crypto.randomUUID() });
+    assert.equal(rows.get(result.id).capture.limitPrice, undefined);
+  }
 });
 
 test('a native click uses the estimate valid at activation even if its receipt expires before worker delivery', async () => {

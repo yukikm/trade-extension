@@ -15,6 +15,7 @@ async function fixture(page) {
       contentType: 'text/html; charset=utf-8',
       body: `<main id="orderForm" style="margin:100px 0 0 50vw">
         <label>Order size in SOL <input type="number" id="size" value="2"></label>
+        <label>Limit price in USD <input type="text" id="price" value="99.25"></label>
         <button id="buy">Buy / Long</button><button id="sell">Sell / Short</button>
       </main>`,
     });
@@ -51,7 +52,11 @@ async function fixture(page) {
       },
     });
     const channel = crypto.randomUUID();
-    window.addEventListener('perp-atlas-bulk-wallet-' + channel, event => event.preventDefault());
+    const wallet = 'perp-atlas-bulk-wallet-' + channel;
+    window.addEventListener(wallet, event => {
+      event.preventDefault();
+      if (event.detail) window.dispatchEvent(new CustomEvent(wallet + '-type', { detail: 'limit' }));
+    });
     for (const id of ['buy', 'sell']) {
       document.getElementById(id).onclick = () => state.orders.push(id);
     }
@@ -185,8 +190,22 @@ async function main() {
     await page.clock.fastForward(5000);
     await pauseUntil(async () => (await values()).status.includes('取得範囲が不完全'), 5000, 'coverage reason');
     await waitForNet(null);
+    // A verified buy may differ from the preview. Preserve the bound limit
+    // independently of the estimate, including a last-moment field edit.
+    await panel.select('side', 'short');
+    await panel.select('source', 'field');
+    await panel.click('#pick-price');
+    await page.locator('#price').click();
+    await page.locator('#price').evaluate(input => { input.value = '98.75'; });
     await page.locator('#buy').click();
     assert.deepEqual(await orders(), ['sell', 'buy'], 'incomplete history must allow the order');
+    await page.waitForFunction(() => fixture.saved.at(-1)?.capture);
+    const click = await page.evaluate(() => fixture.saved.at(-1));
+    assert.equal(click.status, 'no-estimate');
+    assert.equal(click.capture.orderType, 'limit');
+    assert.equal(click.capture.limitPrice, '98.75');
+    await panel.select('side', 'long');
+    await panel.select('source', 'market');
     await mode('verified');
     await page.clock.fastForward(5000);
     await waitForNet('-$127.45');
