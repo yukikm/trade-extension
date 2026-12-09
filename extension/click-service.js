@@ -27,13 +27,17 @@ export async function clickAnalysis(context, url, message, readSol) {
   const summary = await clickHistory(venue, symbol, message.evidence ?? {});
   const trade = summary?.matched;
   const contract = venue === 'bulk' ? symbol + '-USD' : symbol;
-  const canCompare = Boolean(trade?.simple && exitContract(venue, contract));
+  const canCompare = Boolean(summary?.matchKey && trade?.simple && exitContract(venue, contract));
   if (type === 'live-click-exits') {
     // Re-match after the explicit request. The account may have changed or
     // been deleted while the panel was open. Never trust prices from the DOM.
-    if (!canCompare || trade.openedAt !== message.openedAt || trade.closedAt !== message.closedAt)
+    if (!canCompare || summary.matchKey !== message.matchKey ||
+        trade.openedAt !== message.openedAt || trade.closedAt !== message.closedAt)
       return { ok: false };
-    return { ok: true, rows: await clickExits(venue, contract, trade) };
+    const rows = await clickExits(venue, contract, trade);
+    // The public request may outlive an import or deletion in another tab.
+    const latest = await clickHistory(venue, symbol, message.evidence);
+    return latest?.matchKey === message.matchKey ? { ok: true, rows } : { ok: false };
   }
   return { ok: true, summary, canCompare };
 }

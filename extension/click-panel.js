@@ -8,6 +8,13 @@
     .compact #context-nav,.compact #insight,.card[data-insight] #body {display:none}
     #context-nav {display:flex;gap:3px;margin:9px 13px 0;padding:3px;border-radius:8px;background:#0b1e1b}
     #context-nav button {flex:1;min-width:0;background:none;color:#c1d6cc;border:1px solid transparent;font:600 12px system-ui}
+    #context-nav button {padding-inline:4px;overflow-wrap:anywhere}
+    #candle-metrics th:first-child {width:22%}
+    #candle-metrics td {white-space:nowrap}
+    #insight .fill-line {font-size:12px;padding-bottom:7px;border-bottom:1px solid #304b40}
+    #insight .fill-line button {font-size:11px;min-height:28px;padding:4px 7px}
+    .compact #inspect-status,#inspect-status:empty {display:none}
+    #inspect-status {padding:8px 13px 0}
     #context-nav button:hover {border-color:#75978d}
     #context-nav [aria-pressed=true] {color:#ebffd2;background:#26483e;border-color:#54776b}
     #insight {font-variant-numeric:tabular-nums;overflow-wrap:anywhere;gap:12px}
@@ -57,7 +64,7 @@
     return false;
   }
 
-  function mount({ shadow, context, symbol, name, send, active, reveal, editing, bound, picking, amount, priceFormat, utc }) {
+  function mount({ shadow, context, symbol, name, send, active, reveal, editing, bound, picking, amount, priceFormat, utc, linkedOrder, openCandle, selectCandle, cancelCandle }) {
     const card = shadow.querySelector('.card');
     shadow.adoptedStyleSheets = [...shadow.adoptedStyleSheets, sheet];
     const el = (tag, cls, ...children) => {
@@ -95,14 +102,28 @@
     order.hidden = !editing;
     order.setAttribute('aria-pressed', String(editing));
     market.setAttribute('aria-pressed', 'false');
-    nav.append(order, market, selected);
+    const inspect = button(tr('足を選択', 'Pick candle'), inspectCandle);
+    inspect.id = 'inspect-candle';
+    inspect.hidden = !editing;
+    const candle = button(tr('選択足', 'Candle'), () => show(lastCandle));
+    candle.id = 'last-candle';
+    candle.hidden = true;
+    const feedback = note('');
+    feedback.id = 'inspect-status';
+    feedback.hidden = true;
+    feedback.setAttribute('role', 'status');
+    nav.after(feedback);
+    nav.append(order, market, inspect, candle, selected);
     nav.hidden = !chartSymbol;
     const controller = new AbortController();
-    let current = 'order', lastRow, revision = 0;
+    let current = 'order', lastRow, lastCandle, revision = 0;
+    const small = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 4 });
     const number = value => positive(value)
-      ? (value < 1e-8 ? value.toPrecision(4) : priceFormat.format(value)) : '—';
+      ? (value < 1e-8 ? small.format(value) : priceFormat.format(value)) : '—';
     const money = n => !Number.isFinite(n) ? '—' : (n >= 0.005 ? '+' : '') + amount(n);
-    const pct = n => Number.isFinite(n) ? (n >= 0.005 ? '+' : '') + n.toFixed(2) + '%' : '—';
+    const percent = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2, signDisplay: 'exceptZero' });
+    const pct = n => !Number.isFinite(n) ? '—' : n && Math.abs(n) < 0.005
+      ? (n < 0 ? '−' : '+') + '<0.01%' : percent.format(n) + '%';
     const tone = n => n > 0 ? 'up' : n < 0 ? 'down' : '';
     // CSS-generated values also avoid exposing private figures via page find.
     const figure = (text, n) => {
@@ -116,6 +137,34 @@
     const stats = (...items) => el('div', 'numbers', ...items);
     const sideText = side => side === 'long' ? tr('ロング', 'Long') : side === 'short' ? tr('ショート', 'Short') : '';
     const date = time => new Date(time).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+
+    function reviewButton(query, valid) {
+      const open = button(tr('この建玉の詳細 ↗', 'Position details ↗'), async () => {
+        open.disabled = true;
+        const reply = await send('live-click-review', query).catch(() => null);
+        if (!valid()) return;
+        if (reply?.opened) open.disabled = false;
+        else open.replaceWith(note(tr('取込履歴を確認できません。対象を選び直してください。',
+          'Could not verify this position. Select it again.')));
+      });
+      open.className = 'open-position-review';
+      return open;
+    }
+    const renderCandle = globalThis.PerpAtlasCandle.create({
+      el, note, button, sideText, number, pct, figure, tone, reviewButton, send, linkedOrder, openCandle, amount,
+    });
+
+    // Share the native one-shot picker with the dashboard shortcut. A late
+    // selection must not overwrite a different view or a newly mounted market.
+    async function inspectCandle() {
+      const direct = shadow.getElementById('pick-chart');
+      if (!editing || direct.disabled) return;
+      feedback.hidden = false;
+      card.scrollTop = 0;
+      const own = revision;
+      const bar = await selectCandle(feedback);
+      if (bar && active() && revision === own) show({ kind: 'candle', bar });
+    }
 
     function scenario(row, reference) {
       const { entry, quantity, side, liquidation } = row;
@@ -247,8 +296,12 @@
       block.replaceChildren();
       if (isTrade && trade) {
         block.append(el('h3', '', tr('取込履歴と一致', 'Matched to imported history')),
-          pair(tr('純損益', 'Net P&L'), money(trade.net), trade.net),
+          pair(tr('純損益', 'Net P&L'), summary.matchedNetLabel ?? money(trade.net), trade.net),
           pair(tr('保有時間', 'Held for'), priceFormat.format((trade.closedAt - trade.openedAt) / 60000) + tr('分', ' min')));
+        if (summary.matchKey) {
+          query.matchKey = summary.matchKey;
+          block.append(reviewButton(query, valid));
+        }
         if (reply.canCompare) compareButton(block, query, trade, valid);
         if (trade.simple && !(positive(entry) && positive(exit) && positive(quantity) && side))
           block.append(scenario({ ...trade, kind: 'history' }, trade.exit));
@@ -258,7 +311,7 @@
         block.append(el('h3', '', tr('取込履歴 · 直近' + summary.count + '件の決済',
           summary.count === 1 ? 'Imported history · 1 close' : 'Imported history · Last ' + summary.count + ' closes')),
           stats(metric(tr('勝率', 'Win rate'), (summary.wins * 100 / summary.count).toFixed(1) + '%'),
-            metric(tr('純損益', 'Net P&L'), money(summary.net), summary.net)));
+            metric(tr('純損益', 'Net P&L'), summary.netLabel ?? money(summary.net), summary.net)));
       } else {
         block.append(note(tr('この銘柄の取込履歴がないか、口座を一つに絞れません。', 'No imported closes for this market, or multiple accounts found.')));
       }
@@ -268,7 +321,12 @@
       if (!pick || !active()) return;
       const own = ++revision;
       const valid = () => active() && own === revision;
+      cancelCandle();
       current = pick.kind;
+      feedback.hidden = true;
+      if (current === 'candle') lastCandle = pick;
+      inspect.hidden = !editing || Boolean(lastCandle) || current === 'market';
+      candle.hidden = !lastCandle;
       const isRow = current === 'history' || current === 'position';
       if (isRow) {
         lastRow = pick;
@@ -278,15 +336,23 @@
       const analysis = current !== 'order';
       const asset = pick.tab ? chartSymbol : pick.symbol;
       card.toggleAttribute('data-insight', analysis);
-      card.setAttribute('aria-label', analysis ? title[current] : tr('注文前分析', 'Pre-trade analysis'));
+      card.setAttribute('aria-label', analysis ? title[current] ?? candle.textContent : tr('注文前分析', 'Pre-trade analysis'));
       nav.hidden = !chartSymbol && !lastRow;
-      for (const [node, pressed] of [[order, !analysis], [market, current === 'market'], [selected, isRow]])
+      for (const [node, pressed] of [[order, !analysis], [market, current === 'market'], [selected, isRow], [candle, current === 'candle']])
         node.setAttribute('aria-pressed', String(pressed));
       view.hidden = !analysis;
       view.replaceChildren();
       reveal();
       card.scrollTop = 0;
       if (!analysis) return;
+      if (current === 'candle') {
+        const again = button(tr('別の足を選択', 'Pick another candle'), inspectCandle);
+        again.id = 'candle-again';
+        view.append(el('div', 'topline', el('h3', '', name), note(tr('選択したローソク足', 'Selected candle'))));
+        void renderCandle(view, pick.bar, valid, again);
+        if (context.venue === 'phoenix') view.append(note(tr('1 USDC＝1 USDと仮定。', 'Assumes 1 USDC = 1 USD.')));
+        return;
+      }
       const headline = pick.tab ? title[current] : [asset, sideText(pick.side)].filter(Boolean).join(' · ');
       const heading = el('h2', '', headline);
       heading.setAttribute('aria-live', 'polite');
@@ -314,6 +380,11 @@
         void imported(block, { ...pick, symbol: asset }, valid);
       }
       if (context.venue === 'phoenix') view.append(note(tr('1 USDC＝1 USDと仮定。', 'Assumes 1 USDC = 1 USD.')));
+      if (current === 'market' && editing) {
+        const pickBar = button(tr('チャートの足を選択', 'Pick a chart candle'), inspectCandle);
+        pickBar.id = 'inspect-market-candle';
+        view.append(pickBar);
+      }
       if (current === 'market') view.append(button(tr('更新', 'Refresh snapshot'), () => show({ kind: 'market', symbol: asset })));
       if (current !== 'position') view.append(button(tr('取引レビューを開く ↗', 'Trade review ↗'), async () => {
         const result = await send('open-analysis', { section: 'journal' }).catch(() => null);
@@ -326,8 +397,10 @@
       if (!e.isTrusted || !active() || !(target instanceof Element) || target === shadow.host || picking()) return;
       if (e.type === 'click' && (e.button || e.altKey || e.ctrlKey || e.shiftKey || e.metaKey)) return;
       if (target instanceof HTMLInputElement) {
-        if (editing && current !== 'order' && (bound(target) ||
-            (e.type === 'click' && globalThis.PerpAtlasBinding.isOrderField(target)))) show({ kind: 'order' });
+        if (editing && (bound(target) || (e.type === 'click' && globalThis.PerpAtlasBinding.isOrderField(target)))) {
+          if (current !== 'order') show({ kind: 'order' });
+          else cancelCandle();
+        }
         return;
       }
       if (e.type !== 'click') return;

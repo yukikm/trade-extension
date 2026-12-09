@@ -6,6 +6,7 @@ import { candleContext, replay, scenario } from './analysis.js';
 import { chartBar, matchChartBar, matchChartSelection, simulationBar } from './live-chart.js';
 import { historyKey } from './review-history.js';
 import { syncClickHistory } from './click-history.js';
+import { takeClickReview } from './click-review.js';
 import { reviewSpotCache } from './review-spot.js';
 import { mountSimilarPreview, savedSimilar, regime } from './similar-preview.js';
 import { replaySummary, periodGap } from './replay-summary.js';
@@ -39,8 +40,18 @@ let linkedBar;
 try {
   if (sourceSymbol === 'SOL' && query.has('bar')) linkedBar = chartBar(sourceVenue, JSON.parse(query.get('bar')));
 } catch { /* Invalid links leave the chart unselected. */ }
-const requestedDemo = query.get('mode') === 'demo' && !sourceVenue;
+const reviewLink = (query.has('review') || query.has('openedTrade')) && location.hash === '#journal';
+const requestedDemo = query.get('mode') === 'demo' && !sourceVenue && !reviewLink;
 $('mode').value = requestedDemo ? 'demo' : 'live';
+// An invalid or expired receipt still needs an explicit empty selection.
+// Otherwise the journal would open the first account by default.
+let focusTrade = reviewLink ? await takeClickReview(query.get('review'), sourceVenue, sourceSymbol) ?? {} : null;
+if (reviewLink && query.has('review')) {
+  const clean = new URL(location.href);
+  clean.searchParams.delete('review');
+  clean.searchParams.set('openedTrade', '1');
+  history.replaceState(history.state, '', clean);
+}
 
 let nativeOrder = null;
 const orderToken = query.get('order');
@@ -220,11 +231,12 @@ function renderPage({ preserveReview = false } = {}) {
       perp: data?.perp || [],
       selection: reviewSelection,
       spotCache,
-      focusPlan,
+      focusPlan, focusTrade,
       preserveView: preserveReview,
       demo: $('mode').value === 'demo',
     });
     focusPlan = null;
+    focusTrade = null;
   }
   if (page === 'plans') renderPlans();
   const tradeUrls = {
@@ -634,10 +646,14 @@ function compute() {
   }
 }
 
-async function load() {
+async function load({ refreshMarket = false } = {}) {
   const req = ++revision,
     venue = $('venue').value,
     mode = $('mode').value;
+  // A market refresh must not replace a linked position (or an expired
+  // link's empty account selection) with the first account in the journal.
+  const preserveReview = refreshMarket && reviewLink && page === 'journal' &&
+    mode === 'live' && venue === sourceVenue && !reviewSelection;
   const fromChart = mode === 'live' && venue === sourceVenue && query.has('bar') &&
     (venue !== 'bulk' || $('window').value === 'latest');
   const fromMarket = mode === 'live' && venue === sourceVenue && query.get('view') === 'market';
@@ -666,7 +682,7 @@ async function load() {
   reviewSelection = null;
   clearPreview();
   previewPreferences = {};
-  spotCache = reviewSpotCache();
+  if (!preserveReview) spotCache = reviewSpotCache();
   $('dailyPnl').value = '';
   if (nativeOrder && venue === sourceVenue && mode === 'live') {
     if (!nativeOrder.applied) {
@@ -695,7 +711,7 @@ async function load() {
   defaults();
   drawMarket();
   calculate();
-  renderPage();
+  renderPage({ preserveReview });
   $('reload').hidden = mode !== 'live' || fileMode;
   $('provider-label').hidden = mode !== 'live' || fileMode;
   if (missingOrder && mode === 'live' && venue === sourceVenue) {
@@ -740,8 +756,9 @@ async function load() {
     }
     function showMatch(matched) {
       const intervalChange = (bar) => bar ? pct((bar.close / bar.open - 1) * 100) : tr('取得できず', 'Unavailable');
+      const basis = ['jupiter', 'gmtrade'].includes(venue) ? tr(' ／ オラクル ', '  / Oracle ') : tr(' ／ 先物 ', '  / Perp ');
       linked.append(el('p', tr('公開履歴と四本値が一致　｜　現物 ', 'OHLC matches public data | Spot ') + intervalChange(matched.spot) +
-        tr(' ／ 先物 ', '  / Perp ') + intervalChange(matched.perp) + tr(' ／ 現物出来高（直前12本の中央値比） ', '  / Spot volume vs. prior 12-candle median ') +
+        basis + intervalChange(matched.perp) + tr(' ／ 現物出来高（直前12本の中央値比） ', '  / Spot volume vs. prior 12-candle median ') +
         (matched.volumeRatio == null ? tr('取得できず', 'Unavailable') : formatVolumeRatio(matched.volumeRatio) + '×')));
       if (matched.previousClose !== null)
         linked.append(el('p', tr('Phoenixの表示足は直前の終値を始値に使用。公開約定足の始値は ', 'Phoenix uses the prior close as the displayed open. Public trade candle open: ') + matched.perp.open + tr(' USD相当です。', ' USD equivalent.')));
@@ -905,7 +922,7 @@ for (const btn of document.querySelectorAll('[data-page]'))
   btn.onclick = () => {
     requestedSimilar = false;
     reviewSelection = null;
-    if (location.hash === '#' + btn.dataset.page) renderPage();
+    if (location.hash === '#' + btn.dataset.page) renderPage({ preserveReview: reviewLink });
     else location.hash = btn.dataset.page;
   };
 window.addEventListener('hashchange', () => {
@@ -950,6 +967,7 @@ function openSimilar(positionId) {
   location.hash = 'journal';
 }
 $('similar').onclick = () => openSimilar();
+const refreshMarket = () => load({ refreshMarket: true });
 $('provider').onchange = async () => {
   if ($('provider').value === 'local' && globalThis.chrome?.permissions) {
     try {
@@ -961,21 +979,21 @@ $('provider').onchange = async () => {
       return;
     }
   }
-  load();
+  refreshMarket();
 };
-$('window').onchange = load;
+$('window').onchange = refreshMarket;
 $('archive-file').onchange = async (e) => {
   const file = e.target.files[0];
   if (!file) return;
   archive = null;
-  load();
+  refreshMarket();
   const req = revision;
   try {
     if (file.size > maxArchiveBytes) throw new Error(tr('2 MiB 以下のファイルを選んでください。', 'Select a file no larger than 2 MiB.'));
     const parsed = parseArchive(await file.text());
     if (revision === req) {
       archive = parsed;
-      load();
+      refreshMarket();
     }
   } catch (error) {
     if (revision === req) text('status', tr('相場ファイルを読み込めません。', 'Could not read the market file. ') + error.message);
@@ -988,8 +1006,9 @@ $('mode').onchange = () => {
   if ($('mode').value === 'live') void syncClickHistory();
   load();
 };
-$('reload').onclick = load;
+$('reload').onclick = refreshMarket;
 if ($('mode').value === 'live') void syncClickHistory();
-renderPage();
 refreshPlans();
+// load() renders synchronously before fetching market data. Mount the journal
+// just once so it retains the one-use position selection.
 load();

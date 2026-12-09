@@ -1,4 +1,5 @@
-import { decimal, displayValue } from './decimal.js';
+import { reviewUsd } from './review-money.js';
+import { decimal, displayValue, textAmount } from './decimal.js';
 import { historyKey, storedHistory } from './review-history.js';
 import { closedBy, reconstructPositions } from './review.js';
 
@@ -14,7 +15,7 @@ function marketKey(venue, symbol) {
 // The worker cannot read the journal's localStorage. Store only the fields
 // required for local verification, never the wallet, subaccount or raw ledger.
 // Keep open legs as ambiguity checks (e.g. the second leg of a reversal).
-export function indexClickHistory(history) {
+export function indexClickHistory(history, closedRows) {
   const index = new Map(), scopes = new Map();
   if (history.mode === 'demo') return index;
   const { closed, open } = reconstructPositions(history);
@@ -36,16 +37,72 @@ export function indexClickHistory(history) {
     if (!rows) continue;
     const fills = p.events.filter(e => e.type === 'fill').map(e => ({
       id: e.id, orderId: e.orderId, time: e.time, fractional: Boolean(e.subMs),
-      price: Number(e.price), quantity: Number(e.quantity),
+      price: e.price, quantity: e.quantity, action: e.action, positionSide: p.side,
     }));
     if (p.closedAt == null) rows.push({ fills });
-    else rows.push({
-      fills, side: p.side, entry: p.avgEntry, exit: p.avgExit, quantity: p.entryQty,
-      net: p.netExact, openedAt: p.openedAt, closedAt: p.closedAt,
-      openedAfterMs: p.openedAfterMs, closedAfterMs: p.closedAfterMs,
-    });
+    else {
+      const row = {
+        fills, side: p.side, entry: p.avgEntry, exit: p.avgExit, quantity: p.entryQty,
+        net: p.netExact, openedAt: p.openedAt, closedAt: p.closedAt,
+        openedAfterMs: p.openedAfterMs, closedAfterMs: p.closedAfterMs,
+      };
+      rows.push(row);
+      // The full position never goes into the worker's index.
+      closedRows?.set(row, p);
+    }
   }
   return index;
+}
+
+// Use canonical events, including exact decimals, fractional times and costs.
+// A replacement account can have identical public fills and order IDs.
+async function positionKey(position) {
+  const bytes = new TextEncoder().encode(JSON.stringify([position.id, position.events]));
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return Array.from(digest, n => n.toString(16).padStart(2, '0')).join('');
+}
+
+export async function keyedClickHistory(history) {
+  const closedRows = new Map();
+  const index = indexClickHistory(history, closedRows);
+  // Bound in-flight digests even for a 30,000-event import.
+  for (const rows of index.values()) {
+    for (let i = 0; i < rows.length; i += 128) {
+      await Promise.all(rows.slice(i, i + 128).map(async row => {
+        if (closedRows.has(row)) row.matchKey = await positionKey(closedRows.get(row));
+      }));
+    }
+  }
+  return index;
+}
+
+// The dashboard independently rebuilds the unique market scope and verifies
+// the exact position against the current journal before selecting its account.
+export async function resolveClickPosition(history, { venue, symbol, openedAt, closedAt, matchKey }, now = Date.now()) {
+  const closedRows = new Map();
+  const rows = indexClickHistory(history, closedRows).get(marketKey(venue, symbol));
+  for (const row of rows ?? []) {
+    if (row.openedAt !== openedAt || row.closedAt !== closedAt || !closedBy(row, now)) continue;
+    const position = closedRows.get(row);
+    if (await positionKey(position) === matchKey) return position;
+  }
+  return null;
+}
+
+const opening = e => e.action === '新規' || e.action === '増玉';
+
+// Orders and positions can display the total filled size and weighted price
+// of several executions. Cross-multiply to avoid rounding the average.
+function matchesTotal(fills, quantity, price) {
+  if (!fills.length) return false;
+  let size = 0n, value = 0n;
+  for (const e of fills) {
+    if (opening(e) !== opening(fills[0])) return false;
+    const units = decimal(e.quantity);
+    size += units;
+    if (price != null) value += units * decimal(e.price);
+  }
+  return (quantity == null || size === decimal(quantity)) && (price == null || value === size * decimal(price));
 }
 
 function matchPosition(rows, { id, idKind, time, side, entry, exit, price, quantity, pnl }, now) {
@@ -56,6 +113,7 @@ function matchPosition(rows, { id, idKind, time, side, entry, exit, price, quant
         (idKind !== 'order' && idKind !== 'fill')) return;
   }
   if (time != null && !Number.isSafeInteger(time)) return;
+  if ([quantity, price, entry, exit, pnl].some(value => value != null && !Number.isFinite(value))) return;
   // Millisecond coincidences alone are weak evidence. Require a direction
   // and at least two agreeing economic fields including an execution price.
   const corroborated = Number.isFinite(entry) && Number.isFinite(exit) ||
@@ -72,13 +130,31 @@ function matchPosition(rows, { id, idKind, time, side, entry, exit, price, quant
   if (!candidate || !closedBy(candidate, now)) return;
   const p = candidate;
   // Check the same execution, not an ID on one fill and a price on another.
-  if (!p.fills.some(e => (id == null || identifier(e)) &&
-      (time == null || (e.time === time && !e.fractional)) &&
-      (price == null || (e.price === price && (quantity == null || e.quantity === quantity))))) return;
-  if ((side != null && side !== p.side) || (entry != null && entry !== p.entry) ||
-      (exit != null && exit !== p.exit) || (price == null && quantity != null && quantity !== p.quantity) ||
-      (pnl != null && pnl !== Number(p.net))) return;
-  // Allowlist the only fields the isolated panel and the exit replay need.
+  // A fill ID still identifies a single leg when the venue omits its price.
+  const fills = id == null ? p.fills : p.fills.filter(identifier);
+  const sameTime = e => time == null || (e.time === time && !e.fractional);
+  if (!fills.some(sameTime)) return;
+  const positionSize = id == null && price == null ? quantity : null;
+  const execution = fills.some(e => sameTime(e) && (price == null || decimal(e.price) === decimal(price)) &&
+    (positionSize != null || quantity == null || decimal(e.quantity) === decimal(quantity)));
+  if (idKind === 'order' && (!execution || (price == null && quantity != null))) {
+    if (!matchesTotal(fills, quantity, price)) return;
+  } else if (!execution) return;
+  if ((side != null && side !== p.side) || (pnl != null && decimal(pnl) !== decimal(p.net))) return;
+  if (p.fills[0].action) {
+    if ((entry != null || positionSize != null) && !matchesTotal(p.fills.filter(opening), positionSize, entry)) return;
+    if (exit != null && !matchesTotal(p.fills.filter(e => !opening(e)), null, exit)) return;
+  } else {
+    // The old index has only numeric position totals. It can still render
+    // its summary but cannot supply a link until the journal rebuilds it.
+    if (p.matchKey || (positionSize != null && positionSize !== p.quantity) ||
+        (entry != null && entry !== p.entry) || (exit != null && exit !== p.exit)) return;
+  }
+  return p;
+}
+
+// Allowlist the only fields the isolated panel and the exit replay need.
+function publicTrade(p) {
   return {
     side: p.side, entry: p.entry, exit: p.exit, quantity: p.quantity, net: Number(p.net),
     openedAt: p.openedAt, closedAt: p.closedAt, simple: p.fills.length === 2,
@@ -99,8 +175,9 @@ export function clickSummary(rows, evidence = {}, now = Date.now()) {
     if (++count === 100) break;
   }
   if (!count) return null;
-  const matched = matchPosition(rows, evidence ?? {}, now);
-  return { count, wins, net: displayValue(net), ...(matched && { matched }) };
+  const row = matchPosition(rows, evidence ?? {}, now);
+  return { count, wins, net: displayValue(net), netLabel: reviewUsd(textAmount(net)), ...(row && { matched: publicTrade(row) }),
+    ...(row?.matchKey && { matchKey: row.matchKey, matchedNetLabel: reviewUsd(row.net) }) };
 }
 
 const installed = () => globalThis.location?.protocol === 'chrome-extension:' && globalThis.chrome?.runtime?.id;
@@ -141,7 +218,7 @@ export async function writeReviewHistory(history) {
   if (installed()) await replaceIndex();
   localStorage.setItem(historyKey, raw);
   if (installed() && history.events.length) {
-    try { await replaceIndex(indexClickHistory(history)); }
+    try { await replaceIndex(await keyedClickHistory(storedHistory())); }
     catch { /* The journal is saved. A subsequent live dashboard load retries. */ }
   }
 }
@@ -153,20 +230,74 @@ export async function syncClickHistory() {
   try {
     await navigator.locks.request(historyKey, async () => {
       let index;
-      try { index = indexClickHistory(storedHistory()); }
+      try { index = await keyedClickHistory(storedHistory()); }
       catch { /* Invalid or incomplete history must clear the previous index. */ }
       await replaceIndex(index);
     });
   } catch { /* The optional index must not interrupt the dashboard. */ }
 }
 
-export async function clickHistory(venue, symbol, evidence = {}) {
+async function withMarketRows(venue, symbol, read) {
   const key = marketKey(venue, symbol);
   if (!key || !installed()) return null;
   try {
     return await navigator.locks.request(historyKey, { mode: 'shared' }, async () =>
-      clickSummary(await transaction('readonly', store => store.get(key)), evidence));
+      read(await transaction('readonly', store => store.get(key))));
   } catch {
     return null;
   }
+}
+
+export function clickHistory(venue, symbol, evidence = {}) {
+  return withMarketRows(venue, symbol, rows => clickSummary(rows, evidence));
+}
+
+export function clickReviewTarget(venue, { symbol, matchKey, evidence }) {
+  if (typeof matchKey !== 'string' || !/^[a-f0-9]{64}$/.test(matchKey) ||
+      typeof symbol !== 'string' || !/^[A-Z0-9]{1,16}$/.test(symbol)) return null;
+  return withMarketRows(venue, symbol, rows => {
+    if (!rows?.length) return null;
+    const now = Date.now();
+    // A candle supplies an exact key. A native history row must also still
+    // match the independent evidence from the exchange's selected row.
+    const row = evidence === undefined ? rows.find(r => r.matchKey === matchKey) : matchPosition(rows, evidence, now);
+    if (row?.matchKey !== matchKey || !closedBy(row, now)) return null;
+    return { venue, symbol, matchKey, openedAt: row.openedAt, closedAt: row.closedAt };
+  });
+}
+
+// The journal returns completed positions newest first, followed by the open
+// position. Walking in execution order also preserves sub-ms ties and keeps
+// both legs of a reversal together. A candle is [start, end), even at midnight.
+export function candleActivity(rows, start, end, now = Date.now()) {
+  if (!rows?.length || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+      start < 0 || start >= end || end > now || end - start > 86_400_000) return null;
+  const items = [];
+  let count = 0, closes = 0, net = 0n;
+  const ordered = [...rows.filter(row => row.closedAt != null).reverse(), ...rows.filter(row => row.closedAt == null)];
+  for (const row of ordered) {
+    for (const fill of row.fills) {
+      // Old indexes lack leg types. Never guess direction from a price or
+      // assume that an absence of usable data means zero executions.
+      if (!fill.action || !fill.positionSide) return null;
+      if (fill.time < start || fill.time >= end) continue;
+      count++;
+      const close = fill.action === '決済' && row.closedAt === fill.time;
+      if (close) {
+        closes++;
+        net += decimal(row.net);
+      }
+      if (items.length < 12) items.push({
+        time: fill.time, action: fill.action, side: fill.positionSide,
+        price: Number(fill.price), quantity: Number(fill.quantity),
+        ...(close && { net: Number(row.net), netLabel: reviewUsd(row.net), matchKey: row.matchKey }),
+      });
+    }
+  }
+  return { count, items, closes, net: closes ? displayValue(net) : null,
+    ...(closes && { netLabel: reviewUsd(textAmount(net)) }) };
+}
+
+export function clickCandleActivity(venue, start, end) {
+  return withMarketRows(venue, 'SOL', rows => candleActivity(rows, start, end));
 }

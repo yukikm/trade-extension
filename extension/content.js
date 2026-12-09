@@ -304,7 +304,7 @@
       'div',
       { class: 'main', id: 'body' },
       el('p', { id: 'unsupported', class: 'unsupported', hidden: '' }),
-      box('row', button('market-view', tr('SOL の市況 ↗', 'SOL market ↗')), button('pick-chart', tr('チャートの足を選択', 'Select a candle'))),
+      box('row', button('market-view', tr('SOL の市況 ↗', 'SOL market ↗')), button('pick-chart', tr('足を選んで検証 ↗', 'Backtest a candle ↗'))),
       p('chart-status', 'note'),
       form,
       box(
@@ -435,6 +435,10 @@
       return !dead && host.isConnected && location.href === routeUrl;
     }
     function send(type, more = {}) {
+      // A navigation can leave the exchange visible (e.g. a separate popup).
+      // Never carry an armed chart shortcut across another panel action.
+      if (['open-analysis', 'live-analysis', 'live-daily-editor', 'live-click-review'].includes(type))
+        cancelCandle();
       return chrome.runtime.sendMessage({ type, path, ...more });
     }
     function clearOutputs(text) {
@@ -761,6 +765,7 @@
       updateEstimate();
     }
     function setOpen(value) {
+      if (!value) cancelCandle();
       open = value;
       if (!value) clearTimeout(retryTimer);
       byId('body').hidden = !value;
@@ -793,27 +798,72 @@
         if (!reply?.opened) throw Error();
       } catch { if (active()) fixed(byId('chart-status'), tr('市況を開けませんでした。', 'Could not open the market view.')); }
     };
+    // The inline view and the direct backtest share one selection. Switching
+    // context releases it immediately, even if the MAIN-world script is still
+    // starting or awaiting exportData. Ignore late replies from prior picks.
+    let selection;
+    function cancelCandle(message = '') {
+      if (!selection) return;
+      const { token, feedback, controls, listeners, timer } = selection;
+      selection = null;
+      clearTimeout(timer);
+      listeners.abort();
+      for (const control of controls) control.disabled = false;
+      fixed(feedback, message);
+      document.dispatchEvent(new Event('perp-atlas:cancel-' + token));
+    }
+    const pickingField = () => size.status === 'picking' || price.status === 'picking';
+    async function selectCandle(feedback) {
+      if (selection || !active()) return;
+      if (pickingField()) {
+        fixed(feedback, tr('先に注文欄の選択を終了してください。', 'Finish selecting the order field first.'));
+        return;
+      }
+      const controls = [...shadow.querySelectorAll('#pick-chart,#inspect-candle,#inspect-market-candle,#candle-again')];
+      const token = crypto.randomUUID();
+      const listeners = new AbortController();
+      const end = () => cancelCandle(tr('足の選択を終了しました。', 'Candle selection ended.'));
+      selection = { token, feedback, controls, listeners, timer: setTimeout(end, 30_000) };
+      // Injection may still be queued when the user cancels. Only acknowledge
+      // a picker that is still current in this document.
+      document.addEventListener('perp-atlas:check-' + token, event => {
+        if (active()) event.preventDefault();
+      }, { once: true, signal: listeners.signal });
+      // The chart frame can receive focus before the worker injects its
+      // picker. Keyboard events do not bubble from that document to ours.
+      const escape = event => { if (event.key === 'Escape') end(); };
+      const options = { capture: true, signal: listeners.signal };
+      document.addEventListener('keydown', escape, options);
+      for (const frame of document.querySelectorAll('iframe[id^="tradingview_"]'))
+        frame.contentDocument?.addEventListener('keydown', escape, options);
+      for (const control of controls) control.disabled = true;
+      fixed(feedback, tr('30秒以内にチャートの確定足をクリックしてください。Escで終了します。',
+        'Click a closed candle on the chart within 30 seconds. Press Esc to cancel.'));
+      const result = await send('live-chart', { token }).catch(() => null);
+      if (selection?.token !== token || !active()) return;
+      cancelCandle(result?.bar ? '' : result?.error || tr('足を特定できませんでした。', 'Could not identify the candle.'));
+      return result?.bar;
+    }
+    async function openCandle(bar, estimateId) {
+      sizeBinder?.refresh();
+      if (byId('source').value === 'field') priceBinder?.refresh();
+      if (estimateId && estimate?.id !== estimateId)
+        throw Error(tr('選択中に注文試算が変わりました。現在の数量と足を確認して選び直してください。', 'The estimate changed during selection. Check the current size and select the candle again.'));
+      const result = estimateId
+        ? await send('live-analysis', { id: estimateId, section: 'analysis', bar })
+        : await send('open-analysis', { bar });
+      if (!result?.opened) throw Error(result?.error || tr('選択足を開けませんでした。', 'Could not open the selected candle.'));
+    }
     byId('pick-chart').onclick = async (e) => {
       const button = byId('pick-chart'), feedback = byId('chart-status');
       if (!e.isTrusted || !active() || button.disabled) return;
-      fixed(feedback, tr('30秒以内にチャートの確定したローソク足をクリックしてください。Escで終了します。', 'Click a closed candle on the chart within 30 seconds. Press Esc to cancel.'));
-      button.disabled = true;
       try {
         const estimateId = estimate?.id;
-        const picked = await send('live-chart');
-        if (!active()) return;
-        if (!picked?.bar) throw Error(picked?.error || tr('足を特定できませんでした。', 'Could not identify the candle.'));
-        sizeBinder?.refresh();
-        if (byId('source').value === 'field') priceBinder?.refresh();
-        if (estimateId && estimate?.id !== estimateId)
-          throw Error(tr('選択中に注文試算が変わりました。現在の数量と足を確認して選び直してください。', 'The estimate changed during selection. Check the current size and select the candle again.'));
-        const result = estimateId
-          ? await send('live-analysis', { id: estimateId, section: 'analysis', bar: picked.bar })
-          : await send('open-analysis', { bar: picked.bar });
-        if (!result?.opened) throw Error(result?.error || tr('選択足を開けませんでした。', 'Could not open the selected candle.'));
+        const bar = await selectCandle(feedback);
+        if (!bar) return;
+        await openCandle(bar, estimateId);
         if (active()) fixed(feedback, tr('選択した足の分析を開きました。', 'Opened analysis for the selected candle.'));
       } catch (err) { if (active()) fixed(feedback, err.message || tr('足を選び直してください。', 'Select the candle again.')); }
-      finally { if (active()) button.disabled = false; }
     };
     byId('dashboard').onclick = async (e) => {
       if (!e.isTrusted || !active()) return;
@@ -940,10 +990,13 @@
         fixed(byId('status'), tr('数量欄に表示されている単位を先に選んでください。', 'First choose the unit shown in the size field.'));
         return;
       }
+      cancelCandle();
       sizeBinder?.pick(byId('unit').value);
     };
     byId('pick-price').onclick = (e) => {
-      if (e.isTrusted) priceBinder?.pick('PRICE');
+      if (!e.isTrusted) return;
+      cancelCandle();
+      priceBinder?.pick('PRICE');
     };
     byId('side').onchange = updateEstimate;
     byId('source').onchange = () => {
@@ -989,6 +1042,7 @@
     byId('refresh').onclick = refreshMarket;
     byId('refresh-history').onclick = refreshMarket;
     const visible = () => {
+      if (document.hidden) cancelCandle();
       if (!document.hidden && open && (!estimate || estimate.validUntil <= Date.now())) updateEstimate();
       if (!mayRefreshMarket()) {
         clearTimeout(retryTimer);
@@ -999,8 +1053,11 @@
     document.addEventListener('visibilitychange', visible);
     const insights = globalThis.PerpAtlasClick?.mount({
       shadow, context, symbol: marketSymbol, name: names[context.venue], send, active, editing, amount, priceFormat, utc,
+      openCandle, selectCandle, cancelCandle,
+      linkedOrder: () => estimate && estimate.validUntil > Date.now()
+        ? { id: estimate.id, notional: estimate.notional, side: byId('side').value } : null,
       bound: input => sizeBinder?.tracks(input) || priceBinder?.tracks(input),
-      picking: () => size.status === 'picking' || price.status === 'picking' || byId('pick-chart').disabled,
+      picking: pickingField,
       reveal: () => { if (!open) setOpen(true); },
     });
     const controller = {
@@ -1032,6 +1089,7 @@
         setOpen(true);
       },
       destroy() {
+        cancelCandle();
         dead = true;
         ++generation;
         ++request;

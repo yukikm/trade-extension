@@ -2,6 +2,10 @@ import { tr, ready, currentLanguage } from './i18n.js';
 import { contextFromUrl, dashboardUrl } from './venue-context.js';
 import { chartBar, pickChartBar } from './live-chart.js';
 import { createLiveService } from './live-worker.js';
+import { openClickReview } from './click-review.js';
+import { clickCandle } from './click-candle.js';
+import { formatVolumeRatio } from './spot-regime.js';
+import { clickCandleActivity } from './click-history.js';
 import { clickAnalysis, marketSymbol } from './click-service.js';
 
 import { listPresets, savePreset } from './presets.js';
@@ -16,7 +20,7 @@ const guardSettings = createGuardSettings();
 chrome.tabs.onRemoved?.addListener((tabId) => {
   void live.closeTab(tabId);
 });
-const requests = new Set(['read-venue', 'open-analysis', 'live-chart', 'live-market', 'live-estimate', 'live-save', 'live-entry-save', 'live-guard', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
+const requests = new Set(['read-venue', 'open-analysis', 'live-chart', 'live-candle', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-entry-save', 'live-guard', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
 const clickRequests = new Set(['live-click-market', 'live-click-history', 'live-click-exits']);
 
 function openDashboard(context, section, bar) {
@@ -104,6 +108,8 @@ async function handle(message, sender) {
     };
   }
   if (!context) throw new Error(tr('この画面は取引所の分析対象外です。', 'This page is not supported for exchange analysis.'));
+  if (message.type === 'live-click-review' && Number.isInteger(sender.tab.id))
+    return openClickReview(context.venue, message);
   if (clickRequests.has(message.type) && Number.isInteger(sender.tab.id))
     return clickAnalysis(context, url, message, live.marketBars);
   if (message.type === 'open-analysis') {
@@ -124,11 +130,18 @@ async function handle(message, sender) {
     await chrome.windows.create({ url: editor.href, type: 'popup', width: 430, height: 405 });
     return { opened: true };
   }
+  if (message.type === 'live-candle') {
+    const candle = await clickCandle(context.venue, message.bar, { readCache: live.cachedBars });
+    // Read the journal only after verifying the public interval, so a deleted
+    // import cannot linger across the network wait. No private fields leave it.
+    const activity = await clickCandleActivity(context.venue, message.bar.start, candle.end);
+    return { ok: true, candle: { ...candle, volumeRatioLabel: formatVolumeRatio(candle.volumeRatio) }, activity };
+  }
   if (message.type === 'live-chart') {
     const target = sender.documentId ? { tabId: sender.tab.id, documentIds: [sender.documentId] }
       : { tabId: sender.tab.id, frameIds: [0] };
     const [{ result } = {}] = await chrome.scripting.executeScript({
-      target, world: 'MAIN', func: pickChartBar, args: [url.pathname, currentLanguage()],
+      target, world: 'MAIN', func: pickChartBar, args: [url.pathname, currentLanguage(), message.token],
     });
     const bar = chartBar(context.venue, result?.bar);
     if (!bar) throw Error(result?.error || tr('選択した足の市場・時間足・四本値を特定できません。', 'Cannot identify the market, timeframe or OHLC prices of the selected candle.'));

@@ -362,12 +362,13 @@ export function disposeReview(container) {
 
 export function renderReview(
   container,
-  { plans = [], spot = [], perp = [], venue = '', demo = false, selection = null, focusPlan = null, spotCache = reviewSpotCache(), preserveView = false } = {}
+  { plans = [], spot = [], perp = [], venue = '', demo = false, selection = null, focusPlan = null, focusTrade = null,
+    spotCache = reviewSpotCache(), preserveView = false } = {}
 ) {
   // A delayed market or plan read should preserve what is open now, including
   // a manual close or a switch to a different account after following a plan.
   const previous = preserveView && activeViews.get(container);
-  if (previous && previous.demo === demo && !focusPlan && previous.venue === venue &&
+  if (previous && previous.demo === demo && !focusPlan && !focusTrade && previous.venue === venue &&
       previous.selection === selection && (!demo || previous.perp === perp)) {
     previous.refresh(plans, spot, perp);
     return;
@@ -378,6 +379,7 @@ export function renderReview(
   const asOf = spot.at(-1)?.time ?? Date.now();
   let file, positions, indexedOrders, linkedPlans;
   const cutoff = selection?.cutoff ?? null;
+  const focusDetail = Boolean(selection?.positionId || focusTrade);
   let similar = Number.isFinite(cutoff), range = selection?.range === 'all' ? 'all' : '100', group = selection?.group, asset = '',
     side = selection?.side ?? '', regime = '', planFilter = '', page = 0, selected = selection?.positionId ?? '';
   let detailDraft, updateAccountSpot, updateGmtradeSpot;
@@ -417,16 +419,17 @@ export function renderReview(
   const historicalExits = { bars: new Map(), signal: token.signal };
   const exitTime = () => similar ? cutoff : demo ? asOf + 300_000 : Date.now();
   const newDetail = (positionId, minutes) => ({ positionId, minutes, costs: comparisonPanel.costs, getAsOf: exitTime });
+  function focusSection(section, block) {
+    if (!section) return;
+    section.tabIndex = -1;
+    section.focus({ preventScroll: true });
+    if (block) section.scrollIntoView({ block });
+  }
   function onInspect(position, minutes) {
     selected = position.id;
     detailDraft = newDetail(selected, minutes);
     draw();
-    const target = listing.querySelector('.review-detail');
-    if (target) {
-      target.tabIndex = -1;
-      target.focus({ preventScroll: true });
-      target.scrollIntoView({ block: 'start' });
-    }
+    focusSection(listing.querySelector('.review-detail'), 'start');
   }
   const streakPanel = createStreakComparison({ onInspect, demo });
   const comparisonPanel = createExitComparison({
@@ -466,7 +469,12 @@ export function renderReview(
     if (changed) refreshNativeExits();
     if (!positions) return;
     linkedPlans = indexPlanFills(positions, reviewPlans, demo ? 'demo' : 'live', indexedOrders);
+    // Replacing the linked detail when market data or plans arrive would
+    // return keyboard users to the top of the page. Never steal focus back
+    // once they have moved to a different control.
+    const focused = document.activeElement === listing.querySelector('.review-detail');
     draw();
+    if (focused) focusSection(listing.querySelector('.review-detail'));
   }
   const redraw = (callback) => (value) => {
     cancelSpot();
@@ -482,6 +490,22 @@ export function renderReview(
     detailDraft = null;
     file = next;
     ({ positions, indexedOrders, linkedPlans } = reviewIndex(file, reviewPlans, demo ? 'demo' : 'live'));
+    if (focusTrade) {
+      const target = focusTrade;
+      focusTrade = null;
+      const match = !demo && target.revision === file.revision && positions.closed.find(p =>
+        p.id === target.positionId && p.venue === venue && identity(p) === target.group && p.symbol === target.asset);
+      if (match) {
+        group = target.group;
+        range = 'all';
+        asset = target.asset;
+        selected = target.positionId;
+      } else {
+        group = selected = '';
+        status.textContent = tr('取引リンクが期限切れか、取込履歴が変わりました。取引所で選び直してください。',
+          'This trade link expired or the imported history changed. Select the trade again on the exchange.');
+      }
+    }
     if (focusPlan && !selection && !demo) {
       const match = [...linkedPlans].find(([, claims]) => {
         const claim = claims.get(focusPlan);
@@ -1018,12 +1042,9 @@ export function renderReview(
   try {
     apply(reviewHistory({ demo, venue, spot, perp }));
     if (selected) {
-      const section = listing.querySelector(selection?.positionId ? '.review-detail' : '.review-comparison');
-      if (section) {
-        section.tabIndex = -1;
-        section.focus({ preventScroll: true });
-        section.scrollIntoView({ block: selection?.positionId ? 'start' : 'nearest' });
-      } else if (selection?.positionId) {
+      const section = listing.querySelector(focusDetail ? '.review-detail' : '.review-comparison');
+      if (section) focusSection(section, focusDetail ? 'start' : 'nearest');
+      else if (focusDetail) {
         selected = '';
         status.textContent = tr('選択した取引を現在の履歴と照合できません。口座と絞り込み条件をご確認ください。', 'The selected trade is no longer in this view. Check the account and filters.');
       }

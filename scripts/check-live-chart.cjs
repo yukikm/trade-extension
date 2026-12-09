@@ -10,6 +10,18 @@ const venues = {
   gmtrade: 'https://gmtrade.xyz/trade/SOL-USD',
   jupiter: 'https://jup.ag/perps/long/SOL',
 };
+// Exercise the chart's native zoom before picking the next bar.
+async function changeResolution(frame, page, box) {
+  await page.mouse.move(box.x + box.width * 0.68, box.y + box.height * 0.4);
+  await page.mouse.wheel(0, -170);
+  const next = await frame.evaluate(() => window.tradingViewApi.activeChart().resolution() === '5' ? '15' : '5');
+  await frame.evaluate(minutes => window.tradingViewApi.activeChart().setResolution(minutes), next);
+  await pauseUntil(() => frame.evaluate(minutes => {
+    const a = window.tradingViewApi.activeChart();
+    return a.resolution() === minutes && !a.getSeries().isLoading();
+  }, next), 20000, 'new timeframe');
+}
+
 async function check(context, venue) {
   const page = await context.newPage();
   try {
@@ -52,6 +64,8 @@ async function check(context, venue) {
       }
     }
     const oneMinute = process.argv.includes('--one-minute');
+    const inline = process.argv.includes('--inline');
+    if (inline && order) throw Error('Choose either --inline or --order.');
     if (oneMinute) {
       await pauseUntil(() => frame.evaluate(() => {
         const chart = window.tradingViewApi?.activeChart();
@@ -65,7 +79,8 @@ async function check(context, venue) {
     }
     for (const left of (oneMinute ? [0.7] : [0.6, 0.7])) {
       await pauseUntil(() => selector(left).catch(() => null), 25000, 'venue candle');
-      await panel.click('#pick-chart');
+      const tabs = context.pages().length;
+      await panel.click(inline ? (left === 0.6 || oneMinute ? '#inspect-candle' : '#candle-again') : '#pick-chart');
       await page.waitForTimeout(350);
       const box = await plot.boundingBox();
       const x = Math.round(box.x + box.width * left), y = Math.round(box.y + box.height * 0.4);
@@ -81,6 +96,25 @@ async function check(context, venue) {
       await page.mouse.move(x, y);
       const expected = await pauseUntil(() => frame.evaluate(() => window.chartTestHovered), 4000, 'native crosshair');
       await page.mouse.click(x, y);
+      if (inline) {
+        const actual = await pauseUntil(async () => {
+          const state = await panel.read(root => ({
+            feedback: root.querySelector('#inspect-status:not([hidden])')?.innerText,
+            prices: root.querySelector('#candle-metrics')?.innerText,
+            interval: root.querySelector('#insight h2')?.nextElementSibling?.innerText,
+            verified: Boolean(root.querySelector('#candle-metrics table')),
+          }));
+          if (state.feedback && !/30秒|30 seconds/.test(state.feedback)) throw Error(state.feedback);
+          if (state.prices && !state.verified && !/照合中|Checking public candles/.test(state.prices)) throw Error(state.prices);
+          return state.verified && !state.feedback && state;
+        }, 35000, 'inline OHLC check');
+        const time = Date.parse(actual.interval.slice(0, 16).replace(' ', 'T') + ':00Z') / 1000;
+        assert.ok(expected.wall === time || expected.wall === time + expected.offset / 1000, actual.interval);
+        assert.equal(context.pages().length, tabs);
+        console.log(venue, actual.interval, actual.prices.replaceAll('\n', ' '));
+        if (left === 0.6) await changeResolution(frame, page, box);
+        continue;
+      }
       const analysis = await pauseUntil(async () => {
         const feedback = await panel.read((root) => root.getElementById('chart-status').textContent);
         if (feedback && !/30秒|分析を開きました/.test(feedback)) throw Error(feedback);
@@ -123,17 +157,7 @@ async function check(context, venue) {
       await analysis.getByText('決済締切 ' + end + ' UTC。' + (side === 'long' ? 'ロング' : 'ショート') +
         'の取引を、入口直前の確定SOL現物5分足で照合します。',{exact:false}).first().waitFor();
       await analysis.close();
-      // Exercise the chart's native zoom before picking the next bar.
-      await page.mouse.move(box.x + box.width * 0.68, box.y + box.height * 0.4);
-      if (left === 0.6) {
-        await page.mouse.wheel(0, -170);
-        const next = packet.minutes === 5 ? '15' : '5';
-        await frame.evaluate((minutes) => window.tradingViewApi.activeChart().setResolution(minutes), next);
-        await pauseUntil(() => frame.evaluate((minutes) => {
-          const a = window.tradingViewApi.activeChart();
-          return a.resolution() === minutes && !a.getSeries().isLoading();
-        }, next), 20000, 'new timeframe');
-      }
+      if (left === 0.6) await changeResolution(frame, page, box);
     }
   } finally { await page.close(); }
 }

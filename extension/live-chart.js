@@ -1,4 +1,5 @@
 import { tr } from './i18n.js';
+import { decimal, displayValue, numeric } from './decimal.js';
 import { relativeVolume } from './spot-regime.js';
 
 // Only these venue/symbol pairs have been observed on the corresponding SOL order routes.
@@ -40,10 +41,14 @@ export function chartBar(venue, raw, now = Date.now()) {
 
 // This function is serialized by chrome.scripting and runs in the venue's MAIN world.
 // It reads the existing chart on a user click and returns plain values to the worker.
-export async function pickChartBar(path, language = 'ja') {
+export async function pickChartBar(path, language = 'ja', token) {
   // Chrome serializes this function without its module bindings.
   const tr = (ja, en) => language === 'en' ? en : ja;
   const fail = (error) => ({ error });
+  // A cancel event sent before executeScript starts cannot reach this world.
+  // Confirm the panel is still waiting before touching the chart.
+  if (token && document.dispatchEvent(new Event('perp-atlas:check-' + token, { cancelable: true })))
+    return fail('');
   const frames = [...document.querySelectorAll('iframe[id^="tradingview_"]')]
     .filter((frame) => frame.checkVisibility() && frame.getBoundingClientRect().width > 0);
   if (frames.length !== 1 || location.pathname !== path)
@@ -68,10 +73,12 @@ export async function pickChartBar(path, language = 'ja') {
     };
     const timer = setTimeout(() => finish(fail(tr('足の選択を終了しました。', 'Candle selection ended.'))), 30_000);
     const cancel = (event) => { if (event.key === 'Escape') finish(fail(tr('足の選択を終了しました。', 'Candle selection ended.'))); };
-    for (const target of [document, doc]) target.addEventListener('keydown', cancel, { signal: listeners.signal });
-    doc.addEventListener('click', async (event) => {
+    for (const target of [document, doc]) target.addEventListener('keydown', cancel, { capture: true, signal: listeners.signal });
+    if (token) document.addEventListener('perp-atlas:cancel-' + token, () => finish(fail('')), { signal: listeners.signal });
+    const pick = async (event) => {
       if (!event.isTrusted || event.button !== 0 || event.target.tagName !== 'CANVAS' || !pane.contains(event.target)) return;
-      listeners.abort();
+      // Keep Escape and panel cancellation active during the async export.
+      doc.removeEventListener('click', pick, true);
       try {
         if (!frame.isConnected || route !== location.href || doc !== frame.contentDocument || !pane.isConnected)
           throw Error(tr('市場が切り替わりました。選び直してください。', 'The market changed. Select a candle again.'));
@@ -90,6 +97,7 @@ export async function pickChartBar(path, language = 'ja') {
         const { schema, data } = await chart.exportData({
           from: seconds, to: seconds, includeTime: true, includeSeries: true, includedStudies: [],
         });
+        if (listeners.signal.aborted) return;
         if (route !== location.href || !frame.isConnected || frame.contentDocument !== doc ||
             frame.contentWindow.tradingViewApi.activeChart() !== chart || chart.symbol() !== symbol ||
             chart.symbolExt()?.exchange !== exchange || chart.resolution() !== resolution || chart.chartType() !== 1)
@@ -104,7 +112,8 @@ export async function pickChartBar(path, language = 'ja') {
         }
         finish({ bar });
       } catch (err) { finish(fail(err.message || tr('チャートの読み取りに失敗しました。', 'Could not read the chart.'))); }
-    }, { capture: true, signal: listeners.signal });
+    };
+    doc.addEventListener('click', pick, { capture: true, signal: listeners.signal });
   });
 }
 
@@ -124,7 +133,10 @@ function aggregate(bars, start, end, interval = step, knownThrough = end) {
   return {
     open: period[0].open, high: Math.max(...period.map((b) => b.high)),
     low: Math.min(...period.map((b) => b.low)), close: period.at(-1).close,
-    volume: period.every((b) => Number.isFinite(b.volume)) ? period.reduce((s, b) => s + b.volume, 0) : null,
+    // Equal decimal totals must stay equal at the median, independent of
+    // how the exchange splits the volume among component bars.
+    volume: period.every((b) => Number.isFinite(b.volume))
+      ? displayValue(period.reduce((s, b) => s + decimal(b.volume), 0n)) : null,
   };
 }
 
@@ -141,9 +153,18 @@ export async function pacificaIntervalBar(selection, fetcher = fetch) {
   if (!response.ok) throw Error(tr('Pacificaの選択時間足を照会できません。', 'Could not fetch the selected Pacifica timeframe.'));
   const payload = await response.json();
   const rows = payload.success === true && Array.isArray(payload.data) ?
-    payload.data.filter((r) => r.s === 'SOL' && r.i === interval && r.t === selection.start && r.T === end) : [];
+    payload.data.filter((r) => r?.s === 'SOL' && r.i === interval && r.t === selection.start && r.T === end) : [];
   if (rows.length !== 1) throw Error(tr('Pacificaの選択時間足を特定できません。', 'Cannot identify the selected Pacifica timeframe.'));
   const [r] = rows;
+  // A direct interval must meet the same finality and timing checks as its
+  // components, even when the exchange omits quiet five-minute intervals.
+  if ((r.isFinal != null && r.isFinal !== true) || (r.availableAt != null && r.availableAt !== end) ||
+      (r.availabilityBasis != null && !['published', 'observed', 'assumed'].includes(r.availabilityBasis)) ||
+      (r.n != null && (!numeric(r.n) || !Number.isSafeInteger(Number(r.n)) || Number(r.n) <= 0)) ||
+      (r.v != null && (!numeric(r.v) || !(Number(r.v) > 0))) ||
+      ![r.o, r.h, r.l, r.c].every(value => numeric(value) && Number(value) > 0) ||
+      Number(r.h) < Math.max(r.o, r.c) || Number(r.l) > Math.min(r.o, r.c))
+    throw Error(tr('Pacificaの確定した約定足を確認できません。', 'Cannot verify a closed Pacifica trade candle.'));
   return { open: Number(r.o), high: Number(r.h), low: Number(r.l), close: Number(r.c) };
 }
 

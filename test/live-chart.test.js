@@ -55,6 +55,8 @@ test('chart and replay agree at the volume median and do not display a below-med
   assert.equal(formatVolumeRatio(ratio()), '1.00');
   spot.at(-1).volume = 0.1497;
   assert.equal(formatVolumeRatio(ratio()), '<1.00');
+  assert.equal(formatVolumeRatio(0.995), '<1.00');
+  assert.equal(formatVolumeRatio(-0), '0.00');
   assert.equal(formatVolumeRatio(0), '0.00');
   assert.equal(formatVolumeRatio(0.001), '<0.01');
 });

@@ -1,0 +1,297 @@
+// Installed MV3 extension, synthetic exchange and public feeds, disposable profile.
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { launchInstalled, workerInfo, pauseUntil, panelDriver } = require('./extension-browser.cjs');
+
+const origin = 'https://app.bulk.trade';
+const start = Date.UTC(2026, 11, 2, 12), minute = 60_000;
+const fill = { type:'fill', venue:'bulk', symbol:'SOL-USD', account:'fixture-wallet', fee:'0.1', quantity:'2' };
+const ledger = { version:1, startsFlat:true, events:[
+  { ...fill, id:'first-leg', orderId:'fixture-A', side:'buy', price:'101', time:start },
+  { ...fill, id:'next-candle', orderId:'fixture-B', side:'sell', price:'107', time:start + 5 * minute },
+] };
+const exchange = `<!doctype html><meta charset="utf-8">
+<style>body{padding-left:400px;color:#eee;background:#131c1e;font:16px system-ui}
+iframe{display:block;width:680px;height:360px;border:0;margin-top:18px}</style>
+<h1 id="market">SOL-USD</h1>
+<label>Order size in SOL <input type="number" id="quantity" value="2"></label>
+<iframe id="tradingview_fixture" src="/widget"></iframe>`;
+
+// Present only the chart methods used by the real MAIN-world script. Track
+// listener readiness via activeChart() so mouse clicks need no arbitrary wait.
+const widget = `<!doctype html><meta charset="utf-8">
+<div data-name="pane-widget-chart-gui-wrapper" style="width:640px">
+  <span data-name="legend-series-item"></span><canvas width="640" height="320"></canvas>
+</div><script>
+window.reads = 0;
+window.selection = { start:${start}, minutes:5, close:103 };
+window.clicks = [];
+document.querySelector('canvas').onclick = e => clicks.push([e.isTrusted, e.defaultPrevented]);
+const chart = {
+  chartType: () => 1, symbol: () => 'SOL-USD', symbolExt: () => ({ exchange:'BULK' }),
+  resolution: () => String(selection.minutes),
+  getTimeScale: () => ({ width: () => 640, coordinateToTime: x => x >= 0 && x <= 640 ? selection.start / 1000 : null }),
+  exportData: async ({ from, to }) => {
+    window.exportsStarted = (window.exportsStarted || 0) + 1;
+    if (window.holdExport) await window.holdExport.promise;
+    return {
+      schema: [{ type:'time' }, ...['open','high','low','close'].map(plotTitle => ({ sourceType:'series', plotTitle }))],
+      data: from === to && from === selection.start / 1000 ? [[from,100,selection.high,99,selection.close]] : [],
+    };
+  },
+};
+window.tradingViewApi = { activeChart: () => { window.reads++; return chart; } };
+</script>`;
+
+async function check(locale) {
+  const browser = await launchInstalled(locale, ['--host-resolver-rules=MAP * ~NOTFOUND']);
+  const errors = [], requests = [];
+  const slowEnd = start + 15 * minute;
+  const release = Promise.withResolvers();
+  let rateLimited = false;
+  try {
+    browser.setDefaultTimeout(8000);
+    browser.on('weberror', event => errors.push(event.error().message));
+    await browser.route(/^https?:/, async route => {
+      const url = new URL(route.request().url());
+      if (url.origin === origin)
+        return route.fulfill({ contentType:'text/html', body:url.pathname === '/widget' ? widget : exchange });
+      requests.push(url.href);
+      const spot = url.hostname === 'api.geckoterminal.com';
+      if (url.hostname === 'mainnet-api1.bulk.trade' && url.pathname === '/api/v1/ticker/SOL-USD')
+        return route.fulfill({ json:{symbol:'SOL-USD',lastPrice:'103',timestamp:Date.now() * 1_000_000} });
+      if (!spot && (url.hostname !== 'mainnet-api1.bulk.trade' || url.pathname !== '/api/v1/klines'))
+        return route.abort();
+      const query = url.searchParams;
+      const until = spot ? (Number(query.get('before_timestamp')) + 1) * 1000 : Number(query.get('endTime')) + 1;
+      if (spot && rateLimited) return route.fulfill({ status:429, body:'' });
+      if (!spot && until === slowEnd) await release.promise;
+      const step = parseInt(query.get(spot ? 'aggregate' : 'interval'), 10) * minute;
+      const count = Number(query.get('limit'));
+      const rows = Array.from({ length:count }, (_, i) => {
+        const time = until - (count - i) * step;
+        const high = !spot && time === start + 5 * minute ? 108 : 104;
+        const volume = time === start ? 2500 : time === start + minute ? 995 : 1000;
+        return [time / (spot ? 1000 : 1), 100, high, 99, spot ? 102 : 103, volume];
+      });
+      return route.fulfill({ json:spot ? { data:{ attributes:{ ohlcv_list:rows } } } : rows });
+    });
+
+    const { manifest, worker } = await workerInfo(browser);
+    const dashboard = await browser.newPage();
+    await dashboard.goto('chrome-extension://' + manifest.id + '/dashboard.html?mode=demo');
+    await dashboard.locator('#save:enabled').waitFor();
+    await dashboard.evaluate(async data => (await import('./click-history.js')).writeReviewHistory(data), ledger);
+    const page = await browser.newPage();
+    await page.goto(origin + '/trade/SOL-USD');
+    const card = page.locator('aside[aria-label="Perp Atlas"]');
+    await card.waitFor();
+    const panel = await panelDriver(page);
+    const frame = page.frame({ url:origin + '/widget' });
+    const canvas = frame.locator('canvas');
+    const tabs = browser.pages().length;
+    const display = () => panel.read(root => {
+      const area = root.getElementById('insight');
+      const trades = root.getElementById('candle-trades');
+      return {
+        metrics: root.getElementById('candle-metrics')?.innerText || '',
+        trades: [...trades?.querySelectorAll('[aria-label]') || []].map(n => n.getAttribute('aria-label')).join(' '),
+        review: trades?.querySelector('.open-position-review')?.textContent.trim(),
+        labels: area.innerText, order: area.hidden, overflow: area.scrollWidth - area.clientWidth,
+      };
+    });
+    const until = async (predicate, label) => {
+      try {
+        return await pauseUntil(async () => { const s = await display(); return s && predicate(s) && s; }, 6000, label);
+      } catch (error) { console.error(await display(), errors); throw error; }
+    };
+    const arm = async (button, change = {}) => {
+      const before = await frame.evaluate(values => {
+        window.selection = values;
+        return window.reads;
+      }, { start, minutes:5, high:104, close:103, ...change });
+      await panel.click(button);
+      await frame.waitForFunction(reads => window.reads > reads, before);
+    };
+    const select = async (button, change) => {
+      await arm(button, change);
+      await canvas.click();
+    };
+    const verifyDashboard = async (action, notional) => {
+      const [opened] = await Promise.all([browser.waitForEvent('page'), action()]);
+      await opened.waitForURL(url => url.hostname === manifest.id && url.searchParams.has('bar'));
+      assert.deepEqual(JSON.parse(new URL(opened.url()).searchParams.get('bar')),
+        { exchange:'BULK', symbol:'SOL-USD', start, minutes:5, open:100, high:104, low:99, close:103 });
+      await opened.locator('#venue-candle').filter({ hasText:/OHLC matches public data|公開履歴と四本値が一致/ }).waitFor();
+      assert.equal(new URL(opened.url()).searchParams.has('order'), notional != null);
+      if (notional != null) {
+        await opened.waitForFunction(value => document.querySelector('#notional').valueAsNumber === value, notional);
+        assert.equal(await opened.locator('#draft input[name=side]:checked').inputValue(), 'short');
+      }
+      await opened.close();
+    };
+    await canvas.click();
+    assert.equal(await frame.evaluate(() => window.reads), 0, 'normal chart interaction must not inspect the chart');
+    // Queue the real script until after a cancellation, as with a cold worker.
+    await worker.evaluate(() => {
+      const execute = chrome.scripting.executeScript.bind(chrome.scripting);
+      const gate = Promise.withResolvers();
+      globalThis.resumeInjection = gate.resolve;
+      chrome.scripting.executeScript = async options => {
+        chrome.scripting.executeScript = execute;
+        globalThis.injectionQueued = true;
+        await gate.promise;
+        const result = await execute(options);
+        globalThis.injectionFinished = true;
+        return result;
+      };
+    });
+    await panel.click('#inspect-candle');
+    await pauseUntil(() => worker.evaluate(() => globalThis.injectionQueued), 3000, 'queued chart picker');
+    await canvas.click(); // Escape now goes to the iframe, before MAIN-world injection.
+    await page.keyboard.press('Escape');
+    await worker.evaluate(() => globalThis.resumeInjection());
+    await pauseUntil(() => worker.evaluate(() => globalThis.injectionFinished), 3000, 'discard canceled injection');
+    assert.equal(await frame.evaluate(() => window.reads), 0, 'a canceled injection must not read the chart');
+    await panel.setUnit('SOL');
+    await panel.click('#pick-size');
+    await panel.click('#pick-chart');
+    assert.match(await panel.read(root => root.getElementById('chart-status').textContent), /order field first|注文欄の選択を終了/);
+    await page.keyboard.press('Escape');
+    assert.equal(await frame.evaluate(() => window.reads), 0, 'order field and chart pickers are mutually exclusive');
+    await verifyDashboard(() => select('#pick-chart'));
+    const exportsBefore = await frame.evaluate(() => {
+      window.holdExport = Promise.withResolvers();
+      return window.exportsStarted;
+    });
+    await select('#pick-chart');
+    await frame.waitForFunction(n => window.exportsStarted > n, exportsBefore);
+    await canvas.click();
+    await page.keyboard.press('Escape');
+    await pauseUntil(() => panel.read(root => /selection ended|選択を終了/.test(root.getElementById('chart-status').textContent)),
+      3000, 'Escape while exporting chart data');
+    assert.equal(await frame.evaluate(() => { window.holdExport.resolve(); return window.exportsStarted; }), exportsBefore + 1);
+    await arm('#pick-chart');
+    const [journal] = await Promise.all([browser.waitForEvent('page'), panel.click('#dashboard')]);
+    await journal.waitForURL(url => url.hostname === manifest.id && url.hash === '#journal');
+    await journal.close();
+    await page.bringToFront();
+    assert.equal(await panel.read(root => root.getElementById('pick-chart').disabled), false);
+    await canvas.click();
+    assert.equal(await frame.evaluate(() => window.exportsStarted), exportsBefore + 1, 'opening another view cancels the pick');
+    // Switching away while the native picker is waiting cancels both modes.
+    // A stale canvas click must not open an analysis tab or change the view.
+    for (const picker of ['#pick-chart', '#inspect-candle']) {
+      await arm(picker);
+      await panel.click(locale === 'en-US' ? 'Market' : '銘柄');
+      await arm('#inspect-market-candle');
+      await page.locator('#quantity').click();
+      await until(s => s.order, 'order field cancels pending selection');
+      assert.equal(await panel.read(root => root.getElementById('pick-chart').disabled), false);
+    }
+    await arm('#inspect-candle');
+    await canvas.evaluate(node => node.click());
+    await page.keyboard.press('Escape');
+    await pauseUntil(() => panel.read(root => /selection ended|選択を終了/.test(root.getElementById('inspect-status').textContent)),
+      5000, 'cancel picker after an untrusted script click');
+    assert.ok((await display()).order);
+    await select('#inspect-candle');
+    const result = await until(s => s.metrics.includes('2.50×') && s.trades.includes('101'), 'verified candle and imported fill');
+    assert.ok(result.overflow <= 1);
+    assert.match(result.metrics, /\+3\.00%/);
+    assert.match(result.metrics, /\+2\.00%/);
+    assert.match(result.metrics, /\+0\.98%/);
+    for (const price of ['100','104','99','103']) assert.ok(result.metrics.includes(price), 'OHLC ' + price);
+    assert.match(result.labels, /2026-12-02 12:00/);
+    assert.ok(!result.trades.includes('107'), 'a fill at the next open must not be shown');
+    assert.ok(!result.review && !result.trades.includes('11.80'), 'future position results must stay hidden');
+    assert.equal(browser.pages().length, tabs, 'inline analysis must not open a dashboard tab');
+    if (locale === 'en-US' && process.env.PANEL_SCREENSHOTS)
+      await card.screenshot({ path:path.join(process.env.PANEL_SCREENSHOTS, 'candle.png') });
+    await verifyDashboard(() => panel.click('#candle-dashboard'));
+
+    await page.locator('#quantity').click();
+    await until(s => s.order, 'return to native order');
+    rateLimited = true;
+    await panel.click('#last-candle');
+    const partial = await until(s => s.metrics.includes('429') && s.trades.includes('101'), 'spot rate limit retains verified fills');
+    assert.ok(!partial.metrics.includes('2.50×'));
+    rateLimited = false;
+    await panel.click('#last-candle');
+    await until(s => s.metrics.includes('2.50×') && s.trades.includes('101'), 'reopen candle');
+    await select('#candle-again', { close:102 });
+    const mismatch = await until(s => /do not match|does not match|一致しません/.test(s.labels), 'reject conflicting public prices');
+    assert.ok(!mismatch.trades && !mismatch.metrics.includes('2.50×'));
+
+    await page.locator('#market').click();
+    await select('#inspect-market-candle', { start:start + minute, minutes:1 });
+    const single = await until(s => s.metrics.includes('<1.00×'), 'a 0.995 ratio must stay below the median');
+    assert.match(single.labels, /12:01/);
+    assert.match(single.labels, /No imported fills|この時間帯の約定はありません/);
+    assert.ok(!single.trades.includes('101') && !single.trades.includes('107'));
+    assert.ok(requests.some(url => url.includes('interval=1m')));
+    assert.ok(requests.some(url => url.includes('aggregate=1')));
+
+    await select('#candle-again', { start:start + 5 * minute, high:108 });
+    const closed = await until(s => s.review && s.trades.includes('107'), 'close on the next candle');
+    assert.ok(!closed.trades.includes('101') && closed.trades.includes('11.80'));
+    const [review] = await Promise.all([browser.waitForEvent('page'), panel.click(closed.review)]);
+    await review.waitForURL(url => url.hostname === manifest.id && url.hash === '#journal');
+    const detail = review.locator('.review-detail');
+    await detail.waitFor();
+    for (const expected of ['fixture-wallet', 'first-leg', 'next-candle', '+$11.80'])
+      assert.ok((await detail.innerText()).includes(expected), expected);
+    const clean = new URL(review.url());
+    assert.equal(clean.searchParams.get('venue'), 'bulk');
+    assert.equal(clean.searchParams.get('symbol'), 'SOL');
+    assert.doesNotMatch(clean.href, /fixture|first-leg|next-candle|[a-f0-9]{8}-[a-f0-9-]{27}/);
+    await review.reload();
+    await review.getByText(/trade link expired|取引リンクが期限切れ/).waitFor();
+    assert.equal(await detail.count(), 0, 'a consumed link must not open a default position');
+    await review.close();
+
+    // Switching back to the native input must win against a late chart response.
+    const delayed = req => new URL(req.url()).searchParams.get('endTime') === String(slowEnd - 1);
+    await Promise.all([browser.waitForEvent('request', delayed), select('#candle-again', { start:slowEnd - 5 * minute })]);
+    await page.locator('#quantity').click();
+    await until(s => s.order, 'return to order while the candle loads');
+    const finished = browser.waitForEvent('requestfinished', delayed);
+    release.resolve();
+    await finished;
+    await page.locator('#quantity').fill('3');
+    assert.ok((await display()).order);
+    assert.equal(browser.pages().length, tabs);
+    // A linked order travels through a private, expiring worker receipt.
+    await panel.setUnit('SOL');
+    await panel.select('side', 'short');
+    await panel.click('#pick-size');
+    await page.locator('#quantity').click();
+    await pauseUntil(async () => (await panel.observation())?.notional === 309, 5000, 'bound short');
+    await panel.click('#last-candle');
+    await until(s => /Backtest with order settings|注文条件でバックテスト/.test(s.labels), 'linked order');
+    await select('#candle-again');
+    await until(s => s.metrics.includes('2.50×') && s.trades.includes('101'), 'same candle with a short order');
+    await verifyDashboard(() => panel.click('#candle-dashboard'), 309);
+    await page.bringToFront();
+    // A venue can update its form without a trusted user click.
+    await page.locator('#quantity').evaluate(input => {
+      input.value = '4';
+      input.dispatchEvent(new Event('input', { bubbles:true }));
+    });
+    await panel.click('#candle-dashboard');
+    await until(s => /estimate changed|注文試算が変わりました/.test(s.labels), 'reject stale order');
+    assert.equal(browser.pages().length, tabs);
+    const clicks = await frame.evaluate(() => window.clicks);
+    assert.equal(clicks.filter(([trusted]) => trusted).length, 12);
+    assert.equal(clicks.length, 13);
+    assert.ok(clicks.every(([, prevented]) => !prevented));
+    assert.ok(requests.every(url => !/fixture-wallet|fixture-A|fixture-B|first-leg|next-candle/.test(url)));
+    assert.deepEqual(errors, []);
+    console.log('PASS ' + locale + ' inline candle, fill boundaries, dashboard, mismatch and view changes');
+  } finally {
+    release.resolve();
+    await browser.close();
+  }
+}
+(async () => { for (const locale of ['en-US', 'ja-JP']) await check(locale); })()
+  .catch(error => { console.error(error); process.exitCode = 1; });

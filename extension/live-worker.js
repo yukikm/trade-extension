@@ -6,6 +6,7 @@ import { readLivePreset, livePresetProvenance } from './presets.js';
 import { dailyProjection } from './daily-pnl.js';
 import { nativeEntryPlan } from './native-plan.js';
 import { loadMarket, phoenixAssumption } from './market.js';
+import { currentCandleWindow } from './click-candle.js';
 import { entryNotional, priceIndex, replay, scenario } from './analysis.js';
 import { hasSpotRegime, spotFeatures } from './spot-regime.js';
 import { replaySummary } from './replay-summary.js';
@@ -278,6 +279,10 @@ export function createLiveService({
       const history =
         data && !historyError
           ? {
+              exchange: data.exchange,
+              symbol: data.symbol,
+              mode: data.mode,
+              intervalMs: data.intervalMs ?? BAR,
               until: data.until,
               spot: data.spot,
               perp: data.perp,
@@ -624,5 +629,10 @@ export function createLiveService({
   }
   // Share the closed-candle cache without replacing the order quote or draft.
   const marketBars = venue => readBars(venue, clock());
-  return { refresh, estimate, save, capture, closeTab, pendingDraft, marketBars };
+  // Peeking at a historical selection must not refresh the current market.
+  async function cachedBars(venue) {
+    const history = await getHistory(venue);
+    return !history?.historyError && currentCandleWindow(history?.data, venue, clock()) ? history.data : null;
+  }
+  return { refresh, estimate, save, capture, closeTab, pendingDraft, marketBars, cachedBars };
 }

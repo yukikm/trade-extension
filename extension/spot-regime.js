@@ -17,9 +17,10 @@ export function relativeVolume(volume, previous) {
   return ratio === 1 && twiceVolume < twiceMedian ? 1 - Number.EPSILON / 2 : ratio;
 }
 
+const ratioFormat = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 export function formatVolumeRatio(ratio) {
   if (!Number.isFinite(ratio)) return '—';
-  const fixed = ratio.toFixed(2);
+  const fixed = ratioFormat.format(ratio || 0);
   if (ratio < 1 && fixed === '1.00') return '<1.00';
   if (ratio > 0 && fixed === '0.00') return '<0.01';
   return fixed;

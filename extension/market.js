@@ -65,8 +65,7 @@ async function getRows(url, source, fetcher, extract, signal) {
 }
 
 function number(value) {
-  if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return NaN;
-  return Number(value);
+  return numeric(value) ? Number(value) : NaN;
 }
 
 // The chart needs numeric OHLC and gaps. Exit replay also needs to know
@@ -101,7 +100,6 @@ function normalize(rows, unpack, from, until, knownThrough, { interval = INTERVA
     if (availableAt > knownThrough) continue;
     const bar = { time, open, high, low, close, volume, availableAt, availabilityBasis };
     if (trade || exit) {
-      if (!fields.slice(1, 5).every(numeric) || (volume !== null && !numeric(fields[5]))) continue;
       if (typeof fields[1] === 'string' && String(open) !== fields[1]) {
         const exact = decimal(fields[1]);
         if (exact !== decimal(open)) {
@@ -170,7 +168,15 @@ function perpRequest(exchange, from, until, contract = exchange === 'bulk' ? 'SO
       },
     };
   }
-  const unpack = (r) => trade(r, [r.t, r.o, r.h, r.l, r.c, r.v]);
+  const unpack = (r) => {
+    // BULK and Pacifica use an exclusive end timestamp. Do not turn a
+    // mismatched interval or an explicit lack of trades into a verified fill.
+    if (r.T != null && number(r.T) !== number(r.t) + minutes * 60_000) return null;
+    const count = r.n == null ? null : number(r.n);
+    if (count != null && (!Number.isSafeInteger(count) || count < 0)) return null;
+    if (count === 0 && r.v != null && number(r.v) !== 0) return null;
+    return trade(r, [r.t, r.o, r.h, r.l, r.c, count === 0 ? 0 : r.v]);
+  };
   if (exchange === 'pacifica') {
     return {
       url: makeUrl('https://api.pacifica.fi/api/v1/kline', {
@@ -329,8 +335,13 @@ export async function loadChartMinute(exchange, start, { now = Date.now(), fetch
     const result = await getRows(spec.url, source, fetcher, spec.extract);
     return normalize(result.rows, spec.unpack, from, end, end, { interval: minute });
   }
-  const [spot, perp] = await Promise.all([read(spotSpec, 'GeckoTerminal').catch(() => []), read(perpSpec, VENUES[exchange])]);
-  return { exchange, intervalMs: minute, spot, perp, spotUrl: spotSpec.url.href, perpUrl: perpSpec.url.href };
+  let spotError;
+  const [spot, perp] = await Promise.all([
+    read(spotSpec, 'GeckoTerminal').catch(error => { spotError = error.message; return []; }),
+    read(perpSpec, VENUES[exchange]),
+  ]);
+  return { exchange, intervalMs: minute, spot, perp, ...(spotError && { spotError }),
+    spotUrl: spotSpec.url.href, perpUrl: perpSpec.url.href };
 }
 
 export async function loadMarket(
@@ -342,6 +353,7 @@ export async function loadMarket(
     endTime = now,
     allowPerpOnly = false,
     chartMinutes = 5,
+    chartOnly = false,
   } = {}
 ) {
   if (!Number.isSafeInteger(now) || now < COUNT * INTERVAL) throw new Error(tr('取得時刻を確認してください。', 'Check the retrieval time.'));
@@ -349,10 +361,16 @@ export async function loadMarket(
     throw new Error(tr('取得期間を確認してください。', 'Check the date range.'));
   if (!Number.isSafeInteger(chartMinutes) || chartMinutes < 1 || chartMinutes > 1440 ||
       (chartMinutes !== 1 && chartMinutes % 5)) throw new Error(tr('選択した時間足を確認してください。', 'Check the timeframe.'));
+  // A chart preview needs one interval plus the twelve used for relative
+  // volume. Longer baselines are paged separately below, as in the dashboard.
+  const barCount = chartOnly ? Math.min(COUNT, Math.ceil(13 * chartMinutes / 5)) : COUNT;
   const until = Math.floor(endTime / INTERVAL) * INTERVAL;
-  const from = until - COUNT * INTERVAL;
-  const perpSpec = perpRequest(exchange, from, until);
-  const spotSpec = spotRequest(spotProvider, from, until, now);
+  const from = until - barCount * INTERVAL;
+  // GMTrade returns the latest N candles regardless of the requested end.
+  // Keep its full historical reach even when inspecting a single older candle.
+  const limit = exchange === 'gmtrade' ? undefined : barCount;
+  const perpSpec = perpRequest(exchange, from, until, undefined, 5, limit);
+  const spotSpec = spotRequest(spotProvider, from, until, now, barCount);
   const source = VENUES[exchange];
   const [spotResult, perpResult] = await Promise.all([
     getRows(spotSpec.url, spotSpec.source, fetcher, spotSpec.extract).catch((error) => {
@@ -363,7 +381,10 @@ export async function loadMarket(
   ]);
   const spot = normalize(spotResult.rows, spotSpec.unpack, from, until, now);
   const perp = normalize(perpResult.rows, perpSpec.unpack, from, until, now, { trade: tradeSources.has(source) });
-  if (!perp.length) throw new Error(source + tr(...marketNotes.empty));
+  // A preview can independently verify a longer Pacifica kline even if the
+  // requested 5m feed is empty. A replay still requires its component bars.
+  const nativePreview = chartOnly && exchange === 'pacifica' && chartMinutes > 5 && !perpResult.rows.length;
+  if (!perp.length && !nativePreview) throw new Error(source + tr(...marketNotes.empty));
   if (!spot.length && !allowPerpOnly) throw new Error(spotSpec.source + tr(...marketNotes.empty));
   const spotTimes = new Set(spot.map((bar) => bar.time));
   const overlaps = perp.some((bar) => spotTimes.has(bar.time));
@@ -372,13 +393,15 @@ export async function loadMarket(
   // their spot volume with twelve previous intervals. Each API accepts up to 1000 bars.
   const baselineFrom = until - 13 * chartMinutes * 60_000;
   const earlierSpot = [];
+  let spotError = spotResult.error;
   for (let end = from; spot.length && end > baselineFrom;) {
     const start = Math.max(baselineFrom, end - 1000 * INTERVAL);
     const spec = spotRequest(spotProvider, start, end, until, (end - start) / INTERVAL);
     try {
       const { rows } = await getRows(spec.url, spec.source, fetcher, spec.extract);
       earlierSpot.push(...normalize(rows, spec.unpack, start, end, until));
-    } catch {
+    } catch (error) {
+      spotError = error.message;
       break; // The selected OHLC and replay remain available without a volume baseline.
     }
     end = start;
@@ -394,6 +417,7 @@ export async function loadMarket(
     spot,
     perp,
     ...(earlierSpot.length ? { earlierSpot } : {}),
+    ...(chartOnly && spotError && { spotError }),
     from,
     until,
     fetchedAt: Math.min(now, spotResult.fetchedAt ?? now),
@@ -404,8 +428,8 @@ export async function loadMarket(
     perpSource: perpSpec.source ?? source + tr(...candleLabels.trade),
     spotUrl: spotSpec.url.href,
     perpUrl: perpSpec.url.href,
-    missingSpot: COUNT - spotTimes.size,
-    missingPerp: COUNT - perp.length,
+    missingSpot: barCount - spotTimes.size,
+    missingPerp: barCount - perp.length,
     availabilityBasis: 'assumed',
   };
 }

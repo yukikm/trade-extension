@@ -10,7 +10,7 @@ const common = { venue: 'bulk', symbol: 'SOL-USD', account: 'fixture-wallet' };
 const entry = { ...common, type: 'fill', id: 'open-1', orderId: 'order-A', time: openedAt,
   side: 'buy', price: '100', quantity: '2', fee: '0.10' };
 const exit = { ...entry, id: 'close-1', orderId: 'order-B', time: closedAt, side: 'sell', price: '105' };
-const summary = { count: 1, wins: 1, net: 9.8 };
+const summary = { count: 1, wins: 1, net: 9.8, netLabel: '+$9.80' };
 const matched = { side: 'long', entry: 100, exit: 105, quantity: 2, net: 9.8, openedAt, closedAt, simple: true };
 function index(events) {
   return indexClickHistory(parseHistory({ version: 1, startsFlat: true, events }));
@@ -87,7 +87,7 @@ test('costs use the journal, and a partial or added position cannot be replayed 
   const funding = { ...common, id: 'funding-1', type: 'funding', amount: '0.11', time: openedAt + 1 };
   const rows = market([entry, funding, { ...entry, time: openedAt + 2, id: 'add' }, { ...exit, quantity: '4' }]);
   const result = clickSummary(rows, { idKind: 'order', id: 'order-A' }, now);
-  assert.deepEqual(result, { count: 1, wins: 1, net: 19.59, matched: {
+  assert.deepEqual(result, { count: 1, wins: 1, net: 19.59, netLabel: '+$19.59', matched: {
     ...matched, quantity: 4, net: 19.59, simple: false,
   } });
   assert.equal(clickSummary(rows, { idKind: 'fill', id: 'funding-1' }, now).matched, undefined);
@@ -122,6 +122,6 @@ test('aggregate the latest 100 exact closes, checking ID uniqueness against the 
       { ...exit, time: openedAt + 2 * i + 1, id: 'x' + i, orderId: 'B' + i, price: i === 0 ? '99' : '100.15' });
   }
   const rows = market(events);
-  assert.deepEqual(clickSummary(rows, { idKind: 'order', id: 'reused' }, now), { count: 100, wins: 100, net: 10 });
+  assert.deepEqual(clickSummary(rows, { idKind: 'order', id: 'reused' }, now), { count: 100, wins: 100, net: 10, netLabel: '+$10.00' });
   assert.equal(clickSummary(rows, { idKind: 'fill', id: 'e0' }, now).matched.net, -2.2);
 });
