@@ -147,7 +147,7 @@ async function panelDriver(page) {
       const number = (s) =>
         /^[-−]?(?:US)?\$?[-−]?\d/.test(s) ? Number(s.replace(/[−]/g, '-').replace(/(?:US)?\$|,/g, '')) : null;
       const size = text('size').match(/^([\d,.]+) (SOL|USD)$/);
-      const entry = text('basis').match(/入口 ([\d,.]+)/);
+      const entry = text('basis').match(/^(?:入口|Entry) ([\d,.]+)/);
       return {
         ready: !get('save')?.disabled,
         quantity: size ? number(size[1]) : null,

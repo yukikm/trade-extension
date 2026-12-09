@@ -22,8 +22,6 @@ const spotLabel = () => tr('CoinGecko（GeckoTerminal）· Orca SOL/USDC · USD 
 const tradeSources = new Set([VENUES.bulk, VENUES.pacifica, VENUES.phoenix]);
 export const phoenixAssumption = () => tr(...planNotes.phoenix);
 
-export const PHOENIX_USD_ASSUMPTION = phoenixAssumption();
-
 function makeUrl(base, query) {
   const url = new URL(base);
   url.search = new URLSearchParams(query);

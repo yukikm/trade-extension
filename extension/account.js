@@ -4,8 +4,9 @@ import { tr } from './i18n.js';
 import { decimal as fixedDecimal, numeric, textAmount } from './decimal.js';
 import { canonicalAmount, historyTimestamp } from './review.js';
 import './order-decision.js';
+import { jupiterImport } from './jupiter-import.js';
 import { groupJupiterPositions } from './jupiter-history.js';
-import { nativePositionList, phoenixReplayPosition } from './native-position-review.js';
+import { comparePhoenixTradeKeys, nativePositionList, phoenixReplayPosition } from './native-position-review.js';
 
 const PACIFICA = 'https://api.pacifica.fi/api/v1/';
 const BULK = 'https://mainnet-api1.bulk.trade/api/v1/account';
@@ -23,8 +24,9 @@ export function publicKey(input) {
 
 const nativeAmounts = new Set([
   'size', 'price', 'fee', 'borrowFee', 'pnl', 'collateralUsdDelta', 'fees', 'fundingPayment',
-  'realizedPnl', 'netPnl', 'avgEntryPrice', 'avgExitPrice', 'entrySize', 'exitSize', 'sizeAfter', 'funding',
+  'realizedPnl', 'netPnl', 'avgEntryPrice', 'avgExitPrice', 'entrySize', 'exitSize', 'peakSize', 'sizeAfter', 'funding',
 ]);
+const phoenixAmounts = new Set([...nativeAmounts, 'value']);
 const pacificaAmounts = new Set(['price', 'amount', 'fee', 'payout', 'pnl']);
 const bulkSettlementAmounts = new Set([
   'realizedPnl', 'avgOpenPrice', 'avgClosePrice', 'quantity', 'totalVolume',
@@ -111,6 +113,8 @@ function nextCursor(more, next) {
 }
 
 function decimal(value, field, positive = false) {
+  if (typeof value !== 'number' && typeof value !== 'string')
+    fail(field + tr(' の数値を確認できません。', ' has an invalid numeric value.'));
   let str = String(value);
   if (typeof value === 'number' && Number.isFinite(value) && /e/i.test(str)) {
     if (Math.abs(value) < 1e-18) fail(field + tr(' の精度が取込上限を超えています。', ' exceeds the supported decimal precision.'));
@@ -127,7 +131,7 @@ function units(str) {
 }
 
 function bigint(value, field) {
-  if ((typeof value === 'number' && !Number.isSafeInteger(value)) || !/^\d{1,20}$/.test(String(value)))
+  if ((typeof value !== 'string' && !Number.isSafeInteger(value)) || !/^\d{1,20}$/.test(String(value)))
     fail(field + tr(' が不正です。', ' is invalid.'));
   return BigInt(value);
 }
@@ -464,7 +468,84 @@ function bulkOpenSummary({ importedOpenCount, openReview }) {
   );
 }
 
-export function renderAccount(container, { venue, onHistory, spot = [], signal, renderExit, selection, spotCache, onSpotChange }) {
+// Saving is separate from lookup. A change of account, PDA or tab invalidates
+// the button as well as any ongoing per-position requests.
+function nativeImportControls(output, venue, data, account, index, active, onNativeImport) {
+  if (!onNativeImport) return;
+  const phoenix = venue === 'phoenix';
+  const rows = phoenix ? data : data.positions;
+  if (!rows.length) return;
+  const controls = el('div'), message = el('p'), help = el('small');
+  controls.className = 'review-tools';
+  message.className = 'review-status';
+  message.setAttribute('role', 'status');
+  const save = el('button', tr('取引レビューに取り込む', 'Import into Trade review'));
+  const cancel = el('button', tr('照合を中断', 'Stop verification'));
+  save.type = cancel.type = 'button';
+  save.dataset.nativeImport = venue;
+  cancel.hidden = true;
+  const scope = el('select');
+  if (phoenix && rows.length > 100) {
+    const label = el('label', tr('取込範囲', 'Import range'));
+    scope.append(new Option(tr('直近100件', 'Last 100 closes'), '100'),
+      new Option(tr('取得した全期間', 'All loaded history'), 'all'));
+    label.append(scope);
+    controls.append(label);
+  }
+  const selected = () => scope.value === '100' ? rows.slice(0, 100) : rows;
+  const jupiter = phoenix ? null : jupiterImport(account, data);
+  function describe() {
+    const n = phoenix ? selected().filter(p => p.complete).length : jupiter.positions.length;
+    help.textContent = (phoenix
+      ? tr(`全サブ口座の対象建玉${n}件を1件ずつ追加照会し、約定と決済額が合うものを保存します。`,
+        `Fetch fills for ${n} positions across subaccounts and save reconciled closes. `)
+      : tr(`取引所の最新建玉と照合した決済${n}件が対象です。過去の未照合分は保存しません。`,
+        `Eligible closes verified against the latest positions · ${n}. Earlier unverified periods are excluded. `)) +
+      tr('表示の絞り込みにかかわらず、同じ建玉は更新し、ほかの保存済み履歴は残します。',
+        'View filters do not apply. Matching positions are updated and other saved history is kept.');
+    save.disabled = !n;
+  }
+  scope.onchange = () => { message.textContent = ''; describe(); };
+  describe();
+  controls.append(save, cancel);
+  output.prepend(help, controls, message);
+  save.onclick = async () => {
+    if (save.disabled || active.aborted) return;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([active, controller.signal]);
+    const current = () => save.isConnected && !signal.aborted;
+    save.disabled = scope.disabled = true;
+    cancel.hidden = !phoenix;
+    cancel.onclick = () => controller.abort();
+    const progress = (n, total) => {
+      if (current()) message.textContent = tr(`約定を照合中　${n} / ${total}件`, `Verifying fills · ${n} of ${total}`);
+    };
+    try {
+      const batch = selected();
+      if (phoenix) progress(0, batch.length);
+      const result = phoenix ? await (await import('./phoenix-import.js')).phoenixImport(account, index, batch,
+        { signal, onProgress: progress }) : jupiter;
+      if (!current()) return;
+      cancel.hidden = true;
+      if (!result.positions.length) throw Error(tr('照合できた決済がありません。保存済みの履歴は変わりません。',
+        'No verified closes. Saved history is unchanged.'));
+      message.textContent = tr('端末に保存中…', 'Saving on this device…');
+      const jump = await onNativeImport(result, current);
+      if (current()) message.textContent = tr(`決済済み建玉${result.positions.length}件を保存しました。照合保留${result.excluded}件。`,
+        `Saved closed positions · ${result.positions.length}. Excluded · ${result.excluded}.`);
+      if (current() && jump) message.append(' ', jump);
+    } catch (error) {
+      if (!active.aborted && save.isConnected) message.textContent = signal.aborted
+        ? tr('照合を中断しました。保存済みの履歴は変わりません。', 'Verification stopped. Saved history is unchanged.')
+        : error.message;
+    } finally {
+      cancel.hidden = true;
+      save.disabled = scope.disabled = false;
+    }
+  };
+}
+
+export function renderAccount(container, { venue, onHistory, onNativeImport, spot = [], signal, renderExit, selection, spotCache, onSpotChange }) {
   const name = { pacifica: 'Pacifica', bulk: 'BULK', jupiter: 'Jupiter Perps', phoenix: 'Phoenix Perp' }[
     venue
   ];
@@ -621,6 +702,7 @@ export function renderAccount(container, { venue, onHistory, spot = [], signal, 
         const review = await loadJupiterPositionReview(input.value);
         if (active.aborted) return;
         updatePositions = showJupiterReview(output, review, { spot, signal:active, selection, spotCache, onSpotChange });
+        nativeImportControls(output, venue, review, review.account, null, active, onNativeImport);
         status.textContent = tr('取得しました。', 'History loaded.');
       } else if (venue === 'phoenix') {
         const account = publicKey(input.value),
@@ -630,6 +712,7 @@ export function renderAccount(container, { venue, onHistory, spot = [], signal, 
         output.append(el('p', tr('Phoenix 決済済み建玉 ', 'Phoenix closed positions ') + rows.length + tr('件 ｜ Trader PDA index ', ' · Trader PDA index ') + pdaIndex));
         updatePositions = nativePositionList(output, { venue, positions:rows, spot, signal:active, selection, spotCache, onSpotChange,
           draw:(row) => showPhoenixPosition(account, pdaIndex, row, renderExit) });
+        nativeImportControls(output, venue, rows, account, pdaIndex, active, onNativeImport);
         status.textContent = tr('取得しました。', 'History loaded.');
       } else {
         const history = await loadPacificaHistory(input.value);
@@ -668,6 +751,22 @@ const MINTS = {
 
 const iso = (time) => new Date(time).toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
 
+const jupiterId = value => typeof value === 'string' && /^\S{1,160}$/.test(value);
+function jupiterTime(seconds) {
+  if (!Number.isSafeInteger(seconds)) fail(tr('履歴の日時を読み取れません。', 'Could not read the history timestamp.'));
+  return timestamp(seconds * 1000);
+}
+
+// A partial response can appear internally consistent when the missing
+// records are outside its own count. Never use it as settlement evidence.
+function jupiterRequest(fetcher, url, fields) {
+  return request(async (...args) => {
+    const response = await fetcher(...args);
+    if (response.status === 206 || response.headers?.has('Content-Range')) throw Error();
+    return response;
+  }, url, {}, fields);
+}
+
 // jup-ag/cli d8d7386, PerpsClient.getTrades and PerpsCommand.history.
 // size and price are both in USD. The per-fill ledger preserves reported PnL
 // and costs, since base exposure and annualized borrow cannot be inferred from size alone.
@@ -685,7 +784,7 @@ export async function loadJupiterTrades(input, { fetcher = globalThis.fetch, now
       end: String(rows.length + 100),
       createdAtBefore: until,
     });
-    const body = await request(fetcher, url, {}, nativeAmounts);
+    const body = await jupiterRequest(fetcher, url, nativeAmounts);
     if (
       !Array.isArray(body?.dataList) ||
       !Number.isSafeInteger(body.count) ||
@@ -702,28 +801,24 @@ export async function loadJupiterTrades(input, { fetcher = globalThis.fetch, now
         t?.owner !== account ||
         !['long', 'short'].includes(t.side) ||
         !['Increase', 'Decrease'].includes(t.action) ||
-        typeof t.txHash !== 'string' ||
-        !t.txHash ||
-        typeof t.positionPubkey !== 'string' ||
-        !t.positionPubkey ||
-        typeof t.mint !== 'string' ||
-        !t.mint
+        !jupiterId(t.txHash) || !jupiterId(t.positionPubkey) || !jupiterId(t.mint)
       )
         fail(tr('Jupiterの口座・約定を確認できません。', 'Could not verify the Jupiter account or fills.'));
       const key = JSON.stringify([t.txHash, t.positionPubkey, t.action, t.size, t.price, t.collateralUsdDelta]);
       if (ids.has(key)) fail(tr('Jupiterの約定記録が重複しています。', 'Duplicate Jupiter fills.'));
       ids.add(key);
-      const time = timestamp(t.createdTime * 1000);
+      const time = jupiterTime(t.createdTime);
       const size = decimal(t.size, tr('取引サイズ', 'Trade size'));
       if (units(size) < 0n) fail(tr('JupiterのUSD取引サイズが負になっています。', 'The Jupiter trade size in USD is negative.'));
       if (t.createdTime > Number(until)) fail(tr('Jupiterの取得期間外の明細です。', 'A Jupiter record falls outside the requested period.'));
       let kind = 'fill';
       let action = t.action === 'Increase' ? tr('増加', 'Increase') : tr('減少', 'Decrease');
-      let detail;
+      let detail, price = null, collateralUsdDelta = null;
       if (units(size) === 0n) {
         const delta = t.collateralUsdDelta == null ? null : decimal(t.collateralUsdDelta, tr('担保変動額', 'Collateral change'));
         if (delta != null && units(delta) !== 0n) {
           kind = 'collateral';
+          collateralUsdDelta = delta;
           action = delta.startsWith('-') ? tr('担保追加', 'Add collateral') : tr('担保引出', 'Withdraw collateral');
           detail = action + ' $' + delta.replace(/^-/, '');
         } else {
@@ -733,7 +828,7 @@ export async function loadJupiterTrades(input, { fetcher = globalThis.fetch, now
         }
       } else {
         const pnl = t.pnl == null ? tr('未計上', 'Not reported') : '$' + decimal(t.pnl, tr('取引損益', 'Trade P&L'));
-        const price = decimal(t.price, tr('価格', 'Price'), true);
+        price = decimal(t.price, tr('価格', 'Price'), true);
         detail = tr(
           `サイズ $${size}　約定価格 $${price}　取引所計上の損益 ${pnl}`,
           `Size $${size} · Fill price $${price} · Exchange P&L ${pnl}`
@@ -741,7 +836,7 @@ export async function loadJupiterTrades(input, { fetcher = globalThis.fetch, now
       }
       rows.push({
         kind, time, positionId: t.positionPubkey, mint: t.mint, symbol: MINTS[t.mint] ?? t.mint,
-        action: t.action, side: t.side, size,
+        action: t.action, side: t.side, size, price, collateralUsdDelta, txHash: t.txHash,
         fee: decimal(t.fee, tr('手数料', 'Fee')), borrowFee: decimal(t.borrowFee, tr('借入料', 'Borrow fee')),
         pnl: t.pnl == null ? null : decimal(t.pnl, tr('取引損益', 'Trade P&L')),
         title:
@@ -771,17 +866,17 @@ export async function loadJupiterTrades(input, { fetcher = globalThis.fetch, now
 async function jupiterSnapshots(account, fetcher) {
   const url = new URL('https://perps-api.jup.ag/v2/positions');
   url.search = new URLSearchParams({ walletAddress: account, includeClosedPositions: 'true' });
-  const data = await request(fetcher, url);
+  const data = await jupiterRequest(fetcher, url);
   if (!Array.isArray(data?.dataList) || data.count !== data.dataList.length || data.count > MAX_ROWS)
     fail(tr('Jupiterの建玉一覧の件数が一致しません。', 'Jupiter position counts do not match.'));
   const ids = new Set();
   return data.dataList.map((r) => {
-    if (typeof r?.positionPubkey !== 'string' || !r.positionPubkey || ids.has(r.positionPubkey) ||
-        !MINTS[r.assetMint] || MINTS[r.assetMint] !== r.asset || !['long', 'short'].includes(r.side) ||
+    if (!jupiterId(r?.positionPubkey) || ids.has(r.positionPubkey) || !jupiterId(r.assetMint) ||
+        !Object.hasOwn(MINTS, r.assetMint) || MINTS[r.assetMint] !== r.asset || !['long', 'short'].includes(r.side) ||
         !/^\d{1,32}$/.test(r.sizeUsd) || typeof r.sizeUsd !== 'string' ||
         (r.owner != null && r.owner !== account)) fail(tr('Jupiterの建玉情報を確認できません。', 'Could not verify the Jupiter position details.'));
     ids.add(r.positionPubkey);
-    const openedAt = timestamp(r.createdTime * 1000), updatedAt = timestamp(r.updatedTime * 1000);
+    const openedAt = jupiterTime(r.createdTime), updatedAt = jupiterTime(r.updatedTime);
     if (updatedAt < openedAt) fail(tr('Jupiterの建玉の時系列が一致しません。', 'Jupiter position timestamps are inconsistent.'));
     return { id: r.positionPubkey, mint: r.assetMint, side: r.side, sizeMicros: r.sizeUsd, openedAt, updatedAt };
   }).sort((a, b) => a.id.localeCompare(b.id));
@@ -816,7 +911,7 @@ export async function loadJupiterPositionReview(input, { fetcher = globalThis.fe
     return true;
   });
   const scopeComplete = Boolean(before) && consistent && before.every((p) => openings.has(p.id) && updates.has(p.id));
-  return { rows, warning, scopeComplete, ...groupJupiterPositions(rows, before ?? []) };
+  return { account, rows, warning, scopeComplete, ...groupJupiterPositions(rows, before ?? []) };
 }
 
 function showJupiterReview(output, { rows, positions, open, unmatched, warning }, options) {
@@ -875,11 +970,19 @@ function dateValue(str) {
 }
 
 // @ellipsis-labs/rise 0.14.1 src/api/positions/client.ts and types.ts.
-async function phoenixPages(input, index, suffix, params, fetcher) {
+async function phoenixPages(input, index, suffix, params, fetcher, signal) {
   const account = publicKey(input);
   if (!Number.isInteger(index) || index < 0 || index > 255) fail(tr('Trader PDA index は0〜255の整数です。', 'Trader PDA index must be an integer from 0 to 255.'));
+  const read = async (url, options) => {
+    const response = await fetcher(url, { ...options,
+      signal: signal ? AbortSignal.any([options.signal, signal]) : options.signal });
+    if (response.status === 206 || response.headers?.has('content-range'))
+      throw new Error('Incomplete Phoenix response');
+    return response;
+  };
   return collectPages(
     (cursor) => {
+      signal?.throwIfAborted();
       const url = new URL('https://perp-api.phoenix.trade/v1/users/' + account + '/positions' + suffix);
       url.search = new URLSearchParams({
         ...params,
@@ -887,7 +990,7 @@ async function phoenixPages(input, index, suffix, params, fetcher) {
         limit: '100',
         ...(cursor && { cursor }),
       });
-      return request(fetcher, url, {}, nativeAmounts);
+      return request(read, url, {}, phoenixAmounts);
     },
     (body) => ({ data: body?.data, next: nextCursor(body?.hasMore, body?.nextCursor) })
   );
@@ -926,9 +1029,9 @@ export async function loadPhoenixPositions(input, index = 0, { fetcher = globalT
         p.status !== 'closed' ||
         !['long', 'short'].includes(p.side) ||
         typeof p.marketSymbol !== 'string' ||
-        !p.marketSymbol ||
+        !p.marketSymbol || p.marketSymbol.trim() !== p.marketSymbol ||
         typeof p.positionId !== 'string' ||
-        !p.positionId ||
+        !p.positionId || p.positionId.trim() !== p.positionId ||
         ids.has(p.positionId) ||
         typeof p.complete !== 'boolean'
       )
@@ -940,10 +1043,15 @@ export async function loadPhoenixPositions(input, index = 0, { fetcher = globalT
         fail(tr('開閉時刻の順序が不正です。', 'The opening and closing timestamps are out of order.'));
       const completeness = p.complete ? tr('純損益', 'Net P&L') : tr('一部履歴の純損益', 'Net P&L (partial history)');
       return {
-        id: p.positionId,
+        id: p.positionId, account, traderPdaIndex: index,
+        reversedFrom: p.reversedFrom, reversedInto: p.reversedInto,
+        avgEntryPrice: p.avgEntryPrice, avgExitPrice: p.avgExitPrice,
         symbol:p.marketSymbol, side:p.side, openedAt:opened, closedAt:closed,
         openedSubMs, closedSubMs, closedAfterMs: Boolean(closedSubMs),
-        openKey:p.openKey, closeKey:p.closeKey, entrySize:p.entrySize, exitSize:p.exitSize,
+        openKey:p.openKey, closeKey:p.closeKey,
+        entrySize:p.entrySize == null ? null : decimal(p.entrySize, tr('建玉の新規・増玉数量', 'Entry size')),
+        exitSize:p.exitSize == null ? null : decimal(p.exitSize, tr('建玉の決済数量', 'Exit size')),
+        ...(p.peakSize !== undefined && { peakSize: decimal(p.peakSize, tr('最大保有数量', 'Peak size')) }),
         totalFees:decimal(p.fees, tr('手数料', 'Fee')), funding:decimal(p.fundingPayment, tr('資金調達', 'Funding')),
         gross:decimal(p.realizedPnl, tr('価格損益', 'Price P&L')),
         closed, subaccount: p.subaccountIndex, complete:p.complete,
@@ -977,19 +1085,29 @@ export async function loadPhoenixPositions(input, index = 0, { fetcher = globalT
       };
     })
     .sort((a, b) => b.closed - a.closed ||
-      (a.closedSubMs < b.closedSubMs ? 1 : a.closedSubMs > b.closedSubMs ? -1 : 0));
+      (a.closedSubMs < b.closedSubMs ? 1 : a.closedSubMs > b.closedSubMs ? -1 : 0) ||
+      comparePhoenixTradeKeys(b.closeKey, a.closeKey));
 }
 
-async function phoenixTrades(account, index, id) {
+export async function phoenixTrades(account, index, id, { fetcher = globalThis.fetch, signal, position } = {}) {
+  if (typeof id !== 'string' || !id.trim() || id === '.' || id === '..')
+    fail(tr('Phoenixの建玉IDが不正です。', 'Invalid Phoenix position ID.'));
   const records = await phoenixPages(
     account,
     index,
     '/' + encodeURIComponent(id) + '/trades',
     {},
-    globalThis.fetch
+    fetcher,
+    signal
   );
   const seen = new Set();
   return records.map((t) => {
+    if ((t.positionId != null && t.positionId !== id) ||
+        (t.userPubkey != null && t.userPubkey !== account) ||
+        (position && t.marketSymbol != null && t.marketSymbol !== position.symbol) ||
+        (position && t.subaccountIndex != null && t.subaccountIndex !== position.subaccount) ||
+        (t.traderPdaIndex != null && t.traderPdaIndex !== index))
+      fail(tr('Phoenixの建玉と約定を照合できません。', 'The Phoenix fills do not match the position.'));
     const key = [t.slot, t.slotIndex, t.eventIndex].map((n) => bigint(n, tr('約定の識別子', 'Fill ID'))).join('/');
     if (seen.has(key)) fail(tr('Phoenixの約定履歴が重複しています。', 'Duplicate Phoenix fills.'));
     seen.add(key);
@@ -997,9 +1115,12 @@ async function phoenixTrades(account, index, id) {
       { open: tr('新規', 'Open'), increase: tr('増玉', 'Add'), reduce: tr('部分決済', 'Reduce'), close: tr('決済', 'Close') }[t.action] ?? tr('区分不明', 'Unknown action');
     const { time, subMs } = dateValue(t.timestamp), quantity = decimal(t.size, tr('約定数量', 'Fill quantity'), true),
       price = decimal(t.price, tr('約定価格', 'Fill price'), true), fee = decimal(t.fees, tr('手数料', 'Fee')),
-      sizeAfter = decimal(t.sizeAfter, tr('約定後数量', 'Size after fill'));
+      sizeAfter = decimal(t.sizeAfter, tr('約定後数量', 'Size after fill')),
+      funding = decimal(t.funding, tr('資金調達', 'Funding'));
     return {
-      slot:t.slot, slotIndex:t.slotIndex, eventIndex:t.eventIndex, time, subMs, action:t.action, quantity, price, fee, sizeAfter,
+      slot:t.slot, slotIndex:t.slotIndex, eventIndex:t.eventIndex, time, subMs, action:t.action, quantity, price, fee, sizeAfter, funding,
+      ...(Object.hasOwn(t, 'value') && { value: decimal(t.value, tr('約定金額', 'Fill notional'), true) }),
+      ...(Object.hasOwn(t, 'realizedPnl') && { realizedPnl: decimal(t.realizedPnl, tr('価格損益', 'Price P&L')) }),
       title:
         iso(time) +
         tr('　', ' · ') +
@@ -1014,7 +1135,7 @@ async function phoenixTrades(account, index, id) {
           tr('　手数料 $', ' · Fee $') +
           fee +
           tr('　次の約定までの資金調達 $', ' · Funding until next fill $') +
-          decimal(t.funding, tr('資金調達', 'Funding')),
+          funding,
       ],
     };
   });
@@ -1036,7 +1157,7 @@ function showPhoenixPosition(account, index, row, renderExit) {
     button.disabled = true;
     output.textContent = tr('約定を取得中…', 'Loading fills…');
     try {
-      const trades = await phoenixTrades(account, index, row.id);
+      const trades = await phoenixTrades(account, index, row.id, { position: row });
       if (!details.isConnected) return;
       output.replaceChildren(el('p', tr(`${trades.length}件の約定`, trades.length === 1 ? '1 fill' : `${trades.length} fills`)));
       rowsByHundred(output, trades, (t) => nativeDetails(t.title, t.lines));

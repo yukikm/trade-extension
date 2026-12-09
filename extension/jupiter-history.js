@@ -1,9 +1,26 @@
 import { decimal, textAmount } from './decimal.js';
 
+// Check the full response before splitting a reused PDA into lifecycles. A
+// transaction can affect several PDAs, but cannot be booked twice on one.
+function unverifiedPostings(rows) {
+  const first = new Map(), invalid = new Set();
+  for (const row of rows) {
+    const key = JSON.stringify([row.positionId, row.txHash]);
+    if (first.has(key)) {
+      invalid.add(first.get(key));
+      invalid.add(row);
+    } else first.set(key, row);
+    const borrow = decimal(row.borrowFee);
+    if (borrow < 0n || borrow > decimal(row.fee)) invalid.add(row);
+  }
+  return invalid;
+}
+
 // Trade sizes in /trades are USD deltas rounded by Jupiter. A position PDA
 // can be reused. Only the period named in /positions has native opening,
 // update and residual-size evidence; older zero crossings use displayed USD.
 export function groupJupiterPositions(rows, snapshots) {
+  const invalid = unverifiedPostings(rows);
   const histories = new Map();
   for (const row of rows) {
     const series = histories.get(row.positionId) ?? [];
@@ -16,6 +33,11 @@ export function groupJupiterPositions(rows, snapshots) {
   const native = new Map(snapshots.map((snapshot) => [snapshot.id, snapshot]));
   for (const [id, history] of histories) {
     const snapshot = native.get(id);
+    // A position address fixes its market and direction even across reopens.
+    if (snapshot && history.some(row => row.mint !== snapshot.mint || row.side !== snapshot.side)) {
+      unmatched += history.length;
+      continue;
+    }
     const ordered = history.slice().sort((a, b) => a.time - b.time);
     const earliestNative = snapshot ? ordered.findIndex((row) => row.time >= snapshot.openedAt) : -1;
     const segments =
@@ -44,7 +66,7 @@ export function groupJupiterPositions(rows, snapshots) {
           row.time === records[i + 1]?.time ||
           (position && position.symbol !== row.symbol) ||
           (position && position.side !== row.side) ||
-          (anchor && (row.time > anchor.updatedAt || row.mint !== anchor.mint || row.side !== anchor.side))
+          (anchor && row.time > anchor.updatedAt)
         ) {
           // No event sequence for conflicting timestamps. Keep the individual
           // records, but avoid allocating their costs to an invented cycle.
@@ -87,7 +109,7 @@ export function groupJupiterPositions(rows, snapshots) {
         borrow += decimal(row.borrowFee);
         if (row.pnl != null) gross += decimal(row.pnl);
         else if (row.action === 'Decrease' && row.kind === 'fill') knownPnl = false;
-        if (row.kind === 'unclassified') knownPnl = false;
+        if (row.kind === 'unclassified' || invalid.has(row)) knownPnl = false;
         if (held !== 0n) continue;
         const verified = Boolean(
           position.verifiedOpening && last && anchor.sizeMicros === '0'
@@ -120,10 +142,11 @@ export function jupiterDailyEvidence(review) {
   const { rows, warning, scopeComplete } = review;
   if (warning || scopeComplete !== true || !Array.isArray(rows))
     return { cashflows: [], dailyComplete: false };
+  const invalid = unverifiedPostings(rows);
   const cashflows = rows.map((row) => {
     let amount = null;
     if (
-      row.kind !== 'unclassified' &&
+      row.kind !== 'unclassified' && !invalid.has(row) &&
       (row.pnl != null || row.action === 'Increase' || row.kind === 'collateral')
     ) {
       amount = textAmount(decimal(row.pnl ?? '0') - decimal(row.fee));

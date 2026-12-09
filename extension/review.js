@@ -434,7 +434,7 @@ export function previousSettlements(positions, depth = 1) {
   if (!Number.isSafeInteger(depth) || depth < 1) throw new RangeError(tr('決済件数は正の整数で指定してください。', 'The number of closed positions must be a positive integer.'));
   const groups = new Map();
   for (const p of positions) {
-    const account = key(p.venue, p.account, p.subaccount ?? null);
+    const account = key(p.venue, p.account, p.subaccount ?? null, Boolean(p.native));
     if (!groups.has(account)) groups.set(account, []);
     groups.get(account).push(p);
   }

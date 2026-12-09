@@ -4,6 +4,7 @@ import {
   loadBulkPositions,
   loadPacificaHistory,
   loadJupiterTrades,
+  loadJupiterPositionReview,
   loadPhoenixPositions,
 } from '../extension/account.js';
 import { parseHistory, reconstructPositions } from '../extension/review.js';
@@ -221,6 +222,30 @@ const jupiter = {
   fee: '0.10',
   borrowFee: '0.1',
 };
+test('Jupiter rejects malformed amounts, identifiers and timestamps before matching closes', async () => {
+  const snapshot = { positionPubkey: jupiter.positionPubkey, assetMint: jupiter.mint, asset: 'SOL',
+    side: 'long', sizeUsd: '0', createdTime: t / 1000 - 1, updatedTime: t / 1000 };
+  const trades = [{ ...jupiter, txHash: 'open', action: 'Increase', createdTime: snapshot.createdTime },
+    { ...jupiter, pnl: '1' }];
+  const read = (patch, position = {}) => loadJupiterPositionReview(account, {
+    now: t + 1000,
+    fetcher(url) {
+      const dataList = url.pathname === '/v2/trades' ? [trades[0], { ...trades[1], ...patch }] : [{ ...snapshot, ...position }];
+      return Response.json({ dataList, count: dataList.length });
+    },
+  });
+  assert.equal((await read({})).positions[0].verified, true);
+  for (const patch of [{ size: ['100'] }, { fee: [0.1] }, { createdTime: [t / 1000] },
+    { createdTime: t / 1000 + 0.5 }, { txHash: ' ' }, { positionPubkey: 'position ' }])
+    await assert.rejects(read(patch));
+  for (const position of [{ updatedTime: [t / 1000] }, { createdTime: t / 1000 - 0.5 },
+    { positionPubkey: ' ' }, { assetMint: [jupiter.mint] }]) {
+    const review = await read({}, position);
+    assert.ok(review.warning);
+    assert.equal(review.positions.some(p => p.verified), false);
+  }
+});
+
 test('Jupiter reads every page for a fixed cutoff and preserves nullable PnL', async () => {
   const fetcher = async (url) => {
     assert.equal(url.searchParams.get('createdAtBefore'), String(t / 1000));

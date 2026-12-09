@@ -6,7 +6,7 @@ Perp Atlas adds a pre-trade P&L panel to supported SOL perpetual markets on BULK
 
 ## Install the extension
 
-1. Unzip `perp-atlas-0.15.0.zip` into a folder you can keep. If you have the source code, use the `extension/` folder directly.
+1. Unzip `perp-atlas-0.16.0.zip` into a folder you can keep. If you have the source code, use the `extension/` folder directly.
 2. In desktop Chrome, open `chrome://extensions` and turn on **Developer mode**.
 3. Click **Load unpacked** and select the folder containing `manifest.json`. Pin **Perp Atlas** from Chrome’s Extensions menu for quick access.
 4. Reload any exchange tabs you already had open.
@@ -19,6 +19,20 @@ On a tab outside the supported exchanges, click the Perp Atlas toolbar icon. In 
 
 ![Pre-trade analysis in the English extension using synthetic data](docs/images/english-analysis.png)
 
+## Import history into Trade review
+
+1. In the dashboard, select **Public market**, choose the exchange and open **Trade review**. Enter your public Solana address and choose **Load history**. For Phoenix, set the **Trader PDA index** as well. GMTrade also accepts a position address for Solana RPC lookup or a local transaction JSON file.
+2. For BULK, choose **Verify fills and funding, then import into Trade review**. Pacifica saves verified fills and funding when loaded. For Phoenix, Jupiter and GMTrade, review the results, click **Import into Trade review**, then **View saved history**.
+3. Under **Account**, select the source and subaccount. Filter by period, symbol and direction. Click a date to inspect the position. Repeat the lookup and import to refresh the history.
+
+| Exchange | Which closes are saved |
+| --- | --- |
+| Phoenix | Select the last 100 closes or all loaded history when more than 100 are available. The extension requests fills across the selected PDA’s subaccounts and saves positions that reconcile with settlement totals. It assumes 1 USDC = 1 USD. |
+| Jupiter | Only closes reconciled against the latest position for each position address qualify. Sizes are in USD. Borrow fees are separated from total fees and deducted once. |
+| GMTrade | Each import must have one owner. Only positions with a continuous history from open to close qualify. Costs are estimates. The review shows gross P&L and omits net P&L, win rate and streaks. |
+
+For these three exchanges, preview filters do not limit the import. Reimporting updates matching positions on this device and keeps other saved positions. The **Account** menu distinguishes **Exchange history** from **JSON**, even for the same public address. **Delete this account’s history** removes only the selected source, account and subaccount. There is no background sync.
+
 ## Explore a market, a trade or an open position
 
 Click a market or a row in the exchange’s own interface, or use **Pick candle** to inspect the SOL chart. Perp Atlas changes the analysis in the same panel. If the panel covers a tab, use **Move right**. You can also switch between **Order**, **Market** and your last selected row in the panel.
@@ -26,7 +40,7 @@ Click a market or a row in the exchange’s own interface, or use **Pick candle*
 | On the exchange | What appears in Perp Atlas |
 | --- | --- |
 | Select a closed SOL candle | [Exchange and spot prices, volume and imported fills](docs/images/click-candle.png) for that interval. |
-| Click the current market name or switch markets | The latest closed five-minute price, 15-minute and one-hour changes, and the past hour’s range. Jupiter and GMTrade use oracle prices. A unique imported account for the market also provides win rate and net P&L over up to 100 recent closes. |
+| Click the current market name or switch markets | The latest closed five-minute price, 15-minute and one-hour changes, and the past hour’s range. Jupiter and GMTrade use oracle prices. When a single source and account match the market, verified net results include win rate and net P&L over up to 100 recent closes. |
 | Open order or trade history and click a row | The prices, size and P&L the row identifies. **Position details** opens the matching imported trade, including split fills. For a verified single entry and exit, **Compare 15, 30 and 60 min exits** checks available historical candles on BULK or on SOL markets at Pacifica and Phoenix. |
 | Open Positions and click a row | A snapshot of the selected position. Where available, see the distance from mark to liquidation. Type a hypothetical exit price or use **−1%** and **+1%** to change it without editing the exchange order. |
 | Return to a supported SOL order field | Your pre-trade estimate and the settings for that market. The first link to a size field requires your selection. |
@@ -45,7 +59,7 @@ These examples use synthetic data.
 
 1. On a supported SOL chart, click **Pick candle** and select a closed, standard candlestick within 30 seconds. Press Esc to cancel. Ordinary chart clicks leave the panel alone.
 2. Check the UTC interval and the exchange prices alongside CoinGecko (GeckoTerminal) spot prices for Orca SOL/USDC. Each move runs from open to close. **Close vs. spot** measures the closing price difference as a percentage of the spot close. Volume compares with the median of the preceding 12 equal intervals. Missing values appear as dashes.
-3. When the exchange prices match and there is one imported account, see its first 12 execution legs in that interval. Fills exactly at the end belong to the next candle. A reversal has two legs. Net P&L covers all positions fully closed in that candle, including any outside the 12 displayed legs.
+3. When the exchange prices match and a single imported source and account match, see its first 12 execution legs in that interval. Fills exactly at the end belong to the next candle. A reversal has two legs. Where verified, net P&L covers every position fully closed in that candle, including those outside the 12 displayed legs. Direct Jupiter imports show USD sizes. Direct GMTrade imports omit net P&L.
 4. Use **Pick another candle** to change the interval, or **Candle** to return after checking your order. **Backtest with order settings** carries the displayed side and notional into the dashboard. If the order changed, check **Order** again. **Backtest a candle** in the Order view goes straight to the dashboard after you pick a candle.
 
 If the spot feed returns HTTP 429, wait a moment and click **Candle** to retry the same interval. You can still inspect imported fills when the exchange prices match.

@@ -144,6 +144,9 @@ test('GMTrade RPC sends only finalized read methods, filters by requested positi
   assert.equal(page.next, null);
   assert.equal((await gmtradePage(program, { fetcher, before: '1'.repeat(64) })).events.length, 0);
   await assert.rejects(gmtradePage('invalid', { fetcher }), /建玉アドレス/);
+  await assert.rejects(gmtradePage(position, { fetcher: async (_url, init) =>
+    Response.json({ result: JSON.parse(init.body).method === 'getTransaction'
+      ? source : [{ signature: sig, err: null, slot: source.slot + 1 }] }) }), /スロット/);
 });
 
 function mountGmtrade(t, options) {
@@ -176,6 +179,36 @@ test('GMTrade keeps expanded positions and fills when market data arrives late',
   refresh([{ time: 1770000000000, open: 54, close: 54, high: 55, low: 53, volume: 3 }]);
   assert.equal(rows.children[0], position);
   assert.ok(position.children.includes(fill) && position.open && fill.open);
+});
+
+test('GMTrade disables import if an older RPC page contradicts the displayed close', async t => {
+  const { container } = mountGmtrade(t, { onNativeImport: () => assert.fail('conflicting history was saved') });
+  const [, , controls, status] = container.children;
+  const [source, address, load, more] = controls.children;
+  const save = controls.children.at(-2);
+  source.children[0].value = 'position';
+  source.children[0].onchange();
+  address.children[1].value = position;
+  const open = tx({ id: 1, beforeId: 0, before: 0, after: 8, slot: 510 });
+  const close = tx({ before: 8, after: 0 });
+  const conflict = tx({ before: 7, after: 0 });
+  const success = [close, open].map(row => ({ signature: row.transaction.signatures[0], err: null }));
+  const skipped = Array.from({ length: 6 }, (_, i) => ({ signature: b58(Buffer.alloc(64, i + 3)), err: {} }));
+  let older;
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    const { method, params } = JSON.parse(init.body);
+    if (method === 'getSignaturesForAddress') {
+      older = Boolean(params[1].before);
+      return Response.json({ result: older ? [success[0]] : [...success, ...skipped] });
+    }
+    return Response.json({ result: older ? conflict : params[0] === success[0].signature ? close : open });
+  });
+  await load.onclick();
+  assert.equal(save.hidden, false);
+  await more.onclick();
+  assert.match(status.textContent, /同じID/);
+  assert.equal(save.hidden, true);
+  await save.onclick();
 });
 
 test('GMTrade shows events beyond the first hundred for both saved files and older RPC pages', async (t) => {

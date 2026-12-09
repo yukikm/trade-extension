@@ -4,7 +4,7 @@ import { demoMarket, loadMarket, loadChartMinute } from './market.js';
 import { dailyProjection } from './daily-pnl.js';
 import { candleContext, replay, scenario } from './analysis.js';
 import { chartBar, matchChartBar, matchChartSelection, simulationBar } from './live-chart.js';
-import { historyKey } from './review-history.js';
+import { historyKey, localHistoryChanges } from './review-history.js';
 import { syncClickHistory } from './click-history.js';
 import { takeClickReview } from './click-review.js';
 import { reviewSpotCache } from './review-spot.js';
@@ -944,14 +944,23 @@ window.addEventListener('hashchange', () => {
   // A completed read may already have rendered the new hash before this event.
   if (location.hash.slice(1) !== page) renderPage();
 });
-window.addEventListener('storage', event => {
-  if ((event.key === null || event.key === historyKey) && $('mode').value === 'live') void syncClickHistory();
-  if ((event.key === null || event.key === historyKey) && page === 'analysis' && $('mode').value === 'live') {
+function refreshHistoryViews() {
+  if ($('mode').value !== 'live') return;
+  if (page === 'analysis') {
     text('save-msg', '');
     clearPreview();
     showPreview();
   }
-  if (page === 'plans' && $('mode').value === 'live') renderPlans();
+  if (page === 'plans') renderPlans();
+}
+localHistoryChanges.addEventListener('change', ({ detail }) => {
+  if (detail.fromJournal) refreshHistoryViews();
+});
+window.addEventListener('storage', event => {
+  if (event.key === null || event.key === historyKey) {
+    if ($('mode').value === 'live') void syncClickHistory();
+    refreshHistoryViews();
+  } else if (page === 'plans' && $('mode').value === 'live') renderPlans();
 });
 window.addEventListener('focus', refreshPlans);
 function applyPreset(rule) {

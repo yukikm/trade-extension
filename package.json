@@ -1,6 +1,6 @@
 {
   "name": "perp-atlas",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -20,6 +20,7 @@
     "test:exit-comparison": "node scripts/check-exit-comparison.cjs",
     "test:exit-comparison-live": "node scripts/check-exit-comparison-live.cjs",
     "test:review": "node scripts/check-bulk-open.cjs && node scripts/check-native-review.cjs && node scripts/check-review-refresh.cjs",
+    "test:native-import": "node scripts/check-native-import.cjs && node scripts/check-gmtrade-import.cjs",
     "test:similar": "node scripts/check-similar.cjs",
     "test:similar-replay": "node scripts/check-similar-replay.cjs",
     "test:daily": "node scripts/check-daily-pnl.cjs",

@@ -2,7 +2,7 @@ import { tr } from './i18n.js';
 import { validExitCosts } from './exit-replay.js';
 import { compareExits } from './exit-comparison.js';
 import { createExitMarkets, EXIT_DAY_LIMIT, loadExitDays, missingExitDays } from './exit-markets.js';
-import { PHOENIX_USD_ASSUMPTION } from './market.js';
+import { phoenixAssumption } from './market.js';
 import { button, choice, el, pnl, pnlPlot, table } from './review-elements.js';
 
 const pageSize = 10;
@@ -135,7 +135,7 @@ export function createExitComparison({ venue, demo, historicalExits, getAsOf, on
     el('p', tr('絞り込んだ建玉の新規・増玉と入口手数料を固定し、部分決済を含むすべての出口を一括決済に置き換えます。', 'Keep the actual entry fills, additions and entry fees for the filtered positions. Replace all exits, including partial closes, with one full exit.')),
     form, note, coverage, actions, result, detail.section
   );
-  if (!demo && venue === 'phoenix') panel.append(el('small', PHOENIX_USD_ASSUMPTION));
+  if (!demo && venue === 'phoenix') panel.append(el('small', phoenixAssumption()));
 
   let positions = [], perp, days = [], run, resetPage = true;
   function cancel() {

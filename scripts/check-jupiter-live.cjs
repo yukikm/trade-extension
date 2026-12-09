@@ -118,7 +118,7 @@ async function check(context, side) {
     });
     assert.ok((await record.innerText()).includes('注文欄 ' + leveraged.quantity + ' SOL'));
     const outcomes = await record
-      .locator('table tbody tr')
+      .getByRole('table', { name: '保存時の条件付き損益（費用控除後）', exact: true }).locator('tbody tr')
       .evaluateAll((rows) =>
         rows.map((row) =>
           [...row.cells]
@@ -193,7 +193,9 @@ async function check(context, side) {
 async function main() {
   const context = await chromium.launchPersistentContext('', { ...launchOptions(true), locale: 'en-US' });
   try {
-    await workerInfo(context);
+    const { worker } = await workerInfo(context);
+    // The exchange ticket is English. These checks exercise the Japanese extension UI.
+    await worker.evaluate(() => chrome.storage.local.set({ 'perp-atlas/language': 'ja' }));
     await check(context, 'long');
     await check(context, 'short');
     console.log('PASS Jupiter SOL 本番の成行・売買方向、担保変更後の建玉数量、TP/SL中の保留');

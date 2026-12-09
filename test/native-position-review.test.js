@@ -59,6 +59,15 @@ test('Phoenix single replay and the summary require the same reconciled settleme
   assert.equal(phoenixReplayPosition(p, trades).position.netExact, '-2');
 });
 
+test('Phoenix preview rejects conflicting fill prices both with and without reported quote amounts', () => {
+  const quoted = trades.map((t, i) => ({ ...t, value: ['200', '99', '201', '100'][i] }));
+  assert.ok(phoenixReplayPosition(p, quoted).position);
+  for (const source of [trades, quoted]) {
+    const inconsistent = source.with(0, { ...source[0], price: '150' });
+    assert.match(phoenixReplayPosition(p, inconsistent).reason, /約定価格/);
+  }
+});
+
 test('native selected-candle scope excludes later closes, wrong side and unverified or unobserved spot regimes', () => {
   const ref = {move:1,volumeRatio:1};
   const selected = {cutoff:p.closedAt,side:'short',reference:ref};

@@ -67,8 +67,11 @@
         for (const item of activity.items) {
           const line = el('div', 'block fill-line',
             el('div', 'topline', el('span', '', actions[item.action] + ' · ' + sideText(item.side)), figure(time(item.time) + ' UTC')),
-            el('div', 'topline', figure(number(item.quantity) + ' SOL'), figure(price(item.price))));
-          if (Number.isFinite(item.net)) {
+            el('div', 'topline', figure(item.sizeUsd != null ? number(item.sizeUsd) + ' USD' : number(item.quantity) + ' SOL'), figure(price(item.price))));
+          if (item.unverifiedNet) {
+            line.append(note(tr('純損益は未確定です。', 'Net P&L is unverified.')));
+            if (item.matchKey) line.append(reviewButton({symbol: 'SOL', matchKey: item.matchKey}, valid));
+          } else if (Number.isFinite(item.net)) {
             const link = item.matchKey ? reviewButton({symbol: 'SOL', matchKey: item.matchKey}, valid)
               : note(tr('純損益', 'Net P&L'));
             line.append(el('div', 'topline', link, figure(item.netLabel, item.net)));

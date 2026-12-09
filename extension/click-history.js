@@ -1,7 +1,9 @@
 import { reviewUsd } from './review-money.js';
 import { decimal, displayValue, textAmount } from './decimal.js';
-import { historyKey, storedHistory } from './review-history.js';
-import { closedBy, reconstructPositions } from './review.js';
+import { historyKey, storedHistory, reviewPositions } from './review-history.js';
+import { tr } from './i18n.js';
+import { closedBy } from './review.js';
+import { gmtradeDisplayOrder } from './gmtrade-order.js';
 
 // Never join across quote currencies or match symbol prefixes. The BULK and
 // GMTrade routes use BASE-USD while the extension passes the base symbol.
@@ -18,11 +20,16 @@ function marketKey(venue, symbol) {
 export function indexClickHistory(history, closedRows) {
   const index = new Map(), scopes = new Map();
   if (history.mode === 'demo') return index;
-  const { closed, open } = reconstructPositions(history);
+  const { closed, open } = reviewPositions(history);
+  // Overlapping GMTrade positions can have several executions in one second.
+  // Retain only the sort rank, never the signatures or indexer identifiers.
+  const gmOrder = new Map(closed.filter(p => p.native && p.venue === 'gmtrade')
+    .flatMap(p => p.events).sort(gmtradeDisplayOrder)
+    .map((event, rank) => [event, rank]));
   for (const p of [...closed, ...open]) {
     const key = marketKey(p.venue, p.symbol);
     if (!key || p.account === 'demo') continue;
-    const scope = JSON.stringify([p.account, p.subaccount, p.symbol]);
+    const scope = JSON.stringify([p.account, p.subaccount, p.symbol, Boolean(p.native), p.market]);
     if (scopes.has(key) && scopes.get(key) !== scope) {
       // The page supplies no verified account. Never pool different accounts
       // or double-count two imports under alias symbols.
@@ -35,7 +42,8 @@ export function indexClickHistory(history, closedRows) {
     }
     const rows = index.get(key);
     if (!rows) continue;
-    const fills = p.events.filter(e => e.type === 'fill').map(e => ({
+    const candleOnly = p.native && p.venue !== 'phoenix';
+    const fills = candleOnly ? candleLegs(p, gmOrder) : p.events.filter(e => e.type === 'fill').map(e => ({
       id: e.id, orderId: e.orderId, time: e.time, fractional: Boolean(e.subMs),
       price: e.price, quantity: e.quantity, action: e.action, positionSide: p.side,
     }));
@@ -43,6 +51,7 @@ export function indexClickHistory(history, closedRows) {
     else {
       const row = {
         fills, side: p.side, entry: p.avgEntry, exit: p.avgExit, quantity: p.entryQty,
+        ...(candleOnly && { candleOnly: true }),
         net: p.netExact, openedAt: p.openedAt, closedAt: p.closedAt,
         openedAfterMs: p.openedAfterMs, closedAfterMs: p.closedAfterMs,
       };
@@ -54,10 +63,22 @@ export function indexClickHistory(history, closedRows) {
   return index;
 }
 
+// A Jupiter trade is a USD change, not a base quantity. GMTrade reports
+// gross P&L only. Neither should be matched against a linear order row.
+function candleLegs(p, gmOrder) {
+  return p.events.flatMap(e => {
+    const leg = { time: e.time, positionSide: p.side, action: e.action };
+    if (e.type === 'usdFill') return [{ ...leg, price: e.price, sizeUsd: e.sizeUsd }];
+    if (e.type !== 'gmtrade' || !e.quantitySol || e.action === '担保等の変更') return [];
+    return [{ ...leg, action: e.action === '最終決済' ? '決済' : e.action,
+      rank: gmOrder.get(e), quantity: e.quantitySol, price: e.executionUsd }];
+  });
+}
+
 // Use canonical events, including exact decimals, fractional times and costs.
 // A replacement account can have identical public fills and order IDs.
 async function positionKey(position) {
-  const bytes = new TextEncoder().encode(JSON.stringify([position.id, position.events]));
+  const bytes = new TextEncoder().encode(JSON.stringify([position.id, position.events, ...(position.native ? [position.netExact, position.costExact] : [])]));
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   return Array.from(digest, n => n.toString(16).padStart(2, '0')).join('');
 }
@@ -127,7 +148,7 @@ function matchPosition(rows, { id, idKind, time, side, entry, exit, price, quant
     if (candidate) return;
     candidate = row;
   }
-  if (!candidate || !closedBy(candidate, now)) return;
+  if (!candidate || candidate.candleOnly || !closedBy(candidate, now)) return;
   const p = candidate;
   // Check the same execution, not an ID on one fill and a price on another.
   // A fill ID still identifies a single leg when the venue omits its price.
@@ -168,7 +189,7 @@ export function clickSummary(rows, evidence = {}, now = Date.now()) {
   // The journal emits newest closes first. Exact IDs can refer to an older
   // position, so uniqueness must still be checked against all imported fills.
   for (const row of rows) {
-    if (!closedBy(row, now)) continue;
+    if (!closedBy(row, now) || row.net == null) continue;
     const amount = decimal(row.net);
     if (amount > 0n) wins++;
     net += amount;
@@ -213,11 +234,24 @@ function replaceIndex(index = []) {
 
 // Called inside the existing journal write lock. Invalidate first so even a
 // tab closing after a deletion cannot leave an older projection available.
-export async function writeReviewHistory(history) {
+export async function writeReviewHistory(history, stillCurrent) {
   const raw = JSON.stringify(history);
   if (installed()) await replaceIndex();
-  localStorage.setItem(historyKey, raw);
-  if (installed() && history.events.length) {
+  try {
+    if (stillCurrent && !stillCurrent())
+      throw Error(tr('取込対象が変わりました。再取得してください。', 'Import selection changed. Reload the history.'));
+    localStorage.setItem(historyKey, raw);
+  } catch (error) {
+    // A cancelled write or a storage quota failure leaves the saved ledger
+    // intact. Restore its projection before releasing the write lock.
+    if (installed()) {
+      try { await replaceIndex(await keyedClickHistory(storedHistory())); } catch { /* Remain invalidated. */ }
+    }
+    if (error.name === 'QuotaExceededError') throw Error(tr('端末の保存容量が不足しています。取込範囲を小さくしてください。',
+      'Not enough local storage. Try importing fewer records.'));
+    throw error;
+  }
+  if (installed() && (history.events.length || history.nativePositions?.length)) {
     try { await replaceIndex(await keyedClickHistory(storedHistory())); }
     catch { /* The journal is saved. A subsequent live dashboard load retries. */ }
   }
@@ -272,8 +306,8 @@ export function clickReviewTarget(venue, { symbol, matchKey, evidence }) {
 export function candleActivity(rows, start, end, now = Date.now()) {
   if (!rows?.length || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
       start < 0 || start >= end || end > now || end - start > 86_400_000) return null;
-  const items = [];
-  let count = 0, closes = 0, net = 0n;
+  const legs = [];
+  let closes = 0, net = 0n;
   const ordered = [...rows.filter(row => row.closedAt != null).reverse(), ...rows.filter(row => row.closedAt == null)];
   for (const row of ordered) {
     for (const fill of row.fills) {
@@ -281,20 +315,24 @@ export function candleActivity(rows, start, end, now = Date.now()) {
       // assume that an absence of usable data means zero executions.
       if (!fill.action || !fill.positionSide) return null;
       if (fill.time < start || fill.time >= end) continue;
-      count++;
       const close = fill.action === '決済' && row.closedAt === fill.time;
-      if (close) {
+      if (close && row.net != null) {
         closes++;
         net += decimal(row.net);
       }
-      if (items.length < 12) items.push({
-        time: fill.time, action: fill.action, side: fill.positionSide,
-        price: Number(fill.price), quantity: Number(fill.quantity),
-        ...(close && { net: Number(row.net), netLabel: reviewUsd(row.net), matchKey: row.matchKey }),
-      });
+      legs.push({ fill, row, close });
     }
   }
-  return { count, items, closes, net: closes ? displayValue(net) : null,
+  // Opposing Jupiter positions and different GMTrade pools can overlap.
+  // Stable ties preserve the ledger's reversal order.
+  legs.sort((a, b) => a.fill.time - b.fill.time || (a.fill.rank ?? 0) - (b.fill.rank ?? 0));
+  const items = legs.slice(0, 12).map(({ fill, row, close }) => ({
+    time: fill.time, action: fill.action, side: fill.positionSide, price: Number(fill.price) > 0 ? Number(fill.price) : null,
+    ...(fill.sizeUsd != null ? { sizeUsd: Number(fill.sizeUsd) } : { quantity: Number(fill.quantity) }),
+    ...(close && (row.net == null ? { unverifiedNet: true, matchKey: row.matchKey }
+      : { net: Number(row.net), netLabel: reviewUsd(row.net), matchKey: row.matchKey })),
+  }));
+  return { count: legs.length, items, closes, net: closes ? displayValue(net) : null,
     ...(closes && { netLabel: reviewUsd(textAmount(net)) }) };
 }
 

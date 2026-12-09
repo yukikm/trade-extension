@@ -6,8 +6,10 @@
   const api = globalThis.chrome;
   const demo = typeof location !== 'undefined' && location.protocol === 'http:' &&
     ['localhost', '127.0.0.1'].includes(location.hostname) && !api?.runtime?.id;
-  const ui = api?.i18n?.getUILanguage?.() ?? (demo ? navigator.language : 'ja');
-  const defaultLanguage = /^ja(?:-|$)/i.test(ui) ? 'ja' : 'en';
+  // A tab can override getUILanguage independently of the MV3 worker.
+  // Use the locale that Chrome selected for the extension in both contexts.
+  const ui = api?.i18n?.getMessage?.('@@ui_locale') || api?.i18n?.getUILanguage?.() || (demo ? navigator.language : 'ja');
+  const defaultLanguage = /^ja(?:[-_]|$)/i.test(ui) ? 'ja' : 'en';
   const valid = value => value === 'en' || value === 'ja';
   let language = defaultLanguage;
   async function read() {

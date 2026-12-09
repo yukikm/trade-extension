@@ -1,0 +1,275 @@
+// Installed MV3 extension, synthetic exchange responses and no external traffic.
+const assert = require('node:assert/strict');
+const { launchInstalled, workerInfo } = require('./extension-browser.cjs');
+
+const owner = '11111111111111111111111111111111';
+const mint = 'So11111111111111111111111111111111111111112';
+const start = Date.UTC(2026, 9, 15);
+const at = minute => start + minute * 60_000;
+const iso = minute => new Date(at(minute)).toISOString();
+const key = slot => ({ slot, slotIndex: 0, eventIndex: 1 });
+const history = page => page.evaluate(() => JSON.parse(localStorage.getItem('perp-review.history.v1')));
+const nativeRows = async (page, venue) => (await history(page)).nativePositions.filter(p => p.venue === venue);
+
+function jupiterCycle(minute) {
+  const trade = (n, action, size, pnl) => ({
+    owner, mint, positionPubkey: 'reused', side: 'long', txHash: 'jup-' + (minute + n), action,
+    size, pnl, fee: '0.15', borrowFee: '0.10', price: '50', createdTime: at(minute + n) / 1000,
+  });
+  return [
+    trade(0, 'Increase', '100', null),
+    { ...trade(1, 'Increase', '0', null), collateralUsdDelta: '-5' },
+    trade(5, 'Decrease', '100', '10'),
+  ];
+}
+
+function phoenixPosition(i) {
+  const id = 'position-' + i;
+  return {
+    positionId: id, userPubkey: owner, traderPdaIndex: 0, subaccountIndex: i,
+    marketSymbol: 'SOL', side: 'long', status: 'closed', complete: true,
+    openedAt: iso(i * 10), closedAt: iso(i * 10 + 5),
+    openKey: key(i * 2 + 1), closeKey: key(i * 2 + 2),
+    entrySize: '2', exitSize: '2', avgEntryPrice: '50', avgExitPrice: '55',
+    fees: '0.30', fundingPayment: '0.10', realizedPnl: '10', netPnl: '9.80',
+  };
+}
+function phoenixFills(i) {
+  const p = phoenixPosition(i);
+  return [
+    { ...p.openKey, timestamp: p.openedAt, action: 'open', size: '2', price: '50', sizeAfter: '2', fees: '0.15', funding: '0.10' },
+    { ...p.closeKey, timestamp: p.closedAt, action: 'close', size: '2', price: '55', sizeAfter: '0', fees: '0.15', funding: '0' },
+  ];
+}
+
+async function fixtures(context, state) {
+  await context.route(/^https?:/, async route => {
+    const url = new URL(route.request().url());
+    const list = dataList => route.fulfill({ json: { dataList, count: dataList.length } });
+    const rows = data => route.fulfill({ json: { data, hasMore: false, nextCursor: null } });
+    if (url.hostname === 'perps-api.jup.ag' && url.searchParams.get('walletAddress') === owner) {
+      const n = state.minute;
+      if (url.pathname === '/v2/positions') return list([{
+        positionPubkey: 'reused', assetMint: mint, asset: 'SOL', side: 'long', sizeUsd: '0',
+        createdTime: at(n) / 1000, updatedTime: at(n + 5) / 1000,
+      }]);
+      if (url.pathname === '/v2/trades') return list([...jupiterCycle(n - 10), ...jupiterCycle(n)].reverse());
+    }
+    if (url.hostname === 'perp-api.phoenix.trade' && url.searchParams.get('traderPdaIndex') === '0') {
+      const base = '/v1/users/' + owner + '/positions';
+      if (url.pathname === base) return rows([phoenixPosition(0), phoenixPosition(1)]);
+      if (url.pathname.startsWith(base + '/')) {
+        const i = Number(/position-(\d+)\/trades$/.exec(url.pathname)?.[1]);
+        if (state.pending) await state.pending.promise;
+        if (state.error && i === 0) return route.fulfill({ status: 503 });
+        if (Number.isSafeInteger(i)) return rows(phoenixFills(i));
+      }
+    }
+    return route.abort();
+  });
+}
+
+async function lookup(page, venue) {
+  const summary = page.locator('#review-body summary').filter({ hasText: /Look up history by public address|公開アドレスで履歴を読む/ });
+  await summary.waitFor();
+  if (!await summary.evaluate(node => node.parentElement.open)) await summary.click();
+  await page.getByLabel(/Public Solana address|Solana公開アドレス/).fill(owner);
+  if (venue === 'phoenix') await page.getByLabel('Trader PDA index').fill('0');
+  await page.getByRole('button', { name: /^(Load history|履歴を取得)$/ }).click();
+  const save = page.locator('[data-native-import=' + venue + ']');
+  await save.waitFor();
+  return save;
+}
+
+async function save(page, button) {
+  const revision = (await history(page))?.revision;
+  await button.click();
+  await page.waitForFunction(previous => {
+    const file = JSON.parse(localStorage.getItem('perp-review.history.v1'));
+    return file && file.revision !== previous;
+  }, revision);
+  await page.locator('#review-body .review-streaks').waitFor();
+}
+
+async function changeLanguage(page, lang) {
+  page.once('dialog', dialog => dialog.accept());
+  await Promise.all([page.waitForEvent('load'), page.locator('#language').click()]);
+  await page.locator('html[lang="' + lang + '"] #review-body .review-streaks').waitFor();
+}
+
+async function checkJupiter(page, state) {
+  const body = page.locator('#review-body');
+  const importButton = await lookup(page, 'jupiter');
+  assert.equal(await history(page), null, 'Preview must not write to the journal');
+  // Queue the save behind a different tab's history lock and switch accounts.
+  await page.evaluate(() => new Promise(resolve => {
+    navigator.locks.request('perp-review.history.v1', () => new Promise(unlock => {
+      window.releaseFixture = unlock;
+      resolve();
+    }));
+  }));
+  await importButton.click();
+  await page.getByText('Saving on this device…', { exact: true }).waitFor();
+  await page.getByLabel('Public Solana address').fill(mint);
+  await importButton.waitFor({ state: 'detached' });
+  await page.evaluate(async () => {
+    window.releaseFixture();
+    await navigator.locks.request('perp-review.history.v1', () => {});
+  });
+  assert.equal(await history(page), null, 'A queued import must not survive a change of account');
+  await save(page, await lookup(page, 'jupiter'));
+  const original = await nativeRows(page, 'jupiter');
+  assert.equal(original.length, 1, 'A prior USD zero crossing on this PDA is not verified');
+  assert.equal(original[0].netExact, '9.55');
+  assert.equal(original[0].borrowExact, '0.3');
+  assert.equal(original[0].entryQty, null);
+  assert.equal(original[0].events[1].type, 'collateral');
+  assert.equal((await history(page)).events.length, 0);
+  await body.getByRole('button', { name: 'View saved history' }).click();
+  const indexed = await page.evaluate(async start => {
+    const { clickCandleActivity, clickHistory } = await import('./click-history.js');
+    return { candle: await clickCandleActivity('jupiter', start, start + 600_000),
+      summary: await clickHistory('jupiter', 'SOL') };
+  }, at(10));
+  assert.equal(indexed.summary.netLabel, '+$9.55');
+  assert.equal(indexed.candle.count, 2);
+  assert.equal(indexed.candle.items[0].sizeUsd, 100);
+  assert.equal(indexed.candle.items[0].quantity, undefined);
+  assert.ok(indexed.candle.items[1].matchKey);
+  await body.getByRole('button', { name: '2026-10-15 00:15', exact: true }).click();
+  const detail = body.locator('.review-detail');
+  await detail.waitFor();
+  assert.match(await detail.innerText(), /Net P&L \+\$9\.55 .* Fees excluding borrow \$0\.15 .* Borrow fees \$0\.30/);
+  assert.match(await detail.innerText(), /Add collateral/);
+  assert.doesNotMatch(await detail.innerText(), /[ぁ-んァ-ヶ一-龥]|NaN|undefined/);
+  await save(page, await lookup(page, 'jupiter'));
+  assert.deepEqual(await nativeRows(page, 'jupiter'), original);
+  state.minute = 20;
+  await save(page, await lookup(page, 'jupiter'));
+  state.minute = 30;
+  await save(page, await lookup(page, 'jupiter'));
+  assert.equal((await nativeRows(page, 'jupiter')).length, 3);
+  await body.locator('.review-streaks > summary').click();
+  const wins = body.locator('[data-streak-stats] tbody tr').first();
+  await wins.getByRole('button', { name: 'After wins' }).waitFor();
+  assert.match(await wins.innerText(), /\+\$9\.55/);
+  await changeLanguage(page, 'ja');
+  await body.getByRole('button', { name: '2026-10-15 00:35', exact: true }).click();
+  assert.match(await detail.innerText(), /担保/);
+  const account = body.getByRole('combobox', { name: '口座', exact: true });
+  const nativeLabel = '取引所履歴 · ' + owner;
+  assert.equal(await account.locator('option:checked').textContent(), nativeLabel);
+
+  // A normalized file for the same owner and market is a separate source.
+  const events = ['buy', 'sell'].map((side, i) => ({
+    venue: 'jupiter', account: owner, symbol: 'SOL', type: 'fill', id: 'json-' + i,
+    side, quantity: '2', price: String(50 + i), fee: '0', time: at(30 + 5 * i),
+  }));
+  await body.getByLabel('正規化済みの履歴JSON').setInputFiles({
+    name: 'jupiter.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ version: 1, startsFlat: true, events })),
+  });
+  await body.getByText(/2件の明細を保存しました/).waitFor();
+  assert.equal(await page.evaluate(async () => (await import('./click-history.js')).clickHistory('jupiter', 'SOL')), null);
+  const jsonLabel = 'JSON · ' + owner;
+  assert.equal(await account.locator('option:checked').textContent(), jsonLabel);
+  await body.getByText(/決済済み 1件 ／ 対象期間 1件/).waitFor();
+  await account.selectOption({ label: nativeLabel });
+  await body.getByText(/決済済み 3件 ／ 対象期間 3件/).waitFor();
+  await account.selectOption({ label: jsonLabel });
+  page.once('dialog', dialog => dialog.accept());
+  await body.getByRole('button', { name: '表示口座の履歴を消去' }).click();
+  await body.getByText('口座の取込履歴を削除しました。').waitFor();
+  assert.equal((await history(page)).events.length, 0);
+  assert.equal((await nativeRows(page, 'jupiter')).length, 3);
+
+  // Deletion is confirmed, then waits for another writer. Reopening the
+  // journal before completion must not leave the deleted closes on screen.
+  await account.selectOption({ label: nativeLabel });
+  await page.evaluate(() => new Promise(resolve => {
+    navigator.locks.request('perp-review.history.v1', () => new Promise(unlock => {
+      window.releaseFixture = unlock;
+      resolve();
+    }));
+  }));
+  try {
+    page.once('dialog', dialog => dialog.accept());
+    await body.getByRole('button', { name: '表示口座の履歴を消去' }).click();
+    await page.waitForFunction(async () => (await navigator.locks.query()).pending
+      .some(lock => lock.name === 'perp-review.history.v1'));
+    await page.locator('[data-page="plans"]').click();
+    await body.locator('.review-streaks').waitFor({ state: 'detached' });
+    await page.locator('[data-page="journal"]').click();
+    await body.getByText(/決済済み 3件 ／ 対象期間 3件/).waitFor();
+  } finally {
+    await page.evaluate(() => window.releaseFixture());
+  }
+  await body.getByText('この取引所の履歴はまだありません。').waitFor();
+  assert.equal((await nativeRows(page, 'jupiter')).length, 0);
+  await save(page, await lookup(page, 'jupiter'));
+}
+
+async function checkPhoenix(page, state) {
+  const body = page.locator('#review-body');
+  const button = await lookup(page, 'phoenix');
+  const previous = await history(page);
+  state.pending = Promise.withResolvers();
+  try {
+    await Promise.all([page.waitForRequest(/positions\/position-\d+\/trades/), button.click()]);
+    await page.getByLabel('Trader PDA index').fill('1');
+    await button.waitFor({ state: 'detached' });
+  } finally {
+    state.pending.resolve();
+    state.pending = null;
+  }
+  state.error = true;
+  await (await lookup(page, 'phoenix')).click();
+  await body.getByText(/HTTP 503/).waitFor();
+  assert.deepEqual(await history(page), previous, 'A cancelled lookup or failed fill request must not save any positions');
+  state.error = false;
+  await save(page, button);
+  const records = await nativeRows(page, 'phoenix');
+  assert.deepEqual(records.map(p => p.subaccount).sort(), ['PDA 0 / 0', 'PDA 0 / 1']);
+  assert.ok(records.every(p => Number(p.netExact) === 9.8 && p.fundingExact === '-0.1'));
+  await save(page, await lookup(page, 'phoenix'));
+  assert.deepEqual(await nativeRows(page, 'phoenix'), records);
+  await changeLanguage(page, 'en');
+  const account = body.getByRole('combobox', { name: 'Account', exact: true });
+  const prefix = 'Exchange history · ' + owner + ' / PDA 0 / ';
+  await account.selectOption({ label: prefix + '0' });
+  const exits = body.getByText('Compare exits by holding time', { exact: true }).locator('..');
+  assert.match(await exits.textContent(), /Phoenix settles in USDC. Estimates assume 1 USDC = 1 USD/);
+  await body.getByRole('button', { name: '2026-10-15 00:05', exact: true }).click();
+  const detail = body.locator('.review-detail');
+  assert.match(await detail.innerText(), /\$9\.80/);
+  assert.doesNotMatch(await detail.innerText(), /[ぁ-んァ-ヶ一-龥]|NaN|undefined/);
+  page.once('dialog', dialog => dialog.accept());
+  await body.getByRole('button', { name: 'Delete this account’s history' }).click();
+  await body.getByText('Deleted the imported account history.').waitFor();
+  assert.deepEqual((await nativeRows(page, 'phoenix')).map(p => p.subaccount), ['PDA 0 / 1']);
+  assert.equal((await nativeRows(page, 'jupiter')).length, 1);
+  const summary = await page.evaluate(async () => (await import('./click-history.js')).clickHistory('phoenix', 'SOL'));
+  assert.equal(summary.netLabel, '+$9.80');
+  await account.selectOption({ label: prefix + '1' });
+  await body.getByRole('button', { name: '2026-10-15 00:15', exact: true }).waitFor();
+}
+
+(async () => {
+  const context = await launchInstalled('en-US', ['--host-resolver-rules=MAP * ~NOTFOUND']);
+  try {
+    const errors = [], state = { minute: 10 };
+    context.setDefaultTimeout(8000);
+    context.on('weberror', event => errors.push(event.error().message));
+    await fixtures(context, state);
+    const { manifest } = await workerInfo(context);
+    const page = await context.newPage();
+    for (const [venue, test] of [['jupiter', checkJupiter], ['phoenix', checkPhoenix]]) {
+      await page.goto('chrome-extension://' + manifest.id + '/dashboard.html?venue=' + venue + '&symbol=SOL#journal');
+      await test(page, state);
+      assert.deepEqual(errors, []);
+      console.log('PASS ' + venue + ' installed direct import, reimport, account isolation and language switch');
+    }
+  } finally {
+    await context.close();
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,5 +1,5 @@
 import { tr } from './i18n.js';
-import { decimal, numeric, positivePrice, textAmount } from './decimal.js';
+import { decimal, numeric, positivePrice, textAmount, UNIT } from './decimal.js';
 import { closedBy, matchesSpotRegime } from './review.js';
 import { backfillReviewSpot, reviewSpotWindows, reviewSpotCache } from './review-spot.js';
 import { reviewUsd as money, reviewAmounts } from './review-money.js';
@@ -65,7 +65,7 @@ export function selectionNote(selection, count) {
 // Normalize only the money columns, without reconstructing base fills or
 // deducting any component already included in a venue's reported result.
 function nativeAmounts(venue, p) {
-  if (!nativeSolEntry(venue, p) || !numeric(p.gross) || !numeric(p.net)) return null;
+  if (!Number.isSafeInteger(p.openedAt) || !numeric(p.gross) || !numeric(p.net)) return null;
   const { closedAt } = p;
   if (!Number.isSafeInteger(closedAt) || closedAt < p.openedAt) return null;
   let cost;
@@ -93,7 +93,7 @@ export function nativeSummaryGroups(venue, shown) {
   return [...groups].map(([key, rows]) => ({
     key,
     matched: rows.length,
-    stats: summarizeTrades(rows.map((p) => nativeAmounts(venue, p)).filter(Boolean)),
+    stats: summarizeTrades(rows.filter(p => nativeSolEntry(venue, p)).map((p) => nativeAmounts(venue, p)).filter(Boolean)),
   }));
 }
 
@@ -245,12 +245,71 @@ function compareKeys(a,b) {
   return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 }
 
+export function comparePhoenixTradeKeys(a, b) {
+  const left = tradeKey(a), right = tradeKey(b);
+  return left && right ? compareKeys(left, right) : Number(!!left) - Number(!!right);
+}
+
+const abs = value => value < 0n ? -value : value;
+// Compare products without dropping fractional digits. Allow at most one
+// micro-dollar per fill, capped at a ten-millionth of its notional.
+const maxRounding = decimal('0.000001') * UNIT;
+const rounding = value => value / 10_000_000n < maxRounding ? value / 10_000_000n : maxRounding;
+
+// A reported average may be rounded or use a residual-size basis after a
+// reduction. Neither can justify a price outside the range of its fills.
+function coversAverage(records, raw, opening) {
+  if (!positivePrice(raw)) return false;
+  const average = decimal(raw);
+  let below = false, above = false;
+  for (const t of records) {
+    if ((t.action === 'open' || t.action === 'increase') !== opening) continue;
+    const price = decimal(t.price);
+    below ||= price <= average;
+    above ||= price >= average;
+  }
+  return below && above;
+}
+
+// The preview and the stored journal must share the same economic checks.
+function reconcilesPhoenixValues(row, records) {
+  if ((row.avgEntryPrice != null && !coversAverage(records, row.avgEntryPrice, true)) ||
+      (row.avgExitPrice != null && !coversAverage(records, row.avgExitPrice, false))) return false;
+  let funding = 0n, realized = 0n, proceeds = 0n, tolerance = 0n;
+  const reported = records[0].realizedPnl != null;
+  const quoted = records[0].value != null;
+  const funded = records[0].funding != null;
+  for (const t of records) {
+    if ((reported ? !numeric(t.realizedPnl) : t.realizedPnl != null) ||
+        (quoted ? !positivePrice(t.value) : t.value != null) ||
+        (funded ? !numeric(t.funding) : t.funding != null)) return false;
+    const adding = t.action === 'open' || t.action === 'increase';
+    const buy = adding === (row.side === 'long');
+    const pnl = reported ? decimal(t.realizedPnl) : 0n;
+    if (adding && pnl !== 0n) return false;
+    realized += pnl;
+    if (funded) funding += decimal(t.funding);
+    const product = decimal(t.price) * decimal(t.quantity);
+    const value = quoted ? decimal(t.value) * UNIT : product;
+    if (quoted && abs(product - value) > rounding(value)) return false;
+    if (!quoted && reported) tolerance += rounding(product);
+    proceeds += buy ? -value : value;
+  }
+  // A flat position's net sale proceeds reconcile before fees and funding.
+  // Only legacy fills with independent realized P&L can use the accumulated
+  // rounding allowance. Reported quotes must reconcile exactly.
+  const gross = decimal(row.gross);
+  if (funded && (decimal(records.at(-1).funding) !== 0n || funding !== decimal(row.funding))) return false;
+  return (!reported || realized === gross) && proceeds * gross >= 0n &&
+    abs(proceeds - gross * UNIT) <= tolerance;
+}
+
 // Phoenix position trades report unsigned base quantities and signed sizeAfter.
 // The public summary supplies the opening/closing keys, both base-size totals
 // and the fee total, including the position's share of a reversing fill.
-export function phoenixReplayPosition(p, trades) {
+export function verifyPhoenixFills(p, trades) {
   const incomplete = tr('Phoenixの開閉約定、建玉数量、または費用の合計を照合できません。', 'Could not verify Phoenix entry and exit fills, position size or total fees.');
-  if (!nativeSolEntry('phoenix', p)) return { reason: tr('開始から完全なSOL建玉が必要です。', 'A complete SOL position history from entry is required.') };
+  if (p.complete !== true) return { reason:incomplete };
   const settlement = nativeAmounts('phoenix', p);
   if (!settlement) return { reason: tr('Phoenixの価格損益・手数料・資金調達と純損益を照合できません。', 'Phoenix price P&L, fees and funding do not reconcile with net P&L.') };
   const open = tradeKey(p.openKey), close = tradeKey(p.closeKey);
@@ -264,8 +323,7 @@ export function phoenixReplayPosition(p, trades) {
       (records[0].subMs ?? '') !== (p.openedSubMs ?? '') || (last.subMs ?? '') !== (p.closedSubMs ?? ''))
     return {reason:incomplete};
   const side = p.side === 'long' ? 1n : -1n;
-  let size = 0n, entry = 0n, exit = 0n, fees = 0n;
-  const events = [];
+  let size = 0n, peak = 0n, entry = 0n, exit = 0n, fees = 0n;
   for (let i = 0; i < records.length; i++) {
     const t = records[i], previous = records[i-1];
     if (!Number.isSafeInteger(t.time) || (previous && (previous.time > t.time ||
@@ -278,15 +336,28 @@ export function phoenixReplayPosition(p, trades) {
     if (expected !== t.action || next < 0n || (!next && i !== records.length-1) ||
         decimal(t.sizeAfter) !== side * next) return {reason:incomplete};
     size = next;
+    if (size > peak) peak = size;
     fees += decimal(t.fee);
-    if (adding) {
-      entry += qty;
-      events.push({ type:'fill', action:t.action === 'open' ? '新規' : '増玉', time:t.time,
-        ...(t.subMs && {subMs:t.subMs}), quantity:t.quantity, price:t.price, fee:t.fee });
-    } else exit += qty;
+    if (adding) entry += qty;
+    else exit += qty;
   }
-  if (size || entry !== decimal(p.entrySize) || exit !== decimal(p.exitSize) || fees !== decimal(p.totalFees))
+  if (size || entry !== decimal(p.entrySize) || exit !== decimal(p.exitSize) || fees !== decimal(p.totalFees) ||
+      (p.peakSize !== undefined && (!positivePrice(p.peakSize) || peak !== decimal(p.peakSize))))
     return {reason:incomplete};
+  if (!reconcilesPhoenixValues(p, records))
+    return { reason: tr('Phoenixの約定価格・取引額・資金調達と決済集計が一致しません。',
+      'Phoenix fill prices, notionals or funding do not reconcile with the settlement.') };
+  return { records, settlement };
+}
+
+export function phoenixReplayPosition(p, trades) {
+  if (!nativeSolEntry('phoenix', p)) return { reason: tr('開始から完全なSOL建玉が必要です。', 'A complete SOL position history from entry is required.') };
+  const { records, settlement, reason } = verifyPhoenixFills(p, trades);
+  if (reason) return { reason };
+  const events = records.filter(t => t.action === 'open' || t.action === 'increase').map(t => ({
+    type:'fill', action:t.action === 'open' ? '新規' : '増玉', time:t.time,
+    ...(t.subMs && {subMs:t.subMs}), quantity:t.quantity, price:t.price, fee:t.fee,
+  }));
   return { position:{ venue:'phoenix', symbol:'SOL', side:p.side, openedAt:p.openedAt,
     openedAfterMs:Boolean(p.openedSubMs), closedAfterMs:Boolean(p.closedSubMs), ...settlement, events } };
 }

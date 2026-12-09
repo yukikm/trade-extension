@@ -53,7 +53,7 @@ async function verifySavedPlan(context, panel, state) {
   assert.match(text, /注文欄 2 SOL/);
   assert.match(text, /注文画面の指値欄/);
   assert.match(text, usdAssumption);
-  const amounts = await plan.locator('table tbody tr').evaluateAll((rows) =>
+  const amounts = await plan.getByRole('table', { name: '保存時の条件付き損益（費用控除後）', exact: true }).locator('tbody tr').evaluateAll((rows) =>
     rows.map((row) => Array.from(row.cells).slice(1).map((cell) =>
       Number(cell.textContent.replace(/[$,\s]/g, '').replace('−', '-'))
     ))
@@ -68,7 +68,9 @@ async function main() {
     ...launchOptions(true, process.env.HEADED !== '1'), locale: 'en-US',
   });
   try {
-    const { manifest } = await workerInfo(context);
+    const { manifest, worker } = await workerInfo(context);
+    // The exchange ticket is English. These checks exercise the Japanese extension UI.
+    await worker.evaluate(() => chrome.storage.local.set({ 'perp-atlas/language': 'ja' }));
     const page = await context.newPage();
     const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 35000 });
     assert.ok(response?.ok(), 'Phoenix SOL page unavailable: HTTP ' + response?.status());

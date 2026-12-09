@@ -6,7 +6,9 @@ const { launchOptions, workerInfo, panelDriver, pauseUntil } = require('./extens
 async function main() {
   const context = await chromium.launchPersistentContext('', { ...launchOptions(true), locale: 'en-US' });
   try {
-    const { manifest } = await workerInfo(context);
+    const { manifest, worker } = await workerInfo(context);
+    // The exchange ticket is English. These checks exercise the Japanese extension UI.
+    await worker.evaluate(() => chrome.storage.local.set({ 'perp-atlas/language': 'ja' }));
     const page = await context.newPage();
     const response = await page.goto('https://gmtrade.xyz/trade/SOL-USD', { waitUntil: 'domcontentloaded' });
     assert.ok(response.ok());

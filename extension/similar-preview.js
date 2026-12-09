@@ -1,7 +1,6 @@
 import { tr } from './i18n.js';
 import { numeric } from './decimal.js';
-import { reconstructPositions } from './review.js';
-import { reviewHistory } from './review-history.js';
+import { reviewHistory, reviewPositions, reviewAccountName } from './review-history.js';
 import { accountKey, similarTrades } from './similar-trades.js';
 import { backfillReviewSpot, reviewSpotWindows } from './review-spot.js';
 import { reviewAmounts, reviewUsd as money } from './review-money.js';
@@ -110,7 +109,8 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
   outcomes.hidden = true;
   trades.replaceChildren();
   $('preview').hidden = false;
-  $('source').textContent = demo ? tr('リプレイ · 架空の約定', 'Replay · simulated fills') : tr('取込履歴 · 費用控除後', 'Imported history · net of costs');
+  const defaultSource = demo ? tr('リプレイ · 架空の約定', 'Replay · simulated fills') : tr('取込履歴 · 費用控除後', 'Imported history · net of costs');
+  $('source').textContent = defaultSource;
   $('filters').hidden = stats.hidden = backfill.hidden = true;
   status.textContent = coverage.textContent = $('regime').textContent = '';
   stats.replaceChildren();
@@ -119,15 +119,16 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
   try {
     const file = reviewHistory({ venue, demo, spot: data.spot, perp: data.perp });
     const events = file.events.filter(e => e.venue === venue);
-    const groups = new Map(events.map(e => [accountKey(e), e]));
+    const nativePositions = (file.nativePositions ?? []).filter(p => p.venue === venue);
+    const groups = new Map([...events, ...nativePositions].map(e => [accountKey(e), e]));
     if (!groups.size) {
       if (preferences.group !== undefined) preferences.group = '';
       coverage.textContent = tr('取引レビューでこの取引所の約定履歴を取り込むと、似た局面の損益を確認できます。', 'Import this exchange’s fills in Trade review to see P&L for similar trades.');
       return;
     }
-    closed = reconstructPositions({ events }).closed;
+    closed = reviewPositions({ events, nativePositions }).closed;
     for (const [key, e] of groups) {
-      const label = demo ? tr('デモ口座', 'Demo account') : e.account + (e.subaccount ? ' / ' + e.subaccount : '');
+      const label = demo ? tr('デモ口座', 'Demo account') : reviewAccountName(e);
       account.append(new Option(label, key));
     }
     if (groups.has(preferences.group)) account.value = preferences.group;
@@ -150,6 +151,8 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
   function draw() {
     snapshot = null;
     const group = account.value;
+    const grossOnly = venue === 'gmtrade' && closed.some(p => p.native && accountKey(p) === group);
+    $('source').textContent = grossOnly ? tr('取込履歴 · 純損益は未確定', 'Imported history · net P&L unverified') : defaultSource;
     backfill.hidden = true;
     outcomes.hidden = stats.hidden = true;
     trades.replaceChildren();
@@ -176,6 +179,11 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
       return;
     }
     $('regime').textContent = 'SOL ' + sideName(side) + tr(' ／ 現物5分足が', ' · 5-minute spot candle · ') + regime(reference);
+    if (grossOnly) {
+      coverage.textContent = coverageText(c) + tr('GMTradeの純損益は未確定です。取引レビューで費用控除前の損益を確認できます。',
+        'GMTrade net P&L is unverified. See gross P&L in Trade review.');
+      return;
+    }
     stats.hidden = false;
     showStats(stats, results);
     if (results.count) {

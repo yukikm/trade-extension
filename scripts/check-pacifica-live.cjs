@@ -105,7 +105,7 @@ async function verifyPlan(context, panel, state) {
   await plan.waitFor();
   assert.match(await plan.innerText(), /Pacifica · SOL ショート/);
   assert.match(await plan.innerText(), /120 USD/);
-  const amounts = await plan.locator('table tbody tr').evaluateAll((rows) =>
+  const amounts = await plan.getByRole('table', { name: '保存時の条件付き損益（費用控除後）', exact: true }).locator('tbody tr').evaluateAll((rows) =>
     rows.map((r) => Array.from(r.cells).slice(1).map((c) =>
       Number(c.textContent.replace(/[$,\s]/g, '').replace('−', '-'))
     ))
@@ -123,6 +123,8 @@ async function main() {
   });
   try {
     const { worker, manifest } = await workerInfo(context);
+    // The exchange ticket is English. These checks exercise the Japanese extension UI.
+    await worker.evaluate(() => chrome.storage.local.set({ 'perp-atlas/language': 'ja' }));
     const publicRequests = observePublicRequests(context, worker);
     const page = await context.newPage();
     const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 35000 });

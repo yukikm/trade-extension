@@ -7,12 +7,12 @@ import { pickChartBar } from '../extension/live-chart.js';
 const source = readFileSync(new URL('../extension/i18n-core.js', import.meta.url), 'utf8');
 const key = 'perp-atlas/language';
 
-async function load(ui, saved, worker = false) {
+async function load(ui, saved, worker = false, extensionLocale) {
   let listener, writes = [], reads = 0;
   const context = {
     chrome: {
       runtime: { id: 'test' },
-      i18n: { getUILanguage: () => ui },
+      i18n: { getUILanguage: () => ui, getMessage: name => name === '@@ui_locale' ? extensionLocale : '' },
       storage: {
         onChanged: { addListener: callback => { listener = callback; } },
         local: {
@@ -43,6 +43,15 @@ test('Chrome UI language defaults to English outside Japanese, with safe fallbac
       assert.equal(ui.tr('ja', 'en'), expected);
     }
   }
+});
+
+test('the panel and worker agree when a trading tab overrides the browser language', async () => {
+  const panel = await load('en-US', undefined, false, 'ja_JP');
+  const worker = await load('ja', undefined, true, 'ja_JP');
+  assert.equal(panel.ui.language, 'ja');
+  assert.equal(panel.ui.language, worker.ui.language);
+  assert.equal((await load('ja', undefined, false, 'en')).ui.language, 'en');
+  assert.equal((await load('en-US', 'en', false, 'ja')).ui.language, 'en');
 });
 
 test('the extension saves only supported preferences and keeps open forms stable', async () => {

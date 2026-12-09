@@ -2,12 +2,14 @@ import { tr } from './i18n.js';
 // Compare only information visible when a new position began. A later scale-in
 // changes total entry value, but has no effect on this opening-fill comparison.
 import { previousClosedPositions, withinSettlementWait } from './review.js';
-import { decimal, displayValue, positive } from './decimal.js';
+import { decimal, displayValue, positive, UNIT } from './decimal.js';
 
 const AMOUNT = new Intl.NumberFormat(tr('ja-JP', 'en-US'), { style: 'currency', currency: 'USD' });
 
 function firstExecutionValue(position) {
   const fill = position.events?.[0];
+  if (position.native && position.venue === 'jupiter' && fill?.type === 'usdFill' &&
+      fill.time === position.openedAt && positive(fill.sizeUsd)) return decimal(fill.sizeUsd) * UNIT;
   if (
     fill?.type !== 'fill' ||
     fill.time !== position.openedAt ||
@@ -152,7 +154,10 @@ export function renderBehavior(container, { positions, sample = positions }) {
     node('summary', tr('勝った後のサイズと損失後の再エントリーを比較', 'Compare sizing after wins and re-entry after losses')),
     node(
       'p',
-      tr('同じ取引所・口座・サブ口座で、エントリー直前に完了した建玉を基準にします。元本は最初の約定の数量×価格（USD）で比較します。', 'Uses the most recent position closed before entry on the same exchange, account and subaccount. Size is the quantity of the first fill times its USD price.')
+      sample[0]?.native && sample[0].venue === 'jupiter'
+        ? tr('同じ口座で開始直前に決済した取込済み建玉を基準に、最初の約定のUSDサイズで比較します。',
+          'Uses the first fill’s USD size and the last imported position closed on this account before entry.')
+        : tr('同じ取引所・口座・サブ口座で、エントリー直前に完了した建玉を基準にします。元本は最初の約定の数量×価格（USD）で比較します。', 'Uses the most recent position closed before entry on the same exchange, account and subaccount. Size is the quantity of the first fill times its USD price.')
     ),
     form,
     output
