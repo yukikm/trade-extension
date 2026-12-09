@@ -124,7 +124,7 @@
     }), side:data.side };
   }
 
-  function mount({ container, venue, active, getOrder, onEntry, onPause }) {
+  function mount({ container, venue, active, getOrder, onEntry, onPause, onDaily }) {
     const make = (tag, text) => {
       const el = document.createElement(tag);
       if (text) el.textContent = text;
@@ -154,12 +154,25 @@
     const apply = make('button',tr('このタブで有効にする', 'Enable in this tab')), disable = make('button',tr('解除', 'Disable'));
     apply.type = disable.type = 'button';
     disable.hidden = true;
-    const consentText = tr(
-      '有効にすると取引所の公開APIにアドレスを送信します。新規建玉を含む注文ボタンを認識すると、口座・操作時刻・数量と、その時点で照合できた試算をこの端末に保存します。',
+    const track = venue === 'bulk' ? make('button', tr('当日損益だけを自動取得', 'Track daily P&L only')) : null;
+    if (track) {
+      track.id = 'bulk-daily-only';
+      track.type = 'button';
+      const help = make('p', tr(
+        'BULKの通常口座を照会します。自動取得だけなら、公開アドレスをBULKに送り、このタブで当日損益を試算に反映します。休止や注文操作の記録は行いません。',
+        'For a standard BULK account, tracking alone sends the public address to BULK and uses daily P&L in this tab’s estimates. It never pauses or records order clicks.'
+      ));
+      help.className = 'note';
+      details.append(header, fields, help, track);
+    } else details.append(header, fields);
+    const consent = make('p', tr(
+      '「このタブで有効にする」を押すと取引所の公開APIにアドレスを送信します。新規建玉を含む注文ボタンを認識すると、口座・操作時刻・数量と、その時点で照合できた試算をこの端末に保存します。',
       'Enabling safeguards sends your address to the exchange’s public API. When we detect an order click that adds exposure, we save the account, time, size and any matching estimate on this device.'
-    );
-    const status = make('p',consentText);
-    status.className = 'note';
+    ));
+    // The live status repaints every second, independently of form feedback.
+    const status = make('p'), formError = make('p');
+    consent.className = status.className = formError.className = 'note';
+    formError.setAttribute('role', 'alert');
     const planStatus = make('p');
     planStatus.className = 'note';
     planStatus.setAttribute('role','status');
@@ -179,30 +192,58 @@
     }
     scene.setAttribute('aria-label',tr('夕陽と山並みの風景', 'Sunset over mountains'));
     scene.hidden = true;
-    details.append(header,fields,apply,disable,status,scene,planStatus);
+    details.append(consent,apply,disable,formError,status,scene,planStatus);
     container.append(details);
     let config = null, evidence = null, timer, busy = false, version = 0, lastReason = '', nextRead = 0;
+    let editingRules = false, editVersion = 0;
     const signal = new AbortController();
     function clear() {
       version++;
+      editVersion++;
       config = evidence = null;
+      editingRules = false;
+      if (track) {
+        track.hidden = false;
+        onDaily?.(null);
+      }
       planStatus.textContent = '';
       busy = false;
       clearInterval(timer);
       disable.hidden = true;
-      apply.hidden = false;
+      consent.hidden = apply.hidden = false;
       scene.hidden = true;
       header.textContent = tr('休止ルール', 'Order safeguards');
-      status.textContent = consentText;
+      status.textContent = formError.textContent = '';
       lastReason = '';
     }
     function paint() {
       if (!config || !active()) return;
       const now = Date.now();
-      if (!config.dailyLimit && !config.lossThreshold) {
+      if (!config.dailyOnly && !config.dailyLimit && !config.lossThreshold) {
         scene.hidden = true;
         header.textContent = tr('休止ルール · 条件なし', 'Order safeguards · No rules');
         status.textContent = tr('保存した条件は両方とも無効です。注文操作は通過します。', 'Both saved rules are off. Orders can proceed.');
+        return;
+      }
+      if (track) {
+        const daily = evidence?.daily;
+        const validUntil = Math.min(daily?.validUntil ?? evidence?.validUntil, daily?.end);
+        const current = daily && daily.timeZone === config.timeZone && Number.isSafeInteger(validUntil) &&
+          Number.isSafeInteger(daily.start) && Number.isSafeInteger(daily.end) && Number.isSafeInteger(daily.asOf) &&
+          daily.start <= daily.asOf && daily.asOf <= now && now < validUntil;
+        const verified = !editingRules && current && daily.status === 'verified' &&
+          typeof daily.net === 'string' && globalThis.PerpAtlasOrderDecision.decimal(daily.net) != null;
+        const reason = editingRules
+          ? tr('変更を反映するまで、休止判定は変更前の条件を使い、自動試算を保留します。',
+            'Until you apply the changes, safeguards use the previous settings and automatic estimates are on hold.')
+          : (daily?.status === 'unknown' && daily.reason) || lastReason || tr('当日損益を確認中です。', 'Checking today’s P&L.');
+        onDaily?.(verified ? { ...daily, validUntil, account:config.account }
+          : { status:'unknown', account:config.account, timeZone:config.timeZone, reason });
+      }
+      if (config.dailyOnly) {
+        scene.hidden = true;
+        header.textContent = tr('当日損益 · 自動取得のみ', 'Daily P&L · Tracking only');
+        status.textContent = tr('休止ルールは無効です。注文操作は通過します。', 'Safeguards are off. Orders can proceed.');
         return;
       }
       if (!evidence || now >= evidence.validUntil) {
@@ -236,18 +277,23 @@
       status.textContent = [lastReason, selected, ...rules, evidence.coverage, scopeNote].filter(Boolean).join(tr(' ｜ ', ' | '));
     }
     async function refresh() {
-      if (!config || !(config.dailyLimit || config.lossThreshold) || busy || !active() || Date.now() < nextRead) return;
+      if (!config || !(config.dailyOnly || config.dailyLimit || config.lossThreshold) || busy || !active() || Date.now() < nextRead) return;
       const seq = version;
       busy = true;
       nextRead = Date.now() + 4000;
       try {
         const result = await chrome.runtime.sendMessage({ type:'live-guard', path:location.pathname, ...config });
         if (seq !== version) return;
-        if (settings && result?.settingsChanged) { settings.follow(result.record); return; }
+        if (settings && !config.dailyOnly && result?.settingsChanged) { settings.follow(result.record); return; }
         if (!result?.ok || result.account !== config.account || !Array.isArray(result.rules) ||
-            (settings && result.ruleRevision !== config.ruleRevision))
+            (settings && !config.dailyOnly && result.ruleRevision !== config.ruleRevision))
           throw Error(result?.error || tr('休止ルールの根拠を取得できません。', 'Could not load data for the safeguards.'));
         evidence = result;
+        // Tracking does not need a position poll. Wake at the history cutoff
+        // (also capped at midnight) even if the normal 4 s poll would skip it.
+        const until = result.daily?.validUntil;
+        if (track && Number.isSafeInteger(until) && until > Date.now())
+          nextRead = config.dailyOnly ? until : Math.min(nextRead, until);
         lastReason = '';
       } catch (error) {
         if (seq !== version) return;
@@ -264,20 +310,25 @@
         throw Error(tr('公開アドレスと0〜255のサブ口座番号を確認してください。', 'Check the public address and any account indices (0–255).'));
       return {account:account.value.trim(), pdaIndex:pda?.valueAsNumber ?? 0, subaccount:sub?.valueAsNumber ?? 0};
     }
+    function timeZone() {
+      const name = zone.value.trim();
+      try { new Intl.DateTimeFormat('ja-JP', {timeZone:name}); }
+      catch { throw Error(tr('日付を区切るタイムゾーンを確認してください。', 'Check the time zone for daily limits.')); }
+      return name;
+    }
     function readForm(allowDisabled) {
       const selected = getScope();
       if (!allowDisabled && !(daily.value || loss.value)) throw Error(tr('使用する損失条件を入力してください。', 'Enter at least one loss threshold.'));
       if ([daily, loss].some(input => input.validity.badInput || (input.value && (!/^\d{1,32}(?:\.\d{1,18})?$/.test(input.value) || Number(input.value) <= 0))) ||
           (loss.value && (!Number.isInteger(minutes.valueAsNumber) || minutes.valueAsNumber < 1 || minutes.valueAsNumber > 1440)))
         throw Error(tr('正の損失額と1〜1440分の待機時間を指定してください。', 'Enter a positive loss amount and a pause of 1–1,440 minutes.'));
-      try { new Intl.DateTimeFormat('ja-JP', {timeZone:zone.value.trim()}); }
-      catch { throw Error(tr('日付を区切るタイムゾーンを確認してください。', 'Check the time zone for daily limits.')); }
       return {...selected, dailyLimit:daily.value, lossThreshold:loss.value,
-        cooldownMs:loss.value ? Number(minutes.value) * 60000 : 0, timeZone:zone.value.trim()};
+        cooldownMs:loss.value ? Number(minutes.value) * 60000 : 0, timeZone:timeZone()};
     }
-    let editVersion = 0;
     function setForm(c) {
       editVersion++;
+      formError.textContent = '';
+      if (config?.dailyOnly) clear();
       account.value = c.account;
       if (pda) pda.value = c.pdaIndex;
       if (sub) sub.value = c.subaccount;
@@ -290,7 +341,8 @@
       clear();
       config = c;
       nextRead = 0;
-      apply.hidden = true;
+      consent.hidden = apply.hidden = !c.dailyOnly;
+      if (track) track.hidden = Boolean(c.dailyOnly || c.dailyLimit || c.lossThreshold);
       disable.hidden = false;
       timer = setInterval(() => { paint(); void refresh(); }, 1000);
       paint();
@@ -298,30 +350,41 @@
     }
     const settings = globalThis.PerpAtlasGuardSettings?.mount({venue, fields, active, signal:signal.signal,
       getScope, readForm, setForm, getActive:() => config, sync:activate, clear});
+    track?.addEventListener('click', event => {
+      if (!event.isTrusted || !active() || track.hidden) return;
+      editVersion++;
+      try {
+        activate({...getScope(), timeZone:timeZone(), dailyOnly:true, dailyLimit:'', lossThreshold:'', cooldownMs:0});
+      } catch (error) { formError.textContent = error.message; }
+    }, {signal:signal.signal});
     apply.addEventListener('click', async event => {
       if (!event.isTrusted || !active()) return;
       const seq = ++editVersion;
+      formError.textContent = '';
       try {
         const draft = readForm(false);
         const ready = settings ? await settings.prepare(draft) : draft;
         if (seq === editVersion && !signal.signal.aborted && active()) activate(ready);
-      } catch (error) { if (seq === editVersion) status.textContent = error.message; }
+      } catch (error) { if (seq === editVersion) formError.textContent = error.message; }
     }, {signal:signal.signal});
     disable.addEventListener('click', event => {
       if (!event.isTrusted) return;
-      editVersion++;
       clear();
-      status.textContent = tr('このタブの休止ルールを解除しました。', 'Safeguards disabled in this tab.');
+      status.textContent = track ? tr('このタブの自動取得と休止ルールを解除しました。', 'Tracking and safeguards disabled in this tab.')
+        : tr('このタブの休止ルールを解除しました。', 'Safeguards disabled in this tab.');
     }, {signal:signal.signal});
     fields.addEventListener('input',event => {
       if (event.target === scenery) return paint();
       editVersion++;
+      formError.textContent = '';
       if (!config) return;
-      if ([account,pda,sub].includes(event.target)) {
+      if ([account,pda,sub].includes(event.target) || (config.dailyOnly && event.target === zone)) {
         clear();
-        status.textContent = tr('別の口座を照会するには、このタブで有効にしてください。', 'Enable safeguards in this tab to check a different account.');
+        status.textContent = track ? tr('入力した条件で自動取得または休止ルールを有効にしてください。', 'Start tracking or enable safeguards with these settings.')
+          : tr('別の口座を照会するには、このタブで有効にしてください。', 'Enable safeguards in this tab to check a different account.');
       } else {
-        apply.hidden = false;
+        if (track && !config.dailyOnly) { editingRules = true; paint(); }
+        consent.hidden = apply.hidden = false;
         status.textContent = tr('現在の条件で照会中です。変更するには保存または有効化してください。', 'Checks are using the current rules. Save or enable your changes to apply them.');
       }
     }, {signal:signal.signal});
@@ -336,12 +399,19 @@
       if (message?.type === 'guard-invalidated' && message.venue === venue && config &&
           ['account','pdaIndex','subaccount'].every(k => config[k] === message[k])) {
         discardObservation();
+        if (message.positionsChanged)
+          lastReason = tr('口座の変化を検知したため再確認しています。注文操作は通過します。',
+            'Rechecking after an account change. Orders can proceed.');
         paint();
       }
     }
     const messages = chrome.runtime.onMessage;
     messages?.addListener(notice);
     signal.signal.addEventListener('abort', () => messages?.removeListener?.(notice), {once:true});
+    if (track) document.addEventListener('visibilitychange', () => {
+      // Background tabs can suspend timers across midnight.
+      if (!document.hidden) { paint(); void refresh(); }
+    }, {signal:signal.signal});
     function invalidateAfterAction() {
       discardObservation();
       const seq = version;
@@ -352,14 +422,20 @@
         account:config.account, pdaIndex:config.pdaIndex, subaccount:config.subaccount})
         .then(reply => { if (seq === version) nextRead = Date.now() + (reply?.ok ? 4000 : 30000); })
         .catch(() => { if (seq === version) nextRead = Date.now() + 30000; });
-      paint();
+      // Let onEntry take the pre-click estimate before clearing its automatic
+      // daily amount. The actual guard evidence has already been invalidated.
+      queueMicrotask(paint);
     }
     function capture(event) {
-      if (!(config?.dailyLimit || config?.lossThreshold) || !event.cancelable || !active() ||
+      if (!(config?.dailyOnly || config?.dailyLimit || config?.lossThreshold) || !event.cancelable || !active() ||
           location.pathname !== configPath) return;
       const button = event.type === 'submit' ? event.submitter : event.composedPath()[0]?.closest?.('button');
       if (!button) return;
       const data = getOrder();
+      if (config.dailyOnly) {
+        if (event.isTrusted && mayChangeAccount(venue, config, data, button)) invalidateAfterAction();
+        return;
+      }
       const clickedAt = Date.now();
       const result = decision(venue, config, evidence, data, button, clickedAt);
       if (result?.decision !== 'pause') {
@@ -396,7 +472,14 @@
     }
     const configPath = location.pathname;
     for (const type of ['click','submit']) window.addEventListener(type,capture,{ capture:true, signal:signal.signal });
-    return { destroy() { clear(); signal.abort(); details.remove(); } };
+    return {
+      show() {
+        details.open = true;
+        details.scrollIntoView({ block:'nearest' });
+        account.focus({ preventScroll:true });
+      },
+      destroy() { clear(); signal.abort(); details.remove(); }
+    };
   }
   globalThis.PerpAtlasGuard = Object.freeze({ mount });
 })();

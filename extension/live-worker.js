@@ -488,6 +488,8 @@ export function createLiveService({
     const comparison = sizedResult(comparisonExits, sim?.comparison);
     const daily = dailyProjection({
       baseline: draft.dailyPnl, timeZone: draft.dailyTimeZone, asOf: now,
+      bulk: venue === 'bulk' && draft.dailySource === 'bulk'
+        ? { net: draft.dailyNetExact, validUntil: draft.dailyValidUntil } : null,
       enteredAt: draft.dailyEnteredAt, holdMinutes: terms.holdMinutes,
       current: current.worstDecileMean, comparison: comparison.worstDecileMean,
     });

@@ -133,6 +133,9 @@ function dailyTime(asOf, timeZone) {
   return local + ' ' + timeZone;
 }
 function dailyContext(daily) {
+  if (daily.source === 'bulk')
+    return tr('BULK 自動取得 ', 'BULK automatic P&L ') + number(daily.baseline) +
+      tr('（', ' (') + dailyTime(daily.enteredAt, daily.timeZone) + tr('）', ')');
   return tr('自己申告 ', 'Reported P&L ') + number(daily.baseline) + tr('（', ' (') + dailyTime(daily.asOf, daily.timeZone) + tr('）', ')');
 }
 function showDailyTime() {

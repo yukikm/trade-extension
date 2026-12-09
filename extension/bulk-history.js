@@ -1,18 +1,16 @@
 import { tr } from './i18n.js';
 // BULK's paginated account endpoint reports quantities in base units and fees as signed receipts.
-import { loadBulkPositions, publicKey, request } from './account.js';
+import { bulkReceipt, bulkSubaccount, loadBulkPositions, publicKey, request } from './account.js';
 import { UNIT, decimal, numeric, textAmount } from './decimal.js';
 import { parseHistory, reconstructPositions } from './review.js';
+import { bulkDailyEvidence } from './bulk-daily.js';
 
-// Funding is published as floating point and occasionally has 19–20 fractional
-// digits. The extension ledger retains 18 USD decimal places. Round each receipt once.
 function signedCost(receipt) {
-  const raw = -decimal(receipt);
-  const step = 10n ** 12n;
-  return textAmount(((raw + (raw < 0n ? -step / 2n : step / 2n)) / step) * step);
+  return textAmount(-decimal(bulkReceipt(receipt)));
 }
 
 const endpoint = 'https://mainnet-api1.bulk.trade/api/v1/account';
+const receiptFields = new Set(['amount', 'price', 'fee', 'payment', 'size', 'makerFee', 'takerFee', 'realizedPnl', 'fees', 'funding']);
 const invalid = (field) => {
   throw new Error(tr('BULKの' + field + 'を照合できません。', 'Could not verify the BULK ' + field + '.'));
 };
@@ -34,7 +32,7 @@ async function records(type, owner, fetcher) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ type, user: owner, limit: 500, ...(cursor ? { cursor } : {}) }),
-    });
+    }, undefined, receiptFields);
     const page = result?.page;
     if (!Array.isArray(result?.data) || !page || !['unknown', 'partial', 'complete'].includes(page.coverage))
       invalid(tr('履歴の範囲', 'history coverage'));
@@ -52,7 +50,7 @@ async function records(type, owner, fetcher) {
       const slot = u64(row.slot),
         seq = u64(row.sequence);
       const id = slot + ':' + seq;
-      const lane = row.iso === true ? publicKey(row.isoPubkey) : null;
+      const lane = bulkSubaccount(row, owner, { requireFlag: true });
       const fill = type === 'fills';
       const identity = JSON.stringify([id, lane, row.symbol]);
       if (
@@ -64,7 +62,6 @@ async function records(type, owner, fetcher) {
           : row.owner !== owner && (!lane || row.owner !== lane))
       )
         invalid(tr('所有者・イベントID', 'owner or event ID'));
-      if (typeof row.iso !== 'boolean' || (!row.iso && row.isoPubkey != null)) invalid(tr('口座区分', 'account type'));
       seen.add(identity);
       const nano = u64(row.timestamp);
       const subMs = String(nano % 1000000n).padStart(6, '0').replace(/0+$/, '');
@@ -91,7 +88,11 @@ async function records(type, owner, fetcher) {
         if (!numeric(row.payment)) invalid(tr('資金調達額', 'funding amount'));
         Object.assign(event, { type: 'funding', amount: signedCost(row.payment) });
       }
-      rows.push({ nano, slot, seq, event });
+      const ownFee = row.maker === owner ? row.makerFee : row.takerFee;
+      const unsupported = fill && (row.maker === row.taker ||
+        row.reasonCode !== 0 || (row.reason != null && row.reason !== 'normal') ||
+        (ownFee != null && (!numeric(ownFee) || signedCost(ownFee) !== event.fee)));
+      rows.push({ nano, slot, seq, event, unsupported, fundingSize: fill ? null : row.size });
     }
     if (rows.length > 30000) invalid(tr('取得上限（3万明細）', 'import limit (30,000 records)'));
     cursor = page.nextCursor;
@@ -109,7 +110,8 @@ async function records(type, owner, fetcher) {
   return { rows, interval: complete ? range : null };
 }
 
-const positionKey = (p) => JSON.stringify([p.subaccount ?? null, p.symbol, p.closedAt]);
+const positionKey = (p) => JSON.stringify([p.subaccount ?? null, p.symbol, p.closedAt,
+  p.closedSubMs ?? p.events?.at(-1).subMs ?? '', p.closeSlot ?? p.events?.at(-1).id.split(':')[0]]);
 const scope = (p) => JSON.stringify([p.symbol, p.subaccount ?? null]);
 const marketKey = (p) => JSON.stringify([p.venue, p.account, p.subaccount ?? null, p.symbol]);
 const eventKey = (e) => JSON.stringify([marketKey(e), e.type, e.id]);
@@ -148,23 +150,45 @@ export function keepBulkHistory(saved, imported) {
 // The venue publishes USD PnL and fees to a limited precision.
 const agrees = (a, b, tolerance) => a != null && b != null && Math.abs(Number(a) - Number(b)) <= tolerance;
 
-async function masterPositions(owner, fetcher) {
+function snapshotReceipts(source) {
+  const result = {};
+  for (const field of ['realizedPnl', 'fees', 'funding']) {
+    if (source?.[field] == null) continue;
+    if (!numeric(source[field])) return null;
+    result[field] = decimal(source[field]);
+  }
+  return result;
+}
+
+export async function bulkMasterState(owner, fetcher, masterOnly = true) {
   const payload = await request(fetcher, endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ type: 'fullAccount', user: owner }),
-  });
+  }, undefined, receiptFields);
   const state = Array.isArray(payload) && payload.length === 1 && payload[0]?.fullAccount;
   if (state?.kind !== 'MasterEOA' || state.parent != null || (state.owner != null && state.owner !== owner) ||
-      !Array.isArray(state.positions)) return null;
+      !Array.isArray(state.positions) || bulkSubaccount(state, owner) != null) return null;
+  // Only unprefixed receipts describe the master. Aggregate and unrealized
+  // values can change independently of today's master-account postings.
+  const margin = masterOnly ? snapshotReceipts(state.margin) : {};
+  if (!margin) return null;
   const positions = new Map();
   for (const p of state.positions) {
-    if (typeof p?.symbol !== 'string' || !p.symbol || positions.has(p.symbol)) return null;
-    if (p.iso || p.isoPubkey != null || (p.owner != null && p.owner !== owner) ||
+    if (typeof p?.symbol !== 'string' || !p.symbol) return null;
+    const lane = bulkSubaccount(p, owner);
+    if (p.owner != null && p.owner !== owner && p.owner !== lane) return null;
+    if (lane) {
+      if (!masterOnly) return null;
+      continue;
+    }
+    if (positions.has(p.symbol) ||
         !numeric(p.size) || !numeric(p.price) || decimal(p.price) <= 0n || !decimal(p.size)) return null;
-    positions.set(p.symbol, { size: decimal(p.size), price: decimal(p.price) });
+    const receipts = masterOnly ? snapshotReceipts(p) : {};
+    if (!receipts) return null;
+    positions.set(p.symbol, { size: decimal(p.size), price: decimal(p.price), ...receipts });
   }
-  return positions;
+  return { positions, margin, openOrders: state.openOrders };
 }
 
 // fullAccount supplies a signed size and entry price, but no reliable opening
@@ -173,7 +197,7 @@ async function masterPositions(owner, fetcher) {
 function verifiedOpen(p, previous, interval, before, after, started) {
   if (p.subaccount != null || !previous || !interval || p.openedAt <= previous.closedAt ||
       p.events.at(-1).time > started || p.exitQty !== 0) return false;
-  const first = before?.get(p.symbol), last = after?.get(p.symbol);
+  const first = before?.positions.get(p.symbol), last = after?.positions.get(p.symbol);
   if (!first || !last || first.size !== last.size || first.price !== last.price) return false;
   const previousSlot = u64(previous.events.at(-1).id.split(':')[0]);
   let quantity = 0n, value = 0n;
@@ -210,10 +234,12 @@ function reviewEvents(history, excluded, unassignedFunding) {
   });
 }
 
-export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = false, clock = Date.now } = {}) {
+export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = false, clock = Date.now, dailyStart } = {}) {
   const owner = publicKey(input);
   const started = clock();
-  const before = includeOpen ? await masterPositions(owner, fetcher).catch(() => null) : null;
+  const daily = Number.isSafeInteger(dailyStart);
+  const snapshot = () => bulkMasterState(owner, fetcher, daily).catch(() => null);
+  const before = includeOpen || daily ? await snapshot() : null;
   const [fills, payments, native, markets] = await Promise.all([
     records('fills', owner, fetcher),
     records('fundingHistory', owner, fetcher),
@@ -272,7 +298,7 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
     events: offGrid.size ? source.filter(e => !offGrid.has(scope(e))) : source,
   });
   const excluded = new Set(offGrid.keys()), unassignedFunding = new Set();
-  const events = includeOpen ? reviewEvents(history, excluded, unassignedFunding) : history.events;
+  const events = includeOpen || daily ? reviewEvents(history, excluded, unassignedFunding) : history.events;
   const { closed, open } = reconstructPositions({ events });
   const nativeByKey = new Map(native.positions.map((p) => [positionKey(p), p]));
   if (nativeByKey.size !== native.positions.length) invalid(tr('決済済み建玉ID', 'closed position ID'));
@@ -285,7 +311,8 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
       !row ||
       endCounts.get(key) !== 1 ||
       row.openedAt !== p.openedAt ||
-      row.closeSlot !== p.events.at(-1).id.split(':')[0] ||
+      row.openedSubMs !== (p.events[0].subMs ?? '') ||
+      (daily && !row.scopeKnown) ||
       !row.signedQuantity || decimal(row.signedQuantity) === 0n ||
       Number(row.signedQuantity) > 0 !== (p.side === 'long')
     )
@@ -297,7 +324,11 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
       step / 2,
       Math.max(step / 1000000, Number(row.volume) * Number.EPSILON * 4)
     );
+    // A position cannot be smaller than its final closing leg or larger
+    // than all of its entries. Partial exits may precede later increases.
+    const size = Math.abs(Number(row.signedQuantity));
     return (
+      size + volumeTolerance >= Number(p.events.at(-1).quantity) && size <= p.entryQty + volumeTolerance &&
       agrees(p.entryQty + p.exitQty, row.volume, volumeTolerance) &&
       agrees(p.avgEntry, row.entry, 0.000001) &&
       agrees(p.avgExit, row.exit, 0.000001)
@@ -311,16 +342,39 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
   for (const p of closed) if (!matchedSet.has(p)) excluded.add(scope(p));
   const matchedKeys = new Set(matched.map(positionKey));
   for (const p of native.positions) if (!matchedKeys.has(positionKey(p))) excluded.add(scope(p));
+  // An open tail can prevent replacing a saved market history, but it does
+  // not undo an earlier matched close. Use the venue's signed receipts,
+  // including its allocation of reversal fees, for the cooldown.
+  const cooldownCloses = daily && matched
+    .filter(p => p.subaccount == null && !excluded.has(scope(p)))
+    .map(p => {
+      const row = nativeByKey.get(positionKey(p));
+      // Guard decisions use integer milliseconds. The first observable
+      // instant at or after a fractional close is the following tick.
+      const time = p.closedAt + (p.closedAfterMs ? 1 : 0);
+      return { time, pnl: textAmount(decimal(row.realized) + decimal(row.fees) + decimal(row.funding)) };
+    });
+  // Complete coverage of a bounded slot range alone does not show how
+  // far back a cooldown can look. Find a dated event inside that range.
+  let closesCoveredFrom = Infinity;
+  if (daily && native.coverage === 'complete' && native.interval) {
+    const [lo, hi, tip] = native.interval.split('/').map(BigInt);
+    if (hi > 0n && hi === tip) {
+      const first = all.find(r => r.slot >= lo && r.slot <= hi)?.event;
+      if (lo === 0n) closesCoveredFrom = 0;
+      else if (first) closesCoveredFrom = first.time + (first.subMs ? 1 : 0);
+    }
+  }
   const interval = native.coverage === 'complete' && native.interval &&
     fills.interval === native.interval && payments.interval === native.interval;
   // A market can appear only in the second snapshot, even when the fills
   // reconstructed no open positions. Keep both reads independent of coverage.
-  const after = includeOpen ? await masterPositions(owner, fetcher).catch(() => null) : null;
+  const after = includeOpen || daily ? await snapshot() : null;
   const elapsed = clock() - started;
   const previous = new Map(matched.map((p) => [scope(p), p]).reverse());
   const openCandidates = new Map(open.map((p) => [scope(p), p.symbol]));
-  for (const snapshot of [before, after]) {
-    for (const symbol of snapshot?.keys() ?? []) {
+  for (const snapshot of includeOpen ? [before, after] : []) {
+    for (const symbol of snapshot?.positions.keys() ?? []) {
       const key = scope({ symbol });
       if (!openCandidates.has(key)) {
         excluded.add(key);
@@ -329,7 +383,7 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
     }
   }
   for (const p of open) {
-    if (elapsed < 0 || elapsed > 30_000 || !verifiedOpen(p, previous.get(scope(p)), interval, before, after, started))
+    if (!includeOpen || elapsed < 0 || elapsed > 30_000 || !verifiedOpen(p, previous.get(scope(p)), interval, before, after, started))
       excluded.add(scope(p));
   }
   const allowed = new Set(matched.map(scope).filter((k) => !excluded.has(k)));
@@ -356,7 +410,13 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
     candidateCount: openCandidates.size,
     heldSymbols: [...new Set([...openCandidates].filter(([key]) => !allowed.has(key)).map(([, symbol]) => symbol))],
   } : null;
+  const dailyEvidence = daily && bulkDailyEvidence({
+    start: dailyStart, asOf: started, before, after, elapsed, all, native,
+    intervals: [fills.interval, payments.interval, native.interval],
+    events, closed, matched, settlements, scope,
+  });
   return { history, sourceEventCount: all.length, closed, open, matched, native, confirmedHistory,
+    ...(daily && { dailyEvidence, cooldownCloses, closesCoveredFrom }),
     importedCount, importedOpenCount, openReview,
     unassignedFundingSymbols: [...unassignedFunding], offGridSymbols: [...new Set(offGrid.values())] };
 }

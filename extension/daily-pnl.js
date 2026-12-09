@@ -26,7 +26,7 @@ export function dayBounds(now, timeZone) {
 
 // The declaration is local to this estimate. It is never evidence for a pause rule.
 // Both scenarios assume a fresh entry now, with all modelled costs booked by exit.
-export function dailyProjection({ baseline, timeZone, asOf, enteredAt = asOf, holdMinutes, current, comparison }) {
+export function dailyProjection({ baseline, timeZone, asOf, enteredAt = asOf, holdMinutes, current, comparison, bulk }) {
   if (baseline == null) return null;
   if (!Number.isFinite(baseline) || Math.abs(baseline) > 1e9)
     throw Error(tr('当日の確定損益は±10億 USD以内で入力してください。', 'Enter realized daily P&L between −1 billion and +1 billion USD.'));
@@ -48,9 +48,15 @@ export function dailyProjection({ baseline, timeZone, asOf, enteredAt = asOf, ho
   const cutoff = dayEnd - holdMinutes * 60_000;
   const reason = asOf >= cutoff ? tr(...planNotes.midnight) :
     ![current, comparison].every(Number.isFinite) ? tr(...planNotes.noCases) : null;
-  const total = value => reason ? null : displayValue(decimal(baseline) + decimal(value));
+  if (bulk && (typeof bulk.net !== 'string' || !/^-?\d{1,32}(?:\.\d{1,18})?$/.test(bulk.net) ||
+      Number(bulk.net) !== baseline || !Number.isSafeInteger(bulk.validUntil) || bulk.validUntil <= asOf ||
+      bulk.validUntil > Math.min(dayEnd, enteredAt + 30_000)))
+    throw Error(tr('BULKの当日損益を再取得してください。', 'Refresh the BULK daily P&L.'));
+  const total = value => reason ? null : displayValue(decimal(bulk?.net ?? baseline) + decimal(value));
   return {
-    baseline, timeZone, asOf, enteredAt, validUntil: asOf < cutoff ? cutoff : dayEnd,
+    baseline, timeZone, asOf, enteredAt,
+    ...(bulk && { source: 'bulk', baselineExact: bulk.net }),
+    validUntil: Math.min(asOf < cutoff ? cutoff : dayEnd, bulk?.validUntil ?? Infinity),
     current: total(current), comparison: total(comparison), reason,
   };
 }

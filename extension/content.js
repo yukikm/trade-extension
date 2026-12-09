@@ -46,7 +46,7 @@
     :host { all:initial; position:fixed; z-index:2147483646; left:12px; bottom:12px; color-scheme:dark; }
     :host([data-right]) {left:auto;right:12px}
     * {box-sizing:border-box}
-    .card {width:min(358px,calc(100vw - 24px));max-height:calc(100vh - 24px);overflow:auto;
+    .card {width:min(358px,calc(100vw - 24px));max-height:calc(100vh - 24px);overflow:auto;scroll-padding-top:52px;
       border:1px solid #50766c;border-radius:13px;background:#112723;color:#eef7f1;box-shadow:0 8px 34px #0006;
       font:13px/1.48 system-ui,-apple-system,sans-serif;scrollbar-width:thin}
     [hidden] {display:none!important}
@@ -349,7 +349,7 @@
       span.setAttribute('aria-label', amount(value));
       return span;
     }
-    let declaration = null, editor = null;
+    let declaration = null, editor = null, automatic = null, dailyTimer;
     const localDate = time => new Intl.DateTimeFormat(locale, { timeZone: dailyZone.value }).format(time);
     function resetDaily(reason) {
       editor = declaration = null;
@@ -494,8 +494,55 @@
     const priceBinder = editing ? makeBinder((s) => whenBound(s, 'price')) : null;
     const guardContainer = document.createElement('div');
     byId('trade').append(guardContainer);
+    const bulkDaily = document.createElement('p');
+    bulkDaily.id = 'bulk-daily-status';
+    bulkDaily.className = 'status';
+    bulkDaily.setAttribute('role', 'status');
+    bulkDaily.hidden = true;
+    let dailySignature, dailyAccount;
+    function displayBulkDaily(reading) {
+      if (!active()) return;
+      const signature = JSON.stringify(reading);
+      if (signature === dailySignature) return;
+      dailySignature = signature;
+      clearTimeout(dailyTimer);
+      const previous = automatic;
+      const accountChanged = dailyAccount !== reading?.account;
+      dailyAccount = reading?.account;
+      automatic = reading?.status === 'verified' ? reading : null;
+      bulkDaily.hidden = !reading;
+      bulkDaily.replaceChildren();
+      if (reading) {
+        const { account, timeZone } = reading;
+        const scope = account.slice(0, 5) + '…' + account.slice(-5) + ' · ' + timeZone;
+        if (automatic) {
+          const format = new Intl.DateTimeFormat(locale, { timeZone, month:'numeric', day:'numeric',
+            hour:'2-digit', minute:'2-digit', second:'2-digit' });
+          bulkDaily.append(tr('BULK 当日確定損益 ', 'BULK realized P&L today '), privateAmount(Number(reading.net)),
+            ' · ' + scope + tr(' · 取得 ', ' · As of ') + format.format(reading.asOf) +
+            tr(' · リセット ', ' · Reset ') + format.format(reading.end));
+          dailyTimer = setTimeout(() => displayBulkDaily({ status:'unknown', account, timeZone,
+            reason:tr('当日損益を再確認しています。', 'Rechecking today’s P&L.') }),
+            Math.max(1, reading.validUntil - Date.now()));
+        } else {
+          fixed(bulkDaily, tr('BULK 当日確定損益 · 保留 ', 'BULK daily P&L unavailable · ') + scope + ' · ' + reading.reason);
+        }
+      }
+      if (!previous && !automatic && !(accountChanged && (declaration || editor))) return;
+      // Never silently fall back to a declaration from before an account
+      // lookup, or allow a late editor response to replace a verified amount.
+      resetDaily(automatic
+        ? tr('BULKの当日確定損益を自動反映中です。', 'Using verified daily P&L from BULK.')
+        : accountChanged && (declaration || editor)
+          ? tr('照会する口座が変わりました。確定損益を入力し直してください。', 'The account changed. Re-enter your realized P&L.')
+          : tr('確定損益は別ウィンドウで入力できます。', 'Enter your realized P&L in a separate window.'));
+      dailyEdit.parentElement.hidden = Boolean(automatic);
+      byId('daily-help').hidden = Boolean(automatic);
+      updateEstimate();
+    }
     const guard = editing && globalThis.PerpAtlasGuard?.mount({
       container:guardContainer, venue:context.venue, active,
+      onDaily:displayBulkDaily,
       onPause(details) {
         insights?.order();
         details.scrollIntoView({ block: 'nearest' });
@@ -521,6 +568,15 @@
         return result?.ok ? result : false;
       },
     });
+    if (guard?.show && context.venue === 'bulk') {
+      guardContainer.prepend(bulkDaily);
+      const setup = document.createElement('button');
+      setup.id = 'bulk-daily-settings';
+      setup.type = 'button';
+      setup.textContent = tr('BULK 自動取得・日次損失上限の設定', 'Set up BULK tracking and daily limit');
+      setup.onclick = event => { if (event.isTrusted && active()) guard.show(); };
+      byId('daily').querySelector('summary').after(setup);
+    }
     const validNumber = (id, min, max) => {
       const n = byId(id).valueAsNumber;
       return Number.isFinite(n) && n >= min && n <= max ? n : null;
@@ -570,7 +626,15 @@
       const draft = {unit:size.unit, value:size.value, side:byId('side').value, ...ruleInputs()};
       if (Object.values(draft).includes(null) || draft.compareRatio <= 0)
         return status(tr('出口幅、比較サイズ、費用の値を確認してください。', 'Check your exit levels, comparison size and costs.'));
-      if (declaration) {
+      const now = Date.now();
+      if (automatic && now >= automatic.asOf && now < automatic.validUntil) {
+        draft.dailyPnl = Number(automatic.net);
+        draft.dailyNetExact = automatic.net;
+        draft.dailyEnteredAt = automatic.asOf;
+        draft.dailyTimeZone = automatic.timeZone;
+        draft.dailySource = 'bulk';
+        draft.dailyValidUntil = automatic.validUntil;
+      } else if (declaration) {
         draft.dailyPnl = declaration.baseline;
         draft.dailyEnteredAt = declaration.enteredAt;
         draft.dailyTimeZone = dailyZone.value;
@@ -616,7 +680,8 @@
           const { current, comparison, dailyProjection: daily } = estimate;
           if (daily) {
             dailyRow.hidden = dailyStatus.hidden = false;
-            dailyStatus.replaceChildren(tr('自己申告 ', 'Reported P&L '), privateAmount(daily.baseline),
+            const origin = draft.dailySource === 'bulk' ? tr('BULK 自動取得 ', 'BULK automatic P&L ') : tr('自己申告 ', 'Reported P&L ');
+            dailyStatus.replaceChildren(origin, privateAmount(daily.baseline),
               tr('（' + daily.timeZone + '）', ' (' + daily.timeZone + ')') +
               (daily.reason ? ' · ' + daily.reason : tr(' ＋ 下位10%の平均', ' + bottom 10% average')));
             for (const [id, value] of [['d1', daily.current], ['d2', daily.comparison]]) {
@@ -1007,7 +1072,7 @@
     // Even a closed shadow tree exposes keystrokes to page capture listeners.
     // Keep the editable field in a private extension page, never in this document.
     dailyEdit.onclick = async event => {
-      if (!event.isTrusted || !active() || dailyEdit.disabled) return;
+      if (!event.isTrusted || !active() || automatic || dailyEdit.disabled) return;
       resetPastDate();
       const token = crypto.randomUUID();
       editor = { token, date: localDate(Date.now()) };
@@ -1096,6 +1161,7 @@
         clearTimeout(debounceTimer);
         clearTimeout(expiryTimer);
         clearTimeout(estimateTimer);
+        clearTimeout(dailyTimer);
         clearTimeout(retryTimer);
         document.removeEventListener('visibilitychange', visible);
         insights?.destroy();

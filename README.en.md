@@ -6,7 +6,7 @@ Perp Atlas adds a pre-trade P&L panel to supported SOL perpetual markets on BULK
 
 ## Install the extension
 
-1. Unzip `perp-atlas-0.13.0.zip` into a folder you can keep. If you have the source code, use the `extension/` folder directly.
+1. Unzip `perp-atlas-0.14.0.zip` into a folder you can keep. If you have the source code, use the `extension/` folder directly.
 2. In desktop Chrome, open `chrome://extensions` and turn on **Developer mode**.
 3. Click **Load unpacked** and select the folder containing `manifest.json`. Pin **Perp Atlas** from Chrome’s Extensions menu for quick access.
 4. Reload any exchange tabs you already had open.
@@ -61,6 +61,19 @@ Choose **Position details** on a closing leg or a matched exchange history row t
 ![English order panel in a simulated BULK tab with synthetic prices](docs/images/english-panel.png)
 
 Estimates depend on the price reference and cost assumptions. They cannot guarantee an execution price or account for every liquidation or liquidity constraint. Perp Atlas does not sign transactions or submit orders.
+
+## Track BULK daily P&L and set a loss limit
+
+On [BULK SOL-USD](https://app.bulk.trade/trade/SOL-USD), open **Daily P&L after downside** → **Set up BULK tracking and daily limit**. Enter the public address of your master account and a time zone. Either option below sends that address to BULK.
+
+- **Track daily P&L only** applies the verified total to both downside estimates without pausing or recording order clicks. Saved plans retain the amount, source and observation time.
+- To pause new positions and same-direction increases, enter a positive **Daily loss limit (USD)** and click **Enable in this tab**. A limit of 100 triggers at −100 USD and stays active until the next local midnight, even after a recovery. **Disable** stops tracking and safeguards in this tab. Re-enable them after a restart.
+
+The daily total counts realized changes on reductions and closes, signed fees, rebates and funding when posted across the master account’s USD markets. It excludes open P&L, transfers, isolated accounts and subaccounts. History expires after at most 30 seconds. Incomplete records leave the total unavailable. Manual entries never trigger safeguards.
+
+The pause applies only to verified SOL-sized entry actions in this tab. Opposite-side orders, reductions, exits, cancellations and unverified actions pass through. A separate cooldown after a loss can still apply if daily history is unavailable.
+
+Switching accounts clears any manual fallback and invalidates the previous entry window. Deleting a saved account’s settings stops checks in every tab using that account. Updating a saved limit leaves tracking-only tabs in tracking mode.
 
 ## Language and data
 

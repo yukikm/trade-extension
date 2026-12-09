@@ -1,6 +1,6 @@
 {
   "name": "perp-atlas",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -23,6 +23,7 @@
     "test:similar": "node scripts/check-similar.cjs",
     "test:similar-replay": "node scripts/check-similar-replay.cjs",
     "test:daily": "node scripts/check-daily-pnl.cjs",
+    "test:bulk-daily": "node scripts/check-bulk-daily.cjs",
     "test:streaks": "node scripts/check-streaks.cjs",
     "test:english": "node scripts/check-english.cjs && node scripts/check-english-panel.cjs",
     "test:candle": "node scripts/check-click-candle.cjs",

@@ -9,35 +9,24 @@ import {
 } from './account.js';
 import { decimal, textAmount } from './decimal.js';
 import { jupiterDailyEvidence } from './jupiter-history.js';
-import { loadBulkHistory } from './bulk-history.js';
+import { bulkMasterState, loadBulkHistory } from './bulk-history.js';
+import { sameMasterState } from './bulk-daily.js';
+import { dayBounds } from './daily-pnl.js';
 import { evaluateRules } from './order-control.js';
 import { reconstructPositions } from './review.js';
 
-const bulkApi = 'https://mainnet-api1.bulk.trade/api/v1/account';
 const pacApi = 'https://api.pacifica.fi/api/v1/';
 const amount = (value) =>
   ['number', 'string'].includes(typeof value) && /^-?\d{1,32}(\.\d{1,18})?$/.test(String(value));
 
 async function netPosition(venue, account, fetcher, pdaIndex, subaccount) {
   if (venue === 'bulk') {
-    const payload = await request(fetcher, bulkApi, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ type: 'fullAccount', user: account }),
-    });
-    const state = Array.isArray(payload) && payload.length === 1 && payload[0].fullAccount;
-    if (
-      state?.kind !== 'MasterEOA' ||
-      !Array.isArray(state.positions) ||
-      !Array.isArray(state.openOrders) ||
-      state.openOrders.length ||
-      state.positions.some((p) => !p || typeof p.symbol !== 'string')
-    )
-      return null;
-    const sol = state.positions.filter((p) => p.symbol === 'SOL-USD');
-    if (!sol.length) return '0';
-    if (sol.length !== 1 || sol[0].iso || sol[0].isoPubkey || !amount(sol[0].size)) return null;
-    return String(sol[0].size);
+    const state = await bulkMasterState(account, fetcher);
+    if (!state) return null;
+    const { positions, openOrders } = state;
+    const quantity = textAmount(positions.get('SOL-USD')?.size ?? 0n);
+    const position = Array.isArray(openOrders) && !openOrders.length && amount(quantity) ? quantity : null;
+    return { position, positions, margin: state.margin };
   }
   if (venue === 'pacifica') {
     const [positions, orders] = await Promise.all(
@@ -121,24 +110,23 @@ async function netPosition(venue, account, fetcher, pdaIndex, subaccount) {
   return null;
 }
 
-async function historyEvidence(venue, account, pdaIndex, subaccount, fetcher) {
+async function historyEvidence(venue, account, pdaIndex, subaccount, fetcher, clock, dailyStart) {
   const unknown = { closes: [], cashflows: [], dailyComplete: false, closesComplete: false };
   if (venue === 'bulk') {
-    const r = await loadBulkHistory(account, { fetcher });
-    const native = reconstructPositions(r.confirmedHistory).closed.filter((p) => !p.subaccount);
-    // Realized PnL on a native closed-position row spans the entire holding
-    // period. It cannot be booked wholesale on the last day of that period.
+    const r = await loadBulkHistory(account, { fetcher, clock, dailyStart });
     return {
       ...unknown,
-      closes: native.map((p) => ({ time: p.closedAt, pnl: p.netExact })),
+      ...r.dailyEvidence,
+      closes: r.cooldownCloses,
+      closesCoveredFrom: r.closesCoveredFrom,
       closesComplete:
         r.native.coverage === 'complete' &&
         r.matched.length === r.native.positions.length &&
-        r.confirmedHistory.events.length === r.sourceEventCount,
+        (r.dailyEvidence.dailyComplete || r.confirmedHistory.events.length === r.sourceEventCount),
       coverage:
         tr('BULK 決済集計と照合した通常口座の建玉 ', 'BULK standard account positions matched to settlement records: ') +
-        native.length +
-        tr('件。日次の費用計上時刻・全期間の網羅性は未確定。', '. Daily cost timestamps and full coverage are unverified.'),
+        r.cooldownCloses.length + tr('件。', '.') +
+        (r.dailyEvidence.dailyReason || tr('通常口座の全銘柄の実現損益・手数料・資金調達を集計。', 'Includes realized P&L, fees and funding across master account markets.')),
     };
   }
   if (venue === 'pacifica') {
@@ -204,28 +192,50 @@ export function createGuardService({
       if (n != null && n !== '' && (!amount(n) || Number(n) <= 0))
         throw Error(tr('損失額には正のUSD額を指定してください。', 'Enter a positive loss amount in USD.'));
     }
-    if (!dailyLimit && !lossThreshold) throw Error(tr('使用する休止条件を設定してください。', 'Set a condition for pausing orders.'));
+    const dailyOnly = venue === 'bulk' && msg.dailyOnly === true && !dailyLimit && !lossThreshold;
+    if ((venue === 'bulk' && (pdaIndex || subaccount)) || (msg.dailyOnly && !dailyOnly))
+      throw Error(tr('BULKの通常口座と照会条件を確認してください。', 'Check the BULK master account and lookup settings.'));
+    if (!dailyOnly && !dailyLimit && !lossThreshold) throw Error(tr('使用する休止条件を設定してください。', 'Set a condition for pausing orders.'));
     if (lossThreshold && (!Number.isInteger(cooldownMs) || cooldownMs < 60000 || cooldownMs > 86400000))
       throw Error(tr('待機時間は1〜1440分です。', 'Choose a cooldown of 1 to 1,440 minutes.'));
     if (typeof timeZone !== 'string' || timeZone.length > 100)
       throw Error(tr('タイムゾーンを指定してください。', 'Specify a time zone.'));
     new Intl.DateTimeFormat('en', { timeZone });
     const scope = scopeKey(venue, msg);
-    const key = JSON.stringify([scope, msg.ruleRevision ?? null, currentLanguage()]);
     const now = clock();
+    const [start, end] = venue === 'bulk' ? dayBounds(now, timeZone) : [null, Infinity];
+    const key = JSON.stringify([scope, msg.ruleRevision ?? null, currentLanguage(), start, end]);
     for (const [k, v] of cache) if (v.until <= now) cache.delete(k);
     let item = cache.get(key);
-    if (!item) {
-      item = { scope, until: now + 30000, reading: readHistory(venue, account, pdaIndex, subaccount, fetcher) };
+    if (!item || item.asOf > now) {
+      item = { scope, asOf: now, until: Math.min(now + 30000, end),
+        reading: readHistory(venue, account, pdaIndex, subaccount, fetcher, clock, start) };
       if (cache.size >= 32) cache.delete(cache.keys().next().value);
       cache.set(key, item);
     }
     const history = await item.reading;
     const observedAt = clock();
-    const position = await readPosition(venue, account, fetcher, pdaIndex, subaccount).catch(() => null);
+    const observation = dailyOnly ? null : await readPosition(venue, account, fetcher, pdaIndex, subaccount).catch(() => null);
+    const isSnapshot = venue === 'bulk' && observation?.positions instanceof Map;
+    const position = isSnapshot ? observation.position : observation;
+    // A fill on another tab or device can change any market while history
+    // is cached. Never pair a changed position with the old daily ledger.
+    const positionsChanged = isSnapshot && cache.get(key) === item && history.masterState &&
+      !sameMasterState(history.masterState, observation);
+    if (positionsChanged) guard.invalidate(venue, msg);
     const decisionAt = clock();
+    const fresh = cache.get(key) === item && decisionAt >= observedAt && observedAt >= now && decisionAt < item.until;
+    const validUntil = fresh ? Math.min(dailyOnly ? Infinity : observedAt + 5000, item.until) : 0;
+    const verified = fresh && history.dailyComplete && Array.isArray(history.cashflows);
+    const daily = venue === 'bulk' ? {
+      status: verified ? 'verified' : 'unknown', timeZone, start, end, asOf: item.asOf,
+      validUntil: fresh ? item.until : 0,
+      net: verified ? textAmount(history.cashflows.reduce((sum, row) => sum + decimal(row.amount), 0n)) : null,
+      reason: verified ? null : history.dailyReason || tr('当日損益を再確認しています。', 'Rechecking daily P&L.'),
+    } : null;
     const rules = evaluateRules({
       ...history,
+      ...(daily && { dailyComplete: verified }),
       now: decisionAt,
       dailyLimit,
       lossThreshold,
@@ -240,7 +250,9 @@ export function createGuardService({
       mode: ['gmtrade', 'jupiter'].includes(venue) ? 'hedge' : 'net',
       position,
       observedAt,
-      validUntil: cache.get(key) === item ? Math.min(observedAt + 5000, item.until) : 0,
+      validUntil,
+      ...(positionsChanged && { positionsChanged: true }),
+      ...(daily && { daily }),
       rules,
       coverage: history.coverage,
     };

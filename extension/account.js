@@ -1,7 +1,7 @@
 import { tr } from './i18n.js';
 // Read-only public schemas from pacifica-fi/pacifica-mcp (account.ts, orders.ts)
 // and Bulk-trade/bulk-client (bulk_api/messages/history.py).
-import { decimal as fixedDecimal, textAmount } from './decimal.js';
+import { decimal as fixedDecimal, numeric, textAmount } from './decimal.js';
 import { canonicalAmount, historyTimestamp } from './review.js';
 import './order-decision.js';
 import { groupJupiterPositions } from './jupiter-history.js';
@@ -27,10 +27,19 @@ const nativeAmounts = new Set([
 ]);
 const pacificaAmounts = new Set(['price', 'amount', 'fee', 'payout', 'pnl']);
 const bulkSettlementAmounts = new Set([
-  'realizedPnl', 'fees', 'funding', 'avgOpenPrice', 'avgClosePrice', 'quantity', 'totalVolume',
+  'realizedPnl', 'avgOpenPrice', 'avgClosePrice', 'quantity', 'totalVolume',
 ]);
+const bulkReceipts = new Set(['fees', 'funding']);
 
-export async function request(fetcher, url, init = {}, amountFields) {
+// BULK publishes some receipts with 19–20 fractional digits. Use the same
+// 18-place USD rounding for individual postings and the settlement check.
+export function bulkReceipt(value) {
+  if (!numeric(value)) fail(tr('BULKの受払額を確認できません。', 'Invalid BULK receipt amount.'));
+  const raw = fixedDecimal(value), step = 10n ** 12n;
+  return textAmount(((raw + (raw < 0n ? -step / 2n : step / 2n)) / step) * step);
+}
+
+export async function request(fetcher, url, init = {}, amountFields, rawFields) {
   let response;
   try {
     response = await fetcher(url, {
@@ -59,6 +68,9 @@ export async function request(fetcher, url, init = {}, amountFields) {
   try {
     // BULK timestamps are u64 nanoseconds. Preserve large integer literals before conversion.
     return JSON.parse(raw, (key, value, context) => {
+      // BULK receipts may carry more than 18 fractional digits. Keep the
+      // original token until the ledger rounds the individual posting.
+      if (typeof value === 'number' && rawFields?.has(key)) return context?.source ?? value;
       // Preserve native close boundaries and fee discrepancies down to 18 decimal places.
       if (typeof value === 'number' && amountFields?.has(key))
         return canonicalAmount(context?.source ?? value, key);
@@ -266,7 +278,20 @@ export async function loadPacificaHistory(input, { fetcher = globalThis.fetch, w
 
 function bulkTime(value) {
   // Published closed-position openTime/closeTime are epoch nanoseconds.
-  return timestamp(Number(bigint(value, tr('建玉の日時', 'Position timestamp')) / 1_000_000n));
+  const ns = bigint(value, tr('建玉の日時', 'Position timestamp'));
+  return [timestamp(Number(ns / 1_000_000n)), String(ns % 1_000_000n).padStart(6, '0').replace(/0+$/, '')];
+}
+
+// Legacy settlements and fullAccount can omit the flag on master rows.
+// An isolated key must always be explicit and distinct from the master.
+export function bulkSubaccount(row, account, { requireFlag = false } = {}) {
+  if (row.iso === true) {
+    const key = publicKey(row.isoPubkey);
+    if (key !== account) return key;
+  } else if ((row.iso === false || (!requireFlag && row.iso === undefined)) && row.isoPubkey == null) {
+    return null;
+  }
+  fail(tr('BULKの口座区分を照合できません。', 'Could not verify the BULK account type.'));
 }
 
 export async function loadBulkPositions(input, { fetcher = globalThis.fetch } = {}) {
@@ -278,7 +303,7 @@ export async function loadBulkPositions(input, { fetcher = globalThis.fetch } = 
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ type: 'positions', user: account, limit: 200, ...(cursor && { cursor }) }),
-      }, bulkSettlementAmounts),
+      }, bulkSettlementAmounts, bulkReceipts),
     (body) => {
       // Older BULK API returns a bounded list, without a continuation token.
       if (Array.isArray(body)) {
@@ -307,30 +332,33 @@ export async function loadBulkPositions(input, { fetcher = globalThis.fetch } = 
     .map((row) => {
       if (row?.owner !== account) fail(tr('BULKから異なる口座の履歴が返されました。', 'BULK returned history for another account.'));
       const symbol = instrument(row);
-      const openedAt = bulkTime(row.openTime),
-        closedAt = bulkTime(row.closeTime);
-      if (closedAt < openedAt) fail(tr('決済日時が開始日時より前です。', 'The close time precedes the opening time.'));
+      const subaccount = bulkSubaccount(row, account);
+      const [openedAt, openedSubMs] = bulkTime(row.openTime),
+        [closedAt, closedSubMs] = bulkTime(row.closeTime);
+      if (closedAt < openedAt || (closedAt === openedAt && closedSubMs < openedSubMs))
+        fail(tr('決済日時が開始日時より前です。', 'The close time precedes the opening time.'));
       if (interval) {
         const slot = bigint(row.closeSlot, tr('決済スロット', 'Closing slot')),
           seq = bigint(row.sequence, tr('決済の順序', 'Closing sequence'));
         const [start, end] = interval.split('/').map(BigInt);
         if (slot < start || slot > end) fail(tr('BULKの取得期間外の明細です。', 'A BULK record falls outside the requested period.'));
-        const identity = [row.isoPubkey ?? account, symbol, slot, seq].join('/');
+        const identity = [subaccount ?? account, symbol, slot, seq].join('/');
         if (seen.has(identity)) fail(tr('BULKの決済履歴が重複しています。', 'Duplicate BULK close records.'));
         seen.add(identity);
       }
       return {
         symbol,
-        subaccount: row.iso === true ? publicKey(row.isoPubkey) : null,
+        subaccount,
         volume: row.totalVolume == null ? null : decimal(row.totalVolume, tr('往復数量', 'Round-trip quantity')),
         closeSlot: row.closeSlot == null ? null : bigint(row.closeSlot, tr('決済スロット', 'Closing slot')).toString(),
         signedQuantity: row.quantity == null ? null : decimal(row.quantity, tr('数量', 'Quantity')),
-        openedAt,
-        closedAt,
+        openedAt, openedSubMs,
+        closedAt, closedSubMs,
+        scopeKnown: typeof row.iso === 'boolean',
         reason: typeof row.closeReason === 'string' ? row.closeReason : '不明',
         realized: decimal(row.realizedPnl, tr('確定損益', 'Realized P&L')),
-        fees: decimal(row.fees, tr('手数料', 'Fee')),
-        funding: decimal(row.funding, tr('資金調達', 'Funding')),
+        fees: decimal(bulkReceipt(row.fees), tr('手数料', 'Fee')),
+        funding: decimal(bulkReceipt(row.funding), tr('資金調達', 'Funding')),
         entry: decimal(row.avgOpenPrice, tr('平均建値', 'Average entry price'), true),
         exit: decimal(row.avgClosePrice, tr('平均決済値', 'Average exit price'), true),
       };

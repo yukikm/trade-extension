@@ -25,10 +25,11 @@ function dailyRule({ now, timeZone, dailyLimit, cashflows, dailyComplete }) {
     if (!validTime(row?.time)) return unknown;
     if (row.time < start || row.time > now) continue;
     const amount = decimal(row.amount);
-    const group = groups.get(row.time) ?? { total: 0n, negative: 0n, incomplete: false };
+    const group = groups.get(row.time) ?? { total: 0n, negative: 0n, incomplete: false, rows: [] };
     if (amount === null) group.incomplete = true;
     else {
       group.total += amount;
+      group.rows.push({ amount, sequence: row.sequence });
       if (amount < 0n) group.negative += amount;
     }
     groups.set(row.time, group);
@@ -37,6 +38,16 @@ function dailyRule({ now, timeZone, dailyLimit, cashflows, dailyComplete }) {
   let uncertain = false;
   for (const [time, group] of [...groups].sort(([a], [b]) => a - b)) {
     if (group.incomplete) return unknown;
+    // BULK preserves the source ordering even within a millisecond.
+    // Other feeds may provide timestamps only, so keep those ties grouped.
+    if (group.rows.length > 1 && group.rows.every(row => Number.isSafeInteger(row.sequence)) &&
+        new Set(group.rows.map(row => row.sequence)).size === group.rows.length) {
+      for (const row of group.rows.sort((a, b) => a.sequence - b.sequence)) {
+        running += row.amount;
+        if (running <= -limit) return { label, status: 'active', until, time };
+      }
+      continue;
+    }
     if (running + group.negative <= -limit) uncertain = true;
     running += group.total;
     if (running <= -limit) return { label, status: 'active', until, time };
@@ -44,7 +55,7 @@ function dailyRule({ now, timeZone, dailyLimit, cashflows, dailyComplete }) {
   return uncertain ? unknown : { label, status: 'inactive' };
 }
 
-function waitingRule({ now, lossThreshold, cooldownMs, closes, closesComplete }) {
+function waitingRule({ now, lossThreshold, cooldownMs, closes, closesComplete, closesCoveredFrom }) {
   const label = tr('損失決済後の待機', 'Cooldown after a loss');
   const threshold = decimal(lossThreshold);
   const unknown = { label, status: 'unknown' };
@@ -58,7 +69,7 @@ function waitingRule({ now, lossThreshold, cooldownMs, closes, closesComplete })
   )
     return unknown;
   let last = null;
-  let uncertain = !closesComplete;
+  let uncertain = !closesComplete || (closesCoveredFrom != null && closesCoveredFrom > now - cooldownMs);
   for (const row of closes) {
     if (!validTime(row?.time)) {
       uncertain = true;

@@ -111,7 +111,9 @@
         note.textContent = tr('この口座の保存条件を削除したため、照会を終了しました。', 'Checks stopped because the saved settings for this account were deleted.');
         return;
       }
-      if (record.revision === c.ruleRevision) return;
+      // Deleting an account stops all checks, but an update must never
+      // grant permission to pause or record orders in a tracking-only tab.
+      if (c.dailyOnly || record.revision === c.ruleRevision) return;
       setForm(record.config);
       sync({...record.config, ruleRevision:record.revision, ruleVersion:record.version});
     }

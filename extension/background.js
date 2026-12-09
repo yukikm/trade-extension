@@ -80,6 +80,14 @@ function contentUrl(message, sender) {
   return origin;
 }
 
+async function notifyGuardTabs(origin, venue, scope, exceptTab) {
+  const {account, pdaIndex = 0, subaccount = 0, positionsChanged = false} = scope;
+  const tabs = await chrome.tabs.query({url:origin + '/*'});
+  const notice = {type:'guard-invalidated', venue, account, pdaIndex, subaccount, positionsChanged};
+  await Promise.allSettled(tabs.filter(tab => tab.id !== exceptTab).map(tab =>
+    chrome.tabs.sendMessage(tab.id, notice, {frameId:0})));
+}
+
 async function handle(message, sender) {
   await ready;
   let url = contentUrl(message, sender);
@@ -150,12 +158,8 @@ async function handle(message, sender) {
   const scope =
     sender.tab.id + ':' + JSON.stringify([sender.documentId ?? null, context.venue, url.pathname]);
   if (message.type === 'live-guard-invalidate') {
-    const { account, pdaIndex, subaccount } = message;
     guard.invalidate(context.venue, message);
-    const tabs = await chrome.tabs.query({url:url.origin + '/*'});
-    const notice = {type:'guard-invalidated', venue:context.venue, account, pdaIndex, subaccount};
-    await Promise.allSettled(tabs.filter(tab => tab.id !== sender.tab.id).map(tab =>
-      chrome.tabs.sendMessage(tab.id, notice, {frameId:0})));
+    await notifyGuardTabs(url.origin, context.venue, message, sender.tab.id);
     return {ok:true};
   }
   if (message.type === 'live-guard-settings') {
@@ -166,9 +170,15 @@ async function handle(message, sender) {
     return {ok:true, record};
   }
   if (message.type === 'live-guard') {
+    // A one-tab read must never inherit saved rules or install a click hook.
+    if (context.venue === 'bulk' && message.dailyOnly === true)
+      return { ...await guard('bulk', message), ruleRevision: null };
     const initial = await guardSettings.current(context.venue, message);
     if (!initial.matches) return {ok:false, settingsChanged:true, record:initial.record};
     const evidence = await guard(context.venue, message);
+    // The poller may have changed settings or switched to tracking while the
+    // snapshot was in flight. Invalidate every matching tab before checking revisions.
+    if (evidence.positionsChanged) await notifyGuardTabs(url.origin, context.venue, evidence);
     const latest = await guardSettings.current(context.venue, message);
     if (!latest.matches) return {ok:false, settingsChanged:true, record:latest.record};
     evidence.ruleRevision = latest.record?.revision ?? null;

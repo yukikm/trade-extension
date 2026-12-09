@@ -106,6 +106,27 @@ async function installedEditor() {
     await panel.click('#clear-daily');
     assert.equal(await panel.read(root => root.getElementById('d1').parentElement.hidden), true);
     assert.deepEqual(await page.evaluate(() => window.edits), []);
+    // All API calls are blocked. A manual fallback is valid while that
+    // account is on hold, but neither it nor a pending edit can follow a switch.
+    await panel.click('#bulk-daily-settings');
+    const address = value => panel.read((root, value) => {
+      const field = [...root.querySelectorAll('label')].find(l => l.textContent === '取引口座の公開アドレス').querySelector('input');
+      field.value = value;
+      field.dispatchEvent(new Event('input', {bubbles:true}));
+    }, value);
+    await address('11111111111111111111111111111111');
+    await panel.click('#bulk-daily-only');
+    await pauseUntil(() => panel.read(root => root.getElementById('bulk-daily-status').textContent.includes('保留')));
+    const fallback = await openDailyEditor(page, panel);
+    await fallback.locator('#baseline').fill('37');
+    await Promise.all([fallback.waitForEvent('close'), fallback.keyboard.press('Enter')]);
+    await pauseUntil(async () => (await displayed())?.includes('37.00'));
+    const pending = await openDailyEditor(page, panel);
+    await address('So11111111111111111111111111111111111111112');
+    assert.equal(await displayed(), undefined);
+    await pending.getByRole('button', { name: '試算に反映' }).click();
+    await pending.getByText(/開き直してください/).waitFor();
+    await pending.close();
     const [plans] = await Promise.all([context.waitForEvent('page'), panel.click('#saved-plans')]);
     await plans.locator('.plan-item').filter({ hasText: /自己申告.*127\.45/ }).waitFor();
     console.log('PASS installed extension editor: no venue keystrokes, validation, save, stale editor rejection and reset');
