@@ -80,7 +80,7 @@ async function panelDriver(page) {
     const point = await pauseUntil(
       () =>
         read((root, label) => {
-          const node = [...root.querySelectorAll('button')].find(
+          const node = [...root.querySelectorAll('button,a[href]')].find(
             (item) =>
               item.textContent.trim() === label ||
               item.getAttribute('aria-label') === label ||

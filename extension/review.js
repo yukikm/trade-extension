@@ -49,7 +49,7 @@ function timestamp(value) {
   return value;
 }
 
-export function parseHistory(input) {
+export function parseHistory(input, { allowSettlements = false } = {}) {
   let file = input;
   if (typeof input === 'string') {
     try {
@@ -90,6 +90,13 @@ export function parseHistory(input) {
         event.quantity = canonical(row.quantity, 'quantity', true);
         event.price = canonical(row.price, 'price', true);
         event.fee = canonical(row.fee, 'fee');
+        if (allowSettlements && row.settlement != null) {
+          const v = row.settlement;
+          if (event.venue !== 'bulk' || v.source !== 'BULK closed positions') throw new Error('決済集計の出典が不正です。');
+          event.settlement = {source:v.source, gross:canonical(v.gross, 'gross'),
+            fees:canonical(v.fees, 'fees'), funding:canonical(v.funding, 'funding')};
+        }
+        if (row.orderId != null) event.orderId = label(row.orderId, 'orderId');
         if (row.planId != null) event.planId = label(row.planId, 'planId');
       } else {
         event.amount = canonical(row.amount, 'amount');
@@ -148,8 +155,17 @@ function result(p) {
   out.entryValue = Number(decimalString(p.entryValue / SCALE));
   out.exitValue = Number(decimalString(p.exitValue / SCALE));
   if (p.closedAt != null) {
-    const gross = ((p.side === 'long' ? 1n : -1n) * (p.exitValue - p.entryValue)) / SCALE;
-    const cost = p.fees + p.funding + p.borrow;
+    let gross = ((p.side === 'long' ? 1n : -1n) * (p.exitValue - p.entryValue)) / SCALE;
+    let cost = p.fees + p.funding + p.borrow;
+    const settled = p.events.at(-1)?.settlement;
+    if (settled) {
+      gross = decimal(settled.gross, 'gross');
+      const fees = decimal(settled.fees, 'fees'), funding = decimal(settled.funding, 'funding');
+      out.fees = Number(settled.fees);
+      out.funding = Number(settled.funding);
+      out.settlementSource = settled.source;
+      cost = fees + funding + p.borrow;
+    }
     out.gross = Number(decimalString(gross));
     out.costExact = decimalString(cost);
     out.cost = Number(out.costExact);
@@ -249,6 +265,13 @@ export function spotContext(candles, symbol = 'SOL') {
       volumeRatio: ratio,
     };
   };
+}
+
+// Compare confirmed five-minute SOL spot features at both decision times.
+export function matchesSpotRegime(reference, entry) {
+  return Number.isFinite(reference?.volumeRatio) && Number.isFinite(entry?.volumeRatio) &&
+    [-1, 0, 1].includes(reference.move) && reference.move === entry.move &&
+    (reference.volumeRatio >= 1) === (entry.volumeRatio >= 1);
 }
 
 export function summarizePositions(positions) {

@@ -16,6 +16,7 @@ test('価格に依存しない再生条件だけを保存版にコピーする',
   const saved = presetDraft({ ...draft, takeProfitPrice: 4, stopLossPrice: 1, account: 'sample' });
   assert.deepEqual(saved, { ...draft, exitMode: 'time' });
   assert.notEqual(saved, draft);
+  assert.deepEqual(presetDraft({...draft, targetPct:4, stopPct:3}), {...draft, exitMode:'time', targetPct:4, stopPct:3});
   assert.deepEqual(presetDraft({ ...draft, exitMode: 'bracket', targetPct: 2, stopPct: 1 }), {
     ...draft,
     exitMode: 'bracket',

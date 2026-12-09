@@ -1,19 +1,39 @@
 import { contextFromUrl, dashboardUrl } from './venue-context.js';
+import { chartBar, pickChartBar } from './live-chart.js';
 import { createLiveService } from './live-worker.js';
 
+import { listPresets, savePreset } from './presets.js';
+import { createGuardService } from './guard-evidence.js';
+import { installBulkGuardIdentity } from './bulk-guard.js';
+import { createGuardSettings } from './guard-settings.js';
+import { installJupiterGuardIdentity } from './jupiter-guard-identity.js';
+
 const live = createLiveService();
+const guard = createGuardService();
+const guardSettings = createGuardSettings();
 chrome.tabs.onRemoved?.addListener((tabId) => {
   void live.closeTab(tabId);
 });
-const requests = new Set(['read-venue', 'open-analysis', 'live-market', 'live-estimate', 'live-save']);
+const requests = new Set(['read-venue', 'open-analysis', 'live-chart', 'live-market', 'live-estimate', 'live-save', 'live-entry-save', 'live-guard', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis']);
 
-function openDashboard(context, section) {
+function openDashboard(context, section, bar) {
   const url = new URL(dashboardUrl(chrome.runtime.getURL('/'), context));
+  if (bar) url.searchParams.set('bar', JSON.stringify(bar));
+  if (section === 'market') url.searchParams.set('view', 'market');
   if (section === 'plans' || section === 'journal') url.hash = section;
   return chrome.tabs.create({ url: url.href });
 }
 
 const openings = new Map();
+const orderViewPrefix = 'perp-atlas/order-view/';
+async function discardExpiredOrderViews(storage) {
+  const allKeys = storage.getKeys ? await storage.getKeys() : Object.keys(await storage.get(null));
+  const keys = allKeys.filter(key => key.startsWith(orderViewPrefix));
+  if (!keys.length) return;
+  const receipts = await storage.get(keys);
+  const expired = keys.filter(key => !receipts[key] || receipts[key].until <= Date.now());
+  if (expired.length) await storage.remove(expired);
+}
 async function showInTab(tab) {
   const target = { frameId: 0 };
   const message = { type: 'show-analysis-panel' };
@@ -58,7 +78,10 @@ async function handle(message, sender) {
   // Confirm live-data and persistence requests against the current tab when
   // Chrome discloses its URL. A tab switched during the request cannot save an
   // estimate from another origin, another market or a previous document.
-  if (message.type.startsWith('live-') && Number.isInteger(sender.tab.id) && chrome.tabs.get) {
+  // A native order can navigate immediately. Its old document still has to
+  // invalidate observations for the account on which the action occurred.
+  if (message.type.startsWith('live-') && message.type !== 'live-guard-invalidate' &&
+      Number.isInteger(sender.tab.id) && chrome.tabs.get) {
     const tab = await chrome.tabs.get(sender.tab.id);
     if (tab.url) {
       const current = new URL(tab.url);
@@ -71,15 +94,96 @@ async function handle(message, sender) {
   if (message.type === 'read-venue') return { available: Boolean(context), context };
   if (!context) throw new Error('この画面は取引所の分析対象外です。');
   if (message.type === 'open-analysis') {
-    await openDashboard(context, message.section);
+    const bar = message.bar && chartBar(context.venue, message.bar);
+    if (message.bar && (!bar || context.symbol !== 'SOL')) throw Error('選択足の市場または時刻を確認できません。');
+    await openDashboard(context, message.section, bar);
     return { opened: true };
   }
   if (context.symbol !== 'SOL' || !Number.isInteger(sender.tab.id))
     throw new Error('SOLの市場を取引所URLから確認できません。');
+  if (message.type === 'live-chart') {
+    const target = sender.documentId ? { tabId: sender.tab.id, documentIds: [sender.documentId] }
+      : { tabId: sender.tab.id, frameIds: [0] };
+    const [{ result } = {}] = await chrome.scripting.executeScript({
+      target, world: 'MAIN', func: pickChartBar, args: [url.pathname],
+    });
+    const bar = chartBar(context.venue, result?.bar);
+    if (!bar) throw Error(result?.error || '選択した足の市場・時間足・四本値を特定できません。');
+    return { bar };
+  }
   const scope =
     sender.tab.id + ':' + JSON.stringify([sender.documentId ?? null, context.venue, url.pathname]);
+  if (message.type === 'live-guard-invalidate') {
+    const { account, pdaIndex, subaccount } = message;
+    guard.invalidate(context.venue, message);
+    const tabs = await chrome.tabs.query({url:url.origin + '/*'});
+    const notice = {type:'guard-invalidated', venue:context.venue, account, pdaIndex, subaccount};
+    await Promise.allSettled(tabs.filter(tab => tab.id !== sender.tab.id).map(tab =>
+      chrome.tabs.sendMessage(tab.id, notice, {frameId:0})));
+    return {ok:true};
+  }
+  if (message.type === 'live-guard-settings') {
+    const {venue} = context;
+    if (message.operation === 'list') return {ok:true, records:await guardSettings.list(venue)};
+    const record = message.operation === 'read'
+      ? await guardSettings.read(venue, message) : await guardSettings.write(venue, message);
+    return {ok:true, record};
+  }
+  if (message.type === 'live-guard') {
+    const initial = await guardSettings.current(context.venue, message);
+    if (!initial.matches) return {ok:false, settingsChanged:true, record:initial.record};
+    const evidence = await guard(context.venue, message);
+    const latest = await guardSettings.current(context.venue, message);
+    if (!latest.matches) return {ok:false, settingsChanged:true, record:latest.record};
+    evidence.ruleRevision = latest.record?.revision ?? null;
+    if (sender.documentId && ['jupiter', 'bulk'].includes(context.venue) && evidence.validUntil > Date.now()) {
+      const channel = crypto.randomUUID();
+      try {
+        const bulk = context.venue === 'bulk';
+        const args = [evidence.account, channel, url.pathname, evidence.validUntil];
+        if (bulk) args.push(evidence.position);
+        const [{ result } = {}] = await chrome.scripting.executeScript({
+          target: { tabId: sender.tab.id, documentIds: [sender.documentId] },
+          world: 'MAIN',
+          func: bulk ? installBulkGuardIdentity : installJupiterGuardIdentity,
+          args,
+        });
+        if (result === true) evidence.identityChannel = channel;
+      } catch { /* A moved or closed document cannot verify the active account. */ }
+    }
+    return evidence;
+  }
+  if (message.type === 'live-rules') return {ok:true, records:await listPresets(context.venue,'live')};
+  if (message.type === 'live-rule-save' || message.type === 'live-analysis') {
+    const draft = await live.pendingDraft(scope, message.id);
+    if (message.type === 'live-rule-save') {
+      if (typeof message.name !== 'string') throw Error('ルール名を指定してください。');
+      const record = await savePreset({venue:context.venue,mode:'live',name:message.name,draft});
+      return {ok:true,id:record.id};
+    }
+    const url = new URL(dashboardUrl(chrome.runtime.getURL('/'),context));
+    if (message.bar) {
+      const bar = chartBar(context.venue, message.bar);
+      if (!bar) throw Error('選択足の市場または時刻を確認できません。');
+      url.searchParams.set('bar', JSON.stringify(bar));
+    }
+    const token = crypto.randomUUID();
+    const key = orderViewPrefix + token;
+    await discardExpiredOrderViews(chrome.storage.session);
+    const fields = ['side','notional','compareNotional','thresholdPct','holdMinutes','feeBps','slippageBps','carryBpsPerHour','targetPct','stopPct','exitMode'];
+    const values = Object.fromEntries(fields.map(key=>[key,draft[key]]));
+    const similar = message.section === 'similar';
+    await chrome.storage.session.set({[key]:{venue:context.venue,values,similar,
+      inputValue:draft.inputValue,inputUnit:draft.inputUnit,preset:draft.preset ?? null,until:draft.quote.validUntil}});
+    url.searchParams.set('order',token);
+    if (similar) url.hash = 'journal';
+    try { await chrome.tabs.create({url:url.href}); }
+    catch (error) { await chrome.storage.session.remove(key); throw error; }
+    return {opened:true};
+  }
   if (message.type === 'live-market') return live.refresh(context.venue, scope);
   if (message.type === 'live-estimate') return live.estimate(context.venue, scope, message.draft);
+  if (message.type === 'live-entry-save') return live.capture(context.venue, scope, message.action);
   if (message.type === 'live-save') return live.save(scope, message.id);
 }
 

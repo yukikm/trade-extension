@@ -18,6 +18,7 @@ test('Pacifica acceptance permits a hold with no fills or ambiguous latest price
   await check([]);
   await check([fill('61'), fill('60'), fill('59', now - 2)]);
   await check([fill('60', now - 60_000)]);
+  await check([], [{ ...candle, v: '0.000' }]);
 });
 
 test('Pacifica acceptance rejects a hold when a unique fresh trade or the last closed candle is available', async () => {

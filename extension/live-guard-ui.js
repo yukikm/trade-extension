@@ -1,0 +1,395 @@
+// Content-script capture for the opt-in browser pause. Every click rechecks the
+// native account and order. Page changes, incomplete evidence and expired
+// observations let the venue handle the operation normally.
+(() => {
+  const { validPublicKey } = globalThis.PerpAtlasOrderDecision;
+  const panelSelector = '[role="tabpanel"][id$="-content-orderEntry"]';
+  const visible = (el) => el?.isConnected && !el.closest('[inert],[hidden],[aria-hidden="true"]') &&
+    el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && el.getClientRects().length > 0;
+  const unique = (nodes) => nodes.length === 1 ? nodes[0] : null;
+  const normal = (s) => s?.trim().replace(/\s+/g, ' ') || '';
+
+  function ticket(venue, input) {
+    if (!(input instanceof HTMLInputElement) || !visible(input) || input.closest('dialog,[role="dialog"]')) return null;
+    if (venue === 'pacifica') return input.closest('#placeorder-section');
+    if (venue === 'phoenix') return input.closest(panelSelector);
+    if (venue === 'gmtrade') return input.closest('.tradeBox-exchangeForm');
+    if (venue === 'bulk') return globalThis.PerpAtlasBulkGuard?.ticket(input) ?? null;
+    if (venue === 'jupiter') {
+      let node = input.parentElement;
+      for (let depth = 0; node && depth < 6; depth++, node = node.parentElement)
+        if (node.querySelector('[role="radiogroup"][aria-label="Trade side"]')) return node;
+    }
+    return null;
+  }
+
+  function pacificaAccount() {
+    // ConnectedWalletMenu's title identifies the selected trading account,
+    // including a subaccount. Ambiguous or truncated labels cannot identify it.
+    const buttons = [...document.querySelectorAll(
+      'button[aria-label="Switch account"][aria-haspopup="menu"][aria-expanded="false"][title]'
+    )].filter((button) => visible(button) && button.parentElement?.classList.contains('desktop:shrink-0') &&
+      !button.closest('dialog,[role="dialog"],[role="menu"],[role="listbox"]'));
+    const key = unique(buttons)?.title;
+    return validPublicKey(key) ? key : null;
+  }
+
+  function accountMatches(config, venue, evidence, data = null) {
+    if (venue === 'bulk') {
+      if (!/^[a-f0-9-]{36}$/.test(evidence?.identityChannel)) return false;
+      const detail = data ? JSON.stringify({ quantity:data.rawValue, side:data.side }) : null;
+      return !window.dispatchEvent(new CustomEvent('perp-atlas-bulk-wallet-' + evidence.identityChannel,
+        { cancelable:true, detail }));
+    }
+    if (venue === 'jupiter') {
+      if (!/^[a-f0-9-]{36}$/.test(evidence?.identityChannel)) return false;
+      return !window.dispatchEvent(new Event('perp-atlas-jupiter-wallet-' + evidence.identityChannel, { cancelable:true }));
+    }
+    if (venue === 'pacifica') return pacificaAccount() === config.account;
+    // Other layouts require positive native account/subaccount evidence.
+    return false;
+  }
+
+  function entryRoute(venue, data, button, scope) {
+    if (!(button instanceof HTMLButtonElement) || !scope.contains(button) || !visible(button) ||
+        button.disabled || button.closest('[aria-disabled="true"],dialog,[role="dialog"]')) return false;
+    if (venue === 'bulk') return data.unit === 'SOL' && data.rawValue &&
+      globalThis.PerpAtlasBulkGuard?.isEntryAction(data.input, button) === true;
+    if (venue === 'jupiter') return globalThis.PerpAtlasJupiter?.isEntryAction(data.input, button) === true;
+    if (venue === 'gmtrade') return globalThis.PerpAtlasGMTrade?.isEntryAction(data.input, button) === true;
+    if (venue === 'pacifica') {
+      if (!data.rawValue || data.unit !== 'SOL') return false;
+      const state = globalThis.PerpAtlasDirection?.pacificaOrder?.(data.input);
+      if (state?.status !== 'bound' || state.side !== data.side) return false;
+      const label = data.side === 'long' ? 'Long / Buy' : 'Short / Sell';
+      return pacificaAction(scope, button) && normal(button.innerText) === label;
+    }
+    return false;
+  }
+
+  function pacificaAction(scope, button) {
+    const ctas = [...scope.querySelectorAll('div.flex > button.flex-1')].filter((el) =>
+      visible(el) && !el.closest('dialog,[role="dialog"],[role="group"],[role="tablist"]') &&
+      !el.matches('[role],[aria-pressed],[aria-haspopup]') &&
+      ['Long / Buy','Short / Sell'].includes(normal(el.innerText))
+    );
+    return unique(ctas) === button;
+  }
+
+  function mayChangeAccount(venue, config, data, button) {
+    const scope = ticket(venue, data?.input);
+    // An unverified action always passes, but it can still change the account
+    // we are in the middle of reading. Discard that scope's evidence even
+    // before the first response provides its short-lived wallet channel.
+    if (!scope) return false;
+    if (venue === 'pacifica') {
+      const selected = pacificaAccount();
+      return (selected === null || selected === config.account) && pacificaAction(scope, button);
+    }
+    if (venue === 'bulk') return globalThis.PerpAtlasBulkGuard?.isEntryAction(data.input, button) === true;
+    return venue === 'jupiter' && globalThis.PerpAtlasJupiter?.isTicketAction(data.input, button) === true;
+  }
+
+  function decision(venue, config, evidence, data, button, now) {
+    if (!config || !evidence?.ok || evidence.account !== config.account || evidence.ruleRevision !== config.ruleRevision ||
+        data?.status !== 'bound' ||
+        !Number.isFinite(data.value) || data.value <= 0 ||
+        !Number.isSafeInteger(evidence.observedAt) || evidence.observedAt > now ||
+        !Number.isSafeInteger(evidence.validUntil) || evidence.validUntil <= now ||
+        !Array.isArray(evidence.rules)) return null;
+    // BULK has two simultaneously visible buttons. The clicked CTA chooses
+    // the trading side independently of the preview dropdown.
+    if (venue === 'bulk') data = { ...data, side:globalThis.PerpAtlasBulkGuard?.side(data.input, button) };
+    if (!['long','short'].includes(data.side)) return null;
+    const scope = ticket(venue, data.input);
+    if (!scope || !entryRoute(venue, data, button, scope) || !accountMatches(config, venue, evidence, data)) return null;
+    if (venue === 'phoenix' && (evidence.pdaIndex !== config.pdaIndex || evidence.subaccount !== config.subaccount))
+      return null;
+    const hedge = venue === 'jupiter' || venue === 'gmtrade';
+    if (evidence.mode !== (hedge ? 'hedge' : 'net')) return null;
+    if (hedge) {
+      // The certified CTA opens or adds to a hedge leg even when the adapter
+      // does not know whether the starting size is zero.
+      const activeRules = evidence.rules.filter((rule) => rule?.status === 'active' &&
+        Number.isSafeInteger(rule.until) && rule.until > now);
+      const uncertain = evidence.rules.some((rule) => rule?.status !== 'inactive');
+      return { decision:activeRules.length ? 'pause' : uncertain ? 'unknown' : 'pass',
+        purpose:'open-or-increase', activeRules, side:data.side };
+    }
+    return { ...globalThis.PerpAtlasOrderDecision.evaluateOrder({
+      routeVerified: true, positionFresh: true, operation: 'order', mode: 'net',
+      quantity: data.rawValue, position: evidence.position, side: data.side === 'long' ? 'buy' : 'sell',
+      now, rules: evidence.rules,
+    }), side:data.side };
+  }
+
+  function mount({ container, venue, active, getOrder, onEntry }) {
+    const make = (tag, text) => {
+      const el = document.createElement(tag);
+      if (text) el.textContent = text;
+      return el;
+    };
+    const details = make('details'), header = make('summary','休止ルール'), fields = make('div');
+    fields.className = 'fields';
+    function field(label, type, initial) {
+      const wrapper = make('label', label), input = make('input');
+      input.type = type;
+      input.value = initial;
+      input.autocomplete = 'off';
+      if (type === 'number') { input.min = '0'; input.step = 'any'; }
+      wrapper.append(input);
+      fields.append(wrapper);
+      return input;
+    }
+    const account = field('取引口座の公開アドレス','text','');
+    account.maxLength = 44;
+    const daily = field('日次損失上限（USD）','number','');
+    const loss = field('待機を始める決済損失（USD）','number','');
+    const minutes = field('待機時間（分）','number','30');
+    const zone = field('日付を区切るタイムゾーン','text',Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+    const pda = venue === 'phoenix' ? field('Trader PDA index','number','0') : null;
+    const sub = venue === 'phoenix' ? field('Subaccount index','number','0') : null;
+    const scenery = field('休止中に風景を表示','checkbox','');
+    const apply = make('button','このタブで有効にする'), disable = make('button','解除');
+    apply.type = disable.type = 'button';
+    disable.hidden = true;
+    const consentText = '有効にすると取引所の公開APIにアドレスを送信します。新規建玉を含む注文ボタンを認識すると、口座・操作時刻・数量と、その時点で照合できた試算をこの端末に保存します。';
+    const status = make('p',consentText);
+    status.className = 'note';
+    const planStatus = make('p');
+    planStatus.className = 'note';
+    planStatus.setAttribute('role','status');
+    const scene = make('canvas');
+    scene.width = 270;
+    scene.height = 64;
+    const landscape = scene.getContext('2d');
+    const sky = landscape.createLinearGradient(0, 0, 0, 64);
+    sky.addColorStop(0, '#8faeb5'); sky.addColorStop(1, '#f0dbb5');
+    landscape.fillStyle = sky; landscape.fillRect(0, 0, 270, 64);
+    landscape.fillStyle = '#efe2b8'; landscape.beginPath();
+    landscape.arc(210, 15, 8, 0, 2 * Math.PI); landscape.fill();
+    for (const [base, shade, amplitude, phase] of [[33,'#8ca4a1',7,0],[43,'#5e8381',8,1],[55,'#3e6561',6,2]]) {
+      landscape.beginPath(); landscape.moveTo(0, 64);
+      for (let x = 0; x <= 270; x++) landscape.lineTo(x, base + amplitude * Math.sin(x / 28 + phase) + 2 * Math.cos(x / 9));
+      landscape.lineTo(270,64); landscape.closePath(); landscape.fillStyle = shade; landscape.fill();
+    }
+    scene.setAttribute('aria-label','夕陽と山並みの風景');
+    scene.hidden = true;
+    details.append(header,fields,apply,disable,status,scene,planStatus);
+    container.append(details);
+    let config = null, evidence = null, timer, busy = false, version = 0, lastReason = '', nextRead = 0;
+    const signal = new AbortController();
+    function clear() {
+      version++;
+      config = evidence = null;
+      planStatus.textContent = '';
+      busy = false;
+      clearInterval(timer);
+      disable.hidden = true;
+      apply.hidden = false;
+      scene.hidden = true;
+      header.textContent = '休止ルール';
+      status.textContent = consentText;
+      lastReason = '';
+    }
+    function paint() {
+      if (!config || !active()) return;
+      const now = Date.now();
+      if (!config.dailyLimit && !config.lossThreshold) {
+        scene.hidden = true;
+        header.textContent = '休止ルール · 条件なし';
+        status.textContent = '保存した条件は両方とも無効です。注文操作は通過します。';
+        return;
+      }
+      if (!evidence || now >= evidence.validUntil) {
+        scene.hidden = true;
+        header.textContent = '休止ルール · 根拠を確認中';
+        status.textContent = lastReason || '取引所の最新状態を確認中です。注文操作は通過します。';
+        return;
+      }
+      const data = getOrder(), scope = data?.input && ticket(venue, data.input);
+      const matched = scope && accountMatches(config, venue, evidence);
+      const rules = evidence.rules.map((rule) => {
+        if (rule.status === 'active' && rule.until > now) {
+          const until = new Intl.DateTimeFormat('ja-JP', {timeZone:config.timeZone, month:'numeric',
+            day:'numeric', hour:'2-digit', minute:'2-digit', second:'2-digit'}).format(rule.until);
+          return rule.label + '：' + until + ' ' + config.timeZone + ' まで（残り' + Math.ceil((rule.until - now) / 60000) + '分）';
+        }
+        return rule.label + (rule.status === 'unknown' ? '：判定保留' : '：待機なし');
+      });
+      const waiting = evidence.rules.some((rule) => rule.status === 'active' && rule.until > now);
+      scene.hidden = !scenery.checked || !waiting;
+      header.textContent = '休止ルール' + (waiting ? ' · 待機条件に到達' : ' · 有効') + (config.ruleVersion ? ' · v' + config.ruleVersion : '');
+      let scopeNote = '';
+      if (!matched) scopeNote = '取引口座を照合できません。注文操作は通過します。';
+      else if (data?.status !== 'bound' || data.value == null ||
+               (evidence.mode === 'net' && (evidence.position == null || data.unit !== 'SOL')))
+        scopeNote = '建玉またはSOLの注文数量を照合できません。注文操作は通過します。';
+      const selected = config.account.slice(0, 5) + '…' + config.account.slice(-5) +
+        (venue === 'phoenix' ? ' / PDA ' + config.pdaIndex + ' / sub ' + config.subaccount : '');
+      status.textContent = [lastReason, selected, ...rules, evidence.coverage, scopeNote].filter(Boolean).join(' ｜ ');
+    }
+    async function refresh() {
+      if (!config || !(config.dailyLimit || config.lossThreshold) || busy || !active() || Date.now() < nextRead) return;
+      const seq = version;
+      busy = true;
+      nextRead = Date.now() + 4000;
+      try {
+        const result = await chrome.runtime.sendMessage({ type:'live-guard', path:location.pathname, ...config });
+        if (seq !== version) return;
+        if (settings && result?.settingsChanged) { settings.follow(result.record); return; }
+        if (!result?.ok || result.account !== config.account || !Array.isArray(result.rules) ||
+            (settings && result.ruleRevision !== config.ruleRevision))
+          throw Error(result?.error || '休止ルールの根拠を取得できません。');
+        evidence = result;
+        lastReason = '';
+      } catch (error) {
+        if (seq !== version) return;
+        evidence = null;
+        lastReason = error.message + ' 注文操作は通過します。';
+        nextRead = Date.now() + 30000;
+      } finally {
+        if (seq === version) { busy = false; paint(); }
+      }
+    }
+    function getScope() {
+      if (!validPublicKey(account.value.trim()) ||
+          [pda,sub].some(input => input && (!Number.isInteger(input.valueAsNumber) || input.valueAsNumber < 0 || input.valueAsNumber > 255)))
+        throw Error('公開アドレスと0〜255のサブ口座番号を確認してください。');
+      return {account:account.value.trim(), pdaIndex:pda?.valueAsNumber ?? 0, subaccount:sub?.valueAsNumber ?? 0};
+    }
+    function readForm(allowDisabled) {
+      const selected = getScope();
+      if (!allowDisabled && !(daily.value || loss.value)) throw Error('使用する損失条件を入力してください。');
+      if ([daily, loss].some(input => input.validity.badInput || (input.value && (!/^\d{1,32}(?:\.\d{1,18})?$/.test(input.value) || Number(input.value) <= 0))) ||
+          (loss.value && (!Number.isInteger(minutes.valueAsNumber) || minutes.valueAsNumber < 1 || minutes.valueAsNumber > 1440)))
+        throw Error('正の損失額と1〜1440分の待機時間を指定してください。');
+      try { new Intl.DateTimeFormat('ja-JP', {timeZone:zone.value.trim()}); }
+      catch { throw Error('日付を区切るタイムゾーンを確認してください。'); }
+      return {...selected, dailyLimit:daily.value, lossThreshold:loss.value,
+        cooldownMs:loss.value ? Number(minutes.value) * 60000 : 0, timeZone:zone.value.trim()};
+    }
+    let editVersion = 0;
+    function setForm(c) {
+      editVersion++;
+      account.value = c.account;
+      if (pda) pda.value = c.pdaIndex;
+      if (sub) sub.value = c.subaccount;
+      daily.value = c.dailyLimit;
+      loss.value = c.lossThreshold;
+      minutes.value = c.cooldownMs ? c.cooldownMs / 60000 : 30;
+      zone.value = c.timeZone;
+    }
+    function activate(c) {
+      clear();
+      config = c;
+      nextRead = 0;
+      apply.hidden = true;
+      disable.hidden = false;
+      timer = setInterval(() => { paint(); void refresh(); }, 1000);
+      paint();
+      void refresh();
+    }
+    const settings = globalThis.PerpAtlasGuardSettings?.mount({venue, fields, active, signal:signal.signal,
+      getScope, readForm, setForm, getActive:() => config, sync:activate, clear});
+    apply.addEventListener('click', async event => {
+      if (!event.isTrusted || !active()) return;
+      const seq = ++editVersion;
+      try {
+        const draft = readForm(false);
+        const ready = settings ? await settings.prepare(draft) : draft;
+        if (seq === editVersion && !signal.signal.aborted && active()) activate(ready);
+      } catch (error) { if (seq === editVersion) status.textContent = error.message; }
+    }, {signal:signal.signal});
+    disable.addEventListener('click', event => {
+      if (!event.isTrusted) return;
+      editVersion++;
+      clear();
+      status.textContent = 'このタブの休止ルールを解除しました。';
+    }, {signal:signal.signal});
+    fields.addEventListener('input',event => {
+      if (event.target === scenery) return paint();
+      editVersion++;
+      if (!config) return;
+      if ([account,pda,sub].includes(event.target)) {
+        clear();
+        status.textContent = '別の口座を照会するには、このタブで有効にしてください。';
+      } else {
+        apply.hidden = false;
+        status.textContent = '現在の条件で照会中です。変更するには保存または有効化してください。';
+      }
+    }, {signal:signal.signal});
+    function discardObservation() {
+      version++;
+      evidence = null;
+      busy = false;
+      nextRead = Date.now() + 4000;
+      lastReason = '注文操作後の口座状態を再確認しています。注文操作は通過します。';
+    }
+    function notice(message) {
+      if (message?.type === 'guard-invalidated' && message.venue === venue && config &&
+          ['account','pdaIndex','subaccount'].every(k => config[k] === message[k])) {
+        discardObservation();
+        paint();
+      }
+    }
+    const messages = chrome.runtime.onMessage;
+    messages?.addListener(notice);
+    signal.signal.addEventListener('abort', () => messages?.removeListener?.(notice), {once:true});
+    function invalidateAfterAction() {
+      discardObservation();
+      const seq = version;
+      nextRead = Infinity;
+      // A pending observation from before this action must never become usable
+      // again. Refresh after the worker drops the account's shared history.
+      void chrome.runtime.sendMessage({type:'live-guard-invalidate', path:location.pathname,
+        account:config.account, pdaIndex:config.pdaIndex, subaccount:config.subaccount})
+        .then(reply => { if (seq === version) nextRead = Date.now() + (reply?.ok ? 4000 : 30000); })
+        .catch(() => { if (seq === version) nextRead = Date.now() + 30000; });
+      paint();
+    }
+    function capture(event) {
+      if (!(config?.dailyLimit || config?.lossThreshold) || !event.cancelable || !active() ||
+          location.pathname !== configPath) return;
+      const button = event.type === 'submit' ? event.submitter : event.composedPath()[0]?.closest?.('button');
+      if (!button) return;
+      const data = getOrder();
+      const clickedAt = Date.now();
+      const result = decision(venue, config, evidence, data, button, clickedAt);
+      if (result?.decision !== 'pause') {
+        if (event.isTrusted && (result || mayChangeAccount(venue, config, data, button)))
+          invalidateAfterAction();
+        // A native button activation can still be cancelled by the venue or
+        // wallet. Preserve the action separately from its optional estimate.
+        if (result && onEntry && event.type === 'click' && event.isTrusted &&
+            ['open', 'increase', 'reverse', 'open-or-increase'].includes(result.purpose)) {
+          const seq = version;
+          let pending;
+          try {
+            pending = onEntry({...config, eventId:crypto.randomUUID(), clickedAt, side:result.side, unit:data.unit,
+              value:data.value, rawQuantity:data.rawValue, purpose:result.purpose});
+          } catch {
+            planStatus.textContent = '注文ボタン操作を保存できませんでした。';
+            return;
+          }
+          void Promise.resolve(pending).then((saved) => {
+            if (seq === version) planStatus.textContent = saved
+              ? (saved.estimated === false ? '注文ボタン操作を試算なしで保存しました。実約定は未照合です。'
+                : '注文ボタン操作時の試算を保存しました。実約定は未照合です。')
+              : '注文ボタン操作を保存できませんでした。';
+          }).catch(() => { if (seq === version) planStatus.textContent = '注文ボタン操作を保存できませんでした。'; });
+        }
+        return;
+      }
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      lastReason = 'この注文には新規建玉が含まれるため、このタブで確定を一時停止しました。';
+      details.open = true;
+      paint();
+    }
+    const configPath = location.pathname;
+    for (const type of ['click','submit']) window.addEventListener(type,capture,{ capture:true, signal:signal.signal });
+    return { destroy() { clear(); signal.abort(); details.remove(); } };
+  }
+  globalThis.PerpAtlasGuard = Object.freeze({ mount });
+})();

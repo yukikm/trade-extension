@@ -1,0 +1,119 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createGuardService } from '../extension/guard-evidence.js';
+
+const account = '11111111111111111111111111111111';
+const at = Date.UTC(2026, 11, 8, 13, 10);
+const config = { account, timeZone: 'UTC', lossThreshold: '1', cooldownMs: 60000 };
+const readHistory = async () => ({ closes: [{ time: at - 2000, pnl: '-1' }], closesComplete: true });
+test('guard caches one scope but samples current position on every read, expires during a delayed response', async () => {
+  let now = at;
+  const histories = [],
+    positions = [];
+  const lookup = createGuardService({
+    clock: () => now,
+    readHistory: async (...args) => {
+      histories.push(args.slice(0, 4));
+      return readHistory();
+    },
+    readPosition: async (...args) => {
+      positions.push(args.slice(3));
+      now += 3000;
+      return '1';
+    },
+  });
+  const a = await lookup('phoenix', config);
+  assert.equal(a.rules[0].status, 'active');
+  assert.equal(a.validUntil, at + 5000);
+  const b = await lookup('phoenix', config);
+  assert.equal(b.validUntil, at + 8000);
+  await lookup('phoenix', { ...config, subaccount: 3 });
+  assert.equal(histories.length, 2);
+  assert.deepEqual(positions, [
+    [0, 0],
+    [0, 0],
+    [0, 3],
+  ]);
+  now += 31000;
+  await lookup('phoenix', config);
+  assert.equal(histories.length, 3);
+  await assert.rejects(lookup('phoenix', { ...config, cooldownMs: 1 }));
+});
+test('Phoenix current size needs own PDA, active subaccount, exact SOL lots and no pending changes', async () => {
+  const base = {
+    symbol: 'SOL',
+    basePositionLots: '-143',
+    basePositionUnits: '-1.43',
+    takeProfitTriggers: [],
+    stopLossTriggers: [],
+    conditionalTakeProfitTriggers: [],
+    conditionalStopLossTriggers: [],
+  };
+  const sub = { subaccountIndex: 3, positions: [base], orders: [], splines: [], triggers: [] };
+  const state = {
+    authority: account,
+    traderPdaIndex: 7,
+    slot: 123,
+    slotIndex: 0,
+    snapshot: { version: 1, capabilities: { state: 'active' }, subaccounts: [sub] },
+  };
+  const lookup = createGuardService({
+    clock: () => at,
+    readHistory,
+    fetcher: async (url) =>
+      Response.json(
+        String(url).includes('exchange/markets')
+          ? [{ symbol: 'SOL', marketStatus: 'active', baseLotsDecimals: 2 }]
+          : state
+      ),
+  });
+  const query = { ...config, pdaIndex: 7, subaccount: 3 };
+  assert.equal((await lookup('phoenix', query)).position, '-1.43');
+  assert.equal((await lookup('phoenix', { ...query, subaccount: 0 })).position, null);
+  base.basePositionUnits = '0';
+  assert.equal((await lookup('phoenix', query)).position, null);
+  sub.positions = [];
+  assert.equal((await lookup('phoenix', query)).position, '0');
+  sub.orders = [{}];
+  assert.equal((await lookup('phoenix', query)).position, null);
+});
+test('an order invalidates in-flight observations and cached history only for its account scope', async () => {
+  let histories = 0, release;
+  const lookup = createGuardService({
+    clock: () => at,
+    readHistory: async () => { histories++; return readHistory(); },
+    readPosition: async (_venue, _account, _fetch, _pda, sub) => {
+      if (sub === 3 && !release) await new Promise(resolve => { release = resolve; });
+      return '0';
+    },
+  });
+  const selected = {...config, subaccount:3};
+  const before = lookup('phoenix', selected);
+  await lookup('phoenix', config);
+  lookup.invalidate('phoenix', selected);
+  release();
+  assert.equal((await before).validUntil, 0);
+  await lookup('phoenix', config);
+  const refreshed = await lookup('phoenix', selected);
+  assert.equal(histories, 3);
+  assert.ok(refreshed.validUntil > at);
+});
+test('Pacifica accepts the public positions envelope and rejects an in-flight position change', async () => {
+  let second = false;
+  let unstable = false;
+  const lookup = createGuardService({
+    clock: () => at,
+    readHistory,
+    fetcher: async (url) => {
+      let data = [];
+      if (new URL(url).pathname.endsWith('/positions')) {
+        data = [{ symbol: 'SOL', side: 'ask', amount: unstable && second ? '2' : '1', updated_at: at }];
+        second = !second;
+      }
+      return Response.json({ success: true, data, error: null, code: null });
+    },
+  });
+  assert.equal((await lookup('pacifica', config)).position, '-1');
+  unstable = true;
+  assert.equal((await lookup('pacifica', config)).position, null);
+});

@@ -1,0 +1,95 @@
+import { loadSpotWindow } from './market.js';
+import { spotReferenceAsset } from './review-markets.js';
+
+const BAR = 300000;
+const WINDOW = 864 * BAR;
+
+// All users with trades within the same UTC window request the same public data.
+// Neither the entry timestamp, the venue nor any account identifier is sent.
+export function reviewSpotWindows(
+  positions,
+  context,
+  now = Date.now(),
+  asset = 'SOL',
+  detailId = null,
+  checked
+) {
+  const windows = new Map();
+  for (const p of positions) {
+    if (spotReferenceAsset(p) !== asset) continue;
+    const times = new Set([p.openedAt]);
+    if (detailId && p.id === detailId) for (const event of p.events ?? []) times.add(event.time);
+    for (const time of times) {
+      if (
+        !Number.isSafeInteger(time) ||
+        time > now ||
+        context(time === p.openedAt ? p : { ...p, openedAt: time })?.volumeRatio != null
+      )
+        continue;
+      const end = Math.floor(time / BAR) * BAR;
+      if (checked?.has(end - BAR)) continue;
+      const bucketEnd = (Math.floor((end - 1) / WINDOW) + 1) * WINDOW;
+      const until = Math.min(bucketEnd, Math.floor(now / BAR) * BAR);
+      if (!windows.has(until)) windows.set(until, new Set());
+      windows.get(until).add(end - BAR);
+    }
+  }
+  return [...windows].sort(([a], [b]) => b - a);
+}
+
+// Keep completed windows when a later request fails. A subsequent run requests
+// only the windows still missing context (including a missing volume baseline).
+function waitForRead(ms, signal) {
+  if (ms <= 0 || signal?.aborted) return;
+  return new Promise(resolve => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    signal?.addEventListener('abort', finish, {once:true});
+  });
+}
+
+export async function backfillReviewSpot(windows, { signal, onWindow, onRateLimit, load = loadSpotWindow, spacingMs = 2200 }) {
+  let completed = 0,
+    failed = 0,
+    lastError = '';
+  let nextRequest = 0;
+  for (const [until, times, asset = 'SOL'] of windows) {
+    if (signal?.aborted) break;
+    try {
+      await waitForRead(nextRequest - Date.now(),signal);
+      if (signal?.aborted) break;
+      nextRequest = Date.now() + spacingMs;
+      let bars;
+      try {
+        bars = await load(until, { signal, asset });
+      } catch (error) {
+        const wait = error.retryAfterMs ?? 35000;
+        if (error.status !== 429 || !completed || !onRateLimit || wait > 120000) throw error;
+        onRateLimit(wait, completed);
+        await waitForRead(wait,signal);
+        if (signal?.aborted) break;
+        nextRequest = Date.now() + spacingMs;
+        bars = await load(until, { signal, asset });
+      }
+      if (signal?.aborted) break;
+      const wanted = new Set();
+      for (const time of times) for (let offset = 0; offset <= 12; offset++) wanted.add(time - offset * BAR);
+      onWindow(
+        bars.filter((b) => wanted.has(b.time)),
+        asset,
+        times
+      );
+      completed++;
+    } catch (error) {
+      if (signal?.aborted) break;
+      failed++;
+      lastError = error.message;
+      if ([401, 403, 429].includes(error.status)) break;
+    }
+  }
+  return { completed, failed, remaining: windows.length - completed - failed, lastError };
+}

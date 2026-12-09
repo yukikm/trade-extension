@@ -25,13 +25,18 @@ export function presetDraft(input) {
   if (
     !['long', 'short'].includes(input.side) ||
     ![5, 15, 30, 60].includes(input.holdMinutes) ||
-    !bounded('notional', 0.01, 1e9) ||
-    !bounded('compareNotional', 0.01, 1e9) ||
+    !bounded('notional', 0.00000001, 1e9) ||
+    !bounded('compareNotional', 0.00000001, 1e9) ||
     !['thresholdPct', 'feeBps', 'slippageBps', 'carryBpsPerHour'].every((key) => bounded(key, 0, 100))
   ) {
     throw new Error('注文元本・保有時間・変動幅・費用に有効な値を入力してください。');
   }
-  return { ...Object.fromEntries(fields.map((key) => [key, input[key]])), ...historicalExitRule(input) };
+  const rule = historicalExitRule(input);
+  if (rule.exitMode === 'time' && (input.targetPct != null || input.stopPct != null)) {
+    const { targetPct, stopPct } = historicalExitRule({ ...input, exitMode: 'bracket' });
+    Object.assign(rule, { targetPct, stopPct });
+  }
+  return { ...Object.fromEntries(fields.map((key) => [key, input[key]])), ...rule };
 }
 
 function database() {
@@ -101,9 +106,42 @@ export async function listPresets(venue, mode) {
   });
 }
 
+export async function readLivePreset(venue, id) {
+  let key;
+  try { key = JSON.parse(id); } catch { return null; }
+  if (!Array.isArray(key) || key.length !== 4 || key[0] !== venue || key[1] !== 'live' ||
+      typeof key[2] !== 'string' || !key[2].length || key[2].length > 48 ||
+      !Number.isSafeInteger(key[3]) || key[3] < 1 || JSON.stringify(key) !== id) return null;
+  const db = await database();
+  return new Promise((resolve, reject) => {
+    const req = db.transaction('rules').objectStore('rules').get(key);
+    req.onsuccess = () => resolve(req.result ?? null);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export function matchesLiveConditions(conditions, input) {
+  const ratio = input.compareRatio ?? input.compareNotional / input.notional;
+  // Reconstructing a ratio from two USD amounts may differ by a few ULPs
+  // from the same percentage typed into the panel.
+  if (!Number.isFinite(ratio) || Math.abs(conditions.compareRatio - ratio) >
+      4 * Number.EPSILON * Math.max(Math.abs(conditions.compareRatio), Math.abs(ratio))) return false;
+  return Object.entries(conditions).every(([key,value]) => key === 'compareRatio' || input[key] === value);
+}
+
+export function livePresetProvenance(record, venue, id, input) {
+  if (!record || record.venue !== venue || record.mode !== 'live' || record.id !== id ||
+      record.id !== JSON.stringify([venue, 'live', record.name, record.version])) return null;
+  const rule = presetDraft(record.draft);
+  const conditions = {compareRatio:rule.compareNotional / rule.notional};
+  for (const field of ['thresholdPct','holdMinutes','feeBps','slippageBps','carryBpsPerHour','exitMode','targetPct','stopPct'])
+    if (rule[field] !== undefined) conditions[field] = rule[field];
+  return matchesLiveConditions(conditions,input) ? {id, name:record.name, version:record.version, conditions} : null;
+}
+
 export function activePreset(container) {
   const view = views.get(container);
-  if (!view?.selected) return null;
+  if (!view?.selected) return view?.getOrderPreset?.() ?? null;
   const { name, version, id, draft } = view.selected;
   try {
     const current = presetDraft(view.getDraft());
@@ -116,8 +154,8 @@ export function activePreset(container) {
   }
 }
 
-export function renderPresets(container, { getDraft, applyDraft, venue, mode }) {
-  const view = { getDraft, selected: null };
+export function renderPresets(container, { getDraft, applyDraft, venue, mode, getOrderPreset, onSelect }) {
+  const view = { getDraft, getOrderPreset, selected: null };
   views.set(container, view);
   const details = document.createElement('details');
   const summary = document.createElement('summary');
@@ -155,6 +193,7 @@ export function renderPresets(container, { getDraft, applyDraft, venue, mode }) 
     save.disabled = true;
     try {
       const rule = await savePreset({ venue, mode, name: name.value, draft: getDraft() });
+      onSelect?.();
       view.selected = rule;
       await refresh(rule.id);
       update(rule.name + ' v' + rule.version + ' を保存しました。');
@@ -175,6 +214,7 @@ export function renderPresets(container, { getDraft, applyDraft, venue, mode }) 
     if (!rule) return;
     try {
       applyDraft(presetDraft(rule.draft));
+      onSelect?.();
       view.selected = rule;
       name.value = rule.name;
       update(rule.name + ' v' + rule.version + ' を適用しました。');
@@ -184,6 +224,8 @@ export function renderPresets(container, { getDraft, applyDraft, venue, mode }) 
   };
   details.append(summary, label, save, versions, apply, status);
   container.replaceChildren(details);
-  refresh().catch((error) => update(error.message));
+  const inherited = getOrderPreset?.();
+  if (inherited) update('注文パネルで適用した ' + inherited.name + ' v' + inherited.version + ' の条件を引き継ぎました。');
+  refresh(inherited?.id).catch((error) => update(error.message));
   return () => activePreset(container);
 }

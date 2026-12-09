@@ -34,6 +34,17 @@ function series(outcomes) {
   };
 }
 
+test('oracle replay permits missing volume only with explicit reference-price provenance', () => {
+  const options = series([5, -3]);
+  options.perp = options.perp.map(row => ({...row, volume:null}));
+  assert.equal(replay(options).evaluated, 0);
+  const result = replay({...options, priceBasis:'oracle'});
+  assert.equal(result.evaluated, 2);
+  assert.equal(result.current.mean, 1);
+  options.perp.find(row => row.time === 25 * MINUTE).volume = 0;
+  assert.equal(replay({...options, priceBasis:'oracle'}).evaluated, 1);
+});
+
 test('共通局面の平均・下位10%と後期間を再現する', () => {
   const repeated = (n, pnl) => Array(n).fill(pnl);
   const options = series([

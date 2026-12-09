@@ -17,12 +17,13 @@ const names = {
 
 // Build a fresh payload exclusively from the public market context. In
 // particular the user's journal, sizing and price levels are never serialized.
-export function commentaryInput(selectedTime, context, sim) {
-  const asOf = selectedTime + INTERVAL;
+export function commentaryInput(selectedTime, context, sim, interval = INTERVAL) {
+  const asOf = selectedTime + interval;
   if (
     !Number.isSafeInteger(selectedTime) ||
     selectedTime < 0 ||
-    selectedTime % INTERVAL !== 0 ||
+    !Number.isSafeInteger(interval) || interval <= 0 || interval > 86_400_000 ||
+    (interval !== 60_000 && interval % INTERVAL !== 0) || selectedTime % interval !== 0 ||
     asOf > Date.now() ||
     context?.time !== selectedTime
   )
@@ -178,7 +179,7 @@ function materialLines(doc, response, from, cutoff) {
 
 export function renderMarketDetails(
   container,
-  { data, selectedTime, context, provider, sim, fetcher = globalThis.fetch }
+  { data, selectedTime, context, nativeContext, provider, sim, fetcher = globalThis.fetch }
 ) {
   active.get(container)?.abort();
   container.replaceChildren();
@@ -195,7 +196,9 @@ export function renderMarketDetails(
   const controller = new AbortController();
   active.set(container, controller);
   const doc = container.ownerDocument;
-  const cutoff = selectedTime + INTERVAL;
+  const cutoff = nativeContext?.end ?? selectedTime + INTERVAL;
+  const intervalStart = nativeContext?.start ?? selectedTime;
+  const minutes = (cutoff - intervalStart) / 60_000;
   const base = 'markets/' + MARKET + '/';
   const create = (tag, text) => element(doc, tag, text);
   const section = create('details');
@@ -225,17 +228,24 @@ export function renderMarketDetails(
   action('現在の現物市場を照会', async () =>
     snapshotLines(doc, await localRequest(fetcher, base + 'snapshot?quote=USD', {}, controller.signal))
   );
-  action('選択した5分間の公開記事を照会', async () => {
-    const query = new URLSearchParams({ from: selectedTime, to: cutoff + 1, knownThrough: cutoff });
+  action('選択した' + minutes + '分間の公開記事を照会', async () => {
+    const query = new URLSearchParams({ from: intervalStart, to: cutoff + 1, knownThrough: cutoff });
     return materialLines(
       doc,
       await localRequest(fetcher, base + 'materials?' + query, {}, controller.signal),
-      selectedTime,
+      intervalStart,
       cutoff
     );
   });
 
-  const input = commentaryInput(selectedTime, context, sim);
+  const change = (bar) => bar && (bar.close / bar.open - 1) * 100;
+  const metrics = nativeContext ? {
+    time: intervalStart,
+    spotChangePct: change(nativeContext.spot),
+    perpChangePct: change(nativeContext.perp),
+    volumeRatio: nativeContext.volumeRatio,
+  } : context;
+  const input = commentaryInput(intervalStart, metrics, sim, cutoff - intervalStart);
   if (!input) return;
   const label = create('label');
   const check = create('input');
@@ -247,7 +257,7 @@ export function renderMarketDetails(
   send.type = 'button';
   const result = create('div');
   result.setAttribute('aria-live', 'polite');
-  preview.append(create('p', 'ローカルサーバーから OpenAI に送る値　' + MARKET + ' · ' + utc(cutoff)));
+  preview.append(create('p', '選択した' + minutes + '分足の短評。ローカルサーバーから OpenAI に送る値　' + MARKET + ' · ' + utc(cutoff)));
   for (const [key, value] of Object.entries(input.metrics))
     preview.append(create('small', names[key] + '　' + value));
   preview.append(send, result);

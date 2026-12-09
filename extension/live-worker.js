@@ -1,14 +1,19 @@
 // This service is used only by the extension worker. A venue is recovered from
 // the sending tab; the page never supplies a fetch URL, a stored plan, or a price feed.
-import { loadMarket } from './market.js';
+import { readLivePreset, livePresetProvenance } from './presets.js';
+import { nativeEntryPlan } from './native-plan.js';
+import { loadMarket, PHOENIX_USD_ASSUMPTION } from './market.js';
 import { replay, scenario } from './analysis.js';
-import { addPlan } from './storage.js';
+import { gmtradeTicker } from './gmtrade-live-market.js';
+import { addPlan, getPlan } from './storage.js';
 
 const BAR = 300_000;
 const MINUTE = 60_000;
 const TICKER = {
-  bulk: 'https://mainnet-api1.bulk.trade/api/v1/ticker/SOL-USD',
-  pacifica: 'https://api.pacifica.fi/api/v1/trades?symbol=SOL',
+  gmtrade: gmtradeTicker,
+  bulk: { url: 'https://mainnet-api1.bulk.trade/api/v1/ticker/SOL-USD', read: bulkLastTrade },
+  pacifica: { url: 'https://api.pacifica.fi/api/v1/trades?symbol=SOL', read: pacificaLastTrade },
+  phoenix: { url: 'https://perp-api.phoenix.trade/v1/trades/SOL/fills?limit=20', read: phoenixLastTrade },
 };
 const finite = (value) => typeof value === 'number' && Number.isFinite(value);
 
@@ -25,6 +30,18 @@ function bulkLastTrade(row) {
   return { price, observedAt, source: 'BULK 公開ticker・最終約定値' };
 }
 
+// When the newest fills share an exchange timestamp, their order within that
+// timestamp is unspecified. They only identify a last price if they agree.
+function uniqueFillPrice(fills, venue) {
+  const prices = new Set(fills.map((row) =>
+    typeof row.price === 'string' && /^\d+(?:\.\d+)?$/.test(row.price) ? Number(row.price) : NaN
+  ));
+  const [price] = prices;
+  if (prices.size !== 1 || !finite(price) || price <= 0)
+    throw new Error(venue + 'の最終約定価格を特定できません。');
+  return price;
+}
+
 function pacificaLastTrade(payload) {
   if (payload?.success !== true || !Array.isArray(payload.data))
     throw new Error('Pacificaの約定履歴を読み取れません。');
@@ -37,19 +54,45 @@ function pacificaLastTrade(payload) {
     !Number.isSafeInteger(row.created_at) || (row.symbol != null && row.symbol !== 'SOL')
   )) throw new Error('Pacificaの市場・約定時刻を照合できません。');
   const observedAt = fills.reduce((latest, row) => Math.max(latest, row.created_at), 0);
-  const prices = new Set(fills.filter((row) => row.created_at === observedAt).map((row) =>
-    typeof row.price === 'string' && /^\d+(?:\.\d+)?$/.test(row.price) ? Number(row.price) : NaN
-  ));
-  // Maker and taker can report the same fill. Different prices in the same
-  // millisecond cannot be ordered using the documented response fields.
-  const [price] = prices;
-  if (prices.size !== 1 || !finite(price) || price <= 0)
-    throw new Error('Pacificaの最終約定価格を特定できません。');
+  const price = uniqueFillPrice(fills.filter((row) => row.created_at === observedAt), 'Pacifica');
   return { price, observedAt, source: 'Pacifica 公開約定履歴・最終約定値' };
 }
 
+function phoenixFillTime(fill) {
+  if (fill?.marketSymbol !== 'SOL' || typeof fill.timestamp !== 'string') return null;
+  const parts = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(?:Z|[+-]\d\d:\d\d)$/.exec(fill.timestamp);
+  if (!parts) return null;
+  // Date.parse normalizes February 30 and 24:00. Round-trip the local calendar
+  // and clock fields before applying the exchange's explicit UTC offset.
+  const calendar = new Date(parts[1] + 'Z');
+  if (!Number.isFinite(calendar.getTime()) || !calendar.toISOString().startsWith(parts[1] + '.')) return null;
+  const ms = Date.parse(fill.timestamp);
+  if (!Number.isSafeInteger(ms)) return null;
+  // Keep fractional digits discarded by Date.parse when ordering exchange fills.
+  const subMs = (parts[2] ?? '').slice(3).replace(/0+$/, '');
+  return { ms, subMs };
+}
+
+function phoenixLastTrade(payload) {
+  const fills = payload?.data;
+  if (!Array.isArray(fills) || !fills.length || typeof payload.hasMore !== 'boolean')
+    throw new Error('Phoenixの約定履歴を読み取れません。');
+  const times = fills.map(phoenixFillTime);
+  const compare = (a, b) => a.ms - b.ms || a.subMs.localeCompare(b.subMs, 'en');
+  if (times.some((time, i) => !time || (i > 0 && compare(time, times[i - 1]) > 0)))
+    throw new Error('Phoenixの市場・約定時刻を照合できません。');
+  const isLatest = (time) => compare(time, times[0]) === 0;
+  // The API orders by time descending. A page ending in the same timestamp
+  // may omit another price in that group, even if the visible fills agree.
+  if (payload.hasMore && isLatest(times.at(-1)))
+    throw new Error('Phoenixの最新時刻の約定をすべて確認できません。');
+  const price = uniqueFillPrice(fills.filter((_, i) => isLatest(times[i])), 'Phoenix');
+  return { price, observedAt: times[0].ms, source: 'Phoenix Perp 公開約定履歴・最終約定値' };
+}
+
 async function fetchTicker(venue, fetcher, clock) {
-  const response = await fetcher(TICKER[venue], {
+  const provider = TICKER[venue];
+  const response = await fetcher(provider.url, {
     credentials: 'omit',
     referrerPolicy: 'no-referrer',
     redirect: 'error',
@@ -58,7 +101,7 @@ async function fetchTicker(venue, fetcher, clock) {
   });
   if (!response.ok) throw new Error('取引所の価格照会に失敗しました。');
   const data = await response.json();
-  const trade = venue === 'bulk' ? bulkLastTrade(data) : pacificaLastTrade(data);
+  const trade = provider.read(data);
   const { observedAt } = trade;
   const fetchedAt = clock();
   if (!Number.isSafeInteger(observedAt) || observedAt > fetchedAt || observedAt + MINUTE <= fetchedAt)
@@ -66,7 +109,7 @@ async function fetchTicker(venue, fetcher, clock) {
   return {
     ...trade,
     venue,
-    priceKind: 'last-trade',
+    priceKind: provider.priceKind ?? 'last-trade',
     fetchedAt,
     candleTime: null,
     validUntil: observedAt + MINUTE,
@@ -105,6 +148,7 @@ function validateDraft(draft) {
     stopPct = 1,
     feeBps = 3.5,
     slippageBps = 2,
+    holdMinutes = 15, thresholdPct = 0.5, carryBpsPerHour = 0, exitMode = 'time',
     entryPrice,
   } = draft;
   if (
@@ -118,6 +162,9 @@ function validateDraft(draft) {
     throw new Error('有効な注文数量と比較倍率を指定してください。');
   if (![targetPct, stopPct].every((n) => finite(n) && n > 0 && n < 100))
     throw new Error('利確・損切幅は0%より大きく100%未満で指定してください。');
+  if (![5, 15, 30, 60].includes(holdMinutes) || !['time', 'bracket'].includes(exitMode) ||
+      ![thresholdPct, carryBpsPerHour].every((n) => finite(n) && n >= 0 && n <= 100))
+    throw new Error('保有時間・現物変動幅・保有費用・過去の出口条件を確認してください。');
   if (![feeBps, slippageBps].every((n) => finite(n) && n >= 0 && n <= 100))
     throw new Error('片道の費用を0〜100 bpで指定してください。');
   if (
@@ -139,7 +186,7 @@ function validateDraft(draft) {
     targetPct,
     stopPct,
     feeBps,
-    slippageBps,
+    slippageBps, holdMinutes, thresholdPct, carryBpsPerHour, exitMode,
   };
 }
 
@@ -148,6 +195,8 @@ export function createLiveService({
   clock = Date.now,
   load = loadMarket,
   savePlan = addPlan,
+  readPreset = readLivePreset,
+  readPlan = getPlan,
   session = globalThis.chrome?.storage?.session,
   uuid = () => crypto.randomUUID(),
 } = {}) {
@@ -168,15 +217,18 @@ export function createLiveService({
     else localSession.set(key, receipt);
   }
 
-  async function read(type, scope) {
+  async function read(type, scope, clickedAt) {
     const key = slot(type, tabOf(scope));
     const receipt = session ? (await session.get(key))[key] : localSession.get(key);
-    if (!receipt) return null;
-    if (receipt.validUntil <= clock()) {
+    if (!receipt || receipt.scope !== scope) return null;
+    const now = clock();
+    // A native click can arrive after the worker wakes. Its plan describes
+    // the estimate at that click; all interactive reads require a current receipt.
+    const asOf = Number.isSafeInteger(clickedAt) ? Math.min(clickedAt, now) : now;
+    if (receipt.validUntil <= asOf) {
       await erase(type, tabOf(scope));
       return null;
     }
-    if (receipt.scope !== scope) return null;
     return receipt.value;
   }
 
@@ -219,6 +271,7 @@ export function createLiveService({
               perp: data.perp,
               spotSource: data.spotSource,
               perpSource: data.perpSource,
+              priceBasis: data.priceBasis,
             }
           : null;
       await session.set({
@@ -275,7 +328,10 @@ export function createLiveService({
     const latest = data?.perp.at(-1);
     await rememberHistory(venue, data, historyError, requestedAt);
     let market = tick.status === 'fulfilled' && tick.value?.validUntil > clock() ? tick.value : null;
-    if (!market && latest && clock() < latest.time + 2 * BAR) {
+    // A closed source candle can supply a reference close when the feed omits
+    // volume. Traded-bar replay independently requires positive executed volume.
+    if (!market && latest && latest.volume !== 0 &&
+        clock() >= latest.time + BAR && clock() < latest.time + 2 * BAR) {
       market = {
         venue,
         price: latest.close,
@@ -299,8 +355,15 @@ export function createLiveService({
     return { ok: true, market, historyError: historyError ?? null };
   }
 
+  async function appliedPreset(venue, id, conditions) {
+    if (typeof id !== 'string' || id.length > 400 || !conditions) return null;
+    return livePresetProvenance(await readPreset(venue,id), venue, id, conditions);
+  }
+
   async function calculate(venue, scope, draft) {
     const input = validateDraft(draft);
+    if (['phoenix', 'jupiter'].includes(venue) && input.unit !== 'SOL')
+      throw new Error('注文サイズをSOL単位に切り替えてください。');
     const now = clock();
     const reference =
       input.entryPrice != null
@@ -330,9 +393,12 @@ export function createLiveService({
       stopLossPrice,
       feeBps: input.feeBps,
       slippageBps: input.slippageBps,
-      holdMinutes: 15,
-      carryBpsPerHour: 0,
-      thresholdPct: 0.5,
+      holdMinutes: input.holdMinutes,
+      carryBpsPerHour: input.carryBpsPerHour,
+      thresholdPct: input.thresholdPct,
+      exitMode: input.exitMode,
+      targetPct: input.targetPct,
+      stopPct: input.stopPct,
     };
     // The model normally fixes USD spent at the slipped entry. A SOL order
     // instead fixes base units, so keep that exact quantity after entry slippage.
@@ -344,7 +410,8 @@ export function createLiveService({
     let sim = null,
       historyReason = feed?.historyError ?? '公開市場の履歴を取得してください。';
     if (data && !feed.historyError && data.until > now - 2 * BAR) {
-      const key = [terms.side, terms.feeBps, terms.slippageBps].join('/');
+      const key = [terms.side, terms.feeBps, terms.slippageBps, terms.holdMinutes, terms.thresholdPct,
+        terms.carryBpsPerHour, terms.exitMode, ...(terms.exitMode === 'bracket' ? [terms.targetPct, terms.stopPct] : [])].join('/');
       sim = feed.stats.get(key);
       if (!sim) {
         sim = replay({
@@ -354,6 +421,7 @@ export function createLiveService({
           spot: data.spot,
           perp: data.perp,
           asOf: data.until,
+          priceBasis: data.priceBasis,
         });
         if (feed.stats.size >= 8) feed.stats.clear();
         feed.stats.set(key, sim);
@@ -362,11 +430,20 @@ export function createLiveService({
     } else if (data && !feed.historyError) historyReason = '履歴の対象期間が古いため再取得してください。';
     // Replay fixes a USD notional at each historical entry; current SOL inputs
     // are compared at the USD notional equivalent shown in the panel.
-    const mean = sim?.current.mean;
-    const current = { ...exits, mean: finite(mean) ? (mean * notional) / 1000 : null };
-    const comparison = { ...comparisonExits, mean: finite(mean) ? (mean * compareNotional) / 1000 : null };
+    function sizedResult(exits, size) {
+      const result = { ...exits };
+      for (const field of ['winMean', 'mean', 'worstDecileMean']) {
+        const value = sim?.current[field];
+        result[field] = finite(value) ? value * size / 1000 : null;
+      }
+      return result;
+    }
+    const current = sizedResult(exits, notional);
+    const comparison = sizedResult(comparisonExits, compareNotional);
+    const usdAssumption = venue === 'phoenix' ? PHOENIX_USD_ASSUMPTION : null;
     const result = {
       id: uuid(),
+      validUntil: reference.validUntil,
       entryPrice,
       entrySource: reference.source,
       candleTime: reference.candleTime,
@@ -378,7 +455,11 @@ export function createLiveService({
       comparison,
       evaluated: sim?.evaluated ?? 0,
       historyReason,
+      priceBasis: data?.priceBasis,
+      usdAssumption,
     };
+    const preset = await appliedPreset(venue, draft.ruleId, input);
+    result.preset = preset;
     const record = {
       ...terms,
       id: result.id,
@@ -396,7 +477,7 @@ export function createLiveService({
       compareRatio: input.compareRatio,
       quote: reference,
       candleTime: reference.candleTime,
-      exitMode: 'time',
+      exitMode: terms.exitMode,
       status: 'held',
       notional,
       compareNotional,
@@ -405,8 +486,15 @@ export function createLiveService({
       evaluated: result.evaluated,
       exits,
       comparisonExits,
-      preset: null,
-      assumptions: ['片道手数料とスリッページは指定値、保有費用は0と仮定。', historyReason],
+      preset,
+      usdAssumption,
+      assumptions: [
+        ...(venue === 'jupiter' ? ['注文ボタンに表示された丸め済みのSOL建玉数量を使用。'] : []),
+        ...(data?.priceBasis === 'oracle' ? ['過去平均はオラクル参照価格での仮想約定。出来高は未取得。'] : []),
+        ...(usdAssumption ? [usdAssumption] : []),
+        '片道手数料・スリッページ・1時間の保有費用は指定値を仮定。',
+        historyReason,
+      ],
       source: [reference.source, ...(sim ? [data.spotSource, data.perpSource] : [])],
     };
     await write('pending', scope, record, reference.validUntil);
@@ -441,9 +529,34 @@ export function createLiveService({
       return { ok: true, id };
     });
   }
+  function capture(venue, scope, action) {
+    return ordered(tabOf(scope), async () => {
+      const pending = action.estimateId ? await read('pending', scope, action.clickedAt) : null;
+      let record = nativeEntryPlan(venue, action, pending, clock());
+      if (!record.capture.estimateId) record.preset = await appliedPreset(venue, action.ruleId, action.ruleInputs);
+      try { await savePlan(record); }
+      catch (error) {
+        if (error.name !== 'ConstraintError') throw error;
+        const original = await readPlan(record.id);
+        if (!original?.capture || original.account !== record.account || original.venue !== venue ||
+            original.time !== record.time || original.side !== record.side || original.inputValue !== record.inputValue ||
+            original.inputUnit !== record.inputUnit || original.capture.purpose !== record.capture.purpose)
+          throw Error('操作IDと保存済み計画の内容が一致しません。');
+        record = original;
+      }
+      return {ok:true, id:record.id, estimated:Boolean(record.capture.estimateId)};
+    });
+  }
   function closeTab(tabId) {
     views.delete(String(tabId));
     return ordered(String(tabId), () => Promise.all([erase('pending', tabId), erase('quote', tabId)]));
   }
-  return { refresh, estimate, save, closeTab };
+  function pendingDraft(scope, id) {
+    return ordered(tabOf(scope), async () => {
+      const record = await read('pending', scope);
+      if (!record || record.id !== id) throw Error('取引所の注文欄で試算を更新してください。');
+      return record;
+    });
+  }
+  return { refresh, estimate, save, capture, closeTab, pendingDraft };
 }

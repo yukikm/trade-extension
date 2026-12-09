@@ -28,6 +28,22 @@ const fill = (id, side, quantity, price, other = {}) => ({
 });
 const parse = (events) => parseHistory({ version: 1, startsFlat: true, events });
 const build = (events) => reconstructPositions(parse(events));
+test('uploaded fills retain order and plan IDs while only native imports can supply settlement totals', () => {
+  const settlement = { source: 'BULK closed positions', gross: '5', fees: '0.5', funding: '0' };
+  const raw = { version: 1, startsFlat: true, events: [
+    fill(1, 'buy', 1, 10, { orderId: 'entry', planId: 'saved-plan' }),
+    fill(2, 'sell', 1, 11, { settlement }),
+  ] };
+  const [uploaded] = reconstructPositions(parseHistory(JSON.stringify(raw))).closed;
+  assert.equal(uploaded.netExact, '1');
+  assert.equal(uploaded.settlementSource, undefined);
+  assert.equal(uploaded.events[0].planId, 'saved-plan');
+  assert.equal(uploaded.events[0].orderId, 'entry');
+  const native = parseHistory(raw, { allowSettlements: true });
+  const [reloaded] = reconstructPositions(parseHistory(JSON.stringify(native), { allowSettlements: true })).closed;
+  assert.equal(reloaded.netExact, '4.5');
+  assert.equal(reloaded.settlementSource, settlement.source);
+});
 test('partial exits, adds after partial exit and carry close to exact cash flows', () => {
   const funding = { ...fill(3, 'sell', 1, 10), type: 'funding', amount: '-0.03' };
   const borrow = { ...fill(5, 'sell', 1, 10), type: 'borrow', amount: '0.02' };

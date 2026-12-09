@@ -1,0 +1,62 @@
+// Serialized by chrome.scripting into a single opted-in SOL order document.
+// Jupiter's desktop app header passes the active address to its connected
+// wallet button. Read only the committed host button's displayed address
+// component. An abbreviated label alone cannot establish which wallet it is.
+export function installJupiterGuardIdentity(expected, channel, path, until) {
+  if (
+    location.origin !== 'https://jup.ag' ||
+    location.pathname !== path ||
+    !/^\/perps\/(long|short)\/(?:SOL|SOL-SOL|USDC-SOL)\/?$/.test(path) ||
+    !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(expected) ||
+    !/^[a-f0-9-]{36}$/.test(channel) ||
+    !Number.isSafeInteger(until) ||
+    until <= Date.now()
+  )
+    return false;
+  const eventName = 'perp-atlas-jupiter-wallet-' + channel;
+  const expires = Math.min(until, Date.now() + 6000);
+  function check(event) {
+    if (event.target !== window || Date.now() >= expires || location.pathname !== path) return;
+    const candidates = [...document.querySelectorAll('#app-root > div > header button')].filter(
+      (button) =>
+        button.isConnected &&
+        button.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
+        button.getClientRects().length &&
+        !button.closest('[hidden],[inert],[aria-hidden="true"]') &&
+        button.querySelector(':scope > div.ml-2.flex.items-center > span.ph--caret-down-bold')
+    );
+    if (candidates.length !== 1) return;
+    const button = candidates[0];
+    const keys = Object.getOwnPropertyNames(button).filter((key) => key.startsWith('__reactProps$'));
+    if (keys.length !== 1) return;
+    const host = button[keys[0]];
+    // Committed host children: wallet icon, label container. Its two children
+    // are the privacy-aware address wrapper and the caret. Privacy masking,
+    // a replaced layout, and a second account selector all fail open.
+    const label = host?.children?.[1];
+    const pair = label?.props?.children;
+    if (
+      !Array.isArray(host?.children) ||
+      host.children.length !== 2 ||
+      label?.type !== 'div' ||
+      !Array.isArray(pair) ||
+      pair.length !== 2 ||
+      pair[1]?.type !== 'span' ||
+      !pair[1]?.props?.className?.split(' ').includes('ph--caret-down-bold')
+    )
+      return;
+    const props = pair[0]?.props?.children?.props;
+    if (!props || props.address !== expected || props.charsStart !== 2 || props.charsEnd !== 2) return;
+    const visible = button.querySelectorAll(
+      ':scope > div.ml-2.flex.items-center > span > span[translate="no"]'
+    );
+    if (
+      visible.length === 1 &&
+      visible[0].innerText.trim() === expected.slice(0, 2) + '…' + expected.slice(-2)
+    )
+      event.preventDefault();
+  }
+  window.addEventListener(eventName, check);
+  setTimeout(() => window.removeEventListener(eventName, check), Math.max(0, expires - Date.now()));
+  return true;
+}

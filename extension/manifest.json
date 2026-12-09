@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Perp Atlas",
   "description": "Solana PerpDEX の注文前に現物・先物の値動きと損益を試算し、保存した計画と取引履歴を振り返ります。",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "permissions": [
     "activeTab",
     "scripting",
@@ -10,10 +10,17 @@
   ],
   "optional_host_permissions": [
     "http://127.0.0.1/*",
-    "https://api.mainnet-beta.solana.com/*"
+    "https://api.mainnet-beta.solana.com/*",
+    "https://gmx-solana-sqd.squids.live/*"
   ],
   "host_permissions": [
+    "https://app.bulk.trade/*",
+    "https://app.pacifica.fi/*",
+    "https://www.phoenix.trade/*",
+    "https://jup.ag/*",
+    "https://gmtrade.xyz/*",
     "https://perps-api.jup.ag/*",
+    "https://gmtrade-web-backend.gmtrade.xyz/*",
     "https://api.geckoterminal.com/*",
     "https://mainnet-api1.bulk.trade/*",
     "https://api.pacifica.fi/*",
@@ -44,8 +51,14 @@
         "https://app.phoenix.trade/*"
       ],
       "js": [
+        "jupiter-binding.js",
+        "gmtrade-live-form.js",
         "live-direction.js",
         "live-binding.js",
+        "order-decision.js",
+        "bulk-guard-form.js",
+        "guard-settings-ui.js",
+        "live-guard-ui.js",
         "content.js"
       ],
       "run_at": "document_idle"

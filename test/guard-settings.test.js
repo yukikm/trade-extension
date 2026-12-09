@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {createGuardSettings} from '../extension/guard-settings.js';
+
+const account = '11111111111111111111111111111111';
+const other = '11111111111111111111111111111112';
+const input = {operation:'save', account, dailyLimit:'100', lossThreshold:'25.50', cooldownMs:1800000,
+  timeZone:'Asia/Tokyo', expectedRevision:null};
+function storage() {
+  const data = new Map();
+  return {
+    getKeys: async () => [...data.keys()],
+    get: async ids => Object.fromEntries((Array.isArray(ids) ? ids : [ids]).filter(id=>data.has(id)).map(id=>[id, data.get(id)])),
+    set: async entry => Object.entries(entry).forEach(([id,v])=>data.set(id, structuredClone(v))),
+    remove: async id => data.delete(id),
+  };
+}
+test('guard settings persist on the device, separate scopes and reject old rule evidence', async () => {
+  const area = storage(), service = createGuardSettings(() => area);
+  assert.deepEqual(await service.list('phoenix'), []);
+  const saved = await service.write('phoenix', {...input, pdaIndex:1, subaccount:5});
+  assert.equal(saved.version, 1);
+  const resumed = createGuardSettings(() => area);
+  assert.equal((await resumed.read('phoenix', {...input, pdaIndex:1, subaccount:5})).revision, saved.revision);
+  for (const [venue,config] of [['bulk',input], ['phoenix',input], ['phoenix',{...saved.config, account:other}],
+    ['phoenix',{...saved.config, pdaIndex:0}], ['phoenix',{...saved.config, subaccount:4}]])
+    assert.equal(await resumed.read(venue,config), null);
+  assert.deepEqual(await resumed.list('bulk'), []);
+  assert.equal((await resumed.current('phoenix', {...saved.config, ruleRevision:saved.revision})).matches, true);
+  assert.equal((await resumed.current('phoenix', {...saved.config, cooldownMs:60000, ruleRevision:saved.revision})).matches, false);
+  assert.equal((await resumed.current('phoenix', saved.config)).matches, false);
+  assert.equal((await resumed.current('bulk', input)).matches, true);
+});
+
+test('overwrites and removal require explicit confirmation of the current revision', async () => {
+  const area = storage(), store = createGuardSettings(() => area);
+  const initial = await store.write('bulk', input);
+  const change = {...input, lossThreshold:'', dailyLimit:'', expectedRevision:initial.revision, confirmed:true};
+  await assert.rejects(store.write('bulk', {...change, confirmed:false}), /確認/);
+  await assert.rejects(store.write('bulk', {...change, expectedRevision:null}), /別のタブ/);
+  const [a,b] = await Promise.allSettled([store.write('bulk', change), store.write('bulk', change)]);
+  assert.deepEqual([a.status,b.status], ['fulfilled','rejected']);
+  const latest = a.value;
+  assert.equal(latest.version, 2);
+  assert.notEqual(latest.revision, initial.revision);
+  assert.equal(latest.config.cooldownMs, 0);
+  assert.equal((await store.current('bulk', {...initial.config, ruleRevision:initial.revision})).matches, false);
+  const remove = {operation:'delete', account, expectedRevision:latest.revision};
+  await assert.rejects(store.write('bulk',remove), /確認/);
+  await store.write('bulk',{...remove, confirmed:true});
+  assert.deepEqual(await area.getKeys(), []);
+  const again = await store.write('bulk', input);
+  assert.notEqual(again.revision, initial.revision);
+  await assert.rejects(store.write('bulk',change), /別のタブ/);
+});
+
+test('invalid settings never overwrite a scope', async () => {
+  const area = storage(), store = createGuardSettings(() => area);
+  for (const extra of [{account:'truncated…'}, {pdaIndex:1}, {dailyLimit:'-1'}, {lossThreshold:'2e3'},
+    {cooldownMs:1}, {cooldownMs:60001}, {timeZone:'Unknown/City'}]) {
+    await assert.rejects(async()=>store.write('bulk',{...input,...extra}));
+  }
+  assert.deepEqual(await store.list('bulk'), []);
+});

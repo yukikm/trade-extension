@@ -23,13 +23,16 @@
     return null;
   }
 
-  function usable(element) {
+  function shown(element) {
     return (
-      !element.closest('[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"]') &&
-      !element.matches(':disabled') &&
+      !element.closest('[hidden],[inert],[aria-hidden="true"]') &&
       element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
       element.getClientRects().length > 0
     );
+  }
+
+  function usable(element) {
+    return shown(element) && !element.closest('[aria-disabled="true"]') && !element.matches(':disabled');
   }
 
   function groupLabel(element) {
@@ -119,6 +122,55 @@
       return { status: 'held', message: 'PacificaのReduce Only・TP/SLの状態を確認できません。' };
     if (exits === 'true')
       return { status: 'held', message: 'PacificaのTP/SLがオンです。取引所の出口条件を含む試算は保留します。' };
+    return { status: 'bound', side: states === 'true/false' ? 'long' : 'short', mode };
+  }
+
+  function phoenixOrder(input) {
+    const unknown = { status: 'held', message: 'PhoenixのSOL注文フォームと売買方向を一つに特定できません。' };
+    const panel = '[role="tabpanel"][id$="-content-orderEntry"]';
+    const scope = input.closest(panel);
+    if (location.origin !== 'https://www.phoenix.trade' || !/^\/SOL\/?$/.test(location.pathname) ||
+        !scope || input.closest('dialog,[role="dialog"]')) return unknown;
+    const tickets = Array.from(document.querySelectorAll(panel)).filter(shown);
+    if (tickets.length !== 1 || scope !== tickets[0] || scope.getAttribute('data-state') !== 'active') return unknown;
+
+    // Phoenix's selector shows the displayed market symbol and its leverage cap.
+    // Its default market can render before the route has finished switching.
+    const markets = Array.from(document.querySelectorAll('[data-testid="market-selector-controls"] button[role="combobox"]')).filter(usable);
+    const symbol = markets.length === 1 && markets[0].innerText.trim().match(/^(\S+)\s+\d+(?:\.\d+)?x$/)?.[1];
+    if (!symbol) return unknown;
+    if (symbol !== 'SOL') return { status: 'lost', message: 'Phoenixの表示銘柄がSOLと一致しません。SOL市場で注文欄を選び直してください。' };
+
+    const controls = (selector) => Array.from(scope.querySelectorAll(selector)).filter(
+      (node) => node.closest(panel) === scope && !node.closest('dialog,[role="dialog"]') && shown(node)
+    );
+    const tabs = controls('[role="tablist"] button[role="tab"]');
+    const activeTabs = tabs.filter((node) => node.getAttribute('aria-selected') === 'true');
+    const mode = activeTabs.length === 1 && activeTabs[0].innerText.trim();
+    if (!['Market', 'Limit'].includes(mode) || tabs.some((node) =>
+        node.closest('[role="tablist"]') !== activeTabs[0].closest('[role="tablist"]') ||
+        !['false', 'true'].includes(node.getAttribute('aria-selected'))))
+      return { status: 'held', message: 'PhoenixではMarket・Limitの通常注文を選んでください。' };
+
+    const radios = controls('[role="radiogroup"] button[role="radio"]');
+    const buy = radios.find((node) => node.innerText.trim() === 'Long/Buy');
+    const sell = radios.find((node) => node.innerText.trim() === 'Short/Sell');
+    if (radios.length !== 2 || !buy || !sell || !usable(buy) || !usable(sell) ||
+        buy.closest('[role="radiogroup"]') !== sell.closest('[role="radiogroup"]')) return unknown;
+    const states = [buy, sell].map((node) => node.getAttribute('aria-checked')).join('/');
+    if (!['true/false', 'false/true'].includes(states)) return unknown;
+
+    // The disconnected form disables Reduce Only while still reporting its state.
+    const options = controls('button[role="checkbox"]');
+    function checked(name) {
+      const matches = options.filter((node) => node.innerText.trim() === name);
+      return matches.length === 1 ? matches[0].getAttribute('aria-checked') : null;
+    }
+    const reduce = checked('Reduce Only'), exits = checked('Take Profit / Stop Loss');
+    if (reduce === 'true') return { status: 'closing', message: '決済専用の注文では、新規建玉の損益試算と計画の保存を休止します。' };
+    if (exits === 'true') return { status: 'held', message: 'PhoenixのTP/SLがオンです。取引所の出口条件を含む試算は保留します。' };
+    if (reduce !== 'false' || exits !== 'false')
+      return { status: 'held', message: 'PhoenixのReduce Only・TP/SLの状態を確認できません。' };
     return { status: 'bound', side: states === 'true/false' ? 'long' : 'short', mode };
   }
 
@@ -234,5 +286,5 @@
     const selected = options.filter((o) => o.state);
     return selected.length === 1 ? selected[0].side : null;
   }
-  globalThis.PerpAtlasDirection = Object.freeze({ read, isClosing, pacificaOrder });
+  globalThis.PerpAtlasDirection = Object.freeze({ read, isClosing, pacificaOrder, phoenixOrder });
 })();

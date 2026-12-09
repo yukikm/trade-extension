@@ -1,0 +1,184 @@
+// Only these venue/symbol pairs have been observed on the corresponding SOL order routes.
+const series = {
+  bulk: ['BULK', 'SOL-USD'],
+  gmtrade: ['GMX', 'SOL/USD'],
+  jupiter: ['Jupiter Perps', 'SOLUSD'],
+  pacifica: ['Pacifica', 'SOL'],
+  phoenix: ['Phoenix', 'SOL'],
+};
+const step = 300_000;
+const prices = ['open', 'high', 'low', 'close'];
+
+// A minute can end between two five-minute closes. Sparse venue history can
+// also leave the last trade bar earlier than the end of a longer interval.
+export function simulationBar(selection, bars) {
+  const end = selection.start + selection.minutes * 60_000;
+  return bars.reduce((last, bar) => {
+    const closed = bar.time + step;
+    if (!Number.isSafeInteger(bar.time) || bar.time % step || closed > end ||
+        (bar.availableAt ?? closed) > end || (selection.minutes > 1 && bar.time < selection.start)) return last;
+    return last == null || bar.time > last ? bar.time : last;
+  }, null);
+}
+
+export function chartBar(venue, raw, now = Date.now()) {
+  if (!Object.hasOwn(series, venue) || !raw) return null;
+  const [exchange, symbol] = series[venue];
+  if (raw.exchange !== exchange || raw.symbol !== symbol) return null;
+  const { start, minutes, open, high, low, close } = raw;
+  if (!Number.isSafeInteger(minutes) || minutes <= 0 || minutes > 1440 || (minutes !== 1 && minutes % 5)) return null;
+  const duration = minutes * 60_000;
+  if (!Number.isSafeInteger(start) || start < Date.UTC(2020, 0, 1) || start % duration || start + duration > now)
+    return null;
+  if (![open, high, low, close].every((p) => Number.isFinite(p) && p > 0) ||
+      high < Math.max(open, close) || low > Math.min(open, close)) return null;
+  return { exchange, symbol, start, minutes, open, high, low, close };
+}
+
+// This function is serialized by chrome.scripting and runs in the venue's MAIN world.
+// It reads the existing chart on a user click and returns plain values to the worker.
+export async function pickChartBar(path) {
+  const fail = (error) => ({ error });
+  const frames = [...document.querySelectorAll('iframe[id^="tradingview_"]')]
+    .filter((frame) => frame.checkVisibility() && frame.getBoundingClientRect().width > 0);
+  if (frames.length !== 1 || location.pathname !== path)
+    return fail('取引所チャートが1つ表示された状態で選び直してください。');
+  const frame = frames[0];
+  let chart, doc, pane;
+  try {
+    doc = frame.contentDocument;
+    chart = frame.contentWindow.tradingViewApi.activeChart();
+    pane = doc.querySelector('[data-name="legend-series-item"]')?.closest('[data-name="pane-widget-chart-gui-wrapper"]');
+    if (!pane || !chart.getTimeScale || !chart.exportData) throw Error();
+  } catch {
+    return fail('チャートの価格欄を読み取れません。読み込み後に選び直してください。');
+  }
+  const route = location.href;
+  return new Promise((resolve) => {
+    const listeners = new AbortController();
+    const finish = (value) => {
+      clearTimeout(timer);
+      listeners.abort();
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(fail('足の選択を終了しました。')), 30_000);
+    const cancel = (event) => { if (event.key === 'Escape') finish(fail('足の選択を終了しました。')); };
+    for (const target of [document, doc]) target.addEventListener('keydown', cancel, { signal: listeners.signal });
+    doc.addEventListener('click', async (event) => {
+      if (!event.isTrusted || event.button !== 0 || event.target.tagName !== 'CANVAS' || !pane.contains(event.target)) return;
+      listeners.abort();
+      try {
+        if (!frame.isConnected || route !== location.href || doc !== frame.contentDocument || !pane.isConnected)
+          throw Error('市場が切り替わりました。選び直してください。');
+        if (chart.chartType() !== 1) throw Error('通常のローソク足に切り替えて選んでください。');
+        const resolution = chart.resolution();
+        const minutes = resolution === '1D' ? 1440 : Number(resolution);
+        if (!Number.isSafeInteger(minutes) || minutes <= 0 || minutes > 1440 || (minutes !== 1 && minutes % 5))
+          throw Error('1分足、5分の倍数の分足、または日足で選んでください。');
+        const scale = chart.getTimeScale();
+        const rect = pane.getBoundingClientRect();
+        const seconds = scale.coordinateToTime((event.clientX - rect.left) * scale.width() / rect.width);
+        if (!Number.isSafeInteger(seconds) || seconds <= 0) throw Error('選択位置に足がありません。');
+        if ((seconds + minutes * 60) * 1000 > Date.now()) throw Error('形成中の足です。確定した足を選んでください。');
+        const symbol = chart.symbol();
+        const exchange = chart.symbolExt()?.exchange;
+        const { schema, data } = await chart.exportData({
+          from: seconds, to: seconds, includeTime: true, includeSeries: true, includedStudies: [],
+        });
+        if (route !== location.href || !frame.isConnected || frame.contentDocument !== doc ||
+            frame.contentWindow.tradingViewApi.activeChart() !== chart || chart.symbol() !== symbol ||
+            chart.symbolExt()?.exchange !== exchange || chart.resolution() !== resolution || chart.chartType() !== 1)
+          throw Error('チャートが切り替わりました。選び直してください。');
+        const timeColumn = schema.findIndex((col) => col.type === 'time');
+        if (data.length !== 1 || data[0][timeColumn] !== seconds) throw Error('その時刻の価格足を特定できません。');
+        const bar = { exchange, symbol, start: seconds * 1000, minutes };
+        for (const key of ['open', 'high', 'low', 'close']) {
+          const ix = schema.findIndex((col) => col.sourceType === 'series' && col.plotTitle === key);
+          if (ix < 0 || !Number.isFinite(data[0][ix])) throw Error('ローソク足の四本値を確認できません。');
+          bar[key] = data[0][ix];
+        }
+        finish({ bar });
+      } catch (err) { finish(fail(err.message || 'チャートの読み取りに失敗しました。')); }
+    }, { capture: true, signal: listeners.signal });
+  });
+}
+
+function aggregate(bars, start, end, interval = step, knownThrough = end) {
+  const indexed = new Map();
+  for (const b of bars) {
+    if (b.time < start || b.time >= end || b.availableAt > knownThrough) continue;
+    const old = indexed.get(b.time);
+    if (!old || old.availableAt < b.availableAt) indexed.set(b.time, b);
+  }
+  const period = [];
+  for (let time = start; time < end; time += interval) {
+    const b = indexed.get(time);
+    if (!b) return null;
+    period.push(b);
+  }
+  return {
+    open: period[0].open, high: Math.max(...period.map((b) => b.high)),
+    low: Math.min(...period.map((b) => b.low)), close: period.at(-1).close,
+    volume: period.every((b) => Number.isFinite(b.volume)) ? period.reduce((s, b) => s + b.volume, 0) : null,
+  };
+}
+
+// Pacifica omits five-minute intervals with no fills. Its longer kline can
+// still be checked directly without treating the missing five-minute bars as trades.
+export async function pacificaIntervalBar(selection, fetcher = fetch) {
+  const end = selection.start + selection.minutes * 60_000;
+  const interval = selection.minutes >= 1440 ? '1d' : selection.minutes >= 60 && !(selection.minutes % 60)
+    ? selection.minutes / 60 + 'h' : selection.minutes + 'm';
+  const url = new URL('https://api.pacifica.fi/api/v1/kline');
+  url.search = new URLSearchParams({ symbol: 'SOL', interval, start_time: selection.start, end_time: end - 1 });
+  const response = await fetcher(url, { credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+    signal: AbortSignal.timeout(12000) });
+  if (!response.ok) throw Error('Pacificaの選択時間足を照会できません。');
+  const payload = await response.json();
+  const rows = payload.success === true && Array.isArray(payload.data) ?
+    payload.data.filter((r) => r.s === 'SOL' && r.i === interval && r.t === selection.start && r.T === end) : [];
+  if (rows.length !== 1) throw Error('Pacificaの選択時間足を特定できません。');
+  const [r] = rows;
+  return { open: Number(r.o), high: Number(r.h), low: Number(r.l), close: Number(r.c) };
+}
+
+export async function matchChartSelection(selection, data, fetcher = fetch) {
+  if (data.exchange !== 'pacifica' || selection.minutes <= 5) return matchChartBar(selection, data);
+  const end = selection.start + selection.minutes * 60_000;
+  const perp = aggregate(data.perp, selection.start, end) ?? await pacificaIntervalBar(selection, fetcher);
+  return matchChartBar(selection, data, perp);
+}
+
+export function matchChartBar(selection, data, venueInterval = null) {
+  const width = selection.minutes * 60_000;
+  const end = selection.start + width;
+  const interval = selection.minutes === 1 ? 60000 : step;
+  if ((data.intervalMs ?? step) !== interval) throw Error('選択足と照合元の時間足が一致しません。');
+  const perp = venueInterval ?? aggregate(data.perp, selection.start, end, interval);
+  const agrees = (bar) => prices.every((k) => Number.isFinite(bar[k]) && bar[k] > 0 &&
+    Math.abs(bar[k] - selection[k]) <= 1e-9 * Math.max(1, bar[k]));
+  let previousClose = null;
+  if (!perp) throw Error('選択区間の公開価格足が不足しています。');
+  if (!agrees(perp)) {
+    // Phoenix can render its candle from the previous close. Check the complete
+    // displayed OHLC independently; keep the unmodified trade bar for analysis.
+    const prior = data.exchange === 'phoenix' && aggregate(data.perp, selection.start - interval, selection.start, interval, end);
+    if (!prior || !agrees({ open: prior.close, high: Math.max(prior.close, perp.high),
+      low: Math.min(prior.close, perp.low), close: perp.close }))
+      throw Error('選択足の時刻・四本値と取引所の公開価格足が一致しません。');
+    previousClose = prior.close;
+  }
+  const spot = aggregate(data.spot, selection.start, end, interval);
+  const previousVolumes = [];
+  if (spot?.volume != null) {
+    const history = data.earlierSpot ? [...data.earlierSpot, ...data.spot] : data.spot;
+    for (let i = 1; i <= 12; i++) {
+      const previous = aggregate(history, selection.start - i * width, end - i * width, interval, end);
+      if (previous?.volume == null) break;
+      previousVolumes.push(previous.volume);
+    }
+  }
+  previousVolumes.sort((a, b) => a - b);
+  const median = previousVolumes.length === 12 ? (previousVolumes[5] + previousVolumes[6]) / 2 : null;
+  return { end, spot, perp, previousClose, volumeRatio: median > 0 ? spot.volume / median : null };
+}

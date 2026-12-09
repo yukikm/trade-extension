@@ -9,6 +9,16 @@ import {
 import { parseHistory, reconstructPositions } from '../extension/review.js';
 
 const account = '11111111111111111111111111111111';
+test('Phoenix requires matching uninitialized authority and PDA before a missing user can show zero closes', async () => {
+  const state = {authority:account, traderPdaIndex:2, slot:123, slotIndex:0,
+    snapshot:{version:1,capabilities:{state:'uninitialized'},subaccounts:[]}};
+  const read = (data, message='User not found') => loadPhoenixPositions(account,2,{fetcher:async url =>
+    url.pathname.includes('/positions') ? Response.json({error:message},{status:404}) : Response.json(data)});
+  assert.deepEqual(await read(state), []);
+  await assert.rejects(read({...state, traderPdaIndex:1}));
+  await assert.rejects(read({...state,snapshot:{...state.snapshot,capabilities:{state:'active'}}}), /404/);
+  await assert.rejects(read(state,'Not Found'), /404/);
+});
 const t = 1796500000000;
 const fill = (id, side, amount, price) => ({
   history_id: id,

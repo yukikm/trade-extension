@@ -168,7 +168,11 @@ test('GMTrade shows events beyond the first hundred for both saved files and old
   const container = element('div');
   renderGmtrade(container);
   const [, , controls, status, pager, rows] = container.children;
-  const [field, load, more, fileLabel] = controls.children;
+  const [sourceLabel, field, load, more, fileLabel, viewLabel] = controls.children;
+  viewLabel.children[0].value = 'events';
+  viewLabel.children[0].onchange();
+  sourceLabel.children[0].value = 'position';
+  sourceLabel.children[0].onchange();
   const [newer, range, older] = pager.children;
   const file = fileLabel.children[0];
   const visibleSignatures = () => rows.children.map((row) => row.children.at(-1).href.split('/').at(-1));
@@ -183,7 +187,7 @@ test('GMTrade shows events beyond the first hundred for both saved files and old
   newer.onclick();
   assert.deepEqual(visibleSignatures(), signatures.slice(0, 100));
 
-  field.children[0].value = position;
+  field.children[1].value = position;
   await load.onclick();
   for (let i = 1; i < 13; i++) await more.onclick();
   assert.match(status.textContent, /約定 104件/);
@@ -193,4 +197,60 @@ test('GMTrade shows events beyond the first hundred for both saved files and old
   assert.equal(more.hidden, false);
   await more.onclick();
   assert.equal(more.hidden, true);
+});
+
+test('GMTrade reconstructs closed lifecycles with exact recorded fee totals and keeps gaps uncertain', async () => {
+  const { gmtradePositions } = await import('../extension/gmtrade.js');
+  const open = tx({ id: 1, beforeId: 0, before: 0, after: 8, slot: 510 });
+  const close = tx({ id: 3, beforeId: 2, before: 6, after: 0, slot: 515 });
+  const reopened = tx({ id: 4, beforeId: 0, before: 0, after: 5, slot: 516 });
+  const [current, closed] = gmtradePositions(importGmtrade([close, reopened, open, tx()]).events);
+  assert.equal(current.closed, false);
+  assert.equal(current.gross, null);
+  assert.equal(closed.closed, true);
+  assert.equal(closed.complete, true);
+  assert.equal(closed.gross, '-3.00000000000000000003');
+  assert.equal(closed.fees.order, '0.00105');
+  assert.equal(closed.afterCosts, '-3.00300000000000000003');
+  assert.equal(gmtradePositions(importGmtrade([open, close]).events)[0].afterCosts, null);
+  const nextClose = tx({ id: 5, beforeId: 4, before: 5, after: 0, slot: 518 });
+  const [latest, incomplete] = gmtradePositions(importGmtrade([open, reopened, nextClose]).events);
+  assert.equal(incomplete.complete, false);
+  assert.equal(latest.complete, true);
+  assert.equal(latest.closed, true);
+});
+
+test('GMTrade owner pages reject cross-owner rows and preserve exact event values', async () => {
+  const { gmtradeOwnerPage } = await import('../extension/gmtrade.js');
+  const record = {
+    id: '000000000515-Abcde-000001-000000-000001', user: program, store: pda, position,
+    marketToken: position, order: program, ts: '2026-12-08T17:27:17.000Z', slot: '515', flags: '1',
+    tradeId: '3', beforeTradeId: '2', afterTradeId: '3', beforeSizeInTokens: '2000000000', afterSizeInTokens: '0',
+    beforeSizeInUsd: String(200n * unit), afterSizeInUsd: '0', executionPrice: '10800000000000',
+    priceImpactValue: '-1000', priceImpactDiff: '0', pnlPnl: String(-unit-1n), pnlUncappedPnl: String(-unit-1n),
+    pricesLongMin: '10800000000000', pricesShortMin: '100000000000000',
+    feesOrderFeeForReceiverAmount: '100', feesOrderFeeForPoolAmount: '250', feesLiquidationFeeAmount: '50',
+    feesLiquidationFeeForReceiverAmount: '10', feesTotalBorrowingFeeAmount: '400', feesBorrowingFeeForReceiverAmount: '100',
+    feesFundingFeeAmount: '200', feesClaimableFundingFeeLongTokenAmount: '7', feesClaimableFundingFeeShortTokenAmount: '3',
+  };
+  const load = (rows, extra = {}) => gmtradeOwnerPage(program, { ...extra, fetcher: async (url, init) => {
+    assert.equal(new URL(url).hostname, 'gmx-solana-sqd.squids.live');
+    assert.equal(init.credentials, 'omit');
+    assert.equal(JSON.parse(init.body).variables.owner, program);
+    return Response.json({ data: { tradeEvents: rows } });
+  } });
+  const page = await load([record]);
+  assert.equal(page.next, null);
+  assert.equal(page.events[0].continuous, false);
+  assert.equal(page.events[0].pnl, '-1.00000000000000000001');
+  assert.equal(page.events[0].fees.order.valueUsd, '0.00035');
+  const sol = (await load([{ ...record, marketToken: '6UU9sF5fryafHDYPcmVcV7ucfnYs6iMVcvb8p7SBQgTc' }])).events[0];
+  assert.equal(sol.symbol, 'SOL');
+  assert.equal(sol.marketName, 'SOL/USD [USDC-USDC]');
+  assert.equal(sol.quantitySol, '2');
+  assert.equal(sol.executionUsd, '108');
+  assert.equal(page.events[0].symbol, undefined);
+  await assert.rejects(load([{ ...record, user: position }]), /口座/);
+  await assert.rejects(load([{ ...record, ts: 'now' }]), /時刻/);
+  await assert.rejects(load([record, record]), /取得順/);
 });

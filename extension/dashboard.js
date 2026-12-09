@@ -1,10 +1,13 @@
-import { demoMarket, loadMarket } from './market.js';
+import { demoMarket, loadMarket, loadChartMinute, PHOENIX_USD_ASSUMPTION } from './market.js';
 import { candleContext, replay, scenario } from './analysis.js';
+import { chartBar, matchChartBar, matchChartSelection, simulationBar } from './live-chart.js';
+import { spotContext } from './review.js';
 import { renderChart } from './chart.js';
 import { disposeReview, renderReview } from './review-ui.js';
 import { parseArchive, maxArchiveBytes } from './archive.js';
 import { renderMarketDetails } from './market-details.js';
-import { renderPresets, activePreset } from './presets.js';
+import { renderPresets, activePreset, matchesLiveConditions } from './presets.js';
+import { showVenueMetrics } from './venue-metrics.js';
 import { renderControlLab } from './control-lab.js';
 import { addPlan, allPlans, removePlan } from './storage.js';
 
@@ -21,19 +24,36 @@ const query = new URLSearchParams(location.search);
 const sourceVenue = query.get('venue');
 if (Object.hasOwn(venueNames, sourceVenue)) $('venue').value = sourceVenue;
 const sourceSymbol = query.get('symbol');
+let linkedBar;
+try {
+  if (sourceSymbol === 'SOL' && query.has('bar')) linkedBar = chartBar(sourceVenue, JSON.parse(query.get('bar')));
+} catch { /* Invalid links leave the chart unselected. */ }
 const requestedDemo = query.get('mode') === 'demo' && !sourceVenue;
 $('mode').value = requestedDemo ? 'demo' : 'live';
 
+let nativeOrder = null;
+const orderToken = query.get('order');
+if (orderToken && /^[a-f0-9-]{36}$/.test(orderToken) && sourceSymbol === 'SOL' && globalThis.chrome?.storage?.session) {
+  const key = 'perp-atlas/order-view/' + orderToken;
+  try {
+    const receipt = (await chrome.storage.session.get(key))[key];
+    if (receipt?.venue === sourceVenue && receipt.until > Date.now()) nativeOrder = receipt;
+  } catch { /* The dashboard explains how to reopen unavailable order conditions. */ }
+}
+const missingOrder = Boolean(orderToken && !nativeOrder);
+let requestedSimilar = Boolean(nativeOrder?.similar && location.hash === '#journal');
 const routeSide = query.get('side');
 if (sourceVenue === 'jupiter' && ['long', 'short'].includes(routeSide))
   $('draft').elements.side.value = routeSide;
 let archive = null,
-  context = {};
+  context = {},
+  nativeContext = null;
 function showDetails() {
   renderMarketDetails($('market-details'), {
     data: page === 'analysis' && data?.mode === 'live' ? data : null,
     selectedTime,
     context,
+    nativeContext: nativeContext?.simulationTime === selectedTime ? nativeContext : null,
     provider: $('provider').value,
     sim: calc?.sim,
   });
@@ -44,8 +64,18 @@ let data,
   calc,
   revision = 0,
   plansRequest = 0;
-let plans = [],
-  similarAt = null;
+let plans = [], reviewSelection = null;
+function selectedCutoff() {
+  return nativeContext && nativeContext.simulationTime === selectedTime ? nativeContext.end : selectedTime + 300_000;
+}
+function historySelection() {
+  const cutoff = selectedCutoff();
+  return {
+    start: nativeContext && nativeContext.simulationTime === selectedTime ? nativeContext.start : selectedTime,
+    cutoff, side: $('draft').elements.side.value,
+    reference: spotContext(data.spot)({symbol:'SOL', openedAt:cutoff}),
+  };
+}
 const money = new Intl.NumberFormat('ja-JP', {
   style: 'currency',
   currency: 'USD',
@@ -80,19 +110,33 @@ function renderPage() {
   showDetails();
   text('title', pages[page]);
   document.title = pages[page] + ' · Perp Atlas';
-  if (page === 'journal')
+  if (page === 'journal' && missingOrder && $('venue').value === sourceVenue && $('mode').value === 'live') {
+    disposeReview($('review-body'));
+  } else if (page === 'journal' && requestedSimilar && !data) {
+    disposeReview($('review-body'));
+    const all = el('button', '全履歴を表示');
+    all.type = 'button';
+    all.onclick = () => {
+      requestedSimilar = false;
+      renderPage();
+    };
+    $('review-body').append(el('p', '類似取引の表示には基準となる確定足が必要です。'), all);
+  } else if (page === 'journal')
     renderReview($('review-body'), {
       plans: contextPlans(),
       venue: $('venue').value,
       spot: data?.spot || [],
       perp: data?.perp || [],
-      similarAt,
+      selection: reviewSelection,
       demo: $('mode').value === 'demo',
     });
   if (page === 'plans') renderPlans();
   const tradeUrls = {
     bulk: 'https://app.bulk.trade/trade/SOL-USD',
     pacifica: 'https://app.pacifica.fi/trade/SOL',
+    phoenix: 'https://www.phoenix.trade/SOL',
+    gmtrade: 'https://gmtrade.xyz/trade/SOL-USD',
+    jupiter: 'https://jup.ag/perps/long/SOL',
   };
   const hostPage = tradeUrls[$('venue').value];
   $('native-entry').hidden = page !== 'analysis' || $('mode').value !== 'live' || !hostPage;
@@ -117,7 +161,18 @@ function renderPlans() {
     const body = scenarios.createTBody();
     metric(body, '利確時', p.exits?.takeProfit, p.comparisonExits?.takeProfit);
     metric(body, '損切時', p.exits?.stopLoss, p.comparisonExits?.stopLoss);
-    box.append(
+    if (p.capture) {
+      const why = {open:'新規', increase:'増玉', reverse:'反転', 'open-or-increase':'新規または増玉'};
+      box.append(el('p', '取引所の注文ボタン操作 · ' + (why[p.capture.purpose] || '新規分あり') +
+        ' · 取引口座 ' + p.account + ' · ' + (p.capture.ruleVersion ? '休止ルール v' + p.capture.ruleVersion : 'このタブの休止条件')));
+    }
+    if (p.capture && p.status === 'no-estimate') {
+      box.append(el('h3', venueNames[p.venue] + ' · SOL ' + (p.side === 'long' ? 'ロング' : 'ショート')),
+        el('p', utc(p.time) + ' · 注文欄 ' + (p.capture.rawQuantity ?? p.inputValue) + ' ' + p.inputUnit),
+        el('p', '操作時点の試算なし。約定は取引明細で照合できます。'),
+        ...(p.preset ? [el('p','ルール ' + p.preset.name + ' v' + p.preset.version)] : []),
+        el('p', '計画 ID　' + p.id));
+    } else box.append(
       el(
         'h3',
         venueNames[p.venue] +
@@ -151,6 +206,8 @@ function renderPlans() {
           number(p.compareNotional)
       ),
       scenarios,
+      ...(p.venue === 'jupiter' && p.dataMode === 'live-order' ? [el('p','取引所の注文ボタンに表示された丸め済みのSOL建玉数量を使用。')] : []),
+      ...(p.usdAssumption ? [el('p', p.usdAssumption)] : []),
       el(
         'p',
         '過去の出口条件　' +
@@ -214,7 +271,12 @@ async function refreshPlans() {
       (plans.length === saved.length && plans.every((p, i) => p.id === saved[i].id))
     )
       return;
-    plans = saved;
+    // Older Phoenix chart plans used the same conversion before it was stored in the record.
+    plans = saved.map((plan) =>
+      plan.venue === 'phoenix' && plan.mode === 'live' && !plan.usdAssumption
+        ? { ...plan, usdAssumption: PHOENIX_USD_ASSUMPTION }
+        : plan
+    );
   } catch {
     text('status', 'この端末の保存済み計画を読み込めませんでした。');
   }
@@ -223,11 +285,13 @@ async function refreshPlans() {
 function defaults() {
   const c = data?.perp.find((c) => c.time === selectedTime);
   const isLong = $('draft').elements.side.value === 'long';
+  const take = Number($('targetPct').value || 2) / 100;
+  const stop = Number($('stopPct').value || 1) / 100;
   for (const [id, factor] of [
-    ['takeProfitPrice', isLong ? 1.02 : 0.98],
-    ['stopLossPrice', isLong ? 0.99 : 1.01],
+    ['takeProfitPrice', isLong ? 1 + take : 1 - take],
+    ['stopLossPrice', isLong ? 1 - stop : 1 + stop],
   ])
-    $(id).value = c ? (c.close * factor).toFixed(4) : '';
+    $(id).value = c ? Number((c.close * factor).toPrecision(15)) : '';
 }
 function selectTime(time) {
   selectedTime = time;
@@ -237,10 +301,21 @@ function selectTime(time) {
 }
 function drawMarket() {
   const candle = data?.perp.find((c) => c.time === selectedTime);
+  const linkedPeriod = $('chart-simulation');
+  if (linkedPeriod && nativeContext && candle) {
+    let source = '分析画面で選び直した5分足';
+    if (nativeContext.simulationTime === selectedTime) {
+      source = '取引所で選択した5分足';
+      if (linkedBar.minutes === 1) source = '選択した1分足の終了時までに確定した5分足';
+      if (linkedBar.minutes > 5) source = '区間内で最後に取得できた確定5分足';
+    }
+    linkedPeriod.textContent = '試算の入口は' + source + '（' + utc(selectedTime) + '開始）の終値です。類似取引の決済締切は ' +
+      utc(selectedCutoff()) + ' です。';
+  }
   renderChart($('chart'), { perp: data?.perp, spot: data?.spot, selectedTime, onSelect: selectTime });
   const ctx = (context =
     data && candle
-      ? candleContext({ spot: data.spot, perp: data.perp, time: selectedTime, asOf: selectedTime + 300000 })
+      ? candleContext({ spot: data.spot, perp: data.perp, time: selectedTime, asOf: selectedCutoff() })
       : {});
   $('similar').disabled = !candle;
   text('last', number(data?.perp.at(-1)?.close));
@@ -341,7 +416,7 @@ function compute() {
     return;
   }
   try {
-    const sim = replay({ ...draft, spot: data.spot, perp: data.perp, asOf: selectedTime + 300000 });
+    const sim = replay({ ...draft, priceBasis: data.priceBasis, spot: data.spot, perp: data.perp, asOf: selectedCutoff() });
     const exits = scenario({ ...draft, entryPrice });
     const other = scenario({ ...draft, entryPrice, notional: draft.compareNotional });
     calc = { sim, draft, entryPrice, exits, other };
@@ -366,7 +441,7 @@ function compute() {
     ])
       metric($('metrics'), label, sim.current[key], sim.comparison[key]);
     const daily = $('dailyPnl').valueAsNumber;
-    const decisionTime = selectedTime + 300000;
+    const decisionTime = selectedCutoff();
     const sameDay =
       Math.floor(decisionTime / 86400000) ===
       Math.floor((decisionTime + draft.holdMinutes * 60000) / 86400000);
@@ -439,14 +514,56 @@ async function load() {
   const req = ++revision,
     venue = $('venue').value,
     mode = $('mode').value;
+  const fromChart = mode === 'live' && venue === sourceVenue && query.has('bar') &&
+    (venue !== 'bulk' || $('window').value === 'latest');
+  const fromMarket = mode === 'live' && venue === sourceVenue && query.get('view') === 'market';
+  const selectedBar = fromChart ? linkedBar : null;
+  const chartEnd = selectedBar ? selectedBar.start + selectedBar.minutes * 60_000 : null;
+  nativeContext = null;
+  const linked = $('venue-candle');
+  linked.hidden = !fromChart && !fromMarket;
+  linked.replaceChildren();
+  if (selectedBar) {
+    linked.append(el('strong', venueNames[venue] + ' · SOL · 本番チャートの' + selectedBar.minutes + '分足'));
+    linked.append(el('p', utc(selectedBar.start) + ' ～ ' + utc(chartEnd) +
+      '　始値 ' + selectedBar.open + ' ／ 高値 ' + selectedBar.high + ' ／ 安値 ' + selectedBar.low + ' ／ 終値 ' + selectedBar.close));
+  }
+  if (fromChart) {
+    const latest = el('a', '直近の市場を開く');
+    const url = new URL(location.href);
+    url.searchParams.delete('bar');
+    latest.href = url.href;
+    linked.append(latest);
+  }
   const historical = venue === 'bulk' && mode === 'live' && $('window').value !== 'latest';
   const fileMode = historical && $('window').value === 'archive';
   $('window-label').hidden = mode !== 'live' || venue !== 'bulk';
   $('archive-import').hidden = !fileMode;
-  similarAt = null;
+  reviewSelection = null;
   $('dailyPnl').value = '';
-  renderPresets($('presets'), { getDraft: readDraft, applyDraft: applyPreset, venue, mode });
+  if (nativeOrder && venue === sourceVenue && mode === 'live') {
+    if (!nativeOrder.applied) {
+      applyPreset(nativeOrder.values);
+      nativeOrder.applied = true;
+    }
+  } else {
+    nativeOrder = null;
+    requestedSimilar = false;
+  }
+  renderPresets($('presets'), {getDraft:readDraft, applyDraft:applyPreset, venue, mode,
+    getOrderPreset:() => {
+      const preset = nativeOrder?.preset;
+      if (!preset?.conditions) return null;
+      const inputs = {...readDraft(), targetPct:$('targetPct').valueAsNumber, stopPct:$('stopPct').valueAsNumber};
+      return matchesLiveConditions(preset.conditions, inputs) ? preset : null;
+    },
+    onSelect:() => { if (nativeOrder) nativeOrder.preset = null; },
+  });
   renderControlLab($('control-lab'), mode);
+  const venueMetrics = $('venue-metrics');
+  venueMetrics.replaceChildren();
+  if (mode === 'live' && (venue !== sourceVenue || !sourceSymbol || sourceSymbol === 'SOL'))
+    showVenueMetrics(venueMetrics,venue);
   data = null;
   selectedTime = null;
   defaults();
@@ -455,6 +572,19 @@ async function load() {
   renderPage();
   $('reload').hidden = mode !== 'live' || fileMode;
   $('provider-label').hidden = mode !== 'live' || fileMode;
+  if (missingOrder && mode === 'live' && venue === sourceVenue) {
+    text('status', '注文条件の有効期限が切れたか、読み込めませんでした。取引所の注文パネルから開き直してください。 ');
+    const link = el('a', '注文条件を使わずに開く');
+    const url = new URL(location.href);
+    url.searchParams.delete('order');
+    link.href = url.href;
+    $('status').append(link);
+    return;
+  }
+  if (fromChart && !selectedBar) {
+    text('status', '選択足の市場・時刻・価格が不正です。取引所で選び直してください。');
+    return;
+  }
   if (mode === 'live' && sourceSymbol && sourceSymbol !== 'SOL' && venue === sourceVenue) {
     text(
       'status',
@@ -482,6 +612,28 @@ async function load() {
       text('status', 'BULK SOL の相場ファイルを選択してください。選んだファイルはこのタブで読み込みます。');
       return;
     }
+    function showMatch(matched) {
+      const intervalChange = (bar) => bar ? pct((bar.close / bar.open - 1) * 100) : '取得できず';
+      linked.append(el('p', '公開履歴と四本値が一致　｜　現物 ' + intervalChange(matched.spot) +
+        ' ／ 先物 ' + intervalChange(matched.perp) + ' ／ 現物出来高（直前12本の中央値比） ' +
+        (matched.volumeRatio == null ? '取得できず' : matched.volumeRatio.toFixed(2) + '×')));
+      if (matched.previousClose !== null)
+        linked.append(el('p', 'Phoenixの表示足は直前の終値を始値に使用。公開約定足の始値は ' + matched.perp.open + ' USD相当です。'));
+    }
+    let minuteMatch;
+    if (selectedBar?.minutes === 1) {
+      const minuteData = await loadChartMinute(venue, selectedBar.start);
+      if (req !== revision) return;
+      minuteMatch = matchChartBar(selectedBar, minuteData);
+      showMatch(minuteMatch);
+      for (const [title, href] of [['現物1分足（GeckoTerminal）', minuteData.spotUrl], ['取引所の1分足', minuteData.perpUrl]]) {
+        const link = el('a', title);
+        link.href = href;
+        link.rel = 'noreferrer';
+        link.target = '_blank';
+        linked.append(link, '　');
+      }
+    }
     const result =
       mode === 'demo'
         ? demoMarket(venue)
@@ -490,12 +642,32 @@ async function load() {
           : await loadMarket(venue, {
               spotProvider: $('provider').value,
               ...(historical ? { endTime: Date.UTC(2026, 11, 7) } : {}),
+              ...(selectedBar ? { endTime: chartEnd, allowPerpOnly: true, chartMinutes: selectedBar.minutes } : {}),
             });
     if (req !== revision) return;
     if (!result.perp.length) throw new Error('対象期間の先物足は0件です。');
+    if (selectedBar) {
+      const matched = minuteMatch ?? await matchChartSelection(selectedBar, result);
+      if (req !== revision) return;
+      const simulationTime = simulationBar(selectedBar, result.perp);
+      nativeContext = { ...matched, start: selectedBar.start, simulationTime };
+      if (!minuteMatch) showMatch(matched);
+      if (simulationTime == null) throw Error('選択時点で試算に使える確定5分足がありません。');
+      const period = el('p');
+      period.id = 'chart-simulation';
+      linked.append(period);
+      if (nativeOrder)
+        linked.append(el('p', '注文パネルから引き継いだ入力 ' + nativeOrder.inputValue + ' ' +
+          nativeOrder.inputUnit + ' ／ 読み込み時の元本 ' + number(nativeOrder.values.notional) +
+          ' ／ 比較 ' + number(nativeOrder.values.compareNotional)));
+    } else if (fromMarket) {
+      const spot = result.spot.at(-1), perp = result.perp.at(-1);
+      linked.append(el('strong', 'SOL 市況'), el('p', '現物終値 ' + number(spot?.close) + '（' + utc(spot?.time) +
+        ' 開始） ／ 先物終値 ' + number(perp.close) + '（' + utc(perp.time) + ' 開始）'));
+    }
     data = result;
     const proposalCandle = Date.UTC(2026, 11, 6, 0, 25);
-    selectedTime =
+    selectedTime = selectedBar ? nativeContext.simulationTime :
       historical && result.perp.some((bar) => bar.time === proposalCandle)
         ? proposalCandle
         : result.perp.at(-1).time;
@@ -513,8 +685,10 @@ async function load() {
             '　｜　収録時の取得 ' +
             utc(result.fetchedAt) +
             '　｜　費用と約定条件は入力した仮定を使用' +
-            routeNote
+            routeNote +
+            (result.usdAssumption ? '　' + result.usdAssumption : '')
     );
+    if (requestedSimilar && location.hash === '#journal') reviewSelection = historySelection();
     defaults();
     drawMarket();
     calculate();
@@ -525,6 +699,11 @@ async function load() {
   }
 }
 $('draft').oninput = (e) => {
+  if (nativeOrder?.preset && ['notional','compareNotional','thresholdPct','holdMinutes','feeBps','slippageBps',
+    'carryBpsPerHour','exitMode','targetPct','stopPct','takeProfitPrice','stopLossPrice'].includes(e.target.id)) {
+    nativeOrder.preset = null;
+    $('presets').querySelector('[role="status"]').textContent = '条件を変更したため、手動設定で試算します。';
+  }
   if (e.target.name === 'side') defaults();
   if (e.target.id === 'exitMode') updateExitControls();
   calculate();
@@ -543,14 +722,15 @@ $('draft').onsubmit = async (e) => {
     entryPrice,
     preset: activePreset($('presets')),
     candleTime: selectedTime,
-    asOf: selectedTime + 300000,
+    asOf: selectedCutoff(),
     mean: sim.current.mean,
     comparisonMean: sim.comparison.mean,
     evaluated: sim.evaluated,
     status: sim.status,
     exits,
     comparisonExits: other,
-    assumptions: sim.assumptions,
+    ...(data.usdAssumption ? { usdAssumption: data.usdAssumption } : {}),
+    assumptions: data.usdAssumption ? [data.usdAssumption, ...sim.assumptions] : sim.assumptions,
     source: [data.spotSource, data.perpSource],
     dataMode: data.mode,
     results: {
@@ -585,7 +765,8 @@ $('draft').onsubmit = async (e) => {
 };
 for (const btn of document.querySelectorAll('[data-page]'))
   btn.onclick = () => {
-    similarAt = null;
+    requestedSimilar = false;
+    reviewSelection = null;
     if (location.hash === '#' + btn.dataset.page) renderPage();
     else location.hash = btn.dataset.page;
   };
@@ -594,7 +775,6 @@ window.addEventListener('focus', refreshPlans);
 function applyPreset(rule) {
   if (rule.side === 'long' || rule.side === 'short') {
     $('draft').elements.side.value = rule.side;
-    defaults();
   }
   for (const key of [
     'notional',
@@ -609,11 +789,12 @@ function applyPreset(rule) {
   }
   $('exitMode').value = rule.exitMode ?? 'time';
   for (const id of ['targetPct', 'stopPct']) if (rule[id] != null) $(id).value = rule[id];
+  defaults();
   updateExitControls();
   calculate();
 }
 $('similar').onclick = () => {
-  similarAt = selectedTime;
+  reviewSelection = historySelection();
   location.hash = 'journal';
 };
 $('provider').onchange = async () => {

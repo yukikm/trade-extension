@@ -82,6 +82,7 @@ test('ticker quotes survive spot outages; SOL size and half size follow the actu
   const first = (await f.service.estimate('bulk', 'tab-a', draft)).estimate;
   const changed = (await f.service.estimate('bulk', 'tab-a', { ...draft, value: 3 })).estimate;
   assert.equal(first.notional, 200);
+  assert.equal(first.validUntil, a.market.validUntil);
   assert.equal(first.current.takeProfit, 10);
   assert.equal(first.current.mean, null);
   assert.equal(changed.current.takeProfit, 15);
@@ -213,10 +214,145 @@ test('Pacifica renews at the bar boundary and retries a delayed or failed update
   assert.equal(reads, 4);
 });
 
+const phoenixFill = { marketSymbol: 'SOL', timestamp: new Date(start - 1000).toISOString(), price: '110.50' };
+const phoenixBar = {
+  time: Math.floor(start / barMs) * barMs - barMs,
+  open: 100, high: 108, low: 99, close: 106, markClose: 102, isFinal: true,
+};
+
+function phoenixFixture(fills, bars = [phoenixBar]) {
+  let now = start;
+  const calls = [], plans = [];
+  const service = createLiveService({
+    clock: () => now,
+    savePlan: async (plan) => plans.push(plan),
+    fetcher: async (url, options) => {
+      const { origin, pathname, searchParams } = new URL(url);
+      calls.push(pathname);
+      assert.equal(options.credentials, 'omit');
+      if (origin === 'https://api.geckoterminal.com') return json({}, 429);
+      assert.equal(origin, 'https://perp-api.phoenix.trade');
+      if (pathname === '/v1/trades/SOL/fills') return json(fills);
+      assert.equal(pathname, '/v1/candles_v2/SOL');
+      assert.equal(searchParams.get('includePartial'), 'false');
+      return json({
+        symbol: 'SOL', timeframe: searchParams.get('timeframe'), from: Number(searchParams.get('from')),
+        to: Number(searchParams.get('to')), bars,
+      });
+    },
+  });
+  return { service, calls, plans, advance: (ms) => { now += ms; } };
+}
+
+test('Phoenix sizes and saves from a fresh SOL fill, deduplicates tab reads and expires at source time', async () => {
+  const f = phoenixFixture({
+    data: [phoenixFill, { ...phoenixFill, price: '110.5' }, { ...phoenixFill, timestamp: new Date(start - 2000).toISOString() }],
+    hasMore: true,
+  });
+  const [first, second] = await Promise.all([f.service.refresh('phoenix', 'a'), f.service.refresh('phoenix', 'b')]);
+  assert.deepEqual(first.market, {
+    venue: 'phoenix', price: 110.5, observedAt: start - 1000, fetchedAt: start, validUntil: start + 59_000,
+    priceKind: 'last-trade', source: 'Phoenix Perp 公開約定履歴・最終約定値', candleTime: null,
+  });
+  assert.deepEqual(second.market, first.market);
+  assert.match(first.historyError, /429/);
+  const { estimate } = await f.service.estimate('phoenix', 'a', draft);
+  assert.equal(estimate.notional, 221);
+  assert.equal(estimate.compareNotional, 110.5);
+  assert.match(estimate.usdAssumption, /1 USDC＝1 USD/);
+  await f.service.save('a', estimate.id);
+  assert.deepEqual(f.plans[0].quote, first.market);
+  assert.equal(f.plans[0].usdAssumption, estimate.usdAssumption);
+  assert.ok(f.plans[0].assumptions.includes(estimate.usdAssumption));
+  assert.equal(f.calls.length, 3);
+  await assert.rejects(f.service.estimate('phoenix', 'a', { ...draft, unit: 'USD' }), /SOL単位/);
+  await assert.rejects(f.service.estimate('phoenix', 'a', { ...draft, unit: 'USDC' }), /単位/);
+  f.advance(59_000);
+  await assert.rejects(f.service.estimate('phoenix', 'a', draft), /価格を更新/);
+  assert.equal((await f.service.refresh('phoenix', 'a')).market.price, phoenixBar.close);
+});
+
+test('Phoenix falls back to the finalized venue trade candle for stale, invalid, or ambiguous fills', async () => {
+  for (const fills of [
+    { data: [], hasMore: false },
+    { data: [phoenixFill] },
+    { data: [phoenixFill], hasMore: true },
+    ...[
+      [{ ...phoenixFill, timestamp: new Date(start - 60_000).toISOString() }],
+      [{ ...phoenixFill, timestamp: new Date(start + 1).toISOString() }],
+      [{ ...phoenixFill, marketSymbol: 'BTC' }],
+      [{ ...phoenixFill, timestamp: '2026-12-07 12:01:59' }],
+      [{ ...phoenixFill, price: '0' }],
+      [phoenixFill, { ...phoenixFill, price: '112' }],
+      [phoenixFill, { ...phoenixFill, timestamp: new Date(start).toISOString() }],
+    ].map((data) => ({ data, hasMore: false })),
+  ]) {
+    const f = phoenixFixture(fills);
+    const { market } = await f.service.refresh('phoenix', 'a');
+    assert.equal(market.priceKind, 'candle-close');
+    assert.match(market.source, /Phoenix Perp.*5分足終値/);
+    assert.equal(market.price, phoenixBar.close);
+    assert.equal(market.observedAt, phoenixBar.time + barMs);
+    assert.equal(market.validUntil, phoenixBar.time + 2 * barMs);
+  }
+});
+
+test('Phoenix rejects rolled-over fill dates and hours but accepts leap days and explicit UTC offsets', async () => {
+  for (const [timestamp, utc, expected] of [
+    ['2027-02-30T05:15:00Z', '2027-03-02T05:15:00Z', 'candle-close'],
+    ['2027-02-29T14:15:00+09:00', '2027-03-01T05:15:00Z', 'candle-close'],
+    ['2026-12-06T24:00:00Z', '2026-12-07T00:00:00Z', 'candle-close'],
+    ['2028-02-29T14:15:00.125+09:00', '2028-02-29T05:15:00.125Z', 'last-trade'],
+  ]) {
+    const observedAt = Date.parse(utc);
+    const now = observedAt + 1000;
+    const time = Math.floor(now / barMs) * barMs - barMs;
+    const f = phoenixFixture({ data: [{ ...phoenixFill, timestamp }], hasMore: false }, [{ ...phoenixBar, time }]);
+    f.advance(now - start);
+    const { market } = await f.service.refresh('phoenix', 'a');
+    assert.equal(market.priceKind, expected, timestamp);
+    assert.equal(market.observedAt, expected === 'last-trade' ? observedAt : time + barMs);
+  }
+});
+
+test('Phoenix distinguishes fills within a millisecond and groups identical instants across offsets', async () => {
+  const older = { ...phoenixFill, timestamp: '2026-12-07T12:01:59.123100Z', price: '92' };
+  const latest = { ...phoenixFill, timestamp: '2026-12-07T21:01:59.1239+09:00' };
+  const sameInstant = { ...latest, timestamp: '2026-12-07T12:01:59.123900Z' };
+  const quote = async (data) => (await phoenixFixture({ data, hasMore: true }).service.refresh('phoenix', 'tab')).market;
+  const market = await quote([latest, sameInstant, older]);
+  assert.equal(market.priceKind, 'last-trade');
+  assert.equal(market.price, 110.5);
+  assert.equal(market.observedAt, Date.parse(latest.timestamp));
+  assert.equal((await quote([latest, { ...sameInstant, price: '92' }, older])).priceKind, 'candle-close');
+  assert.equal((await quote([older, latest])).priceKind, 'candle-close');
+});
+
+test('Phoenix cannot renew a market quote from a finalized candle with no trades', async () => {
+  for (const activity of [{ volume: 0 }, { tradeCount: 0 }, { tradeCount: 0, volume: 12 }]) {
+    const f = phoenixFixture({ data: [], hasMore: false }, [{ ...phoenixBar, ...activity }]);
+    await assert.rejects(f.service.refresh('phoenix', 'tab'), /指値欄/);
+    await assert.rejects(f.service.estimate('phoenix', 'tab', draft), /価格を更新/);
+  }
+});
+
+test('Phoenix holds market estimates for partial, external or old candles and accepts an explicit limit price', async () => {
+  const f = phoenixFixture({ data: [], hasMore: false }, [
+    { ...phoenixBar, isFinal: false }, { ...phoenixBar, externalSource: 'other' },
+    { ...phoenixBar, externalSource: false }, { ...phoenixBar, time: phoenixBar.time - barMs },
+  ]);
+  await assert.rejects(f.service.refresh('phoenix', 'a'), /指値欄/);
+  await assert.rejects(f.service.estimate('phoenix', 'a', draft), /価格を更新/);
+  const { estimate } = await f.service.estimate('phoenix', 'a', { ...draft, entryPrice: 80, entrySource: 'limit-field' });
+  assert.equal(estimate.notional, 160);
+  assert.equal(estimate.entrySource, '注文画面の指値欄');
+  assert.equal(estimate.current.mean, null);
+});
+
 test('typed price and the venue limit field work independently of external access', async () => {
   const f = fixture();
   const a = (
-    await f.service.estimate('jupiter', 'scope', {
+    await f.service.estimate('gmtrade', 'scope', {
       ...draft,
       side: 'short',
       unit: 'USD',
@@ -228,11 +364,12 @@ test('typed price and the venue limit field work independently of external acces
   assert.equal(a.current.takeProfit, 12.5);
   assert.equal(a.current.stopLoss, -5);
   assert.match(a.entrySource, /指値欄/);
+  assert.equal(a.validUntil, start + 120_000);
   assert.equal(a.evaluated, 0);
   await f.service.save('scope', a.id);
   assert.equal(f.stored[0].quote.priceKind, 'limit-field');
   assert.equal(f.urls.length, 0);
-  const b = (await f.service.estimate('jupiter', 'scope', { ...draft, entryPrice: 50 })).estimate;
+  const b = (await f.service.estimate('gmtrade', 'scope', { ...draft, entryPrice: 50 })).estimate;
   assert.match(b.entrySource, /パネル/);
   f.advance(120_000);
   await assert.rejects(f.service.save('scope', b.id));
@@ -352,6 +489,35 @@ test('a suspended MV3 worker can save its exact pending plan and reuse only its 
   assert.deepEqual([...memory.keys()], ['perp-atlas/public-history/bulk']);
 });
 
+test('a delayed read of an expired draft cannot erase the next estimate for the tab', async () => {
+  const { session } = sessionStorage();
+  let now = start;
+  const service = createLiveService({ session, clock: () => now });
+  const scope = '71:first-document';
+  const input = { ...draft, entryPrice: 100 };
+  const first = (await service.estimate('bulk', scope, input)).estimate;
+  now = first.validUntil;
+  const reading = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const get = session.get;
+  session.get = async key => {
+    const snapshot = await get(key);
+    if (key.endsWith('/pending')) {
+      reading.resolve();
+      await resume.promise;
+    }
+    return snapshot;
+  };
+  const expired = assert.rejects(service.pendingDraft(scope, first.id), /試算を更新/);
+  await reading.promise;
+  const calculating = service.estimate('bulk', scope, { ...input, value: 7 });
+  await new Promise(resolve => setImmediate(resolve));
+  resume.resolve();
+  await expired;
+  const { estimate } = await calculating;
+  assert.equal((await service.pendingDraft(scope, estimate.id)).inputValue, 7);
+});
+
 test('a resumed worker can recalculate history with new terms without fetching again', async () => {
   const { session } = sessionStorage();
   const until = Math.floor(start / barMs) * barMs;
@@ -426,4 +592,96 @@ test('a failed or perp-only refresh in another tab preserves replay until its or
   now = until + 2 * barMs;
   assert.equal((await estimate(resumed)).current.mean, null);
   assert.equal((await estimate(createLiveService(options))).evaluated, 0);
+});
+
+test('native activations fix the verified account, click time and exact snapshot independently of manual saves', async () => {
+  const account = '11111111111111111111111111111111';
+  let now = start;
+  const rows = new Map();
+  const service = createLiveService({clock:()=>now, savePlan:async record=>{
+    if (rows.has(record.id)) throw new DOMException('duplicate', 'ConstraintError');
+    rows.set(record.id, structuredClone(record));
+  }, readPlan:async id=>rows.get(id)});
+  const {estimate} = await service.estimate('bulk', '1:document', {...draft, source:'manual', entryPrice:100});
+  await service.save('1:document', estimate.id);
+  now += 500;
+  const action = {eventId:crypto.randomUUID(), estimateId:estimate.id, side:'long', unit:'SOL', value:2, account,
+    purpose:'increase', clickedAt:now, rawQuantity:'2.00', ruleRevision:'one', ruleVersion:2, timeZone:'UTC',
+    pdaIndex:0, subaccount:0, dailyLimit:'10', lossThreshold:'', cooldownMs:0};
+  const first = await service.capture('bulk','1:document',action);
+  assert.equal(first.estimated, true);
+  const p = rows.get(first.id);
+  assert.equal(p.account, account);
+  assert.equal(p.capture.ruleVersion, 2);
+  assert.equal(p.time, now);
+  assert.equal(p.asOf, start);
+  assert.equal(p.capture.estimateId, estimate.id);
+  assert.equal(p.capture.rawQuantity, '2.00');
+  assert.equal(p.subaccount, null);
+  assert.equal(rows.get(estimate.id).capture, undefined);
+  const retry = await service.capture('bulk','1:document',{...action, estimateId:null});
+  assert.deepEqual(retry, first);
+  const repeated = await service.capture('bulk','1:document',{...action,eventId:crypto.randomUUID()});
+  assert.notEqual(repeated.id, first.id);
+  assert.equal(rows.size, 3);
+  await assert.rejects(service.capture('bulk','1:document',{...action,value:3}), /操作ID/);
+  for (const [scope, change] of [['1:other-doc',{}], ['1:document',{side:'short'}], ['1:document',{value:3}],
+    ['1:document',{estimateId:null}], ['1:document',{rawQuantity:'2.000000000000000001'}]]) {
+    const result = await service.capture('bulk',scope,{...action,...change,eventId:crypto.randomUUID()});
+    assert.equal(result.estimated, false);
+    assert.equal(rows.get(result.id).status, 'no-estimate');
+    assert.equal(rows.get(result.id).exits, undefined);
+  }
+  await assert.rejects(service.capture('bulk','1:document',{...action,subaccount:1}), /確認/);
+});
+
+test('a native click uses the estimate valid at activation even if its receipt expires before worker delivery', async () => {
+  let now = start;
+  const service = createLiveService({ clock: () => now, savePlan: async () => {} });
+  const scope = '7:document';
+  const { estimate } = await service.estimate('bulk', scope, { ...draft, entryPrice: 100 });
+  const action = { eventId: crypto.randomUUID(), estimateId: estimate.id, clickedAt: estimate.validUntil - 1,
+    account: '11111111111111111111111111111111', pdaIndex: 0, subaccount: 0,
+    side: 'long', unit: 'SOL', value: 2, purpose: 'open' };
+  now = estimate.validUntil + 500;
+  assert.equal((await service.capture('bulk', scope, action)).estimated, true);
+  assert.equal((await service.capture('bulk', scope, {
+    ...action, eventId: crypto.randomUUID(), clickedAt: estimate.validUntil,
+  })).estimated, false);
+  await assert.rejects(service.save(scope, estimate.id));
+});
+
+test('the applied stored preset version certifies the rule conditions while native quantity and side may change', async () => {
+  const terms = {...draft, holdMinutes:15, carryBpsPerHour:0, thresholdPct:0.5, exitMode:'time'};
+  const rule = {id:'["bulk","live","test",2]', name:'test', version:2, venue:'bulk', mode:'live',
+    draft:{...terms, side:'short', notional:300, compareNotional:100}};
+  const saved = [];
+  const service = createLiveService({clock:()=>start,readPreset:async()=>rule,savePlan:p=>saved.push(p)});
+  const input = {...terms, ruleId:rule.id, entryPrice:100, compareRatio:1/3, value:7};
+  const calc = async (venue, draft) => (await service.estimate(venue,'1:doc',draft)).estimate;
+  let estimate = await calc('bulk',input);
+  await service.save('1:doc',estimate.id);
+  const expected = {id:rule.id, name:'test', version:2,
+    conditions:{compareRatio:1/3, thresholdPct:0.5, holdMinutes:15, feeBps:0, slippageBps:0, carryBpsPerHour:0,
+      exitMode:'time', targetPct:5, stopPct:2}};
+  assert.deepEqual(saved[0].preset, expected);
+  estimate = await calc('bulk',{...input, side:'short', value:11});
+  assert.deepEqual(estimate.preset, expected);
+  await service.capture('bulk','1:doc',{eventId:crypto.randomUUID(), estimateId:estimate.id, clickedAt:start,
+    account:'11111111111111111111111111111111', pdaIndex:0, subaccount:0, side:'short', unit:'SOL', value:11, purpose:'open'});
+  assert.deepEqual(saved[1].preset, expected);
+  const noEstimate = {eventId:crypto.randomUUID(), estimateId:null, clickedAt:start,
+    account:'11111111111111111111111111111111', pdaIndex:0, subaccount:0, side:'long', unit:'SOL', value:3, purpose:'open',
+    ruleId:rule.id, ruleInputs:input};
+  await service.capture('bulk','1:doc',noEstimate);
+  assert.equal(saved[2].status, 'no-estimate');
+  assert.deepEqual(saved[2].preset, expected);
+  await service.capture('bulk','1:doc',{...noEstimate,eventId:crypto.randomUUID(),ruleInputs:{...input,compareRatio:0.5}});
+  assert.equal(saved[3].preset, null);
+  for (const change of [{ruleId:undefined}, {ruleId:'test'}, {ruleId:'["bulk","live","test",1]'},
+    {compareRatio:0.34}, {holdMinutes:30}, {exitMode:'bracket'}, {targetPct:7}, {stopPct:3},
+    {carryBpsPerHour:1}, {thresholdPct:1}, {feeBps:2}, {slippageBps:1}]) {
+    assert.equal((await calc('bulk',{...input,...change})).preset, null);
+  }
+  assert.equal((await calc('pacifica',input)).preset, null);
 });

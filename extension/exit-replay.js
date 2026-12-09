@@ -50,7 +50,8 @@ export function replayExit({
     return held('仮の決済時刻以降に増玉があります。全入口を固定できません。');
   if (exitTime + BAR > asOf) return held('仮の出口に使う5分足は評価時点で未確定です。');
   const bar = priceIndex(perp, asOf).get(exitTime);
-  if (!bar || !positive(bar.volume)) return held('仮の出口に使う5分足の始値・正の出来高を確認できません。');
+  if (!bar) return { ...held('仮の出口に使う5分足を取得できていません。'), missingExitBarAt: exitTime };
+  if (!positive(bar.volume)) return held('仮の出口に使う5分足の正の出来高を確認できません。');
   const direction = position.side === 'long' ? 1n : -1n;
   const exitPrice = (decimal(bar.open) * (BPS - direction * decimal(slippageBps))) / BPS;
   let quantity = 0n,

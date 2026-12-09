@@ -89,6 +89,16 @@ async function demo(page) {
   await page.getByRole('button', { name: '選択した版を適用' }).click();
   assert.equal(await page.locator('#notional').inputValue(), '1200');
   assert.equal(await page.locator('#compareNotional').inputValue(), '600');
+  await page.locator('details').filter({has:page.locator('#exitMode')}).locator('summary').click();
+  await page.locator('#exitMode').selectOption('bracket');
+  await page.locator('#targetPct').fill('0.000001');
+  await page.locator('#stopPct').fill('0.000001');
+  await slider.press('ArrowLeft');
+  await page.waitForSelector('#save:enabled');
+  const [takePrice, stopPrice] = await page.locator('#takeProfitPrice,#stopLossPrice').evaluateAll(
+    fields => fields.map(field => field.valueAsNumber)
+  );
+  assert.ok(takePrice > stopPrice && takePrice - stopPrice < 0.0001, 'small exit widths retain precision');
 }
 
 async function chartRevisions(page) {
@@ -159,9 +169,20 @@ async function live(page) {
         if (fail) return route.fulfill({ status: 429, body: 'rate limited' });
         payload = {
           success: true,
-          data: [{ s: 'SOL', i: '5m', t: endParam('end_time'), o: 162, h: 164, l: 161, c: 163, v: 20 }],
+          data: [3, 2, 1, 0].map(offset => ({
+            s: 'SOL', i: '5m', t: endParam('end_time') - offset * BAR,
+            o: 162, h: 164, l: 161, c: 163, v: 20,
+          })),
         };
         break;
+      case 'perp-api.phoenix.trade': {
+        const from = Number(url.searchParams.get('from')), to = Number(url.searchParams.get('to'));
+        payload = {
+          symbol: 'SOL', timeframe: '5m', from, to,
+          bars: [{ time: to - BAR, open: 162, high: 164, low: 161, close: 163, volume: 20, isFinal: true }],
+        };
+        break;
+      }
       default:
         unexpected.push(url.origin);
         return route.abort();
@@ -196,8 +217,42 @@ async function live(page) {
   assert.equal(await text(page, '#plan-count'), '0 件');
   await clickNav(page, 'analysis');
   await has(page, '#presets select', '保存したルールはありません');
-  await page.locator('#venue').selectOption('pacifica');
+  await page.locator('#venue').selectOption('phoenix');
+  await has(page, '#status', '1 USDC＝1 USD');
+  await page.locator('#save').click();
+  await has(page, '#save-msg', '保存しました');
+  const storedAssumption = await page.evaluate(async () => {
+    const { allPlans, addPlan } = await import('/storage.js');
+    const plan = (await allPlans()).find((p) => p.venue === 'phoenix' && p.mode === 'live');
+    const { usdAssumption, ...legacy } = plan;
+    await addPlan({
+      ...legacy, id: crypto.randomUUID(),
+      assumptions: plan.assumptions.filter((str) => str !== usdAssumption),
+    });
+    return { label: usdAssumption, assumptions: plan.assumptions };
+  });
+  assert.match(storedAssumption.label, /1 USDC＝1 USD/);
+  assert.ok(storedAssumption.assumptions.includes(storedAssumption.label));
+  await page.goto(new URL('/dashboard.html?venue=phoenix#plans', page.url()).href);
+  await has(page, '#plan-count', '2 件');
+  for (const plan of await page.locator('.plan-item').all())
+    assert.match(await plan.innerText(), /1 USDC＝1 USD/);
+  await clickNav(page, 'analysis');
+  const linked = new URL('/dashboard.html?venue=pacifica&symbol=SOL', page.url());
+  const start = Math.floor((Date.now() - 86400000) / (3 * BAR)) * 3 * BAR;
+  linked.searchParams.set('bar', JSON.stringify({
+    exchange:'Pacifica', symbol:'SOL', start, minutes:15, open:162, high:164, low:161, close:163,
+  }));
+  await page.goto(linked.href);
   await has(page, '#status', '公開市場 · Pacifica');
+  const slider = page.getByRole('slider', {name:/先物5分足/});
+  const cutoff = time => new Date(time).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+  await has(page, '#chart-simulation', '決済締切は ' + cutoff(start + 3 * BAR));
+  await slider.press('ArrowLeft');
+  await has(page, '#chart-simulation', '分析画面で選び直した5分足');
+  await has(page, '#chart-simulation', '決済締切は ' + cutoff(start + 2 * BAR));
+  await slider.press('ArrowRight');
+  await has(page, '#chart-simulation', '決済締切は ' + cutoff(start + 3 * BAR));
   fail = true;
   await page.locator('#reload').click();
   await has(page, '#status', '429');
@@ -216,6 +271,22 @@ async function importReview(page) {
     return result.value;
   };
   const initialListeners = await storageListeners();
+  await page.evaluate(async () => {
+    const { addPlan } = await import('./storage.js');
+    await addPlan({ id: 'fixture-saved-plan', mode: 'live', dataMode: 'live-order', venue: 'pacifica',
+      symbol: 'SOL', side: 'long', time: Date.UTC(2026, 10, 30), notional: 300, entryPrice: 150 });
+    const {nativeEntryPlan} = await import('./native-plan.js');
+    const time = Date.UTC(2026,10,30);
+    await addPlan(nativeEntryPlan('pacifica', {eventId:crypto.randomUUID(), clickedAt:time,
+      account:'11111111111111111111111111111111', side:'long', unit:'SOL', value:2, purpose:'open',
+      pdaIndex:0, subaccount:0, rawQuantity:'2.00', timeZone:'UTC', dailyLimit:'10', lossThreshold:'', cooldownMs:0},
+      null, time));
+    window.dispatchEvent(new Event('focus'));
+  });
+  await clickNav(page, 'plans');
+  await has(page, '#plan-list', 'fixture-saved-plan');
+  await has(page, '#plan-list', '操作時点の試算なし');
+  assert.ok(!(await page.locator('.plan-item').filter({hasText:'操作時点の試算なし'}).innerText()).includes('undefined'));
   await clickNav(page, 'journal');
   await has(page, '#review-body', 'この取引所の履歴はまだありません');
   assert.equal(await storageListeners(), initialListeners + 1);
@@ -230,7 +301,7 @@ async function importReview(page) {
     fee: '0.10',
   };
   const rows = [
-    { ...trade, id: 'entry', side: 'buy', time: '2026-12-01T00:00:00Z' },
+    { ...trade, id: 'entry', orderId: 'offline-entry-order', side: 'buy', time: '2026-12-01T00:00:00Z' },
     { ...trade, id: 'exit', side: 'sell', time: '2026-12-01T00:15:00Z', price: '160' },
   ];
   const upload = (content) =>
@@ -238,6 +309,39 @@ async function importReview(page) {
   await upload(JSON.stringify({ version: 1, startsFlat: true, events: rows }));
   await has(page, '.review-status', '2件の明細を保存');
   await has(page, '.review-table', '$19.80');
+  const historical = page.getByRole('button', { name: '過去のSOL現物足を取得' });
+  let reads = 0;
+  const historyRoute = 'https://api.geckoterminal.com/**';
+  const oldData = async (route) => {
+    reads++;
+    const url = new URL(route.request().url());
+    assert.equal(url.searchParams.get('limit'), '876');
+    assert.equal(url.href.includes(trade.account), false);
+    if (reads === 1) return route.fulfill({ status: 429, body: 'rate limited' });
+    const entry = Date.parse(rows[0].time);
+    const bars = Array.from({ length: 13 }, (_, i) => [(entry - (13 - i) * BAR) / 1000, 98, 101, 95, 100, 100]);
+    await route.fulfill({ json: { data: { attributes: { ohlcv_list: bars } } } });
+  };
+  await page.route(historyRoute, oldData);
+  await historical.click();
+  await has(page, '#review-body', 'HTTP 429');
+  await historical.click();
+  await has(page, '#review-body', '現物足照合 1件');
+  assert.equal(reads, 2);
+  assert.equal(await historical.count(), 0);
+  await page.unroute(historyRoute, oldData);
+  const openPosition = () => page.locator('.review-table button').first().click();
+  await openPosition();
+  await page.getByLabel('入口の注文ID').selectOption('offline-entry-order');
+  await page.getByLabel('保存済みの計画').selectOption('fixture-saved-plan');
+  await page.getByRole('button', { name: 'この注文と計画を照合して保存' }).click();
+  await has(page, '.review-detail', '本人が照合した注文 offline-entry-order');
+  await upload(JSON.stringify({ version: 1, startsFlat: true, events: rows }));
+  await has(page, '.review-status', '2件の明細を保存');
+  await openPosition();
+  await has(page, '.review-detail', '本人が照合した注文 offline-entry-order');
+  await page.getByRole('button', { name: '注文 offline-entry-order と計画の照合を解除' }).click();
+  await has(page, '.review-detail', '計画未照合');
   await upload('not JSON');
   await has(page, '.review-status', '取込を完了できません');
   await has(page, '.review-table', '$19.80');
@@ -251,6 +355,31 @@ async function importReview(page) {
   await page.getByRole('button', { name: '表示口座の履歴を消去' }).click();
   await has(page, '.review-status', '削除しました');
   await has(page, '#review-body', 'この取引所の履歴はまだありません');
+  await page.locator('#venue').selectOption('bulk');
+  await has(page, '#status', '公開市場 · BULK');
+  const bulkRows = rows.map((r) => ({ ...r, venue: 'bulk', symbol: 'NEAR-USD' }));
+  await upload(JSON.stringify({ version: 1, startsFlat: true, events: bulkRows }));
+  await has(page, '.review-status', '2件の明細を保存');
+  await page.locator('.review-table button').first().click();
+  const exitRead = page.getByRole('button', { name: 'BULKの出口日の5分足を取得' });
+  const exitRoute = 'https://mainnet-api1.bulk.trade/api/v1/klines?**';
+  let exitReads = 0;
+  const historicalExit = async (route) => {
+    const url = new URL(route.request().url());
+    const date = Date.parse(bulkRows[0].time);
+    assert.equal(url.searchParams.get('symbol'), 'NEAR-USD');
+    assert.equal(Number(url.searchParams.get('startTime')), date);
+    assert.equal(Number(url.searchParams.get('endTime')), date + 86400000 - 1);
+    exitReads++;
+    await route.fulfill({ json: [15, 30].map((minute) => [date + minute * 60000, 110, 111, 109, 110, 20]) });
+  };
+  await page.route(exitRoute, historicalExit);
+  await exitRead.click();
+  await has(page, '.review-detail', '出口の出典　BULK公開NEAR-USD約定足');
+  await page.getByLabel('出口を試す保有時間').selectOption('30');
+  await has(page, '.review-detail', '30分後');
+  assert.equal(exitReads, 1);
+  await page.unroute(exitRoute, historicalExit);
   await clickNav(page, 'analysis');
   assert.equal(await storageListeners(), initialListeners);
   await session.detach();

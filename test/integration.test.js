@@ -9,8 +9,16 @@ test('launcher transmits only the recognized venue and route market', () => {
     ['https://app.pacifica.fi/trade/kBONK/', 'pacifica', 'kBONK'],
     ['https://jup.ag/perps/long/BTC', 'jupiter', 'BTC', 'long'],
     ['https://jup.ag/perps/short/SOL', 'jupiter', 'SOL', 'short'],
+    ['https://jup.ag/perps/long/SOL-SOL', 'jupiter', 'SOL', 'long'],
+    ['https://jup.ag/perps/short/USDC-SOL', 'jupiter', 'SOL', 'short'],
+    ['https://jup.ag/perps/short/BTC-SOL', 'jupiter', undefined],
     ['https://gmtrade.xyz/?symbol=SOL', 'gmtrade', undefined],
     ['https://www.phoenix.trade/', 'phoenix', undefined],
+    ['https://www.phoenix.trade/SOL/?ref=abc', 'phoenix', 'SOL'],
+    ['https://www.phoenix.trade/?symbol=SOL', 'phoenix', undefined],
+    ['https://www.phoenix.trade/markets/SOL', 'phoenix', undefined],
+    ['https://www.phoenix.trade/BTC', 'phoenix', undefined],
+    ['https://app.phoenix.trade/SOL', 'phoenix', undefined],
     ['https://app.bulk.trade/positions', 'bulk', undefined],
   ]) {
     const context = contextFromUrl(url);

@@ -277,6 +277,9 @@ details > label {
   padding: 12px 16px 6px;
   min-height: 200px;
 }
+#venue-candle { display: block; line-height: 1.5; }
+#venue-candle[hidden] { display: none; }
+#venue-candle p { margin: 4px 0; }
 .candle-foot {
   border-top: 1px solid var(--rule);
   display: flex;

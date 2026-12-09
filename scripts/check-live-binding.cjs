@@ -329,6 +329,8 @@ async function main() {
     await choose('USD');
     await page.locator('#usd').click();
     assert.equal((await value()).status, 'picking');
+    await checkPhoenix(page);
+    await checkJupiter(page);
     assert.deepEqual(errors, []);
     console.log(
       'PASS  User-chosen order fields, programmatic sizing, separate limit price, unit and route changes, guarded selection, verified opt-in restoration and venue form.'
@@ -337,6 +339,191 @@ async function main() {
     await browser.close();
   }
 }
+
+async function checkJupiter(page) {
+  await page.route('https://jup.ag/**', (route) => route.fulfill({
+    contentType: 'text/html', body: `
+      <aside id="perps-market-sidebar"><button aria-current="true" aria-label="Select SOL market">SOL</button></aside>
+      <section>
+        <div role="radiogroup" aria-label="Trade side">
+          <button role="radio" aria-label="Long" aria-checked="true">Long/Buy</button>
+          <button role="radio" aria-label="Short" aria-checked="false">Short/Sell</button>
+        </div>
+        <div role="tablist"><button role="tab" aria-selected="true">Market</button>
+          <button role="tab" aria-selected="false">Limit</button></div>
+        <input inputmode="decimal" aria-label="Collateral amount" value="1">
+        <button role="switch" aria-label="Add TP/SL" aria-checked="false">Add TP/SL</button>
+        <button type="button" id="entry"><span aria-live="polite" aria-atomic="true">Long/Buy 9.93 SOL</span></button>
+        <button type="button" id="exit">Close position</button>
+      </section>`,
+  }));
+  await page.goto('https://jup.ag/perps/long/SOL');
+  for (const file of ['jupiter-binding.js', 'live-binding.js'])
+    await page.addScriptTag({ path: path.join(__dirname, '../extension', file) });
+  await page.evaluate(() => { window.binder = PerpAtlasBinding.create(); binder.pick('SOL'); });
+  const collateral = page.getByRole('textbox', { name: 'Collateral amount' });
+  await collateral.click();
+  assert.equal(await page.evaluate(() => binder.refresh().value), 9.93);
+  const isAction = (id) => collateral.evaluate((input, id) =>
+    PerpAtlasJupiter.isEntryAction(input, document.getElementById(id)), id);
+  assert.equal(await isAction('entry'), true);
+  assert.equal(await isAction('exit'), false);
+  const exits = page.getByRole('switch', { name: 'Add TP/SL' });
+  await exits.evaluate(button => button.setAttribute('aria-checked','true'));
+  assert.equal(await isAction('entry'), false);
+  assert.equal(await collateral.evaluate(input =>
+    PerpAtlasJupiter.isTicketAction(input, document.getElementById('entry'))), true);
+  await exits.evaluate(button => button.setAttribute('aria-checked','false'));
+  await collateral.fill('1,000.25');
+  assert.equal(await page.evaluate(() => binder.refresh().value), 9.93);
+  await collateral.fill('1,00.25');
+  assert.equal(await page.evaluate(() => binder.refresh().value), null);
+  await collateral.fill('1');
+  const short = page.getByRole('radio', { name: 'Short', exact: true });
+  await short.evaluate(button => button.removeAttribute('aria-checked'));
+  assert.equal(await page.evaluate(() => binder.refresh().status), 'held');
+  assert.equal(await isAction('entry'), false);
+  await short.evaluate(button => button.setAttribute('aria-checked', 'false'));
+  await page.locator('#entry span').evaluate((e) => { e.textContent = 'Loading...'; });
+  assert.equal(await page.evaluate(() => binder.refresh().value), null);
+  assert.equal(await isAction('entry'), false);
+  await page.locator('#entry span').evaluate((e) => { e.textContent = 'Short/Sell 5 SOL'; });
+  assert.equal(await page.evaluate(() => binder.refresh().value), null);
+  await page.locator('#entry span').evaluate((e) => { e.textContent = 'Long/Buy 9.93 SOL'; });
+  await page.getByRole('tab', { name: 'Market' }).evaluate((b) => b.setAttribute('aria-selected', 'false'));
+  await page.getByRole('tab', { name: 'Limit' }).evaluate((b) => b.setAttribute('aria-selected', 'true'));
+  assert.equal(await page.evaluate(() => binder.refresh().status), 'held');
+  assert.equal(await isAction('entry'), false);
+  await page.evaluate(() => {
+    const price = document.createElement('input');
+    price.ariaLabel = 'Limit price';
+    price.inputMode = 'decimal';
+    price.value = '$60.12';
+    document.querySelector('section').prepend(price);
+    window.limitBinder = PerpAtlasBinding.create();
+    limitBinder.pick('PRICE');
+  });
+  await page.getByRole('textbox', { name: 'Limit price' }).click();
+  assert.equal(await page.evaluate(() => limitBinder.refresh().value), 60.12);
+  assert.equal(await page.evaluate(() => binder.refresh().value), 9.93);
+  await page.getByRole('textbox', { name: 'Limit price' }).fill('$1,510.23');
+  assert.equal(await page.evaluate(() => limitBinder.refresh().value), 1510.23);
+  await page.getByRole('textbox', { name: 'Limit price' }).evaluate((el) => el.setAttribute('aria-invalid','true'));
+  assert.equal(await page.evaluate(() => binder.refresh().status), 'held');
+  assert.equal(await isAction('entry'), false);
+  await page.getByRole('textbox', { name: 'Limit price' }).evaluate((el) => el.remove());
+  await page.getByRole('tab', { name: 'Limit' }).evaluate((b) => b.setAttribute('aria-selected', 'false'));
+  await page.getByRole('tab', { name: 'Market' }).evaluate((b) => b.setAttribute('aria-selected', 'true'));
+  await page.locator('#perps-market-sidebar button').evaluate((b) => b.setAttribute('aria-label', 'Select BTC market'));
+  assert.equal(await page.evaluate(() => binder.refresh().value), null);
+  assert.equal(await isAction('entry'), false);
+}
+
+async function checkPhoenix(page) {
+  const ticket = `<section role="tabpanel" id="desktop-content-orderEntry" data-state="active">
+    <div role="tablist"><button role="tab" aria-selected="false">Market</button>
+      <button role="tab" aria-selected="true">Limit</button><button role="tab" aria-selected="false">Advanced</button></div>
+    <div role="radiogroup"><button role="radio" aria-checked="false">Long/Buy</button>
+      <button role="radio" aria-checked="true">Short/Sell</button></div>
+    <div data-disabled="false" data-state="default">
+      <div><label for="order-size-input"><span>Order Size</span></label>
+        <div data-input-frame-action="true"><button id="unit">SOL</button></div></div>
+      <div data-input-frame-control="true"><span><input id="order-size-input" inputmode="decimal" value="1.5"></span></div>
+    </div>
+    <div data-disabled="false" data-state="default"><label for="price">Limit Price</label>
+      <div data-input-frame-control="true"><span><span id="prefix" aria-hidden="true">$</span>
+        <span><span aria-hidden="true">60</span><input id="price" inputmode="decimal" value="60"></span></span></div></div>
+    <label>TP Price <input id="tp" inputmode="decimal"></label>
+    <button role="checkbox" disabled aria-checked="false">Reduce Only</button>
+    <button role="checkbox" aria-checked="false">Take Profit / Stop Loss</button>
+  </section>`;
+  await page.route('https://www.phoenix.trade/**', (route) => route.fulfill({
+    contentType: 'text/html',
+    body: `<main style="margin-top:120px"><div data-testid="market-selector-controls"><button role="combobox">SOL 25x</button></div>
+      ${ticket}<section role="tabpanel" id="mobile-content-orderEntry" data-state="active" hidden></section>
+      <input id="other" inputmode="decimal"></main>`,
+  }));
+  await page.goto('https://www.phoenix.trade/SOL');
+  for (const file of ['live-direction.js', 'live-binding.js'])
+    await page.addScriptTag({ path: path.resolve(__dirname, '../extension', file) });
+  await page.evaluate(() => {
+    window.binding = PerpAtlasBinding.create();
+    window.priceBinding = PerpAtlasBinding.create();
+  });
+  const size = page.locator('#order-size-input');
+  const price = page.locator('#price');
+  const refresh = () => page.evaluate(() => [binding.refresh(), priceBinding.refresh()]);
+  await page.evaluate(() => binding.pick('SOL'));
+  for (const wrong of [price, page.locator('#tp'), page.locator('#other')]) {
+    await wrong.click();
+    assert.equal((await refresh())[0].status, 'picking');
+  }
+  await size.click();
+  await page.evaluate(() => priceBinding.pick('PRICE'));
+  await page.locator('#tp').click();
+  assert.equal((await refresh())[1].status, 'picking');
+  await price.click();
+  assert.deepEqual((await refresh()).map((s) => [s.status, s.value, s.side]),
+    [['bound', 1.5, 'short'], ['bound', 60, null]]);
+  await price.fill('62.5');
+  assert.equal((await refresh())[1].value, 62.5);
+  const setFlag = (locator, attr, value) => locator.evaluate((node, [attr, value]) => node.setAttribute(attr, value), [attr, value]);
+  const priceFrame = page.locator('[data-disabled][data-state]').filter({ has: price });
+  await setFlag(priceFrame, 'data-state', 'error');
+  assert.deepEqual((await refresh()).map((s) => [s.status, s.value]), [['bound', 1.5], ['held', null]]);
+  await setFlag(priceFrame, 'data-state', 'default');
+  await setFlag(size, 'aria-invalid', 'true');
+  assert.deepEqual((await refresh()).map((s) => [s.status, s.value]), [['held', null], ['bound', 62.5]]);
+  await setFlag(size, 'aria-invalid', 'false');
+  assert.equal((await refresh())[0].value, 1.5);
+  await setFlag(priceFrame, 'aria-disabled', 'true');
+  assert.equal((await refresh())[1].status, 'lost');
+  await setFlag(priceFrame, 'aria-disabled', 'false');
+  await page.evaluate(() => priceBinding.pick('PRICE'));
+  await price.click();
+  assert.equal((await refresh())[1].value, 62.5);
+  for (const [name, status] of [['Reduce Only', 'closing'], ['Take Profit / Stop Loss', 'held']]) {
+    const checkbox = page.getByRole('checkbox', { name });
+    await setFlag(checkbox, 'aria-checked', 'true');
+    assert.deepEqual((await refresh()).map((s) => [s.status, s.value]), [[status, null], [status, null]]);
+    await setFlag(checkbox, 'aria-checked', 'mixed');
+    assert.deepEqual((await refresh()).map((s) => s.status), ['held', 'held']);
+    await setFlag(checkbox, 'aria-checked', 'false');
+  }
+  const long = page.getByRole('radio', { name: 'Long/Buy' });
+  const short = page.getByRole('radio', { name: 'Short/Sell' });
+  await setFlag(long, 'aria-checked', 'true');
+  assert.deepEqual((await refresh()).map((s) => s.status), ['held', 'held']);
+  await setFlag(short, 'aria-checked', 'false');
+  assert.equal((await refresh())[0].side, 'long');
+  await setFlag(page.getByRole('tab', { name: 'Limit' }), 'aria-selected', 'false');
+  await setFlag(page.getByRole('tab', { name: 'Advanced' }), 'aria-selected', 'true');
+  assert.deepEqual((await refresh()).map((s) => s.status), ['held', 'held']);
+  await setFlag(page.getByRole('tab', { name: 'Advanced' }), 'aria-selected', 'false');
+  await setFlag(page.getByRole('tab', { name: 'Market' }), 'aria-selected', 'true');
+  assert.deepEqual((await refresh()).map((s) => s.status), ['bound', 'held']);
+  await page.locator('#mobile-content-orderEntry').evaluate((el) => { el.hidden = false; });
+  assert.deepEqual((await refresh()).map((s) => s.status), ['held', 'held']);
+  await page.locator('#mobile-content-orderEntry').evaluate((el) => { el.hidden = true; });
+  await page.locator('#unit').evaluate((el) => { el.textContent = 'USDC'; });
+  assert.equal((await refresh())[0].status, 'lost');
+  for (const unit of ['SOL', 'USD']) {
+    await page.evaluate((unit) => binding.pick(unit), unit);
+    await size.click();
+    assert.equal((await refresh())[0].status, 'picking');
+  }
+  await page.locator('#unit').evaluate((el) => { el.textContent = 'SOL'; });
+  await page.evaluate(() => binding.pick('SOL'));
+  await size.click();
+  await page.locator('#prefix').evaluate((el) => { el.hidden = true; });
+  assert.equal((await refresh())[1].status, 'lost');
+  await page.getByRole('combobox').evaluate((el) => { el.textContent = 'BTC 50x'; });
+  assert.equal((await refresh())[0].status, 'lost');
+  await page.evaluate(() => binding.pick('SOL'));
+  await size.click();
+  assert.equal((await refresh())[0].status, 'picking');
+}
+
 main().catch((error) => {
   console.error(error);
   process.exitCode = 1;

@@ -30,6 +30,14 @@ test('short review sends only public metrics in the preview, with explicit numer
   assert.equal(commentaryInput(start, { time: start, volumeRatio: -1, spotChangePct: Infinity }, {}), null);
 });
 
+test('linked chart commentary uses the true interval start and its exact close', () => {
+  const quarterHour = 15 * 60_000;
+  const intervalStart = Math.floor(start / quarterHour) * quarterHour;
+  const metrics = { ...context, time: intervalStart };
+  assert.equal(commentaryInput(intervalStart, metrics, sim, quarterHour).asOf, intervalStart + quarterHour);
+  assert.equal(commentaryInput(start, context, sim, quarterHour), null);
+});
+
 // Only the DOM methods used by this widget are needed to drive its asynchronous
 // handlers. No browser extension APIs or live market/model requests are used.
 function view() {

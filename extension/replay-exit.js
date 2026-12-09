@@ -15,13 +15,19 @@ export function historicalExitRule({ exitMode = 'time', targetPct, stopPct }) {
   return { exitMode, targetPct: Number(targetPct), stopPct: Number(stopPct) };
 }
 
-function atOpen(index, time, asOf, reason) {
-  if (time + BAR > asOf) return { error: 'pending' };
-  const bar = index.get(time);
-  return positive(bar?.volume) ? { time, price: bar.open, reason } : { error: 'missingBar' };
+// Oracle OHLC carries no executed volume. Only the explicitly labelled
+// reference-price scenario may use those candles for a hypothetical fill.
+export function usableReplayBar(bar, referencePrice) {
+  return Boolean(bar && (positive(bar.volume) || (referencePrice && bar.volume == null)));
 }
 
-export function findExit(index, entryTime, deadline, entryPrice, rule, direction, asOf) {
+function atOpen(index, time, asOf, reason, referencePrice) {
+  if (time + BAR > asOf) return { error: 'pending' };
+  const bar = index.get(time);
+  return usableReplayBar(bar, referencePrice) ? { time, price: bar.open, reason } : { error: 'missingBar' };
+}
+
+export function findExit(index, entryTime, deadline, entryPrice, rule, direction, asOf, referencePrice = false) {
   if (rule.exitMode === 'bracket') {
     const entry = decimal(entryPrice);
     const sign = BigInt(direction);
@@ -32,7 +38,7 @@ export function findExit(index, entryTime, deadline, entryPrice, rule, direction
     for (let time = entryTime; time < deadline; time += BAR) {
       if (time + BAR > asOf) return { error: 'pending' };
       const bar = index.get(time, time + BAR);
-      if (!positive(bar?.volume)) return { error: 'missingBar' };
+      if (!usableReplayBar(bar, referencePrice)) return { error: 'missingBar' };
       const open = decimal(bar.open) * PERCENT;
       if (sign * (open - target) > 0n || sign * (stop - open) > 0n) return { error: 'gap' };
       const best = decimal(direction > 0 ? bar.high : bar.low) * PERCENT;
@@ -40,8 +46,8 @@ export function findExit(index, entryTime, deadline, entryPrice, rule, direction
       const tookProfit = sign * (best - target) >= 0n;
       const stopped = sign * (stop - worst) >= 0n;
       if (tookProfit && stopped) return { error: 'ambiguous' };
-      if (tookProfit || stopped) return atOpen(index, time + BAR, asOf, tookProfit ? 'target' : 'stop');
+      if (tookProfit || stopped) return atOpen(index, time + BAR, asOf, tookProfit ? 'target' : 'stop', referencePrice);
     }
   }
-  return atOpen(index, deadline, asOf, 'time');
+  return atOpen(index, deadline, asOf, 'time', referencePrice);
 }

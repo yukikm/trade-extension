@@ -58,3 +58,31 @@ test('時刻・市場・増玉・約定可能性の不一致を推定保留に�
   inputs.position.events[1].time = 20 * MIN;
   assert.equal(replayExit(inputs).status, 'held');
 });
+
+test('BULK exit replay reads only the matching public USD contract and a UTC day', async () => {
+  const { loadBulkExitDay, bulkExitMarket } = await import('../extension/market.js');
+  assert.equal(bulkExitMarket('SOL'), 'SOL-USD');
+  assert.equal(bulkExitMarket('ETH/USDC'), null);
+  assert.equal(bulkExitMarket('SOL-PERP'), null);
+  const exitTime = Date.UTC(2026, 10, 16, 12, 15);
+  const now = exitTime + 86400000;
+  const day = Date.UTC(2026, 10, 16);
+  const perp = await loadBulkExitDay('NEAR-USD', exitTime, { now, fetcher: async (href, opts) => {
+    const url = new URL(href);
+    assert.equal(opts.credentials, 'omit');
+    assert.equal(url.searchParams.get('symbol'), 'NEAR-USD');
+    assert.equal(Number(url.searchParams.get('startTime')), day);
+    assert.equal(Number(url.searchParams.get('endTime')), day + 86400000 - 1);
+    return Response.json([[exitTime, 110, 110, 110, 110, 10], [exitTime - 1, 55, 55, 55, 55, 4]]);
+  } });
+  const input = options();
+  input.position.symbol = 'NEAR-USD';
+  const shift = exitTime - 20 * MIN;
+  input.position.openedAt += shift;
+  input.position.closedAt += shift;
+  for (const e of input.position.events) e.time += shift;
+  const result = replayExit({ ...input, venue:'bulk', symbol:'NEAR', perp, asOf:now });
+  assert.equal(result.net,27.2714);
+  assert.equal(replayExit({ ...input, venue:'bulk', symbol:'NEAR', perp:[], asOf:now }).missingExitBarAt,exitTime);
+  assert.equal(replayExit({ ...input, venue:'bulk', symbol:'NEAR', perp, asOf:exitTime }).status,'held');
+});

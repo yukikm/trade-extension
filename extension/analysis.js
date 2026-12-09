@@ -1,4 +1,4 @@
-import { findExit, historicalExitRule } from './replay-exit.js';
+import { findExit, historicalExitRule, usableReplayBar } from './replay-exit.js';
 import { numeric, positive, positivePrice, decimal, textAmount, displayValue, BPS, UNIT } from './decimal.js';
 const MINUTE = 60_000;
 const BAR = 5 * MINUTE;
@@ -151,6 +151,7 @@ export function replay(options) {
   const { spot, perp, asOf = Date.now(), thresholdPct = 0.5 } = options;
   const model = tradeModel(options);
   const exitRule = historicalExitRule(options);
+  const referencePrice = options.priceBasis === 'oracle';
   const compare = tradeModel({ ...model, notional: options.compareNotional ?? model.notional / 2 });
   if (!validTime(asOf) || !numeric(thresholdPct) || thresholdPct < 0) {
     throw new RangeError('評価時刻と変化率の条件を確認してください。');
@@ -203,7 +204,7 @@ export function replay(options) {
       pending++;
       continue;
     }
-    if (!positive(entryBar?.volume)) {
+    if (!usableReplayBar(entryBar, referencePrice)) {
       missingPerp++;
       exclusions.missingBar++;
       continue;
@@ -216,7 +217,8 @@ export function replay(options) {
       entryPrice,
       exitRule,
       model.direction,
-      asOf
+      asOf,
+      referencePrice
     );
     if (exit.error === 'pending') {
       pending++;
@@ -270,6 +272,7 @@ export function replay(options) {
   const denominator = missingSpot + signals;
   const missingRate = denominator ? (denominator - cases.length) / denominator : null;
   const reasons = ['板・清算とサイズ別の執行を検証できず、表示基準も未校正のため参考試算です。'];
+  if (referencePrice) reasons.push('オラクルの参照価格で全数量が約定すると仮定しています。取引高・実約定価格は未確認です。');
   if (training.count === 0 || holdout.count === 0) reasons.push('期間を分けた評価に十分な履歴がありません。');
   if (exclusions.missingBar) reasons.push('執行価格または出来高が不明な局面があります。');
   const reason = reasons.join(' ');
@@ -293,6 +296,7 @@ export function replay(options) {
     status: 'held',
     reason,
     assumptions: [
+      ...(referencePrice ? ['オラクル参照足の始値を仮の執行価格として使用。先物の約定出来高・サイズ別流動性は未確認。'] : []),
       'UTC毎時20分に確定済みの現物終値を15分前と比較し、25分の先物始値で入る。',
       exitRule.exitMode === 'time'
         ? model.holdMinutes + '分後の始値で決済。'

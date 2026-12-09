@@ -1,0 +1,84 @@
+// Exercise native-account adapters through the installed extension, using fake
+// public API responses because a wallet with no history has no entries to join.
+const assert = require('node:assert/strict');
+const { chromium } = require('playwright');
+const { launchOptions, workerInfo } = require('./extension-browser.cjs');
+const owner = '11111111111111111111111111111111', mint = 'So11111111111111111111111111111111111111112';
+const t = Date.UTC(2026, 9, 15), bar = 300_000;
+const key = (slot) => ({slot, slotIndex:0, eventIndex:1});
+const date = (ms) => new Date(ms).toISOString();
+const native = {positionId:'fixture', userPubkey:owner, traderPdaIndex:0, subaccountIndex:0,
+  marketSymbol:'SOL', side:'long', status:'closed', complete:true, openedAt:date(t), closedAt:date(t+bar),
+  openKey:key(1), closeKey:key(2), entrySize:'2', exitSize:'2', avgEntryPrice:'50', avgExitPrice:'55',
+  fees:'0.30', fundingPayment:'0', realizedPnl:'10', netPnl:'9.70'};
+const trade = (slot,action,price,sizeAfter) => ({...key(slot),timestamp:date(t+(slot-1)*bar),
+  action,size:'2',price,sizeAfter,fees:'0.15',funding:'0'});
+const snapshot = {positionPubkey:'fixture',assetMint:mint,asset:'SOL',side:'long',sizeUsd:'0',
+  createdTime:t/1000,updatedTime:(t+bar)/1000};
+const jup = (action,slot) => ({owner,positionPubkey:'fixture',txHash:'fake'+slot,mint,side:'long',action,
+  size:'100',pnl:slot===1?null:'10',fee:'0.15',borrowFee:'0',price:'50',createdTime:(t+(slot-1)*bar)/1000});
+const envelope = (data) => ({data,hasMore:false,nextCursor:null});
+
+async function check(page, id, venue) {
+  const historyCalls=[];
+  await page.route('https://**/*',async route=>{
+    const u = new URL(route.request().url()), q = u.searchParams;
+    let body;
+    if (u.pathname.startsWith('/v1/users/') && u.pathname.endsWith('/positions')) {
+      const others=Array.from({length:100},(_,i)=>({...native,positionId:'extra'+i,
+        marketSymbol:i===99?'SOL':'ETH',openedAt:date(t-(i+1)*bar),closedAt:date(t-i*bar)}));
+      body=envelope([native,...others]);
+    } else if (u.pathname.includes('/positions/fixture/trades')) body=envelope([trade(2,'close','55','0'),trade(1,'open','50','2')]);
+    else if (u.pathname==='/v2/positions') body={count:1,dataList:[snapshot]};
+    else if (u.pathname==='/v2/trades') body={count:2,dataList:[jup('Decrease',2),jup('Increase',1)]};
+    else if (u.hostname==='api.geckoterminal.com' && q.get('limit')==='876') {
+      historyCalls.push(u);
+      const until=(Number(q.get('before_timestamp'))+1)*1000;
+      const rows=Array.from({length:876},(_,i)=>[(until-(i+1)*bar)/1000,50,51,50,50.5,20]);
+      body={data:{attributes:{ohlcv_list:rows}}};
+    } else if (u.pathname==='/v1/candles_v2/SOL' && q.get('from')===String(t)) {
+      body={symbol:'SOL',timeframe:'5m',from:t,to:Number(q.get('to')),bars:[
+        {time:t+3*bar,open:54,high:55,low:53,close:54,volume:30,isFinal:true,tradeCount:5}]};
+    } else return route.abort();
+    return route.fulfill({json:body});
+  });
+  await page.goto('chrome-extension://'+id+'/dashboard.html?venue='+venue+'&symbol=SOL#journal');
+  await page.getByText(/取得できませんでした/).first().waitFor();
+  const name = venue==='phoenix'?'Phoenix Perp':'Jupiter Perps';
+  const panel = page.locator('details').filter({has:page.locator('summary',{hasText:name+' 公開アドレスで履歴を読む'})}).last();
+  await panel.locator('summary').first().click();
+  await panel.getByLabel('Solana公開アドレス').fill(owner);
+  await panel.getByRole('button',{name:'履歴を取得',exact:true}).click();
+  await panel.getByText(/入口を確認したSOL 1件/).waitFor();
+  if (venue==='phoenix') {
+    await panel.getByLabel('表示対象').selectOption('all');
+    await panel.getByText(/表示対象 101.*入口を確認したSOL 2件/).waitFor();
+    await panel.getByRole('button',{name:'次の100件',exact:true}).click();
+  }
+  assert.equal(historyCalls.length,0);
+  await panel.getByRole('button',{name:'過去のSOL現物足を取得'}).click();
+  await panel.getByText(venue==='phoenix'?/直前5分の現物足 2件・出来高中央値比 2件/:/直前5分の現物足 1件・出来高中央値比 1件/).waitFor();
+  assert.equal(historyCalls.length,new Set(historyCalls.map(u=>u.href)).size);
+  assert.ok(historyCalls.every(u=>![...u.searchParams.values()].includes(owner) &&
+    !u.pathname.split('/').includes(owner)));
+  await panel.locator('details > summary').filter({hasText:'SOL ロング'}).first().click();
+  await panel.getByText(/入口直前のOrca SOL\/USDC現物足/).first().waitFor();
+  if (venue==='phoenix') {
+    await panel.getByRole('button',{name:'この建玉の約定を取得'}).first().click();
+    await panel.getByRole('button',{name:'Phoenixの出口日の5分足を取得'}).click();
+    await panel.getByRole('columnheader',{name:'仮想の純損益'}).waitFor();
+    await panel.getByText('$7.79',{exact:true}).waitFor();
+  } else await panel.getByText(/試算保留　Jupiterの約定明細はUSD建て/).waitFor();
+}
+(async()=>{
+  const context=await chromium.launchPersistentContext('',launchOptions(true));
+  try {
+    const {manifest}=await workerInfo(context);
+    for(const venue of ['phoenix','jupiter']){
+      const page=await context.newPage();
+      page.setDefaultTimeout(9000);
+      try{await check(page,manifest.id,venue);console.log('PASS '+venue+' installed native review fixture');}
+      finally{await page.close();}
+    }
+  } finally {await context.close();}
+})().catch(error=>{console.error(error.message);process.exitCode=1;});

@@ -43,7 +43,8 @@ async function assertMarketHold(snapshot, now) {
   const bar = 300_000;
   const lastClosed = Math.floor(now / bar) * bar - bar;
   assert.ok(candles.every((row) => row.s === 'SOL' && row.i === '5m' &&
-    Number.isSafeInteger(row.t) && row.t !== lastClosed),
+    Number.isSafeInteger(row.t) && (row.t !== lastClosed || row.v === 0 ||
+      (typeof row.v === 'string' && /^0+(?:\.0+)?$/.test(row.v)))),
     'The latest confirmed SOL candle is available or its identity is unclear');
 }
 

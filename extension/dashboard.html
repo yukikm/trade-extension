@@ -92,6 +92,7 @@
                 </div>
                 <div class="quote"><strong id="last">—</strong><span>最終収録足の終値 · USD</span></div>
               </div>
+              <div id="venue-candle" class="candle-foot" hidden></div>
               <div id="chart"></div>
               <div class="candle-foot">
                 <b id="selected">選択足</b>
@@ -143,7 +144,7 @@
                   id="notional"
                   type="number"
                   step="any"
-                  min="0.01"
+                  min="0.00000001"
                   max="1000000000"
                   value="1000"
               /></label>
@@ -154,7 +155,7 @@
                   id="compareNotional"
                   type="number"
                   step="any"
-                  min="0.01"
+                  min="0.00000001"
                   max="1000000000"
                   value="500"
               /></label>
@@ -271,6 +272,7 @@
           </aside>
         </div>
         <div id="market-details"></div>
+        <div id="venue-metrics" class="market-details"></div>
         <div id="control-lab"></div>
       </section>
       <section id="journal" hidden><div class="panel" id="review-body"></div></section>

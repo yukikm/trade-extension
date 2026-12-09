@@ -30,5 +30,6 @@ async function request(mode, operation) {
   });
 }
 export const addPlan = (plan) => request('readwrite', (store) => store.add(plan));
+export const getPlan = (id) => request('readonly', (store) => store.get(id));
 export const removePlan = (id) => request('readwrite', (store) => store.delete(id));
 export const allPlans = () => request('readonly', (store) => store.getAll());

@@ -121,7 +121,7 @@ test('Phoenix v2 reads finalized venue trades and excludes partial and third-par
 });
 test('failures do not return synthetic or unrelated history', async () => {
   await assert.rejects(
-    loadMarket('jupiter', {
+    loadMarket('unknown-venue', {
       now,
       fetcher: () => {
         throw Error('no requests');

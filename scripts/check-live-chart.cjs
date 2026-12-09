@@ -1,0 +1,149 @@
+// Install the extension and check a native chart click against the venue's public bars.
+const assert = require('node:assert/strict');
+const { chromium } = require('playwright');
+const { launchOptions, workerInfo, panelDriver, pauseUntil } = require('./extension-browser.cjs');
+
+const venues = {
+  bulk: 'https://app.bulk.trade/trade/SOL-USD',
+  pacifica: 'https://app.pacifica.fi/trade/SOL',
+  phoenix: 'https://www.phoenix.trade/SOL',
+  gmtrade: 'https://gmtrade.xyz/trade/SOL-USD',
+  jupiter: 'https://jup.ag/perps/long/SOL',
+};
+async function check(context, venue) {
+  const page = await context.newPage();
+  try {
+    await page.goto(venues[venue], { waitUntil: 'domcontentloaded' });
+    const plot = page.frameLocator('iframe[id^="tradingview_"]')
+      .locator('[data-name="pane-widget-chart-gui-wrapper"]').first();
+    await plot.waitFor();
+    const frame = page.frames().find((f) => /^tradingview_/.test(f.name()));
+    const panel = await panelDriver(page);
+    let order;
+    if (process.argv.includes('--order')) {
+      assert.equal(venue, 'jupiter', 'This production quantity fixture uses Jupiter collateral.');
+      const collateral = page.getByRole('textbox', { name: 'Collateral amount', exact:true });
+      await panel.click('#pick-size');
+      await collateral.click();
+      await collateral.fill('2');
+      await panel.select('source', 'manual');
+      await panel.read((root) => {
+        const manual = root.getElementById('manual');
+        manual.value = '60';
+        manual.dispatchEvent(new Event('input', {bubbles:true}));
+      });
+      order = await pauseUntil(async () => {
+        const current = await panel.observation();
+        return current?.ready && current.quantity > 0 && current;
+      }, 30000, 'native order for selected candle');
+    }
+    const selector = (left) => frame.evaluate((left) => {
+      const a = window.tradingViewApi.activeChart();
+      const scale = a.getTimeScale();
+      const seconds = scale.coordinateToTime(scale.width() * left);
+      const minutes = Number(a.resolution());
+      return seconds && minutes > 0 && (seconds + minutes * 60) <= Date.now() / 1000 ? seconds : null;
+    }, left);
+    if (venue === 'bulk') {
+      const welcome = page.getByRole('dialog').filter({ hasText: /ログイン|log in|sign in/i }).first();
+      if (await welcome.waitFor({ timeout: 4500 }).then(() => true, () => false)) {
+        await page.keyboard.press('Escape');
+        await welcome.waitFor({ state: 'hidden' });
+      }
+    }
+    const oneMinute = process.argv.includes('--one-minute');
+    if (oneMinute) {
+      await pauseUntil(() => frame.evaluate(() => {
+        const chart = window.tradingViewApi?.activeChart();
+        return Boolean(chart?.symbolExt()?.name && !chart.getSeries().isLoading());
+      }).catch(() => false), 30000, 'initial venue series');
+      await frame.evaluate(() => window.tradingViewApi.activeChart().setResolution('1'));
+      await pauseUntil(() => frame.evaluate(() => {
+        const a = window.tradingViewApi.activeChart();
+        return a.resolution() === '1' && !a.getSeries().isLoading();
+      }), 25000, 'native 1m chart');
+    }
+    for (const left of (oneMinute ? [0.7] : [0.6, 0.7])) {
+      await pauseUntil(() => selector(left).catch(() => null), 25000, 'venue candle');
+      await panel.click('#pick-chart');
+      await page.waitForTimeout(350);
+      const box = await plot.boundingBox();
+      const x = Math.round(box.x + box.width * left), y = Math.round(box.y + box.height * 0.4);
+      await frame.evaluate(() => {
+        window.chartTestHovered = null;
+        const chart = window.tradingViewApi.activeChart();
+        chart.crossHairMoved().subscribe(null, (point) => {
+          const zone = chart.getTimezoneApi().getTimezone();
+          window.chartTestHovered = { wall: point.time, offset: zone.offset };
+        });
+      });
+      await page.mouse.move(x-12, y);
+      await page.mouse.move(x, y);
+      const expected = await pauseUntil(() => frame.evaluate(() => window.chartTestHovered), 4000, 'native crosshair');
+      await page.mouse.click(x, y);
+      const analysis = await pauseUntil(async () => {
+        const feedback = await panel.read((root) => root.getElementById('chart-status').textContent);
+        if (feedback && !/30秒|分析を開きました/.test(feedback)) throw Error(feedback);
+        return context.pages().find((p) => p.url().startsWith('chrome-extension:') && p.url().includes('bar='));
+      }, 7000, 'selected candle in dashboard');
+      const packet = JSON.parse(new URL(analysis.url()).searchParams.get('bar'));
+      if (order) {
+        assert.ok(new URL(analysis.url()).searchParams.has('order'));
+        await analysis.waitForFunction(({notional, compareNotional}) =>
+          Math.abs(document.getElementById('notional').valueAsNumber - notional) < 0.011 &&
+          Math.abs(document.getElementById('compareNotional').valueAsNumber - compareNotional) < 0.011,
+          order).catch(async error => {
+            const fields = await analysis.locator('#notional,#compareNotional').evaluateAll(nodes=>nodes.map(n=>n.value));
+            throw Error(error.message + ' received USD sizes ' + fields.join('/') +
+              ' expected ' + order.notional + '/' + order.compareNotional + ' status ' + await analysis.locator('#status').innerText());
+          });
+      }
+      // Older widget versions report the crosshair time in the chart's display timezone.
+      const actualTime = packet.start / 1000;
+      assert.ok(expected.wall === actualTime || expected.wall === actualTime + expected.offset / 1000,
+        'The selected UTC time must match the visible chart crosshair.');
+      await pauseUntil(async () => {
+        const status = await analysis.locator('#status').innerText();
+        if (status.includes('取得できませんでした')) throw Error(status + ' ' + JSON.stringify(packet));
+        return (await analysis.locator('#venue-candle').innerText()).includes('公開履歴と四本値が一致');
+      }, 25000, 'independent venue OHLC check');
+      console.log(venue, packet.minutes + 'm', new Date(packet.start).toISOString(), packet.open, packet.close);
+      if (oneMinute) {
+        assert.equal(packet.minutes, 1);
+        await analysis.getByText(/選択した1分足の終了時までに確定した5分足/).waitFor({timeout:25000});
+        const state = await analysis.locator('#selected').innerText();
+        const matchTime = /選択足 (.+) UTC/.exec(state);
+        assert.ok(matchTime && Date.parse(matchTime[1] + 'Z') + 300000 <= packet.start + 60000,
+          'The simulation must only use five-minute candles closed by the picked minute.');
+      }
+      const end = new Date(packet.start + packet.minutes * 60000).toISOString().slice(0,16).replace('T',' ');
+      const side = order?.side ?? 'short';
+      await analysis.locator('#draft label').filter({has:analysis.locator('input[name="side"][value="'+side+'"]')}).click();
+      await analysis.locator('#similar:enabled').click();
+      await analysis.getByText('決済締切 ' + end + ' UTC。' + (side === 'long' ? 'ロング' : 'ショート') +
+        'の取引を、入口直前の確定SOL現物5分足で照合します。',{exact:false}).first().waitFor();
+      await analysis.close();
+      // Exercise the chart's native zoom before picking the next bar.
+      await page.mouse.move(box.x + box.width * 0.68, box.y + box.height * 0.4);
+      if (left === 0.6) {
+        await page.mouse.wheel(0, -170);
+        const next = packet.minutes === 5 ? '15' : '5';
+        await frame.evaluate((minutes) => window.tradingViewApi.activeChart().setResolution(minutes), next);
+        await pauseUntil(() => frame.evaluate((minutes) => {
+          const a = window.tradingViewApi.activeChart();
+          return a.resolution() === minutes && !a.getSeries().isLoading();
+        }, next), 20000, 'new timeframe');
+      }
+    }
+  } finally { await page.close(); }
+}
+
+(async () => {
+  const venue = process.argv[2] || 'bulk';
+  if (!Object.hasOwn(venues, venue)) throw Error('Choose ' + Object.keys(venues).join(', '));
+  const context = await chromium.launchPersistentContext('', launchOptions(true));
+  try {
+    await workerInfo(context);
+    await check(context, venue);
+  } finally { await context.close(); }
+})().catch((error) => { console.error(error.message); process.exitCode = 1; });

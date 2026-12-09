@@ -1,14 +1,28 @@
 // Loaded in Chrome's isolated world. Only the field explicitly selected by the user
 // is read. The venue's inputs, event handlers and order form are never written to.
 (() => {
+  const phoenix = location.origin === 'https://www.phoenix.trade';
+  const pacifica = location.origin === 'https://app.pacifica.fi';
+  const jupiter = location.origin === 'https://jup.ag';
+  const gmtrade = location.origin === 'https://gmtrade.xyz';
+  const strictOrder = phoenix || pacifica || jupiter || gmtrade;
   const units = {
     SOL: '注文数量（SOL）',
     USD: '注文の想定元本（USD）',
-    PRICE: '指値価格（USD / SOL）',
+    PRICE: phoenix ? 'Limit Price（USDC / SOL）' : '指値価格（USD / SOL）',
   };
   const owners = new WeakMap();
   let cancelActivePicker = null;
   const pageKey = () => location.pathname + location.search + location.hash;
+
+  function venueOrder(input) {
+    const direction = globalThis.PerpAtlasDirection;
+    if (jupiter) return globalThis.PerpAtlasJupiter?.order(input);
+    if (gmtrade) return globalThis.PerpAtlasGMTrade?.order(input);
+    if (phoenix) return direction?.phoenixOrder?.(input);
+    if (pacifica) return direction?.pacificaOrder?.(input);
+    return null;
+  }
 
   function visible(element) {
     return (
@@ -94,7 +108,36 @@
   }
 
   function denomination(input) {
-    if (location.hostname === 'app.pacifica.fi') {
+    if (jupiter) return globalThis.PerpAtlasJupiter?.unit(input) || '';
+    if (gmtrade) return globalThis.PerpAtlasGMTrade?.denomination(input) || '';
+    if (phoenix) {
+      const panel = input.closest('[role="tabpanel"][id$="-content-orderEntry"]');
+      const control = input.closest('[data-input-frame-control="true"]');
+      const frame = control?.closest('[data-disabled][data-state]');
+      if (!panel || frame?.dataset.disabled !== 'false' || !panel.contains(frame) ||
+          input.closest('dialog,[role="dialog"],[aria-disabled="true"]') ||
+          input.inputMode !== 'decimal' || !input.id ||
+          frame.querySelectorAll('[data-input-frame-control="true"] input').length !== 1) return '';
+      const labels = Array.from(frame.querySelectorAll('label')).filter(
+        (label) => label.htmlFor === input.id && visible(label)
+      );
+      if (labels.length !== 1) return '';
+      const name = displayedText(labels[0]);
+      if (input.id === 'order-size-input' && name === 'Order Size') {
+        const buttons = Array.from(labels[0].parentElement.querySelectorAll(
+          ':scope > [data-input-frame-action="true"] > button'
+        )).filter(visible);
+        return buttons.length === 1 && displayedText(buttons[0]) === 'SOL' ? 'SOL' : '';
+      }
+      // The dollar prefix is visual (aria-hidden). Its sibling mirrors the
+      // number for input sizing; inspect only the dedicated prefix element.
+      const prefix = control.querySelector(':scope > span > span[aria-hidden="true"]:first-child');
+      if (name === 'Limit Price' && prefix?.textContent.trim() === '$' &&
+          prefix.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && prefix.getClientRects().length)
+        return 'PRICE';
+      return '';
+    }
+    if (pacifica) {
       // Amount has an adjacent unit. The limit price wraps USD one level
       // deeper beside the Mid shortcut. Never use a neighbouring field's unit.
       const badges = Array.from(input.parentElement.querySelectorAll(
@@ -144,7 +187,18 @@
     )
       return '表示中の編集可能な数値入力欄を選んでください。';
     if (!['', 'off', 'on'].includes(input.autocomplete)) return '取引注文の数値欄を選んでください。';
-    if (location.hostname === 'app.pacifica.fi') {
+    if (jupiter || gmtrade) {
+      if (denomination(input) === unit) return '';
+      if (jupiter) return unit === 'PRICE' ? 'Jupiterの指値価格欄を選んでください。' : 'JupiterのAmount（担保）欄を選んでください。';
+      return unit === 'PRICE' ? 'GMTradeのLimitのPrice欄を選んでください。' : 'GMTradeのSize欄と表示単位を確認してください。';
+    }
+    if (phoenix) {
+      const shownUnit = denomination(input);
+      if (unit === 'PRICE') return shownUnit === 'PRICE' ? '' : 'PhoenixのLimit Price（$）欄を選んでください。';
+      if (shownUnit === 'SOL' && unit === 'SOL') return '';
+      return 'PhoenixのOrder Sizeの単位をSOLに切り替え、数量欄を選んでください。';
+    }
+    if (pacifica) {
       const ticket = input.closest('#placeorder-section');
       const expectedField = unit === 'PRICE' ? 'Price' : 'Amount';
       if (!ticket || ticket.closest('dialog,[role="dialog"]') !== input.closest('dialog,[role="dialog"]') ||
@@ -203,7 +257,7 @@
       input.name,
       input.id,
       input.inputMode,
-      fieldWords(input),
+      phoenix || gmtrade || jupiter ? '' : fieldWords(input),
       denomination(input),
     ]);
   }
@@ -422,22 +476,28 @@
       )
         return lost('欄の表示・用途・単位が変わりました。注文欄を選び直してください。');
       if (picking) return;
-      const pacifica = location.hostname === 'app.pacifica.fi';
-      const order = pacifica ? globalThis.PerpAtlasDirection?.pacificaOrder?.(target) : null;
+      const order = venueOrder(target);
       if (order?.status === 'lost') return lost(order.message);
-      if (pacifica && order?.status !== 'bound') {
-        publish(order?.status || 'held', unit, null, order?.message || 'Pacificaの注文の状態を確認できません。');
+      if (strictOrder && order?.status !== 'bound') {
+        publish(order?.status || 'held', unit, null, order?.message || '取引所の注文の状態を確認できません。');
         return;
       }
-      if (pacifica && unit === 'PRICE' && order.mode !== 'Limit') {
-        publish('held', unit, null, 'PacificaのLimit注文で指値価格を選んでください。');
+      if (order && unit === 'PRICE' && order.mode !== 'Limit') {
+        publish('held', unit, null, '取引所のLimit注文で指値価格を選んでください。');
         return;
       }
-      if (!pacifica && unit !== 'PRICE' && globalThis.PerpAtlasDirection?.isClosing?.(target)) {
+      if (phoenix && (target.matches(':invalid,[aria-invalid="true"]') ||
+          target.closest('[data-disabled][data-state]')?.matches('[data-state="error"],[aria-invalid="true"]'))) {
+        publish('held', unit, null, 'Phoenixの選択した欄に入力エラーがあります。値を修正してください。');
+        return;
+      }
+      if (!order && unit !== 'PRICE' && globalThis.PerpAtlasDirection?.isClosing?.(target)) {
         publish('closing', unit, null, '決済専用の注文では、新規建玉の損益試算と計画の保存を休止します。');
         return;
       }
-      const value = amount(target);
+      const value = jupiter
+        ? globalThis.PerpAtlasJupiter?.[unit === 'PRICE' ? 'price' : 'quantity'](target) ?? null
+        : amount(target);
       const direction = unit === 'PRICE' ? null : order?.side ?? globalThis.PerpAtlasDirection?.read(target);
       const side = direction === 'long' || direction === 'short' ? direction : null;
       publish(
@@ -487,8 +547,8 @@
         let problem =
           check(input, selectedUnit) ||
           (owners.has(input) && owners.get(input) !== api ? 'この欄は別の値に連動しています。' : '');
-        if (!problem && location.hostname === 'app.pacifica.fi') {
-          const order = globalThis.PerpAtlasDirection?.pacificaOrder?.(input);
+        if (!problem && strictOrder) {
+          const order = venueOrder(input);
           if (order?.status === 'lost') problem = order.message;
         }
         if (problem) {
@@ -611,7 +671,13 @@
       return true;
     }
     const canRemember = () => Boolean(target && state.status === 'bound' && mappingEvidence(target, unit));
-    const api = { pick, reset, destroy, snapshot, refresh, canRemember, remember, restore, forget };
+    function orderSnapshot() {
+      const state = refresh();
+      const rawValue = state.status === 'bound' && state.value != null && target && !jupiter
+        ? target.value.trim().replaceAll(',', '').replace(/^\./, '0.').replace(/\.$/, '') : null;
+      return { ...state, input: target, rawValue };
+    }
+    const api = { orderSnapshot, pick, reset, destroy, snapshot, refresh, canRemember, remember, restore, forget };
     return api;
   }
   globalThis.PerpAtlasBinding = Object.freeze({ create });
