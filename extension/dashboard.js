@@ -408,11 +408,15 @@ function renderPlans() {
     if (destinations) {
       const state = destinations.matches.get(p.id);
       const tracking = destinations.tracking.get(p.id);
+      if (p.bulkReceipt && !tracking?.orderId) box.append(el('p',
+        tr('BULK応答の注文IDを取得済み。取引レビューで履歴を取り込むと照合します。',
+          'BULK returned an order ID. Import history in Trade review to verify it.')));
       if (tracking) box.append(bulkOrderPanel(tracking, async (orderId, remove, current) => {
         await saveBulkLink(p.id, orderId, remove, destinations.revision, current);
-        if (page !== 'plans') return;
         const index = [...list.children].indexOf(box);
-        renderPlans();
+        await refreshPlans();
+        if (page !== 'plans') return;
+        if (box.isConnected) renderPlans();
         list.children[index]?.querySelector('.bulk-order-match button, .bulk-order-match select')?.focus({ preventScroll: true });
       }));
       if (state === 'closed' || state === 'open') {
@@ -447,7 +451,7 @@ async function refreshPlans() {
     const saved = await allPlans();
     if (
       req !== plansRequest ||
-      (plans.length === saved.length && plans.every((p, i) => p.id === saved[i].id))
+      (plans.length === saved.length && plans.every((p, i) => p.id === saved[i].id && p.bulkReceipt?.orderId === saved[i].bulkReceipt?.orderId))
     )
       return;
     plans = saved.map(planForDisplay);
@@ -992,7 +996,10 @@ function refreshHistoryViews() {
     clearPreview();
     showPreview();
   }
-  if (page === 'plans') renderPlans();
+  if (page === 'plans') {
+    renderPlans();
+    void refreshPlans();
+  }
 }
 localHistoryChanges.addEventListener('change', ({ detail }) => {
   if (detail.fromJournal) refreshHistoryViews();

@@ -8,6 +8,10 @@
     (!a.lossThreshold || a.cooldownMs === b.cooldownMs);
   function mount({venue, fields, active, signal, getScope, readForm, setForm, getActive, sync, clear}) {
     if (!globalThis.chrome?.storage?.onChanged) return;
+    // Older versions could save a daily limit for cooldown-only venues.
+    // Keep the original for change confirmations, never activate that limit.
+    const liveRules = config => ['phoenix', 'gmtrade'].includes(venue) && config.dailyLimit
+      ? {...config, dailyLimit:''} : config;
     const box = document.createElement('div'), select = document.createElement('select'), note = document.createElement('p');
     const button = (text, run) => {
       const b = document.createElement('button');
@@ -84,10 +88,13 @@
       if (!r) return;
       edit();
       if (getActive() && !sameScope(r.config, getActive())) clear();
-      setForm(r.config);
+      const rules = liveRules(r.config);
+      setForm(rules);
       const account = named(r.config);
       note.textContent = tr(account + '（v' + r.version + '）の条件を読み込みました。',
         'Loaded settings for ' + account + ' (v' + r.version + ').');
+      if (rules !== r.config) note.textContent += tr(' この取引所では保存済みの日次上限は適用されません。',
+        ' The saved daily limit does not apply on this exchange.');
     }, {signal});
     button(tr('この端末に条件を保存', 'Save settings on this device'), () => change('save'));
     button(tr('保存条件を削除', 'Delete saved settings'), () => change('delete'));
@@ -114,8 +121,9 @@
       // Deleting an account stops all checks, but an update must never
       // grant permission to pause or record orders in a tracking-only tab.
       if (c.dailyOnly || record.revision === c.ruleRevision) return;
-      setForm(record.config);
-      sync({...record.config, ruleRevision:record.revision, ruleVersion:record.version});
+      const rules = liveRules(record.config);
+      setForm(rules);
+      sync({...rules, ruleRevision:record.revision, ruleVersion:record.version});
     }
     function changed(changes, area) {
       if (area !== 'local') return;
@@ -130,12 +138,13 @@
       follow,
       async prepare(draft) {
         const {record} = await api('read', draft);
-        if (record && !sameRules(record.config, draft))
+        const rules = record && liveRules(record.config);
+        if (record && !sameRules(rules, draft))
           throw Error(tr(
             'この口座には別の条件が保存されています。「保存した口座を選ぶ」で読み込むか、変更を保存してください。',
             'This account has different settings. Use “Choose a saved account” to load them or save your changes.'
           ));
-        return record ? {...record.config, ruleRevision:record.revision, ruleVersion:record.version}
+        return record ? {...rules, ruleRevision:record.revision, ruleVersion:record.version}
           : {...draft, ruleRevision:null};
       },
     };

@@ -1,6 +1,7 @@
 import { decimal, numeric } from './decimal.js';
 import { checkPhoenixOverlap } from './phoenix-overlap.js';
 import { compareGmtradeEvents } from './gmtrade-order.js';
+import { gmtradeSettlement, gmtradeSymbol, sameGmtradeEconomics } from './gmtrade-settlement.js';
 import { tr } from './i18n.js';
 
 // These records come only from the exchange adapters. The normalized JSON
@@ -9,7 +10,7 @@ const kinds = { phoenix: ['fill'], jupiter: ['usdFill', 'collateral'], gmtrade: 
 const validTime = t => Number.isSafeInteger(t) && t >= 0 && t <= 8.64e15;
 const amount = n => typeof n === 'string' && numeric(n) && /^-?\d+(?:\.\d{1,30})?$/.test(n);
 // Common settlement totals use the ledger's 18-decimal USD precision.
-// Gross-only GMTrade events use a different precision and stay out of them.
+// GMTrade retains 20 decimal places and its own trade-only cost basis.
 const ledgerAmount = n => amount(n) && (n.split('.')[1]?.length ?? 0) <= 18;
 const invalid = () => {
   throw Error(tr('取引所の建玉と明細を照合できません。履歴を再取得してください。',
@@ -32,6 +33,16 @@ function checkPosition(p) {
     if (!['file', 'indexer', 'rpc'].includes(p.historySource) ||
         p.nativeId !== JSON.stringify([first.store, p.position, first.order, first.slot, first.tradeId])) invalid();
     if ([p.net, p.cost, p.netExact, p.costExact].some(v => v != null)) invalid();
+    // An older snapshot lacks the raw oracle bounds. Never promote its estimate
+    // to a trade result. For new results recompute the full sum on every load.
+    if (p.tradeNetExact != null || p.tradeCostExact != null) {
+      const verified = gmtradeSettlement(p.events, p.historySource);
+      if (verified.reason || p.tradeHoldReason != null || verified.gross !== p.grossExact ||
+          verified.net !== p.tradeNetExact || verified.cost !== p.tradeCostExact ||
+          p.afterCosts !== verified.net || p.symbol !== gmtradeSymbol(p.market) || p.side !== first.side ||
+          Object.entries(verified.fees).some(([name, value]) => p.feeEstimates?.[name] !== value) ||
+          p.feeEstimates.claimLong !== '0' || p.feeEstimates.claimShort !== '0') invalid();
+    }
   } else {
     if (![p.grossExact, p.feesExact, p.borrowExact, p.fundingExact, p.costExact, p.netExact].every(ledgerAmount) ||
         decimal(p.feesExact) + decimal(p.borrowExact) + decimal(p.fundingExact) !== decimal(p.costExact) ||
@@ -84,7 +95,9 @@ export function mergeNativePositions(saved, incoming, venue) {
     if (p.venue !== venue || p.account !== incoming[0].account || seen.has(p.id)) invalid();
     seen.add(p.id);
     const previous = merged.get(p.id);
-    if (previous && (previous.symbol !== p.symbol || previous.side !== p.side)) invalid();
+    const recognizedPool = venue === 'gmtrade' && previous?.symbol === p.market &&
+      previous.market === p.market && p.symbol === gmtradeSymbol(p.market);
+    if (previous && ((previous.symbol !== p.symbol && !recognizedPool) || previous.side !== p.side)) invalid();
     if (previous && p.venue !== 'gmtrade') {
       // A missing collateral transfer can leave the USD size and close
       // unchanged while silently reducing fees. Allow added evidence only.
@@ -97,12 +110,12 @@ export function mergeNativePositions(saved, incoming, venue) {
     if (previous && p.venue === 'gmtrade') {
       // The RPC and indexer name the same event differently. Compare the
       // economic record before accepting a change of source, especially JSON.
-      const economics = position => JSON.stringify(position.events.map(
-        ({ id, signature, instruction, recordId, continuous, ...event }) => event));
-      if (economics(previous) !== economics(p) ||
+      if (previous.events.length !== p.events.length ||
+          previous.events.some((e, i) => !sameGmtradeEconomics(e, p.events[i])) ||
           (previous.historySource === p.historySource && previous.events.some((e, i) => e.id !== p.events[i].id)))
         throw Error(tr('同じGMTrade建玉の保存済み明細と取得結果に矛盾があります。保存を見送りました。',
           'Conflicting GMTrade records for the same position. Saved history is unchanged.'));
+      if (previous.tradeNetExact != null && p.tradeNetExact == null && p.historySource !== 'file') invalid();
       // Keep the slot-wide event order when a later RPC lookup or file
       // contains only the instruction order of individual transactions.
       if (previous.historySource === 'indexer' && p.historySource !== 'indexer') continue;

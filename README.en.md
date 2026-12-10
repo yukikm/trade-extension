@@ -6,7 +6,7 @@ Perp Atlas adds a pre-trade P&L panel to supported SOL, BTC and ETH perpetual ma
 
 ## Install the extension
 
-1. Unzip `perp-atlas-0.18.0.zip` into a folder you can keep. If you have the source code, use the `extension/` folder directly.
+1. For v0.19.0, unzip `perp-atlas-0.19.0.zip` into a folder you can keep. If you have the source code, use the `extension/` folder directly.
 2. In desktop Chrome, open `chrome://extensions` and turn on **Developer mode**.
 3. Click **Load unpacked** and select the folder containing `manifest.json`. Pin **Perp Atlas** from Chrome’s Extensions menu for quick access.
 4. Reload any exchange tabs you already had open.
@@ -33,7 +33,7 @@ BTC uses Orca cbBTC/USDC on Solana as its spot reference. ETH uses Uniswap v3 WE
 
 ### Record what you did after a pause
 
-On BULK, Pacifica or Jupiter, enable safeguards on SOL and choose **Record pauses in this tab**. Recording is off by default. Your Chrome profile keeps the last 100 paused clicks per exchange and account, including time, direction, displayed size, rule evidence and your answer. In **Public market** → **Trade review** → **Pause journal**, choose **Skipped**, **Reduced size** or **Continued**. Answers do not affect fills or P&L. **Delete this account’s pause journal** stops recording that account across tabs and keeps imported history, plans and rules. Deleting imported history does not clear the journal.
+On any of the five exchanges, enable [order safeguards](#enable-order-safeguards-on-sol) on a supported SOL ticket and choose **Record pauses in this tab**. Recording is off by default. Your Chrome profile keeps the last 100 paused clicks per exchange and account, including time, direction, displayed size, rule evidence and your answer. In **Public market** → **Trade review** → **Pause journal**, choose **Skipped**, **Reduced size** or **Continued**. Answers do not affect fills or P&L. **Delete this account’s pause journal** stops recording that account across tabs and keeps imported history, plans and rules. Deleting imported history does not clear the journal.
 
 ## Import history into Trade review
 
@@ -45,9 +45,31 @@ On BULK, Pacifica or Jupiter, enable safeguards on SOL and choose **Record pause
 | --- | --- |
 | Phoenix | Select the last 100 closes or all loaded history when more than 100 are available. The extension requests fills across the selected PDA’s subaccounts and saves positions that reconcile with settlement totals. It assumes 1 USDC = 1 USD. |
 | Jupiter | Only closes reconciled against the latest position for each position address qualify. Sizes are in USD. Borrow fees are separated from total fees and deducted once. |
-| GMTrade | Each import must have one owner. Only positions with a continuous history from open to close qualify. Costs are estimates. The review shows gross P&L and omits net P&L, win rate and streaks. |
+| GMTrade | Only complete positions from a single owner qualify. The review shows gross P&L for every imported close and [trade net P&L](#gmtrade-fees-and-trade-net-pl) where costs can be verified. |
 
 For these three exchanges, preview filters do not limit the import. Reimporting updates matching positions on this device and keeps other saved positions. The **Account** menu distinguishes **Exchange history** from **JSON**, even for the same public address. **Delete this account’s history** removes only the selected source, account and subaccount. There is no background sync.
+
+### Refresh saved history
+
+Enter the same public account in **Trade review**. Updates run only when you request them. If the update option is missing, run the original import again. A JSON import alone cannot establish the last verified exchange record.
+
+| Exchange | How to update | What the extension rechecks |
+| --- | --- | --- |
+| BULK | Choose **Verify and import updates** after a complete direct import. | Recent fills and funding overlap the saved slot range. Closed-position records and current balances are checked again before saving. |
+| Pacifica | Choose **Verify and import updates** after a complete direct import. | Recent perpetual fills overlap the saved timestamps. The extension reloads all funding pages and compares position balances before and after the request. |
+| Phoenix | Choose **Load history** for the same **Trader PDA index**, select the **Import range** if available, then choose **Verify and import updates**. | The extension fetches fills for new or changed closes and the latest saved close per subaccount in range. It reuses saved fills for other unchanged summaries. For a fresh check of every fill in range, use **Import into Trade review**. |
+| Jupiter | Choose **Verify and import updates** after saving verified closes. | The extension rechecks the last saved close and the latest position at each address from entry, including collateral changes. Reused addresses can leave earlier closes unverifiable. |
+| GMTrade | Select **Public account (GMTrade)**, choose **Load newer closes**, review the preview, then click **Import into Trade review**. | The indexer must reproduce the last saved close, all overlapping saved events and the openings of newer closes within 30,000 events. RPC and local files cannot serve as the starting point. |
+
+An update can miss earlier corrections outside the checked range. Use **Load history** and repeat the import to review them, or **Load all account history** on GMTrade. If the overlap conflicts or another tab changes the history, the extension stops the update and keeps the saved records.
+
+### GMTrade fees and trade net P&L
+
+For 11 identified SOL, BTC and ETH pools, Perp Atlas deducts order, liquidation, borrowing and paid funding fees from fill P&L. It values each charge at the collateral token’s minimum oracle price when the event occurred. **Trade net P&L** excludes builder fees, swaps and network fees. Your final wallet balance can differ.
+
+The review shows how many closes have verified costs. Only those closes contribute to the trade net total, average, win/loss counts and similar-trade results. Missing or contradictory prices, unresolved funding claims, unidentified pools and unverified local transaction files leave the result unavailable. Reimport older records from the indexer or finalized Solana RPC to check the price range.
+
+Similar-trade statistics from direct GMTrade imports are not saved with a plan. Direct GMTrade imports stay out of the market panel’s general net P&L and win rate, streaks, historical safeguard comparisons and timed exit comparisons. [GMTrade calculation details and sources (Japanese)](docs/gmtrade-history.md)
 
 ## Explore a market, a trade or an open position
 
@@ -75,7 +97,7 @@ These examples use synthetic data.
 
 1. On a supported SOL chart, click **Pick candle** and select a closed, standard candlestick within 30 seconds. Press Esc to cancel. Ordinary chart clicks leave the panel alone.
 2. Check the UTC interval and the exchange prices alongside CoinGecko (GeckoTerminal) spot prices for Orca SOL/USDC. Each move runs from open to close. **Close vs. spot** measures the closing price difference as a percentage of the spot close. Volume compares with the median of the preceding 12 equal intervals. Missing values appear as dashes.
-3. When the exchange prices match and a single imported source and account match, see its first 12 execution legs in that interval. Fills exactly at the end belong to the next candle. A reversal has two legs. Where verified, net P&L covers every position fully closed in that candle, including those outside the 12 displayed legs. Direct Jupiter imports show USD sizes. Direct GMTrade imports omit net P&L.
+3. When the exchange prices match and a single imported source and account match, see its first 12 execution legs in that interval. Fills exactly at the end belong to the next candle. A reversal has two legs. Where verified, net P&L covers every position fully closed in that candle, including those outside the 12 displayed legs. Direct Jupiter imports show USD sizes. For direct GMTrade imports, **Trade net P&L** shows the total and the number of closes with verified costs out of all closes in the candle.
 4. Use **Pick another candle** to change the interval, or **Candle** to return after checking your order. **Backtest with order settings** carries the displayed side and notional into the dashboard. If the order changed, check **Order** again. **Backtest a candle** in the Order view goes straight to the dashboard after you pick a candle.
 
 If the spot feed returns HTTP 429, wait a moment and click **Candle** to retry the same interval. You can still inspect imported fills when the exchange prices match.
@@ -91,6 +113,22 @@ Choose **Position details** on a closing leg or a matched exchange history row t
 ![English order panel in a simulated BULK tab with synthetic prices](docs/images/english-panel.png)
 
 Estimates depend on the price reference and cost assumptions. They cannot guarantee an execution price or account for every liquidation or liquidity constraint. Perp Atlas does not sign transactions or submit orders.
+
+## Enable order safeguards on SOL
+
+Link the order field on the exchange, open **Order safeguards** and enter the **Public trading account address** for the account you are using. For a cooldown, set **Loss on close that triggers a pause (USD)** and **Pause duration (min)**. Where supported, you can also set a **Daily loss limit (USD)** and its time zone. Choose **Enable in this tab**. Use **Disable** to stop. Saving settings does not enable checks in a new tab.
+
+| Exchange | Available rules | Supported SOL order controls |
+| --- | --- | --- |
+| BULK | Daily limit and cooldown | Master account, SOL-sized market or limit orders opening a position or adding on the same side. Opposite-side orders pass through. |
+| Pacifica | Daily limit and cooldown | Regular SOL-sized orders on the selected trading account, including reversals that add exposure. |
+| Jupiter | Daily limit and cooldown | Opening or adding to the identified SOL long or short position. Link the collateral **Amount** field and check the SOL size on the button. |
+| Phoenix | Cooldown only | On the English **Cross** ticket, set **Trader PDA index** and **Subaccount index** to 0. Only SOL-sized **Place Order** clicks opening or adding on the same side qualify. The check covers up to 20 recent losing closes over 24 hours and assumes 1 USDC = 1 USD. Other account scopes support history review only. |
+| GMTrade | Cooldown only | Choose **Allow access to GMTrade history**. On the English SOL/USD [USDC-USDC] market or limit ticket, set **Size** to SOL and leave **Take Profit / Stop Loss** off. Only long or short entries and additions qualify. The cooldown uses [trade net P&L](#gmtrade-fees-and-trade-net-pl) from complete SOL, BTC or ETH closes in the owner’s latest 100 indexer events. |
+
+Enabling checks sends the public address to the exchange or its indexer. For recognized clicks that add exposure and pass through, the extension saves the account, time, size and any matching estimate on this device. Recording paused clicks is [optional](#record-what-you-did-after-a-pause).
+
+Safeguards apply only to recognized buttons in the enabled tab. Reductions, closes, cancellations and clicks with unclear identity, intent or expired evidence pass through. A verified trigger can still pause an order when a different rule lacks evidence. Other tabs, devices and submission routes remain outside this tab’s control. Connected-wallet behavior and live execution matching have been tested with simulated data only.
 
 ## Track BULK daily P&L and set a loss limit
 
@@ -109,10 +147,13 @@ Switching accounts clears any manual fallback and invalidates the previous entry
 
 1. Enable safeguards for the BULK master account and link the SOL size field. Perp Atlas records recognized clicks to open or add to a position, even when an estimate is unavailable. If you link the limit price field, it also saves the limit price at the time of the click. **Track daily P&L only** does not record clicks.
 2. Open **Trade review** for BULK in public market mode. Enter the same address, choose **Load history**, then **Verify fills and funding, then import into Trade review**. If there are saved clicks for that account, the import also checks open and completed orders.
-3. In **Saved plans**, check the full order ID against BULK before choosing **Confirm order ID**. A suggestion alone never links a trade. Use **Unlink order ID** to correct a choice.
-4. Import again to refresh the status. The confirmed ID automatically groups split fills. If 1 SOL of a 2 SOL order fills before cancellation, the remaining 1 SOL is shown separately. Orders canceled without fills and rejected orders have no realized P&L.
+3. In **Saved plans**, look for **BULK · Order ID matched to response**. For a trusted user click on a verified desktop market or limit order, the extension can read the order ID and execution status from a single successful response to that same order ticket on BULK’s existing trading connection. The extension observes the response for up to 15 seconds. Another click, a confirmation dialog, a changed ticket or an ambiguous response can prevent capture.
+4. If **BULK · Plan unmatched** appears, compare the full ID under **Possible order IDs** with BULK before choosing **Confirm order ID**. A suggestion alone never links a trade. **Unlink order ID** clears the link and prevents the saved response from linking it again.
+5. Import again to refresh status. A confirmed ID groups split fills. If 1 SOL of a 2 SOL order fills before cancellation, the remaining 1 SOL appears separately. Orders canceled without fills and rejected orders have no realized P&L.
 
-The extension does not intercept submissions. Status reflects the last lookup. If the order feed is unavailable or the fills disagree, the ID stays saved and the comparison is withheld. Deleting the account’s imported history clears its order records and links.
+An automatic link requires a unique match in independently retrieved order records. A P&L comparison also requires verified fills for that order, including the filled size and weighted average price, and a reconciled close. If the order feed is unavailable or the fills disagree, the comparison stays unavailable. Status reflects the last lookup. Deleting the account’s imported history clears the associated order records, response IDs and links.
+
+Perp Atlas does not modify outgoing requests, sign transactions or place orders. A recorded click alone cannot establish whether BULK accepted or filled an order.
 
 ## Language and data
 

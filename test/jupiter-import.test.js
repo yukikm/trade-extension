@@ -150,3 +150,74 @@ test('Jupiter excludes a PDA with contradictory market or side history without l
     assert.deepEqual(jupiterImport(account, review).positions.map(p => p.symbol), ['BTC']);
   }
 });
+
+test('Jupiter updates re-read the prior cycle, preserve its collateral and import only the latest verified close', async () => {
+  const saved = jupiterImport(account, await load(cycle)).positions;
+  const next = cycle.map(row => ({ ...row, txHash: 'new-' + row.txHash, createdTime: row.createdTime + 10 }));
+  const latest = snapshot('SOL', 13, 17);
+  const fetchUpdate = (rows, after = latest) => {
+    let reads = 0;
+    return loadJupiterPositionReview(account, { saved, now: (start + 100) * 1000,
+      fetcher(url) {
+        if (url.pathname === '/v2/positions') return Response.json({ count: 1, dataList: [reads++ ? after : latest] });
+        assert.equal(url.searchParams.get('createdAtAfter'), String(start + 3));
+        assert.equal(url.searchParams.get('createdAtBefore'), String(start + 100));
+        return Response.json({ count: rows.length, dataList: rows.toReversed() });
+      },
+    });
+  };
+  const update = await fetchUpdate([...cycle, ...next]);
+  assert.equal(update.from, saved[0].openedAt);
+  assert.equal(update.updates.positions.length, 1);
+  assert.equal(update.updates.positions[0].openedAt, (start + 13) * 1000);
+  assert.equal(mergeNativePositions(saved, update.updates.positions, 'jupiter').length, 2);
+  assert.equal(jupiterDailyEvidence(update).dailyComplete, false);
+  for (const invalid of [cycle.filter(t => t.txHash !== 'tx-5'),
+    cycle.with(2, { ...cycle[2], fee: '0.46' }), cycle.with(1, { ...cycle[1], price: '61' }),
+    [...cycle, trade(2, 'Increase', '10', null)]]) {
+    await assert.rejects(fetchUpdate([...invalid, ...next]));
+  }
+  await assert.rejects(fetchUpdate([...cycle, ...next], { ...latest, updatedTime: start + 18 }));
+  await assert.rejects(fetchUpdate([...cycle, ...next.slice(0, -1)]));
+});
+
+test('Jupiter update starts early enough for a different PDA, ignores other sources and rejects stale identity', async () => {
+  const { jupiterBoundary, savedJupiter } = await import('../extension/jupiter-sync.js');
+  const [prior] = jupiterImport(account, await load(cycle)).positions;
+  const file = { nativePositions: [prior, { ...prior, account: 'different' }, { ...prior, venue: 'phoenix' }] };
+  assert.deepEqual(savedJupiter(file, account), [prior]);
+  const latest = { id: prior.positionId, mint: mints.SOL, openedAt: prior.openedAt, updatedAt: prior.closedAt, side: prior.side };
+  const earlier = { ...latest, id: 'pda-ETH', mint: mints.ETH, openedAt: prior.openedAt - 100000 };
+  assert.equal(jupiterBoundary(account, [prior], [earlier, latest]), earlier.openedAt);
+  const tied = { ...prior, positionId: 'pda-ETH', symbol: 'ETH', openedAt: prior.openedAt - 1000 };
+  const reopened = [latest, earlier].map(p => ({ ...p, openedAt: prior.closedAt + 1000, updatedAt: prior.closedAt + 2000 }));
+  for (const saved of [[prior, tied], [tied, prior]])
+    assert.equal(jupiterBoundary(account, saved, reopened), tied.openedAt);
+  const previous = { ...prior, openedAt: prior.openedAt - 6000, closedAt: prior.openedAt - 2000 };
+  assert.throws(() => jupiterBoundary(account, [previous, tied],
+    [{ ...reopened[0], mint: mints.BTC, sizeMicros: '1' }, reopened[1]]), /差分/);
+  for (const invalid of [[], [earlier], [{ ...latest, updatedAt: prior.closedAt - 1000 }], [{ ...latest, side: 'long' }]])
+    assert.throws(() => jupiterBoundary(account, [prior], invalid));
+});
+
+test('Jupiter updates reject late collateral and extra fills inside a saved lifecycle on a reused PDA', async () => {
+  // The missing transfer did not change size. A fresh latest-PDA lookup cannot
+  // reverify the earlier close or silently keep the old, lower fee total.
+  const saved = jupiterImport(account, await load(cycle.filter(t => t.txHash !== 'tx-5'))).positions;
+  const latest = snapshot('SOL', 13, 17);
+  const next = cycle.map(row => ({ ...row, txHash: 'new-' + row.txHash, createdTime: row.createdTime + 10 }));
+  const check = rows => loadJupiterPositionReview(account, { saved, now: (start + 100) * 1000,
+    fetcher(url) {
+      const dataList = url.pathname === '/v2/positions' ? [latest] : [...rows, ...next].toReversed();
+      return Response.json({ count: dataList.length, dataList });
+    },
+  });
+  const earlier = cycle.filter(t => t.txHash !== 'tx-5');
+  await assert.rejects(check(cycle), /差分/);
+  for (const n of [3, 5, 7])
+    await assert.rejects(check([...earlier, trade(n, 'Increase', '1', null, { txHash: 'late' })]), /差分/);
+  // Other, non-overlapping historical cycles must not be attributed to this one.
+  const update = await check([...earlier, trade(8, 'Increase', '5', null), trade(9, 'Decrease', '5', '1')]);
+  assert.deepEqual(update.updates.positions.map(p => p.openedAt), [(start + 13) * 1000]);
+  assert.equal(saved[0].costExact, '1.8');
+});

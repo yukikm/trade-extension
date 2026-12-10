@@ -10,7 +10,7 @@ const type = order => order.type === 'limit' ? tr('指値', 'Limit') +
 
 export function bulkClickLabel(plan) {
   const { orderType, limitPrice } = plan.capture;
-  const price = limitPrice ?? (plan.quote?.priceKind === 'limit-field' ? plan.quote.price : null);
+  const price = limitPrice ?? (plan.quote?.priceKind === 'limit-field' ? plan.quote.price : plan.bulkReceipt?.limitPrice);
   return time(plan.time) + (orderType ? ' · ' + type({ type: orderType, price }) : '');
 }
 
@@ -45,7 +45,11 @@ export function bulkOrderPanel(result, save) {
       tr('加重平均価格 ', 'Weighted average price ') + usd.format(row.vwap)));
   }
   if (orderId) {
-    panel.append(el('strong', tr('BULK · 注文ID確認済み', 'BULK · Order ID confirmed')));
+    panel.append(el('strong', result.automatic && !order
+      ? tr('BULK · 注文IDの再照合を保留中', 'BULK · Order ID verification pending')
+      : result.automatic
+      ? tr('BULK · 送信結果と注文IDが一致', 'BULK · Order ID matched to response')
+      : tr('BULK · 注文ID確認済み', 'BULK · Order ID confirmed')));
     describe(order);
     if (!order) detail.append(el('p', result.conflict
       ? tr('この注文または計画には別の照合があります。取引レビューで手動照合と明細の計画IDを確認してください。',

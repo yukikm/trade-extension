@@ -8,6 +8,9 @@ import {
   phoenixState,
 } from './account.js';
 import { decimal, textAmount } from './decimal.js';
+import { gmtradeOwnerPage, gmtradePositions } from './gmtrade.js';
+import { gmtradeScopeNote } from './gmtrade-settlement.js';
+import { phoenixImport } from './phoenix-import.js';
 import { jupiterDailyEvidence } from './jupiter-history.js';
 import { bulkMasterState, loadBulkHistory } from './bulk-history.js';
 import { sameMasterState } from './bulk-daily.js';
@@ -74,9 +77,13 @@ async function netPosition(venue, account, fetcher, pdaIndex, subaccount) {
     if (matches.length !== 1) return null;
     const [selected] = matches;
     if (
+      (selected.traderPdaIndex != null && selected.traderPdaIndex !== pdaIndex) ||
       !['orders', 'splines', 'triggers'].every((k) => Array.isArray(selected[k]) && !selected[k].length) ||
       !Array.isArray(selected.positions) ||
-      selected.positions.some((p) => !p || typeof p.symbol !== 'string')
+      selected.positions.some(p => !p || typeof p.symbol !== 'string' || !p.symbol || p.symbol.trim() !== p.symbol ||
+        (p.symbol.toUpperCase() === 'SOL' && p.symbol !== 'SOL') ||
+        (p.traderPdaIndex != null && p.traderPdaIndex !== pdaIndex) ||
+        (p.subaccountIndex != null && p.subaccountIndex !== subaccount))
     )
       return null;
     const sol = selected.positions.filter((p) => p.symbol === 'SOL');
@@ -90,6 +97,7 @@ async function netPosition(venue, account, fetcher, pdaIndex, subaccount) {
         'conditionalTakeProfitTriggers',
         'conditionalStopLossTriggers',
       ].every((k) => Array.isArray(p[k]) && !p[k].length) ||
+      !(typeof p.basePositionLots === 'string' || Number.isSafeInteger(p.basePositionLots)) ||
       !/^-?\d{1,20}$/.test(p.basePositionLots)
     )
       return null;
@@ -142,13 +150,42 @@ async function historyEvidence(venue, account, pdaIndex, subaccount, fetcher, cl
     };
   }
   if (venue === 'phoenix') {
+    const now = clock();
     const rows = await loadPhoenixPositions(account, pdaIndex, { fetcher });
-    const selected = rows.filter((row) => row.subaccount === subaccount);
+    // No cooldown can exceed 24 hours. Check each recent loss against the
+    // underlying fills, bounded to avoid unbounded API fan-out on busy accounts.
+    const selected = rows.filter(row => row.subaccount === subaccount && row.closed >= now - 86400000)
+      .sort((a,b) => b.closed - a.closed);
+    const observed = row => row.closed + Number(!!row.closedAfterMs) <= now;
+    const losses = selected.filter(row => row.complete && observed(row) && decimal(row.net) < 0n);
+    const { positions, excluded } = await phoenixImport(account, pdaIndex, losses.slice(0, 20), { fetcher, liveCooldown:true });
     return {
       ...unknown,
-      closes: selected.map((row) => ({ time: row.closed, pnl: row.net })),
-      closesComplete: selected.every((row) => row.complete),
-      coverage: tr('Phoenixの選択サブ口座の決済集計を使用（1 USDC＝1 USDの仮定）。日次の計上時刻は未確定。', 'Using closed positions for the selected Phoenix subaccount at 1 USDC = 1 USD. Daily posting times are unconfirmed.'),
+      closes: positions.map(row => ({ time: row.closedAt + Number(!!row.closedAfterMs), pnl: row.netExact })),
+      closesComplete: !excluded && losses.length <= 20 && selected.every(row => row.complete && observed(row) &&
+        decimal(row.gross) - decimal(row.totalFees) + decimal(row.funding) === decimal(row.net)),
+      coverage: tr('Phoenixの指定サブ口座で過去24時間の損失決済を直近20件まで約定と照合（1 USDC＝1 USDと仮定）。',
+        'Checked up to 20 recent losing closes against fills in the selected Phoenix subaccount over 24 hours, assuming 1 USDC = 1 USD.'),
+    };
+  }
+  if (venue === 'gmtrade') {
+    const now = clock();
+    const { events, next } = await gmtradeOwnerPage(account, { fetcher });
+    const positions = gmtradePositions(events);
+    const closed = positions.filter(p => p.closed);
+    // Use only a contiguous, verified lifecycle from the indexer, never a
+    // user-supplied file or partial closing leg. The rule threshold is limited
+    // to 18 places. Truncation toward zero preserves the loss >= comparison.
+    const closes = closed.filter(p => p.complete && p.user === account && p.lastAt <= now && p.tradeNetExact != null &&
+      p.events.every(e => e.recordId)).map(p => ({
+        time:p.lastAt, pnl:textAmount(decimal(p.tradeNetExact) / 10n ** 12n, 18),
+      }));
+    return {
+      ...unknown, closes,
+      closesComplete: !next && closes.length === closed.length && positions.every(p => p.complete) &&
+        events.every(e => e.time <= now),
+      coverage: tr('GMTradeインデクサーの直近100イベントで照合したSOL・BTC・ETHの決済 ', 'Verified SOL, BTC and ETH closes in the latest 100 GMTrade indexer events: ') +
+        closes.length + tr('件。', '. ') + gmtradeScopeNote(),
     };
   }
   if (venue === 'jupiter') {
@@ -170,16 +207,23 @@ async function historyEvidence(venue, account, pdaIndex, subaccount, fetcher, cl
         tr('件。', '.'),
     };
   }
-  return { ...unknown, coverage: tr('GMTradeのイベントだけでは全費用を含む決済損益を確認できません。', 'GMTrade events alone do not verify realized P&L after all costs.') };
+  throw Error(tr('取引所を確認してください。', 'Check the exchange.'));
 }
 
 export function createGuardService({
-  fetcher = fetch,
+  fetcher = (url, options) => globalThis.fetch(url, options),
   clock = Date.now,
   readHistory = historyEvidence,
   readPosition = netPosition,
 } = {}) {
   const cache = new Map();
+  // A partial state response can omit SOL even though it still parses as a
+  // valid snapshot. Never infer a flat position from that response.
+  const read = async (url, options) => {
+    const response = await fetcher(url, options);
+    if (response.status === 206 || response.headers?.has('content-range')) throw Error('Incomplete exchange response');
+    return response;
+  };
   const scopeKey = (venue, msg) => JSON.stringify([venue, publicKey(msg.account), msg.pdaIndex ?? 0, msg.subaccount ?? 0]);
   async function guard(venue, msg) {
     const account = publicKey(msg.account);
@@ -188,12 +232,16 @@ export function createGuardService({
     if (![pdaIndex, subaccount].every((n) => Number.isInteger(n) && n >= 0 && n <= 255))
       throw Error(tr('サブ口座の番号を確認してください。', 'Check the subaccount number.'));
     const { dailyLimit, lossThreshold, cooldownMs, timeZone } = msg;
+    if (['gmtrade', 'phoenix'].includes(venue) && dailyLimit)
+      throw Error(tr('この取引所では損失決済後の待機だけを設定してください。', 'Only cooldowns after a loss are available on this exchange.'));
     for (const n of [dailyLimit, lossThreshold]) {
       if (n != null && n !== '' && (!amount(n) || Number(n) <= 0))
         throw Error(tr('損失額には正のUSD額を指定してください。', 'Enter a positive loss amount in USD.'));
     }
     const dailyOnly = venue === 'bulk' && msg.dailyOnly === true && !dailyLimit && !lossThreshold;
-    if ((venue === 'bulk' && (pdaIndex || subaccount)) || (msg.dailyOnly && !dailyOnly))
+    if (venue !== 'phoenix' && (pdaIndex || subaccount))
+      throw Error(tr('サブ口座の番号を確認してください。', 'Check the subaccount number.'));
+    if (msg.dailyOnly && !dailyOnly)
       throw Error(tr('BULKの通常口座と照会条件を確認してください。', 'Check the BULK master account and lookup settings.'));
     if (!dailyOnly && !dailyLimit && !lossThreshold) throw Error(tr('使用する休止条件を設定してください。', 'Set a condition for pausing orders.'));
     if (lossThreshold && (!Number.isInteger(cooldownMs) || cooldownMs < 60000 || cooldownMs > 86400000))
@@ -209,13 +257,13 @@ export function createGuardService({
     let item = cache.get(key);
     if (!item || item.asOf > now) {
       item = { scope, asOf: now, until: Math.min(now + 30000, end),
-        reading: readHistory(venue, account, pdaIndex, subaccount, fetcher, clock, start) };
+        reading: readHistory(venue, account, pdaIndex, subaccount, read, clock, start) };
       if (cache.size >= 32) cache.delete(cache.keys().next().value);
       cache.set(key, item);
     }
     const history = await item.reading;
     const observedAt = clock();
-    const observation = dailyOnly ? null : await readPosition(venue, account, fetcher, pdaIndex, subaccount).catch(() => null);
+    const observation = dailyOnly ? null : await readPosition(venue, account, read, pdaIndex, subaccount).catch(() => null);
     const isSnapshot = venue === 'bulk' && observation?.positions instanceof Map;
     const position = isSnapshot ? observation.position : observation;
     // A fill on another tab or device can change any market while history

@@ -3,6 +3,8 @@ import { isOrderAsset } from './markets.js';
 import { contextFromUrl, dashboardUrl } from './venue-context.js';
 import { chartBar, pickChartBar } from './live-chart.js';
 import { createLiveService } from './live-worker.js';
+import { bulkReceiptFor } from './bulk-receipt.js';
+import { attachBulkReceipt } from './storage.js';
 import { openClickReview } from './click-review.js';
 import { clickCandle } from './click-candle.js';
 import { formatVolumeRatio } from './spot-regime.js';
@@ -14,15 +16,20 @@ import { createGuardService } from './guard-evidence.js';
 import { installBulkGuardIdentity } from './bulk-guard.js';
 import { createGuardSettings } from './guard-settings.js';
 import { writeIntervention } from './interventions.js';
+import { installVenueGuardIdentity } from './venue-guard-identity.js';
 import { installJupiterGuardIdentity } from './jupiter-guard-identity.js';
 
 const live = createLiveService();
+// Short-lived one-use authorizations. Worker suspension falls back to the
+// regular manual order picker; never recover a receipt from a different tab.
+const pendingBulk = new Map();
 const guard = createGuardService();
 const guardSettings = createGuardSettings();
+const gmtradeIndexer = { origins: ['https://gmx-solana-sqd.squids.live/*'] };
 chrome.tabs.onRemoved?.addListener((tabId) => {
   void live.closeTab(tabId);
 });
-const requests = new Set(['read-venue', 'open-analysis', 'live-chart', 'live-candle', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-entry-save', 'live-guard', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
+const requests = new Set(['read-venue', 'open-analysis', 'live-chart', 'live-candle', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-entry-save', 'live-bulk-receipt', 'live-guard', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
 const clickRequests = new Set(['live-click-market', 'live-click-history', 'live-click-exits']);
 
 function openDashboard(context, section, bar) {
@@ -187,6 +194,8 @@ async function handle(message, sender) {
       return { ...await guard('bulk', message), ruleRevision: null };
     const initial = await guardSettings.current(context.venue, message);
     if (!initial.matches) return {ok:false, settingsChanged:true, record:initial.record};
+    if (context.venue === 'gmtrade' && !(await chrome.permissions.contains(gmtradeIndexer)))
+      throw Error(tr('GMTradeの履歴照会を許可してください。', 'Allow access to GMTrade history first.'));
     const evidence = await guard(context.venue, message);
     // The poller may have changed settings or switched to tracking while the
     // snapshot was in flight. Invalidate every matching tab before checking revisions.
@@ -194,16 +203,18 @@ async function handle(message, sender) {
     const latest = await guardSettings.current(context.venue, message);
     if (!latest.matches) return {ok:false, settingsChanged:true, record:latest.record};
     evidence.ruleRevision = latest.record?.revision ?? null;
-    if (sender.documentId && ['jupiter', 'bulk'].includes(context.venue) && evidence.validUntil > Date.now()) {
+    if (sender.documentId && ['jupiter', 'bulk', 'phoenix', 'gmtrade'].includes(context.venue) && evidence.validUntil > Date.now()) {
       const channel = crypto.randomUUID();
       try {
         const bulk = context.venue === 'bulk';
+        const extended = ['phoenix', 'gmtrade'].includes(context.venue);
         const args = [evidence.account, channel, url.pathname, evidence.validUntil];
         if (bulk) args.push(evidence.position);
+        if (extended) args.push(context.venue, evidence.pdaIndex, evidence.subaccount);
         const [{ result } = {}] = await chrome.scripting.executeScript({
           target: { tabId: sender.tab.id, documentIds: [sender.documentId] },
           world: 'MAIN',
-          func: bulk ? installBulkGuardIdentity : installJupiterGuardIdentity,
+          func: extended ? installVenueGuardIdentity : bulk ? installBulkGuardIdentity : installJupiterGuardIdentity,
           args,
         });
         if (result === true) evidence.identityChannel = channel;
@@ -241,7 +252,26 @@ async function handle(message, sender) {
   }
   if (message.type === 'live-market') return live.refresh(context.venue, scope, context.symbol);
   if (message.type === 'live-estimate') return live.estimate(context.venue, scope, message.draft, context.symbol);
-  if (message.type === 'live-entry-save') return live.capture(context.venue, scope, message.action);
+  if (message.type === 'live-entry-save') {
+    const result = await live.capture(context.venue, scope, message.action);
+    if (result.ok && context.venue === 'bulk' && sender.documentId) {
+      const now = Date.now();
+      for (const [id, item] of pendingBulk) if (item.until <= now) pendingBulk.delete(id);
+      if (pendingBulk.size >= 100) pendingBulk.delete(pendingBulk.keys().next().value);
+      const { account, clickedAt } = message.action;
+      pendingBulk.set(result.id, { scope, account, clickedAt, until: clickedAt + 16000 });
+    }
+    return result;
+  }
+  if (message.type === 'live-bulk-receipt') {
+    const item = pendingBulk.get(message.id);
+    if (context.venue !== 'bulk' || !item || item.scope !== scope || Date.now() < item.clickedAt ||
+        Date.now() >= item.until) return { ok: false };
+    pendingBulk.delete(message.id);
+    const ok = await attachBulkReceipt(message.id, item.account, plan =>
+      plan.time === item.clickedAt && bulkReceiptFor(plan, message.response));
+    return { ok };
+  }
   if (message.type === 'live-save') return live.save(scope, message.id);
 }
 
@@ -256,6 +286,13 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     return;
   }
   if (!contextFromUrl(url) && message.type !== 'read-venue') return;
+  // Chrome drops the transient user gesture after an async tab lookup. A
+  // trusted panel click may request this one optional host, never read data.
+  if (message.type === 'live-guard-settings' && message.operation === 'grant-indexer') {
+    if (url.origin !== 'https://gmtrade.xyz' || contextFromUrl(url)?.symbol !== 'SOL') return;
+    chrome.permissions.request(gmtradeIndexer).then(ok => respond({ ok }), () => respond({ ok:false }));
+    return true;
+  }
   handle(message, sender).then(respond, (error) =>
     respond({ ok: false, error: error.message || tr('照会に失敗しました。', 'Request failed.') })
   );

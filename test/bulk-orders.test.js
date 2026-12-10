@@ -17,7 +17,7 @@ const master = { owner: account, kind: 'MasterEOA', positions: [] };
 
 async function load({ state = master, first = [open], last = first, rows = [closed],
   pages = [{ data: rows, page }], status = 200, masterStatus = 200, liveStatus = 200,
-  elapsed = 1500, calls = [], signal, onRequest } = {}) {
+  elapsed = 1500, calls = [], signal, onRequest, headers } = {}) {
   let reads = 0, walks = 0, ticks = 0;
   return loadBulkOrders(account, {
     clock: () => now + (ticks++ ? elapsed : 0), signal,
@@ -34,7 +34,7 @@ async function load({ state = master, first = [open], last = first, rows = [clos
         return Response.json((reads++ ? last : first).map(openOrder => ({ openOrder })), { status: liveStatus });
       assert.equal(body.type, 'orderHistory');
       const json = JSON.stringify(pages[walks++]).replaceAll('"1796499999123456789"', '1796499999123456789');
-      return new Response(json, { status });
+      return new Response(json, { status, headers });
     },
   });
 }
@@ -118,6 +118,7 @@ test('BULK holds executions worse than the limit, allowing published VWAP precis
 
 test('BULK rejects partial HTTP for account identity and both order sources', async () => {
   for (const response of ['masterStatus', 'liveStatus', 'status']) await assert.rejects(load({ [response]: 206 }));
+  await assert.rejects(load({ headers: { 'Content-Range': 'bytes 0-999/1200' } }));
 });
 
 test('BULK stops fetching as soon as the verification window or review session ends', async () => {

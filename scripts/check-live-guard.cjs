@@ -49,12 +49,13 @@ async function pacifica(page) {
           ok: true,
           account: key,
           observedAt: Date.now(),
-          validUntil: Date.now() + 5000,
+          validUntil: Date.now() + (window.shortNextObservation ? 1500 : 5000),
           rules: [{ label: '損失後の待機', status: window.ruleStatus ?? 'active', until: Date.now() + 60000 }],
           position: '2',
           mode: 'net',
           coverage: 'fixture results',
         };
+        window.shortNextObservation = false;
         return window.evidence;
       },
     };
@@ -173,6 +174,12 @@ async function pacifica(page) {
     evidence.validUntil = Date.now() - 1;
   });
   await expectClick('#entry', 1);
+  // History cache expiry can make the last observation in a cycle shorter
+  // than the standard four-second interval. Renew at the first available tick.
+  await page.evaluate(() => { window.shortNextObservation = true; });
+  await refreshEvidence();
+  await page.clock.fastForward(2500);
+  await expectClick('#entry', 0);
   await page.getByRole('button', { name: '解除', exact: true }).click();
   await expectClick('#entry', 1);
   await page.evaluate(() => guard.destroy());

@@ -1,6 +1,7 @@
 import { decimal, positive, textAmount } from './decimal.js';
 import { orderKey } from './plan-link.js';
 import { tr } from './i18n.js';
+import { receiptMatches } from './bulk-receipt.js';
 
 const scope = account => ({ venue: 'bulk', account, subaccount: null, symbol: 'SOL-USD' });
 const key = (account, id) => orderKey(scope(account), id);
@@ -24,7 +25,7 @@ function compatible(plan, order) {
   if (order.side !== side(plan) || order.time < plan.time ||
       (plan.capture.orderType && plan.capture.orderType !== order.type) ||
       decimal(order.quantity) !== decimal(plan.capture.rawQuantity)) return false;
-  const limit = plan.capture.limitPrice ?? (plan.quote?.priceKind === 'limit-field' ? plan.quote.price : null);
+  const limit = plan.capture.limitPrice ?? (plan.quote?.priceKind === 'limit-field' ? plan.quote.price : plan.bulkReceipt?.limitPrice);
   if (order.type === 'limit' && positive(limit) && decimal(limit) !== decimal(order.price)) return false;
   return nearClick(plan, order) || (order.type === 'limit' && order.status !== 'open');
 }
@@ -41,9 +42,16 @@ function sameSelection(link, order) {
   return order.status === 'open' ? sameTime(order, link.placed) : !later(link.placed, order);
 }
 
+function ambiguousReceipt(local, plan, order) {
+  return local.some(other => other !== plan && (
+    other.bulkReceipt?.orderId === order.orderId ||
+    (!other.bulkReceipt && Math.abs(other.time - plan.time) <= 15_000 && compatible(other, order))
+  ));
+}
+
 // Keep only orders relevant to a local click. A previous choice survives a
 // coverage gap, but its old order state and execution evidence do not.
-export function updateBulkOrders(books, account, snapshot, plans, imported, orderFills) {
+export function updateBulkOrders(books, account, snapshot, plans, imported, orderFills, manual = []) {
   if (!plans) return books.map(book => book.account === account ? { ...book, orders: [], asOf: null } : book);
   const others = books.filter(book => book.account !== account);
   const local = plans.filter(p => trackedPlan(p) && p.account === account);
@@ -51,13 +59,32 @@ export function updateBulkOrders(books, account, snapshot, plans, imported, orde
   const links = (books.find(book => book.account === account)?.links ?? [])
     .filter(link => local.some(p => p.id === link.planId));
   const selected = new Set(links.map(link => link.orderId));
-  const verified = new Set(imported.events.filter(e => e.venue === 'bulk' && e.account === account &&
-    e.subaccount == null && e.symbol === 'SOL-USD' && e.type === 'fill').map(e => e.orderId));
+  const verified = new Map();
+  for (const e of imported.events) {
+    if (e.venue !== 'bulk' || e.account !== account || e.subaccount != null ||
+        e.symbol !== 'SOL-USD' || e.type !== 'fill') continue;
+    if (!verified.has(e.orderId)) verified.set(e.orderId, []);
+    verified.get(e.orderId).push(e);
+  }
   const sameAccount = snapshot?.account === account;
   const orders = sameAccount ? snapshot.orders
     .filter(o => selected.has(o.orderId) || local.some(p => compatible(p, o)))
     .filter(o => positive(o.filled) || !orderFills?.has(o.orderId))
     .map(o => ({ ...o, imported: verified.has(o.orderId) && orderFills?.get(o.orderId) === true })) : [];
+  // Only a one-to-one response ID can establish the first link. A click,
+  // matching sizes or terminal timestamps alone are never sufficient.
+  for (const plan of local) {
+    const orderId = plan.bulkReceipt?.orderId;
+    if (!orderId || selected.has(orderId) || links.some(l => l.planId === plan.id) ||
+        manual.some(l => l.planId === plan.id || orderKey(l, l.orderId) === key(account, orderId)) ||
+        imported.events.some(e => e.planId === plan.id) ||
+        !Number.isSafeInteger(snapshot?.asOf) || snapshot.asOf < plan.time) continue;
+    const rows = orders.filter(o => o.orderId === orderId);
+    if (rows.length !== 1 || !compatible(plan, rows[0]) || ambiguousReceipt(local, plan, rows[0]) ||
+        !receiptMatches(plan, rows[0], rows[0].imported ? verified.get(orderId) : [])) continue;
+    links.push({ ...selection(plan, rows[0]), automatic: true });
+    selected.add(orderId);
+  }
   return [...others, { account, links, orders, asOf: sameAccount ? snapshot.asOf : null,
     coveredFrom: sameAccount ? snapshot.coveredFrom : null }];
 }
@@ -113,7 +140,7 @@ export function reconcileBulkPlans(file, plans, index) {
       if (link) {
         const { orderId } = link, id = key(account, orderId);
         const order = orders.find(o => o.orderId === orderId);
-        const result = { orderId, asOf };
+        const result = { orderId, asOf, ...(link.automatic && { automatic: true }) };
         results.set(plan.id, result);
         const entry = index.get(id);
         if (claimed.has(plan.id) || reserved.has(id) || entry?.fills.some(e => e.planId) ||
@@ -121,7 +148,10 @@ export function reconcileBulkPlans(file, plans, index) {
           result.conflict = true;
           continue;
         }
-        if (!order || !compatible(plan, order) || !sameSelection(link, order) || (!positive(order.filled) && entry)) continue;
+        if (!order || !compatible(plan, order) || !sameSelection(link, order) ||
+            (link.automatic && (!receiptMatches(plan, order, order.imported ? entry?.fills : []) ||
+              ambiguousReceipt(local, plan, order))) ||
+            (!positive(order.filled) && entry)) continue;
         result.order = order;
         if (!verifiedFills(plan, order, entry, asOf, link.placed)) continue;
         for (const fill of entry.fills) {
@@ -146,7 +176,9 @@ export function reconcileBulkPlans(file, plans, index) {
       for (const o of results.get(p.id)?.candidates ?? []) counts.set(o.orderId, (counts.get(o.orderId) ?? 0) + 1);
     for (const p of local) {
       const result = results.get(p.id);
-      if (result?.candidates?.length !== 1) continue;
+      // A receipt that failed automatic verification must never preselect a
+      // different ID (or the conflicting record itself) for confirmation.
+      if (p.bulkReceipt || result?.candidates?.length !== 1) continue;
       const [candidate] = result.candidates;
       const entry = index.get(key(account, candidate.orderId));
       if (counts.get(candidate.orderId) === 1 && Number.isSafeInteger(book.coveredFrom) &&
@@ -164,15 +196,16 @@ export function changeBulkLink(file, plan, orderId, remove, match) {
   if (!book || !trackedPlan(plan) || !orderId || (remove ? match?.orderId !== orderId : !candidate))
     throw Error(tr('注文の候補が変わりました。再度確認してください。', 'Order candidates changed. Review them again.'));
   if (remove) book.links = book.links.filter(l => l.planId !== plan.id);
-  else {
-    const { type, price, time, subMs, status, filled, slot, sequence } = candidate;
-    // A live row dates placement, a terminal row dates completion. Remember
-    // which one the user saw, even across a gap in the next lookup.
-    book.links.push({ planId: plan.id, orderId, type, filled,
-      ...(type === 'limit' && { limitPrice: price }),
-      ...(status === 'open' ? { placed: { time, subMs } } : { ended: { time, subMs, status, slot, sequence } }) });
-  }
+  else book.links.push(selection(plan, candidate));
   return file;
+}
+
+function selection(plan, order) {
+  const { orderId, type, price, time, subMs, status, filled, slot, sequence } = order;
+  // A live row dates placement, a terminal row dates completion.
+  return { planId: plan.id, orderId, type, filled,
+    ...(type === 'limit' && { limitPrice: price }),
+    ...(status === 'open' ? { placed: { time, subMs } } : { ended: { time, subMs, status, slot, sequence } }) };
 }
 
 export function orderSummary(order) {

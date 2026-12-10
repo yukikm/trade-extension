@@ -62,3 +62,15 @@ test('invalid settings never overwrite a scope', async () => {
   }
   assert.deepEqual(await store.list('bulk'), []);
 });
+
+test('cooldown-only tabs can use a legacy rule without rewriting its daily limit or accepting stale evidence', async () => {
+  const area = storage(), store = createGuardSettings(() => area);
+  for (const venue of ['phoenix', 'gmtrade', 'bulk']) {
+    const legacy = await store.write(venue, input);
+    const message = {...legacy.config, dailyLimit:'', ruleRevision:legacy.revision};
+    assert.equal((await store.current(venue, message)).matches, venue !== 'bulk');
+    assert.equal((await store.current(venue, {...message, ruleRevision:null})).matches, false);
+    assert.equal((await store.current(venue, {...message, lossThreshold:'12'})).matches, false);
+    assert.deepEqual(await store.read(venue, input), legacy);
+  }
+});

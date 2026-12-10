@@ -5,7 +5,7 @@ import './order-decision.js';
 const { validPublicKey, validTime, decimal } = globalThis.PerpAtlasOrderDecision;
 const prefix = 'perp-atlas/interventions/';
 const maxRows = 100;
-export const journalVenues = ['bulk', 'pacifica', 'jupiter'];
+export const journalVenues = ['bulk', 'pacifica', 'jupiter', 'phoenix', 'gmtrade'];
 export const journalOutcomes = ['skipped', 'reduced', 'continued', 'unanswered'];
 
 function check(valid) {
@@ -71,6 +71,7 @@ export async function writeIntervention(venue, input, {
     let records = saved?.records ?? [], row;
     if (operation === 'pause') {
       current(input.token && input.token === (await session.get(key))[key]);
+      if (['phoenix', 'gmtrade'].includes(venue)) check(input.dailyUntil === null);
       row = record(input, clock());
       records = [row, ...records].sort((a, b) => b.at - a.at).slice(0, maxRows);
       current(records.includes(row));

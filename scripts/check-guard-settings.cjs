@@ -19,6 +19,12 @@ async function open(profile) {
   const {worker} = await workerInfo(browser);
   await worker.evaluate(() => {
     globalThis.observedGuardScopes = [];
+    // Use an empty, authorized indexer fixture. No requests leave this profile.
+    chrome.permissions.contains = async ({ origins }) => origins[0] === 'https://gmx-solana-sqd.squids.live/*';
+    globalThis.fetch = async url => {
+      if (new URL(url).hostname !== 'gmx-solana-sqd.squids.live') throw Error('Network disabled');
+      return Response.json({data:{tradeEvents:[]}});
+    };
     chrome.runtime.onMessage.addListener((m,sender) => {
       if (m.type === 'live-guard') observedGuardScopes.push([sender.tab.id, m.account, m.ruleVersion]);
     });
@@ -67,7 +73,7 @@ async function main() {
     const reads = () => worker.evaluate(()=>observedGuardScopes);
     const a = await tab(browser), b = await tab(browser), c = await tab(browser);
     await a.field('取引口座の公開アドレス', account);
-    await a.field('日次損失上限（USD）', '100');
+    await a.field('待機を始める決済損失（USD）', '100');
     await a.click(save);
     await a.seen('保存しました（v1）');
     await b.load();
@@ -75,10 +81,10 @@ async function main() {
     await a.click(apply);
     await a.seen(' · v1');
     await c.field('取引口座の公開アドレス', other);
-    await c.field('日次損失上限（USD）', '250');
+    await c.field('待機を始める決済損失（USD）', '250');
     await c.click(apply);
     await pauseUntil(async () => (await reads()).some(([,key])=>key === other));
-    await b.field('日次損失上限（USD）', '150');
+    await b.field('待機を始める決済損失（USD）', '150');
     await b.click(save);
     await b.seen('100 USD');
     assert.deepEqual((await reads()).filter(([,key,v])=>key === account && v !== 1), []);
@@ -108,11 +114,11 @@ async function main() {
     await a.seen('注文操作後の口座状態を再確認');
     assert.equal(await b.read(root => root.textContent.includes('注文操作後の口座状態を再確認')), false);
     assert.equal(await c.read(root => root.textContent.includes('注文操作後の口座状態を再確認')), false);
-    await b.field('日次損失上限（USD）', '');
+    await b.field('待機を始める決済損失（USD）', '');
     await b.click(save);
     await b.click('変更を確定する');
     await a.seen('両方とも無効');
-    await b.field('日次損失上限（USD）', '125');
+    await b.field('待機を始める決済損失（USD）', '125');
     await b.click(save);
     await b.click('変更を確定する');
     await a.seen(' · v4');

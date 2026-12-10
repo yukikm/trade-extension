@@ -53,13 +53,19 @@ async function fixtures(context, state) {
         positionPubkey: 'reused', assetMint: mint, asset: 'SOL', side: 'long', sizeUsd: '0',
         createdTime: at(n) / 1000, updatedTime: at(n + 5) / 1000,
       }]);
-      if (url.pathname === '/v2/trades') return list([...jupiterCycle(n - 10), ...jupiterCycle(n)].reverse());
+      if (url.pathname === '/v2/trades') {
+        state.boundary = url.searchParams.get('createdAtAfter');
+        return list([...jupiterCycle(n - 10), ...jupiterCycle(n)].filter(row =>
+          row.createdTime >= Number(state.boundary) && !(state.missing && row.createdTime === at(n - 9) / 1000)).reverse());
+      }
     }
     if (url.hostname === 'perp-api.phoenix.trade' && url.searchParams.get('traderPdaIndex') === '0') {
       const base = '/v1/users/' + owner + '/positions';
-      if (url.pathname === base) return rows([phoenixPosition(0), phoenixPosition(1)]);
+      if (url.pathname === base) return rows(Array.from({ length: state.phoenixCount ?? 2 },
+        (_, i) => ({ ...phoenixPosition(i), subaccountIndex: i ? 1 : 0 })).filter((_, i) => i !== state.omitPhoenix));
       if (url.pathname.startsWith(base + '/')) {
         const i = Number(/position-(\d+)\/trades$/.exec(url.pathname)?.[1]);
+        state.phoenixReads?.push(i);
         if (state.pending) await state.pending.promise;
         if (state.error && i === 0) return route.fulfill({ status: 503 });
         if (Number.isSafeInteger(i)) return rows(phoenixFills(i));
@@ -145,7 +151,17 @@ async function checkJupiter(page, state) {
   await save(page, await lookup(page, 'jupiter'));
   assert.deepEqual(await nativeRows(page, 'jupiter'), original);
   state.minute = 20;
-  await save(page, await lookup(page, 'jupiter'));
+  const updates = page.getByRole('button', { name: 'Verify and import updates' });
+  const before = (await history(page)).revision;
+  state.missing = true;
+  await updates.click();
+  await page.getByText(/Could not verify continuity/).waitFor();
+  assert.equal((await history(page)).revision, before);
+  state.missing = false;
+  await save(page, updates);
+  assert.equal(state.boundary, String(at(10) / 1000));
+  await page.getByText(/New closes · 1/).waitFor();
+  assert.equal((await nativeRows(page, 'jupiter')).length, 2);
   state.minute = 30;
   await save(page, await lookup(page, 'jupiter'));
   assert.equal((await nativeRows(page, 'jupiter')).length, 3);
@@ -252,6 +268,27 @@ async function checkPhoenix(page, state) {
   assert.equal(summary.netLabel, '+$9.80');
   await account.selectOption({ label: prefix + '1' });
   await body.getByRole('button', { name: '2026-10-15 00:15', exact: true }).waitFor();
+
+  // Expand the fixture to multiple sequential closes per subaccount.
+  state.phoenixCount = 4;
+  await save(page, await lookup(page, 'phoenix'));
+  state.phoenixCount = 5;
+  state.phoenixReads = [];
+  const before = await history(page);
+  state.omitPhoenix = 3;
+  await lookup(page, 'phoenix');
+  const update = body.getByRole('button', { name: 'Verify and import updates' });
+  await update.click();
+  await body.getByText(/Could not verify continuity/).waitFor();
+  assert.deepEqual(await history(page), before);
+  assert.deepEqual(state.phoenixReads, []);
+  delete state.omitPhoenix;
+  await lookup(page, 'phoenix');
+  await save(page, update);
+  await body.getByText(/Reused saved fills for 2 positions/).waitFor();
+  assert.deepEqual(state.phoenixReads.sort(), [0, 3, 4], 'One stored overlap per subaccount and one new close');
+  assert.equal((await nativeRows(page, 'phoenix')).length, 5);
+  assert.equal(await update.count(), 0, 'An old preview cannot run a second incremental update');
 }
 
 (async () => {

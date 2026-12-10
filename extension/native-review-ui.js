@@ -3,6 +3,8 @@ import { decimal, textAmount } from './decimal.js';
 import { el, table, pnl } from './review-elements.js';
 import { reviewUsd } from './review-money.js';
 import { gmtradeReviewDetails } from './gmtrade.js';
+import { gmtradeScopeNote } from './gmtrade-settlement.js';
+import { summarizeTrades } from './similar-trades.js';
 
 const money = value => reviewUsd(value, false);
 const time = ms => new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
@@ -14,17 +16,29 @@ export function nativeNote(venue) {
       'Phoenix fills reconcile with the settlement. Funding paid is positive and funding received is negative. Assumes 1 USDC = 1 USD.'),
     jupiter: tr('Jupiterの建玉と照合できた決済のみです。サイズはUSD建てで、借入料は合計手数料から分けて表示します。原資産数量が不明なため、保有時間別の決済比較はできません。',
       'Only closes verified against Jupiter positions are included. Sizes are in USD. Borrow fees are shown separately. Exit comparisons require a verified base quantity.'),
-    gmtrade: tr('GMTradeの費用控除前の損益です。別途発生する費用や資金調達の受取額を確認できないため、純損益・勝率・連勝連敗の集計は保留します。',
-      'GMTrade amounts are before costs. Extra fees and funding receipts are unverified, so net P&L, win rates and streaks are unavailable.'),
+    gmtrade: gmtradeScopeNote() + tr(
+      ' 履歴が途切れた建玉、未照合の取引JSON、資金調達の受領が不明な建玉は取引純損益の集計外です。',
+      ' Incomplete histories, unverified local files and unresolved funding claims are excluded from trade net P&L.'),
   };
   return el('p', messages[venue], 'review-similar');
 }
 
-export function grossSummary(rows) {
+export function gmtradeSummary(rows) {
   const total = rows.reduce((sum, p) => sum + decimal(p.grossExact), 0n);
-  return table([tr('該当', 'Matches'), tr('費用控除前の損益合計', 'Total gross P&L'), tr('1回平均（費用前）', 'Avg. gross P&L')],
-    [[tr(`${rows.length}件`, String(rows.length)), pnl(rows.length ? textAmount(total) : null),
-      pnl(rows.length ? textAmount(total / BigInt(rows.length)) : null)]]);
+  const stats = summarizeTrades(rows.map(p => ({
+    closedAt: p.closedAt, netExact: p.tradeNetExact, costExact: p.tradeCostExact,
+  })));
+  const headers = [tr('該当', 'Matches'), tr('費用控除前の損益合計', 'Total gross P&L'),
+    tr('1回平均（費用前）', 'Avg. gross P&L'), tr('費用照合済み', 'Costs verified')];
+  const cells = [tr(`${rows.length}件`, String(rows.length)), pnl(rows.length ? textAmount(total) : null),
+    pnl(rows.length ? textAmount(total / BigInt(rows.length)) : null), stats.count + ' / ' + rows.length];
+  if (stats.count) {
+    headers.push(tr('取引純損益合計', 'Total trade net P&L'), tr('1回平均（費用後）', 'Avg. trade net'),
+      tr('控除した費用', 'Costs deducted'), tr('勝ち / 負け / 同額', 'Wins / losses / flat'));
+    cells.push(pnl(stats.exact.total), pnl(stats.exact.mean), money(stats.exact.cost),
+      [stats.wins, stats.losses, stats.flat].join(' / '));
+  }
+  return table(headers, [cells]);
 }
 
 export function nativeEvents(p) {

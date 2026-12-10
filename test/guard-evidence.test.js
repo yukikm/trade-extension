@@ -98,6 +98,49 @@ test('an order invalidates in-flight observations and cached history only for it
   assert.equal(histories, 3);
   assert.ok(refreshed.validUntil > at);
 });
+
+test('BULK and Pacifica never infer a flat account from a partial position or order response', async () => {
+  for (const venue of ['bulk', 'pacifica']) {
+    const payload = venue === 'bulk' ? [{fullAccount:{kind:'MasterEOA', owner:account, positions:[], openOrders:[]}}]
+      : {success:true, data:[]};
+    for (const path of venue === 'bulk' ? [''] : ['positions', 'orders']) {
+      let partial;
+      const lookup = createGuardService({clock:() => at, readHistory, fetcher: async url =>
+        Response.json(payload, String(url).includes(path) ? partial : undefined)});
+      assert.equal((await lookup(venue, config)).position, '0');
+      for (partial of [{status:206}, {headers:{'Content-Range':'items 0-1/3'}}])
+        assert.equal((await lookup(venue, config)).position, null, venue + ' ' + path);
+    }
+  }
+});
+
+test('Phoenix never treats a partial snapshot, ambiguous SOL row or partial market list as a verified position', async () => {
+  const sol = {symbol:'SOL', basePositionLots:'-100', takeProfitTriggers:[], stopLossTriggers:[],
+    conditionalTakeProfitTriggers:[], conditionalStopLossTriggers:[]};
+  const sub = {subaccountIndex:0, positions:[], orders:[], splines:[], triggers:[]};
+  const state = {authority:account, traderPdaIndex:0, slot:1, slotIndex:0,
+    snapshot:{version:1, capabilities:{state:'active'}, subaccounts:[sub]}};
+  const markets = [{symbol:'SOL', marketStatus:'active', baseLotsDecimals:2}];
+  let stateOptions, marketOptions;
+  const lookup = createGuardService({clock:() => at, readHistory, fetcher: async url =>
+    String(url).includes('exchange/markets') ? Response.json(markets, marketOptions) : Response.json(state, stateOptions)});
+  const position = async () => (await lookup('phoenix', config)).position;
+  for (const options of [{status:206}, {headers:{'Content-Range':'items 0-1/3'}}]) {
+    sub.positions = [];
+    stateOptions = options;
+    assert.equal(await position(), null);
+    stateOptions = undefined;
+    sub.positions = [sol];
+    marketOptions = options;
+    assert.equal(await position(), null);
+    marketOptions = undefined;
+    assert.equal(await position(), '-1');
+  }
+  for (const patch of [{symbol:'SOL '}, {symbol:'sol'}, {symbol:''}, {subaccountIndex:1}, {traderPdaIndex:1}]) {
+    sub.positions = [{...sol, ...patch}];
+    assert.equal(await position(), null);
+  }
+});
 test('Pacifica accepts the public positions envelope and rejects an in-flight position change', async () => {
   let second = false;
   let unstable = false;

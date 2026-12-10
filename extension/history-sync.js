@@ -1,0 +1,107 @@
+import { tr } from './i18n.js';
+import { parseHistory } from './review.js';
+
+// A checkpoint belongs to one complete, direct import. Never infer provenance
+// from a matching public address, order ID or a user-supplied JSON file.
+export const sameSource = (a, b) => a.venue === b.venue && a.account === b.account;
+const normalized = events => parseHistory({ version: 1, startsFlat: true, events }, { allowSettlements: true }).events;
+const slotOf = e => Number(e.id.split(':')[0]);
+const validSlot = value => Number.isSafeInteger(value) && value >= 0;
+export const historyDigest = async value => {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(value)));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+};
+
+// HTTP 206 or Content-Range invalidates a complete-looking JSON envelope.
+// Track responses even on endpoints where malformed snapshots are caught.
+export function watchCoverage(fetcher) {
+  let partial = false;
+  return {
+    get partial() { return partial; },
+    async read(...args) {
+      const response = await fetcher(...args);
+      partial ||= response.status === 206 || response.headers?.has('Content-Range') === true;
+      return response;
+    },
+  };
+}
+
+export function syncFailed() {
+  throw Error(tr('差分の連続性を確認できません。保存済みの履歴は変更していません。「履歴を取得」から再照合してください。',
+    'Could not verify continuity. Saved history is unchanged. Use Load history to recheck all records.'));
+}
+
+export function syncPoint(file, venue, account) {
+  const points = file?.syncPoints;
+  if (!Array.isArray(points)) return null;
+  const matches = points.filter(p => p?.version === 1 && p.venue === venue && p.account === account);
+  if (matches.length !== 1) return null;
+  const [p] = matches;
+  if (!['bulk', 'pacifica'].includes(venue) || !Number.isSafeInteger(p.checkedAt) || p.checkedAt <= 0 ||
+      p.checkedAt > 8.64e15 || !validSlot(p.from) || !validSlot(p.through) || p.from > p.through ||
+      (venue === 'pacifica' && p.through > 8.64e15) ||
+      !Number.isSafeInteger(p.count) || p.count <= 0 || !/^[a-f0-9]{64}$/.test(p.hash) ||
+      !Array.isArray(p.blocked) || !p.blocked.every(id => typeof id === 'string')) return null;
+  return p;
+}
+
+function checkpointDigest({ version, venue, account, from, through, checkedAt, blocked }, events) {
+  // Include negative order evidence. A corrupted checkpoint must never restore
+  // eligibility to an order that the exchange had disqualified.
+  return historyDigest([version, venue, account, from, through, checkedAt, blocked, events]);
+}
+
+export async function createSyncPoint(venue, account, input, { through, from, blocked = [], checkedAt = Date.now() } = {}) {
+  const events = normalized(input);
+  if (!events.length || events.some(e => !sameSource(e, { venue, account }) || e.planId)) return null;
+  if (venue === 'bulk') {
+    if (!validSlot(through) || !validSlot(from) || from > through ||
+        events.some(e => !/^\d+:\d+$/.test(e.id) || !validSlot(slotOf(e)) || slotOf(e) > through)) return null;
+  } else if (venue === 'pacifica') {
+    if (events.some(e => e.subaccount != null || !/^\d+$/.test(e.id))) return null;
+    through = events.at(-1).time;
+    from ??= events[0].time;
+  } else return null;
+  const point = { version: 1, venue, account, from, through, checkedAt, count: events.length, blocked };
+  return { ...point, hash: await checkpointDigest(point, events) };
+}
+
+export async function prepareSync(file, venue, account) {
+  const point = syncPoint(file, venue, account);
+  if (!point) syncFailed();
+  const events = file.events.filter(e => sameSource(e, point));
+  if (events.length !== point.count || await checkpointDigest(point, normalized(events)) !== point.hash) syncFailed();
+  // Re-read a trailing slice (up to one Pacifica page), including every row
+  // sharing the boundary. No guessed cursor, no timestamp-derived BULK ID.
+  const marks = venue === 'bulk' ? events.map(slotOf) : events.filter(e => e.type === 'fill').map(e => e.time);
+  marks.sort((a, b) => b - a);
+  const boundary = marks[Math.min(200, Math.ceil(marks.length / 10)) - 1];
+  if (!validSlot(boundary) || boundary > point.through) syncFailed();
+  return { point, events, boundary, revision: file.revision };
+}
+
+// A late row is allowed if replay and venue totals agree. A missing or
+// changed row needs a fresh full lookup, never silent deletion or correction.
+const eventKey = e => JSON.stringify([e.venue, e.account, e.subaccount, e.symbol, e.type, e.id]);
+export function verifyRetained(previous, input) {
+  const next = new Map(normalized(input).map(e => [eventKey(e), JSON.stringify(e)]));
+  for (const event of normalized(previous)) if (next.get(eventKey(event)) !== JSON.stringify(event)) syncFailed();
+}
+
+export function nextSyncPoints(old, combined, imported, source) {
+  // Source metadata is provided by the account form only. A normal JSON
+  // replacement invalidates every checkpoint it touches, including ISO lanes.
+  const touched = new Set(imported.events.map(e => JSON.stringify([e.venue, e.account])));
+  if (source?.venue === 'pacifica' && syncPoint(old, source.venue, source.account)) {
+    // Even a full manual load can return a truncated but balanced ledger. A
+    // full check may update an amount, but cannot erase a known event ID.
+    const ids = new Set(imported.events.map(eventKey));
+    if (old.events.some(e => sameSource(e, source) && !ids.has(eventKey(e))))
+      throw Error(tr('Pacificaの取得結果に以前の明細がありません。保存済みの履歴を維持しました。',
+        'The Pacifica response is missing previously saved records. Saved history is unchanged.'));
+  }
+  const points = (old.syncPoints ?? []).filter(p => p && !touched.has(JSON.stringify([p.venue, p.account])));
+  if (source && combined.events.filter(e => sameSource(e, source)).length === source.count)
+    points.push(source);
+  return points;
+}

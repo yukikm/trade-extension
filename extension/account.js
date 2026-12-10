@@ -1,5 +1,7 @@
+import { jupiterBoundary, savedJupiter, verifyJupiterUpdate } from './jupiter-sync.js';
 import { jupiterMints } from './markets.js';
 import { tr } from './i18n.js';
+import { createSyncPoint, prepareSync, syncPoint, syncFailed, verifyRetained, watchCoverage } from './history-sync.js';
 // Read-only public schemas from pacifica-fi/pacifica-mcp (account.ts, orders.ts)
 // and Bulk-trade/bulk-client (bulk_api/messages/history.py).
 import { decimal as fixedDecimal, numeric, textAmount } from './decimal.js';
@@ -42,8 +44,11 @@ export function bulkReceipt(value) {
   return textAmount(((raw + (raw < 0n ? -step / 2n : step / 2n)) / step) * step);
 }
 
+// A missing response is distinct from conflicting or malformed account data.
+export class ExchangeRequestError extends Error {}
+
 export async function request(fetcher, url, init = {}, amountFields, rawFields) {
-  let response;
+  let response, raw;
   try {
     response = await fetcher(url, {
       credentials: 'omit',
@@ -53,11 +58,12 @@ export async function request(fetcher, url, init = {}, amountFields, rawFields) 
       signal: AbortSignal.timeout(15_000),
       ...init,
     });
+    if (response.ok) raw = await response.text();
   } catch {
-    fail(tr('取引所APIに接続できません。通信と拡張のサイト権限を確認してください。', 'Could not reach the exchange API. Check your connection and the extension’s site permissions.'));
+    throw new ExchangeRequestError(tr('取引所APIに接続できません。通信と拡張のサイト権限を確認してください。', 'Could not reach the exchange API. Check your connection and the extension’s site permissions.'));
   }
   if (!response.ok) {
-    const error = new Error(tr(
+    const error = new ExchangeRequestError(tr(
       `取引所APIの取得に失敗しました（HTTP ${response.status}）。`,
       `Exchange API request failed (HTTP ${response.status}).`
     ));
@@ -67,7 +73,6 @@ export async function request(fetcher, url, init = {}, amountFields, rawFields) 
     }
     throw error;
   }
-  const raw = await response.text();
   try {
     // BULK timestamps are u64 nanoseconds. Preserve large integer literals before conversion.
     return JSON.parse(raw, (key, value, context) => {
@@ -177,10 +182,16 @@ function positions(envelope) {
   return values;
 }
 
-function normalizePacifica(account, fills, funding, balance) {
-  if (fills.length + funding.length > MAX_ROWS) fail(tr('履歴が取込上限を超えています。', 'History exceeds the import limit.'));
+function normalizePacifica(account, fills, funding, balance, prefix = []) {
+  if (fills.length + funding.length + prefix.length > MAX_ROWS) fail(tr('履歴が取込上限を超えています。', 'History exceeds the import limit.'));
   const records = [],
     ids = new Set();
+  // Only the verified fill prefix is reused. Funding is always fetched in
+  // full because that endpoint does not expose a time filter.
+  for (const event of prefix) {
+    ids.add('fill/' + event.id);
+    records.push({ event, qty: units(event.quantity) * (event.side === 'buy' ? 1n : -1n) });
+  }
   const base = (row, type) => {
     const symbol = instrument(row);
     const id = bigint(row.history_id, tr('履歴ID', 'Record ID')).toString();
@@ -226,7 +237,8 @@ function normalizePacifica(account, fills, funding, balance) {
       if (before !== qty) fail(tr('資金調達時の建玉と復元した数量が一致しません。', 'The position at funding does not match the reconstructed quantity.'));
     } else {
       const after = before + qty;
-      if ((opening && before * qty < 0n) || (!opening && (before * qty >= 0n || before * after < 0n)))
+      if (opening === true ? before * qty < 0n :
+          before * after < 0n || (opening === false && before * qty >= 0n))
         fail(tr('建玉ゼロの開始点から約定を復元できません。', 'Could not reconstruct fills from a zero position.'));
       held.set(e.symbol, after);
     }
@@ -238,18 +250,21 @@ function normalizePacifica(account, fills, funding, balance) {
   return { version: 1, startsFlat: true, events: records.map((record) => record.event) };
 }
 
-export async function loadPacificaHistory(input, { fetcher = globalThis.fetch, withRiskEvidence = false } = {}) {
+export async function loadPacificaHistory(input, { fetcher = globalThis.fetch, withRiskEvidence = false, refresh } = {}) {
   const account = publicKey(input);
+  if (refresh && (withRiskEvidence || refresh.point.venue !== 'pacifica' || refresh.point.account !== account)) syncFailed();
+  const coverage = watchCoverage(fetcher);
   const get = (path, cursor, paginated = false) => {
     const url = new URL(path, PACIFICA);
     url.searchParams.set('account', account);
     if (paginated) url.searchParams.set('limit', '200');
+    if (refresh && path === 'trades/history') url.searchParams.set('start_time', refresh.boundary);
     if (cursor) url.searchParams.set('cursor', cursor);
-    return request(fetcher, url, {}, pacificaAmounts);
+    return request(coverage.read, url, {}, pacificaAmounts);
   };
   const [before, types] = await Promise.all([
     get('positions').then(positions),
-    request(fetcher, new URL('info', PACIFICA)).then(pacificaInstrumentTypes),
+    request(coverage.read, new URL('info', PACIFICA)).then(pacificaInstrumentTypes),
   ]);
   const isPerpetual = (row) => {
     const symbol = instrument(row);
@@ -263,13 +278,18 @@ export async function loadPacificaHistory(input, { fetcher = globalThis.fetch, w
     collectPages((cursor) => get('funding/history', cursor, true), pacificaPage),
   ]);
   const after = positions(await get('positions'));
+  if (coverage.partial) fail(tr('Pacificaの応答が一部しか届いていません。再取得してください。', 'Partial Pacifica response. Reload the history.'));
   for (const symbol of new Set([...before.keys(), ...after.keys()])) {
     const a = before.get(symbol),
       b = after.get(symbol);
     if (!a || !b || a[0] !== b[0] || a[1] !== b[1])
       fail(tr('取得中に建玉が更新されました。再取得してください。', 'Positions changed during the request. Reload the history.'));
   }
-  const history = normalizePacifica(account, fills, funding, after);
+  if (refresh && fills.some(row => timestamp(row.created_at) < refresh.boundary)) syncFailed();
+  const prefix = refresh?.events.filter(e => e.type === 'fill' && e.time < refresh.boundary);
+  if (prefix?.some(e => types.get(e.symbol) !== 'perpetual')) syncFailed();
+  const history = normalizePacifica(account, fills, funding, after, prefix);
+  if (refresh) verifyRetained(refresh.events, history.events);
   if (withRiskEvidence) {
     const cashflows = fills.map(row => ({
       time:timestamp(row.created_at),
@@ -471,7 +491,7 @@ function bulkOpenSummary({ importedOpenCount, openReview }) {
 
 // Saving is separate from lookup. A change of account, PDA or tab invalidates
 // the button as well as any ongoing per-position requests.
-function nativeImportControls(output, venue, data, account, index, active, onNativeImport) {
+function nativeImportControls(output, venue, data, account, index, active, onNativeImport, getHistory, atStart) {
   if (!onNativeImport) return;
   const phoenix = venue === 'phoenix';
   const rows = phoenix ? data : data.positions;
@@ -481,6 +501,10 @@ function nativeImportControls(output, venue, data, account, index, active, onNat
   message.className = 'review-status';
   message.setAttribute('role', 'status');
   const save = el('button', tr('取引レビューに取り込む', 'Import into Trade review'));
+  const update = el('button', tr('差分を照合して取り込む', 'Verify and import updates'));
+  update.type = 'button';
+  const previous = new Set((atStart?.nativePositions ?? []).filter(p => p.venue === 'phoenix' &&
+    p.account === account && p.subaccount.startsWith('PDA ' + index + ' / ') && p.phoenixSummaryHash).map(p => p.nativeId));
   const cancel = el('button', tr('照合を中断', 'Stop verification'));
   save.type = cancel.type = 'button';
   save.dataset.nativeImport = venue;
@@ -505,17 +529,23 @@ function nativeImportControls(output, venue, data, account, index, active, onNat
       tr('表示の絞り込みにかかわらず、同じ建玉は更新し、ほかの保存済み履歴は残します。',
         'View filters do not apply. Matching positions are updated and other saved history is kept.');
     save.disabled = !n;
+    update.hidden = !phoenix || !n || atStart?.revision !== getHistory?.()?.revision ||
+      !selected().some(row => row.complete && previous.has(row.id));
+    if (!update.hidden) help.textContent += tr(
+      ' 差分取込では、選択範囲の新規・変更分と各サブ口座で保存済みの直近1件の約定を再取得します。他の決済集計が同じ建玉は保存済みの約定を使います。',
+      ' Updates fetch fills for new or changed closes and the most recent saved close per subaccount in the selected range. Other unchanged summaries reuse saved fills.'
+    );
   }
   scope.onchange = () => { message.textContent = ''; describe(); };
   describe();
-  controls.append(save, cancel);
+  controls.append(save, ...(phoenix ? [update] : []), cancel);
   output.prepend(help, controls, message);
-  save.onclick = async () => {
+  const runImport = async incremental => {
     if (save.disabled || active.aborted) return;
     const controller = new AbortController();
     const signal = AbortSignal.any([active, controller.signal]);
     const current = () => save.isConnected && !signal.aborted;
-    save.disabled = scope.disabled = true;
+    update.disabled = save.disabled = scope.disabled = true;
     cancel.hidden = !phoenix;
     cancel.onclick = () => controller.abort();
     const progress = (n, total) => {
@@ -523,10 +553,16 @@ function nativeImportControls(output, venue, data, account, index, active, onNat
     };
     try {
       const batch = selected();
+      const checkRevision = () => {
+        if (incremental && (!atStart || getHistory?.()?.revision !== atStart.revision)) syncFailed();
+      };
+      checkRevision();
       if (phoenix) progress(0, batch.length);
       const result = phoenix ? await (await import('./phoenix-import.js')).phoenixImport(account, index, batch,
-        { signal, onProgress: progress }) : jupiter;
+        { signal, onProgress: progress, saved: incremental ? atStart.nativePositions : undefined,
+          limited: batch.length < rows.length }) : jupiter;
       if (!current()) return;
+      checkRevision();
       cancel.hidden = true;
       if (!result.positions.length) throw Error(tr('照合できた決済がありません。保存済みの履歴は変わりません。',
         'No verified closes. Saved history is unchanged.'));
@@ -534,6 +570,9 @@ function nativeImportControls(output, venue, data, account, index, active, onNat
       const jump = await onNativeImport(result, current);
       if (current()) message.textContent = tr(`決済済み建玉${result.positions.length}件を保存しました。照合保留${result.excluded}件。`,
         `Saved closed positions · ${result.positions.length}. Excluded · ${result.excluded}.`);
+      if (current() && incremental) message.append(tr(
+        ` 保存済みの約定を再利用した建玉${result.reused}件。`,
+        ` Reused saved fills for ${result.reused} positions.`));
       if (current() && jump) message.append(' ', jump);
     } catch (error) {
       if (!active.aborted && save.isConnected) message.textContent = signal.aborted
@@ -541,12 +580,15 @@ function nativeImportControls(output, venue, data, account, index, active, onNat
         : error.message;
     } finally {
       cancel.hidden = true;
-      save.disabled = scope.disabled = false;
+      update.disabled = save.disabled = scope.disabled = false;
+      if (current()) describe();
     }
   };
+  save.onclick = () => runImport(false);
+  update.onclick = () => runImport(true);
 }
 
-export function renderAccount(container, { venue, onHistory, onNativeImport, spot = [], signal, renderExit, selection, spotCache, onSpotChange }) {
+export function renderAccount(container, { venue, getHistory, onHistory, onNativeImport, spot = [], signal, renderExit, selection, spotCache, onSpotChange }) {
   const name = { pacifica: 'Pacifica', bulk: 'BULK', jupiter: 'Jupiter Perps', phoenix: 'Phoenix Perp' }[
     venue
   ];
@@ -580,6 +622,38 @@ export function renderAccount(container, { venue, onHistory, onNativeImport, spo
     form.append(indexLabel);
   }
   form.append(button);
+  const delta = el('button', tr('差分を照合して取り込む', 'Verify and import updates'));
+  delta.type = 'submit';
+  const syncInfo = el('p');
+  const updates = ['bulk', 'pacifica', 'jupiter'].includes(venue);
+  function showSyncInfo() {
+    if (venue === 'jupiter') {
+      const saved = savedJupiter(getHistory?.(), input.value.trim());
+      delta.hidden = syncInfo.hidden = !onNativeImport || !saved.length;
+      syncInfo.textContent = !saved.length ? '' : tr(
+        '前回の最終決済と、各建玉アドレスの最新の取引を開始時点から再照合します。それ以前の訂正は「履歴を取得」で確認してください。',
+        'Updates recheck your last saved close and the latest cycle of each position address from entry. Use Load history for earlier corrections.');
+      return;
+    }
+    const point = syncPoint(getHistory?.(), venue, input.value.trim());
+    delta.hidden = syncInfo.hidden = !point;
+    if (!point) {
+      syncInfo.textContent = '';
+      return;
+    }
+    const checked = new Date(point.checkedAt).toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
+    const range = venue === 'bulk' ? tr('スロット ', 'slots ') + point.from + '–' + point.through
+      : [point.from, point.through].map(t => new Date(t).toISOString()).join(' – ');
+    syncInfo.textContent = tr(
+      `前回の照合 ${checked}（${range}）。${venue === 'bulk' ? '約定と資金調達' : '約定'}の直近分を重ねて取り込みます。それ以前の訂正は「履歴を取得」で確認してください。`,
+      `Last checked ${checked} (${range}). Updates recheck recent ${venue === 'bulk' ? 'fills and funding' : 'fills'}. Use Load history to check older corrections.`
+    );
+  }
+  if (updates) {
+    form.append(delta);
+    input.addEventListener('input', showSyncInfo);
+    showSyncInfo();
+  }
   details.append(
     el(
       'p',
@@ -593,21 +667,22 @@ export function renderAccount(container, { venue, onHistory, onNativeImport, spo
           : tr('取引所の履歴をこの画面に表示します。', 'Exchange history is displayed here.'))
     ),
     form,
+    ...(updates ? [syncInfo] : []),
     status,
     output
   );
   container.replaceChildren(details);
   let inquiry, updatePositions;
-  if (venue === 'phoenix' || venue === 'jupiter') {
-    const clearResult = () => {
-      inquiry?.abort();
-      updatePositions = null;
-      output.replaceChildren();
-      status.textContent = '';
-    };
-    input.addEventListener('input', clearResult);
-    if (venue === 'phoenix') index.addEventListener('input', clearResult);
-  }
+  const clearResult = () => {
+    const hadBulkPreview = venue === 'bulk' && output.childElementCount > 0;
+    inquiry?.abort();
+    updatePositions = null;
+    output.replaceChildren();
+    status.textContent = hadBulkPreview
+      ? tr('アドレスが変わりました。履歴を取得し直してください。', 'The address changed. Reload the history.') : '';
+  };
+  input.addEventListener('input', clearResult);
+  if (venue === 'phoenix') index.addEventListener('input', clearResult);
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (button.disabled) return;
@@ -615,27 +690,36 @@ export function renderAccount(container, { venue, onHistory, onNativeImport, spo
     updatePositions = null;
     inquiry = new AbortController();
     const active = signal ? AbortSignal.any([signal, inquiry.signal]) : inquiry.signal;
-    button.disabled = true;
+    delta.disabled = button.disabled = true;
     input.disabled = true;
     index.disabled = true;
     output.replaceChildren();
     status.textContent = tr('履歴を照会中…', 'Loading history…');
     try {
+      const owner = input.value.trim();
+      const atStart = getHistory?.();
+      const refresh = e.submitter !== delta ? null : venue === 'jupiter'
+        ? savedJupiter(atStart, owner) : await prepareSync(atStart, venue, owner);
+      const current = () => !active.aborted && container.isConnected && input.value.trim() === owner;
+      if (!current()) return;
       if (venue === 'bulk') {
-        const data = await loadBulkPositions(input.value);
-        showBulk(output, data);
-        status.textContent = tr('取得しました。', 'History loaded.');
-        const owner = input.value.trim();
+        if (!refresh) {
+          const data = await loadBulkPositions(owner);
+          if (!current()) return;
+          showBulk(output, data);
+          status.textContent = tr('取得しました。', 'History loaded.');
+        }
         const sync = el('button', tr('約定・資金調達を照合して取引レビューに取り込む', 'Verify fills and funding, then import into Trade review'));
         sync.type = 'button';
         output.prepend(sync);
-        sync.onclick = async () => {
+        const importBulk = async (update) => {
           if (sync.disabled || active.aborted || !sync.isConnected) return;
+          const revision = update ? update.revision : getHistory?.()?.revision;
           if (owner !== input.value.trim()) {
             status.textContent = tr('アドレスが変わりました。履歴を取得し直してください。', 'The address changed. Reload the history.');
             return;
           }
-          sync.disabled = button.disabled = input.disabled = true;
+          delta.disabled = sync.disabled = button.disabled = input.disabled = true;
           try {
             status.textContent = tr('約定・決済履歴と現在の建玉を照合中…', 'Verifying fills, closes and current positions…');
             const { loadBulkHistory, keepBulkHistory } = await import('./bulk-history.js');
@@ -647,18 +731,18 @@ export function renderAccount(container, { venue, onHistory, onNativeImport, spo
             // tab invalidates it. A failed ledger read also cancels the order walk.
             const run = new AbortController();
             const signal = AbortSignal.any([active, run.signal]);
-            let partial = false;
-            const fetcher = async (url, init) => {
-              const response = await fetch(url, { ...init, signal: AbortSignal.any([init.signal, signal]) });
-              partial ||= response.status === 206;
-              return response;
-            };
-            const [r, snapshot] = await Promise.all([
-              loadBulkHistory(owner, { includeOpen: true, fetcher }),
+            const fetcher = (url, init) => fetch(url, { ...init, signal: AbortSignal.any([init.signal, signal]) });
+            const [r, orders] = await Promise.all([
+              loadBulkHistory(owner, { includeOpen: true, fetcher, refresh: update }),
               plans?.length ? import('./bulk-orders.js').then(m => m.loadBulkOrders(owner, { signal })).catch(() => null) : null,
             ]).finally(() => run.abort());
-            const orders = partial ? null : snapshot;
             if (!sync.isConnected || active.aborted || owner !== input.value.trim()) return;
+            if (r.partial) {
+              if (getHistory?.()?.bulkOrders?.some(book => book.account === owner))
+                await onHistory(r.confirmedHistory, null, { account: owner, partial: true }, { revision, current });
+              throw Error(tr('BULKの応答が一部しか届いていません。約定・資金調達の履歴を維持しました。再取得してください。',
+                'Partial BULK response. Saved fills and funding are unchanged. Reload the history.'));
+            }
             // The first preview can predate a close that the import just fetched.
             showBulk(output, r.native);
             output.prepend(sync);
@@ -681,7 +765,12 @@ export function renderAccount(container, { venue, onHistory, onNativeImport, spo
             if (!hasEvents && !plans?.length)
               throw new Error(tr('取り込める照合済みの建玉がありません。', 'No verified positions are available to import.') + summary);
             await onHistory(r.confirmedHistory, keepBulkHistory, { account: owner, orders, plans,
-              orderFills: r.orderFills });
+              orderFills: r.orderFills }, { revision, current, point: r.checkpoint });
+            showSyncInfo();
+            if (update) {
+              const added = r.confirmedHistory.events.length - update.events.length;
+              summary += tr(` 差分を反映しました（追加${added}件）。`, ` Updates verified. New records: ${added}.`);
+            }
             if (!plans || plans.length) {
               summary += orders ? tr(' 注文状況を更新しました。「保存した計画」で注文IDを確認できます。',
                 ' Order status updated. Review order IDs in Saved plans.')
@@ -697,13 +786,34 @@ export function renderAccount(container, { venue, onHistory, onNativeImport, spo
               : tr('今回取り込める照合済みの建玉はありません。', 'No verified positions to import this time.')) + summary;
           } catch (error) {
             if (sync.isConnected) status.textContent = error.message;
-          } finally { sync.disabled = button.disabled = input.disabled = false; }
+          } finally { delta.disabled = sync.disabled = button.disabled = input.disabled = false; }
         };
+        sync.onclick = () => importBulk(null);
+        if (refresh) await importBulk(refresh);
       } else if (venue === 'jupiter') {
-        const review = await loadJupiterPositionReview(input.value);
-        if (active.aborted) return;
+        const review = await loadJupiterPositionReview(owner, {
+          fetcher: (url, init) => fetch(url, { ...init, signal: AbortSignal.any([init.signal, active]) }),
+          saved: refresh,
+        });
+        if (!current()) return;
+        if (refresh) {
+          const valid = () => current() && atStart.revision === getHistory()?.revision;
+          if (!valid()) syncFailed();
+          const batch = review.updates;
+          if (batch.positions.length) {
+            const jump = await onNativeImport(batch, valid);
+            if (!current()) return;
+            if (jump) output.append(jump);
+          }
+          const count = batch.positions.filter(p => !refresh.some(s => s.id === p.id)).length;
+          status.textContent = tr('差分照合の開始 ' + iso(review.from) + '。新しい決済 ' + count + '件。',
+            'Rechecked from ' + iso(review.from) + '. New closes · ' + count + '.');
+          showSyncInfo();
+          return;
+        }
         updatePositions = showJupiterReview(output, review, { spot, signal:active, selection, spotCache, onSpotChange });
-        nativeImportControls(output, venue, review, review.account, null, active, onNativeImport);
+        nativeImportControls(output, venue, review, review.account, null, active, onNativeImport &&
+          (async (...args) => { const jump = await onNativeImport(...args); showSyncInfo(); return jump; }));
         status.textContent = tr('取得しました。', 'History loaded.');
       } else if (venue === 'phoenix') {
         const account = publicKey(input.value),
@@ -713,20 +823,25 @@ export function renderAccount(container, { venue, onHistory, onNativeImport, spo
         output.append(el('p', tr('Phoenix 決済済み建玉 ', 'Phoenix closed positions ') + rows.length + tr('件 ｜ Trader PDA index ', ' · Trader PDA index ') + pdaIndex));
         updatePositions = nativePositionList(output, { venue, positions:rows, spot, signal:active, selection, spotCache, onSpotChange,
           draw:(row) => showPhoenixPosition(account, pdaIndex, row, renderExit) });
-        nativeImportControls(output, venue, rows, account, pdaIndex, active, onNativeImport);
+        nativeImportControls(output, venue, rows, account, pdaIndex, active, onNativeImport, getHistory, atStart);
         status.textContent = tr('取得しました。', 'History loaded.');
       } else {
-        const history = await loadPacificaHistory(input.value);
-        if (!container.isConnected) return;
+        const fetcher = (url, init) => fetch(url, { ...init, signal: AbortSignal.any([init.signal, active]) });
+        const history = await loadPacificaHistory(owner, { refresh, fetcher });
+        if (!current()) return;
         if (history.events.length) {
-          await onHistory(history);
-          status.textContent = tr(`${history.events.length}件の履歴を取り込みました。`, `Records imported · ${history.events.length}`);
+          const point = await createSyncPoint(venue, owner, history.events, { from: refresh?.boundary });
+          await onHistory(history, null, null, { point, revision: atStart?.revision, current });
+          showSyncInfo();
+          const added = history.events.length - (refresh?.events.length ?? 0);
+          status.textContent = refresh ? tr(`差分を反映しました（追加${added}件）。`, `Updates verified. New records: ${added}.`)
+            : tr(`${history.events.length}件の履歴を取り込みました。`, `Records imported · ${history.events.length}`);
         } else status.textContent = tr('取引所から取得できた履歴は0件です。', 'The exchange returned no records.');
       }
     } catch (error) {
       if (!active.aborted) status.textContent = error.message;
     } finally {
-      button.disabled = false;
+      delta.disabled = button.disabled = false;
       input.disabled = false;
       index.disabled = false;
     }
@@ -767,7 +882,7 @@ function jupiterRequest(fetcher, url, fields) {
 // jup-ag/cli d8d7386, PerpsClient.getTrades and PerpsCommand.history.
 // size and price are both in USD. The per-fill ledger preserves reported PnL
 // and costs, since base exposure and annualized borrow cannot be inferred from size alone.
-export async function loadJupiterTrades(input, { fetcher = globalThis.fetch, now = Date.now() } = {}) {
+export async function loadJupiterTrades(input, { fetcher = globalThis.fetch, now = Date.now(), from } = {}) {
   const account = publicKey(input);
   const rows = [],
     ids = new Set();
@@ -780,6 +895,7 @@ export async function loadJupiterTrades(input, { fetcher = globalThis.fetch, now
       start: String(rows.length),
       end: String(rows.length + 100),
       createdAtBefore: until,
+      ...(from != null && { createdAtAfter: String(from / 1000) }),
     });
     const body = await jupiterRequest(fetcher, url, nativeAmounts);
     if (
@@ -807,6 +923,7 @@ export async function loadJupiterTrades(input, { fetcher = globalThis.fetch, now
       const time = jupiterTime(t.createdTime);
       const size = decimal(t.size, tr('取引サイズ', 'Trade size'));
       if (units(size) < 0n) fail(tr('JupiterのUSD取引サイズが負になっています。', 'The Jupiter trade size in USD is negative.'));
+      if (from != null && (time < from || t.createdTime >= Number(until))) syncFailed();
       if (t.createdTime > Number(until)) fail(tr('Jupiterの取得期間外の明細です。', 'A Jupiter record falls outside the requested period.'));
       let kind = 'fill';
       let action = t.action === 'Increase' ? tr('増加', 'Increase') : tr('減少', 'Decrease');
@@ -879,12 +996,13 @@ async function jupiterSnapshots(account, fetcher) {
   }).sort((a, b) => a.id.localeCompare(b.id));
 }
 
-export async function loadJupiterPositionReview(input, { fetcher = globalThis.fetch, now = Date.now() } = {}) {
+export async function loadJupiterPositionReview(input, { fetcher = globalThis.fetch, now = Date.now(), saved } = {}) {
   const account = publicKey(input);
   let before, warning;
   try { before = await jupiterSnapshots(account, fetcher); }
   catch (error) { warning = error.message; }
-  const rows = await loadJupiterTrades(account, { fetcher, now });
+  const from = saved ? jupiterBoundary(account, saved, before) : undefined;
+  const rows = await loadJupiterTrades(account, { fetcher, now, from });
   if (before) {
     try {
       const after = await jupiterSnapshots(account, fetcher);
@@ -908,7 +1026,11 @@ export async function loadJupiterPositionReview(input, { fetcher = globalThis.fe
     return true;
   });
   const scopeComplete = Boolean(before) && consistent && before.every((p) => openings.has(p.id) && updates.has(p.id));
-  return { account, rows, warning, scopeComplete, ...groupJupiterPositions(rows, before ?? []) };
+  const result = { account, rows, warning, scopeComplete, ...groupJupiterPositions(rows, before ?? []) };
+  if (!saved) return result;
+  const batch = verifyJupiterUpdate(result, saved, before, from);
+  // A bounded update must never be accepted for a full daily guard calculation.
+  return { ...result, scopeComplete: false, updates: batch, from };
 }
 
 function showJupiterReview(output, { rows, positions, open, unmatched, warning }, options) {

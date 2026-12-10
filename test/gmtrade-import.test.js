@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { gmtradeImport, gmtradeOwnerPage, gmtradePositions, gmtradeReviewDetails, renderGmtrade } from '../extension/gmtrade.js';
+import { gmtradeImport, gmtradeOwnerPage, gmtradeOwnerChanges, gmtradePositions, gmtradeReviewDetails, renderGmtrade } from '../extension/gmtrade.js';
 import { summarizeTrades } from '../extension/similar-trades.js';
 import { mergeNativePositions, checkedNativePositions } from '../extension/native-history.js';
 import { reviewPositions } from '../extension/review-history.js';
@@ -181,7 +181,7 @@ test('GMTrade retains unknown pools in atom units and never turns unavailable US
   assert.equal(p.events[0].deltaAtoms, '2000000000');
 });
 
-function mount(t, onNativeImport) {
+function mount(t, onNativeImport, getHistory) {
   const node = tag => ({
     tag, children: [], style: {}, isConnected: true,
     append(...items) { this.children.push(...items); },
@@ -192,12 +192,12 @@ function mount(t, onNativeImport) {
   t.after(() => { delete globalThis.document; });
   t.mock.method(globalThis, 'fetch', async () => payload(rows));
   const container = node('div');
-  renderGmtrade(container, { onNativeImport });
+  renderGmtrade(container, { onNativeImport, getHistory });
   const controls = container.children[2].children;
   const save = controls.find(el => el['data-native-import'] === 'gmtrade');
   const address = controls[1].children[1];
   address.value = account;
-  return { address, load: controls[2], save, status: controls.at(-1) };
+  return { address, load: controls[2], save, status: controls.at(-1), controls, result: container.children[3] };
 }
 
 test('GMTrade saves only on request, reuses event details offline and cancels a stale save', async t => {
@@ -267,4 +267,263 @@ test('GMTrade SOL candle legs preserve details without inventing net P&L or disc
   assert.ok(!JSON.stringify(activity).includes(account));
   const match = await resolveClickPosition(file, {venue:'gmtrade', symbol:'SOL', openedAt, closedAt, matchKey:last.matchKey}, closedAt + 1);
   assert.equal(match.id, nativePositions[0].id);
+});
+
+const priced = rows.map(row => ({
+  ...row, pricesLongMax: '11000000000000', pricesShortMax: '100000000000001',
+  feesClaimableFundingFeeLongTokenAmount: '0', feesClaimableFundingFeeShortTokenAmount: '0',
+}));
+const nativeTrade = async records => gmtradeImport(gmtradePositions(await events(records))).positions[0];
+
+test('GMTrade values the four recorded charges once per fill without converting the result to a wallet settlement', async () => {
+  const [preview] = gmtradePositions(await events(priced));
+  const [p] = gmtradeImport([preview]).positions;
+  assert.equal(preview.tradeNetExact, '4.99499999999999999999');
+  assert.equal(p.tradeNetExact, preview.tradeNetExact);
+  assert.equal(p.tradeCostExact, '0.005');
+  assert.equal(p.tradeHoldReason, null);
+  assert.equal(p.netExact, null);
+  assert.equal(p.costExact, null);
+  assert.equal(summarizeTrades([p]).count, 0);
+  assert.deepEqual(checkedNativePositions([p]), [p]);
+  const long = await nativeTrade(priced.map(row => ({ ...row,
+    marketToken: 'BwN2FWixP5JyKjJNyD1YcRKN1XhgvFtnzrPrkfyb4DkW',
+    flags: String(Number(row.flags) | 2),
+  })));
+  assert.equal(long.tradeCostExact, '0.00054');
+  assert.equal(long.tradeNetExact, '4.99945999999999999999');
+  assert.equal(long.events[0].feeOracle.token, 'long');
+  const differentRates = await nativeTrade(priced.with(0, { ...priced[0], pricesShortMin: '90000000000000' }));
+  assert.equal(differentRates.tradeCostExact, '0.0049');
+});
+
+test('GMTrade withholds scoped P&L on unclaimed funding, ambiguous collateral or oracle gaps', async () => {
+  for (const [change, reason] of [
+    [{ feesClaimableFundingFeeShortTokenAmount: '1' }, 'claim'],
+    [{ feesClaimableFundingFeeLongTokenAmount: '1' }, 'claim'],
+    [{ pricesShortMin: '0' }, 'oracle'],
+    [{ pricesShortMax: null }, 'oracle'],
+    [{ pricesShortMax: '99999999999999' }, 'oracle'],
+    [{ flags: '7' }, 'oracle'],
+    [{ pnlPnl: '1' }, 'history'],
+  ]) {
+    const p = await nativeTrade(priced.with(1, { ...priced[1], ...change }));
+    assert.equal(p.tradeNetExact, null);
+    assert.equal(p.tradeCostExact, null);
+    assert.equal(p.tradeHoldReason, reason);
+  }
+  const unidentified = await nativeTrade(priced.map(row => ({ ...row, marketToken: position })));
+  assert.equal(unidentified.tradeHoldReason, 'market');
+  const rpc = (await events(priced)).map(({ recordId, ...e }) => ({
+    ...e, signature: '1'.repeat(64), instruction: '0.' + e.slot,
+  }));
+  const [file] = gmtradeImport(gmtradePositions(rpc), 'file').positions;
+  const [network] = gmtradeImport(gmtradePositions(rpc), 'rpc').positions;
+  assert.equal(file.tradeHoldReason, 'source');
+  assert.equal(file.tradeNetExact, null);
+  assert.equal(network.tradeNetExact, '4.99499999999999999999');
+  assert.deepEqual(mergeNativePositions([network], [file], 'gmtrade'), [network]);
+});
+
+test('GMTrade replays exact charges on load and can upgrade old records without losing stronger evidence', async () => {
+  const p = await nativeTrade(priced);
+  const old = structuredClone(p);
+  for (const e of old.events) delete e.feeOracle;
+  delete old.tradeNetExact;
+  delete old.tradeCostExact;
+  delete old.tradeHoldReason;
+  assert.deepEqual(checkedNativePositions([old]), [old]);
+  assert.deepEqual(mergeNativePositions([old], [p], 'gmtrade'), [p]);
+  assert.throws(() => mergeNativePositions([p], [old], 'gmtrade'));
+  for (const change of [
+    row => row.tradeNetExact = '4.995',
+    row => row.tradeCostExact = '0.006',
+    row => row.feeEstimates.order = '0',
+    row => row.events[0].fees.order.atoms = '0',
+    row => row.events[1].feeOracle.min = '0',
+    row => row.events[1].previousId = '0',
+    row => row.events[2].fees.claimLong.atoms = '1',
+    row => row.events.at(-1).tradeId = '0',
+    row => row.events.at(-1).tradeId = String(2n ** 64n),
+    row => row.events.at(-1).recordId = 'not-an-id',
+    row => row.events.at(-1).id = 'contradicted',
+    row => row.events.at(-1).slot++,
+    row => row.events[1].action = '最終決済',
+    row => row.events[1].deltaAtoms = '1',
+    row => row.events[1].quantitySol = '2',
+    row => row.events[1].executionUsd = '99',
+    row => row.events[2].fees.claimLong.valueUsd = '1',
+    row => row.historySource = 'file',
+  ]) {
+    const changed = structuredClone(p);
+    change(changed);
+    assert.throws(() => checkedNativePositions([changed]));
+  }
+  const conflictingRange = await nativeTrade(priced.map(row => ({ ...row, pricesShortMax: '100000000000002' })));
+  assert.throws(() => mergeNativePositions([p], [conflictingRange], 'gmtrade'), /矛盾/);
+});
+
+test('GMTrade stored RPC evidence must refer to the original signature and instruction', async () => {
+  const rpc = (await events(priced)).map(({ recordId, ...e }) => ({
+    ...e, signature: '1'.repeat(64), instruction: '0.' + e.slot,
+  }));
+  const [position] = gmtradeImport(gmtradePositions(rpc), 'rpc').positions;
+  assert.ok(position.tradeNetExact);
+  assert.deepEqual(checkedNativePositions([position]), [position]);
+  for (const change of [{ instruction: '1.1' }, { signature: 'invalid' }, { id: 'contradicted' },
+    { recordId: priced[0].id }, { instruction: '1.invalid', id: '1'.repeat(64) + '/1.invalid' }]) {
+    const altered = structuredClone(position);
+    Object.assign(altered.events[0], change);
+    assert.throws(() => checkedNativePositions([altered]));
+  }
+});
+
+test('GMTrade recognizes BTC and ETH pool denominations without inventing a SOL quantity', async () => {
+  for (const [marketToken, symbol] of [
+    ['7RNev94wKusSmFEqo3gvv1d1zMweP6sa2LtjJjroAvym', 'BTC'],
+    ['5KSsaGZebQSAxZcYuzRz5JWCxoYztWYcfTcRBWLCwoMX', 'ETH'],
+  ]) {
+    const p = await nativeTrade(priced.map(row => ({ ...row, marketToken })));
+    assert.equal(p.symbol, symbol);
+    assert.ok(p.marketName.startsWith(symbol + '/USD'));
+    assert.equal(p.tradeCostExact, '0.005');
+    assert.equal(p.entryQty, null);
+    assert.equal(p.events[0].quantitySol, undefined);
+    const old = { ...p, symbol: marketToken, marketName: undefined, tradeNetExact: null, tradeCostExact: null };
+    assert.deepEqual(mergeNativePositions([old], [p], 'gmtrade'), [p]);
+  }
+});
+
+test('GMTrade candle summary separates scoped results and counts excluded closes', async () => {
+  const { candleActivity, keyedClickHistory } = await import('../extension/click-history.js');
+  const p = await nativeTrade(priced);
+  const unpriced = await nativeTrade(rows.map((r, i) => ({ ...r,
+    slot: String(i + 20), id: r.id.replace(/^\d+/, String(i + 20).padStart(12, '0')),
+    ts: new Date(Date.parse(r.ts) + 20000).toISOString(),
+  })));
+  const file = { events: [], nativePositions: [p, unpriced] };
+  const index = (await keyedClickHistory(file)).get('gmtrade/SOL');
+  const activity = candleActivity(index, p.openedAt, unpriced.closedAt + 1, unpriced.closedAt + 1);
+  assert.equal(activity.closes, 0);
+  assert.equal(activity.net, null);
+  assert.equal(activity.tradeCloses, 1);
+  assert.equal(activity.tradeGrossOnly, 1);
+  assert.equal(activity.tradeNetLabel, '+$4.99');
+  assert.equal(activity.items[3].tradeNetLabel, '+$4.99');
+  assert.equal(activity.items.at(-1).unverifiedNet, true);
+  assert.ok(!JSON.stringify(activity).includes(account));
+});
+
+test('GMTrade indexer refresh rechecks the saved close, follows the exact page cursor and reconstructs an older opening', async () => {
+  const anchor = [record(50, 1, 0, 1, 100), record(51, 2, 1, 0, 90, -10n * unit)];
+  const history = { revision: 'before', nativePositions: [await nativeTrade(anchor)] };
+  const other = (slot, id, before, after) => ({ ...record(slot, id, before, after, 100), position: store });
+  const older = Array.from({ length: 150 }, (_, i) => ({ ...record(1, 1, 0, 1, 100), position: account,
+    id: '000000000001-Abcde-000001-000000-' + String(i + 1).padStart(6, '0') }));
+  const rows = [...older, other(3, 1, 0, 1), ...anchor, other(52, 2, 1, 0)];
+  for (let slot = 53; slot <= 154; slot += 2)
+    rows.push(record(slot, 1, 0, 2, 100), record(slot + 1, 2, 2, 0, 101, 2n * unit));
+  const cursors = [];
+  const { events: delta, examined } = await gmtradeOwnerChanges(account, history, {
+    fetcher: async (_url, init) => {
+      const { variables: { owner, before } } = JSON.parse(init.body);
+      assert.equal(owner, account);
+      cursors.push(before);
+      return payload(rows.filter(r => r.id < before).slice(-100));
+    },
+  });
+  assert.deepEqual(cursors, ['~', rows.at(-100).id]);
+  assert.equal(examined, 200);
+  const { positions, excluded } = gmtradeImport(gmtradePositions(delta));
+  assert.equal(excluded, 0);
+  assert.equal(positions.length, 52);
+  assert.equal(positions.at(-1).events[0].slot, 3);
+  assert.equal(mergeNativePositions(history.nativePositions, positions, 'gmtrade').length, 53);
+  assert.equal(history.nativePositions.length, 1);
+});
+
+test('GMTrade indexer refresh rejects missing or revised overlap, newer gaps, foreign anchors and stale imports', async () => {
+  const anchor = await nativeTrade(priced);
+  const history = { revision: 'A', nativePositions: [anchor] };
+  const refresh = (rows, previous = history) => gmtradeOwnerChanges(account, previous, { fetcher: async () => payload(rows) });
+  assert.equal((await refresh(priced)).events.length, 0);
+  await assert.rejects(refresh(priced.slice(0, -1)), /差分/);
+  await assert.rejects(refresh(priced.filter((_, i) => i !== 1)), /差分/);
+  await assert.rejects(refresh(priced.with(1, { ...priced[1], feesFundingFeeAmount: '199' })), /差分/);
+  await assert.rejects(refresh(priced.with(1, { ...priced[1], pricesShortMax: null })), /差分/);
+  const legacy = structuredClone(anchor);
+  for (const e of legacy.events) delete e.feeOracle;
+  delete legacy.tradeNetExact;
+  delete legacy.tradeCostExact;
+  delete legacy.tradeHoldReason;
+  assert.equal((await refresh(priced, { nativePositions: [legacy] })).events.length, 0);
+  await assert.rejects(refresh([...priced, record(7, 2, 1, 0, 103)]), /差分/);
+  for (const override of [{ account: store }, { historySource: 'file' }, { historySource: 'rpc' }])
+    await assert.rejects(refresh(priced, { nativePositions: [{ ...anchor, ...override }] }), /差分/);
+  const revoked = new AbortController();
+  revoked.abort();
+  await assert.rejects(gmtradeOwnerChanges(account, history, {
+    signal: revoked.signal, fetcher: async () => payload(priced),
+  }), { name: 'AbortError' });
+});
+
+test('GMTrade refresh never skips an unverified close when a later position can be imported', async () => {
+  const history = { nativePositions: [await nativeTrade(priced)] };
+  const open = record(6, 1, 0, 1, 100), close = record(7, 2, 1, 0, 99);
+  const latest = [record(8, 1, 0, 1, 100), record(9, 2, 1, 0, 105)];
+  const refresh = middle => gmtradeOwnerChanges(account, history, {
+    fetcher: async () => payload([...priced, ...middle, ...latest]),
+  });
+  assert.equal((await refresh([open, close])).events.length, 4);
+  await assert.rejects(refresh([open, { ...close, afterSizeInUsd: '1' }]), /差分/);
+  await assert.rejects(refresh([open]), /差分/);
+  // The other address can legitimately be holding an open position.
+  assert.equal((await refresh([{ ...open, position: store }])).events.length, 2);
+});
+
+test('GMTrade refresh rejects a replacement lifecycle interleaved into a saved position', async () => {
+  const [open, close] = [record(1, 1, 0, 1, 100), record(4, 2, 1, 0, 102)];
+  const history = { nativePositions: [await nativeTrade([open, close])] };
+  const interleaved = [record(2, 2, 1, 0, 99), record(3, 1, 0, 1, 101)];
+  const refresh = extra => gmtradeOwnerChanges(account, history, {
+    fetcher: async () => payload([open, ...extra, close, record(5, 1, 0, 1, 100), record(6, 2, 1, 0, 95)]),
+  });
+  await assert.rejects(refresh(interleaved), /差分/);
+  assert.equal((await refresh(interleaved.map(e => ({ ...e, position: store })))).events.length, 2);
+});
+
+test('GMTrade checks for a changed opening even when the saved opening is just outside the last page', async () => {
+  const closed = [record(1, 1, 0, 1, 100), record(4, 2, 1, 0, 102)];
+  const page = Array.from({ length: 100 }, (_, i) => i % 2
+    ? record(i + 3, 2, 1, 0, 102) : record(i + 3, 1, 0, 1, 100));
+  const history = { nativePositions: [await nativeTrade(closed), await nativeTrade(page.slice(2, 4))] };
+  const refresh = rows => gmtradeOwnerChanges(account, history, { fetcher: async () => payload(rows) });
+  await assert.rejects(refresh(page), /差分/);
+  assert.equal((await refresh(page.with(0, { ...page[0], position: store }))).events.length, 96);
+});
+
+test('GMTrade incremental preview excludes the boundary, and invalidates on another save before import', async t => {
+  const history = { revision: 'A', nativePositions: [await nativeTrade(priced)] };
+  let saved;
+  const { address, controls, save, status, result } = mount(t, async batch => { saved = batch; }, () => history);
+  const changes = controls.find(c => c.textContent === '新しい決済を照会');
+  address.oninput();
+  assert.equal(changes.hidden, false);
+  globalThis.fetch.mock.mockImplementation(async () => payload([...priced, record(6, 1, 0, 1, 100), record(7, 2, 1, 0, 105)]));
+  await changes.onclick();
+  assert.match(result.textContent, /前回の決済以降/);
+  assert.equal(save.hidden, false);
+  assert.equal(saved, undefined);
+  history.revision = 'B';
+  await save.onclick();
+  assert.match(status.textContent, /差分/);
+  assert.equal(saved, undefined);
+  await changes.onclick();
+  await save.onclick();
+  assert.equal(saved.positions.length, 1);
+  assert.equal(saved.positions[0].events.at(-1).slot, 7);
+  address.value = position;
+  address.oninput();
+  assert.equal(changes.hidden, true);
+  assert.equal(save.hidden, true);
 });

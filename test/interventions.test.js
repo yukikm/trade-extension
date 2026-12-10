@@ -57,7 +57,7 @@ test('daily tracking, invalid scope, non-positive sizes and stale or inactive ev
     { side:'sell' }, { dailyUntil:null, cooldownUntil:null }, { cooldownUntil:now }, { ruleVersion:-1 },
   ]) await assert.rejects(write({ ...pause, token, ...extra }));
   await assert.rejects(write({ ...pause, token }, 'jupiter'));
-  await assert.rejects(write({ operation:'start' }, 'gmtrade'));
+  await assert.rejects(write({ operation:'start' }, 'unknown'));
   assert.deepEqual(await list(), []);
 });
 
@@ -117,4 +117,16 @@ test('retention uses the newest 100 pauses per account and late answers cannot r
   assert.equal(group.records.length, 100);
   assert.equal(group.records.at(-1).at, now - 99);
   await assert.rejects(write({ operation:'answer', id:first.id, expectedRevision:first.revision, outcome:'skipped' }));
+});
+
+
+test('Phoenix and GMTrade journals accept scoped cooldowns and reject unverified daily triggers', async () => {
+  const { write, list } = fixture();
+  for (const venue of ['phoenix', 'gmtrade']) {
+    const { token } = await write({ operation:'start' }, venue);
+    await assert.rejects(write({ ...pause, token }, venue));
+    await assert.rejects(write({ ...pause, token, dailyUntil:null, subaccount:1 }, venue));
+    await write({ ...pause, token, dailyUntil:null }, venue);
+    assert.equal((await list(venue))[0].records.length, 1);
+  }
 });

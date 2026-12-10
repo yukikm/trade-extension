@@ -64,11 +64,22 @@
       } else {
         if (activity.closes) result.append(el('div', 'pair',
           el('span', '', tr('決済した建玉の純損益', 'Net on positions closed')), figure(activity.netLabel, activity.net)));
+        if (activity.tradeCloses) {
+          const verified = activity.tradeCloses + ' / ' + (activity.tradeCloses + activity.tradeGrossOnly);
+          result.append(el('div', 'pair', el('span', '', tr('取引純損益 ', 'Trade net P&L ') + verified),
+            figure(activity.tradeNetLabel, activity.tradeNet)),
+            note(tr('費用を照合した決済のみ。最低オラクル価格で換算し、ビルダー料・スワップ・ネットワーク費用は除外。',
+              'Verified closes only, at minimum oracle prices. Excludes builder, swap and network fees.')));
+        }
         for (const item of activity.items) {
           const line = el('div', 'block fill-line',
             el('div', 'topline', el('span', '', actions[item.action] + ' · ' + sideText(item.side)), figure(time(item.time) + ' UTC')),
             el('div', 'topline', figure(item.sizeUsd != null ? number(item.sizeUsd) + ' USD' : number(item.quantity) + ' SOL'), figure(price(item.price))));
-          if (item.unverifiedNet) {
+          if (Number.isFinite(item.tradeNet)) {
+            const link = item.matchKey ? reviewButton({symbol: 'SOL', matchKey: item.matchKey}, valid)
+              : note(tr('取引純損益', 'Trade net P&L'));
+            line.append(el('div', 'topline', link, figure(item.tradeNetLabel, item.tradeNet)));
+          } else if (item.unverifiedNet) {
             line.append(note(tr('純損益は未確定です。', 'Net P&L is unverified.')));
             if (item.matchKey) line.append(reviewButton({symbol: 'SOL', matchKey: item.matchKey}, valid));
           } else if (Number.isFinite(item.net)) {

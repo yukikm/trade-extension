@@ -18,6 +18,7 @@ export function storedHistory() {
     revision: data.revision ?? null,
     orderLinks: data.orderLinks ?? [],
     bulkOrders: data.bulkOrders ?? [],
+    syncPoints: Array.isArray(data.syncPoints) ? data.syncPoints.filter(p => p?.version === 1) : [],
   };
   checkHistorySize(history);
   return history;

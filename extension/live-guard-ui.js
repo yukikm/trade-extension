@@ -52,7 +52,18 @@
       return !window.dispatchEvent(new Event('perp-atlas-jupiter-wallet-' + evidence.identityChannel, { cancelable:true }));
     }
     if (venue === 'pacifica') return pacificaAccount() === config.account;
-    // Other layouts require positive native account/subaccount evidence.
+    if (venue === 'phoenix' || venue === 'gmtrade') {
+      if (config.pdaIndex !== 0 || config.subaccount !== 0 || evidence.pdaIndex !== 0 ||
+          evidence.subaccount !== 0 || !/^[a-f0-9-]{36}$/.test(evidence.identityChannel) ||
+          data?.status !== 'bound' || data.unit !== 'SOL' ||
+          !(globalThis.PerpAtlasOrderDecision.decimal(data.rawValue) > 0n)) return false;
+      const order = venue === 'phoenix' ? globalThis.PerpAtlasDirection?.phoenixOrder(data.input)
+        : globalThis.PerpAtlasGMTrade?.order(data.input);
+      if (order?.status !== 'bound' || order.side !== data.side) return false;
+      const detail = JSON.stringify({ side:order.side, mode:order.mode });
+      return !window.dispatchEvent(new CustomEvent('perp-atlas-' + venue + '-wallet-' + evidence.identityChannel,
+        { cancelable:true, detail }));
+    }
     return false;
   }
 
@@ -62,7 +73,14 @@
     if (venue === 'bulk') return data.unit === 'SOL' && data.rawValue &&
       globalThis.PerpAtlasBulkGuard?.isEntryAction(data.input, button) === true;
     if (venue === 'jupiter') return globalThis.PerpAtlasJupiter?.isEntryAction(data.input, button) === true;
-    if (venue === 'gmtrade') return globalThis.PerpAtlasGMTrade?.isEntryAction(data.input, button) === true;
+    if (venue === 'gmtrade') return globalThis.PerpAtlasGMTrade?.denomination(data.input) === 'SOL' &&
+      globalThis.PerpAtlasGMTrade.isEntryAction(data.input, button);
+    if (venue === 'phoenix') {
+      const buttons = [...scope.querySelectorAll('button')].filter(el => visible(el) && !el.closest('dialog,[role="dialog"]'));
+      const margin = unique(buttons.filter(el => /^(Cross|Isolated)(?:\s|$)/.test(normal(el.innerText))));
+      return normal(margin?.innerText) === 'Cross' && !margin.matches('[aria-expanded="true"]') &&
+        unique(buttons.filter(el => normal(el.innerText) === 'Place Order')) === button;
+    }
     if (venue === 'pacifica') {
       if (!data.rawValue || data.unit !== 'SOL') return false;
       const state = globalThis.PerpAtlasDirection?.pacificaOrder?.(data.input);
@@ -82,6 +100,15 @@
     return unique(ctas) === button;
   }
 
+  // Display the same eligibility as the click path. In particular, a matching
+  // Phoenix authority can still be trading on Isolated or reducing a position.
+  function cooldownButton(venue, scope) {
+    const phoenix = venue === 'phoenix';
+    const selector = phoenix ? 'button' : 'button[data-qa="confirm-trade-button"]';
+    return unique([...scope.querySelectorAll(selector)].filter(button => visible(button) &&
+      !button.closest('dialog,[role="dialog"]') && (!phoenix || normal(button.innerText) === 'Place Order')));
+  }
+
   function mayChangeAccount(venue, config, data, button) {
     const scope = ticket(venue, data?.input);
     // An unverified action always passes, but it can still change the account
@@ -93,6 +120,8 @@
       return (selected === null || selected === config.account) && pacificaAction(scope, button);
     }
     if (venue === 'bulk') return globalThis.PerpAtlasBulkGuard?.isEntryAction(data.input, button) === true;
+    if (venue === 'phoenix') return scope.contains(button) && normal(button.innerText) === 'Place Order';
+    if (venue === 'gmtrade') return scope.contains(button) && button.matches('[data-qa="confirm-trade-button"]');
     return venue === 'jupiter' && globalThis.PerpAtlasJupiter?.isTicketAction(data.input, button) === true;
   }
 
@@ -109,8 +138,11 @@
     if (!['long','short'].includes(data.side)) return null;
     const scope = ticket(venue, data.input);
     if (!scope || !entryRoute(venue, data, button, scope) || !accountMatches(config, venue, evidence, data)) return null;
-    if (venue === 'phoenix' && (evidence.pdaIndex !== config.pdaIndex || evidence.subaccount !== config.subaccount))
-      return null;
+    if (venue === 'phoenix') {
+      // The venue can round an opposite-side request down to a reduction.
+      const net = globalThis.PerpAtlasOrderDecision.decimal(evidence.position);
+      if (net === null || (net !== 0n && (net > 0n) !== (data.side === 'long'))) return null;
+    }
     const hedge = venue === 'jupiter' || venue === 'gmtrade';
     if (evidence.mode !== (hedge ? 'hedge' : 'net')) return null;
     if (hedge) {
@@ -126,13 +158,13 @@
       routeVerified: true, positionFresh: true, operation: 'order', mode: 'net',
       quantity: data.rawValue, position: evidence.position, side: data.side === 'long' ? 'buy' : 'sell',
       now, rules: evidence.rules,
-    }), side:data.side, orderType: data.orderType };
+    }), side:data.side, orderType: data.orderType, receiptChannel: venue === 'bulk' ? evidence.identityChannel : null };
   }
 
   // This opt-in lives only in the active tab. Changing accounts, disabling
   // safeguards or switching to tracking must never carry consent forward.
   function pauseJournal({ venue, make, details, active, signal }) {
-    if (!['bulk', 'pacifica', 'jupiter'].includes(venue)) return;
+    if (!['bulk', 'pacifica', 'jupiter', 'phoenix', 'gmtrade'].includes(venue)) return;
     const wrap = make('div'), toggle = make('button'), message = make('p'), outcomes = make('div');
     const help = make('p', tr(
       '任意の行動記録です。休止した注文クリックの口座・時刻・方向・SOL数量・発動条件と回答を、この端末に口座ごとに最新100件保存します。取引レビューで確認・削除できます。',
@@ -249,7 +281,7 @@
     function setScope(config) {
       // Saving a rule also refreshes other tabs. Retain each tab's choice
       // while safeguards stay enabled on the same account.
-      const selected = config && !config.dailyOnly && (config.dailyLimit || config.lossThreshold)
+      const selected = config && !config.dailyOnly && !config.pdaIndex && !config.subaccount && (config.dailyLimit || config.lossThreshold)
         ? config.account : undefined;
       if (selected !== account) reset(selected);
     }
@@ -277,9 +309,11 @@
     const account = field(tr('取引口座の公開アドレス', 'Public trading account address'),'text','');
     account.maxLength = 44;
     const daily = field(tr('日次損失上限（USD）', 'Daily loss limit (USD)'),'number','');
+    const cooldownOnly = venue === 'phoenix' || venue === 'gmtrade';
+    if (cooldownOnly) daily.parentElement.hidden = true;
     const loss = field(tr('待機を始める決済損失（USD）', 'Loss on close that triggers a pause (USD)'),'number','');
     const minutes = field(tr('待機時間（分）', 'Pause duration (min)'),'number','30');
-    const zone = field(tr('日付を区切るタイムゾーン', 'Time zone for daily limits'),'text',Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+    const zone = field(cooldownOnly ? tr('時刻の表示タイムゾーン', 'Display time zone') : tr('日付を区切るタイムゾーン', 'Time zone for daily limits'),'text',Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
     const pda = venue === 'phoenix' ? field('Trader PDA index','number','0') : null;
     const sub = venue === 'phoenix' ? field('Subaccount index','number','0') : null;
     const scenery = field(tr('休止中に風景を表示', 'Show a landscape during a pause'),'checkbox','');
@@ -297,13 +331,24 @@
       help.className = 'note';
       details.append(header, fields, help, track);
     } else details.append(header, fields);
+    if (cooldownOnly) {
+      const help = make('p', venue === 'phoenix' ? tr(
+        '損失決済後の待機のみ。英語画面のCross（PDA 0・サブ口座0）でSOL数量の新規・同方向の増玉が対象です。ほかの口座は履歴の確認のみです。',
+        'Loss cooldown only. On the English Cross form, only new or same-side SOL orders on PDA 0, subaccount 0 can pause. Other scopes show history only.'
+      ) : tr(
+        '損失決済後の待機のみ。有効にすると公開アドレスをGMTradeインデクサーに送り、直近100イベントで確認できるSOL・BTC・ETHの取引損益を使います。ビルダー料・スワップ・ネットワーク費用は対象外です。英語のSOL/USD［USDC-USDC］でSizeをSOLにしてください。',
+        'Loss cooldown only. Enabling sends your public address to the GMTrade indexer and uses SOL, BTC and ETH trade P&L from its latest 100 events. Excludes builder, swap and network fees. On the English SOL/USD [USDC-USDC] form, set Size to SOL.'
+      ));
+      help.className = 'note';
+      details.append(help);
+    }
     const consent = make('p', tr(
       '「このタブで有効にする」を押すと取引所の公開APIにアドレスを送信します。新規建玉を含む注文ボタンを認識すると、口座・操作時刻・数量と、その時点で照合できた試算をこの端末に保存します。',
       'Enabling safeguards sends your address to the exchange’s public API. When we detect an order click that adds exposure, we save the account, time, size and any matching estimate on this device.'
     ));
     if (venue === 'bulk') consent.append(tr(
-      'BULKでは注文種別と、連携した指値欄の価格も保存します。',
-      ' For BULK we also save the order type and any linked limit price.'
+      'BULKでは注文種別と連携した指値も保存します。送信結果を特定できたときは注文IDと成立状況を保存し、履歴の取込時に照合します。',
+      ' For BULK we also save the order type, any linked limit price and, when identifiable, the order ID and execution details from the response for matching on import.'
     ));
     // The live status repaints every second, independently of form feedback.
     const status = make('p'), formError = make('p');
@@ -333,6 +378,26 @@
     let config = null, evidence = null, timer, busy = false, version = 0, lastReason = '', nextRead = 0;
     let editingRules = false, editVersion = 0;
     const signal = new AbortController();
+    if (venue === 'gmtrade') {
+      const grant = make('button', tr('GMTradeの履歴照会を許可', 'Allow access to GMTrade history'));
+      grant.type = 'button';
+      consent.before(grant);
+      grant.addEventListener('click', async event => {
+        if (!event.isTrusted || !active()) return;
+        let granted;
+        try {
+          const reply = await chrome.runtime.sendMessage({
+            type:'live-guard-settings', path:location.pathname, operation:'grant-indexer',
+          });
+          granted = reply?.ok;
+        } catch { /* No access means no evidence. */ }
+        if (signal.signal.aborted || !active()) return;
+        formError.textContent = granted ? tr('履歴の照会を許可しました。', 'History access allowed.') :
+          tr('照会できません。ダッシュボードのGMTrade口座履歴からインデクサーの利用を許可してください。',
+            'Cannot access history. Allow the indexer in GMTrade account history on the dashboard.');
+        if (granted && config) { nextRead = 0; void refresh(); }
+      }, {signal:signal.signal});
+    }
     const journal = pauseJournal({ venue, make, details, active, signal:signal.signal });
     function clear(next) {
       journal?.setScope(next);
@@ -391,7 +456,9 @@
         return;
       }
       const data = getOrder(), scope = data?.input && ticket(venue, data.input);
-      const matched = scope && accountMatches(config, venue, evidence);
+      const matched = scope && (cooldownOnly
+        ? decision(venue, config, evidence, data, cooldownButton(venue, scope), now)
+        : accountMatches(config, venue, evidence));
       const rules = evidence.rules.map((rule) => {
         if (rule.status === 'active' && rule.until > now) {
           const until = new Intl.DateTimeFormat(tr('ja-JP', 'en-US'), {timeZone:config.timeZone, month:'numeric',
@@ -403,10 +470,14 @@
         return rule.label + (rule.status === 'unknown' ? tr('：判定保留', ' · Unverified') : tr('：待機なし', ' · No pause'));
       });
       const waiting = evidence.rules.some((rule) => rule.status === 'active' && rule.until > now);
-      scene.hidden = !scenery.checked || !waiting;
-      header.textContent = tr('休止ルール', 'Order safeguards') + (waiting ? tr(' · 待機条件に到達', ' · Pause triggered') : tr(' · 有効', ' · Enabled')) + (config.ruleVersion ? ' · v' + config.ruleVersion : '');
+      const passing = cooldownOnly && !matched;
+      scene.hidden = !scenery.checked || !waiting || passing;
+      header.textContent = tr('休止ルール', 'Order safeguards') + (passing ? tr(' · 注文は通過', ' · Orders can proceed')
+        : waiting ? tr(' · 待機条件に到達', ' · Pause triggered') : tr(' · 有効', ' · Enabled')) + (config.ruleVersion ? ' · v' + config.ruleVersion : '');
       let scopeNote = '';
-      if (!matched) scopeNote = tr('取引口座を照合できません。注文操作は通過します。', 'Could not verify the trading account. Orders can proceed.');
+      if (passing) scopeNote = tr('対象口座でのSOLの新規・増玉を確認できません。この注文操作は通過します。',
+        'Could not verify an eligible SOL entry or increase for this account. This order can proceed.');
+      else if (!matched) scopeNote = tr('取引口座を照合できません。注文操作は通過します。', 'Could not verify the trading account. Orders can proceed.');
       else if (data?.status !== 'bound' || data.value == null ||
                (evidence.mode === 'net' && (evidence.position == null || data.unit !== 'SOL')))
         scopeNote = tr('建玉またはSOLの注文数量を照合できません。注文操作は通過します。', 'Could not verify the position or SOL order size. Orders can proceed.');
@@ -427,10 +498,11 @@
             (settings && !config.dailyOnly && result.ruleRevision !== config.ruleRevision))
           throw Error(result?.error || tr('休止ルールの根拠を取得できません。', 'Could not load data for the safeguards.'));
         evidence = result;
-        // Tracking does not need a position poll. Wake at the history cutoff
-        // (also capped at midnight) even if the normal 4 s poll would skip it.
-        const until = result.daily?.validUntil;
-        if (track && Number.isSafeInteger(until) && until > Date.now())
+        // The history cutoff can precede the next position poll on any venue.
+        // Only shorten the interval for a still-valid response. Failed or
+        // already expired reads retain their normal retry delay.
+        const until = config.dailyOnly ? result.daily?.validUntil : result.validUntil;
+        if (Number.isSafeInteger(until) && until > Date.now())
           nextRead = config.dailyOnly ? until : Math.min(nextRead, until);
         lastReason = '';
       } catch (error) {
@@ -470,7 +542,7 @@
       account.value = c.account;
       if (pda) pda.value = c.pdaIndex;
       if (sub) sub.value = c.subaccount;
-      daily.value = c.dailyLimit;
+      daily.value = cooldownOnly ? '' : c.dailyLimit;
       loss.value = c.lossThreshold;
       minutes.value = c.cooldownMs ? c.cooldownMs / 60000 : 30;
       zone.value = c.timeZone;
@@ -587,7 +659,7 @@
           let pending;
           try {
             pending = onEntry({...config, eventId:crypto.randomUUID(), clickedAt, side:result.side, unit:data.unit,
-              value:data.value, rawQuantity:data.rawValue, purpose:result.purpose, orderType:result.orderType});
+              value:data.value, rawQuantity:data.rawValue, purpose:result.purpose, orderType:result.orderType}, result.receiptChannel);
           } catch {
             planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.');
             return;

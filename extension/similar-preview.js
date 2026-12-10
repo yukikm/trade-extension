@@ -2,7 +2,8 @@ import { reviewMarkets } from './review-markets.js';
 import { tr } from './i18n.js';
 import { numeric } from './decimal.js';
 import { reviewHistory, reviewPositions, reviewAccountName } from './review-history.js';
-import { accountKey, similarTrades } from './similar-trades.js';
+import { accountKey, similarTrades, summarizeTrades } from './similar-trades.js';
+import { gmtradeScopeNote } from './gmtrade-settlement.js';
 import { backfillReviewSpot, reviewSpotWindows } from './review-spot.js';
 import { reviewAmounts, reviewUsd as money } from './review-money.js';
 
@@ -14,18 +15,18 @@ export function regime(reference) {
   return tr(move + '・出来高が直前12本の中央値' + (reference.volumeRatio >= 1 ? '以上' : '未満'), `${move} · volume ${reference.volumeRatio >= 1 ? 'at or above' : 'below'} the median of the previous 12 candles`);
 }
 
-function showStats(box, results) {
+function showStats(box, results, scoped = false) {
   const stats = reviewAmounts(results);
   box.replaceChildren();
   for (const [key, label, value] of [
-    ['count', tr('確定した取引', 'Settled trades'), count(stats.count)],
+    ['count', scoped ? tr('費用照合済み', 'Costs verified') : tr('確定した取引', 'Settled trades'), count(stats.count)],
     ['mean', tr('1回平均', 'Avg. per trade'), money(stats.mean)],
     ['tailMean', tr('下位10%平均', 'Worst 10% avg.'), money(stats.tailMean)],
     ['cost', tr('費用合計', 'Total costs'), money(stats.cost, false)],
     ['winMean', tr('勝ち平均（' + count(stats.wins) + '）', `Avg. gain (${count(stats.wins)})`), money(stats.winMean)],
     ['lossMean', tr('負け平均（' + count(stats.losses) + '）', `Avg. loss (${count(stats.losses)})`), money(stats.lossMean)],
     ['flat', tr('損益ゼロ', 'Break-even'), count(stats.flat)],
-    ['total', tr('純損益合計', 'Total net P&L'), money(stats.total)],
+    ['total', scoped ? tr('取引純損益合計', 'Total trade net P&L') : tr('純損益合計', 'Total net P&L'), money(stats.total)],
   ]) {
     const cell = document.createElement('div');
     const caption = document.createElement('span');
@@ -153,8 +154,8 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
   function draw() {
     snapshot = null;
     const group = account.value;
-    const grossOnly = venue === 'gmtrade' && closed.some(p => p.native && accountKey(p) === group);
-    $('source').textContent = grossOnly ? tr('取込履歴 · 純損益は未確定', 'Imported history · net P&L unverified') : defaultSource;
+    const gmtradeNative = venue === 'gmtrade' && closed.some(p => p.native && accountKey(p) === group);
+    $('source').textContent = gmtradeNative ? tr('取込履歴 · 取引純損益', 'Imported history · trade net P&L') : defaultSource;
     backfill.hidden = true;
     outcomes.hidden = stats.hidden = true;
     trades.replaceChildren();
@@ -182,9 +183,19 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
       return;
     }
     $('regime').textContent = symbol + ' ' + sideName(side) + tr(' ／ 現物5分足が', ' · 5-minute spot candle · ') + regime(reference);
-    if (grossOnly) {
-      coverage.textContent = coverageText(c, symbol) + tr('GMTradeの純損益は未確定です。取引レビューで費用控除前の損益を確認できます。',
-        'GMTrade net P&L is unverified. See gross P&L in Trade review.');
+    if (gmtradeNative) {
+      const qualified = rows.filter(p => p.tradeNetExact != null && p.tradeCostExact != null)
+        .map(p => ({ id: p.id, closedAt: p.closedAt, net: Number(p.tradeNetExact),
+          netExact: p.tradeNetExact, costExact: p.tradeCostExact }));
+      coverage.textContent = coverageText({ ...c, incomplete: rows.length - qualified.length }, symbol) + gmtradeScopeNote();
+      if (qualified.length) {
+        stats.hidden = outcomes.hidden = false;
+        showStats(stats, summarizeTrades(qualified), true);
+        outcomes.querySelector('summary').textContent = tr('取引純損益と約定を見る（直近10件まで）',
+          'View trade net P&L and fills (latest 10)');
+        showTrades(trades, qualified, openTrade);
+      }
+      // The generic plan snapshot describes settled P&L. Leave it empty here.
       return;
     }
     stats.hidden = false;

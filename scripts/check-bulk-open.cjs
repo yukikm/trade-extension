@@ -116,12 +116,15 @@ async function verifyOpenLink(detail) {
     await initial.close();
     const page = await journal();
     const sync = await readAccount(page);
+    const stale = await sync.elementHandle();
     const account = page.getByLabel('Solana公開アドレス');
     await account.fill('So11111111111111111111111111111111111111112');
-    await sync.click();
+    await sync.waitFor({ state: 'detached' });
+    await stale.evaluate(button => button.click());
     await page.getByText(/アドレスが変わりました/).waitFor();
     assert.equal(reads, 0);
     await account.fill(owner);
+    await page.getByRole('button', { name: '履歴を取得', exact: true }).click();
     await sync.click();
     await page.getByText(/保有中 1 \/ 1件を照合/).waitFor();
     assert.equal(reads, 2);

@@ -76,12 +76,13 @@ async function seedPlans(page) {
   }, { owner, start });
 }
 
-async function verifyAndImport(page, count) {
+async function verifyAndImport(page, count, partial = false) {
   await page.locator('summary', { hasText: 'BULK · Look up history by public address' }).click();
   await page.getByLabel('Public Solana address').fill(owner);
   await page.getByRole('button', { name: 'Load history', exact: true }).click();
   await page.getByRole('button', { name: /Verify fills and funding/ }).click();
-  await page.getByText(count ? `${count} / ${count} closed positions verified` : 'No verified positions to import this time.').waitFor();
+  await page.getByText(partial ? 'Partial BULK response' :
+    count ? `${count} / ${count} closed positions verified` : 'No verified positions to import this time.').waitFor();
   await page.locator('nav [data-page="plans"]').click();
 }
 
@@ -200,8 +201,11 @@ async function run() {
     // These still reconstruct exactly the same round trip. They must not
     // certify a normal entry on behalf of the saved order click.
     for (badFill of [{ reasonCode: 1, reason: 'liquidation' },
-      { maker: owner, orderIdMaker: id(2) }, { takerFee: '-0.04' }, { partial: true }]) {
-      await verifyAndImport(page, 1);
+      { maker: owner, orderIdMaker: id(2) }, { takerFee: '-0.04' }, { partial: true, fee: '-1' }]) {
+      const events = () => page.evaluate(() => JSON.parse(localStorage.getItem('perp-review.history.v1')).events);
+      const before = await events();
+      await verifyAndImport(page, 1, badFill.partial);
+      if (badFill.partial) assert.deepEqual(await events(), before);
       await unlink(split).waitFor();
       assert.equal(await compare.count(), 0, JSON.stringify(badFill));
       await page.locator('nav [data-page="journal"]').click();

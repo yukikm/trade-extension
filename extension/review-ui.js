@@ -8,7 +8,7 @@ import {
   previousOutcomes,
   summarizePositions,
 } from './review.js';
-import { allPlans, getPlan } from './storage.js';
+import { allPlans, getPlan, forgetBulkReceipts } from './storage.js';
 import { changeBulkLink, orderSummary, reconcileBulkPlans, updateBulkOrders } from './bulk-plan-match.js';
 import { compareExecution } from './plan-review.js';
 import { orderIndex, orderKey, indexPlanFills, retainOrderLinks, applyOrderLinks, eligiblePlans, confirmPlanOrder } from './plan-link.js';
@@ -26,8 +26,9 @@ import { formatVolumeRatio } from './spot-regime.js';
 import { savedSimilar } from './similar-preview.js';
 import { historyKey as STORE, localHistoryChanges, reviewHistory, storedHistory, reviewPositions, reviewAccountName as accountName } from './review-history.js';
 import { checkHistorySize, mergeNativePositions } from './native-history.js';
-import { nativeNote, nativeEvents, grossSummary } from './native-review-ui.js';
+import { nativeNote, nativeEvents, gmtradeSummary } from './native-review-ui.js';
 import { writeReviewHistory } from './click-history.js';
+import { nextSyncPoints, sameSource } from './history-sync.js';
 import { accountKey as identity, similarTrades, summarizeTrades } from './similar-trades.js';
 
 const pageSize = 20;
@@ -61,12 +62,16 @@ export function planDestinations(plans) {
 }
 
 export async function saveBulkLink(planId, orderId, remove, revision, current) {
-  await editStore(async (file, plan) => {
+  await editStore(async (file, plan, discardReceipts) => {
     const plans = await allPlans();
     if (!current() || file.revision !== revision || !plans.some(p => p.id === planId))
       throw Error(tr('履歴または計画が変わりました。再度確認してください。', 'History or plans changed. Review them again.'));
     const { tracking } = reviewIndex(file, plans, 'live');
-    return changeBulkLink(file, plan, orderId, remove, tracking.get(planId));
+    const next = changeBulkLink(file, plan, orderId, remove, tracking.get(planId));
+    // An explicit manual decision supersedes an earlier response, even after
+    // the next lookup or a later manual unlink.
+    discardReceipts(plan.account, plan.id);
+    return next;
   }, { planId });
 }
 
@@ -75,10 +80,13 @@ async function editStore(change, { planId, stillCurrent, source } = {}) {
     // Another tab may have removed the selected plan while we waited for the lock.
     const plan = planId ? await getPlan(planId) : null;
     if (planId && !plan) throw Error(tr('保存済み計画が見つかりません。', 'Saved plan not found.'));
-    const history = await change(storedHistory(), plan);
+    let withPlanEdits;
+    const history = await change(storedHistory(), plan, (account, id) => {
+      withPlanEdits = save => forgetBulkReceipts(account, id, save);
+    });
     checkHistorySize(history);
     history.revision = crypto.randomUUID();
-    await writeReviewHistory(history, stillCurrent);
+    await writeReviewHistory(history, stillCurrent, withPlanEdits);
     // The initiating view handles its own result. If it has been replaced
     // while waiting for the lock or the index, notify the newly mounted view.
     if (!source || source.signal.aborted)
@@ -552,29 +560,33 @@ export function renderReview(
     }
     draw();
   }
-  async function accept(input, version = importVersion, { keepExisting, allowSettlements = false, bulk } = {}) {
+  async function accept(input, version = importVersion, { keepExisting, allowSettlements = false, bulk, source } = {}) {
     const imported = parseHistory(input, { allowSettlements });
-    if (!imported.events.length && !bulk?.plans?.length) throw new Error(tr('取込ファイルに明細がありません。', 'The file contains no events.'));
+    if (!imported.events.length && !bulk?.plans?.length && !bulk?.partial) throw new Error(tr('取込ファイルに明細がありません。', 'The file contains no events.'));
     reconstructPositions(imported);
     const touched = new Set(imported.events.map(market));
-    const expectedRevision = file?.revision ?? null;
+    const expectedRevision = source ? source.revision : file?.revision ?? null;
+    const valid = () => current() && version === importVersion &&
+      (!source || (source.current() && file?.revision === expectedRevision));
     const next = await editStore((old) => {
-      if (!current() || version !== importVersion || expectedRevision !== old.revision)
+      if (!valid() || expectedRevision !== old.revision)
         throw new Error(tr('表示または保存対象が切り替わりました。', 'The view or save destination changed.'));
+      if (bulk?.partial) return { ...old, bulkOrders: updateBulkOrders(old.bulkOrders, bulk.account, null, null) };
       const kept = keepExisting ? keepExisting(old, imported) : old.events.filter((e) => !touched.has(market(e)));
       const combined = parseHistory({ ...old, events: [...kept, ...imported.events] }, { allowSettlements: true });
       const orderLinks = retainOrderLinks(old.orderLinks, orderIndex(reconstructPositions(combined)));
       let bulkOrders = old.bulkOrders ?? [];
       if (bulk) {
-        bulkOrders = updateBulkOrders(bulkOrders, bulk.account, bulk.orders, bulk.plans, imported, bulk.orderFills);
+        bulkOrders = updateBulkOrders(bulkOrders, bulk.account, bulk.orders, bulk.plans, imported, bulk.orderFills, orderLinks);
       } else {
         // A JSON replacement is not a fresh BULK lookup. Retain the user's
         // chosen IDs, but never apply the previous exchange proof to new rows.
         bulkOrders = bulkOrders.map(book => touched.has(market({venue:'bulk', account:book.account, symbol:'SOL-USD'}))
           ? { ...book, orders: [], asOf: null } : book);
       }
-      return { ...combined, nativePositions: old.nativePositions, orderLinks, bulkOrders };
-    }, { source: token });
+      const syncPoints = nextSyncPoints(old, combined, imported, source?.point);
+      return { ...combined, nativePositions: old.nativePositions, orderLinks, bulkOrders, syncPoints };
+    }, { source: token, stillCurrent: source && valid });
     if (current()) {
       const target = bulk?.plans?.length ? { venue:'bulk', account:bulk.account } :
         imported.events.find((e) => !venue || e.venue === venue);
@@ -633,18 +645,29 @@ export function renderReview(
     const version = file.revision;
     async function saveChange(orderId, plan, remove) {
       try {
-        const next = await editStore((old, storedPlan) => {
+        const next = await editStore((old, storedPlan, discardReceipts) => {
           if (!current() || version !== old.revision || selected !== p.id || draft !== detailDraft ||
               !draft.form.isConnected || (!remove && (draft.orderId !== orderId || draft.planId !== plan.id)))
             throw Error(tr('履歴または表示中の建玉が変わりました。選び直してください。', 'The history or selected position changed. Select it again.'));
           const links = file.orderLinks;
-          if (remove) return { ...old, orderLinks: links.filter((l) => l.positionId !== p.id || l.orderId !== orderId) };
-          // A plan refresh can rebuild the positions while waiting for the
-          // history lock. Recheck the original position ID in the new index.
-          const position = indexedOrders.get(orderKey(p, orderId))?.position;
-          if (position?.id !== p.id)
-            throw Error(tr('建玉が変わりました。選び直してください。', 'The position changed. Select it again.'));
-          return { ...old, orderLinks: [...links, confirmPlanOrder(storedPlan, position, orderId, indexedOrders, old, links)] };
+          const target = links.find(l => l.positionId === p.id && l.orderId === orderId);
+          let orderLinks;
+          if (remove) orderLinks = links.filter(l => l !== target);
+          else {
+            // A plan refresh can rebuild the positions while waiting for the
+            // history lock. Recheck the original position ID in the new index.
+            const position = indexedOrders.get(orderKey(p, orderId))?.position;
+            if (position?.id !== p.id)
+              throw Error(tr('建玉が変わりました。選び直してください。', 'The position changed. Select it again.'));
+            orderLinks = [...links, confirmPlanOrder(storedPlan, position, orderId, indexedOrders, old, links)];
+          }
+          // A journal decision overrides pending responses just like the
+          // saved-plan controls. Also cover links from an older installation.
+          const planId = remove ? target?.planId : storedPlan.id;
+          // User-provided history can name the same SOL market SOL or SOL-PERP.
+          if (planId && p.venue === 'bulk' && p.subaccount == null)
+            discardReceipts(p.account, planId);
+          return { ...old, orderLinks };
         }, { source: token, planId: plan?.id });
         if (current()) {
           planFilter = '';
@@ -734,7 +757,7 @@ export function renderReview(
     }
     const sourceAccount = groups.get(group);
     const native = sourceAccount.native === true;
-    const grossOnly = native && sourceAccount.venue === 'gmtrade';
+    const gmtradeNative = native && sourceAccount.venue === 'gmtrade';
     if (native) {
       planFilter = '';
       listing.append(nativeNote(sourceAccount.venue));
@@ -918,7 +941,7 @@ export function renderReview(
       listing.append(el('p', tr('取込時点で保有中 ' + active.length + '件 ／ 該当 ' + rows.length +
         '件。最新の状態を確認するには履歴を再取得してください。', `Open at import ${active.length} · Matching ${rows.length}. Reload the history to check the latest status.`)));
     } else {
-      const stats = grossOnly ? null : !comparison ? summarizePositions(rows, { exact: true })
+      const stats = gmtradeNative ? null : !comparison ? summarizePositions(rows, { exact: true })
         : reviewAmounts(rows.length === candidates.length ? comparison.stats : summarizeTrades(rows));
       const matched = [...contexts.values()].filter(Boolean).length;
       const withVolume = [...contexts.values()].filter(c => c?.volumeRatio != null).length;
@@ -929,7 +952,7 @@ export function renderReview(
             `Closed ${historical.length} · In scope ${scoped.length} · Spot matched ${matched} · Volume compared ${withVolume}`) +
             (native ? tr(' ／ 取込済みの決済のみ', ' · Imported closes only') : tr(` ／ 保有中 ${open}件`, ` · Open ${open}`))
         ),
-        grossOnly ? grossSummary(rows) : table(
+        gmtradeNative ? gmtradeSummary(rows) : table(
           [tr('該当', 'Matches'), tr('純損益合計', 'Total net P&L'), tr('1回平均', 'Avg. per trade'), tr('最も低い損益', 'Lowest P&L'), tr('費用合計', 'Total costs')],
           [
             [
@@ -942,7 +965,7 @@ export function renderReview(
           ]
         )
       );
-      if (similar && rows.length && !grossOnly) {
+      if (similar && rows.length && !gmtradeNative) {
         listing.append(el('p',
           tr('勝ち ' + stats.wins + '件（平均 ' + difference(stats.winMean) + '） ／ 負け ' + stats.losses +
           '件（平均 ' + difference(stats.lossMean) + '） ／ 損益ゼロ ' + stats.flat + '件 ／ 下位10%平均 ' +
@@ -953,7 +976,7 @@ export function renderReview(
       listing.append(el('p', tr('条件に合う建玉はありません。', 'No positions match these filters.')));
       return;
     }
-    if (!showingOpen && !grossOnly) {
+    if (!showingOpen && !gmtradeNative) {
       if (!native || sourceAccount.venue === 'phoenix') {
         comparisonPanel.update(rows, perp);
         listing.append(comparisonPanel.panel);
@@ -971,8 +994,9 @@ export function renderReview(
     }
     page = Math.min(page, Math.floor((rows.length - 1) / pageSize));
     const visible = rows.slice(page * pageSize, (page + 1) * pageSize);
+    const tradeNet = gmtradeNative && rows.some(p => p.tradeNetExact != null);
     const grid = table(
-      [showingOpen ? tr('開始 UTC', 'Opened (UTC)') : tr('決済 UTC', 'Closed (UTC)'), tr('銘柄・方向', 'Market and side'), showingOpen ? tr('保有数量', 'Open quantity') : grossOnly ? tr('費用前損益', 'Gross P&L') : tr('純損益', 'Net P&L'), native ? tr('明細数', 'Events') : tr('注文計画', 'Order plan'), tr('直前値幅', 'Prior range'), tr('出来高¹', 'Volume¹')],
+      [showingOpen ? tr('開始 UTC', 'Opened (UTC)') : tr('決済 UTC', 'Closed (UTC)'), tr('銘柄・方向', 'Market and side'), showingOpen ? tr('保有数量', 'Open quantity') : gmtradeNative ? tr('費用前損益', 'Gross P&L') : tr('純損益', 'Net P&L'), ...(tradeNet ? [tr('取引純損益', 'Trade net P&L')] : []), native ? tr('明細数', 'Events') : tr('注文計画', 'Order plan'), tr('直前値幅', 'Prior range'), tr('出来高¹', 'Volume¹')],
       visible.map((p) => {
         const c = contexts.get(p);
         const action = button(day(showingOpen ? p.openedAt : p.closedAt), () => {
@@ -985,8 +1009,9 @@ export function renderReview(
         return [
           action,
           `${p.marketName ?? p.symbol} ${direction(p.side)}${linked ? tr(' · 計画例付き', ' · Sample plan') : ''}`,
-          showingOpen ? quantity(p.quantityExact) : grossOnly ? el('span', money(p.grossExact), sign(p.gross))
+          showingOpen ? quantity(p.quantityExact) : gmtradeNative ? el('span', money(p.grossExact), sign(p.gross))
             : el('span', money(p.netExact), sign(p.net)),
+          ...(tradeNet ? [el('span', money(p.tradeNetExact), sign(p.tradeNetExact))] : []),
           native ? p.events.length : linkLabel(linkStatus(linkedPlans.get(p))),
           c ? `${c.rangePct.toFixed(2)}%` : '—',
           c?.volumeRatio != null ? tr(`${formatVolumeRatio(c.volumeRatio)}倍`, `${formatVolumeRatio(c.volumeRatio)}×`) : '—',
@@ -1014,7 +1039,7 @@ export function renderReview(
       pager.append(prev, el('span', `${page + 1} / ${Math.ceil(rows.length / pageSize)}`), next);
       listing.append(pager);
     }
-    if (!showingOpen && !grossOnly) {
+    if (!showingOpen && !gmtradeNative) {
       const behavior = el('div');
       listing.append(behavior);
       import('./behavior.js')
@@ -1073,10 +1098,15 @@ export function renderReview(
         mountAccount();
         try {
           const expectedRevision = file.revision;
-          const next = await editStore((old) => {
+          const next = await editStore((old, _plan, discardReceipts) => {
             if (old.revision !== expectedRevision)
               throw new Error(tr('別の画面で履歴が更新されました。再度確認してください。', 'The history changed in another tab. Review it again.'));
+            const removed = old.events.find(e => identity(e) === target);
+            const book = old.bulkOrders?.find(b => identity({ venue:'bulk', account:b.account }) === target);
+            if (book || (removed?.venue === 'bulk' && removed.subaccount == null))
+              discardReceipts(book?.account ?? removed.account);
             return { ...old, events: old.events.filter((e) => identity(e) !== target),
+              syncPoints: (old.syncPoints ?? []).filter(point => !removed || !sameSource(point, removed)),
               nativePositions: (old.nativePositions ?? []).filter(p => identity(p) !== target),
               bulkOrders: (old.bulkOrders ?? []).filter(book => identity({ venue:'bulk', account:book.account }) !== target),
               orderLinks: (old.orderLinks ?? []).filter((link) => identity(link) !== target) };
@@ -1103,7 +1133,7 @@ export function renderReview(
       if (venue === 'gmtrade') {
         import('./gmtrade.js').then(({ renderGmtrade }) => {
           if (current() && panel.isConnected)
-            updateGmtradeSpot = renderGmtrade(panel, { spot, selection, spotCache, onSpotChange, signal,
+            updateGmtradeSpot = renderGmtrade(panel, { spot, selection, spotCache, onSpotChange, signal, getHistory: () => file,
               onNativeImport: (batch, valid) => acceptNative(batch, valid, accountVersion) });
         }).catch(error => {
           panel.textContent = tr(`GMTrade履歴を読み込めません。 ${error.message}`, `Cannot load GMTrade history. ${error.message}`);
@@ -1116,7 +1146,8 @@ export function renderReview(
             updateAccountSpot = renderAccount(panel, { venue, spot, selection, spotCache, onSpotChange, signal,
               renderExit: renderNativeExit,
               onNativeImport: (batch, valid) => acceptNative(batch, valid, accountVersion),
-              onHistory: (input, keepExisting, bulk) => accept(input, accountVersion, { keepExisting, bulk, allowSettlements: venue === 'bulk' }) });
+              getHistory: () => file,
+              onHistory: (input, keepExisting, bulk, source) => accept(input, accountVersion, { keepExisting, bulk, source, allowSettlements: venue === 'bulk' }) });
         })
         .catch((error) => {
           panel.textContent = tr(`口座の照会を開始できませんでした。 ${error.message}`, `Could not start the account lookup. ${error.message}`);

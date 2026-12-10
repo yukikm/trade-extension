@@ -250,3 +250,51 @@ test('Phoenix checks known reversal partners across imports and allows a partner
   assert.throws(() => mergeNativePositions([p], [{...next, reversedFrom:null}], 'phoenix'), /重複/);
   await assert.rejects(one(fills, { reversedFrom:summary.positionId }), /重複/);
 });
+
+test('Phoenix updates reverify the overlap and any changed summary, reusing only identical saved detail', async () => {
+  const newer = { positionId: 'recent', openedAt: iso(5), closedAt: iso(8), openKey: key(5), closeKey: key(8) };
+  const rows = await load({}, newer);
+  const recent = fills.map((f, i) => ({...f, ...key(i + 5), timestamp:iso(i + 5)}));
+  const calls = [];
+  const fetcher = async url => {
+    const id = decodeURIComponent(url.pathname.split('/').at(-2));
+    calls.push(id);
+    return page(id === 'recent' ? recent : fills);
+  };
+  const initial = await phoenixImport(account, index, rows, { fetcher });
+  const saved = JSON.parse(JSON.stringify(initial.positions));
+  const check = async (source, input, expected) => {
+    calls.length = 0;
+    const result = await phoenixImport(account, index, input, { fetcher, saved: source });
+    assert.deepEqual(calls.sort(), expected ? ['recent'] : ['position A', 'recent']);
+    assert.equal(result.reused, expected);
+    assert.equal(result.excluded, 0);
+  };
+  const localized = rows.map(p => ({ ...p, title: 'Other language', lines: [] }));
+  await check(saved, localized, 1);
+  await check(saved, await load({ peakSize: '3' }, newer), 0);
+  await check(saved.map(({ phoenixSummaryHash, ...rest }) => rest), rows, 0);
+  const changed = structuredClone(saved);
+  changed[1].events[0].fee = '0.09';
+  await check(changed, rows, 0);
+  await assert.rejects(phoenixImport(account, index, await load({ complete: false }, newer), { fetcher, saved }));
+  await assert.rejects(phoenixImport(account, index, rows, { fetcher: async () => page([]), saved }));
+  await check(saved.map(p => ({ ...p, id: p.id + 'other' })), rows, 0);
+});
+
+test('Phoenix updates reject missing saved closes within the selected wallet and PDA range', async () => {
+  const { positions: saved } = await one(fills);
+  const recent = await load({ positionId: 'recent', openedAt: iso(5), closedAt: iso(8),
+    openKey: key(5), closeKey: key(8) });
+  const fetcher = async () => page(fills.map((f, i) => ({ ...f, ...key(i + 5), timestamp: iso(i + 5) })));
+  await assert.rejects(phoenixImport(account, index, recent, { saved, fetcher }), /差分/);
+  // A limited selection may omit an older close. A missing newer close
+  // cannot be explained by the same cutoff.
+  const latest = await phoenixImport(account, index, recent, { saved, fetcher, limited: true });
+  assert.equal(latest.positions.length, 1);
+  await assert.rejects(phoenixImport(account, index, await load({}), {
+    saved: latest.positions, fetcher: async () => page(fills), limited: true,
+  }), /差分/);
+  const unrelated = [{ ...saved[0], account: 'other' }, { ...saved[0], subaccount: 'PDA 20 / 1' }];
+  assert.equal((await phoenixImport(account, index, recent, { saved: unrelated, fetcher })).positions.length, 1);
+});

@@ -1,4 +1,5 @@
 import { tr } from './i18n.js';
+import { createSyncPoint, syncFailed, verifyRetained, watchCoverage } from './history-sync.js';
 // BULK's paginated account endpoint reports quantities in base units and fees as signed receipts.
 import { bulkReceipt, bulkSubaccount, loadBulkPositions, publicKey, request } from './account.js';
 import { UNIT, decimal, numeric, textAmount } from './decimal.js';
@@ -22,7 +23,7 @@ function u64(value) {
   return integer;
 }
 
-async function records(type, owner, fetcher) {
+async function records(type, owner, fetcher, startSlot) {
   const rows = [],
     seen = new Set(),
     cursors = new Set();
@@ -31,7 +32,7 @@ async function records(type, owner, fetcher) {
     const result = await request(fetcher, endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ type, user: owner, limit: 500, ...(cursor ? { cursor } : {}) }),
+      body: JSON.stringify({ type, user: owner, limit: 500, ...(cursor ? { cursor } : { startSlot }) }),
     }, undefined, receiptFields);
     const page = result?.page;
     if (!Array.isArray(result?.data) || !page || !['unknown', 'partial', 'complete'].includes(page.coverage))
@@ -235,18 +236,43 @@ function reviewEvents(history, excluded, unassignedFunding) {
   });
 }
 
-export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = false, clock = Date.now, dailyStart } = {}) {
+// Rebuild only previously verified exchange records. Prior settlement data
+// is never carried into replay. All closed positions are checked afresh.
+function prependVerified(refresh, fills, payments) {
+  const blocked = new Set(refresh.point.blocked);
+  for (const { settlement, ...event } of refresh.events) {
+    const [slot, seq] = event.id.split(':').map(u64);
+    if (slot >= BigInt(refresh.boundary)) continue;
+    const nano = BigInt(event.time) * 1000000n + BigInt((event.subMs ?? '').padEnd(6, '0'));
+    const stream = event.type === 'fill' ? fills : payments;
+    stream.rows.push({ nano, slot, seq, event, unsupported: blocked.has(event.orderId) });
+  }
+}
+
+export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = false, clock = Date.now, dailyStart, refresh } = {}) {
   const owner = publicKey(input);
   const started = clock();
   const daily = Number.isSafeInteger(dailyStart);
-  const snapshot = () => bulkMasterState(owner, fetcher, daily).catch(() => null);
+  if (refresh && (daily || !includeOpen || refresh.point.venue !== 'bulk' || refresh.point.account !== owner)) syncFailed();
+  const coverage = watchCoverage(fetcher);
+  const snapshot = () => bulkMasterState(owner, coverage.read, daily).catch(() => null);
   const before = includeOpen || daily ? await snapshot() : null;
   const [fills, payments, native, markets] = await Promise.all([
-    records('fills', owner, fetcher),
-    records('fundingHistory', owner, fetcher),
-    loadBulkPositions(owner, { fetcher }),
-    request(fetcher, 'https://mainnet-api1.bulk.trade/api/v1/exchangeInfo'),
+    records('fills', owner, coverage.read, refresh?.boundary),
+    records('fundingHistory', owner, coverage.read, refresh?.boundary),
+    loadBulkPositions(owner, { fetcher: coverage.read }),
+    request(coverage.read, 'https://mainnet-api1.bulk.trade/api/v1/exchangeInfo'),
   ]);
+  const ranges = [fills.interval, payments.interval, native.interval].map(s => s?.split('/').map(Number));
+  const covered = native.coverage === 'complete' && ranges.every(r =>
+    r?.length === 3 && r.every(Number.isSafeInteger) && r[1] === r[2]);
+  if (refresh) {
+    // The venue only permits slot bounds on the first page. All continuation
+    // pages must keep exactly that snapshot, including the overlapping tail.
+    if (!covered || ranges.slice(0, 2).some(r => r[0] !== refresh.boundary) ||
+        ranges.some(r => r[1] < refresh.point.through)) syncFailed();
+    prependVerified(refresh, fills, payments);
+  }
   const trades = fills.rows, funding = payments.rows;
   if (!Array.isArray(markets)) invalid(tr('銘柄台帳', 'market registry'));
   const increments = new Map();
@@ -367,10 +393,12 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
     }
   }
   const interval = native.coverage === 'complete' && native.interval &&
-    fills.interval === native.interval && payments.interval === native.interval;
+    (refresh ? ranges.every(r => r[1] === ranges[0][1]) :
+      fills.interval === native.interval && payments.interval === native.interval);
   // A market can appear only in the second snapshot, even when the fills
   // reconstructed no open positions. Keep both reads independent of coverage.
   const after = includeOpen || daily ? await snapshot() : null;
+  if (daily && coverage.partial) invalid(tr('履歴の範囲', 'history coverage'));
   const elapsed = clock() - started;
   const previous = new Map(matched.map((p) => [scope(p), p]).reverse());
   const openCandidates = new Map(open.map((p) => [scope(p), p.symbol]));
@@ -404,8 +432,8 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
     const settlement = event.type === 'fill' && settlements.get(JSON.stringify([scope(event), event.id]));
     confirmedHistory.events.push(settlement ? { ...event, settlement } : event);
   }
-  const importedCount = matched.filter((p) => allowed.has(scope(p))).length;
-  const importedOpenCount = open.filter((p) => allowed.has(scope(p))).length;
+  const importedCount = coverage.partial ? 0 : matched.filter((p) => allowed.has(scope(p))).length;
+  const importedOpenCount = coverage.partial ? 0 : open.filter((p) => allowed.has(scope(p))).length;
   // A settlement can reconcile even if the entry was a liquidation or the
   // account appears on both sides. Check every source leg before associating
   // a normal order click, including rows withheld from the saved ledger.
@@ -417,6 +445,9 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
     const verified = Boolean(fills.interval && !unsupported && allowed.has(scope(event)));
     orderFills.set(event.orderId, verified && orderFills.get(event.orderId) !== false);
   }
+  // Even an unsupported second leg of a self-trade can invalidate a link.
+  // Preserve that negative evidence until a full lookup replaces it.
+  for (const id of refresh?.point.blocked ?? []) orderFills.set(id, false);
   const openReview = includeOpen ? {
     snapshotsComplete: Boolean(before && after),
     candidateCount: openCandidates.size,
@@ -427,7 +458,28 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
     intervals: [fills.interval, payments.interval, native.interval],
     events, closed, matched, settlements, scope,
   });
+  let checkpoint;
+  if (includeOpen && !daily && !coverage.partial && covered && before && after && !excluded.size &&
+      all.length === confirmedHistory.events.length && importedCount === native.positions.length) {
+    const through = Math.min(...ranges.map(r => r[1]));
+    const from = Math.max(ranges[0][0], ranges[1][0]);
+    if (refresh || all.every(row => row.slot >= BigInt(from)))
+      checkpoint = await createSyncPoint('bulk', owner, confirmedHistory.events, {
+        from, through, checkedAt: started, blocked: [...orderFills].filter(([, ok]) => !ok).map(([id]) => id),
+      });
+  }
+  if (refresh) {
+    if (!checkpoint) syncFailed();
+    verifyRetained(refresh.events, confirmedHistory.events);
+  }
+  // A syntactically complete HTTP fragment is still not an import. The UI
+  // may invalidate old order matches, but must not replace any ledger rows.
+  if (coverage.partial) {
+    confirmedHistory.events = [];
+    orderFills.clear();
+  }
   return { history, sourceEventCount: all.length, closed, open, matched, native, confirmedHistory,
+    ...(checkpoint && { checkpoint }), ...(coverage.partial && { partial: true }),
     ...(daily && { dailyEvidence, cooldownCloses, closesCoveredFrom }),
     importedCount, importedOpenCount, openReview, ...(includeOpen && { orderFills }),
     unassignedFundingSymbols: [...unassignedFunding], offGridSymbols: [...new Set(offGrid.values())] };

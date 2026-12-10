@@ -19,7 +19,7 @@ export function installBulkGuardIdentity(expectedAccount, channel, path, until, 
     }
     return null;
   }
-  function readTicket(buy, sell, scope) {
+  function readTicket(buy, sell, scope, loading = false) {
     // #orderForm -> tabs -> market/limit component -> buy/sell pair, as
     // rendered by BULK. A ghost-mode warning or stale render has a different handler.
     const buyClick = reactField(buy, '__reactProps$')?.onClick;
@@ -30,7 +30,7 @@ export function installBulkGuardIdentity(expectedAccount, channel, path, until, 
       const p = fiber.memoizedProps;
       if (p?.symbol === 'SOL-USD' && p.baseSymbol === 'SOL' && p.onBuy === buyClick && p.onSell === sellClick &&
           p.isMobileView === false && p.authenticated === true && p.reduceOnly === false &&
-          p.tpslEnabled === false && p.isLoading === false) order = p;
+          p.tpslEnabled === false && p.isLoading === loading) order = p;
       if (order && p?.activeTab && Array.isArray(p.tabs)) tab = p.activeTab;
       if (!order || !['market', 'limit'].includes(tab) || !fiber.memoizedState) continue;
       // The same render computes crossAccountRisk.owner from getPrimaryWalletAddress().
@@ -66,7 +66,90 @@ export function installBulkGuardIdentity(expectedAccount, channel, path, until, 
     }
     return null;
   }
+  // Read the existing trading connection from the ticket's committed provider.
+  // Never wrap a callback, intercept outgoing traffic, or touch signing data.
+  function connection(scope) {
+    let node = committed(reactField(scope, '__reactFiber$')), manager;
+    for (let i = 0; node && i < 150; i++, node = node.return) {
+      const value = node.memoizedProps?.value;
+      if (!value?.tradingManager) continue;
+      if (manager && manager !== value.tradingManager) return null;
+      manager = value.tradingManager;
+    }
+    if (manager?.connectionType !== 'trading' || manager.status !== 'open' ||
+        manager.account !== expectedAccount || !(manager.ws instanceof WebSocket) ||
+        manager.ws.readyState !== WebSocket.OPEN ||
+        !/^wss:\/\/mainnet-ws1\.bulk\.trade\/(?:ws)?$/.test(manager.ws.url)) return null;
+    return manager;
+  }
+  function observe({ scope, buy, sell, tab, quantity, price }) {
+    // The regular limit component renders its price as a decimal string.
+    // Never substitute a quote or the user's hypothetical entry price.
+    const limitPrice = tab === 'limit' && typeof price === 'string'
+      ? price.replaceAll(',', '').replace(/^\./, '0.').replace(/\.$/, '') : undefined;
+    if (tab === 'limit' && !/^\d+(?:\.\d+)?$/.test(limitPrice)) return;
+    const manager = connection(scope);
+    if (!manager || !Number.isSafeInteger(manager.postId) || manager.postId < 0 || !Number.isSafeInteger(manager.postId + 1) ||
+        Object.keys(manager.postResolvers).length) return;
+    const socket = manager.ws, id = manager.postId, start = Date.now();
+    const lifetime = new AbortController(), signal = lifetime.signal;
+    const stop = () => lifetime.abort();
+    // The direct ticket allocates a single post ID during activation. A later
+    // modal, another click, a changed connection or an unrelated post cannot
+    // extend this window or donate an ID to the original click.
+    let pending;
+    const current = () => {
+      if (location.pathname !== path || location.search || location.hash ||
+          Date.now() < start || Date.now() - start >= 15000 || manager.ws !== socket ||
+          manager.postId !== id + 1 || connection(scope) !== manager || !seen(scope) ||
+          !scope.contains(buy) || !scope.contains(sell) || !seen(buy) || !seen(sell)) return false;
+      const resolver = manager.postResolvers[id];
+      if (!Number.isSafeInteger(resolver?.sentAt) || resolver.sentAt < start || resolver.sentAt > Date.now() ||
+          Object.keys(manager.postResolvers).length !== 1 || (pending && pending !== resolver)) return false;
+      pending = resolver;
+      const active = readTicket(buy, sell, scope, true);
+      return active?.tab === tab && active.order.sizeUnit === 'BASE' && active.order.size === quantity &&
+        (tab !== 'limit' || active.order.price === price);
+    };
+    setTimeout(() => {
+      try { if (!current()) stop(); } catch { stop(); }
+    }, 0);
+    const timer = setTimeout(stop, 15000);
+    signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+    for (const type of ['click', 'submit', 'pagehide', 'popstate'])
+      window.addEventListener(type, stop, { capture: true, signal });
+    socket.addEventListener('close', stop, { signal });
+    socket.addEventListener('message', event => {
+      try {
+        if (!event.isTrusted || typeof event.data !== 'string' || event.data.length > 8192) return;
+        // Keep the exact decimal tokens. A rounded size must never turn a
+        // partial execution into a complete one.
+        const frame = JSON.parse(event.data, (key, value, context) => {
+          if (typeof value !== 'number') return value;
+          if (key === 'id' && context?.source !== String(value)) return null;
+          return ['totalSz', 'filledSz', 'remainingSz', 'vwap', 'avgPx'].includes(key)
+            ? context?.source ?? null : value;
+        });
+        if (frame?.type !== 'post') return;
+        stop();
+        if (frame.id !== id || !current()) return;
+        const action = frame.data;
+        const payload = action?.payload, rows = payload?.response?.data?.statuses;
+        if (action?.type !== 'action' || payload?.status !== 'ok' || payload.response?.type !== 'order' ||
+            !Array.isArray(rows) || rows.length !== 1 || Object.keys(rows[0]).length !== 1) return;
+        const [status] = Object.keys(rows[0]), row = rows[0][status];
+        if (!['resting', 'working', 'filled', 'partiallyFilled'].includes(status) ||
+            typeof row?.oid !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(row.oid)) return;
+        const detail = JSON.stringify({ orderId: row.oid, status, limitPrice,
+          filled: status === 'working' ? row.filledSz : row.totalSz,
+          remaining: row.remainingSz, price: status === 'working' ? row.vwap : row.avgPx });
+        if (detail.length <= 400) window.dispatchEvent(new CustomEvent(name + '-receipt', { detail }));
+      } catch { stop(); }
+    }, { capture: true, signal });
+  }
+  let candidate;
   function matches(detail) {
+    candidate = null;
     if (location.pathname !== path || location.search || location.hash || Date.now() >= until) return false;
     const scope = single([...document.querySelectorAll('#orderForm')].filter(seen));
     if (!scope || scope.closest('dialog,[role="dialog"]')) return false;
@@ -94,7 +177,9 @@ export function installBulkGuardIdentity(expectedAccount, channel, path, until, 
     if (!Number.isFinite(net) || net !== Number(position)) return false;
     // For opposite-side orders the venue rounds the requested size to its lot.
     // Let all those orders pass, including any which might only reduce the position.
-    return net === 0 || (net > 0) === (request.side === 'long') ? binding.tab : false;
+    if (net !== 0 && (net > 0) !== (request.side === 'long')) return false;
+    candidate = { scope, buy, sell, tab: binding.tab, quantity: order.size, price: order.price };
+    return binding.tab;
   }
   const name = 'perp-atlas-bulk-wallet-' + channel;
   const listener = (event) => {
@@ -108,6 +193,15 @@ export function installBulkGuardIdentity(expectedAccount, channel, path, until, 
     } catch { /* fail open */ }
   };
   window.addEventListener(name, listener);
-  setTimeout(() => window.removeEventListener(name, listener), Math.max(0, until - Date.now()));
+  const watch = () => {
+    const ticket = candidate;
+    candidate = null;
+    try { if (ticket && Date.now() < until) observe(ticket); } catch { /* manual matching remains available */ }
+  };
+  window.addEventListener(name + '-watch', watch, { once: true });
+  setTimeout(() => {
+    window.removeEventListener(name, listener);
+    window.removeEventListener(name + '-watch', watch);
+  }, Math.max(0, until - Date.now()));
   return true;
 }

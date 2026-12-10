@@ -1,0 +1,122 @@
+// This function is serialized into the opted-in tab. Compare public data from
+// the committed order button render. Never call a venue, wallet or store method.
+export function installVenueGuardIdentity(account, channel, path, until, venue, pdaIndex, subaccount) {
+  const phoenix = venue === 'phoenix';
+  if (!(phoenix ? location.origin === 'https://www.phoenix.trade' && /^\/SOL\/?$/.test(path)
+      : venue === 'gmtrade' && location.origin === 'https://gmtrade.xyz' && /^\/trade\/SOL-USD\/?$/.test(path)) ||
+      location.pathname !== path || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(account) ||
+      !/^[a-f0-9-]{36}$/.test(channel) || pdaIndex !== 0 || subaccount !== 0 ||
+      !Number.isSafeInteger(until) || until <= Date.now() || until > Date.now() + 6000) return false;
+
+  const only = items => items.length === 1 ? items[0] : null;
+  const visible = item => item.isConnected && !item.closest('[inert],[hidden],[aria-hidden="true"],dialog,[role="dialog"]') &&
+    item.checkVisibility({ checkOpacity:true, checkVisibilityCSS:true }) && item.getClientRects().length;
+  function currentButton(button) {
+    const key = only(Object.getOwnPropertyNames(button).filter(k => k.startsWith('__reactFiber$')));
+    const fiber = key && button[key];
+    for (const node of [fiber, fiber?.alternate]) {
+      if (node?.stateNode !== button || typeof node.memoizedProps?.onClick !== 'function') continue;
+      let root = node;
+      for (let i = 0; root.return && i < 320; i++) root = root.return;
+      if (root.stateNode?.current === root) return node;
+    }
+    return null;
+  }
+
+  function phoenixMatches(node, side) {
+    // Only the standard cross action uses PDA 0, subaccount 0. The button's
+    // rendered model distinguishes submission from sign-in, view-only, TWAP,
+    // loading, deposit and other visually similar actions.
+    const children = node.return?.memoizedProps?.children;
+    const model = Array.isArray(children) && only(children.map(child => child?.props?.model).filter(Boolean));
+    if (model?.type !== 'submit-order' || model.submitState !== 'placeOrder' ||
+        model.isSubmissionSupported !== true || model.isTwapReplacement !== false ||
+        model.isTrading !== false || typeof model.onClick !== 'function' ||
+        model.tradingSide !== (side === 'long' ? 'buy' : 'sell')) return false;
+    let authority = 0, history = 0;
+    for (let i = 0; node && i < 320; i++, node = node.return) {
+      const props = node.memoizedProps;
+      if (props && Object.hasOwn(props, 'activeAuthority') && Object.hasOwn(props, 'initialState')) {
+        if (props.activeAuthority !== account) return false;
+        authority++;
+      }
+      const value = props?.value;
+      if (value?.projectionStore && value.activeAuthorityRef) {
+        if (value.activeAuthorityRef.current !== account) return false;
+        history++;
+      }
+    }
+    return authority === 1 && history === 1;
+  }
+
+  // Compare the full 32-byte public key in the two GMTrade contexts. The
+  // header abbreviates it. Solana web3 PublicKey uses little-endian BN limbs.
+  function matchesKey(key) {
+    const bn = key?._bn;
+    if (!bn || bn.negative !== 0 || !Array.isArray(bn.words) || !Number.isInteger(bn.length) ||
+        bn.length < 1 || bn.length > 10 || bn.length > bn.words.length) return false;
+    let actual = 0n, expected = 0n;
+    for (let i = bn.length - 1; i >= 0; i--) {
+      const limb = bn.words[i];
+      if (!Number.isInteger(limb) || limb < 0 || limb >= 2 ** 26) return false;
+      actual = (actual << 26n) + BigInt(limb);
+    }
+    const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+    for (const c of account) expected = expected * 58n + BigInt(alphabet.indexOf(c));
+    return actual === expected;
+  }
+  function gmtradeMatches(node, side, mode) {
+    // GMTrade's normal Market/Limit entry component reads both the connected
+    // wallet and the program owner's context. Verify both on that component.
+    const component = node.return?.return?.return;
+    if (node.return?.memoizedProps?.qa !== 'confirm-trade-button' ||
+        node.return.return?.memoizedProps?.className !== 'tradeBox-exchangeForm-buttonDiv') return false;
+    let wallet = 0, owner = 0, order = 0;
+    let dep = component?.dependencies?.firstContext;
+    for (let i = 0; dep && i < 128; i++, dep = dep.next) {
+      const value = dep.memoizedValue;
+      if (value && Object.hasOwn(value, 'publicKey') && Object.hasOwn(value, 'connected')) {
+        if (value.connected !== true || value.connecting !== false || value.disconnecting !== false ||
+            !matchesKey(value.publicKey)) return false;
+        wallet++;
+      }
+      if (value?.provider && Object.hasOwn(value, 'owner')) {
+        if (value.active !== true || !matchesKey(value.owner)) return false;
+        owner++;
+      }
+    }
+    let hook = component?.memoizedState;
+    for (let i = 0; hook && i < 512; i++, hook = hook.next) {
+      const value = hook.memoizedState;
+      if (!value || !Object.hasOwn(value, 'marketDirection') || !Object.hasOwn(value, 'marketType')) continue;
+      if (value.marketDirection !== (side === 'long' ? 'Long' : 'Short') || value.marketType !== mode ||
+          value.btnDisabled !== false || value.isForbiddenTrade === true) return false;
+      order++;
+    }
+    return !hook && !dep && !!wallet && !!owner && !!order;
+  }
+
+  const name = 'perp-atlas-' + venue + '-wallet-' + channel;
+  function check(event) {
+    try {
+      if (!event.cancelable || event.target !== window || typeof event.detail !== 'string' ||
+          event.detail.length > 80 || location.pathname !== path || location.search || location.hash ||
+          Date.now() >= until) return;
+      const { side, mode } = JSON.parse(event.detail);
+      if (!['long', 'short'].includes(side) || !['Market', 'Limit'].includes(mode)) return;
+      const selector = phoenix ? '[role="tabpanel"][id$="-content-orderEntry"][data-state="active"]'
+        : '.tradeBox-exchangeForm';
+      const scope = only([...document.querySelectorAll(selector)].filter(visible));
+      if (!scope) return;
+      const button = only([...scope.querySelectorAll(phoenix ? 'button' :
+        ':scope > .tradeBox-exchangeForm-buttonDiv > button[type="submit"][data-qa="confirm-trade-button"]')]
+        .filter(b => visible(b) && (!phoenix || b.innerText.trim() === 'Place Order')));
+      if (!button || button.disabled || button.closest('[aria-disabled="true"]')) return;
+      const node = currentButton(button);
+      if (node && (phoenix ? phoenixMatches(node, side) : gmtradeMatches(node, side, mode))) event.preventDefault();
+    } catch { /* Unrecognized or changing screens must let the venue proceed. */ }
+  }
+  window.addEventListener(name, check);
+  setTimeout(() => window.removeEventListener(name, check), Math.max(0, until - Date.now()));
+  return true;
+}

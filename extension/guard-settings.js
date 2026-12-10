@@ -69,6 +69,9 @@ export function createGuardSettings(area = () => chrome.storage.local) {
     const record = await read(venue, msg);
     if (!record) return {matches:msg.ruleRevision == null, record};
     const fields = ruleFields(msg);
+    // A legacy daily limit may remain in storage for review. Live cooldowns
+    // ignore it without rewriting the user's record or changing its revision.
+    if (['phoenix', 'gmtrade'].includes(venue) && fields.dailyLimit === '') delete fields.dailyLimit;
     return {matches:record.revision === msg.ruleRevision &&
       Object.keys(fields).every(field => record.config[field] === fields[field]), record};
   }

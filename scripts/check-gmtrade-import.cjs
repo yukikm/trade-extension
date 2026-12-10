@@ -38,6 +38,7 @@ function tx(id, before, after, price, gross = 0n) {
     write(offset + 64, BigInt(quantity) * 100n * unit);
   }
   write(944, 10n ** 14n);
+  write(960, 10n ** 14n);
   write(976, BigInt(price) * 10n ** 11n);
   write(1024, gross);
   write(1056, 10000n);
@@ -114,8 +115,97 @@ function tx(id, before, after, price, gross = 0n) {
     await page.locator('html[lang="en"]').waitFor();
     await checkDetail(true);
     assert.deepEqual((await stored()).nativePositions, first.nativePositions);
+    // A second fixture follows the finalized RPC import path for the same
+    // position. Mock both permission and transport so no request can leave.
+    await page.evaluate(({ records, position }) => {
+      const rpc = 'https://api.mainnet-beta.solana.com';
+      chrome.permissions.request = async ({ origins }) => origins.length === 1 && origins[0] === rpc + '/*';
+      const original = window.fetch;
+      window.fetch = async (url, init) => {
+        if (url !== rpc) return original(url, init);
+        const { method, params } = JSON.parse(init.body);
+        if (method === 'getSignaturesForAddress' && params[0] === position && params[1].commitment === 'finalized')
+          return Response.json({ result: [...records].reverse().map(row => ({
+            signature: row.transaction.signatures[0], slot: row.slot, err: null,
+          })) });
+        if (method === 'getTransaction' && params[1].commitment === 'finalized')
+          return Response.json({ result: records.find(row => row.transaction.signatures[0] === params[0]) });
+        throw Error('Unexpected RPC method');
+      };
+    }, { records, position: p.position });
+    const panel = save.locator('..');
+    await panel.locator('select').first().selectOption('position');
+    await panel.getByLabel('Position address', { exact: true }).fill(p.position);
+    await panel.getByRole('button', { name: 'Load history', exact: true }).click();
+    await save.click();
+    await body.getByRole('columnheader', { name: 'Total trade net P&L', exact: true }).waitFor();
+    const verified = (await stored()).nativePositions;
+    assert.equal(verified.length, 1);
+    assert.equal(verified[0].historySource, 'rpc');
+    assert.equal(verified[0].tradeNetExact, '5.97000000000000000001');
+    assert.equal(verified[0].tradeCostExact, '0.03');
+    assert.equal(verified[0].netExact, null);
+    await page.reload();
+    await entry.click();
+    assert.match(await detail.innerText(), /Trade net P&L \+\$5\.97/);
+    assert.match(await detail.innerText(), /Excludes builder, swap and network fees/);
+    page.once('dialog', dialog => dialog.accept());
+    await Promise.all([page.waitForEvent('load'), page.locator('#language').click()]);
+    await page.locator('html[lang="ja"]').waitFor();
+    await body.getByRole('columnheader', { name: '取引純損益合計', exact: true }).waitFor();
+    await entry.click();
+    assert.match(await detail.innerText(), /取引純損益 \+\$5\.97/);
+    assert.deepEqual((await stored()).nativePositions, verified);
+    // Exercise incremental owner lookup separately. Only the newly closed
+    // position should be offered for import, even on a repeated request.
+    await page.evaluate(({ program, authority, market }) => {
+      const endpoint = 'https://gmx-solana-sqd.squids.live/gmx-solana-base:prod/api/graphql';
+      chrome.permissions.request = async ({ origins }) => origins.length === 1 &&
+        origins[0] === new URL(endpoint).origin + '/*';
+      const original = window.fetch;
+      let reads = 0;
+      window.fetch = async (url, init) => {
+        if (url !== endpoint) return original(url, init);
+        if (JSON.parse(init.body).variables.owner !== program) throw Error('Wrong account');
+        const events = Array.from({ length: ++reads === 1 ? 2 : 4 }, (_, i) => {
+          const open = i % 2 === 0, slot = 300 + i;
+          return {
+            id: String(slot).padStart(12, '0') + '-Abcde-000001-000000-000001',
+            user: program, store: authority, position: program, order: authority, marketToken: market,
+            ts: new Date(Date.UTC(2026, 11, 2, 0, i)).toISOString(), slot: String(slot),
+            flags: open ? '5' : '1', tradeId: open ? '1' : '2',
+            beforeTradeId: open ? '0' : '1', afterTradeId: open ? '1' : '2',
+            beforeSizeInTokens: open ? '0' : '1000000000', afterSizeInTokens: open ? '1000000000' : '0',
+            beforeSizeInUsd: open ? '0' : String(10n ** 22n), afterSizeInUsd: open ? String(10n ** 22n) : '0',
+            executionPrice: '10000000000000', priceImpactValue: '0', priceImpactDiff: '0',
+            pnlPnl: '0', pnlUncappedPnl: '0', pricesLongMin: '100000000000000', pricesLongMax: '100000000000000',
+            pricesShortMin: '100000000000000', pricesShortMax: '100000000000000',
+            feesOrderFeeForReceiverAmount: '10000', feesOrderFeeForPoolAmount: '0', feesLiquidationFeeAmount: '0',
+            feesLiquidationFeeForReceiverAmount: '0', feesTotalBorrowingFeeAmount: '0',
+            feesBorrowingFeeForReceiverAmount: '0', feesFundingFeeAmount: '0',
+            feesClaimableFundingFeeLongTokenAmount: '0', feesClaimableFundingFeeShortTokenAmount: '0',
+          };
+        });
+        return Response.json({ data: { tradeEvents: events.reverse() } });
+      };
+    }, { program, authority, market });
+    await panel.getByLabel('公開口座アドレス').fill(program);
+    const changes = panel.getByRole('button', { name: '新しい決済を照会', exact: true });
+    assert.equal(await changes.isVisible(), false);
+    await panel.getByRole('button', { name: '履歴を照会', exact: true }).click();
+    await save.click();
+    await changes.waitFor();
+    await changes.click();
+    await body.getByText(/前回の決済以降/).waitFor();
+    assert.equal((await stored()).nativePositions.length, 2);
+    await save.click();
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('perp-review.history.v1')).nativePositions.length === 3);
+    await changes.click();
+    await body.getByText(/新しい決済はありません/).waitFor();
+    assert.equal(await save.isVisible(), false);
+    assert.equal((await stored()).nativePositions.length, 3);
     assert.deepEqual(errors, []);
-    console.log('PASS GMTrade installed import, gross-only review, offline reload and English details');
+    console.log('PASS GMTrade file, verified RPC trade costs, offline bilingual review and incremental indexer import');
   } finally {
     await context.close();
   }

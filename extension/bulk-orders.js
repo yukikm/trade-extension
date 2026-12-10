@@ -102,7 +102,7 @@ export async function loadBulkOrders(input, { fetcher = fetch, clock = Date.now,
   let partial = false;
   async function read(url, init) {
     const response = await fetcher(url, { ...init, signal: AbortSignal.any([init.signal, active]) });
-    partial ||= response.status === 206;
+    partial ||= response.status === 206 || response.headers?.has('Content-Range') === true;
     return response;
   }
   function checkRead() {

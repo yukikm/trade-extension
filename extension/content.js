@@ -550,7 +550,7 @@
         details.scrollIntoView({ block: 'nearest' });
       },
       getOrder:() => sizeBinder?.orderSnapshot?.() ?? blank,
-      async onEntry(action) {
+      async onEntry(action, receiptChannel) {
         const own = generation;
         sizeBinder?.refresh();
         if (byId('source').value === 'field') {
@@ -568,13 +568,37 @@
           (byId('source').value !== 'market' || market?.validUntil > action.clickedAt);
         const payload = {action:{...action, estimateId:matches ? estimate.id : null, signalMode:byId('signal-mode').value,
           ...(appliedRuleId ? {ruleId:appliedRuleId, ruleInputs:ruleInputs()} : {})}};
+        // Arm only for a verified, permitted BULK entry, before returning the
+        // native click to the exchange. Neither save waits on the other side.
+        let receipt;
+        if (context.venue === 'bulk' && /^[a-f0-9-]{36}$/.test(receiptChannel)) {
+          const name = 'perp-atlas-bulk-wallet-' + receiptChannel;
+          receipt = new Promise(resolve => {
+            const done = event => {
+              clearTimeout(timer);
+              window.removeEventListener(name + '-receipt', done);
+              try {
+                resolve(typeof event?.detail === 'string' && event.detail.length <= 400
+                  ? JSON.parse(event.detail) : null);
+              } catch { resolve(null); }
+            };
+            const timer = setTimeout(done, 15000);
+            window.addEventListener(name + '-receipt', done, { once: true });
+            window.dispatchEvent(new Event(name + '-watch'));
+          });
+        }
         let result;
         try { result = await send('live-entry-save', payload); }
         catch {
           if (!active()) return false;
           result = await send('live-entry-save', payload);
         }
-        if (result?.ok && active()) byId('saved-plans').hidden = false;
+        if (result?.ok && active()) {
+          byId('saved-plans').hidden = false;
+          if (receipt) void receipt.then(response => {
+            if (response && active()) return send('live-bulk-receipt', { id: result.id, response });
+          }).catch(() => { /* The saved click can still be linked manually. */ });
+        }
         return result?.ok ? result : false;
       },
     });

@@ -53,6 +53,7 @@ export function indexClickHistory(history, closedRows) {
         fills, side: p.side, entry: p.avgEntry, exit: p.avgExit, quantity: p.entryQty,
         ...(candleOnly && { candleOnly: true }),
         net: p.netExact, openedAt: p.openedAt, closedAt: p.closedAt,
+        ...(p.native && p.venue === 'gmtrade' && { tradeNet: p.tradeNetExact ?? null }),
         openedAfterMs: p.openedAfterMs, closedAfterMs: p.closedAfterMs,
       };
       rows.push(row);
@@ -63,8 +64,8 @@ export function indexClickHistory(history, closedRows) {
   return index;
 }
 
-// A Jupiter trade is a USD change, not a base quantity. GMTrade reports
-// gross P&L only. Neither should be matched against a linear order row.
+// Jupiter reports USD deltas. GMTrade distinguishes trade results from
+// settled wallet P&L. Neither should be matched against a linear order row.
 function candleLegs(p, gmOrder) {
   return p.events.flatMap(e => {
     const leg = { time: e.time, positionSide: p.side, action: e.action };
@@ -78,7 +79,9 @@ function candleLegs(p, gmOrder) {
 // Use canonical events, including exact decimals, fractional times and costs.
 // A replacement account can have identical public fills and order IDs.
 async function positionKey(position) {
-  const bytes = new TextEncoder().encode(JSON.stringify([position.id, position.events, ...(position.native ? [position.netExact, position.costExact] : [])]));
+  const bytes = new TextEncoder().encode(JSON.stringify([position.id, position.events,
+    ...(position.native ? [position.netExact, position.costExact] : []),
+    ...(position.tradeNetExact != null ? [position.tradeNetExact, position.tradeCostExact] : [])]));
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   return Array.from(digest, n => n.toString(16).padStart(2, '0')).join('');
 }
@@ -234,14 +237,27 @@ function replaceIndex(index = []) {
 
 // Called inside the existing journal write lock. Invalidate first so even a
 // tab closing after a deletion cannot leave an older projection available.
-export async function writeReviewHistory(history, stillCurrent) {
+export async function writeReviewHistory(history, stillCurrent, withPlanEdits) {
   const raw = JSON.stringify(history);
   if (installed()) await replaceIndex();
-  try {
+  let previous, written = false;
+  const save = () => {
     if (stillCurrent && !stillCurrent())
       throw Error(tr('取込対象が変わりました。再取得してください。', 'Import selection changed. Reload the history.'));
+    if (withPlanEdits) previous = localStorage.getItem(historyKey);
     localStorage.setItem(historyKey, raw);
+    written = true;
+  };
+  try {
+    if (withPlanEdits) await withPlanEdits(save);
+    else save();
   } catch (error) {
+    // IndexedDB can still abort at commit after setItem succeeded. The
+    // journal lock remains held, and we never replace a different revision.
+    if (written && localStorage.getItem(historyKey) === raw) {
+      if (previous == null) localStorage.removeItem(historyKey);
+      else localStorage.setItem(historyKey, previous);
+    }
     // A cancelled write or a storage quota failure leaves the saved ledger
     // intact. Restore its projection before releasing the write lock.
     if (installed()) {
@@ -307,7 +323,7 @@ export function candleActivity(rows, start, end, now = Date.now()) {
   if (!rows?.length || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
       start < 0 || start >= end || end > now || end - start > 86_400_000) return null;
   const legs = [];
-  let closes = 0, net = 0n;
+  let closes = 0, net = 0n, tradeCloses = 0, tradeGrossOnly = 0, tradeNet = 0n;
   const ordered = [...rows.filter(row => row.closedAt != null).reverse(), ...rows.filter(row => row.closedAt == null)];
   for (const row of ordered) {
     for (const fill of row.fills) {
@@ -319,6 +335,12 @@ export function candleActivity(rows, start, end, now = Date.now()) {
       if (close && row.net != null) {
         closes++;
         net += decimal(row.net);
+      } else if (close && Object.hasOwn(row, 'tradeNet')) {
+        if (row.tradeNet == null) tradeGrossOnly++;
+        else {
+          tradeCloses++;
+          tradeNet += decimal(row.tradeNet);
+        }
       }
       legs.push({ fill, row, close });
     }
@@ -329,11 +351,14 @@ export function candleActivity(rows, start, end, now = Date.now()) {
   const items = legs.slice(0, 12).map(({ fill, row, close }) => ({
     time: fill.time, action: fill.action, side: fill.positionSide, price: Number(fill.price) > 0 ? Number(fill.price) : null,
     ...(fill.sizeUsd != null ? { sizeUsd: Number(fill.sizeUsd) } : { quantity: Number(fill.quantity) }),
-    ...(close && (row.net == null ? { unverifiedNet: true, matchKey: row.matchKey }
+    ...(close && (row.tradeNet != null ? {
+      tradeNet: Number(row.tradeNet), tradeNetLabel: reviewUsd(row.tradeNet), matchKey: row.matchKey,
+    } : row.net == null ? { unverifiedNet: true, matchKey: row.matchKey }
       : { net: Number(row.net), netLabel: reviewUsd(row.net), matchKey: row.matchKey })),
   }));
   return { count: legs.length, items, closes, net: closes ? displayValue(net) : null,
-    ...(closes && { netLabel: reviewUsd(textAmount(net)) }) };
+    ...(closes && { netLabel: reviewUsd(textAmount(net)) }),
+    ...(tradeCloses && { tradeCloses, tradeGrossOnly, tradeNet: displayValue(tradeNet), tradeNetLabel: reviewUsd(textAmount(tradeNet)) }) };
 }
 
 export function clickCandleActivity(venue, start, end) {

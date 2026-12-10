@@ -11,7 +11,9 @@ const fieldAmount = value => typeof value === 'string' && /^\d{1,32}(\.\d{1,30})
 export function nativeEntryPlan(venue, input, draft, now) {
   const {eventId, clickedAt, side, value, unit, purpose, ruleRevision, ruleVersion} = input;
   const signalMode = input.signalMode ?? input.ruleInputs?.signalMode ?? draft?.signalMode ?? 'threshold';
-  if (!['bulk','pacifica','jupiter'].includes(venue) ||
+  if (!['bulk','pacifica','jupiter','phoenix','gmtrade'].includes(venue) ||
+      (venue === 'phoenix' && (unit !== 'SOL' || !['open', 'increase'].includes(purpose))) ||
+      (venue === 'gmtrade' && (unit !== 'SOL' || purpose !== 'open-or-increase')) ||
       typeof eventId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(eventId) ||
       !Number.isSafeInteger(clickedAt) || clickedAt > now || now - clickedAt > 60_000 ||
       !['long','short'].includes(side) || !['open','increase','reverse','open-or-increase'].includes(purpose) ||
@@ -33,7 +35,7 @@ export function nativeEntryPlan(venue, input, draft, now) {
   const plan = matched ? {...draft} : {};
   delete plan.saved;
   return {...plan, id:'native-' + eventId, time:clickedAt, asOf:matched ? draft.asOf : clickedAt,
-    venue, account, subaccount:null, symbol:'SOL', side, signalMode, inputUnit:unit, inputValue:value,
+    venue, account, subaccount:venue === 'phoenix' ? 'PDA 0 / 0' : null, symbol:'SOL', side, signalMode, inputUnit:unit, inputValue:value,
     mode:'live', dataMode:'live-order', version:1, status:matched ? draft.status : 'no-estimate',
     capture:{purpose, estimateId:matched ? draft.id : null, ruleRevision:ruleRevision ?? null,
       ruleVersion:ruleVersion ?? null, rawQuantity,
