@@ -9,7 +9,7 @@ export { hasSpotRegime, matchesSpotRegime } from './spot-regime.js';
 // Linear, USD-settled positions. Quantities are base units and costs are signed USD.
 const FIVE_MINUTES = 300_000;
 const venues = new Set(['bulk', 'pacifica', 'jupiter', 'gmtrade', 'phoenix']);
-const amountFields = new Set(['quantity', 'price', 'fee', 'amount', 'gross', 'fees', 'funding', 'rate', 'reportedGross', 'receiptRaw']);
+const amountFields = new Set(['quantity', 'price', 'fee', 'amount', 'gross', 'fees', 'funding', 'rate', 'reportedGross', 'receiptRaw', 'feeUsd', 'grossUsd']);
 const key = (...parts) => JSON.stringify(parts);
 // Preserve the identity of historic and directly verified positions. A file
 // may contain the same event IDs, but never supplies exchange provenance.
@@ -162,6 +162,19 @@ export function parseHistory(input, { allowSettlements = false, stored = false }
       } else {
         event.amount = canonical(row.amount, 'amount');
       }
+      // Optional references copied from a source execution or fee receipt.
+      // The scope is the original entry fill's scope in this same position.
+      if (row.entryAllocations != null) {
+        if (!Array.isArray(row.entryAllocations) || !row.entryAllocations.length || row.entryAllocations.length > 1000 ||
+            row.allocation === 'account') throw Error(tr('入口約定の配分明細が不正です。', 'Invalid entry-fill allocation receipt.'));
+        event.entryAllocations = row.entryAllocations.map(ref => ({
+          fillId: label(ref.fillId, 'fillId'), ...(ref.idScope != null && { idScope: label(ref.idScope, 'idScope') }),
+          ...(event.type === 'fill' ? { quantity: canonical(ref.quantity, 'quantity', true),
+            ...(ref.feeUsd != null && { feeUsd: canonical(ref.feeUsd, 'feeUsd') }),
+            ...(ref.grossUsd != null && { grossUsd: canonical(ref.grossUsd, 'grossUsd') }) }
+            : { amount: canonical(ref.amount, 'amount') }),
+        }));
+      }
       if (row.allocation != null) {
         if (row.type === 'fill' || !['account','position'].includes(row.allocation)) throw Error('Invalid payment allocation.');
         event.allocation = row.allocation;
@@ -301,6 +314,14 @@ function result(p) {
 const costBucket = type => ['funding', 'borrow'].includes(type) ? type : 'fees';
 const byReceiptTime = (a, b) => a.time - b.time || compareSubMs(a.subMs ?? '', b.subMs ?? '') ||
   (a.symbol === b.symbol && a.sourceOrder != null && b.sourceOrder != null ? a.sourceOrder - b.sourceOrder : 0);
+
+export function unallocatedReceipts(p, events) {
+  if (p.cashHold !== 'unallocated') return [];
+  return events.filter(e=>e.allocation==='account' && e.venue===p.venue && e.account===p.account &&
+    (e.subaccount??null)===(p.subaccount??null) && (e.importSource==='file')===(p.importSource==='file') &&
+    (e.symbol===p.symbol || e.symbol==='@ACCOUNT') && decimal(e.amount,'amount') !== 0n &&
+    byReceiptTime(e,p.events[0])>=0 && (p.closedAt==null || byReceiptTime(e,p.events.at(-1))<=0));
+}
 
 export function reconstructPositions(history) {
   const active = new Map();
