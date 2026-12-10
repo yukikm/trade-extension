@@ -27,15 +27,15 @@ const lines = (...values) => {
   return box;
 };
 
-function candle(bar, start, unit, { trade = false, oracle = false, outside = false } = {}) {
+function candle(bar, start, unit, { trade = false, oracle = false, outside = false, quote = 'USD' } = {}) {
   const usable = bar && bar.isFinal !== false && (bar.availableAt ?? start + BAR) >= start + BAR;
   const empty = outside ? tr('取得範囲外', 'Outside coverage') : missing();
   const price = usable && !(trade && numeric(bar.volume) && decimal(bar.volume) === 0n);
   const volume = oracle ? tr('原典に取引出来高なし', 'No trade volume in source')
     : usable && numeric(bar.volume) && bar.volume >= 0 ? amount(bar.volume, unit) : empty;
-  const range = price ? textAmount(decimal(bar.high) - decimal(bar.low)) + ' USD (' + bar.low + '–' + bar.high + ')' : empty;
+  const range = price ? textAmount(decimal(bar.high) - decimal(bar.low)) + ' ' + quote + ' (' + bar.low + '–' + bar.high + ')' : empty;
   const at = usable ? utc(bar.availableAt ?? start + BAR) : null;
-  return lines(tr('終値 ', 'Close ') + (price ? amount(bar.closeExact ?? bar.close, 'USD') : empty),
+  return lines(tr('終値 ', 'Close ') + (price ? amount(bar.closeExact ?? bar.close, quote) : empty),
     tr('値幅（安値–高値） ', 'Range (low–high) ') + range, tr('出来高 ', 'Volume ') + volume,
     at && tr('利用可能 ', 'Available ') + at + (bar.availabilityBasis == null || bar.availabilityBasis === 'assumed'
       ? tr('（足確定時と仮定）', ' (assumed at close)') : ''));
@@ -52,12 +52,15 @@ function fill(position, e, base) {
         fillPrice(e.executionPerAtom, tr('USD / 指数トークン最小単位', 'USD / index token atom'))];
   }
   if (e.type !== 'fill') return ['—', '—'];
-  const quote = position.native && position.venue === 'phoenix' ? 'USDC' : 'USD';
+  const quote = (position.native && position.venue === 'phoenix') ||
+    (position.venue === 'pacifica' && (e.importSource ?? position.importSource) === 'exchange') ? 'USDC' : 'USD';
   return [amount(e.quantity, base), fillPrice(e.price, quote + ' / ' + base)];
 }
 
 function cashLine(row) {
   const original = [tr(...kinds[row.kind]), amount(row.originalAmount, row.currency)];
+  if (row.allocationReason === 'precision')
+    original.unshift(tr('口座明細・建玉別の配分は未確定', 'Account receipt · position allocation unknown'));
   if (row.currency !== 'USD') original.push(amount(row.usdAmount, 'USD'));
   if (row.sourceAmount != null) original.push(tr('原額 ', 'Reported ') + row.sourceAmount +
     (' ' + row.currency + (row.sourceUnit ? ' ' + row.sourceUnit : '')));
@@ -85,13 +88,15 @@ export function fillTimeline(p, { context, perp, venue, demo, historicalExits, p
   const oracle = priceBasis === 'oracle';
   const base = p.symbol.replace(/(?:[-/](?:USD|USDC|USDT|PERP))+$/i, '');
   const sourceName = eventSource(p, demo);
+  const key = (type, scope, id) => JSON.stringify([type, scope ?? null, id]);
   // Reversal costs are shared with the other position in the same market.
   if (draft.receiptPosition !== p) {
+    const accountReceipts = new Set(p.events.filter(e => e.accountFee).map(e => key(e.type,e.idScope,e.id)));
     draft.receipts = cashPostings(p.native ? [p] : peers.filter(other => !other.native && other.symbol === p.symbol))
-      .filter(r => r.positionId === p.id);
+      .filter(r => r.positionId === p.id || (r.allocationReason === 'precision' &&
+        accountReceipts.has(key(r.sourceType,r.idScope,r.sourceId))));
     draft.receiptPosition = p;
   }
-  const key = (type, scope, id) => JSON.stringify([type, scope ?? null, id]);
   const grouped = new Map();
   for (const r of draft.receipts) {
     const id = key(r.sourceType, r.idScope, r.sourceId);
@@ -142,7 +147,7 @@ export function fillTimeline(p, { context, perp, venue, demo, historicalExits, p
           stamps.get(stamp) > 1 && !p.native ? tr('同時刻・表示は取込順', 'Same timestamp · import order') : null),
         size, price, lines(...(gross.length ? gross : ['—']), ...costs),
         utc(start), candle(spot, start, 'USD', { outside: context(instant, 'outside') }),
-        candle(bar, start, base, { trade: !oracle, oracle, outside: outside || (last >= first && (start < first || start > last)) }),
+        candle(bar, start, base, { trade: !oracle, oracle, quote: !demo && ['pacifica','phoenix'].includes(venue) ? 'USDC' : 'USD', outside: outside || (last >= first && (start < first || start > last)) }),
         lines(sourceName, e.idScope, e.id, (e.orderId ?? e.order) ? tr('注文 ', 'Order ') + (e.orderId ?? e.order) : null),
       ];
     });

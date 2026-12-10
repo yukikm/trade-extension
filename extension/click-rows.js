@@ -48,6 +48,7 @@
   }
   const columns = [
     ['symbol', /^(?:symbol|market|asset|pair|contract|coin|token|instrument|position|銘柄|通貨ペア|シンボル|市場|ポジション|建玉)$/],
+    ['positionAddress', /^(?:position(?:address|pda)|建玉アドレス|建玉pda)$/],
     ['side', /^(?:(?:position|trade|order)?side|direction|(?:建玉)?方向|売買(?:方向)?|ロング\/ショート|売買区分)$/],
     ['action', /^(?:action|操作|取引区分)$/],
     ['size', /^(?:(?:position|trade|order)?size|qty|quantity|amount|(?:取引|建玉|保有|注文)?数量|サイズ|ポジションサイズ)$/],
@@ -227,6 +228,7 @@
         amounts[field] = value ? [value.exact, value.unit] : null;
       }
       row.nativeAmounts = amounts;
+      if (venue === 'gmtrade' && has('positionAddress')) row.positionAddress = get('positionAddress');
       if ((has('time') && get('time') && row.time == null) || row.unfilled) row.nativeAmounts = null;
     }
     return [row.entry, row.exit, row.mark, row.price, row.liquidation, row.pnl, row.quantity, row.notional].some(Number.isFinite) ? row : null;

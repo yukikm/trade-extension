@@ -343,7 +343,7 @@
     async function imported(block, pick, valid) {
       const isTrade = pick.kind === 'history' && !pick.tab;
       const { symbol, id, idKind, time, side, quantity, entry, exit, price, pnl } = pick;
-      const query = { symbol, evidence: isTrade ? { id, idKind, time, side, quantity, entry, exit, price, pnl, nativeAmounts: pick.nativeAmounts } : {} };
+      const query = { symbol, evidence: isTrade ? { id, idKind, time, side, quantity, entry, exit, price, pnl, nativeAmounts: pick.nativeAmounts, positionAddress: pick.positionAddress } : {} };
       const reply = await send('live-click-history', query).catch(() => null);
       if (!valid()) return;
       const summary = reply?.summary, trade = summary?.matched;

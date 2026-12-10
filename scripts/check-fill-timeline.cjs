@@ -89,6 +89,7 @@ async function check(locale) {
         if (venue==='jupiter' || venue==='gmtrade') {
           headers.push(venue==='jupiter'?'Transaction ID':'Trade ID'); cells.push(venue==='jupiter'?event.id:event.tradeId);
         }
+        if (venue==='gmtrade') { headers.push('Position address'); cells.push(event.position); }
         const table=document.createElement('table');
         table.setAttribute('aria-label','Trade History');
         for (const [row,values,cell] of [[table.createTHead().insertRow(),headers,'th'],[table.createTBody().insertRow(),cells,'td']])
@@ -97,6 +98,17 @@ async function check(locale) {
         const evidence=PerpAtlasRows.read(table.tBodies[0].rows[0].cells[2],venue);
         const rows=(await keyedClickHistory(window.file)).get(venue+'/SOL');
         const fromRow=clickSummary(rows,await reviewRowEvidence(evidence));
+        if (venue==='gmtrade') {
+          for (const positionAddress of [undefined,'11111111111111111111111111111111']) {
+            const weak = await reviewRowEvidence({...evidence,positionAddress});
+            if (clickSummary(rows,weak)?.matchKey) throw Error('GMTrade local trade sequence crossed position scope');
+          }
+        }
+        for (const e of p.events.filter(e=>['新規','増玉','部分決済'].includes(e.action))) {
+          const from=e.time-e.time%bar;
+          if (!candleActivity(rows,from,from+bar).items.some(i=>i.time===e.time && i.matchKey===fromRow?.matchKey))
+            throw Error('Intermediate fill did not open its own position');
+        }
         const t=event.time-event.time%bar;
         const fromCandle=candleActivity(rows,t,t+bar).items.find(i=>i.action==='決済');
         if(!fromRow?.matchKey || fromCandle?.matchKey!==fromRow.matchKey) throw Error('Navigation mismatch '+venue+' '+JSON.stringify(evidence));
@@ -129,7 +141,37 @@ async function check(locale) {
       }
       if(['jupiter','gmtrade'].includes(venue)) assert.match(text,/No trade volume in source|原典に取引出来高なし/);
       else assert.match(text,/23 SOL/);
-      if(venue==='phoenix') assert.match(text,/USDC/);
+      if (venue === 'phoenix' || venue === 'pacifica')
+        assert.match(await box.locator('tbody tr').first().locator('td').nth(6).innerText(), /99 USDC/);
+      if (venue === 'phoenix') assert.match(text, /USDC \/ SOL/);
+      if (venue === 'bulk') {
+        const receipt = await page.evaluate(async start => {
+          const {parseHistory,reconstructPositions} = await import('./review.js');
+          const {fillTimeline} = await import('./fill-timeline.js');
+          const {clickSummary,keyedClickHistory} = await import('./click-history.js');
+          const fill = {venue:'bulk',type:'fill',symbol:'SOL-USD',account:'local',quantity:'1',price:'10',fee:'0'};
+          const reversal = {...fill,id:'42',time:start+1,side:'sell',quantity:'2',fee:'0.2',
+            cash:{currency:'USDC',decimals:6,conversion:{kind:'observed',time:start+1,
+              rate:'1.000000000000000005',market:'USDC/USD',source:'Fixture FX'}}};
+          const file = parseHistory({version:1,startsFlat:true,events:[
+            {...fill,id:'41',time:start,side:'buy'},reversal,{...fill,id:'43',time:start+2,side:'buy'}]});
+          const positions = reconstructPositions(file).closed;
+          const options = {context:()=>null,perp:[],demo:false,peers:positions,draft:{}};
+          const details = fillTimeline(positions[1],{...options,venue:'bulk'});
+          const api = {...positions[0],venue:'pacifica',importSource:'exchange'};
+          const native = fillTimeline(api,{...options,peers:[api],venue:'pacifica',draft:{}});
+          const index = (await keyedClickHistory(file)).get('bulk/SOL');
+          const match = clickSummary(index,{id:'41',idKind:'fill',price:10,quantity:1,time:start,side:'long'});
+          return {text:details.textContent,unit:native.querySelector('tbody tr').cells[2].textContent,
+            matched:Boolean(match?.matchKey),net:match?.matched?.net};
+        },start);
+        assert.match(receipt.text,/-0.2 USDC/);
+        assert.match(receipt.text,/-0.200000000000000001 USD/);
+        assert.match(receipt.text,/position allocation unknown|建玉別の配分は未確定/);
+        assert.match(receipt.unit,/USDC \/ SOL/);
+        assert.equal(receipt.matched,true);
+        assert.equal(receipt.net,null);
+      }
       if(venue==='bulk'||venue==='pacifica') {
         assert.match(text,/split-0/);
         assert.equal(await page.locator('#journal .review-tools select').nth(1).inputValue(),'all');
