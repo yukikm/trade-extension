@@ -1,6 +1,6 @@
 import { tr } from './i18n.js';
 import { dayBounds } from './daily-pnl.js';
-import { cashStreams, prefixBounds } from './guard-cash-order.js';
+import { cashStreams, prefixBounds, slotPrefixBounds } from './guard-cash-order.js';
 import { decimal as exactDecimal } from './decimal.js';
 import './order-decision.js';
 const { decimal, validTime, evaluateOrder } = globalThis.PerpAtlasOrderDecision;
@@ -36,7 +36,7 @@ function dailyRule({ now, timeZone, dailyLimit, cashflows, dailyComplete, dailyB
     // Keep sub-threshold fractions through the full day's accumulation.
     const amount = precise && typeof row.amount === 'string' && /^-?\d{1,38}(?:\.\d{1,30})?$/.test(row.amount)
       ? exactDecimal(row.amount) : precise ? null : decimal(row.amount);
-    const slot = posted && Number.isSafeInteger(row.slot) ? row.slot : 0;
+    const slot = posted && Number.isSafeInteger(row.slot) ? row.slot : null;
     const key = JSON.stringify([row.time, subMs, slot]);
     const group = groups.get(key) ?? { time: row.time, subMs, slot, incomplete: false, rows: [] };
     group.rows.push({amount,sequence:row.sequence,stream:row.stream,streamOrder:row.streamOrder});
@@ -59,7 +59,7 @@ function dailyRule({ now, timeZone, dailyLimit, cashflows, dailyComplete, dailyB
       }
       continue;
     }
-    const constrained = group.cashBounds;
+    const constrained = group.cashBounds ?? (group.slot == null ? null : slotPrefixBounds(group.rows));
     if (group.incomplete) {
       if (constrained && running + constrained.best <= -limit) return {label,status:'active',until,time};
       return unknown;

@@ -281,6 +281,34 @@ test('Phoenix keeps a confirmed crossing before a missing position in the same m
   }
 });
 
+test('a later indexed Phoenix gap preserves earlier losses even with unindexed funding in the slot', async () => {
+  const {createGuardService} = await import('../extension/guard-evidence.js');
+  const {records:[a,b]} = twoPhoenixLifecycles(), btc = phoenixLifecycle('btc',true);
+  btc.record.marketSymbol = 'BTC';
+  btc.state.snapshot.subaccounts[0].positions = [{symbol:'BTC',basePositionLots:'1'}];
+  const tied = a.p.closedAt;
+  a.trades[1].slot = a.events[1].slot = a.p.closeKey.slot = 3;
+  b.p.openedAt = b.trades[0].timestamp = b.events[0].timestamp = btc.events.at(-1).timestamp = tied;
+  b.p.openKey.slotIndex = b.trades[0].slotIndex = 3;
+  b.events = [];
+  const fetcher = async url => {
+    const {pathname,searchParams} = new URL(url);
+    if (pathname.includes('/trader/state/')) return Response.json(btc.state);
+    if (pathname.endsWith('/exchange/markets')) return Response.json([{symbol:'BTC',baseLotsDecimals:0}]);
+    if (pathname.endsWith('/positions')) return page(searchParams.has('status') ? [a.p,b.p] : [a.p,b.p,btc.record]);
+    const position = pathname.includes('/p0/') ? a : pathname.includes('/p1/') ? b : btc;
+    return page(pathname.endsWith('/trades') ? position.trades : position.events);
+  };
+  const args = {account,timeZone:'UTC',dailyBasis:'posted-cashflows',dailyLimit:'1'};
+  for (const [funding,status] of [[-2,'active'],[0,'active'],[1,'active'],[3,'unknown']]) {
+    btc.events.at(-1).fundingPayment = btc.trades.at(-1).funding = btc.record.fundingPayment = String(funding);
+    btc.record.netPnl = String(-3+funding);
+    const result = await createGuardService({fetcher,clock:() => now})('phoenix',args);
+    assert.deepEqual([result.rules[0].status,result.rules[0].time,result.daily.net],
+      [status,status === 'active' ? start+2000 : undefined,null]);
+  }
+});
+
 test('Phoenix locates an empty detail history only when the other endpoint verifies the position boundary', async () => {
   const {createGuardService} = await import('../extension/guard-evidence.js');
   const args = {account,timeZone:'UTC',dailyBasis:'posted-cashflows',dailyLimit:'1'};
