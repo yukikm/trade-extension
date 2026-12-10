@@ -95,3 +95,32 @@ export function prefixBounds(streams, checkBudget) {
   }
   return {worst,best:first < last ? first : last,total};
 }
+
+// Phoenix indexes trades within the slot. Funding without an index may be
+// posted anywhere in it. Legs sharing a chain coordinate settle atomically.
+export function slotPrefixBounds(rows) {
+  const indexed = new Map(), funding = [];
+  for (const row of rows) {
+    if (!Number.isSafeInteger(row.sequence)) {
+      if (row.amount == null) return {best:0n};
+      funding.push([row]);
+      continue;
+    }
+    const trade = indexed.get(row.sequence) ?? {sequence:row.sequence,amount:0n};
+    trade.amount = row.amount == null || trade.amount == null ? null : trade.amount + row.amount;
+    indexed.set(row.sequence,trade);
+  }
+  const trades = [...indexed.values()].sort((a,b) => a.sequence - b.sequence);
+  const missing = trades.findIndex(t => t.amount == null);
+  if (missing < 0) return prefixBounds([...funding,trades]);
+
+  // A missing payment can cover all later losses. For the most favorable
+  // balance before it, apply all unordered credits first and defer debits.
+  let balance = 0n, best = 0n;
+  for (const [receipt] of funding) if (receipt.amount > 0n) balance += receipt.amount;
+  for (let i = 0; i < missing; i++) {
+    balance += trades[i].amount;
+    if (balance < best) best = balance;
+  }
+  return {best};
+}

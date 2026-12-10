@@ -67,15 +67,9 @@ export function postingDayEvidence(postings, start, now, { sources: includeSourc
         items.forEach((r,i) => { r.stream = stream; r.streamOrder = i; });
       }
     }
-    // A Phoenix slot precedes the next one even if members of that slot
-    // have no transaction index. Indexed trades still form a chain within it.
+    // A Phoenix slot precedes the next one even when only some of its rows
+    // have a full coordinate. Keep those sequence numbers for slot bounds.
     const slotted = rows.every(r => Number.isSafeInteger(r.slot));
-    if (slotted) {
-      for (const r of rows) if (Number.isSafeInteger(r.accountSequence)) {
-        r.stream = 'account';
-        r.streamOrder = r.accountSequence;
-      }
-    }
     const sequenceKey = slotted || rows.every(r => Number.isSafeInteger(r.accountSequence)) ? 'accountSequence' :
       rows.every(r => r.stream != null && r.stream === rows[0].stream) ? 'streamOrder' : null;
     for (const r of rows) cashflows.push({ time: r.time, ...(r.subMs && { subMs: r.subMs }),
