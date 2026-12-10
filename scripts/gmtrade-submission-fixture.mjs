@@ -8,18 +8,18 @@ const program='Gmso1uvJnLbawvw7yezdfCDcPydwW2s2iqG3w6MDucLo',authority='8a4wJ2bM
 const key=n=>base58(Buffer.alloc(32,n)),sig=n=>base58(Buffer.alloc(64,n));
 const owner=key(3),position=key(4),order=key(1),start=Date.UTC(2026,11,1);
 const plan={id:'native-id',dataMode:'live-order',mode:'live',venue:'gmtrade',symbol:'SOL',account:owner,side:'long',
- capture:{purpose:'open-or-increase'},inputUnit:'SOL',time:start};
+ capture:{purpose:'open-or-increase',orderType:'market'},inputUnit:'SOL',time:start};
 
 function transaction(id,keys,ix=[],inner=[],logs=[]) {
  return {blockTime:start/1000+id,slot:100+id,version:'legacy',transaction:{signatures:[sig(id)],message:{
    accountKeys:keys,instructions:ix,header:{numRequiredSignatures:1}}},meta:{err:null,innerInstructions:inner,logMessages:logs}};
 }
-function captured({filled=0,terminal,mutate=()=>{}}={}) {
+function captured({filled=0,terminal,kind=3,mutate=()=>{}}={}) {
  const created=Buffer.alloc(113);Buffer.from('e001e53ffe3cbe9f','hex').copy(created);
  created.writeBigInt64LE(BigInt(start/1000+1),8);
  for(const [at,k] of [[16,store],[48,order],[81,position]]) Buffer.from(base58Bytes(k,44)).copy(created,at);
  created[80]=1;
- const data=Buffer.alloc(82);Buffer.from('c89d03b603a4a2f0','hex').copy(data);data[40]=3;data[75]=1;
+ const data=Buffer.alloc(82);Buffer.from('c89d03b603a4a2f0','hex').copy(data);data[40]=kind;data[75]=1;
  const size=200n*10n**20n;
  data.writeBigUInt64LE(size%(1n<<64n),59);data.writeBigUInt64LE(size>>64n,67);
  const keys=[owner,program,store,market,key(8),order,position,mint,authority];
@@ -37,7 +37,7 @@ function captured({filled=0,terminal,mutate=()=>{}}={}) {
    const n=txs.length+1,bytes=Buffer.alloc(174);Buffer.from('e445a52e51cb9a1d549b798ef0eb9017','hex').copy(bytes);
    bytes.writeBigInt64LE(BigInt(start/1000+n),24);bytes.writeBigUInt64LE(BigInt(100+n),32);
    for(const [at,k] of [[40,store],[72,order],[105,pool],[137,owner]]) Buffer.from(base58Bytes(k,44)).copy(bytes,at);
-   bytes[104]=3;bytes[169]=terminal;
+   bytes[104]=kind;bytes[169]=terminal;
    txs.push(transaction(n,[program,authority],[],[{index:0,instructions:[{programIdIndex:0,accounts:[1],data:base58(bytes)}]}]));
  }
  mutate(txs);

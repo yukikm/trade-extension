@@ -42,3 +42,30 @@ test('multiple verified original TradeEvents form one scoped plan association fo
   assert.equal(compareExecution(p,saved,events).value.actual,'200');
  }
 });
+
+test('receipt matches only the order type actually observed at the GMTrade confirmation', async()=>{
+  const limitPlan={...plan,capture:{...plan.capture,orderType:'limit'}};
+  assert.equal((await gmSubmission(limitPlan,sig(1),captured({kind:6}).rpc)).status,'accepted');
+  await assert.rejects(gmSubmission(limitPlan,sig(1),captured().rpc));
+  await assert.rejects(gmSubmission(plan,sig(1),captured({kind:6}).rpc));
+  await assert.rejects(gmSubmission({...plan,capture:{purpose:'open-or-increase'}},sig(1),captured().rpc));
+});
+
+test('a mismatched fee, oracle or SOL conversion with the same order stays unverified', async()=>{
+  const fixture=captured({filled:1,terminal:2});
+  const receipt=await gmSubmission(plan,sig(1),fixture.rpc);
+  for (const change of [
+    e=>{ e.fees.order.valueUsd='900'; },
+    e=>{ e.fees.funding.atoms='777'; },
+    e=>{ e.feeOracle.min='2'; },
+    e=>{ e.executionUsd='999'; },
+  ]) {
+    const e=structuredClone(fixture.events[0]);
+    Object.assign(e,{id:'indexer0',nativeEntryId:'indexer0',type:'gmtrade',signature:undefined,instruction:undefined,
+      recordId:String(e.slot).padStart(12,'0')+'-Abcde-000001-000000-000001'});
+    change(e);
+    const p={position,native:true,venue:'gmtrade',market:pool,symbol:'SOL',account:owner,side:'long',historySource:'indexer',events:[e]};
+    applyVerifiedPlans({open:[p],closed:[]},[{...plan,gmSubmission:receipt}],{});
+    assert.equal(e.verifiedReference,undefined);
+  }
+});

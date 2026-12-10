@@ -177,7 +177,8 @@
         Number.isSafeInteger(rule.until) && rule.until > now);
       const uncertain = evidence.rules.some((rule) => rule?.status !== 'inactive');
       return { decision:activeRules.length ? 'pause' : uncertain ? 'unknown' : 'pass',
-        purpose:'open-or-increase', activeRules, side:data.side };
+        purpose:'open-or-increase', activeRules, side:data.side,
+        ...(venue === 'gmtrade' && {orderType:globalThis.PerpAtlasGMTrade?.order(data.input)?.mode?.toLowerCase()}) };
     }
     return { ...globalThis.PerpAtlasOrderDecision.evaluateOrder({
       routeVerified: true, positionFresh: true, operation: 'order', mode: 'net',

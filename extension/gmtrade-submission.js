@@ -2,6 +2,7 @@
 // OrderCreated and OrderRemoved. Only finalized, read-only mainnet receipts.
 import { base58, base58Bytes } from './solana-base58.js';
 import { decodeGmtradeTransaction } from './gmtrade.js';
+import { gmtradeReceiptEconomics } from './gmtrade-settlement.js';
 import { decimal, textAmount } from './decimal.js';
 import { tr } from './i18n.js';
 
@@ -58,7 +59,8 @@ function submission(plan,sig,tx) {
   check(instructions.length===1 && message.instructions.filter(ix=>keys[ix.programIdIndex]===program).length===1);
   const {index,bytes,accounts}=instructions[0], view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
   // Borsh offsets after tag/nonce; no decrease swap type, no collateral swap.
-  check(bytes.length>=82 && [3,6].includes(bytes[40]) && bytes[41]===0 && bytes[50]===0 &&
+  const expectedKind = {market:3, limit:6}[plan.capture.orderType];
+  check(bytes.length>=82 && expectedKind===bytes[40] && bytes[41]===0 && bytes[50]===0 &&
     bytes[75]===Number(plan.side==='long') && accounts?.[0]===plan.account && accounts[1]===plan.account &&
     accounts[2]===store && accounts[3]===pools[plan.symbol][1] && accounts[5]!==program && accounts[6]!==program &&
     accounts[7]===usdc && accounts[8]===usdc);
@@ -124,7 +126,7 @@ export async function gmSubmission(plan,input,rpc=publicRpc) {
           e.side===receipt.side && ['新規','増玉'].includes(e.action) && !ids.has(e.tradeId));
         const amount=decimal(e.afterUsd)-decimal(e.beforeUsd);check(amount>0n);
         ids.add(e.tradeId);
-        fills.push({tradeId:e.tradeId,previousId:e.previousId,amount:textAmount(amount),before:e.beforeUsd,after:e.afterUsd,atoms:e.deltaAtoms,beforeAtoms:e.beforeAtoms,afterAtoms:e.afterAtoms,price:e.executionPerAtom,time:e.time,slot,signature:row.signature,instruction:e.instruction});
+        fills.push({economics:gmtradeReceiptEconomics(e),tradeId:e.tradeId,previousId:e.previousId,amount:textAmount(amount),before:e.beforeUsd,after:e.afterUsd,atoms:e.deltaAtoms,beforeAtoms:e.beforeAtoms,afterAtoms:e.afterAtoms,price:e.executionPerAtom,time:e.time,slot,signature:row.signature,instruction:e.instruction});
       }
       for(const group of tx.meta.innerInstructions) for(const [at,ix] of group.instructions.entries()) {
         if(keys[ix.programIdIndex]!==program || ix.accounts?.length!==1 || keys[ix.accounts[0]]!==authority) continue;
