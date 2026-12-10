@@ -1,4 +1,6 @@
-// Public entry point for the invite-only beta. No v1, proxy or admin routes.
+import { serveCandleNews } from './candle-news.js';
+export { CandleNews } from './candle-news.js';
+// Invite-only comparison and candle-news endpoints. Each capability has its own credentials.
 import { DurableObject } from 'cloudflare:workers';
 import { createHash, randomBytes } from 'node:crypto';
 import { betaExtensionOrigin } from '../../scripts/beta-identity.js';
@@ -57,11 +59,13 @@ export default {
     const { pathname, search } = new URL(request.url);
     const origin = request.headers.get('origin');
     try {
-      if (!routes.has(pathname)) throw new ApiError(404, 'not_found');
-      if (search) throw invalid();
+      const news = pathname.startsWith('/news/');
+      if (!news && !routes.has(pathname)) throw new ApiError(404, 'not_found');
+      if (!news && search) throw invalid();
       // Extension service workers can omit Origin on authenticated GETs.
       if (origin !== betaExtensionOrigin && !(origin === null && request.method === 'GET' &&
           request.headers.get('sec-fetch-site') !== 'cross-site')) throw new ApiError(403, 'forbidden');
+      if (news) return await serveCandleNews(request, env, origin, respond);
       if (request.method === 'OPTIONS') return respond(origin, 204);
       if (request.method !== routes.get(pathname)) throw new ApiError(405, 'method_not_allowed');
       if (pathname !== '/v2/pair' && !/^Bearer [A-Za-z0-9_-]{43}$/.test(request.headers.get('authorization')))
