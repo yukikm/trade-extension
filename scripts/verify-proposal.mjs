@@ -10,6 +10,21 @@ import { replay, candleContext } from '../extension/analysis.js';
 
 const endTime = Date.UTC(2026, 11, 7);
 const selected = Date.UTC(2026, 11, 6, 0, 25);
+
+async function fetchArchive() {
+  const bodies = new Map();
+  const market = await loadMarket('bulk', { endTime, fetcher: async (url, options) => {
+    const response = await fetch(url, options);
+    if (response.ok) bodies.set(url, await response.clone().text());
+    return response;
+  } });
+  // The dashboard reads the normalized candles. Keep the provider text for
+  // independent calculations, including original numeric and string prices.
+  return JSON.stringify({ ...market, sourceResponses: {
+    spot: bodies.get(market.spotUrl), perp: bodies.get(market.perpUrl),
+  } });
+}
+
 async function main() {
   const [flag, path, ...rest] = process.argv.slice(2);
   if (flag && (!['--save', '--input'].includes(flag) || !path || rest.length)) {
@@ -17,7 +32,8 @@ async function main() {
   }
   if (flag === '--input' && (await stat(path)).size > maxArchiveBytes)
     throw Error('保存資料は2 MiBまで読み込めます。');
-  const archive = flag === '--input' ? await readFile(path, 'utf8') : JSON.stringify(await loadMarket('bulk', { endTime }));
+  const archive = flag === '--input' ? await readFile(path, 'utf8') : await fetchArchive();
+  if (Buffer.byteLength(archive) > maxArchiveBytes) throw Error('保存資料は2 MiBまで読み込めます。');
   const market = parseArchive(archive);
   if (flag === '--save') await writeFile(path, archive, { flag: 'wx' });
   const options = { spot: market.spot, perp: market.perp, asOf: endTime };
@@ -33,7 +49,7 @@ async function main() {
     carryBpsPerHour: 0,
   });
   const audit = spawnSync('python3', [fileURLToPath(new URL('./audit-proposal.py', import.meta.url))], {
-    input: JSON.stringify({ spot: market.spot, perp: market.perp }), encoding: 'utf8',
+    input: archive, encoding: 'utf8',
   });
   if (audit.error || audit.status !== 0) throw Error('独立検算を実行できません。' + (audit.error?.message ?? audit.stderr));
   const reference = JSON.parse(audit.stdout);
