@@ -110,3 +110,13 @@ export async function loadOrderLot({ venue, symbol, marketId, fetcher = fetch, n
   cache.set(key, entry);
   return entry.promise;
 }
+
+// Guards need the start of the actual shared read, including cache hits.
+export async function guardOrderLot(options) {
+  const {venue, marketId, fetcher = fetch} = options;
+  if (!['bulk', 'phoenix'].includes(venue)) return null;
+  const lot = await loadOrderLot(options);
+  const entry = caches.get(fetcher)?.get(venue + '/' + marketId);
+  if (!lot || !entry || await entry.promise !== lot) return null;
+  return { ...lot, observedAt: entry.at, validUntil: entry.at + lifetime };
+}

@@ -12,6 +12,7 @@ import { clickCandleActivity } from './click-history.js';
 import { clickAnalysis, marketSymbol } from './click-service.js';
 
 import { listPresets, savePreset } from './presets.js';
+import { guardOrderLot } from './order-lots.js';
 import { createSnapshotService, consistentGuardPosition } from './account-snapshot.js';
 import { createGuardService } from './guard-evidence.js';
 import { installBulkGuardIdentity } from './bulk-guard.js';
@@ -240,6 +241,13 @@ async function handle(message, sender, snapshotRequest) {
     if (!initial.matches) return {ok:false, settingsChanged:true, record:initial.record};
     if (context.venue === 'gmtrade' && !(await chrome.permissions.contains(gmtradeIndexer)))
       throw Error(tr('GMTradeの履歴照会を許可してください。', 'Allow access to GMTrade history first.'));
+    // An unavailable sizing rule must not delay safeguards for same-side entries.
+    let observedLot = null;
+    if (['bulk','phoenix'].includes(context.venue)) {
+      const marketId = context.venue === 'bulk' ? context.symbol + '-USD' : context.symbol;
+      void guardOrderLot({ venue: context.venue, symbol: context.symbol, marketId })
+        .then(lot => { observedLot = lot; }, () => {});
+    }
     const evidence = await guard(context.venue, {...message, symbol:context.symbol});
     // The poller may have changed settings or switched to tracking while the
     // snapshot was in flight. Invalidate every matching tab before checking revisions.
@@ -250,6 +258,7 @@ async function handle(message, sender, snapshotRequest) {
     if (accountSnapshot && evidence.mode === 'net' &&
         !consistentGuardPosition(accountSnapshot, evidence.position)) evidence.position = null;
     evidence.ruleRevision = latest.record?.revision ?? null;
+    if (observedLot && observedLot.validUntil > Date.now()) evidence.orderLot = observedLot;
     if (sender.documentId && ['jupiter', 'bulk', 'phoenix', 'gmtrade'].includes(context.venue) && evidence.validUntil > Date.now()) {
       const channel = crypto.randomUUID();
       try {
@@ -259,7 +268,8 @@ async function handle(message, sender, snapshotRequest) {
         if (bulk) args.push(evidence.position);
         if (extended) args.push(context.venue, evidence.pdaIndex, evidence.subaccount);
         args.push(context.symbol);
-        const [{ result } = {}] = await chrome.scripting.executeScript({
+        if (bulk) args.push(null, evidence.orderLot?.validUntil ?? null);
+        const [{ result }] = {}] = await chrome.scripting.executeScript({
           target: { tabId: sender.tab.id, documentIds: [sender.documentId] },
           world: 'MAIN',
           func: extended ? installVenueGuardIdentity : bulk ? installBulkGuardIdentity : installJupiterGuardIdentity,

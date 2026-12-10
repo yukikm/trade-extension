@@ -20,6 +20,20 @@
     return bytes + /^1*/.exec(key)[0].length === 32;
   }
 
+  function acceptedLotQuantity(raw, lot, symbol, now) {
+    if (!lot || lot.unit !== symbol || !['exact','floor'].includes(lot.rounding) ||
+        !validTime(lot.observedAt) || !validTime(lot.validUntil) || now < lot.observedAt || now >= lot.validUntil) return null;
+    const quantity = decimal(raw), step = decimal(lot.step);
+    if (quantity === null || step === null || quantity <= 0n || step <= 0n) return null;
+    const remainder = quantity % step;
+    if (lot.rounding === 'exact' && remainder !== 0n) return null;
+    const rounded = quantity - remainder;
+    if (rounded <= 0n) return null;
+    const digits = rounded.toString().padStart(19, '0');
+    const fraction = digits.slice(-18).replace(/0+$/, '');
+    return digits.slice(0, -18) + (fraction ? '.' + fraction : '');
+  }
+
   function purposeOf(order) {
     if (order.routeVerified !== true) return 'unknown';
     if (order.operation === 'cancel' || order.operation === 'reduceOnly') return order.operation;
@@ -68,5 +82,5 @@
       return result('unknown', tr('休止条件の根拠が不足しているため通過します。', 'Allowed. Insufficient data to verify a pause condition.'));
     return result('pass', tr('有効な休止条件に達していないため通過します。', 'Allowed. No enabled pause condition was met.'));
   }
-  globalThis.PerpAtlasOrderDecision = Object.freeze({ decimal, validTime, validPublicKey, classifyPosition, evaluateOrder });
+  globalThis.PerpAtlasOrderDecision = Object.freeze({ decimal, validTime, validPublicKey, acceptedLotQuantity, classifyPosition, evaluateOrder });
 })();

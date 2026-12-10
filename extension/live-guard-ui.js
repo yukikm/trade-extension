@@ -145,10 +145,14 @@
     if (!['long','short'].includes(data.side)) return null;
     const scope = ticket(venue, data.input);
     if (!scope || !entryRoute(venue, data, button, scope) || !accountMatches(config, venue, evidence, data, preview)) return null;
-    if (venue === 'phoenix') {
-      // The venue can round an opposite-side request down to a reduction.
+    let quantity = data.rawValue;
+    if (venue === 'bulk' || venue === 'phoenix') {
       const net = globalThis.PerpAtlasOrderDecision.decimal(evidence.position);
-      if (net === null || (net !== 0n && (net > 0n) !== (data.side === 'long'))) return null;
+      if (net === null) return null;
+      if (net !== 0n && (net > 0n) !== (data.side === 'long')) {
+        quantity = globalThis.PerpAtlasOrderDecision.acceptedLotQuantity(quantity, evidence.orderLot, data.unit, now);
+        if (quantity == null) return null;
+      }
     }
     const hedge = venue === 'jupiter' || venue === 'gmtrade';
     if (evidence.mode !== (hedge ? 'hedge' : 'net')) return null;
@@ -163,7 +167,7 @@
     }
     return { ...globalThis.PerpAtlasOrderDecision.evaluateOrder({
       routeVerified: true, positionFresh: true, operation: 'order', mode: 'net',
-      quantity: data.rawValue, position: evidence.position, side: data.side === 'long' ? 'buy' : 'sell',
+      quantity, position: evidence.position, side: data.side === 'long' ? 'buy' : 'sell',
       now, rules: evidence.rules,
     }), side:data.side, orderType: data.orderType, receiptChannel: venue === 'bulk' ? evidence.identityChannel : null };
   }
