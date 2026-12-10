@@ -636,6 +636,11 @@ export function renderReview(
     }
     draw();
   }
+  function unchangedAfterErasure(before, after, records) {
+    return after?.revision?.startsWith('erased/') && records.every(({venue, account}) =>
+      journalBaseline(before, venue, account) === journalBaseline(after, venue, account));
+  }
+
   async function accept(input, version = importVersion, { keepExisting, allowSettlements = false, bulk, source, fileFences } = {}) {
     const imported = parseHistory(input, { allowSettlements });
     for (const event of imported.events) event.importSource = source ? 'exchange' : 'file';
@@ -643,13 +648,16 @@ export function renderReview(
     const removed = new Set(withdrawals.map(sourceEventKey));
     if (!imported.events.length && !removed.size && !bulk?.plans?.length && !bulk?.partial) throw new Error(tr('取込ファイルに明細がありません。', 'The file contains no events.'));
     const touched = new Set(imported.events.map(market));
-    const expectedRevision = source ? source.revision : file?.revision ?? null;
-    const sameSource = target => target?.revision === expectedRevision || (source?.owner &&
+    const before = file;
+    const fileRecords = [...imported.events, ...withdrawals];
+    const expectedRevision = source ? source.revision : before?.revision ?? null;
+    const sameSource = target => target?.revision === expectedRevision ||
+      (fileFences && unchangedAfterErasure(before, target, fileRecords)) || (source?.owner &&
       target?.revision?.startsWith('erased/') && journalBaseline(target,venue,source.owner) === source.baseline);
     const valid = () => current() && version === importVersion && (!source || (source.current() && sameSource(file)));
     let appliedWithdrawals = 0;
     const next = await editStore(async (old) => {
-      if (fileFences) await checkFileImport(fileFences,[...imported.events,...withdrawals]);
+      if (fileFences) await checkFileImport(fileFences, fileRecords);
       if (!valid() || !sameSource(old))
         throw new Error(tr('表示または保存対象が切り替わりました。', 'The view or save destination changed.'));
       if (bulk?.partial) return { ...old, bulkOrders: updateBulkOrders(old.bulkOrders, bulk.account, null, null) };
@@ -694,9 +702,7 @@ export function renderReview(
 
   async function acceptNative({ positions: incoming, excluded }, isCurrent, version, scan, fileFences) {
     const initial = file;
-    const accounts = new Set(incoming.map(p => p.account));
-    const sameTargets = target => target?.revision === initial?.revision || (target?.revision?.startsWith('erased/') &&
-      [...accounts].every(account => journalBaseline(target, venue, account) === journalBaseline(initial, venue, account)));
+    const sameTargets = target => target?.revision === initial?.revision || unchangedAfterErasure(initial, target, incoming);
     const valid = () => current() && version === importVersion && isCurrent() && sameTargets(file);
     if (!incoming.length || !valid()) throw Error(tr('取込対象が変わりました。再取得してください。', 'Import selection changed. Reload the history.'));
     const next = await editStore(async old => {

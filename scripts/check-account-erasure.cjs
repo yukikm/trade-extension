@@ -181,19 +181,24 @@ async function main() {
     });
     await form.getByRole('button',{name:'Load history',exact:true}).click();
     await other.waitForFunction(()=>window.bReading);
-    const uploader = await context.newPage();
-    await uploader.goto(origin+'/dashboard.html?venue=bulk&symbol=SOL#journal');
-    await uploader.evaluate(() => {
-      const read = File.prototype.text;
-      File.prototype.text = async function() {
-        await new Promise(resolve=>{window.releaseFile=resolve;});
-        return read.call(this);
-      };
-    });
-    await uploader.locator('#review-body input[type=file]').setInputFiles({
-      name:'delayed.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({version:1,startsFlat:true,events:[fill(a,'stale-upload')]})),
-    });
-    await uploader.waitForFunction(()=>!!window.releaseFile);
+    async function delayedUpload(account, id) {
+      const tab = await context.newPage();
+      await tab.goto(origin+'/dashboard.html?venue=bulk&symbol=SOL#journal');
+      await tab.evaluate(() => {
+        const read = File.prototype.text;
+        File.prototype.text = async function() {
+          await new Promise(resolve=>{window.releaseFile=resolve;});
+          return read.call(this);
+        };
+      });
+      await tab.locator('#review-body input[type=file]').setInputFiles({
+        name:'delayed.json',mimeType:'application/json',
+        buffer:Buffer.from(JSON.stringify({version:1,startsFlat:true,events:[fill(account,id)]})),
+      });
+      await tab.waitForFunction(()=>!!window.releaseFile);
+      return tab;
+    }
+    const [uploader, uploaderB] = await Promise.all([delayedUpload(a,'stale-upload'), delayedUpload(b,'current-B')]);
     const ui = page.locator('#account-erasure');
     const markets = await page.evaluate(async scope=>(await (await import('./account-erasure.js')).previewErasure(scope)).markets,scope);
     assert.deepEqual(markets.sort(),['bulk/BTC','bulk/SOL'],'withdrawn BTC-only history must invalidate old trade insights');
@@ -260,6 +265,10 @@ async function main() {
     assert.deepEqual([survivors.oldStored,survivors.stalePlan,survivors.aSettings,survivors.bSettings],[false,false,0,2]);
     assert.deepEqual(survivors.tokens,['perp-atlas/interventions/bulk/' + b]);
     assert.deepEqual((await readJournal(peer)).events.map(e=>e.account),[b]);
+    await uploaderB.evaluate(()=>window.releaseFile());
+    await uploaderB.getByText('Saved 1 event.',{exact:true}).waitFor();
+    assert.deepEqual((await readJournal(peer)).events.map(e=>e.id),['current-B']);
+    await Promise.all([uploader.close(), uploaderB.close()]);
     const v = await pauseUntil(() => [...versions.values()].find(v => v.scriptURL.endsWith('/restart-worker.js') && v.runningStatus === 'running'));
     await devtools.send('ServiceWorker.stopWorker',{versionId:v.versionId});
     await pauseUntil(() => versions.get(v.versionId)?.runningStatus === 'stopped');

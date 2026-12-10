@@ -52,7 +52,7 @@ const ticket = `<main style="margin:80px 0 0 50vw">
         sendMessage: async ({type,draft,id,action}) => {
           window.messages.push(type);
           if (type === 'live-guard-settings') return {ok:true,record:null,accountGeneration};
-          if (type === 'live-guard') return {ok:true,account:address,symbol:'SOL',observedAt:Date.now(),validUntil:Date.now()+8000,
+          if (type === 'live-guard') return {ok:true,account:address,symbol:'SOL',ruleRevision:null,observedAt:Date.now(),validUntil:Date.now()+8000,
             rules:[{label:'pause',status:'inactive'}],position:'2',mode:'net'};
           if (type === 'live-guard-invalidate' || type === 'live-account-changed') {observation = null; return {ok:true};}
           if (type === 'live-entry-save') {
@@ -116,7 +116,10 @@ const ticket = `<main style="margin:80px 0 0 50vw">
     await page.waitForFunction(()=>messages.includes('live-guard'));
     await pauseUntil(async()=> (await view()).values.includes('20 USDC'),8000,'valid estimate at native order');
     await page.locator('#entry').click();
-    await page.waitForFunction(()=>window.nativePlans?.length === 1);
+    await page.waitForFunction(()=>window.nativePlans?.length === 1).catch(async error => {
+      throw Error(error.message + ' ' + JSON.stringify(await page.evaluate(()=>messages)) + ' ' +
+        await panel.read(root=>root.querySelector('details:has(.fields)')?.innerText));
+    });
     assert.equal(await page.evaluate(()=>nativePlans[0].estimated),true);
     const actions = await page.evaluate(()=>messages.slice(messages.indexOf('live-entry-save')));
     assert.ok(actions.indexOf('live-guard-invalidate') > 0);
