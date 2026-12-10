@@ -192,13 +192,22 @@ function sample(bundle,from,to,asOf) {
         if (fills.length ? !confirmedSettlement(receipt,fills,limit) : receipt?.fills.length)
           return {error:'settlement'};
       }
-      return result;
+      if (result.error) return result;
+      // feeCashUsd is complete by knownAt. A later confirmation is an upper
+      // bound on posting time, so it cannot prove a same-day receipt earlier.
+      const rates = new Map();
+      for (const fill of fills) if (fill.phase === 'exit' && orders.quote !== 'USD')
+        rates.set(fill.at + '/' + fill.quoteUsd,[fill.at,textAmount(fill.quoteUsd)]);
+      return {...result,cashBy:Math.max(result.settledAt,order.knownAt),cash:{
+        currency:orders.quote,gross:result.detail.grossNative,grossUsd:result.detail.grossUsd,feeUsd:result.detail.feeCashUsd,
+        state:result.detail.state,fx:orders.quote === 'USD' ? 'reported-usd' : 'settlement',rates:[...rates.values()]}};
     });
     const reasons=results.map(x=>x.error==='order_pending'?'boundary':x.error??null);
     if (reasons.some(Boolean)) {
       for (const reason of new Set(reasons.filter(Boolean))) exclusions[reason]=(exclusions[reason]??0)+1;
       rows.push({time,entryTime,exitTime,reasons,net:results.map(x=>x.error?null:textAmount(x.net))});
-    } else rows.push({time,entryTime,exitTime,net:results.map(x=>textAmount(x.net))});
+    } else rows.push({time,entryTime,exitTime,net:results.map(x=>textAmount(x.net)),
+      cashBy:results.map(x=>x.cashBy),cash:results.map(x=>x.cash)});
   }
   const matched=rows.filter(x=>!x.reasons);
   return {from,to,unknown,signals,universe:unknown+signals,count:matched.length,exclusions,rows,

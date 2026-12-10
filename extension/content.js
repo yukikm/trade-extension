@@ -247,8 +247,8 @@
       el('p', { id: 'daily-note', class: 'note', role: 'status' }, tr('拡張の別ウィンドウで入力します（USD・任意）。', 'Enter an optional USD amount in a separate extension window.')),
       button('clear-daily', tr('申告額を消去', 'Clear entered P&L'), { hidden: '' }),
       p('daily-help', 'note', tr(
-        '自己申告額に過去の下位10%の平均を加えます。他の建玉は固定し、休止判定には使いません。',
-        'Adds the historical bottom 10% average to your reported P&L. Other positions stay fixed. This does not affect safeguards.'
+        '他の建玉を固定し、当日中の決済・費用を照合できた独立評価の下位10%平均を加えます。自己申告額は休止判定の対象外です。',
+        'Adds the worst 10% mean of matched same-day independent settlements and costs. Other positions stay fixed. Reported P&L is excluded from safeguards.'
       ))
     );
     form.append(remembered, rules, daily);
@@ -530,7 +530,7 @@
     const guardContainer = document.createElement('div');
     byId('trade').append(guardContainer);
     const bulkDaily = document.createElement('p');
-    bulkDaily.id = 'bulk-daily-status';
+    bulkDaily.id = context.venue + '-daily-status';
     bulkDaily.className = 'status';
     bulkDaily.setAttribute('role', 'status');
     bulkDaily.hidden = true;
@@ -542,32 +542,33 @@
       dailySignature = signature;
       clearTimeout(dailyTimer);
       const previous = automatic;
-      const accountChanged = dailyAccount !== reading?.account;
-      dailyAccount = reading?.account;
+      const scopeKey = reading && JSON.stringify([reading.account, reading.pdaIndex ?? 0, reading.subaccount ?? 0, reading.timeZone]);
+      const accountChanged = dailyAccount !== scopeKey;
+      dailyAccount = scopeKey;
       automatic = reading?.status === 'verified' ? reading : null;
       bulkDaily.hidden = !reading;
       bulkDaily.replaceChildren();
       if (reading) {
         const { account, timeZone } = reading;
-        const scope = account.slice(0, 5) + '…' + account.slice(-5) + ' · ' + timeZone;
+        const scope = account.slice(0, 5) + '…' + account.slice(-5) + (context.venue === 'phoenix' ? ' · PDA ' + reading.pdaIndex + ' / ' + reading.subaccount : '') + ' · ' + timeZone;
         if (automatic) {
           const format = new Intl.DateTimeFormat(locale, { timeZone, month:'numeric', day:'numeric',
             hour:'2-digit', minute:'2-digit', second:'2-digit' });
-          bulkDaily.append(tr('BULK 当日確定損益 ', 'BULK realized P&L today '), privateAmount(Number(reading.net)),
+          bulkDaily.append(names[context.venue] + tr(' 当日確定損益 ', ' realized P&L today '), privateAmount(Number(reading.net)),
             ' · ' + scope + tr(' · 取得 ', ' · As of ') + format.format(reading.asOf) +
-            tr(' · リセット ', ' · Reset ') + format.format(reading.end));
-          dailyTimer = setTimeout(() => displayBulkDaily({ status:'unknown', account, timeZone,
+            tr(' · リセット ', ' · Reset ') + format.format(reading.end) + (reading.source ? ' · ' + reading.source : ''));
+          dailyTimer = setTimeout(() => displayBulkDaily({ status:'unknown', account, timeZone, pdaIndex:reading.pdaIndex, subaccount:reading.subaccount,
             reason:tr('当日損益を再確認しています。', 'Rechecking today’s P&L.') }),
             Math.max(1, reading.validUntil - Date.now()));
         } else {
-          fixed(bulkDaily, tr('BULK 当日確定損益 · 保留 ', 'BULK daily P&L unavailable · ') + scope + ' · ' + reading.reason);
+          fixed(bulkDaily, names[context.venue] + tr(' 当日確定損益 · 保留 ', ' daily P&L unavailable · ') + scope + ' · ' + reading.reason);
         }
       }
       if (!previous && !automatic && !(accountChanged && (declaration || editor))) return;
       // Never silently fall back to a declaration from before an account
       // lookup, or allow a late editor response to replace a verified amount.
       resetDaily(automatic
-        ? tr('BULKの当日確定損益を自動反映中です。', 'Using verified daily P&L from BULK.')
+        ? tr(names[context.venue] + 'の当日確定損益を自動反映中です。', 'Using verified daily P&L from ' + names[context.venue] + '.')
         : accountChanged && (declaration || editor)
           ? tr('照会する口座が変わりました。確定損益を入力し直してください。', 'The account changed. Re-enter your realized P&L.')
           : tr('確定損益は別ウィンドウで入力できます。', 'Enter your realized P&L in a separate window.'));
@@ -639,12 +640,12 @@
         return result?.ok ? result : false;
       },
     });
-    if (guard?.show && context.venue === 'bulk') {
+    if (guard?.show) {
       guardContainer.prepend(bulkDaily);
       const setup = document.createElement('button');
-      setup.id = 'bulk-daily-settings';
+      setup.id = context.venue + '-daily-settings';
       setup.type = 'button';
-      setup.textContent = tr('BULK 自動取得・日次損失上限の設定', 'Set up BULK tracking and daily limit');
+      setup.textContent = names[context.venue] + tr(' 自動取得・日次損失上限の設定', ' tracking and daily limit settings');
       setup.onclick = event => { if (event.isTrusted && active()) guard.show(); };
       byId('daily').querySelector('summary').after(setup);
     }
@@ -779,7 +780,8 @@
         draft.dailyNetExact = automatic.net;
         draft.dailyEnteredAt = automatic.asOf;
         draft.dailyTimeZone = automatic.timeZone;
-        draft.dailySource = 'bulk';
+        draft.dailySource = context.venue;
+        draft.dailyEvidence = automatic;
         draft.dailyAccount = automatic.account;
         draft.dailyGeneration = automatic.accountGeneration ?? null;
         draft.dailyValidUntil = automatic.validUntil;
@@ -836,13 +838,15 @@
           const { current, comparison, dailyProjection: daily } = estimate;
           if (daily) {
             dailyRow.hidden = dailyStatus.hidden = false;
-            const origin = draft.dailySource === 'bulk' ? tr('BULK 自動取得 ', 'BULK automatic P&L ') : tr('自己申告 ', 'Reported P&L ');
+            const origin = draft.dailySource ? names[context.venue] + tr(' 自動取得 ', ' automatic P&L ') : tr('自己申告 ', 'Reported P&L ');
             dailyStatus.replaceChildren(origin, privateAmount(daily.baseline),
-              tr('（' + daily.timeZone + '）', ' (' + daily.timeZone + ')') +
-              (daily.reason ? ' · ' + daily.reason : tr(' ＋ 下位10%の平均', ' + bottom 10% average')));
+              tr('（' + daily.timeZone + '）', ' (' + daily.timeZone + ')') + (daily.valuationNote ? ' · ' + daily.valuationNote : '') + (daily.projectionNote ? ' · ' + daily.projectionNote : '') +
+              (daily.reason ? ' · ' + daily.reason : (daily.changes ? tr(' ＋ 独立評価の当日受払の下位10%平均', ' + worst 10% mean of same-day independent net receipts') : tr(' ＋ 新規入口の下位10%の平均（他の建玉は固定）', ' + worst 10% average for a fresh entry (other positions fixed)'))));
             for (const [id, value] of [['d1', daily.current], ['d2', daily.comparison]]) {
               const cell = byId(id);
               cell.replaceChildren(privateAmount(value));
+              const reason = id === 'd1' ? daily.currentReason : daily.comparisonReason;
+              if (reason) cell.append(el('small', {}, reason));
               cell.className = value > 0 ? 'up' : value < 0 ? 'down' : '';
             }
           }
