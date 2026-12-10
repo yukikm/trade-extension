@@ -221,3 +221,54 @@ test('separate same-second Jupiter reductions reconcile USD for cash without ord
   const missing = await dailyLookup([entry,first,{...second,size:'49'}],snapshot,now);
   assert.deepEqual([missing.daily.net,missing.rules[0].status],[null,'unknown']);
 });
+
+test('cash-only Jupiter reconciliation permits same-second funding of a decrease and retains every feasible order', async () => {
+  const row = (id,when,action,size,pnl,fee='0',extra={}) => trade(when,action,size,pnl,{txHash:id,fee,borrowFee:'0',...extra});
+  const entry = row('open',3,'Increase','100',null);
+  const add = row('add',5,'Increase','100',null);
+  const reduce = row('reduce',5,'Decrease','150','-6');
+  const close = row('close',7,'Decrease','50','0');
+
+  for (const [rows,status,net,time] of [
+    [[entry,add,reduce,close],'active','-6',5],
+    [[entry,reduce,add,close],'active','-6',5],
+    [[entry,{...add,fee:'4'},{...reduce,pnl:'10'},close],'active','6',5],
+    [[entry,{...add,fee:'4'},{...reduce,pnl:'10',size:'50'},{...close,size:'150'}],'unknown','6'],
+    [[entry,add,{...reduce,size:'250'},close],'unknown',null],
+    [[entry,{...reduce,size:'100'},row('reopen',6,'Increase','50',null),close],'unknown',null],
+  ]) {
+    const result = await dailyLookup(rows,snapshot,now);
+    assert.deepEqual([result.rules[0].status,result.daily.net],[status,net]);
+    if (time) assert.equal(result.rules[0].time,(epoch+time)*1000);
+  }
+  assert.equal((await load([entry,reduce,add,close])).positions.length,0);
+  for (const delta of ['10','-10']) {
+    const collateral = row('cash',7,'Decrease','0',null,'5',{collateralUsdDelta:delta});
+    const gain = row('gain',7,'Decrease','100','10');
+    for (const rows of [[entry,gain,collateral],[entry,collateral,gain]]) {
+      const result = await dailyLookup(rows,snapshot,now);
+      assert.deepEqual([result.daily.net,result.rules[0].status,result.rules[0].time],['5','active',(epoch+7)*1000]);
+    }
+  }
+});
+
+test('independent Jupiter PDAs can interleave but receipts sharing a transaction are atomic', async () => {
+  const make = (id,sec,action,size,pnl,fee='0')=>trade(sec,action,size,pnl,{txHash:id,fee,borrowFee:'0'});
+  const a = [make('a-open',3,'Increase','100',null),make('add',5,'Increase','100',null,'4'),
+    make('reduce',5,'Decrease','150','10'),make('a-end',7,'Decrease','50','0')];
+  const b = [make('b-open',3,'Increase','10',null),make('b-gain',5,'Decrease','10','10')]
+    .map(r=>({...r,positionPubkey:'second',side:'short'}));
+  async function lookup(peer) {
+    const positions = [snapshot,{...snapshot,positionPubkey:'second',side:'short',updatedTime:epoch+5}];
+    const fetcher = async raw => {
+      const dataList = new URL(raw).pathname.endsWith('/positions') ? positions : [...a,...peer];
+      return Response.json({count:dataList.length,dataList});
+    };
+    return createGuardService({fetcher,clock:()=>now})('jupiter',{
+      account,timeZone:'UTC',dailyLimit:'4',dailyBasis:'posted-cashflows'});
+  }
+  const independent = await lookup(b);
+  assert.deepEqual([independent.daily.net,independent.rules[0].status],['16','unknown']);
+  const shared = await lookup([b[0],{...b[1],txHash:'add'}]);
+  assert.deepEqual([shared.daily.net,shared.rules[0].status],['16','inactive']);
+});

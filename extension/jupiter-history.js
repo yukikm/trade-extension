@@ -1,4 +1,5 @@
 import { decimal, textAmount } from './decimal.js';
+import { jupiterCashBounds } from './jupiter-cash-order.js';
 
 // Check the full response before splitting a reused PDA into lifecycles. A
 // transaction can affect several PDAs, but cannot be booked twice on one.
@@ -16,14 +17,15 @@ function unverifiedPostings(rows) {
   return invalid;
 }
 
-// A cash receipt needs a reconciled USD interval, but not an inferred order
-// of separate trades in one second. Check the extremes of each timestamp:
-// every permutation must fit the incoming balance and native lifecycle.
-function cashSizesMatch(records, anchor) {
+// Same-second increases can fund decreases. Increases first, collateral
+// movements while non-flat, and decreases last give a feasible size path
+// exactly when the timestamp and lifecycle endpoints reconcile. Remember
+// constraints only where a different permutation could violate that path.
+function cashSizesMatch(records, anchor, cashMoves) {
   if (anchor && (records[0]?.time !== anchor.openedAt || records.at(-1)?.time !== anchor.updatedAt)) return false;
   let held = 0n;
   for (let i = 0; i < records.length;) {
-    const time = records[i].time;
+    const start = i, time = records[i].time;
     let increases = 0n, decreases = 0n, zero = false;
     while (records[i]?.time === time) {
       const row = records[i++], size = decimal(row.size);
@@ -31,9 +33,17 @@ function cashSizesMatch(records, anchor) {
       else if (row.action === 'Increase') increases += size;
       else decreases += size;
     }
-    if (decreases > held || (!held && zero)) return false;
-    if (held && decreases === held && (zero || (anchor && (increases || i < records.length)))) return false;
-    held += increases - decreases;
+    const next = held + increases - decreases;
+    if (next < 0n || held + increases === 0n || (anchor && next === 0n && i < records.length)) return false;
+    if (i-start > 1 && (decreases > held || (!held && zero) ||
+        (held === decreases && (zero || (anchor && increases))))) {
+      for (let j = start; j < i; j++) {
+        const row = records[j];
+        cashMoves.set(row,{pda:row.positionId,held,delta:decimal(row.size)*(row.action === 'Increase' ? 1n : -1n),
+          latest:!!anchor, count:i-start});
+      }
+    }
+    held = next;
   }
   return held === (anchor ? decimal(anchor.sizeMicros) / 1000000n : 0n);
 }
@@ -52,7 +62,7 @@ export function groupJupiterPositions(rows, snapshots) {
   const closed = [],
     open = [];
   let unmatched = 0, cashFrom = null;
-  const cashAnchors = new Set();
+  const cashAnchors = new Set(), cashMoves = new Map();
   const native = new Map(snapshots.map((snapshot) => [snapshot.id, snapshot]));
   for (const [id, history] of histories) {
     const snapshot = native.get(id);
@@ -72,7 +82,7 @@ export function groupJupiterPositions(rows, snapshots) {
         : [[ordered, null]];
     for (const [records, anchor] of segments) {
       if (snapshot) {
-        if (cashSizesMatch(records, anchor)) {
+        if (cashSizesMatch(records, anchor, cashMoves)) {
           if (anchor) cashAnchors.add(id);
         } else if (!anchor) {
           // An earlier use of this PDA must finish flat before its verified
@@ -164,18 +174,18 @@ export function groupJupiterPositions(rows, snapshots) {
       }
     }
   }
-  return { positions: closed.sort((a, b) => b.closedAt - a.closedAt), open, unmatched, cashAnchors, cashFrom };
+  return { positions: closed.sort((a, b) => b.closedAt - a.closedAt), open, unmatched, cashAnchors, cashFrom, cashMoves };
 }
 
 // Cash is booked on each trade event, including open and collateral-move fees.
 // A position need not be closed during that same local day. evaluateRules
 // separately handles same-second ordering, local day boundaries and unknowns.
-export function jupiterDailyEvidence(review, start) {
+export function jupiterDailyEvidence(review, start, posted = false) {
   const { rows, warning, scopeComplete } = review;
   if (warning || (!scopeComplete && review.cashFrom == null) || !Array.isArray(rows))
     return { cashflows: [], dailyComplete: false };
   const invalid = unverifiedPostings(rows);
-  const cashflows = rows.map((row) => {
+  let cashflows = rows.map((row) => {
     let amount = null;
     if (
       row.kind !== 'unclassified' && !invalid.has(row) &&
@@ -185,6 +195,26 @@ export function jupiterDailyEvidence(review, start) {
     }
     return { time: row.time, amount };
   });
+  if (posted) {
+    const transactions = new Map();
+    for (const [i,row] of rows.entries()) {
+      const flow = cashflows[i], move = review.cashMoves?.get(row);
+      const tx = transactions.get(row.txHash) ?? {time:row.time,amount:0n,moves:[]};
+      // A transaction is atomic across PDAs and has a single timestamp.
+      if (row.time !== tx.time) return {cashflows:[],dailyComplete:false};
+      tx.amount = flow.amount == null || tx.amount == null ? null : tx.amount + decimal(flow.amount);
+      if (move) tx.moves.push(move);
+      transactions.set(row.txHash,tx);
+    }
+    cashflows = [];
+    for (const [time,txs] of Map.groupBy(transactions.values(),tx=>tx.time)) {
+      if (start != null && time < start) continue;
+      const bounds = txs.some(tx => tx.moves.length) ? jupiterCashBounds(txs) : null;
+      if (bounds?.invalid) return {cashflows:[],dailyComplete:false};
+      for (const [i,tx] of txs.entries()) cashflows.push({time,amount:tx.amount == null ? null : textAmount(tx.amount),
+        ...(i === 0 && bounds && {cashBounds:bounds})});
+    }
+  }
   // An omitted close can share the reopening second. Only a strictly later
   // local midnight excludes that unresolved transaction from the selected day.
   return { cashflows, dailyComplete: scopeComplete === true || (start != null && start > review.cashFrom) };
