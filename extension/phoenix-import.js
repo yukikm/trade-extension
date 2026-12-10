@@ -92,7 +92,7 @@ function closedPosition(row, trades) {
 // A failed request invalidates an import. Only a live cooldown can still use
 // another independently verified loss. Never ignore a conflicting response.
 export async function phoenixImport(input, index, rows, {
-  signal, onProgress, fetcher, saved, limited = false, liveCooldown = false,
+  signal, onProgress, fetcher, saved, limited = false, liveCooldown = false, scan,
 } = {}) {
   signal?.throwIfAborted();
   const account = publicKey(input);
@@ -119,7 +119,7 @@ export async function phoenixImport(input, index, rows, {
           reused++;
         } else {
           active.throwIfAborted();
-          const trades = await phoenixTrades(account, index, row.id, { fetcher, signal: active, position: row })
+          const trades = await phoenixTrades(account, index, row.id, { fetcher, signal: active, position: row, scan })
             .catch(error => {
               if (!liveCooldown || saved || !(error instanceof ExchangeRequestError) || error.phoenixUserMissing)
                 throw error;
@@ -132,7 +132,7 @@ export async function phoenixImport(input, index, rows, {
         }
         if (position) {
           count += position.events.length;
-          if (count > 30_000) throw new Error(tr('履歴が取込上限を超えています。', 'History exceeds the import limit.'));
+          if (!scan && count > 30_000) throw new Error(tr('履歴が取込上限を超えています。', 'History exceeds the import limit.'));
           results[i] = position;
         }
       }

@@ -10,7 +10,7 @@ import { demoMarket, loadMarket, loadChartMinute } from './market.js';
 import { dailyProjection } from './daily-pnl.js';
 import { candleContext, replay, scenario } from './analysis.js';
 import { chartBar, matchChartBar, matchChartSelection, simulationBar } from './live-chart.js';
-import { historyKey, localHistoryChanges } from './review-history.js';
+import { historyRevisionKey, localHistoryChanges, refreshStoredHistory } from './review-history.js';
 import { syncClickHistory } from './click-history.js';
 import { takeClickReview } from './click-review.js';
 import { reviewSpotCache } from './review-spot.js';
@@ -71,6 +71,11 @@ try {
 const reviewLink = (query.has('review') || query.has('openedTrade')) && location.hash === '#journal';
 $('mode').value = requestedDemo ? 'demo' : 'live';
 initExplanationSettings();
+async function prepareLiveHistory() {
+  try { return await refreshStoredHistory(); }
+  catch { return null; } // The journal reports unreadable or unavailable storage.
+}
+if (!requestedDemo) await prepareLiveHistory();
 // An invalid or expired receipt still needs an explicit empty selection.
 // Otherwise the journal would open the first account by default.
 let focusTrade = reviewLink ? await takeClickReview(query.get('review'), sourceVenue, sourceSymbol) ?? {} : null;
@@ -1119,10 +1124,12 @@ function refreshHistoryViews() {
 localHistoryChanges.addEventListener('change', ({ detail }) => {
   if (detail.fromJournal) refreshHistoryViews();
 });
-window.addEventListener('storage', event => {
-  if (event.key === null || event.key === historyKey) {
-    if ($('mode').value === 'live') void syncClickHistory();
-    refreshHistoryViews();
+window.addEventListener('storage', async event => {
+  if (event.key === null || event.key === historyRevisionKey) {
+    if ($('mode').value !== 'live' || event.newValue?.startsWith('pending/')) return;
+    const history = await prepareLiveHistory();
+    if (history && $('mode').value === 'live')
+      localHistoryChanges.dispatchEvent(new CustomEvent('change', { detail: { history, fromJournal: true } }));
   } else if (page === 'plans' && $('mode').value === 'live') renderPlans();
 });
 window.addEventListener('focus', refreshPlans);
@@ -1266,10 +1273,13 @@ $('asset').onchange = () => {
   load();
 };
 $('venue').onchange = load;
-$('mode').onchange = () => {
+$('mode').onchange = async () => {
   // Never turn a replay link into a live-data link on navigation or reload.
-  if ($('mode').value === 'live') void syncClickHistory();
-  else rememberReplayMarket();
+  if ($('mode').value === 'live') {
+    await prepareLiveHistory();
+    if ($('mode').value !== 'live') return;
+    void syncClickHistory();
+  } else rememberReplayMarket();
   load();
 };
 $('reload').onclick = () => load({ refreshMarket: true, keepPosition: true });

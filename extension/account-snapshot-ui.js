@@ -1,7 +1,65 @@
 // The consent and selected hedge leg belong to this isolated order document.
 (() => {
   const { tr } = globalThis.PerpAtlasI18n;
-  function mount({ change, venue, symbol, active, send, onChange = () => {} }) {
+  // Listen even after the panel is dismissed. An order can change another
+  // tab's active observation without this tab ever looking up an address.
+  function observeNativeActions(venue, changed) {
+    function capture(event) {
+      if (!event.isTrusted) return;
+      const origin = event.type === 'submit' ? event.submitter : event.composedPath()[0];
+      const button = origin?.closest?.('button,[role="button"],input[type="submit"]');
+      if (!button || button.matches(':disabled,[aria-disabled="true"],[aria-pressed],[aria-haspopup]') ||
+          button.closest('[role="radio"],[role="tab"],[role="tablist"],[role="switch"],[data-segmented-control]')) return;
+      const label = (button.getAttribute('aria-label') || button.innerText || button.value || '').trim().replace(/\s+/g, ' ');
+      const dialog = button.closest('dialog,[role="dialog"],[role="alertdialog"]');
+      const dialogName = dialog && (dialog.getAttribute('aria-label') ||
+        (dialog.getAttribute('aria-labelledby') || '').split(/\s+/).map(id =>
+          document.getElementById(id)?.textContent).filter(Boolean).join(' ') ||
+        dialog.querySelector('h1,h2,h3,[role="heading"]')?.textContent || '');
+      // The final controls can live in a portal outside the entry ticket.
+      // A bare Close, Cancel or Dismiss inside that portal can simply close it.
+      const closePosition = /^(?:Close (?:Position|(?:Long|Short)(?: Position)?)|(?:建玉|ポジション|ロング|ショート)(?:を)?決済)$/i;
+      const changeOrder = /^(?:(?:Modify|Replace|Update) (?:Limit |Stop )?Order|注文(?:を|の)?(?:変更|訂正|置換))$/i;
+      if (closePosition.test(label) || changeOrder.test(label) ||
+          /^(?:Cancel (?:all(?: orders)?|order)|Confirm (?:order|cancellation)|注文(?:を|の)?(?:取消|キャンセル|確定)|全注文取消)$/i.test(label))
+        return changed();
+      if (dialogName) {
+        const edit = /(?:modify|replace|edit|amend|update).*order|注文.*(?:変更|訂正|置換)/i.test(dialogName);
+        if ((edit && /^(?:Save(?: changes)?|Modify|Replace|Update|変更|保存)$/i.test(label)) ||
+            (/^(?:Confirm|Yes|確定|確認)$/i.test(label) && (edit ||
+             /(?:place|cancel|close|confirm).*(?:order|position|long|short)|注文|建玉|決済/i.test(dialogName)))) return changed();
+      }
+      if (/^(?:Cancel|Modify|Replace)$/i.test(label) && !dialog) {
+        const row = button.closest('tr,[role="row"]');
+        const table = row?.closest('table,[role="table"],[role="grid"]');
+        if (table && [...table.querySelectorAll('th,[role="columnheader"]')].some(
+          cell => /^(?:Order (?:ID|type|price)|Filled|Remaining|注文番号|未約定数量)$/i.test(cell.innerText.trim()))) return changed();
+      }
+      const selector = {
+        pacifica: '#placeorder-section',
+        bulk: '#orderForm',
+        phoenix: '[role="tabpanel"][id$="-content-orderEntry"][data-state="active"]',
+        gmtrade: '.tradeBox-exchangeForm',
+        jupiter: 'section,form,div',
+      }[venue];
+      const scope = selector && button.closest(selector);
+      if (!scope || dialog) return;
+      if (venue === 'jupiter') {
+        const inputs = [...document.querySelectorAll('input[aria-label="Collateral amount"]')];
+        if (inputs.some(input => globalThis.PerpAtlasJupiter?.isTicketAction(input, button))) changed();
+      } else if (venue === 'gmtrade' ? button.matches('button[data-qa="confirm-trade-button"]') :
+        venue === 'phoenix' ? label === 'Place Order' :
+        venue === 'pacifica' ? button.matches('div.flex > button.flex-1') && /^(?:Long \/ Buy|Short \/ Sell)$/.test(label) :
+        /^(?:Buy \/ Long|Sell \/ Short|買い \/ ロング|売り \/ ショート)$/.test(label)) changed();
+    }
+    for (const type of ['click', 'submit']) window.addEventListener(type, capture, true);
+  }
+  function ticketMarketMatches(venue, symbol) {
+    if (venue === 'pacifica') return globalThis.PerpAtlasDirection?.pacificaMarket()?.symbol === symbol;
+    if (venue === 'jupiter') return globalThis.PerpAtlasJupiter?.ticketMarketMatches(symbol) === true;
+    return true;
+  }
+  function mount({ change, venue, symbol, active, panelOpen = () => true, send, onChange = () => {} }) {
     const el = (tag, text) => {
       const node = document.createElement(tag);
       if (text) node.textContent = text;
@@ -28,10 +86,10 @@
     leg.hidden = true;
     change.root.querySelector('summary').after(root);
     let generation = 0, consent = null, snapshot, channel, timer, watch, preferred = 'auto';
-    const selected = () => consent && account.value.trim() === consent && active() && !document.hidden &&
+    const selected = () => consent && account.value.trim() === consent && active() && panelOpen() && !document.hidden &&
       change.root.isConnected && change.root.open;
     function ticketMatches() {
-      if (!selected() || !snapshot || Date.now() >= snapshot.validUntil || Date.now() < snapshot.fetchedAt) return false;
+      if (!selected() || !snapshot || !ticketMarketMatches(venue, symbol) || Date.now() >= snapshot.validUntil || Date.now() < snapshot.fetchedAt) return false;
       if (venue === 'pacifica') return globalThis.PerpAtlasGuard?.pacificaAccount() === consent;
       return !window.dispatchEvent(new Event('perp-atlas-' + venue + '-wallet-' + channel, { cancelable: true }));
     }
@@ -45,6 +103,7 @@
       onChange();
     }
     function halt(message, notify = true) {
+      const wasTracking = consent !== null;
       generation++;
       consent = null;
       preferred = 'auto';
@@ -53,7 +112,7 @@
       enable.disabled = false;
       stop.hidden = true;
       status.textContent = message;
-      if (notify && active()) void send('live-account-stop').catch(() => {});
+      if (notify && wasTracking) void send('live-account-stop').catch(() => {});
     }
     function applyLeg() {
       if (!ticketMatches()) return change.setHolding(null);
@@ -83,7 +142,8 @@
         ' · ' + new Date(s.fetchedAt).toISOString() + ' · ' + s.source;
       privateRow(tr('口座・サブ口座・市場', 'Account, subaccount and market'),
         [s.account, s.subaccount, s.marketId].join(' / '));
-      const update = row => tr('更新順 ', 'Sequence ') + (row.sequence ?? '—') +
+      const update = row => (Number.isSafeInteger(row.placedAt)
+        ? tr('発注時刻 ', 'Placed ') + new Date(row.placedAt).toISOString() + ' · ' : '') + tr('更新順 ', 'Sequence ') + (row.sequence ?? '—') +
         ' · ' + (Number.isSafeInteger(row.updatedAt) ? new Date(row.updatedAt).toISOString() : tr('更新時刻未収録', 'Update time unavailable'));
       for (const [i, row] of s.positions.entries()) {
         privateRow(tr('建玉 ', 'Position ') + (i + 1), [row.side, row.quantity, row.unit,
@@ -153,29 +213,19 @@
     const pause = () => { if (consent && !selected()) halt(tr('取得を停止しました。', 'Tracking stopped.')); };
     change.root.addEventListener('toggle', pause, listener);
     document.addEventListener('visibilitychange', pause, listener);
-    const changed = () => {
-      if (!consent) return;
-      const address = consent;
-      halt(tr('注文操作後のため再取得してください。', 'Refresh after the order action.'), false);
-      void send('live-account-changed', { account: address, subaccount: 0, pdaIndex: 0 }).catch(() => {});
-    };
-    // The other tab can place or cancel an order while this read is in flight.
-    const nativeAction = e => {
-      if (!consent || !e.isTrusted) return;
-      const native = e.target instanceof Element && e.target.closest('button,form');
-      if (e.type === 'submit' || native) changed();
-    };
-    for (const type of ['click', 'submit']) window.addEventListener(type, nativeAction, { capture: true, signal: lifetime.signal });
+    function afterOrder() {
+      if (consent) halt(tr('注文操作後のため再取得してください。', 'Refresh after the order action.'));
+    }
     const invalidate = m => {
-      if (consent && m.type === 'guard-invalidated' && m.venue === venue && m.account === consent)
-        halt(tr('別タブで口座が更新されました。再取得してください。', 'The account changed in another tab. Refresh.'));
+      if (consent && m.venue === venue && (m.type === 'snapshot-invalidated' ||
+          (m.type === 'guard-invalidated' && m.account === consent))) afterOrder();
     };
     chrome.runtime.onMessage.addListener(invalidate);
     function observation() {
       if (!ticketMatches() || (preferred === '' && snapshot.positions.length)) return null;
       return {account:consent,fetchedAt:snapshot.fetchedAt,selectedId:leg.value || null};
     }
-    return { observation, destroy() { halt('', false); lifetime.abort(); chrome.runtime.onMessage.removeListener(invalidate); } };
+    return { observation, pause, afterOrder, destroy() { halt(''); lifetime.abort(); chrome.runtime.onMessage.removeListener(invalidate); } };
   }
-  globalThis.PerpAtlasAccountSnapshot = Object.freeze({ mount });
+  globalThis.PerpAtlasAccountSnapshot = Object.freeze({ mount, observeNativeActions, ticketMarketMatches });
 })();

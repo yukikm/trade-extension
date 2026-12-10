@@ -1,6 +1,10 @@
 // Exercise order suggestions separately from confirmed links. No wallet or live API.
+const { readJournal } = require('./history-fixture.cjs');
 const assert = require('node:assert/strict');
-const { launchInstalled, workerInfo } = require('./extension-browser.cjs');
+const { launchInstalled, workerInfo, launchOptions } = require('./extension-browser.cjs');
+const { chromium } = require('playwright');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
 
 const owner = '1'.repeat(32);
 const symbol = 'SOL-USD';
@@ -87,21 +91,34 @@ async function verifyAndImport(page, count, partial = false) {
 }
 
 async function run() {
-  const context = await launchInstalled('en-US', ['--host-resolver-rules=MAP * ~NOTFOUND']);
+  const web = process.argv.includes('--web');
+  const context = web ? await chromium.launchPersistentContext('', launchOptions(false, true, 'en-US'))
+    : await launchInstalled('en-US', ['--host-resolver-rules=MAP * ~NOTFOUND']);
+  let server;
   try {
     const errors = [], requested = new Set();
     let executed = false, orderHistoryAvailable = true, ordersOnly = true, badFill = null;
+    let paginatedOrders = false, cursorThrottled = false;
+    const orderCursors = [];
     context.on('weberror', event => errors.push(event.error().message));
     context.setDefaultTimeout(8000);
-    const { manifest } = await workerInfo(context);
-    const url = 'chrome-extension://' + manifest.id + '/dashboard.html?venue=bulk&symbol=SOL#journal';
+    let origin;
+    if (web) {
+      server = spawn(process.execPath, [require.resolve('./demo.js')], { env: { ...process.env, PORT: '0' }, stdio: ['ignore', 'pipe', 'inherit'] });
+      const [line] = await once(server.stdout, 'data');
+      origin = new URL(String(line).trim().split(' ').at(-1)).origin;
+    } else {
+      origin = 'chrome-extension://' + (await workerInfo(context)).manifest.id;
+    }
+    const url = origin + '/dashboard.html?venue=bulk&symbol=SOL#journal';
     await context.route(/^https?:/, route => {
       const request = route.request(), url = new URL(request.url());
+      if (url.origin === origin) return route.continue();
       if (url.origin !== 'https://mainnet-api1.bulk.trade') return route.abort();
       if (url.pathname === '/api/v1/exchangeInfo')
         return route.fulfill({ json: [{ symbol, sizeDecimals: 3, sizeIncrement: '0.001' }] });
       if (url.pathname !== '/api/v1/account') return route.abort();
-      const { user, type } = request.postDataJSON();
+      const { user, type, cursor } = request.postDataJSON();
       assert.equal(user, owner);
       requested.add(type);
       if (type === 'fullAccount')
@@ -111,11 +128,17 @@ async function run() {
       let data = type === 'fundingHistory' ? [] : ordersOnly ? (type === 'orderHistory' ? [history[2]] : []) :
         (executed ? later : { fills, positions, orderHistory: history })[type];
       assert.ok(data, type);
+      const moreOrders = type === 'orderHistory' && paginatedOrders && !cursor;
+      if (type === 'orderHistory' && paginatedOrders) {
+        orderCursors.push(cursor ?? null);
+        if (cursor === 'older' && cursorThrottled) return route.fulfill({ status: 429 });
+        data = moreOrders ? data.slice(0, 2) : data.slice(2);
+      }
       if (type === 'fills' && badFill)
         data = data.map(f => f.slot === 102 ? { ...f, ...badFill } : f);
       return route.fulfill({ status: type === 'fills' && badFill?.partial ? 206 : 200, json: {
         data, page: { startSlot: 0, endSlot: executed ? 500 : 410, asOfSlot: executed ? 500 : 410,
-          coverage: 'complete', hasMore: false, nextCursor: null },
+          coverage: 'complete', hasMore: moreOrders, nextCursor: moreOrders ? 'older' : null },
       } });
     });
     const page = await context.newPage();
@@ -133,7 +156,7 @@ async function run() {
     const unlink = key => match(key).getByRole('button', { name: 'Unlink order ID' });
     await confirm(cancelled).click();
     await unlink(cancelled).waitFor();
-    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('perp-review.history.v1')).events.length), 0);
+    assert.equal((await readJournal(page)).events.length, 0);
     await unlink(cancelled).click();
     await confirm(cancelled).waitFor();
     ordersOnly = false;
@@ -202,7 +225,7 @@ async function run() {
     // certify a normal entry on behalf of the saved order click.
     for (badFill of [{ reasonCode: 1, reason: 'liquidation' },
       { maker: owner, orderIdMaker: id(2) }, { takerFee: '-0.04' }, { partial: true, fee: '-1' }]) {
-      const events = () => page.evaluate(() => JSON.parse(localStorage.getItem('perp-review.history.v1')).events);
+      const events = async () => (await readJournal(page)).events;
       const before = await events();
       await verifyAndImport(page, 1, badFill.partial);
       if (badFill.partial) assert.deepEqual(await events(), before);
@@ -225,22 +248,44 @@ async function run() {
     assert.equal(await compare.count(), 0);
     assert.ok((await match(split).innerText()).includes(id(2)));
     orderHistoryAvailable = true;
+    paginatedOrders = cursorThrottled = true;
     await page.locator('nav [data-page="journal"]').click();
     await verifyAndImport(page, 2);
+    assert.deepEqual(orderCursors, [null, 'older']);
+    await page.locator('nav [data-page="journal"]').click();
+    await page.locator('summary', { hasText: 'BULK · Look up history by public address' }).click();
+    await page.getByLabel('Public Solana address').fill(owner);
+    cursorThrottled = false;
+    await page.locator('[data-history-resume]').click();
+    await page.getByRole('button', { name: /Verify fills and funding/ }).click();
+    await page.getByText('2 / 2 closed positions verified').waitFor();
+    // Revalidate the current first page before combining saved terminal rows with live orders.
+    assert.deepEqual(orderCursors, [null, 'older', null, 'older']);
+    await page.locator('nav [data-page="plans"]').click();
     await compare.waitFor();
-    // Even an otherwise identical JSON replacement must invalidate the
-    // exchange proof in another tab while preserving the confirmed IDs.
+    paginatedOrders = false;
+    // The identical JSON copy has its own account lane. Only the exchange
+    // fills may inherit the independently checked order status.
     const peer = await context.newPage();
     await peer.goto(url);
-    const replacement = await page.evaluate(() => {
-      const { events } = JSON.parse(localStorage.getItem('perp-review.history.v1'));
-      return JSON.stringify({ version: 1, startsFlat: true, events });
-    });
+    const { events } = await readJournal(page);
+    const replacement = JSON.stringify({ version: 1, startsFlat: true, events });
     await peer.getByLabel('Normalized history JSON').setInputFiles({
       name: 'orders.json', mimeType: 'application/json', buffer: Buffer.from(replacement),
     });
-    await match(split).getByText(/Order status unavailable/).waitFor();
-    assert.equal(await compare.count(), 0);
+    await peer.getByText('Saved ' + events.length + ' events', { exact: false }).waitFor();
+    const sources = await peer.evaluate(async split => {
+      const { loadStoredHistory, reviewPositions } = await import('./review-history.js');
+      const { orderIndex } = await import('./plan-link.js');
+      const { reconcileBulkPlans } = await import('./bulk-plan-match.js');
+      const { allPlans } = await import('./storage.js');
+      const file = await loadStoredHistory(), positions = reviewPositions(file);
+      reconcileBulkPlans(file, await allPlans(), orderIndex(positions));
+      return positions.closed.filter(p => p.events.some(e => e.orderId === '1'.repeat(31) + '2'))
+        .map(p => [p.importSource, p.events.some(e => e.planId === split)]).sort();
+    }, split);
+    assert.deepEqual(sources, [['exchange', true], ['file', false]]);
+    await compare.waitFor();
     await peer.close();
     await page.locator('nav [data-page="journal"]').click();
     await verifyAndImport(page, 2);
@@ -255,6 +300,7 @@ async function run() {
     await match(open).getByRole('button', { name: '注文IDの照合を解除' }).waitFor();
     assert.match(await match(cancelled).innerText(), /取消/);
     await page.locator('nav [data-page="journal"]').click();
+    await page.getByRole('combobox', { name: /^口座/ }).selectOption(JSON.stringify(['bulk', owner, null]));
     page.once('dialog', dialog => dialog.accept());
     await page.getByRole('button', { name: '表示口座の履歴を消去' }).click();
     await page.getByText('口座の取込履歴を削除しました。').waitFor();
@@ -265,6 +311,7 @@ async function run() {
     console.log('PASS BULK order suggestions, ambiguity, open and cancelled orders, verified split fills, unlink and localization');
   } finally {
     await context.close();
+    server?.kill();
   }
 }
 

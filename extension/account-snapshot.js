@@ -28,7 +28,7 @@ export function createSnapshotService({ clock = Date.now, fetcher = fetch, load 
     }
   }
   function invalidate(venue, account) {
-    for (const [id, row] of tabs) if (row.venue === venue && row.account === account) cancel(id);
+    for (const [id, row] of tabs) if (row.venue === venue && (account === undefined || row.account === account)) cancel(id);
   }
   function current(tabId, documentId, venue, symbol, account) {
     const row = tabs.get(tabId);

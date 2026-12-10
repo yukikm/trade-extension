@@ -3,7 +3,7 @@ import { parseHistory } from './review.js';
 
 // A checkpoint belongs to one complete, direct import. Never infer provenance
 // from a matching public address, order ID or a user-supplied JSON file.
-export const sameSource = (a, b) => a.venue === b.venue && a.account === b.account;
+export const sameSource = (a, b) => a.venue === b.venue && a.account === b.account && a.importSource !== 'file' && b.importSource !== 'file';
 const normalized = events => parseHistory({ version: 1, startsFlat: true, events }, { allowSettlements: true }).events;
 const slotOf = e => Number(e.id.split(':')[0]);
 const validSlot = value => Number.isSafeInteger(value) && value >= 0;
@@ -91,7 +91,7 @@ export function verifyRetained(previous, input) {
 export function nextSyncPoints(old, combined, imported, source) {
   // Source metadata is provided by the account form only. A normal JSON
   // replacement invalidates every checkpoint it touches, including ISO lanes.
-  const touched = new Set(imported.events.map(e => JSON.stringify([e.venue, e.account])));
+  const touched = new Set(imported.events.filter(e => e.importSource !== 'file').map(e => JSON.stringify([e.venue, e.account])));
   if (source?.venue === 'pacifica' && syncPoint(old, source.venue, source.account)) {
     // Even a full manual load can return a truncated but balanced ledger. A
     // full check may update an amount, but cannot erase a known event ID.

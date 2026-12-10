@@ -26,7 +26,7 @@ test('BULK reads the complete net position and the remaining signed order size i
   const [p] = result.positions;
   assert.deepEqual([p.side, p.quantity, p.basis, p.unit, p.updatedAt, p.sequence], ['short', '2', '110', 'SOL', null, null]);
   const [o] = result.orders;
-  assert.deepEqual([o.side, o.remaining, o.reduceOnly, o.updatedAt, o.targetPositionId], ['buy', '1.5', true, now - 100, p.id]);
+  assert.deepEqual([o.side, o.remaining, o.reduceOnly, o.placedAt, o.updatedAt, o.targetPositionId], ['buy', '1.5', true, now - 100, null, p.id]);
 });
 
 test('BULK only reports flat for a complete master account and rejects inconsistent open orders', async () => {

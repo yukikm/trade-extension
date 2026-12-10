@@ -68,10 +68,26 @@
   const orderAction =
     /^(?:buy\s*\/\s*long|long\s*\/\s*buy|sell\s*\/\s*short|short\s*\/\s*sell|買い\s*\/\s*ロング|売り\s*\/\s*ショート|close\s+(?:long|short)|(?:ロング|ショート)(?:を)?決済)$/i;
 
-  function reducingOrder(mode, states, exits) {
+  function reducingOrder(mode, side, exits) {
     const result = { status: 'closing', message: tr('決済専用の注文では、新規建玉の損益試算と計画の保存を休止します。', 'New position estimates and plan saving are paused for reduce-only orders.') };
     if (exits !== 'false') return result;
-    return { ...result, mode, side: states === 'true/false' ? 'long' : 'short', operation: 'reduceOnly' };
+    return { ...result, mode, side, operation: 'reduceOnly' };
+  }
+
+  function pacificaMarket() {
+    const tickets = [...document.querySelectorAll('#placeorder-section')].filter(usable);
+    if (tickets.length !== 1) return null;
+    const scope = tickets[0];
+    const groups = [...scope.querySelectorAll('[role="group"][data-segmented-control="direction"]')].filter(usable);
+    if (groups.length !== 1) return null;
+    const buttons = [...groups[0].querySelectorAll('button')].filter(usable);
+    const buy = buttons.find(b => /^Buy \S+$/.test(b.innerText.trim()));
+    const sell = buttons.find(b => /^Sell \S+$/.test(b.innerText.trim()));
+    if (buttons.length !== 2 || !buy || !sell) return null;
+    const symbol = buy.innerText.trim().slice(4);
+    const states = [buy, sell].map(b => b.getAttribute('aria-pressed')).join('/');
+    if (symbol !== sell.innerText.trim().slice(5) || !['true/false','false/true'].includes(states)) return null;
+    return { scope, symbol, side: states === 'true/false' ? 'long' : 'short' };
   }
 
   function pacificaOrder(input) {
@@ -82,8 +98,8 @@
       return unknown;
     // Size and price are picked independently. Both must belong to the single
     // visible ticket, including while desktop/mobile layouts are switching.
-    const tickets = Array.from(document.querySelectorAll('#placeorder-section')).filter(usable);
-    if (tickets.length !== 1 || tickets[0] !== scope)
+    const market = pacificaMarket();
+    if (market?.scope !== scope)
       return { status: 'held', message: tr('Pacificaの注文フォームを一つに特定できません。', 'Could not identify a single Pacifica order form.') };
     const dialog = input.closest('dialog,[role="dialog"]');
     if (scope.closest('dialog,[role="dialog"]') !== dialog) return unknown;
@@ -92,18 +108,8 @@
     );
     // The server initially renders BTC even on /trade/SOL. Require both market buttons
     // in the same direction selector, with opposite explicit pressed states.
-    const groups = controls('[role="group"][data-segmented-control="direction"]');
-    if (groups.length !== 1) return unknown;
-    const buttons = Array.from(groups[0].querySelectorAll('button')).filter(usable);
-    const buy = buttons.find((b) => /^Buy \S+$/.test(b.innerText.trim()));
-    const sell = buttons.find((b) => /^Sell \S+$/.test(b.innerText.trim()));
-    if (buttons.length !== 2 || !buy || !sell) return unknown;
-    const market = buy.innerText.trim().slice(4);
-    if (market !== sell.innerText.trim().slice(5)) return unknown;
-    if (market !== asset)
+    if (market.symbol !== asset)
       return { status: 'lost', message: tr('Pacificaの注文欄は' + asset + '市場と一致しません。銘柄の表示を確認して欄を選び直してください。', 'The Pacifica order form does not match ' + asset + '. Check the market and reselect the field.') };
-    const states = [buy, sell].map((b) => b.getAttribute('aria-pressed')).join('/');
-    if (states !== 'true/false' && states !== 'false/true') return unknown;
     const modes = controls('button[aria-haspopup="menu"][aria-label^="Order Type:"]');
     const mode = modes.length === 1 ? modes[0].innerText.trim() : '';
     if (!['Market', 'Limit'].includes(mode) || modes[0].getAttribute('aria-label') !== 'Order Type: ' + mode)
@@ -124,12 +130,12 @@
     }
     const reduce = switchState('Reduce Only');
     const exits = switchState('TP/SL');
-    if (reduce === 'true') return reducingOrder(mode, states, exits);
+    if (reduce === 'true') return reducingOrder(mode, market.side, exits);
     if (reduce !== 'false' || !['true', 'false'].includes(exits))
       return { status: 'held', message: tr('PacificaのReduce Only・TP/SLの状態を確認できません。', 'Could not verify Reduce Only and TP/SL on Pacifica.') };
     if (exits === 'true')
       return { status: 'held', message: tr('PacificaのTP/SLがオンです。取引所の出口条件を含む試算は保留します。', 'Estimates are paused while TP/SL is on in Pacifica.') };
-    return { status: 'bound', side: states === 'true/false' ? 'long' : 'short', mode };
+    return { status: 'bound', side: market.side, mode };
   }
 
   function phoenixOrder(input) {
@@ -175,7 +181,7 @@
       return matches.length === 1 ? matches[0].getAttribute('aria-checked') : null;
     }
     const reduce = checked('Reduce Only'), exits = checked('Take Profit / Stop Loss');
-    if (reduce === 'true') return reducingOrder(mode, states, exits);
+    if (reduce === 'true') return reducingOrder(mode, states === 'true/false' ? 'long' : 'short', exits);
     if (exits === 'true') return { status: 'held', message: tr('PhoenixのTP/SLがオンです。取引所の出口条件を含む試算は保留します。', 'Estimates are paused while TP/SL is on in Phoenix.') };
     if (reduce !== 'false' || exits !== 'false')
       return { status: 'held', message: tr('PhoenixのReduce Only・TP/SLの状態を確認できません。', 'Could not verify Reduce Only and TP/SL on Phoenix.') };
@@ -319,5 +325,5 @@
     const selected = options.filter((o) => o.state);
     return selected.length === 1 ? selected[0].side : null;
   }
-  globalThis.PerpAtlasDirection = Object.freeze({ read, isClosing, bulkOperation, pacificaOrder, phoenixOrder });
+  globalThis.PerpAtlasDirection = Object.freeze({ read, isClosing, bulkOperation, pacificaOrder, pacificaMarket, phoenixOrder });
 })();

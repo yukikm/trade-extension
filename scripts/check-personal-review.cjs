@@ -36,17 +36,17 @@ module.exports = async function checkPersonalReview(page, calls) {
   // A local write can finish while its index is still rebuilding. This tab
   // gets no storage event, and the previous consent must no longer work.
   const saved = await page.evaluate(async () => {
-    const { historyKey } = await import('./review-history.js');
-    const raw = localStorage.getItem(historyKey);
-    localStorage.removeItem(historyKey);
+    const { historyRevisionKey } = await import('./review-history.js');
+    const raw = localStorage.getItem(historyRevisionKey);
+    localStorage.removeItem(historyRevisionKey);
     return raw;
   });
   await generate.click();
   await panel.getByText('Conditions changed. Reopen the question.').waitFor();
   assert.equal(calls.length, baseline, 'a deleted ledger must not be submitted');
   await page.evaluate(async raw => {
-    const { historyKey } = await import('./review-history.js');
-    localStorage.setItem(historyKey, raw);
+    const { historyRevisionKey } = await import('./review-history.js');
+    localStorage.setItem(historyRevisionKey, raw);
   }, saved);
   await panel.locator('.ai-question').click();
   await panel.getByRole('checkbox', { name: /personal trade categories/ }).check();

@@ -1,4 +1,5 @@
 // Exercise a real installed extension with a deterministic, mixed-market ledger.
+const { replaceJournal } = require('./history-fixture.cjs');
 const assert = require('node:assert/strict');
 const { launchInstalled, workerInfo } = require('./extension-browser.cjs');
 const step = 300000, end = Math.floor(Date.now() / step) * step;
@@ -83,10 +84,8 @@ function history() {
     }
     assert.deepEqual(network, []);
     page.off('request', received);
-    const markets = await page.evaluate(async ledger => {
-      localStorage.setItem('perp-review.history.v1', JSON.stringify(ledger));
-      return (await import('./review-markets.js')).reviewMarkets;
-    }, history());
+    await replaceJournal(page, history());
+    const markets = await page.evaluate(async () => (await import('./review-markets.js')).reviewMarkets);
     let release, delaySol = false, wrongPool = false;
     await browser.route(/^https?:/, async route => {
       const href = route.request().url(), url = new URL(href);
