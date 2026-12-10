@@ -406,6 +406,7 @@
       clock_changed: tr('取得中に時計の整合性を確認できなくなりました。', 'The clock changed during retrieval.'),
       future_source: tr('取引所の時刻が取得時刻より先です。', 'The source timestamp is ahead of retrieval.'),
       awaiting_new_source: tr('更新後の状態を待っています。', 'Waiting for a newer exchange state.'),
+      source_regressed: tr('取引所が前回より古い状態を返しました。', 'The exchange returned an older state.'),
       expired: tr('取引所の根拠は期限切れです。', 'Exchange evidence has expired.'),
       invalidated: tr('口座状態が変わったため再確認が必要です。', 'Account state changed and must be checked again.'),
     };
