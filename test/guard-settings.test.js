@@ -89,3 +89,19 @@ test('final-close basis is versioned and cannot be confused with a legacy or cas
     assert.equal((await store.current(venue, {...message, dailyBasis:undefined, dailyLimit:''})).matches,false);
   }
 });
+
+test('the posting-day limit has its own revision and survives reloading on each venue', async () => {
+  for (const venue of ['bulk','pacifica','phoenix','jupiter','gmtrade']) {
+    const area = storage();
+    const service = createGuardSettings(() => area);
+    const original = await service.write(venue, input);
+    const posted = await service.write(venue, {...input, dailyBasis:'posted-cashflows', confirmed:true,
+      expectedRevision:original.revision});
+    assert.equal(posted.version, 2);
+    const reloaded = createGuardSettings(() => area);
+    assert.equal((await reloaded.read(venue, input)).config.dailyBasis, 'posted-cashflows');
+    assert.equal((await reloaded.current(venue, {...posted.config, ruleRevision:posted.revision})).matches, true);
+    assert.equal((await reloaded.current(venue, {...original.config, ruleRevision:posted.revision})).matches, false);
+    assert.equal((await reloaded.current(venue, {...posted.config, ruleRevision:original.revision})).matches, false);
+  }
+});
