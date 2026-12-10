@@ -7,9 +7,11 @@ import assert from 'node:assert/strict';
 const publicMarket={};
 for (const surface of ['dashboard','panel']) {
   for (const mix of ['concentrated','distributed']) publicMarket[surface+'/'+mix]=await publicMarketLoad(mix,surface);
+  publicMarket[surface+'/invalidData']=await publicMarketLoad('distributed',surface,'quality');
   publicMarket[surface+'/faultAndRecovery']=await publicMarketLoad('distributed',surface,true);
   publicMarket[surface+'/spot429AndRecovery']=await publicMarketLoad('distributed',surface,'spot');
 }
+publicMarket['panel/invalidTicker']=await publicMarketLoad('distributed','panel','ticker');
 const market={};
 for (const topology of ['perUser','shared']) for (const mix of ['concentrated','distributed']) {
   market[topology+'/'+mix]=await marketLoad(mix,topology==='shared');
