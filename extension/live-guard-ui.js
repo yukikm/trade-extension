@@ -145,10 +145,14 @@
     if (!['long','short'].includes(data.side)) return null;
     const scope = ticket(venue, data.input);
     if (!scope || !entryRoute(venue, data, button, scope) || !accountMatches(config, venue, evidence, data, preview)) return null;
-    if (venue === 'phoenix') {
-      // The venue can round an opposite-side request down to a reduction.
+    let quantity = data.rawValue;
+    if (venue === 'bulk' || venue === 'phoenix') {
       const net = globalThis.PerpAtlasOrderDecision.decimal(evidence.position);
-      if (net === null || (net !== 0n && (net > 0n) !== (data.side === 'long'))) return null;
+      if (net === null) return null;
+      if (net !== 0n && (net > 0n) !== (data.side === 'long')) {
+        quantity = globalThis.PerpAtlasOrderDecision.acceptedLotQuantity(quantity, evidence.orderLot, data.unit, now);
+        if (quantity == null) return null;
+      }
     }
     const hedge = venue === 'jupiter' || venue === 'gmtrade';
     if (evidence.mode !== (hedge ? 'hedge' : 'net')) return null;
@@ -163,7 +167,7 @@
     }
     return { ...globalThis.PerpAtlasOrderDecision.evaluateOrder({
       routeVerified: true, positionFresh: true, operation: 'order', mode: 'net',
-      quantity: data.rawValue, position: evidence.position, side: data.side === 'long' ? 'buy' : 'sell',
+      quantity, position: evidence.position, side: data.side === 'long' ? 'buy' : 'sell',
       now, rules: evidence.rules,
     }), side:data.side, orderType: data.orderType, receiptChannel: venue === 'bulk' ? evidence.identityChannel : null };
   }
@@ -412,7 +416,8 @@
     details.append(consent,apply,disable,formError,status,scene,planStatus);
     container.append(details);
     let config = null, evidence = null, timer, busy = false, version = 0, lastReason = '', nextRead = 0;
-    let editingRules = false, editVersion = 0;
+    let editingRules = false, editVersion = 0, previousPosition, previousPda, pendingWitness;
+    const {validCoordinate,chainOrder} = globalThis.PerpAtlasOrderDecision;
     const signal = new AbortController();
     if (venue === 'gmtrade') {
       const grant = make('button', tr('GMTradeの履歴照会を許可', 'Allow access to GMTrade history'));
@@ -437,6 +442,8 @@
     const journal = pauseJournal({ venue, symbol, make, details, active, signal:signal.signal });
     function clear(next) {
       journal?.setScope(next);
+      if (!next || !config || next.account !== config.account || next.pdaIndex !== config.pdaIndex) previousPda = null;
+      if (!previousPda || next?.subaccount !== config?.subaccount) previousPosition = pendingWitness = null;
       version++;
       editVersion++;
       config = evidence = null;
@@ -525,12 +532,36 @@
       busy = true;
       nextRead = Date.now() + 4000;
       try {
-        const result = await chrome.runtime.sendMessage({ type:'live-guard', path:location.pathname, ...config, symbol });
+        const result = await chrome.runtime.sendMessage({ type:'live-guard', path:location.pathname, ...config, symbol,
+          ...(previousPda && {previousPda}), ...(previousPosition && {previousPosition}) });
         if (seq !== version) return;
         if (settings && !config.dailyOnly && result?.settingsChanged) { settings.follow(result.record); return; }
         if (!result?.ok || result.account !== config.account || (result.symbol ?? 'SOL') !== symbol || !Array.isArray(result.rules) ||
             (settings && !config.dailyOnly && result.ruleRevision !== config.ruleRevision))
           throw Error(result?.error || tr('休止ルールの根拠を取得できません。', 'Could not load data for the safeguards.'));
+        if (venue === 'phoenix') {
+          const point = result.pdaCoordinate;
+          if (previousPda && (!validCoordinate(point) || chainOrder(point,previousPda) < 0)) {
+            evidence = null;
+            return;
+          }
+          if (validCoordinate(point)) previousPda = point;
+          if (result.positionVersion) {
+            // The venue-wide notice only carries an opaque receipt. A new
+            // worker cannot substitute a different balance at the same slot.
+            if (pendingWitness && !chainOrder(result.positionVersion,pendingWitness) &&
+                result.positionVersion.witness !== pendingWitness.witness) {
+              evidence = null;
+              return;
+            }
+            pendingWitness = null;
+            if (previousPosition?.conflicted && !chainOrder(result.positionVersion,previousPosition)) {
+              evidence = null;
+              return;
+            }
+            previousPosition = result.positionVersion;
+          }
+        }
         evidence = result;
         // The history cutoff can precede the next position poll on any venue.
         // Only shorten the interval for a still-valid response. Failed or
@@ -651,6 +682,24 @@
           paint();
         }
         respond?.({ invalidated: true });
+        return;
+      }
+      if (venue === 'phoenix' && message?.venue === venue && validCoordinate(message.pdaCoordinate)) {
+        if (!config || message.account !== config.account || message.pdaIndex !== config.pdaIndex) return;
+        const point = message.pdaCoordinate;
+        if (previousPda && chainOrder(point,previousPda) < 0) return;
+        previousPda = point;
+        const sameMarket = message.symbol === symbol && message.subaccount === config.subaccount;
+        if (sameMarket && message.witness && (!pendingWitness || chainOrder(point,pendingWitness) > 0))
+          pendingWitness = {...point,witness:message.witness};
+        if (sameMarket && message.conflicted) previousPosition = {...point,position:null,step:null,conflicted:true};
+        // Retire the older balance at once. Keep the current request alive so
+        // its scoped response can carry the exact balance through a worker restart.
+        if (!evidence?.positionVersion || chainOrder(evidence.positionVersion,point) < 0 ||
+            (sameMarket && message.positionsChanged)) {
+          evidence = null;
+          paint();
+        }
         return;
       }
       if (message?.venue === venue && config && (message.type === 'snapshot-invalidated' ||

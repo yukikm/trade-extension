@@ -1265,7 +1265,7 @@ export async function phoenixState(account, index, fetcher) {
       !Number.isSafeInteger(data.slot) || data.slot <= 0 || !Number.isSafeInteger(data.slotIndex) ||
       data.slotIndex < 0 || data.snapshot?.version !== 1 || !Array.isArray(data.snapshot.subaccounts))
     fail(tr('Phoenixの取引口座とスナップショットを照合できません。', 'The Phoenix trading account does not match the snapshot.'));
-  return data.snapshot;
+  return {...data.snapshot,slot:data.slot,slotIndex:data.slotIndex};
 }
 
 export async function loadPhoenixPositions(input, index = 0, { fetcher = globalThis.fetch, signal, scan } = {}) {
