@@ -482,8 +482,9 @@ function renderPlans() {
       box.append(details);
     }
     if (!p.evaluated && p.historyReason) box.append(el('p', p.historyReason));
-    if (p.historicalCosts?.length) box.append(replayCostDetails(p.historicalCosts, p.costSchedule ? parseCostSchedule(JSON.stringify(p.costSchedule)) : null));
-    if (p.execution) box.append(savedExecution(p.execution));
+    const costSchedule = p.costSchedule ? parseCostSchedule(JSON.stringify(p.costSchedule)) : null;
+    if (p.historicalCosts?.length) box.append(replayCostDetails(p.historicalCosts, costSchedule));
+    if (p.execution) box.append(savedExecution(p.execution, costSchedule));
     if (p.similarSnapshot) box.append(savedSimilar(p.similarSnapshot));
     if (destinations) {
       const state = destinations.matches.get(p.id);
@@ -675,7 +676,7 @@ function calculate() {
       orderSide: $('draft').elements.side.value, fee: $('feeBps').value, slip: $('slippageBps').value,
     });
     compute();
-    const adjusted = renderExecution(data, calc, selectedCutoff(), bookDraft());
+    const adjusted = renderExecution(data, calc, selectedCutoff(), bookDraft(), replayCosts.get());
     if (adjusted?.status === 'conditional')
       text('estimate', tr('下表は固定の滑りを使った参考値です。板と清算条件を使った結果は下の再試算欄に表示しています。',
         'The table uses fixed slippage. See the depth and liquidation section for repriced results.'));
@@ -1080,7 +1081,8 @@ $('draft').onsubmit = async (e) => {
     asOf: selectedCutoff(),
     reference: sim.reference,
     ...($('execution-model').open && calc.execution && {execution:calc.execution}),
-    ...(sim.costEvidence && { historicalCosts: sim.costEvidence, costSchedule: archiveCostSchedule(replayCosts.get()) }),
+    ...(sim.costEvidence && { historicalCosts: sim.costEvidence }),
+    ...((sim.costEvidence || calc.execution?.costBasis === 'schedule') && { costSchedule: archiveCostSchedule(replayCosts.get()) }),
     historyReason: sim.reason,
     mean: sim.current.mean,
     comparisonMean: sim.comparison.mean,
