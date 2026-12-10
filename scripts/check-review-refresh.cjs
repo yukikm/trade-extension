@@ -1,5 +1,6 @@
 // Installed extension in a temporary profile. Hold the initial market response
 // while a real journal action waits for either its exit bars or the storage lock.
+const { readJournal } = require('./history-fixture.cjs');
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 const { launchOptions, workerInfo } = require('./extension-browser.cjs');
@@ -51,7 +52,7 @@ async function saveWhileLocked(page, action, finishMarket) {
       await navigator.locks.request(key, () => {});
     }, store);
   }
-  const links = await page.evaluate(key => JSON.parse(localStorage.getItem(key)).orderLinks ?? [], store);
+  const links = (await readJournal(page)).orderLinks ?? [];
   assert.deepEqual(links.map(link => [link.orderId, link.planId]), action === 'keep' ? [['order-a', 'plan-a']] : [], action);
   if (action === 'delete') {
     await journal.getByText('保存済み計画が見つかりません。').waitFor();

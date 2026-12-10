@@ -1,7 +1,7 @@
 import { tr, currentLanguage } from './i18n.js';
 import { explanationSpec, validExplanation } from './explanation-contract.js';
 import { explanationOrigin } from './explanation-endpoint.js';
-import { historyKey } from './review-history.js';
+import { historyRevisionKey } from './review-history.js';
 
 const destination = new URL(explanationOrigin);
 const originPattern = destination.protocol + '//' + destination.hostname + '/*';
@@ -22,10 +22,10 @@ function historyCheck(root) {
   let owner = root;
   while (owner && !revisions.has(owner)) owner = owner.parentElement;
   try {
-    const raw = localStorage.getItem(historyKey);
-    if (owner && raw != null && (JSON.parse(raw).revision ?? null) === revisions.get(owner)) {
+    const raw = localStorage.getItem(historyRevisionKey);
+    if (owner && raw != null && JSON.parse(raw) === revisions.get(owner)) {
       return () => {
-        try { return localStorage.getItem(historyKey) === raw; }
+        try { return localStorage.getItem(historyRevisionKey) === raw; }
         catch { return false; }
       };
     }

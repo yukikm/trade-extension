@@ -89,6 +89,8 @@ For these three exchanges, preview filters do not limit the import. Reimporting 
 
 ### Refresh saved history
 
+If an account lookup is interrupted, select the same account and source and click **Resume from saved page**. The checkpoint shows the last successful page, its retrieval time, the oldest and newest observed records, and the next cursor. The browser keeps downloaded pages in IndexedDB until the exchange records have been reconciled. The first live dashboard visit migrates previously imported records and manual order links.
+
 Enter the same public account in **Trade review**. Updates run only when you request them. If the update option is missing, run the original import again. A JSON import alone cannot establish the last verified exchange record.
 
 | Exchange | How to update | What the extension rechecks |

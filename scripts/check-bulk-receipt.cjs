@@ -1,5 +1,6 @@
 // Installed extension, synthetic BULK ticket and exchange responses. The page
 // has no transaction sender or wallet, and the browser has no network access.
+const { readJournal } = require('./history-fixture.cjs');
 const assert = require('node:assert/strict');
 const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./extension-browser.cjs');
 
@@ -156,28 +157,23 @@ async function run() {
     assert.equal(await review.getByRole('button', { name: 'Unlink order ID' }).count(), 1);
     // Both a rejected journal write and a late plan transaction abort must
     // preserve the prior receipt and link. Retry with the same rendered card.
-    const savedHistory = () => review.evaluate(() => localStorage.getItem('perp-review.history.v1'));
+    const savedHistory = () => readJournal(review);
     const linkedHistory = await savedHistory();
     for (const failure of ['quota', 'abort']) {
       await review.evaluate(failure => {
-        const set = Storage.prototype.setItem, cursor = IDBObjectStore.prototype.openCursor;
-        let plans;
-        IDBObjectStore.prototype.openCursor = function (...args) {
-          if (this.name === 'plans') plans = this.transaction;
-          return cursor.apply(this, args);
-        };
-        Storage.prototype.setItem = function (key, value) {
-          if (key !== 'perp-review.history.v1') return set.call(this, key, value);
-          Storage.prototype.setItem = set;
-          IDBObjectStore.prototype.openCursor = cursor;
+        const put = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function (...args) {
+          if (this.name !== 'journalMeta') return put.apply(this, args);
+          IDBObjectStore.prototype.put = put;
           if (failure === 'quota') throw new DOMException('fixture', 'QuotaExceededError');
-          set.call(this, key, value);
-          plans.abort();
+          const request = put.apply(this, args);
+          request.addEventListener('success', () => this.transaction.abort());
+          return request;
         };
       }, failure);
       await review.getByRole('button', { name: 'Unlink order ID' }).click();
       await review.getByText(failure === 'quota' ? /Not enough local storage/ : /Save interrupted/).waitFor();
-      assert.equal(await savedHistory(), linkedHistory);
+      assert.deepEqual(await savedHistory(), linkedHistory);
       assert.deepEqual((await plans())[0].bulkReceipt, captured.bulkReceipt);
     }
     await review.getByRole('button', { name: 'Unlink order ID' }).click();

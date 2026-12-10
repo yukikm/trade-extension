@@ -1,8 +1,8 @@
 import { decimal, numeric, textAmount } from './decimal.js';
-import { closedBy, hasSpotRegime, matchesSpotRegime } from './review.js';
+import { closedBy, fileLane, hasSpotRegime, matchesSpotRegime } from './review.js';
 import { spotReferenceAsset } from './review-markets.js';
 
-export const accountKey = (p) => JSON.stringify([p.venue, p.account, p.subaccount ?? null, ...(p.native ? ['native'] : [])]);
+export const accountKey = (p) => JSON.stringify([p.venue, p.account, p.subaccount ?? null, ...(p.native ? ['native'] : []), ...fileLane(p)]);
 const average = (total, count) => count ? textAmount(total / BigInt(count)) : null;
 
 // Only the ledger's settled amounts are comparable. The rounded display values
