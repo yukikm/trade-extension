@@ -974,7 +974,8 @@ function jupiterRequest(fetcher, url, fields) {
 export async function loadJupiterTrades(input, { fetcher = globalThis.fetch, now = Date.now(), from, scan } = {}) {
   const account = publicKey(input);
   const rows = [],
-    ids = new Set();
+    ids = new Set(), boundary = new Map();
+  const identity = t => JSON.stringify([t.txHash, t.positionPubkey, t.action, t.size, t.price, t.collateralUsdDelta]);
   const until = String(Math.floor(now / 1000));
   let total;
   do {
@@ -994,13 +995,14 @@ export async function loadJupiterTrades(input, { fetcher = globalThis.fetch, now
         !Number.isSafeInteger(body.count) ||
         body.count < 0 ||
         (!scan && body.count > MAX_ROWS) ||
-        (total != null && total !== body.count) ||
-        rows.length + body.dataList.length > body.count
+        (total != null && total !== body.count)
       )
         fail(tr('Jupiterの取引件数が一致しません。', 'Jupiter trade counts do not match.'));
       total = body.count;
-      if (!body.dataList.length && rows.length < total) fail(tr('Jupiterの履歴に欠損があります。', 'Jupiter history is incomplete.'));
-      for (const t of body.dataList) {
+      const data = scan ? distinctPageRows(body.dataList, identity, boundary) : body.dataList;
+      if (rows.length + data.length > total) fail(tr('Jupiterの取引件数が一致しません。', 'Jupiter trade counts do not match.'));
+      if (!data.length && rows.length < total) fail(tr('Jupiterの履歴に欠損があります。', 'Jupiter history is incomplete.'));
+      for (const t of data) {
         if (
           t?.owner !== account ||
           !['long', 'short'].includes(t.side) ||
@@ -1008,7 +1010,7 @@ export async function loadJupiterTrades(input, { fetcher = globalThis.fetch, now
           !jupiterId(t.txHash) || !jupiterId(t.positionPubkey) || !jupiterId(t.mint)
         )
           fail(tr('Jupiterの口座・約定を確認できません。', 'Could not verify the Jupiter account or fills.'));
-        const key = JSON.stringify([t.txHash, t.positionPubkey, t.action, t.size, t.price, t.collateralUsdDelta]);
+        const key = identity(t);
         if (ids.has(key)) fail(tr('Jupiterの約定記録が重複しています。', 'Duplicate Jupiter fills.'));
         ids.add(key);
         const time = jupiterTime(t.createdTime);
@@ -1062,7 +1064,7 @@ export async function loadJupiterTrades(input, { fetcher = globalThis.fetch, now
           ],
         });
       }
-      return { next: rows.length < total ? rows.length : null, ...pageBounds(body.dataList, row => jupiterTime(row.createdTime)) };
+      return { next: rows.length < total ? rows.length : null, ...pageBounds(data, row => jupiterTime(row.createdTime)) };
     }
     if (scan) await scan.read('trades', start || null, load, accept);
     else accept(await load());
