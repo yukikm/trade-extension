@@ -1,6 +1,7 @@
 import { decimal, numeric, positive, textAmount } from './decimal.js';
 import { isOrderAsset } from './markets.js';
 import { loadVenueMetrics } from './venue-metrics.js';
+import { publicMarketFetch } from './public-market-reads.js';
 
 export const bookInterval = 300_000;
 const quoteUnits = { bulk: 'USD', pacifica: 'USDC', phoenix: 'USDC' };
@@ -59,7 +60,7 @@ export function captureBook(venue, symbol, startedAt, metrics) {
 
 // Mark klines have their own endpoint. Zero volume is expected for this feed.
 // Keep exact decimal high/low bounds on the way to the fixed-point replay.
-export async function readClosedMarks(symbol, from, to, fetcher = fetch, signal) {
+export async function readClosedMarks(symbol, from, to, { fetcher = publicMarketFetch, signal } = {}) {
   if (!isOrderAsset(symbol) || !Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from % bookInterval ||
       to % bookInterval || from >= to || to > Date.now() || (to - from) / bookInterval > 300)
     throw Error('Invalid closed mark window');

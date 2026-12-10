@@ -112,7 +112,8 @@ async function start(clock) {
       const start = Number(new URL(route.request().url()).searchParams.get('start_time'));
       pages++;
       const headers = {'access-control-allow-origin':'*'};
-      if(start === at+300*bar) return route.fulfill({status:429,headers,body:''});
+      if(start === at+300*bar) return route.fulfill({status:429,
+        headers:{...headers,'Retry-After':'60','Access-Control-Expose-Headers':'Retry-After'},body:''});
       assert.equal(start,at);
       return route.fulfill({headers,json:{success:true,data:[
         {s:'SOL',i:'5m',t:at,T:at+bar,o:'100',h:'120',l:'98',c:'101',v:'0'},

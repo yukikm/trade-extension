@@ -100,7 +100,7 @@ export function mountBookArchive(node, recalculate) {
         const end = Math.min(market.end + bar, Math.floor(Date.now() / bar) * bar, lastBook + bar);
         const updates = [];
         for (let from = Math.max(firstBook, market.from); from < end; from += 300 * bar) {
-          const page = await readClosedMarks(data.symbol, from, Math.min(end, from + 300 * bar), fetch, signal);
+          const page = await readClosedMarks(data.symbol, from, Math.min(end, from + 300 * bar), { signal });
           if (signal.aborted || request !== refreshTicket) return;
           updates.push(...page);
         }
@@ -134,7 +134,7 @@ export function mountBookArchive(node, recalculate) {
         // At each observation the interval before the current partial candle
         // has already closed. Never substitute a single mark for the range.
         const end = Math.floor(row.attemptedAt / bar) * bar;
-        const marks = await readClosedMarks(symbol, end - bar, end, fetch, signal);
+        const marks = await readClosedMarks(symbol, end - bar, end, { signal });
         signal.throwIfAborted();
         await saveCaptures(marks);
       }

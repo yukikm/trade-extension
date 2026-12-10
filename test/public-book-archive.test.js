@@ -135,20 +135,20 @@ test('only the correct closed mark series and period qualifies; conflicting revi
   const other = { ...candle, t: at + bar, T: at + 2*bar };
   const rows = [candle, candle, {...other,i:'1m'}, {...other,s:'ETH'}, {...other, v:'2'},
     {...other, T:at+2*bar+1}, {...other,h:'98'}, {...other,t:at+2*bar,T:at+3*bar}];
-  const results = await readClosedMarks('SOL',at,at+2*bar,async (url, init) => {
+  const results = await readClosedMarks('SOL',at,at+2*bar,{ fetcher: async (url, init) => {
     const u = new URL(url);
     assert.equal(u.pathname,'/api/v1/kline/mark');
     assert.equal(u.searchParams.get('end_time'),String(at+2*bar-1));
     assert.equal(init.credentials,'omit');
     return Response.json({success:true,data:rows});
-  });
+  } });
   assert.equal(results.length,1);
   assert.equal(results[0].mark.high,'102');
   const revised = mergeCapture(results[0], mark(at,'103'));
   assert.equal(revised.markConflict,true);
   assert.equal(recordedEvidence('pacifica','SOL',[revised],at+bar).rows.get(at).markLow,undefined);
   assert.equal(recordedEvidence('pacifica','SOL',results,at+bar-1).rows.get(at).markLow,undefined);
-  await assert.rejects(readClosedMarks('SOL',at,at+2*bar,async () => new Response('',{status:429})),/429/);
+  await assert.rejects(readClosedMarks('SOL',at,at+2*bar,{ fetcher: async () => new Response('',{status:429}) }),/429/);
 });
 
 test('replay requires books at entry and exit and verified marks throughout the hold; no carry across gaps', () => {
