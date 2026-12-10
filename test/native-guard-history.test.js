@@ -169,3 +169,73 @@ test('simultaneous funding-only receipts on different markets carry no invented 
   assert.deepEqual(evidence.cashflows.map(r => r.amount).sort(),['-2','2']);
   assert.ok(evidence.cashflows.every(r => r.sequence == null));
 });
+
+function twoPhoenixLifecycles() {
+  const {summary,fills,state} = guardFixtures(now);
+  const records = [0,1].map(i => {
+    const trades = fills.map((t,j) => {
+      const slot = 2*i+j+1;
+      return {...t,slot,timestamp:iso(start+slot*1000),...(i && j && {price:'105',realizedPnl:'5'})};
+    });
+    const [a,b] = trades;
+    const key = t => ({slot:t.slot,slotIndex:t.slotIndex,eventIndex:t.eventIndex});
+    const p = {...summary,positionId:'p'+i,openedAt:a.timestamp,closedAt:b.timestamp,openKey:key(a),closeKey:key(b),
+      ...(i && {avgExitPrice:'105',realizedPnl:'5',netPnl:'4.8'})};
+    const events = trades.map((t,j) => ({eventId:p.positionId+'-'+t.slot,slot:t.slot,timestamp:t.timestamp,kind:t.action,
+      sizeBefore:j?'1':'0',sizeAfter:t.sizeAfter,tradeSize:t.size,price:t.price,realizedPnl:t.realizedPnl,fundingPayment:'0'}));
+    return {p,events,trades};
+  });
+  let reads=0;
+  const scenario = { unavailable:null, slots:[123], indexes:[3], async fetcher(raw) {
+    const {pathname} = new URL(raw);
+    if (pathname.includes('/trader/state/')) {
+      const n = reads++;
+      return Response.json({...state, slot:scenario.slots[Math.min(n,scenario.slots.length-1)],
+        slotIndex:scenario.indexes[Math.min(n,scenario.indexes.length-1)]});
+    }
+    if (pathname.endsWith('/positions')) return page(records.map(r => r.p).toReversed());
+    const item = records.find(r => pathname.includes('/'+r.p.positionId+'/'));
+    if (item && pathname.endsWith('/trades')) return page(item.trades);
+    if (item && pathname.endsWith('/events')) return scenario.unavailable === item.p.positionId ?
+      new Response(null,{status:503}) : page(item.events);
+    assert.fail('Unexpected Phoenix fixture endpoint');
+  } };
+  return scenario;
+}
+
+test('Phoenix requires snapshots in chain order which cover the last receipt even when both balances are zero', async () => {
+  for (const [slots,indexes,complete] of [
+    [[123,1],[0],false], [[4,4],[2,1],false], [[1,123],[0],false],
+    [[4,4],[1],false], [[4,4],[2],true],
+  ]) {
+    const fixture = twoPhoenixLifecycles();
+    Object.assign(fixture,{slots,indexes});
+    const result = await check('phoenix',fixture.fetcher);
+    assert.equal(result.dailyComplete,complete,JSON.stringify([slots,indexes]));
+  }
+});
+
+test('Phoenix preserves a proved posting-day crossing through a later missing lifecycle and recovery', async () => {
+  const {createGuardService} = await import('../extension/guard-evidence.js');
+  const f = twoPhoenixLifecycles();
+  let at = now;
+  const lookup = createGuardService({fetcher:f.fetcher,clock:() => at});
+  const args = {account,timeZone:'UTC',dailyBasis:'posted-cashflows',dailyLimit:'1',ruleRevision:'first'};
+  f.unavailable = 'p1'; // The first confirmed lifecycle loses 2.2 at +2s. The next opens at +3s.
+  const first = await lookup('phoenix',args);
+  assert.deepEqual([first.rules[0].status,first.rules[0].time,first.daily.net],['active',start+2000,null]);
+  at += 31_000;
+  assert.equal((await lookup('phoenix',args)).rules[0].time,start+2000);
+  const raised = {...args,dailyLimit:'3',ruleRevision:'second'};
+  assert.equal((await lookup('phoenix',raised)).rules[0].status,'unknown');
+  f.unavailable = null;
+  at += 31_000;
+  const recovered = await lookup('phoenix',args);
+  assert.deepEqual([recovered.rules[0].status,recovered.rules[0].time,recovered.daily.net],['active',start+2000,'2.6']);
+  assert.equal((await lookup('phoenix',raised)).rules[0].status,'inactive');
+  f.unavailable = 'p0';
+  at += 31_000;
+  assert.equal((await lookup('phoenix',args)).rules[0].status,'unknown');
+  at = start+86_400_000+1000;
+  assert.equal((await lookup('phoenix',args)).rules[0].status,'inactive');
+});

@@ -1,5 +1,5 @@
 import { latestReceipt } from './guard-freshness.js';
-import { loadPhoenixPositions, phoenixPages, phoenixState, phoenixTrades, request } from './account.js';
+import { ExchangeRequestError, loadPhoenixPositions, phoenixPages, phoenixState, phoenixTrades, request } from './account.js';
 import { phoenixImport } from './phoenix-import.js';
 import { checkPhoenixOverlap } from './phoenix-overlap.js';
 import { guardPages, postingDayEvidence } from './guard-postings.js';
@@ -27,16 +27,66 @@ const stamp = value => {
   return historyTimestamp(value);
 };
 
+function tradeOverlap(account,index,p,trades) {
+  return {
+    venue:'phoenix', native:true, nativeId:p.positionId, account, subaccount:`PDA ${index} / ${p.subaccountIndex}`,
+    symbol:p.marketSymbol, side:p.side, ...(Object.hasOwn(p, 'reversedFrom') && {reversedFrom:p.reversedFrom}),
+    ...(Object.hasOwn(p, 'reversedInto') && {reversedInto:p.reversedInto}),
+    events:trades.map(t => ({
+      id:coordinate(t), time:t.time, subMs:t.subMs, price:textAmount(amount(t.price)),
+      side:(['open','increase'].includes(t.action) === (p.side === 'long')) ? 'buy' : 'sell',
+      action:({open:'新規',increase:'増玉',reduce:'部分決済',close:'決済'})[t.action],
+    })),
+  };
+}
+
+// With an unavailable events page, the independently paginated trades can
+// still prove when this position first existed. Its cash is unknown from that
+// instant onward. They must also match the inventory and the open balance.
+function missingEvents(account,index,p,trades,now) {
+  const first = trades[0], last = trades.at(-1), closed = p.status === 'closed';
+  if (first?.action !== 'open' || coordinate(first) !== coordinate(p.openKey) ||
+      byStamp({time:first.time,subMs:first.subMs ?? ''},stamp(p.openedAt))) invalid();
+  let held = 0n, entered = 0n, exited = 0n, prior;
+  const sign = p.side === 'long' ? 1n : -1n;
+  for (const t of trades) {
+    const qty = amount(t.quantity), when = {time:t.time,subMs:t.subMs ?? ''};
+    if (qty <= 0n || (prior && (byCoordinate(prior,t) >= 0 || byStamp(prior,when) > 0)) ||
+        when.time + Number(Boolean(when.subMs)) > now) invalid();
+    const opening = ['open','increase'].includes(t.action);
+    if (opening && t.action !== (held ? 'increase' : 'open')) invalid();
+    if (!opening && !['reduce','close'].includes(t.action)) invalid();
+    held += (opening ? sign : -sign) * qty;
+    if (held*sign < 0n || held !== amount(t.sizeAfter) || (t.action === 'close') !== !held ||
+        (t.action === 'close' && t !== last)) invalid();
+    if (opening) entered += qty;
+    else exited += qty;
+    prior = {...t,...when};
+  }
+  if (entered !== amount(p.entrySize) || exited !== amount(p.exitSize) || closed !== !held ||
+      (closed && (coordinate(last) !== coordinate(p.closeKey) ||
+       byStamp({time:last.time,subMs:last.subMs ?? ''},stamp(p.closedAt)))) ||
+      (!closed && (p.closeKey != null || p.closedAt != null))) invalid();
+  return {held,overlap:tradeOverlap(account,index,p,trades),lastTrade:last,
+    gap:{sourceId:p.positionId,sourceType:'phoenix-missing-events',symbol:p.marketSymbol,usdAmount:null,
+      postedAt:first.time,subMs:first.subMs ?? '',reason:'unavailable'}};
+}
+
 // The public position-events endpoint dates settled funding, including
 // funding-only events. The trades endpoint supplies each trade's allocated
 // fee. Its interval funding is a cross-check, never an additional receipt.
 async function positionCash(account, index, p, fetcher, now, eventIds) {
   const path = '/' + encodeURIComponent(p.positionId) + '/events';
   const [events, trades] = await Promise.all([
-    phoenixPages(account, index, path, {}, fetcher, undefined, guardPages),
+    phoenixPages(account, index, path, {}, fetcher, undefined, guardPages).catch(error => {
+      if (!(error instanceof ExchangeRequestError) || error.phoenixUserMissing) throw error;
+      return null;
+    }),
     phoenixTrades(account, index, p.positionId, { fetcher, scan: guardPages, position: {symbol:p.marketSymbol, subaccount:p.subaccountIndex} }),
   ]);
-  if (!events.length || !trades.length || p.complete !== true || !['long','short'].includes(p.side)) invalid();
+  if (!trades.length || p.complete !== true || !['long','short'].includes(p.side)) invalid();
+  if (!events) return missingEvents(account,index,p,trades,now);
+  if (!events.length) invalid();
   let previous, held = 0n, entry = 0n, exit = 0n, peak = 0n, fees = 0n, gross = 0n, funding = 0n, intervalFunding = 0n, i = 0;
   const sign = p.side === 'long' ? 1n : -1n, receipts = [];
   for (const e of events) {
@@ -89,17 +139,7 @@ async function positionCash(account, index, p, fetcher, now, eventIds) {
       entry !== amount(p.entrySize) || exit !== amount(p.exitSize) || (p.peakSize != null && peak !== amount(p.peakSize)) ||
       fees !== amount(p.fees) || gross !== amount(p.realizedPnl) || funding !== amount(p.fundingPayment) ||
       funding !== intervalFunding || gross + funding - fees !== amount(p.netPnl)) invalid();
-  const overlap = {
-    venue:'phoenix', native:true, nativeId:p.positionId, account, subaccount:`PDA ${index} / ${p.subaccountIndex}`,
-    symbol:p.marketSymbol, side:p.side, ...(Object.hasOwn(p, 'reversedFrom') && {reversedFrom:p.reversedFrom}),
-    ...(Object.hasOwn(p, 'reversedInto') && {reversedInto:p.reversedInto}),
-    events:trades.map(t => ({
-      id:coordinate(t), time:t.time, subMs:t.subMs, price:textAmount(amount(t.price)),
-      side:(['open','increase'].includes(t.action) === (p.side === 'long')) ? 'buy' : 'sell',
-      action:({open:'新規',increase:'増玉',reduce:'部分決済',close:'決済'})[t.action],
-    })),
-  };
-  return {receipts, held, overlap};
+  return {receipts, held, overlap:tradeOverlap(account,index,p,trades)};
 }
 
 async function inventory(account, index, subaccount, fetcher, start) {
@@ -125,11 +165,12 @@ async function inventory(account, index, subaccount, fetcher, start) {
 
 async function openBalances(account, index, subaccount, fetcher) {
   const state = await phoenixState(account, index, fetcher);
-  if (state.capabilities?.state === 'uninitialized' && state.subaccounts.length === 0) return new Map();
+  const snapshot = {slot:state.slot,slotIndex:state.slotIndex,balances:new Map()};
+  if (state.capabilities?.state === 'uninitialized' && state.subaccounts.length === 0) return snapshot;
   const matches = state.subaccounts.filter(s => s.subaccountIndex === subaccount);
   if (state.capabilities?.state !== 'active' || matches.length !== 1 || !Array.isArray(matches[0].positions) ||
       (matches[0].traderPdaIndex != null && matches[0].traderPdaIndex !== index)) invalid();
-  const positions = matches[0].positions, balances = new Map();
+  const positions = matches[0].positions, {balances} = snapshot;
   const markets = positions.length
     ? await request(fetcher, 'https://perp-api.phoenix.trade/v1/view/exchange/markets') : [];
   for (const p of positions) {
@@ -143,7 +184,7 @@ async function openBalances(account, index, subaccount, fetcher) {
     if (p.basePositionUnits != null && units !== amount(p.basePositionUnits)) invalid();
     balances.set(p.symbol, units);
   }
-  return balances;
+  return snapshot;
 }
 
 function sameBalances(a,b) {
@@ -160,13 +201,18 @@ async function posted(account, index, subaccount, fetcher, now, start, closed) {
   const [first, balances] = await Promise.all([inventory(account,index,subaccount,read,start),openBalances(account,index,subaccount,read)]);
   const closedIds = new Set(first.filter(p => p.status === 'closed').map(p => p.positionId));
   if (closedIds.size !== closed.length || closed.some(p => !closedIds.has(p.id))) invalid();
-  const receipts = [], overlaps = [], expected = new Map(), eventIds = new Set();
+  const receipts = [], gaps = [], overlaps = [], expected = new Map(), eventIds = new Set();
+  const observed = [];
   for (const p of first) {
     const row = await positionCash(account,index,p,read,now,eventIds);
     if (expected.has(p.marketSymbol)) invalid();
     overlaps.push(row.overlap);
-    for (const r of row.receipts) {
-      r.sourceOrder = receipts.length;
+    if (row.gap) {
+      gaps.push(row.gap.postedAt < start ? {...row.gap,postedAt:start,subMs:''} : row.gap);
+      observed.push(row.lastTrade);
+    }
+    for (const r of row.receipts ?? []) {
+      observed.push(r.coordinate ?? {slot:r.slot});
       receipts.push(r);
     }
     if (p.status === 'open') {
@@ -175,7 +221,13 @@ async function posted(account, index, subaccount, fetcher, now, start, closed) {
   }
   checkPhoenixOverlap(overlaps);
   const [last, after] = await Promise.all([inventory(account,index,subaccount,read,start),openBalances(account,index,subaccount,read)]);
-  if (JSON.stringify(first) !== JSON.stringify(last) || !sameBalances(expected,balances) || !sameBalances(expected,after)) invalid();
+  if (JSON.stringify(first) !== JSON.stringify(last) || !sameBalances(expected,balances.balances) ||
+      !sameBalances(expected,after.balances) || after.slot < balances.slot ||
+      (after.slot === balances.slot && after.slotIndex < balances.slotIndex)) invalid();
+  // A zero balance at an older slot says nothing about the intervening fills.
+  // Funding-only events without an in-slot index require a later snapshot slot.
+  if ([balances,after].some(s => observed.some(e => s.slot < e.slot ||
+      (s.slot === e.slot && (!uint(e.slotIndex) || s.slotIndex < e.slotIndex))))) invalid();
   // Funding-only events have a slot but no order within the slot. Keep
   // simultaneous mixed movements ambiguous unless the chain orders all of them.
   const times = new Map();
@@ -193,7 +245,13 @@ async function posted(account, index, subaccount, fetcher, now, start, closed) {
       r.accountSequence = seq;
     }
   }
-  return postingDayEvidence(receipts,start,now);
+  const evidence = postingDayEvidence([...receipts,...gaps],start,now);
+  if (gaps.length) {
+    const firstGap = gaps.map(gap => ({time:gap.postedAt,subMs:gap.subMs})).sort(byStamp)[0];
+    if (!evidence.cashflows.some(flow => flow.amount != null && byStamp({time:flow.time,subMs:flow.subMs ?? ''},firstGap) < 0))
+      return {...evidence,dailyComplete:false};
+  }
+  return evidence;
 }
 
 export async function phoenixGuardHistory(account, index, subaccount, fetcher, now, start, basis) {

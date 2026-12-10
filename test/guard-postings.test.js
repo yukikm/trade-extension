@@ -82,3 +82,23 @@ test('basis and saved version fence cached evidence; a missing forward receipt c
   await lookup('phoenix', { ...settings, ruleRevision:'v2' });
   assert.deepEqual(reads, ['posted-cashflows','closed-positions','posted-cashflows']);
 });
+
+test('Pacifica verifies same-market simultaneous fills by exact history ID and never orders different markets by those IDs', async () => {
+  const when = day + 1000;
+  const open = {history_id:'9007199254740992',account:owner,symbol:'SOL',created_at:when,side:'open_long',amount:'1',price:'100',pnl:'0',fee:'4'};
+  const close = {...open,history_id:'9007199254740993',side:'close_long',price:'110',pnl:'10',fee:'0'};
+  async function evaluate(rows) {
+    const fetcher = async url => {
+      const {pathname} = new URL(url);
+      const data = pathname.endsWith('/info') ? ['SOL','BTC'].map(symbol => ({symbol,instrument_type:'perpetual'})) :
+        pathname.endsWith('/trades/history') ? rows : [];
+      return Response.json({success:true,data,has_more:false,next_cursor:null});
+    };
+    return createGuardService({clock:() => now,fetcher})('pacifica', config);
+  }
+  const verified = await evaluate([close,open]);
+  assert.deepEqual([verified.daily.net,verified.rules[0].status,verified.rules[0].time],['6','active',when]);
+  const other = {...close,history_id:'9007199254740995',symbol:'BTC'};
+  const mixed = await evaluate([other,close,open,{...open,history_id:'9007199254740994',symbol:'BTC',created_at:day-1,fee:'0'}]);
+  assert.equal(mixed.rules[0].status,'unknown');
+});

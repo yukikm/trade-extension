@@ -157,3 +157,20 @@ test('Jupiter posted daily rules exhaust offset pages and separate the local day
   assert.deepEqual(starts, [0,2]);
   assert.deepEqual([result.daily.net, result.rules[0].status], ['8','inactive']);
 });
+
+test('Jupiter daily guard requires the reconstructed final USD balance for each native PDA', async () => {
+  const rows = [trade(3,'Increase','100',null),trade(7,'Decrease','50','-5')];
+  const native = amount => ({...snapshot,sizeUsd:amount});
+  async function daily(size) {
+    const fetcher = async raw => {
+      const dataList = new URL(raw).pathname.endsWith('/positions') ? [native(size)] : rows.toReversed();
+      return Response.json({count:dataList.length,dataList});
+    };
+    return createGuardService({fetcher,clock:() => now})('jupiter',{
+      account,timeZone:'UTC',dailyLimit:'1',dailyBasis:'posted-cashflows',
+    });
+  }
+  const mismatch = await daily('80000000');
+  assert.deepEqual([mismatch.daily.status,mismatch.daily.net,mismatch.rules[0].status],['unknown',null,'unknown']);
+  assert.equal((await daily('50000000')).rules[0].status,'active');
+});
