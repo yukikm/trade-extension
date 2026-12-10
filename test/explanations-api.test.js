@@ -1,3 +1,4 @@
+import { assistanceInput, assistanceSpec, validAssistance } from '../extension/assistance-contract.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -17,7 +18,7 @@ const post = (input, headers) => ({
 });
 
 function output(input) {
-  const spec = explanationSpec(input);
+  const spec = input.version === 3 ? assistanceSpec(input) : explanationSpec(input);
   return { focus: spec.focus[0], evidence: spec.required, caveat: spec.caveat[0],
     next: spec.detail ? spec.next.slice(0, 2) : spec.next[0] };
 }
@@ -159,7 +160,7 @@ test('six contract examples use only allowlisted structured inputs, fixed tiers 
     assert.equal(call.headers.authorization, 'Bearer test-model-key');
     for (const secret of [id, session.headers.authorization, code, 'test-model-key']) assert.ok(!call.body.includes(secret));
     const body = JSON.parse(call.body);
-    const spec = explanationSpec(input);
+    const spec = input.version === 3 ? assistanceSpec(input) : explanationSpec(input);
     assert.equal(body.store, false);
     assert.equal(body.tools, undefined);
     assert.equal(body.model, spec.detail ? 'gpt-6.2-sol' : 'gpt-6.1-terra');
@@ -381,4 +382,22 @@ test('beta uses one global budget for concurrent users and rechecks the invite b
   assert.equal(count, 1);
   assert.equal((await two.ask(size)).status, 200);
   assert.equal(count, 2);
+});
+
+test('local assistance enables individual features, validates only enum evidence, and shares the spending cap',async t=>{
+  const input=assistanceInput('news',{publication_lead:1,price_change:-4,counterexamples:0},'ja');
+  const ask = (app,input,headers) => app.request('assistance',post(input,{...headers,'x-request-id':randomUUID()}));
+  const off=await start(t), idle=await off.pair();
+  await error(await ask(off,input,idle.headers),403,'feature_disabled');
+  assert.equal(off.calls.length,0);
+  const app=await start(t,{assistanceFeatures:'news'}), user=await app.pair();
+  await error(await user.ask(input),400,'invalid_request');
+  await error(await ask(app,{...input,article:'untrusted article text'},user.headers),400,'invalid_request');
+  const result=await ask(app,input,user.headers);
+  assert.equal(result.status,200);
+  assert.ok(validAssistance(input,(await result.json()).explanation));
+  assert.equal(app.calls.length,1);
+  const capped=await start(t,{assistanceFeatures:'news',budgetMicros:1}), visitor=await capped.pair();
+  await error(await ask(capped,input,visitor.headers),429,'budget_exceeded');
+  assert.equal(capped.calls.length,0);
 });
