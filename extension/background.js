@@ -12,7 +12,8 @@ import { clickCandleActivity } from './click-history.js';
 import { clickAnalysis, marketSymbol } from './click-service.js';
 
 import { listPresets, savePreset } from './presets.js';
-import { createGuardService } from './guard-evidence.js';
+import { createGuardService, guardObservationMs } from './guard-evidence.js';
+import { isGuardScope, withGuardHistoryRead } from './guard-history-update.js';
 import { installBulkGuardIdentity } from './bulk-guard.js';
 import { createGuardSettings } from './guard-settings.js';
 import { writeIntervention } from './interventions.js';
@@ -282,7 +283,34 @@ async function handle(message, sender) {
   if (message.type === 'live-save') return live.save(scope, message.id);
 }
 
+async function invalidateJournalGuards(scopes) {
+  if (!Array.isArray(scopes) || !scopes.every(isGuardScope)) return { ok: false };
+  for (const { venue, account } of scopes) guard.invalidateAccount(venue, account);
+  const expires = Date.now() + guardObservationMs;
+  const tabs = await chrome.tabs.query({});
+  const results = await Promise.allSettled(tabs.filter(tab => tab.url && Number.isInteger(tab.id)).map(async tab => {
+    const venue = contextFromUrl(tab.url)?.venue;
+    const accounts = scopes.filter(scope => scope.venue === venue).map(scope => scope.account);
+    if (!accounts.length) return true;
+    const reply = await chrome.tabs.sendMessage(tab.id, { type: 'guard-journal-invalidated', venue, accounts }, { frameId: 0 });
+    return reply?.invalidated === true;
+  }));
+  // An unresponsive or frozen tab may still hold an earlier stop decision.
+  // The writer holds the account lock, so no fresh observation can be issued
+  // before every unacknowledged stop has expired.
+  const remaining = expires - Date.now();
+  if (remaining > 0 && results.some(r => r.status !== 'fulfilled' || !r.value))
+    await new Promise(resolve => setTimeout(resolve, remaining));
+  return { ok: true };
+}
+
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if (message?.type === 'journal-guard-invalidate') {
+    if (sender.id !== chrome.runtime.id || sender.frameId !== 0 ||
+        sender.url?.split(/[?#]/)[0] !== chrome.runtime.getURL('dashboard.html')) return;
+    invalidateJournalGuards(message.scopes).then(respond, () => respond({ ok: false }));
+    return true;
+  }
   if (sender.id !== chrome.runtime.id || !sender.tab || sender.frameId !== 0 ||
       (!requests.has(message?.type) && !clickRequests.has(message?.type)))
     return;
@@ -300,7 +328,11 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     chrome.permissions.request(gmtradeIndexer).then(ok => respond({ ok }), () => respond({ ok:false }));
     return true;
   }
-  handle(message, sender).then(respond, (error) =>
+  const operation = () => handle(message, sender);
+  const venue = contextFromUrl(url)?.venue;
+  const result = message.type === 'live-guard' && isGuardScope({ venue, account: message.account })
+    ? withGuardHistoryRead(venue, message.account, operation) : operation();
+  result.then(respond, (error) =>
     respond({ ok: false, error: error.message || tr('照会に失敗しました。', 'Request failed.') })
   );
   return true;
