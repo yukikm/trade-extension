@@ -12,6 +12,7 @@ import {
   previousOutcomes,
   summarizePositions,
 } from './review.js';
+import { savedPlanEvidence } from './plan-evidence-ui.js';
 import { allPlans, getPlan } from './storage.js';
 import { changeBulkLink, orderSummary, reconcileBulkPlans, updateBulkOrders } from './bulk-plan-match.js';
 import { receiptTerms } from './cash-terms.js';
@@ -28,6 +29,8 @@ import { fillTimeline } from './fill-timeline.js';
 import { exitBasis } from './exit-reference.js';
 import { createExitMarkets, loadExitDays, missingExitDays } from './exit-markets.js';
 import { createExitComparison } from './exit-comparison-ui.js';
+import { createGmtradeBehavior } from './gmtrade-behavior-ui.js';
+import { reviewBreakdown } from './review-breakdown-ui.js';
 import { createStreakComparison } from './streaks-ui.js';
 import { createGuardReplay } from './guard-replay-ui.js';
 import { replayExit } from './exit-replay.js';
@@ -273,6 +276,7 @@ function comparePlans(p, claims, mode, accountReceipts = []) {
       )
     );
     if (fills[0].verifiedReference) section.append(el('small', tr('自動照合を解除するには「保存した計画」で登録IDを削除してください。', 'To unlink this match, remove the ID in Saved plans.')));
+    section.append(savedPlanEvidence(plan));
     if (plan.similarSnapshot) section.append(savedSimilar(plan.similarSnapshot));
     const delta = report.quantity.delta;
     let summary = tr('入口の約定手数料 ' + money(report.fees) + '。', `Entry fees ${money(report.fees)}. `);
@@ -546,6 +550,7 @@ export function renderReview(
   const focusDetail = Boolean(selection?.positionId || focusTrade);
   let similar = Number.isFinite(cutoff), range = selection?.range === 'all' ? 'all' : '100', group = selection?.group, asset = '',
     side = selection?.side ?? '', regime = '', planFilter = '', page = 0, selected = selection?.positionId ?? '';
+  const breakdownState = {open:false, dimension:'all'};
   let detailDraft, updateAccountSpot, updateGmtradeSpot;
   activeViews.set(container, { token, venue, demo, selection, refresh, perp, sourceSymbol });
   const groupName = demo ? tr('デモ口座 · 架空の約定', 'Demo account · simulated fills') : tr('端末に保存した口座履歴', 'Account history on this device');
@@ -595,6 +600,7 @@ export function renderReview(
     draw();
     focusSection(listing.querySelector('.review-detail'), 'start');
   }
+  let gmtradeBehaviorPanel;
   const streakPanel = createStreakComparison({ onInspect, demo });
   const guardPanel = createGuardReplay({ onInspect, demo });
   const lossPanel = createLossReview({ demo });
@@ -898,6 +904,7 @@ export function renderReview(
     // Empty and open-position views must also stop pending comparisons.
     drawListing();
     if (!listing.contains(comparisonPanel.panel)) comparisonPanel.update([], []);
+    if (gmtradeBehaviorPanel && !listing.contains(gmtradeBehaviorPanel.panel)) gmtradeBehaviorPanel.update([],[]);
     if (!listing.contains(streakPanel.panel)) streakPanel.update([], []);
     if (!listing.contains(guardPanel.panel)) guardPanel.update([], []);
     if (!listing.contains(lossPanel.panel)) lossPanel.update([], []);
@@ -1045,8 +1052,9 @@ export function renderReview(
               progress(tr('公開現物APIの利用制限　' + count + ' / ' + windows.length + '期間を取得しました。' +
                 Math.ceil(ms / 1000) + '秒後に残りの照会を再開します。', `Spot API rate limit reached. Loaded ${count} of ${windows.length} periods. Resuming in ${Math.ceil(ms / 1000)} s.`));
             },
-            onWindow(bars, key, times) {
-              spotCache.add(bars, key, times);
+            shareWindow:!demo,
+            onWindow(bars, key, times,windowBars) {
+              spotCache.add(windowBars, key, times);
               lastSpotRead = Date.now();
               const wanted = new Set();
               for (const time of times) {
@@ -1116,12 +1124,12 @@ export function renderReview(
       ? similarTrades({ closed: all, group, selection: { cutoff, side, reference, symbol: sourceSymbol }, range, context: p => contexts.get(p) })
       : null;
     const candidates = comparison?.rows ?? scoped;
+    const matchesSelection = p => (!planFilter || linkStatus(linkedPlans.get(p)) === planFilter) &&
+      (!asset || p.symbol === asset) && (!side || p.side === side);
     const rows = candidates.filter((p) => {
       const c = contexts.get(p);
       return (
-        (!planFilter || linkStatus(linkedPlans.get(p)) === planFilter) &&
-        (!asset || p.symbol === asset) &&
-        (!side || p.side === side) &&
+        matchesSelection(p) &&
         (!regime ||
           (regime === 'missing'
             ? !c
@@ -1139,13 +1147,14 @@ export function renderReview(
     } else {
       const stats = gmtradeNative ? null : !comparison ? summarizePositions(rows, { exact: true })
         : reviewAmounts(rows.length === candidates.length ? comparison.stats : summarizeTrades(rows));
-      const matched = [...contexts.values()].filter(Boolean).length;
-      const withVolume = [...contexts.values()].filter(c => c?.volumeRatio != null).length;
+      const selectedCandidates=(comparison?.eligibleRows ?? scoped).filter(matchesSelection);
+      const matched=selectedCandidates.filter(p=>contexts.get(p)).length;
+      const withVolume=selectedCandidates.filter(p=>contexts.get(p)?.volumeRatio!=null).length;
       listing.append(
         el(
           'p',
-          tr(`決済済み ${historical.length}件 ／ 対象期間 ${scoped.length}件 ／ 現物足照合 ${matched}件 ／ 出来高比較 ${withVolume}件`,
-            `Closed ${historical.length} · In scope ${scoped.length} · Spot matched ${matched} · Volume compared ${withVolume}`) +
+          tr(`決済済み ${historical.length}件 ／ 対象期間 ${selectedCandidates.length}件 ／ 現物足照合 ${matched}件 ／ 出来高比較 ${withVolume}件`,
+            `Closed ${historical.length} · In scope ${selectedCandidates.length} · Spot matched ${matched} · Volume compared ${withVolume}`) +
             (native ? tr(' ／ 取込済みの決済のみ', ' · Imported closes only') : tr(` ／ 保有中 ${open}件`, ` · Open ${open}`))
         ),
         gmtradeNative ? gmtradeSummary(rows) : table(
@@ -1161,6 +1170,10 @@ export function renderReview(
           ]
         )
       );
+      listing.append(reviewBreakdown({file, account:sourceAccount, stored:[...all,...active], history:historical,asset,
+        candidates:selectedCandidates, matches:rows, contexts,
+        conditions:{similar, regime, reference}, state:breakdownState, gapsFor:context.missingTimes,
+        inspect:p => detail(p,context,linkedPlans.get(p),demo ? 'demo' : 'live',perp,venue,historicalExits,newDetail(p.id),[...all,...active])}));
       if (similar && rows.length && !gmtradeNative) {
         listing.append(el('p',
           tr('勝ち ' + stats.wins + '件（平均 ' + difference(stats.winMean) + '） ／ 負け ' + stats.losses +
@@ -1180,7 +1193,11 @@ export function renderReview(
       guardPanel.update([...all, ...active], rows, linkedPlans, file.events.filter(e => e.allocation === 'account' && identity(e) === group));
       listing.append(guardPanel.panel);
     }
-    if (!showingOpen && !gmtradeNative) {
+    if (!showingOpen && gmtradeNative) {
+      gmtradeBehaviorPanel ??= createGmtradeBehavior();
+      gmtradeBehaviorPanel.update(historical,rows);
+      listing.append(gmtradeBehaviorPanel.panel);
+    } else if (!showingOpen) {
       streakPanel.update(historical, rows);
       listing.append(streakPanel.panel, previousResults(rows, historical));
     }

@@ -166,6 +166,8 @@ export async function eraseAccountData(scope, { revision, legacyPlanIds = [], to
           if (plan.referenceAccount === scope.account) {
             delete plan.referenceAccount;
             delete plan.similarSnapshot;
+            delete plan.referenceGeneration;
+            plan.similarEvidenceState = 'erased';
           }
           if (plan.dailyAccount === scope.account) {
             delete plan.dailyAccount;
