@@ -18,7 +18,11 @@ function archive(store, key, row, version, previousVersion, observedAt, revision
 }
 
 export function recordRevision(store, key, old, fresh, version, observedAt, revision, lookup) {
-  const action = !fresh ? 'cancel' : old ? 'correct' : 'add';
+  const order = key[6] === 'bulkOrders' && key[8] === 'orders';
+  const move = old && fresh && JSON.stringify(old.value) === JSON.stringify(fresh.value);
+  const cancelled = order && fresh?.value.status?.startsWith('cancelled') && old?.value.status !== fresh.value.status;
+  const action = !fresh ? (order ? 'removed' : 'cancel') : move ? 'reorder' :
+    cancelled ? 'order_cancel' : old ? 'correct' : 'add';
   const save = previous => archive(store, key, fresh ?? old, version, previous, observedAt,
     revision, previous != null && action === 'add' ? 'reinstate' : action, lookup);
   if (old || version === 1) save(old?.ledgerVersion ?? null);
@@ -79,8 +83,27 @@ export async function journalRevisions({ venue, account, group, atVersion = Numb
       }
       if (current || rows.length < limit) cursor.continue();
     };
-    tx.oncomplete = () => resolve(current ? [...latest.values()].filter(row => row.action !== 'cancel').sort((a, b) => a.ordinal - b.ordinal)
+    tx.oncomplete = () => resolve(current ? [...latest.values()].filter(row => !['cancel', 'removed'].includes(row.action)).sort((a, b) => a.ordinal - b.ordinal)
       : rows.sort((a, b) => b.version - a.version));
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
+export async function verifyPastWithdrawals(events, atVersion) {
+  if (!events.length) return;
+  const db = await database();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('journalVersions'), store = tx.objectStore('journalVersions');
+    let unknown = 0;
+    for (const e of events) {
+      const id = [e.type, e.id, ...(e.idScope != null ? [e.idScope] : [])];
+      const key = ['live', e.venue, e.account, e.subaccount ?? [], e.symbol, 'file', 'events', id];
+      const req = store.openCursor(IDBKeyRange.bound([key, 0], [key, atVersion]), 'prev');
+      req.onsuccess = () => { if (req.result?.value.action !== 'cancel') unknown++; };
+    }
+    tx.oncomplete = () => unknown ? reject(Error(tr(
+      `取下げ対象の元明細とIDの有効範囲を照合できません（${unknown}件）。履歴を維持しました。`,
+      `Could not match ${unknown} withdrawal(s) to an event in the stated ID scope. Saved history is unchanged.`))) : resolve();
     tx.onabort = () => reject(tx.error);
   });
 }
@@ -99,8 +122,8 @@ export function assertCorrectionOrder(previous, incoming) {
   const id = row => JSON.stringify([row.type, row.idScope, row.id]);
   for (const [key, next] of buckets(incoming)) {
     const before = saved.get(key);
-    if (!before?.length || next.length < 2) continue;
-    const ids = next.map(id), old = before.map(id), present = new Set(ids);
+    if (next.length < 2) continue;
+    const ids = next.map(id), old = (before ?? []).map(id), present = new Set(ids);
     const retained = old.filter(value => present.has(value));
     if (ids.length === retained.length && ids.every((value, i) => value === retained[i])) continue;
     if (next.every(row => row.sourceOrder != null) && new Set(next.map(row => row.sourceOrder)).size === next.length) continue;
