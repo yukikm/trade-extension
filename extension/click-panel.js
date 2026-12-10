@@ -117,7 +117,7 @@
     nav.append(order, market, inspect, candle, selected);
     nav.hidden = !chartSymbol;
     const controller = new AbortController();
-    let current = 'order', lastRow, lastCandle, revision = 0;
+    let current = 'order', lastRow, lastCandle, formingWatch, revision = 0;
     const small = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 4 });
     const number = value => positive(value)
       ? (value < 1e-8 ? small.format(value) : priceFormat.format(value)) : '—';
@@ -160,11 +160,68 @@
     async function inspectCandle() {
       const direct = shadow.getElementById('pick-chart');
       if (!canPickCandle || direct.disabled) return;
+      if (current === 'candle') {
+        ++revision;
+        stopForming();
+        lastCandle = null;
+        candle.hidden = true;
+        inspect.hidden = false;
+        view.replaceChildren();
+      }
       feedback.hidden = false;
       card.scrollTop = 0;
       const own = revision;
       const bar = await selectCandle(feedback);
       if (bar && active() && revision === own) show({ kind: 'candle', bar });
+    }
+
+    function stopForming(discard = false) {
+      if (!formingWatch) return;
+      formingWatch.abort();
+      formingWatch = null;
+      if (!discard && !lastCandle?.bar?.provisional) return;
+      lastCandle = null;
+      candle.hidden = true;
+      inspect.hidden = !canPickCandle || current === 'market';
+    }
+
+    function formingCandle(bar, valid, again) {
+      const watch = new AbortController();
+      formingWatch = watch;
+      const eventName = 'perp-atlas:chart-' + bar.token;
+      const currentPick = () => valid() && !watch.signal.aborted;
+      const discard = message => {
+        if (!currentPick()) return;
+        stopForming(true);
+        view.replaceChildren(note(message || tr('チャートが変わりました。足を選び直してください。',
+          'The chart changed. Select a candle again.')), again);
+      };
+      document.addEventListener(eventName + '-invalid', () => discard(), { signal: watch.signal });
+      renderCandle.forming(view, bar, again);
+      const close = async () => {
+        if (!currentPick()) return;
+        view.replaceChildren(note(tr('確定足を再取得中…', 'Reading the closed candle…')), again);
+        const result = await send('live-chart-close', { bar, token: bar.token }).catch(() => null);
+        if (!currentPick()) return;
+        if (!result?.bar || result.bar.provisional) return discard(result?.error);
+        view.replaceChildren();
+        const verified = await renderCandle(view, result.bar, currentPick, again);
+        if (!currentPick()) return;
+        // Keep the confirmed view on navigation only after its public OHLC agrees.
+        if (verified) {
+          document.dispatchEvent(new Event(eventName + '-verified'));
+          lastCandle = { kind: 'candle', bar: result.bar };
+          candle.hidden = false;
+          inspect.hidden = true;
+        } else stopForming(true);
+      };
+      const timer = setTimeout(close, Math.max(0, bar.start + bar.minutes * 60_000 - Date.now()));
+      watch.signal.addEventListener('abort', () => {
+        clearTimeout(timer);
+        document.dispatchEvent(new Event(eventName + '-stop'));
+      }, { once: true });
+      // The marketplace can move between the MAIN-world export and its reply.
+      if (document.dispatchEvent(new Event(eventName + '-check', { cancelable: true }))) discard();
     }
 
     function scenario(row, reference) {
@@ -319,7 +376,8 @@
     }
 
     function show(pick) {
-      if (!pick || !active()) return;
+      if (!pick || !active() || (formingWatch && pick === lastCandle)) return;
+      stopForming();
       const own = ++revision;
       const valid = () => active() && own === revision;
       cancelCandle();
@@ -350,7 +408,8 @@
         const again = button(tr('別の足を選択', 'Pick another candle'), inspectCandle);
         again.id = 'candle-again';
         view.append(el('div', 'topline', el('h3', '', name), note(tr('選択したローソク足', 'Selected candle'))));
-        void renderCandle(view, pick.bar, valid, again);
+        if (pick.bar.provisional) formingCandle(pick.bar, valid, again);
+        else void renderCandle(view, pick.bar, valid, again);
         if (context.venue === 'phoenix') view.append(note(tr('1 USDC＝1 USDと仮定。', 'Assumes 1 USDC = 1 USD.')));
         return;
       }
@@ -439,9 +498,10 @@
     }
     return {
       eraseMarkets,
+      candle: bar => show({ kind: 'candle', bar }),
       order: () => show({ kind: 'order' }),
       market: () => chartSymbol && show({ kind: 'market', symbol: chartSymbol }),
-      destroy: () => { ++revision; controller.abort(); },
+      destroy: () => { ++revision; stopForming(); controller.abort(); },
     };
   }
   globalThis.PerpAtlasClick = Object.freeze({ mount });
