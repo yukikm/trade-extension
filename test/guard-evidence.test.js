@@ -234,3 +234,22 @@ test('Phoenix history refresh retains chain order while account erasure removes 
   slot = 198;
   assert.equal((await check()).position,'3');
 });
+
+test('a newer Phoenix account PDA coordinate fences every market and subaccount independently of the selected leg', async () => {
+  let slot = 100, index = 1;
+  const lookup = createGuardService({clock:()=>at,readHistory,readPosition:async(_venue,_owner,_fetch,_pda,_sub,symbol)=>({
+    slot,slotIndex:index,position:symbol === 'SOL' ? '1' : '3',orderLot:{step:'1'},
+  })});
+  const read = (symbol,pdaIndex=0,subaccount=0) => lookup('phoenix',{...config,symbol,pdaIndex,subaccount});
+  const btc = await read('BTC');
+  slot = 101;index = 0;
+  const sol = await read('SOL');
+  assert.equal(lookup.positionIsCurrent(btc),false);
+  assert.equal(lookup.positionIsCurrent(sol),true);
+  slot = 100;index = 9;
+  assert.equal((await read('BTC')).position,null);
+  assert.equal((await read('BTC',0,1)).position,null);
+  assert.equal((await read('BTC',1)).position,'3');
+  slot = 101;index = 0;
+  assert.equal((await read('BTC')).position,'3');
+});

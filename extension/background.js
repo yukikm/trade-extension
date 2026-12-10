@@ -102,7 +102,11 @@ function contentUrl(message, sender) {
 async function notifyGuardTabs(origin, venue, scope, exceptTab) {
   const {account, pdaIndex = 0, subaccount = 0, positionsChanged = false} = scope;
   const tabs = await chrome.tabs.query({url:origin + '/*'});
-  const notice = {type:'guard-invalidated', venue, account, pdaIndex, subaccount, positionsChanged};
+  const clock = venue === 'phoenix' && scope.pdaCoordinate;
+  const notice = {type:clock && !positionsChanged ? 'phoenix-position-version' : 'guard-invalidated',
+    venue,account,pdaIndex,subaccount,positionsChanged,
+    ...(clock && {pdaCoordinate:clock,symbol:scope.symbol,witness:scope.positionVersion?.witness,
+      conflicted:scope.positionVersion?.conflicted === true})};
   await Promise.allSettled(tabs.filter(tab => tab.id !== exceptTab).map(tab =>
     chrome.tabs.sendMessage(tab.id, notice, {frameId:0})));
 }
@@ -254,7 +258,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft) {
     const evidence = await guard(context.venue, {...message, symbol:context.symbol});
     // The poller may have changed settings or switched to tracking while the
     // snapshot was in flight. Invalidate every matching tab before checking revisions.
-    if (evidence.positionsChanged) await notifyGuardTabs(url.origin, context.venue, evidence);
+    if (evidence.positionsChanged || evidence.pdaAdvanced) await notifyGuardTabs(url.origin, context.venue, evidence);
     const latest = await guardSettings.current(context.venue, message);
     if (!latest.matches) return {ok:false, settingsChanged:true, record:latest.record};
     const accountSnapshot = snapshots.current(sender.tab.id, sender.documentId, context.venue, context.symbol, message.account);
