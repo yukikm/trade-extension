@@ -53,13 +53,13 @@ Phoenixの休止条件を有効にしたタブは、そのブラウザセッシ�
 
 service worker は口座状態と判定根拠を同じ口座の各タブに配る。各受信側は手元にある同期世代・ルール版・有効期限を確定操作の都度照合する。建玉と履歴の鮮度は、取引所別の実測で定めた設定版を使う。判定時刻が有効期限と等しい時点から期限切れとする。取得時刻だけが新しく、元の状態が古い場合も期限切れとする。必要な基準が未設定、端末時刻・更新順が不確か、workerとの接続が途切れた場合は停止を保留する。
 
-**設定版 `guard-freshness-v1`** は、端末の取得開始・完了時刻と所要時間、履歴を取得した元の日時、取引所側で確認できた最も新しい元状態の時刻と順序、保存したルール版・対象経路を返す。建玉と履歴は別々に扱い、履歴キャッシュの再利用時にも最初の取得時刻を保持する。
+**設定版 `guard-freshness-v1`** は、端末の取得開始・完了時刻と所要時間、履歴を取得した元の日時、取引所側で確認できた最も新しい元状態の時刻と順序、保存したルール版・対象経路を返す。建玉と履歴は別々に扱い、履歴と建玉それぞれの応答完了より未来の元日時は保留する。履歴を再利用する場合も最初の取得時刻を保持し、校正済みの期限に達したら元の履歴を取り直す。
 
 | 取引所と対象範囲 | 元の時計と順序の根拠 | 本番の鮮度期限 |
 | --- | --- | --- |
 | BULKの通常口座 | 約定・資金調達は発生時刻とslot/sequence。fullAccountの建玉・未約定一覧に状態の基準時刻・版がなく、注文の作成時刻からは建玉の新しさが分からない。[BULK SDK](https://github.com/Bulk-trade/bulk-client/blob/6f4ae725c0d6a8db89381460d626b9a0596ea169/crates/api-rust/src/msgs/account.rs#L301) | 未設定 |
-| Pacificaの通常注文 | 約定・資金調達の作成時刻と種別別履歴ID。建玉の再読込と注文一覧の3応答で取引所全体の `last_order_id` が一致するときだけ、建玉行の `updated_at` を共同スナップショットの時刻の下限に使う。全件空なら行の時刻は不明。[Pacifica公式MCP](https://github.com/pacifica-fi/pacifica-mcp/blob/fbbea19681b78ebe791fdaed3d1c9389e004736f/src/tools/orders.ts#L291) | 未設定 |
-| Phoenixの選択PDA・サブ口座 | 照合した約定には取引所時刻とslot/slotIndex/eventIndexがある。建玉のslot/slotIndexがその約定以降なら、約定時刻が口座状態の時刻の下限になる。slotの数をミリ秒に換算しない。[公式SDKのRESTサンプル](https://github.com/Ellipsis-Labs/rise-public/blob/bf267875d1f2f56a75ef1c187ffd1c66b73f6205/rust/sdk/tests/fixtures/rest/trader_state_snapshot.json#L4) | 未設定 |
+| Pacificaの通常注文 | 約定・資金調達の作成時刻と種別別履歴ID。建玉の再読込と注文一覧の3応答で取引所全体の `last_order_id` が一致するときだけ、建玉行の `updated_at` を共同スナップショットの時刻の下限に使う。同じ口座の全市場で版を共有し、古い版を棄却する。同じ版で全建玉・未約定注文が矛盾した場合は、一貫した新しい版が届くまで全市場で保留する。全件空なら行の時刻は不明。[Pacifica公式MCP](https://github.com/pacifica-fi/pacifica-mcp/blob/fbbea19681b78ebe791fdaed3d1c9389e004736f/src/tools/orders.ts#L291) | 未設定 |
+| Phoenixの選択PDA・サブ口座 | 照合した約定には取引所時刻とslot/slotIndex/eventIndexがある。建玉のslot/slotIndexがその約定以降なら、約定時刻が口座状態の時刻の下限になる。未決済建玉の資金調達受払も取引所日時と残高を照合し、slot内の順序がない受払は、口座状態が厳密に後のslotに達したときに時刻の下限に使う。[公式SDKのRESTサンプル](https://github.com/Ellipsis-Labs/rise-public/blob/bf267875d1f2f56a75ef1c187ffd1c66b73f6205/rust/sdk/tests/fixtures/rest/trader_state_snapshot.json#L4) | 未設定 |
 | Jupiter JLPの明示的な新規・増玉 | 全口座の取引明細と照合済みのPDA一覧から、実際の最新 `updatedTime`（秒）を取得。未約定一覧を含む全体時計と秒内の更新順は未確認。ヘッジ脚の増玉経路についてのみ記録する。[Jupiter履歴](../exchange-integration.md) | 未設定 |
 | GMTradeの明示的な新規・増玉 | 所有者のTradeEventの発生時刻とインデクサーID、増減後数量の連続性を使う。この時刻が表すのは取得した取引までの状態で、未約定一覧の更新時刻は不明。[GMTrade履歴の出典](../gmtrade-history.md) | 未設定 |
 

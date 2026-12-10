@@ -246,6 +246,18 @@ async function posted(account, index, subaccount, fetcher, now, start, closed) {
     }
   }
   const evidence = postingDayEvidence([...receipts,...gaps],start,now);
+  // A funding-only receipt dates the account even with no closed positions.
+  // It lacks an instruction index: an independently observed state must then
+  // be in a strictly later slot. Use the last possible coordinate of a tie.
+  let latest;
+  for (const row of receipts) {
+    const index = row.coordinate?.slotIndex ?? Infinity;
+    if (!latest || row.postedAt > latest.postedAt || row.postedAt===latest.postedAt &&
+        (row.slot > latest.slot || row.slot===latest.slot && index>latest.index))
+      latest={postedAt:row.postedAt,slot:row.slot,index,coordinate:row.coordinate};
+  }
+  if (latest) evidence.historySource={sourceAt:latest.postedAt,
+    sequence:latest.coordinate ? coordinate(latest.coordinate) : latest.slot+'/*'};
   if (gaps.length) {
     const firstGap = gaps.map(gap => ({time:gap.postedAt,subMs:gap.subMs})).sort(byStamp)[0];
     if (!evidence.cashflows.some(flow => flow.amount != null && byStamp({time:flow.time,subMs:flow.subMs ?? ''},firstGap) < 0))
@@ -274,7 +286,12 @@ export async function phoenixGuardHistory(account, index, subaccount, fetcher, n
     dailyReason:tr('Phoenixの全市場の建玉・約定・受払の連続性を確認できません。','Phoenix position, fill or cash history is incomplete.') };
   if (start == null || missingPage) return result;
   if (basis === 'posted-cashflows') {
-    try { return { ...result,dailyReason:undefined,...await posted(account,index,subaccount,fetcher,now,start,today) }; }
+    try {
+      const day = await posted(account,index,subaccount,fetcher,now,start,today);
+      const clock = day.historySource && (!historySource || day.historySource.sourceAt >= historySource.sourceAt)
+        ? day.historySource : historySource;
+      return {...result,dailyReason:undefined,...day,historySource:clock};
+    }
     catch (error) { return {...result,dailyReason:error.message}; }
   }
   if (!today.every(r => coherent(r) && byId.has(r.id))) return result;

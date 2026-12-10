@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createGuardService } from '../extension/guard-evidence.js';
 import { nativeGuardHistory } from '../extension/native-guard-history.js';
 import { account, guardFixtures } from './venue-guard-fixtures.js';
 
@@ -238,4 +239,26 @@ test('Phoenix preserves a proved posting-day crossing through a later missing li
   assert.equal((await lookup('phoenix',args)).rules[0].status,'unknown');
   at = start+86_400_000+1000;
   assert.equal((await lookup('phoenix',args)).rules[0].status,'inactive');
+});
+
+test('Phoenix can verify the daily guard from settled funding on an open position', async () => {
+  const data=phoenixLifecycle('sol',true);
+  Object.assign(data.state.snapshot.subaccounts[0].positions[0],{takeProfitTriggers:[],stopLossTriggers:[],
+    conditionalTakeProfitTriggers:[],conditionalStopLossTriggers:[]});
+  const query=phoenix(data);
+  const fetcher=url=>new URL(url).pathname.endsWith('/exchange/markets')
+    ? Response.json([{marketStatus:'active',symbol:'SOL',baseLotsDecimals:3}]) : query(url);
+  let clock=start-4000;
+  const guard=createGuardService({clock:()=>clock,fetcher,freshnessPolicies:{
+    phoenix:{ttlMs:5000,calibration:'loopback',route:'phoenix'}}});
+  clock=start+1001;
+  const msg={account,timeZone:'UTC',dailyBasis:'posted-cashflows',dailyLimit:'1',symbol:'SOL'};
+  const result=await guard('phoenix',msg);
+  assert.equal(result.rules[0].status,'active');
+  assert.equal(result.position,'1');
+  assert.deepEqual(result.freshness.history,{verified:true,sourceAt:start+1000,sequence:'3/*'});
+  assert.equal(result.freshness.state.sequence,'123/0');
+  assert.ok(result.validUntil>clock);
+  data.state.slot=3;
+  assert.equal((await check('phoenix',fetcher)).dailyComplete,false);
 });

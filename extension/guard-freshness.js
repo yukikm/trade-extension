@@ -24,19 +24,23 @@ export function latestReceipt(rows, sourceTime, sourceOrder) {
   return latest;
 }
 
+export function calibratedGuardTtl(policy) {
+  return Number.isSafeInteger(policy?.ttlMs) && policy.ttlMs > 0 && typeof policy.calibration === 'string' && policy.calibration
+    ? policy.ttlMs : null;
+}
+
 export function assessGuardFreshness({ policy, ruleRevision, ruleVersion, history, state,
-    startedAt, historyStartedAt, historyReceivedAt, stateStartedAt, receivedAt, localUntil, invalidatedAt }) {
-  const ttlMs = policy?.ttlMs;
-  const validTtl = Number.isSafeInteger(ttlMs) && ttlMs > 0 && typeof policy.calibration === 'string' && !!policy.calibration;
+    startedAt, historyStartedAt, historyReceivedAt, stateStartedAt, receivedAt, stateReceivedAt = receivedAt, localUntil, invalidatedAt }) {
+  const ttlMs = calibratedGuardTtl(policy);
   const latencyMs = time(startedAt) && time(receivedAt) && receivedAt >= startedAt ? receivedAt - startedAt : null;
   const sources = [history, state];
   let reason = null, validUntil = 0;
-  if (!validTtl) reason = 'unmeasured_policy';
+  if (ttlMs == null) reason = 'unmeasured_policy';
   else if (latencyMs == null || !time(historyStartedAt) || historyStartedAt > startedAt || !time(historyReceivedAt) ||
       historyReceivedAt < historyStartedAt || historyReceivedAt > receivedAt || !time(stateStartedAt) ||
-      stateStartedAt < historyReceivedAt || stateStartedAt > receivedAt) reason = 'clock_changed';
+      stateStartedAt < historyReceivedAt || !time(stateReceivedAt) || stateReceivedAt < stateStartedAt || stateReceivedAt > receivedAt) reason = 'clock_changed';
   else if (sources.some(s => !time(s?.sourceAt) || s.verified !== true)) reason = 'missing_source_clock';
-  else if (sources.some(s => s.sourceAt > receivedAt)) reason = 'future_source';
+  else if (history.sourceAt > historyReceivedAt || state.sourceAt > stateReceivedAt) reason = 'future_source';
   else if (invalidatedAt != null && sources.some(s => s.sourceAt <= invalidatedAt)) reason = 'awaiting_new_source';
   else {
     const deadline = Math.min(localUntil, historyStartedAt + ttlMs, startedAt + guardObservationMs,
@@ -45,8 +49,8 @@ export function assessGuardFreshness({ policy, ruleRevision, ruleVersion, histor
     else validUntil = deadline;
   }
   return { policyVersion: guardPolicyVersion, route: policy?.route ?? null, ruleRevision: ruleRevision ?? null,
-    ruleVersion: ruleVersion ?? null, calibration: policy?.calibration ?? null, ttlMs: validTtl ? ttlMs : null, history: history ?? null, state: state ?? null,
+    ruleVersion: ruleVersion ?? null, calibration: policy?.calibration ?? null, ttlMs, history: history ?? null, state: state ?? null,
     historyStartedAt, historyReceivedAt, historyLatencyMs: historyReceivedAt >= historyStartedAt ? historyReceivedAt - historyStartedAt : null,
-    stateStartedAt, stateLatencyMs: receivedAt >= stateStartedAt ? receivedAt - stateStartedAt : null,
+    stateStartedAt, stateReceivedAt, stateLatencyMs: stateReceivedAt >= stateStartedAt ? stateReceivedAt - stateStartedAt : null,
     startedAt, receivedAt, latencyMs, validUntil, reason };
 }

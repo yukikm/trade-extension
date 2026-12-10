@@ -31,6 +31,8 @@ test('all five routes separate measured source, request latency, saved rule and 
     assert.equal(check({ receivedAt:closeAt+5000 }).reason,'expired');
     assert.equal(check({ history:marker(closeAt-5000) }).reason,'expired');
     assert.equal(check({ state:marker(closeAt+1001) }).reason,'future_source');
+    assert.equal(check({ history:marker(closeAt+401) }).reason,'future_source');
+    assert.equal(check({ stateReceivedAt:closeAt+499 }).reason,'future_source');
     assert.equal(check({ state:{sourceAt:closeAt,sequence:'5',verified:false} }).reason,'missing_source_clock');
     assert.equal(check({ history:null }).reason,'missing_source_clock');
     assert.equal(check({ receivedAt:closeAt-1 }).reason,'clock_changed');
@@ -144,4 +146,61 @@ test('a partial fill or cancellation on a different market invalidates cached ev
     orders=[];
     assert.equal((await read()).positionsChanged,true);
   }
+});
+
+test('Pacifica rejects lower and contradictory account generations across market tabs', async () => {
+  let now=closeAt-1000, sourceAt=closeAt, nonce=110, btc='2', changeDuringRead=false;
+  const fetcher = async url => {
+    const orders = new URL(url).pathname.endsWith('/orders');
+    const positions = [{account,symbol:'SOL',side:'bid',amount:'1',updated_at:sourceAt},
+      {account,symbol:'BTC',side:'ask',amount:btc,updated_at:sourceAt}];
+    if (!orders && changeDuringRead) btc=btc==='3' ? '4' : '3';
+    return Response.json({success:true,data:orders ? [] : positions,last_order_id:String(nonce)});
+  };
+  const guard = createGuardService({clock:()=>now,fetcher,freshnessPolicies:calibrated('pacifica'),
+    readHistory:async()=>({closes:[],closesComplete:true,historySource:marker(sourceAt)})});
+  const read = symbol => guard('pacifica',{...config,symbol});
+  now=closeAt+1;
+  const first=await read('SOL');
+  assert.ok(first.validUntil>now);
+  nonce=109;sourceAt--;btc='1';
+  assert.equal((await read('BTC')).freshness.reason,'source_regressed');
+  nonce=110;sourceAt++;btc='2.00';
+  assert.ok((await read('BTC')).validUntil>now);
+  btc='1';
+  const conflict=await read('BTC');
+  assert.equal(conflict.validUntil,0);
+  assert.equal(conflict.positionsChanged,true);
+  assert.equal(guard.deliveryIsCurrent(first),false);
+  btc='2';
+  assert.equal((await read('SOL')).freshness.reason,'source_regressed');
+  now+=6000;sourceAt=now-1;nonce++;
+  assert.ok((await read('BTC')).validUntil>now);
+  // The two position endpoints change mid-read while claiming the same nonce.
+  changeDuringRead=true;btc='3';
+  assert.equal((await read('SOL')).positionsChanged,true);
+  changeDuringRead=false;
+  assert.equal((await read('BTC')).validUntil,0);
+  now+=6000;sourceAt=now-1;nonce++;
+  assert.ok((await read('SOL')).validUntil>now);
+  nonce++;sourceAt--;
+  assert.equal((await read('BTC')).freshness.reason,'source_regressed');
+});
+
+test('calibrated routes re-read history when the source age expires ahead of the 30 second cache', async () => {
+  let now=closeAt-2000, sourceAt=closeAt-1000, reads=0;
+  const guard=createGuardService({clock:()=>now,freshnessPolicies:calibrated('pacifica'),
+    readHistory:async()=>{reads++;return {closes:[],closesComplete:true,historySource:marker(sourceAt)};},
+    readPosition:async()=>({position:'1',stateSource:marker(sourceAt)})});
+  now=closeAt;
+  const first=await guard('pacifica',config);
+  assert.equal(first.validUntil,closeAt+4000);
+  now+=3999;
+  assert.equal((await guard('pacifica',config)).validUntil,first.validUntil);
+  assert.equal(reads,1);
+  now++;sourceAt=now-1;
+  const renewed=await guard('pacifica',config);
+  assert.equal(reads,2);
+  assert.ok(renewed.validUntil>now);
+  assert.equal(renewed.freshness.history.sourceAt,sourceAt);
 });
