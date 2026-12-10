@@ -2,7 +2,7 @@ import { tr } from './i18n.js';
 import { distinctPageRows, pageBounds } from './history-pages.js';
 import { reconciliationMismatch, createSyncPoint, syncFailed, verifyRetained, watchCoverage } from './history-sync.js';
 // BULK's paginated account endpoint reports quantities in base units and fees as signed receipts.
-import { bulkReceipt, bulkSubaccount, completeBulkPages, loadBulkPositions, publicKey, request } from './account.js';
+import { bulkReceipt, bulkReviewLane, bulkSubaccount, completeBulkPages, loadBulkPositions, publicKey, request } from './account.js';
 import { UNIT, decimal, numeric, textAmount } from './decimal.js';
 import { parseHistory, reconstructPositions } from './review.js';
 import { bulkDailyEvidence } from './bulk-daily.js';
@@ -24,7 +24,7 @@ function u64(value) {
   return integer;
 }
 
-async function records(type, owner, fetcher, startSlot, scan) {
+async function records(type, owner, fetcher, startSlot, scan, allowUnknownScope) {
   const rows = [],
     seen = new Set(),
     cursors = new Set();
@@ -52,21 +52,22 @@ async function records(type, owner, fetcher, startSlot, scan) {
       range = key;
       coverage = page.coverage;
       const data = scan ? distinctPageRows(result.data, r =>
-        JSON.stringify([r.slot, r.sequence, bulkSubaccount(r, owner, { requireFlag: true }), r.symbol]), previous) : result.data;
+        JSON.stringify([r.slot, r.sequence, bulkReviewLane(r, owner, { requireFlag: true }, allowUnknownScope), r.symbol]), previous) : result.data;
       for (const row of data) {
         const slot = u64(row.slot),
           seq = u64(row.sequence);
         const id = slot + ':' + seq;
-        const lane = bulkSubaccount(row, owner, { requireFlag: true });
+        const lane = bulkReviewLane(row, owner, { requireFlag: true }, allowUnknownScope);
         const fill = type === 'fills';
+        const address = lane === '?' ? null : lane;
         const identity = JSON.stringify([id, lane, row.symbol]);
         if (
           seen.has(identity) ||
           slot < lower ||
           slot > upper ||
           (fill
-            ? ![owner, lane].some((address) => address && (row.maker === address || row.taker === address))
-            : row.owner !== owner && (!lane || row.owner !== lane))
+            ? ![owner, address].some((address) => address && (row.maker === address || row.taker === address))
+            : row.owner !== owner && (!address || row.owner !== address))
         )
           invalid(tr('所有者・イベントID', 'owner or event ID'));
         seen.add(identity);
@@ -118,7 +119,7 @@ async function records(type, owner, fetcher, startSlot, scan) {
     if (scan) await scan.read(type, mark, load, accept);
     else accept(await load());
   } while (cursor);
-  return { rows, interval: complete ? range : null };
+  return { rows, range, interval: complete ? range : null };
 }
 
 const positionKey = (p) => JSON.stringify([p.subaccount ?? null, p.symbol, p.closedAt,
@@ -187,45 +188,73 @@ export function parseBulkMasterState(payload, owner, masterOnly = true) {
   // values can change independently of today's master-account postings.
   const margin = masterOnly ? snapshotReceipts(state.margin) : {};
   if (!margin) return null;
-  const positions = new Map();
+  const positions = new Map(), otherLanes = [];
   for (const p of state.positions) {
     if (typeof p?.symbol !== 'string' || !p.symbol) return null;
-    const lane = bulkSubaccount(p, owner);
+    const lane = bulkReviewLane(p, owner, {}, !masterOnly);
     if (p.owner != null && p.owner !== owner && p.owner !== lane) return null;
     if (lane) {
-      if (!masterOnly) return null;
+      if (!masterOnly) otherLanes.push({ symbol: p.symbol, subaccount: lane });
       continue;
     }
     if (positions.has(p.symbol) ||
         !numeric(p.size) || !numeric(p.price) || decimal(p.price) <= 0n || !decimal(p.size)) return null;
-    const receipts = masterOnly ? snapshotReceipts(p) : {};
+    const receipts = snapshotReceipts(p);
     if (!receipts) return null;
     positions.set(p.symbol, { size: decimal(p.size), price: decimal(p.price), ...receipts });
   }
-  return { positions, margin, openOrders: state.openOrders };
+  return { positions, margin, otherLanes, openOrders: state.openOrders };
 }
 
-// fullAccount supplies a signed size and entry price, but no reliable opening
-// timestamp. Only a previously reconciled flat boundary and complete following
-// streams can establish the beginning of the current position.
-function verifiedOpen(p, previous, interval, before, after, started) {
-  if (p.subaccount != null || !previous || !interval || p.openedAt <= previous.closedAt ||
-      p.events.at(-1).time > started || p.exitQty !== 0) return false;
+// An account read gives today's remaining basis, not the VWAP of all entries.
+// A complete stream from genesis starts flat. A bounded stream needs an
+// independently matched closure or the verified state of a previous sync.
+function openMismatch(p, previous, fromGenesis, refreshFlat, before, after, started, raw) {
+  if (p.subaccount != null) return 'scope';
+  const firstEvent = p.events[0], boundary = previous?.events.at(-1);
+  if (boundary && (firstEvent.time < boundary.time ||
+      (firstEvent.time === boundary.time && (firstEvent.subMs ?? '') <= (boundary.subMs ?? '')) ||
+      u64(firstEvent.id.split(':')[0]) < u64(boundary.id.split(':')[0]))) return 'start';
+  if (!boundary && !fromGenesis && !refreshFlat) return 'start';
   const first = before?.positions.get(p.symbol), last = after?.positions.get(p.symbol);
-  if (!first || !last || first.size !== last.size || first.price !== last.price) return false;
-  const previousSlot = u64(previous.events.at(-1).id.split(':')[0]);
-  let quantity = 0n, value = 0n;
+  if (!first || !last || ['size','price','funding','fees','realizedPnl'].some(k => first[k] !== last[k])) return 'snapshot';
+  let quantity = 0n, value = 0n, funding = 0n, fees = 0n, realized = 0n;
+  let lastSlot = boundary && u64(boundary.id.split(':')[0]);
+  let lastSeq = boundary && u64(boundary.id.split(':')[1]);
+  const sign = p.side === 'long' ? 1n : -1n;
   for (const e of p.events) {
-    if (u64(e.id.split(':')[0]) <= previousSlot) return false;
-    if (e.type !== 'fill') continue;
-    const q = decimal(e.quantity);
-    quantity += q;
-    value += q * decimal(e.price);
+    const [slot, seq] = e.id.split(':').map(u64);
+    if (lastSlot != null && (slot < lastSlot || (slot === lastSlot && seq <= lastSeq)) ||
+        e.time > started || (e.time === started && e.subMs)) return 'range';
+    lastSlot = slot;
+    lastSeq = seq;
+    if (e.type === 'funding') {
+      const record = raw.get(eventKey(e));
+      if (record?.fundingSize != null && (!numeric(record.fundingSize) || decimal(record.fundingSize) !== sign * quantity) ||
+          first.funding == null && record?.fundingSize == null && !record?.verifiedPrefix) return 'funding';
+      funding += decimal(e.amount);
+      continue;
+    }
+    const q = decimal(e.quantity), price = decimal(e.price);
+    fees += decimal(e.fee);
+    if (e.action === '部分決済') {
+      const released = value * q / quantity;
+      realized += sign * (price * q - released) / UNIT;
+      value -= released;
+      quantity -= q;
+    } else {
+      quantity += q;
+      value += q * price;
+    }
   }
-  const priceDiff = first.price * quantity - value;
-  const error = priceDiff < 0n ? -priceDiff : priceDiff;
-  return first.size === (p.side === 'long' ? quantity : -quantity) &&
-    error <= decimal('0.000001') * quantity && error * 10000000n <= value;
+  const abs = n => n < 0n ? -n : n;
+  const tolerance = decimal('0.00000001');
+  if (first.funding != null && abs(first.funding + funding) > tolerance) return 'funding';
+  if ((first.fees != null && abs(first.fees + fees) > tolerance) ||
+      (first.realizedPnl != null && abs(first.realizedPnl - realized) > tolerance)) return 'receipts';
+  const diff = abs(first.price * quantity - value);
+  return first.size === sign * quantity && diff <= decimal('0.000001') * quantity &&
+    diff * 10000000n <= value ? null : 'balance';
 }
 
 // A bounded window may start during a position and contain funding before
@@ -258,7 +287,7 @@ function prependVerified(refresh, fills, payments) {
     if (slot >= BigInt(refresh.boundary)) continue;
     const nano = BigInt(event.time) * 1000000n + BigInt((event.subMs ?? '').padEnd(6, '0'));
     const stream = event.type === 'fill' ? fills : payments;
-    stream.rows.push({ nano, slot, seq, event, unsupported: blocked.has(event.orderId) });
+    stream.rows.push({ nano, slot, seq, event, verifiedPrefix: true, unsupported: blocked.has(event.orderId) });
   }
 }
 
@@ -272,9 +301,9 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
   const snapshot = () => bulkMasterState(owner, coverage.read, daily).catch(() => null);
   const before = includeOpen || daily ? await snapshot() : null;
   const [fills, payments, native, markets] = await Promise.all([
-    records('fills', owner, coverage.read, refresh?.boundary, scan),
-    records('fundingHistory', owner, coverage.read, refresh?.boundary, scan),
-    loadBulkPositions(owner, { fetcher: coverage.read, scan }),
+    records('fills', owner, coverage.read, refresh?.boundary, scan, includeOpen && !daily),
+    records('fundingHistory', owner, coverage.read, refresh?.boundary, scan, includeOpen && !daily),
+    loadBulkPositions(owner, { fetcher: coverage.read, scan, allowUnknownScope: includeOpen && !daily }),
     request(coverage.read, 'https://mainnet-api1.bulk.trade/api/v1/exchangeInfo'),
   ]);
   const ranges = [fills.interval, payments.interval, native.interval].map(s => s?.split('/').map(Number));
@@ -302,8 +331,11 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
     )
       increments.set(m.symbol, decimal(m.sizeIncrement));
   }
+  const unknownMarkets = new Set([...trades, ...funding].filter(row => row.event.subaccount === '?').map(row => row.event.symbol));
+  for (const row of native.positions) if (row.subaccount === '?') unknownMarkets.add(row.symbol);
   const offGrid = new Map();
   for (const { event } of trades) {
+    if (event.subaccount === '?') continue;
     const step = increments.get(event.symbol);
     if (!step || !numeric(event.quantity) || Number(event.quantity) <= 0) invalid(tr('銘柄の数量精度', 'quantity precision'));
     const qty = decimal(event.quantity);
@@ -336,7 +368,7 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
   const source = all.map(row => row.event);
   const history = parseHistory({
     version: 1, startsFlat: true,
-    events: offGrid.size ? source.filter(e => !offGrid.has(scope(e))) : source,
+    events: source.filter(e => e.subaccount !== '?' && !offGrid.has(scope(e))),
   });
   const excluded = new Set(offGrid.keys()), unassignedFunding = new Set(), unassigned = new Set();
   const events = includeOpen || daily ? reviewEvents(history, excluded, unassignedFunding, unassigned) : history.events;
@@ -414,9 +446,19 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
   const after = includeOpen || daily ? await snapshot() : null;
   if (daily && coverage.partial) invalid(tr('履歴の範囲', 'history coverage'));
   const elapsed = clock() - started;
-  const previous = new Map(matched.map((p) => [scope(p), p]).reverse());
+  const previous = new Map(matched.filter(p => nativeByKey.get(positionKey(p)).scopeKnown).map((p) => [scope(p), p]).reverse());
+  const reasons = new Map();
+  const retainedOpen = refresh ? reconstructPositions({ events:refresh.events }).open : [];
+  const raw = new Map(all.filter(row => row.event.type === 'funding').map(r => [eventKey(r.event), r]));
   const openCandidates = new Map(open.map((p) => [scope(p), p.symbol]));
   for (const snapshot of includeOpen ? [before, after] : []) {
+    for (const row of snapshot?.otherLanes ?? []) {
+      const key = scope(row);
+      excluded.add(key);
+      openCandidates.set(key, row.symbol);
+      reasons.set(key, 'scope');
+      if (row.subaccount === '?') unknownMarkets.add(row.symbol);
+    }
     for (const symbol of snapshot?.positions.keys() ?? []) {
       const key = scope({ symbol });
       if (!openCandidates.has(key)) {
@@ -426,10 +468,21 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
     }
   }
   for (const p of open) {
-    if (!includeOpen || elapsed < 0 || elapsed > 30_000 || !verifiedOpen(p, previous.get(scope(p)), interval, before, after, started))
-      excluded.add(scope(p));
+    const key = scope(p), prior = retainedOpen.find(position => scope(position) === key);
+    const fromGenesis = interval && (refresh ? (refresh.point.verifiedFrom ?? refresh.point.from) === 0 : ranges[0][0] === 0);
+    const refreshFlat = refresh && (prior ? prior.events[0].id === p.events[0].id :
+      u64(p.events[0].id.split(':')[0]) > BigInt(refresh.point.through));
+    const reason = !includeOpen || !interval ? 'range' : elapsed < 0 || elapsed > 30_000 ? 'snapshot' :
+      openMismatch(p, previous.get(key), fromGenesis, refreshFlat, before, after, started, raw);
+    if (reason) { excluded.add(key); reasons.set(key, reason); }
   }
-  const allowed = new Set(matched.map(scope).filter((k) => !excluded.has(k)));
+  for (const row of [...source, ...native.positions]) {
+    if (unknownMarkets.has(row.symbol)) {
+      excluded.add(scope(row));
+      reasons.set(scope(row), 'scope');
+    }
+  }
+  const allowed = new Set([...matched, ...open].map(scope).filter((k) => !excluded.has(k)));
   const settlements = new Map();
   for (const p of matched) {
     const row = nativeByKey.get(positionKey(p));
@@ -473,6 +526,28 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
     candidateCount: openCandidates.size,
     heldSymbols: [...new Set([...openCandidates].filter(([key]) => !allowed.has(key)).map(([, symbol]) => symbol))],
   } : null;
+  const gaps = [];
+  if (includeOpen) {
+    const fragments = new Map();
+    for (const e of source) {
+      const key = scope(e);
+      if (!excluded.has(key)) continue;
+      if (!fragments.has(key)) fragments.set(key, []);
+      fragments.get(key).push(e);
+    }
+    for (const key of excluded) {
+      const [symbol, subaccount] = JSON.parse(key);
+      gaps.push({ venue:'bulk', account:owner, symbol, subaccount, historySource:'exchange', observedAt:started,
+        reason:reasons.get(key) ?? (offGrid.has(key) ? 'precision' : !interval ? 'range' :
+          unassignedFunding.has(symbol) ? 'funding' : 'snapshot'),
+        ranges:[fills.range, payments.range, native.interval],
+        complete:[Boolean(fills.interval), Boolean(payments.interval), native.coverage === 'complete' && ranges[2]?.[1] === ranges[2]?.[2]],
+        balances:[before, after].map(state => {
+          const pos = subaccount == null && state?.positions.get(symbol);
+          return pos ? { size:textAmount(pos.size), price:textAmount(pos.price) } : null;
+        }), fragments:fragments.get(key) ?? [] });
+    }
+  }
   const dailyEvidence = daily && bulkDailyEvidence({
     start: dailyStart, asOf: started, before, after, elapsed, all, native,
     intervals: [fills.interval, payments.interval, native.interval],
@@ -502,6 +577,6 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
   return { history, sourceEventCount: all.length, closed, open, matched, native, confirmedHistory,
     ...(checkedRange && { checkedRange }), ...(checkpoint && { checkpoint }), ...(coverage.partial && { partial: true }),
     ...(daily && { dailyEvidence, cooldownCloses, closesCoveredFrom }),
-    importedCount, importedOpenCount, openReview, ...(includeOpen && { orderFills }),
+    importedCount, importedOpenCount, openReview, gaps, ...(includeOpen && { orderFills }),
     unassignedFundingSymbols: [...unassignedFunding], offGridSymbols: [...new Set(offGrid.values())] };
 }

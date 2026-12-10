@@ -1,3 +1,4 @@
+import { bulkGapPanel } from './bulk-gaps.js';
 import { jupiterBoundary, savedJupiter, verifyJupiterUpdate } from './jupiter-sync.js';
 import { jupiterMints } from './markets.js';
 import { tr } from './i18n.js';
@@ -347,6 +348,13 @@ export function bulkSubaccount(row, account, { requireFlag = false } = {}) {
   fail(tr('BULKの口座区分を照合できません。', 'Could not verify the BULK account type.'));
 }
 
+// Retain an owner-authenticated fragment whose account lane is ambiguous.
+// This sentinel is never admitted to the economic ledger.
+export function bulkReviewLane(row, account, options, allowUnknown) {
+  try { return bulkSubaccount(row, account, options); }
+  catch (error) { if (allowUnknown) return '?'; throw error; }
+}
+
 export function completeBulkPages(fetcher) {
   return async (...args) => {
     const response = await fetcher(...args);
@@ -360,7 +368,7 @@ export function completeBulkPages(fetcher) {
   };
 }
 
-export async function loadBulkPositions(input, { fetcher = globalThis.fetch, scan, stream = 'settlements' } = {}) {
+export async function loadBulkPositions(input, { fetcher = globalThis.fetch, scan, stream = 'settlements', allowUnknownScope = false } = {}) {
   const account = publicKey(input);
   let coverage, interval;
   const rows = await collectPages(
@@ -392,14 +400,14 @@ export async function loadBulkPositions(input, { fetcher = globalThis.fetch, sca
       interval = range;
       return { data: body.data, next: nextCursor(p.hasMore, p.nextCursor), missing: p.coverage !== 'complete' || end !== asOf };
     }, null, { scan, stream, getTime: row => bulkTime(row.closeTime)[0],
-      identity: row => JSON.stringify([row.owner, bulkSubaccount(row, account), row.symbol, row.closeSlot ?? row.closeTime, row.sequence ?? row.openTime]) }
+      identity: row => JSON.stringify([row.owner, bulkReviewLane(row, account, {}, allowUnknownScope), row.symbol, row.closeSlot ?? row.closeTime, row.sequence ?? row.openTime]) }
   );
   const seen = new Set();
   const positions = rows
     .map((row) => {
       if (row?.owner !== account) fail(tr('BULKから異なる口座の履歴が返されました。', 'BULK returned history for another account.'));
       const symbol = instrument(row);
-      const subaccount = bulkSubaccount(row, account);
+      const subaccount = bulkReviewLane(row, account, {}, allowUnknownScope);
       const [openedAt, openedSubMs] = bulkTime(row.openTime),
         [closedAt, closedSubMs] = bulkTime(row.closeTime);
       if (closedAt < openedAt || (closedAt === openedAt && closedSubMs < openedSubMs))
@@ -525,9 +533,8 @@ function bulkOpenSummary({ importedOpenCount, openReview }) {
   const remaining = candidateCount - importedOpenCount;
   return summary + tr(
     `取得前後の建玉と履歴から見つかった候補のうち、残り${remaining}件（${symbols}）は取り込みを保留しました。` +
-      '直前の決済・取得範囲・残数量・建値を確認できない場合や、部分決済後は対象外です。',
-    ` Skipped ${remaining} candidates (${symbols}). Partially closed positions are excluded, as are positions with an ` +
-      'unverified previous close, history coverage, remaining quantity or entry price.'
+      '照合保留の明細で不足範囲を確認できます。',
+    ` Skipped ${remaining} candidates (${symbols}). See the unresolved records for coverage details.`
   );
 }
 
@@ -801,7 +808,7 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
       if (!current()) return;
       if (venue === 'bulk') {
         if (!refresh) {
-          const data = await loadBulkPositions(owner, { scan, stream: 'preview-settlements' });
+          const data = await loadBulkPositions(owner, { scan, stream: 'preview-settlements', allowUnknownScope: true });
           if (!current()) return;
           showBulk(output, data);
           status.textContent = tr('取得しました。', 'History loaded.');
@@ -856,6 +863,7 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
             // The first preview can predate a close that the import just fetched.
             showBulk(output, r.native);
             output.prepend(sync);
+            if (r.gaps.length) output.append(bulkGapPanel(r.gaps));
             let summary = bulkOpenSummary(r);
             if (r.unassignedFundingSymbols.length) {
               const symbols = bulkSymbols(r.unassignedFundingSymbols);
@@ -874,11 +882,11 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
             if (!update && r.checkedRange)
               checkFullHistory(getHistory?.()?.events ?? [], r.confirmedHistory.events, { venue, account: owner }, r.checkedRange);
             const hasEvents = r.confirmedHistory.events.length > 0;
-            if (!hasEvents && !plans?.length)
+            if (!hasEvents && !plans?.length && !r.gaps.length)
               throw new Error(tr('取り込める照合済みの建玉がありません。', 'No verified positions are available to import.') + summary);
             await scan.assertCurrent();
             await onHistory(r.confirmedHistory, keepBulkHistory, { account: owner, orders, plans,
-              orderFills: r.orderFills }, { revision, owner, baseline, current, scan, point: r.checkpoint });
+              orderFills: r.orderFills, gaps: r.gaps }, { revision, owner, baseline, current, scan, point: r.checkpoint });
             if (!orderFailure) await scan.finish();
             await showProgress();
             showSyncInfo();

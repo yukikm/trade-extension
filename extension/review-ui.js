@@ -1,3 +1,4 @@
+import { updateBulkGaps, bulkGapPanel } from './bulk-gaps.js';
 import { costDetails } from './historical-cost-ui.js';
 import { fileImportFences, checkFileImport } from './account-erasure.js';
 import { tr } from './i18n.js';
@@ -663,7 +664,7 @@ export function renderReview(
     for (const event of imported.events) event.importSource = source ? 'exchange' : 'file';
     const withdrawals = (imported.cancelledEvents ?? []).map(row => ({ ...row, importSource: 'file' }));
     const removed = new Set(withdrawals.map(sourceEventKey));
-    if (!imported.events.length && !removed.size && !bulk?.plans?.length && !bulk?.partial) throw new Error(tr('取込ファイルに明細がありません。', 'The file contains no events.'));
+    if (!imported.events.length && !removed.size && !bulk?.plans?.length && !bulk?.partial && !bulk?.gaps?.length) throw new Error(tr('取込ファイルに明細がありません。', 'The file contains no events.'));
     const touched = new Set(imported.events.map(market));
     const before = file;
     const fileRecords = [...imported.events, ...withdrawals];
@@ -699,10 +700,11 @@ export function renderReview(
         bulkOrders = updateBulkOrders(bulkOrders, bulk.account, bulk.orders, bulk.plans, imported, bulk.orderFills, orderLinks);
       }
       const syncPoints = nextSyncPoints(old, combined, imported, source?.point, source?.scan?.kind);
-      return { ...combined, nativePositions: old.nativePositions, orderLinks, bulkOrders, syncPoints };
+      const bulkGaps = updateBulkGaps(old.bulkGaps, bulk?.account, bulk?.gaps, imported.events);
+      return { ...combined, nativePositions: old.nativePositions, orderLinks, bulkOrders, syncPoints, bulkGaps };
     }, { source: token, stillCurrent: source && valid, scan: source?.scan, updateScopes: [...imported.events, ...withdrawals, ...(bulk?.account ? [{ venue: 'bulk', account: bulk.account }] : [])] });
     if (current()) {
-      const target = bulk?.plans?.length ? { venue:'bulk', account:bulk.account } :
+      const target = bulk?.plans?.length || bulk?.gaps?.length ? { venue:'bulk', account:bulk.account } :
         imported.events.find((e) => !venue || e.venue === venue);
       if (target) group = identity(target);
       page = 0;
@@ -865,7 +867,7 @@ export function renderReview(
     for (const record of Object.values(file.ledgerGroups ?? {})) {
       if ((!venue || record.venue === venue) && !groups.has(identity(record))) groups.set(identity(record), record);
     }
-    if (venue === 'bulk') for (const book of file.bulkOrders ?? []) {
+    if (venue === 'bulk') for (const book of [...file.bulkOrders ?? [], ...file.bulkGaps ?? []]) {
       const account = { venue, account: book.account };
       groups.set(identity(account), account);
     }
@@ -892,6 +894,8 @@ export function renderReview(
     }
     const sourceAccount = groups.get(group);
     if (!demo) controls.append(revisionPanel(sourceAccount, group, file));
+    const gaps = file.bulkGaps?.filter(g => identity({ venue:'bulk', account:g.account }) === group);
+    if (gaps?.length) listing.append(bulkGapPanel(gaps));
     const native = sourceAccount.native === true;
     const gmtradeNative = native && sourceAccount.venue === 'gmtrade';
     if (native) listing.append(nativeNote(sourceAccount.venue));
@@ -1264,6 +1268,7 @@ export function renderReview(
             return { ...old, events: old.events.filter((e) => identity(e) !== target),
               syncPoints: (old.syncPoints ?? []).filter(point => !removed || !sameSource(point, removed)),
               nativePositions: (old.nativePositions ?? []).filter(p => identity(p) !== target),
+              bulkGaps: (old.bulkGaps ?? []).filter(gap => identity({ venue:'bulk', account:gap.account }) !== target && identity(gap) !== target),
               bulkOrders: (old.bulkOrders ?? []).filter(book => identity({ venue:'bulk', account:book.account }) !== target),
               orderLinks: (old.orderLinks ?? []).filter((link) => identity(link) !== target) };
           }, { source: token, deletePages, purgeGroup: target, updateScopes: [{ venue: selectedVenue, account }] });

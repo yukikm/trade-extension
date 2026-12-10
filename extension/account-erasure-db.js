@@ -38,7 +38,8 @@ function affected(file, { venue, account }) {
   const links = file.orderLinks.filter(matches), points = file.syncPoints.filter(matches);
   const plans = new Set([...links.map(link => link.planId), ...books.flatMap(b => b.links?.map(link => link.planId) ?? []),
     ...events.map(e => e.planId)].filter(Boolean));
-  return { events, native, links, points, books, plans, matches };
+  const gaps = (file.bulkGaps ?? []).filter(matches);
+  return { events, native, links, points, books, gaps, plans, matches };
 }
 
 async function staged(scope, positions, rpcOwner) {
@@ -103,15 +104,15 @@ async function inspect(scope) {
   const rpcOwner = scope.venue === 'gmtrade' ? await rpcOwnerTag(scope.account) : null;
   const [scans, archived] = await Promise.all([staged(scope, positions, rpcOwner), archivedData(scope)]);
   const counts = {
-    history: data.events.length + data.native.reduce((n, p) => n + p.events.length, 0) +
+    history: data.events.length + data.gaps.reduce((n,g) => n + Math.max(1,g.fragments.length), 0) + data.native.reduce((n, p) => n + p.events.length, 0) +
       data.books.reduce((n, b) => n + b.orders.length, 0),
     plans: owned.length + redact.length, links: data.links.length + data.books.reduce((n, b) => n + (b.links?.length ?? 0), 0),
     indexes: archived.indexes, versions: archived.versions,
     scans: scans.length,
   };
   const markets = archived.markets && [...new Set([...archived.markets,
-    ...[...data.events, ...data.native].map(row => marketKey(scope.venue, row.symbol)).filter(Boolean)])];
-  const subaccounts = [...new Set([...archived.subaccounts, ...[...data.events, ...data.native, ...data.links, ...owned, ...data.points]
+    ...[...data.events, ...data.native, ...data.gaps].map(row => marketKey(scope.venue, row.symbol)).filter(Boolean)])];
+  const subaccounts = [...new Set([...archived.subaccounts, ...[...data.events, ...data.native, ...data.gaps, ...data.links, ...owned, ...data.points]
     .map(row => row.subaccount).filter(value => value != null).map(String)])].sort();
   const ids = records => records.map(p => p.id).sort();
   const revision = await revisionDigest([file.revision, generation, counts, ids(owned), ids(legacy), ids(redact), scans]);
@@ -137,6 +138,7 @@ export async function eraseAccountData(scope, { revision, legacyPlanIds = [], to
       nativePositions: file.nativePositions.filter(p => !data.matches(p)),
       orderLinks: file.orderLinks.filter(link => !data.matches(link) && !dropPlans.has(link.planId)),
       syncPoints: file.syncPoints.filter(point => !data.matches(point)),
+      bulkGaps: (file.bulkGaps ?? []).filter(g => !data.matches(g)),
       bulkOrders: file.bulkOrders.filter(book => !data.books.includes(book)),
     };
     const remove = (tx, accountRevisions, ledgerGroups) => {
