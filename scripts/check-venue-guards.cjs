@@ -143,6 +143,13 @@ async function run(venue, symbol) {
       assert.equal(await page.evaluate(() => clicks), expected, venue);
     };
     await submit(0);
+    await page.evaluate(() => {
+      const help = document.createElement('aside');
+      help.setAttribute('role', 'dialog');
+      help.setAttribute('aria-modal', 'false');
+      help.textContent = 'Trading keyboard shortcuts';
+      document.body.append(help);
+    });
     await panel.click('#journal-toggle');
     await seen(tr('このタブで休止を記録中','Recording pauses in this tab'));
     await submit(0);

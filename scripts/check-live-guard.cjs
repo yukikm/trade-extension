@@ -277,7 +277,7 @@ async function bulkInvalidation(page,symbol) {
   await page.evaluate(account => {
     const channel = crypto.randomUUID();
     const symbol = location.pathname.split('/').at(-1).split('-')[0];
-    window.bulkState = {invalidations:0, submissions:0, closing:false, reads:0};
+    window.bulkState = {invalidations:0, submissions:0, closing:false, reads:0, ruleStatus:'active', saved:[]};
     const state = window.bulkState;
     window.addEventListener('perp-atlas-bulk-wallet-' + channel, event => {
       if (!state.closing) event.preventDefault();
@@ -287,14 +287,19 @@ async function bulkInvalidation(page,symbol) {
       if (msg.type !== 'live-guard') throw Error('unexpected guard request');
       if (++state.reads === 1) await new Promise(resolve => { window.releaseFirstRead = resolve; });
       return {ok:true, account, symbol, identityChannel:channel, observedAt:Date.now(), validUntil:Date.now()+5000,
-        mode:'net', position:'0', rules:[{label:'待機',status:'active',until:Date.now()+60000}]};
+        mode:'net', position:'0', rules:[{label:'待機',status:state.ruleStatus,until:Date.now()+60000}]};
     }};
     document.querySelector('#orderForm').addEventListener('click', e => {
       if (e.target.matches('button')) state.submissions++;
     });
     PerpAtlasGuard.mount({container:document.querySelector('#mount'), venue:'bulk', symbol, active:() => true,
       getOrder:() => ({input:document.querySelector('#quantity'), unit:symbol, rawValue:'2', value:2,
-        status:state.closing ? 'closing' : 'bound'})});
+        status:state.closing ? 'closing' : 'bound'}),
+      onEntry:async (entry,receipt,activation) => {
+        if (!await activation) return {openedConfirmation:true};
+        state.saved.push(entry);
+        return true;
+      }});
   }, address);
   await page.getByText('休止ルール',{exact:true}).click();
   await page.getByLabel('取引口座の公開アドレス').fill(address);
@@ -315,8 +320,17 @@ async function bulkInvalidation(page,symbol) {
   await page.getByRole('button',{name:'Sell / Short'}).evaluate(el => el.disabled = true);
   await page.clock.fastForward(1050);
   assert.equal(await header.textContent(), '休止ルール · 買いのみ休止');
+  await page.evaluate(() => {
+    const help = document.createElement('aside');
+    help.setAttribute('role', 'dialog');
+    help.setAttribute('aria-modal', 'false');
+    help.textContent = 'Keyboard shortcuts';
+    document.body.append(help);
+  });
+  await page.clock.fastForward(1050);
+  assert.equal(await header.textContent(), '休止ルール · 買いのみ休止', 'unrelated non-modal help does not change the preview');
   await buy.click();
-  assert.deepEqual(await counts(), [2,2]);
+  assert.deepEqual(await counts(), [2,2], 'verified buy remains paused with help open');
   await page.evaluate(() => { bulkState.closing = true; });
   await page.clock.fastForward(1050);
   assert.equal(await header.textContent(), '休止ルール · 注文は通過');
@@ -325,6 +339,12 @@ async function bulkInvalidation(page,symbol) {
   await page.evaluate(() => { bulkState.closing = false; });
   await buy.click();
   assert.deepEqual(await counts(), [4,4]);
+  await page.evaluate(() => { bulkState.ruleStatus = 'inactive'; });
+  await page.clock.fastForward(5000);
+  await page.waitForFunction(() => bulkState.reads >= 3);
+  await buy.click();
+  await page.waitForFunction(() => bulkState.saved.length === 1);
+  assert.deepEqual(await counts(), [5,5], 'verified buy passes and is recorded once with help open');
 }
 
 async function jupiterIdentity(page, symbol) {

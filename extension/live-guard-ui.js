@@ -68,24 +68,32 @@
   }
 
   const dialogSelector = 'dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"]';
+  // Only a modal can cover a different ticket. Non-modal dialogs also host
+  // help and other independent UI, including portals elsewhere in the page.
+  function ticketDialog(scope) {
+    return scope && [...document.querySelectorAll(dialogSelector)].some(dialog => visible(dialog) &&
+      (scope.contains(dialog) || dialog.matches(':modal,[aria-modal="true"]')));
+  }
+
   function dialogAction(button) {
     if (!button) return false;
     if (button.closest(dialogSelector) || button.hasAttribute('popovertarget') ||
         button.getAttribute('command') === 'show-modal' || button.getAttribute('aria-haspopup') === 'dialog') return true;
-    return (button.getAttribute('aria-controls') || '').split(/\s+/).some(id =>
-      id && button.getRootNode().getElementById(id)?.matches(dialogSelector));
+    return ['aria-controls', 'aria-owns', 'commandfor'].some(attribute =>
+      (button.getAttribute(attribute) || '').split(/\s+/).some(id =>
+        id && button.getRootNode().getElementById(id)?.matches(dialogSelector)));
   }
 
   // Read the form synchronously at activation, but allow the native handler to
   // open its own confirmation before persisting that snapshot. A macrotask
   // observes both native default actions and synchronous framework renders.
-  function completedActivation(button) {
+  function completedActivation(button, scope) {
     return new Promise(resolve => {
       const channel = new MessageChannel();
       channel.port1.onmessage = () => {
         channel.port1.close();
         channel.port2.close();
-        resolve(![...document.querySelectorAll(dialogSelector)].some(visible) && !dialogAction(button));
+        resolve(!ticketDialog(scope) && !dialogAction(button));
       };
       channel.port2.postMessage(null);
     });
@@ -94,7 +102,7 @@
   function entryRoute(venue, data, button, scope) {
     if (!(button instanceof HTMLButtonElement) || !scope.contains(button) || !visible(button) ||
         button.disabled || dialogAction(button) || button.closest('[aria-disabled="true"]') ||
-        [...document.querySelectorAll(dialogSelector)].some(visible)) return false;
+        ticketDialog(scope)) return false;
     if (venue === 'bulk') return data.rawValue &&
       globalThis.PerpAtlasBulkGuard?.isEntryAction(data.input, button) === true;
     if (venue === 'jupiter') return globalThis.PerpAtlasJupiter?.isEntryAction(data.input, button) === true;
@@ -712,7 +720,7 @@
       }
       const button = target?.closest?.('button');
       if (!button) return;
-      if (dialogAction(button) || (scope?.contains(button) && [...document.querySelectorAll(dialogSelector)].some(visible))) {
+      if (dialogAction(button) || (scope?.contains(button) && ticketDialog(scope))) {
         if (!config.dailyOnly && (scope?.contains(button) || button.closest(dialogSelector)))
           planStatus.textContent = tr('確認画面の経路は未確認のため通過しました。', 'Allowed an unverified confirmation dialog action.');
         return;
@@ -755,7 +763,7 @@
             pending = onEntry({...config, symbol, eventId:crypto.randomUUID(), clickedAt, side:result.side, unit:data.unit,
               value:data.value, rawQuantity:data.rawValue, displayedQuantity:data.displayedSize, purpose:result.purpose, orderType:result.orderType,
               confirmation:{route:venue + '.order-button.v1', activation:keyboard ? 'enter-click' : 'click',
-                decision:result.decision, observedAt:observed?.observedAt ?? null}}, result.receiptChannel, completedActivation(button));
+                decision:result.decision, observedAt:observed?.observedAt ?? null}}, result.receiptChannel, completedActivation(button, scope));
           } catch {
             planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.');
             return;
