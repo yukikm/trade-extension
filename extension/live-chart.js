@@ -158,12 +158,17 @@ export async function pickChartBar(path, language = 'ja', token, expected = null
         if (!bar.provisional) { watch.abort(); finish({ bar }); return; }
         listeners.signal.removeEventListener('abort', stopPending);
         const end = bar.start + bar.minutes * 60_000;
-        // The time scale may advance normally when a new candle appears.
-        // While the candle is forming, a moved selection invalidates the preview.
+        // Auto-follow can move the pointer onto the next candle at close. The
+        // selected time still has to be visible in the same chart and series.
+        const inView = () => {
+          if (Date.now() < end || !chart.getVisibleRange) return atPointer() === seconds;
+          const range = chart.getVisibleRange();
+          return Number.isFinite(range?.from) && Number.isFinite(range?.to) && range.from <= seconds && seconds <= range.to;
+        };
         const stillSelected = () => {
           try {
             return identity() && chart.symbol() === symbol && chart.symbolExt()?.exchange === exchange &&
-              chart.resolution() === resolution && chart.chartType() === 1 && (Date.now() >= end || atPointer() === seconds);
+              chart.resolution() === resolution && chart.chartType() === 1 && inView();
           } catch { return false; }
         };
         document.addEventListener(eventName + '-stop', () => watch.abort(), watchOptions);
@@ -171,10 +176,9 @@ export async function pickChartBar(path, language = 'ja', token, expected = null
           if (stillSelected()) e.preventDefault();
           else invalidate();
         }, { signal:watch.signal });
-        const check = setInterval(() => { if (!stillSelected() || Date.now() > end + 60_000) invalidate(); }, 500);
-        // Once matched, passive chart gestures still invalidate the displayed
-        // result, but it no longer needs polling at the candle boundary.
-        document.addEventListener(eventName + '-verified', () => clearInterval(check), watchOptions);
+        let verified = false;
+        document.addEventListener(eventName + '-verified', () => { verified = true; }, watchOptions);
+        const check = setInterval(() => { if (!stillSelected() || (!verified && Date.now() > end + 60_000)) invalidate(); }, 500);
         watch.signal.addEventListener('abort', () => clearInterval(check), { once:true });
         finish({ bar });
       } catch (err) { watch?.abort(); finish(fail(err.message || tr('チャートの読み取りに失敗しました。', 'Could not read the chart.'))); }

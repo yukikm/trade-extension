@@ -89,7 +89,13 @@ async function check(language, scenario) {
   const browser = await chromium.launchPersistentContext('', launchOptions(false, true, language === 'ja' ? 'ja-JP' : 'en-US'));
   try {
     await browser.addInitScript(chromeFixture, { language, clock: end - 2500 });
-    await browser.route(/^https?:/, routeFeed);
+    let failPublicClose = scenario === 'retry';
+    await browser.route(/^https?:/, route => {
+      const url = new URL(route.request().url());
+      if (failPublicClose && url.pathname.endsWith('/klines') && url.searchParams.get('interval') === '1m')
+        return route.fulfill({ status: 503, headers: { 'Access-Control-Allow-Origin': '*' }, json: {} });
+      return routeFeed(route);
+    });
     const page = await browser.newPage();
     await page.goto(origin + '/trade/SOL-USD');
     await page.locator('aside[aria-label="Perp Atlas"]').waitFor();
@@ -100,6 +106,7 @@ async function check(language, scenario) {
     await frame.locator('canvas').click();
     const status = () => panel.read(root => ({ text: root.getElementById('insight').innerText,
       analysis: !!root.getElementById('candle-dashboard')?.checkVisibility(),
+      selected: root.getElementById('last-candle').checkVisibility(),
       metrics: root.getElementById('candle-metrics')?.innerText || '' }));
     const forming = language === 'ja' ? /形成中/ : /forming/i;
     const preview = await pauseUntil(async () => { const s = await status(); return forming.test(s.text) && s.text.includes('107') && s; }, 3500, 'provisional candle');
@@ -126,10 +133,13 @@ async function check(language, scenario) {
       await pauseUntil(async () => { const s = await status(); return s && s.text.includes('BTC') && !s.text.includes('107'); },
         5000, 'new market discards the old candle');
     }
-    if (scenario === 'late') await frame.evaluate(() => { window.holdClose = Promise.withResolvers(); });
+    if (scenario === 'late' || scenario === 'range-before') await frame.evaluate(() => { window.holdClose = Promise.withResolvers(); });
     if (scenario === 'wrong-time') await frame.evaluate(() => { window.wrongTime = true; });
     await page.evaluate(value => { window.fixtureTime = value; }, end);
-    if (scenario === 'closed') {
+    if (scenario === 'closed' || scenario === 'range-after') {
+      // Auto-follow shifts the pointer onto the next bar, keeping the selected
+      // candle visible without changing its market or timeframe.
+      await frame.evaluate(() => { window.visibleStart += 60; });
       await pauseUntil(async () => (await status()).analysis, 6000, 'verified closed candle');
       const result = await status();
       assert.match(result.metrics, /114/);
@@ -141,6 +151,31 @@ async function check(language, scenario) {
       assert.equal(verification[0].bar.close, 114);
       assert.equal(verification[0].bar.provisional, undefined);
       assert.deepEqual(await frame.evaluate(() => window.exportsSeen), [start / 1000, start / 1000]);
+      if (scenario === 'range-after') {
+        await frame.evaluate(() => { window.visibleStart += 86400; });
+        await pauseUntil(async () => !(await status()).selected, 3500, 'discard verified candle after chart API scroll');
+        assert.equal((await status()).analysis, false);
+        assert.doesNotMatch((await status()).text, /107|114/);
+      }
+    } else if (scenario === 'retry') {
+      await page.waitForFunction(() => window.replies.includes('live-candle'));
+      const failed = await status();
+      assert.equal(failed.selected, true);
+      assert.equal(failed.analysis, false);
+      failPublicClose = false;
+      await panel.click('#last-candle');
+      await pauseUntil(async () => (await status()).analysis, 6000, 'retry closed candle from the selected tab');
+      assert.equal(await count('live-chart-close'), 2);
+      assert.equal(await count('live-candle'), 2);
+      assert.match((await status()).metrics, /114/);
+    } else if (scenario === 'range-before') {
+      await frame.waitForFunction(() => window.exportsSeen.length === 2);
+      // The chart API can change the visible range without a DOM scroll or wheel.
+      await frame.evaluate(() => { window.visibleStart += 86400; window.holdClose.resolve(); });
+      await pauseUntil(async () => !(await status()).selected, 3500, 'discard out-of-view candle during close export');
+      assert.equal((await status()).analysis, false);
+      assert.doesNotMatch((await status()).text, /107|114/);
+      assert.equal(await count('live-candle'), 0);
     } else if (scenario === 'late') {
       await frame.waitForFunction(() => window.exportsSeen.length === 2);
       await page.locator('#quantity').click();
@@ -165,5 +200,5 @@ async function check(language, scenario) {
 }
 (async () => {
   for (const language of ['ja', 'en']) await check(language, 'closed');
-  for (const scenario of ['scroll', 'late', 'wrong-time', 'switch-market']) await check('en', scenario);
+  for (const scenario of ['scroll', 'late', 'wrong-time', 'switch-market', 'range-before', 'range-after', 'retry']) await check('en', scenario);
 })().catch(error => { console.error(error); process.exitCode = 1; });

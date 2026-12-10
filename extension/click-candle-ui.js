@@ -120,6 +120,7 @@
       status.setAttribute('role', 'status');
       status.hidden = true;
       const dashboard = button(label, async () => {
+        if (!valid()) return;
         dashboard.disabled = true;
         status.hidden = true;
         try { await openCandle(bar, order?.id); }
