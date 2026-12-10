@@ -245,7 +245,7 @@ function replaceIndex(index = []) {
 
 // All journal rows and discarded plan receipts commit together. The marker
 // invalidates explanations immediately, including in other open dashboards.
-export async function writeReviewHistory(history, stillCurrent, discardReceipts, previous, { scan, deletePages } = {}) {
+export async function writeReviewHistory(history, stillCurrent, discardReceipts, previous, { scan, deletePages, erase } = {}) {
   if (history.mode === 'demo') throw Error(tr('デモ履歴はライブ口座に保存できません。', 'Demo history cannot be saved to a live account.'));
   if (stillCurrent && !stillCurrent()) throw Error(tr('取込対象が変わりました。再取得してください。', 'Import selection changed. Reload the history.'));
   const old = previous ?? await loadStoredHistory();
@@ -255,7 +255,7 @@ export async function writeReviewHistory(history, stillCurrent, discardReceipts,
   // The marker is tiny even for histories larger than the localStorage quota.
   localStorage.setItem(historyRevisionKey, pending);
   try {
-    history.accountRevisions = await saveJournal(history, { expected: old.revision, valid: stillCurrent, discardReceipts, scan, deletePages });
+    history.accountRevisions = await saveJournal(history, { expected: old.revision, valid: stillCurrent, discardReceipts, scan, deletePages, erase });
   } catch (error) {
     if (localStorage.getItem(historyRevisionKey) === pending)
       localStorage.setItem(historyRevisionKey, JSON.stringify((await loadStoredHistory()).revision));

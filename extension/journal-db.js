@@ -70,7 +70,7 @@ export async function readJournal() {
   });
 }
 
-export async function saveJournal(file, { expected, valid, discardReceipts, scan, deletePages } = {}) {
+export async function saveJournal(file, { expected, valid, discardReceipts, scan, deletePages, erase } = {}) {
   const db = await database();
   const next = new Map();
   for (const item of records(file)) {
@@ -80,8 +80,8 @@ export async function saveJournal(file, { expected, valid, discardReceipts, scan
   }
   return new Promise((resolve, reject) => {
     const names = ['journalMeta', 'journalRows'];
-    if (discardReceipts) names.push('plans');
-    if (deletePages) names.push('scans', 'streams', 'pages');
+    if (discardReceipts || erase) names.push('plans');
+    if (deletePages || erase) names.push('scans', 'streams', 'pages');
     else if (scan) names.push('scans');
     const tx = db.transaction(names, 'readwrite');
     const meta = tx.objectStore('journalMeta');
@@ -119,6 +119,7 @@ export async function saveJournal(file, { expected, valid, discardReceipts, scan
         }
         if (discardReceipts) forgetBulkReceipts(tx.objectStore('plans'), discardReceipts.account, discardReceipts.planId);
         if (deletePages) deletePages(tx);
+        if (erase) erase(tx, revisions);
         if (scan) {
           // Check the generation and advance its journal baseline in the same
           // transaction as the verified rows, even if the tab exits before finish.

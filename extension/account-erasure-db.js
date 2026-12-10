@@ -1,0 +1,119 @@
+import { accountGeneration, allPlans, database, erasureKey } from './storage.js';
+import { historyKey, loadStoredHistory, localHistoryChanges } from './review-history.js';
+import { deleteHistoryPages, rpcOwnerTag } from './history-pages.js';
+import { writeReviewHistory } from './click-history.js';
+import { tr } from './i18n.js';
+
+export { accountGeneration } from './storage.js';
+const changed = () => Error(tr('削除対象が変わりました。対象を再確認してください。',
+  'The deletion scope changed. Review the affected data again.'));
+
+async function revisionDigest(parts) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(parts)));
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function selectPlans(plans, scope, linked) {
+  const owned = [], legacy = [];
+  for (const plan of plans) {
+    if (plan.venue !== scope.venue || plan.mode === 'demo' || plan.dataMode === 'demo') continue;
+    if ([plan.account, plan.referenceAccount, plan.dailyAccount].includes(scope.account) || linked.has(plan.id))
+      owned.push(plan);
+    else if ((plan.similarSnapshot && !plan.referenceAccount) ||
+        (plan.dailyProjection?.source === 'bulk' && !plan.dailyAccount))
+      legacy.push(plan);
+  }
+  return { owned, legacy };
+}
+
+function affected(file, { venue, account }) {
+  const matches = row => row.venue === venue && row.account === account;
+  const books = venue === 'bulk' ? file.bulkOrders.filter(book => book.account === account) : [];
+  const events = file.events.filter(matches), native = file.nativePositions.filter(matches);
+  const links = file.orderLinks.filter(matches), points = file.syncPoints.filter(matches);
+  const plans = new Set([...links.map(link => link.planId), ...books.flatMap(b => b.links?.map(link => link.planId) ?? []),
+    ...events.map(e => e.planId)].filter(Boolean));
+  return { events, native, links, points, books, plans, matches };
+}
+
+async function staged(scope, positions, rpcOwner) {
+  const db = await database();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('scans'), scans = tx.objectStore('scans');
+    const query = IDBKeyRange.bound(['live', scope.venue], ['live', scope.venue, []]);
+    const req = scans.openCursor(query), items = [];
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) return;
+      const [, , address, , source] = cursor.key;
+      if (source === 'rpc-position' ? positions.has(address) || cursor.value.ownerTags?.includes(rpcOwner) : address === scope.account)
+        items.push({ key: cursor.key, id: cursor.value.id, pages: cursor.value.pages });
+      cursor.continue();
+    };
+    tx.oncomplete = () => resolve(items);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
+async function inspect(scope) {
+  const [file, plans, generation] = await Promise.all([loadStoredHistory(), allPlans(), accountGeneration(scope)]);
+  const data = affected(file, scope);
+  const { owned, legacy } = selectPlans(plans, scope, data.plans);
+  const positions = new Set(data.native.map(p => p.position).filter(Boolean));
+  const rpcOwner = scope.venue === 'gmtrade' ? await rpcOwnerTag(scope.account) : null;
+  const scans = await staged(scope, positions, rpcOwner);
+  const counts = {
+    history: data.events.length + data.native.reduce((n, p) => n + p.events.length, 0) +
+      data.books.reduce((n, b) => n + b.orders.length, 0),
+    plans: owned.length, links: data.links.length + data.books.reduce((n, b) => n + (b.links?.length ?? 0), 0),
+    indexes: new Set([...data.events, ...data.native].map(e => e.symbol)).size,
+    scans: scans.length,
+  };
+  const subaccounts = [...new Set([...data.events, ...data.native, ...data.links, ...owned, ...data.points]
+    .map(row => row.subaccount).filter(value => value != null).map(String))].sort();
+  const ids = records => records.map(p => p.id).sort();
+  const revision = await revisionDigest([file.revision, generation, counts, ids(owned), ids(legacy), scans]);
+  const legacyPlans = legacy.map(({ id, time, symbol }) => ({ id, time, symbol }));
+  return { file, data, positions, rpcOwner, owned: ids(owned), legacy: ids(legacy), preview: { subaccounts, counts, legacyPlans, revision } };
+}
+
+export async function previewAccountErasure(scope) {
+  return (await inspect(scope)).preview;
+}
+
+export async function eraseAccountData(scope, { revision, legacyPlanIds = [], token }) {
+  if (typeof token !== 'string' || !token || !Array.isArray(legacyPlanIds)) throw changed();
+  return navigator.locks.request(historyKey, async () => {
+    const key = await erasureKey(scope);
+    if (await accountGeneration(scope) === token) return { revision: (await loadStoredHistory()).revision };
+    const { file, data, owned, legacy, positions, rpcOwner, preview } = await inspect(scope);
+    if (preview.revision !== revision || legacyPlanIds.some(id => !legacy.includes(id))) throw changed();
+    const dropPlans = new Set([...owned, ...legacyPlanIds]);
+    const next = {
+      ...file, revision: crypto.randomUUID(),
+      events: file.events.filter(e => !data.matches(e)),
+      nativePositions: file.nativePositions.filter(p => !data.matches(p)),
+      orderLinks: file.orderLinks.filter(link => !data.matches(link) && !dropPlans.has(link.planId)),
+      syncPoints: file.syncPoints.filter(point => !data.matches(point)),
+      bulkOrders: file.bulkOrders.filter(book => !data.books.includes(book)),
+    };
+    const erase = (tx, accountRevisions) => {
+      delete accountRevisions[JSON.stringify([scope.venue, scope.account])];
+      const store = tx.objectStore('plans'), req = store.getAll();
+      req.onsuccess = () => {
+        const actual = selectPlans(req.result, scope, data.plans);
+        if ([['owned', owned], ['legacy', legacy]].some(([kind, ids]) =>
+          JSON.stringify(actual[kind].map(p => p.id).sort()) !== JSON.stringify(ids))) {
+          tx.abort();
+          return;
+        }
+        for (const id of dropPlans) store.delete(id);
+      };
+      deleteHistoryPages(tx, { ...scope, positions, rpcOwner });
+      tx.objectStore('journalMeta').put(token, key);
+    };
+    const saved = await writeReviewHistory(next, undefined, undefined, file, { erase });
+    localHistoryChanges.dispatchEvent(new CustomEvent('change', { detail: { history: saved, fromJournal: true } }));
+    return { revision: saved.revision };
+  });
+}
