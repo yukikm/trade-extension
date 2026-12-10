@@ -315,7 +315,7 @@ export async function gmtradePage(position, { before, fetcher = fetch, signal } 
     unavailable = 0,
     stopReason = null,
     cursor = before;
-  const seen = new Set([before]);
+  const missingRefs=[],verifiedRefs=[], seen = new Set([before]);
   for (const entry of list) {
     if (
       !entry ||
@@ -325,7 +325,7 @@ export async function gmtradePage(position, { before, fetcher = fetch, signal } 
     )
       throw new Error(tr('署名の形式またはページ送りが不正です。', 'Invalid signature format or pagination.'));
     seen.add(entry.signature);
-    if (entry.err !== null) failed++;
+    if (entry.err !== null) { failed++; verifiedRefs.push(entry.signature); }
     else {
       let tx;
       try {
@@ -338,12 +338,13 @@ export async function gmtradePage(position, { before, fetcher = fetch, signal } 
         stopReason = e.message;
         break;
       }
-      if (!tx) unavailable++;
+      if (!tx) { unavailable++; missingRefs.push(entry.signature); }
       else {
         if (tx.transaction?.signatures?.[0] !== entry.signature ||
             (Object.hasOwn(entry, 'slot') && entry.slot !== tx.slot))
           throw new GmtradeConflict(tr('署名一覧と取引の署名またはスロットが一致しません。',
             'Transaction signature or slot differs from the signature list.'));
+        verifiedRefs.push(entry.signature);
         const decoded = decodeGmtradeTransaction(tx);
         if (decoded.failed) failed++;
         else events.push(...decoded.events.filter((e) => e.position === position));
@@ -356,7 +357,7 @@ export async function gmtradePage(position, { before, fetcher = fetch, signal } 
     events: orderAndCheck(events),
     examined,
     failed,
-    unavailable,
+    unavailable,missingRefs,verifiedRefs,
     stopReason,
     next: stopReason || list.length === PAGE ? cursor : null,
   };
@@ -451,7 +452,7 @@ async function readGmtradePage(query, key, before, options, scan, verifyOwners) 
       ...pageBounds(page.events, event => event.time),
       ownerTags: owners ? await Promise.all(owners.map(rpcOwnerTag)) : undefined,
       count: page.examined,
-      missing: page.unavailable > 0,
+      missing: page.unavailable > 0,missingRefs:page.missingRefs,verifiedRefs:page.verifiedRefs,
       next: page.next,
     };
   });

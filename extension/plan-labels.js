@@ -20,6 +20,18 @@ export const candleLabels = {
   close: ['・5分足終値', ' · 5-minute close'],
 };
 
+export const dailyLabels = {
+  sample:['同一局面・両サイズの約定、決済、費用を照合できる独立評価が必要です。',
+    'Independent matched fills, settlements and fees for both sizes are required.'],
+  carry:['決済時に新たに計上される借入料・資金調達と既計上分を区別できません。',
+    'Borrowing and funding newly posted at close cannot be distinguished from amounts already booked.'],
+  fx:['決済時のUSDCからUSDへの換算レートが不明です。','The USDC to USD conversion rate at settlement is unverified.'],
+  fixed:['元通貨の受払を固定レートの仮定でUSD表示。','Original receipts shown in USD using an assumed fixed rate.'],
+  settled:['USDCの受払を決済時点ごとのレートでUSD換算しました。','USDC receipts converted to USD at each settlement.'],
+  scope:['日次額と注文の口座・サブ口座が一致しません。','Daily P&L and order account or subaccount differ.'],
+  incomplete:['注文で新たに確定する損益・費用または下位平均が不明です。','The incremental realized P&L, fees or downside sample is unverified.'],
+};
+
 export const planNotes = {
   phoenix: [
     'Phoenixの決済通貨はUSDCです。1 USDC＝1 USDと仮定した試算です。',
@@ -127,9 +139,16 @@ export function planForDisplay(plan) {
   if (plan.quote?.source) {
     view.quote = { ...plan.quote, source: knownLabel(plan.quote.source, entrySources) };
   }
-  if (plan.dailyProjection?.reason) {
-    const reason = knownLabel(plan.dailyProjection.reason, [planNotes.midnight, planNotes.noCases]);
-    view.dailyProjection = { ...plan.dailyProjection, reason };
+  if (plan.dailyProjection) {
+    const daily = {...plan.dailyProjection};
+    const pairs = [...Object.values(dailyLabels),planNotes.midnight,planNotes.noCases];
+    for (const field of ['reason','currentReason','comparisonReason','valuationNote','projectionNote']) {
+      if (!daily[field]) continue;
+      // Generated reasons can contain distinct complete messages for each leg.
+      for (const pair of pairs) for (const original of pair)
+        daily[field] = daily[field].replaceAll(original,tr(...pair));
+    }
+    view.dailyProjection = daily;
   }
   if (typeof plan.historyReason === 'string' && plan.historyReason)
     view.historyReason = historyLabel(plan.historyReason);
