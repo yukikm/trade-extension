@@ -1,6 +1,7 @@
 // Reprice the same historical signals at their recorded times. Work in
 // quote USD at entry and close exactly that much base, not the original USD.
 import { BPS, UNIT, decimal, textAmount, positive, numeric } from './decimal.js';
+import { orderWindowOutcome } from './execution-orders.js';
 import { isOrderAsset } from './markets.js';
 
 const BAR = 300_000;
@@ -81,12 +82,22 @@ export function executionEstimate(sim, draft, evidence, {venue,symbol,asOf,mode}
     fee:decimal(draft.feeBps), carry:decimal(draft.carryBpsPerHour), loss:decimal(screen.lossPct)};
   const stats = [0,1].map(() => ({total:0n, early:0n, late:0n, liquidations:0}));
   let count=0, earlier=0, later=0, depth=0, missing=0;
+  const orderCases = [];
   let heldUntil = -Infinity, overlaps = false;
-  for (const c of sim.cases) {
+  const candidates = evidence.windows && sim.orderSignals ? sim.orderSignals : sim.cases;
+  for (const c of candidates) {
     if (!Number.isSafeInteger(c.entryTime) || !Number.isSafeInteger(c.exitTime) ||
         c.entryTime % BAR || c.exitTime % BAR || c.entryTime <= c.time || c.exitTime <= c.entryTime ||
-        c.exitTime + BAR > asOf || c.exitTime - c.entryTime > 86_400_000) { missing++; continue; }
-    const pair = sizes.map(size => outcome(evidence.rows, c, model, size));
+        (evidence.windows ? c.entryTime > asOf : c.exitTime + BAR > asOf) || c.exitTime - c.entryTime > 86_400_000) {
+      missing++;
+      if (evidence.windows) orderCases.push({time:c.time, entryTime:c.entryTime, exitTime:c.exitTime,
+        matched:false,orders:sizes.map(() => ({state:'unknown',reason:'order_pending'}))});
+      continue;
+    }
+    const pair = sizes.map(size => evidence.windows ? orderWindowOutcome(evidence,c,size,model.buy,asOf) :
+      outcome(evidence.rows,c,model,size));
+    if (evidence.windows) orderCases.push({time:c.time,entryTime:c.entryTime,exitTime:c.exitTime,
+      matched:pair.every(value => !value.error),orders:pair.map(value => value.detail)});
     if (pair.some(x => x.error)) {
       if (pair.some(x => x.error === 'depth')) depth++; else missing++;
       continue;
@@ -127,7 +138,7 @@ export function executionEstimate(sim, draft, evidence, {venue,symbol,asOf,mode}
   // individual price is finite. Don't call an unreadable result an estimate.
   if (estimates.some(s => [s.mean,s.early,s.late,s.gapBps].some(v => v != null && !numeric(v))))
     reasons.push('range');
-  return { version:1, source:evidence.source, synthetic:mode === 'demo', screen:{...screen},
+  return { version:evidence.windows ? 2 : 1, ...(evidence.windows && {orderCases,quote:evidence.quote,symbol,signals:sim.signals}), source:evidence.source, synthetic:mode === 'demo', screen:{...screen},
     notional:String(draft.notional), compareNotional:String(draft.compareNotional),
     count, earlier, later, universe, depth, missing, overlaps, reasons, status:reasons.length ? 'held' : 'conditional', estimates };
 }

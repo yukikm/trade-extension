@@ -27,6 +27,7 @@ import { createExitComparison } from './exit-comparison-ui.js';
 import { createStreakComparison } from './streaks-ui.js';
 import { createGuardReplay } from './guard-replay-ui.js';
 import { replayExit } from './exit-replay.js';
+import { gapLabel, missingTimes } from './market-coverage.js';
 import { reviewSpotWindows, backfillReviewSpot, reviewSpotCache } from './review-spot.js';
 import { spotReferenceAsset, reviewMarkets } from './review-markets.js';
 import { reviewAmounts, reviewUsd } from './review-money.js';
@@ -518,7 +519,7 @@ export function renderReview(
     context = spotCache.context(spot);
     draw();
   }
-  let spotRun, spotStatus = '';
+  let spotRun, lastSpotRead, spotStatus = '';
   function cancelSpot() {
     if (spotRun) {
       spotRun.abort();
@@ -965,10 +966,12 @@ export function renderReview(
     if (!demo) {
       const lookups = decision ? [decision, ...scoped] : scoped;
       const assets = [...new Set(lookups.map(spotReferenceAsset).filter(Boolean))];
-      const windows = assets.flatMap(key => reviewSpotWindows(lookups, context, Date.now(), key, selected, spotCache.checked.get(key))
+      const windows = assets.flatMap(key => reviewSpotWindows(lookups, context, Date.now(), key, selected)
         .map(([until,times]) => [until,times,key]));
       if (windows.length && !spotRun) {
-        const title = assets.length === 1 && assets[0] === 'SOL' ? tr('過去のSOL現物足を取得', 'Load historical SOL spot candles') : tr('銘柄別の過去の現物足を取得', 'Load spot candles by market');
+        const previouslyChecked = windows.some(([, times, asset]) =>
+          [...times].some(time => spotCache.checked.get(asset)?.has(time)));
+        const title = previouslyChecked ? tr('未照合期間の現物足を再取得', 'Retry unmatched spot periods') : assets.length === 1 && assets[0] === 'SOL' ? tr('過去のSOL現物足を取得', 'Load historical SOL spot candles') : tr('銘柄別の過去の現物足を取得', 'Load spot candles by market');
         controls.append(button(title, async () => {
           if (spotRun || !current()) return;
           const run = new AbortController();
@@ -981,6 +984,7 @@ export function renderReview(
             const line = listing.querySelector('[data-spot-progress]');
             if (line) line.textContent = text;
           }
+          const gaps = new Set();
           const result = await backfillReviewSpot(windows, {
             signal: run.signal,
             onRateLimit(ms, count) {
@@ -989,6 +993,13 @@ export function renderReview(
             },
             onWindow(bars, key, times) {
               spotCache.add(bars, key, times);
+              lastSpotRead = Date.now();
+              const wanted = new Set();
+              for (const time of times) {
+                for (let i = 0; i <= 12; i++) wanted.add(time - i * 300_000);
+              }
+              const label = gapLabel(missingTimes(bars, [...wanted].sort((a,b) => a-b), 300_000));
+              if (label) gaps.add(key + ' ' + label);
               completed++;
               progress(tr('公開現物足を照会中　' + completed + ' / ' + windows.length + '期間', `Loading spot candles ${completed} / ${windows.length}`));
             },
@@ -997,7 +1008,9 @@ export function renderReview(
           spotRun = null;
           refreshSpotContext();
           spotStatus = tr('現物足の照会 ' + result.completed + '/' + windows.length + '期間', `Spot candles loaded for ${result.completed} of ${windows.length} periods`) +
-            (result.lastError ? ' · ' + result.lastError.replace(/[。.]$/, '') : '') + tr('。公開履歴にない足は未照合です。', '. Candles missing from public history remain unmatched.');
+            (result.lastError ? ' · ' + result.lastError.replace(/[。.]$/, '') : '') + tr('。公開履歴にない足は未照合です。', '. Candles missing from public history remain unmatched.') +
+            (lastSpotRead ? tr('　最終取得 ', ' · Last retrieved ') + new Date(lastSpotRead).toISOString() : '') +
+            (gaps.size ? tr('　欠損 ', ' · Missing ') + [...gaps].slice(0, 3).join(' / ') : '');
           draw();
         }));
       }

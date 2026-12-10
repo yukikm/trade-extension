@@ -64,7 +64,8 @@ export async function gmtradeMetrics(fetcher = fetch, signal, symbol = 'SOL') {
       source: gmtradeTicker.url, observedAt: quote.observedAt };
   } catch (error) {
     if (signal?.aborted) throw error;
-    snapshot = { title: tr('GMTrade SOL/USD オラクル参照価格', 'GMTrade SOL/USD oracle reference price'), lines: [tr('取得保留　', 'Unavailable · ') + error.message], source: gmtradeTicker.url };
+    snapshot = { title: tr('GMTrade SOL/USD オラクル参照価格', 'GMTrade SOL/USD oracle reference price'),
+      error: error.message, lines: [tr('取得保留　', 'Unavailable · ') + error.message], source: gmtradeTicker.url };
   }
   return [snapshot, schedule];
 }

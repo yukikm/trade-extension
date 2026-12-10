@@ -94,6 +94,7 @@ async function summarize(input, config, english) {
       ],
     }),
   });
+  if (response.status === 429) throw new ApiError(429, 'commentary_rate_limited');
   if (!response.ok) throw new ApiError(503, 'commentary_unavailable');
   try {
     const payload = await response.json();

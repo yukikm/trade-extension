@@ -8,7 +8,7 @@
   "preview_urls": false,
   "observability": { "enabled": false },
   "durable_objects": {
-    "bindings": [{ "name": "GATE", "class_name": "ExplanationGate" }]
+    "bindings": [{ "name": "GATE", "class_name": "ExplanationGate" }, { "name": "NEWS", "class_name": "CandleNews" }]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ExplanationGate"] }]
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ExplanationGate"] }, { "tag": "v2", "new_sqlite_classes": ["CandleNews"] }]
 }

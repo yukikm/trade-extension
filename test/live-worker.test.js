@@ -802,7 +802,7 @@ test('a market request spanning a close shares the new window with the next tab,
   }
 });
 
-test('a failed or perp-only refresh in another tab preserves replay until its original deadline', async () => {
+test('a failed or perp-only refresh in another tab cannot reauthorize the expired replay window', async () => {
   const { session } = sessionStorage();
   const until = Math.floor(start / barMs) * barMs;
   let now = until + barMs - 1000;
@@ -831,15 +831,16 @@ test('a failed or perp-only refresh in another tab preserves replay until its or
   response = 'failed';
   await assert.rejects(service.refresh('bulk', 'tab-b'), /venue unavailable/);
   await assert.rejects(service.estimate('bulk', 'tab-a', draft), /価格を更新/);
-  assert.equal((await estimate(service)).current.mean, initial.current.mean);
+  assert.equal(initial.validUntil, until + barMs);
+  assert.equal((await estimate(service)).current.mean, null);
 
   const resumed = createLiveService(options);
   response = 'perp-only';
   const partial = await resumed.refresh('bulk', 'tab-b');
   assert.equal(partial.market.price, 120);
   assert.equal(partial.historyError, 'spot unavailable');
-  assert.equal((await estimate(resumed, 'tab-b')).evaluated, initial.evaluated);
-  assert.equal((await estimate(createLiveService(options))).current.mean, initial.current.mean);
+  assert.equal((await estimate(resumed, 'tab-b')).evaluated, 0);
+  assert.equal((await estimate(createLiveService(options))).current.mean, null);
 
   now = until + 2 * barMs;
   assert.equal((await estimate(resumed)).current.mean, null);
@@ -1086,4 +1087,23 @@ test('a late earlier route cannot overwrite a same-tab ETH quote with BTC', asyn
   const { estimate } = await live.estimate('bulk', '5:eth', { ...draft, unit: 'ETH' }, 'ETH');
   assert.equal(estimate.entryPrice, 2000);
   assert.equal(estimate.notional, 4000);
+});
+
+test('fallback close keeps the evaluated bar boundary and the actual public response receipt time', async () => {
+  const until = Math.floor(start / barMs) * barMs;
+  let now = start;
+  const service = createLiveService({ clock: () => now, fetcher: async input => {
+    const url = new URL(input);
+    if (url.pathname.includes('/ticker/')) return json({}, 503);
+    if (url.hostname === 'api.geckoterminal.com') return json({}, 503);
+    assert.equal(url.pathname, '/api/v1/klines');
+    assert.equal(Number(url.searchParams.get('endTime')), until - 1);
+    now += 1_200;
+    return json([[until - barMs, 100, 102, 98, 101, 2], [until, 101, 104, 99, 103, 2]]);
+  } });
+  const { market } = await service.refresh('bulk', 'tab-a');
+  assert.equal(market.priceKind, 'candle-close');
+  assert.equal(market.price, 101);
+  assert.equal(market.observedAt, until);
+  assert.equal(market.fetchedAt, start + 1_200);
 });

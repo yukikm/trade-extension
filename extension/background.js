@@ -1,8 +1,11 @@
+import { installPublicReads, publicMarketFetch, scopedMarketFetch } from './public-market-reads.js';
+import { readCandleNews, newsPermission, newsSessionKey } from './candle-news.js';
+import { explanationOrigin as newsOrigin } from './explanation-endpoint.js';
 import { readAccountFence, accountWrite } from './account-erasure.js';
 import { tr, ready, currentLanguage } from './i18n.js';
 import { isOrderAsset } from './markets.js';
 import { contextFromUrl, dashboardUrl } from './venue-context.js';
-import { chartBar, pickChartBar } from './live-chart.js';
+import { chartBar, observedChartBar, pickChartBar } from './live-chart.js';
 import { createLiveService } from './live-worker.js';
 import { bulkReceiptFor } from './bulk-receipt.js';
 import { attachBulkReceipt } from './storage.js';
@@ -11,6 +14,7 @@ import { clickCandle } from './click-candle.js';
 import { formatVolumeRatio } from './spot-regime.js';
 import { clickCandleActivity } from './click-history.js';
 import { clickAnalysis, marketSymbol } from './click-service.js';
+import { createMarketOverview } from './click-market-overview.js';
 
 import { listPresets, savePreset } from './presets.js';
 import { guardOrderLot } from './order-lots.js';
@@ -26,7 +30,22 @@ import { installJupiterGuardIdentity } from './jupiter-guard-identity.js';
 import { installExplanationWorker } from './explanation-worker.js';
 
 const invalidateExplanations = installExplanationWorker(chrome);
+installPublicReads(chrome.runtime);
 const live = createLiveService();
+const publicRequests = new Map();
+const readTypes = new Set(['live-market','live-candle','live-click-market','live-click-exits']);
+
+function cancelTabReads(tabId) {
+  const reads = publicRequests.get(tabId);
+  if (reads) for (const entry of reads.values()) entry.controller.abort();
+  publicRequests.delete(tabId);
+}
+chrome.tabs.onUpdated?.addListener((id, change) => {
+  if (change.url || change.status === 'loading') cancelTabReads(id);
+});
+const marketOverview = createMarketOverview({
+  permitted: () => chrome.permissions.contains({ origins: ['http://127.0.0.1/*'] }),
+});
 // Short-lived one-use authorizations. Worker suspension falls back to the
 // regular manual order picker; never recover a receipt from a different tab.
 const pendingBulk = new Map();
@@ -39,12 +58,14 @@ const snapshotRequests = new Map();
 const guardSettings = createGuardSettings();
 const gmtradeIndexer = { origins: ['https://gmx-solana-sqd.squids.live/*'] };
 chrome.tabs.onRemoved?.addListener((tabId) => {
+  cancelTabReads(tabId);
+  marketOverview.forget(tabId);
   snapshots.cancel(tabId);
   snapshotRequests.delete(tabId);
   void live.closeTab(tabId);
 });
-const requests = new Set(['read-venue', 'open-analysis', 'live-chart', 'live-candle', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-entry-save', 'live-bulk-receipt', 'live-guard', 'live-account-snapshot', 'live-account-permission', 'live-account-stop', 'live-account-changed', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
-const clickRequests = new Set(['live-click-market', 'live-click-history', 'live-click-exits']);
+const requests = new Set(['live-public-stop', 'read-venue', 'open-analysis', 'live-chart', 'live-chart-close', 'live-candle', 'live-candle-news', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-entry-save', 'live-bulk-receipt', 'live-guard', 'live-account-snapshot', 'live-account-permission', 'live-account-stop', 'live-account-changed', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
+const clickRequests = new Set(['live-click-market', 'live-click-commentary', 'live-click-history', 'live-click-exits']);
 
 function openDashboard(context, section, bar) {
   const url = new URL(dashboardUrl(chrome.runtime.getURL('/'), context));
@@ -185,7 +206,8 @@ function withOrderAccounts(venue, position, daily, action) {
   return scopes.reduceRight((next, {account, generation}) => () => accountWrite({venue, account}, generation, next), action)();
 }
 
-async function handle(message, sender, snapshotRequest, clickedDraft) {
+async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
+  const fetcher = scopedMarketFetch(publicMarketFetch, signal);
   await ready;
   let url = contentUrl(message, sender);
   // Confirm live-data and persistence requests against the current tab when
@@ -203,6 +225,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft) {
       url = current;
     }
   }
+  signal?.throwIfAborted();
   const context = contextFromUrl(url);
   if (message.type === 'read-venue') {
     const from = message.fromPath && contentUrl({ path: message.fromPath }, sender);
@@ -215,8 +238,17 @@ async function handle(message, sender, snapshotRequest, clickedDraft) {
   if (!context) throw new Error(tr('この画面は取引所の分析対象外です。', 'This page is not supported for exchange analysis.'));
   if (message.type === 'live-click-review' && Number.isInteger(sender.tab.id))
     return openClickReview(context.venue, message);
+  if (['live-click-market', 'live-click-commentary'].includes(message.type) && Number.isInteger(sender.tab.id)) {
+    if (message.symbol !== marketSymbol(context, url)) return { ok: false };
+    const { venue } = context;
+    if (message.type === 'live-click-commentary')
+      return marketOverview.comment(sender.tab.id, sender.documentId, venue, message.symbol, message.token);
+    if (isOrderAsset(message.symbol))
+      return marketOverview.read(sender.tab.id, sender.documentId, venue, message.symbol, signal);
+    marketOverview.forget(sender.tab.id);
+  }
   if (clickRequests.has(message.type) && Number.isInteger(sender.tab.id))
-    return clickAnalysis(context, url, message, live.marketBars);
+    return clickAnalysis(context, url, message, venue => live.marketBars(venue, signal), fetcher);
   if (message.type === 'open-analysis') {
     const bar = message.bar && chartBar(context.venue, message.bar, Date.now(), context.symbol);
     if (message.bar && (!bar || !isOrderAsset(context.symbol))) throw Error(tr('選択足の市場または時刻を確認できません。', 'Cannot verify the selected candle’s market or time.'));
@@ -237,22 +269,33 @@ async function handle(message, sender, snapshotRequest, clickedDraft) {
     await chrome.windows.create({ url: editor.href, type: 'popup', width: 430, height: 405 });
     return { opened: true };
   }
+  if (message.type === 'live-candle-news') {
+    const bar = chartBar(context.venue, message.bar, Date.now(), context.symbol);
+    if (!bar) return { status: 'unavailable' };
+    return readCandleNews(context.symbol, bar);
+  }
   if (message.type === 'live-candle') {
-    const candle = await clickCandle(context.venue, message.bar, { readCache: live.cachedBars, symbol:context.symbol });
+    const candle = await clickCandle(context.venue, message.bar, { readCache: live.cachedBars, symbol:context.symbol, fetcher });
     // Read the journal only after verifying the public interval, so a deleted
     // import cannot linger across the network wait. No private fields leave it.
     const activity = await clickCandleActivity(context.venue, message.bar.start, candle.end, context.symbol);
     return { ok: true, candle: { ...candle, volumeRatioLabel: formatVolumeRatio(candle.volumeRatio) }, activity };
   }
-  if (message.type === 'live-chart') {
+  if (message.type === 'live-chart' || message.type === 'live-chart-close') {
+    const closing = message.type === 'live-chart-close';
+    const expected = closing && observedChartBar(context.venue, message.bar, Date.now(), context.symbol);
+    if (typeof message.token !== 'string' || !/^[a-f0-9-]{36}$/.test(message.token) ||
+        (closing && (!expected?.provisional || Date.now() < expected.start + expected.minutes * 60_000)))
+      throw Error(tr('選択した足を確認できません。', 'Cannot verify the selected candle.'));
     const target = sender.documentId ? { tabId: sender.tab.id, documentIds: [sender.documentId] }
       : { tabId: sender.tab.id, frameIds: [0] };
     const [{ result } = {}] = await chrome.scripting.executeScript({
-      target, world: 'MAIN', func: pickChartBar, args: [url.pathname, currentLanguage(), message.token],
+      target, world: 'MAIN', func: pickChartBar, args: [url.pathname, currentLanguage(), message.token, expected || null],
     });
-    const bar = chartBar(context.venue, result?.bar, Date.now(), context.symbol);
+    const bar = closing ? chartBar(context.venue, result?.bar, Date.now(), context.symbol)
+      : observedChartBar(context.venue, result?.bar, Date.now(), context.symbol);
     if (!bar) throw Error(result?.error || tr('選択した足の市場・時間足・四本値を特定できません。', 'Cannot identify the market, timeframe or OHLC prices of the selected candle.'));
-    return { bar };
+    return { bar: bar.provisional ? { ...bar, token: message.token } : bar };
   }
   const scope = orderScope(sender.tab.id, sender.documentId, context.venue, url.pathname);
   const observed = account => snapshots.current(sender.tab.id,sender.documentId,context.venue,context.symbol,account);
@@ -385,7 +428,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft) {
     catch (error) { await chrome.storage.session.remove(key); throw error; }
     return {opened:true};
   }
-  if (message.type === 'live-market') return live.refresh(context.venue, scope, context.symbol);
+  if (message.type === 'live-market') return live.refresh(context.venue, scope, context.symbol, signal);
   if (message.type === 'live-estimate') {
     const draft = message.draft, observation = draft.orderDraft?.observation;
     return withOrderAccounts(context.venue, observation, {account:draft.dailyAccount, generation:draft.dailyGeneration},
@@ -480,6 +523,19 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   // Establish order at receipt, before tab lookups can reorder a read with
   // a dismissal or an order action from another, possibly navigating document.
   const tabId = sender.tab.id;
+  if (message.type === 'live-public-stop') {
+    const entry = publicRequests.get(tabId)?.get(message.token);
+    if (entry?.documentId === sender.documentId) entry?.controller.abort();
+    respond({ok:true});
+    return;
+  }
+  let read;
+  if (readTypes.has(message.type) && typeof message.publicToken === 'string' &&
+      /^[a-f0-9-]{36}$/.test(message.publicToken)) {
+    read = {documentId:sender.documentId, controller:new AbortController()};
+    if (!publicRequests.has(tabId)) publicRequests.set(tabId, new Map());
+    publicRequests.get(tabId).set(message.publicToken, read);
+  }
   if (message.type === 'live-account-changed') {
     const { venue } = contextFromUrl(url);
     for (const [id, pending] of snapshotRequests) if (pending.venue === venue) snapshotRequests.delete(id);
@@ -510,12 +566,24 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     clickedDraft = live.clickDraft(orderScope(tabId, sender.documentId, venue, url.pathname), message.action,
       account => snapshots.current(tabId, sender.documentId, venue, symbol, account));
   }
-  const operation = () => handle(message, sender, snapshotRequest, clickedDraft);
+  const operation = () => handle(message, sender, snapshotRequest, clickedDraft, read?.controller.signal);
   const venue = contextFromUrl(url)?.venue;
   const result = message.type === 'live-guard' && isGuardScope({ venue, account: message.account })
     ? withGuardHistoryRead(venue, message.account, operation) : operation();
+  if (read) {
+    const release = () => {
+      const reads = publicRequests.get(tabId);
+      if (reads?.get(message.publicToken) === read) reads.delete(message.publicToken);
+      if (reads?.size === 0) publicRequests.delete(tabId);
+    };
+    result.then(release, release);
+  }
   result.then(respond, (error) =>
     respond({ ok: false, error: error.message || tr('照会に失敗しました。', 'Request failed.') })
   );
   return true;
+});
+
+chrome.permissions?.onRemoved?.addListener(({ origins }) => {
+  if (origins?.includes(newsPermission(newsOrigin))) void chrome.storage.session.remove(newsSessionKey);
 });
