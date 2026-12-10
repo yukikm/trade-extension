@@ -1,7 +1,7 @@
 import { publicKey } from './account.js';
 import { check, completePage, readJson, snapshotFailure } from './account-snapshot-read.js';
 import { textAmount, UNIT } from './decimal.js';
-import { gmtradeSymbol, SOL_POOLS } from './gmtrade-pools.js';
+import { gmtradeSymbol, SOL_POOLS } from './gmtrade-settlement.js';
 
 const rpc = 'https://api.mainnet-beta.solana.com';
 const source = 'GMTrade Store · Solana finalized getProgramAccounts';

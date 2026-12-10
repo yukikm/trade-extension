@@ -548,6 +548,9 @@
       byId('daily-help').hidden = Boolean(automatic);
       updateEstimate();
     }
+    const accountTracking = change && globalThis.PerpAtlasAccountSnapshot?.mount({
+      change, venue: context.venue, symbol, active, send,
+    });
     const guard = editing && globalThis.PerpAtlasGuard?.mount({
       symbol,
       container:guardContainer, venue:context.venue, active,
@@ -654,6 +657,7 @@
         : source === 'field' ? (price.status === 'bound' ? price.rawValue ?? price.value : null) : byId('manual').value;
       change.sync({
         reference, orderSide: byId('side').value,
+        referenceQuote: source !== 'manual' && ['phoenix', 'pacifica'].includes(context.venue) ? 'USDC' : 'USD',
         order: size.status === 'bound' && size.unit === symbol ? size.rawValue ?? size.displayedSize : null,
         roundedSize: context.venue === 'jupiter',
         fee: byId('fee').value, slip: byId('slip').value,
@@ -1222,6 +1226,7 @@
         clearTimeout(retryTimer);
         document.removeEventListener('visibilitychange', visible);
         insights?.destroy();
+        accountTracking?.destroy();
         guard?.destroy?.();
         sizeBinder?.destroy();
         priceBinder?.destroy();

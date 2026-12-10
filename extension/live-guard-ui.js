@@ -708,5 +708,5 @@
       destroy() { clear(); signal.abort(); details.remove(); }
     };
   }
-  globalThis.PerpAtlasGuard = Object.freeze({ mount });
+  globalThis.PerpAtlasGuard = Object.freeze({ mount, pacificaAccount });
 })();

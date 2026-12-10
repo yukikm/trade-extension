@@ -12,6 +12,7 @@ import { clickCandleActivity } from './click-history.js';
 import { clickAnalysis, marketSymbol } from './click-service.js';
 
 import { listPresets, savePreset } from './presets.js';
+import { createSnapshotService, consistentGuardPosition } from './account-snapshot.js';
 import { createGuardService } from './guard-evidence.js';
 import { installBulkGuardIdentity } from './bulk-guard.js';
 import { createGuardSettings } from './guard-settings.js';
@@ -27,12 +28,16 @@ const live = createLiveService();
 // regular manual order picker; never recover a receipt from a different tab.
 const pendingBulk = new Map();
 const guard = createGuardService();
+const snapshots = createSnapshotService();
+const snapshotRequests = new Map();
 const guardSettings = createGuardSettings();
 const gmtradeIndexer = { origins: ['https://gmx-solana-sqd.squids.live/*'] };
 chrome.tabs.onRemoved?.addListener((tabId) => {
+  snapshots.cancel(tabId);
+  snapshotRequests.delete(tabId);
   void live.closeTab(tabId);
 });
-const requests = new Set(['read-venue', 'open-analysis', 'live-chart', 'live-candle', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-entry-save', 'live-bulk-receipt', 'live-guard', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
+const requests = new Set(['read-venue', 'open-analysis', 'live-chart', 'live-candle', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-entry-save', 'live-bulk-receipt', 'live-guard', 'live-account-snapshot', 'live-account-permission', 'live-account-stop', 'live-account-changed', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
 const clickRequests = new Set(['live-click-market', 'live-click-history', 'live-click-exits']);
 
 function openDashboard(context, section, bar) {
@@ -100,7 +105,30 @@ async function notifyGuardTabs(origin, venue, scope, exceptTab) {
     chrome.tabs.sendMessage(tab.id, notice, {frameId:0})));
 }
 
-async function handle(message, sender) {
+async function verifySnapshot(sender, url, context, account, channel, operation, until = Date.now() + 5000) {
+  const target = { tabId: sender.tab.id, documentIds: [sender.documentId] };
+  const args = [account, channel, url.pathname, until];
+  const { venue, symbol } = context;
+  let func, world = 'MAIN';
+  if (venue === 'pacifica') {
+    world = 'ISOLATED';
+    func = (account, _channel, path) => location.pathname === path &&
+      globalThis.PerpAtlasGuard?.pacificaAccount() === account;
+  } else if (venue === 'bulk') {
+    func = installBulkGuardIdentity;
+    args.push(null, symbol, operation);
+  } else if (venue === 'jupiter') {
+    func = installJupiterGuardIdentity;
+    args.push(symbol, operation);
+  } else {
+    func = installVenueGuardIdentity;
+    args.push(venue, 0, 0, symbol, operation);
+  }
+  const [result] = await chrome.scripting.executeScript({ target, world, func, args });
+  return result?.documentId === sender.documentId && result.result === true;
+}
+
+async function handle(message, sender, snapshotRequest) {
   await ready;
   let url = contentUrl(message, sender);
   // Confirm live-data and persistence requests against the current tab when
@@ -171,7 +199,26 @@ async function handle(message, sender) {
   }
   const scope =
     sender.tab.id + ':' + JSON.stringify([sender.documentId ?? null, context.venue, url.pathname]);
+  if (message.type === 'live-account-stop') {
+    if (snapshotRequests.get(sender.tab.id) === snapshotRequest) snapshots.cancel(sender.tab.id, sender.documentId);
+    return { ok: true };
+  }
+  if (message.type === 'live-account-snapshot') {
+    if (snapshotRequests.get(sender.tab.id) !== snapshotRequest) return { ok: false, error: 'account_changed' };
+    const channel = crypto.randomUUID();
+    const snapshot = await snapshots.read({ tabId: sender.tab.id, documentId: sender.documentId,
+      venue: context.venue, symbol: context.symbol, account: message.account, subaccount: message.subaccount,
+      pdaIndex: message.pdaIndex }, (mode, until) => verifySnapshot(sender, url, context, message.account, channel, mode, until));
+    return { ok: true, snapshot, identityChannel: channel };
+  }
+  if (message.type === 'live-account-changed') {
+    snapshots.invalidate(context.venue, message.account);
+    guard.invalidate(context.venue, message);
+    await notifyGuardTabs(url.origin, context.venue, message, sender.tab.id);
+    return { ok: true };
+  }
   if (message.type === 'live-guard-invalidate') {
+    snapshots.invalidate(context.venue, message.account);
     guard.invalidate(context.venue, message);
     await notifyGuardTabs(url.origin, context.venue, message, sender.tab.id);
     return {ok:true};
@@ -202,6 +249,9 @@ async function handle(message, sender) {
     if (evidence.positionsChanged) await notifyGuardTabs(url.origin, context.venue, evidence);
     const latest = await guardSettings.current(context.venue, message);
     if (!latest.matches) return {ok:false, settingsChanged:true, record:latest.record};
+    const accountSnapshot = snapshots.current(sender.tab.id, sender.documentId, context.venue, context.symbol, message.account);
+    if (accountSnapshot && evidence.mode === 'net' &&
+        !consistentGuardPosition(accountSnapshot, evidence.position)) evidence.position = null;
     evidence.ruleRevision = latest.record?.revision ?? null;
     if (sender.documentId && ['jupiter', 'bulk', 'phoenix', 'gmtrade'].includes(context.venue) && evidence.validUntil > Date.now()) {
       const channel = crypto.randomUUID();
@@ -295,12 +345,25 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (!contextFromUrl(url) && message.type !== 'read-venue') return;
   // Chrome drops the transient user gesture after an async tab lookup. A
   // trusted panel click may request this one optional host, never read data.
+  if (message.type === 'live-account-permission') {
+    if (url.origin !== 'https://gmtrade.xyz' || !isOrderAsset(contextFromUrl(url)?.symbol)) return;
+    chrome.permissions.request({ origins: ['https://api.mainnet-beta.solana.com/*'] })
+      .then(ok => respond({ ok }), () => respond({ ok: false }));
+    return true;
+  }
   if (message.type === 'live-guard-settings' && message.operation === 'grant-indexer') {
     if (url.origin !== 'https://gmtrade.xyz' || !isOrderAsset(contextFromUrl(url)?.symbol)) return;
     chrome.permissions.request(gmtradeIndexer).then(ok => respond({ ok }), () => respond({ ok:false }));
     return true;
   }
-  handle(message, sender).then(respond, (error) =>
+  let snapshotRequest;
+  if (['live-account-stop', 'live-account-snapshot'].includes(message.type)) {
+    // Establish order at receipt, before async tab inspection can reorder two requests.
+    snapshotRequest = Symbol();
+    snapshotRequests.set(sender.tab.id, snapshotRequest);
+    snapshots.cancel(sender.tab.id, sender.documentId);
+  }
+  handle(message, sender, snapshotRequest).then(respond, (error) =>
     respond({ ok: false, error: error.message || tr('照会に失敗しました。', 'Request failed.') })
   );
   return true;
