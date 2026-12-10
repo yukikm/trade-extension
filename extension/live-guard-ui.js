@@ -81,26 +81,6 @@
         id && button.getRootNode().getElementById(id)?.matches(dialogSelector)));
   }
 
-  // Read the form synchronously at activation, but allow the native handler to
-  // open its own confirmation before persisting that snapshot. A macrotask
-  // observes both native default actions and synchronous framework renders.
-  function completedActivation(button) {
-    // Existing help can remain open while trading. Venues can mount a new
-    // confirmation anywhere in the document, including a portal outside the
-    // original ticket, so compare the visible dialogs before and after.
-    const openDialogs = new Set([...document.querySelectorAll(dialogSelector)].filter(visible));
-    return new Promise(resolve => {
-      const channel = new MessageChannel();
-      channel.port1.onmessage = () => {
-        channel.port1.close();
-        channel.port2.close();
-        const opened = [...document.querySelectorAll(dialogSelector)].some(dialog => !openDialogs.has(dialog) && visible(dialog));
-        resolve(!opened && !modalOpen() && !dialogAction(button));
-      };
-      channel.port2.postMessage(null);
-    });
-  }
-
   function entryRoute(venue, data, button, scope) {
     if (!(button instanceof HTMLButtonElement) || !scope.contains(button) || !visible(button) ||
         button.disabled || button.closest('[aria-disabled="true"],dialog,[role="dialog"]')) return false;
@@ -803,13 +783,15 @@
         // wallet. Preserve the action separately from its optional estimate.
         if (result && onEntry && event.type === 'click' && event.isTrusted &&
             ['open', 'increase', 'reverse', 'open-or-increase'].includes(result.purpose)) {
-          const checkRoute = evidence.guardLedger && venue !== 'pacifica' && !event.defaultPrevented &&
-            !dialogAction(button) && !modalOpen() ? completedActivation(button) : null;
+          // A visible button is evidence of a click only. BULK can later
+          // corroborate this candidate with the response to the same post ID.
+          const observeReceipt = venue === 'bulk' && result.receiptChannel && !event.defaultPrevented &&
+            !dialogAction(button) && !modalOpen();
           let pending;
           try {
             pending = onEntry({...config, symbol, eventId:crypto.randomUUID(), clickedAt, side:result.side, unit:data.unit,
               value:data.value, rawQuantity:data.rawValue, purpose:result.purpose, orderType:result.orderType,
-              guardLedger:evidence.guardLedger, guardRoute:checkRoute ? venue + '.order-button.v1' : null}, result.receiptChannel,checkRoute);
+              clickLedger:observeReceipt ? evidence.guardLedger : null}, result.receiptChannel);
           } catch {
             invalidateAfterAction();
             planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.');

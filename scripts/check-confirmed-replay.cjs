@@ -31,14 +31,16 @@ const {extension,launchOptions}=require('./extension-browser.cjs');
         dailyComplete:true,closesComplete:true,coverage:'All account markets'};
       const guard=createGuardService({clock:()=>at,readHistory:async()=>source,readPosition:async()=>'0'});
       const {guardLedger}=await guard('bulk',params);
+      const {timedBulkReceipt}=await import('./bulk-receipt.js');
+      const ids=['2','3','4','5','6','7'].map(digit=>'1'.repeat(31)+digit);
       for(let i=0;i<6;i++){
         const plan=nativeEntryPlan('bulk',{...params,eventId:crypto.randomUUID(),clickedAt:at+10+i,side:'long',unit:'SOL',
-          value:1,rawQuantity:'1',purpose:i===3?'increase':'open',orderType:'limit',guardLedger,
-          guardRoute:i===5?null:'bulk.order-button.v1'},null,at+100);
+          value:1,rawQuantity:'1',purpose:i===3?'increase':'open',orderType:'limit',clickLedger:guardLedger},null,at+100);
+        if (i!==5) plan.bulkReceipt=timedBulkReceipt(plan,{orderId:ids[i],status:'resting',limitPrice:'100',submittedAt:plan.time+1},at+100);
         plans.push(plan);
         await addPlan(plan);
       }
-      const fill=(id,index,side,price,quantity)=>({venue:'bulk',account,symbol:'SOL-USD',orderId:id,id,type:'fill',
+      const fill=(id,index,side,price,quantity)=>({venue:'bulk',account,symbol:'SOL-USD',orderId:ids['ABCD'.indexOf(id)] ?? id,id,type:'fill',
         time:at+index*60000,side,price:String(price),quantity:String(quantity),fee:'0'});
       const events=[fill('A',1,'buy',100,1),fill('outA',2,'sell',88,1),fill('B',3,'buy',100,1),fill('outB',4,'sell',107,1),
         fill('C',5,'buy',100,1),fill('D',6,'buy',120,1),fill('outCD',7,'sell',110,2)];
@@ -46,7 +48,7 @@ const {extension,launchOptions}=require('./extension-browser.cjs');
         events[1].price=price;
         const file=parseHistory({version:1,startsFlat:true,events}), positions=reconstructPositions(file), orders=orderIndex(positions);
         file.orderLinks=[];
-        for(const [i,id] of ['A','B','C','D'].entries()){
+        for(const [i,id] of ids.slice(0,4).entries()){
           const p=positions.closed.find(p=>p.events.some(e=>e.orderId===id));
           file.orderLinks.push(confirmPlanOrder(plans[i],p,id,orders,file,file.orderLinks));
         }

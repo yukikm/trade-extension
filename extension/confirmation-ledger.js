@@ -39,17 +39,27 @@ export function matchesConfirmation(ledger, plan) {
     ['dailyBasis','dailyLimit','lossThreshold','cooldownMs','timeZone'].every(k=>ledger.settings[k] === rules[k]);
 }
 
+// A renderer may open a modal long after its first button click. Only the
+// accepted response for the post allocated by that activation attests to its
+// submission time. Older receipts have no such timestamp.
+export function submissionTime(plan) {
+  const receipt = plan.bulkReceipt;
+  return plan.venue === 'bulk' && receipt?.source === 'bulk.post.v1' && !plan.ignoreBulkReceipt &&
+    typeof receipt.orderId === 'string' && Number.isSafeInteger(receipt.submittedAt) &&
+    receipt.submittedAt >= plan.time && receipt.submittedAt - plan.time < 15000 ? receipt.submittedAt : null;
+}
+
 // Re-run exactly the same rule engine as live on the immutable source values.
 // Optional thresholds change only the simulation, never its evidence scope.
 export function confirmedRules(plan, thresholds) {
-  const ledger=plan.capture?.guardLedger;
-  if (!matchesConfirmation(ledger,plan)) return null;
+  const ledger=plan.capture?.clickLedger, time=submissionTime(plan);
+  if (time == null || !matchesConfirmation(ledger,{...plan,time})) return null;
   const {dailyLimit,lossThreshold,cooldownMs,timeZone,dailyBasis} = ledger.settings;
   const cashflows=ledger.cashflows.map(r => !r?.cashBounds ? r :
     {...r,cashBounds:Object.fromEntries(Object.entries(r.cashBounds).map(([k,v])=>[k,BigInt(v)]))});
   const parameters={...ledger, cashflows, timeZone, dailyBasis, dailyLimit, lossThreshold, cooldownMs,
-    ...thresholds,now:plan.time,
-    dailyComplete:ledger.dailyComplete && ledger.start <= plan.time && plan.time < ledger.end};
+    ...thresholds,now:time,
+    dailyComplete:ledger.dailyComplete && ledger.start <= time && time < ledger.end};
   const result=evaluateRules(parameters);
   return {daily:parameters.dailyLimit ? result.shift() : null,cooldown:parameters.lossThreshold ? result.shift() : null};
 }

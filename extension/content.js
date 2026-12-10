@@ -587,7 +587,7 @@
         details.scrollIntoView({ block: 'nearest' });
       },
       getOrder:() => sizeBinder?.orderSnapshot?.() ?? blank,
-      async onEntry(action, receiptChannel, checkRoute) {
+      async onEntry(action, receiptChannel) {
         const own = generation;
         sizeBinder?.refresh();
         if (byId('source').value === 'field') {
@@ -623,13 +623,6 @@
             window.addEventListener(name + '-receipt', done, { once: true });
             window.dispatchEvent(new Event(name + '-watch'));
           });
-        }
-        if (checkRoute) {
-          if (matches) void send('live-entry-prepare',{action:{
-            account:action.account, clickedAt:action.clickedAt, eventId:action.eventId, estimateId:estimate.id,
-            purpose:action.purpose, orderType:action.orderType,
-          }}).catch(()=>{});
-          if (!await checkRoute || !active()) delete payload.action.guardRoute;
         }
         let result;
         try { result = await send('live-entry-save', payload); }

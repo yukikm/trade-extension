@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createGuardService} from '../extension/guard-evidence.js';
 import {nativeEntryPlan} from '../extension/native-plan.js';
+import {timedBulkReceipt} from '../extension/bulk-receipt.js';
 import {confirmedRules} from '../extension/confirmation-ledger.js';
 import {confirmationPlans,replayConfirmations} from '../extension/confirmed-replay.js';
 
@@ -14,18 +15,21 @@ async function fixture(history={}, config=settings) {
     closes:[{time:time-5000,pnl:'-35'},{time:time+500,pnl:'-1000'}],...history};
   const lookup=createGuardService({clock:()=>time,readHistory:async()=>source,readPosition:async()=>'0'});
   const evidence=await lookup('bulk',config);
-  const capture=(patch={})=>nativeEntryPlan('bulk',{...config,eventId:crypto.randomUUID(),side:'long',value:1,rawQuantity:'1',unit:'SOL',
-    purpose:'open',orderType:'limit',clickedAt:time+100,guardLedger:JSON.parse(JSON.stringify(evidence.guardLedger)),
-    guardRoute:'bulk.order-button.v1',...patch},null,time+5000);
+  const capture=({receipt=true, ...patch}={}) => {
+    const plan=nativeEntryPlan('bulk',{...config,eventId:crypto.randomUUID(),side:'long',value:1,rawQuantity:'1',unit:'SOL',
+      purpose:'open',orderType:'limit',clickedAt:time+100,clickLedger:structuredClone(evidence.guardLedger),...patch},null,time+5000);
+    if (receipt) plan.bulkReceipt=timedBulkReceipt(plan,{orderId:account,status:'resting',limitPrice:'100',submittedAt:plan.time+1},plan.time+2);
+    return plan;
+  };
   return {capture,source,evidence,lookup};
 }
-const fill=(p,time,action='新規')=>({type:'fill',planId:p.id,orderId:p.id,time,action,price:'100',fee:'0',quantity:'1',confirmedOrder:true});
+const fill=(p,time,action='新規')=>({type:'fill',planId:p.id,orderId:account,time,action,price:'100',fee:'0',quantity:'1',confirmedOrder:true});
 const claim=(plan,fills)=>({plan,fills});
 const position=(fills,net='-12')=>({venue:'bulk',account,symbol:'SOL-USD',closedAt:time+180000,events:fills,netExact:net,costExact:'0'});
 
 test('source revision and rule settings survive later corrections, fee revision, delayed fills and midnight',async()=>{
   const {capture,source,lookup}=await fixture();
-  const a=capture(), b=capture(), l=a.capture.guardLedger;
+  const a=capture(), b=capture(), l=a.capture.clickLedger;
   assert.ok(l.revision);
   assert.deepEqual(l.closes,[{time:time-5000,pnl:'-35'}]);
   assert.deepEqual(l.cashflows,[{time:time-5000,amount:'-55'}]);
@@ -50,10 +54,10 @@ test('source revision and rule settings survive later corrections, fee revision,
 
 test('entry scope, old or missing confirmation, ambiguous allocation and unknown history stay separate',async()=>{
   const {capture}=await fixture({dailyComplete:false,closesComplete:false,closes:[]});
-  const p=capture(), old=capture({guardRoute:null}), bad=capture({ruleRevision:'later'}), add=capture({purpose:'increase'}), unlinked=capture();
-  assert.equal(old.capture.guardLedger,undefined);
-  assert.equal(bad.capture.guardLedger,undefined);
-  assert.equal(capture({clickedAt:time+1500}).capture.guardLedger,undefined);
+  const p=capture(), old=capture({receipt:false}), bad=capture({ruleRevision:'later'}), add=capture({purpose:'increase'}), unlinked=capture();
+  assert.equal(confirmedRules(old),null);
+  assert.equal(bad.capture.clickLedger,undefined);
+  assert.equal(capture({clickedAt:time+1500}).capture.clickLedger,undefined);
   assert.deepEqual(confirmationPlans([p,{...p,account:'other'},old,{...p,time:time+99999}],p,time+110),[p,old]);
   const open=fill(p,time+200), added=fill(add,time+300,'増玉'), pos=position([open,added]);
   const links=new Map([[pos,new Map([[p.id,claim(p,[open])],[add.id,claim(add,[added])]])]]);
@@ -77,4 +81,19 @@ test('daily boundary and coverage preserve independent cooldown, and future cost
   assert.equal(confirmedRules(p,thresholds).cooldown.status,'active');
   assert.equal(confirmedRules(p,{...thresholds,lossThreshold:'100'}).cooldown.status,'unknown');
   assert.equal(replayConfirmations([p],new Map(),thresholds,time-1).matched,0);
+});
+
+test('no final decision is inferred from a click alone, an old button flag or a different linked order',async()=>{
+  const {capture}=await fixture(), p=capture();
+  for (const plan of [capture({receipt:false}), {...p,venue:'gmtrade'}, {...p,ignoreBulkReceipt:true},
+    {...p,bulkReceipt:{...p.bulkReceipt,submittedAt:p.time-1}}, {...p,bulkReceipt:{...p.bulkReceipt,submittedAt:p.time+15000}},
+    {...p,bulkReceipt:{...p.bulkReceipt,source:undefined},capture:{...p.capture,guardRoute:'bulk.order-button.v1'}}]) {
+    assert.equal(confirmedRules(plan),null);
+  }
+  const wrong={...fill(p,time+60000),orderId:'other'};
+  const pos=position([wrong]);
+  const report=replayConfirmations([p],new Map([[pos,new Map([[p.id,claim(p,[wrong])]])]]),thresholds);
+  assert.equal(report.matched,0);
+  assert.equal(report.scenarios.either.assessed,0);
+  assert.equal(replayConfirmations([p],new Map(),thresholds,p.time).rows[0].ledgerReason,'route');
 });

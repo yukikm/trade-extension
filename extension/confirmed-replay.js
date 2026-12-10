@@ -1,11 +1,11 @@
-import { confirmedRules } from './confirmation-ledger.js';
+import { confirmedRules, submissionTime } from './confirmation-ledger.js';
 import { compareExecution } from './plan-review.js';
 import { decimal, numeric, textAmount } from './decimal.js';
 
 export function confirmationPlans(plans, scope, cutoff = Infinity) {
   return plans.filter(p => p.mode === 'live' && p.dataMode === 'live-order' && p.capture &&
     p.account === scope.account && p.venue === scope.venue && (p.subaccount ?? null) === (scope.subaccount ?? null) &&
-    Number.isSafeInteger(p.time) && p.time <= cutoff);
+    Number.isSafeInteger(p.time) && (submissionTime(p) ?? p.time) <= cutoff);
 }
 
 function outcome(position, claim) {
@@ -46,17 +46,19 @@ export function replayConfirmations(plans, linkedPlans, thresholds, cutoff = Inf
     const [link]=candidates, row={plan,positions:candidates.map(c=>c.position).filter(p=>
       p.account===plan.account && p.venue===plan.venue && (p.subaccount ?? null)===(plan.subaccount ?? null))};
     const {position,claim}=link ?? {};
+    const submittedAt = submissionTime(plan);
     // A planId in a file is only an assertion. Accept the verified venue
     // receipt or the journal's explicit association to a unique order ID.
     row.matched = candidates.length === 1 && !claim.reason && claim.fills.length > 0 &&
-      claim.fills.every(e=>e.planId === plan.id && (e.bulkOrder || e.verifiedReference || e.confirmedOrder) && e.time >= plan.time && e.time <= cutoff);
+      claim.fills.every(e=>e.planId === plan.id && (e.bulkOrder || e.verifiedReference || e.confirmedOrder) && (submittedAt == null || e.orderId === plan.bulkReceipt.orderId) &&
+        e.time >= (submittedAt ?? plan.time) && e.time <= cutoff);
     if (!row.matched) row.reason='unmatched';
     if (row.matched) {
       for (const e of claim.fills) matchedFills.add(e);
       if (position.closedAt != null && position.closedAt > cutoff) row.reason='open';
       else Object.assign(row,outcome(position,claim));
     }
-    if (plan.capture.guardRoute !== plan.venue + '.order-button.v1' || plan.venue === 'pacifica') row.ledgerReason='route';
+    if (submittedAt == null || submittedAt > cutoff) row.ledgerReason='route';
     else if (!(row.rules=confirmedRules(plan,thresholds))) row.ledgerReason='ledger';
     const {daily,cooldown}=row.rules ?? {};
     row.states={daily:ruleState(daily),cooldown:ruleState(cooldown),either:either(daily,cooldown)};

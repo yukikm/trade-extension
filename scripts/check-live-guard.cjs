@@ -225,14 +225,14 @@ async function bulkInvalidation(page,symbol) {
     document.querySelector('#orderForm').addEventListener('click', e => {
       if (e.target.matches('button')) {
         state.submissions++;
-        if (state.openDialog) {
+        if (state.openDialog) setTimeout(() => {
           const dialog=document.createElement('dialog');
           document.body.append(dialog);dialog.showModal();
-        }
+        }, 400);
       }
     });
     PerpAtlasGuard.mount({container:document.querySelector('#mount'), venue:'bulk', symbol, active:() => true,
-      onEntry:async (action,receipt,checkRoute)=>{state.routeResult=checkRoute && await checkRoute ? action.guardRoute : null;return true;},
+      onEntry:async action=>{state.routeResult=action.guardRoute ?? null;return true;},
       getOrder:() => ({input:document.querySelector('#quantity'), unit:symbol, rawValue:'2', value:2,
         status:state.closing ? 'closing' : 'bound'})});
   }, address);
@@ -266,12 +266,20 @@ async function bulkInvalidation(page,symbol) {
   await buy.click();
   assert.deepEqual(await counts(), [4,4]);
   await page.evaluate(()=>{bulkState.testRoute=true;});
-  for (const modal of [false,true]) {
-    await page.evaluate(modal=>{bulkState.openDialog=modal;delete bulkState.routeResult;},modal);
+  for (const scenario of ['plain','stopped','delayed-modal']) {
+    await page.evaluate(scenario=>{
+      bulkState.openDialog=scenario==='delayed-modal';
+      delete bulkState.routeResult;
+      if (scenario==='stopped') [...document.querySelectorAll('#orderForm button')].find(b=>b.textContent.trim()==='Buy / Long').addEventListener('click',e=>e.stopImmediatePropagation(),{once:true});
+    },scenario);
     await page.clock.fastForward(4500);
     await buy.click();
     await page.waitForFunction(()=>'routeResult' in bulkState);
-    assert.equal(await page.evaluate(()=>bulkState.routeResult),modal?null:'bulk.order-button.v1');
+    if (scenario==='delayed-modal') {
+      await page.clock.fastForward(500);
+      await page.locator('dialog[open]').waitFor();
+    }
+    assert.equal(await page.evaluate(()=>bulkState.routeResult),null);
   }
 }
 

@@ -47,9 +47,6 @@ export function nativeEntryPlan(venue, input, draft, now) {
       rules:{dailyLimit:input.dailyLimit,
         ...(['closed-positions','posted-cashflows'].includes(input.dailyBasis) && {dailyBasis:input.dailyBasis}), lossThreshold:input.lossThreshold, cooldownMs:input.cooldownMs,
         timeZone:input.timeZone}}};
-  if (input.guardRoute === venue + '.order-button.v1' && venue !== 'pacifica' && matchesConfirmation(input.guardLedger, record)) {
-    record.capture.guardRoute = input.guardRoute;
-    record.capture.guardLedger = input.guardLedger;
-  }
+  if (venue === 'bulk' && matchesConfirmation(input.clickLedger, record)) record.capture.clickLedger = input.clickLedger;
   return record;
 }

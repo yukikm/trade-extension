@@ -1,3 +1,4 @@
+import { submissionTime } from './confirmation-ledger.js';
 import { replayConfirmations } from './confirmed-replay.js';
 import { button, choice, el, pnl, table } from './review-elements.js';
 import { reviewUsd } from './review-money.js';
@@ -78,16 +79,16 @@ export function createConfirmedReplay(onInspect) {
       result.append(gaps);
     }
     for (const row of rows.slice(page*pageSize,(page+1)*pageSize)) {
-      const {plan,positions,rules}=row, ledger=plan.capture.guardLedger, settings=plan.capture.rules;
+      const {plan,positions,rules}=row, ledger=row.rules && plan.capture.clickLedger, settings=plan.capture.rules;
       const detail=el('details');
-      detail.append(el('summary',stamp(plan.time)+' · '+plan.symbol+' · '+plan.id));
+      detail.append(el('summary',(submissionTime(plan) == null ? tr('注文クリック ', 'Order click ') + stamp(plan.time) : tr('送信 ', 'Submitted ') + stamp(submissionTime(plan)))+' · '+plan.symbol+' · '+plan.id));
       const note=[row.ledgerReason,row.reason].filter(Boolean).map(k=>labels[k]);
       for (const key of ['daily','cooldown']) {
         const rule=rules?.[key];
         if (rules) note.push(names[states.indexOf(key)]+' '+labels[row.states[key]]+(rule?.time!=null ? ' · '+stamp(rule.time) : ''));
       }
       detail.append(el('p',note.join(' / ')));
-      if (settings) detail.append(el('p',tr('確定時の設定','Recorded settings')+' · '+(plan.capture.ruleRevision ?? tr('このタブの設定','Tab-local settings'))+
+      if (settings) detail.append(el('p',tr('クリック時の設定','Settings at click')+' · '+(plan.capture.ruleRevision ?? tr('このタブの設定','Tab-local settings'))+
         (plan.capture.ruleVersion!=null ? ' (v'+plan.capture.ruleVersion+')' : '')+' · '+(settings.dailyBasis ?? tr('取引所既定','Exchange basis'))+
         ' · '+names[0]+' '+(settings.dailyLimit || '—')+' USD · '+names[1]+' '+(settings.lossThreshold || '—')+' USD / '+(settings.cooldownMs/60000 || 0)+' min · '+settings.timeZone));
       if (ledger) detail.append(el('p',tr('確定時台帳版','Confirmation ledger version')+' '+ledger.revision+' · '+tr('照会開始','Read started')+' '+stamp(ledger.readAt)+' · '+

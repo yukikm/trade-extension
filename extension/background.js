@@ -7,7 +7,7 @@ import { isOrderAsset } from './markets.js';
 import { contextFromUrl, dashboardUrl } from './venue-context.js';
 import { chartBar, observedChartBar, pickChartBar } from './live-chart.js';
 import { createLiveService } from './live-worker.js';
-import { bulkReceiptFor } from './bulk-receipt.js';
+import { timedBulkReceipt } from './bulk-receipt.js';
 import { attachBulkReceipt } from './storage.js';
 import { openClickReview } from './click-review.js';
 import { clickCandle } from './click-candle.js';
@@ -64,7 +64,7 @@ chrome.tabs.onRemoved?.addListener((tabId) => {
   snapshotRequests.delete(tabId);
   void live.closeTab(tabId);
 });
-const requests = new Set(['live-public-stop', 'read-venue', 'open-analysis', 'live-chart', 'live-chart-close', 'live-candle', 'live-candle-news', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-entry-prepare', 'live-entry-save', 'live-bulk-receipt', 'live-guard', 'live-account-snapshot', 'live-account-permission', 'live-account-stop', 'live-account-changed', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
+const requests = new Set(['live-public-stop', 'read-venue', 'open-analysis', 'live-chart', 'live-chart-close', 'live-candle', 'live-candle-news', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-entry-save', 'live-bulk-receipt', 'live-guard', 'live-account-snapshot', 'live-account-permission', 'live-account-stop', 'live-account-changed', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
 const clickRequests = new Set(['live-click-market', 'live-click-commentary', 'live-click-history', 'live-click-exits']);
 
 function openDashboard(context, section, bar) {
@@ -138,7 +138,6 @@ async function notifyGuardTabs(origin, venue, scope, exceptTab) {
 
 async function eraseNotice(scope) {
   await guard.invalidateAccount(scope.venue, scope.account);
-  await live.forgetConfirmations(scope.venue, scope.account);
   invalidateExplanations(scope);
   for (const [id, p] of pendingBulk) if (scope.venue === 'bulk' && p.account === scope.account) pendingBulk.delete(id);
   for (const [id, pending] of snapshotRequests)
@@ -455,7 +454,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
         Date.now() >= item.until) return { ok: false };
     pendingBulk.delete(message.id);
     const ok = await attachBulkReceipt(message.id, item.account, plan =>
-      plan.time === item.clickedAt && bulkReceiptFor(plan, message.response));
+      plan.time === item.clickedAt && timedBulkReceipt(plan, message.response, Date.now()));
     return { ok };
   }
   if (message.type === 'live-save') {
@@ -562,17 +561,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     snapshots.cancel(tabId, sender.documentId);
   }
   let clickedDraft;
-  if (message.type === 'live-entry-prepare' || message.type === 'live-entry-save') {
-    const {venue,symbol} = contextFromUrl(url), action=message.action;
-    const order=orderScope(tabId,sender.documentId,venue,url.pathname);
-    const observed=account=>snapshots.current(tabId,sender.documentId,venue,symbol,account);
-    if (message.type === 'live-entry-prepare') {
-      if (!isOrderAsset(symbol) || !sender.documentId) {respond({ok:false});return;}
-      live.prepareConfirmation(venue,order,action,observed);
-      respond({ok:true});
-      return;
-    }
-    clickedDraft=live.confirmationDraft(order,action,observed);
+  if (message.type === 'live-entry-save') {
+    const { venue, symbol } = contextFromUrl(url);
+    clickedDraft = live.clickDraft(orderScope(tabId, sender.documentId, venue, url.pathname), message.action,
+      account => snapshots.current(tabId, sender.documentId, venue, symbol, account));
   }
   const operation = () => handle(message, sender, snapshotRequest, clickedDraft, read?.controller.signal);
   const venue = contextFromUrl(url)?.venue;
