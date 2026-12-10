@@ -232,12 +232,14 @@ test('automatic downside uses exact BULK net, labels saved plans and expires wit
   assert.equal(projection.current, 1e-18);
   const saved = [];
   const service = createLiveService({clock:()=>now, savePlan:async plan=>saved.push(plan)});
-  const draft = {side:'long', unit:'SOL', value:1, entryPrice:100, dailyPnl:1, dailySource:'bulk',
+  const draft = {side:'long', unit:'SOL', value:1, entryPrice:100, dailyPnl:1, dailySource:'bulk', dailyAccount:'11111111111111111111111111111112',
     dailyNetExact:bulk.net, dailyTimeZone:'UTC', dailyEnteredAt:now, dailyValidUntil:bulk.validUntil};
   const {estimate} = await service.estimate('bulk','tab',draft);
   assert.equal(estimate.validUntil,bulk.validUntil);
   await service.save('tab',estimate.id);
+  assert.equal(saved[0].dailyAccount, draft.dailyAccount);
   assert.equal(saved[0].dailyProjection.source,'bulk');
+  await assert.rejects(service.estimate('bulk','tab',{...draft,dailyAccount:undefined}));
   assert.equal(saved[0].dailyProjection.baselineExact,bulk.net);
   await assert.rejects(service.estimate('bulk','tab',{...draft,dailyPnl:2}));
   now = bulk.validUntil;
