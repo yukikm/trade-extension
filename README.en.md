@@ -6,7 +6,7 @@ Perp Atlas adds a pre-trade P&L panel to supported SOL, BTC and ETH perpetual ma
 
 ## Install the extension
 
-1. For v0.22.0, unzip `perp-atlas-0.22.0.zip` into a folder you can keep. If you have the source code, use the `extension/` folder directly.
+1. For the hosted beta, unzip `perp-atlas-0.23.0-beta.zip`. For the local edition, unzip `perp-atlas-0.23.0.zip` into a folder you can keep. If you have the source code, use the `extension/` folder directly.
 2. In desktop Chrome, open `chrome://extensions` and turn on **Developer mode**.
 3. Click **Load unpacked** and select the folder containing `manifest.json`. Pin **Perp Atlas** from Chrome’s Extensions menu for quick access.
 4. Reload any exchange tabs you already had open.
@@ -18,6 +18,16 @@ To update an unpacked installation, keep the same folder path, replace its conte
 On a tab outside the supported exchanges, click the Perp Atlas toolbar icon. In the dashboard, set **Data** to **Replay** to use synthetic prices and fills. Select a candle, change the notional and compare the two sizes. **Save plan** stores a snapshot. **Trade review** includes win and loss streaks and a comparison of exit scenarios.
 
 ![Pre-trade analysis in the English extension using synthetic data](docs/images/english-analysis.png)
+
+### Optional explanations in v0.23
+
+Choose a question below the relevant table. Pre-trade analysis compares sizes, spot and perp moves, and simulated versus imported results. Trade review covers take-profit and stop-loss plan gaps, hypothetical pauses, and losses after a losing streak. The detailed comparison needs at least ten losing positions in each group. Replay uses offline examples.
+
+For the Cloudflare beta, open **Public market → AI explanations**, enter your invitation code, choose **Connect** and grant access to `perp-atlas-explanations.perp-atlas.workers.dev`. Sessions last one hour. No local server or API key is needed. Chrome keeps the two editions’ data separately. Disable the other edition and reload exchange tabs to avoid duplicate panels.
+
+For the local edition, set `OPENAI_API_KEY` in the server's `.env` and run `EXPLANATIONS_ENABLED=1 node --env-file=.env server/market-api.js`. Under **Public market**, open **AI explanations**, enter the pairing code from the terminal and grant host access. Keep the API key on the server. The spot source can stay on GeckoTerminal.
+
+Review the outgoing classifications and the daily allowance. Check each applicable consent box and choose **Generate this explanation** to send once. OpenAI selects a comparison and evidence. The extension inserts amounts locally. Account identifiers, orders, raw fills and notes stay out of the request. Changes cancel pending requests. Orders, safeguards and saved plans work independently of AI.
 
 ### Estimates in v0.22
 
@@ -77,7 +87,7 @@ For 11 identified SOL, BTC and ETH pools, Perp Atlas deducts order, liquidation,
 
 The review shows how many closes have verified costs. Only those closes contribute to the trade net total, average, win/loss counts and similar-trade results. Missing or contradictory prices, unresolved funding claims, unidentified pools and unverified local transaction files leave the result unavailable. Reimport older records from the indexer or finalized Solana RPC to check the price range.
 
-Similar-trade statistics from direct GMTrade imports are not saved with a plan. The market panel’s general net P&L, win rate and streaks exclude direct GMTrade imports. Verified trade net P&L is available in safeguard replays and timed exit comparisons. [GMTrade calculation details and sources (Japanese)](docs/gmtrade-history.md)
+Similar-trade statistics from direct GMTrade imports are not saved with a plan. The market panel’s general net P&L, win rate and streaks exclude direct GMTrade imports. Verified trade net P&L is available in safeguard replays and timed exit comparisons. The detailed review of losses after a losing streak uses verified trade net P&L for the same account, pool and side. [GMTrade calculation details and sources (Japanese)](docs/gmtrade-history.md)
 
 ## Explore a market, a trade or an open position
 
@@ -169,4 +179,4 @@ Perp Atlas does not modify outgoing requests, sign transactions or place orders.
 
 The interface opens in English unless Chrome’s display language is Japanese. To switch, save any unfinished plan, click **English** or **日本語** at the top right of the dashboard, confirm and refresh existing exchange tabs. The choice is saved in that Chrome profile. Exchange controls, custom rule names and imported text keep their original language. The extension listing and toolbar tooltip follow Chrome’s own language.
 
-Plans, rules and imported history stay in the browser. Replay and public-market plans are separate. Live prices use public data providers. Account lookups send the selected public address to the relevant data provider. The optional local API is only needed for additional market context and on-demand commentary.
+Plans, rules and imported history stay in the browser. Replay and public-market plans are separate. Live prices use public data providers. Account lookups send the selected public address to the relevant data provider. The optional local API is only needed for additional market context, on-demand commentary and optional local AI explanations.

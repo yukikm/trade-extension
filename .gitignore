@@ -4,3 +4,8 @@
 
 /dist/
 /node_modules/
+
+# Local Cloudflare emulation state and private development bindings
+.wrangler/
+.dev.vars
+.dev.vars.*

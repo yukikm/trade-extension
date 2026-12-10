@@ -59,7 +59,7 @@ function outcome(rows, signal, model, size) {
   const gross = model.sign * (proceeds - size);
   const fees = (size * model.fee / BPS) + (proceeds * model.fee / BPS);
   const carry = size * model.carry * BigInt(settledAt - entryTime) / (3_600_000n * BPS);
-  return {net:gross - fees - carry, liquidation};
+  return {net:gross - fees - carry, liquidation, settledAt};
 }
 
 export const defaultScreen = Object.freeze({minCount:30, maxMissingPct:10, maxGapBps:100, lossPct:10});
@@ -81,6 +81,7 @@ export function executionEstimate(sim, draft, evidence, {venue,symbol,asOf,mode}
     fee:decimal(draft.feeBps), carry:decimal(draft.carryBpsPerHour), loss:decimal(screen.lossPct)};
   const stats = [0,1].map(() => ({total:0n, early:0n, late:0n, liquidations:0}));
   let count=0, earlier=0, later=0, depth=0, missing=0;
+  let heldUntil = -Infinity, overlaps = false;
   for (const c of sim.cases) {
     if (!Number.isSafeInteger(c.entryTime) || !Number.isSafeInteger(c.exitTime) ||
         c.entryTime % BAR || c.exitTime % BAR || c.entryTime <= c.time || c.exitTime <= c.entryTime ||
@@ -90,6 +91,10 @@ export function executionEstimate(sim, draft, evidence, {venue,symbol,asOf,mode}
       if (pair.some(x => x.error === 'depth')) depth++; else missing++;
       continue;
     }
+    // Replay emits entries in chronological order. Only matched positions
+    // count, and liquidation can shorten the holding period for either size.
+    if (c.entryTime < heldUntil) overlaps = true;
+    heldUntil = Math.max(heldUntil, pair[0].settledAt, pair[1].settledAt);
     const early = c.exitTime + BAR <= sim.period.holdoutStart;
     const late = c.time >= sim.period.holdoutStart;
     count++;
@@ -124,5 +129,5 @@ export function executionEstimate(sim, draft, evidence, {venue,symbol,asOf,mode}
     reasons.push('range');
   return { version:1, source:evidence.source, synthetic:mode === 'demo', screen:{...screen},
     notional:String(draft.notional), compareNotional:String(draft.compareNotional),
-    count, earlier, later, universe, depth, missing, reasons, status:reasons.length ? 'held' : 'conditional', estimates };
+    count, earlier, later, universe, depth, missing, overlaps, reasons, status:reasons.length ? 'held' : 'conditional', estimates };
 }

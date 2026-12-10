@@ -1,0 +1,147 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { build } from 'esbuild';
+import { convertV4MiniflareOptions, Miniflare, Response as EdgeResponse } from 'miniflare';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { betaExtensionOrigin as origin } from '../scripts/beta-identity.js';
+import { exampleRequests, explanationSpec, validExplanation } from '../extension/explanation-contract.js';
+
+const config = JSON.parse(readFileSync(new URL('../server/worker/wrangler.jsonc', import.meta.url)));
+const code = randomBytes(32).toString('base64url');
+const invite = { user: randomUUID(), hash: createHash('sha256').update(code).digest('hex') };
+const { outputFiles } = await build({ entryPoints: ['server/worker/index.js'], write: false, bundle: true,
+  format: 'esm', platform: 'neutral', external: ['cloudflare:*', 'node:*'] });
+
+async function start(t, { invites = [invite], persist = false, onCall, key = 'offline-model' } = {}) {
+  let calls = 0;
+  const mf = new Miniflare(convertV4MiniflareOptions({
+    modules: true, script: outputFiles[0].text, cf: false,
+    compatibilityDate: config.compatibility_date, compatibilityFlags: config.compatibility_flags,
+    durableObjects: { GATE: { className: 'ExplanationGate', useSQLite: true } },
+    resourcePersistencePath: persist || undefined,
+    bindings: { INVITE_HASHES: JSON.stringify(invites), OPENAI_API_KEY: key },
+    async outboundService(req) {
+      calls++;
+      assert.equal(req.url, 'https://api.openai.com/v1/responses');
+      assert.equal(req.headers.get('authorization'), 'Bearer offline-model');
+      const body = await req.json();
+      assert.ok(!JSON.stringify(body).includes(code));
+      const input = JSON.parse(body.input);
+      const spec = explanationSpec(input);
+      const result = { focus: spec.focus[0], evidence: spec.required, caveat: spec.caveat[0],
+        next: spec.detail ? spec.next.slice(0, 2) : spec.next[0] };
+      if (onCall) await onCall();
+      return EdgeResponse.json({ status: 'completed', usage: { input_tokens: 120, output_tokens: 45 },
+        output: [{ type: 'message', role: 'assistant', status: 'completed',
+          content: [{ type: 'output_text', text: JSON.stringify(result) }] }] });
+    },
+  }));
+  t.after(() => mf.dispose());
+  const send = async (path, status, { body, token, id, from = origin, method = path === 'quota' ? 'GET' : 'POST' } = {}) => {
+    const headers = { 'content-type': 'application/json' };
+    if (from) headers.origin = from;
+    if (id) headers['x-request-id'] = id;
+    if (token) headers.authorization = 'Bearer ' + token;
+    const res = await mf.dispatchFetch('https://beta.example.org/v2/' + path, { method, headers,
+      body: typeof body === 'string' ? body : JSON.stringify(body) });
+    const data = res.status === 204 ? {} : await res.json();
+    assert.equal(res.status, status, [method, path, res.status, data.code].join(' '));
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(res.headers.get('access-control-allow-origin'), from === origin ? origin : null);
+    return data;
+  };
+  return { send, calls: () => calls, pair: () => send('pair', 200, { body: { code } }), stop: () => mf.dispose() };
+}
+
+test('Workers runtime accepts only pinned beta callers, bounded unique input and valid invitations', async t => {
+  const { send, pair, calls } = await start(t);
+  await send('../v1/commentaries', 404);
+  await send('pair?test=1', 400);
+  await send('pair', 403, { from: null, body: { code } });
+  await send('pair', 403, { from: 'chrome-extension://' + 'a'.repeat(32), body: { code } });
+  await send('pair', 400, { body: '{"code":"hidden","code":"duplicate"}' });
+  await send('pair', 400, { body: { code: 'z'.repeat(4096) } });
+  await send('explanations', 204, { method: 'OPTIONS' });
+  await send('quota', 401);
+  const { token } = await pair();
+  await send('quota', 200, { token, from: null });
+  await send('explanations', 400, { body: { ...exampleRequests()[0], wallet: 'private' }, id: randomUUID(), token });
+  const [size] = exampleRequests();
+  await send('explanations', 400, { body: { ...size, facts: size.facts.with(2, 'smaller_mean_positive') },
+    id: randomUUID(), token });
+  assert.deepEqual((await send('quota', 200, { token })).remaining, { standard: 10, detail: 2 });
+  await send('unpair', 400, { token, body: { wallet: 'private' } });
+  await send('unpair', 400, { token, body: ' '.repeat(4096) + '{}' });
+  await send('unpair', 200, { token });
+  await send('unpair', 401, { token });
+  await send('quota', 401, { token });
+  for (let i = 0; i < 8; i++) await send('pair', 401, { body: { code: 'bad-code' } });
+  await send('pair', 429, { body: { code } });
+  assert.equal(calls(), 0);
+});
+
+test('Durable Object keeps six cases, session and duplicate protection across restarts and rejects rotated invites', async t => {
+  const persist = mkdtempSync(join(tmpdir(), 'perp-atlas-worker-'));
+  t.after(() => rmSync(persist, { recursive: true, force: true }));
+  const a = await start(t, { persist });
+  const { token } = await a.pair();
+  const examples = exampleRequests();
+  const first = randomUUID();
+  for (const body of examples) {
+    const id = body === examples[0] ? first : randomUUID();
+    const result = await a.send('explanations', 200, { body, id, token });
+    assert.ok(validExplanation(body, result.explanation));
+  }
+  assert.equal(a.calls(), 6);
+  await a.stop();
+  const b = await start(t, { persist });
+  assert.deepEqual((await b.send('quota', 200, { token })).remaining, { standard: 5, detail: 1 });
+  await b.send('explanations', 409, { token, id: first, body: examples[0] });
+  await b.stop();
+  const c = await start(t, { persist, invites: [{ ...invite, hash: 'a'.repeat(64) }] });
+  await c.send('quota', 401, { token });
+  await c.send('pair', 401, { body: { code } });
+  assert.equal(b.calls() + c.calls(), 0);
+});
+
+test('Worker will not accept malformed invitation sets', async t => {
+  const { send } = await start(t, { invites: [invite, invite] });
+  await send('pair', 503, { body: { code } });
+});
+
+test('Worker refuses connections without a model key and revokes sessions even while disabled', async t => {
+  const persist = mkdtempSync(join(tmpdir(), 'perp-atlas-disabled-'));
+  t.after(() => rmSync(persist, { recursive: true, force: true }));
+  const a = await start(t, { persist });
+  const { token } = await a.pair();
+  await a.stop();
+  const b = await start(t, { persist, key: '' });
+  assert.equal((await b.send('pair', 503, { body: { code } })).code, 'explanations_disabled');
+  await b.send('quota', 503, { token });
+  await b.stop();
+  const c = await start(t, { persist, invites: [] });
+  await c.send('unpair', 200, { token });
+  await c.stop();
+  const d = await start(t, { persist });
+  await d.send('quota', 401, { token });
+  assert.equal(a.calls() + b.calls() + c.calls() + d.calls(), 0);
+});
+
+test('Worker blocks overlapping generations across sessions and discards results after revocation', async t => {
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  const { send, pair, calls } = await start(t, { onCall: () => { started.resolve(); return finish.promise; } });
+  const a = await pair(), b = await pair();
+  const generate = (token, status) => send('explanations', status, { token, id: randomUUID(), body: exampleRequests()[0] });
+  const first = generate(a.token, 504);
+  await Promise.race([started.promise, first]);
+  try {
+    await generate(a.token, 429);
+    await generate(b.token, 429);
+    await send('unpair', 200, { token: a.token });
+  } finally { finish.resolve(); }
+  await first;
+  assert.equal(calls(), 1);
+});

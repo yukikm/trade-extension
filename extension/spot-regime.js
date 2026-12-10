@@ -13,8 +13,10 @@ export function relativeVolume(volume, previous) {
   const twiceVolume = 2n * decimal(volume);
   const ratio = displayValue(twiceVolume * UNIT / twiceMedian);
   if (!Number.isFinite(ratio)) return null;
-  // Preserve the class if conversion to a display number would round up to 1.
-  return ratio === 1 && twiceVolume < twiceMedian ? 1 - Number.EPSILON / 2 : ratio;
+  // A rounded ratio must not turn a move across the median into equality.
+  if (ratio === 1 && twiceVolume < twiceMedian) return 1 - Number.EPSILON / 2;
+  if (ratio === 1 && twiceVolume > twiceMedian) return 1 + Number.EPSILON;
+  return ratio;
 }
 
 const ratioFormat = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -22,6 +24,7 @@ export function formatVolumeRatio(ratio) {
   if (!Number.isFinite(ratio)) return '—';
   const fixed = ratioFormat.format(ratio || 0);
   if (ratio < 1 && fixed === '1.00') return '<1.00';
+  if (ratio > 1 && fixed === '1.00') return '>1.00';
   if (ratio > 0 && fixed === '0.00') return '<0.01';
   return fixed;
 }

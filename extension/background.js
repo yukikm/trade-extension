@@ -19,6 +19,9 @@ import { writeIntervention } from './interventions.js';
 import { installVenueGuardIdentity } from './venue-guard-identity.js';
 import { installJupiterGuardIdentity } from './jupiter-guard-identity.js';
 
+import { installExplanationWorker } from './explanation-worker.js';
+
+installExplanationWorker(chrome);
 const live = createLiveService();
 // Short-lived one-use authorizations. Worker suspension falls back to the
 // regular manual order picker; never recover a receipt from a different tab.
@@ -240,8 +243,14 @@ async function handle(message, sender) {
     const fields = ['side','notional','compareNotional','signalMode','thresholdPct','holdMinutes','feeBps','slippageBps','carryBpsPerHour','targetPct','stopPct','exitMode'];
     const values = Object.fromEntries(fields.map(key=>[key,draft[key]]));
     const similar = message.section === 'similar';
+    const explain = message.section === 'explain';
+    const expires = draft.validUntil ?? draft.quote.validUntil;
     await chrome.storage.session.set({[key]:{venue:context.venue,symbol:context.symbol,values,similar,
-      inputValue:draft.inputValue,inputUnit:draft.inputUnit,preset:draft.preset ?? null,until:draft.validUntil ?? draft.quote.validUntil}});
+      inputValue:draft.inputValue,inputUnit:draft.inputUnit,preset:draft.preset ?? null,...(explain ? {
+        explain, until: Math.min(expires, Date.now() + 60_000),
+        reference: draft.reference ?? null, evaluated: draft.evaluated,
+        mean: draft.mean, comparisonMean: draft.comparisonMean,
+      } : {until:expires})}});
     url.searchParams.set('order',token);
     if (similar) url.hash = 'journal';
     try { await chrome.tabs.create({url:url.href}); }

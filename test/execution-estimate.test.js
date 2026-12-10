@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { decimal } from '../extension/decimal.js';
 import { executionEstimate, defaultScreen } from '../extension/execution-estimate.js';
+import { sizeExplanation } from '../extension/pretrade-explanations.js';
 
 const step=300000, base=Date.UTC(2026,11,4);
 const snapshot = (time, bid, ask, amount=5) => ({time, bids:[[decimal(bid),decimal(amount)]],
@@ -41,6 +42,26 @@ test('insufficient displayed depth never imputes a price or includes only the sm
     assert.equal(r.count,1); assert.equal(r.depth,1);
     assert.deepEqual(r.reasons,['sample','split','coverage']);
   }
+});
+test('depth explanations flag overlapping matched holdings only until their simulated settlements', () => {
+  const [sim, book] = sample();
+  sim.cases[0].exitTime = base + 3 * step;
+  sim.cases.splice(1, 0, { time: base + step, entryTime: base + 2 * step, exitTime: base + 3 * step });
+  sim.signals++;
+  book.rows.set(base + 2 * step, snapshot(base + 2 * step, 99, 100));
+  book.rows.set(base + 3 * step, snapshot(base + 3 * step, 110, 111));
+  const explain = () => {
+    const execution = executionEstimate(sim, draft, book, context,
+      { ...defaultScreen, minCount: 2, maxMissingPct: 50, maxGapBps: 10000 });
+    return sizeExplanation({ execution, book: true });
+  };
+  assert.deepEqual(explain().input.limits, ['overlapping_periods']);
+  assert.match(explain().caveat, /保有期間の重複/);
+  book.rows.get(base + step).markLow = 90;
+  assert.deepEqual(explain().input.limits, ['hypothetical']);
+  book.rows.get(base + step).markLow = 99;
+  book.rows.get(base + 2 * step).asks[0][1] = decimal(1);
+  assert.deepEqual(explain().input.limits, ['hypothetical']);
 });
 test('the depth gate and saved notionals use every significant input digit',()=>{
   const snapshot = entry => { entry.asks = [[decimal('100.1'),decimal('2')]]; };

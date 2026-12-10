@@ -1,4 +1,6 @@
 import { mountExecution, savedExecution } from './execution-ui.js';
+import { initExplanationSettings, mountExplanation } from './explanation-ui.js';
+import { changePercent as pct, historyExplanation, marketExplanation, matchesOrderView, sizeExplanation, takeOrderView } from './pretrade-explanations.js';
 import { referenceControl } from './reference-ui.js';
 import { isOrderAsset } from './markets.js';
 import { showInterventions } from './interventions-ui.js';
@@ -58,6 +60,7 @@ try {
 const reviewLink = (query.has('review') || query.has('openedTrade')) && location.hash === '#journal';
 const requestedDemo = query.get('mode') === 'demo' && !sourceVenue && !reviewLink;
 $('mode').value = requestedDemo ? 'demo' : 'live';
+initExplanationSettings();
 // An invalid or expired receipt still needs an explicit empty selection.
 // Otherwise the journal would open the first account by default.
 let focusTrade = reviewLink ? await takeClickReview(query.get('review'), sourceVenue, sourceSymbol) ?? {} : null;
@@ -68,16 +71,10 @@ if (reviewLink && query.has('review')) {
   history.replaceState(history.state, '', clean);
 }
 
-let nativeOrder = null;
 const orderToken = query.get('order');
-if (orderToken && /^[a-f0-9-]{36}$/.test(orderToken) && isOrderAsset(sourceSymbol) && globalThis.chrome?.storage?.session) {
-  const key = 'perp-atlas/order-view/' + orderToken;
-  try {
-    const receipt = (await chrome.storage.session.get(key))[key];
-    if (receipt?.venue === sourceVenue && (receipt.symbol ?? 'SOL') === sourceSymbol && receipt.until > Date.now()) nativeOrder = receipt;
-  } catch { /* The dashboard explains how to reopen unavailable order conditions. */ }
-}
-const missingOrder = Boolean(orderToken && !nativeOrder);
+let nativeOrder = isOrderAsset(sourceSymbol) ? await takeOrderView(orderToken, sourceVenue, sourceSymbol) : null;
+let focusComparison = nativeOrder?.explain === true;
+let missingOrder = Boolean(orderToken && !nativeOrder);
 let requestedSimilar = Boolean(nativeOrder?.similar && location.hash === '#journal');
 const routeSide = query.get('side');
 if (sourceVenue === 'jupiter' && ['long', 'short'].includes(routeSide))
@@ -102,8 +99,58 @@ let data,
   revision = 0,
   plansRequest = 0;
 let plans = [], reviewSelection = null, focusPlan = null;
+// Deleting a plan or changing its matched order ID in IndexedDB does not
+// generate a window storage event. Subscribe after the initial async reads.
+const planChanges = new BroadcastChannel('perp-atlas/plan-changes');
+planChanges.onmessage = () => {
+  window.dispatchEvent(new Event('perp-plans-changed'));
+  void refreshPlans();
+};
 let refreshImpact, preview, previewPreferences = {}, spotCache = reviewSpotCache();
+const explanationMounts = [];
+const marketBox = el('div'), historyBox = el('div'), sizeBox = el('div');
+marketBox.id = 'explain-market';
+historyBox.id = 'explain-history';
+sizeBox.id = 'explain-size';
+$('selected').parentElement.after(marketBox);
+$('similar-outcomes').before(historyBox);
+$('metrics').closest('.amount-scroll').after(sizeBox);
+
+function revealEvidence(target) {
+  const section = target.closest('details');
+  if (section) section.open = true;
+  if (!target.matches('summary, button')) target.tabIndex = -1;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: 'center' });
+}
+
+function clearExplanations() {
+  for (const dispose of explanationMounts.splice(0)) dispose();
+}
+
+function showExplanations() {
+  clearExplanations();
+  if (page !== 'analysis' || !data || !Number.isFinite(selectedTime)) return;
+  const replay = data.mode === 'demo', oracle = data.priceBasis === 'oracle';
+  const add = (box, options, open) => {
+    if (options) explanationMounts.push(mountExplanation(box, { ...options, open }));
+  };
+  add(marketBox, { ...marketExplanation({ selectedTime, context, replay, oracle }), oracle },
+    next => revealEvidence($(next === 'open_volume' ? 'volume' : 'spot-change').parentElement));
+  if (!calc) return;
+  const { sim, execution } = calc, book = $('execution-model').open;
+  const sample = () => revealEvidence($('evidence').children[1] ?? $('evidence'));
+  add(sizeBox, sizeExplanation({ sim, execution, book, replay, oracle }), next => {
+    if (book) revealEvidence(next === 'open_costs' ? $('execution-result').nextElementSibling : $('execution-result'));
+    else if (next === 'open_costs') revealEvidence($('evidence').querySelector('[data-cost]') ?? $('evidence'));
+    else sample();
+  });
+  add(historyBox, historyExplanation({ sim, replay, oracle, snapshot: preview?.explanationSnapshot(), ...historySelection() }),
+    next => next === 'open_sample' ? sample() : revealEvidence($('similar-outcomes').querySelector('summary')));
+}
+
 function clearPreview() {
+  clearExplanations();
   preview?.dispose();
   preview = null;
   $('similar-preview').hidden = true;
@@ -116,10 +163,13 @@ function showPreview() {
   if ($('similar-preview').hidden) {
     preview = mountSimilarPreview({
       data, venue: $('venue').value, cache: spotCache, preferences: previewPreferences,
-      onChange: () => text('save-msg', ''), openTrade: openSimilar,
+      onChange: () => {
+        text('save-msg', '');
+        showExplanations();
+      }, openTrade: openSimilar,
     });
   }
-  preview?.update(historySelection());
+  if (!preview?.update(historySelection())) showExplanations();
 }
 function selectedCutoff() {
   return nativeContext && nativeContext.simulationTime === selectedTime ? nativeContext.end : selectedTime + 300_000;
@@ -133,11 +183,6 @@ function historySelection() {
   };
 }
 const number = (value) => (Number.isFinite(value) ? reviewUsd(value, false) : '—');
-const pct = (value) => {
-  if (!Number.isFinite(value)) return '—';
-  const magnitude = Math.abs(value).toFixed(2);
-  return (value > 0 ? '+' : value < 0 ? '-' : '') + (value && magnitude === '0.00' ? '<0.01' : magnitude) + '%';
-};
 const count = value => Number.isSafeInteger(value) ? value.toLocaleString('ja-JP') + tr('件', '') : '—';
 const utc = (time) =>
   Number.isFinite(time) ? new Date(time).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '—';
@@ -413,6 +458,7 @@ function renderPlans() {
       const state = destinations.matches.get(p.id);
       const tracking = destinations.tracking.get(p.id);
       referenceControl(box, p, state, async () => {
+        planChanges.postMessage('reference');
         const index = [...list.children].indexOf(box);
         await refreshPlans();
         if (page === 'plans') list.children[index]?.querySelector('.entry-reference summary')?.focus({ preventScroll:true });
@@ -444,6 +490,7 @@ function renderPlans() {
       if (confirm(tr('この計画を端末から削除しますか？', 'Delete this plan from this device?'))) {
         try {
           await removePlan(p.id);
+          planChanges.postMessage('deleted');
           await refreshPlans();
         } catch {
           text('status', tr('計画を削除できませんでした。', 'Could not delete the plan.'));
@@ -514,6 +561,8 @@ function drawMarket() {
   text('contract', venueNames[$('venue').value] + tr(' · 無期限先物', ' · Perpetual'));
   text('selected', candle ? tr('選択足 ', 'Selected ') + utc(selectedTime) : tr('選択足 —', 'Selected —'));
   text('spot-change', pct(ctx.spotChangePct));
+  $('perp-change').previousElementSibling.textContent = data?.priceBasis === 'oracle'
+    ? tr('オラクル騰落', 'Oracle change') : tr('先物騰落', 'Perp change');
   text('perp-change', pct(ctx.perpChangePct));
   text('volume', Number.isFinite(ctx.volumeRatio) ? formatVolumeRatio(ctx.volumeRatio) + '×' : '—');
   text('entry', tr('想定入口は選択足の終値 ', 'Assumed entry at the selected close of ') + number(candle?.close));
@@ -681,7 +730,11 @@ function compute() {
       el('p', tr('利益 ', 'Wins ') + count(sim.current.wins) + tr(' · 損失 ', ' · Losses ') + count(sim.current.losses) +
         tr(' · 損益ゼロ ', ' · Breakeven ') + count(sim.evaluated - sim.current.wins - sim.current.losses) +
         tr(' · 今回の標準偏差 ', ' · Std. deviation at current size ') + number(sim.current.standardDeviation)),
-      ...sim.assumptions.map((str) => el('p', str))
+      ...sim.assumptions.map((str, index) => {
+        const row = el('p', str);
+        if (index === sim.assumptions.length - 3) row.dataset.cost = '';
+        return row;
+      })
     );
     if (sim.exitRule.exitMode === 'bracket') {
       evidence.append(
@@ -890,6 +943,15 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
       linked.append(el('strong', symbol + tr(' 市況', ' market')), el('p', tr('現物終値 ', 'Spot close ') + number(spot?.close) + tr('（', ' (') + utc(spot?.time) +
         tr(' 開始） ／ 先物終値 ', ' start) / Perp close ') + number(perp.close) + tr('（', ' (') + utc(perp.time) + tr(' 開始）', ' start)')));
     }
+    if (focusComparison && nativeOrder && (nativeOrder.until <= Date.now() ||
+        nativeOrder.venue !== result.exchange || nativeOrder.symbol !== result.symbol)) {
+      focusComparison = false;
+      nativeOrder = null;
+      missingOrder = true;
+      text('status', tr('比較する注文条件が失効しました。取引所の注文パネルから開き直してください。',
+        'Comparison expired. Reopen it from the exchange panel.'));
+      return;
+    }
     data = result;
     spotCache.setSource(data.spot);
     const proposalCandle = Date.UTC(2026, 11, 6, 0, 25);
@@ -919,6 +981,13 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
     drawMarket();
     calculate();
     renderPage({ preserveReview: true });
+    if (focusComparison && nativeOrder && page === 'analysis') {
+      focusComparison = false;
+      if (!matchesOrderView(nativeOrder, calc?.sim))
+        $('status').append(tr('　注文パネルの集計と異なります。再取得した市場データで計算し直しました。',
+          ' The sample differs from the order panel. Results were recalculated with refreshed market data.'));
+      sizeBox.querySelector('button')?.focus();
+    }
   } catch (err) {
     if (req === revision)
       text('status', tr('取得できませんでした。', 'Could not load market data. ') + err.message + tr('　リプレイはオフラインで利用できます。', ' Replay is available offline.'));

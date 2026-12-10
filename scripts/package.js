@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { lstatSync, readFileSync, readdirSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { betaManifestKey } from './beta-identity.js';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const version = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).version;
 // Check before packaging so a symlink or a stray credential never enters the ZIP.
@@ -20,15 +21,30 @@ checkPath('');
 if (!/^\d+(\.\d+){0,3}$/.test(version) || JSON.parse(readFileSync(path.join(source, 'manifest.json'))).version !== version)
   throw Error('Expected identical numeric package and manifest versions');
 mkdirSync(path.join(root, 'dist'), { recursive: true });
-const output = path.join(root, 'dist', 'perp-atlas-' + version + '.zip');
+// A beta archive pins one dedicated API host at build time. Never take a
+// destination from a message or grant access to a wildcard host.
+const argument = process.argv[2];
+let origin = '';
+if (argument !== undefined) {
+  if (process.argv.length !== 3 || !/^--explanation-origin=https:\/\/[a-z0-9.-]+$/.test(argument))
+    throw Error('Expected --explanation-origin=https://<dedicated-host>');
+  origin = argument.slice('--explanation-origin='.length);
+  const url = new URL(origin);
+  if (url.origin !== origin || !url.hostname.includes('.') || !/\.[a-z]{2,}$/.test(url.hostname) ||
+      url.hostname.split('.').some(part => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part)))
+    throw Error('Expected a dedicated HTTPS hostname without port or path');
+}
+const output = path.join(root, 'dist', 'perp-atlas-' + version + (origin ? '-beta' : '') + '.zip');
 const built = spawnSync(
   'python3',
   [
     '-c',
     `
-import os, pathlib, sys, tempfile, zipfile
+import json, os, pathlib, sys, tempfile, zipfile
 root=pathlib.Path(sys.argv[1])
 output = pathlib.Path(sys.argv[2])
+origin = sys.argv[3]
+beta_key = sys.argv[4]
 with tempfile.TemporaryDirectory(dir=output.parent) as directory:
     target = pathlib.Path(directory) / output.name
     with zipfile.ZipFile(target, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
@@ -36,7 +52,16 @@ with tempfile.TemporaryDirectory(dir=output.parent) as directory:
             if file.is_symlink():
                 sys.exit('Unsafe extension path: ' + str(file))
             if file.is_file():
-                archive.write(file, file.relative_to(root))
+                name = file.relative_to(root).as_posix()
+                if origin and name == 'manifest.json':
+                    manifest = json.loads(file.read_text())
+                    manifest['key'] = beta_key
+                    manifest['optional_host_permissions'].append(origin + '/*')
+                    archive.writestr(name, json.dumps(manifest, indent=2))
+                elif origin and name == 'explanation-endpoint.js':
+                    archive.writestr(name, 'export const explanationOrigin = ' + json.dumps(origin) + ';')
+                else:
+                    archive.write(file, name)
     with zipfile.ZipFile(target) as archive:
         if 'manifest.json' not in archive.namelist() or archive.testzip() is not None:
             sys.exit('Invalid extension archive')
@@ -44,6 +69,8 @@ with tempfile.TemporaryDirectory(dir=output.parent) as directory:
 `,
     path.join(root, 'extension'),
     output,
+    origin,
+    betaManifestKey,
   ],
   { stdio: 'inherit' }
 );

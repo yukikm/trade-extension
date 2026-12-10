@@ -1,12 +1,14 @@
 {
   "name": "perp-atlas",
-  "version": "0.22.0",
+  "version": "0.23.0",
   "private": true,
   "type": "module",
   "scripts": {
     "test": "node --test test/*.test.js",
     "package": "node scripts/package.js",
     "start": "node scripts/demo.js",
+    "test:explanations": "node scripts/check-explanations.cjs && node scripts/check-explanation-handoff.cjs && node scripts/check-review-explanations.cjs",
+    "test:explanations-live": "node --env-file=.env scripts/check-explanations-live.js",
     "test:beta": "node scripts/check-beta.mjs",
     "test:guard-replay": "node scripts/check-guard-replay.cjs",
     "test:interventions": "node scripts/check-interventions.cjs",
@@ -36,12 +38,17 @@
     "test:streaks": "node scripts/check-streaks.cjs",
     "test:english": "node scripts/check-english.cjs && node scripts/check-english-panel.cjs",
     "test:candle": "node scripts/check-click-candle.cjs",
-    "test:clicks": "node scripts/check-click-rows.cjs && node scripts/check-click-panel.cjs && node scripts/check-click-review.cjs"
+    "test:clicks": "node scripts/check-click-rows.cjs && node scripts/check-click-panel.cjs && node scripts/check-click-review.cjs",
+    "worker": "node scripts/worker.mjs",
+    "test:worker": "node --test test/cloudflare-worker.test.js test/worker-usage.test.js test/explanations-api.test.js test/package.test.js && node scripts/check-beta-explanations.mjs"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13.0"
   },
   "devDependencies": {
-    "playwright": "1.62.1"
+    "esbuild": "0.28.2",
+    "miniflare": "5.20261207.1",
+    "playwright": "1.62.1",
+    "wrangler": "4.172.1"
   }
 }

@@ -290,6 +290,7 @@
       el('p', { id: 'signal-status', class: 'note', hidden: '' }),
       box('row',button('order-history',tr('この方向の類似取引 ↗', 'Similar trades on this side ↗'),{disabled:''}),
         button('order-analysis',tr('この数量でバックテスト ↗', 'Backtest this size ↗'),{disabled:''})),
+      button('order-explain',tr('比較の根拠を見る ↗', 'See comparison evidence ↗'),{disabled:''}),
       el('p', { id: 'status', role: 'status', class: 'status' })
     );
     const bar = el(
@@ -450,7 +451,7 @@
     function clearOutputs(text) {
       clearTimeout(estimateTimer);
       estimate = null;
-      for (const id of ['order-history','order-analysis','store-rule']) byId(id).disabled = true;
+      for (const id of ['order-history','order-analysis','order-explain','store-rule']) byId(id).disabled = true;
       byId('save').disabled = true;
       dailyRow.hidden = dailyStatus.hidden = true;
       fixed(dailyStatus, '');
@@ -730,7 +731,7 @@
             appliedRuleId = null;
             ruleStatus(tr('保存版と条件が一致しないため、手動設定で試算しました。', 'Inputs differ from the saved version. This estimate uses manual settings.'));
           }
-          for (const id of ['order-history','order-analysis','store-rule']) byId(id).disabled = false;
+          for (const id of ['order-history','order-analysis','order-explain','store-rule']) byId(id).disabled = false;
           const { current, comparison, dailyProjection: daily } = estimate;
           if (daily) {
             dailyRow.hidden = dailyStatus.hidden = false;
@@ -1036,7 +1037,7 @@
         if (active()) byId('save').disabled = !estimate || savedId === estimate.id;
       }
     };
-    for (const [id,section] of [['order-history','similar'],['order-analysis','analysis']]) {
+    for (const [id,section] of [['order-history','similar'],['order-analysis','analysis'],['order-explain','explain']]) {
       byId(id).onclick = async (event) => {
         if (!event.isTrusted || !active()) return;
         sizeBinder?.refresh();

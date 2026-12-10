@@ -1,0 +1,117 @@
+import { explanationSpec, validExplanation } from '../extension/explanation-contract.js';
+import { ApiError } from './market-data.js';
+
+// Standard-tier rates in micro-USD per token. Never select a model from client input.
+const tiers = {
+  standard: { model: 'gpt-6.1-terra', effort: 'none', timeout: 15000, maxOutput: 400, input: 1, output: 5 },
+  detail: { model: 'gpt-6.2-sol', effort: 'low', timeout: 15000, maxOutput: 600, input: 2, output: 10 },
+};
+export const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const choice = values => ({ type: 'string', enum: values });
+const choices = (values, min, max) => ({
+  type: 'array', items: choice(values), minItems: min, maxItems: Math.min(values.length, max),
+});
+
+export function parseUniqueJson(source) {
+  const value = JSON.parse(source);
+  // JSON.parse silently keeps the last occurrence of a repeated object key.
+  // Scan the already validated tokens, including escaped spellings of keys.
+  const stack = [];
+  let last;
+  for (const [token] of source.matchAll(/"(?:[^"\\]|\\.)*"|[{}:]/gu)) {
+    if (token === '{') stack.push(new Set());
+    if (token === '}') stack.pop();
+    if (token === ':') {
+      const key = JSON.parse(last);
+      if (stack.at(-1).has(key)) throw Error();
+      stack.at(-1).add(key);
+    }
+    last = token;
+  }
+  return value;
+}
+
+function modelRequest(input, spec, tier) {
+  const schema = {
+    type: 'object',
+    properties: {
+      focus: choice(spec.focus),
+      evidence: choices(spec.evidence, Math.max(1, spec.required.length), 4),
+      caveat: choice(spec.caveat),
+      next: spec.detail ? choices(spec.next, 1, 2) : choice(spec.next),
+    },
+    required: ['focus', 'evidence', 'caveat', 'next'],
+    additionalProperties: false,
+  };
+  return JSON.stringify({
+    model: tier.model,
+    reasoning: { effort: tier.effort },
+    store: false,
+    max_output_tokens: tier.maxOutput,
+    instructions: [
+      'Plan a factual explanation for the selected comparison. Use only the provided classifications.',
+      'Choose the most informative focus, rank distinct evidence by relevance, and preserve counterexamples.',
+      'Choose a caveat and a matching local follow-up. Never infer motives, causes, or recommend a trade.',
+      'Do not repeat IDs in an array. The evidence array MUST include every one of these IDs:',
+      JSON.stringify(spec.required),
+    ].join(' '),
+    input: JSON.stringify(input),
+    text: { format: { type: 'json_schema', name: 'explanation', strict: true, schema } },
+  });
+}
+
+function readExplanation(payload, input) {
+  const invalid = new ApiError(503, 'invalid_explanation');
+  if (payload?.status !== 'completed' || payload.error || payload.incomplete_details || !Array.isArray(payload.output))
+    throw invalid;
+  const messages = payload.output.filter(item => item?.type !== 'reasoning');
+  const message = messages[0];
+  if (messages.length !== 1 || message?.type !== 'message' || message.role !== 'assistant' ||
+      message.status !== 'completed' || !Array.isArray(message.content) || message.content.length !== 1 ||
+      message.content[0]?.type !== 'output_text' || typeof message.content[0].text !== 'string') throw invalid;
+  try {
+    const value = parseUniqueJson(message.content[0].text);
+    if (validExplanation(input, value)) return value;
+  } catch { /* Reject malformed output without exposing it. */ }
+  throw invalid;
+}
+
+export async function explain(config, usage, session, requestId, input, signal) {
+  if (typeof requestId !== 'string' || !uuid.test(requestId)) throw new ApiError(400, 'invalid_request');
+  const spec = explanationSpec(input);
+  if (!spec) throw new ApiError(400, 'invalid_request');
+  const name = spec.detail ? 'detail' : 'standard';
+  const tier = tiers[name];
+  const body = modelRequest(input, spec, tier);
+  // A byte per input token is conservative for the bounded ASCII schema and
+  // request. Include additional framing allowance and the full output cap.
+  const ceiling = (new TextEncoder().encode(body).length + 1024) * tier.input + tier.maxOutput * tier.output;
+  const timeout = AbortSignal.timeout(tier.timeout);
+  const abort = AbortSignal.any([signal, timeout, session.controller.signal]);
+  abort.throwIfAborted();
+  const settle = usage.reserve(session.user, requestId, name, ceiling);
+  let actual;
+  try {
+    const response = await config.fetcher('https://api.openai.com/v1/responses', {
+      method: 'POST',
+      redirect: 'error',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + config.modelKey },
+      signal: abort,
+      body,
+    });
+    if (response.status === 429) throw new ApiError(429, 'rate_limited');
+    if (!response.ok) throw new ApiError(503, 'source_unavailable');
+    // Reject contradictory completion or usage fields before trusting either.
+    const source = await response.text();
+    let payload;
+    try { payload = parseUniqueJson(source); }
+    catch { throw new ApiError(503, 'invalid_explanation'); }
+    const { input_tokens: sent, output_tokens: received } = payload?.usage ?? {};
+    if (Number.isSafeInteger(sent) && sent >= 0 && Number.isSafeInteger(received) && received >= 0)
+      actual = sent * tier.input + received * tier.output;
+    abort.throwIfAborted();
+    return readExplanation(payload, input);
+  } finally {
+    settle(actual);
+  }
+}

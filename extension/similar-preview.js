@@ -6,6 +6,7 @@ import { accountKey, similarTrades, summarizeTrades } from './similar-trades.js'
 import { gmtradeScopeNote } from './gmtrade-settlement.js';
 import { backfillReviewSpot, reviewSpotWindows } from './review-spot.js';
 import { reviewAmounts, reviewUsd as money } from './review-money.js';
+import { bindExplanationHistory } from './explanation-ui.js';
 
 const count = n => n.toLocaleString(tr('ja-JP', 'en-US')) + tr('件', '');
 const scopeName = range => range === 'all' ? tr('取得済み全期間', 'All imported history') : tr('直近100件', 'Last 100 closes');
@@ -106,7 +107,7 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
   const demo = data.mode === 'demo';
   const account = $('account'), range = $('range'), backfill = $('backfill');
   const stats = $('stats'), status = $('status'), coverage = $('coverage');
-  let closed, context, selection, snapshot, run, windows;
+  let closed, context, selection, snapshot, tradeSnapshot, run, windows;
   const outcomes = $('outcomes'), trades = $('trades');
   outcomes.open = false;
   outcomes.hidden = true;
@@ -121,6 +122,7 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
   range.value = preferences.range ?? '100';
   try {
     const file = reviewHistory({ venue, demo, spot: data.spot, perp: data.perp, sourceSymbol: symbol });
+    if (!demo) bindExplanationHistory($('preview'), file);
     const events = file.events.filter(e => e.venue === venue);
     const nativePositions = (file.nativePositions ?? []).filter(p => p.venue === venue);
     const groups = new Map([...events, ...nativePositions].map(e => [accountKey(e), e]));
@@ -152,7 +154,7 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
     status.textContent = '';
   }
   function draw() {
-    snapshot = null;
+    snapshot = tradeSnapshot = null;
     const group = account.value;
     const gmtradeNative = venue === 'gmtrade' && closed.some(p => p.native && accountKey(p) === group);
     $('source').textContent = gmtradeNative ? tr('取込履歴 · 取引純損益', 'Imported history · trade net P&L') : defaultSource;
@@ -190,7 +192,10 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
       coverage.textContent = coverageText({ ...c, incomplete: rows.length - qualified.length }, symbol) + gmtradeScopeNote();
       if (qualified.length) {
         stats.hidden = outcomes.hidden = false;
-        showStats(stats, summarizeTrades(qualified), true);
+        const scoped = summarizeTrades(qualified);
+        showStats(stats, scoped, true);
+        tradeSnapshot = { tradeOnly: true, demo, symbol, cutoff, side, reference, stats: scoped,
+          coverage: { ...c, incomplete: rows.length - scoped.count } };
         outcomes.querySelector('summary').textContent = tr('取引純損益と約定を見る（直近10件まで）',
           'View trade net P&L and fills (latest 10)');
         showTrades(trades, qualified, openTrade);
@@ -255,8 +260,10 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
       if (selection?.cutoff === next.cutoff && selection.side === next.side) return;
       selection = next;
       changed();
+      return true;
     },
     snapshot: () => snapshot,
+    explanationSnapshot: () => tradeSnapshot ?? snapshot,
     dispose() {
       stop();
       account.onchange = range.onchange = backfill.onclick = null;

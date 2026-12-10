@@ -1,6 +1,6 @@
 # Perp Atlas 市場API
 
-Node.js 22 以降でリポジトリのルートから起動する。追加パッケージは不要。
+Node.js 22.13 以降でリポジトリのルートから起動する。追加パッケージは不要。
 
 ```sh
 node server/market-api.js
@@ -47,6 +47,68 @@ curl -sS http://127.0.0.1:8787/v1/commentaries \
   -d '{"market":"orca-sol-usdc","asOf":1796517002000,"metrics":{"spotReturnPct":"0.43","volumeVsMedianRatio":"1.16","baselineBarCount":12}}'
 ```
 
+### 比較のAI解説（v2）
+
+市場データや短評の設定とは独立している。既定は無効。個人利用では `.env` の `OPENAI_API_KEY` を設定し、ターミナルで次を実行する。
+
+```sh
+EXPLANATIONS_ENABLED=1 node --env-file=.env server/market-api.js
+```
+
+拡張のダッシュボードでローカル接続を許可し、ターミナルに表示されたペアリングコードを入力する。OpenAIのキーは入力しない。コードは対話端末で起動時に自動生成する。固定する場合や対話端末がない場合は `openssl rand -hex 16` などで作った推測困難なコードを `EXPLANATIONS_PAIRING_CODE` に設定する（空白を除く半角英数字・記号16〜128文字）。コードや `.env` を共有しない。個人用サーバーは同じPCのループバックだけで使い、1プロセスに限る。
+
+| 操作 | 契約 |
+| --- | --- |
+| `POST /v2/pair` | JSON `{"code":"…"}` を照合し、`token`、`expiresAt`（UTC Unix ms）、`remaining`（`standard` と `detail` の残回数）を返す。セッションは1時間有効。サーバー再起動でも失効する |
+| `GET /v2/quota` | 現在の `remaining` を返す。モデル呼び出しなし |
+| `POST /v2/explanations` | `X-Request-Id` に毎回新しい UUID v4 を指定する。[許可された分類](../extension/explanation-contract.js)だけを含む4 KiB以下のJSONに対して `explanation` と `remaining` を返す |
+| `POST /v2/unpair` | セッションを失効させ、処理中の応答待ちを打ち切る。すでに送信した情報は取り消せない |
+
+ペアリング以外は `Authorization: Bearer <token>` を要求する。通常はサイズ差、計画差、市場比較、類似取引、休止再生の5問で `gpt-6.1-terra`（推論なし、15秒、出力上限400トークン）を使う。連敗後の詳細比較は別操作で `gpt-6.2-sol`（推論low、15秒、同600トークン）を使う。OpenAIのResponses APIには分類と固定の指示・スキーマだけを送る。結果は根拠との整合性を検証し、拒否、未完了、不整合は表示しない。モデルの切り替えと再試行は自動では行わない。
+
+同じ端末の全セッションで1日（UTC）通常10回、詳細2回、同時1件を共有する。直近7日間の合計予算は10米ドル。[設計の通常料金](../docs/detail/ai-explanations.md)で、送信バイト数に余裕を加えた入力トークン見積もりと最大出力から事前予約し、応答の実トークン数で精算する。割引や税は含まない。通信中断などで費用不明の場合は予約を維持し、同じ要求IDを再送してもモデルを呼ばない。認証失敗は401、重複は409、枠・同時実行制限や上流の利用制限は429、無効・不正応答・接続失敗は503、時間切れは504。
+
+CLIは `~/.perp-atlas/explanations-usage.json` に端末共通の利用枠名、要求IDのハッシュ、受付時刻、通常・詳細の区分、費用（百万分の1米ドル）だけを保存する。次の予約時に7日を過ぎた記録を除く。入出力や認証情報は保存しない。OpenAIへの要求は `store: false`。不正利用監視などの[OpenAI側の保持条件](https://developers.openai.com/api/docs/guides/your-data)が別途適用される。
+
+### Cloudflare Workersでの招待制ベータ
+
+2026年12月10日、`perp-atlas-explanations.perp-atlas.workers.dev` に配布用の比較解説APIを公開した。上記の `/v2/` の4ルートだけを受け付ける。トップページや市場データ・短評の `/v1/` は404になる。拡張にはこのホストだけを追加し、[公開鍵から決まる拡張ID](../scripts/beta-identity.js)を固定する。拡張IDは認証情報ではない。各人の招待コードは個別に渡す。
+
+1. 管理するPCで `npm ci` と `npx wrangler login` を実行する。対象のアカウントとサブドメインを確認する。プロジェクトのルートにある `.env` の `OPENAI_API_KEY` だけが必要。
+2. 新しい利用者には `npm run worker -- invite beta01` のように重複しない管理用ラベルを指定する。本人のPCで `~/.perp-atlas/worker-invites/` を作る必要はない。管理者だけがこのディレクトリにある `.json` ファイル（権限0600）を保管する。上書きはしない。
+3. 初回公開と招待・キーの更新には `npm run worker -- deploy` を使う。そのPCにある全招待ファイルから作った許可リストとAPIキーをWorkerのSecretsに設定する。別のPCから実行すると、そのPCにない招待は失効する。名前や元のコードはアップロードせず、ランダムな利用者IDとコードのSHA-256だけを登録する。招待が0件なら接続を停止する。**公開済みのコードだけを更新する場合は `npm run worker -- deploy-code` を使う。** 招待ファイルの読み込みやSecretsの再登録を行わず、[既存の設定を維持する](https://developers.cloudflare.com/workers/wrangler/commands/workers/)。
+4. `npm run worker -- check beta01` で接続と解除を確認する。モデルは呼ばない。招待を失効させるには対象のファイルを `.json.disabled` に改名して再デプロイし、反映後に元のコードが401になることを確認する。設定が反映されるまで旧セッションが有効な場合がある。既存コードを再利用しない。
+5. `npm run worker -- package` で `dist/perp-atlas-0.23.0-beta.zip` を作る。利用者には当人専用ファイルの `code` の値だけをZIPと別に渡す。アカウントやホストを変える場合は [管理スクリプト](../scripts/worker.mjs) の接続先も変更し、ZIPを作り直す。
+
+[Worker](worker/index.js) はSQLiteを使う単一のDurable Objectに認証と利用量の確認を集約する。拡張のセッションは1時間。認証失敗は送信元別に1分の区切りで8回まで。アプリケーションは送信元のIPやセッショントークンを平文で保存しない。上記の日次回数は招待ごと、7日間の10米ドルの予算は全員で共有する。リクエストを送る前に上限額を押さえ、結果が不明ならその額を残す。障害で処理が中断した場合、同時実行を防ぐロックは30秒で切れる。Workerの再起動後も利用量と有効なセッションは維持する。予算はアプリ側の推計であり、請求の保証ではない。
+
+`npm run test:worker` は実モデルを使わず、Miniflare上のWorker、SQLite、ローカルAPI、ZIPとChromeでの表示を検証する。`npm run worker -- preview beta01` は作成済みの接続版ZIPと公開先で、接続、利用枠、送信前の確認画面、解除までを試す。解説の生成リクエストは遮断する。公開先での有料試験には専用の招待を用意する。`npm run worker -- live beta01` は合成例6件を送信し、`npm run worker -- browser beta01` は作成済みのZIPから合成したサイズ比較を1回送る。Chromeの権限ダイアログは試験で模擬する。
+
+### Node.jsのサーバーを自前で公開する場合
+
+この構成には専用のHTTPSホストとTLS終端用リバースプロキシを別途用意する。サーバー自体の待受は `127.0.0.1` のまま。専用プロセス1つを起動し、次の環境変数をサーバーだけに設定する。
+
+- `EXPLANATIONS_ENABLED=1` と `OPENAI_API_KEY` でモデルを有効にする。
+- `EXPLANATIONS_INVITES_FILE` はリポジトリ・配布物の外にある非公開JSONファイルの絶対パス。64 KiB以下の通常ファイルを所有者だけが読み書きできるようにする（`0600`）。シンボリックリンクは使えない。
+- `EXPLANATIONS_EXTENSION_ORIGIN` に許可する `chrome-extension://` と32文字の拡張IDを連結した値を設定する。複数のIDはカンマで区切る。HTTPS版ZIPの固定IDを `chrome://extensions/` で確認する。ワイルドカードは使えない。
+
+招待ファイルは `user`（利用者を識別するUUID v4）と `code`（英数字・ハイフン・アンダースコア32〜128文字）の組の配列。同じIDやコードの重複は不可。次は非公開のディレクトリに初回用の1件を作成する例。既存ファイルは上書きしない。
+
+```sh
+node --input-type=module -e '
+  import { randomBytes, randomUUID } from "node:crypto";
+  import { writeFileSync } from "node:fs";
+  const invite = { user: randomUUID(), code: randomBytes(32).toString("base64url") };
+  writeFileSync(process.env.EXPLANATIONS_INVITES_FILE, JSON.stringify([invite]), { flag: "wx", mode: 0o600 });
+'
+```
+
+参加者ごとに新しい乱数を使い、該当するコードだけを本人に渡す。コード更新時は同じ `user` の `code` を差し替え、失効時は行を除く。ファイルは一時ファイルからの置き換えで更新する。各要求の認証時とモデル応答の返却前に再読込し、削除・変更された招待の既存セッションも失効させる。ファイル欠落・形式不正・権限不備は全員の接続を止める。個人用コードへの切り替えは行わない。各人の1日あたりの回数と同時1件の制限は再接続やコード変更後も引き継ぎ、7日間の予算は全員で共有する。台帳は `~/.perp-atlas/explanations-beta-usage.json` に分け、利用者の識別には `user` だけを使う。
+
+プロキシが転送するのは上記の4つの `/v2/` ルートとそのプリフライトだけとする。転送先の `Host` は `127.0.0.1:8787`（変更した場合は指定ポート）にし、`Origin`、`Authorization`、`X-Request-Id` を保持する。自動再送、キャッシュ、本文・認証・クエリのログ出力を無効にし、接続元ごとのレート制限を設ける。招待制モードではサーバー側でも `/v1/` を拒否する。拡張の配布用ZIPは専用ホストを指定して `npm run package -- --explanation-origin=https://ai.example.org` で作る。実運用では例のホストを自分のHTTPSホストに置き換える。
+
 ### 検証
 
 `node --test test/market-api.test.js` はループバックのHTTPサーバーを起動する。CoinGeckoおよびモデルからの応答には固定データを使い、版、欠損、同時要求、公開時点、キャッシュ失効後の障害を再現する。契約の詳細は [公開市場データと任意の短評のAPI](../docs/detail/market-api.md) に記載。
+
+`node --test test/explanations-api.test.js` は固定応答で認証、全6ケースの契約、拒否・未完了、重複、利用枠、再起動後の精算状態、招待の更新・失効、複数人の同時予約を確認する。実モデルの評価は別途 `node --env-file=.env scripts/check-explanations-live.js` で行う。これは合成例6件をOpenAIへ送る**有料の開発者向け試験**で、拡張の取引履歴や通常利用の台帳は使わない。

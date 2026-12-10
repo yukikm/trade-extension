@@ -968,3 +968,40 @@ main.setup {
 #execution-result { overflow-wrap: anywhere; }
 #execution-result strong { display: block; margin: 12px 0; color: var(--green); }
 #execution-result .numbers { margin-bottom: 8px; }
+
+/* Optional comparison controls sit below the figures they refer to. */
+#ai-settings { margin: 0 0 14px; color: var(--muted); }
+#ai-settings summary { width: fit-content; color: var(--green); }
+#ai-settings input { display: block; max-width: 100%; margin-top: 4px; }
+#ai-settings label { min-width: 0; }
+#ai-settings p:empty, .ai-comparison > small:empty { display: none; }
+.ai-comparison { margin: 10px 0 0; min-width: 0; overflow-wrap: anywhere; }
+.ai-question {
+  text-align: start;
+  color: var(--green);
+  font-weight: 600;
+  background: var(--paper);
+  border-color: var(--rule);
+}
+.ai-comparison .ai-question[aria-expanded="true"] { background: var(--soft); }
+.ai-comparison small { display: block; color: var(--muted); line-height: 1.6; margin: 8px 0; }
+.ai-body {
+  margin: 10px 0;
+  padding: 4px 0 4px 14px;
+  border-inline-start: 3px solid var(--rule);
+  font-size: 14px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.ai-body p { margin: 6px 0; }
+.ai-body > div:not(:empty) { margin: 12px 0; }
+.ai-body .ai-result { padding: 12px; background: var(--soft); border-radius: 6px; }
+.ai-body .ai-error { color: var(--red); }
+.ai-body pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+.ai-body details { margin: 8px 0; }
+.ai-consent label { display: flex; align-items: center; min-height: 40px; gap: 8px; cursor: pointer; }
+.ai-consent input[type="checkbox"] { flex: none; width: 18px; height: 18px; accent-color: var(--green); }
+.ai-actions { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+:is(.ai-comparison, #ai-settings) :is(button, summary) { min-height: 40px; max-width: 100%; white-space: normal; }
+.loss-comparison select { max-width: 100%; }

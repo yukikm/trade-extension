@@ -1,0 +1,162 @@
+import { explanationSpec, validExplanation } from './explanation-contract.js';
+import { explanationOrigin } from './explanation-endpoint.js';
+
+const endpoint = explanationOrigin + '/v2/';
+const key = 'perp-atlas/explanation-session';
+const validToken = token => typeof token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(token);
+const failed = code => Object.assign(Error(), { code });
+const quota = value => {
+  if (![value?.standard, value?.detail].every(n => Number.isSafeInteger(n) && n >= 0))
+    throw failed('invalid_explanation');
+  return { standard: value.standard, detail: value.detail };
+};
+
+// A port belongs to one top-level extension document and one preview. A
+// navigation, tab close or local invalidation disconnects it, aborting fetch.
+export function installExplanationWorker(api, fetcher = (...args) => fetch(...args)) {
+  const ports = new Map();
+  let pairing = false;
+  let sessionVersion = 0;
+  const cancelAll = () => {
+    sessionVersion++;
+    for (const [active, pending] of ports) { pending.abort(); active.disconnect(); }
+    ports.clear();
+  };
+  api.permissions?.onRemoved?.addListener(({ origins }) => {
+    const host = new URL(explanationOrigin);
+    if (origins?.includes(host.protocol + '//' + host.hostname + '/*')) {
+      cancelAll();
+      void api.storage.session.remove(key);
+    }
+  });
+  const session = async () => {
+    const current = (await api.storage.session.get(key))[key];
+    if (!validToken(current?.token) || current.origin !== explanationOrigin ||
+        !Number.isSafeInteger(current.expiresAt) || current.expiresAt <= Date.now()) throw failed('unauthorized');
+    return current;
+  };
+
+  async function request(route, signal, token, body, id) {
+    const headers = {};
+    if (body) headers['Content-Type'] = 'application/json';
+    if (token) headers.Authorization = 'Bearer ' + token;
+    if (id) headers['X-Request-Id'] = id;
+    const res = await fetcher(endpoint + route, {
+      method: route === 'quota' ? 'GET' : 'POST', headers,
+      body: body && JSON.stringify(body),
+      credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(id ? 16500 : 9500)]),
+    });
+    if (res.status === 401) throw failed('unauthorized');
+    const data = await res.json();
+    if (!res.ok) throw failed(typeof data?.code === 'string' ? data.code : 'source_unavailable');
+    return data;
+  }
+
+  api.runtime.onConnect?.addListener(port => {
+    if (port.name !== 'perp-explanation-v2') return;
+    const sender = port.sender;
+    if (sender?.id !== api.runtime.id || sender.frameId !== 0 || !Number.isInteger(sender.tab?.id) ||
+        sender.url?.split(/[?#]/)[0] !== api.runtime.getURL('dashboard.html')) {
+      port.disconnect();
+      return;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    port.onDisconnect.addListener(() => {
+      controller.abort();
+      ports.delete(port);
+    });
+    const send = msg => {
+      if (signal.aborted) return;
+      try { port.postMessage(msg); } catch { controller.abort(); ports.delete(port); }
+    };
+    let stage = 'start', input, challenge, paired, generation, version;
+    async function handle(message) {
+      const prior = stage;
+      stage = 'busy';
+      if (prior === 'start' && message.op === 'pair') {
+        if (pairing || typeof message.code !== 'string' || /^sk-/i.test(message.code) ||
+            !/^[!-~]{16,128}$/.test(message.code)) throw failed('invalid_request');
+        const version = ++sessionVersion;
+        pairing = true;
+        ports.set(port, controller);
+        try {
+          const data = await request('pair', signal, null, { code: message.code });
+          if (!validToken(data.token) ||
+              !Number.isSafeInteger(data.expiresAt) || data.expiresAt <= Date.now()) throw failed('unauthorized');
+          const remaining = quota(data.remaining);
+          signal.throwIfAborted();
+          if (version !== sessionVersion) throw failed('unauthorized');
+          await api.storage.session.set({ [key]: {
+            token: data.token, expiresAt: data.expiresAt, origin: explanationOrigin,
+          } });
+          send({ op: 'paired', expiresAt: data.expiresAt, remaining });
+        } finally {
+          ports.delete(port);
+          pairing = false;
+        }
+        return;
+      }
+      if (prior === 'start' && message.op === 'unpair') {
+        cancelAll();
+        const current = (await api.storage.session.get(key))[key];
+        await api.storage.session.remove(key);
+        if (current?.origin === explanationOrigin) await request('unpair', signal, current.token);
+        send({ op: 'unpaired' });
+        return;
+      }
+      if (prior === 'start' && message.op === 'preview' && message.mode === 'live' &&
+          typeof message.generation === 'string' && /^[a-f0-9-]{36}$/.test(message.generation) &&
+          explanationSpec(message.input)) {
+        ports.set(port, controller);
+        // Build a fresh payload. No tab IDs, receipt, generation, consent or
+        // extension storage fields go into the model request.
+        const { task, locale, scope, basis, facts, limits } = message.input;
+        input = { version: 2, task, locale, scope, basis, facts: [...facts], limits: [...limits] };
+        generation = message.generation;
+        version = sessionVersion;
+        paired = await session();
+        const { remaining } = await request('quota', signal, paired.token);
+        challenge = crypto.randomUUID();
+        stage = 'preview';
+        send({ op: 'preview', challenge, generation, remaining: quota(remaining) });
+        return;
+      }
+      if (prior === 'preview' && message.op === 'confirm' && message.challenge === challenge &&
+          message.generation === generation && message.public === (input.scope !== 'personal') &&
+          message.personal === (input.scope !== 'public')) {
+        if ((await session()).token !== paired.token) throw failed('unauthorized');
+        signal.throwIfAborted();
+        stage = 'verify';
+        send({ op: 'verify', challenge, generation });
+        return;
+      }
+      // The page verifies the mounted data version and both consent controls
+      // again after async storage reads. No asynchronous gap before fetch.
+      if (prior === 'verify' && message.op === 'verified' && message.challenge === challenge &&
+          message.generation === generation && version === sessionVersion && paired.expiresAt > Date.now() && !signal.aborted) {
+        stage = 'sent';
+        const data = await request('explanations', signal, paired.token, input, crypto.randomUUID());
+        if (!validExplanation(input, data.explanation)) throw failed('invalid_explanation');
+        send({ op: 'result', generation, explanation: data.explanation, remaining: quota(data.remaining) });
+        return;
+      }
+      throw failed('invalid_request');
+    }
+    port.onMessage.addListener(message => {
+      if (stage === 'sent' || stage === 'busy') return;
+      handle(message).catch(error => {
+        stage = 'sent';
+        send({ op: 'error', code: error.name === 'TimeoutError' ? 'source_timeout' : error.code || 'offline' });
+        // Revocation and a local server restart can invalidate the token well
+        // before expiry. A delayed 401 must never erase a newer pairing.
+        if (error.code === 'unauthorized' && paired && version === sessionVersion) {
+          ports.delete(port);
+          cancelAll();
+          void api.storage.session.remove(key);
+        }
+      });
+    });
+  });
+}

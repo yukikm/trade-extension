@@ -1,6 +1,10 @@
 import { createServer } from 'node:http';
+import { randomBytes } from 'node:crypto';
+import { homedir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ApiError, createMarketData, registries } from './market-data.js';
+import { createExplanations } from './explanations.js';
 
 const textMetrics = new Set([
   'spotReturnPct',
@@ -32,9 +36,9 @@ function checkCommentary(body, now) {
   }
 }
 
-async function readBody(req) {
-  if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json')
-    throw new ApiError(400, 'invalid_request');
+async function readBody(req, parse = JSON.parse, allowEmpty = false) {
+  const json = req.headers['content-type']?.split(';')[0].trim() === 'application/json';
+  if (!json && !allowEmpty) throw new ApiError(400, 'invalid_request');
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
@@ -42,8 +46,10 @@ async function readBody(req) {
     if (size > 4096) throw new ApiError(400, 'invalid_request');
     chunks.push(chunk);
   }
+  if (allowEmpty && !size) return {};
+  if (!json) throw new ApiError(400, 'invalid_request');
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    return parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
   } catch {
     throw new ApiError(400, 'invalid_request');
   }
@@ -114,9 +120,19 @@ export function createMarketServer(options = {}) {
     demoKey,
     modelKey: process.env.OPENAI_API_KEY,
     commentaryEnabled: process.env.COMMENTARY_ENABLED === '1',
+    explanationsEnabled: process.env.EXPLANATIONS_ENABLED === '1',
+    pairingCode: process.env.EXPLANATIONS_PAIRING_CODE,
+    invitesFile: process.env.EXPLANATIONS_INVITES_FILE,
+    extensionOrigin: process.env.EXPLANATIONS_EXTENSION_ORIGIN,
     ...options,
   };
+  const beta = !!(config.invitesFile || config.extensionOrigin);
+  const origins = (config.extensionOrigin || '').split(',').map(value => value.trim());
+  if (beta && (!isAbsolute(config.invitesFile || '') ||
+      !origins.every(value => /^chrome-extension:\/\/[a-p]{32}$/.test(value))))
+    throw Error('Set an absolute EXPLANATIONS_INVITES_FILE and exact EXPLANATIONS_EXTENSION_ORIGIN values together');
   const marketData = new Map([...registries].map(([id, spec]) => [id, createMarketData(config, spec)]));
+  const explanations = createExplanations(config);
   return createServer(
     { requestTimeout: 15_000, headersTimeout: 10_000, maxHeaderSize: 8192 },
     async (req, res) => {
@@ -130,8 +146,14 @@ export function createMarketServer(options = {}) {
       try {
         if (!/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(req.headers.host || ''))
           throw new ApiError(403, 'forbidden');
+        const url = new URL(req.url, 'http://127.0.0.1');
+        const v2 = url.pathname.startsWith('/v2/');
+        // A beta proxy must never expose the unauthenticated market API or v1 commentary.
+        if (beta && !v2) throw new ApiError(404, 'not_found');
         const origin = req.headers.origin;
         if (
+          (beta && !origins.includes(origin) && (origin || req.method !== 'GET')) ||
+          (v2 && origin && !origin.startsWith('chrome-extension://')) ||
           (origin && !originAllowed(origin)) ||
           (!origin && req.headers['sec-fetch-site'] === 'cross-site')
         ) {
@@ -143,12 +165,18 @@ export function createMarketServer(options = {}) {
         }
         if (req.method === 'OPTIONS') {
           res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS');
-          res.setHeader('access-control-allow-headers', 'Content-Type');
+          res.setHeader('access-control-allow-headers', v2 ? 'Content-Type, Authorization, X-Request-Id' : 'Content-Type');
           res.writeHead(204);
           res.end();
           return;
         }
-        const url = new URL(req.url, 'http://127.0.0.1');
+        if (v2) {
+          if (url.search || req.headers['content-encoding'] !== undefined) throw new ApiError(400, 'invalid_request');
+          const controller = new AbortController();
+          res.once('close', () => controller.abort());
+          send(200, await explanations(req, url.pathname, readBody, controller.signal));
+          return;
+        }
         if (url.pathname === '/v1/commentaries') {
           if (req.method !== 'POST') throw new ApiError(405, 'method_not_allowed');
           if (url.search) throw new ApiError(400, 'invalid_request');
@@ -181,7 +209,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const port = Number(process.env.PORT ?? 8787);
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535)
     throw new Error('PORT must be between 1 and 65535');
-  createMarketServer().listen(port, '127.0.0.1', () =>
-    console.log('Perp Atlas market API listening on http://127.0.0.1:' + port)
-  );
+  const enabled = process.env.EXPLANATIONS_ENABLED === '1' && !!process.env.OPENAI_API_KEY?.trim();
+  const beta = !!(process.env.EXPLANATIONS_INVITES_FILE || process.env.EXPLANATIONS_EXTENSION_ORIGIN);
+  const generate = enabled && !beta && !process.env.EXPLANATIONS_PAIRING_CODE && process.stdout.isTTY;
+  const pairingCode = generate ? randomBytes(16).toString('hex') : process.env.EXPLANATIONS_PAIRING_CODE;
+  if (enabled && !beta && !/^[!-~]{16,128}$/.test(pairingCode || ''))
+    throw Error('Set EXPLANATIONS_PAIRING_CODE to 16–128 printable non-space ASCII characters');
+  createMarketServer({
+    pairingCode,
+    usageFile: join(homedir(), '.perp-atlas', beta ? 'explanations-beta-usage.json' : 'explanations-usage.json'),
+  }).listen(port, '127.0.0.1', () => {
+    console.log('Perp Atlas market API listening on http://127.0.0.1:' + port);
+    if (generate) console.log('Perp Atlas pairing code for this process: ' + pairingCode);
+  });
 }

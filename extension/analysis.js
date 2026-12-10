@@ -24,7 +24,7 @@ export function priceIndex(candles, asOf) {
       Number(bar.high) >= Math.max(bar.open, bar.close) &&
       Number(bar.low) <= Math.min(bar.open, bar.close);
     const conflict =
-      prior && ['open', 'close', 'high', 'low', 'volume'].some((key) => prior[key] !== bar[key]);
+      prior && ['open', 'openExact', 'close', 'closeExact', 'high', 'low', 'volume'].some((key) => prior[key] !== bar[key]);
     copies.set(availableAt, valid && !conflict ? bar : null);
   }
   return {
@@ -48,7 +48,15 @@ export function candleContext({ spot, perp, time, asOf = Date.now() }) {
   const spotBar = spotIndex.get(time);
   const perpBar = priceIndex(perp, asOf).get(time);
   const volumeRatio = spotFeatures(spotIndex, time, asOf)?.volumeRatio ?? null;
-  const change = (bar) => (bar ? 100 * (bar.close / bar.open - 1) : null);
+  function change(bar) {
+    if (!bar) return null;
+    // The chart's numeric open and close may be equal even when the source
+    // supplies different decimal prices. Subtract before converting to Number.
+    const open = bar.openExact ?? bar.open, close = bar.closeExact ?? bar.close;
+    if (!positivePrice(open) || !positivePrice(close) ||
+        Number(open) !== Number(bar.open) || Number(close) !== Number(bar.close)) return null;
+    return displayValue(decimal(close) - decimal(open)) / Number(open) * 100;
+  }
   return { time, spotChangePct: change(spotBar), perpChangePct: change(perpBar), volumeRatio };
 }
 

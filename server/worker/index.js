@@ -1,0 +1,203 @@
+// Public entry point for the invite-only beta. No v1, proxy or admin routes.
+import { DurableObject } from 'cloudflare:workers';
+import { createHash, randomBytes } from 'node:crypto';
+import { betaExtensionOrigin } from '../../scripts/beta-identity.js';
+import { ApiError } from '../market-data.js';
+import { explain, parseUniqueJson, uuid } from '../explanation-model.js';
+import { createWorkerUsage } from './usage.js';
+
+const routes = new Map([
+  ['/v2/pair', 'POST'], ['/v2/quota', 'GET'], ['/v2/explanations', 'POST'], ['/v2/unpair', 'POST'],
+]);
+const hash = value => createHash('sha256').update(value).digest('hex');
+// workerd may not support redirect: 'error'. Return any 3xx response to the
+// shared model validator, which rejects non-2xx without following Location.
+const fetchModel = (url, init) => fetch(url, { ...init, redirect: 'manual' });
+const invalid = () => new ApiError(400, 'invalid_request');
+const unauthorized = () => new ApiError(401, 'unauthorized');
+const disabled = () => new ApiError(503, 'explanations_disabled');
+
+function respond(origin, status, body) {
+  const headers = new Headers({ 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', vary: 'Origin' });
+  if (origin === betaExtensionOrigin) headers.set('access-control-allow-origin', origin);
+  if (status === 204) {
+    headers.set('access-control-allow-methods', 'GET, POST, OPTIONS');
+    headers.set('access-control-allow-headers', 'Content-Type, Authorization, X-Request-Id');
+    return new Response(null, { status, headers });
+  }
+  return Response.json(body, { status, headers });
+}
+
+function failure(origin, error) {
+  const err = error instanceof ApiError ? error :
+    ['TimeoutError', 'AbortError'].includes(error?.name) ? new ApiError(504, 'source_timeout') :
+      new ApiError(503, 'source_unavailable');
+  return respond(origin, err.status, { code: err.code, lastSuccessAt: null, gaps: [] });
+}
+
+// Never buffer an unbounded body, including when Content-Length is missing.
+async function readBody(request, allowEmpty = false) {
+  if (Number(request.headers.get('content-length')) > 4096 || !request.body) throw invalid();
+  const bytes = new Uint8Array(4096);
+  let offset = 0;
+  for await (const chunk of request.body) {
+    if (offset + chunk.length > bytes.length) throw invalid();
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+  if (!offset && allowEmpty) return {};
+  if (request.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') throw invalid();
+  try {
+    return parseUniqueJson(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, offset)));
+  } catch { throw invalid(); }
+}
+
+export default {
+  async fetch(request, env) {
+    const { pathname, search } = new URL(request.url);
+    const origin = request.headers.get('origin');
+    try {
+      if (!routes.has(pathname)) throw new ApiError(404, 'not_found');
+      if (search) throw invalid();
+      // Extension service workers can omit Origin on authenticated GETs.
+      if (origin !== betaExtensionOrigin && !(origin === null && request.method === 'GET' &&
+          request.headers.get('sec-fetch-site') !== 'cross-site')) throw new ApiError(403, 'forbidden');
+      if (request.method === 'OPTIONS') return respond(origin, 204);
+      if (request.method !== routes.get(pathname)) throw new ApiError(405, 'method_not_allowed');
+      if (pathname !== '/v2/pair' && !/^Bearer [A-Za-z0-9_-]{43}$/.test(request.headers.get('authorization')))
+        throw unauthorized();
+      if (request.headers.has('content-encoding')) throw invalid();
+      if (pathname === '/v2/unpair' && request.body) {
+        const body = await readBody(request, true);
+        if (!body || Array.isArray(body) || typeof body !== 'object' || Object.keys(body).length) throw invalid();
+      }
+      const input = pathname === '/v2/pair' || pathname === '/v2/explanations' ? await readBody(request) : null;
+      // No client headers, IP addresses or cookies are forwarded to the object.
+      const headers = new Headers();
+      if (origin) headers.set('origin', origin);
+      if (pathname === '/v2/pair') {
+        if (typeof input?.code !== 'string' || Object.keys(input).length !== 1) throw invalid();
+        headers.set('x-invite-hash', hash(input.code));
+        headers.set('x-source-hash', hash(Math.floor(Date.now() / 60_000) + ':' +
+          (request.headers.get('cf-connecting-ip') || 'local')));
+      } else {
+        headers.set('x-session-hash', hash(request.headers.get('authorization').slice(7)));
+      }
+      if (pathname === '/v2/explanations') headers.set('x-request-id', request.headers.get('x-request-id') || '');
+      // A single object serializes all budget reservations, including across users.
+      return await env.GATE.getByName('beta-v1').fetch('https://gate.internal' + pathname, {
+        method: request.method, headers, signal: request.signal,
+        body: pathname === '/v2/explanations' ? JSON.stringify(input) : undefined,
+      });
+    } catch (error) { return failure(origin, error); }
+  },
+};
+
+// Config contains only random user IDs and SHA-256 digests of high-entropy codes.
+// One malformed or duplicated row disables the whole invitation set.
+function readInvites(value) {
+  try {
+    const invites = new Map(), users = new Set();
+    const rows = parseUniqueJson(value);
+    if (!Array.isArray(rows) || !rows.length) throw disabled();
+    for (const row of rows) {
+      if (typeof row?.user !== 'string' || !uuid.test(row.user) || row.user !== row.user.toLowerCase() ||
+          typeof row.hash !== 'string' || !/^[a-f0-9]{64}$/.test(row.hash) || Object.keys(row).length !== 2 ||
+          users.has(row.user) || invites.has(row.hash)) throw disabled();
+      users.add(row.user);
+      invites.set(row.hash, row.user);
+    }
+    return invites;
+  } catch { throw disabled(); }
+}
+
+export class ExplanationGate extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.usage = createWorkerUsage({ sql: this.sql });
+    this.pending = new Map();
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS sessions (
+      id TEXT PRIMARY KEY, user_id TEXT NOT NULL, code_hash TEXT NOT NULL, expires INTEGER NOT NULL
+    )`);
+    this.sql.exec('CREATE INDEX IF NOT EXISTS session_expiry ON sessions(expires)');
+    this.sql.exec('CREATE INDEX IF NOT EXISTS session_user ON sessions(user_id)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS attempts (id TEXT PRIMARY KEY, expires INTEGER NOT NULL, failures INTEGER NOT NULL)');
+    this.sql.exec('CREATE INDEX IF NOT EXISTS attempt_expiry ON attempts(expires)');
+  }
+
+  pair(headers, invites) {
+    const at = Date.now();
+    const key = headers.get('x-source-hash');
+    const code = headers.get('x-invite-hash');
+    this.sql.exec('DELETE FROM attempts WHERE expires <= ?', at);
+    if (this.sql.exec('SELECT failures FROM attempts WHERE id = ?', key).toArray()[0]?.failures >= 8)
+      throw new ApiError(429, 'rate_limited');
+    const user = invites.get(code);
+    if (!user) {
+      this.sql.exec(`INSERT INTO attempts VALUES (?, ?, 1)
+        ON CONFLICT(id) DO UPDATE SET failures = failures + 1`, key, at + 60_000);
+      throw unauthorized();
+    }
+    this.sql.exec('DELETE FROM sessions WHERE expires <= ?', at);
+    this.sql.exec('DELETE FROM sessions WHERE user_id = ? AND code_hash <> ?', user, code);
+    if (this.sql.exec('SELECT count(*) AS n FROM sessions WHERE user_id = ?', user).one().n >= 32)
+      throw new ApiError(429, 'rate_limited');
+    const token = randomBytes(32).toString('base64url');
+    const expiresAt = at + 3_600_000;
+    this.sql.exec('INSERT INTO sessions VALUES (?, ?, ?, ?)', hash(token), user, code, expiresAt);
+    return { token, expiresAt, remaining: this.usage.remaining(user) };
+  }
+
+  session(id, invites) {
+    const row = this.sql.exec('SELECT * FROM sessions WHERE id = ?', id).toArray()[0];
+    if (!row || row.expires <= Date.now() || invites.get(row.code_hash) !== row.user_id) {
+      if (row) this.sql.exec('DELETE FROM sessions WHERE id = ?', id);
+      throw unauthorized();
+    }
+    return row.user_id;
+  }
+
+  async handle(request) {
+    const path = new URL(request.url).pathname;
+    const id = request.headers.get('x-session-hash');
+    if (path === '/v2/unpair') {
+      // A holder must still be able to revoke their own token during an outage.
+      // Never require an active invitation or model key to remove a session.
+      const [row] = this.sql.exec('DELETE FROM sessions WHERE id = ? RETURNING expires', id).toArray();
+      this.pending.get(id)?.abort();
+      if (!row || row.expires <= Date.now()) throw unauthorized();
+      return { revoked: true };
+    }
+    const key = this.env.OPENAI_API_KEY;
+    if (typeof key !== 'string' || !key.trim()) throw disabled();
+    const invites = readInvites(this.env.INVITE_HASHES);
+    if (path === '/v2/pair') return this.pair(request.headers, invites);
+    if (path === '/v2/quota') return { remaining: this.usage.remaining(this.session(id, invites)) };
+    if (path !== '/v2/explanations') throw new ApiError(404, 'not_found');
+    const input = await request.json();
+    const user = this.session(id, invites);
+    const controller = new AbortController();
+    // SQL owns concurrency and lease expiry. Register cancellation only after
+    // reservation, so a duplicate cannot displace the active controller.
+    const usage = { reserve: (...args) => {
+      const settle = this.usage.reserve(...args);
+      this.pending.set(id, controller);
+      return settle;
+    } };
+    try {
+      const explanation = await explain({ modelKey: key, fetcher: fetchModel }, usage, { user, controller },
+        request.headers.get('x-request-id'), input, request.signal);
+      this.session(id, invites);
+      return { explanation, remaining: this.usage.remaining(user) };
+    } finally {
+      if (this.pending.get(id) === controller) this.pending.delete(id);
+    }
+  }
+
+  async fetch(request) {
+    const origin = request.headers.get('origin');
+    try { return respond(origin, 200, await this.handle(request)); }
+    catch (error) { return failure(origin, error); }
+  }
+}

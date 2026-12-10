@@ -1,4 +1,7 @@
 import { tr } from './i18n.js';
+import { pauseComparison } from './review-explanations.js';
+import { mountExplanation } from './explanation-ui.js';
+import { decimal } from './decimal.js';
 import { replayGuards, safeguardNet } from './guard-replay.js';
 import { gmtradeScopeNote } from './gmtrade-settlement.js';
 import { button, el, pnl, table } from './review-elements.js';
@@ -119,14 +122,19 @@ export function createGuardReplay({ onInspect, demo }) {
     list.replaceChildren();
     breakdown.hidden = !selected;
     if (!selected) return;
-    const { rule, state } = selected, rows = report.scenarios[rule].groups[state];
+    const { rule, state, filter } = selected;
+    const entries = report.scenarios[rule].groups[state];
+    const rows = filter ? entries.filter(({ position }) =>
+      filter === 'open_profits' ? decimal(safeguardNet(position)) > 0n : decimal(safeguardNet(position)) < 0n) : entries;
+    const caption = filter === 'open_profits' ? tr('見送る利益', 'Gains forgone')
+      : filter === 'open_losses' ? tr('回避する損失', 'Losses avoided') : states[state];
     const start = page * pageSize, visible = rows.slice(start, start + pageSize);
     pager.hidden = rows.length <= pageSize;
     prev.disabled = page === 0;
     next.disabled = start + pageSize >= rows.length;
     range.textContent = `${start + 1}–${start + visible.length} / ${rows.length}`;
     list.append(
-      el('h4', labels[rule] + ' · ' + states[state] + ' · ' + rows.length),
+      el('h4', labels[rule] + ' · ' + caption + ' · ' + rows.length),
       el('small', tr('開始日時を選ぶと約定明細が開きます。根拠は日次上限に達した時の累計額、または待機を始めた決済の純損益です。',
         'Select an entry time to view fills. Evidence shows the daily total at the limit or the net P&L of the close that started the cooldown.')),
       table(
@@ -176,21 +184,25 @@ export function createGuardReplay({ onInspect, demo }) {
       report.excluded ? tr(' · 集計外 ' + report.excluded + '件', ` · Excluded: ${report.excluded}`) : ''
     );
     const buttons = [];
+    function showPositions(b, value) {
+      selected = value;
+      page = 0;
+      for (const btn of buttons) btn.setAttribute('aria-expanded', String(!!selected && btn === b));
+      drawPositions();
+      if (selected) {
+        const h = list.querySelector('h4');
+        h.tabIndex = -1;
+        h.focus({ preventScroll: true });
+        if (h.getBoundingClientRect().top > innerHeight - 180 || h.getBoundingClientRect().top < 0)
+          h.scrollIntoView({ block: 'start' });
+      }
+    }
     function count(rule, state) {
       const size = report.scenarios[rule].groups[state].length;
       if (!size) return 0;
-      const b = button(size, () => {
-        selected = selected?.rule === rule && selected.state === state ? null : { rule, state };
-        page = 0;
-        for (const btn of buttons) btn.setAttribute('aria-expanded', String(!!selected && btn === b));
-        drawPositions();
-        if (selected) {
-          const h = list.querySelector('h4');
-          h.tabIndex = -1;
-          h.focus({ preventScroll: true });
-          if (h.getBoundingClientRect().top > innerHeight - 180) h.scrollIntoView({ block: 'start' });
-        }
-      });
+      const b = button(size, () => showPositions(b,
+        selected?.rule === rule && selected.state === state && !selected.filter ? null : { rule, state }));
+      if (state === 'hit') b.dataset.hitRule = rule;
       b.setAttribute('aria-label', labels[rule] + ' · ' + states[state] + ' · ' + size);
       b.setAttribute('aria-expanded', 'false');
       buttons.push(b);
@@ -207,6 +219,19 @@ export function createGuardReplay({ onInspect, demo }) {
     stats.querySelector('table').dataset.guardStats = '';
     output.append(stats, el('small', tr('件数を選ぶと判定の根拠が開きます。増玉だけが該当する場合は損益を分けられないため、判定保留分とともに実績を残します。',
       'Select a count to see the evidence. Adds cannot be valued separately. Add-only and unclassified positions keep their actual P&L.')));
+    const spec = pauseComparison(report, onClose);
+    const hit = buttons.find(b => b.dataset.hitRule === spec.rule);
+    mountExplanation(output, {
+      ...spec, replay: demo,
+      source: demo ? tr('休止の仮想試算', 'Pause simulation') : tr('取込実績を使った仮想試算', 'Simulation with imported results'),
+      open(filter) {
+        if (hit) showPositions(hit, { rule: spec.rule, state: 'hit', filter });
+        else {
+          stats.tabIndex = -1;
+          stats.focus();
+        }
+      },
+    });
   }
 
   panel.addEventListener('toggle', render);

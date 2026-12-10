@@ -11,6 +11,9 @@ import {
 import { allPlans, getPlan, forgetBulkReceipts } from './storage.js';
 import { changeBulkLink, orderSummary, reconcileBulkPlans, updateBulkOrders } from './bulk-plan-match.js';
 import { compareExecution } from './plan-review.js';
+import { planGap } from './review-explanations.js';
+import { bindExplanationHistory, mountExplanation } from './explanation-ui.js';
+import { createLossReview } from './loss-comparison-ui.js';
 import { referenceId, withNativeReferences } from './native-plan-link.js';
 import { applyVerifiedPlans } from './verified-references.js';
 import { orderIndex, orderKey, indexPlanFills, retainOrderLinks, applyOrderLinks, eligiblePlans, confirmPlanOrder } from './plan-link.js';
@@ -114,7 +117,7 @@ function linkStatus(claims) {
   return [...claims.values()].some((claim) => claim.reason) ? '要確認' : '照合あり';
 }
 
-function renderAttribution(scenarios) {
+function renderAttribution(scenarios, replay) {
   const block = el('section', null, 'review-attribution');
   block.append(el('h4', tr('純損益差の内訳', 'Breakdown of net P&L difference')));
   const effects = [
@@ -135,10 +138,25 @@ function renderAttribution(scenarios) {
   }
   if (scenarios.some(row => !row.attribution))
     block.append(el('small', tr('保存時の試算条件または決済数量を照合できないシナリオは内訳を保留します。', 'The breakdown is unavailable if the saved assumptions or closed quantity cannot be verified.')));
+  for (const [column, row] of scenarios.entries()) {
+    const spec = planGap(row);
+    mountExplanation(block, {
+      ...spec, replay, source: !row.attribution ? tr('内訳保留', 'Breakdown unavailable')
+        : replay ? tr('計画と約定', 'Plan and fills') : tr('取込実績', 'Imported results'),
+      open(next) {
+        const effect = next?.split('_')[1] ?? 'delta';
+        const index = effects.findIndex(([, key]) => key === effect);
+        const target = block.querySelector('tbody')?.rows[index]?.cells[column + 1] ?? block;
+        target.tabIndex = -1;
+        target.focus({ preventScroll: true });
+        target.scrollIntoView({ block: 'center', inline: 'nearest' });
+      },
+    });
+  }
   return block;
 }
 
-function comparePlans(p, claims) {
+function comparePlans(p, claims, mode) {
   const section = el('section', null, 'review-plan review-comparison');
   section.append(el('h4', tr('注文時の計画と約定', 'Order plan and fills')));
   if (!claims?.size && p.native)
@@ -209,7 +227,7 @@ function comparePlans(p, claims) {
       ),
       el('small', tr('差は実績から保存時の計画全額を引いた値です。数量差も含みます。費用は支払が正、受取が負で、滑りは価格に反映します。', 'Differences equal actual results minus the full saved plan, including changes in quantity. Costs paid are positive and amounts received are negative. Prices include slippage.'))
     );
-    section.append(renderAttribution(report.scenarios));
+    section.append(renderAttribution(report.scenarios, mode === 'demo' || !!plan.example));
     if (report.scenarios.some((row) => row.cost.planned == null))
       section.append(el('small', tr('保存時の費用を再現できないため、該当する費用差は保留しました。', 'The saved costs could not be reproduced, so the cost difference is unavailable.')));
     else section.append(el('small', tr('計画の保有時間 ' + plan.holdMinutes + '分、片道手数料 ' + quantity(plan.feeBps) +
@@ -226,7 +244,7 @@ function detail(p, context, claims, mode, perp, venue, historicalExits, draft) {
       tr('　', ' · ') + accountName(p))
   );
   if (p.native) {
-    section.append(nativeEvents(p), comparePlans(p, claims));
+    section.append(nativeEvents(p), comparePlans(p, claims, mode));
     if (p.venue !== 'phoenix') {
       if (p.venue === 'jupiter' || p.tradeNetExact != null)
         section.append(exitScenario(p, mode, perp, venue, historicalExits, draft));
@@ -256,7 +274,7 @@ function detail(p, context, claims, mode, perp, venue, historicalExits, draft) {
       })
     )
   );
-  if (!p.native) section.append(comparePlans(p, claims));
+  if (!p.native) section.append(comparePlans(p, claims, mode));
   if (p.settlementSource === 'BULK closed positions')
     section.append(el('p', tr('建玉の損益・手数料・資金調達にはBULKの決済集計を使用しています。反転約定の手数料は建玉ごとの配分と元明細の金額が異なる場合があります。', 'P&L, fees and funding use BULK settlement totals. Reversal fees are allocated across positions and may differ from the original fill fee.')));
   if (p.closedAt != null) section.append(exitScenario(p, mode, perp, venue, historicalExits, draft));
@@ -497,6 +515,7 @@ export function renderReview(
   }
   const streakPanel = createStreakComparison({ onInspect, demo });
   const guardPanel = createGuardReplay({ onInspect, demo });
+  const lossPanel = createLossReview({ demo });
   const comparisonPanel = createExitComparison({
     venue, demo, historicalExits, getAsOf: exitTime, onInspect,
     onDetailChange: () => detailDraft?.exit?.refresh(perp),
@@ -554,6 +573,7 @@ export function renderReview(
     cancelSpot();
     detailDraft = null;
     file = next;
+    if (!demo) bindExplanationHistory(container, file);
     ({ positions, indexedOrders, linkedPlans } = reviewIndex(file, reviewPlans, demo ? 'demo' : 'live'));
     if (focusTrade) {
       const target = focusTrade;
@@ -757,6 +777,7 @@ export function renderReview(
     if (!listing.contains(comparisonPanel.panel)) comparisonPanel.update([], []);
     if (!listing.contains(streakPanel.panel)) streakPanel.update([], []);
     if (!listing.contains(guardPanel.panel)) guardPanel.update([], []);
+    if (!listing.contains(lossPanel.panel)) lossPanel.update([], []);
   }
 
   function drawListing() {
@@ -1022,6 +1043,10 @@ export function renderReview(
       streakPanel.update(historical, rows);
       listing.append(streakPanel.panel, previousResults(rows, historical));
     }
+    if (!showingOpen && (!gmtradeNative || rows.some(p => p.tradeNetExact != null))) {
+      lossPanel.update(historical, rows);
+      listing.append(lossPanel.panel);
+    }
     if (selected) {
       const index = rows.findIndex((p) => p.id === selected);
       if (index >= 0) page = Math.floor(index / pageSize);
@@ -1215,6 +1240,7 @@ export function renderReview(
           comparisonPanel.update([], []);
           streakPanel.update([], []);
           guardPanel.update([], []);
+          lossPanel.update([], []);
           group = '';
           controls.replaceChildren();
           listing.replaceChildren();
