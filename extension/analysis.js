@@ -1,3 +1,4 @@
+import { historicalCosts } from './historical-costs.js';
 import { isOrderAsset } from './markets.js';
 import { tr } from './i18n.js';
 import { replayNotes } from './plan-labels.js';
@@ -229,7 +230,7 @@ export function replay(options) {
   const end = Math.floor((lastDecision - offset) / interval) * interval + offset;
   const slots = Math.max(0, (end - start) / interval + 1);
   const holdoutStart = slots ? start + Math.floor(slots * 7 / 10) * interval : null;
-  const cases = [];
+  const cases = [], costEvidence = [];
   let missingSpot = 0;
   let missingPerp = 0;
   let signals = 0;
@@ -285,6 +286,32 @@ export function replay(options) {
     const holdMinutes = (exitTime - entryTime) / MINUTE;
     const result = settlement(entryPrice, exitPrice, { ...model, holdMinutes });
     const comparison = settlement(entryPrice, exitPrice, { ...compare, holdMinutes });
+    if (options.costSchedule) {
+      const pair = [[model, result], [compare, comparison]].map(([size, cash]) => {
+        const usd = decimal(size.notional);
+        // Preserve the price change after the configured slippage. Do not apply
+        // the fixed fee and carry a second time when using a historical schedule.
+        const exitValue = usd + BigInt(size.direction) * cash.gross;
+        const slip = BPS + BigInt(size.direction) * decimal(size.slippageBps);
+        const quantity = usd * UNIT * BPS / (decimal(entryPrice) * slip);
+        const detail = historicalCosts(options.costSchedule, { venue: options.venue, symbol: options.symbol,
+          side: size.side, entries: [{ time: entryTime, usd, quantity: referencePrice ? null : quantity }],
+          exitTime, exitValue, gross: cash.gross });
+        detail.inputs = { venue: options.venue, symbol: options.symbol, side: size.side, usd: textAmount(usd),
+          quantity: referencePrice ? null : textAmount(quantity), exitValue: textAmount(exitValue) };
+        return detail;
+      });
+      const [current, compared] = pair.map(({ lines, ...summary }) => summary);
+      costEvidence.push({ time, entryTime, exitTime, current, comparison: compared });
+      if (pair.some(x => x.net == null)) { exclusions.cost = (exclusions.cost || 0) + 1; continue; }
+      pair.forEach((details, i) => {
+        const cash = i ? comparison : result;
+        const sum = kinds => details.lines.filter(l => !l.inPrice && kinds.includes(l.kind))
+          .reduce((v, l) => v + decimal(l.usd), 0n);
+        Object.assign(cash, { entryFee: sum(['entry']), exitFee: sum(['exit']),
+          carry: sum(['funding','borrowing']), net: decimal(details.net) });
+      });
+    }
     const cashflows = Object.fromEntries(
       Object.entries(result).map(([key, amount]) => [key, textAmount(amount)])
     );
@@ -328,6 +355,7 @@ export function replay(options) {
   }
   if (referencePrice) reasons.push(tr(...replayNotes.oracle));
   if (training.count === 0 || holdout.count === 0) reasons.push(tr(...replayNotes.split));
+  if (exclusions.cost) reasons.push(tr('時点別費用が不足する局面 ', 'Setups with incomplete historical costs · ') + exclusions.cost);
   if (exclusions.missingBar) reasons.push(tr(...replayNotes.price));
   const reason = reasons.join(' ');
   return {
@@ -340,9 +368,10 @@ export function replay(options) {
     signalMode,
     reference,
     cases,
+    ...(options.costSchedule && { costEvidence }),
     signals,
     evaluated: cases.length,
-    missing: missingSpot + missingPerp,
+    missing: missingSpot + missingPerp + (exclusions.cost || 0),
     missingSpot,
     missingPerp,
     missingRate,
@@ -369,11 +398,14 @@ export function replay(options) {
           tr('%。5分足で到達を確認した次の足の始値で決済。未到達なら', '% from the entry open. Exit at the next candle’s open after a 5-minute candle confirms a hit. Otherwise exit after ') +
           model.holdMinutes +
           tr('分で決済。両方に達した足・価格が水準を飛び越えた足・欠損は除外。', ' minutes. Excludes missing candles, gaps across a level and candles that hit both levels.'),
+      options.costSchedule ? tr('時点別費用資料 · ', 'Historical cost schedule · ') + options.costSchedule.source :
       tr('片道手数料 ', 'Fee per side ') +
         model.feeBps +
         tr(' bps・片道スリッページ ', ' bps · Slippage per side ') +
         model.slippageBps +
         tr(' bps。両サイズとも同じ価格インパクトを仮定。', ' bps. Assumes the same price impact for both sizes.'),
+      options.costSchedule ? tr('適用条件 · ', 'Applied terms · ') + options.costSchedule.scope +
+        tr(' ／ 手入力の滑り ', ' / Manual slippage ') + model.slippageBps + ' bp' :
       tr('資金調達・借入の純費用を元本の ', 'Net funding and borrowing cost on notional is ') +
         model.carryBpsPerHour +
         tr(' bps/時と仮定。板の厚み、実際の約定可能性、清算は未反映。', ' bps/hour. Excludes market depth, fill certainty and liquidation.'),

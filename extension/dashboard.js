@@ -1,3 +1,5 @@
+import { archiveCostSchedule, parseCostSchedule } from './historical-costs.js';
+import { costPicker, replayCostDetails } from './historical-cost-ui.js';
 import { accountWrite, listenForAccountErasure, readAccountFence } from './account-erasure.js';
 import { mountAccountErasure } from './account-erasure-ui.js';
 import { mountExecution, savedExecution } from './execution-ui.js';
@@ -476,6 +478,7 @@ function renderPlans() {
       box.append(details);
     }
     if (!p.evaluated && p.historyReason) box.append(el('p', p.historyReason));
+    if (p.historicalCosts?.length) box.append(replayCostDetails(p.historicalCosts, p.costSchedule ? parseCostSchedule(JSON.stringify(p.costSchedule)) : null));
     if (p.execution) box.append(savedExecution(p.execution));
     if (p.similarSnapshot) box.append(savedSimilar(p.similarSnapshot));
     if (destinations) {
@@ -658,6 +661,7 @@ function metric(table, label, a, b) {
   for (const v of [a, b]) tr.append(el('td', number(v), v > 0 ? 'profit' : v < 0 ? 'loss' : undefined));
   table.append(tr);
 }
+const replayCosts = costPicker($('historical-costs'), calculate);
 const renderExecution = mountExecution($('execution-model'), calculate);
 let positionChange;
 function calculate() {
@@ -712,7 +716,7 @@ function compute() {
     return;
   }
   try {
-    const sim = replay({ ...draft, priceBasis: data.priceBasis, spot: data.spot, perp: data.perp, asOf: selectedCutoff() });
+    const sim = replay({ ...draft, venue: data.exchange, symbol: data.symbol, costSchedule: data.mode === 'demo' ? null : replayCosts.get(), priceBasis: data.priceBasis, spot: data.spot, perp: data.perp, asOf: selectedCutoff() });
     const exits = scenario({ ...draft, entryPrice });
     const other = scenario({ ...draft, entryPrice, notional: draft.compareNotional });
     const daily = dailyProjection({
@@ -761,6 +765,7 @@ function compute() {
         return row;
       })
     );
+    if (sim.costEvidence?.length) evidence.append(replayCostDetails(sim.costEvidence, replayCosts.get()));
     if (sim.exitRule.exitMode === 'bracket') {
       evidence.append(
         el(
@@ -804,6 +809,7 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
   if (unsupported) $('asset').value = '';
   else if (!$('asset').value) $('asset').value = 'SOL';
   const symbol = selectedAsset();
+  replayCosts.section.hidden = mode === 'demo';
   text('market-asset', symbol || '—');
   text('ticket-symbol', symbol ? symbol + '-PERP' : '—');
   document.querySelector('.solmark').dataset.asset = symbol;
@@ -1053,6 +1059,7 @@ $('draft').onsubmit = async (e) => {
     asOf: selectedCutoff(),
     reference: sim.reference,
     ...($('execution-model').open && calc.execution && {execution:calc.execution}),
+    ...(sim.costEvidence && { historicalCosts: sim.costEvidence, costSchedule: archiveCostSchedule(replayCosts.get()) }),
     historyReason: sim.reason,
     mean: sim.current.mean,
     comparisonMean: sim.comparison.mean,

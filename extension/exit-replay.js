@@ -1,3 +1,6 @@
+import { nativeCashPostings } from './native-cash-postings.js';
+import { receiptTerms } from './cash-terms.js';
+import { historicalCosts, matchesCostSchedule } from './historical-costs.js';
 import { tr } from './i18n.js';
 import { priceIndex } from './analysis.js';
 import { BPS, UNIT, decimal, displayValue, numeric, positive, positivePrice, textAmount } from './decimal.js';
@@ -58,6 +61,7 @@ export function replayExit({
   feeBps = 3.5,
   slippageBps = 2,
   carryBpsPerHour = 0,
+  costSchedule,
 }) {
   if (
     typeof position?.symbol !== 'string' ||
@@ -97,14 +101,14 @@ export function replayExit({
   const index = bars ?? indexExitBars(perp, asOf);
   let entries = fills;
   if (nativeOracle) {
-    if (!numeric(settlement.netExact) || !numeric(settlement.costExact))
+    if (!costSchedule && (!numeric(settlement.netExact) || !numeric(settlement.costExact)))
       return heldExit(tr('実際の取引純損益と費用を照合できません。', 'Trade net P&L and costs could not be verified.'));
     const normalized = oracleEntries(position, fills, index);
     if (normalized.reason) return { ...heldExit(normalized.reason), ...normalized };
     entries = normalized.entries ?? [];
   }
   if (entries.length !== fills.length || entries.some(e =>
-      !positivePrice(nativeOracle ? e.quantity ?? e.sizeUsd : e.quantity) || !positivePrice(e.price) || !numeric(e.fee)))
+      !positivePrice(nativeOracle ? e.quantity ?? e.sizeUsd : e.quantity) || !positivePrice(e.price) || (!costSchedule && !numeric(e.fee))))
     return invalidEntry();
   const bar = index.get(exitTime);
   if (!bar && index.has(exitTime)) return heldExit(tr('5分足の終了までに有効な出口価格を確認できません。', 'No valid exit price was available by the end of the 5-minute candle.'));
@@ -117,7 +121,16 @@ export function replayExit({
     entryValue = 0n,
     entryFees = 0n,
     exposureTime = 0n;
-  for (const entry of entries) {
+  const costEntries = [];
+  const market = venue === 'gmtrade' ? position.market : null;
+  const matched = costSchedule && matchesCostSchedule(costSchedule, venue, symbol, position.side, market);
+  const nativeFees = new Map();
+  if (costSchedule && position.native) {
+    for (const row of nativeCashPostings(position).filter(row => ['tradeFee','rebate'].includes(row.kind))) {
+      nativeFees.set(row.sourceId, nativeFees.has(row.sourceId) ? null : row);
+    }
+  }
+  for (const [i, entry] of entries.entries()) {
     const usd = oracle && position.native && entry.sizeUsd != null;
     const qty = usd ? 0n : decimal(entry.quantity);
     // Keep products at scale² until settlement. Rounding each entry separately
@@ -128,7 +141,29 @@ export function replayExit({
     if (usd) usdExitValue += value * slippedPrice / (BPS * decimal(entry.price));
     quantity += qty;
     entryValue += value;
-    entryFees += decimal(entry.fee);
+    const fee = numeric(entry.fee) ? decimal(entry.fee) : null;
+    if (fee != null) entryFees += fee;
+    if (costSchedule) {
+      const event = fills[i];
+      const nativeFee = nativeFees.get(event.id);
+      const exchange = position.native || event.importSource === 'exchange';
+      const original = position.native ? nativeFee?.originalAmount :
+        numeric(event.originalCost ?? entry.fee) ? textAmount(-decimal(event.originalCost ?? entry.fee)) : null;
+      const terms = position.native ? nativeFee : receiptTerms(event, event.originalCost ?? entry.fee);
+      let signedUsd = position.native ? nativeFee?.usdAmount : fee == null ? null : textAmount(-fee);
+      let conversion = terms?.conversion;
+      if (terms && terms.currency !== 'USD' && conversion?.kind !== 'observed') {
+        const fx = matched && costSchedule.fx.get(terms.currency + ':' + entry.time);
+        signedUsd = original === '0' ? '0' : fx && numeric(original)
+          ? textAmount(decimal(original) * decimal(fx.usdPerUnit) / UNIT) : null;
+        conversion = fx ? { kind: 'observed', time: entry.time, rate: fx.usdPerUnit, source: fx.source } : null;
+      }
+      costEntries.push({ time: entry.time, subMs: entry.subMs ?? event.subMs, usd: value / UNIT,
+        quantity: usd ? null : qty, fixedFee: numeric(signedUsd) ? -decimal(signedUsd) : null,
+        original, terms: terms && { currency: terms.currency, conversion },
+        feeSource: venue + ' · ' + (nativeFee?.field || event.importSource || 'journal'),
+        feeBasis: exchange ? 'receipt' : 'imported' });
+    }
     const fraction = entry.subMs ? decimal('0.' + entry.subMs.slice(0, 30)) : 0n;
     exposureTime += value * (BigInt(exitTime - entry.time) * UNIT - fraction);
   }
@@ -140,7 +175,12 @@ export function replayExit({
   const gross = direction * (exitValue - entryValue) / (UNIT * step) * step;
   const exitFee = (exitValue * decimal(feeBps)) / (BPS * UNIT);
   const carry = (exposureTime * decimal(carryBpsPerHour)) / (BPS * BigInt(HOUR) * UNIT * UNIT);
-  const net = gross - entryFees - exitFee - carry;
+  const costs = costSchedule && historicalCosts(costSchedule, { venue, symbol, market, side: position.side,
+    entries: costEntries, exitTime, exitValue: exitValue / UNIT, gross });
+  if (costs && costs.net == null) {
+    return { ...heldExit(tr('時点別費用に不足があります。', 'Historical cost evidence is incomplete.')), gross: displayValue(gross), costs };
+  }
+  const net = costs ? decimal(costs.net) : gross - entryFees - exitFee - carry;
   const actual = settlement.netExact ?? settlement.net;
   const difference = numeric(actual) ? net - decimal(actual) : null;
   return {
@@ -149,16 +189,19 @@ export function replayExit({
     net: displayValue(net),
     netExact: textAmount(net),
     gross: displayValue(gross),
-    entryFees: displayValue(entryFees),
-    exitFee: displayValue(exitFee),
-    carry: displayValue(carry),
+    entryFees: costs ? -displayValue(costs.lines.filter(l => l.kind === 'entry' && l.usd != null)
+      .reduce((sum, l) => sum + decimal(l.usd), 0n)) : displayValue(entryFees),
+    exitFee: costs ? -Number(costs.lines.find(l => l.kind === 'exit' && !l.inPrice)?.usd ?? 0) : displayValue(exitFee),
+    carry: costs ? -displayValue(costs.lines.filter(l => !l.inPrice && ['funding','borrowing'].includes(l.kind))
+      .reduce((sum, l) => sum + decimal(l.usd), 0n)) : displayValue(carry),
+    ...(costs && { costs }),
     quantity: quantity ? displayValue(quantity) : null,
     exitPrice: displayValue(exitPrice),
     exitPriceExact: textAmount(exitPrice),
     exitTime,
     difference: difference == null ? null : displayValue(difference),
     differenceExact: difference == null ? null : textAmount(difference),
-    assumptions: oracle ? (position.native ? oracleNote(venue) : tr('取込約定と参照価格を使用。', 'Uses imported fills and reference prices. ')) +
+    assumptions: costs ? tr('時点別費用資料 · ', 'Historical cost schedule · ') + costs.source + ' · ' + costs.scope : oracle ? (position.native ? oracleNote(venue) : tr('取込約定と参照価格を使用。', 'Uses imported fills and reference prices. ')) +
       tr(` 最初の入口から${holdMinutes}分後以降の最初の確定5分足始値で一括決済。出口手数料${feeBps} bp、滑り${slippageBps} bp、保有費用${carryBpsPerHour} bp/時を仮定。出来高・流動性・清算は未反映。`,
         ` Full exit at the first closed 5-minute candle open at least ${holdMinutes} min after entry. Assumes a ${feeBps} bp exit fee, ${slippageBps} bp slippage and ${carryBpsPerHour} bp/h holding costs. Excludes volume, liquidity and liquidation.`)
       : tr(`新規・増玉の実約定と入口手数料を固定。全数量を最初の入口から${holdMinutes}分後以降の最初の5分足始値で一括決済。出口手数料${feeBps} bps、滑り${slippageBps} bps、各入口元本の保有費用${carryBpsPerHour} bps/時を仮定。流動性・清算は未反映。`, `Uses actual entry fills, additions and entry fees. Exits the full position at the first 5-minute candle open at least ${holdMinutes} min after entry. Assumes a ${feeBps} bp exit fee, ${slippageBps} bp slippage and ${carryBpsPerHour} bp/hour on each entry’s notional. Excludes liquidity and liquidation effects.`),

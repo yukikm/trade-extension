@@ -1,3 +1,4 @@
+import { costPicker, costDetails } from './historical-cost-ui.js';
 import { tr } from './i18n.js';
 import { validExitCosts } from './exit-replay.js';
 import { exitBasis, exitSettlement, oracleNote } from './exit-reference.js';
@@ -58,10 +59,15 @@ function breakdown(onInspect) {
         const market = el('span', p.symbol + (p.side === 'long' ? tr(' ロング', ' Long') : tr(' ショート', ' Short')));
         if (!eligible) market.append(el('small', tr('集計外', 'Excluded')));
         const cells = results.map(result => {
-          if (result.status === 'held') return el('span', result.reason, 'exit-reason');
+          if (result.status === 'held') {
+            const held = el('span', result.reason, 'exit-reason');
+            if (result.costs) held.append(costDetails(result.costs));
+            return held;
+          }
           const cell = el('span'), delta = el('small');
           delta.append(pnl(result.differenceExact));
           cell.append(pnl(result.netExact), delta);
+          if (result.costs) cell.append(costDetails(result.costs));
           return cell;
         });
         return [inspect, market, pnl(exitSettlement(p).netExact), ...cells];
@@ -116,7 +122,10 @@ export function createExitComparison({ venue, demo, historicalExits, getAsOf, on
   const fee = costInput(costs, 'exit-fee', tr('出口手数料（bp）', 'Exit fee (bp)'), 3.5, 0);
   const slip = costInput(costs, 'exit-slip', tr('出口の滑り（bp）', 'Exit slippage (bp)'), 2, 0);
   const carry = costInput(costs, 'exit-carry', tr('保有費用（bp/時）', 'Holding cost (bp/h)'), 0, -100);
-  const fees = () => ({ feeBps: fee.value, slippageBps: slip.value, carryBpsPerHour: carry.value });
+  const historical = demo ? null : costPicker(form, () => {
+    cancel(); resetPage = true; render(); onDetailChange();
+  });
+  const fees = () => ({ ...(historical?.get() && { costSchedule: historical.get() }), feeBps: fee.value, slippageBps: slip.value, carryBpsPerHour: carry.value });
   const validCosts = () => [fee, slip, carry].every(field => field.validity.valid) && validExitCosts(fees());
   form.append(times, costs);
   const coverage = el('p', null, 'exit-coverage'), result = el('div'), actions = el('div', null, 'review-tools');

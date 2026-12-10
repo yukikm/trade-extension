@@ -33,7 +33,7 @@ function summarize(cohort, scenario) {
 }
 
 export function compareExits({
-  positions, venue, asOf = Date.now(), minutes, feeBps, slippageBps, carryBpsPerHour, marketFor,
+  positions, venue, asOf = Date.now(), minutes, feeBps, slippageBps, carryBpsPerHour, marketFor, costSchedule,
 }) {
   const settings = { feeBps, slippageBps, carryBpsPerHour };
   if (!Array.isArray(minutes) || !minutes.length || new Set(minutes).size !== minutes.length ||
@@ -44,16 +44,16 @@ export function compareExits({
     const market = marketFor(position);
     const settlement = exitSettlement(position);
     const missingSettlement = !numeric(settlement.netExact) || !numeric(settlement.costExact);
-    if (!market || missingSettlement) {
+    if (!market || (missingSettlement && !costSchedule)) {
       const reason = missingSettlement ? tr('実際の純損益・費用を確認できません。', 'Actual net P&L or costs are unavailable.') : tr('建玉に対応する取引所・銘柄の先物足がありません。', 'No perp trade candles are available for this exchange and market.');
       return { position, eligible: false, results: minutes.map(() => heldExit(reason)) };
     }
     if (!indexes.has(market)) indexes.set(market, indexExitBars(market.perp, asOf));
     const bars = indexes.get(market);
     const results = minutes.map((holdMinutes) => replayExit({
-      position, venue, asOf, holdMinutes, symbol: market.symbol, priceBasis: market.priceBasis, bars, ...settings,
+      position, venue, asOf, holdMinutes, symbol: market.symbol, priceBasis: market.priceBasis, bars, costSchedule, ...settings,
     }));
-    return { position, results, eligible: results.every((result) => result.status === 'reference') };
+    return { position, results, eligible: !missingSettlement && results.every((result) => result.status === 'reference') };
   });
   const cohort = rows.filter((row) => row.eligible);
   return {

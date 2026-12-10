@@ -1,3 +1,4 @@
+import { costDetails } from './historical-cost-ui.js';
 import { fileImportFences, checkFileImport } from './account-erasure.js';
 import { tr } from './i18n.js';
 import {
@@ -338,6 +339,7 @@ function exitScenario(p, mode, perp, venue, historicalExits, draft) {
     }
     const { contract, symbol } = market;
     const result = replayExit({ position: p, perp: market.perp, venue, symbol, priceBasis, holdMinutes: Number(minutes), asOf, ...costs });
+    if (result.costs) output.append(costDetails(result.costs));
     if (result.status === 'held') {
       output.append(el('p', tr('試算保留　', 'Estimate unavailable. ') + result.reason));
       const days = missingExitDays([{ position: p, results: [result] }], marketFor);
