@@ -1,4 +1,5 @@
 // Installed MV3 extension, synthetic exchange responses and no external traffic.
+const { readJournal } = require('./history-fixture.cjs');
 const assert = require('node:assert/strict');
 const { launchInstalled, workerInfo } = require('./extension-browser.cjs');
 
@@ -8,8 +9,7 @@ const start = Date.UTC(2026, 9, 15);
 const at = minute => start + minute * 60_000;
 const iso = minute => new Date(at(minute)).toISOString();
 const key = slot => ({ slot, slotIndex: 0, eventIndex: 1 });
-const history = page => page.evaluate(() => JSON.parse(localStorage.getItem('perp-review.history.v1')));
-const nativeRows = async (page, venue) => (await history(page)).nativePositions.filter(p => p.venue === venue);
+const nativeRows = async (page, venue) => (await readJournal(page)).nativePositions.filter(p => p.venue === venue);
 
 function jupiterCycle(minute) {
   const trade = (n, action, size, pnl) => ({
@@ -95,10 +95,10 @@ async function lookup(page, venue) {
 }
 
 async function save(page, button) {
-  const revision = (await history(page))?.revision;
+  const revision = (await readJournal(page))?.revision;
   await button.click();
-  await page.waitForFunction(previous => {
-    const file = JSON.parse(localStorage.getItem('perp-review.history.v1'));
+  await page.waitForFunction(async previous => {
+    const file = await (await import('./review-history.js')).loadStoredHistory();
     return file && file.revision !== previous;
   }, revision);
   await page.locator('#review-body .review-streaks').waitFor();
@@ -113,7 +113,7 @@ async function changeLanguage(page, lang) {
 async function checkJupiter(page, state) {
   const body = page.locator('#review-body');
   const importButton = await lookup(page, 'jupiter');
-  assert.equal(await history(page), null, 'Preview must not write to the journal');
+  assert.equal((await readJournal(page)).revision, null, 'Preview must not write to the journal');
   // Queue the save behind a different tab's history lock and switch accounts.
   await page.evaluate(() => new Promise(resolve => {
     navigator.locks.request('perp-review.history.v1', () => new Promise(unlock => {
@@ -129,7 +129,7 @@ async function checkJupiter(page, state) {
     window.releaseFixture();
     await navigator.locks.request('perp-review.history.v1', () => {});
   });
-  assert.equal(await history(page), null, 'A queued import must not survive a change of account');
+  assert.equal((await readJournal(page)).revision, null, 'A queued import must not survive a change of account');
   await save(page, await lookup(page, 'jupiter'));
   const original = await nativeRows(page, 'jupiter');
   assert.equal(original.length, 1, 'A prior USD zero crossing on this PDA is not verified');
@@ -137,7 +137,7 @@ async function checkJupiter(page, state) {
   assert.equal(original[0].borrowExact, '0.3');
   assert.equal(original[0].entryQty, null);
   assert.equal(original[0].events[1].type, 'collateral');
-  assert.equal((await history(page)).events.length, 0);
+  assert.equal((await readJournal(page)).events.length, 0);
   await body.getByRole('button', { name: 'View saved history' }).click();
   const indexed = await page.evaluate(async start => {
     const { clickCandleActivity, clickHistory } = await import('./click-history.js');
@@ -167,11 +167,11 @@ async function checkJupiter(page, state) {
   assert.deepEqual(await nativeRows(page, 'jupiter'), original);
   state.minute = 20;
   const updates = page.getByRole('button', { name: 'Verify and import updates' });
-  const before = (await history(page)).revision;
+  const before = (await readJournal(page)).revision;
   state.missing = true;
   await updates.click();
   await page.getByText(/Could not verify continuity/).waitFor();
-  assert.equal((await history(page)).revision, before);
+  assert.equal((await readJournal(page)).revision, before);
   state.missing = false;
   await save(page, updates);
   assert.equal(state.boundary, String(at(10) / 1000));
@@ -211,7 +211,7 @@ async function checkJupiter(page, state) {
   page.once('dialog', dialog => dialog.accept());
   await body.getByRole('button', { name: '表示口座の履歴を消去' }).click();
   await body.getByText('口座の取込履歴を削除しました。').waitFor();
-  assert.equal((await history(page)).events.length, 0);
+  assert.equal((await readJournal(page)).events.length, 0);
   assert.equal((await nativeRows(page, 'jupiter')).length, 3);
 
   // Deletion is confirmed, then waits for another writer. Reopening the
@@ -257,20 +257,20 @@ async function checkJupiter(page, state) {
   await detail.getByText(/本人が照合した入口明細 jup-30/).waitFor();
   assert.match(await detail.innerText(), /原資産の数量は推定せず/);
   assert.match(await detail.innerText(), /-\$0\.45/);
-  const linked = await history(page);
+  const linked = await readJournal(page);
   assert.equal(linked.orderLinks[0].nativeEntryId, 'jup-30');
   assert.equal(linked.nativePositions[0].events[0].planId, undefined);
   await save(page, await lookup(page, 'jupiter'));
   await latest.click();
   await detail.getByRole('button', {name: '明細 jup-30 と計画の照合を解除'}).click();
   await detail.getByLabel('入口の明細ID').waitFor();
-  assert.deepEqual((await history(page)).orderLinks, []);
+  assert.deepEqual((await readJournal(page)).orderLinks, []);
 }
 
 async function checkPhoenix(page, state) {
   const body = page.locator('#review-body');
   const button = await lookup(page, 'phoenix');
-  const previous = await history(page);
+  const previous = await readJournal(page);
   state.pending = Promise.withResolvers();
   try {
     await Promise.all([page.waitForRequest(/positions\/position-\d+\/trades/), button.click()]);
@@ -283,7 +283,7 @@ async function checkPhoenix(page, state) {
   state.error = true;
   await (await lookup(page, 'phoenix')).click();
   await body.getByText(/HTTP 503/).waitFor();
-  assert.deepEqual(await history(page), previous, 'A cancelled lookup or failed fill request must not save any positions');
+  assert.deepEqual(await readJournal(page), previous, 'A cancelled lookup or failed fill request must not save any positions');
   state.error = false;
   await save(page, button);
   const records = await nativeRows(page, 'phoenix');
@@ -316,13 +316,13 @@ async function checkPhoenix(page, state) {
   await save(page, await lookup(page, 'phoenix'));
   state.phoenixCount = 5;
   state.phoenixReads = [];
-  const before = await history(page);
+  const before = await readJournal(page);
   state.omitPhoenix = 3;
   await lookup(page, 'phoenix');
   const update = body.getByRole('button', { name: 'Verify and import updates' });
   await update.click();
   await body.getByText(/Could not verify continuity/).waitFor();
-  assert.deepEqual(await history(page), before);
+  assert.deepEqual(await readJournal(page), before);
   assert.deepEqual(state.phoenixReads, []);
   delete state.omitPhoenix;
   await lookup(page, 'phoenix');

@@ -1,7 +1,9 @@
 import { tr } from './i18n.js';
+import { describeScan, openHistoryScan, pageBounds, scanProgress } from './history-pages.js';
 // GMTrade Store IDL and SDK revision 15bedeb8be949184e248bd502a2d46b154176e0b.
 // See docs/gmtrade-history.md for the wire format and conversion sources.
 import { UNIT, decimal, textAmount, displayValue } from './decimal.js';
+import { journalBaseline } from './review-history.js';
 import { reviewUsd } from './review-money.js';
 import { SOL_POOLS, GMTRADE_POOLS, gmtradeSymbol, gmtradeSettlement, sameGmtradeEconomics,
   gmtradeScopeNote, gmtradeHoldReason, gmtradeRecordKey as recordKey } from './gmtrade-settlement.js';
@@ -346,14 +348,16 @@ export async function gmtradePage(position, { before, fetcher = fetch, signal } 
     unavailable = 0,
     stopReason = null,
     cursor = before;
+  const seen = new Set([before]);
   for (const entry of list) {
     if (
       !entry ||
       !Object.hasOwn(entry, 'err') ||
       base58Bytes(entry.signature, 88).length !== 64 ||
-      entry.signature === cursor
+      seen.has(entry.signature)
     )
       throw new Error(tr('署名の形式またはページ送りが不正です。', 'Invalid signature format or pagination.'));
+    seen.add(entry.signature);
     if (entry.err !== null) failed++;
     else {
       let tx;
@@ -466,6 +470,24 @@ export async function gmtradeOwnerPage(owner, { before = null, fetcher = fetch, 
     unavailable: 0, failed: 0 };
 }
 
+async function readGmtradePage(query, key, before, options, scan) {
+  const fetchPage = () => query(key, { ...options, before });
+  if (!scan) return fetchPage();
+  let fresh = false;
+  const page = await scan.read('events', before, () => {
+    fresh = true;
+    return fetchPage();
+  }, page => ({
+    ...pageBounds(page.events, event => event.time),
+    count: page.examined,
+    missing: page.unavailable > 0,
+    next: page.next,
+  }));
+  // A partially fetched RPC page ends immediately before the failed signature.
+  // On replay, continue at that cursor rather than repeating the old error.
+  return fresh ? page : { ...page, stopReason: null, fromCheckpoint: true };
+}
+
 function latestIndexerClose(history, owner) {
   let latest;
   for (const p of history?.nativePositions ?? []) {
@@ -485,14 +507,14 @@ function refreshConflict() {
 // Read newest-first using the indexer's strict id_lt cursor. Look through
 // the saved close to its opening AND the opening of every newer close. A
 // position closed today may have opened well before the last saved close.
-export async function gmtradeOwnerChanges(owner, history, { fetcher = fetch, signal } = {}) {
+export async function gmtradeOwnerChanges(owner, history, { fetcher = fetch, signal, scan } = {}) {
   const anchor = latestIndexerClose(history, owner);
   if (!anchor || !validKey(owner)) refreshConflict();
   const byId = new Map(), pending = new Set();
   const nextByPosition = new Map(), predecessor = new Map();
   let before = null;
   do {
-    const page = await gmtradeOwnerPage(owner, { before, fetcher, signal });
+    const page = await readGmtradePage(gmtradeOwnerPage, owner, before, { fetcher, signal }, scan);
     if (signal?.aborted) signal.throwIfAborted();
     for (const e of [...page.events].reverse()) {
       if (e.recordId < anchor.recordId && !byId.has(anchor.recordId)) refreshConflict();
@@ -511,7 +533,7 @@ export async function gmtradeOwnerChanges(owner, history, { fetcher = fetch, sig
     }
     before = page.next;
     if (byId.has(anchor.recordId) && !pending.size) break;
-    if (!before || byId.size >= 30000) refreshConflict();
+    if (!before) refreshConflict();
   } while (true);
 
   // Check every retained observation covered by the response, not just the
@@ -771,7 +793,7 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
   const headline = element('h3', tr('GMTrade 約定イベント', 'GMTrade fill events'));
   const help = element(
     'p',
-    tr('公開口座はGMTradeのインデクサーに、建玉アドレスはSolana RPCに照会します。決済済みの建玉を開くと新規・増玉・部分決済と費用を確認できます。', 'Public account lookups use the GMTrade indexer. Position address lookups use Solana RPC. Expand a closed position to see entries, additions, reductions and costs.')
+    tr('公開口座はGMTradeのインデクサーに、建玉アドレスはSolana RPCに照会します。再開用に取得したページを端末に保存します。決済済みの建玉を開くと新規・増玉・部分決済と費用を確認できます。', 'Public account lookups use the GMTrade indexer. Position address lookups use Solana RPC. Retrieved pages are stored on this device for resuming. Expand a closed position to see entries, additions, reductions and costs.')
   );
   const controls = element('div', undefined, 'review-tools');
   const field = element('label');
@@ -837,7 +859,13 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
   const market = nativeSpotSource(spot, selection, spotCache), { context } = market;
   const marketLabels = new Map();
   let spotController, spotNote = '', displayed = new Map();
-  controls.append(spotButton);
+  const resume = element('button', tr('保存位置から再開', 'Resume from saved page'));
+  resume.type = 'button';
+  resume.setAttribute('data-history-resume', '');
+  resume.hidden = true;
+  const checkpoint = element('p');
+  checkpoint.setAttribute('role', 'status');
+  controls.append(spotButton, resume, checkpoint);
   const save = element('button', tr('取引レビューに取り込む', 'Import into Trade review'));
   save.type = 'button';
   save.setAttribute('data-native-import', 'gmtrade');
@@ -854,9 +882,34 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
     originLabel = '',
     run,
     changeRevision,
+    activeScan,
+    scanBaseline,
+    queriedCursors = new Set(),
     examined = 0,
     failed = 0,
     unavailable = 0;
+  const scanScope = () => ['live', 'gmtrade', address.value.trim(), '', source.value === 'owner' ? 'indexer' : 'rpc-position'];
+  function baseline(file) {
+    const key = address.value.trim();
+    if (source.value === 'owner') return journalBaseline(file, 'gmtrade', key);
+    // RPC is queried by position address; consult only its known owners.
+    const owners = new Set((file?.nativePositions ?? []).filter(p => p.venue === 'gmtrade' && p.position === key).map(p => p.account));
+    return JSON.stringify([...owners].sort().map(owner => [owner, journalBaseline(file, 'gmtrade', owner)]));
+  }
+  let progressRequest = 0;
+  async function showCheckpoint() {
+    const generation = ++progressRequest;
+    if (!globalThis.indexedDB || !validKey(address.value?.trim())) return;
+    const scope = scanScope();
+    try {
+      const info = await scanProgress(scope);
+      if (generation !== progressRequest || signal?.aborted || !container.isConnected) return;
+      checkpoint.textContent = describeScan(info);
+      resume.hidden = !info?.pages || info.complete || info.baseline !== baseline(getHistory?.());
+    } catch (error) {
+      if (generation === progressRequest && !signal?.aborted) checkpoint.textContent = error.message;
+    }
+  }
   save.onclick = async () => {
     if (save.disabled || save.hidden || signal?.aborted) return;
     const request = run, snapshot = positions;
@@ -866,12 +919,26 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
     saveStatus.textContent = tr('決済履歴を保存中…', 'Saving closed positions…');
     try {
       const valid = () => current() && (changeRevision === undefined || getHistory()?.revision === changeRevision);
-      if (!valid()) refreshConflict();
+      if (activeScan) await activeScan.assertCurrent();
+      if (!valid() || (scanBaseline !== undefined && scanBaseline !== baseline(getHistory?.()))) refreshConflict();
       const result = gmtradeImport(snapshot, originLabel === 'Solana RPC' ? 'rpc' : 'file');
       if (!result.positions.length)
         throw Error(tr('取り込める決済履歴がありません。', 'No closed positions are available to import.'));
       const jump = await onNativeImport(result, valid);
       if (!current()) return;
+      const savedBaseline = scanBaseline === undefined ? undefined : baseline(getHistory?.());
+      if (activeScan) {
+        if (next) {
+          await activeScan.advanceBaseline(scanBaseline, savedBaseline);
+        } else {
+          await activeScan.finish();
+          if (!current()) return;
+          activeScan = null;
+        }
+        await showCheckpoint();
+        if (!current()) return;
+      }
+      scanBaseline = savedBaseline;
       if (changeRevision !== undefined) save.hidden = true;
       refreshChanges();
       const count = result.positions.length;
@@ -888,6 +955,12 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
   };
   function reset() {
     run?.abort();
+    progressRequest++;
+    activeScan = null;
+    scanBaseline = undefined;
+    queriedCursors = new Set();
+    checkpoint.textContent = '';
+    resume.hidden = true;
     changeRevision = undefined;
     changes.disabled = false;
     refreshChanges();
@@ -1025,19 +1098,19 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
       unavailable +
       (originLabel ? ' · ' + originLabel : '') + (extra ? ' · ' + extra : '');
   }
-  async function fetchPage(append, throughEnd = false, incremental = false) {
+  async function fetchPage(append, throughEnd = false, incremental = false, resumeSaved = false) {
     if (!append) reset();
     save.hidden = true;
     saveStatus.textContent = '';
-    const controller = new AbortController();
+    const controller = append ? run : new AbortController();
+    if (!controller) return;
     run = controller;
     const current = () => container.isConnected && run === controller && !controller.signal.aborted;
     try {
       const key = address.value.trim();
       const byOwner = source.value === 'owner';
-      const snapshot = incremental && getHistory?.();
+      const snapshot = getHistory?.();
       const revision = snapshot?.revision;
-      if (incremental && (!byOwner || !revision)) refreshConflict();
       if (!validKey(key)) throw new Error(byOwner
         ? tr('32バイトの口座アドレスを入力してください。', 'Enter a 32-byte account address.')
         : tr('32バイトの建玉アドレスを入力してください。', 'Enter a 32-byte position address.'));
@@ -1050,8 +1123,26 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
         throw new Error(tr(originLabel + 'の読み取り権限が必要です。', 'Read access to ' + originLabel + ' is required.'));
       }
       if (!current()) return;
+      if (globalThis.indexedDB && !append) {
+        scanBaseline = baseline(snapshot);
+        const lookupKind = byOwner && view.value === 'recent' ? 'recent' : 'page';
+        const scan = await openHistoryScan(scanScope(), {
+          baseline: scanBaseline, resume: resumeSaved,
+          kind: incremental ? 'update' : throughEnd ? 'full' : lookupKind,
+          signal: controller.signal, onProgress: info => {
+            if (current()) checkpoint.textContent = describeScan(info);
+          },
+        });
+        if (!current()) return;
+        activeScan = scan;
+        incremental = scan.kind === 'update';
+        throughEnd = scan.kind === 'full';
+        if (resumeSaved) view.value = scan.kind === 'recent' ? 'recent' : 'all';
+      }
+      resume.hidden = true;
       if (incremental) {
-        const delta = await gmtradeOwnerChanges(key, snapshot, { signal: controller.signal });
+        if (!byOwner || !revision) refreshConflict();
+        const delta = await gmtradeOwnerChanges(key, snapshot, { signal: controller.signal, scan: activeScan });
         if (!current()) return;
         if (getHistory()?.revision !== revision) refreshConflict();
         changeRevision = revision;
@@ -1060,7 +1151,13 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
         show(events.length ? tr('前回の決済以降に完了した建玉のみ。取り込むと保存されます。',
           'Only positions closed since the last saved close. Choose Import to save.')
           : tr('保存済みの決済以降に新しい決済はありません。', 'No closes after the last saved close.'));
-        if (!events.length) saveStatus.textContent = '';
+        if (!events.length) {
+          saveStatus.textContent = '';
+          if (activeScan) {
+            await activeScan.finish();
+            if (current()) { activeScan = null; checkpoint.textContent = ''; }
+          }
+        }
         return;
       }
       const query = byOwner ? gmtradeOwnerPage : gmtradePage;
@@ -1070,8 +1167,11 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
       const recentCloses = byOwner && !append && view.value === 'recent';
       const merged = [...events];
       do {
-        const page = await query(key, { before: cursor, signal: controller.signal });
+        const page = await readGmtradePage(query, key, cursor, { signal: controller.signal }, activeScan);
         if (!current()) return;
+        queriedCursors.add(cursor);
+        if (page.next && queriedCursors.has(page.next))
+          throw new GmtradeConflict(tr('履歴取得のページ位置が循環しています。', 'History pagination returned a repeated cursor.'));
         cursor = page.next;
         merged.push(...page.events);
         closesRead += page.events.filter((e) => e.action === '最終決済' && e.afterUsd === '0' &&
@@ -1079,7 +1179,8 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
         examined += page.examined;
         failed += page.failed;
         unavailable += page.unavailable;
-        const keepReading = cursor && !page.stopReason && (throughEnd || (recentCloses && closesRead < DISPLAY_PAGE));
+        const keepReading = cursor && !page.stopReason && (throughEnd ||
+          (resumeSaved && page.fromCheckpoint) || (recentCloses && closesRead < DISPLAY_PAGE));
         if (keepReading) {
           // Preserve the last successful cursor and rows if a later page fails.
           events = merged;
@@ -1111,7 +1212,10 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
         } else status.textContent = e.message;
       }
     } finally {
-      if (current()) changes.disabled = load.disabled = more.disabled = allPages.disabled = false;
+      if (current()) {
+        changes.disabled = load.disabled = more.disabled = allPages.disabled = false;
+        if (activeScan) await showCheckpoint();
+      }
     }
   }
   load.onclick = () => fetchPage(false);
@@ -1126,7 +1230,11 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
     view.value = 'all';
     return fetchPage(false, true);
   };
-  address.oninput = reset;
+  resume.onclick = () => {
+    if (resume.hidden || load.disabled) return;
+    return fetchPage(false, false, false, true);
+  };
+  address.oninput = () => { reset(); return showCheckpoint(); };
   file.onchange = async () => {
     const choice = file.files[0];
     if (!choice) return;

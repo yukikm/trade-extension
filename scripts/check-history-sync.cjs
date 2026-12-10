@@ -1,4 +1,5 @@
 // Installed extension, local exchange responses only. No wallet or external request.
+const { readJournal } = require('./history-fixture.cjs');
 const assert = require('node:assert/strict');
 const { launchInstalled, workerInfo } = require('./extension-browser.cjs');
 const owner = '11111111111111111111111111111111';
@@ -6,7 +7,6 @@ const other = 'So11111111111111111111111111111111111111112';
 const time = Date.UTC(2026, 11, 1);
 const nano = slot => String(BigInt(time + slot) * 1_000_000n);
 const symbol = 'SOL-USD';
-const history = page => page.evaluate(() => JSON.parse(localStorage.getItem('perp-review.history.v1')));
 
 async function verify(venue) {
   const bulk = venue === 'bulk';
@@ -73,7 +73,7 @@ async function verify(venue) {
     await page.getByRole('button', { name: bulk ? '履歴を取得' : 'Load history', exact: true }).click();
     if (bulk) await page.getByRole('button', { name: /約定・資金調達を照合して/ }).click();
     await delta.waitFor();
-    const first = await history(page);
+    const first = await readJournal(page);
     assert.equal(first.events.length, 2);
     assert.equal(first.syncPoints[0].count, 2);
     await input.fill(other);
@@ -88,19 +88,19 @@ async function verify(venue) {
     await page.getByText(bulk ? /差分を反映しました（追加2件）/ : /Updates verified. New records: 2/).waitFor();
     assert.ok(bulk ? reads.some(r => r.type === 'fills' && r.startSlot === 2) :
       reads.some(r => r.path.endsWith('/trades/history') && r.start === time + 2));
-    const updated = await history(page);
+    const updated = await readJournal(page);
     assert.equal(updated.events.length, 4);
     assert.deepEqual(updated.events.slice(0, 2), first.events);
     assert.notEqual(updated.revision, first.revision);
     partial = true;
     await delta.click();
     await page.getByText(bulk ? /差分の連続性を確認できません/ : /Partial Pacifica response/).waitFor();
-    assert.deepEqual(await history(page), updated);
+    assert.deepEqual(await readJournal(page), updated);
     if (bulk) {
       await page.getByRole('button', { name: '履歴を取得', exact: true }).click();
       await page.getByRole('button', { name: /約定・資金調達を照合して/ }).click();
       await page.getByText(/BULKの応答が一部しか届いていません/).waitFor();
-      assert.deepEqual(await history(page), updated);
+      assert.deepEqual(await readJournal(page), updated);
     }
     partial = false;
     let resume;
@@ -115,7 +115,7 @@ async function verify(venue) {
     resume?.();
     await open();
     assert.equal(await delta.count(), 0);
-    const cleared = await history(page);
+    const cleared = await readJournal(page);
     assert.deepEqual(cleared.events, []);
     assert.deepEqual(cleared.syncPoints, []);
     assert.deepEqual(errors, []);

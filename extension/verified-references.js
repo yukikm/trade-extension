@@ -36,12 +36,12 @@ export function applyVerifiedPlans(positions, plans, file) {
   // reject a partial saved ledger before using any of its order identifiers.
   const counts = new Map();
   for (const row of file.events ?? []) {
-    if (row.venue === 'pacifica') counts.set(row.account, (counts.get(row.account) ?? 0) + 1);
+    if (row.venue === 'pacifica' && row.importSource !== 'file') counts.set(row.account, (counts.get(row.account) ?? 0) + 1);
   }
   for (const p of [...positions.closed, ...positions.open]) {
     for (const e of p.events) {
       if (e.planId) taken.add(e.planId);
-      if (p.venue !== 'pacifica' && !p.native) continue;
+      if (p.importSource === 'file' || (p.venue !== 'pacifica' && !p.native)) continue;
       const id = p.venue === 'pacifica' ? e.orderId : p.venue === 'gmtrade' ? e.order : e.id;
       const target = id && refs.get(key(p, id));
       if (!target) continue;

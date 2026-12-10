@@ -1,8 +1,9 @@
 import { reviewUsd } from './review-money.js';
 import { decimal, displayValue, textAmount } from './decimal.js';
-import { historyKey, storedHistory, reviewPositions } from './review-history.js';
+import { historyKey, historyRevisionKey, loadStoredHistory, useCommittedHistory, reviewPositions } from './review-history.js';
+import { saveJournal } from './journal-db.js';
 import { tr } from './i18n.js';
-import { closedBy } from './review.js';
+import { closedBy, fileLane } from './review.js';
 import { gmtradeDisplayOrder } from './gmtrade-order.js';
 
 // Never join across quote currencies or match symbol prefixes. The BULK and
@@ -29,7 +30,7 @@ export function indexClickHistory(history, closedRows) {
   for (const p of [...closed, ...open]) {
     const key = marketKey(p.venue, p.symbol);
     if (!key || p.account === 'demo') continue;
-    const scope = JSON.stringify([p.account, p.subaccount, p.symbol, Boolean(p.native), p.market]);
+    const scope = JSON.stringify([p.account, p.subaccount, p.symbol, Boolean(p.native), p.market, ...fileLane(p)]);
     if (scopes.has(key) && scopes.get(key) !== scope) {
       // The page supplies no verified account. Never pool different accounts
       // or double-count two imports under alias symbols.
@@ -242,42 +243,35 @@ function replaceIndex(index = []) {
   });
 }
 
-// Called inside the existing journal write lock. Invalidate first so even a
-// tab closing after a deletion cannot leave an older projection available.
-export async function writeReviewHistory(history, stillCurrent, withPlanEdits) {
-  const raw = JSON.stringify(history);
+// All journal rows and discarded plan receipts commit together. The marker
+// invalidates explanations immediately, including in other open dashboards.
+export async function writeReviewHistory(history, stillCurrent, discardReceipts, previous) {
+  if (history.mode === 'demo') throw Error(tr('デモ履歴はライブ口座に保存できません。', 'Demo history cannot be saved to a live account.'));
+  if (stillCurrent && !stillCurrent()) throw Error(tr('取込対象が変わりました。再取得してください。', 'Import selection changed. Reload the history.'));
+  const old = previous ?? await loadStoredHistory();
+  history = { ...history, revision: history.revision && history.revision !== old.revision ? history.revision : crypto.randomUUID() };
   if (installed()) await replaceIndex();
-  let previous, written = false;
-  const save = () => {
-    if (stillCurrent && !stillCurrent())
-      throw Error(tr('取込対象が変わりました。再取得してください。', 'Import selection changed. Reload the history.'));
-    if (withPlanEdits) previous = localStorage.getItem(historyKey);
-    localStorage.setItem(historyKey, raw);
-    written = true;
-  };
+  const pending = 'pending/' + crypto.randomUUID();
+  // The marker is tiny even for histories larger than the localStorage quota.
+  localStorage.setItem(historyRevisionKey, pending);
   try {
-    if (withPlanEdits) await withPlanEdits(save);
-    else save();
+    history.accountRevisions = await saveJournal(history, { expected: old.revision, valid: stillCurrent, discardReceipts });
   } catch (error) {
-    // IndexedDB can still abort at commit after setItem succeeded. The
-    // journal lock remains held, and we never replace a different revision.
-    if (written && localStorage.getItem(historyKey) === raw) {
-      if (previous == null) localStorage.removeItem(historyKey);
-      else localStorage.setItem(historyKey, previous);
-    }
-    // A cancelled write or a storage quota failure leaves the saved ledger
-    // intact. Restore its projection before releasing the write lock.
+    if (localStorage.getItem(historyRevisionKey) === pending)
+      localStorage.setItem(historyRevisionKey, JSON.stringify((await loadStoredHistory()).revision));
     if (installed()) {
-      try { await replaceIndex(await keyedClickHistory(storedHistory())); } catch { /* Remain invalidated. */ }
+      try { await replaceIndex(await keyedClickHistory(await loadStoredHistory())); } catch { /* Remain invalidated. */ }
     }
-    if (error.name === 'QuotaExceededError') throw Error(tr('端末の保存容量が不足しています。取込範囲を小さくしてください。',
-      'Not enough local storage. Try importing fewer records.'));
+    if (error.name === 'QuotaExceededError') throw Error(tr('端末の保存容量が不足しています。空き容量を確認してください。', 'Not enough local storage. Check available space.'));
     throw error;
   }
+  useCommittedHistory(history);
+  localStorage.setItem(historyRevisionKey, JSON.stringify(history.revision));
   if (installed() && (history.events.length || history.nativePositions?.length)) {
-    try { await replaceIndex(await keyedClickHistory(storedHistory())); }
-    catch { /* The journal is saved. A subsequent live dashboard load retries. */ }
+    try { await replaceIndex(await keyedClickHistory(history)); }
+    catch { /* A subsequent live dashboard load retries. */ }
   }
+  return history;
 }
 
 // Upgrade pre-index imports and handle storage events from older dashboard
@@ -287,7 +281,7 @@ export async function syncClickHistory() {
   try {
     await navigator.locks.request(historyKey, async () => {
       let index;
-      try { index = await keyedClickHistory(storedHistory()); }
+      try { index = await keyedClickHistory(await loadStoredHistory()); }
       catch { /* Invalid or incomplete history must clear the previous index. */ }
       await replaceIndex(index);
     });

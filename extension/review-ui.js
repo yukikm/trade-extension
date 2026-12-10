@@ -8,7 +8,7 @@ import {
   previousOutcomes,
   summarizePositions,
 } from './review.js';
-import { allPlans, getPlan, forgetBulkReceipts } from './storage.js';
+import { allPlans, getPlan } from './storage.js';
 import { changeBulkLink, orderSummary, reconcileBulkPlans, updateBulkOrders } from './bulk-plan-match.js';
 import { compareExecution } from './plan-review.js';
 import { planGap } from './review-explanations.js';
@@ -30,8 +30,8 @@ import { spotReferenceAsset, reviewMarkets } from './review-markets.js';
 import { reviewAmounts, reviewUsd } from './review-money.js';
 import { formatVolumeRatio } from './spot-regime.js';
 import { savedSimilar } from './similar-preview.js';
-import { historyKey as STORE, localHistoryChanges, reviewHistory, storedHistory, reviewPositions, reviewAccountName as accountName } from './review-history.js';
-import { checkHistorySize, mergeNativePositions } from './native-history.js';
+import { historyKey as STORE, localHistoryChanges, loadStoredHistory, reviewHistory, storedHistory, reviewPositions, reviewAccountName as accountName } from './review-history.js';
+import { mergeNativePositions } from './native-history.js';
 import { nativeNote, nativeEvents, gmtradeSummary } from './native-review-ui.js';
 import { writeReviewHistory } from './click-history.js';
 import { nextSyncPoints, sameSource } from './history-sync.js';
@@ -87,18 +87,19 @@ async function editStore(change, { planId, stillCurrent, source } = {}) {
     // Another tab may have removed the selected plan while we waited for the lock.
     const plan = planId ? await getPlan(planId) : null;
     if (planId && !plan) throw Error(tr('保存済み計画が見つかりません。', 'Saved plan not found.'));
-    let withPlanEdits;
-    const history = await change(storedHistory(), plan, (account, id) => {
-      withPlanEdits = save => forgetBulkReceipts(account, id, save);
+    const previous = await loadStoredHistory();
+    const revision = previous.revision;
+    let discardReceipts;
+    const history = await change(previous, plan, (account, planId) => {
+      discardReceipts = { account, planId };
     });
-    checkHistorySize(history);
     history.revision = crypto.randomUUID();
-    await writeReviewHistory(history, stillCurrent, withPlanEdits);
+    const saved = await writeReviewHistory(history, stillCurrent, discardReceipts, { revision });
     // The initiating view handles its own result. If it has been replaced
     // while waiting for the lock or the index, notify the newly mounted view.
     if (!source || source.signal.aborted)
-      localHistoryChanges.dispatchEvent(new CustomEvent('change', { detail: { history, fromJournal: !!source } }));
-    return history;
+      localHistoryChanges.dispatchEvent(new CustomEvent('change', { detail: { history: saved, fromJournal: !!source } }));
+    return saved;
   };
   return navigator.locks ? navigator.locks.request(STORE, perform) : perform();
 }
@@ -608,6 +609,7 @@ export function renderReview(
   }
   async function accept(input, version = importVersion, { keepExisting, allowSettlements = false, bulk, source } = {}) {
     const imported = parseHistory(input, { allowSettlements });
+    for (const event of imported.events) event.importSource = source ? 'exchange' : 'file';
     if (!imported.events.length && !bulk?.plans?.length && !bulk?.partial) throw new Error(tr('取込ファイルに明細がありません。', 'The file contains no events.'));
     reconstructPositions(imported);
     const touched = new Set(imported.events.map(market));
@@ -618,18 +620,16 @@ export function renderReview(
       if (!valid() || expectedRevision !== old.revision)
         throw new Error(tr('表示または保存対象が切り替わりました。', 'The view or save destination changed.'));
       if (bulk?.partial) return { ...old, bulkOrders: updateBulkOrders(old.bulkOrders, bulk.account, null, null) };
-      const kept = keepExisting ? keepExisting(old, imported) : old.events.filter((e) => !touched.has(market(e)));
-      const combined = parseHistory({ ...old, events: [...kept, ...imported.events] }, { allowSettlements: true });
+      const kept = keepExisting
+        ? [...old.events.filter(e => e.importSource === 'file'),
+          ...keepExisting({ ...old, events: old.events.filter(e => e.importSource !== 'file') }, imported)]
+        : old.events.filter(e => !touched.has(market(e)));
+      const combined = parseHistory({ ...old, events: [...kept, ...imported.events] }, { allowSettlements: true, stored: true });
       const orderLinks = retainOrderLinks(old.orderLinks,
         orderIndex(withNativeReferences(reviewPositions({ ...combined, nativePositions: old.nativePositions }))));
       let bulkOrders = old.bulkOrders ?? [];
       if (bulk) {
         bulkOrders = updateBulkOrders(bulkOrders, bulk.account, bulk.orders, bulk.plans, imported, bulk.orderFills, orderLinks);
-      } else {
-        // A JSON replacement is not a fresh BULK lookup. Retain the user's
-        // chosen IDs, but never apply the previous exchange proof to new rows.
-        bulkOrders = bulkOrders.map(book => ['SOL','BTC','ETH'].some(asset => touched.has(market({venue:'bulk', account:book.account, symbol:asset + '-USD'})))
-          ? { ...book, orders: [], asOf: null } : book);
       }
       const syncPoints = nextSyncPoints(old, combined, imported, source?.point);
       return { ...combined, nativePositions: old.nativePositions, orderLinks, bulkOrders, syncPoints };
@@ -1162,7 +1162,7 @@ export function renderReview(
               throw new Error(tr('別の画面で履歴が更新されました。再度確認してください。', 'The history changed in another tab. Review it again.'));
             const removed = old.events.find(e => identity(e) === target);
             const book = old.bulkOrders?.find(b => identity({ venue:'bulk', account:b.account }) === target);
-            if (book || (removed?.venue === 'bulk' && removed.subaccount == null))
+            if (book || (removed?.venue === 'bulk' && removed.subaccount == null && removed.importSource !== 'file'))
               discardReceipts(book?.account ?? removed.account);
             return { ...old, events: old.events.filter((e) => identity(e) !== target),
               syncPoints: (old.syncPoints ?? []).filter(point => !removed || !sameSource(point, removed)),
@@ -1223,32 +1223,7 @@ export function renderReview(
       }
       apply(history);
     }, { signal: token.signal });
-    window.addEventListener(
-      'storage',
-      (event) => {
-        if ((event.key !== STORE && event.key !== null) || !current()) return;
-        importVersion++;
-        mountAccount();
-        selected = '';
-        page = 0;
-        try {
-          apply(storedHistory());
-          status.textContent = tr('別の画面で更新された口座履歴を読み込みました。', 'Loaded account history updated in another tab.');
-        } catch (error) {
-          cancelSpot();
-          positions = file = null;
-          comparisonPanel.update([], []);
-          streakPanel.update([], []);
-          guardPanel.update([], []);
-          lossPanel.update([], []);
-          group = '';
-          controls.replaceChildren();
-          listing.replaceChildren();
-          status.textContent = error.message;
-        }
-      },
-      { signal: token.signal }
-    );
+
   }
   try {
     apply(reviewHistory({ demo, venue, spot, perp, sourceSymbol }));

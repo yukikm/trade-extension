@@ -36,6 +36,7 @@
     "test:daily": "node scripts/check-daily-pnl.cjs",
     "test:bulk-daily": "node scripts/check-bulk-daily.cjs",
     "test:history-sync": "node scripts/check-history-sync.cjs",
+    "test:history-resume": "node scripts/check-history-interruptions.cjs && node scripts/check-history-resume.cjs",
     "test:bulk-receipt": "node scripts/check-bulk-receipt.cjs",
     "test:bulk-orders": "node scripts/check-bulk-orders.cjs",
     "test:streaks": "node scripts/check-streaks.cjs",

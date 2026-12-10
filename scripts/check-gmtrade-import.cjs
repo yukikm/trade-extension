@@ -1,5 +1,6 @@
 // Synthetic Store CPI events only. The installed extension never needs an RPC
 // account, a wallet or external permissions to exercise this import path.
+const { readJournal } = require('./history-fixture.cjs');
 const assert = require('node:assert/strict');
 const { launchInstalled, workerInfo } = require('./extension-browser.cjs');
 const digits = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
@@ -64,12 +65,12 @@ function tx(id, before, after, price, gross = 0n) {
     const body = page.locator('#review-body');
     const save = body.locator('[data-native-import="gmtrade"]');
     const records = [tx(1, 0, 2, 100), tx(2, 2, 1, 104, 4n * unit), tx(3, 1, 0, 102, 2n * unit + 1n), tx(4, 0, 2, 110)];
-    const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('perp-review.history.v1')));
+    const stored = () => readJournal(page);
     await body.getByLabel('取引JSONを読み込む').setInputFiles({
       name: 'gmtrade.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(records)),
     });
     await save.waitFor();
-    assert.equal(await stored(), null);
+    assert.equal((await stored()).revision, null);
     await save.click();
     await body.getByText(/決済済み建玉を1件取り込み.*1件を除外/).waitFor();
     const first = await stored();
@@ -84,7 +85,7 @@ function tx(id, before, after, price, gross = 0n) {
     assert.equal(p.grossExact, '6.00000000000000000001');
     assert.equal(p.afterCosts, '5.97000000000000000001');
     await save.click();
-    await page.waitForFunction(rev => JSON.parse(localStorage.getItem('perp-review.history.v1')).revision !== rev, first.revision);
+    await page.waitForFunction(async rev => (await (await import('./review-history.js')).loadStoredHistory()).revision !== rev, first.revision);
     assert.deepEqual((await stored()).nativePositions, first.nativePositions);
     const entry = body.getByRole('button', { name: '2026-12-01 00:03', exact: true });
     const detail = body.locator('.review-detail');
@@ -205,7 +206,7 @@ function tx(id, before, after, price, gross = 0n) {
     await body.getByText(/前回の決済以降/).waitFor();
     assert.equal((await stored()).nativePositions.length, 2);
     await save.click();
-    await page.waitForFunction(() => JSON.parse(localStorage.getItem('perp-review.history.v1')).nativePositions.length === 3);
+    await page.waitForFunction(async () => (await (await import('./review-history.js')).loadStoredHistory()).nativePositions.length === 3);
     await changes.click();
     await body.getByText(/新しい決済はありません/).waitFor();
     assert.equal(await save.isVisible(), false);

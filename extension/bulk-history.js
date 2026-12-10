@@ -1,7 +1,8 @@
 import { tr } from './i18n.js';
+import { distinctPageRows, pageBounds } from './history-pages.js';
 import { createSyncPoint, syncFailed, verifyRetained, watchCoverage } from './history-sync.js';
 // BULK's paginated account endpoint reports quantities in base units and fees as signed receipts.
-import { bulkReceipt, bulkSubaccount, loadBulkPositions, publicKey, request } from './account.js';
+import { bulkReceipt, bulkSubaccount, completeBulkPages, loadBulkPositions, publicKey, request } from './account.js';
 import { UNIT, decimal, numeric, textAmount } from './decimal.js';
 import { parseHistory, reconstructPositions } from './review.js';
 import { bulkDailyEvidence } from './bulk-daily.js';
@@ -23,91 +24,99 @@ function u64(value) {
   return integer;
 }
 
-async function records(type, owner, fetcher, startSlot) {
+async function records(type, owner, fetcher, startSlot, scan) {
   const rows = [],
     seen = new Set(),
     cursors = new Set();
   let cursor, range, coverage, complete = true;
+  const previous = new Map();
   do {
-    const result = await request(fetcher, endpoint, {
+    const load = () => request(fetcher, endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ type, user: owner, limit: 500, ...(cursor ? { cursor } : { startSlot }) }),
     }, undefined, receiptFields);
-    const page = result?.page;
-    if (!Array.isArray(result?.data) || !page || !['unknown', 'partial', 'complete'].includes(page.coverage))
-      invalid(tr('履歴の範囲', 'history coverage'));
-    const lower = u64(page.startSlot),
-      upper = u64(page.endSlot);
-    const asOf = u64(page.asOfSlot);
-    const key = [lower, upper, asOf].join('/');
-    if ((range && (range !== key || coverage !== page.coverage)) || upper < lower || upper > asOf)
-      invalid(tr('履歴のページ境界', 'history page boundaries'));
-    if (page.coverage !== 'complete' || upper !== asOf ||
-        (page.minAvailableSlot != null && u64(page.minAvailableSlot) > lower)) complete = false;
-    range = key;
-    coverage = page.coverage;
-    for (const row of result.data) {
-      const slot = u64(row.slot),
-        seq = u64(row.sequence);
-      const id = slot + ':' + seq;
-      const lane = bulkSubaccount(row, owner, { requireFlag: true });
-      const fill = type === 'fills';
-      const identity = JSON.stringify([id, lane, row.symbol]);
-      if (
-        seen.has(identity) ||
-        slot < lower ||
-        slot > upper ||
-        (fill
-          ? ![owner, lane].some((address) => address && (row.maker === address || row.taker === address))
-          : row.owner !== owner && (!lane || row.owner !== lane))
-      )
-        invalid(tr('所有者・イベントID', 'owner or event ID'));
-      seen.add(identity);
-      const nano = u64(row.timestamp);
-      const subMs = String(nano % 1000000n).padStart(6, '0').replace(/0+$/, '');
-      const event = {
-        venue: 'bulk',
-        account: owner,
-        subaccount: lane,
-        symbol: row.symbol,
-        id,
-        time: Number(nano / 1000000n),
-        ...(subMs && { subMs }),
-      };
-      if (fill) {
-        if (typeof row.isBuy !== 'boolean' || !numeric(row.fee)) invalid(tr('約定と費用', 'fills and fees'));
-        Object.assign(event, {
-          type: 'fill',
-          side: row.isBuy ? 'buy' : 'sell',
-          quantity: row.amount,
-          price: row.price,
-          orderId: row.maker === owner || (lane && row.maker === lane) ? row.orderIdMaker : row.orderIdTaker,
-          fee: signedCost(row.fee),
-        });
-      } else {
-        if (!numeric(row.payment)) invalid(tr('資金調達額', 'funding amount'));
-        Object.assign(event, { type: 'funding', amount: signedCost(row.payment) });
+    const mark = cursor;
+    function accept(result) {
+      const page = result?.page;
+      if (!Array.isArray(result?.data) || !page || !['unknown', 'partial', 'complete'].includes(page.coverage))
+        invalid(tr('履歴の範囲', 'history coverage'));
+      const lower = u64(page.startSlot),
+        upper = u64(page.endSlot);
+      const asOf = u64(page.asOfSlot);
+      const key = [lower, upper, asOf].join('/');
+      if ((range && (range !== key || coverage !== page.coverage)) || upper < lower || upper > asOf)
+        invalid(tr('履歴のページ境界', 'history page boundaries'));
+      if (page.coverage !== 'complete' || upper !== asOf ||
+          (page.minAvailableSlot != null && u64(page.minAvailableSlot) > lower)) complete = false;
+      range = key;
+      coverage = page.coverage;
+      const data = scan ? distinctPageRows(result.data, r =>
+        JSON.stringify([r.slot, r.sequence, bulkSubaccount(r, owner, { requireFlag: true }), r.symbol]), previous) : result.data;
+      for (const row of data) {
+        const slot = u64(row.slot),
+          seq = u64(row.sequence);
+        const id = slot + ':' + seq;
+        const lane = bulkSubaccount(row, owner, { requireFlag: true });
+        const fill = type === 'fills';
+        const identity = JSON.stringify([id, lane, row.symbol]);
+        if (
+          seen.has(identity) ||
+          slot < lower ||
+          slot > upper ||
+          (fill
+            ? ![owner, lane].some((address) => address && (row.maker === address || row.taker === address))
+            : row.owner !== owner && (!lane || row.owner !== lane))
+        )
+          invalid(tr('所有者・イベントID', 'owner or event ID'));
+        seen.add(identity);
+        const nano = u64(row.timestamp);
+        const subMs = String(nano % 1000000n).padStart(6, '0').replace(/0+$/, '');
+        const event = {
+          venue: 'bulk',
+          account: owner,
+          subaccount: lane,
+          symbol: row.symbol,
+          id,
+          time: Number(nano / 1000000n),
+          ...(subMs && { subMs }),
+        };
+        if (fill) {
+          if (typeof row.isBuy !== 'boolean' || !numeric(row.fee)) invalid(tr('約定と費用', 'fills and fees'));
+          Object.assign(event, {
+            type: 'fill',
+            side: row.isBuy ? 'buy' : 'sell',
+            quantity: row.amount,
+            price: row.price,
+            orderId: row.maker === owner || (lane && row.maker === lane) ? row.orderIdMaker : row.orderIdTaker,
+            fee: signedCost(row.fee),
+          });
+        } else {
+          if (!numeric(row.payment)) invalid(tr('資金調達額', 'funding amount'));
+          Object.assign(event, { type: 'funding', amount: signedCost(row.payment) });
+        }
+        const ownFee = row.maker === owner ? row.makerFee : row.takerFee;
+        const unsupported = fill && (row.maker === row.taker ||
+          row.reasonCode !== 0 || (row.reason != null && row.reason !== 'normal') ||
+          (ownFee != null && (!numeric(ownFee) || signedCost(ownFee) !== event.fee)));
+        rows.push({ nano, slot, seq, event, unsupported, fundingSize: fill ? null : row.size,
+          ...(fill && row.maker === row.taker && { otherOrderId: row.orderIdTaker }) });
       }
-      const ownFee = row.maker === owner ? row.makerFee : row.takerFee;
-      const unsupported = fill && (row.maker === row.taker ||
-        row.reasonCode !== 0 || (row.reason != null && row.reason !== 'normal') ||
-        (ownFee != null && (!numeric(ownFee) || signedCost(ownFee) !== event.fee)));
-      rows.push({ nano, slot, seq, event, unsupported, fundingSize: fill ? null : row.size,
-        ...(fill && row.maker === row.taker && { otherOrderId: row.orderIdTaker }) });
+      if (!scan && rows.length > 30000) invalid(tr('取得上限（3万明細）', 'import limit (30,000 records)'));
+      cursor = page.nextCursor;
+      if (!(page.hasMore === false && cursor == null) && (
+        page.hasMore !== true ||
+        !result.data.length ||
+        typeof cursor !== 'string' ||
+        !cursor ||
+        cursors.has(cursor)
+      ))
+        invalid(tr('継続カーソル', 'pagination cursor'));
+      if (cursor != null) cursors.add(cursor);
+      return { next: cursor, missing: !complete, ...pageBounds(data, r => Number(u64(r.timestamp) / 1000000n)) };
     }
-    if (rows.length > 30000) invalid(tr('取得上限（3万明細）', 'import limit (30,000 records)'));
-    cursor = page.nextCursor;
-    if (page.hasMore === false && cursor == null) break;
-    if (
-      page.hasMore !== true ||
-      !result.data.length ||
-      typeof cursor !== 'string' ||
-      !cursor ||
-      cursors.has(cursor)
-    )
-      invalid(tr('継続カーソル', 'pagination cursor'));
-    cursors.add(cursor);
+    if (scan) await scan.read(type, mark, load, accept);
+    else accept(await load());
   } while (cursor);
   return { rows, interval: complete ? range : null };
 }
@@ -249,18 +258,18 @@ function prependVerified(refresh, fills, payments) {
   }
 }
 
-export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = false, clock = Date.now, dailyStart, refresh } = {}) {
+export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = false, clock = Date.now, dailyStart, refresh, scan } = {}) {
   const owner = publicKey(input);
-  const started = clock();
+  const started = scan?.resumed ? scan.started : clock();
   const daily = Number.isSafeInteger(dailyStart);
   if (refresh && (daily || !includeOpen || refresh.point.venue !== 'bulk' || refresh.point.account !== owner)) syncFailed();
-  const coverage = watchCoverage(fetcher);
+  const coverage = watchCoverage(scan ? completeBulkPages(fetcher) : fetcher);
   const snapshot = () => bulkMasterState(owner, coverage.read, daily).catch(() => null);
   const before = includeOpen || daily ? await snapshot() : null;
   const [fills, payments, native, markets] = await Promise.all([
-    records('fills', owner, coverage.read, refresh?.boundary),
-    records('fundingHistory', owner, coverage.read, refresh?.boundary),
-    loadBulkPositions(owner, { fetcher: coverage.read }),
+    records('fills', owner, coverage.read, refresh?.boundary, scan),
+    records('fundingHistory', owner, coverage.read, refresh?.boundary, scan),
+    loadBulkPositions(owner, { fetcher: coverage.read, scan }),
     request(coverage.read, 'https://mainnet-api1.bulk.trade/api/v1/exchangeInfo'),
   ]);
   const ranges = [fills.interval, payments.interval, native.interval].map(s => s?.split('/').map(Number));
@@ -318,7 +327,7 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
   }
   // Keep rejected source rows in the coverage count used by the cooldown.
   // Never replay them, even if a sub-lot quantity would round to zero.
-  if (all.length > 30_000) invalid(tr('取得上限（3万明細）', 'import limit (30,000 records)'));
+  if (!scan && all.length > 30_000) invalid(tr('取得上限（3万明細）', 'import limit (30,000 records)'));
   const source = all.map(row => row.event);
   const history = parseHistory({
     version: 1, startsFlat: true,

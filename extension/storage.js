@@ -1,11 +1,18 @@
 import { tr } from './i18n.js';
 // Individual immutable records keep concurrent dashboard tabs from replacing each other's plans.
 let connection;
-function database() {
+export function database() {
   if (!connection)
     connection = new Promise((resolve, reject) => {
-      const req = indexedDB.open('perp-atlas', 1);
-      req.onupgradeneeded = () => req.result.createObjectStore('plans', { keyPath: 'id' });
+      const req = indexedDB.open('perp-atlas', 2);
+      req.onupgradeneeded = ({ oldVersion }) => {
+        const db = req.result;
+        if (oldVersion < 1) db.createObjectStore('plans', { keyPath: 'id' });
+        if (oldVersion < 2) {
+          db.createObjectStore('journalRows');
+          db.createObjectStore('journalMeta');
+        }
+      };
       req.onsuccess = () => {
         const db = req.result;
         db.onversionchange = () => {
@@ -58,28 +65,21 @@ export async function attachBulkReceipt(id, account, validate) {
   return attached;
 }
 
-// Run the synchronous journal write after all cursor updates succeeded, while
-// IndexedDB can still abort them if the journal write hits its quota.
-export function forgetBulkReceipts(account, planId, saveJournal) {
-  return request('readwrite', (store, abort) => {
-    const req = store.openCursor(planId);
-    req.onsuccess = () => {
-      const cursor = req.result;
-      if (!cursor) {
-        try { saveJournal(); } catch (error) { abort(error); }
-        return;
-      }
-      const plan = cursor.value;
-      if (plan.venue === 'bulk' && plan.account === account && plan.subaccount == null && plan.capture &&
-          (plan.bulkReceipt || plan.time >= Date.now() - 20000)) {
-        delete plan.bulkReceipt;
-        plan.ignoreBulkReceipt = true;
-        cursor.update(plan);
-      }
-      cursor.continue();
-    };
-    return req;
-  });
+// Run in the journal's transaction so a failed import preserves plan receipts too.
+export function forgetBulkReceipts(store, account, planId) {
+  const req = store.openCursor(planId);
+  req.onsuccess = () => {
+    const cursor = req.result;
+    if (!cursor) return;
+    const plan = cursor.value;
+    if (plan.venue === 'bulk' && plan.account === account && plan.subaccount == null && plan.capture &&
+        (plan.bulkReceipt || plan.time >= Date.now() - 20000)) {
+      delete plan.bulkReceipt;
+      plan.ignoreBulkReceipt = true;
+      cursor.update(plan);
+    }
+    cursor.continue();
+  };
 }
 
 // Compare-and-set so a stale tab cannot recreate a deleted plan or override

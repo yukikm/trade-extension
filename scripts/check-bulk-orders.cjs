@@ -1,4 +1,5 @@
 // Exercise order suggestions separately from confirmed links. No wallet or live API.
+const { readJournal } = require('./history-fixture.cjs');
 const assert = require('node:assert/strict');
 const { launchInstalled, workerInfo } = require('./extension-browser.cjs');
 
@@ -133,7 +134,7 @@ async function run() {
     const unlink = key => match(key).getByRole('button', { name: 'Unlink order ID' });
     await confirm(cancelled).click();
     await unlink(cancelled).waitFor();
-    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('perp-review.history.v1')).events.length), 0);
+    assert.equal((await readJournal(page)).events.length, 0);
     await unlink(cancelled).click();
     await confirm(cancelled).waitFor();
     ordersOnly = false;
@@ -202,7 +203,7 @@ async function run() {
     // certify a normal entry on behalf of the saved order click.
     for (badFill of [{ reasonCode: 1, reason: 'liquidation' },
       { maker: owner, orderIdMaker: id(2) }, { takerFee: '-0.04' }, { partial: true, fee: '-1' }]) {
-      const events = () => page.evaluate(() => JSON.parse(localStorage.getItem('perp-review.history.v1')).events);
+      const events = async () => (await readJournal(page)).events;
       const before = await events();
       await verifyAndImport(page, 1, badFill.partial);
       if (badFill.partial) assert.deepEqual(await events(), before);
@@ -232,10 +233,8 @@ async function run() {
     // exchange proof in another tab while preserving the confirmed IDs.
     const peer = await context.newPage();
     await peer.goto(url);
-    const replacement = await page.evaluate(() => {
-      const { events } = JSON.parse(localStorage.getItem('perp-review.history.v1'));
-      return JSON.stringify({ version: 1, startsFlat: true, events });
-    });
+    const { events } = await readJournal(page);
+    const replacement = JSON.stringify({ version: 1, startsFlat: true, events });
     await peer.getByLabel('Normalized history JSON').setInputFiles({
       name: 'orders.json', mimeType: 'application/json', buffer: Buffer.from(replacement),
     });
