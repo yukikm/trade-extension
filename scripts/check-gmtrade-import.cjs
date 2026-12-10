@@ -3,7 +3,7 @@
 const { readJournal } = require('./history-fixture.cjs');
 const assert = require('node:assert/strict');
 const { launchInstalled, workerInfo } = require('./extension-browser.cjs');
-const { tx, unit, program, authority, market } = require('./gmtrade-rpc-fixture.cjs');
+const { tx, unit, program, indexedEvents } = require('./gmtrade-rpc-fixture.cjs');
 
 (async () => {
   const context = await launchInstalled('ja-JP', ['--host-resolver-rules=MAP * ~NOTFOUND']);
@@ -118,7 +118,7 @@ const { tx, unit, program, authority, market } = require('./gmtrade-rpc-fixture.
     assert.deepEqual((await stored()).nativePositions, verified);
     // Exercise incremental owner lookup separately. Only the newly closed
     // position should be offered for import, even on a repeated request.
-    await page.evaluate(({ program, authority, market }) => {
+    await page.evaluate(({ program, initial, updated }) => {
       const endpoint = 'https://gmx-solana-sqd.squids.live/gmx-solana-base:prod/api/graphql';
       chrome.permissions.request = async ({ origins }) => origins.length === 1 &&
         origins[0] === new URL(endpoint).origin + '/*';
@@ -127,28 +127,10 @@ const { tx, unit, program, authority, market } = require('./gmtrade-rpc-fixture.
       window.fetch = async (url, init) => {
         if (url !== endpoint) return original(url, init);
         if (JSON.parse(init.body).variables.owner !== program) throw Error('Wrong account');
-        const events = Array.from({ length: ++reads === 1 ? 2 : 4 }, (_, i) => {
-          const open = i % 2 === 0, slot = 300 + i;
-          return {
-            id: String(slot).padStart(12, '0') + '-Abcde-000001-000000-000001',
-            user: program, store: authority, position: program, order: authority, marketToken: market,
-            ts: new Date(Date.UTC(2026, 11, 2, 0, i)).toISOString(), slot: String(slot),
-            flags: open ? '5' : '1', tradeId: open ? '1' : '2',
-            beforeTradeId: open ? '0' : '1', afterTradeId: open ? '1' : '2',
-            beforeSizeInTokens: open ? '0' : '1000000000', afterSizeInTokens: open ? '1000000000' : '0',
-            beforeSizeInUsd: open ? '0' : String(10n ** 22n), afterSizeInUsd: open ? String(10n ** 22n) : '0',
-            executionPrice: '10000000000000', priceImpactValue: '0', priceImpactDiff: '0',
-            pnlPnl: '0', pnlUncappedPnl: '0', pricesLongMin: '100000000000000', pricesLongMax: '100000000000000',
-            pricesShortMin: '100000000000000', pricesShortMax: '100000000000000',
-            feesOrderFeeForReceiverAmount: '10000', feesOrderFeeForPoolAmount: '0', feesLiquidationFeeAmount: '0',
-            feesLiquidationFeeForReceiverAmount: '0', feesTotalBorrowingFeeAmount: '0',
-            feesBorrowingFeeForReceiverAmount: '0', feesFundingFeeAmount: '0',
-            feesClaimableFundingFeeLongTokenAmount: '0', feesClaimableFundingFeeShortTokenAmount: '0',
-          };
-        });
+        const events = [...(++reads === 1 ? initial : updated)];
         return Response.json({ data: { tradeEvents: events.reverse() } });
       };
-    }, { program, authority, market });
+    }, { program, initial:indexedEvents(2), updated:indexedEvents(4) });
     await panel.getByLabel('公開口座アドレス').fill(program);
     const changes = panel.getByRole('button', { name: '新しい決済を照会', exact: true });
     assert.equal(await changes.isVisible(), false);

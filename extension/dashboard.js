@@ -1,3 +1,5 @@
+import { accountWrite, listenForAccountErasure, readAccountFence } from './account-erasure.js';
+import { mountAccountErasure } from './account-erasure-ui.js';
 import { mountExecution, savedExecution } from './execution-ui.js';
 import { initExplanationSettings, mountExplanation } from './explanation-ui.js';
 import { changePercent as pct, historyExplanation, marketExplanation, matchesOrderView, sizeExplanation, takeOrderView } from './pretrade-explanations.js';
@@ -286,6 +288,7 @@ function renderPage({ preserveReview = false } = {}) {
   showReplayGuide();
   const symbol = selectedAsset();
   $('asset-label').hidden = page !== 'analysis' && !(page === 'journal' && $('mode').value === 'demo');
+  mountAccountErasure($('account-erasure'), page === 'journal' && $('mode').value === 'live' ? $('venue').value : null);
   showInterventions($('interventions'), page === 'journal' && $('mode').value === 'live' ? $('venue').value : null);
   for (const name of Object.keys(pages)) $(name).hidden = name !== page;
   for (const button of document.querySelectorAll('[data-page]')) {
@@ -1087,7 +1090,17 @@ $('draft').onsubmit = async (e) => {
   const stillShown = () => submitted === calc && (preview?.snapshot() ?? null) === record.similarSnapshot;
   $('save').disabled = true;
   try {
-    await addPlan(record);
+    const owner = preview?.owner?.();
+    if (record.similarSnapshot && owner) {
+      record.referenceAccount = owner.account;
+      const scope = { venue: record.venue, account: owner.account };
+      const generation = await readAccountFence(scope);
+      await accountWrite(scope, generation, async () => {
+        if (!stillShown() || localStorage.getItem(historyRevisionKey) !== JSON.stringify(owner.revision))
+          throw Error('history_changed');
+        await addPlan(record, { [JSON.stringify([scope.venue, scope.account])]: generation });
+      });
+    } else await addPlan(record);
     await refreshPlans();
     if (stillShown()) text('save-msg', skippedExecution
       ? tr('計画を保存しました。板の試算は含まれていません。', 'Plan saved without a depth estimate.')
@@ -1105,13 +1118,15 @@ for (const btn of document.querySelectorAll('[data-page]'))
     if (location.hash === '#' + btn.dataset.page) renderPage({ preserveReview: reviewLink });
     else location.hash = btn.dataset.page;
   };
+listenForAccountErasure();
 window.addEventListener('hashchange', () => {
   // A completed read may already have rendered the new hash before this event.
   if (location.hash.slice(1) !== page) renderPage();
 });
-function refreshHistoryViews() {
+function refreshHistoryViews(history) {
   if ($('mode').value !== 'live') return;
   if (page === 'analysis') {
+    if (preview?.keepAfterErasure(history)) return;
     text('save-msg', '');
     clearPreview();
     showPreview();
@@ -1122,7 +1137,7 @@ function refreshHistoryViews() {
   }
 }
 localHistoryChanges.addEventListener('change', ({ detail }) => {
-  if (detail.fromJournal) refreshHistoryViews();
+  if (detail.fromJournal) refreshHistoryViews(detail.history);
 });
 window.addEventListener('storage', async event => {
   if (event.key === null || event.key === historyRevisionKey) {

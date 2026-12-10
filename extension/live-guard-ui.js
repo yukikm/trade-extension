@@ -185,7 +185,7 @@
     wrap.hidden = true;
     wrap.append(help, toggle, message, outcomes);
     details.append(wrap);
-    let account, token, revision = 0;
+    let account, token, accountGeneration, revision = 0;
     function reset(selected) {
       revision++;
       token = null;
@@ -198,7 +198,7 @@
     }
     async function send(operation, values = {}) {
       const reply = await chrome.runtime.sendMessage({
-        type:'live-intervention', path:location.pathname, operation, account, ...values,
+        type:'live-intervention', path:location.pathname, operation, account, accountGeneration, ...values,
       });
       if (!reply?.ok) throw Error(reply?.error);
       return reply;
@@ -288,6 +288,7 @@
       }
     }
     function setScope(config) {
+      accountGeneration = config?.accountGeneration;
       // Saving a rule also refreshes other tabs. Retain each tab's choice
       // while safeguards stay enabled on the same account.
       const selected = config && !config.dailyOnly && !config.pdaIndex && !config.subaccount && (config.dailyLimit || config.lossThreshold)
@@ -456,7 +457,7 @@
           ? tr('変更を反映するまで、休止判定は変更前の条件を使い、自動試算を保留します。',
             'Until you apply the changes, safeguards use the previous settings and automatic estimates are on hold.')
           : (daily?.status === 'unknown' && daily.reason) || lastReason || tr('当日損益を確認中です。', 'Checking today’s P&L.');
-        onDaily?.(verified ? { ...daily, validUntil, account:config.account }
+        onDaily?.(verified ? { ...daily, validUntil, account:config.account, accountGeneration:config.accountGeneration }
           : { status:'unknown', account:config.account, timeZone:config.timeZone, reason });
       }
       if (config.dailyOnly) {
@@ -575,11 +576,17 @@
     }
     const settings = globalThis.PerpAtlasGuardSettings?.mount({venue, fields, active, signal:signal.signal,
       getScope, readForm, setForm, getActive:() => config, sync:activate, clear});
-    track?.addEventListener('click', event => {
+    track?.addEventListener('click', async event => {
       if (!event.isTrusted || !active() || track.hidden) return;
-      editVersion++;
+      const seq = ++editVersion;
       try {
-        activate({...getScope(), timeZone:timeZone(), dailyOnly:true, dailyLimit:'', lossThreshold:'', cooldownMs:0});
+        const next = {...getScope(), timeZone:timeZone(), dailyOnly:true, dailyLimit:'', lossThreshold:'', cooldownMs:0};
+        if (settings) {
+          const reply = await chrome.runtime.sendMessage({type:'live-guard-settings', path:location.pathname, operation:'read', ...next});
+          if (!reply?.ok) throw Error(reply?.error);
+          next.accountGeneration = reply.accountGeneration;
+        }
+        if (seq === editVersion && !signal.signal.aborted && active()) activate(next);
       } catch (error) { formError.textContent = error.message; }
     }, {signal:signal.signal});
     apply.addEventListener('click', async event => {
@@ -619,6 +626,12 @@
       busy = false;
       nextRead = Date.now() + 4000;
       lastReason = tr('注文操作後の口座状態を再確認しています。注文操作は通過します。', 'Rechecking the account after an order action. Orders can proceed.');
+    }
+    function eraseAccount(erased) {
+      settings?.eraseAccount?.(erased);
+      if (config?.account !== erased && account.value.trim() !== erased) return;
+      clear();
+      account.value = '';
     }
     function notice(message, sender, respond) {
       if (message?.type === 'guard-journal-invalidated' && message.venue === venue) {
@@ -711,6 +724,7 @@
     const configPath = location.pathname;
     for (const type of ['click','submit']) window.addEventListener(type,capture,{ capture:true, signal:signal.signal });
     return {
+      eraseAccount,
       show() {
         details.open = true;
         details.scrollIntoView({ block:'nearest' });

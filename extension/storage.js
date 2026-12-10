@@ -52,7 +52,51 @@ async function request(mode, operation) {
     tx.onabort = () => reject(failure || tx.error || new Error(tr('保存を中断しました', 'Save interrupted')));
   });
 }
-export const addPlan = (plan) => request('readwrite', (store) => store.add(plan));
+// Keep only a non-reversible scope marker once the account itself is erased.
+export async function erasureKey({ venue, account }) {
+  if (!['bulk', 'pacifica', 'phoenix', 'jupiter', 'gmtrade'].includes(venue) ||
+      typeof account !== 'string' || !account.trim() || account.length > 200)
+    throw Error(tr('削除対象の口座を確認してください。', 'Check the account selected for deletion.'));
+  const bytes = new TextEncoder().encode(JSON.stringify([venue, account]));
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return ['erasure', Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')];
+}
+
+export async function accountGeneration(scope) {
+  const [db, key] = await Promise.all([database(), erasureKey(scope)]);
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('journalMeta');
+    const req = tx.objectStore('journalMeta').get(key);
+    tx.oncomplete = () => resolve(req.result ?? null);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
+export async function addPlan(plan, generations = {}) {
+  const accounts = plan.mode === 'demo' || plan.dataMode === 'demo' ? [] :
+    [...new Set([plan.account, plan.dailyAccount, plan.referenceAccount].filter(Boolean))];
+  if (!accounts.length) return request('readwrite', store => store.add(plan));
+  const records = await Promise.all(accounts.map(async account => ({
+    key: await erasureKey({ venue: plan.venue, account }),
+    expected: generations[JSON.stringify([plan.venue, account])] ?? null,
+  })));
+  const db = await database();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(['plans', 'journalMeta'], 'readwrite');
+    let failure, pending = records.length;
+    for (const { key, expected } of records) {
+      const req = tx.objectStore('journalMeta').get(key);
+      req.onsuccess = () => {
+        if ((req.result ?? null) !== expected) {
+          failure = Error(tr('口座データが変更されました。再取得してください。', 'Account data changed. Reload it.'));
+          tx.abort();
+        } else if (--pending === 0) tx.objectStore('plans').add(plan);
+      };
+    }
+    tx.oncomplete = () => resolve(plan.id);
+    tx.onabort = () => reject(failure ?? tx.error);
+  });
+}
 export const getPlan = (id) => request('readonly', (store) => store.get(id));
 export const removePlan = (id) => request('readwrite', (store) => store.delete(id));
 export const allPlans = () => request('readonly', (store) => store.getAll());

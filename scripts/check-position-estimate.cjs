@@ -32,6 +32,16 @@ const ticket = `<main style="margin:80px 0 0 50vw">
     await page.goto(origin + '/trade/SOL');
     await page.evaluate(async address => {
       chrome.i18n = {getUILanguage:()=>'en'};
+      const scope = {venue:'pacifica',account:address};
+      const {addPlan, getPlan} = await import('/storage.js');
+      const {confirmErasure, previewErasure, readAccountFence} = await import('/account-erasure.js');
+      await addPlan({id:'previous-registration',mode:'live',...scope});
+      await confirmErasure(scope, await previewErasure(scope), []);
+      if (await getPlan('previous-registration')) throw Error('Previous account registration survived deletion');
+      const accountGeneration = await readAccountFence(scope);
+      if (!accountGeneration) throw Error('Missing deletion generation');
+      window.accountGeneration = accountGeneration;
+      chrome.storage = {onChanged:{addListener(){},removeListener(){}}};
       let observation;
       window.messages = [];
       const callbacks = new Set();
@@ -41,7 +51,8 @@ const ticket = `<main style="margin:80px 0 0 50vw">
         onMessage:{addListener:f=>callbacks.add(f),removeListener:f=>callbacks.delete(f)},
         sendMessage: async ({type,draft,id,action}) => {
           window.messages.push(type);
-          if (type === 'live-guard') return {ok:true,account:address,symbol:'SOL',observedAt:Date.now(),validUntil:Date.now()+8000,
+          if (type === 'live-guard-settings') return {ok:true,record:null,accountGeneration};
+          if (type === 'live-guard') return {ok:true,account:address,symbol:'SOL',ruleRevision:null,observedAt:Date.now(),validUntil:Date.now()+8000,
             rules:[{label:'pause',status:'inactive'}],position:'2',mode:'net'};
           if (type === 'live-guard-invalidate' || type === 'live-account-changed') {observation = null; return {ok:true};}
           if (type === 'live-entry-save') {
@@ -58,13 +69,13 @@ const ticket = `<main style="margin:80px 0 0 50vw">
             observation = {complete:true,mode:'net',marketId:'SOL',venue:'pacifica',account:address,symbol:'SOL',
               subaccount:0,pdaIndex:0,fetchedAt:Date.now(),validUntil:Date.now()+15000,source:'fixture',orders:[],
               positions:[{id:'sol',side:'long',unit:'SOL',quantity:'2',basis:'100',basisQuote:'USDC'}]};
-            return {ok:true,snapshot:observation};
+            return {ok:true,snapshot:observation,accountGeneration};
           }
           if (type === 'live-estimate') return live.estimate('pacifica','1:fixture',draft,'SOL',()=>observation);
           if (type === 'live-save') return live.save('1:fixture',id,()=>observation);
           return {ok:false};
         }};
-      for (const file of ['i18n-core','live-direction','live-binding','position-estimate-ui','live-guard-ui','account-snapshot-ui','content'])
+      for (const file of ['i18n-core','live-direction','live-binding','position-estimate-ui','guard-settings-ui','live-guard-ui','account-snapshot-ui','content'])
         await import('/' + file + '.js');
     },address);
     await page.locator('aside[aria-label="Perp Atlas"]').waitFor();
@@ -87,6 +98,7 @@ const ticket = `<main style="margin:80px 0 0 50vw">
     assert.match((await view()).text,/Partial close|縮小/);
     await panel.click('#save');
     const saved = await page.evaluate(async()=> (await (await import('/storage.js')).allPlans())[0]);
+    assert.equal(saved.observation.generation, await page.evaluate(()=>window.accountGeneration));
     assert.equal(saved.limitEntry,true);
     assert.equal(saved.positionComparison.current.executionPrice,'110');
     assert.equal(saved.positionComparison.comparison.executionPrice,'110');
@@ -104,7 +116,10 @@ const ticket = `<main style="margin:80px 0 0 50vw">
     await page.waitForFunction(()=>messages.includes('live-guard'));
     await pauseUntil(async()=> (await view()).values.includes('20 USDC'),8000,'valid estimate at native order');
     await page.locator('#entry').click();
-    await page.waitForFunction(()=>window.nativePlans?.length === 1);
+    await page.waitForFunction(()=>window.nativePlans?.length === 1).catch(async error => {
+      throw Error(error.message + ' ' + JSON.stringify(await page.evaluate(()=>messages)) + ' ' +
+        await panel.read(root=>root.querySelector('details:has(.fields)')?.innerText));
+    });
     assert.equal(await page.evaluate(()=>nativePlans[0].estimated),true);
     const actions = await page.evaluate(()=>messages.slice(messages.indexOf('live-entry-save')));
     assert.ok(actions.indexOf('live-guard-invalidate') > 0);
@@ -139,6 +154,6 @@ const ticket = `<main style="margin:80px 0 0 50vw">
     assert.match(await plan.innerText(),/20 USDC/);
     assert.match(await plan.innerText(),/出口が未確定|Exit for new exposure is unconfirmed/);
     assert.deepEqual(errors,[]);
-    console.log('PASS linked order, cost basis, comparison, reduce-only and saved estimate in Chromium');
+    console.log('PASS re-registered account, linked order, cost basis, comparison, reduce-only and saved estimate in Chromium');
   } finally { await browser.close(); }
 })().catch(error=>{console.error(error);process.exitCode=1;});
