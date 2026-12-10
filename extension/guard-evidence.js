@@ -6,14 +6,13 @@ import {
   publicKey,
   request,
   loadPacificaHistory,
-  loadPhoenixPositions,
   loadJupiterPositionReview,
   phoenixState,
 } from './account.js';
 import { decimal, textAmount } from './decimal.js';
-import { gmtradeOwnerPage, gmtradePositions } from './gmtrade.js';
-import { gmtradeScopeNote } from './gmtrade-settlement.js';
-import { phoenixImport } from './phoenix-import.js';
+import { nativeGuardHistory } from './native-guard-history.js';
+import { guardPages, postingDayEvidence, uncertainCash } from './guard-postings.js';
+import { cashPostings } from './cash-postings.js';
 import { jupiterDailyEvidence } from './jupiter-history.js';
 import { bulkMasterState, loadBulkHistory } from './bulk-history.js';
 import { sameMasterState } from './bulk-daily.js';
@@ -111,10 +110,12 @@ async function netPosition(venue, account, fetcher, pdaIndex, subaccount, symbol
   return null;
 }
 
-async function historyEvidence(venue, account, pdaIndex, subaccount, fetcher, clock, dailyStart) {
+async function historyEvidence(venue, account, pdaIndex, subaccount, fetcher, clock, dailyStart, dailyBasis) {
+  const posted = dailyBasis === 'posted-cashflows';
+  const asOf = clock(), scan = posted ? guardPages : undefined;
   const unknown = { closes: [], cashflows: [], dailyComplete: false, closesComplete: false };
   if (venue === 'bulk') {
-    const r = await loadBulkHistory(account, { fetcher, clock, dailyStart });
+    const r = await loadBulkHistory(account, { fetcher, clock, dailyStart, scan });
     return {
       ...unknown,
       ...r.dailyEvidence,
@@ -131,103 +132,28 @@ async function historyEvidence(venue, account, pdaIndex, subaccount, fetcher, cl
     };
   }
   if (venue === 'pacifica') {
-    const { history, cashflows } = await loadPacificaHistory(account, { fetcher, withRiskEvidence: true });
-    const { closed } = reconstructPositions(history);
+    const { history, cashflows } = await loadPacificaHistory(account, { fetcher, withRiskEvidence: true, scan });
+    for (const e of history.events) e.importSource = 'exchange';
+    const { closed, open } = reconstructPositions(history);
+    const evidence = posted ? postingDayEvidence(cashPostings([...closed, ...open]), dailyStart, asOf) :
+      { cashflows, dailyComplete: true };
     return {
-      ...unknown,
-      closes: closed.map((p) => ({ time: p.closedAt, pnl: p.netExact })),
-      cashflows,
-      dailyComplete: true,
+      ...evidence,
+      closes: closed.map(p => ({ time: p.closedAt, pnl: p.netExact })),
       closesComplete: true,
-      coverage: tr('Pacificaの先物約定と資金調達を全ページ取得し、残数量を現在建玉と照合。', 'All Pacifica perp fills and funding pages loaded. Remaining size matches the current position.'),
+      coverage: tr('Pacificaの全先物市場の約定と資金調達を全ページ取得し、残数量を現在建玉と照合。',
+        'All Pacifica perp markets, fills and funding pages reconciled against current positions.'),
     };
   }
-  if (venue === 'phoenix') {
-    const now = clock();
-    const rows = await loadPhoenixPositions(account, pdaIndex, { fetcher });
-    // No cooldown can exceed 24 hours. Check each recent loss against the
-    // underlying fills, bounded to avoid unbounded API fan-out on busy accounts.
-    // loadPhoenixPositions is newest first, including sub-ms and trade keys.
-    const selected = rows.filter(row => row.subaccount === subaccount &&
-      row.closed >= Math.min(now - 86400000, dailyStart ?? Infinity));
-    const observed = row => row.closed + Number(!!row.closedAfterMs) <= now;
-    const losses = selected.filter(row => row.closed >= now - 86400000 && row.complete && observed(row) && decimal(row.net) < 0n);
-    // Verify profitable closes too. A missing winner can cause a false stop.
-    // Keep the independent cooldown available when a day exceeds the budget.
-    const today = dailyStart == null ? [] : selected.filter(row => row.closed >= dailyStart);
-    const targets = new Set(losses.slice(0, 20));
-    if (today.length <= 20) for (const row of today) if (row.complete && observed(row)) targets.add(row);
-    const { positions } = await phoenixImport(account, pdaIndex, [...targets], { fetcher, liveCooldown:true });
-    const byId = new Map(positions.map(p => [p.nativeId, p]));
-    const verified = row => row.complete && observed(row) && byId.has(row.id) &&
-      decimal(row.gross) - decimal(row.totalFees) + decimal(row.funding) === decimal(row.net);
-    const dailyComplete = dailyStart != null && today.length <= 20 && today.every(verified);
-    return {
-      ...unknown,
-      dailyComplete,
-      cashflows: dailyComplete ? today.toReversed().map((row, i, ordered) => {
-        const position = byId.get(row.id), prior = ordered[i - 1];
-        // Do not turn identical native coordinates into an arbitrary sequence.
-        const tied = prior && prior.closed === row.closed && prior.closedSubMs === row.closedSubMs &&
-          byId.get(prior.id).events.at(-1).id === position.events.at(-1).id;
-        return { time:row.closed, amount:position.netExact, sequence:tied ? null : i };
-      }) : [],
-      closes: positions.map(row => ({ time: row.closedAt + Number(!!row.closedAfterMs), pnl: row.netExact })),
-      closesComplete: losses.length <= 20 && losses.every(verified) && selected.every(row => row.complete && observed(row) &&
-        decimal(row.gross) - decimal(row.totalFees) + decimal(row.funding) === decimal(row.net)),
-      coverage: tr('Phoenixの指定サブ口座で過去24時間の損失決済を直近20件まで約定と照合（1 USDC＝1 USDと仮定）。',
-        'Checked up to 20 recent losing closes against fills in the selected Phoenix subaccount over 24 hours, assuming 1 USDC = 1 USD.') +
-        (dailyStart == null ? '' : tr(' 日次判定は当日決済の全件を照合できる場合のみ（最大20件）。',
-          ' The daily rule requires all closes today to match, up to 20.')),
-    };
-  }
-  if (venue === 'gmtrade') {
-    const now = clock();
-    const { events, next } = await gmtradeOwnerPage(account, { fetcher });
-    const positions = gmtradePositions(events);
-    const closed = positions.filter(p => p.closed);
-    // Use only a contiguous, verified lifecycle from the indexer, never a
-    // user-supplied file or partial closing leg. The rule threshold is limited
-    // to 18 places. Truncation toward zero preserves the loss >= comparison.
-    const verified = p => p.complete && p.user === account && p.lastAt <= now && p.tradeNetExact != null &&
-      p.events.every(e => e.recordId);
-    const closes = closed.filter(verified).map(p => ({
-        time:p.lastAt, pnl:textAmount(decimal(p.tradeNetExact) / 10n ** 12n, 18),
-      }));
-    const today = dailyStart == null ? [] : closed.filter(p => p.lastAt >= dailyStart);
-    // A page boundary is safe only when it precedes the day and every close
-    // in the window can be reconstructed from its opening event.
-    const coherent = e => e.time <= now && (e.afterAtoms === '0') === (e.afterUsd === '0');
-    const lastByPosition = new Map();
-    const dailyComplete = dailyStart != null && (!next || events[0]?.time < dailyStart) &&
-      events.every((e, i) => {
-        if (!coherent(e) || (i && events[i - 1].time > e.time)) return false;
-        const prior = lastByPosition.get(e.position);
-        lastByPosition.set(e.position, e);
-        // Reusing a position address starts a new lifecycle. If its prior
-        // balance never went flat, a missing close could belong to today.
-        return e.time < dailyStart || !prior ||
-          (prior.afterAtoms === e.beforeAtoms && prior.afterUsd === e.beforeUsd);
-      }) &&
-      today.every(verified) && positions.every(p => p.lastAt < dailyStart || p.complete);
-    return {
-      ...unknown, closes,
-      dailyComplete,
-      // gmtradePositions uses descending indexer IDs for same-second closes.
-      cashflows: dailyComplete ? today.toReversed().map((p, sequence) =>
-        ({ time:p.lastAt, amount:p.tradeNetExact, sequence })) : [],
-      closesComplete: !next && closes.length === closed.length && positions.every(p => p.complete) &&
-        events.every(coherent),
-      coverage: tr('GMTradeインデクサーの直近100イベントで照合したSOL・BTC・ETHの決済 ', 'Verified SOL, BTC and ETH closes in the latest 100 GMTrade indexer events: ') +
-        closes.length + tr('件。', '. ') + gmtradeScopeNote(),
-    };
-  }
+  if (venue === 'phoenix' || venue === 'gmtrade')
+    return nativeGuardHistory(venue, account, pdaIndex, subaccount, fetcher, clock, dailyStart, dailyBasis);
   if (venue === 'jupiter') {
-    const r = await loadJupiterPositionReview(account, { fetcher });
+    const r = await loadJupiterPositionReview(account, { fetcher, now: asOf, scan });
     const rows = r.positions.filter((p) => p.verified && !r.warning);
+    const evidence = jupiterDailyEvidence(r, dailyStart, posted);
     return {
       ...unknown,
-      ...jupiterDailyEvidence(r),
+      ...evidence,
       closes: rows.map((p) => ({ time: p.closedAt, pnl: p.net })),
       closesComplete:
         r.scopeComplete === true &&
@@ -335,8 +261,9 @@ export function createGuardService({
     const { dailyLimit, lossThreshold, cooldownMs, timeZone, symbol = 'SOL' } = msg;
     if (!isOrderAsset(symbol))
       throw Error(tr('休止対象の銘柄を確認してください。', 'Check the market for safeguards.'));
-    const closedDaily = ['gmtrade', 'phoenix'].includes(venue) && !!dailyLimit;
-    if (closedDaily ? msg.dailyBasis !== 'closed-positions' : msg.dailyBasis != null)
+    const posted = msg.dailyBasis === 'posted-cashflows' && !!dailyLimit;
+    const closedDaily = !posted && ['gmtrade', 'phoenix'].includes(venue) && !!dailyLimit;
+    if (!posted && (closedDaily ? msg.dailyBasis !== 'closed-positions' : msg.dailyBasis != null))
       throw Error(tr('日次上限の集計対象を確認してください。', 'Check the basis for the daily limit.'));
     for (const n of [dailyLimit, lossThreshold]) {
       if (n != null && n !== '' && (!amount(n) || Number(n) <= 0))
@@ -355,13 +282,13 @@ export function createGuardService({
     new Intl.DateTimeFormat('en', { timeZone });
     const scope = scopeKey(venue, msg);
     const now = clock();
-    const [start, end] = venue === 'bulk' || closedDaily ? dayBounds(now, timeZone) : [null, Infinity];
-    const key = JSON.stringify([scope, msg.ruleRevision ?? null, currentLanguage(), start, end]);
+    const [start, end] = venue === 'bulk' || closedDaily || posted ? dayBounds(now, timeZone) : [null, Infinity];
+    const key = JSON.stringify([scope, msg.ruleRevision ?? null, msg.dailyBasis ?? null, currentLanguage(), start, end]);
     for (const [k, v] of cache) if (v.until <= now) cache.delete(k);
     let item = cache.get(key);
     if (!item || item.asOf > now) {
       item = { scope, venue, account, asOf: now, until: Math.min(now + 30000, end),
-        reading: readHistory(venue, account, pdaIndex, subaccount, read, clock, start) };
+        reading: readHistory(venue, account, pdaIndex, subaccount, read, clock, start, msg.dailyBasis) };
       if (cache.size >= 32) cache.delete(cache.keys().next().value);
       cache.set(key, item);
     }
@@ -385,16 +312,19 @@ export function createGuardService({
     const fresh = cache.get(key) === item && decisionAt >= observedAt && observedAt >= now && decisionAt < item.until;
     const validUntil = fresh ? Math.min(dailyOnly ? Infinity : observedAt + guardObservationMs, item.until) : 0;
     const verified = fresh && history.dailyComplete && Array.isArray(history.cashflows);
-    const daily = venue === 'bulk' ? {
-      status: verified ? 'verified' : 'unknown', timeZone, start, end, asOf: item.asOf,
-      validUntil: fresh ? item.until : 0,
-      net: verified ? textAmount(history.cashflows.reduce((sum, row) => sum + decimal(row.amount), 0n)) : null,
-      reason: verified ? null : history.dailyReason || tr('当日損益を再確認しています。', 'Rechecking daily P&L.'),
+    const currentFlows = (history.cashflows ?? []).filter(r => r.time >= start && r.time <= item.asOf &&
+      (r.time !== item.asOf || !r.subMs));
+    const knownTotal = verified && currentFlows.every(r => ['number','string'].includes(typeof r.amount) && /^-?\d{1,38}(?:\.\d{1,30})?$/.test(r.amount));
+    const daily = venue === 'bulk' || posted ? {
+      status: knownTotal ? 'verified' : 'unknown', timeZone, start, end, asOf: item.asOf,
+      ...(posted && { basis: msg.dailyBasis }), validUntil: fresh ? item.until : 0,
+      net: knownTotal ? textAmount(currentFlows.reduce((sum, row) => sum + decimal(row.amount), 0n)) : null,
+      reason: knownTotal ? null : history.dailyReason || uncertainCash(),
     } : null;
     const rules = evaluateRules({
       ...history,
       ...((daily || closedDaily) && { dailyComplete: verified }),
-      ...(closedDaily && { dailyBasis: 'closed-positions' }),
+      dailyBasis: msg.dailyBasis,
       now: decisionAt,
       dailyLimit,
       lossThreshold,
@@ -419,7 +349,9 @@ export function createGuardService({
       ...(positionsChanged && { positionsChanged: true }),
       ...(daily && { daily }),
       rules,
-      coverage: closedDaily && verified ? history.coverage + tr(' 本日決済の合計 ', ' Today’s closed positions: ') +
+      coverage: posted ? [history.coverage, history.dailyReason ?? (!verified ? uncertainCash() :
+        rules[0]?.status === 'unknown' ? tr('同時刻の受払順またはUSD額を確認できません。', 'The order or USD amount of simultaneous receipts is unverified.') : '')]
+        .filter(Boolean).join(' ') : closedDaily && knownTotal ? history.coverage + tr(' 本日決済の合計 ', ' Today’s closed positions: ') +
         textAmount(history.cashflows.reduce((sum, row) => sum + decimal(row.amount), 0n)) +
         tr(' USD（' + history.cashflows.length + '件）。', ' USD (' + history.cashflows.length + ').') : history.coverage,
     };
