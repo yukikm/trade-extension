@@ -1141,7 +1141,8 @@ async function jupiterSnapshots(account, fetcher) {
     ids.add(r.positionPubkey);
     const openedAt = jupiterTime(r.createdTime), updatedAt = jupiterTime(r.updatedTime);
     if (updatedAt < openedAt) fail(tr('Jupiterの建玉の時系列が一致しません。', 'Jupiter position timestamps are inconsistent.'));
-    return { id: r.positionPubkey, mint: r.assetMint, side: r.side, sizeMicros: r.sizeUsd, openedAt, updatedAt };
+    return { id: r.positionPubkey, mint: r.assetMint, side: r.side,
+      ...(typeof r.collateralMint === 'string' && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(r.collateralMint) && { collateralMint: r.collateralMint }), sizeMicros: r.sizeUsd, openedAt, updatedAt };
   }).sort((a, b) => a.id.localeCompare(b.id));
 }
 

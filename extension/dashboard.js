@@ -1,5 +1,6 @@
 import { accountWrite, listenForAccountErasure, readAccountFence } from './account-erasure.js';
 import { mountAccountErasure } from './account-erasure-ui.js';
+import { mountPoolQuotes } from './pool-quote-ui.js';
 import { mountExecution, savedExecution } from './execution-ui.js';
 import { initExplanationSettings, mountExplanation } from './explanation-ui.js';
 import { changePercent as pct, historyExplanation, marketExplanation, matchesOrderView, sizeExplanation, takeOrderView } from './pretrade-explanations.js';
@@ -12,7 +13,7 @@ import { demoMarket, loadMarket, loadChartMinute } from './market.js';
 import { dailyProjection } from './daily-pnl.js';
 import { candleContext, replay, scenario } from './analysis.js';
 import { chartBar, matchChartBar, matchChartSelection, simulationBar } from './live-chart.js';
-import { historyRevisionKey, localHistoryChanges, refreshStoredHistory } from './review-history.js';
+import { historyRevisionKey, localHistoryChanges, refreshStoredHistory, storedHistory } from './review-history.js';
 import { syncClickHistory } from './click-history.js';
 import { takeClickReview } from './click-review.js';
 import { reviewSpotCache } from './review-spot.js';
@@ -658,6 +659,7 @@ function metric(table, label, a, b) {
   for (const v of [a, b]) tr.append(el('td', number(v), v > 0 ? 'profit' : v < 0 ? 'loss' : undefined));
   table.append(tr);
 }
+const renderPoolQuotes = mountPoolQuotes($('pool-quote-model'), calculate, storedHistory);
 const renderExecution = mountExecution($('execution-model'), calculate);
 let positionChange;
 function calculate() {
@@ -667,6 +669,7 @@ function calculate() {
       orderSide: $('draft').elements.side.value, fee: $('feeBps').value, slip: $('slippageBps').value,
     });
     compute();
+    renderPoolQuotes(data, calc, selectedCutoff(), bookDraft());
     const adjusted = renderExecution(data, calc, selectedCutoff(), bookDraft());
     if (adjusted?.status === 'conditional')
       text('estimate', tr('下表は固定の滑りを使った参考値です。板と清算条件を使った結果は下の再試算欄に表示しています。',
@@ -1126,6 +1129,7 @@ window.addEventListener('hashchange', () => {
 function refreshHistoryViews(history) {
   if ($('mode').value !== 'live') return;
   if (page === 'analysis') {
+    renderPoolQuotes(data, calc, selectedCutoff(), bookDraft());
     if (preview?.keepAfterErasure(history)) return;
     text('save-msg', '');
     clearPreview();

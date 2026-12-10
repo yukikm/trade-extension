@@ -122,6 +122,7 @@ export function groupJupiterPositions(rows, snapshots) {
             break;
           }
           position = { id, symbol: row.symbol, mint: row.mint, side: row.side, openedAt: row.time,
+            ...(anchor?.collateralMint && { collateralMint: anchor.collateralMint }),
             verifiedOpening: Boolean(anchor && row.time === anchor.openedAt), events: [] };
           held = gross = fees = borrow = 0n;
           knownPnl = true;

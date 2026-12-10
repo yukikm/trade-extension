@@ -26,3 +26,30 @@ BULK・Pacifica・PhoenixのSOL・BTC・ETHについて、1取引所・1銘柄�
 - 8 MiB、10,000区間、売買合計250,000段までです。指定外の項目を含むファイルや不正な行はファイル全体を拒否します。口座情報、注文ID、APIキーは含めないでください。
 
 試算には入口の板と保有中の各5分間のマーク価格が必要です。逆行幅に達する前に通常決済する場合は、出口の板も必要です。欠けた区間は前後の板で補いません。リプレイの板は合成した始値と時刻から作り、マーク価格には合成足の安値・高値を使います。実市場の板や約定を示すものではありません。
+
+## Jupiter・GMTradeのプール見積り資料
+
+分析画面で取引所、銘柄、売買方向と大小2つのUSD元本を選び、「2サイズのプール見積りを照合」を開きます。2 MiBまでのUTF-8 JSONを端末内で読みます。対象は、残高ゼロから新規建玉を作るときに同じプール状態で得たサイズ別の見積りです。過去の入口は観測時刻が一致したものだけを数え、足の参照時刻以前の観測も個別に選べます。実約定の照合は本人が取り込んだ履歴を使います。計画の期待純損益には加算しません。
+
+次の数値は形式を示す架空の例です。取得元・時刻・状態は持込資料の申告で、APIを再照会した結果ではありません。
+
+```json
+{
+  "version": 1, "venue": "jupiter", "symbol": "SOL", "pool": "JLP",
+  "marketMint": "So11111111111111111111111111111111111111112",
+  "collateral": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  "side": "long", "operation": "open", "source": "Synthetic fixture",
+  "snapshots": [{
+    "at": 1796083200000, "slot": 100, "oracleUsdPerUnit": "100", "availableLiquidityUsd": "500",
+    "quotes": [
+      {"slot":100,"side":"long","sizeUsdDelta":"100000000","positionSizeUsd":"100000000","averagePriceUsd":"100100000","openFeeUsd":"60000","priceImpactFeeUsd":"10000"},
+      {"slot":100,"side":"long","sizeUsdDelta":"200000000","positionSizeUsd":"200000000","averagePriceUsd":"100200000","openFeeUsd":"120000","priceImpactFeeUsd":"40000"}
+    ]
+  }]
+}
+```
+
+- `at` は観測時点のUTCミリ秒、`slot` は固定したプール状態のスロットです。各見積りにも同一スロットを記録します。スロットが不明な応答を組み合わせることはできません。`availableLiquidityUsd` はその方向の利用可能流動性です。記録のない時点・サイズと流動性不足は別々に数えます。
+- Jupiter は通常のプール `JLP`、市場mintと担保mintを指定します。サイズ、平均新規価格、費用はネイティブのmicro-USD整数文字列です。`positionSizeUsd` と `sizeUsdDelta` が異なる増玉見積りの平均建値は採用しません。`priceImpactFeeUsd` は提供元の開示額として表示し、`openFeeUsd` との包含関係が不明な合計費用・純損益を生成しません。[Jupiter CLIの見積り型](https://github.com/jup-ag/cli/blob/d8d7386691535469f7d17705ebfc5f432b96feba/src/clients/PerpsClient.ts#L130-L144)
+- GMTrade は `pool` に市場トークンアドレス、`collateral` にプールを構成する担保トークンの名称を指定します。観測には `oracleUsdPerUnit` の代わりに `indexMinPerAtom`、`indexMaxPerAtom`、各見積りには `slot, side, beforeSizeUsd, beforeSizeInTokens, sizeDeltaUsd, sizeDeltaInTokens, executionPrice, priceImpactValue, feeCollateralAtoms, collateralPricePerAtom` を記録します。金額はUSDの小数20桁固定点、価格は最小トークン単位あたりの同じ固定点です。トークン数量と担保建て手数料は整数の最小単位です。新規のため `beforeSizeUsd` と `beforeSizeInTokens` はともに `"0"` です。プールモデルが算出した符号付き `priceImpactValue` から、方向別の丸めで数量と執行単価を再計算し、保存された値と照合します。USD手数料は担保価格と数量から求めます。[GMTradeの固定版増玉モデル](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/crates/model/src/action/increase_position.rs#L277-L355)
+- 許諾済みの実約定と比べる場合は、該当見積りに `receipt` オブジェクトを追加し、`account` に口座、`position` に建玉アドレス、`event` に保存済みの入口明細IDを指定します。ローカル履歴の口座・建玉・市場・方向・担保・USDサイズを照合できた場合に価格と費用を表示します。複数候補、旧データの担保欠落、GMTradeのファイル取込は未照合になります。識別子のあるファイルは公開資料から除いてください。
