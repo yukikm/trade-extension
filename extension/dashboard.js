@@ -1,6 +1,7 @@
 import { initCandleNewsSettings } from './candle-news-settings.js';
 import { accountWrite, listenForAccountErasure, readAccountFence } from './account-erasure.js';
 import { mountAccountErasure } from './account-erasure-ui.js';
+import { mountVenueMargin } from './venue-margin-ui.js';
 import { mountExecution, savedExecution } from './execution-ui.js';
 import { initExplanationSettings, mountExplanation } from './explanation-ui.js';
 import { changePercent as pct, historyExplanation, marketExplanation, matchesOrderView, sizeExplanation, takeOrderView } from './pretrade-explanations.js';
@@ -661,6 +662,7 @@ function metric(table, label, a, b) {
   table.append(tr);
 }
 const renderExecution = mountExecution($('execution-model'), calculate);
+const renderMargin = mountVenueMargin($('venue-margin-model'), calculate);
 let positionChange;
 function calculate() {
   try {
@@ -669,6 +671,7 @@ function calculate() {
       orderSide: $('draft').elements.side.value, fee: $('feeBps').value, slip: $('slippageBps').value,
     });
     compute();
+    renderMargin(data, calc, selectedCutoff(), bookDraft());
     const adjusted = renderExecution(data, calc, selectedCutoff(), bookDraft());
     if (adjusted?.status === 'conditional')
       text('estimate', tr('下表は固定の滑りを使った参考値です。板と清算条件を使った結果は下の再試算欄に表示しています。',
