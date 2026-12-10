@@ -3,7 +3,7 @@ import { jupiterMints } from './markets.js';
 import { tr } from './i18n.js';
 import { journalBaseline } from './review-history.js';
 import { describeScan, distinctPageRows, openHistoryScan, pageBounds, scanProgress } from './history-pages.js';
-import { createSyncPoint, prepareSync, syncPoint, syncFailed, verifyRetained, watchCoverage } from './history-sync.js';
+import { checkFullHistory, createSyncPoint, prepareSync, syncPoint, syncFailed, verifyRetained, watchCoverage } from './history-sync.js';
 // Read-only public schemas from pacifica-fi/pacifica-mcp (account.ts, orders.ts)
 // and Bulk-trade/bulk-client (bulk_api/messages/history.py).
 import { decimal as fixedDecimal, numeric, textAmount } from './decimal.js';
@@ -222,7 +222,8 @@ function normalizePacifica(account, fills, funding, balance, prefix = [], staged
       side: buy ? 'buy' : 'sell',
       quantity,
       price: decimal(row.price, tr('約定価格', 'Fill price'), true),
-      fee: decimal(row.fee, tr('手数料', 'Fee')),
+      fee: decimal(row.fee, tr('手数料', 'Fee')), receiptField: 'trades/history.fee', receiptRaw: String(row.fee),
+      ...(row.pnl != null && { reportedGross: decimal(row.pnl, tr('取引損益', 'Trade P&L')) }),
       ...(row.order_id != null ? {orderId:bigint(row.order_id,tr('注文ID', 'Order ID')).toString()} : {}),
     };
     records.push({ event, qty: units(quantity) * (buy ? 1n : -1n), opening: row.side.startsWith('open_') });
@@ -232,7 +233,7 @@ function normalizePacifica(account, fills, funding, balance, prefix = [], staged
     const payout = decimal(row.payout, tr('資金調達額', 'Funding amount'));
     const amount = payout.startsWith('-') ? payout.slice(1) : '-' + payout;
     records.push({
-      event: { ...base(row, 'funding'), amount },
+      event: { ...base(row, 'funding'), amount, receiptField: 'funding/history.payout', receiptRaw: String(row.payout) },
       qty: units(decimal(row.amount, tr('資金調達時の建玉', 'Position at funding'), true)) * (row.side === 'bid' ? 1n : -1n),
     });
   }
@@ -560,7 +561,7 @@ function nativeImportControls(output, venue, data, account, index, active, onNat
       tr('表示の絞り込みにかかわらず、同じ建玉は更新し、ほかの保存済み履歴は残します。',
         'View filters do not apply. Matching positions are updated and other saved history is kept.');
     save.disabled = !n;
-    update.hidden = !phoenix || !n || atStart?.revision !== getHistory?.()?.revision ||
+    update.hidden = !phoenix || !n || journalBaseline(atStart,venue,account) !== journalBaseline(getHistory?.(),venue,account) ||
       !selected().some(row => row.complete && previous.has(row.id));
     if (!update.hidden) help.textContent += tr(
       ' 差分取込では、選択範囲の新規・変更分と各サブ口座で保存済みの直近1件の約定を再取得します。他の決済集計が同じ建玉は保存済みの約定を使います。',
@@ -586,7 +587,7 @@ function nativeImportControls(output, venue, data, account, index, active, onNat
     try {
       const batch = selected();
       const checkRevision = () => {
-        if (incremental && (!atStart || getHistory?.()?.revision !== atStart.revision)) syncFailed();
+        if (incremental && (!atStart || journalBaseline(getHistory?.(),venue,account) !== journalBaseline(atStart,venue,account))) syncFailed();
       };
       checkRevision();
       if (savedScan) {
@@ -747,6 +748,13 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
     status.textContent = hadBulkPreview
       ? tr('アドレスが変わりました。履歴を取得し直してください。', 'The address changed. Reload the history.') : '';
   };
+  globalThis.addEventListener?.('perp-account-erasing', ({detail}) => {
+    if (detail.venue !== venue || detail.account !== input.value.trim()) return;
+    input.value = '';
+    clearResult();
+    showProgress();
+    showSyncInfo();
+  }, { signal });
   input.addEventListener('input', clearResult);
   if (venue === 'phoenix') index.addEventListener('input', clearResult);
   form.addEventListener('submit', async (e) => {
@@ -761,6 +769,7 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
     index.disabled = true;
     output.replaceChildren();
     status.textContent = tr('履歴を照会中…', 'Loading history…');
+    let scan;
     try {
       const owner = publicKey(input.value), atStart = getHistory?.();
       const selectedScope = scanScope();
@@ -773,7 +782,7 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
           }
         },
       };
-      const scan = await openHistoryScan(selectedScope, { ...options, resume: e.submitter === resume,
+      scan = await openHistoryScan(selectedScope, { ...options, resume: e.submitter === resume,
         kind: e.submitter === delta ? 'update' : 'full', baseline: journalBaseline(atStart, venue, owner) });
       const openNext = (after, baseline) => openHistoryScan(selectedScope, { ...options, after, baseline });
       const refresh = scan.kind !== 'update' ? null : venue === 'jupiter'
@@ -792,7 +801,9 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
         output.prepend(sync);
         const importBulk = async (update) => {
           if (sync.disabled || active.aborted || !sync.isConnected) return;
-          const revision = update ? update.revision : getHistory?.()?.revision;
+          const sourceFile = update ?? getHistory?.();
+          const revision = sourceFile?.revision;
+          const baseline = journalBaseline(update ? atStart : sourceFile,venue,owner);
           if (owner !== input.value.trim()) {
             status.textContent = tr('アドレスが変わりました。履歴を取得し直してください。', 'The address changed. Reload the history.');
             return;
@@ -812,7 +823,7 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
             const fetcher = (url, init) => fetch(url, { ...init, signal: AbortSignal.any([init.signal, signal]) });
             let orderFailure;
             const [r, orders] = await Promise.all([
-              loadBulkHistory(owner, { includeOpen: true, fetcher, refresh: update, scan }),
+              loadBulkHistory(owner, { includeOpen: true, fetcher, refresh: update, scan, previousCheckpoint: syncPoint(getHistory?.(), venue, owner) }),
               plans?.length ? import('./bulk-orders.js').then(m => m.loadBulkOrders(owner, { signal, scan })).catch(error => {
                 orderFailure = error;
                 return null;
@@ -823,12 +834,12 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
             // If the order walk fails, suspend old matches but retain the sync point.
             if (update && orderFailure) {
               if (getHistory?.()?.bulkOrders?.some(book => book.account === owner))
-                await onHistory(r.confirmedHistory, null, { account: owner, partial: true }, { revision, current, scan });
+                await onHistory(r.confirmedHistory, null, { account: owner, partial: true }, { revision, owner, baseline, current, scan });
               throw orderFailure;
             }
             if (r.partial) {
               if (getHistory?.()?.bulkOrders?.some(book => book.account === owner))
-                await onHistory(r.confirmedHistory, null, { account: owner, partial: true }, { revision, current, scan });
+                await onHistory(r.confirmedHistory, null, { account: owner, partial: true }, { revision, owner, baseline, current, scan });
               throw Error(tr('BULKの応答が一部しか届いていません。約定・資金調達の履歴を維持しました。再取得してください。',
                 'Partial BULK response. Saved fills and funding are unchanged. Reload the history.'));
             }
@@ -839,8 +850,8 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
             if (r.unassignedFundingSymbols.length) {
               const symbols = bulkSymbols(r.unassignedFundingSymbols);
               summary += tr(
-                ` 資金調達を建玉に対応付けられない市場の履歴は保留しました（${symbols}）。`,
-                ` Skipped markets with funding that could not be matched to positions (${symbols}).`
+                ` 建玉への帰属が未確認の資金調達は口座明細に記録し、市場の建玉履歴を保留しました（${symbols}）。`,
+                ` Recorded unattributed funding on the account; position histories remain unresolved for (${symbols}).`
               );
             }
             if (r.offGridSymbols.length) {
@@ -850,12 +861,14 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
                 ` Skipped accounts and markets with fill sizes outside the quantity increment (${symbols}).`
               );
             }
+            if (!update && r.checkedRange)
+              checkFullHistory(getHistory?.()?.events ?? [], r.confirmedHistory.events, { venue, account: owner }, r.checkedRange);
             const hasEvents = r.confirmedHistory.events.length > 0;
             if (!hasEvents && !plans?.length)
               throw new Error(tr('取り込める照合済みの建玉がありません。', 'No verified positions are available to import.') + summary);
             await scan.assertCurrent();
             await onHistory(r.confirmedHistory, keepBulkHistory, { account: owner, orders, plans,
-              orderFills: r.orderFills }, { revision, current, scan, point: r.checkpoint });
+              orderFills: r.orderFills }, { revision, owner, baseline, current, scan, point: r.checkpoint });
             if (!orderFailure) await scan.finish();
             await showProgress();
             showSyncInfo();
@@ -880,6 +893,7 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
           } catch (error) {
             if (!sync.isConnected) return;
             let message = error.message;
+            if (error.reconciliation && current()) await scan.recordMismatch(error.reconciliation);
             if (error.partialBulk && current()) {
               if (update) {
                 message = tr('差分の連続性を確認できません。履歴を取得し直してください。',
@@ -888,7 +902,7 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
                 try {
                   await scan.assertCurrent();
                   await onHistory({ version: 1, startsFlat: true, events: [] }, null,
-                    { account: owner, partial: true }, { revision, current, scan });
+                    { account: owner, partial: true }, { revision, owner, baseline, current, scan });
                 } catch (failure) { message = failure.message; }
               }
             }
@@ -905,7 +919,7 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
         });
         if (!current()) return;
         if (refresh) {
-          const valid = () => current() && atStart.revision === getHistory()?.revision;
+          const valid = () => current() && journalBaseline(atStart,venue,owner) === journalBaseline(getHistory(),venue,owner);
           if (!valid()) syncFailed();
           const batch = review.updates;
           if (batch.positions.length) {
@@ -941,10 +955,11 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
         const fetcher = (url, init) => fetch(url, { ...init, signal: AbortSignal.any([init.signal, active]) });
         const history = await loadPacificaHistory(owner, { refresh, fetcher, scan });
         if (!current()) return;
+        if (!refresh) checkFullHistory(atStart?.events ?? [], history.events, { venue, account: owner });
         if (history.events.length) {
           const point = await createSyncPoint(venue, owner, history.events, { from: refresh?.boundary, checkedAt: scan.started });
           await scan.assertCurrent();
-          await onHistory(history, null, null, { point, revision: atStart?.revision, current, scan });
+          await onHistory(history, null, null, { point, revision: atStart?.revision, owner, baseline:journalBaseline(atStart,venue,owner), current, scan });
           showSyncInfo();
           const added = history.events.length - (refresh?.events.length ?? 0);
           status.textContent = refresh ? tr(`差分を反映しました（追加${added}件）。`, `Updates verified. New records: ${added}.`)
@@ -953,6 +968,7 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
         await scan.finish();
       }
     } catch (error) {
+      if (!active.aborted && error.reconciliation) await scan?.recordMismatch(error.reconciliation);
       if (!active.aborted) status.textContent = error.message;
     } finally {
       delta.disabled = button.disabled = false;
@@ -1248,7 +1264,7 @@ export async function phoenixState(account, index, fetcher) {
       !Number.isSafeInteger(data.slot) || data.slot <= 0 || !Number.isSafeInteger(data.slotIndex) ||
       data.slotIndex < 0 || data.snapshot?.version !== 1 || !Array.isArray(data.snapshot.subaccounts))
     fail(tr('Phoenixの取引口座とスナップショットを照合できません。', 'The Phoenix trading account does not match the snapshot.'));
-  return data.snapshot;
+  return {...data.snapshot,slot:data.slot,slotIndex:data.slotIndex};
 }
 
 export async function loadPhoenixPositions(input, index = 0, { fetcher = globalThis.fetch, signal, scan } = {}) {

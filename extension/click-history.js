@@ -1,7 +1,8 @@
 import { reviewUsd } from './review-money.js';
 import { decimal, displayValue, textAmount } from './decimal.js';
 import { historyKey, historyRevisionKey, loadStoredHistory, useCommittedHistory, reviewPositions } from './review-history.js';
-import { saveJournal } from './journal-db.js';
+import { readJournal, saveJournal } from './journal-db.js';
+import { initializeDerived, readClickProjection } from './derived-history.js';
 import { tr } from './i18n.js';
 import { closedBy, fileLane } from './review.js';
 import { gmtradeDisplayOrder } from './gmtrade-order.js';
@@ -9,14 +10,13 @@ import { gmtradeDisplayOrder } from './gmtrade-order.js';
 // Never join across quote currencies or match symbol prefixes. The BULK and
 // GMTrade routes use BASE-USD while the extension passes the base symbol.
 const venues = new Set(['bulk', 'pacifica', 'phoenix', 'jupiter', 'gmtrade']);
-function marketKey(venue, symbol) {
+export function marketKey(venue, symbol) {
   if (!venues.has(venue) || typeof symbol !== 'string') return null;
   const base = venue === 'bulk' || venue === 'gmtrade' ? symbol.replace(/-USD$/, '') : symbol;
   return /^[A-Z0-9]{1,16}$/.test(base) ? venue + '/' + base : null;
 }
 
-// The worker cannot read the journal's localStorage. Store only the fields
-// required for local verification, never the wallet, subaccount or raw ledger.
+// Keep only the fields needed to verify the clicked row in the worker projection.
 // Keep open legs as ambiguity checks (e.g. the second leg of a reversal).
 export function indexClickHistory(history, closedRows) {
   const index = new Map(), scopes = new Map();
@@ -159,7 +159,7 @@ function matchPosition(rows, { id, idKind, time, side, entry, exit, price, quant
     if (candidate) return;
     candidate = row;
   }
-  if (!candidate || candidate.candleOnly || !closedBy(candidate, now)) return;
+  if (!candidate || candidate.candleOnly || candidate.net == null || !closedBy(candidate, now)) return;
   const p = candidate;
   // Check the same execution, not an ID on one fill and a price on another.
   // A fill ID still identifies a single leg when the venue omits its price.
@@ -213,79 +213,41 @@ export function clickSummary(rows, evidence = {}, now = Date.now()) {
 }
 
 const installed = () => globalThis.location?.protocol === 'chrome-extension:' && globalThis.chrome?.runtime?.id;
-function transaction(mode, run) {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open('perp-atlas-click-history', 1);
-    req.onupgradeneeded = () => req.result.createObjectStore('markets');
-    req.onerror = () => reject(req.error);
-    req.onsuccess = () => {
-      const db = req.result;
-      let tx;
-      try {
-        tx = db.transaction('markets', mode);
-        const result = run(tx.objectStore('markets'));
-        tx.oncomplete = () => resolve(result?.result);
-        tx.onabort = () => reject(tx.error);
-      } catch (error) {
-        tx?.abort();
-        reject(error);
-      } finally {
-        db.close();
-      }
-    };
-  });
-}
-
-function replaceIndex(index = []) {
-  return transaction('readwrite', store => {
-    store.clear();
-    for (const [market, rows] of index) store.put(rows, market);
-  });
-}
-
 // All journal rows and discarded plan receipts commit together. The marker
 // invalidates explanations immediately, including in other open dashboards.
-export async function writeReviewHistory(history, stillCurrent, discardReceipts, previous, { scan, deletePages } = {}) {
+export async function writeReviewHistory(history, stillCurrent, discardReceipts, previous, { scan, deletePages, erase } = {}) {
   if (history.mode === 'demo') throw Error(tr('デモ履歴はライブ口座に保存できません。', 'Demo history cannot be saved to a live account.'));
   if (stillCurrent && !stillCurrent()) throw Error(tr('取込対象が変わりました。再取得してください。', 'Import selection changed. Reload the history.'));
   const old = previous ?? await loadStoredHistory();
   history = { ...history, revision: history.revision && history.revision !== old.revision ? history.revision : crypto.randomUUID() };
-  if (installed()) await replaceIndex();
-  const pending = 'pending/' + crypto.randomUUID();
+  const pending = (erase ? 'pending/erasure/' : 'pending/') + crypto.randomUUID();
   // The marker is tiny even for histories larger than the localStorage quota.
   localStorage.setItem(historyRevisionKey, pending);
   try {
-    history.accountRevisions = await saveJournal(history, { expected: old.revision, valid: stillCurrent, discardReceipts, scan, deletePages });
+    history.accountRevisions = await saveJournal(history, { expected: old.revision, valid: stillCurrent, discardReceipts, scan, deletePages, erase, purgeGroup: previous?.purgeGroup });
   } catch (error) {
     if (localStorage.getItem(historyRevisionKey) === pending)
       localStorage.setItem(historyRevisionKey, JSON.stringify((await loadStoredHistory()).revision));
-    if (installed()) {
-      try { await replaceIndex(await keyedClickHistory(await loadStoredHistory())); } catch { /* Remain invalidated. */ }
-    }
     if (error.name === 'QuotaExceededError') throw Error(tr('端末の保存容量が不足しています。空き容量を確認してください。', 'Not enough local storage. Check available space.'));
     throw error;
   }
   useCommittedHistory(history);
   localStorage.setItem(historyRevisionKey, JSON.stringify(history.revision));
-  if (installed() && (history.events.length || history.nativePositions?.length)) {
-    try { await replaceIndex(await keyedClickHistory(history)); }
-    catch { /* A subsequent live dashboard load retries. */ }
-  }
   return history;
 }
 
-// Upgrade pre-index imports and handle storage events from older dashboard
-// versions. Always read under the same lock as imports and deletions.
+// Upgrade existing profiles whose journals predate transactionally published
+// projections. A failed migration leaves the worker unable to read stale rows.
 export async function syncClickHistory() {
-  if (!installed()) return;
   try {
     await navigator.locks.request(historyKey, async () => {
-      let index;
-      try { index = await keyedClickHistory(await loadStoredHistory()); }
-      catch { /* Invalid or incomplete history must clear the previous index. */ }
-      await replaceIndex(index);
+      const file = await readJournal();
+      if (file && file.derivedRevision !== file.revision) await initializeDerived(file);
+      // The independent pre-v3 projection may retain deleted history. The new
+      // reader uses only journalDerived. Remove the obsolete DB after upgrade.
+      if (installed()) indexedDB.deleteDatabase('perp-atlas-click-history');
     });
-  } catch { /* The optional index must not interrupt the dashboard. */ }
+  } catch { /* A later dashboard load retries any interrupted migration. */ }
 }
 
 async function withMarketRows(venue, symbol, read) {
@@ -293,7 +255,7 @@ async function withMarketRows(venue, symbol, read) {
   if (!key || !installed()) return null;
   try {
     return await navigator.locks.request(historyKey, { mode: 'shared' }, async () =>
-      read(await transaction('readonly', store => store.get(key))));
+      read(await readClickProjection(key)));
   } catch {
     return null;
   }

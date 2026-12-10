@@ -1,3 +1,6 @@
+import { UNIT as cashScale } from './decimal.js';
+import { realizedFillAmounts } from './fill-gross.js';
+import { cashTerms, convertedCost } from './cash-terms.js';
 import { tr } from './i18n.js';
 import { priceIndex, scenario } from './analysis.js';
 import { replayScale } from './markets.js';
@@ -6,7 +9,7 @@ export { hasSpotRegime, matchesSpotRegime } from './spot-regime.js';
 // Linear, USD-settled positions. Quantities are base units and costs are signed USD.
 const FIVE_MINUTES = 300_000;
 const venues = new Set(['bulk', 'pacifica', 'jupiter', 'gmtrade', 'phoenix']);
-const amountFields = new Set(['quantity', 'price', 'fee', 'amount', 'gross', 'fees', 'funding']);
+const amountFields = new Set(['quantity', 'price', 'fee', 'amount', 'gross', 'fees', 'funding', 'rate', 'reportedGross', 'receiptRaw']);
 const key = (...parts) => JSON.stringify(parts);
 // Preserve the identity of historic and directly verified positions. A file
 // may contain the same event IDs, but never supplies exchange provenance.
@@ -86,6 +89,22 @@ export function closedBy(position, cutoff) {
     (position.closedAt < cutoff || (position.closedAt === cutoff && !position.closedAfterMs));
 }
 
+function eventIdentity(row) {
+  if (!row || typeof row !== 'object' || !['fill', 'funding', 'borrow', 'tradeFee', 'rebate', 'liquidation'].includes(row.type))
+    throw Error(tr('明細種別を確認してください。', 'Unknown cash or fill record type.'));
+  const identity = {
+    type: row.type, id: label(row.id, 'id'), venue: label(row.venue, 'venue').toLowerCase(),
+    account: label(row.account, 'account'), subaccount: row.subaccount == null ? null : label(row.subaccount, 'subaccount'),
+    symbol: row.allocation === 'account' && row.symbol == null ? '@ACCOUNT' : label(row.symbol, 'symbol').toUpperCase(),
+    ...(row.idScope != null && { idScope: label(row.idScope, 'idScope') }),
+  };
+  if (!venues.has(identity.venue))
+    throw Error(tr('venue は bulk / pacifica / jupiter / gmtrade / phoenix のいずれかです。', 'Use bulk, pacifica, jupiter, gmtrade or phoenix for venue.'));
+  return identity;
+}
+
+export const sourceEventKey = row => key(row.venue, row.account, row.subaccount, row.symbol, row.type, row.id, row.idScope, ...fileLane(row));
+
 export function parseHistory(input, { allowSettlements = false, stored = false } = {}) {
   let file = input;
   if (typeof input === 'string') {
@@ -108,28 +127,22 @@ export function parseHistory(input, { allowSettlements = false, stored = false }
   const seen = new Set();
   const rows = file.events.map((row, index) => {
     try {
-      if (!row || typeof row !== 'object' || !['fill', 'funding', 'borrow'].includes(row.type)) {
-        throw new Error(tr('type は fill、funding、borrow のいずれかです。', 'Use fill, funding or borrow for type.'));
-      }
+      const source = eventIdentity(row);
       const { time, subMs: isoTail } = timestamp(row.time);
       // Keep numeric millisecond timestamps compatible with existing order links.
       const subMs = typeof row.time === 'number' ? row.subMs ?? '' : isoTail;
       if (typeof subMs !== 'string' || (subMs && !/^\d*[1-9]$/.test(subMs)))
         throw new Error(tr('subMs はミリ秒未満の末尾のゼロを除いた数字で指定してください。', 'For subMs, use digits after the millisecond with trailing zeros removed.'));
       const event = {
-        type: row.type,
-        id: label(row.id, 'id'),
-        venue: label(row.venue, 'venue').toLowerCase(),
-        account: label(row.account, 'account'),
-        subaccount: row.subaccount == null ? null : label(row.subaccount, 'subaccount'),
-        symbol: label(row.symbol, 'symbol').toUpperCase(),
+        ...source,
+        ...(row.sourceOrder != null && { sourceOrder: row.sourceOrder }),
         time,
         ...(subMs && { subMs }),
         ...(stored && ['exchange', 'file'].includes(row.importSource) ? { importSource: row.importSource } : {}),
       };
-      if (!venues.has(event.venue))
-        throw new Error(tr('venue は bulk / pacifica / jupiter / gmtrade / phoenix のいずれかです。', 'Use bulk, pacifica, jupiter, gmtrade or phoenix for venue.'));
-      const identity = key(event.venue, event.account, event.subaccount, event.symbol, event.type, event.id, ...fileLane(event));
+      if (event.sourceOrder != null && (!Number.isSafeInteger(event.sourceOrder) || event.sourceOrder < 0))
+        throw Error(tr('sourceOrder は0以上の安全な整数で指定してください。', 'sourceOrder must be a nonnegative safe integer.'));
+      const identity = sourceEventKey(event);
       if (seen.has(identity)) throw new Error(tr('同じIDの履歴が重複しています。', 'Duplicate event ID in the same market.'));
       seen.add(identity);
       if (row.type === 'fill') {
@@ -149,6 +162,19 @@ export function parseHistory(input, { allowSettlements = false, stored = false }
       } else {
         event.amount = canonical(row.amount, 'amount');
       }
+      if (row.allocation != null) {
+        if (row.type === 'fill' || !['account','position'].includes(row.allocation)) throw Error('Invalid payment allocation.');
+        event.allocation = row.allocation;
+      }
+      if (row.coverageHold === true && row.allocation === 'account') event.coverageHold = true;
+      if (row.cash != null) event.cash = cashTerms(row.cash, time, event.type === 'fill' ? event.fee : event.amount);
+      if (row.reportedGross != null && row.type === 'fill') event.reportedGross = canonical(row.reportedGross, 'reportedGross');
+      if (row.receiptField != null) event.receiptField = label(row.receiptField, 'receiptField');
+      if (row.receiptRaw != null) {
+        if (typeof row.receiptRaw !== 'string' || !/^-?\d{1,32}(?:\.\d{1,30})?(?:[eE][+-]?\d{1,2})?$/.test(row.receiptRaw))
+          throw Error('Invalid original receipt.');
+        event.receiptRaw = row.receiptRaw;
+      }
       return { event, subMs };
     } catch (error) {
       throw new Error(`events[${index}]　${error.message}`);
@@ -156,12 +182,37 @@ export function parseHistory(input, { allowSettlements = false, stored = false }
   });
   // Stable ties preserve the export's sequence on import and reload.
   rows.sort((a, b) => a.event.time - b.event.time || compareSubMs(a.subMs, b.subMs));
-  return { version: 1, startsFlat: true, events: rows.map(row => row.event) };
+  const result = { version: 1, startsFlat: true };
+  if (!stored && file.cancelledEvents !== undefined) {
+    if (!Array.isArray(file.cancelledEvents) || file.cancelledEvents.length > 30_000) throw Error(tr('cancelledEvents の形式が不正です。', 'Invalid cancelledEvents list.'));
+    result.cancelledEvents = file.cancelledEvents.map(row => {
+      const target = eventIdentity(row), id = sourceEventKey(target);
+      if (seen.has(id)) throw Error(tr('同じ明細を二重に指定できません。', 'An event cannot appear twice or be both present and cancelled.'));
+      seen.add(id);
+      return target;
+    });
+  }
+  if (!rows.some(({ event }) => event.sourceOrder != null)) return { ...result, events: rows.map(row => row.event) };
+  const ties = new Map();
+  for (const [i, { event }] of rows.entries()) {
+    const group = key(event.venue, event.account, event.subaccount, event.symbol, ...fileLane(event), event.time, event.subMs);
+    if (!ties.has(group)) ties.set(group, []);
+    ties.get(group).push(i);
+  }
+  for (const indices of ties.values()) {
+    if (indices.length < 2 || !indices.some(i => rows[i].event.sourceOrder != null)) continue;
+    const sorted = indices.map(i => rows[i]).sort((a, b) => a.event.sourceOrder - b.event.sourceOrder);
+    const orders = sorted.map(({event}) => event.sourceOrder);
+    if (orders.some(order => order == null) || new Set(orders).size !== orders.length)
+      throw Error(tr('同時刻明細の sourceOrder が不足または重複しています。', 'Missing or duplicate sourceOrder among simultaneous records.'));
+    indices.forEach((index, i) => { rows[index] = sorted[i]; });
+  }
+  return { ...result, events: rows.map(row => row.event) };
 }
 
 function startPosition(e, side) {
   return {
-    id: key(e.venue, e.account, e.subaccount, e.symbol, e.id, side, ...fileLane(e)),
+    id: key(e.venue, e.account, e.subaccount, e.symbol, e.id, side, ...(e.idScope != null ? ['idScope', e.idScope] : []), ...fileLane(e)),
     ...(e.importSource && { importSource: e.importSource }),
     account: e.account,
     subaccount: e.subaccount,
@@ -212,6 +263,10 @@ function result(p) {
   out.exitValue = Number(decimalString(p.exitValue / SCALE));
   if (p.closedAt != null) {
     let gross = ((p.side === 'long' ? 1n : -1n) * (p.exitValue - p.entryValue)) / SCALE;
+    if (p.events.some(event => ['決済', '部分決済'].includes(event.action) && event.reportedGross != null)) {
+      gross = 0n;
+      for (const amount of realizedFillAmounts(p).values()) gross += amount / (cashScale / SCALE);
+    }
     let cost = p.fees + p.funding + p.borrow;
     const settled = p.events.at(-1)?.settlement;
     if (settled) {
@@ -232,38 +287,86 @@ function result(p) {
     out.netExact = decimalString(gross - cost);
     out.net = Number(out.netExact);
   }
+  if (p.cashHold) {
+    for (const e of p.events) {
+      if ((e.type === 'fill' ? e.fee : e.amount) == null) {
+        const bucket = costBucket(e.type);
+        out[bucket] = out[bucket + 'Exact'] = null;
+      }
+    }
+  }
   return out;
 }
+
+const costBucket = type => ['funding', 'borrow'].includes(type) ? type : 'fees';
+const byReceiptTime = (a, b) => a.time - b.time || compareSubMs(a.subMs ?? '', b.subMs ?? '') ||
+  (a.symbol === b.symbol && a.sourceOrder != null && b.sourceOrder != null ? a.sourceOrder - b.sourceOrder : 0);
 
 export function reconstructPositions(history) {
   const active = new Map();
   const closed = [];
+  const accountPayments = new Map();
+  const paymentKey = (e, market, bucket) => key(e.venue, e.account, e.subaccount ?? null, market, bucket, ...fileLane(e));
   for (const e of history.events) {
     const group = key(e.account, e.subaccount ?? null, e.venue, e.symbol, ...fileLane(e));
     let p = active.get(group);
     if (e.type !== 'fill') {
+      if (e.allocation === 'account') {
+        if (decimal(e.amount, 'amount')) {
+          const k = paymentKey(e, e.symbol, costBucket(e.type));
+          if (!accountPayments.has(k)) accountPayments.set(k, []);
+          accountPayments.get(k).push(e);
+        }
+        continue;
+      }
       if (!p)
         throw new Error(
           tr(`${e.id} の費用を建玉に対応付けられません。保有中の発生日時と同時刻の履歴順を確認してください。`, `Cannot match cost ${e.id} to a position. Check the holding period and the order of events with identical timestamps.`)
         );
-      p[e.type] += decimal(e.amount, 'amount');
-      p.events.push({ ...e, action: e.type === 'funding' ? '資金調達' : '借入料' });
+      const usd = convertedCost(e.amount, e.cash);
+      const bucket = costBucket(e.type);
+      if (usd == null) p.cashHold = 'unconverted';
+      else p[bucket] += decimal(usd, 'amount');
+      p.events.push({ ...e, ...(e.cash && { originalCost: e.amount }), amount: usd,
+        action: ({ funding: '資金調達', borrow: '借入料', liquidation: '清算料', tradeFee: '手数料', rebate: '還元' })[e.type] });
       continue;
     }
     const side = e.side === 'buy' ? 'long' : 'short';
     const quantity = decimal(e.quantity, 'quantity', true);
     const price = decimal(e.price, 'price', true);
-    const fee = decimal(e.fee, 'fee');
+    const originalFee = decimal(e.fee, 'fee');
+    const usdFee = convertedCost(e.fee, e.cash);
+    const fee = usdFee == null ? 0n : decimal(usdFee, 'fee');
+    const markFee = (position, original, part, usable = usdFee !== null, accountFee) => {
+      const row = position.events.at(-1);
+      if (e.cash || part) row.originalCost = decimalString(original);
+      if (part) row.part = part;
+      if (accountFee) row.accountFee = accountFee;
+      if (!usable) {
+        position.cashHold = accountFee ? position.cashHold ?? 'allocation-precision' : 'unconverted';
+        row.fee = null;
+      }
+    };
     if (!p || p.side === side) {
       if (!p) {
         p = startPosition(e, side);
         active.set(group, p);
       }
       enter(p, e, quantity, price, fee);
+      markFee(p, originalFee);
       continue;
     }
     const qty = quantity < p.quantity ? quantity : p.quantity;
-    const exitFee = (fee * qty) / quantity;
+    const quantum = 10n ** BigInt(18 - (e.cash?.decimals ?? 18));
+    const originalExit = originalFee * qty / quantity / quantum * quantum;
+    const convertedExit = convertedCost(decimalString(originalExit), e.cash);
+    const originalOpen = originalFee - originalExit;
+    const convertedOpen = quantity > qty ? convertedCost(decimalString(originalOpen), e.cash) : null;
+    // The receipt may be exactly representable in USD even when its individual
+    // position allocations would require rounding beyond the ledger precision.
+    const accountFee = quantity > qty && usdFee != null && (convertedExit == null || convertedOpen == null)
+      ? { original: e.fee, usd: usdFee } : null;
+    const exitFee = convertedExit == null ? 0n : decimal(convertedExit, 'fee');
     p.fees += exitFee;
     p.exitQty += qty;
     p.exitValue += price * qty;
@@ -274,6 +377,7 @@ export function reconstructPositions(history) {
       fee: decimalString(exitFee),
       action: p.quantity ? '部分決済' : '決済',
     });
+    markFee(p, originalExit, quantity > qty ? 'close' : undefined, convertedExit != null, accountFee);
     if (p.quantity === 0n) {
       p.closedAt = e.time;
       if (e.subMs) p.closedAfterMs = true;
@@ -281,12 +385,32 @@ export function reconstructPositions(history) {
       active.delete(group);
       if (quantity > qty) {
         const reversed = startPosition(e, side);
-        enter(reversed, e, quantity - qty, price, fee - exitFee);
+        enter(reversed, e, quantity - qty, price, convertedOpen == null ? 0n : decimal(convertedOpen, 'fee'));
+        markFee(reversed, originalOpen, 'open', convertedOpen != null, accountFee);
         active.set(group, reversed);
       }
     }
   }
-  return { closed: closed.reverse(), open: [...active.values()].map(result) };
+  for (const times of accountPayments.values()) times.sort(byReceiptTime);
+  const open = [...active.values()].map(result);
+  for (const p of [...closed, ...open]) {
+    for (const market of [p.symbol, '@ACCOUNT']) for (const bucket of ['fees', 'funding', 'borrow']) {
+      const times = accountPayments.get(paymentKey(p, market, bucket));
+      if (!times) continue;
+      let lo = 0, hi = times.length;
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (byReceiptTime(times[mid], p.events[0]) < 0) lo = mid + 1;
+        else hi = mid;
+      }
+      if (times[lo] && (p.closedAt == null || byReceiptTime(times[lo], p.events.at(-1)) <= 0)) {
+        p.cashHold = 'unallocated';
+        p[bucket] = p[bucket + 'Exact'] = null;
+      }
+    }
+    if (p.cashHold) p.cost = p.costExact = p.net = p.netExact = null;
+  }
+  return { closed: closed.reverse(), open };
 }
 
 // Return a join function. No still-open or stale bars are used as pre-entry data.
@@ -309,7 +433,8 @@ export function summarizePositions(positions, { exact = false } = {}) {
   let total = 0n,
     cost = 0n,
     worst = null;
-  for (const p of positions) {
+  const confirmed = positions.filter(p => p.netExact != null && p.costExact != null);
+  for (const p of confirmed) {
     const net = units(p.netExact);
     total += net;
     cost += units(p.costExact);
@@ -317,10 +442,10 @@ export function summarizePositions(positions, { exact = false } = {}) {
   }
   const display = exact ? decimalString : (amount) => Number(decimalString(amount));
   return {
-    count: positions.length,
-    total: display(total),
-    cost: display(cost),
-    average: positions.length ? display(total / BigInt(positions.length)) : null,
+    count: confirmed.length,
+    total: positions.length && !confirmed.length ? null : display(total),
+    cost: positions.length && !confirmed.length ? null : display(cost),
+    average: confirmed.length ? display(total / BigInt(confirmed.length)) : null,
     worst: worst == null ? null : display(worst),
   };
 }
@@ -481,7 +606,7 @@ export function previousClosedPositions(positions) {
 export function previousOutcomes(positions) {
   const groups = new Map();
   for (const [id, previous] of previousClosedPositions(positions)) {
-    groups.set(id, !previous ? 'unknown' : previous.net > 0 ? 'win' : previous.net < 0 ? 'loss' : 'flat');
+    groups.set(id, !Number.isFinite(previous?.net) ? 'unknown' : previous.net > 0 ? 'win' : previous.net < 0 ? 'loss' : 'flat');
   }
   return groups;
 }

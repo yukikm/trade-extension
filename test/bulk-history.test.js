@@ -204,12 +204,16 @@ test('funding without an opening fill holds only the affected market in a review
   assert.equal(result.importedOpenCount, 1);
   assert.deepEqual(result.openReview, { snapshotsComplete: true, candidateCount: 2, heldSymbols: ['HYPE-USD'] });
   assert.deepEqual(result.unassignedFundingSymbols, ['HYPE-USD']);
-  assert.ok(result.confirmedHistory.events.every(e => e.symbol === current.symbol));
+  const receipts = result.confirmedHistory.events.filter(e => e.allocation === 'account');
+  assert.equal(receipts.length, 1);
+  assert.equal(receipts[0].symbol, hype.symbol);
+  assert.equal(receipts[0].amount, '0.02');
+  assert.ok(result.confirmedHistory.events.filter(e => !e.allocation).every(e => e.symbol === current.symbol));
   const gap = await reviewBulk({ extraFunding: [{ ...extraFunding[0], symbol: current.symbol }] });
   assert.equal(gap.importedCount, 0);
   assert.equal(gap.importedOpenCount, 0);
   assert.deepEqual(gap.openReview.heldSymbols, ['SOL-USD']);
-  assert.deepEqual(gap.confirmedHistory.events, []);
+  assert.deepEqual(gap.confirmedHistory.events.map(e => [e.type, e.allocation, e.amount]), [['funding', 'account', '0.02']]);
   await assert.rejects(reviewBulk({ extraFunding, includeOpen: false }), /費用を建玉に対応付けられません/);
 });
 

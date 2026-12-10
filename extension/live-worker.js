@@ -12,6 +12,8 @@ import { entryNotional, priceIndex, replay, scenario } from './analysis.js';
 import { hasSpotRegime, spotFeatures } from './spot-regime.js';
 import { replaySummary } from './replay-summary.js';
 import { gmtradeTicker } from './gmtrade-live-market.js';
+import { positionEstimates } from './position-estimate.js';
+import { loadOrderLot } from './order-lots.js';
 import { addPlan, getPlan } from './storage.js';
 
 const BAR = 300_000;
@@ -215,6 +217,7 @@ export function createLiveService({
   clock = Date.now,
   load = loadMarket,
   savePlan = addPlan,
+  readLot = loadOrderLot,
   readPreset = readLivePreset,
   readPlan = getPlan,
   session = globalThis.chrome?.storage?.session,
@@ -224,7 +227,9 @@ export function createLiveService({
     markets = new Map(),
     localSession = new Map(),
     queues = new Map(),
-    views = new Map();
+    views = new Map(),
+    revisions = new Map(),
+    confirmations = new Map();
   const tabOf = (scope) => scope.split(':', 1)[0];
   const slot = (type, tabId) => 'perp-atlas/live/' + tabId + '/' + type;
   const historyKey = market => 'perp-atlas/public-history/' + market;
@@ -246,7 +251,7 @@ export function createLiveService({
     // the estimate at that click; all interactive reads require a current receipt.
     const asOf = Number.isSafeInteger(clickedAt) ? Math.min(clickedAt, now) : now;
     if (receipt.validUntil <= asOf) {
-      await erase(type, tabOf(scope));
+      if (clickedAt == null) await erase(type, tabOf(scope));
       return null;
     }
     return receipt.value;
@@ -417,7 +422,7 @@ export function createLiveService({
     return livePresetProvenance(await readPreset(venue,id), venue, id, conditions);
   }
 
-  async function calculate(venue, scope, draft, symbol) {
+  async function calculate(venue, scope, draft, symbol, observed) {
     const key = marketKey(venue, symbol);
     const input = validateDraft(draft, symbol);
     if (['phoenix', 'jupiter'].includes(venue) && input.unit !== symbol)
@@ -462,8 +467,9 @@ export function createLiveService({
     };
     // The model normally fixes USD spent at the slipped entry. A base order
     // instead fixes base units, so keep that exact quantity after entry slippage.
+    const limitEntry = reference.priceKind === 'limit-field';
     const sizeExits = (size) => scenario({
-      ...terms, notional: entryNotional(size, input.unit, input.side, input.slippageBps),
+      ...terms, limitEntry, notional: entryNotional(size, input.unit, input.side, limitEntry ? 0 : input.slippageBps),
     });
     const exits = sizeExits(notional);
     const comparisonExits = sizeExits(compareNotional);
@@ -511,6 +517,8 @@ export function createLiveService({
     }
     const current = sizedResult(exits, sim?.current);
     const comparison = sizedResult(comparisonExits, sim?.comparison);
+    if (draft.dailySource === 'bulk' && !draft.dailyAccount)
+      throw new Error(tr('自動取得をもう一度有効にしてください。', 'Enable account tracking again.'));
     const daily = dailyProjection({
       baseline: draft.dailyPnl, timeZone: draft.dailyTimeZone, asOf: now,
       bulk: venue === 'bulk' && draft.dailySource === 'bulk'
@@ -518,11 +526,24 @@ export function createLiveService({
       enteredAt: draft.dailyEnteredAt, holdMinutes: terms.holdMinutes,
       current: current.worstDecileMean, comparison: comparison.worstDecileMean,
     });
-    const validUntil = Math.min(reference.validUntil, daily?.validUntil ?? Infinity, similar ? cutoff + BAR : Infinity);
+    const link = draft.orderDraft?.observation;
+    const snapshot = link && observed?.(link.account);
+    const stale = () => new Error(tr('口座の明細が変わりました。再試算してください。','The account observation changed. Refresh the estimate.'));
+    if (link && (!snapshot || snapshot.fetchedAt !== link.fetchedAt)) throw stale();
+    const lot = snapshot && await readLot({venue,symbol,marketId:snapshot.marketId,fetcher,now:clock()});
+    const positionComparison = draft.orderDraft && positionEstimates({
+      snapshot, lot, symbol, size:draft.orderDraft.size, ticket:draft.orderDraft.ticket,
+      selectedId:link?.selectedId, ratio:input.compareRatio, ratioPct:draft.orderDraft.ratioPct,
+      quote:reference.priceKind !== 'manual' && ['pacifica','phoenix'].includes(venue) ? 'USDC' : 'USD',
+      reference:draft.orderDraft.entryExact ?? entryPrice, terms, limitEntry,
+    });
+    if (draft.orderDraft?.ticket?.operation === 'reduceOnly' && !snapshot) throw stale();
+    const validUntil = Math.min(snapshot?.validUntil ?? Infinity, reference.validUntil, daily?.validUntil ?? Infinity, similar ? cutoff + BAR : Infinity);
     const usdAssumption = venue === 'phoenix' ? phoenixAssumption() : null;
     const result = {
       id: uuid(),
       ...(Number.isSafeInteger(draft.inputRevision) && {inputRevision:draft.inputRevision}),
+      ...(positionComparison && {positionComparison}),
       validUntil,
       dailyProjection: daily,
       entryPrice,
@@ -544,11 +565,15 @@ export function createLiveService({
     const preset = await appliedPreset(venue, draft.ruleId, input);
     result.preset = preset;
     const record = {
-      ...terms,
+      ...terms, ...(limitEntry && {limitEntry:true}),
+      ...(positionComparison && {positionComparison, revision:draft.revision, orderInput:draft.orderDraft.size,
+        orderTicket:draft.orderDraft.ticket, ratioPercent:draft.orderDraft.ratioPct}),
+      ...(snapshot && {account:snapshot.account, observation:{account:snapshot.account, generation:link.generation ?? null, fetchedAt:snapshot.fetchedAt}}),
       id: result.id,
       time: now,
       asOf: now,
       dailyProjection: daily,
+      ...(daily?.source === 'bulk' && draft.dailyAccount && { dailyAccount:draft.dailyAccount, dailyGeneration:draft.dailyGeneration ?? null }),
       version: 1,
       venue,
       symbol,
@@ -585,14 +610,21 @@ export function createLiveService({
       ],
       source: [reference.source, ...(sim ? [data.spotSource, data.perpSource] : [])],
     };
+    if (draft.revision != null && revisions.get(scope) !== draft.revision) throw Error(tr('注文入力が更新されました。','Order inputs have changed.'));
+    if (snapshot && (observed(link.account) !== snapshot || clock() >= validUntil)) throw stale();
     await write('pending', scope, record, validUntil);
     return { ok: true, estimate: result };
   }
 
-  function estimate(venue, scope, draft, symbol = 'SOL') {
+  function estimate(venue, scope, draft, symbol = 'SOL', observed) {
+    if (draft?.revision != null) {
+      if (!Number.isSafeInteger(draft.revision) || draft.revision <= (revisions.get(scope) ?? -1))
+        return Promise.reject(Error(tr('注文入力が更新されました。','Order inputs have changed.')));
+      revisions.set(scope,draft.revision);
+    }
     return ordered(tabOf(scope), async () => {
       try {
-        return await calculate(venue, scope, draft, symbol);
+        return await calculate(venue, scope, draft, symbol, observed);
       } catch (error) {
         await erase('pending', tabOf(scope));
         throw error;
@@ -600,10 +632,17 @@ export function createLiveService({
     });
   }
 
-  function save(scope, id) {
+  function currentDraft(scope, record, observed) {
+    return record && (!revisions.has(scope) || record.revision === revisions.get(scope)) &&
+      (!record.observation || observed?.(record.observation.account)?.fetchedAt === record.observation.fetchedAt);
+  }
+
+  function save(scope, id, observed) {
     return ordered(tabOf(scope), async () => {
       const record = await read('pending', scope);
-      if (!record || record.id !== id) throw new Error(tr('試算を更新してから計画を保存してください。', 'Refresh the estimate before saving a plan.'));
+      if (!currentDraft(scope, record, observed) || record.id !== id ||
+          (record.dailyProjection?.source === 'bulk' && !record.dailyAccount))
+        throw new Error(tr('試算を更新してから計画を保存してください。', 'Refresh the estimate before saving a plan.'));
       if (!record.saved) {
         const validUntil = record.validUntil ?? Math.min(record.quote.validUntil, record.dailyProjection?.validUntil ?? Infinity);
         // Check the timestamp written to the plan, including a cutoff crossed
@@ -611,7 +650,9 @@ export function createLiveService({
         const savedAt = clock();
         if (savedAt >= validUntil) throw new Error(tr('試算を更新してから計画を保存してください。', 'Refresh the estimate before saving a plan.'));
         try {
-          await savePlan({ ...record, time: savedAt, savedAt });
+          const generations = record.dailyAccount ? { [JSON.stringify([record.venue, record.dailyAccount])]: record.dailyGeneration } : {};
+          if (record.observation) generations[JSON.stringify([record.venue, record.account])] = record.observation.generation;
+          await savePlan({ ...record, time: savedAt, savedAt }, generations);
         } catch (error) {
           // The worker might have stopped after committing the IndexedDB write
           // but before acknowledging the click. The UUID identifies that snapshot.
@@ -622,17 +663,61 @@ export function createLiveService({
       return { ok: true, id };
     });
   }
-  function capture(venue, scope, action) {
+  // Pin the evidence for this activation at receipt. The native action itself
+  // immediately invalidates the shared position, even while tabs.get is pending.
+  function clickDraft(scope, action, observed) {
+    if (!action?.estimateId) return null;
+    const revision = revisions.get(scope);
+    const position = observed?.(action.account);
+    return read('pending', scope, action.clickedAt).then(record =>
+      record?.id === action.estimateId && (revision == null || record.revision === revision) &&
+      (!record.observation || (record.observation.account === action.account &&
+        position?.fetchedAt === record.observation.fetchedAt)) ? record : null).catch(() => null);
+  }
+  // Checking whether the host opened a confirmation takes a task. The click
+  // invalidates its account immediately, so hold the matching draft in memory
+  // for that activation only. An opener never writes a plan.
+  function expireConfirmation(key, token) {
+    if (confirmations.get(key)?.token === token) confirmations.delete(key);
+  }
+  function prepareConfirmation(venue, scope, action, observed) {
+    if (!action?.estimateId || typeof action.eventId !== 'string') return;
+    const key = JSON.stringify([scope, action.eventId]);
+    if (confirmations.size >= 100) confirmations.delete(confirmations.keys().next().value);
+    const pin = {scope, venue, account:action.account, id:action.estimateId, token:Symbol(), until:clock()+5000,
+      draft:clickDraft(scope,action,observed)};
+    confirmations.set(key,pin);
+    setTimeout(expireConfirmation,5000,key,pin.token);
+  }
+  function confirmationDraft(scope, action, observed) {
+    const key = JSON.stringify([scope, action?.eventId]);
+    const pin = confirmations.get(key);
+    confirmations.delete(key);
+    return pin && clock() < pin.until && action.account === pin.account && action.estimateId === pin.id
+      ? pin.draft : clickDraft(scope,action,observed);
+  }
+  async function forgetConfirmations(venue,account) {
+    for (const [key, pin] of confirmations) {
+      if (pin.venue === venue && (pin.account === account || (await pin.draft)?.dailyAccount === account) &&
+          confirmations.get(key) === pin) confirmations.delete(key);
+    }
+  }
+  function capture(venue, scope, action, observed, clickedDraft = clickDraft(scope, action, observed)) {
     return ordered(tabOf(scope), async () => {
-      const pending = action.estimateId ? await read('pending', scope, action.clickedAt) : null;
+      const pending = await clickedDraft;
       const symbol = action.symbol ?? 'SOL';
-      let record = nativeEntryPlan(venue, action, pending?.symbol === symbol ? pending : null, clock());
+      const usesLegacyDaily = pending?.dailyProjection?.source === 'bulk' && !pending.dailyAccount;
+      const sameOwner = !pending?.account || (pending.account === action.account &&
+        (pending.observation?.generation ?? null) === (action.accountGeneration ?? null));
+      let record = nativeEntryPlan(venue, action, !usesLegacyDaily && sameOwner && pending?.symbol === symbol ? pending : null, clock());
       if (!record.capture.estimateId) {
         const terms = action.ruleInputs;
         record.preset = terms && (terms.signalMode ?? 'threshold') === record.signalMode
           ? await appliedPreset(venue, action.ruleId, terms) : null;
       }
-      try { await savePlan(record); }
+      const generations = { [JSON.stringify([venue, record.account])]: action.accountGeneration ?? null };
+      if (record.dailyAccount) generations[JSON.stringify([venue, record.dailyAccount])] = record.dailyGeneration;
+      try { await savePlan(record, generations); }
       catch (error) {
         if (error.name !== 'ConstraintError') throw error;
         const original = await readPlan(record.id);
@@ -653,13 +738,15 @@ export function createLiveService({
     });
   }
   function closeTab(tabId) {
+    for (const [key, pin] of confirmations) if (tabOf(pin.scope) === String(tabId)) confirmations.delete(key);
     views.delete(String(tabId));
+    for (const scope of revisions.keys()) if (tabOf(scope) === String(tabId)) revisions.delete(scope);
     return ordered(String(tabId), () => Promise.all([erase('pending', tabId), erase('quote', tabId)]));
   }
-  function pendingDraft(scope, id) {
+  function pendingDraft(scope, id, observed) {
     return ordered(tabOf(scope), async () => {
       const record = await read('pending', scope);
-      if (!record || record.id !== id) throw Error(tr('取引所の注文欄で試算を更新してください。', 'Refresh the estimate in the exchange order panel.'));
+      if (!currentDraft(scope, record, observed) || record.id !== id) throw Error(tr('取引所の注文欄で試算を更新してください。', 'Refresh the estimate in the exchange order panel.'));
       return record;
     });
   }
@@ -670,5 +757,5 @@ export function createLiveService({
     const history = await getHistory(marketKey(venue, symbol));
     return !history?.historyError && currentCandleWindow(history?.data, venue, clock(), symbol) ? history.data : null;
   }
-  return { refresh, estimate, save, capture, closeTab, pendingDraft, marketBars, cachedBars };
+  return { refresh, estimate, save, capture, clickDraft, prepareConfirmation, confirmationDraft, forgetConfirmations, closeTab, pendingDraft, marketBars, cachedBars };
 }

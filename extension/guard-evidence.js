@@ -1,3 +1,5 @@
+import { createPhoenixClock, phoenixStateDigest, digest } from './phoenix-guard-clock.js';
+import { guardOrderLot } from './order-lots.js';
 import { tr, currentLanguage } from './i18n.js';
 import { isOrderAsset } from './markets.js';
 import {
@@ -23,7 +25,7 @@ const pacApi = 'https://api.pacifica.fi/api/v1/';
 const amount = (value) =>
   ['number', 'string'].includes(typeof value) && /^-?\d{1,32}(\.\d{1,18})?$/.test(String(value));
 
-async function netPosition(venue, account, fetcher, pdaIndex, subaccount, symbol) {
+async function netPosition(venue, account, fetcher, pdaIndex, subaccount, symbol, clock) {
   const ambiguous = p => !p || typeof p.symbol !== 'string' || !p.symbol || p.symbol.trim() !== p.symbol ||
     (p.symbol.toUpperCase() === symbol && p.symbol !== symbol);
   if (venue === 'bulk') {
@@ -69,9 +71,10 @@ async function netPosition(venue, account, fetcher, pdaIndex, subaccount, symbol
   }
   if (venue === 'phoenix') {
     const state = await phoenixState(account, pdaIndex, fetcher);
-    if (state.capabilities?.state !== 'active') return null;
+    const unknown = {slot:state.slot,slotIndex:state.slotIndex,position:null,stateDigest:await phoenixStateDigest(state,pdaIndex)};
+    if (state.capabilities?.state !== 'active') return unknown;
     const matches = state.subaccounts.filter((p) => p?.subaccountIndex === subaccount);
-    if (matches.length !== 1) return null;
+    if (matches.length !== 1) return unknown;
     const [selected] = matches;
     if (
       (selected.traderPdaIndex != null && selected.traderPdaIndex !== pdaIndex) ||
@@ -81,9 +84,9 @@ async function netPosition(venue, account, fetcher, pdaIndex, subaccount, symbol
         (p.traderPdaIndex != null && p.traderPdaIndex !== pdaIndex) ||
         (p.subaccountIndex != null && p.subaccountIndex !== subaccount))
     )
-      return null;
+      return unknown;
     const leg = selected.positions.filter((p) => p.symbol === symbol);
-    if (!leg.length) return '0';
+    if (!leg.length) return {...unknown,position:'0'};
     const [p] = leg;
     if (
       leg.length !== 1 ||
@@ -96,20 +99,14 @@ async function netPosition(venue, account, fetcher, pdaIndex, subaccount, symbol
       !(typeof p.basePositionLots === 'string' || Number.isSafeInteger(p.basePositionLots)) ||
       !/^-?\d{1,20}$/.test(p.basePositionLots)
     )
-      return null;
-    const markets = await request(fetcher, 'https://perp-api.phoenix.trade/v1/view/exchange/markets');
-    const source =
-      Array.isArray(markets) && markets.filter((m) => m.symbol === symbol && m.marketStatus === 'active');
-    if (source.length !== 1) return null;
-    const places = source[0].baseLotsDecimals;
-    if (!Number.isInteger(places) || places < 0 || places > 18) return null;
-    const size = decimal(p.basePositionLots) / 10n ** BigInt(places);
-    if (
-      p.basePositionUnits != null &&
-      (!amount(p.basePositionUnits) || decimal(p.basePositionUnits) !== size)
-    )
-      return null;
-    return textAmount(size);
+      return unknown;
+    // One exact metadata observation determines both the held base amount and
+    // the rounded native order for this snapshot. Never mix two market revisions.
+    const lot = await guardOrderLot({venue,symbol,marketId:symbol,fetcher,now:clock(),fresh:true});
+    if (!lot || lot.validUntil <= clock()) return unknown;
+    const size = BigInt(p.basePositionLots) * decimal(lot.step);
+    if (p.basePositionUnits != null && (!amount(p.basePositionUnits) || decimal(p.basePositionUnits) !== size)) return unknown;
+    return {...unknown,position:textAmount(size),orderLot:lot};
   }
   return null;
 }
@@ -247,13 +244,80 @@ async function historyEvidence(venue, account, pdaIndex, subaccount, fetcher, cl
   throw Error(tr('取引所を確認してください。', 'Check the exchange.'));
 }
 
+export const guardObservationMs = 5000;
+
 export function createGuardService({
   fetcher = (url, options) => globalThis.fetch(url, options),
   clock = Date.now,
+  session, withPhoenixWrite = (_account, _generation, write) => write(),
   readHistory = historyEvidence,
-  readPosition = netPosition,
+  readPosition = (...args) => netPosition(...args, clock),
 } = {}) {
   const cache = new Map();
+  // Keep chain order independent of optional account tracking and history cache
+  // expiry. Concurrent reads update the watermark synchronously on completion.
+  const phoenixVersions = new Map(), phoenixPdas = new Map();
+  const clocks = createPhoenixClock(session);
+  const {validCoordinate,chainOrder} = globalThis.PerpAtlasOrderDecision;
+  const phoenixKey = (account,pda,sub,symbol) => JSON.stringify([account,pda,sub,symbol]);
+  function differentBalance(a,b) { return a.position !== b.position || a.step !== b.step; }
+  function observePhoenix(account,pda,sub,symbol,observation,msg,clocksByPda,legDigest) {
+    const scope = phoenixKey(account,pda,sub,symbol), pdaKey = JSON.stringify([account,pda]);
+    const previous = msg.previousPosition;
+    let floor = clocksByPda[pda];
+    const publish = () => {
+      if (floor) { clocksByPda[pda] = floor; phoenixPdas.set(pdaKey,floor); }
+      return floor && {slot:floor.slot,slotIndex:floor.slotIndex,...(floor.conflicted && {conflicted:true})};
+    };
+    for (const point of [msg.previousPda,previous]) {
+      if (validCoordinate(point) && (!floor || chainOrder(point,floor) > 0)) {
+        floor = {slot:point.slot,slotIndex:point.slotIndex};
+      }
+    }
+    if (validCoordinate(msg.previousPda) && msg.previousPda.conflicted && !chainOrder(msg.previousPda,floor)) floor.conflicted = true;
+    let prior = phoenixVersions.get(scope);
+    // An opted-in tab carries its last coordinate across MV3 worker suspension.
+    if (validCoordinate(previous)) {
+      if (!prior || chainOrder(previous,prior) > 0) prior = previous;
+      else if (!chainOrder(previous,prior) && (previous.conflicted ||
+          (prior.position != null && previous.position != null && differentBalance(previous,prior)))) {
+        prior = {...prior,position:null,step:null,conflicted:true};
+      }
+      phoenixVersions.set(scope,prior);
+    }
+    if (!validCoordinate(observation) || (floor && chainOrder(observation,floor) < 0)) return {position:null,floor:publish()};
+    const advanced = !floor || chainOrder(observation,floor) > 0;
+    if (advanced) {
+      floor = {slot:observation.slot,slotIndex:observation.slotIndex};
+    }
+    const legKey = JSON.stringify([sub,symbol]);
+    const storedLeg = floor.legs?.[legKey];
+    if (floor.conflicted || (floor.stateDigest && observation.stateDigest && floor.stateDigest !== observation.stateDigest) ||
+        (storedLeg && legDigest && storedLeg.digest !== legDigest)) {
+      const changed = !floor.conflicted;
+      floor.conflicted = true;
+      return {position:null,changed,pdaConflicted:true,floor:publish()};
+    }
+    if (observation.stateDigest) floor.stateDigest = observation.stateDigest;
+    const version = {slot:observation.slot,slotIndex:observation.slotIndex,position:observation.position,
+      step:observation.orderLot?.step ?? null};
+    const changed = prior?.position != null && differentBalance(version,prior);
+    if (prior && !chainOrder(version,prior)) {
+      if (prior.conflicted || (changed && version.position != null)) {
+        Object.assign(version,{position:null,step:null,conflicted:true});
+      } else if (version.position == null) {
+        // A missing market response cannot replace the last verified state.
+        Object.assign(version,{position:prior.position,step:prior.step});
+      }
+    }
+    if (version.position != null) {
+      version.witness = storedLeg?.witness ?? (prior?.witness && !chainOrder(version,prior) && !differentBalance(version,prior)
+        ? prior.witness : crypto.randomUUID());
+      if (legDigest) (floor.legs ??= {})[legKey] = {digest:legDigest,witness:version.witness};
+    }
+    phoenixVersions.set(scope,version);
+    return {position:observation.position == null ? null : version.position,version,changed,floor:publish(),advanced};
+  }
   // A partial state response can omit the selected market even though it still parses as a
   // valid snapshot. Never infer a flat position from that response.
   const read = async (url, options) => {
@@ -296,7 +360,7 @@ export function createGuardService({
     for (const [k, v] of cache) if (v.until <= now) cache.delete(k);
     let item = cache.get(key);
     if (!item || item.asOf > now) {
-      item = { venue, scope, asOf: now, until: Math.min(now + 30000, end),
+      item = { scope, venue, account, asOf: now, until: Math.min(now + 30000, end),
         reading: readHistory(venue, account, pdaIndex, subaccount, read, clock, start) };
       if (cache.size >= 32) cache.delete(cache.keys().next().value);
       cache.set(key, item);
@@ -305,15 +369,21 @@ export function createGuardService({
     const observedAt = clock();
     const observation = dailyOnly ? null : await readPosition(venue, account, read, pdaIndex, subaccount, symbol).catch(() => null);
     const isSnapshot = venue === 'bulk' && observation?.positions instanceof Map;
-    const position = isSnapshot ? observation.position : observation;
+    let phoenix;
+    if (venue === 'phoenix' && typeof observation === 'object') {
+      const legDigest = observation?.position == null ? null : await digest([observation.position, observation.orderLot?.step ?? null]);
+      phoenix = await withPhoenixWrite(account, msg.accountGeneration, () => clocks.change(account, saved =>
+        cache.get(key) === item ? observePhoenix(account,pdaIndex,subaccount,symbol,observation,msg,saved,legDigest) : {position:null}));
+    }
+    const position = phoenix ? phoenix.position : isSnapshot ? observation.position : observation;
     // A fill on another tab or device can change any market while history
     // is cached. Never pair a changed position with the old daily ledger.
-    const positionsChanged = isSnapshot && cache.get(key) === item && history.masterState &&
+    const positionsChanged = phoenix?.changed || isSnapshot && cache.get(key) === item && history.masterState &&
       !sameMasterState(history.masterState, observation);
     if (positionsChanged) guard.invalidate(venue, msg);
     const decisionAt = clock();
     const fresh = cache.get(key) === item && decisionAt >= observedAt && observedAt >= now && decisionAt < item.until;
-    const validUntil = fresh ? Math.min(dailyOnly ? Infinity : observedAt + 5000, item.until) : 0;
+    const validUntil = fresh ? Math.min(dailyOnly ? Infinity : observedAt + guardObservationMs, item.until) : 0;
     const verified = fresh && history.dailyComplete && Array.isArray(history.cashflows);
     const daily = venue === 'bulk' ? {
       status: verified ? 'verified' : 'unknown', timeZone, start, end, asOf: item.asOf,
@@ -339,6 +409,11 @@ export function createGuardService({
       subaccount,
       mode: ['gmtrade', 'jupiter'].includes(venue) ? 'hedge' : 'net',
       position,
+      ...(phoenix?.floor && {pdaCoordinate:phoenix.floor}),
+      ...(phoenix?.pdaConflicted && {pdaConflicted:true}),
+      ...(phoenix?.advanced && {pdaAdvanced:true}),
+      ...(phoenix?.version && {positionVersion:phoenix.version}),
+      ...(phoenix?.position != null && observation?.orderLot && {orderLot:observation.orderLot}),
       observedAt,
       validUntil,
       ...(positionsChanged && { positionsChanged: true }),
@@ -349,12 +424,26 @@ export function createGuardService({
         tr(' USD（' + history.cashflows.length + '件）。', ' USD (' + history.cashflows.length + ').') : history.coverage,
     };
   }
+  guard.positionIsCurrent = evidence => {
+    if (!evidence.positionVersion) return true;
+    const key = phoenixKey(evidence.account,evidence.pdaIndex,evidence.subaccount,evidence.symbol);
+    const floor = phoenixPdas.get(JSON.stringify([evidence.account,evidence.pdaIndex]));
+    return floor && !floor.conflicted && !chainOrder(floor,evidence.positionVersion) && phoenixVersions.get(key) === evidence.positionVersion;
+  };
   guard.invalidateVenue = venue => {
     for (const [key, item] of cache) if (item.venue === venue) cache.delete(key);
   };
   guard.invalidate = (venue, msg) => {
     const scope = scopeKey(venue, msg);
     for (const [key, item] of cache) if (item.scope === scope) cache.delete(key);
+  };
+  guard.invalidateAccount = (venue, account, {forgetPosition = true} = {}) => {
+    for (const [key, item] of cache) if (item.venue === venue && item.account === account) cache.delete(key);
+    if (forgetPosition && venue === 'phoenix') {
+      for (const versions of [phoenixVersions,phoenixPdas])
+        for (const key of versions.keys()) if (JSON.parse(key)[0] === account) versions.delete(key);
+      return clocks.forget(account);
+    }
   };
   return guard;
 }

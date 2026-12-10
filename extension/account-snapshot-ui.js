@@ -52,14 +52,16 @@
         venue === 'pacifica' ? button.matches('div.flex > button.flex-1') && /^(?:Long \/ Buy|Short \/ Sell)$/.test(label) :
         /^(?:Buy \/ Long|Sell \/ Short|買い \/ ロング|売り \/ ショート)$/.test(label)) changed();
     }
-    for (const type of ['click', 'submit']) window.addEventListener(type, capture, true);
+    // The guard at window capture records the verified pre-action draft first.
+    // Invalidate at document capture before the native button receives the event.
+    for (const type of ['click', 'submit']) document.addEventListener(type, capture, true);
   }
   function ticketMarketMatches(venue, symbol) {
     if (venue === 'pacifica') return globalThis.PerpAtlasDirection?.pacificaMarket()?.symbol === symbol;
     if (venue === 'jupiter') return globalThis.PerpAtlasJupiter?.ticketMarketMatches(symbol) === true;
     return true;
   }
-  function mount({ change, venue, symbol, active, panelOpen = () => true, send }) {
+  function mount({ change, venue, symbol, active, panelOpen = () => true, send, onChange = () => {} }) {
     const el = (tag, text) => {
       const node = document.createElement(tag);
       if (text) node.textContent = text;
@@ -85,7 +87,7 @@
       enable, stop, status, rows, leg);
     leg.hidden = true;
     change.root.querySelector('summary').after(root);
-    let generation = 0, consent = null, snapshot, channel, timer, watch, preferred = 'auto';
+    let generation = 0, consent = null, accountGeneration, snapshot, channel, timer, watch, preferred = 'auto';
     const selected = () => consent && account.value.trim() === consent && active() && panelOpen() && !document.hidden &&
       change.root.isConnected && change.root.open;
     function ticketMatches() {
@@ -100,11 +102,13 @@
       leg.hidden = true;
       leg.replaceChildren();
       change.setHolding(null);
+      onChange();
     }
     function halt(message, notify = true) {
       const wasTracking = consent !== null;
       generation++;
       consent = null;
+      accountGeneration = undefined;
       preferred = 'auto';
       clearTimeout(timer);
       clearData();
@@ -119,6 +123,7 @@
       const usable = position?.unit === symbol && ['USD', 'USDC'].includes(position.basisQuote) &&
         globalThis.PerpAtlasOrderDecision.decimal(position.basis) > 0n;
       change.setHolding(usable ? position : null);
+      onChange();
       if (position && !usable) status.textContent = tr(
         '取得済み。原資産数量・建値・建値通貨を確認できる建玉で試算できます。',
         'Retrieved. The estimate requires base quantity and a verified entry price and currency.');
@@ -159,7 +164,8 @@
       const own = ++generation;
       if (!selected()) return halt(tr('取得を停止しました。', 'Tracking stopped.'));
       try {
-        const result = await send('live-account-snapshot', { account: consent, subaccount: 0, pdaIndex: 0 });
+        const result = await send('live-account-snapshot', { account: consent, subaccount: 0, pdaIndex: 0,
+          ...(accountGeneration !== undefined && {accountGeneration}) });
         if (own !== generation) return;
         clearData();
         if (!selected()) return halt(tr('口座または画面が変わりました。', 'The account or page changed.'));
@@ -167,6 +173,7 @@
         if (!result?.ok || s?.account !== consent || s?.venue !== venue || s?.symbol !== symbol ||
             s.subaccount !== 0 || s.pdaIndex !== 0 || !s.complete || !Array.isArray(s.positions) || !Array.isArray(s.orders))
           return halt(tr('取得保留 · ', 'Unavailable · ') + (s?.reason ?? result?.error ?? 'incomplete'));
+        accountGeneration = result.accountGeneration ?? null;
         snapshot = s;
         channel = result.identityChannel;
         if (!ticketMatches()) return halt(tr('注文口座を再確認してください。', 'Recheck the account on the order ticket.'));
@@ -214,12 +221,22 @@
     function afterOrder() {
       if (consent) halt(tr('注文操作後のため再取得してください。', 'Refresh after the order action.'));
     }
+    function eraseAccount(erased) {
+      if (erased !== consent && erased !== account.value.trim()) return;
+      halt('');
+      account.value = '';
+    }
     const invalidate = m => {
       if (consent && m.venue === venue && (m.type === 'snapshot-invalidated' ||
           (m.type === 'guard-invalidated' && m.account === consent))) afterOrder();
     };
     chrome.runtime.onMessage.addListener(invalidate);
-    return { pause, afterOrder, destroy() { halt(''); lifetime.abort(); chrome.runtime.onMessage.removeListener(invalidate); } };
+    function observation() {
+      if (!ticketMatches() || (preferred === '' && snapshot.positions.length)) return null;
+      return {account:consent,generation:accountGeneration,fetchedAt:snapshot.fetchedAt,selectedId:leg.value || null};
+    }
+    return { observation, eraseAccount, pause, afterOrder, destroy() { halt(''); lifetime.abort(); chrome.runtime.onMessage.removeListener(invalidate); } };
+
   }
   globalThis.PerpAtlasAccountSnapshot = Object.freeze({ mount, observeNativeActions, ticketMarketMatches });
 })();

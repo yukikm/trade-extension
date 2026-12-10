@@ -76,7 +76,7 @@ function positionLeg(id, record, symbol, marketId, bank, now) {
   check(basis > 0n, 'unsupported_price_precision');
   return { id, side: bytes[42] === 1 ? 'long' : 'short',
     quantity: textAmount(tokens * UNIT / atomsPerUnit), unit: sol ? symbol : symbol + ' index atom',
-    basis: textAmount(basis), basisQuote: 'USD', ...version };
+    basis: textAmount(basis), basisQuote: 'USD', entryNotionalUsd: textAmount(usd * usdScale), ...version };
 }
 
 function openOrder(id, record, bank, now) {

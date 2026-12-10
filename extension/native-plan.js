@@ -25,12 +25,13 @@ export function nativeEntryPlan(venue, input, draft, now) {
       inputRevision:input.inputRevision, pdaIndex:input.pdaIndex, subaccount:input.subaccount};
   }
   if (!isOrderAsset(symbol) || !['bulk','pacifica','jupiter','phoenix','gmtrade'].includes(venue) ||
-      (venue === 'phoenix' && (unit !== symbol || !['open', 'increase'].includes(purpose))) ||
+      (venue === 'phoenix' && (unit !== symbol || (!['open','increase'].includes(purpose) &&
+        !(confirmation && ['reverse','reduce','close','unknown'].includes(purpose))))) ||
       (venue === 'gmtrade' && (unit !== symbol || purpose !== 'open-or-increase')) ||
       typeof eventId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(eventId) ||
       !Number.isSafeInteger(clickedAt) || clickedAt > now || now - clickedAt > 60_000 ||
       !['long','short'].includes(side) || !(['open','increase','reverse','open-or-increase'].includes(purpose) ||
-        (confirmation && ['bulk','pacifica'].includes(venue) && ['reduce','close','unknown'].includes(purpose))) ||
+        (confirmation && ['bulk','pacifica','phoenix'].includes(venue) && ['reduce','close','unknown'].includes(purpose))) ||
       !['USD',symbol].includes(unit) || !Number.isFinite(value) || value <= 0 ||
       !['threshold', 'similar'].includes(signalMode) ||
       input.pdaIndex !== 0 || input.subaccount !== 0)
