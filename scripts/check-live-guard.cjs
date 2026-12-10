@@ -39,7 +39,6 @@ async function pacifica(page,symbol) {
     const binding = PerpAtlasBinding.create();
     binding.pick(symbol);
     chrome.runtime = {
-      onMessage: {addListener:fn => { window.guardNotice = fn; }, removeListener:() => {}},
       sendMessage: async (msg) => {
         if (msg.type === 'live-guard-invalidate') {
           (window.invalidations ??= []).push(msg);
@@ -50,13 +49,12 @@ async function pacifica(page,symbol) {
           ok: true,
           account: key, symbol,
           observedAt: Date.now(),
-          validUntil: Date.now() + (window.shortNextObservation ? 1500 : 5000),
+          validUntil: Date.now() + 5000,
           rules: [{ label: '損失後の待機', status: window.ruleStatus ?? 'active', until: Date.now() + 60000 }],
           position: '2',
           mode: 'net',
           coverage: 'fixture results',
         };
-        window.shortNextObservation = false;
         return window.evidence;
       },
     };
@@ -68,10 +66,6 @@ async function pacifica(page,symbol) {
       onEntry: (entry, receipt, activation) => {
         const save = activation.then(direct => {
           if (!direct) return {openedConfirmation:true};
-          if (window.failNextSave) {
-            window.failNextSave = false;
-            throw new Error('Simulated storage quota');
-          }
           window.saved.push(entry);
           return true;
         });
@@ -97,172 +91,42 @@ async function pacifica(page,symbol) {
     await page.clock.fastForward(5000);
     await page.waitForFunction(() => evidence.validUntil > Date.now());
   }
-  async function expectPreview(paused) {
-    await page.clock.fastForward(1050);
-    assert.equal(await page.locator('#mount summary').textContent(),
-      paused ? '休止ルール · 待機条件に到達' : '休止ルール · 注文は通過');
-    assert.equal(await page.locator('#mount canvas').isVisible(), paused);
-  }
   await page.getByLabel('休止中に風景を表示').check();
-  await expectPreview(true);
-  await expectClick('#entry', 0); // Sell 3 units against +2: reverses.
-  await page.locator('#qty').fill('3.');
-  await expectClick('#entry', 0);
-  await page.evaluate(() => {
-    evidence.position = '0';
-  });
-  await page.locator('#qty').fill('.5');
-  await expectClick('#entry', 0);
-  const notify = account => page.evaluate(account => guardNotice({
-    type:'guard-invalidated', venue:'pacifica', account, pdaIndex:0, subaccount:0,
-  }), account);
-  await notify('another-account');
-  await expectClick('#entry', 0);
-  await notify(address);
-  await expectClick('#entry', 1); // Same account changed in another tab.
-  await refreshEvidence();
-  await expectClick('#cancel', 1);
-  await page.locator('#qty').fill('1.999999999999999999');
-  await expectPreview(false);
-  await expectClick('#entry', 1);
-  assert.equal(await page.evaluate(() => window.invalidations[0].account), address);
-  await page.locator('#qty').fill('3');
-  await expectClick('#entry', 1); // Previous position cannot pause a second order.
-  await refreshEvidence();
-  await page.locator('#qty').fill('2');
-  await expectPreview(false);
-  await expectClick('#entry', 1);
-  await refreshEvidence();
-  await page.locator('#qty').fill('2.000000000000000001');
-  await expectClick('#entry', 0);
-  assert.deepEqual(await page.evaluate(() => saved.map(row => row.purpose)), ['unknown','reduce','unknown','close']);
-  await page.evaluate(() => {
-    window.ruleStatus = evidence.rules[0].status = 'inactive';
-  });
-  await expectClick('#entry', 1);
-  assert.deepEqual(await page.evaluate(() => saved.map((row) => [row.purpose, row.side])), [
-    ['unknown','short'], ['reduce','short'], ['unknown','short'], ['close','short'], ['reverse', 'short'],
-  ]);
-  const captured = await page.evaluate(() => {
-    const e = saved.at(-1);
-    return {account:e.account, symbol:e.symbol, eventId:e.eventId, clickedAt:e.clickedAt, quantity:e.rawQuantity, timeZone:e.timeZone};
-  });
-  assert.equal(captured.account, address);
-  assert.equal(captured.symbol, symbol);
-  assert.match(captured.eventId, /^[\da-f-]{36}$/);
-  assert.ok(Number.isSafeInteger(captured.clickedAt));
-  assert.equal(captured.quantity, '2.000000000000000001');
-  assert.ok(captured.timeZone);
-  await refreshEvidence();
-  await page.locator('#entry').evaluate((el) => el.click());
-  assert.equal(await page.evaluate(() => saved.length), 5); // Scripted click cannot save a plan.
-  await page.locator('#qty').fill('2');
-  await expectClick('#entry', 1);
-  assert.equal(await page.evaluate(() => saved.length), 6);
-  await page.evaluate(() => {
-    window.ruleStatus = 'active';
-  });
-  await refreshEvidence();
-  await page.locator('#qty').fill('3');
-  const set = (selector, key, value) =>
-    page.locator(selector).evaluate((el, [k, v]) => el.setAttribute(k, v), [key, value]);
-  await set('#reduce', 'aria-checked', 'true');
-  await expectClick('#entry', 1);
-  await set('#reduce', 'aria-checked', 'false');
-  await refreshEvidence();
-  const invalidations = () => page.evaluate(() => window.invalidations.length);
-  const beforeSwitch = await invalidations();
-  await set('#switch', 'title', '11111111111111111111111111111112');
-  await expectPreview(false);
-  await expectClick('#entry', 1);
-  assert.equal(await invalidations(), beforeSwitch);
-  await set('#switch', 'title', address);
-  await expectPreview(true);
-  await expectClick('#entry', 0); // B's known order leaves A's active rule and position usable.
-  await set('#switch', 'title', 'z'.repeat(44)); // Base58 characters, but not a 32-byte address.
-  await expectClick('#entry', 1);
-  assert.equal(await invalidations(), beforeSwitch + 1);
-  await refreshEvidence();
-  await set('#switch', 'title', '11…11');
-  await expectClick('#entry', 1);
-  assert.equal(await invalidations(), beforeSwitch + 2);
-  await set('#switch', 'title', address);
-  await refreshEvidence();
-  await set('#switch', 'aria-expanded', 'true');
-  await expectClick('#entry', 1);
-  await set('#switch', 'aria-expanded', 'false');
-  await refreshEvidence();
-  await page.locator('#entry').evaluate((el) => el.parentElement.append(el.cloneNode(true)));
-  await expectPreview(false);
-  await expectClick('#entry:first-child', 1); // Two matching submit paths are ambiguous.
-  await page.locator('#entry:last-child').evaluate((el) => el.remove());
-  await expectPreview(true);
-  await page.evaluate(() => {
-    evidence.validUntil = Date.now() - 1;
-  });
-  await expectClick('#entry', 1);
-  // History cache expiry can make the last observation in a cycle shorter
-  // than the standard four-second interval. Renew at the first available tick.
-  await page.evaluate(() => { window.shortNextObservation = true; });
-  await refreshEvidence();
-  await page.clock.fastForward(2500);
-  await expectClick('#entry', 0);
-  await page.evaluate(() => {
-    window.ruleStatus = evidence.rules[0].status = 'inactive';
-    const button = document.getElementById('entry');
-    const form = document.createElement('form');
-    button.parentNode.before(form);
-    form.append(button.parentNode);
-    button.type = 'submit';
-    window.submits = 0;
-    form.onsubmit = e => { e.preventDefault(); window.submits++; };
-  });
-  const before = await page.evaluate(() => saved.length);
-  await page.locator('#entry').press('Enter');
-  await settle();
-  assert.deepEqual(await page.evaluate(() => [submits,saved.at(-1).confirmation.activation,saved.length]),
-    [1,'enter-click',before+1]);
-  await page.locator('#entry').click({clickCount:2});
-  await settle();
-  const counts = await page.evaluate(() => [submits, new Set(saved.map(x => x.eventId)).size, saved.length]);
-  assert.deepEqual(counts, [3,before+3,before+3]);
-  await page.locator('#entry').click();
-  await settle();
-  assert.equal(await page.evaluate(() => saved.length), before+4, 'a separate rapid activation receives its own ID');
-  // A later submit with no activating click has no proven handler mapping.
-  await page.locator('#entry').evaluate(button => button.form.requestSubmit(button));
-  assert.equal(await page.evaluate(() => saved.length), before+4);
-  await refreshEvidence();
-  await page.evaluate(() => { window.ruleStatus = evidence.rules[0].status = 'active'; });
-  await page.locator('#entry').evaluate(button => {
-    button.type = 'button';
-    button.setAttribute('aria-haspopup', 'dialog');
+  const entry = page.locator('#entry');
+  await entry.evaluate(button => {
     const modal = document.createElement('dialog');
     modal.innerHTML = '<form method="dialog"><button>Dismiss</button></form>';
     document.body.append(modal);
-    button.onclick = () => modal.showModal();
+    button.onclick = () => { window.count++; modal.showModal(); };
   });
-  await page.locator('#entry').press('Enter');
-  await settle();
-  await page.getByRole('button', {name:'Dismiss'}).click();
-  assert.equal(await page.evaluate(() => saved.length), before+4);
-  await page.evaluate(() => { window.ruleStatus = evidence.rules[0].status = 'inactive'; });
-  await page.locator('#entry').evaluate(button => button.removeAttribute('aria-haspopup'));
-  await page.locator('#entry').click();
-  await settle();
-  await page.getByRole('button', {name:'Dismiss'}).click();
-  assert.equal(await page.evaluate(() => saved.length), before+4, 'a synchronous unlabelled opener is not a submitted plan');
-  await page.locator('#entry').evaluate(button => {
-    const replacement = button.cloneNode(true);
-    button.replaceWith(replacement);
-    replacement.removeAttribute('aria-haspopup');
-    replacement.onclick = () => { window.count++; };
-    window.failNextSave = true;
-  });
+  for (const ruleStatus of ['active','inactive']) {
+    await page.evaluate(status => { window.ruleStatus = evidence.rules[0].status = status; }, ruleStatus);
+    await refreshEvidence();
+    await entry.press('Enter');
+    await page.getByRole('button', {name:'Dismiss'}).click({timeout:2000});
+    await settle();
+    await refreshEvidence();
+    assert.equal(await page.locator('#mount summary').textContent(), '休止ルール · 注文は通過');
+    assert.equal(await page.locator('#mount canvas').isVisible(), false);
+    assert.equal(await page.evaluate(() => saved.length), 0, 'an unmarked confirmation opener passes without saving');
+  }
+  assert.equal(await page.evaluate(() => count), 2);
+  await entry.evaluate(button => { button.onclick = () => { window.count++; }; });
+  await page.evaluate(() => { window.ruleStatus = 'active'; });
   await refreshEvidence();
+  for (const quantity of ['1.999999999999999999', '2', '2.000000000000000001']) {
+    await page.locator('#qty').fill(quantity);
+    await expectClick('#entry', 1);
+  }
+  const beforeOther = await page.evaluate(() => invalidations.length);
+  await expectClick('#cancel', 1);
+  await page.locator('#switch').evaluate(button => { button.title = '11111111111111111111111111111112'; });
   await expectClick('#entry', 1);
-  assert.equal(await page.evaluate(() => saved.length), before+4);
-  assert.match(await page.locator('#mount').innerText(), /注文ボタン操作を保存できませんでした/);
+  assert.equal(await page.evaluate(() => invalidations.length), beforeOther, 'an unrelated account or cancellation keeps the observation');
+  await page.locator('#switch').evaluate((button, account) => { button.title = account; }, address);
+  await expectClick('#entry', 1);
+  assert.equal(await page.evaluate(() => invalidations.length), beforeOther + 1, 'a possible change of the observed account invalidates its position');
+  assert.equal(await page.evaluate(() => saved.length), 0);
   await page.getByRole('button', { name: '解除', exact: true }).click();
   await expectClick('#entry', 1);
   await page.evaluate(() => guard.destroy());
@@ -424,15 +288,34 @@ async function jupiterIdentity(page, symbol) {
       const binding = PerpAtlasBinding.create();
       binding.pick(symbol);
       chrome.runtime = {sendMessage:async msg => {
-        if (msg.type === 'live-guard') return {ok:true, account:address, symbol, identityChannel:channel,
-          observedAt:Date.now(), validUntil:Date.now()+5000, mode:'hedge',
-          rules:[{label:'日次',status:'active',until:Date.now()+60000}]};
+        if (msg.type === 'live-guard') {
+          const identityChannel = crypto.randomUUID(), until = Date.now()+5000;
+          installJupiterGuardIdentity(address, identityChannel, location.pathname, until, symbol);
+          return window.guardEvidence = {ok:true, account:address, symbol, identityChannel,
+            observedAt:Date.now(), validUntil:until, mode:'hedge',
+            rules:[{label:'日次',status:window.ruleStatus ?? 'active',until:Date.now()+60000}]};
+        }
+        if (msg.type === 'live-guard-invalidate') return {ok:true};
         if (msg.operation === 'start') return {ok:true, token:'fixture'};
         if (msg.operation === 'pause') { window.savedPause = msg; return {ok:true}; }
         throw Error('Unexpected guard request');
       }};
+      window.plans = [];
       PerpAtlasGuard.mount({container:document.body, venue:'jupiter', symbol,
-        active:() => true, getOrder:() => binding.orderSnapshot()});
+        active:() => true, getOrder:() => binding.orderSnapshot(),
+        onEntry:async (action,receipt,activation) => {
+          if (!await activation) return {openedConfirmation:true};
+          if (window.failSave) throw Error('Simulated storage quota');
+          plans.push(action);
+          return true;
+        }});
+      const button = document.getElementById('submit');
+      const form = document.createElement('form');
+      button.before(form);
+      form.append(button);
+      window.submits = 0;
+      form.onsubmit = event => { event.preventDefault(); window.submits++; };
+      form.addEventListener('click', event => { if (event.target.closest('#submit')) form.requestSubmit(); });
     }, {address,channel,symbol});
     await page.getByLabel('Collateral amount').click();
     await page.getByText('休止ルール', {exact:true}).click();
@@ -443,6 +326,34 @@ async function jupiterIdentity(page, symbol) {
     await page.locator('#journal-toggle').click();
     await page.locator('#submit').click();
     assert.equal(await page.evaluate(() => window.savedPause?.quantity), '0.050000000000000001');
+    assert.equal(await page.evaluate(() => submits), 0);
+    const submit = page.locator('#submit');
+    await page.evaluate(() => { window.ruleStatus = guardEvidence.rules[0].status = 'inactive'; });
+    async function refresh() {
+      await page.clock.fastForward(5000);
+      await page.waitForFunction(() => guardEvidence.validUntil > Date.now());
+    }
+    await submit.press('Enter');
+    await page.waitForFunction(() => plans.length === 1);
+    assert.deepEqual(await page.evaluate(() => [submits,plans[0].confirmation.activation,plans[0].displayedQuantity]),
+      [1,'enter-click','0.050000000000000001']);
+    await refresh();
+    await submit.evaluate(button => button.form.requestSubmit());
+    assert.deepEqual(await page.evaluate(() => [submits,plans.length]), [2,1], 'standalone submit has no matching order activation');
+    await refresh();
+    await submit.click();
+    await page.waitForFunction(() => plans.length === 2);
+    assert.deepEqual(await page.evaluate(() => [submits,new Set(plans.map(plan => plan.eventId)).size]), [3,2]);
+    await refresh();
+    await submit.evaluate(button => {
+      const replacement = button.cloneNode(true);
+      button.replaceWith(replacement);
+      window.failSave = true;
+    });
+    await submit.click();
+    await page.getByText('注文ボタン操作を保存できませんでした。', {exact:true}).waitFor();
+    assert.deepEqual(await page.evaluate(() => [submits,plans.length]), [4,2]);
+
   }
   await page.evaluate(() => {
     document.querySelector(
@@ -464,7 +375,7 @@ async function jupiterIdentity(page, symbol) {
       await page.close();
     }
     console.log(
-      'PASS native order guard: exact reversal, reductions, cancellation, account switches, stale evidence and Jupiter account identity.'
+      'PASS native order guard: Pacifica confirmation openers, unrelated help, account invalidation and verified button activations.'
     );
   } finally {
     await browser.close();

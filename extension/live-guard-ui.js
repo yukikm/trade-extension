@@ -51,7 +51,6 @@
       if (!/^[a-f0-9-]{36}$/.test(evidence?.identityChannel)) return false;
       return !window.dispatchEvent(new Event('perp-atlas-jupiter-wallet-' + evidence.identityChannel, { cancelable:true }));
     }
-    if (venue === 'pacifica') return pacificaAccount() === config.account;
     if (venue === 'phoenix' || venue === 'gmtrade') {
       if (config.pdaIndex !== 0 || config.subaccount !== 0 || evidence.pdaIndex !== 0 ||
           evidence.subaccount !== 0 || !/^[a-f0-9-]{36}$/.test(evidence.identityChannel) ||
@@ -114,13 +113,8 @@
       return normal(margin?.innerText) === 'Cross' && !margin.matches('[aria-expanded="true"]') &&
         unique(buttons.filter(el => normal(el.innerText) === 'Place Order')) === button;
     }
-    if (venue === 'pacifica') {
-      if (!data.rawValue) return false;
-      const state = globalThis.PerpAtlasDirection?.pacificaOrder?.(data.input);
-      if (state?.status !== 'bound' || state.side !== data.side) return false;
-      const label = data.side === 'long' ? 'Long / Buy' : 'Short / Sell';
-      return pacificaButton(scope) === button && normal(button.innerText) === label;
-    }
+    // Pacifica exposes the selected account and order, but the same host
+    // button can open confirmation or send. Neither path is certified here.
     return false;
   }
 
@@ -138,7 +132,7 @@
   function ticketButtons(venue, scope) {
     if (!scope) return [];
     if (venue === 'bulk') return globalThis.PerpAtlasBulkGuard.actions(scope);
-    if (venue === 'pacifica') return [pacificaButton(scope)];
+    if (venue === 'pacifica') return [];
     if (venue === 'jupiter') {
       const summary = unique([...scope.querySelectorAll('button > [aria-live="polite"][aria-atomic="true"]')].filter(visible));
       return [summary?.parentElement];
@@ -422,7 +416,9 @@
     }
     scene.setAttribute('aria-label',tr('夕陽と山並みの風景', 'Sunset over mountains'));
     scene.hidden = true;
-    const routes = make('p', tr(
+    const pacificaRoute = tr('Pacificaの通常注文ボタンは、確認画面を開く操作と最終送信を識別できません。操作は通過し、自動計画は保存しません。',
+      'The Pacifica order button can open confirmation or submit. It can proceed without an automatic plan until the final route is verified.');
+    const routes = make('p', venue === 'pacifica' ? pacificaRoute : tr(
       '対象は通常注文ボタンの操作です。Enterが同じボタンを作動させた場合も1回です。単独のsubmit、確認ダイアログ、取消・再発注の経路は未確認のため通過します。',
       'Standard order button activations are evaluated once, including Enter on the same button. Standalone submits, confirmation dialogs, cancellations and replacements can proceed because their final routes are unverified.'
     ));
@@ -531,7 +527,7 @@
       scene.hidden = !scenery.checked || !paused.length;
       header.textContent = tr('休止ルール', 'Order safeguards') + ' · ' + label + (config.ruleVersion ? ' · v' + config.ruleVersion : '');
       let scopeNote = '';
-      if (passing) scopeNote = checks[0]?.reason || tr('対象口座での' + symbol + 'の新規・増玉を確認できません。この注文操作は通過します。',
+      if (passing) scopeNote = venue === 'pacifica' ? pacificaRoute : checks[0]?.reason || tr('対象口座での' + symbol + 'の新規・増玉を確認できません。この注文操作は通過します。',
         'Could not verify an eligible ' + symbol + ' entry or increase for this account. This order can proceed.');
       const selected = config.account.slice(0, 5) + '…' + config.account.slice(-5) +
         (venue === 'phoenix' ? ' / PDA ' + config.pdaIndex + ' / sub ' + config.subaccount : '');
@@ -742,13 +738,8 @@
         setTimeout(() => { if (pendingActivation === token) pendingActivation = null; }, 0);
       }
       const clickedAt = Date.now();
-      let result = decision(venue, config, evidence, data, button, clickedAt);
+      const result = decision(venue, config, evidence, data, button, clickedAt);
       const observed = result && evidence;
-      // Pacifica identifies its active account independently of the expiring
-      // position observation, including between two physical activations.
-      if (!result && venue === 'pacifica' && event.isTrusted && data?.status === 'bound' &&
-          data.unit === symbol && data.value > 0 && scope && entryRoute(venue,data,button,scope) &&
-          pacificaAccount() === config.account) result = {side:data.side, purpose:'unknown', decision:'unknown'};
 
       if (result?.decision !== 'pause') {
         if (event.isTrusted && (result || mayChangeAccount(venue, config, data, button)))
@@ -780,7 +771,7 @@
           }).catch(() => { if (current()) planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.'); });
         }
         if (!result && event.isTrusted && mayChangeAccount(venue, config, data, button))
-          planStatus.textContent = tr('口座・注文・経路を照合できないため通過しました。', 'Allowed an order with an unverified account, ticket or route.');
+          planStatus.textContent = venue === 'pacifica' ? pacificaRoute : tr('口座・注文・経路を照合できないため通過しました。', 'Allowed an order with an unverified account, ticket or route.');
         return;
       }
       const recordPause = event.isTrusted && event.type === 'click' && !event.defaultPrevented;
