@@ -257,7 +257,8 @@ async function handle(message, sender, snapshotRequest, clickedDraft) {
       void guardOrderLot({ venue:'bulk', symbol:context.symbol, marketId:context.symbol + '-USD' })
         .then(lot => { observedLot = lot; }, () => {});
     }
-    const evidence = await guard(context.venue, {...message, symbol:context.symbol});
+    const evidence = await guard(context.venue, {...message, symbol:context.symbol,
+      ruleVersion:initial.record?.version ?? null, ruleRevision:initial.record?.revision ?? null});
     // The poller may have changed settings or switched to tracking while the
     // snapshot was in flight. Invalidate every matching tab before checking revisions.
     if (evidence.positionsChanged || evidence.pdaAdvanced) await notifyGuardTabs(context.venue, evidence);
