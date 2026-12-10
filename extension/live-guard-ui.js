@@ -627,12 +627,13 @@
       nextRead = Date.now() + 4000;
       lastReason = tr('注文操作後の口座状態を再確認しています。注文操作は通過します。', 'Rechecking the account after an order action. Orders can proceed.');
     }
+    function eraseAccount(erased) {
+      settings?.eraseAccount?.(erased);
+      if (config?.account !== erased && account.value.trim() !== erased) return;
+      clear();
+      account.value = '';
+    }
     function notice(message, sender, respond) {
-      if (message?.type === 'account-erased' && message.venue === venue && (config?.account === message.account || account.value === message.account)) {
-        clear();
-        account.value = '';
-        return;
-      }
       if (message?.type === 'guard-journal-invalidated' && message.venue === venue) {
         if (config && message.accounts?.includes(config.account)) {
           discardObservation();
@@ -722,6 +723,7 @@
     const configPath = location.pathname;
     for (const type of ['click','submit']) window.addEventListener(type,capture,{ capture:true, signal:signal.signal });
     return {
+      eraseAccount,
       show() {
         details.open = true;
         details.scrollIntoView({ block:'nearest' });

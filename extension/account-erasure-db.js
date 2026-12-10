@@ -1,7 +1,7 @@
 import { accountGeneration, allPlans, database, erasureKey } from './storage.js';
 import { historyKey, loadStoredHistory, localHistoryChanges } from './review-history.js';
 import { deleteHistoryPages, rpcOwnerTag } from './history-pages.js';
-import { writeReviewHistory } from './click-history.js';
+import { marketKey, writeReviewHistory } from './click-history.js';
 import { tr } from './i18n.js';
 
 export { accountGeneration } from './storage.js';
@@ -14,16 +14,21 @@ async function revisionDigest(parts) {
 }
 
 function selectPlans(plans, scope, linked) {
-  const owned = [], legacy = [];
+  const owned = [], legacy = [], redact = [];
   for (const plan of plans) {
     if (plan.venue !== scope.venue || plan.mode === 'demo' || plan.dataMode === 'demo') continue;
-    if ([plan.account, plan.referenceAccount, plan.dailyAccount].includes(scope.account) || linked.has(plan.id))
-      owned.push(plan);
+    // Imported plan IDs are claims. They cannot transfer another account's plan.
+    if (plan.account && plan.account !== scope.account) {
+      if (plan.referenceAccount === scope.account || plan.dailyAccount === scope.account) redact.push(plan);
+      continue;
+    }
+    if ([plan.account, plan.referenceAccount, plan.dailyAccount].includes(scope.account) ||
+        (!plan.account && linked.has(plan.id) && !plan.referenceAccount && !plan.dailyAccount)) owned.push(plan);
     else if ((plan.similarSnapshot && !plan.referenceAccount) ||
         (plan.dailyProjection?.source === 'bulk' && !plan.dailyAccount))
       legacy.push(plan);
   }
-  return { owned, legacy };
+  return { owned, legacy, redact };
 }
 
 function affected(file, { venue, account }) {
@@ -84,23 +89,24 @@ async function archivedData(scope) {
 async function inspect(scope) {
   const [file, plans, generation] = await Promise.all([loadStoredHistory(), allPlans(), accountGeneration(scope)]);
   const data = affected(file, scope);
-  const { owned, legacy } = selectPlans(plans, scope, data.plans);
+  const { owned, legacy, redact } = selectPlans(plans, scope, data.plans);
   const positions = new Set(data.native.map(p => p.position).filter(Boolean));
   const rpcOwner = scope.venue === 'gmtrade' ? await rpcOwnerTag(scope.account) : null;
   const [scans, archived] = await Promise.all([staged(scope, positions, rpcOwner), archivedData(scope)]);
   const counts = {
     history: data.events.length + data.native.reduce((n, p) => n + p.events.length, 0) +
       data.books.reduce((n, b) => n + b.orders.length, 0),
-    plans: owned.length, links: data.links.length + data.books.reduce((n, b) => n + (b.links?.length ?? 0), 0),
+    plans: owned.length + redact.length, links: data.links.length + data.books.reduce((n, b) => n + (b.links?.length ?? 0), 0),
     indexes: archived.indexes, versions: archived.versions,
     scans: scans.length,
   };
+  const markets = [...new Set([...data.events, ...data.native].map(row => marketKey(scope.venue, row.symbol)).filter(Boolean))];
   const subaccounts = [...new Set([...archived.subaccounts, ...[...data.events, ...data.native, ...data.links, ...owned, ...data.points]
     .map(row => row.subaccount).filter(value => value != null).map(String)])].sort();
   const ids = records => records.map(p => p.id).sort();
-  const revision = await revisionDigest([file.revision, generation, counts, ids(owned), ids(legacy), scans]);
+  const revision = await revisionDigest([file.revision, generation, counts, ids(owned), ids(legacy), ids(redact), scans]);
   const legacyPlans = legacy.map(({ id, time, symbol }) => ({ id, time, symbol }));
-  return { file, data, positions, rpcOwner, owned: ids(owned), legacy: ids(legacy), preview: { subaccounts, counts, legacyPlans, revision } };
+  return { file, data, positions, rpcOwner, owned: ids(owned), legacy: ids(legacy), redact:ids(redact), preview: { markets, subaccounts, counts, legacyPlans, revision } };
 }
 
 export async function previewAccountErasure(scope) {
@@ -112,11 +118,11 @@ export async function eraseAccountData(scope, { revision, legacyPlanIds = [], to
   return navigator.locks.request(historyKey, async () => {
     const key = await erasureKey(scope);
     if (await accountGeneration(scope) === token) return { revision: (await loadStoredHistory()).revision };
-    const { file, data, owned, legacy, positions, rpcOwner, preview } = await inspect(scope);
+    const { file, data, owned, legacy, redact, positions, rpcOwner, preview } = await inspect(scope);
     if (preview.revision !== revision || legacyPlanIds.some(id => !legacy.includes(id))) throw changed();
     const dropPlans = new Set([...owned, ...legacyPlanIds]);
     const next = {
-      ...file, revision: crypto.randomUUID(),
+      ...file, revision: 'erased/' + crypto.randomUUID(),
       events: file.events.filter(e => !data.matches(e)),
       nativePositions: file.nativePositions.filter(p => !data.matches(p)),
       orderLinks: file.orderLinks.filter(link => !data.matches(link) && !dropPlans.has(link.planId)),
@@ -140,12 +146,24 @@ export async function eraseAccountData(scope, { revision, legacyPlanIds = [], to
       const store = tx.objectStore('plans'), req = store.getAll();
       req.onsuccess = () => {
         const actual = selectPlans(req.result, scope, data.plans);
-        if ([['owned', owned], ['legacy', legacy]].some(([kind, ids]) =>
+        if ([['owned', owned], ['legacy', legacy], ['redact', redact]].some(([kind, ids]) =>
           JSON.stringify(actual[kind].map(p => p.id).sort()) !== JSON.stringify(ids))) {
           tx.abort();
           return;
         }
         for (const id of dropPlans) store.delete(id);
+        for (const plan of actual.redact) {
+          if (plan.referenceAccount === scope.account) {
+            delete plan.referenceAccount;
+            delete plan.similarSnapshot;
+          }
+          if (plan.dailyAccount === scope.account) {
+            delete plan.dailyAccount;
+            delete plan.dailyGeneration;
+            delete plan.dailyProjection;
+          }
+          store.put(plan);
+        }
       };
       deleteHistoryPages(tx, { ...scope, positions, rpcOwner });
       tx.objectStore('journalMeta').put(token, key);

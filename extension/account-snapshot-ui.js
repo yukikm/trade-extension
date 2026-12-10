@@ -85,7 +85,7 @@
       enable, stop, status, rows, leg);
     leg.hidden = true;
     change.root.querySelector('summary').after(root);
-    let generation = 0, consent = null, snapshot, channel, timer, watch, preferred = 'auto';
+    let generation = 0, consent = null, accountGeneration, snapshot, channel, timer, watch, preferred = 'auto';
     const selected = () => consent && account.value.trim() === consent && active() && panelOpen() && !document.hidden &&
       change.root.isConnected && change.root.open;
     function ticketMatches() {
@@ -105,6 +105,7 @@
       const wasTracking = consent !== null;
       generation++;
       consent = null;
+      accountGeneration = undefined;
       preferred = 'auto';
       clearTimeout(timer);
       clearData();
@@ -159,7 +160,8 @@
       const own = ++generation;
       if (!selected()) return halt(tr('取得を停止しました。', 'Tracking stopped.'));
       try {
-        const result = await send('live-account-snapshot', { account: consent, subaccount: 0, pdaIndex: 0 });
+        const result = await send('live-account-snapshot', { account: consent, subaccount: 0, pdaIndex: 0,
+          ...(accountGeneration !== undefined && {accountGeneration}) });
         if (own !== generation) return;
         clearData();
         if (!selected()) return halt(tr('口座または画面が変わりました。', 'The account or page changed.'));
@@ -167,6 +169,7 @@
         if (!result?.ok || s?.account !== consent || s?.venue !== venue || s?.symbol !== symbol ||
             s.subaccount !== 0 || s.pdaIndex !== 0 || !s.complete || !Array.isArray(s.positions) || !Array.isArray(s.orders))
           return halt(tr('取得保留 · ', 'Unavailable · ') + (s?.reason ?? result?.error ?? 'incomplete'));
+        accountGeneration = result.accountGeneration ?? null;
         snapshot = s;
         channel = result.identityChannel;
         if (!ticketMatches()) return halt(tr('注文口座を再確認してください。', 'Recheck the account on the order ticket.'));
@@ -214,12 +217,17 @@
     function afterOrder() {
       if (consent) halt(tr('注文操作後のため再取得してください。', 'Refresh after the order action.'));
     }
+    function eraseAccount(erased) {
+      if (erased !== consent && erased !== account.value.trim()) return;
+      halt('');
+      account.value = '';
+    }
     const invalidate = m => {
       if (consent && m.venue === venue && (m.type === 'snapshot-invalidated' ||
           (m.type === 'guard-invalidated' && m.account === consent))) afterOrder();
     };
     chrome.runtime.onMessage.addListener(invalidate);
-    return { pause, afterOrder, destroy() { halt(''); lifetime.abort(); chrome.runtime.onMessage.removeListener(invalidate); } };
+    return { eraseAccount, pause, afterOrder, destroy() { halt(''); lifetime.abort(); chrome.runtime.onMessage.removeListener(invalidate); } };
   }
   globalThis.PerpAtlasAccountSnapshot = Object.freeze({ mount, observeNativeActions, ticketMarketMatches });
 })();

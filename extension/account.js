@@ -800,7 +800,9 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
         output.prepend(sync);
         const importBulk = async (update) => {
           if (sync.disabled || active.aborted || !sync.isConnected) return;
-          const revision = update ? update.revision : getHistory?.()?.revision;
+          const sourceFile = update ?? getHistory?.();
+          const revision = sourceFile?.revision;
+          const baseline = journalBaseline(sourceFile,venue,owner);
           if (owner !== input.value.trim()) {
             status.textContent = tr('アドレスが変わりました。履歴を取得し直してください。', 'The address changed. Reload the history.');
             return;
@@ -831,12 +833,12 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
             // If the order walk fails, suspend old matches but retain the sync point.
             if (update && orderFailure) {
               if (getHistory?.()?.bulkOrders?.some(book => book.account === owner))
-                await onHistory(r.confirmedHistory, null, { account: owner, partial: true }, { revision, current, scan });
+                await onHistory(r.confirmedHistory, null, { account: owner, partial: true }, { revision, owner, baseline, current, scan });
               throw orderFailure;
             }
             if (r.partial) {
               if (getHistory?.()?.bulkOrders?.some(book => book.account === owner))
-                await onHistory(r.confirmedHistory, null, { account: owner, partial: true }, { revision, current, scan });
+                await onHistory(r.confirmedHistory, null, { account: owner, partial: true }, { revision, owner, baseline, current, scan });
               throw Error(tr('BULKの応答が一部しか届いていません。約定・資金調達の履歴を維持しました。再取得してください。',
                 'Partial BULK response. Saved fills and funding are unchanged. Reload the history.'));
             }
@@ -865,7 +867,7 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
               throw new Error(tr('取り込める照合済みの建玉がありません。', 'No verified positions are available to import.') + summary);
             await scan.assertCurrent();
             await onHistory(r.confirmedHistory, keepBulkHistory, { account: owner, orders, plans,
-              orderFills: r.orderFills }, { revision, current, scan, point: r.checkpoint });
+              orderFills: r.orderFills }, { revision, owner, baseline, current, scan, point: r.checkpoint });
             if (!orderFailure) await scan.finish();
             await showProgress();
             showSyncInfo();
@@ -899,7 +901,7 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
                 try {
                   await scan.assertCurrent();
                   await onHistory({ version: 1, startsFlat: true, events: [] }, null,
-                    { account: owner, partial: true }, { revision, current, scan });
+                    { account: owner, partial: true }, { revision, owner, baseline, current, scan });
                 } catch (failure) { message = failure.message; }
               }
             }
@@ -916,7 +918,7 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
         });
         if (!current()) return;
         if (refresh) {
-          const valid = () => current() && atStart.revision === getHistory()?.revision;
+          const valid = () => current() && journalBaseline(atStart,venue,owner) === journalBaseline(getHistory(),venue,owner);
           if (!valid()) syncFailed();
           const batch = review.updates;
           if (batch.positions.length) {
@@ -956,7 +958,7 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
         if (history.events.length) {
           const point = await createSyncPoint(venue, owner, history.events, { from: refresh?.boundary, checkedAt: scan.started });
           await scan.assertCurrent();
-          await onHistory(history, null, null, { point, revision: atStart?.revision, current, scan });
+          await onHistory(history, null, null, { point, revision: atStart?.revision, owner, baseline:journalBaseline(atStart,venue,owner), current, scan });
           showSyncInfo();
           const added = history.events.length - (refresh?.events.length ?? 0);
           status.textContent = refresh ? tr(`差分を反映しました（追加${added}件）。`, `Updates verified. New records: ${added}.`)

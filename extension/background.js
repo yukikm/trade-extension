@@ -111,9 +111,23 @@ async function eraseNotice(scope) {
   guard.invalidateAccount(scope.venue, scope.account);
   invalidateExplanations(scope);
   for (const [id, p] of pendingBulk) if (scope.venue === 'bulk' && p.account === scope.account) pendingBulk.delete(id);
-  const tabs = await chrome.tabs.query({});
-  await Promise.allSettled(tabs.filter(tab => contextFromUrl(tab.url)?.venue === scope.venue).map(tab =>
-    chrome.tabs.sendMessage(tab.id, { type: 'account-erased', ...scope }, { frameId: 0 })));
+  for (const [id, pending] of snapshotRequests)
+    if (pending.venue === scope.venue && pending.account === scope.account) snapshotRequests.delete(id);
+  snapshots.invalidate(scope.venue,scope.account);
+  // After a confirmed journal commit, a frozen tab cannot extend a previously
+  // issued stop beyond its existing lease. A missing response is not an ACK.
+  let expire;
+  const expired = new Promise(resolve => { expire = setTimeout(resolve, guardObservationMs); });
+  try {
+    const tabs = await chrome.tabs.query({});
+    const replies = Promise.all(tabs.filter(tab => contextFromUrl(tab.url)?.venue === scope.venue).map(async tab => {
+      try {
+        const result = await chrome.tabs.sendMessage(tab.id,{type:'account-erased',...scope},{frameId:0});
+        return result?.invalidated === true;
+      } catch { return false; }
+    }));
+    await Promise.race([expired, replies.then(acks => acks.every(Boolean) || expired)]);
+  } finally { clearTimeout(expire); }
   return { ok: true };
 }
 
@@ -219,11 +233,17 @@ async function handle(message, sender, snapshotRequest) {
     sender.tab.id + ':' + JSON.stringify([sender.documentId ?? null, context.venue, url.pathname]);
   if (message.type === 'live-account-snapshot') {
     if (snapshotRequests.get(sender.tab.id) !== snapshotRequest) return { ok: false, error: 'account_changed' };
+    const owner = {venue:context.venue,account:message.account};
+    const accountGeneration = await readAccountFence(owner);
+    if ((Object.hasOwn(message,'accountGeneration') && message.accountGeneration !== accountGeneration) ||
+        snapshotRequests.get(sender.tab.id) !== snapshotRequest) return {ok:false,error:'account_changed'};
     const channel = crypto.randomUUID();
     const snapshot = await snapshots.read({ tabId: sender.tab.id, documentId: sender.documentId,
       venue: context.venue, symbol: context.symbol, account: message.account, subaccount: message.subaccount,
       pdaIndex: message.pdaIndex }, (mode, until) => verifySnapshot(sender, url, context, message.account, channel, mode, until));
-    return { ok: true, snapshot, identityChannel: channel };
+    if (snapshotRequests.get(sender.tab.id) !== snapshotRequest || await readAccountFence(owner) !== accountGeneration)
+      return {ok:false,error:'account_changed'};
+    return { ok: true, snapshot, identityChannel: channel, accountGeneration };
   }
   if (message.type === 'live-guard-invalidate') {
     snapshots.invalidate(context.venue, message.account);
@@ -381,7 +401,7 @@ async function invalidateJournalGuards(scopes) {
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message?.type === 'erase-account-notice' && sender.id === chrome.runtime.id && sender.frameId === 0 &&
       sender.tab && sender.url?.split(/[?#]/)[0] === chrome.runtime.getURL('dashboard.html')) {
-    eraseNotice({ venue: message.venue, account: message.account }).then(respond, () => respond({ok:false}));
+    eraseNotice({ venue: message.venue, account: message.account, markets:message.markets }).then(respond, () => respond({ok:false}));
     return true;
   }
   if (message?.type === 'journal-guard-invalidate') {
@@ -436,7 +456,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   }
   let snapshotRequest;
   if (message.type === 'live-account-snapshot') {
-    snapshotRequest = { venue: contextFromUrl(url).venue, documentId: sender.documentId };
+    snapshotRequest = { venue: contextFromUrl(url).venue, account:message.account, documentId: sender.documentId };
     snapshotRequests.set(tabId, snapshotRequest);
     snapshots.cancel(tabId, sender.documentId);
   }

@@ -96,10 +96,11 @@ export async function confirmErasure(scope, preview, legacyPlanIds, storage = gl
       const check = await previewErasure(scope, storage);
       if (check.revision !== preview.revision || check.generation !== preview.generation || check.storageVersion !== preview.storageVersion ||
           JSON.stringify(check.counts) !== JSON.stringify(preview.counts)) throw changed();
-      pending = { token: crypto.randomUUID(), generation: preview.generation };
+      pending = { token: crypto.randomUUID(), generation: preview.generation, markets:check.markets };
       await marker(key, 'readwrite', pending);
     }
-    await invalidate(scope);
+    const notice = {...scope, markets:pending.markets ?? preview.markets};
+    await invalidate(notice);
     // Account-dependent writes use the same lock. A failed step leaves the
     // durable marker present and the user can preview and complete the deletion.
     const alreadyCommitted = await accountGeneration(scope) === pending.token;
@@ -110,6 +111,8 @@ export async function confirmErasure(scope, preview, legacyPlanIds, storage = gl
         await storage.local.remove([...groups.settings, ...groups.interventions]);
       await eraseAccountData(scope, { revision: preview.revision, token: pending.token, legacyPlanIds });
     }
+    // Clear insights opened between the initial stop and the journal commit.
+    await invalidate(notice);
     await marker(key, 'readwrite', null);
   });
 }

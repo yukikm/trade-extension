@@ -1191,6 +1191,13 @@
     });
     const controller = {
       afterOrder() { accountTracking?.afterOrder(); },
+      eraseAccount(message) {
+        if (message.venue !== context.venue) return;
+        accountTracking?.eraseAccount(message.account);
+        guard?.eraseAccount(message.account);
+        insights?.eraseMarkets(message.markets);
+        if (automatic?.account === message.account) displayBulkDaily(null);
+      },
       dailyMessage(message) {
         const now = Date.now();
         if (!active() || !editor || message.token !== editor.token || editor.date !== localDate(now))
@@ -1389,6 +1396,11 @@
   }
   chrome.runtime.onMessage?.addListener((message, sender, reply) => {
     if (sender.id !== chrome.runtime.id) return;
+    if (message?.type === 'account-erased') {
+      panel?.eraseAccount(message);
+      reply({invalidated:true});
+      return;
+    }
     if (message?.type === 'daily-read' || message?.type === 'daily-apply') {
       if (sender.url?.split('#')[0] !== chrome.runtime.getURL('daily-editor.html')) return;
       reply(panel?.dailyMessage(message) ?? { ok: false });

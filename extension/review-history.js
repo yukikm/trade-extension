@@ -52,6 +52,9 @@ export async function loadStoredHistory() {
     };
     saved = await navigator.locks.request('perp-atlas/journal-migration', migrate);
   }
+  // A crash can occur after the complete journal transaction commits and
+  // before the legacy duplicate is removed. IndexedDB is authoritative then.
+  if (localStorage.getItem(historyKey) !== null) localStorage.removeItem(historyKey);
   if (!saved.ledgerGroups || saved.derivedRevision !== saved.revision) {
     await navigator.locks.request('perp-atlas/journal-migration', async () => {
       const prior = await readJournal();

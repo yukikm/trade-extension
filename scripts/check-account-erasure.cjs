@@ -12,14 +12,14 @@ const { replaceJournal, readJournal } = require('./history-fixture.cjs');
 const a = '11111111111111111111111111111112', b = '11111111111111111111111111111113';
 const scope = { venue: 'bulk', account: a };
 const stage = ['live', 'bulk', a, '', 'account-api'];
-const worker = "import { accountGeneration } from './storage.js'; self.onmessage = e => e.waitUntil(accountGeneration(e.data).then(g => e.ports[0].postMessage(g)));";
+
 
 async function main() {
   const server = http.createServer(async (req, res) => {
     const name = new URL(req.url, 'http://localhost').pathname.slice(1);
     if (!/^[a-z0-9-]+\.(html|css|js)$/.test(name)) return res.writeHead(404).end();
     try {
-      const data = name === 'fixture.html' ? '<!doctype html><title>Test</title>' : name === 'restart-worker.js' ? worker : await readFile(path.join(__dirname, '../extension', name));
+      const data = name === 'fixture.html' ? '<!doctype html><title>Test</title>' : name === 'restart-worker.js' ? await readFile(path.join(__dirname,'erasure-worker-fixture.mjs')) : await readFile(path.join(__dirname, '../extension', name));
       const type = { '.js': 'text/javascript', '.html': 'text/html', '.css': 'text/css' }[path.extname(name)];
       res.writeHead(200, { 'Content-Type': type, 'Cache-Control':'no-store' }).end(data);
     } catch { res.writeHead(404).end(); }
@@ -49,7 +49,7 @@ async function main() {
     await peer.goto(origin + '/fixture.html');
     const fill = (account, id) => ({ venue:'bulk', account, id, type:'fill', symbol:'SOL', time:1740000000000,
       side:'buy', quantity:'1', price:'100', fee:'0' });
-    const current = [fill(a, 'fill-A'), fill(b, 'fill-B')];
+    const current = [{...fill(a, 'fill-A'),planId:'b'}, fill(b, 'fill-B')];
     const withdrawn = { ...fill(a, 'cancelled-A'), time:1739900000000 };
     await replaceJournal(peer, { version:1, startsFlat:true, events:[withdrawn, ...current] });
     await replaceJournal(peer, { version:1, startsFlat:true, events:current });
@@ -83,27 +83,58 @@ async function main() {
       await navigator.serviceWorker.ready;
     }, {a,b,stage});
     await peer.waitForFunction(() => !!window.deliver);
+    // A migration committed both wallets before the old tab could remove the
+    // legacy copy. The real dashboard must clean it up without dropping B.
+    await peer.evaluate(events => localStorage.setItem('perp-review.history.v1',JSON.stringify({version:1,startsFlat:true,events})),current);
     const devtools = await context.newCDPSession(peer), versions = new Map();
     devtools.on('ServiceWorker.workerVersionUpdated', event => {
       for (const v of event.versions) versions.set(v.versionId, v);
     });
     await devtools.send('ServiceWorker.enable');
-    const inWorker = () => peer.evaluate(async scope => {
+    const inWorker = (request = scope) => peer.evaluate(async scope => {
       const reg = await navigator.serviceWorker.ready, channel = new MessageChannel();
       return new Promise(resolve => {
         channel.port1.onmessage = e => { channel.port1.close(); resolve(e.data); };
         reg.active.postMessage(scope, [channel.port2]);
       });
-    }, scope);
+    }, request);
     assert.equal(await inWorker(), null);
+    const ack = await inWorker({op:'erase',scope,mode:'ack'});
+    assert.deepEqual(ack.response,{ok:true}); assert.ok(ack.elapsed < 5000);
+    assert.equal(ack.notice.account,a);
+    const frozen = await inWorker({op:'erase',scope,mode:'frozen'});
+    assert.equal(frozen.response.ok,true); assert.ok(frozen.elapsed >= 4990 && frozen.elapsed < 12000);
     const page = await context.newPage();
     await page.goto(origin + '/dashboard.html?venue=bulk&symbol=SOL#journal');
+    const other = await context.newPage();
+    await other.goto(origin + '/dashboard.html?venue=bulk&symbol=SOL#journal');
+    const form = other.locator('#review-body details').filter({has:other.locator('summary').filter({hasText:'Look up history by public address'})}).first();
+    await form.locator('summary').first().click();
+    const addressField = form.getByRole('textbox').first();
+    await addressField.fill(b);
+    await addressField.evaluate(n => {window.checkBField=n;});
+    await other.evaluate(() => {
+      const realFetch = fetch;
+      window.fetch = (url,init) => {
+        if (!String(url).startsWith('https://mainnet-api1.bulk.trade')) return realFetch(url,init);
+        window.bReading = true;
+        init?.signal?.addEventListener('abort',()=>window.bAborted=true);
+        return new Promise(()=>{});
+      };
+    });
+    await form.getByRole('button',{name:'Load history',exact:true}).click();
+    await other.waitForFunction(()=>window.bReading);
     const ui = page.locator('#account-erasure');
+    const versionsBefore = await peer.evaluate(async ({a,b}) => {
+      const {journalRevisions} = await import('./journal-versions.js');
+      return Promise.all([a,b].map(async account => (await journalRevisions({venue:'bulk',account})).length));
+    },{a,b});
     await ui.locator('summary').click();
     await ui.locator('input').first().fill(a);
     const preview = ui.getByRole('button', { name:'Review data to delete' }), remove = ui.getByRole('button', { name:'Delete this account’s data' });
     await preview.click();
-    for (const label of ['History rows · 1','History versions · 3','Plans or plan aggregates · 2','Guard settings · 1','Pause records · 1'])
+    await ui.getByText('History rows · 1',{exact:true}).waitFor();
+    for (const label of ['History rows · 1','History versions · '+versionsBefore[0],'Plans or plan aggregates · 2','Guard settings · 1','Pause records · 1'])
       await ui.getByText(label, {exact:true}).waitFor();
     await ui.getByRole('button', {name:'Cancel'}).click();
     assert.equal((await readJournal(peer)).events.length, 2);
@@ -118,6 +149,9 @@ async function main() {
     await ui.getByText(/Deletion is incomplete/).waitFor();
     await remove.click();
     await ui.getByText('Account data deleted.', {exact:true}).waitFor();
+    assert.equal(await peer.evaluate(()=>localStorage.getItem('perp-review.history.v1')),null);
+    assert.equal(await addressField.inputValue(),b);
+    assert.equal(await addressField.evaluate(n=>n===window.checkBField && !window.bAborted),true);
     assert.equal(await peer.locator('#lookup-a input').first().inputValue(), '');
     assert.equal(await peer.locator('#lookup-b input').first().inputValue(), b);
     const survivors = await peer.evaluate(async ({a,b,scope,stage}) => {
@@ -145,7 +179,7 @@ async function main() {
         aSettings:Object.keys(storage).filter(k => k.includes(a)).length, bSettings:Object.keys(storage).filter(k => k.includes(b)).length,
         tokens:Object.keys(session) };
     }, {a,b,scope,stage});
-    assert.deepEqual([survivors.versionsA,survivors.versionsB,survivors.derivedA,survivors.groupAccounts],[0,1,0,[b]]);
+    assert.deepEqual([survivors.versionsA,survivors.versionsB,survivors.derivedA,survivors.groupAccounts],[0,versionsBefore[1],0,[b]]);
     assert.deepEqual(survivors.ids,['b','demo','new-A']);
     assert.deepEqual([survivors.oldStored,survivors.stalePlan,survivors.aSettings,survivors.bSettings],[false,false,0,2]);
     assert.deepEqual(survivors.tokens,['perp-atlas/interventions/bulk/' + b]);
@@ -154,6 +188,17 @@ async function main() {
     await devtools.send('ServiceWorker.stopWorker',{versionId:v.versionId});
     await pauseUntil(() => versions.get(v.versionId)?.runningStatus === 'stopped');
     assert.equal(await inWorker(),survivors.generation);
+    // The user may choose the literal name "demo" in a live JSON import.
+    await peer.evaluate(async () => {
+      const {addPlan} = await import('./storage.js');
+      await addPlan({id:'literal-demo',venue:'bulk',account:'demo',mode:'live'});
+      await addPlan({id:'actual-demo',venue:'bulk',account:'demo',mode:'demo'});
+    });
+    await ui.locator('input').first().fill('demo');
+    await preview.click(); await ui.getByText('Plans or plan aggregates · 1',{exact:true}).waitFor();
+    await remove.click(); await ui.getByText('Account data deleted.',{exact:true}).waitFor();
+    const retained = await peer.evaluate(async()=> (await (await import('./storage.js')).allPlans()).map(p=>p.id));
+    assert.ok(!retained.includes('literal-demo') && retained.includes('actual-demo'));
     console.log('PASS preview, cancellation, interrupted cleanup and retry, concurrent page, re-registration, worker restart, unaffected account and demo');
   } finally { await browser.close(); server.close(); }
 }

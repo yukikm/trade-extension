@@ -53,7 +53,7 @@ async function request(mode, operation) {
 // Keep only a non-reversible scope marker once the account itself is erased.
 export async function erasureKey({ venue, account }) {
   if (!['bulk', 'pacifica', 'phoenix', 'jupiter', 'gmtrade'].includes(venue) ||
-      typeof account !== 'string' || !account.trim() || account.length > 200 || account === 'demo')
+      typeof account !== 'string' || !account.trim() || account.length > 200)
     throw Error(tr('削除対象の口座を確認してください。', 'Check the account selected for deletion.'));
   const bytes = new TextEncoder().encode(JSON.stringify([venue, account]));
   const digest = await crypto.subtle.digest('SHA-256', bytes);

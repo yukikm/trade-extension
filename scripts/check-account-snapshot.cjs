@@ -35,6 +35,18 @@ async function checkPage() {
         { fn: func.toString(), args });
       return [{ documentId: target.documentIds[0], result }];
     } } };
+  // This adapter-only harness starts with an empty deletion journal. The
+  // erasure suite exercises the persistent browser database and worker restart.
+  globalThis.indexedDB = {open() {
+    const req = {result:{transaction(store) {
+      assert.equal(store,'journalMeta');
+      const tx = {objectStore:()=>({get:()=>({result:undefined})})};
+      queueMicrotask(()=>tx.oncomplete());
+      return tx;
+    }}};
+    queueMicrotask(()=>req.onsuccess());
+    return req;
+  }};
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url, options) => {
     const u = new URL(url);
@@ -200,7 +212,7 @@ async function checkPage() {
     assert.match(await a.locator('[data-change-value="realized"]').getAttribute('aria-label'), /10.00 USDC/);
     await a.evaluate(() => change.setHolding(null)); assert.equal(await a.locator('#change-reference').inputValue(), '');
     console.log('PASS Pacifica and Jupiter ticket markets before/after reads and during use, currency checks, two-tab entry, cancellation, close/modify/replace confirmations and unrelated dismissals, collapse/destroy and worker cancellation');
-  } finally { release(); await browser.close(); globalThis.fetch = originalFetch; delete globalThis.chrome; }
+  } finally { release(); await browser.close(); globalThis.fetch = originalFetch; delete globalThis.chrome; delete globalThis.indexedDB; }
 }
 
 (async () => {

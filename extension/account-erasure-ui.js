@@ -37,7 +37,7 @@ export function mountAccountErasure(root, venue) {
   inspect.onclick = async () => {
     reset();
     const seq = version, selected = scope();
-    if (!selected.account || selected.account === 'demo' || selected.account.length > account.maxLength) {
+    if (!selected.account || selected.account.length > account.maxLength) {
       status.textContent = tr('取込時の口座名または公開アドレスを入力してください。', 'Enter the imported account name or public address.');
       return;
     }
