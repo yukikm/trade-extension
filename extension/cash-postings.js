@@ -1,5 +1,5 @@
 import { decimal, numeric, textAmount } from './decimal.js';
-import { postings, mergeReversals } from './guard-replay.js';
+import { postings, mergeReversals } from './guard-replay-postings.js';
 import { convertedCost, receiptTerms } from './cash-terms.js';
 import { sourceEventKey } from './review.js';
 import { nativeCashPostings } from './native-cash-postings.js';
@@ -14,7 +14,7 @@ function payment(event, positionId) {
   const legCost = fill ? event.fee : event.amount;
   const usd = positionId ? legCost : convertedCost(original, terms);
   const kind = fill ? (numeric(original) && decimal(original) < 0n ? 'rebate' : 'tradeFee') : event.type;
-  return { kind, sourceId: event.id, sourceType: event.type, idScope: event.idScope ?? null,
+  return { kind, symbol: event.symbol ?? null, sourceId: event.id, sourceType: event.type, idScope: event.idScope ?? null,
     field: event.receiptField ?? (fill ? 'fee' : 'amount'), postedAt: event.time, subMs: event.subMs ?? '',
     sourceOrder: event.sourceOrder ?? null, part: event.part ?? null,
     originalAmount: signedReceipt(original), currency: terms.currency, decimals: terms.decimals,
@@ -76,7 +76,7 @@ export function cashPostings(positions, accountPayments = []) {
     }
   }
   for (const p of positions) if (p.native) for (const row of nativeCashPostings(p))
-    entries.push({ intervalStart: p.openedAt, intervalEnd: p.closedAt, ...row, positionId: p.id });
+    entries.push({ symbol: p.symbol, intervalStart: p.openedAt, intervalEnd: p.closedAt, ...row, positionId: p.id });
   return entries;
 }
 
