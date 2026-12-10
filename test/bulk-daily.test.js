@@ -190,7 +190,7 @@ test('master account excludes isolated fills and funding and never accepts manua
   assert.equal(result.rules[0].status, 'inactive');
   await assert.rejects(api.read({subaccount:1}));
   await assert.rejects(api.read({dailyOnly:true}));
-  await assert.rejects(api.guard('phoenix', { account, timeZone:'UTC', dailyOnly:true }));
+  await assert.rejects(api.guard('bulk', { account, subaccount:1, timeZone:'UTC', dailyOnly:true }));
 });
 
 test('read-only mode expires at local midnight and never activates order rules', async () => {

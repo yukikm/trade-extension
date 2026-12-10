@@ -214,9 +214,13 @@ function dailyTime(asOf, timeZone) {
   return local + ' ' + timeZone;
 }
 function dailyContext(daily) {
-  if (daily.source === 'bulk')
-    return tr('BULK 自動取得 ', 'BULK automatic P&L ') + number(daily.baseline) +
-      tr('（', ' (') + dailyTime(daily.enteredAt, daily.timeZone) + tr('）', ')');
+  if (Object.hasOwn(venueNames,daily.source)) {
+    const label = venueNames[daily.source] + tr(' 自動取得 ', ' automatic P&L ');
+    const scope = daily.account && [daily.account, ...(daily.source === 'phoenix' ? ['PDA ' + daily.pdaIndex + ' / ' + daily.subaccount] : [])].join(' · ');
+    const bounds = Number.isSafeInteger(daily.start) && Number.isSafeInteger(daily.end)
+      ? dailyTime(daily.start,daily.timeZone) + ' – ' + dailyTime(daily.end,daily.timeZone) : null;
+    return [label + number(daily.baseline),scope,dailyTime(daily.enteredAt,daily.timeZone),bounds,daily.coverage].filter(Boolean).join(' · ');
+  }
   return tr('自己申告 ', 'Reported P&L ') + number(daily.baseline) + tr('（', ' (') + dailyTime(daily.asOf, daily.timeZone) + tr('）', ')');
 }
 function showDailyTime() {
@@ -430,7 +434,7 @@ function renderPlans() {
           number(p.compareNotional)
       ),
       ...(p.orderTicket?.operation === 'reduceOnly' ? [] : [amounts]),
-      ...(daily ? [el('p', dailyContext(daily) + ' · ' + (daily.reason || tr('下位10%の平均を加算。他の建玉は固定。', 'Adds the average of the worst 10% of outcomes, holding other positions fixed.')))] : []),
+      ...(daily ? [el('p', dailyContext(daily) + ' · ' + (daily.reason || (daily.changes ? tr('新たな決済分と新規分の下位平均を加算。', 'Adds the new closing P&L and downside on added exposure.') : tr('新規入口の下位10%の平均を加算。他の建玉は固定。', 'Adds the worst 10% average for a fresh entry, holding other positions fixed.'))))] : []),
       ...(p.venue === 'jupiter' && p.dataMode === 'live-order' ? [el('p',tr('取引所の注文ボタンに表示された丸め済みの' + p.symbol + '建玉数量を使用。', 'Uses the rounded ' + p.symbol + ' position size shown on the exchange order button.'))] : []),
       ...(p.usdAssumption ? [el('p', p.usdAssumption)] : []),
       el(

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { dailyProjection } from '../extension/daily-pnl.js';
+import { dailyOrderChanges, dailyProjection, dayBounds } from '../extension/daily-pnl.js';
 import { createLiveService } from '../extension/live-worker.js';
 import { demoMarket } from '../extension/market.js';
 import { presetDraft } from '../extension/presets.js';
@@ -102,4 +102,32 @@ test('live declarations stay out of presets and expire even if the underlying pr
   await assert.rejects(service.save('tab', last.id));
   await assert.rejects(service.estimate('bulk', 'tab', draft), /日付/);
   assert.equal((await service.estimate('bulk', 'tab', { ...draft, dailyPnl: null })).estimate.dailyProjection, null);
+});
+
+test('all five account-wide baselines retain source and local dates and only add the new order cash', () => {
+  const account = '11111111111111111111111111111111', [start,end] = dayBounds(asOf,base.timeZone);
+  for (const venue of ['bulk','pacifica','phoenix','jupiter','gmtrade']) {
+    const evidence = {venue,account,pdaIndex:0,subaccount:venue==='phoenix'?2:0,status:'verified',basis:'posted-cashflows',
+      source:venue+' all markets',validUntil:asOf+30000,net:'50',asOf,start,end,timeZone:base.timeZone};
+    const evaluate = extra => dailyProjection({...base,venue,account,evidence,...extra});
+    const clean = evaluate();
+    assert.deepEqual([clean.current,clean.comparison,clean.start,clean.end,clean.coverage,clean.checkedAt,clean.account],
+      [20,-10,start,end,evidence.source,asOf,account]);
+    assert.throws(()=>evaluate({account:'other'}));
+    assert.throws(()=>evaluate({evidence:{...evidence,end:end-1}}));
+    assert.throws(()=>evaluate({evidence:{...evidence,status:'unknown'}}));
+    assert.throws(()=>evaluate({asOf:evidence.validUntil}));
+    assert.equal(evaluate({scopeMismatch:true}).current,null);
+    const changes = dailyOrderChanges({
+      current:{purpose:'close',realized:'-2',added:'0',openingNotional:'0'},
+      comparison:{purpose:'reverse',realized:'-2',added:'1',openingNotional:'100',openingFee:'5'},
+    }, (a,b) => { assert.equal(a,null); assert.equal(b,'100'); return [null,-30]; });
+    // The opening tail already contains the new fee. Old entry fees are in the baseline.
+    const altered = evaluate({changes});
+    assert.deepEqual([altered.current,altered.comparison],[48,18]);
+    const nearMidnight = end - 60_000;
+    const oneDay = dailyProjection({...base,asOf:nearMidnight,changes});
+    assert.equal(oneDay.current,48);
+    assert.equal(oneDay.comparison,null);
+  }
 });

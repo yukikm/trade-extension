@@ -62,6 +62,8 @@ test('Pacifica normal guard pulls all paginated markets and books previous-day p
   const lookup = createGuardService({clock:() => now, fetcher:read});
   const result = await lookup('pacifica', config);
   assert.deepEqual([result.daily.net, result.daily.basis, result.rules[0].status], ['8','posted-cashflows','inactive']);
+  const tracked = await lookup('pacifica',{account:owner,timeZone:'UTC',dailyOnly:true});
+  assert.deepEqual([tracked.daily.net,tracked.rules,tracked.daily.basis],['8',[],'posted-cashflows']);
   assert.ok(calls.some(path => path.endsWith('trades/history/older')));
   assert.equal((await lookup('pacifica', { ...config, dailyLimit:'2' })).rules[0].time, day + 1);
   broken = true;

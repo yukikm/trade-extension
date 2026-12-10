@@ -6,7 +6,7 @@ import { quoteLabels, candleLabels, planNotes } from './plan-labels.js';
 // This service is used only by the extension worker. A venue is recovered from
 // the sending tab; the page never supplies a fetch URL, a stored plan, or a price feed.
 import { readLivePreset, livePresetProvenance } from './presets.js';
-import { dailyProjection } from './daily-pnl.js';
+import { dailyOrderChanges, dailyProjection } from './daily-pnl.js';
 import { nativeEntryPlan } from './native-plan.js';
 import { loadMarket, phoenixAssumption } from './market.js';
 import { currentCandleWindow } from './click-candle.js';
@@ -481,12 +481,13 @@ export function createLiveService({
     // Every live estimate requires the current completed window.
     const similar = terms.signalMode === 'similar';
     const cutoff = Math.floor(now / BAR) * BAR;
-    if (data && !feed.historyError && data.until === cutoff) {
+    function forSizes(notional, compareNotional) {
+      if (!data || feed.historyError || data.until !== cutoff) return null;
       // Settle at the requested sizes. Rescaling a rounded fill from a
       // fixed-size replay can put its period mean on the wrong side of a cent.
       const key = [notional, compareNotional, terms.signalMode, terms.side, terms.feeBps, terms.slippageBps, terms.holdMinutes, terms.thresholdPct,
         terms.carryBpsPerHour, terms.exitMode, ...(terms.exitMode === 'bracket' ? [terms.targetPct, terms.stopPct] : [])].join('/');
-      sim = feed.stats.get(key);
+      let sim = feed.stats.get(key);
       if (!sim) {
         sim = replay({
           ...terms,
@@ -503,8 +504,11 @@ export function createLiveService({
         if (feed.stats.size >= 8) feed.stats.clear();
         feed.stats.set(key, sim);
       }
-      historyReason = sim.reason;
-    } else if (data && !feed.historyError) historyReason = tr(...planNotes.stale);
+      return sim;
+    }
+    sim = forSizes(notional, compareNotional);
+    if (sim) historyReason = sim.reason;
+    else if (data && !feed.historyError) historyReason = tr(...planNotes.stale);
     // Replay fixes a USD notional at each historical entry; current base inputs
     // are compared at the USD notional equivalent shown in the panel.
     function sizedResult(exits, stats) {
@@ -518,15 +522,6 @@ export function createLiveService({
     }
     const current = sizedResult(exits, sim?.current);
     const comparison = sizedResult(comparisonExits, sim?.comparison);
-    if (draft.dailySource === 'bulk' && !draft.dailyAccount)
-      throw new Error(tr('自動取得をもう一度有効にしてください。', 'Enable account tracking again.'));
-    const daily = dailyProjection({
-      baseline: draft.dailyPnl, timeZone: draft.dailyTimeZone, asOf: now,
-      bulk: venue === 'bulk' && draft.dailySource === 'bulk'
-        ? { net: draft.dailyNetExact, validUntil: draft.dailyValidUntil } : null,
-      enteredAt: draft.dailyEnteredAt, holdMinutes: terms.holdMinutes,
-      current: current.worstDecileMean, comparison: comparison.worstDecileMean,
-    });
     const link = draft.orderDraft?.observation;
     const snapshot = link && observed?.(link.account);
     const stale = () => new Error(tr('口座の明細が変わりました。再試算してください。','The account observation changed. Refresh the estimate.'));
@@ -539,6 +534,23 @@ export function createLiveService({
       reference:draft.orderDraft.entryExact ?? entryPrice, terms, limitEntry,
     });
     if (draft.orderDraft?.ticket?.operation === 'reduceOnly' && !snapshot) throw stale();
+    if (draft.dailySource && (!draft.dailyAccount || draft.dailySource !== venue ||
+        (!draft.dailyEvidence && draft.dailySource !== 'bulk')))
+      throw new Error(tr('自動取得をもう一度有効にしてください。', 'Enable account tracking again.'));
+    const scopeMismatch = draft.dailySource && snapshot && (snapshot.account !== draft.dailyAccount ||
+      (snapshot.subaccount ?? 0) !== (draft.dailyEvidence?.subaccount ?? 0) ||
+      (snapshot.pdaIndex ?? 0) !== (draft.dailyEvidence?.pdaIndex ?? 0));
+    const linked = snapshot || ['reduceOnly','close'].includes(draft.orderDraft?.ticket?.operation);
+    const changes = draft.dailyPnl != null && linked && positionComparison && dailyOrderChanges(positionComparison, (a,b) => {
+      const sized = forSizes(a ?? b, b ?? a);
+      return [sized?.current.worstDecileMean, sized?.comparison.worstDecileMean];
+    });
+    const daily = dailyProjection({
+      baseline:draft.dailyPnl, timeZone:draft.dailyTimeZone, asOf:now, enteredAt:draft.dailyEnteredAt, holdMinutes:terms.holdMinutes,
+      venue, account:draft.dailyAccount, evidence:draft.dailyEvidence, changes:changes || undefined, scopeMismatch,
+      bulk:venue === 'bulk' && draft.dailySource === 'bulk' ? {net:draft.dailyNetExact,validUntil:draft.dailyValidUntil} : null,
+      current:current.worstDecileMean, comparison:comparison.worstDecileMean,
+    });
     const validUntil = Math.min(snapshot?.validUntil ?? Infinity, reference.validUntil, daily?.validUntil ?? Infinity, similar || sim ? cutoff + BAR : Infinity);
     const usdAssumption = venue === 'phoenix' ? phoenixAssumption() : null;
     const result = {
@@ -573,7 +585,7 @@ export function createLiveService({
       time: now,
       asOf: now,
       dailyProjection: daily,
-      ...(daily?.source === 'bulk' && draft.dailyAccount && { dailyAccount:draft.dailyAccount, dailyGeneration:draft.dailyGeneration ?? null }),
+      ...(daily?.source && draft.dailyAccount && { dailyAccount:draft.dailyAccount, dailyGeneration:draft.dailyGeneration ?? null }),
       version: 1,
       venue,
       symbol,
