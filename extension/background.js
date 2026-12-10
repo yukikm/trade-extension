@@ -9,7 +9,7 @@ import { chartBar, observedChartBar, pickChartBar } from './live-chart.js';
 import { createLiveService } from './live-worker.js';
 import { timedBulkReceipt } from './bulk-receipt.js';
 import { competingJupiterPlan } from './jupiter-match.js';
-import { jupiterOrderReceipt, jupiterRpcOrigin, jupiterSignature, jupiterSubmissionWindow } from './jupiter-receipt.js';
+import { jupiterOrderReceipt, jupiterRpcOrigin, jupiterSignature, jupiterSubmissionWindow, jupiterReceiptRevision } from './jupiter-receipt.js';
 import { attachBulkReceipt, getPlan, replaceJupiterReceipt } from './storage.js';
 import { openClickReview } from './click-review.js';
 import { clickCandle } from './click-candle.js';
@@ -475,7 +475,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
     const verify=()=>verifySnapshot(sender,url,context,item.account,crypto.randomUUID(),'check');
     if(!await verify())return {ok:false};
     const plan=await getPlan(item.id);
-    if(!plan || plan.account!==item.account || plan.entryReference || plan.jupiterReceipt)return {ok:false};
+    if(!plan || plan.account!==item.account || plan.entryReference || plan.jupiterReceipt || jupiterReceiptRevision(plan)!==null)return {ok:false};
     let receipt={submit,status:'unconfirmed',fills:[]};
     if(await chrome.permissions.contains({origins:[jupiterRpcOrigin]})){
       try{receipt={...await jupiterOrderReceipt(plan,submit),checkedAt:Date.now()};}

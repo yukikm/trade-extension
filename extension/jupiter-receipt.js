@@ -29,6 +29,8 @@ export function jupiterSignature(input) {
   return match && base58Bytes(match[1], 88).length === 64 ? match[1] : null;
 }
 export const jupiterSubmissionWindow = 120_000;
+// Old plans kept a revision only while a receipt was linked.
+export const jupiterReceiptRevision = p => p?.jupiterReceiptRevision ?? p?.jupiterReceipt?.revision ?? null;
 
 export function eligibleJupiterPlan(p) {
   return (

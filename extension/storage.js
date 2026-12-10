@@ -1,5 +1,5 @@
 import { jupiterReceiptConflicts } from './jupiter-match.js';
-import { jupiterSubmissionWindow, retainsJupiterReceipt } from './jupiter-receipt.js';
+import { jupiterSubmissionWindow, retainsJupiterReceipt, jupiterReceiptRevision } from './jupiter-receipt.js';
 import { tr } from './i18n.js';
 // Individual immutable records keep concurrent dashboard tabs from replacing each other's plans.
 let connection;
@@ -154,10 +154,12 @@ export function replaceEntryReference(plan, value, current) {
     req.onsuccess = () => {
       const saved = req.result;
       if (!saved || !current() || saved.account !== plan.account || saved.venue !== plan.venue ||
-          saved.time !== plan.time || saved.entryReference !== plan.entryReference) {
+          saved.time !== plan.time || saved.entryReference !== plan.entryReference ||
+          (saved.venue === 'jupiter' && jupiterReceiptRevision(saved) !== jupiterReceiptRevision(plan))) {
         abort(Error(tr('計画が変わりました。再度確認してください。', 'The plan changed. Check it again.')));
         return;
       }
+      if (saved.venue === 'jupiter') saved.jupiterReceiptRevision = crypto.randomUUID();
       if (value) saved.entryReference = value;
       else delete saved.entryReference;
       store.put(saved);
@@ -175,11 +177,11 @@ export function replaceJupiterReceipt(plan,receipt,current) {
       const plans=req.result, saved=plans.find(p=>p.id===plan.id);
       if(!saved || !current() || saved.account!==plan.account || saved.venue!=='jupiter' ||
           saved.time!==plan.time || saved.entryReference!==plan.entryReference ||
-          saved.jupiterReceipt?.revision!==plan.jupiterReceipt?.revision) {
+          jupiterReceiptRevision(saved)!==jupiterReceiptRevision(plan)) {
         abort(Error(tr('計画または照合内容が変わりました。','The plan or receipt changed.')));
         return;
       }
-      const prior=saved.jupiterReceipt;
+      const prior=saved.jupiterReceipt, revision=crypto.randomUUID();
       if (receipt) {
         const projected={...saved,jupiterReceipt:receipt};
         const candidates=plans.map(p=>p.id===saved.id?projected:p);
@@ -196,8 +198,9 @@ export function replaceJupiterReceipt(plan,receipt,current) {
             'Could not reconfirm the finalized submission and fills. Preserved the saved result.')));
           return;
         }
-        saved.jupiterReceipt={...receipt,revision:crypto.randomUUID()};
+        saved.jupiterReceipt={...receipt,revision};
       } else delete saved.jupiterReceipt;
+      saved.jupiterReceiptRevision=revision;
       store.put(saved);
     };
     return req;

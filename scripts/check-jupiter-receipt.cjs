@@ -49,6 +49,7 @@ const { extension, launchOptions } = require('./extension-browser.cjs');
         }
         await show();
       }, plan);
+      const initialRead=await page.evaluate(async()=>(await import('./storage.js')).getPlan('P'));
       const panel = page.locator('.jupiter-receipt');
       await panel.locator('summary').click();
       await panel.locator('input').fill('https://solscan.io/tx/' + sig(1));
@@ -66,6 +67,7 @@ const { extension, launchOptions } = require('./extension-browser.cjs');
       await panel.getByText(/保存済みの結果を維持|Preserved the saved result/).waitFor();
       assert.match(await panel.innerText(), /100 \/ 40 \/ 60/);
       unavailable=false;
+      const firstReceipt=await page.evaluate(async()=>(await (await import('./storage.js')).getPlan('P')).jupiterReceipt);
       await panel.locator('button[type=button]').click();
       await page.waitForFunction(() =>
         /未確認|Unconfirmed/.test(document.querySelector('summary')?.textContent),
@@ -74,6 +76,25 @@ const { extension, launchOptions } = require('./extension-browser.cjs');
         await page.evaluate(async () => !!(await (await import('./storage.js')).getPlan('P')).jupiterReceipt),
         false,
       );
+      const fenced=await page.evaluate(async({initialRead,firstReceipt})=>{
+        const {replaceJupiterReceipt,replaceEntryReference,getPlan}=await import('./storage.js');
+        const afterUnlink=await getPlan('P');
+        const stale=await Promise.allSettled([replaceJupiterReceipt(initialRead,firstReceipt,()=>true),replaceEntryReference(initialRead,firstReceipt.submit,()=>true)]);
+        await replaceJupiterReceipt(afterUnlink,firstReceipt,()=>true);
+        const linkedAgain=await getPlan('P');
+        await replaceJupiterReceipt(linkedAgain,null,()=>true);
+        await replaceEntryReference(await getPlan('P'),firstReceipt.submit,()=>true);
+        await replaceEntryReference(await getPlan('P'),null,()=>true);
+        const delayed=await Promise.allSettled([replaceJupiterReceipt(afterUnlink,firstReceipt,()=>true)]);
+        return [stale.every(r=>r.status==='rejected'),delayed[0].status,!!(await getPlan('P')).jupiterReceipt,
+          afterUnlink.jupiterReceiptRevision!==linkedAgain.jupiterReceiptRevision];
+      },{initialRead,firstReceipt});
+      assert.deepEqual(fenced,[true,'rejected',false,true]);
+      await page.evaluate(async()=>{
+        const {getPlan}=await import('./storage.js'),{jupiterReceiptControl}=await import('./jupiter-receipt-ui.js');
+        const root=document.querySelector('main');root.replaceChildren();
+        jupiterReceiptControl(root,await getPlan('P'),false,()=>{});
+      });
       // A second saved click from another tab fits the same on-chain request,
       // even though it does not have a registered signature of its own.
       await page.evaluate(async plan=>(await import('./storage.js')).addPlan({...plan,id:'Q',time:plan.time+1}),plan);

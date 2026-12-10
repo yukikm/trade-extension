@@ -1,3 +1,4 @@
+import { jupiterReceiptRevision } from './jupiter-receipt.js';
 import { archiveCostSchedule, parseCostSchedule } from './historical-costs.js';
 import { costPicker, replayCostDetails } from './historical-cost-ui.js';
 import { publicMarketFetch, scopedMarketFetch } from './public-market-reads.js';
@@ -562,7 +563,7 @@ async function refreshPlans() {
       req !== plansRequest ||
       (plans.length === saved.length && plans.every((p, i) => p.id === saved[i].id &&
         p.entryReference === saved[i].entryReference && p.bulkReceipt?.orderId === saved[i].bulkReceipt?.orderId &&
-        p.jupiterReceipt?.revision === saved[i].jupiterReceipt?.revision &&
+        jupiterReceiptRevision(p) === jupiterReceiptRevision(saved[i]) &&
         p.referenceAccount === saved[i].referenceAccount && p.dailyAccount === saved[i].dailyAccount &&
         p.similarEvidenceState === saved[i].similarEvidenceState))
     )
