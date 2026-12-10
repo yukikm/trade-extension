@@ -499,6 +499,7 @@ export function createLiveService({
         });
         // Only aggregates are needed for the panel and its saved plans.
         delete sim.cases;
+        delete sim.orderSignals;
         if (feed.stats.size >= 8) feed.stats.clear();
         feed.stats.set(key, sim);
       }
