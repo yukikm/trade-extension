@@ -109,3 +109,73 @@ test('late work, expired/replaced account observations and older revisions canno
   await assert.rejects(service.pendingDraft('1:order',estimate.id,observed));
   await assert.rejects(service.save('1:order',estimate.id,observed));
 });
+
+
+test('a linked limit bounds both sizes and only the entry leg of contingent exits', () => {
+  for (const side of ['long','short']) {
+    const short = side === 'short';
+    const positions = [{...leg,side:short ? 'long' : 'short'}];
+    const {current,comparison} = run({snapshot:{...snapshot,positions},limitEntry:true,
+      terms:{...terms,side,feeBps:100,slippageBps:100,exitMode:'bracket',
+        takeProfitPrice:short ? 100 : 120, stopLossPrice:short ? 120 : 100}});
+    assert.equal(current.executionPrice,'110');
+    assert.equal(comparison.executionPrice,'110');
+    assert.equal(current.closingFee,'2.2');
+    assert.equal(current.openingFee,'1.1');
+    assert.equal(current.realized,short ? '17.8' : '-22.2');
+    assert.equal(comparison.realized,short ? '8.9' : '-11.1');
+    // Sell limit 110 then buy at 101, or buy limit 110 then sell at 118.8.
+    assert.equal(current.exits.takeProfit.net, short ? '6.89' : '6.512');
+    assert.equal(current.exits.stopLoss.net, short ? '-13.512' : '-13.09');
+    assert.equal(current.exits.takeProfit.total, short ? '24.69' : '-15.688');
+  }
+});
+
+test('the two rounded Pacifica drafts independently satisfy inclusive order notional bounds', () => {
+  const limits = {min:'110',max:'330'};
+  const accepted = run({lot:{...lot,notionalLimitsUsd:limits},quote:'USDC'});
+  assert.equal(accepted.current.purpose,'reverse');
+  assert.equal(accepted.comparison.purpose,'reduce');
+  assert.deepEqual(accepted.lot.notionalLimitsUsd,limits);
+  const sizes = run({lot:{...lot,notionalLimitsUsd:{min:'110.00000000000000000001',max:'329.99999999999999999999'}}});
+  assert.deepEqual(sizes.current,{reason:'aboveMaximum'});
+  assert.deepEqual(sizes.comparison,{reason:'belowMinimum'});
+  const scaled = run({lot:{...lot,notionalLimitsUsd:{min:'110'}},ratioPct:'30',size:{kind:'base',raw:'3.3'}});
+  assert.equal(scaled.current.purpose,'reverse');
+  assert.equal(scaled.comparison.reason,'belowLot');
+});
+
+test('GMTrade BTC and ETH index atoms do not obstruct a known USD increase or imply a USD price per coin', () => {
+  for (const symbol of ['BTC','ETH']) {
+    const gm = {symbol,lot:{unit:'USD',step:'0.00000000000000000001',rounding:'exact'},
+      size:{kind:'usd',raw:'100.00000000000000000002'},reference:'5000',terms:{...terms,side:'long',feeBps:100},
+      snapshot:{...snapshot,mode:'hedge',positions:[{...leg,quantity:'5000',unit:symbol+' index atom',basis:'0.04',entryNotionalUsd:'200'}]}};
+    const {current,comparison} = run({...gm,ticket:{operation:'open',leg:'long'}});
+    assert.deepEqual([current.purpose,current.openingNotional,current.openingFee,current.basis],
+      ['increase','100.00000000000000000002','1.0000000000000000000002',null]);
+    assert.equal(comparison.openingNotional,'50.00000000000000000001');
+    const close = run({...gm,ticket:{operation:'close',leg:'long'},terms:{...terms,feeBps:100}}).current;
+    assert.equal(close.purpose,'reduce');
+    assert.equal(close.realized,null);
+    assert.equal(close.closingFee,null);
+  }
+});
+
+test('one native click keeps its own verified draft across invalidation and delayed dispatch', async () => {
+  const account = '11111111111111111111111111111111';
+  let observed = {...snapshot,account}, count = 0;
+  const saved = [];
+  const live = createLiveService({clock:()=>11,uuid:()=>String(++count),readLot:async()=>lot,savePlan:async p=>saved.push(p)});
+  const draft = {unit:'SOL',value:3,side:'short',entryPrice:110,feeBps:0,slippageBps:0,revision:1,
+    orderDraft:{observation:{account,fetchedAt:10},size:options.size,ticket,ratioPct:'50'}};
+  const {estimate} = await live.estimate('bulk','1:order',draft,'SOL',()=>observed);
+  const click = {account,subaccount:0,pdaIndex:0,side:'short',unit:'SOL',value:3,rawQuantity:'3',purpose:'reverse',
+    eventId:'00000000-0000-0000-0000-000000000001',clickedAt:11,estimateId:estimate.id};
+  const pinned = live.clickDraft('1:order',click,()=>observed);
+  observed = null;
+  const next = {...click,eventId:'00000000-0000-0000-0000-000000000002'};
+  assert.equal((await live.capture('bulk','1:order',next,()=>observed)).estimated,false);
+  await live.estimate('bulk','1:order',{...draft,revision:2,orderDraft:{...draft.orderDraft,observation:null}},'SOL',()=>observed);
+  assert.equal((await live.capture('bulk','1:order',click,()=>observed,pinned)).estimated,true);
+  assert.deepEqual(saved[1].positionComparison,estimate.positionComparison);
+});

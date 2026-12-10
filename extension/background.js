@@ -134,7 +134,11 @@ async function verifySnapshot(sender, url, context, account, channel, operation,
   return result?.documentId === sender.documentId && result.result === true;
 }
 
-async function handle(message, sender, snapshotRequest) {
+function orderScope(tabId, documentId, venue, pathname) {
+  return tabId + ':' + JSON.stringify([documentId ?? null, venue, pathname]);
+}
+
+async function handle(message, sender, snapshotRequest, clickedDraft) {
   await ready;
   let url = contentUrl(message, sender);
   // Confirm live-data and persistence requests against the current tab when
@@ -203,8 +207,7 @@ async function handle(message, sender, snapshotRequest) {
     if (!bar) throw Error(result?.error || tr('選択した足の市場・時間足・四本値を特定できません。', 'Cannot identify the market, timeframe or OHLC prices of the selected candle.'));
     return { bar };
   }
-  const scope =
-    sender.tab.id + ':' + JSON.stringify([sender.documentId ?? null, context.venue, url.pathname]);
+  const scope = orderScope(sender.tab.id, sender.documentId, context.venue, url.pathname);
   const observed = account => snapshots.current(sender.tab.id,sender.documentId,context.venue,context.symbol,account);
   if (message.type === 'live-account-snapshot') {
     if (snapshotRequests.get(sender.tab.id) !== snapshotRequest) return { ok: false, error: 'account_changed' };
@@ -307,7 +310,7 @@ async function handle(message, sender, snapshotRequest) {
   if (message.type === 'live-market') return live.refresh(context.venue, scope, context.symbol);
   if (message.type === 'live-estimate') return live.estimate(context.venue, scope, message.draft, context.symbol, observed);
   if (message.type === 'live-entry-save') {
-    const result = await live.capture(context.venue, scope, {...message.action, symbol:context.symbol}, observed);
+    const result = await live.capture(context.venue, scope, {...message.action, symbol:context.symbol}, observed, clickedDraft);
     if (result.ok && context.venue === 'bulk' && sender.documentId) {
       const now = Date.now();
       for (const [id, item] of pendingBulk) if (item.until <= now) pendingBulk.delete(id);
@@ -380,7 +383,13 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     snapshotRequests.set(tabId, snapshotRequest);
     snapshots.cancel(tabId, sender.documentId);
   }
-  handle(message, sender, snapshotRequest).then(respond, (error) =>
+  let clickedDraft;
+  if (message.type === 'live-entry-save') {
+    const { venue, symbol } = contextFromUrl(url);
+    clickedDraft = live.clickDraft(orderScope(tabId, sender.documentId, venue, url.pathname), message.action,
+      account => snapshots.current(tabId, sender.documentId, venue, symbol, account));
+  }
+  handle(message, sender, snapshotRequest, clickedDraft).then(respond, (error) =>
     respond({ ok: false, error: error.message || tr('照会に失敗しました。', 'Request failed.') })
   );
   return true;

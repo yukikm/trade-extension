@@ -34,6 +34,14 @@ function sizeFor(size, ratio, lot, symbol, reference, quote, percent) {
   if (lot.rounding === 'exact' && n % (d * step)) return {reason:'offLot'};
   if (lots <= 0n) return {reason:'belowLot'};
   const native = lots * step;
+  if (lot.notionalLimitsUsd) {
+    // Compare the rounded order at the venue's quoted order price, keeping the
+    // product unrounded at both inclusive notional boundaries.
+    const notional = native * (lot.unit === 'USD' ? UNIT : reference);
+    const {min, max} = lot.notionalLimitsUsd;
+    if (min != null && notional < exact(min) * UNIT) return {reason:'belowMinimum'};
+    if (max != null && notional > exact(max) * UNIT) return {reason:'aboveMaximum'};
+  }
   return {native, unit:lot.unit};
 }
 
@@ -54,7 +62,7 @@ function positionFor(snapshot, ticket, selectedId) {
   return {leg, effect:ticket.operation === 'open' ? 'open' : 'close'};
 }
 
-export function positionEstimates({ snapshot, lot, symbol, size, ticket, selectedId, ratio, ratioPct, quote, terms, reference }) {
+export function positionEstimates({ snapshot, lot, symbol, size, ticket, selectedId, ratio, ratioPct, quote, terms, reference, limitEntry = false }) {
   const chosen = positionFor(snapshot,ticket,selectedId);
   const price = positive(reference), sign = terms.side === 'long' ? 1n : -1n;
   function evaluate(multiplier, percent = false) {
@@ -70,7 +78,7 @@ export function positionEstimates({ snapshot, lot, symbol, size, ticket, selecte
     if (leg && (!held || !['long','short'].includes(leg.side))) return {...result,reason:'holding'};
     if (leg && sized.unit !== leg.unit) {
       // A USD-native reducing order releases a share of the existing entry notional.
-      if (leg.unit !== symbol || sized.unit !== 'USD' || !positive(leg.entryNotionalUsd)) return {...result,reason:'holding'};
+      if (![symbol,symbol + ' index atom'].includes(leg.unit) || sized.unit !== 'USD' || !positive(leg.entryNotionalUsd)) return {...result,reason:'holding'};
       held = positive(leg.entryNotionalUsd);
     }
     const direction = { mode:snapshot.mode, leg:ticket.leg, effect, side:sign === 1n ? 'buy' : 'sell' };
@@ -82,8 +90,8 @@ export function positionEstimates({ snapshot, lot, symbol, size, ticket, selecte
     const closed = closing ? (order < held ? order : held) : 0n;
     const added = order - closed;
     Object.assign(result,{ purpose, closed:textAmount(closed), added:textAmount(added), side:terms.side,
-      basis:leg?.basis ?? null, basisQuote:leg?.basisQuote ?? null });
-    const basis = positive(leg?.basis);
+      basis:leg?.unit === symbol + ' index atom' ? null : leg?.basis ?? null, basisQuote:leg?.basisQuote ?? null });
+    const basis = positive(result.basis);
     let closedBase = closed;
     const usdSized = sized.unit === 'USD';
     if (closing && usdSized) {
@@ -94,7 +102,7 @@ export function positionEstimates({ snapshot, lot, symbol, size, ticket, selecte
     }
     const fee = exact(terms.feeBps);
     const fill = globalThis.PerpAtlasPositionChange.closingFill({
-      reference:price, basis:basis ?? 0n, sign:-sign, slip:exact(terms.slippageBps), fee,
+      reference:price, basis:basis ?? 0n, sign:-sign, slip:limitEntry ? 0n : exact(terms.slippageBps), fee,
       closed:closedBase ?? 0n, added:usdSized ? 0n : added, places:30,
     });
     Object.assign(result,{
@@ -113,7 +121,7 @@ export function positionEstimates({ snapshot, lot, symbol, size, ticket, selecte
     if (result.realized == null) result.reason = basis ? 'quote' : 'basis';
     else result.reason = 'exit';
     if (terms.exitMode === 'bracket' && decimal(result.openingNotional) > 0n) {
-      const scenarios = scenarioSettlement({...terms,entryPrice:reference,notional:result.openingNotional});
+      const scenarios = scenarioSettlement({...terms,limitEntry,entryPrice:reference,notional:result.openingNotional});
       result.exits = {};
       for (const [key,settled] of Object.entries(scenarios)) if (settled) {
         result.exits[key] = {net:textAmount(settled.net),exitFee:textAmount(-settled.exitFee),carry:textAmount(-settled.carry),
@@ -123,6 +131,6 @@ export function positionEstimates({ snapshot, lot, symbol, size, ticket, selecte
     return result;
   }
   return {quote, symbol, sizeKind:size?.kind ?? null, mode:snapshot?.mode ?? null, targetId:chosen.leg?.id ?? null,
-    lot:lot ? {step:lot.step,unit:lot.unit,rounding:lot.rounding,source:lot.source} : null,
+    lot:lot ? {...lot} : null,
     current:evaluate('1'), comparison:evaluate(ratioPct ?? ratio, ratioPct != null)};
 }

@@ -36,13 +36,17 @@ test('BULK holds when precision, market identifiers or trading status disagree',
 
 test('Pacifica checks product, quantity increments, uniqueness and envelope completeness', async () => {
   assert.deepEqual(await load(pacifica, info([pacRow])), { step: '0.025', unit: 'SOL', rounding: 'exact',
-    source: 'https://api.pacifica.fi/api/v1/info' });
+    notionalLimitsUsd: {min:'10'}, source: 'https://api.pacifica.fi/api/v1/info' });
   for (const b of [info([{ ...pacRow, instrument_type: 'spot' }]), info([pacRow, { ...pacRow, symbol: 'sol' }]),
     info([{ ...pacRow, lot_size: null }]), info([{ ...pacRow, lot_size: '-1' }]), info([{ ...pacRow, lot_size: '1e-31' }]),
     { ...info([pacRow]), has_more: true }, { ...info([pacRow]), error: 'unavailable' }, { ...info([pacRow]), success: false }]) {
     assert.equal(await load(pacifica, b), null);
   }
   assert.equal((await load(pacifica, info([{ symbol: 'SOL', lot_size: '1e-5' }]))).step, '0.00001');
+  const source = '{"success":true,"data":[{"symbol":"SOL","lot_size":"1","min_order_size":0,"max_order_size":99.99999999999999999999}]}';
+  const precise = await loadOrderLot({...pacifica,fetcher:async()=>new Response(source)});
+  assert.deepEqual(precise.notionalLimitsUsd,{min:'0',max:'99.99999999999999999999'});
+  for (const max of ['9','-1','bad']) assert.equal(await load(pacifica,info([{...pacRow,max_order_size:max}])),null);
 });
 
 test('Phoenix order packets round down to whole base lots for active markets', async () => {
