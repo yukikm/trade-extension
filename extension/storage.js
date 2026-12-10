@@ -156,8 +156,34 @@ export function replaceEntryReference(plan, value, current) {
         abort(Error(tr('計画が変わりました。再度確認してください。', 'The plan changed. Check it again.')));
         return;
       }
+      if (saved.venue === 'phoenix') {
+        delete saved.phoenixOrder;
+        saved.phoenixOrderRevision = crypto.randomUUID();
+      }
       if (value) saved.entryReference = value;
       else delete saved.entryReference;
+      store.put(saved);
+    };
+    return req;
+  });
+}
+
+// In-flight reads cannot restore evidence after unlink/relink or supersede a
+// newer retrieval in another tab.
+export function storePhoenixOrder(plan, result, current) {
+  return request('readwrite', (store, abort) => {
+    const req = store.get(plan.id);
+    req.onsuccess = () => {
+      const saved = req.result;
+      if (!current() || !saved || saved.venue !== 'phoenix' || saved.account !== plan.account ||
+          saved.subaccount !== plan.subaccount || saved.symbol !== plan.symbol || saved.side !== plan.side ||
+          saved.time !== plan.time || saved.entryReference !== plan.entryReference ||
+          saved.phoenixOrderRevision !== plan.phoenixOrderRevision) {
+        abort(Error(tr('計画が更新されました。開き直してください。', 'The plan changed. Reopen it.')));
+        return;
+      }
+      saved.phoenixOrder = {...result,reference:saved.entryReference,checkedAt:Date.now()};
+      saved.phoenixOrderRevision = crypto.randomUUID();
       store.put(saved);
     };
     return req;

@@ -1,3 +1,4 @@
+import { phoenixGroup } from './phoenix-plan-link.js';
 import { fileLane } from './review.js';
 import { tr } from './i18n.js';
 import { entryProof, referenceId } from './native-plan-link.js';
@@ -47,7 +48,7 @@ export function indexPlanFills(positions, plans, mode, orders) {
     for (const e of p.events) {
       if (!e.planId) continue;
       const id = e.planId;
-      const order = referenceId(e) && orders.get(orderKey(p, referenceId(e)));
+      const order = phoenixGroup(e) ?? (referenceId(e) && orders.get(orderKey(p, referenceId(e))));
       const claim = claims.get(id) ?? { plan: saved.get(id), position: p, order, fills: [] };
       claims.set(id, claim);
       if (!entry(e) || claim.position !== p || order !== claim.order || (order && order.position !== p))
