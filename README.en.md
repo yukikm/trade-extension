@@ -12,6 +12,7 @@ This is the [BULK SOL-USD trading page](https://app.bulk.trade/trade/SOL-USD) on
 
 The light dashboard is a separate Perp Atlas view. Public market mode fetches public prices. The Replay walkthrough below uses synthetic prices and fills.
 
+
 ## Try v0.24.0 in three minutes
 
 Open `perp-atlas-0.24.0-demo.html` in desktop Chrome. It works offline without a wallet, server or extension. From a source checkout, run `npm start` with Node.js 22.13 or later and [open Replay](http://127.0.0.1:3000/dashboard.html?mode=demo). No API key or dependency installation is needed to run this local server.
@@ -117,6 +118,8 @@ Similar-trade statistics from direct GMTrade imports are not saved with a plan. 
 ## Explore a market, a trade or an open position
 
 Click a market or a row in the exchange’s own interface, or use **Pick candle** to inspect the exchange chart. Perp Atlas changes the analysis in the same panel. If the panel covers a tab, use **Move right**. You can also switch between **Order**, **Market** and your last selected row in the panel.
+
+**News for a selected candle.** In the dashboard, open **News for selected candles** and grant access. The invite edition also requires a separate news code. Select a closed SOL, BTC or ETH candle on the exchange and choose **Find news for this candle** to see headlines, publisher links, UTC publication times and gaps in archive coverage. For the regular edition, start the local market API first.
 
 | On the exchange | What appears in Perp Atlas |
 | --- | --- |

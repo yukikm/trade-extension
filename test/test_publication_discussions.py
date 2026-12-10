@@ -32,6 +32,7 @@ class DiscussionAudit(TestCase):
         self.assertIn('possible_invite_43', indicators(sample))
         for text in (sample, json.dumps({'code':sample}), 'Bearer ' + sample):
             self.assertIn('possible_invite_43', audit['document_candidates'](text))
+        self.assertIn('possible_invite_43', audit['document_candidates']('news_' + sample))
         for token in (sample[:-1], sample + '_', 'x' + sample):
             self.assertNotIn('possible_invite_43', audit['document_candidates'](token))
 
