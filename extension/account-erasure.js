@@ -1,3 +1,4 @@
+import { phoenixClockKey } from './phoenix-guard-clock.js';
 import { accountGeneration, eraseAccountData, previewAccountErasure } from './account-erasure-db.js';
 import { database, erasureKey as journalErasureKey } from './storage.js';
 import { tr } from './i18n.js';
@@ -67,6 +68,7 @@ async function relatedStorage({ venue, account }, storage) {
   const groups = { settings: [], interventions: [], cache: [], session: [] };
   const subaccounts = new Set(), versions = [];
   const local = storage?.local;
+  const phoenixClock = venue === 'phoenix' ? await phoenixClockKey(account) : null;
   const rowKey = 'perp-atlas/interventions/' + venue + '/' + account;
   const values = local ? await local.get(null) : {};
   for (const [key, value] of Object.entries(values)) {
@@ -80,7 +82,14 @@ async function relatedStorage({ venue, account }, storage) {
     }
   }
   for (const [key, value] of Object.entries(storage?.session ? await storage.session.get(null) : {})) {
-    if (key === rowKey) {
+    if (key === phoenixClock) {
+      groups.session.push(key);
+      // A poll replaces the slot, digests and witness. Consent covers the
+      // stored PDAs and their subaccount/market keys across those refreshes.
+      const scopes = Object.keys(value ?? {}).sort().map(pda =>
+        [pda, Object.keys(value[pda]?.legs ?? {}).sort()]);
+      versions.push([key, scopes]);
+    } else if (key === rowKey) {
       groups.session.push(key);
       versions.push([key, value]);
     }
