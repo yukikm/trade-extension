@@ -366,7 +366,7 @@ async function jupiterIdentity(page, symbol) {
   assert.equal(await test(), false); // Same visible 2+2 characters, different full public key.
 }
 
-(async () => {
+async function main() {
   const browser = await chromium.launch(launchOptions(false));
   try {
     for (const symbol of ['SOL', 'BTC', 'ETH']) {
@@ -382,7 +382,10 @@ async function jupiterIdentity(page, symbol) {
   } finally {
     await browser.close();
   }
-})().catch((error) => {
+}
+
+module.exports = {checkPacificaGuard: pacifica};
+if (require.main === module) main().catch(error => {
   console.error(error);
   process.exitCode = 1;
 });

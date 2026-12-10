@@ -11,6 +11,7 @@
     "test:replay-journey": "node scripts/check-replay-journey.cjs",
     "start": "node scripts/demo.js",
     "test:explanations": "node scripts/check-explanations.cjs && node scripts/check-explanation-handoff.cjs && node scripts/check-review-explanations.cjs",
+    "test:explanation-acceptance": "node scripts/check-explanation-matrix.cjs && node scripts/check-explanation-consent.cjs",
     "test:explanations-live": "node --env-file=.env scripts/check-explanations-live.js",
     "test:beta": "node scripts/check-beta.mjs",
     "test:guard-replay": "node scripts/check-guard-replay.cjs",

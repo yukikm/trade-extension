@@ -203,7 +203,7 @@ function previewDetails(input) {
 
 // The model can only order a local explanation and choose fixed destinations.
 // Do not put model text, HTML or a model-provided URL in the document.
-export function mountExplanation(container, options) {
+export function mountExplanation(container, options, openPort = installed() ? connect : null) {
   const { question, source, local, caveat, open, replay, render } = options;
   const input = options.input && structuredClone(options.input);
   const spec = explanationSpec(input);
@@ -278,7 +278,7 @@ export function mountExplanation(container, options) {
       showResult(data, true);
       return;
     }
-    if (!installed() || !liveMode()) return;
+    if (!openPort || !liveMode()) return;
     let generation;
     // Quota and consent belong to the UTC day shown in the preview. Also
     // check the clock synchronously in case a background tab's timer slept.
@@ -301,7 +301,7 @@ export function mountExplanation(container, options) {
     function preview() {
       if (!valid()) return close(true);
       stop();
-      const channel = port = connect();
+      const channel = port = openPort();
       generation = crypto.randomUUID();
       state.replaceChildren(el('p', tr('利用枠を確認中…', 'Checking allowance…')));
       channel.onDisconnect.addListener(() => { if (channel === port) fail('offline'); });
