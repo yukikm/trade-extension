@@ -146,7 +146,7 @@ async function unfilled(origin,profile,locale) {
     await enter(page,origin,locale);
     await page.locator('#execution-model summary').first().click();
     await page.locator('#execution-model input[type=file]').setInputFiles({
-      name:'three-synthetic-books.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(fixture.threeBooks())),
+      name:'three-synthetic-orders.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(fixture.threeReceipts())),
     });
     const result = page.locator('#execution-result');
     await result.getByText(/Matched \d+\/3|共通 \d+\/3/).waitFor();
@@ -155,8 +155,8 @@ async function unfilled(origin,profile,locale) {
     const expected = fixture.three.filter(row=>row.small.net != null && row.large.net != null);
     const means = ['small','large'].map(side=>money(expected.reduce((sum,row)=>sum+row[side].net,0)/expected.length));
     assert.deepEqual(session.unexpected,[]);
-    assert.ok(matched === '2' && means.every(v=>display.includes(v)) && /(?:Unfilled|未約定)\D*1/i.test(display) &&
-      /(?:unknown cost|cost unknown|費用不明)/i.test(display),
+    assert.ok(matched === '2' && means.every(v=>display.includes(v)) && /(?:Unfilled|未約定)[^·]*0 \/ 1/i.test(display) && /(?:Partial|一部成立)[^·]*0 \/ 2/i.test(display) &&
+      /(?:Unknown cost|費用不明) 1/i.test(display),
       'Issue #11 receipt coverage: expected 2/3, $8 / $9, one confirmed unfilled and one unknown cost; packaged UI displayed '+display);
   } finally { await session.context.close(); }
 }

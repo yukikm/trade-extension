@@ -30,17 +30,26 @@ function quotes(scenario) {
   }
   return {spot:{data:{attributes:{ohlcv_list:spot.toReversed()}}},perp};
 }
-function threeBooks() {
-  const rows = [];
-  for (const [index, {signal,small}] of three.entries()) {
-    const entry = time(signal+2), exit = time(signal+3);
-    rows.push({time:entry,observedAt:entry,bids:[['99','10']],asks:[['100',index===1 ? '1' : '10']],
-      markLow:'100',markHigh:'100'});
-    if (index === 2) continue;
-    rows.push({time:exit,observedAt:exit,bids:index === 0 ? [['110','1'],['108','10']] : [[String(100+small.net),'10']],
-      asks:[['120','10']],markLow:'100',markHigh:'110'});
+function threeReceipts() {
+  const orders=[];
+  for (const [i,{signal}] of three.entries()) for (const large of [false,true]) {
+    const id='attempt-'+signal+'-'+(large?'large':'small');
+    const entry=time(signal+2), exit=time(signal+3);
+    const quantity=large?'2':'1';
+    const executed=large?['1.5','0','1'][i]:'1';
+    const exitOrderId=executed==='0'?null:id+'-exit';
+    const exitPrice=large?['112','106','96'][i]:['110','106','96'][i];
+    const fill=(orderId,side,at,price)=>({id:orderId+'-fill',orderId,side,time:at,quantity:executed,price});
+    const terminalAt=entry+1000;
+    orders.push({orderId:id,type:'market',side:'buy',signalAt:time(signal+1),submittedAt:entry,
+      deadline:terminalAt,terminalAt,observedAt:exit+1,exitAt:exit,referencePrice:'100',
+      quantity,executedQuantity:executed,status:executed===quantity?'filled':'expired',
+      entryFills:executed==='0'?[]:[fill(id,'buy',entry,'100')],exitOrderId,
+      exitFills:executed==='0'?[]:[fill(exitOrderId,'sell',exit,exitPrice)],
+      costs:large && i===2 ? null : {id:id+'-costs',orderId:id,exitOrderId,through:executed==='0'?terminalAt:exit,
+        currency:'USD',complete:true,signedTotalUsd:'0',postings:[]}});
   }
-  return {version:1,venue:'bulk',symbol:'SOL',source:'Synthetic distribution regression, three independent signals',rows};
+  return {version:2,venue:'bulk',symbol:'SOL',source:'Synthetic market-order and final USD statements',orders};
 }
 function hundredBooks() {
   const rows = [];
@@ -51,4 +60,4 @@ function hundredBooks() {
   }
   return {version:1,venue:'bulk',symbol:'SOL',source:'Synthetic books: $1 less per unit at exit',rows};
 }
-module.exports = { now, selected, bars, quotes, three, threeBooks, hundredBooks };
+module.exports = { now, selected, bars, quotes, three, threeReceipts, hundredBooks };
