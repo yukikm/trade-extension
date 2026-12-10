@@ -99,6 +99,14 @@ async function check(locale) {
         const rows=(await keyedClickHistory(window.file)).get(venue+'/SOL');
         const fromRow=clickSummary(rows,await reviewRowEvidence(evidence));
         if (venue==='gmtrade') {
+          const withoutId = {...evidence,id:undefined,idKind:undefined};
+          if (clickSummary(rows,await reviewRowEvidence(withoutId))?.matchKey !== fromRow?.matchKey)
+            throw Error('Position-address-only evidence did not corroborate the correct fill');
+          for (const id of [undefined,event.id]) {
+            const wrong = await reviewRowEvidence({...withoutId, id, idKind:id && 'fill',
+              positionAddress:'11111111111111111111111111111111'});
+            if (clickSummary(rows,wrong)?.matchKey) throw Error('Conflicting GMTrade position address');
+          }
           for (const positionAddress of [undefined,'11111111111111111111111111111111']) {
             const weak = await reviewRowEvidence({...evidence,positionAddress});
             if (clickSummary(rows,weak)?.matchKey) throw Error('GMTrade local trade sequence crossed position scope');

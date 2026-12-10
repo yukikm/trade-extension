@@ -116,12 +116,12 @@ export async function keyedClickHistory(history) {
       }));
     }
   }
-  const nativeLegs = Array.from(index.values()).flatMap(rows => rows.filter(r => r.candleOnly).flatMap(r => r.fills));
+  const nativeLegs = Array.from(index.values()).flatMap(rows => rows.flatMap(r => r.fills.filter(leg => nativeSources.has(leg))));
   for (let i = 0; i < nativeLegs.length; i += 128) {
     await Promise.all(nativeLegs.slice(i, i + 128).map(async leg => {
       const e = nativeSources.get(leg);
       // Native transaction and order references stay out of the projection.
-      for (const [key, id] of [['idHash', e.id], ['orderHash', e.order],
+      for (const [key, id] of [['idHash', e.id], ['orderHash', e.order], ['positionHash', e.position],
         ['scopedTradeHash', e.position && e.tradeId && JSON.stringify([e.position,e.tradeId])]])
         if (id) leg[key] = await digest(id);
     }));
@@ -203,7 +203,9 @@ function matchPosition(rows, evidence, now) {
   };
   let candidate;
   for (const row of rows) {
-    const matches = id != null ? row.fills.some(identifier) : row.fills.some(e => e.time === time);
+    const matches = row.fills.some(e => (evidence.positionAddress == null ||
+      (evidence.positionHash != null && evidence.positionHash === e.positionHash)) &&
+      (id != null ? identifier(e) : e.time === time));
     if (!matches) continue;
     if (candidate) return;
     candidate = row;
@@ -316,9 +318,9 @@ async function withMarketRows(venue, symbol, read) {
 export async function reviewRowEvidence(evidence) {
   const idHash = typeof evidence?.id === 'string' && evidence.id.length <= 160 ? await digest(evidence.id) : null;
   const address = evidence?.positionAddress;
-  const scopedTradeHash = typeof address === 'string' && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address) &&
-    /^\d{1,20}$/.test(evidence.id) ? await digest(JSON.stringify([address,evidence.id])) : null;
-  return { ...evidence, idHash, scopedTradeHash };
+  const positionHash = typeof address === 'string' && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address) ? await digest(address) : null;
+  const scopedTradeHash = positionHash && /^\d{1,20}$/.test(evidence.id) ? await digest(JSON.stringify([address,evidence.id])) : null;
+  return { ...evidence, idHash, positionHash, scopedTradeHash };
 }
 
 export async function clickHistory(venue, symbol, evidence = {}) {
