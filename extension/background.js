@@ -30,7 +30,10 @@ const live = createLiveService();
 // Short-lived one-use authorizations. Worker suspension falls back to the
 // regular manual order picker; never recover a receipt from a different tab.
 const pendingBulk = new Map();
-const guard = createGuardService();
+const guard = createGuardService({
+  session: chrome.storage?.session ?? null,
+  withPhoenixWrite: (account, generation, write) => accountWrite({venue:'phoenix',account}, generation, write),
+});
 const snapshots = createSnapshotService();
 const snapshotRequests = new Map();
 const guardSettings = createGuardSettings();
@@ -107,13 +110,13 @@ async function notifyGuardTabs(origin, venue, scope, exceptTab) {
   const notice = {type:clock && !positionsChanged ? 'phoenix-position-version' : 'guard-invalidated',
     venue,account,pdaIndex,subaccount,positionsChanged,
     ...(clock && {pdaCoordinate:clock,symbol:scope.symbol,witness:scope.positionVersion?.witness,
-      conflicted:scope.positionVersion?.conflicted === true})};
+      pdaConflicted:scope.pdaConflicted === true, conflicted:scope.positionVersion?.conflicted === true})};
   await Promise.allSettled(tabs.filter(tab => tab.id !== exceptTab).map(tab =>
     chrome.tabs.sendMessage(tab.id, notice, {frameId:0})));
 }
 
 async function eraseNotice(scope) {
-  guard.invalidateAccount(scope.venue, scope.account);
+  await guard.invalidateAccount(scope.venue, scope.account);
   invalidateExplanations(scope);
   for (const [id, p] of pendingBulk) if (scope.venue === 'bulk' && p.account === scope.account) pendingBulk.delete(id);
   for (const [id, pending] of snapshotRequests)

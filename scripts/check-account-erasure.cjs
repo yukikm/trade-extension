@@ -138,6 +138,44 @@ async function checkGmtradePermission(context, origin) {
   await erase.close();
 }
 
+async function checkPhoenixClocks(context, origin) {
+  const page = await context.newPage();
+  await page.goto(origin + '/dashboard.html?venue=phoenix&symbol=SOL#journal');
+  const keys = await page.evaluate(async ({a,b}) => {
+    const { createGuardService } = await import('./guard-evidence.js');
+    const { phoenixClockKey } = await import('./phoenix-guard-clock.js');
+    const { accountWrite, readAccountFence } = await import('./account-erasure.js');
+    const makeGuard = () => createGuardService({
+      session:chrome.storage.session,
+      readHistory:async () => ({closes:[],closesComplete:true}),
+      readPosition:async (_venue,_account,_fetch,pda) => ({slot:100+pda,slotIndex:0,position:'2',orderLot:{step:'1'}}),
+      withPhoenixWrite:(account, generation, write) => accountWrite({venue:'phoenix',account},generation,write),
+    });
+    const read = (account,pdaIndex=0) => makeGuard()('phoenix',{account,pdaIndex,timeZone:'UTC',lossThreshold:'1',cooldownMs:60000});
+    // Two service instances updating separate PDAs of A must not lose either entry.
+    await Promise.all([read(a),read(a,1),read(b)]);
+    window.writeOldPhoenixClock = async () => { try { await read(a); return true; } catch { return false; } };
+    window.readNewPhoenixGeneration = () => readAccountFence({venue:'phoenix',account:a});
+    return Promise.all([phoenixClockKey(a),phoenixClockKey(b)]);
+  }, {a,b});
+  const clocks = () => page.evaluate(keys => chrome.storage.session.get(keys), keys);
+  const before = await clocks();
+  assert.deepEqual(Object.keys(before[keys[0]]).sort(),['0','1']);
+  assert.ok(!JSON.stringify(before).includes(a));
+  const ui = page.locator('#account-erasure');
+  await ui.locator('summary').click();
+  await ui.locator('input').first().fill(a);
+  await ui.getByRole('button',{name:'Review data to delete'}).click();
+  await ui.getByText('Cached records · 1',{exact:true}).waitFor();
+  await ui.getByRole('button',{name:'Delete this account’s data'}).click();
+  await ui.getByText('Account data deleted.',{exact:true}).waitFor();
+  assert.deepEqual(await clocks(),{[keys[1]]:before[keys[1]]});
+  assert.ok(await page.evaluate(() => window.readNewPhoenixGeneration()));
+  assert.equal(await page.evaluate(() => window.writeOldPhoenixClock()),false);
+  assert.deepEqual(await clocks(),{[keys[1]]:before[keys[1]]});
+  await page.close();
+}
+
 async function main() {
   const server = http.createServer(async (req, res) => {
     const name = new URL(req.url, 'http://localhost').pathname.slice(1);
@@ -375,6 +413,7 @@ async function main() {
     assert.ok(!retained.includes('literal-demo') && retained.includes('actual-demo'));
     await checkGmtradeScope(context, origin);
     await checkGmtradePermission(context, origin);
+    await checkPhoenixClocks(context, origin);
     console.log('PASS delayed file reads, archived markets, GMTrade permission-prompt erasure and unrelated RPC import, GMTrade incremental lookup, preview, cancellation, interrupted cleanup and retry, concurrent page, re-registration, worker restart, unaffected account and demo');
   } finally { await browser.close(); server.close(); }
 }

@@ -367,6 +367,10 @@
       '「このタブで有効にする」を押すと取引所の公開APIにアドレスを送信します。新規建玉を含む注文ボタンを認識すると、口座・操作時刻・数量と、その時点で照合できた試算をこの端末に保存します。',
       'Enabling safeguards sends your address to the exchange’s public API. When we detect an order click that adds exposure, we save the account, time, size and any matching estimate on this device.'
     ));
+    if (venue === 'phoenix') consent.append(tr(
+      ' ブラウザを閉じるまで、この口座・PDAの最新スロットと状態照合用のハッシュを端末で共有し、古い建玉での誤判定を防ぎます。',
+      ' Until the browser closes, enabled tabs on this device share the latest slot and state fingerprints for this account and PDA to reject stale positions.'
+    ));
     if (venue === 'bulk') consent.append(tr(
       'BULKでは注文種別と連携した指値も保存します。送信結果を特定できたときは注文IDと成立状況を保存し、履歴の取込時に照合します。',
       ' For BULK we also save the order type, any linked limit price and, when identifiable, the order ID and execution details from the response for matching on import.'
@@ -522,7 +526,8 @@
           throw Error(result?.error || tr('休止ルールの根拠を取得できません。', 'Could not load data for the safeguards.'));
         if (venue === 'phoenix') {
           const point = result.pdaCoordinate;
-          if (previousPda && (!validCoordinate(point) || chainOrder(point,previousPda) < 0)) {
+          if (previousPda && (!validCoordinate(point) || chainOrder(point,previousPda) < 0 ||
+              (previousPda.conflicted && !chainOrder(point,previousPda) && !point.conflicted))) {
             evidence = null;
             return;
           }
@@ -678,7 +683,8 @@
       if (venue === 'phoenix' && message?.venue === venue && validCoordinate(message.pdaCoordinate)) {
         if (!config || message.account !== config.account || message.pdaIndex !== config.pdaIndex) return;
         const point = message.pdaCoordinate;
-        if (previousPda && chainOrder(point,previousPda) < 0) return;
+        if (previousPda && (chainOrder(point,previousPda) < 0 ||
+            (previousPda.conflicted && !chainOrder(point,previousPda) && !point.conflicted))) return;
         previousPda = point;
         const sameMarket = message.symbol === symbol && message.subaccount === config.subaccount;
         if (sameMarket && message.witness && (!pendingWitness || chainOrder(point,pendingWitness) > 0))
@@ -686,7 +692,7 @@
         if (sameMarket && message.conflicted) previousPosition = {...point,position:null,step:null,conflicted:true};
         // Retire the older balance at once. Keep the current request alive so
         // its scoped response can carry the exact balance through a worker restart.
-        if (!evidence?.positionVersion || chainOrder(evidence.positionVersion,point) < 0 ||
+        if (message.pdaConflicted || !evidence?.positionVersion || chainOrder(evidence.positionVersion,point) < 0 ||
             (sameMarket && message.positionsChanged)) {
           evidence = null;
           paint();

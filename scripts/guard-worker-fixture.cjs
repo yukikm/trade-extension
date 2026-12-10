@@ -15,13 +15,30 @@ function installBindings() {
   const wallClock = Date.now;
   Date.now = () => fixture?.now ?? wallClock();
   const pendingNotices = new Map();
+  // Emulate Chrome's session area with per-profile bytes that survive stopping
+  // this actual service worker. The profile is discarded when the browser closes.
+  const session = {
+    async get(key) {
+      const cache = await caches.open('guard-session');
+      const response = await cache.match('/session/' + encodeURIComponent(key));
+      return response ? {[key]:await response.json()} : {};
+    },
+    async set(values) {
+      const cache = await caches.open('guard-session');
+      for (const [key,value] of Object.entries(values)) await cache.put('/session/' + encodeURIComponent(key), Response.json(value));
+    },
+    async remove(key) {
+      const cache = await caches.open('guard-session');
+      await cache.delete('/session/' + encodeURIComponent(key));
+    },
+  };
   self.chrome = {runtime:{id,onMessage:{addListener:fn=>{handler=fn;}}},action:{onClicked:{addListener(){}}},
     tabs:{get:async()=>({url:fixture?.url ?? url}),query:async()=>fixture?.tabs ?? [],
       sendMessage:(tab,notice)=>new Promise(resolve=>{
         const serial = crypto.randomUUID();
         pendingNotices.set(serial,resolve);
         replyPort.postMessage({tab,notice,serial});
-      })},storage:{local:{get:async()=>({})}},
+      })},storage:{local:{get:async()=>({})},session},
     scripting:{executeScript:async()=>[{documentId:'document',result:true}]}};
   self.fetch = async raw => {
     const target = new URL(raw);
@@ -145,7 +162,12 @@ module.exports = async function checkWorker(browser) {
     assert.equal((await cross('BTC',100,'2')).result.position,'2');
     assert.equal((await cross('SOL',101,'3')).result.position,'1');
     assert.equal((await cross('BTC',100,'2')).result.position,null);
-    assert.equal((await cross('BTC',101,'3')).result.position,'3');
+    // SOL saw the entire PDA with BTC=3 at 101. The first subsequent BTC
+    // query at 101 already conflicts, even without an earlier BTC read there.
+    assert.equal((await cross('BTC',101,'2')).result.position,null);
+    assert.equal((await cross('SOL',101,'3')).result.position,null);
+    assert.equal((await cross('BTC',101,'3')).result.position,null);
+    assert.equal((await cross('BTC',102,'3')).result.position,'3');
     const olderSub = await page.evaluate(()=>guardRead({slot:100,index:0,lots:'2',units:'2',decimals:[0],pda:4,sub:1}));
     assert.equal(olderSub.result.position,null);
     await checkTabbedRestart(browser,page);
@@ -166,6 +188,8 @@ async function stopWorker(page) {
 
 async function checkTabbedRestart(browser,workerPage) {
   await stopWorker(workerPage);
+  // Start the distinct tab scenario with an empty simulated browser session.
+  await workerPage.evaluate(() => caches.delete('guard-session'));
   const {guardFixtures,account} = await import('../test/venue-guard-fixtures.js');
   const [url,html] = require('./guard-tickets.cjs').phoenix;
   const another = '11111111111111111111111111111112';
@@ -241,6 +265,14 @@ async function checkTabbedRestart(browser,workerPage) {
     assert.ok(notices.some(n=>n.id===2 && n.msg.pdaCoordinate.slot===101));
     assert.ok(notices.every(n=>!('position' in n.msg) && !('positionVersion' in n.msg)));
     await stopWorker(workerPage);
+    chain.slot=100;chain.size='2';
+    const newlyEnabled=await mountTab(4,account);
+    const noHint=reads.find(r=>r.id===4);
+    assert.equal(noHint.msg.previousPda,undefined);
+    assert.equal(noHint.result.position,null);
+    await newlyEnabled.locator('#entry').click();
+    assert.equal(await newlyEnabled.evaluate(()=>clicks),1,'a stale first response must allow the full close');
+    chain.slot=101;
     // The peer only got a coordinate and an opaque receipt, so a restarted
     // worker cannot supply a different balance for that same coordinate.
     chain.size='2';
