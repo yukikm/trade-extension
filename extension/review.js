@@ -7,7 +7,7 @@ export { hasSpotRegime, matchesSpotRegime } from './spot-regime.js';
 // Linear, USD-settled positions. Quantities are base units and costs are signed USD.
 const FIVE_MINUTES = 300_000;
 const venues = new Set(['bulk', 'pacifica', 'jupiter', 'gmtrade', 'phoenix']);
-const amountFields = new Set(['quantity', 'price', 'fee', 'amount', 'gross', 'fees', 'funding']);
+const amountFields = new Set(['quantity', 'price', 'fee', 'amount', 'gross', 'fees', 'funding', 'rate', 'reportedGross', 'receiptRaw']);
 const key = (...parts) => JSON.stringify(parts);
 // Preserve the identity of historic and directly verified positions. A file
 // may contain the same event IDs, but never supplies exchange provenance.
