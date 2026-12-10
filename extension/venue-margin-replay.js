@@ -24,12 +24,11 @@ function notionalUsd(value) {
   return n > 0n && n % (10n ** 10n) === 0n ? n / (10n ** 10n) : null;
 }
 
-// A terminal event can precede the end of the supplied archive. Verify the
-// entire sequence before trusting its first outcome, including later rows that
-// claim a second state for an already covered period or slot.
-function consistentPeriods(position, deployment) {
-  let cursor = position.entryTime, priorSlot = 0;
-  for (const row of position.periods) {
+// Verify every observation available at the cutoff, even after a terminal
+// event. A later publication cannot revise an earlier as-of decision.
+function consistentPeriods(periods, entryTime, deployment) {
+  let cursor = entryTime, priorSlot = 0;
+  for (const row of periods) {
     if (!row || row.from !== cursor || !time(row.until) || row.until <= cursor ||
         !time(row.knownAt) || row.knownAt < row.until || !time(row.slot) || row.slot <= priorSlot ||
         row.slot < deployment.fromSlot || row.slot > deployment.untilSlot || !reference(row.source) ||
@@ -59,7 +58,7 @@ export function parseMarginArchive(text, venue, symbol) {
       throw Error(tr('建玉の時刻・方向・元本・記録数を確認してください。','Check opening time, side, notional and observation count.'));
     const key = [p.entryTime,p.side,size].join('/');
     if (positions.has(key)) throw Error(tr('同じ建玉条件の資料が重複しています。','Duplicate position evidence for the same scenario.'));
-    positions.set(key, consistentPeriods(p, a.deployment) ? p : null);
+    positions.set(key, p);
   }
   return { market:a.market, collateralMint:a.collateralMint, source:a.source, deployment:a.deployment, positions };
 }
@@ -96,10 +95,13 @@ function insufficient(value, size, factor, minimum) {
   return value <= 0n || value < minimum || value < size * factor / usd;
 }
 
-function replayPosition(position, draft, asOf) {
+function replayPosition(position, draft, asOf, deployment) {
   if (!position) return { outcome:'missing' };
   if (position.mode !== 'isolated') return { outcome:'account' };
-  const {entryTime,periods} = position, size = integer(position.sizeUsd), qty = integer(position.sizeInTokens);
+  const {entryTime} = position, size = integer(position.sizeUsd), qty = integer(position.sizeInTokens);
+  // An undated observation is missing evidence, not a future publication.
+  const periods = position.periods.filter(row => !time(row?.knownAt) || row.knownAt <= asOf);
+  if (!consistentPeriods(periods, entryTime, deployment)) return { outcome:'missing' };
   const entryOracle = integer(position.entryOraclePrice);
   const sign = draft.side === 'long' ? 1n : -1n;
   const duration = draft.holdMinutes * 60000, deadline = entryTime + duration;
@@ -111,7 +113,6 @@ function replayPosition(position, draft, asOf) {
   if (bracket && widths.some(v => !v || v < 0n || v >= percent)) return { outcome:'missing' };
   let summary;
   for (const row of periods) {
-    if (row.knownAt > asOf) return { outcome:'missing' };
     // A coarse observation that straddles the deadline cannot put its extrema on either side.
     if (row.until > deadline) return { outcome:'missing' };
     if (row.positionChange === 'partialLiquidation') {
@@ -157,7 +158,7 @@ export function replayMargin(archive, entries, draft, asOf) {
   const counts = [{},{}], examples = [];
   let matched = 0;
   for (const entry of entries) {
-    const pair = sizes.map(size => replayPosition(archive.positions.get([entry,draft.side,size].join('/')),draft,asOf));
+    const pair = sizes.map(size => replayPosition(archive.positions.get([entry,draft.side,size].join('/')),draft,asOf,archive.deployment));
     if (pair.every(result => ['normal','target','stop','liquidatable'].includes(result.outcome))) matched++;
     pair.forEach((r,i) => {
       counts[i][r.outcome] = (counts[i][r.outcome] || 0) + 1;

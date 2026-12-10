@@ -78,12 +78,33 @@ test('a terminal outcome cannot hide an overlapping interval or repeated slot',(
     [{...first,collateralAmount:'1'},conflict],
     [first,{...first,slot:11,from:end-1,until:end+1,knownAt:end+1,effectiveUntil:end+1}],
     [first,{...first,from:end,until:end+1,knownAt:end+1,effectiveUntil:end+1}]]) {
-    const result=run([{...good,periods},larger]);
+    const result=run([{...good,periods},larger],{},end+1);
     assert.deepEqual(result.counts,[{missing:1},{normal:1}]);
     assert.equal(result.matched,0);
   }
   const later={...conflict,slot:11,from:end,until:end+1,knownAt:end+2,effectiveUntil:end+1};
   assert.equal(run([{...good,periods:[first,later]}]).counts[0].normal,1);
+});
+
+test('conflicting observations take effect at publication; a missing prefix still blocks an outcome',()=>{
+  const good=position(), first=good.periods[0], correctionAt=end+1000;
+  const correction={...first,slot:11,low:price(1),knownAt:correctionAt};
+  for (const periods of [[first,correction],[correction,first]]) {
+    const check=asOf=>run([{...good,periods}],{},asOf).counts[0];
+    assert.deepEqual(check(end-1),{missing:1});
+    assert.deepEqual(check(end),{normal:1});
+    assert.deepEqual(check(correctionAt-1),{normal:1});
+    assert.deepEqual(check(correctionAt),{missing:1});
+    assert.deepEqual(check(correctionAt+1),{missing:1});
+  }
+  const middle=at+60_000;
+  const firstMinute={...first,until:middle,knownAt:correctionAt};
+  const rest={...first,slot:11,from:middle};
+  const gap=asOf=>run([{...good,periods:[firstMinute,rest]}],{},asOf).counts[0];
+  assert.deepEqual(gap(correctionAt-1),{missing:1});
+  assert.deepEqual(gap(correctionAt),{normal:1});
+  const undated={...correction,knownAt:null};
+  assert.deepEqual(run([{...good,periods:[first,undated]}]).counts[0],{missing:1});
 });
 
 test('comparison requires distinct USD20 notionals and separate evidence for both',()=>{
