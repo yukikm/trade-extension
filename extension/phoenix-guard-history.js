@@ -1,4 +1,3 @@
-import { latestReceipt } from './guard-freshness.js';
 import { ExchangeRequestError, loadPhoenixPositions, phoenixPages, phoenixState, phoenixTrades, request } from './account.js';
 import { phoenixImport } from './phoenix-import.js';
 import { checkPhoenixOverlap } from './phoenix-overlap.js';
@@ -26,6 +25,24 @@ const stamp = value => {
   if (typeof value !== 'string') invalid();
   return historyTimestamp(value);
 };
+
+// The state endpoint covers a slot and instruction index. An unindexed funding
+// receipt can be covered only by a later slot, even when fills share its time.
+function latestPhoenixReceipt(current, sourceAt, key) {
+  if (current) {
+    const prev = current.key;
+    const order = key.slot - prev.slot ||
+      (key.slotIndex ?? Infinity) - (prev.slotIndex ?? Infinity) ||
+      (key.eventIndex ?? 0) - (prev.eventIndex ?? 0);
+    if (order < 0 || (order === 0 && sourceAt <= current.sourceAt)) return current;
+  }
+  return {sourceAt,key};
+}
+function receiptClock(receipt) {
+  if (!receipt) return null;
+  const {sourceAt,key} = receipt;
+  return {sourceAt,sequence:key.slotIndex == null ? key.slot+'/*' : coordinate(key)};
+}
 
 function tradeOverlap(account,index,p,trades) {
   return {
@@ -219,7 +236,7 @@ function sameBalances(a,b) {
   return true;
 }
 
-async function posted(account, index, subaccount, fetcher, now, start, closed) {
+async function posted(account, index, subaccount, fetcher, now, start, closed, latest) {
   const read = async (url, options) => {
     const response = await fetcher(url, options);
     if (response.status === 206 || response.headers?.has('content-range')) invalid();
@@ -273,18 +290,8 @@ async function posted(account, index, subaccount, fetcher, now, start, closed) {
     }
   }
   const evidence = postingDayEvidence([...receipts,...gaps],start,now);
-  // A funding-only receipt dates the account even with no closed positions.
-  // It lacks an instruction index: an independently observed state must then
-  // be in a strictly later slot. Use the last possible coordinate of a tie.
-  let latest;
-  for (const row of receipts) {
-    const index = row.coordinate?.slotIndex ?? Infinity;
-    if (!latest || row.postedAt > latest.postedAt || row.postedAt===latest.postedAt &&
-        (row.slot > latest.slot || row.slot===latest.slot && index>latest.index))
-      latest={postedAt:row.postedAt,slot:row.slot,index,coordinate:row.coordinate};
-  }
-  if (latest) evidence.historySource={sourceAt:latest.postedAt,
-    sequence:latest.coordinate ? coordinate(latest.coordinate) : latest.slot+'/*'};
+  for (const row of receipts) latest = latestPhoenixReceipt(latest,row.postedAt,row.coordinate ?? {slot:row.slot});
+  evidence.historySource = receiptClock(latest);
   if (gaps.length) {
     const firstGap = gaps.map(gap => ({time:gap.postedAt,subMs:gap.subMs})).sort(byStamp)[0];
     if (!evidence.cashflows.some(flow => flow.amount != null && byStamp({time:flow.time,subMs:flow.subMs ?? ''},firstGap) < 0))
@@ -305,7 +312,12 @@ export async function phoenixGuardHistory(account, index, subaccount, fetcher, n
   const { positions } = await phoenixImport(account,index,[...targets],{ fetcher,liveCooldown:true,scan:guardPages });
   const byId = new Map(positions.map(p => [p.nativeId,p]));
   const coherent = r => r.complete && observed(r) && decimal(r.gross) - decimal(r.totalFees) + decimal(r.funding) === decimal(r.net);
-  const historySource = latestReceipt(positions.flatMap(p => p.events), e => e.time, e => e.id);
+  // The verified close key already covers every fill in this lifecycle.
+  let lastClose = null;
+  for (const row of targets) {
+    if (byId.has(row.id)) lastClose = latestPhoenixReceipt(lastClose,row.closed,row.closeKey);
+  }
+  const historySource = receiptClock(lastClose);
   const result = { historySource, closes:positions.map(p => ({ time:p.closedAt + Number(!!p.closedAfterMs),pnl:p.netExact })),
     closesComplete:!missingPage && losses.every(p => byId.has(p.id)) && selected.every(coherent),
     cashflows:[], dailyComplete:false,
@@ -314,10 +326,8 @@ export async function phoenixGuardHistory(account, index, subaccount, fetcher, n
   if (start == null || missingPage) return result;
   if (basis === 'posted-cashflows') {
     try {
-      const day = await posted(account,index,subaccount,fetcher,now,start,today);
-      const clock = day.historySource && (!historySource || day.historySource.sourceAt >= historySource.sourceAt)
-        ? day.historySource : historySource;
-      return {...result,dailyReason:undefined,...day,historySource:clock};
+      const day = await posted(account,index,subaccount,fetcher,now,start,today,lastClose);
+      return {...result,dailyReason:undefined,...day};
     }
     catch (error) { return {...result,dailyReason:error.message}; }
   }

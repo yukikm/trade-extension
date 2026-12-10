@@ -4,7 +4,7 @@ import { assessGuardFreshness, guardRoutePolicies } from '../extension/guard-fre
 import { createGuardService } from '../extension/guard-evidence.js';
 import { evaluateOrder } from '../extension/order-control.js';
 
-const account = '11111111111111111111111111111111';
+import { account, guardFixtures } from './venue-guard-fixtures.js';
 const closeAt = Date.parse('2026-12-08T23:50:00Z'), midnight = Date.parse('2026-12-09T00:00:00Z');
 const waitEnd = closeAt + 30 * 60_000;
 const config = { account, timeZone:'UTC', dailyLimit:'3', dailyBasis:'posted-cashflows', lossThreshold:'3',
@@ -203,4 +203,44 @@ test('calibrated routes re-read history when the source age expires ahead of the
   assert.equal(reads,2);
   assert.ok(renewed.validUntil>now);
   assert.equal(renewed.freshness.history.sourceAt,sourceAt);
+});
+
+
+test('Phoenix requires the state to cover the final fill when opening and closing share a timestamp', async () => {
+  for (const [openKey,closeKey] of [
+    [{slot:1,slotIndex:2,eventIndex:0},{slot:2,slotIndex:2,eventIndex:0}],
+    [{slot:2,slotIndex:2,eventIndex:0},{slot:2,slotIndex:10,eventIndex:0}],
+    [{slot:2,slotIndex:2,eventIndex:1},{slot:2,slotIndex:2,eventIndex:10}],
+  ]) {
+    const {summary,fills,state} = guardFixtures(closeAt);
+    Object.assign(summary,{openedAt:new Date(closeAt).toISOString(),closedAt:new Date(closeAt).toISOString(),openKey,closeKey});
+    Object.assign(fills[0],openKey,{timestamp:summary.openedAt});
+    Object.assign(fills[1],closeKey,{timestamp:summary.closedAt});
+    const fetcher = async url => {
+      const path = new URL(url).pathname;
+      if (path.includes('/trader/state/')) return Response.json(state);
+      assert.ok(path.endsWith('/positions') || path.endsWith('/trades'));
+      return Response.json({data:path.endsWith('/positions') ? [summary] : fills,hasMore:false,nextCursor:null});
+    };
+    for (const daily of [false,true]) {
+      let now = closeAt - 1;
+      const service = createGuardService({clock:()=>now,fetcher,freshnessPolicies:calibrated('phoenix')});
+      const args = {account,symbol:'SOL',timeZone:'UTC',lossThreshold:'1',cooldownMs:60_000,
+        ...(daily && {dailyLimit:'1',dailyBasis:'closed-positions'})};
+      now = closeAt + 1;
+      for (const [slot,slotIndex,covered] of [
+        [closeKey.slot-1,closeKey.slotIndex,false], [closeKey.slot,closeKey.slotIndex-1,false],
+        [closeKey.slot,closeKey.slotIndex,true], [closeKey.slot+1,0,true],
+      ]) {
+        if (!slot) continue;
+        Object.assign(state,{slot,slotIndex});
+        const evidence = await service('phoenix',args);
+        assert.equal(evidence.rules.at(-1).status,'active');
+        assert.deepEqual(evidence.freshness.history,{verified:true,sourceAt:closeAt,
+          sequence:[closeKey.slot,closeKey.slotIndex,closeKey.eventIndex].join('/')});
+        assert.equal(evidence.validUntil>now,covered);
+        assert.equal(click(evidence,now),covered ? 'pause' : 'unknown');
+      }
+    }
+  }
 });
