@@ -64,7 +64,7 @@
     return false;
   }
 
-  function mount({ shadow, context, symbol, name, send, active, reveal, editing, bound, picking, amount, priceFormat, utc, linkedOrder, openCandle, selectCandle, cancelCandle }) {
+  function mount({ shadow, context, symbol, name, send, active, reveal, editing, bound, picking, amount, priceFormat, utc, linkedOrder, openCandle, selectCandle, cancelCandle, stopPublicReads }) {
     const card = shadow.querySelector('.card');
     shadow.adoptedStyleSheets = [...shadow.adoptedStyleSheets, sheet];
     const el = (tag, cls, ...children) => {
@@ -162,6 +162,7 @@
       const direct = shadow.getElementById('pick-chart');
       if (!canPickCandle || direct.disabled) return;
       if (current === 'candle') {
+        stopPublicReads?.('inspection');
         ++revision;
         stopForming();
         lastCandle = null;
@@ -193,6 +194,7 @@
       let reading = false;
       const discard = message => {
         if (watch.signal.aborted) return;
+        stopPublicReads?.('inspection');
         stopForming();
         if (current === 'candle') view.replaceChildren(note(message || tr('チャートが変わりました。足を選び直してください。',
           'The chart changed. Select a candle again.')), again);
@@ -377,6 +379,7 @@
         return;
       }
       if (!returning && (pick.kind === 'candle' || lastCandle?.bar?.provisional)) stopForming();
+      stopPublicReads?.('inspection');
       const own = ++revision;
       const valid = () => active() && own === revision;
       cancelCandle();

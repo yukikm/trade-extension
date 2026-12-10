@@ -230,7 +230,7 @@ export function replay(options) {
   const end = Math.floor((lastDecision - offset) / interval) * interval + offset;
   const slots = Math.max(0, (end - start) / interval + 1);
   const holdoutStart = slots ? start + Math.floor(slots * 7 / 10) * interval : null;
-  const cases = [], costEvidence = [];
+  const cases = [], orderSignals = [], costEvidence = [];
   let missingSpot = 0;
   let missingPerp = 0;
   let signals = 0;
@@ -251,6 +251,9 @@ export function replay(options) {
     if (!signal.match) continue;
     signals++;
     const entryTime = time + BAR;
+    // The spot signal exists even if later candles cannot price the trade.
+    const window = {time, entryTime, exitTime:entryTime + hold, unresolvedExit:exitRule.exitMode !== 'time'};
+    orderSignals.push(window);
     const entryBar = executions.get(entryTime);
     if (entryTime + BAR > asOf || (exitRule.exitMode === 'time' && entryTime + hold + BAR > asOf)) {
       pending++;
@@ -283,6 +286,8 @@ export function replay(options) {
     }
     const exitPrice = exit.price,
       exitTime = exit.time;
+    window.exitTime = exitTime;
+    window.unresolvedExit = false;
     const holdMinutes = (exitTime - entryTime) / MINUTE;
     const result = settlement(entryPrice, exitPrice, { ...model, holdMinutes });
     const comparison = settlement(entryPrice, exitPrice, { ...compare, holdMinutes });
@@ -332,6 +337,7 @@ export function replay(options) {
   }
   missingSpot += slots - observed;
   cases.sort((a, b) => a.time - b.time);
+  orderSignals.sort((a, b) => a.time - b.time);
   function summarizeBoth(rows) {
     return [
       summarize(rows.map((row) => decimal(row.cashflows.net)), model.notional),
@@ -367,6 +373,7 @@ export function replay(options) {
     holdoutComparison,
     signalMode,
     reference,
+    orderSignals,
     cases,
     ...(options.costSchedule && { costEvidence }),
     signals,
