@@ -1,5 +1,8 @@
 // Fetch a fixed three-day window or replay a previously saved public snapshot.
 // --save is exclusive: a later upstream revision cannot overwrite the snapshot.
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { maxArchiveBytes, parseArchive } from '../extension/archive.js';
 import { loadMarket } from '../extension/market.js';
@@ -14,9 +17,9 @@ async function main() {
   }
   if (flag === '--input' && (await stat(path)).size > maxArchiveBytes)
     throw Error('保存資料は2 MiBまで読み込めます。');
-  const market =
-    flag === '--input' ? parseArchive(await readFile(path, 'utf8')) : await loadMarket('bulk', { endTime });
-  if (flag === '--save') await writeFile(path, JSON.stringify(market), { flag: 'wx' });
+  const archive = flag === '--input' ? await readFile(path, 'utf8') : JSON.stringify(await loadMarket('bulk', { endTime }));
+  const market = parseArchive(archive);
+  if (flag === '--save') await writeFile(path, archive, { flag: 'wx' });
   const options = { spot: market.spot, perp: market.perp, asOf: endTime };
   const context = candleContext({ ...options, time: selected });
   const result = replay({
@@ -29,12 +32,29 @@ async function main() {
     slippageBps: 2,
     carryBpsPerHour: 0,
   });
+  const audit = spawnSync('python3', [fileURLToPath(new URL('./audit-proposal.py', import.meta.url))], {
+    input: JSON.stringify({ spot: market.spot, perp: market.perp }), encoding: 'utf8',
+  });
+  if (audit.error || audit.status !== 0) throw Error('独立検算を実行できません。' + (audit.error?.message ?? audit.stderr));
+  const reference = JSON.parse(audit.stdout);
+  const sameCases = reference.cases.length === result.cases.length && reference.cases.every((expected, index) => {
+    const actual = result.cases[index];
+    return actual.time === expected.time && actual.net.toFixed(2) === expected.net;
+  });
+  const consistent = sameCases && reference.slots === result.slots && reference.signals === result.signals &&
+    reference.missingSpot === result.missingSpot && reference.missingExecution + reference.zeroVolume === result.missingPerp &&
+    reference.wins === result.current.wins && reference.losses === result.current.losses &&
+    Number(reference.total) === Number(result.current.total.toFixed(2));
+  console.log('入力 SHA-256', createHash('sha256').update(archive).digest('hex'));
+  console.log('独立検算', reference.cases.length, '件 /', reference.total, 'USD');
   const values = [
     ['現物足変化率 (%)', context.spotChangePct, 0.43],
     ['先物足変化率 (%)', context.perpChangePct, 0.3],
     ['出来高 / 直前12本の中央値', context.volumeRatio, 1.16],
     ['判定回数', result.slots, 72],
     ['条件該当', result.signals, 16],
+    ['独立検算で出来高ゼロにより除外', reference.zeroVolume, 1],
+    ['独立検算で執行足・出来高が欠落', reference.missingExecution, 0],
     ['評価件数', result.evaluated, 15],
     ['勝ち', result.current.wins, 5],
     ['負け', result.current.losses, 10],
@@ -55,6 +75,7 @@ async function main() {
     return { 項目: item, 企画書: expected, 再計算: actual, 一致: actual === expected };
   });
   console.table(rows);
+  if (!consistent) throw Error('独立検算と製品の判定時刻・費用控除後の損益・除外件数が一致しません。');
   if (!rows.every((row) => row.一致)) process.exitCode = 1;
 }
 main().catch((error) => {
