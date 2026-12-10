@@ -33,8 +33,9 @@ export async function verifyApprovals(data,sourceHash,receipt,directory) {
       requireData(expected?.candidateSha256===hash && same(expected.positions,data.positions.map(p=>({id:p.id,...p.cashBps}))),
         'Independent position and fee totals do not match');
       const trial=expected.journey;
-      requireData(trial && Array.isArray(trial.principalCents) && trial.principalCents.length===2 &&
-        trial.principalCents[0]!==trial.principalCents[1] && Array.isArray(trial.results) && trial.results.length===2,'Missing independent example for two sizes');
+      requireData(trial && trial.bar===data.checkInputs.bar && same(trial.principalCents,data.checkInputs.principalCents) &&
+        Array.isArray(trial.principalCents) && trial.principalCents.length===2 &&
+        trial.principalCents[0]!==trial.principalCents[1] && Array.isArray(trial.results) && trial.results.length===2,'Independent candle or comparison sizes differ from the approved candidate');
       const results=trial.principalCents.map(size=>compareReplay(data,trial.bar,size));
       requireData(results[0].ids.length>0 && same(trial.results,results),'Independent selected candle or size comparison does not match');
       return {hash,bar:trial.bar,principalCents:[...trial.principalCents],results};
@@ -45,7 +46,8 @@ export async function verifyApprovals(data,sourceHash,receipt,directory) {
 // No private source, consent documents, reviewer names, original timestamps or
 // account identifiers are provided to the bundler or interpolated into HTML.
 async function renderReplay(data,checked) {
-  requireData(checked.hash===candidateHash(data),'Changed replay candidate');
+  requireData(checked.hash===candidateHash(data) && checked.bar===data.checkInputs.bar &&
+    same(checked.principalCents,data.checkInputs.principalCents),'Changed replay candidate');
   const bundle=await build({entryPoints:[fileURLToPath(new URL('viewer.mjs',import.meta.url))],bundle:true,write:false,
     target:'chrome120',format:'esm',minify:true,legalComments:'none',supported:{'inline-script':false}});
   const script='const data='+JSON.stringify(data)+';const checks='+JSON.stringify(checked)+';\n'+bundle.outputFiles[0].text;

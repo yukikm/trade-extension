@@ -33,8 +33,8 @@ function render() {
   const source=data.marketSource==='venue-candles'?data.venue:'GeckoTerminal';
   app.replaceChildren(header,text('p',data.venue.toUpperCase()+' · '+data.symbol+' · '+data.version+' · '+data.period.join(' – ')),
     text('p',t('出典　約定・費用は取引所の決済明細。市場足は ','Sources · executions and costs from exchange settlements. Market candles from ')+source+'.'),
-    text('p',t('時刻は相対30分区間、価格は最初の始値を100とする整数指数、数量は建玉内の割合を5ポイント刻みで表示します。',
-      'Times use relative 30-minute intervals. Prices are rounded indices starting at 100. Fill sizes are rounded to 5 percentage points of the position.')));
+    text('p',t('時刻は相対30分区間、価格は最初の始値を100とする整数指数、数量は入口・出口それぞれの累積割合を5ポイント刻みに丸めた差で示します。各側の合計は100%で、小さな約定は0%と表示される場合があります。',
+      'Times use relative 30-minute intervals. Prices are rounded indices starting at 100. Each fill shows the change in the cumulative share rounded to 5 percentage points. Entry and exit shares each total 100%. A small fill can display as 0%.')));
   const select=document.createElement('select');select.id='bar';
   data.bars.forEach((_,i)=>select.add(new Option(t('区間 ','Interval ')+(i+1),String(i))));
   select.value=String(selected);

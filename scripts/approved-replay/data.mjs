@@ -1,6 +1,7 @@
 // Private input is never copied into the public replay. All output fields are
 // constructed here from enumerations, ordinals and coarse numerical measures.
 import { decimal, UNIT } from '../../extension/decimal.js';
+import { compareReplay } from './comparison.mjs';
 
 export const bucketMs = 30 * 60 * 1000;
 const venues = ['bulk','pacifica','phoenix','jupiter','gmtrade'];
@@ -35,7 +36,8 @@ function series(items, size) {
 }
 
 export function prepareReplay(source) {
-  fields(source,['kind','version','venue','symbol','marketSource','basis','bars','positions']);
+  const custom=Object.hasOwn(source,'checkInputs');
+  fields(source,['kind','version','venue','symbol','marketSource','basis','bars','positions',...(custom?['checkInputs']:[])]);
   requireData(['actual','synthetic-test'].includes(source.kind) && /^v[1-9]\d{0,4}$/.test(source.version) &&
     venues.includes(source.venue) && ['SOL','BTC','ETH'].includes(source.symbol) &&
     ['venue-candles','geckoterminal'].includes(source.marketSource) && source.basis==='linear-usd', 'Unsupported provenance, version or market');
@@ -83,14 +85,39 @@ export function prepareReplay(source) {
     const parts={gross:bp(gross),fees:bp(fees*UNIT),funding:bp(funding*UNIT),borrow:bp(borrow*UNIT),net:bp(originalNet*UNIT)};
     parts.rounding=integer(BigInt(parts.net)-BigInt(parts.gross)+BigInt(parts.fees)+BigInt(parts.funding)+BigInt(parts.borrow));
     requireData(BigInt(Math.abs(parts.net))*100000000n <= BigInt(Number.MAX_SAFE_INTEGER)*10000n,'Settlement exceeds the supported comparison range');
-    return {first:position.fills[0].time,last:lastTime,sourceId:position.id,side:position.side,cashBps:parts,
-      fills:fills.map(({phase,bar,index,qty})=>({phase,bar,index,sharePct:integer(round(qty*20n,added)*5n)}))};
+    // Round the cumulative amount in each phase, then report each fill's
+    // increment. Equal-sized split fills still sum to 100% on each side.
+    const cumulative={entry:0n,exit:0n}, shown={entry:0,exit:0};
+    const shares=fills.map(({phase,bar,index,qty})=>{
+      cumulative[phase]+=qty;
+      const total=integer(round(cumulative[phase]*20n,added)*5n);
+      const sharePct=total-shown[phase];
+      shown[phase]=total;
+      return {phase,bar,index,sharePct};
+    });
+    return {first:position.fills[0].time,last:lastTime,sourceId:position.id,side:position.side,cashBps:parts,fills:shares};
   });
   positions.sort((a,b)=>a.first-b.first || a.last-b.last || (a.sourceId<b.sourceId?-1:1));
-  return {schema:1,kind:source.kind,version:source.version,venue:source.venue,symbol:source.symbol,marketSource:source.marketSource,
+  const data={schema:1,kind:source.kind,version:source.version,venue:source.venue,symbol:source.symbol,marketSource:source.marketSource,
     period:[quarter(start),quarter(start+bars.length*bucketMs-1)],bucketMinutes:30,bars,
     positions:positions.map(({side,cashBps,fills},i)=>{
       const id='P'+(i+1);
       return {id,side,cashBps,fills:fills.map((fill,j)=>({id:id+'-F'+(j+1),...fill}))};
     })};
+  // These inputs enter the private review copy and every signatory's digest.
+  // They can be chosen in the source before any candidate is approved.
+  let bar,principalCents;
+  if (custom) {
+    fields(source.checkInputs,['bar','principalCents']);
+    ({bar,principalCents}=source.checkInputs);
+    requireData(Array.isArray(principalCents) && principalCents.length===2 && principalCents[0]!==principalCents[1],
+      'Choose two different comparison principals');
+    for (const size of principalCents) requireData(compareReplay(data,bar,size).ids.length>0,'No similar closed trades on the selected candle');
+  } else {
+    principalCents=[10000,20000];
+    bar=bars.findLastIndex((_,i)=>compareReplay(data,i,principalCents[0]).ids.length>0);
+    requireData(bar>=0,'No candle has a comparable closed trade');
+  }
+  return {...data,checkInputs:{bar,principalCents:[...principalCents]}};
+
 }

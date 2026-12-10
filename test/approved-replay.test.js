@@ -44,6 +44,18 @@ test('publication requires matching private evidence and independent recomputati
   }
   const check=async r=>verifyApprovals(candidate,sourceSha256,r,dir);
   assert.deepEqual((await check(receipt)).results,journey.results);
+  for(const settings of [{bar:4,principalCents:journey.principalCents},{bar:5,principalCents:[15000,25000]}]) {
+    const changed={...settings,results:settings.principalCents.map(c=>compareReplay(candidate,settings.bar,c))};
+    const different=JSON.stringify({...evidence,journey:changed});
+    await writeFile(path.join(dir,'independent'),different);
+    const copy=structuredClone(receipt);
+    copy.approvals.independent.evidenceSha256=digest(different);
+    await assert.rejects(check(copy),/approved candidate/);
+    const rebuilt=prepareReplay({...syntheticReplay(),kind:'actual',checkInputs:settings});
+    assert.deepEqual(rebuilt.checkInputs,settings);
+    assert.notEqual(candidateHash(rebuilt),candidateSha256);
+  }
+  await writeFile(path.join(dir,'independent'),JSON.stringify(evidence));
   for(const role of Object.keys(receipt.approvals)) {const r=structuredClone(receipt);delete r.approvals[role];await assert.rejects(check(r));}
   for(const field of ['sourceSha256','candidateSha256','distribution']) await assert.rejects(check({...receipt,[field]:'different'}));
   assert.throws(()=>renderTestReplay(candidate,{hash:candidateSha256}),/synthetic/);
@@ -84,4 +96,21 @@ test('multiple fills and signed rebates retain their contribution through normal
   assert.deepEqual(candidate.positions.map(p=>p.fills.map(f=>f.sharePct)),[[50,50,100],[50,50,100]]);
   assert.deepEqual(candidate.positions.map(p=>p.cashBps.net),[950,-1050]);
   assert.deepEqual(compareReplay(candidate,5,10000),{ids:['P1','P2'],meanCents:-50});
+});
+
+test('cumulative quantization keeps split entries and exits consistent across the whole position',()=>{
+  for (const exits of [1,40]) {
+    const source=syntheticReplay(),p=source.positions[0];
+    const pieces=(fill,n,qty)=>Array.from({length:n},(_,i)=>({...fill,id:fill.id+'-'+i,
+      quantity:qty,feeUsd:i===0 ? fill.feeUsd : '0',time:fill.time+i}));
+    p.fills=[...pieces(p.fills[0],40,'0.05'),...pieces(p.fills[1],exits,exits===1?'2':'0.05')];
+    const data=prepareReplay(source);
+    assert.deepEqual(data.checkInputs,{bar:journey.bar,principalCents:journey.principalCents});
+    const entries=data.positions[0].fills.filter(f=>f.phase==='entry');
+    assert.equal(entries.reduce((n,f)=>n+f.sharePct,0),100);
+    assert.deepEqual(entries.slice(0,4).map(f=>f.sharePct),[5,0,5,0]);
+    const close=data.positions[0].fills.filter(f=>f.phase==='exit');
+    assert.equal(close.reduce((n,f)=>n+f.sharePct,0),100);
+    assert.deepEqual(data.positions.map(p=>({id:p.id,...p.cashBps})),expectedPositions);
+  }
 });
