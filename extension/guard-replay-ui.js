@@ -42,7 +42,8 @@ function evidence(check, rule) {
   for (const key of rule === 'either' ? ['daily', 'cooldown'] : [rule]) {
     const state = check?.[key] ?? { status: 'missing' };
     const line = el('span', labels[key] + ' · ');
-    if (state.status === 'hit') line.append(utc(state) + ' ', pnl(state.amount));
+    if (state.status === 'hit') line.append(utc(state) + ' ', state.amount == null
+      ? tr('上限到達（同時刻内の到達額は未確定）','Limit reached (crossing amount within timestamp unknown)') : pnl(state.amount));
     else line.append(reasons[state.status]);
     box.append(line);
   }
@@ -63,6 +64,10 @@ export function createGuardReplay({ onInspect, demo }) {
     controls.append(outer);
     return input;
   }
+  const basisLabel = el('label',tr('日次上限の集計方法','Daily limit calculation')), basis = el('select');
+  basis.name = 'dailyBasis';
+  basisLabel.append(basis);
+  controls.append(basisLabel);
   const daily = field('dailyLimit', tr('日次損失上限（USD）', 'Daily loss limit (USD)'), 'decimal');
   const loss = field('lossThreshold', tr('待機を始める決済損失（USD）', 'Loss on close (USD)'), 'decimal');
   const minutes = field('minutes', tr('待機（分）', 'Cooldown (min)'), 'numeric');
@@ -70,8 +75,15 @@ export function createGuardReplay({ onInspect, demo }) {
   const note = el('p', null, 'review-status'), coverage = el('p'), output = el('div'), basisNote = el('p');
   note.setAttribute('role', 'status');
   coverage.setAttribute('role', 'status');
-  let positions = [], sample = [], linkedPlans, scope, generation = 0, report, selected, page = 0;
+  let positions = [], sample = [], accountPayments = [], linkedPlans, scope, generation = 0, report, selected, page = 0;
   function setForm(c) {
+    const settled = ['phoenix','gmtrade'].includes(sample[0]?.venue);
+    const priorBasis = settled ? 'closed-positions' : '';
+    basis.replaceChildren(
+      new Option(settled ? tr('建玉の最終決済日','Position closing day') : tr('従来の取引所別集計','Exchange-specific calculation'),priorBasis),
+      new Option(tr('受払の計上日','Cashflow posting day'),'posted-cashflows')
+    );
+    basis.value = c.dailyBasis ?? priorBasis;
     daily.value = c.dailyLimit;
     loss.value = c.lossThreshold;
     minutes.value = c.cooldownMs ? c.cooldownMs / 60_000 : 30;
@@ -89,9 +101,9 @@ export function createGuardReplay({ onInspect, demo }) {
         note.textContent = tr('この口座には保存条件がありません。', 'No settings saved for this account.');
         return;
       }
-      const legacy = position.native && ['phoenix','gmtrade'].includes(position.venue) &&
-        record.config.dailyLimit && record.config.dailyBasis !== 'closed-positions';
-      setForm(legacy ? {...record.config, dailyLimit:''} : record.config);
+      const legacy = ['phoenix','gmtrade'].includes(position.venue) &&
+        record.config.dailyLimit && !['closed-positions','posted-cashflows'].includes(record.config.dailyBasis);
+      setForm(legacy ? {...record.config, dailyLimit:'',dailyBasis:undefined} : record.config);
       note.textContent = tr('保存時の条件 v' + record.version + ' を試算欄にコピーしました。', `Copied saved settings v${record.version} into the simulation.`);
       if (legacy) note.textContent += tr(' 旧版の日次上限は除外しました。', ' Legacy daily limit excluded.');
       render();
@@ -153,23 +165,26 @@ export function createGuardReplay({ onInspect, demo }) {
 
   function render() {
     minutes.disabled = !loss.value.trim();
-    zone.disabled = !daily.value.trim();
+    basis.disabled = zone.disabled = !daily.value.trim();
     output.replaceChildren();
     coverage.textContent = '';
     selected = report = null;
     drawPositions();
     if (!panel.open || !sample.length) return;
-    const onClose = sample[0].native && ['phoenix','gmtrade'].includes(sample[0].venue);
+    const onClose = basis.value === 'closed-positions';
+    const posted = basis.value === 'posted-cashflows';
     basisNote.textContent = onClose ? tr(
       '当日決済分の上限を試算します。建玉全体の損益を最終決済日に合算します。対象は取込済みの履歴で、注文画面の照会件数制限は適用しません。',
       'Tests the daily closed-position limit. Counts the whole position on the day of its final close. Uses imported history without live query limits.'
-    ) : tr('日次は部分決済と費用を発生時に計上します。', 'Daily limits include partial closes and costs as posted.');
+    ) : posted ? tr('計上日基準では全銘柄の受払を指定した日付の基準で集計します。日時、金額、順序を照合できない区間は判定を保留します。',
+      'Uses account-wide receipts on their local posting day. Unverified times, amounts or ordering can leave a decision unclassified.')
+      : tr('取引所別の従来の条件を使用します。', 'Uses the exchange-specific calculation.');
     if (onClose && sample[0].venue === 'gmtrade') basisNote.append(' ', gmtradeScopeNote());
     try {
       const duration = minutes.value.trim();
       report = replayGuards({
-        positions, sample, linkedPlans, dailyLimit: daily.value.trim(), lossThreshold: loss.value.trim(),
-        ...(onClose && {dailyBasis:'closed-positions'}),
+        positions, sample, linkedPlans, accountPayments, dailyLimit: daily.value.trim(), lossThreshold: loss.value.trim(),
+        dailyBasis:basis.value || undefined,
         cooldownMs: /^\d+$/.test(duration) ? Number(duration) * 60_000 : NaN, timeZone: zone.value.trim(),
       });
     } catch (error) {
@@ -238,13 +253,14 @@ export function createGuardReplay({ onInspect, demo }) {
   controls.addEventListener('input', () => { generation++; note.textContent = ''; render(); });
   return {
     panel,
-    update(history, rows, links) {
+    update(history, rows, links, payments = []) {
       // Opening fill details redraws the journal with the same ledger.
       // Leave the selected evidence group and its page intact in that case.
-      if (rows.length && linkedPlans === links && rows.length === sample.length && history.length === positions.length &&
+      if (rows.length && payments.length === accountPayments.length && payments.every((e,i) => e === accountPayments[i]) && linkedPlans === links && rows.length === sample.length && history.length === positions.length &&
           rows.every((p, i) => p === sample[i]) && history.every((p, i) => p === positions[i])) return;
       linkedPlans = links;
       positions = history;
+      accountPayments = payments;
       sample = rows;
       // A filter with no matches detaches the panel. Invalidate pending
       // reads, but keep this draft until a different account is displayed.

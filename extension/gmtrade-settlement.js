@@ -53,27 +53,37 @@ function validMovement(e) {
     e.executionUsd === textAmount(decimal(e.executionPerAtom) * 1000000000n));
 }
 
-// This deliberately has a different name from the ledger's settled net.
-// The TradeEvent contains the four charges, but no settlement record for
-// builder fees or a receipt for claimable funding. Never count a claim as cash.
-export function gmtradeSettlement(events, source) {
+export function gmtradeHistoryReason(events, source, { allowOpen = false } = {}) {
   const first = events[0], last = events.at(-1);
-  if (!['rpc', 'indexer'].includes(source)) return { reason: 'source' };
-  if (!GMTRADE_POOLS.has(first?.market)) return { reason: 'market' };
-  if (events.length < 2 || first.action !== '新規' || first.beforeAtoms !== '0' ||
-      first.beforeUsd !== '0' || last.action !== '最終決済' || last.afterAtoms !== '0' ||
-      last.afterUsd !== '0') return { reason: 'history' };
-  let gross = 0n, cost = 0n;
-  const totals = new Map(paid.map(name => [name, 0n]));
+  if (!['rpc', 'indexer'].includes(source)) return 'source';
+  if (!GMTRADE_POOLS.has(first?.market)) return 'market';
+  if (first.action !== '新規' || first.beforeAtoms !== '0' || first.beforeUsd !== '0' ||
+      (!allowOpen && (events.length < 2 || last.action !== '最終決済' || last.afterAtoms !== '0' ||
+        last.afterUsd !== '0'))) return 'history';
   for (const [i, event] of events.entries()) {
-    const previous = events[i - 1], quote = event.feeOracle;
+    const previous = events[i - 1];
     if (event.continuous !== true || !usd(event.pnl) || !validIdentity(event, source) || !validMovement(event) ||
         ['user', 'position', 'store', 'market', 'side'].some(key => event[key] !== first[key]) ||
         (previous && (!(compareGmtradeEvents(previous, event) < 0) || previous.time > event.time ||
           previous.afterAtoms !== event.beforeAtoms || previous.afterUsd !== event.beforeUsd ||
           previous.tradeId !== event.previousId || previous.afterAtoms === '0')) ||
         (['新規', '増玉'].includes(event.action) && decimal(event.pnl) !== 0n))
-      return { reason: 'history' };
+      return 'history';
+  }
+  return null;
+}
+
+// This deliberately has a different name from the ledger's settled net.
+// The TradeEvent contains the four charges, but no settlement record for
+// builder fees or a receipt for claimable funding. Never count a claim as cash.
+export function gmtradeSettlement(events, source) {
+  const reason = gmtradeHistoryReason(events, source);
+  if (reason) return { reason };
+  const first = events[0];
+  let gross = 0n, cost = 0n;
+  const totals = new Map(paid.map(name => [name, 0n]));
+  for (const event of events) {
+    const quote = event.feeOracle;
     if (event.fees?.claimLong?.atoms !== '0' || event.fees?.claimShort?.atoms !== '0' ||
         event.fees.claimLong.token !== 'long' || event.fees.claimShort.token !== 'short' ||
         event.fees.claimLong.valueUsd !== '0' || event.fees.claimShort.valueUsd !== '0')

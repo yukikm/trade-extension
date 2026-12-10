@@ -1,10 +1,10 @@
 // Installed extension, temporary profile, no external network. The mocked market
 // and ledger make account separation and the candle cutoff independently testable.
+const { replaceJournal } = require('./history-fixture.cjs');
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 const { launchOptions, workerInfo } = require('./extension-browser.cjs');
 
-const store = 'perp-review.history.v1';
 const bar = 300_000;
 const until = Date.UTC(2026, 11, 9, 12);
 const at = i => until + (i - 240) * bar;
@@ -118,7 +118,7 @@ async function replay(page, dashboard) {
 async function live(page, dashboard) {
   const other = await page.context().newPage();
   await other.goto(dashboard + '?mode=demo');
-  await other.evaluate(([key, file]) => localStorage.setItem(key, JSON.stringify(file)), [store, history()]);
+  await replaceJournal(other, history());
   await page.goto(dashboard + '?venue=bulk');
   await page.locator('#save:enabled').waitFor();
   const group = page.locator('#similar-account');
@@ -197,7 +197,7 @@ async function live(page, dashboard) {
   await preview(page, enriched);
   const reduced = history();
   reduced.events = reduced.events.filter(e => e.subaccount !== 'isolated');
-  await other.evaluate(([key, file]) => localStorage.setItem(key, JSON.stringify(file)), [store, reduced]);
+  await replaceJournal(other, reduced);
   await page.locator('#similar-coverage').filter({ hasText: '口座を選んでください' }).waitFor();
   assert.equal(await group.inputValue(), '');
   await page.locator('#similar').click();
@@ -207,7 +207,7 @@ async function live(page, dashboard) {
   assert.equal(await group.inputValue(), '');
   await group.selectOption(account(null));
   await preview(page, { count: 101, mean: 2 });
-  await other.evaluate(key => localStorage.removeItem(key), store);
+  await replaceJournal(other, { version: 1, startsFlat: true, events: [] });
   await page.locator('#similar-stats').waitFor({ state: 'hidden' });
   assert.match(await page.locator('#similar-preview').innerText(), /取引レビュー/);
   assert.doesNotMatch(await page.locator('#similar-preview').innerText(), /\$154\.50|test-owner/);
@@ -222,7 +222,7 @@ async function live(page, dashboard) {
   assert.doesNotMatch(JSON.stringify(saved), /test-owner|isolated/);
   // The selected candle itself can lack a baseline. Acquiring those bars
   // should restore the comparison without changing the replay inputs.
-  await other.evaluate(([key, file]) => localStorage.setItem(key, JSON.stringify(file)), [store, history()]);
+  await replaceJournal(other, history());
   await page.locator('nav [data-page="analysis"]').click();
   await group.selectOption(account('isolated'));
   await slider.press('Home');

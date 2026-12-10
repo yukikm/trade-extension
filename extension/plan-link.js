@@ -1,10 +1,11 @@
+import { fileLane } from './review.js';
 import { tr } from './i18n.js';
 import { entryProof, referenceId } from './native-plan-link.js';
 import { GMTRADE_POOLS } from './gmtrade-settlement.js';
 // A user's association is kept beside the imported records. An exchange re-import
 // can update fills without erasing the choice or changing which account/order it means.
 const entry = (event) => (event.type === 'fill' || !!event.nativeEntryId) && ['新規', '増玉'].includes(event.action);
-const scope = (value) => JSON.stringify([value.venue, value.account, value.subaccount ?? null, value.symbol, ...(value.native ? ['native'] : [])]);
+const scope = (value) => JSON.stringify([value.venue, value.account, value.subaccount ?? null, value.symbol, ...(value.native ? ['native'] : []), ...fileLane(value)]);
 export const orderKey = (value, orderId) => JSON.stringify([scope(value), orderId]);
 
 function samePlanScope(plan, p, mode = 'live') {
@@ -135,6 +136,7 @@ export function confirmPlanOrder(plan, position, orderId, index, history, links)
   const first = order.fills[0];
   return { venue: position.venue, account: position.account, subaccount: position.subaccount ?? null,
     symbol: position.symbol, positionId: position.id,
+    ...(position.importSource && { importSource: position.importSource }),
     ...(position.native ? { native: true, nativeEntryId: orderId, entryProof: entryProof(position, first) } : { orderId }),
     firstId: first.id, firstTime: first.time,
     fillSide: first.side, planId: plan.id };

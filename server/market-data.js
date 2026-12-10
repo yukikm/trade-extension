@@ -60,13 +60,21 @@ function boundedPut(map, key, value, limit) {
 class Cache {
   values = new Map();
   pending = new Map();
-  constructor(now) {
+  constructor(now, observe) {
     this.now = now;
+    this.observe = observe;
   }
-  async read(key, ttl, fetchValue) {
+  async read(route, key, ttl, fetchValue) {
     const saved = this.values.get(key);
-    if (saved && this.now() < saved.expiresAt) return saved;
-    if (this.pending.has(key)) return this.pending.get(key);
+    if (saved && this.now() < saved.expiresAt) {
+      this.observe?.(route, 'hit');
+      return saved;
+    }
+    if (this.pending.has(key)) {
+      this.observe?.(route, 'coalesced');
+      return this.pending.get(key);
+    }
+    this.observe?.(route, 'miss');
     // Install the pending promise before invoking asynchronous upstream work.
     const task = Promise.resolve()
       .then(async () => {
@@ -171,9 +179,10 @@ export function createMarketData({
   proKey,
   demoKey,
   timeoutMs = 9000,
+  observeCache,
 } = {}, registry = registries.get(spotSeries.SOL.market)) {
   const series = registry.market + ':spot:usd:5m';
-  const cache = new Cache(now);
+  const cache = new Cache(now, observeCache);
   const history = new Map();
   const articleHistory = new Map();
   const inflightRequests = new Map();
@@ -214,7 +223,7 @@ export function createMarketData({
     // Budget the entire lookup, including the spot fetch and shared cache
     // waits, below the dashboard's 18-second request limit.
     const deadline = venue && AbortSignal.timeout(Math.min(timeoutMs, 15_000));
-    const cached = (key, ttl, read) => beforeDeadline(deadline, () => cache.read(key, ttl, read));
+    const cached = (key, ttl, read) => beforeDeadline(deadline, () => cache.read('snapshot', key, ttl, read));
     const res = await cached('coins:' + registry.aggregateCoin + ':usd', 30_000, async () => {
       const rows = await get('/coins/markets', { vs_currency: 'usd', ids: registry.aggregateCoin }, deadline);
       const row = Array.isArray(rows) && rows.find((r) => r?.id === registry.aggregateCoin);
@@ -342,7 +351,7 @@ export function createMarketData({
   }
 
   async function bars({ from, to, knownThrough }) {
-    const res = await cache.read('bars:' + from + ':' + to, 60_000, () => barRange(from, to));
+    const res = await cache.read('bars', 'bars:' + from + ':' + to, 60_000, () => barRange(from, to));
     const data = [],
       gaps = [];
     let covered = 0;
@@ -455,7 +464,7 @@ export function createMarketData({
   }
 
   async function materials({ from, to, knownThrough }) {
-    const res = await cache.read('news:' + registry.aggregateCoin + ':' + from, 60_000, () => newsRange(from));
+    const res = await cache.read('materials', 'news:' + registry.aggregateCoin + ':' + from, 60_000, () => newsRange(from));
     const data = res.value.articles
       .map((versions) => versions.findLast((v) => v.versionAvailableAt <= knownThrough))
       .filter((n) => n && from <= n.publishedAt && n.publishedAt < to && n.publishedAt <= knownThrough)

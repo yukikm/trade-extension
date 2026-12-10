@@ -1,4 +1,5 @@
 import { tr } from './i18n.js';
+import { accountWrite, readAccountFence } from './account-erasure.js';
 import { el, table, button, choice } from './review-elements.js';
 import { interventionPrefix, journalOutcomes, journalVenues, listInterventions, writeIntervention } from './interventions.js';
 
@@ -64,7 +65,8 @@ export function showInterventions(container, venue) {
     const { account, records } = group;
     const change = async payload => {
       try {
-        await writeIntervention(venue, { account, ...payload });
+        const scope = { venue, account }, generation = await readAccountFence(scope);
+        await accountWrite(scope, generation, () => writeIntervention(venue, { account, ...payload }));
         if (disposed) return;
         if (selected === account || !selected) status.textContent = payload.operation === 'delete'
           ? tr('選択した口座の行動記録を削除しました。', 'Pause journal deleted for the selected account.')
@@ -119,7 +121,8 @@ export function showInterventions(container, venue) {
         void change({ operation:'answer', id:row.id, outcome:select.value, expectedRevision:row.revision });
       });
       const rules = el('div');
-      if (row.dailyUntil) rules.append(el('div', (row.dailyBasis === 'closed-positions'
+      if (row.dailyUntil) rules.append(el('div', (row.dailyBasis === 'posted-cashflows'
+        ? tr('受払の計上日による上限 ', 'Daily posted-cashflow limit ') : row.dailyBasis === 'closed-positions'
         ? tr('当日決済分の上限 ', 'Daily closed-position limit ') : tr('日次上限 ', 'Daily limit ')) + utc(row.dailyUntil)));
       if (row.cooldownUntil) rules.append(el('div', tr('損失後の待機 ', 'Cooldown ') + utc(row.cooldownUntil)));
       return [utc(row.at), (row.side === 'long' ? tr('ロング', 'Long') : tr('ショート', 'Short')) + ' ' +

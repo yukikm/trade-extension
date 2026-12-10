@@ -1,10 +1,13 @@
+import { postings, mergeReversals } from './guard-replay-postings.js';
+import { applyPostedReplay } from './guard-replay-daily.js';
+export { postings, mergeReversals } from './guard-replay-postings.js';
+import { convertedCost } from './cash-terms.js';
 import { tr } from './i18n.js';
-import { decimal, numeric, textAmount, UNIT } from './decimal.js';
+import { decimal, numeric, textAmount } from './decimal.js';
 import { accountKey } from './similar-trades.js';
 import { comparePhoenixEvents } from './phoenix-overlap.js';
 import { compareGmtradeEvents } from './gmtrade-order.js';
 
-const usdStep = UNIT / 10n ** 18n;
 const byTime = (a, b) => a.time - b.time ||
   ((a.subMs ?? '') < (b.subMs ?? '') ? -1 : (a.subMs ?? '') > (b.subMs ?? '') ? 1 : 0);
 const clear = { status: 'clear' };
@@ -18,104 +21,6 @@ function limit(value) {
   if (!/^\d{1,32}(?:\.\d{1,18})?$/.test(String(value)) || decimal(value) <= 0n)
     throw Error(tr('損失額には正のUSD額を入力してください（小数18桁まで）。', 'Enter positive USD amounts with up to 18 decimal places.'));
   return decimal(value);
-}
-
-// Realized cash, never mark-to-market. Carry the basis of the remaining lots
-// across additions. Only the last fill sees the final USD settlement adjustment.
-function postings(position, plans) {
-  const rows = [], orders = new Set();
-  let held = 0n, basis = 0n, realized = 0n, fees = 0n, funding = 0n;
-  const direction = position.side === 'long' ? 1n : -1n;
-  for (const event of position.events) {
-    const closing = position.closedAt != null && event === position.events.at(-1);
-    let amount = null;
-    if (event.type === 'funding' || event.type === 'borrow') {
-      if (numeric(event.amount)) {
-        amount = -decimal(event.amount);
-        if (event.type === 'funding') funding -= amount;
-      }
-    } else if (position.native && position.venue === 'jupiter') {
-      const needsPnl = ['部分決済', '決済'].includes(event.action);
-      if (numeric(event.fee) && numeric(event.borrow) && (numeric(event.gross) || (!needsPnl && event.gross == null)))
-        amount = decimal(event.gross ?? 0) - decimal(event.fee) - decimal(event.borrow);
-    } else if (event.type === 'fill' && numeric(event.fee) && numeric(event.price) && numeric(event.quantity)) {
-      const qty = decimal(event.quantity), value = qty * decimal(event.price);
-      amount = -decimal(event.fee);
-      fees -= amount;
-      if (event.action === '新規' || event.action === '増玉') {
-        held += qty;
-        basis += value;
-      } else if (held > 0n && qty <= held) {
-        const removed = basis * qty / held;
-        const profit = closing && numeric(position.grossExact)
-          ? decimal(position.grossExact) - realized
-          : direction * (value - removed) / UNIT / usdStep * usdStep;
-        amount += profit;
-        realized += profit;
-        basis -= removed;
-        held -= qty;
-      } else amount = null;
-    }
-    // Split fills of one known order are not independent decisions.
-    const entry = event.action === '新規' || (event.action === '増玉' && (!event.orderId || !orders.has(event.orderId)));
-    if (entry && event.orderId) orders.add(event.orderId);
-    // An unmatched BULK cost adjustment has no known posting date. It can
-    // still be used for the settled cooldown, never as a new cash receipt.
-    const settled = closing && !position.native && event.settlement;
-    const feeGap = settled ? fees - decimal(position.feesExact) : null;
-    const conflict = settled && funding !== decimal(position.fundingExact);
-    // Only the verified order book can bind an earlier button click to this
-    // fill. A manual plan, a JSON planId or proximity is not a timestamp.
-    const claim = entry && event.bulkOrder && plans?.get(event.planId);
-    const plan = claim?.plan;
-    const clicked = plan?.capture && !claim.reason && claim.fills[0] === event &&
-      Number.isSafeInteger(plan.time) && plan.time <= event.time;
-    if (clicked) rows.push({
-      position, event: { time: plan.time, action: event.action }, amount: 0n, entry: true, clicked: true,
-    });
-    rows.push({ position, event, amount, closing, conflict, feeGap, entry: entry && !clicked });
-  }
-  return rows;
-}
-
-// One fill can end one position and open another. Its close cannot have
-// triggered a cooldown before its own opening, and its cash posts only once.
-function mergeReversals(rows) {
-  const key = row => JSON.stringify([row.position.symbol, row.event.id]);
-  const closes = new Map(), settled = new Map(), carried = new Set();
-  for (const row of rows) {
-    if (row.closing && row.event.type === 'fill') closes.set(key(row), row);
-    if (row.feeGap != null) settled.set(row.position, row);
-  }
-  for (const opening of rows) {
-    if (opening.event.type !== 'fill' || opening.event.action !== '新規') continue;
-    const closing = closes.get(key(opening));
-    if (!closing || byTime(closing.event, opening.event)) continue;
-    closing.flip = opening;
-    opening.amount = opening.amount == null || closing.amount == null ? null : opening.amount + closing.amount;
-    closing.amount = 0n;
-    if (closing.feeGap != null) carried.add(opening.position);
-  }
-  // BULK can allocate a different fraction of a reversal fee to each
-  // lifecycle than the ledger's proportional split. Carry only the residual
-  // of that actual fee and require an exact match when the chain ends.
-  for (const [position, start] of settled) {
-    if (carried.has(position)) continue;
-    let gap = 0n;
-    for (let close = start; close; close = settled.get(close.flip?.position)) {
-      gap += close.feeGap;
-      if (!close.flip) {
-        if (gap) close.conflict = true;
-        break;
-      }
-      const allocated = decimal(close.flip.event.fee);
-      const fee = decimal(close.event.fee) + allocated, remaining = allocated + gap;
-      if (fee < 0n ? remaining < fee || remaining > 0n : remaining < 0n || remaining > fee) {
-        close.conflict = true;
-        gap = 0n;
-      }
-    }
-  }
 }
 
 // Native timestamps can hide a loss followed by a recovery. Use the same
@@ -132,19 +37,25 @@ function settlementOrder(venue, timeline) {
     (sources.get(a.slot) ? compareGmtradeEvents(a, b) ?? 0 : 0);
 }
 
-function classify(records, { daily, loss, cooldownMs, calendar, linkedPlans, dailyBasis }, results) {
+function classify(records, { daily, loss, cooldownMs, calendar, linkedPlans, dailyBasis, accountPayments }, results) {
   const timeline = records.flatMap(p => postings(p, linkedPlans?.get(p)));
+  for (const event of accountPayments ?? []) {
+    const value = convertedCost(event.amount, event.cash);
+    timeline.push({ position: event, event, amount: value == null || event.coverageHold ? null : -decimal(value) });
+  }
   const phoenix = records[0].native && records[0].venue === 'phoenix';
-  const onClose = tradeOnly(records[0]) || (phoenix && dailyBasis === 'closed-positions');
-  const compare = onClose ? settlementOrder(records[0].venue, timeline) : byTime;
+  const onClose = dailyBasis === 'closed-positions' || (tradeOnly(records[0]) && dailyBasis == null);
+  const nativeOrder = records.every(p => p.native) && (tradeOnly(records[0]) || phoenix) &&
+    (onClose || dailyBasis === 'posted-cashflows');
+  const compare = nativeOrder ? settlementOrder(records[0].venue, timeline) : byTime;
   timeline.sort((a, b) => compare(a.event, b.event));
   // Use final settlement values only for this explicitly scoped rule. Never
   // assign a posting time to funding or treat a partial close as a full one.
+  mergeReversals(timeline);
   if (onClose) for (const row of timeline) {
     const net = safeguardNet(row.position);
     row.amount = !row.closing ? 0n : numeric(net) ? decimal(net) : null;
   }
-  mergeReversals(timeline);
   const unsupported = phoenix && !onClose;
   let date, running = 0n, dailyState = clear, lastLoss, lastMissing;
   for (let i = 0; i < timeline.length;) {
@@ -199,7 +110,7 @@ function classify(records, { daily, loss, cooldownMs, calendar, linkedPlans, dai
       const { position, event, entry, clicked } = row;
       if (!entry || !results.has(position)) continue;
       const part = own.get(position);
-      const check = { event, clicked };
+      const check = { event, clicked, ...(row.fillEvent && {fillEvent:row.fillEvent}) };
       // Observe the ledger immediately before the entry, without its own
       // fees, its subsequent results, or another simultaneous close.
       if (daily) check.daily = dailyState.status !== 'clear' ? dailyState
@@ -272,8 +183,10 @@ function scenario(rows, rule, total) {
 // Replay the imported event stream once per source and account. The visible
 // sample limits which outcomes are compared, never which events set a rule.
 // This fixed-history comparison does not recursively remove later triggers.
-export function replayGuards({ positions, sample = positions, linkedPlans, dailyLimit, lossThreshold, cooldownMs, timeZone = 'UTC', dailyBasis }) {
+export function replayGuards({ positions, sample = positions, linkedPlans, dailyLimit, lossThreshold, cooldownMs, timeZone = 'UTC', dailyBasis, accountPayments = [] }) {
   const daily = limit(dailyLimit), loss = limit(lossThreshold);
+  if (dailyBasis != null && !['posted-cashflows','closed-positions'].includes(dailyBasis))
+    throw Error(tr('日次上限の集計対象を確認してください。', 'Check the basis for the daily limit.'));
   if (!daily && !loss) throw Error(tr('試す損失額を1つ以上入力してください。', 'Enter at least one loss threshold to test.'));
   if (loss && (!Number.isInteger(cooldownMs) || cooldownMs % 60_000 || cooldownMs < 60_000 || cooldownMs > 86_400_000))
     throw Error(tr('待機時間は1〜1440分の整数で指定してください。', 'Enter a whole number of minutes from 1 to 1,440.'));
@@ -296,7 +209,13 @@ export function replayGuards({ positions, sample = positions, linkedPlans, daily
     if (!accounts.has(key)) accounts.set(key, []);
     accounts.get(key).push(p);
   }
-  for (const records of accounts.values()) classify(records, { daily, loss, cooldownMs, calendar, linkedPlans, dailyBasis }, results);
+  for (const [key, records] of accounts) {
+    const payments = accountPayments.filter(e => e.allocation === 'account' && accountKey(e) === key);
+    const posted = daily && dailyBasis === 'posted-cashflows';
+    classify(records, { daily:posted ? null : daily, loss, cooldownMs, calendar, linkedPlans, dailyBasis,
+      accountPayments:posted || dailyBasis === 'closed-positions' ? [] : payments }, results);
+    if (posted) applyPostedReplay(records, payments, results, daily, calendar, timeZone);
+  }
   const rows = [...results].map(([position, checks]) => ({ position, checks }));
   const scenarios = {};
   if (daily) scenarios.daily = scenario(rows, 'daily', total);

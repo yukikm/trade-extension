@@ -2,6 +2,7 @@ import { bulkSubaccount, publicKey, request } from './account.js';
 import { bulkMasterState } from './bulk-history.js';
 import { decimal, textAmount } from './decimal.js';
 import { tr } from './i18n.js';
+import { distinctPageRows, pageBounds } from './history-pages.js';
 import { canonicalAmount, historyTimestamp } from './review.js';
 
 const endpoint = 'https://mainnet-api1.bulk.trade/api/v1/account';
@@ -63,39 +64,50 @@ function readOrder(row, open, owner, seen, asOf) {
     price: textAmount(price), vwap: textAmount(vwap) };
 }
 
-async function history(query, owner, asOf, seen) {
-  const orders = [], cursors = new Set();
+async function history(query, owner, asOf, seen, scan) {
+  const orders = [], cursors = new Set(), boundary = new Map();
   let range, cursor, previous, coveredFrom = null, count = 0;
-  for (let i = 0; i < 300; i++) {
-    const body = await query({ type: 'orderHistory', limit: 500, ...(cursor && { cursor }) });
-    const page = body?.page;
-    if (!Array.isArray(body?.data) || page?.coverage !== 'complete' || (cursor && !body.data.length)) invalid();
-    const start = u64(page.startSlot), end = u64(page.endSlot);
-    const interval = [start, end].join('/');
-    if (start > end || end !== u64(page.asOfSlot) || (range && range !== interval) ||
-        (page.minAvailableSlot != null && u64(page.minAvailableSlot) > start)) invalid();
-    range = interval;
-    count += body.data.length;
-    if (count > 30_000) invalid();
-    for (const row of body.data) {
-      const slot = u64(row?.slot), sequence = u64(row.sequence), nano = u64(row.timestamp);
-      if (slot < start || slot > end || (previous &&
-          (nano > previous.nano || slot > previous.slot || (slot === previous.slot && sequence >= previous.sequence)))) invalid();
-      previous = { slot, sequence, nano };
-      const order = readOrder(row, false, owner, seen, asOf);
-      if (order) orders.push({ ...order, slot: String(slot), sequence: String(sequence) });
-      // A slot boundary alone does not date a bounded history window.
-      coveredFrom = Number((nano + 999_999n) / 1_000_000n);
+  for (let i = 0; scan || i < 300; i++) {
+    const mark = cursor;
+    const load = () => query({ type: 'orderHistory', limit: 500, ...(cursor && { cursor }) });
+    function accept(body) {
+      const page = body?.page;
+      if (!Array.isArray(body?.data) || page?.coverage !== 'complete' || (cursor && !body.data.length)) invalid();
+      const start = u64(page.startSlot), end = u64(page.endSlot);
+      const interval = [start, end].join('/');
+      if (start > end || end !== u64(page.asOfSlot) || (range && range !== interval) ||
+          (page.minAvailableSlot != null && u64(page.minAvailableSlot) > start)) invalid();
+      range = interval;
+      count += body.data.length;
+      if (!scan && count > 30_000) invalid();
+      const data = scan ? distinctPageRows(body.data, row => row.orderId, boundary) : body.data;
+      for (const row of data) {
+        const slot = u64(row?.slot), sequence = u64(row.sequence), nano = u64(row.timestamp);
+        if (slot < start || slot > end || (previous &&
+            (nano > previous.nano || slot > previous.slot || (slot === previous.slot && sequence >= previous.sequence)))) invalid();
+        previous = { slot, sequence, nano };
+        const order = readOrder(row, false, owner, seen, asOf);
+        if (order) orders.push({ ...order, slot: String(slot), sequence: String(sequence) });
+        // A slot boundary alone does not date a bounded history window.
+        coveredFrom = Number((nano + 999_999n) / 1_000_000n);
+      }
+      cursor = page.nextCursor;
+      if (page.hasMore === false && cursor === null) {
+        if (!start) coveredFrom = 0;
+      } else {
+        if (page.hasMore !== true || !body.data.length || typeof cursor !== 'string' || !cursor || cursors.has(cursor)) invalid();
+        cursors.add(cursor);
+      }
+      return { next: cursor, ...pageBounds(data, row => Number(u64(row.timestamp) / 1000000n)) };
     }
-    cursor = page.nextCursor;
-    if (page.hasMore === false && cursor === null) return { orders, coveredFrom: start ? coveredFrom : 0 };
-    if (page.hasMore !== true || !body.data.length || typeof cursor !== 'string' || !cursor || cursors.has(cursor)) invalid();
-    cursors.add(cursor);
+    if (scan) await scan.read('orders', mark, load, accept, { recheck: mark == null });
+    else accept(await load());
+    if (cursor === null) return { orders, coveredFrom };
   }
   invalid();
 }
 
-export async function loadBulkOrders(input, { fetcher = fetch, clock = Date.now, signal } = {}) {
+export async function loadBulkOrders(input, { fetcher = fetch, clock = Date.now, signal, scan } = {}) {
   const account = publicKey(input), asOf = clock();
   const deadline = AbortSignal.timeout(30_000);
   const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
@@ -129,7 +141,7 @@ export async function loadBulkOrders(input, { fetcher = fetch, clock = Date.now,
   const openIds = new Set();
   const before = await snapshot(openIds);
   const seen = new Set(openIds);
-  const { orders, coveredFrom } = await history(query, account, asOf, seen);
+  const { orders, coveredFrom } = await history(query, account, asOf, seen, scan);
   for (const id of openIds) seen.delete(id);
   const after = await snapshot(seen);
   if (JSON.stringify(before) !== JSON.stringify(after)) invalid();

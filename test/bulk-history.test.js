@@ -128,11 +128,11 @@ const current = { symbol: 'SOL-USD', iso: false, size: '1', price: '13.5' };
 const moment = Number(BigInt(nano(10)) / 1000000n);
 
 async function reviewBulk({ trades = openFills, positions = closed, snapshots = [current, current],
-  extraFunding = [], page = () => ({}), elapsed = 1000, includeOpen = true, now = moment } = {}) {
+  extraFunding = [], page = () => ({}), elapsed = 1000, includeOpen = true, now = moment, scan } = {}) {
   let reads = 0, start = true;
   const defaultFetch = fixture(positions, trades);
   const result = await loadBulkHistory(account, {
-    includeOpen,
+    includeOpen, scan,
     clock: () => {
       if (start) { start = false; return now; }
       return now + elapsed;
@@ -155,6 +155,21 @@ async function reviewBulk({ trades = openFills, positions = closed, snapshots = 
   });
   return { ...result, reads };
 }
+
+test('a resumed BULK scan measures the freshness of its new pair of account snapshots', async () => {
+  const scan = {
+    started: moment - 31000, resumed: true,
+    async read(_stream, _cursor, fetchPage, inspect) {
+      const page = await fetchPage();
+      inspect(page);
+      return page;
+    },
+  };
+  const full = await reviewBulk(), resumed = await reviewBulk({ scan });
+  assert.equal(resumed.importedOpenCount, 1);
+  assert.deepEqual(resumed.confirmedHistory, full.confirmedHistory);
+  assert.equal((await reviewBulk({ scan, elapsed: 31000 })).importedOpenCount, 0);
+});
 
 test('review imports split entries only after an independent flat boundary and stable master snapshots', async () => {
   const result = await reviewBulk();
@@ -189,12 +204,16 @@ test('funding without an opening fill holds only the affected market in a review
   assert.equal(result.importedOpenCount, 1);
   assert.deepEqual(result.openReview, { snapshotsComplete: true, candidateCount: 2, heldSymbols: ['HYPE-USD'] });
   assert.deepEqual(result.unassignedFundingSymbols, ['HYPE-USD']);
-  assert.ok(result.confirmedHistory.events.every(e => e.symbol === current.symbol));
+  const receipts = result.confirmedHistory.events.filter(e => e.allocation === 'account');
+  assert.equal(receipts.length, 1);
+  assert.equal(receipts[0].symbol, hype.symbol);
+  assert.equal(receipts[0].amount, '0.02');
+  assert.ok(result.confirmedHistory.events.filter(e => !e.allocation).every(e => e.symbol === current.symbol));
   const gap = await reviewBulk({ extraFunding: [{ ...extraFunding[0], symbol: current.symbol }] });
   assert.equal(gap.importedCount, 0);
   assert.equal(gap.importedOpenCount, 0);
   assert.deepEqual(gap.openReview.heldSymbols, ['SOL-USD']);
-  assert.deepEqual(gap.confirmedHistory.events, []);
+  assert.deepEqual(gap.confirmedHistory.events.map(e => [e.type, e.allocation, e.amount]), [['funding', 'account', '0.02']]);
   await assert.rejects(reviewBulk({ extraFunding, includeOpen: false }), /費用を建玉に対応付けられません/);
 });
 

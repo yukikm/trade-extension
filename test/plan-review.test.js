@@ -55,6 +55,21 @@ test('a numeric JSON fill with a residual quantity cannot trigger a final settle
   assert.deepEqual(report.scenarios, []);
 });
 
+test('unquoted JSON rates and exchange receipts preserve the original decimal digits', () => {
+  const gross = '3.000000000000000003', rate = '1.000000000000000001';
+  const receipt = '-0.10000000000000000001';
+  const raw = JSON.stringify({ version: 1, startsFlat: true, events: [entry, {
+    ...exit, fee: '1', reportedGross: gross, receiptRaw: receipt,
+    cash: { currency: 'USDC', decimals: 6, conversion: { kind: 'fixed', rate, source: 'Fixture' } },
+  }] }).replaceAll(/"(3\.000000000000000003|1\.000000000000000001|-0\.10000000000000000001)"/g, '$1');
+  const file = parseHistory(raw), close = file.events.at(-1);
+  assert.equal(close.reportedGross, gross);
+  assert.equal(close.receiptRaw, receipt);
+  assert.equal(close.cash.conversion.rate, rate);
+  assert.throws(() => parseHistory(raw.replace(gross, gross + '1')), /18/);
+  assert.throws(() => parseHistory(raw.replace(rate, '1.0000000000000000000000000000001')), /conversion rate/);
+});
+
 test('one matched order uses actual settlement totals and the full original scenarios, without reallocating fees', () => {
   const settlement = { source: 'BULK closed positions', gross: '6.03', fees: '0.12', funding: '-0.02' };
   const [result] = review([entry, add, trim, { ...exit, settlement }]);
@@ -247,5 +262,16 @@ test('BTC and ETH plans preserve the entered base size with slippage and attribu
     assert.equal(result.quantity.planned, '2');
     assert.equal(result.quantity.delta, '-0.5');
     assert.ok(result.scenarios.every(row => row.attribution));
+  }
+});
+
+test('saved native limit prices bound entry cost reconstruction and fill attribution', () => {
+  const plan = {...saved, limitEntry:true, slippageBps:100};
+  plan.exits = scenario(plan);
+  const settlement = {source:'BULK closed positions',gross:'6.03',fees:'0.12',funding:'-0.02'};
+  const [report] = review([entry,add,trim,{...exit,settlement}],plan);
+  for (const row of report.scenarios) {
+    assert.ok(row.cost.planned);
+    assert.equal(row.attribution.entry,'-3');
   }
 });

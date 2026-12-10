@@ -232,12 +232,14 @@ test('automatic downside uses exact BULK net, labels saved plans and expires wit
   assert.equal(projection.current, 1e-18);
   const saved = [];
   const service = createLiveService({clock:()=>now, savePlan:async plan=>saved.push(plan)});
-  const draft = {side:'long', unit:'SOL', value:1, entryPrice:100, dailyPnl:1, dailySource:'bulk',
+  const draft = {side:'long', unit:'SOL', value:1, entryPrice:100, dailyPnl:1, dailySource:'bulk', dailyAccount:'11111111111111111111111111111112',
     dailyNetExact:bulk.net, dailyTimeZone:'UTC', dailyEnteredAt:now, dailyValidUntil:bulk.validUntil};
   const {estimate} = await service.estimate('bulk','tab',draft);
   assert.equal(estimate.validUntil,bulk.validUntil);
   await service.save('tab',estimate.id);
+  assert.equal(saved[0].dailyAccount, draft.dailyAccount);
   assert.equal(saved[0].dailyProjection.source,'bulk');
+  await assert.rejects(service.estimate('bulk','tab',{...draft,dailyAccount:undefined}));
   assert.equal(saved[0].dailyProjection.baselineExact,bulk.net);
   await assert.rejects(service.estimate('bulk','tab',{...draft,dailyPnl:2}));
   now = bulk.validUntil;
@@ -400,4 +402,14 @@ test('polls compare only master receipts and never add lifetime balances to dail
   assert.equal(stale.rules[0].status, 'unknown');
   assert.equal((await api.read()).daily.net, '0');
   assert.equal(api.requests.filter(q=>q.type === 'fills').length, 2);
+});
+
+test('the explicitly selected posted daily limit includes every paginated BULK market and retains a recovered crossing', async () => {
+  const api = fixture({ ...recovered(), paginate: true });
+  const evidence = await api.read({ dailyBasis: 'posted-cashflows' });
+  assert.deepEqual([evidence.daily.basis, evidence.daily.net, evidence.rules[0].status], ['posted-cashflows','-20','active']);
+  assert.ok(api.requests.some(req => req.type === 'fills' && req.cursor));
+  const cutoff = fixture({ ...recovered(), pages: () => ({ coverage:'partial' }) });
+  const held = await cutoff.read({ dailyBasis:'posted-cashflows' });
+  assert.deepEqual([held.daily.status, held.rules[0].status], ['unknown','unknown']);
 });

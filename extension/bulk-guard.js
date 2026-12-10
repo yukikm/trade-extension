@@ -1,6 +1,6 @@
 // Serialized into the venue's MAIN world. Inspect only public order/risk render
 // fields and compare callbacks by identity; never invoke a venue callback.
-export function installBulkGuardIdentity(expectedAccount, channel, path, until, position, symbol = 'SOL') {
+export function installBulkGuardIdentity(expectedAccount, channel, path, until, position, symbol = 'SOL', accountProbe, oppositeUntil) {
   const instrument = symbol + '-USD';
   if (location.origin !== 'https://app.bulk.trade' || !['SOL','BTC','ETH'].includes(symbol) ||
       path.replace(/\/$/, '') !== '/trade/' + instrument || location.pathname !== path ||
@@ -177,9 +177,13 @@ export function installBulkGuardIdentity(expectedAccount, channel, path, until, 
         !risk.positions || typeof risk.positions !== 'object' || Array.isArray(risk.positions)) return false;
     const net = Object.hasOwn(risk.positions, instrument) ? risk.positions[instrument]?.quantity : 0;
     if (!Number.isFinite(net) || net !== Number(position)) return false;
-    // For opposite-side orders the venue rounds the requested size to its lot.
-    // Let all those orders pass, including any which might only reduce the position.
-    if (net !== 0 && (net > 0) !== (request.side === 'long')) return false;
+    if (net !== 0 && (net > 0) !== (request.side === 'long')) {
+      // The public risk panel uses Numbers. Require its displayed value to
+      // agree with the exact API quantity before classifying an opposite order.
+      const normalized = position.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+      if (!Number.isSafeInteger(oppositeUntil) || Date.now() >= oppositeUntil ||
+          String(net) !== normalized || String(Number(nativeSize)) !== nativeSize.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '')) return false;
+    }
     // A status refresh only checks eligibility. It must never prepare a
     // receipt observer or report an order type as if a button was clicked.
     if (request.preview === true) return true;
@@ -187,6 +191,15 @@ export function installBulkGuardIdentity(expectedAccount, channel, path, until, 
     return binding.tab;
   }
   const name = 'perp-atlas-bulk-wallet-' + channel;
+  if (accountProbe) {
+    if (!matches(null)) return false;
+    if (accountProbe === 'watch') {
+      const verify = event => { if (event.target === window && matches(null)) event.preventDefault(); };
+      window.addEventListener(name, verify);
+      setTimeout(() => window.removeEventListener(name, verify), Math.max(0, until - Date.now()));
+    }
+    return true;
+  }
   const listener = (event) => {
     try {
       if (!event.cancelable) return;

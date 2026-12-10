@@ -1,11 +1,29 @@
 import { tr } from './i18n.js';
 // Individual immutable records keep concurrent dashboard tabs from replacing each other's plans.
 let connection;
-function database() {
+export function database() {
   if (!connection)
     connection = new Promise((resolve, reject) => {
-      const req = indexedDB.open('perp-atlas', 1);
-      req.onupgradeneeded = () => req.result.createObjectStore('plans', { keyPath: 'id' });
+      const req = indexedDB.open('perp-atlas', 5);
+      req.onupgradeneeded = ({ oldVersion }) => {
+        const db = req.result;
+        if (oldVersion < 1) db.createObjectStore('plans', { keyPath: 'id' });
+        if (oldVersion < 2) {
+          db.createObjectStore('journalRows');
+          db.createObjectStore('journalMeta');
+        }
+        if (oldVersion < 3) {
+          for (const name of ['scans', 'streams', 'pages']) db.createObjectStore(name);
+        }
+        if (oldVersion < 4) {
+          const versions = db.createObjectStore('journalVersions');
+          versions.createIndex('account', ['mode', 'venue', 'account']);
+          versions.createIndex('accountVersion', ['mode', 'venue', 'account', 'version']);
+          db.createObjectStore('journalDerived');
+        }
+        // Rebuild the projections, including receipts on pre-upgrade imports.
+        if (oldVersion >= 4 && oldVersion < 5) req.transaction.objectStore('journalMeta').delete('derivedRevision');
+      };
       req.onsuccess = () => {
         const db = req.result;
         db.onversionchange = () => {
@@ -34,7 +52,51 @@ async function request(mode, operation) {
     tx.onabort = () => reject(failure || tx.error || new Error(tr('保存を中断しました', 'Save interrupted')));
   });
 }
-export const addPlan = (plan) => request('readwrite', (store) => store.add(plan));
+// Keep only a non-reversible scope marker once the account itself is erased.
+export async function erasureKey({ venue, account }) {
+  if (!['bulk', 'pacifica', 'phoenix', 'jupiter', 'gmtrade'].includes(venue) ||
+      typeof account !== 'string' || !account.trim() || account.length > 200)
+    throw Error(tr('削除対象の口座を確認してください。', 'Check the account selected for deletion.'));
+  const bytes = new TextEncoder().encode(JSON.stringify([venue, account]));
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return ['erasure', Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')];
+}
+
+export async function accountGeneration(scope) {
+  const [db, key] = await Promise.all([database(), erasureKey(scope)]);
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('journalMeta');
+    const req = tx.objectStore('journalMeta').get(key);
+    tx.oncomplete = () => resolve(req.result ?? null);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
+export async function addPlan(plan, generations = {}) {
+  const accounts = plan.mode === 'demo' || plan.dataMode === 'demo' ? [] :
+    [...new Set([plan.account, plan.dailyAccount, plan.referenceAccount].filter(Boolean))];
+  if (!accounts.length) return request('readwrite', store => store.add(plan));
+  const records = await Promise.all(accounts.map(async account => ({
+    key: await erasureKey({ venue: plan.venue, account }),
+    expected: generations[JSON.stringify([plan.venue, account])] ?? null,
+  })));
+  const db = await database();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(['plans', 'journalMeta'], 'readwrite');
+    let failure, pending = records.length;
+    for (const { key, expected } of records) {
+      const req = tx.objectStore('journalMeta').get(key);
+      req.onsuccess = () => {
+        if ((req.result ?? null) !== expected) {
+          failure = Error(tr('口座データが変更されました。再取得してください。', 'Account data changed. Reload it.'));
+          tx.abort();
+        } else if (--pending === 0) tx.objectStore('plans').add(plan);
+      };
+    }
+    tx.oncomplete = () => resolve(plan.id);
+    tx.onabort = () => reject(failure ?? tx.error);
+  });
+}
 export const getPlan = (id) => request('readonly', (store) => store.get(id));
 export const removePlan = (id) => request('readwrite', (store) => store.delete(id));
 export const allPlans = () => request('readonly', (store) => store.getAll());
@@ -58,28 +120,21 @@ export async function attachBulkReceipt(id, account, validate) {
   return attached;
 }
 
-// Run the synchronous journal write after all cursor updates succeeded, while
-// IndexedDB can still abort them if the journal write hits its quota.
-export function forgetBulkReceipts(account, planId, saveJournal) {
-  return request('readwrite', (store, abort) => {
-    const req = store.openCursor(planId);
-    req.onsuccess = () => {
-      const cursor = req.result;
-      if (!cursor) {
-        try { saveJournal(); } catch (error) { abort(error); }
-        return;
-      }
-      const plan = cursor.value;
-      if (plan.venue === 'bulk' && plan.account === account && plan.subaccount == null && plan.capture &&
-          (plan.bulkReceipt || plan.time >= Date.now() - 20000)) {
-        delete plan.bulkReceipt;
-        plan.ignoreBulkReceipt = true;
-        cursor.update(plan);
-      }
-      cursor.continue();
-    };
-    return req;
-  });
+// Run in the journal's transaction so a failed import preserves plan receipts too.
+export function forgetBulkReceipts(store, account, planId) {
+  const req = store.openCursor(planId);
+  req.onsuccess = () => {
+    const cursor = req.result;
+    if (!cursor) return;
+    const plan = cursor.value;
+    if (plan.venue === 'bulk' && plan.account === account && plan.subaccount == null && plan.capture &&
+        (plan.bulkReceipt || plan.time >= Date.now() - 20000)) {
+      delete plan.bulkReceipt;
+      plan.ignoreBulkReceipt = true;
+      cursor.update(plan);
+    }
+    cursor.continue();
+  };
 }
 
 // Compare-and-set so a stale tab cannot recreate a deleted plan or override

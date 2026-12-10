@@ -125,7 +125,7 @@ export function bulkDailyEvidence({ start, asOf, elapsed, intervals, all, native
       if (remaining) live.set(e.symbol, p);
       else live.delete(e.symbol);
     }
-    if (e.time >= start) cashflows.push({ time: e.time, amount: textAmount(amount), sequence: cashflows.length });
+    if (e.time >= start) cashflows.push({ time: e.time, ...(e.subMs && { subMs: e.subMs }), amount: textAmount(amount), sequence: cashflows.length });
   }
   if (live.size !== before.positions.size) return unstable();
   for (const [symbol, p] of live) {

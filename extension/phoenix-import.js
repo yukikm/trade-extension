@@ -10,7 +10,7 @@ import { historyDigest, syncFailed } from './history-sync.js';
 // Localized labels are intentionally omitted. Older imports without a digest
 // always require a fresh trade request.
 function fingerprint({ title, lines, ...summary }, { phoenixSummaryHash, ...position }) {
-  return historyDigest(['phoenix-v1', summary, position]);
+  return historyDigest(['phoenix-v2', summary, position]);
 }
 
 const positionKey = row => JSON.stringify(['native', 'phoenix', row.account,
@@ -76,7 +76,12 @@ function closedPosition(row, trades) {
   if (closed.length !== 1 || open.length || symbol.trim() !== symbol) return null;
   // The normalized ledger uppercases tickers. Preserve venue identifiers
   // verbatim to avoid combining distinct markets in native history.
-  for (const event of closed[0].events) event.symbol = symbol;
+  for (const [index, event] of closed[0].events.entries()) {
+    const source = records[index];
+    event.symbol = symbol;
+    if (source.realizedPnl != null) event.reportedRealizedPnl = source.realizedPnl;
+    if (source.funding != null) event.intervalFunding = source.funding;
+  }
   const fundingExact = textAmount(-decimal(row.funding));
   return {
     ...closed[0], symbol, id: JSON.stringify(['native', venue, account, subaccount, row.id]),
@@ -92,7 +97,7 @@ function closedPosition(row, trades) {
 // A failed request invalidates an import. Only a live cooldown can still use
 // another independently verified loss. Never ignore a conflicting response.
 export async function phoenixImport(input, index, rows, {
-  signal, onProgress, fetcher, saved, limited = false, liveCooldown = false,
+  signal, onProgress, fetcher, saved, limited = false, liveCooldown = false, scan,
 } = {}) {
   signal?.throwIfAborted();
   const account = publicKey(input);
@@ -119,7 +124,7 @@ export async function phoenixImport(input, index, rows, {
           reused++;
         } else {
           active.throwIfAborted();
-          const trades = await phoenixTrades(account, index, row.id, { fetcher, signal: active, position: row })
+          const trades = await phoenixTrades(account, index, row.id, { fetcher, signal: active, position: row, scan })
             .catch(error => {
               if (!liveCooldown || saved || !(error instanceof ExchangeRequestError) || error.phoenixUserMissing)
                 throw error;
@@ -132,7 +137,7 @@ export async function phoenixImport(input, index, rows, {
         }
         if (position) {
           count += position.events.length;
-          if (count > 30_000) throw new Error(tr('履歴が取込上限を超えています。', 'History exceeds the import limit.'));
+          if (!scan && count > 30_000) throw new Error(tr('履歴が取込上限を超えています。', 'History exceeds the import limit.'));
           results[i] = position;
         }
       }

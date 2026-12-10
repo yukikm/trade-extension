@@ -39,7 +39,8 @@
   let panel,
     currentUrl,
     hiddenPath,
-    routeGeneration = 0;
+    routeGeneration = 0,
+    draftRevision = 0;
   let dockRight = false;
 
   const panelCss = `
@@ -263,6 +264,7 @@
       [tr('下振れ後の当日損益', 'Daily P&L after downside'), 'd1', 'd2'],
     ];
     form.append(
+      el('section',{id:'position-estimate','aria-live':'polite'}),
       el(
         'table',
         { class: 'results' },
@@ -272,7 +274,7 @@
           el(
             'tr',
             {},
-            el('th', {}, tr('条件付き損益', 'Scenario P&L')),
+            el('th', {}, tr('全量新規の参考試算', 'Reference for all-new exposure')),
             el('th', {}, tr('注文数量', 'Order size')),
             el('th', { id: 'compare-label' }, tr('比較 50%', 'Compare 50%'))
           )
@@ -459,6 +461,8 @@
         fixed(node, '—');
         node.className = '';
       }
+      byId('position-estimate')?.replaceChildren();
+      shadow.querySelector('.results').hidden = false;
       fixed(byId('basis'), '');
       byId('signal-status').hidden = true;
       fixed(byId('signal-status'), '');
@@ -470,18 +474,23 @@
         changedMarket,
         ignoreTarget: (target) => target === host || host.contains(target),
       });
+    const closingSize = state => state.status === 'closing' && state.positionOrder?.ticket?.operation === 'reduceOnly' &&
+      state.positionOrder.size?.raw != null;
+    const linkedSize = state => state.status === 'bound' || closingSize(state);
+    const sizeValue = state => closingSize(state) ? Number(state.positionOrder.size.raw) : state.value;
+    const priceValue = state => state.status === 'closing' && state.rawValue != null ? Number(state.rawValue) : state.value;
     const whenBound = (state, type) => {
       if (dead) return;
       if (type === 'size') {
         const previous = size;
         size = state;
-        if (state.status === 'bound') byId('unit').value = state.unit;
+        if (linkedSize(state)) byId('unit').value = state.unit;
         const detected =
-          state.status === 'bound' && (state.side === 'long' || state.side === 'short') ? state.side : null;
+          linkedSize(state) && (state.side === 'long' || state.side === 'short') ? state.side : null;
         showSide(detected, state.status === 'lost' || (previous.status === 'bound' && state.status === 'picking'));
         const value =
-          state.status === 'bound' && state.value != null && Number.isFinite(state.value)
-            ? priceFormat.format(state.value) + ' ' + state.unit
+          linkedSize(state) && Number.isFinite(sizeValue(state))
+            ? priceFormat.format(sizeValue(state)) + ' ' + state.unit
             : null;
         fixed(byId('size'), value || sizeLabels[state.status] || sizeLabels.idle);
         fixed(byId('bound-label'), tr('取引所の注文数量 · ', 'Order size on exchange · ') + (names[context.venue] || context.venue) + ' ' + symbol);
@@ -548,6 +557,9 @@
       byId('daily-help').hidden = Boolean(automatic);
       updateEstimate();
     }
+    const accountTracking = change && globalThis.PerpAtlasAccountSnapshot?.mount({
+      change, venue: context.venue, symbol, active, panelOpen: () => open, send, onChange:updateEstimate,
+    });
     const guard = editing && globalThis.PerpAtlasGuard?.mount({
       symbol,
       container:guardContainer, venue:context.venue, active,
@@ -570,7 +582,7 @@
           } else priceBinder?.refresh();
         }
         if (!active()) return false;
-        const matches = estimate && own === generation && size.status === 'bound' &&
+        const matches = estimate && orderIdentity() === estimate.orderIdentity && own === generation && size.status === 'bound' &&
           size.unit === action.unit && size.value === action.value && byId('side').value === action.side &&
           (byId('source').value !== 'market' || market?.validUntil > action.clickedAt);
         const payload = {action:{...action, estimateId:matches ? estimate.id : null, signalMode:byId('signal-mode').value,
@@ -651,13 +663,25 @@
       const source = byId('source').value;
       const reference = source === 'market'
         ? (market?.validUntil > Date.now() ? market.price : null)
-        : source === 'field' ? (price.status === 'bound' ? price.rawValue ?? price.value : null) : byId('manual').value;
+        : source === 'field' ? (price.rawValue ?? price.value ?? null) : byId('manual').value;
       change.sync({
-        reference, orderSide: byId('side').value,
-        order: size.status === 'bound' && size.unit === symbol ? size.rawValue ?? size.displayedSize : null,
+        reference, orderSide: byId('side').value, limitEntry:source === 'field',
+        referenceQuote: source !== 'manual' && ['phoenix', 'pacifica'].includes(context.venue) ? 'USDC' : 'USD',
+        order: linkedSize(size) && size.unit === symbol ? size.rawValue ?? size.displayedSize : null,
         roundedSize: context.venue === 'jupiter',
         fee: byId('fee').value, slip: byId('slip').value,
       });
+    }
+    function orderDraft() {
+      const observation = accountTracking?.observation() ?? null;
+      const input = size.positionOrder ?? {size:{kind:'unknown'},ticket:{operation:'unknown'}};
+      return {observation,...input,ratioPct:byId('ratio').value};
+    }
+    function orderIdentity() {
+      const source = byId('source').value;
+      return JSON.stringify([orderDraft(), size.fingerprint, source,
+        source === 'field' ? price.fingerprint : source === 'manual' ? byId('manual').value : market?.fetchedAt,
+        byId('side').value,ruleInputs()]);
     }
     function updateEstimate() {
       const own = ++generation;
@@ -670,7 +694,9 @@
       if (!open) return;
       const status = (text) => fixed(byId('status'), text);
       if (!byId('unit').value) return status(tr('数量欄に表示されている単位を選んでください。', 'Choose the unit shown in the size field.'));
-      if (size.status !== 'bound' || !Number.isFinite(size.value) || size.value <= 0)
+      if (closingSize(size) && !accountTracking?.observation())
+        return status(tr('決済専用注文の対象建玉を確認するため、口座の自動取得を有効にしてください。','Track the order account to verify the target of this reduce-only order.'));
+      if (!linkedSize(size) || !Number.isFinite(sizeValue(size)) || sizeValue(size) <= 0)
         return status(size.message || tr('取引所の数量欄を選び、注文数量を入力してください。', 'Select the size field on the exchange and enter the order size.'));
       if (!byId('side').value)
         return status(venueSideRequired
@@ -678,9 +704,11 @@
             'Check the side on the ' + names[context.venue] + ' ' + symbol + ' order form.')
           : tr('試算する方向を選んでください。', 'Select a side for the estimate.'));
       const source = byId('source').value;
-      const draft = {unit:size.unit, value:size.value, side:byId('side').value, ...ruleInputs()};
+      const draft = {unit:size.unit, value:sizeValue(size), side:byId('side').value, ...ruleInputs()};
       if (Object.values(draft).includes(null) || draft.compareRatio <= 0)
         return status(tr('出口幅、比較サイズ、費用の値を確認してください。', 'Check your exit levels, comparison size and costs.'));
+      draft.orderDraft = orderDraft();
+      draft.revision = ++draftRevision;
       const now = Date.now();
       if (automatic && now >= automatic.asOf && now < automatic.validUntil) {
         draft.dailyPnl = Number(automatic.net);
@@ -688,6 +716,8 @@
         draft.dailyEnteredAt = automatic.asOf;
         draft.dailyTimeZone = automatic.timeZone;
         draft.dailySource = 'bulk';
+        draft.dailyAccount = automatic.account;
+        draft.dailyGeneration = automatic.accountGeneration ?? null;
         draft.dailyValidUntil = automatic.validUntil;
       } else if (declaration) {
         draft.dailyPnl = declaration.baseline;
@@ -706,19 +736,25 @@
           return status(tr('公開価格を取得するか、取引所の指値欄または手入力の価格を選んでください。', 'Refresh the market price, select the exchange’s limit price field or enter a price manually.'));
       } else {
         draft.entryPrice =
-          source === 'field' ? (price.status === 'bound' ? price.value : null) : byId('manual').valueAsNumber;
+          source === 'field' ? priceValue(price) : byId('manual').valueAsNumber;
         draft.entrySource = source === 'field' ? 'limit-field' : 'manual';
+        draft.orderDraft.entryExact = source === 'field' ? price.rawValue ?? price.value : byId('manual').value;
         if (!Number.isFinite(draft.entryPrice) || draft.entryPrice <= 0)
           return status(tr('正の入口価格（', 'Enter a positive entry price (') +
             (source === 'field' ? priceUnit : 'USD / ' + symbol) + tr('）が必要です。', ').'));
       }
       status(tr('試算中…', 'Calculating…'));
+      const draftIdentity = orderIdentity();
       debounceTimer = setTimeout(async () => {
         try {
           const result = await send('live-estimate', { draft });
           if (!active() || own !== generation || !open) return;
           if (!result?.ok) return clearOutputs(result?.error || tr('試算に必要なデータがありません。', 'Insufficient data for an estimate.'));
+          if (orderIdentity() !== draftIdentity) return updateEstimate();
           estimate = result.estimate;
+          estimate.orderIdentity = draftIdentity;
+          shadow.querySelector('.results').hidden = closingSize(size);
+          globalThis.PerpAtlasPositionEstimateUI?.render(byId('position-estimate'),estimate.positionComparison,{privateValues:true});
           if (estimate.validUntil <= Date.now()) return updateEstimate();
           if ((source !== 'market' || estimate.validUntil < market?.validUntil) && Number.isFinite(estimate.validUntil)) {
             estimateTimer = setTimeout(() => {
@@ -888,6 +924,7 @@
     function setOpen(value) {
       if (!value) cancelCandle();
       open = value;
+      if (!value) accountTracking?.pause();
       if (!value) clearTimeout(retryTimer);
       byId('body').hidden = !value;
       shadow.querySelector('.card').classList.toggle('compact', !value);
@@ -1010,6 +1047,7 @@
       sizeBinder?.refresh?.();
       if (byId('source').value === 'field') priceBinder?.refresh?.();
       if (before !== generation || !estimate) return;
+      if (orderIdentity() !== estimate.orderIdentity) return updateEstimate();
       if (byId('source').value === 'market' && (!market || market.validUntil <= Date.now())) {
         updateEstimate();
         refreshMarket();
@@ -1183,6 +1221,14 @@
       reveal: () => { if (!open) setOpen(true); },
     });
     const controller = {
+      afterOrder() { accountTracking?.afterOrder(); },
+      eraseAccount(message) {
+        if (message.venue !== context.venue) return;
+        accountTracking?.eraseAccount(message.account);
+        guard?.eraseAccount(message.account);
+        insights?.eraseMarkets(message.markets);
+        if (automatic?.account === message.account) displayBulkDaily(null);
+      },
       dailyMessage(message) {
         const now = Date.now();
         if (!active() || !editor || message.token !== editor.token || editor.date !== localDate(now))
@@ -1222,6 +1268,7 @@
         clearTimeout(retryTimer);
         document.removeEventListener('visibilitychange', visible);
         insights?.destroy();
+        accountTracking?.destroy();
         guard?.destroy?.();
         sizeBinder?.destroy();
         priceBinder?.destroy();
@@ -1333,7 +1380,7 @@
     return controller;
   }
 
-  let lastMarket;
+  let lastMarket, observingNativeActions = false;
   async function update(forceOpen = false) {
     const path = location.pathname;
     const routeUrl = location.href;
@@ -1360,6 +1407,13 @@
       const result = await chrome.runtime.sendMessage({ type: 'read-venue', path, fromPath });
       if (own !== routeGeneration || routeUrl !== location.href || !result?.available || !result.context)
         return;
+      if (!observingNativeActions && globalThis.PerpAtlasAccountSnapshot) {
+        observingNativeActions = true;
+        globalThis.PerpAtlasAccountSnapshot.observeNativeActions(result.context.venue, () => {
+          panel?.afterOrder();
+          void chrome.runtime.sendMessage({ type: 'live-account-changed', path: location.pathname }).catch(() => {});
+        });
+      }
       // A native market selection may navigate synchronously or replace the
       // SPA route after the click. Confirm the new ticker in the worker first.
       const symbol = result.marketSymbol || result.context.symbol;
@@ -1373,6 +1427,11 @@
   }
   chrome.runtime.onMessage?.addListener((message, sender, reply) => {
     if (sender.id !== chrome.runtime.id) return;
+    if (message?.type === 'account-erased') {
+      panel?.eraseAccount(message);
+      reply({invalidated:true});
+      return;
+    }
     if (message?.type === 'daily-read' || message?.type === 'daily-apply') {
       if (sender.url?.split('#')[0] !== chrome.runtime.getURL('daily-editor.html')) return;
       reply(panel?.dailyMessage(message) ?? { ok: false });

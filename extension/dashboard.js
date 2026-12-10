@@ -1,3 +1,5 @@
+import { accountWrite, listenForAccountErasure, readAccountFence } from './account-erasure.js';
+import { mountAccountErasure } from './account-erasure-ui.js';
 import { mountExecution, savedExecution } from './execution-ui.js';
 import { initExplanationSettings, mountExplanation } from './explanation-ui.js';
 import { changePercent as pct, historyExplanation, marketExplanation, matchesOrderView, sizeExplanation, takeOrderView } from './pretrade-explanations.js';
@@ -10,7 +12,7 @@ import { demoMarket, loadMarket, loadChartMinute } from './market.js';
 import { dailyProjection } from './daily-pnl.js';
 import { candleContext, replay, scenario } from './analysis.js';
 import { chartBar, matchChartBar, matchChartSelection, simulationBar } from './live-chart.js';
-import { historyKey, localHistoryChanges } from './review-history.js';
+import { historyRevisionKey, localHistoryChanges, refreshStoredHistory } from './review-history.js';
 import { syncClickHistory } from './click-history.js';
 import { takeClickReview } from './click-review.js';
 import { reviewSpotCache } from './review-spot.js';
@@ -27,6 +29,7 @@ import { renderPresets, activePreset, matchesLiveConditions } from './presets.js
 import { showVenueMetrics } from './venue-metrics.js';
 import { renderControlLab } from './control-lab.js';
 import './position-change.js';
+import './position-estimate-ui.js';
 import { addPlan, allPlans, removePlan } from './storage.js';
 
 const $ = (id) => document.getElementById(id);
@@ -70,6 +73,11 @@ try {
 const reviewLink = (query.has('review') || query.has('openedTrade')) && location.hash === '#journal';
 $('mode').value = requestedDemo ? 'demo' : 'live';
 initExplanationSettings();
+async function prepareLiveHistory() {
+  try { return await refreshStoredHistory(); }
+  catch { return null; } // The journal reports unreadable or unavailable storage.
+}
+if (!requestedDemo) await prepareLiveHistory();
 // An invalid or expired receipt still needs an explicit empty selection.
 // Otherwise the journal would open the first account by default.
 let focusTrade = reviewLink ? await takeClickReview(query.get('review'), sourceVenue, sourceSymbol) ?? {} : null;
@@ -280,6 +288,7 @@ function renderPage({ preserveReview = false } = {}) {
   showReplayGuide();
   const symbol = selectedAsset();
   $('asset-label').hidden = page !== 'analysis' && !(page === 'journal' && $('mode').value === 'demo');
+  mountAccountErasure($('account-erasure'), page === 'journal' && $('mode').value === 'live' ? $('venue').value : null);
   showInterventions($('interventions'), page === 'journal' && $('mode').value === 'live' ? $('venue').value : null);
   for (const name of Object.keys(pages)) $(name).hidden = name !== page;
   for (const button of document.querySelectorAll('[data-page]')) {
@@ -353,10 +362,15 @@ function renderPlans() {
   }
   for (const p of shown) {
     const box = el('article', undefined, 'plan-item');
+    if (p.positionComparison) {
+      const position = el('section');
+      globalThis.PerpAtlasPositionEstimateUI.render(position,p.positionComparison);
+      box.append(position);
+    }
     const scenarios = el('table');
     const amounts = el('div', undefined, 'amount-scroll');
     amounts.append(scenarios);
-    scenarios.createCaption().textContent = tr('保存時の条件付き損益（費用控除後）', 'Estimated net P&L at save time');
+    scenarios.createCaption().textContent = p.positionComparison ? tr('全量を新規と仮定した参考試算','Reference assuming the entire order opens new exposure') : tr('保存時の条件付き損益（費用控除後）', 'Estimated net P&L at save time');
     const head = scenarios.createTHead().insertRow();
     for (const label of [tr('出口', 'Exit'), tr('今回', 'Current'), tr('比較', 'Comparison')]) head.append(el('th', label));
     const body = scenarios.createTBody();
@@ -411,7 +425,7 @@ function renderPlans() {
           tr('　比較元本 ', ' · Comparison notional ') +
           number(p.compareNotional)
       ),
-      amounts,
+      ...(p.orderTicket?.operation === 'reduceOnly' ? [] : [amounts]),
       ...(daily ? [el('p', dailyContext(daily) + ' · ' + (daily.reason || tr('下位10%の平均を加算。他の建玉は固定。', 'Adds the average of the worst 10% of outcomes, holding other positions fixed.')))] : []),
       ...(p.venue === 'jupiter' && p.dataMode === 'live-order' ? [el('p',tr('取引所の注文ボタンに表示された丸め済みの' + p.symbol + '建玉数量を使用。', 'Uses the rounded ' + p.symbol + ' position size shown on the exchange order button.'))] : []),
       ...(p.usdAssumption ? [el('p', p.usdAssumption)] : []),
@@ -1076,7 +1090,17 @@ $('draft').onsubmit = async (e) => {
   const stillShown = () => submitted === calc && (preview?.snapshot() ?? null) === record.similarSnapshot;
   $('save').disabled = true;
   try {
-    await addPlan(record);
+    const owner = preview?.owner?.();
+    if (record.similarSnapshot && owner) {
+      record.referenceAccount = owner.account;
+      const scope = { venue: record.venue, account: owner.account };
+      const generation = await readAccountFence(scope);
+      await accountWrite(scope, generation, async () => {
+        if (!stillShown() || localStorage.getItem(historyRevisionKey) !== JSON.stringify(owner.revision))
+          throw Error('history_changed');
+        await addPlan(record, { [JSON.stringify([scope.venue, scope.account])]: generation });
+      });
+    } else await addPlan(record);
     await refreshPlans();
     if (stillShown()) text('save-msg', skippedExecution
       ? tr('計画を保存しました。板の試算は含まれていません。', 'Plan saved without a depth estimate.')
@@ -1094,13 +1118,15 @@ for (const btn of document.querySelectorAll('[data-page]'))
     if (location.hash === '#' + btn.dataset.page) renderPage({ preserveReview: reviewLink });
     else location.hash = btn.dataset.page;
   };
+listenForAccountErasure();
 window.addEventListener('hashchange', () => {
   // A completed read may already have rendered the new hash before this event.
   if (location.hash.slice(1) !== page) renderPage();
 });
-function refreshHistoryViews() {
+function refreshHistoryViews(history) {
   if ($('mode').value !== 'live') return;
   if (page === 'analysis') {
+    if (preview?.keepAfterErasure(history)) return;
     text('save-msg', '');
     clearPreview();
     showPreview();
@@ -1111,12 +1137,14 @@ function refreshHistoryViews() {
   }
 }
 localHistoryChanges.addEventListener('change', ({ detail }) => {
-  if (detail.fromJournal) refreshHistoryViews();
+  if (detail.fromJournal) refreshHistoryViews(detail.history);
 });
-window.addEventListener('storage', event => {
-  if (event.key === null || event.key === historyKey) {
-    if ($('mode').value === 'live') void syncClickHistory();
-    refreshHistoryViews();
+window.addEventListener('storage', async event => {
+  if (event.key === null || event.key === historyRevisionKey) {
+    if ($('mode').value !== 'live' || event.newValue?.startsWith('pending/')) return;
+    const history = await prepareLiveHistory();
+    if (history && $('mode').value === 'live')
+      localHistoryChanges.dispatchEvent(new CustomEvent('change', { detail: { history, fromJournal: true } }));
   } else if (page === 'plans' && $('mode').value === 'live') renderPlans();
 });
 window.addEventListener('focus', refreshPlans);
@@ -1260,10 +1288,13 @@ $('asset').onchange = () => {
   load();
 };
 $('venue').onchange = load;
-$('mode').onchange = () => {
+$('mode').onchange = async () => {
   // Never turn a replay link into a live-data link on navigation or reload.
-  if ($('mode').value === 'live') void syncClickHistory();
-  else rememberReplayMarket();
+  if ($('mode').value === 'live') {
+    await prepareLiveHistory();
+    if ($('mode').value !== 'live') return;
+    void syncClickHistory();
+  } else rememberReplayMarket();
   load();
 };
 $('reload').onclick = () => load({ refreshMarket: true, keepPosition: true });

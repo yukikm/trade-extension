@@ -2,7 +2,7 @@ import { tr } from './i18n.js';
 // Compare only information visible when a new position began. A later scale-in
 // changes total entry value, but has no effect on this opening-fill comparison.
 import { previousClosedPositions, withinSettlementWait } from './review.js';
-import { decimal, displayValue, positive, UNIT } from './decimal.js';
+import { decimal, displayValue, numeric, positive, UNIT } from './decimal.js';
 
 const AMOUNT = new Intl.NumberFormat(tr('ja-JP', 'en-US'), { style: 'currency', currency: 'USD' });
 
@@ -52,8 +52,9 @@ export function analyzeBehavior({ positions, sample = positions, waitMinutes = 3
   const previous = previousClosedPositions(positions);
   const groups = { raised: [], unchangedOrLower: [], quick: [], waited: [], flat: [], unknown: [] };
   for (const current of sample) {
+    if (!numeric(current.netExact ?? current.net)) continue;
     const prior = previous.get(current.id);
-    if (!prior) {
+    if (!prior || !numeric(prior.netExact ?? prior.net)) {
       groups.unknown.push(current);
       continue;
     }
@@ -133,6 +134,7 @@ export function renderBehavior(container, { positions, sample = positions }) {
           money(quick.total === 0 ? 0 : -quick.total) +
           '。', `Skipping all ${quick.count} entries during the wait would avoid ${money(quick.loss)} in losses and forgo ${money(quick.gain)} in gains. Change from actual net P&L ${money(quick.total === 0 ? 0 : -quick.total)}.`)
       );
+      const missing = sample.filter(p => !numeric(p.netExact ?? p.net)).length;
       output.replaceChildren(
         wrap,
         comparison,
@@ -140,9 +142,9 @@ export function renderBehavior(container, { positions, sample = positions }) {
           'small',
           tr('直前の決済が損益ゼロ ' +
             flat.count +
-            '件、初回・順序・サイズ不明 ' +
+            '件、初回・順序・サイズ・直前の損益が不明 ' +
             unknown.count +
-            '件。下位10%の件数は端数切り上げ。後続取引の時刻・数量・結果を固定して過去の実績を比較しています。', `Break-even previous trades ${flat.count} · first entry or unknown timing or size ${unknown.count}. The worst 10% count rounds up. Later trades keep their original times, sizes and results.`)
+            '件、今回の純損益が未確認のため集計対象外 ' + missing + '件。下位10%の件数は端数切り上げ。後続取引の時刻・数量・結果を固定して過去の実績を比較しています。', `Break-even previous trades ${flat.count} · first entry or unknown timing, size or previous P&L ${unknown.count}. Excluded trades with unavailable net P&L: ${missing}. The worst 10% count rounds up. Later trades keep their original times, sizes and results.`)
         )
       );
     } catch (error) {

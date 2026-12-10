@@ -19,7 +19,7 @@ function fixture(respond) {
       remove: async key => { delete storage[key]; },
     } },
   };
-  installExplanationWorker(api, async (url, init) => {
+  const eraseAccount = installExplanationWorker(api, async (url, init) => {
     calls.push({ url, init });
     const response = respond?.(url, init);
     if (response) return response;
@@ -31,16 +31,19 @@ function fixture(respond) {
       caveat: market.limits[0], next: 'https://example.com' } });
   });
   function open(origin = sender) {
-    let receive, closed = false, resolve;
+    let receive, closed = false, resolve, disconnect;
     connect({
       name: 'perp-explanation-v2', sender: origin,
-      onMessage: { addListener: f => { receive = f; } }, onDisconnect: { addListener() {} },
-      postMessage: msg => resolve(msg), disconnect: () => { closed = true; },
+      onMessage: { addListener: f => { receive = f; } }, onDisconnect: { addListener: f => { disconnect = f; } },
+      postMessage: msg => resolve(msg), disconnect: () => { closed = true; disconnect?.(); },
     });
     if (closed) return null;
-    return message => new Promise(done => { resolve = done; receive(message); });
+    return message => {
+      if (closed) return Promise.reject(Error('port disconnected'));
+      return new Promise(done => { resolve = done; receive(message); });
+    };
   }
-  return { calls, open, storage, revoke };
+  return { calls, open, storage, revoke, eraseAccount };
 }
 const preview = input => ({ op: 'preview', mode: 'live', generation: crypto.randomUUID(), input });
 const pair = open => open()({ op: 'pair', code: crypto.randomUUID() });
@@ -109,7 +112,7 @@ test('removing the optional explanation host revokes consent between preview and
   assert.equal((await send({ op: 'confirm', challenge, generation, public: true, personal: false })).op, 'verify');
   revoke({ origins: ['http://127.0.0.1/*'] });
   assert.deepEqual(storage, {});
-  void send({ op: 'verified', challenge, generation });
+  await assert.rejects(send({ op: 'verified', challenge, generation }), /disconnected/);
   assert.ok(calls.every(({ url }) => !url.endsWith('/explanations')));
 });
 
@@ -138,4 +141,21 @@ test('a revoked token allows immediate reconnection, but a late 401 cannot erase
     assert.equal((await previewReply).code, 'unauthorized');
     assert.equal(Object.keys(storage).length, Number(reconnected));
   }
+});
+
+test('erasing an account cancels its pending personal consents while another account and public previews remain valid', async () => {
+  const { calls, open, eraseAccount } = fixture();
+  await pair(open);
+  const scopeA = { venue:'bulk', account:'account-a', revision:'first' };
+  const scopeB = { ...scopeA, account:'account-b' };
+  const requests = await Promise.all([[plan,scopeA],[plan,scopeB],[market,null]].map(async ([input,owner]) => {
+    const send = open();
+    const { generation, challenge } = await send({ ...preview(input), owner });
+    return () => send({ op:'confirm', generation, challenge, public:input.scope !== 'personal', personal:input.scope !== 'public' });
+  }));
+  eraseAccount(scopeA);
+  await assert.rejects(requests[0](), /disconnected/);
+  assert.equal((await requests[1]()).op, 'verify');
+  assert.equal((await requests[2]()).op, 'verify');
+  assert.ok(calls.every(({url}) => !url.endsWith('/explanations')));
 });

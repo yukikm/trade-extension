@@ -87,11 +87,11 @@ function tradeModel({
   };
 }
 
-function settlement(entry, exit, model) {
+function settlement(entry, exit, model, limitEntry = false) {
   const size = decimal(model.notional);
   const sign = BigInt(model.direction);
   const slip = sign * decimal(model.slippageBps);
-  const proceeds = (size * decimal(exit) * (BPS - slip)) / (decimal(entry) * (BPS + slip));
+  const proceeds = (size * decimal(exit) * (BPS - slip)) / (decimal(entry) * (limitEntry ? BPS : BPS + slip));
   const gross = sign * (proceeds - size);
   const entryFee = -((size * decimal(model.feeBps)) / BPS);
   const exitFee = -((proceeds * decimal(model.feeBps)) / BPS);
@@ -116,7 +116,7 @@ export function scenarioSettlement(options) {
       (decimal(price) - decimal(entryPrice)) * BigInt(direction) <= 0n
     )
       return null;
-    return settlement(entryPrice, price, model);
+    return settlement(entryPrice, price, model, options.limitEntry === true);
   }
   return {
     takeProfit: atLevel(takeProfitPrice, model.direction),

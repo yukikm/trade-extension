@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -117,7 +117,7 @@ test('code-only Worker updates preserve remote secrets and ambiguous local invit
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const dir of ['scripts', 'server', 'extension', 'node_modules/wrangler/bin', 'home'])
     mkdirSync(join(root, dir), { recursive: true });
-  for (const file of ['package.json', 'scripts/worker.mjs', 'scripts/beta-identity.js'])
+  for (const file of ['package.json', 'scripts/worker.mjs', 'scripts/beta-invite.mjs', 'scripts/beta-identity.js'])
     copyFileSync(new URL('../' + file, import.meta.url), join(root, file));
   // Use the actual modules imported by the CLI without copying local state or credentials.
   for (const dir of ['server', 'extension']) {
@@ -142,7 +142,29 @@ test('code-only Worker updates preserve remote secrets and ambiguous local invit
   });
   assert.equal(run('invite', 'test').status, 0);
   const invite = join(home, '.perp-atlas/worker-invites/test.json');
+  const original = JSON.parse(readFileSync(invite, 'utf8'));
+  const rotated = run('rotate', 'test');
+  assert.equal(rotated.status, 0, rotated.stderr);
   const row = readFileSync(invite, 'utf8');
+  assert.equal(JSON.parse(row).user, original.user);
+  assert.notEqual(JSON.parse(row).code, original.code);
+  assert.ok(!rotated.stdout.includes(JSON.parse(row).code));
+  renameSync(invite, invite + '.disabled');
+  assert.notEqual(run('rotate', 'test').status, 0);
+  assert.equal(run('deploy').status, 0);
+  // A concurrent operation might have already published a new active invite.
+  assert.equal(run('invite','test').status, 0);
+  const active = readFileSync(invite,'utf8');
+  assert.notEqual(run('reissue','test').status,0);
+  assert.equal(readFileSync(invite,'utf8'),active);
+  rmSync(invite);
+  const replacement = run('reissue','test');
+  assert.equal(replacement.status,0,replacement.stderr);
+  const current = JSON.parse(readFileSync(invite,'utf8'));
+  assert.equal(current.user,original.user);
+  assert.ok(![original.code,JSON.parse(row).code].includes(current.code));
+  assert.ok(!replacement.stdout.includes(current.code));
+  assert.equal(readFileSync(invite + '.disabled','utf8'),row);
   writeFileSync(invite, '{"code":"ambiguous",' + row.slice(1));
   const rejected = run('deploy');
   assert.notEqual(rejected.status, 0);
