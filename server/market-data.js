@@ -341,8 +341,9 @@ export function createMarketData({
 
   async function newsRange(from) {
     const articles = new Map();
+    const unverifiedHeadlines = new Set();
     let oldest = null,
-      partialReason;
+      boundaryComplete = false, partialReason;
     for (let page = 1; page <= 20; page++) {
       let rows;
       try {
@@ -354,12 +355,12 @@ export function createMarketData({
         });
         assertSource(Array.isArray(rows));
       } catch (err) {
-        if (!articles.size) throw err;
+        if (oldest === null) throw err;
         partialReason = failure(err).code;
         break;
       }
-      if (!rows.length) break;
-      let earliest = Infinity;
+      boundaryComplete = rows.length < 20;
+      const observedAt = now();
       for (const row of rows) {
         if (
           !object(row) ||
@@ -371,7 +372,7 @@ export function createMarketData({
         const publishedAt = timeOf(row.posted_at);
         if (
           !saneTime(publishedAt) ||
-          publishedAt > now() ||
+          publishedAt > observedAt ||
           typeof row.title !== 'string' ||
           !row.title.trim() ||
           typeof row.source_name !== 'string' ||
@@ -385,12 +386,13 @@ export function createMarketData({
           continue;
         }
         if (url.protocol !== 'https:' || url.username || url.password) continue;
-        earliest = Math.min(earliest, publishedAt);
+        oldest = oldest === null ? publishedAt : Math.min(oldest, publishedAt);
         if (articles.has(url.href)) continue;
-        // A provider can return a corrected headline on the very first read.
-        // An explicit revision timestamp is a lower bound for this version.
-        const revised = row.updated_at == null ? publishedAt : timeOf(row.updated_at);
-        if (!saneTime(revised) || revised < publishedAt || revised > now()) continue;
+        const revised = row.updated_at == null ? null : timeOf(row.updated_at);
+        if (revised !== null && (!saneTime(revised) || revised < publishedAt || revised > observedAt)) {
+          unverifiedHeadlines.add(publishedAt);
+          continue;
+        }
         const versions = articleHistory.get(url.href) ?? [];
         const old = versions.at(-1);
         if (
@@ -398,27 +400,31 @@ export function createMarketData({
           old.title !== row.title ||
           old.source !== row.source_name ||
           old.publishedAt !== publishedAt ||
-          (revised > publishedAt && revised !== old.publisherRevision)
+          (revised !== null && revised !== old.publisherRevision)
         ) {
+          // Publication dates the article, not arbitrary edits to its headline.
+          // Only use a publisher's revision time when it identifies this version.
+          const datedVersion = revised !== null && (!old || revised > old.versionAvailableAt);
           versions.push({
             source: row.source_name,
             title: row.title,
             url: url.href,
             publishedAt,
             publisherRevision: revised,
-            versionAvailableAt: old ? now() : revised,
-            availabilityBasis: old ? 'observed' : revised > publishedAt ? 'publisher_revision' : 'published',
+            versionAvailableAt: datedVersion ? revised : observedAt,
+            availabilityBasis: datedVersion ? 'publisher_revision' : 'observed',
           });
           if (versions.length > 8) versions.shift();
           boundedPut(articleHistory, url.href, versions, 1600);
         }
         articles.set(url.href, [...versions]);
       }
-      if (!Number.isFinite(earliest) || (oldest !== null && earliest >= oldest)) break;
-      oldest = earliest;
-      if (oldest <= from || rows.length < 20) break;
+      // Subsequent pages can contain more articles at exactly the same instant.
+      if (boundaryComplete || (oldest !== null && oldest < from)) break;
+      if (page === 20) partialReason = 'page_limit';
     }
-    return { articles: [...articles.values()], oldest, partialReason };
+    const coveredFrom = oldest === null ? null : oldest + (boundaryComplete ? 0 : 1);
+    return { articles: [...articles.values()], unverifiedHeadlines, coveredFrom, partialReason };
   }
 
   async function materials({ from, to, knownThrough }) {
@@ -430,24 +436,28 @@ export function createMarketData({
     const gaps = [];
     // The feed advertises latest results, without an archival retention floor.
     // An exhausted or empty feed cannot prove older history has no articles.
-    const min = res.value.oldest ?? to;
+    const min = res.value.coveredFrom ?? to;
     gap(gaps, from, Math.min(to, min), res.value.partialReason ?? 'archive_unverified');
     const end = Math.min(to, knownThrough + 1, res.fetchedAt + 1);
     gap(gaps, Math.max(from, end, min), to, 'outside_cutoff');
     // The publication can be in range while its original headline is
     // unavailable. Do not represent an unverified revision as a zero result.
+    const unverified = new Set(res.value.unverifiedHeadlines);
     for (const versions of res.value.articles) {
       const first = versions[0];
-      if (first.publishedAt >= from && first.publishedAt < end && first.versionAvailableAt > knownThrough)
-        gap(gaps, first.publishedAt, first.publishedAt + 1, 'headline_version_unavailable');
+      if (first.versionAvailableAt > knownThrough) unverified.add(first.publishedAt);
+    }
+    for (const publishedAt of [...unverified].sort((a, b) => a - b)) {
+      if (publishedAt >= from && publishedAt < end)
+        gap(gaps, publishedAt, publishedAt + 1, 'headline_version_unavailable');
     }
     gaps.sort((a, b) => a.from - b.from);
     return {
       ...metadata(res, registry),
       knownThrough,
-      availableRange: res.value.oldest == null ? null : { from: min, to: res.fetchedAt + 1 },
-      coverage: !gaps.length ? 'complete' : min >= end ? 'none' : 'partial',
-      versionCoverage: 'publisher_timestamp_only',
+      availableRange: res.value.coveredFrom == null || min > res.fetchedAt ? null : { from: min, to: res.fetchedAt + 1 },
+      coverage: !gaps.length ? 'complete' : min >= end && !data.length ? 'none' : 'partial',
+      versionCoverage: 'publisher_revision_or_observation',
       data,
       gaps,
     };

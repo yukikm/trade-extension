@@ -152,7 +152,7 @@ test('invited candle news has a separate read capability, cutoff and rate limit'
   const digest = createHash('sha256').update(secret).digest('hex');
   const end = Date.UTC(2026, 0, 2), from = end - 300_000;
   const article = (title, at) => ({ title, url: 'https://publisher.test/' + title, related_coin_ids: ['bitcoin'],
-    posted_at: new Date(at).toISOString(), type: 'news', source_name: 'Publisher' });
+    posted_at: new Date(at).toISOString(), updated_at: new Date(at).toISOString(), type: 'news', source_name: 'Publisher' });
   const { send, pair, calls } = await start(t, { news: { digest, upstream: req => {
     const url = new URL(req.url);
     assert.equal(url.hostname, 'api.coingecko.com'); assert.equal(url.pathname, '/api/v3/news');

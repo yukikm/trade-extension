@@ -44,7 +44,8 @@ export async function readCandleNews(symbol, bar, { api = chrome, fetcher = fetc
         !['fresh', 'stale'].includes(body.freshness)) return { status: 'unavailable' };
     const articles = body.data.map(item => articleEvidence(item, from, end)).filter(Boolean);
     const gaps = body.gaps.filter(g => Number.isSafeInteger(g?.from) && Number.isSafeInteger(g.to) &&
-      g.from >= from && g.from < g.to && g.to <= end + 1).map(g => ({ from: g.from, to: g.to }));
+      g.from >= from && g.from < g.to && g.to <= end + 1).map(g => ({ from: g.from, to: g.to,
+        ...(g.reason === 'headline_version_unavailable' && { reason: g.reason }) }));
     const limited = body.failureReason === 'rate_limited' || body.gaps.some(g => g?.reason === 'rate_limited');
     return { status: 'ok', articles, gaps, coverage: body.coverage, stale: body.freshness === 'stale', limited };
   } catch { return { status: 'unavailable' }; }

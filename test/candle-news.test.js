@@ -39,13 +39,16 @@ test('news sends only the selected public interval and strips unverified version
   assert.equal((await readCandleNews('SOL', bar, { api: noSession, origin: beta, fetcher: assert.fail })).status, 'unauthorized');
 });
 
+const item = (title, time, path, updated) => ({ title, source_name: 'source', type: 'news', related_coin_ids: ['solana'],
+  posted_at: new Date(time).toISOString(), url: 'https://publisher.example/' + path,
+  ...(updated != null && { updated_at: new Date(updated).toISOString() }) });
+const readMaterials = (market, when = end) => market('materials',
+  new URLSearchParams({ from: start, to: end + 1, knownThrough: when }));
+
 test('first-seen and observed corrected headlines never replace an earlier version at the historical cutoff', async () => {
   let now = end + 1000, title = 'Original';
-  const item = (title, time, path, updated) => ({ title, source_name: 'source', type: 'news', related_coin_ids: ['solana'],
-    posted_at: new Date(time).toISOString(), url: 'https://publisher.example/' + path,
-    ...(updated && { updated_at: new Date(updated).toISOString() }) });
   const market = createMarketData({ now: () => now, fetcher: async () => Response.json([
-    item(title, end, 'original'), item('Previously corrected', end - 1000, 'edited', end + 1),
+    item(title, end, 'original', end), item('Previously corrected', end - 1000, 'edited', end + 1),
     item('Too late', end + 1, 'future'), item('Earlier', start - 1000, 'older'),
   ]) });
   const read = () => market('materials', new URLSearchParams({ from: start, to: end + 1, knownThrough: end }));
@@ -56,6 +59,66 @@ test('first-seen and observed corrected headlines never replace an earlier versi
   now += 61_000;
   title = 'Updated';
   assert.deepEqual((await read()).data.map(i => i.title), ['Original']);
+});
+
+test('a cold cache cannot backdate an undated headline even after a process restart', async () => {
+  let now = end, headline = 'Old';
+  const create = () => createMarketData({ now: () => now, fetcher: async () => Response.json([
+    item(headline, end - 1, 'story'), item('Dated', start, 'other', start),
+  ]) });
+  const warm = create();
+  const initial = await readMaterials(warm);
+  assert.equal(initial.data[1].availabilityBasis, 'observed');
+  assert.equal(initial.data[1].versionAvailableAt, end);
+  now += 61_000;
+  headline = 'Correction';
+  assert.deepEqual((await readMaterials(warm)).data.map(n => n.title), ['Dated', 'Old']);
+  const cold = create();
+  const historical = await readMaterials(cold);
+  assert.deepEqual(historical.data.map(n => n.title), ['Dated']);
+  assert.deepEqual(historical.gaps, [{ from: end - 1, to: end, reason: 'headline_version_unavailable' }]);
+  const current = await readMaterials(cold, now);
+  assert.deepEqual(current.data.map(n => [n.title, n.versionAvailableAt]), [['Dated', start], ['Correction', now]]);
+});
+
+test('broken publisher revision times keep a publication gap alongside independently dated stories', async () => {
+  const broken = ['invalid', new Date(start - 1).toISOString(), new Date(end + 1).toISOString()];
+  const market = createMarketData({ now: () => end, fetcher: async () => Response.json([
+    item('Dated', start, 'verified', start),
+    ...broken.map((updated_at, i) => ({ ...item('Unverified', start + 10 + i, 'broken-' + i), updated_at })),
+  ]) });
+  const result = await readMaterials(market);
+  assert.deepEqual(result.data.map(n => n.title), ['Dated']);
+  assert.equal(result.coverage, 'partial');
+  assert.deepEqual(result.gaps, [{ from: start + 10, to: start + 13, reason: 'headline_version_unavailable' }]);
+});
+
+test('all full pages sharing the inclusive start must be read before marking the boundary complete', async () => {
+  for (const mode of ['short-page', 'empty-page', 'rate-limited', 'page-limit']) {
+    let pages = 0;
+    const market = createMarketData({ now: () => end, fetcher: async url => {
+      const page = Number(url.searchParams.get('page'));
+      assert.equal(page, ++pages);
+      if (mode === 'rate-limited' && page === 2) return new Response('', { status: 429 });
+      const count = page === 3 && mode === 'short-page' ? 1 : page === 3 && mode === 'empty-page' ? 0 : 20;
+      return Response.json(Array.from({ length: count }, (_, i) => item('At start', start, page + '-' + i, start)));
+    } });
+    const result = await readMaterials(market);
+    if (mode.endsWith('-page')) {
+      assert.equal(pages, 3);
+      assert.equal(result.data.length, mode === 'short-page' ? 41 : 40);
+      assert.equal(result.availableRange.from, start);
+      assert.deepEqual(result.gaps, []);
+      assert.equal(result.coverage, 'complete');
+    } else {
+      assert.equal(pages, mode === 'rate-limited' ? 2 : 20);
+      assert.equal(result.data.length, mode === 'rate-limited' ? 20 : 400);
+      assert.equal(result.availableRange.from, start + 1);
+      assert.deepEqual(result.gaps, [{ from: start, to: start + 1,
+        reason: mode === 'rate-limited' ? 'rate_limited' : 'page_limit' }]);
+      assert.equal(result.coverage, 'partial');
+    }
+  }
 });
 
 test('selected-candle panel uses explicit requests and discards previous-market replies', async () => {

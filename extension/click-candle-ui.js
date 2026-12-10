@@ -133,10 +133,14 @@
           : tr('取得できた範囲に該当記事はありません。', 'No matching articles in the retrieved coverage.')));
         if (reply.limited) output.append(note(limited));
         if (reply.stale) output.append(note(tr('前回取得した記事を表示しています。', 'Showing the last retrieved articles.')));
-        for (const gap of reply.gaps) output.append(note(tr('記事の収録を確認できない範囲 ', 'Unverified archive interval ') +
-          instant(gap.from) + ' – ' + instant(gap.to - 1)));
-        if (reply.articles.length) output.append(note(tr('初回取得の見出しは配信元の日時、観測後の訂正は確認時刻に基づきます。',
-          'First-seen headlines use publisher timestamps. Later observed corrections use their observation times.')));
+        for (const gap of reply.gaps) {
+          const label = gap.reason === 'headline_version_unavailable'
+            ? tr('当時の見出しを確認できない記事の公開時刻 ', 'Publication time with an unverified headline version ')
+            : tr('記事の収録を確認できない範囲 ', 'Unverified archive interval ');
+          output.append(note(label + instant(gap.from) + ' – ' + instant(gap.to - 1)));
+        }
+        if (reply.articles.length) output.append(note(tr('見出しの版は配信元が示す更新日時か、このサービスがその版を観測した時刻に基づきます。',
+          'Headline versions use the publisher’s revision time or the time this service observed that version.')));
         output.append(note(tr('出典 CoinGecko · 記事の公表時刻は値動きの原因を示しません。',
           'Source: CoinGecko. Publication times alone do not establish what caused a price move.')));
       });
