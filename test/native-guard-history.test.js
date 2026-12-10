@@ -124,3 +124,48 @@ test('GMTrade books an opening cost and partial exit before final settlement and
   const claim = await check('gmtrade',gmtrade([partial,entry]));
   assert.ok(claim.cashflows.some(r => r.amount == null));
 });
+
+test('Phoenix reconciles each side of a same-key reversal and sums only their allocated fees', async () => {
+  const first = phoenixLifecycle('long-sol',false);
+  const {record,trades,events,state} = first;
+  record.reversedInto = 'short-sol';
+  const flip = {...trades.at(-1),action:'open',sizeAfter:'-1',fees:'0.3',realizedPnl:'0'};
+  const short = {...record,positionId:'short-sol',side:'short',status:'open',reversedFrom:record.positionId,reversedInto:null,
+    openedAt:record.closedAt,closedAt:null,openKey:record.closeKey,closeKey:null,entrySize:'1',exitSize:'0',
+    realizedPnl:'0',fees:'0.3',fundingPayment:'0',netPnl:'-0.3'};
+  const flipEvent = {...events.at(-1),eventId:'short-open',kind:'open',sizeBefore:'0',sizeAfter:'-1',realizedPnl:'0'};
+  state.snapshot.subaccounts[0].positions = [{symbol:'SOL',basePositionLots:'-1',basePositionUnits:'-1'}];
+  const fetcher = async url => {
+    const {pathname,searchParams} = new URL(url);
+    if (pathname.includes('/trader/state/')) return Response.json(state);
+    if (pathname.endsWith('/exchange/markets')) return Response.json([{symbol:'SOL',baseLotsDecimals:0}]);
+    if (pathname.endsWith('/positions')) return page(searchParams.has('status') ? [record] : [short,record]);
+    const next = pathname.includes('/short-sol/');
+    return page(pathname.endsWith('/events') ? next ? [flipEvent] : events : next ? [flip] : trades);
+  };
+  const verified = await check('phoenix',fetcher);
+  assert.equal(verified.dailyComplete,true,verified.dailyReason);
+  assert.deepEqual(verified.cashflows.map(r => r.amount),['-2','9.7']);
+  short.reversedFrom = null;
+  assert.equal((await check('phoenix',fetcher)).dailyComplete,false);
+});
+
+test('simultaneous funding-only receipts on different markets carry no invented chain order', async () => {
+  const a = phoenixLifecycle('sol',true), b = phoenixLifecycle('btc',true);
+  b.record.marketSymbol = 'BTC';
+  b.events.at(-1).fundingPayment = b.trades.at(-1).funding = b.record.fundingPayment = '2';
+  b.record.netPnl = '-1';
+  a.state.snapshot.subaccounts[0].positions = ['SOL','BTC'].map(symbol => ({symbol,basePositionLots:'1'}));
+  const fetcher = async url => {
+    const {pathname,searchParams} = new URL(url);
+    if (pathname.includes('/trader/state/')) return Response.json(a.state);
+    if (pathname.endsWith('/exchange/markets')) return Response.json(['SOL','BTC'].map(symbol => ({symbol,baseLotsDecimals:0})));
+    if (pathname.endsWith('/positions')) return page(searchParams.has('status') ? [] : [a.record,b.record]);
+    const data = pathname.includes('/btc/') ? b : a;
+    return page(pathname.endsWith('/trades') ? data.trades : data.events);
+  };
+  const evidence = await check('phoenix',fetcher);
+  assert.equal(evidence.dailyComplete,true,evidence.dailyReason);
+  assert.deepEqual(evidence.cashflows.map(r => r.amount).sort(),['-2','2']);
+  assert.ok(evidence.cashflows.every(r => r.sequence == null));
+});

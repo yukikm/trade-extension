@@ -90,8 +90,8 @@ async function positionCash(account, index, p, fetcher, now, eventIds) {
       funding !== intervalFunding || gross + funding - fees !== amount(p.netPnl)) invalid();
   const overlap = {
     venue:'phoenix', native:true, nativeId:p.positionId, account, subaccount:`PDA ${index} / ${p.subaccountIndex}`,
-    symbol:p.marketSymbol, side:p.side, ...(p.reversedFrom != null && {reversedFrom:p.reversedFrom}),
-    ...(p.reversedInto != null && {reversedInto:p.reversedInto}),
+    symbol:p.marketSymbol, side:p.side, ...(Object.hasOwn(p, 'reversedFrom') && {reversedFrom:p.reversedFrom}),
+    ...(Object.hasOwn(p, 'reversedInto') && {reversedInto:p.reversedInto}),
     events:trades.map(t => ({
       id:coordinate(t), time:t.time, subMs:t.subMs, price:textAmount(amount(t.price)),
       side:(['open','increase'].includes(t.action) === (p.side === 'long')) ? 'buy' : 'sell',
