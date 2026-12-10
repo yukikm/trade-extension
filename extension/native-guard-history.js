@@ -62,7 +62,7 @@ async function gmtradeGuardHistory(account, fetcher, now, start, basis) {
         ...(row.postedAt == null && { intervalStart: row.observedAt ?? p.openedAt }) });
     }
   }
-  return { ...result, dailyReason: undefined, ...postingDayEvidence(receipts, start, now) };
+  return { ...result, dailyReason: undefined, ...postingDayEvidence(receipts, start, now, {valuations:true}) };
 }
 
 export function nativeGuardHistory(venue, account, pdaIndex, subaccount, fetcher, clock, dailyStart, dailyBasis) {

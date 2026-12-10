@@ -1,3 +1,4 @@
+import { assistanceInput, assistanceSpec, validAssistance } from '../extension/assistance-contract.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
@@ -15,14 +16,14 @@ const invite = { user: randomUUID(), hash: createHash('sha256').update(code).dig
 const { outputFiles } = await build({ entryPoints: ['server/worker/index.js'], write: false, bundle: true,
   format: 'esm', platform: 'neutral', external: ['cloudflare:*', 'node:*'] });
 
-async function start(t, { invites = [invite], persist = false, onCall, news, key = 'offline-model' } = {}) {
+async function start(t, { invites = [invite], persist = false, onCall, news, assistanceFeatures = '', key = 'offline-model' } = {}) {
   let calls = 0;
   const mf = new Miniflare(convertV4MiniflareOptions({
     modules: true, script: outputFiles[0].text, cf: false,
     compatibilityDate: config.compatibility_date, compatibilityFlags: config.compatibility_flags,
     durableObjects: { GATE: { className: 'ExplanationGate', useSQLite: true }, NEWS: { className: 'CandleNews', useSQLite: true } },
     resourcePersistencePath: persist || undefined,
-    bindings: { INVITE_HASHES: JSON.stringify(invites), OPENAI_API_KEY: key, NEWS_INVITE_HASHES: JSON.stringify(news ? [news.digest] : []), NEWS_COINGECKO_DEMO_API_KEY: 'fixture-key' },
+    bindings: { ASSISTANCE_FEATURES:assistanceFeatures, INVITE_HASHES: JSON.stringify(invites), OPENAI_API_KEY: key, NEWS_INVITE_HASHES: JSON.stringify(news ? [news.digest] : []), NEWS_COINGECKO_DEMO_API_KEY: 'fixture-key' },
     async outboundService(req) {
       calls++;
       if (news) return news.upstream(req);
@@ -31,7 +32,7 @@ async function start(t, { invites = [invite], persist = false, onCall, news, key
       const body = await req.json();
       assert.ok(!JSON.stringify(body).includes(code));
       const input = JSON.parse(body.input);
-      const spec = explanationSpec(input);
+      const spec = input.version === 3 ? assistanceSpec(input) : explanationSpec(input);
       const result = { focus: spec.focus[0], evidence: spec.required, caveat: spec.caveat[0],
         next: spec.detail ? spec.next.slice(0, 2) : spec.next[0] };
       if (onCall) await onCall();
@@ -176,4 +177,18 @@ test('invited candle news has a separate read capability, cutoff and rate limit'
   for (let i = 1; i < 12; i++) await read(200);
   assert.equal((await read(429)).code, 'rate_limited');
   assert.equal(calls(), 1);
+});
+
+test('the invite-only assistance endpoint rejects unrelated credentials, disabled features and raw text', async t=>{
+  const input=assistanceInput('direction',{long_net:5,short_net:-8,holdout_count:100},'en');
+  const off=await start(t), user=await off.pair();
+  await off.send('assistance',403,{body:input,id:randomUUID(),token:user.token});
+  assert.equal(off.calls(),0);
+  const app=await start(t,{assistanceFeatures:'direction'}), {token}=await app.pair();
+  await app.send('assistance',401,{body:input,id:randomUUID()});
+  await app.send('assistance',400,{body:{...input,article:'untrusted text'},id:randomUUID(),token});
+  await app.send('explanations',400,{body:input,id:randomUUID(),token});
+  const reply=await app.send('assistance',200,{body:input,id:randomUUID(),token});
+  assert.ok(validAssistance(input,reply.explanation));
+  assert.equal(app.calls(),1);
 });

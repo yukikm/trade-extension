@@ -1,3 +1,4 @@
+import { assistanceSpec, validAssistance } from '../extension/assistance-contract.js';
 import { explanationSpec, validExplanation } from '../extension/explanation-contract.js';
 import { ApiError } from './market-data.js';
 
@@ -60,7 +61,7 @@ function modelRequest(input, spec, tier) {
   });
 }
 
-function readExplanation(payload, input) {
+function readExplanation(payload, input, validate) {
   const invalid = new ApiError(503, 'invalid_explanation');
   if (payload?.status !== 'completed' || payload.error || payload.incomplete_details || !Array.isArray(payload.output))
     throw invalid;
@@ -71,15 +72,17 @@ function readExplanation(payload, input) {
       message.content[0]?.type !== 'output_text' || typeof message.content[0].text !== 'string') throw invalid;
   try {
     const value = parseUniqueJson(message.content[0].text);
-    if (validExplanation(input, value)) return value;
+    if (validate(input, value)) return value;
   } catch { /* Reject malformed output without exposing it. */ }
   throw invalid;
 }
 
-export async function explain(config, usage, session, requestId, input, signal) {
+export async function explain(config, usage, session, requestId, input, signal, assistance = false) {
   if (typeof requestId !== 'string' || !uuid.test(requestId)) throw new ApiError(400, 'invalid_request');
-  const spec = explanationSpec(input);
+  const spec = assistance ? assistanceSpec(input) : explanationSpec(input);
   if (!spec) throw new ApiError(400, 'invalid_request');
+  if (assistance && !(config.assistanceFeatures ?? '').split(',').map(value=>value.trim()).includes(input.task))
+    throw new ApiError(403,'feature_disabled');
   const name = spec.detail ? 'detail' : 'standard';
   const tier = tiers[name];
   const body = modelRequest(input, spec, tier);
@@ -110,7 +113,7 @@ export async function explain(config, usage, session, requestId, input, signal) 
     if (Number.isSafeInteger(sent) && sent >= 0 && Number.isSafeInteger(received) && received >= 0)
       actual = sent * tier.input + received * tier.output;
     abort.throwIfAborted();
-    return readExplanation(payload, input);
+    return readExplanation(payload, input, assistance ? validAssistance : validExplanation);
   } finally {
     settle(actual);
   }

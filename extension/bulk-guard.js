@@ -142,7 +142,7 @@ export function installBulkGuardIdentity(expectedAccount, channel, path, until, 
         const [status] = Object.keys(rows[0]), row = rows[0][status];
         if (!['resting', 'working', 'filled', 'partiallyFilled'].includes(status) ||
             typeof row?.oid !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(row.oid)) return;
-        const detail = JSON.stringify({ orderId: row.oid, status, limitPrice,
+        const detail = JSON.stringify({ orderId: row.oid, status, limitPrice, submittedAt: pending.sentAt,
           filled: status === 'working' ? row.filledSz : row.totalSz,
           remaining: row.remainingSz, price: status === 'working' ? row.vwap : row.avgPx });
         if (detail.length <= 400) window.dispatchEvent(new CustomEvent(name + '-receipt', { detail }));
@@ -162,6 +162,9 @@ export function installBulkGuardIdentity(expectedAccount, channel, path, until, 
     const binding = readTicket(buy, sell, scope);
     if (!binding) return false;
     if (detail == null) return true;
+    // During an opted-in position observation, expose only whether the
+    // verified ticket is a market order. A limit tab can use the same fields.
+    if (accountProbe === 'watch' && detail === 'assessment-market') return binding.tab === 'market';
     if (typeof detail !== 'string' || detail.length > 120) return false;
     const request = JSON.parse(detail);
     const { order, risk } = binding;
@@ -194,7 +197,10 @@ export function installBulkGuardIdentity(expectedAccount, channel, path, until, 
   if (accountProbe) {
     if (!matches(null)) return false;
     if (accountProbe === 'watch') {
-      const verify = event => { if (event.target === window && matches(null)) event.preventDefault(); };
+      const verify = event => {
+        if (event.target === window && (event.detail == null || event.detail === 'assessment-market') &&
+            matches(event.detail)) event.preventDefault();
+      };
       window.addEventListener(name, verify);
       setTimeout(() => window.removeEventListener(name, verify), Math.max(0, until - Date.now()));
     }
