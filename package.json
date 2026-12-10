@@ -29,6 +29,7 @@
     "test:bulk-review": "node scripts/check-bulk-review.cjs",
     "test:guard": "node scripts/check-live-guard.cjs && node scripts/check-reversal-guard.cjs && node scripts/check-guard-settings.cjs && node scripts/check-venue-guards.cjs",
     "test:exit-comparison": "node scripts/check-exit-comparison.cjs",
+    "test:exit-costs": "node scripts/check-exit-costs.cjs && node scripts/check-execution-orders.cjs",
     "test:exit-comparison-live": "node scripts/check-exit-comparison-live.cjs",
     "test:review": "node scripts/check-bulk-open.cjs && node scripts/check-native-review.cjs && node scripts/check-review-refresh.cjs",
     "test:native-import": "node scripts/check-native-import.cjs && node scripts/check-gmtrade-import.cjs",
