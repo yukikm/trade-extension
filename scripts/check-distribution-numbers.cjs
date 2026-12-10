@@ -9,6 +9,7 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 const { launchOptions } = require('./extension-browser.cjs');
 const fixture = require('./distribution-fixtures.cjs');
+const {replaceJournal} = require('./history-fixture.cjs');
 
 const root = path.resolve(__dirname,'..'), dist = path.join(root,'dist');
 const cases = ['numbers','unfilled','erasure'];
@@ -289,6 +290,52 @@ async function checkReceiptErasure(page,context,origin,locale) {
   assert.deepEqual(await savedOwners(),['wallet-B','wallet-B']);
   await plans.close();
   await peer.close();
+  await checkLinkedPlanErasure(page);
+}
+
+// A later order belongs to the account where the user matched the plan. Either
+// historical source may be erased first, even when it was the last source left.
+async function checkLinkedPlanErasure(page) {
+  const time = fixture.now;
+  for (const sequence of ['ABC','BAC','CAB','BC','AC']) {
+    const planId = 'linked-'+sequence, account = letter => planId+letter;
+    const fill = {venue:'bulk',account:account('C'),type:'fill',id:'fill',orderId:'order',symbol:'SOL',
+      time,side:'buy',quantity:'1',price:'100',fee:'0'};
+    await replaceJournal(page,{version:1,startsFlat:true,events:[fill]});
+    await page.evaluate(async ({sequence,planId,time}) => {
+      const {addPlan} = await import('./storage.js');
+      const {historyKey,loadStoredHistory} = await import('./review-history.js');
+      const {writeReviewHistory} = await import('./click-history.js');
+      const {orderIndex,confirmPlanOrder} = await import('./plan-link.js');
+      const {reconstructPositions} = await import('./review.js');
+      const plan = {id:planId,mode:'live',venue:'bulk',symbol:'SOL',side:'long',time:time-1000,
+        ...(sequence.includes('A') && {receiptAccount:planId+'A',execution:{basis:'order-receipts'}}),
+        ...(sequence.includes('B') && {referenceAccount:planId+'B',similarSnapshot:{stats:{mean:73}}})};
+      await addPlan(plan);
+      await navigator.locks.request(historyKey,async () => {
+        const history = await loadStoredHistory(), positions = reconstructPositions(history);
+        const link = confirmPlanOrder(plan,positions.open[0],'order',orderIndex(positions),history,[]);
+        await writeReviewHistory({...history,revision:crypto.randomUUID(),orderLinks:[link]},undefined,undefined,history);
+      });
+    },{sequence,planId,time});
+    let kept = true;
+    for (const letter of sequence) {
+      const result = await page.evaluate(async ({planId,account}) => {
+        const {previewErasure,confirmErasure} = await import('./account-erasure.js');
+        const {getPlan} = await import('./storage.js');
+        const {loadStoredHistory} = await import('./review-history.js');
+        const scope = {venue:'bulk',account};
+        await confirmErasure(scope,await previewErasure(scope),[]);
+        const plan = await getPlan(planId), history = await loadStoredHistory();
+        return {plan:!!plan,links:history.orderLinks.map(link=>link.planId),fills:history.events.length,
+          receipts:!!plan?.execution,similar:!!plan?.similarSnapshot};
+      },{planId,account:account(letter)});
+      if (letter === 'C') kept = false;
+      const remaining = sequence.slice(sequence.indexOf(letter)+1);
+      assert.deepEqual(result,{plan:kept,links:kept ? [planId] : [],fills:Number(kept),
+        receipts:kept && remaining.includes('A'),similar:kept && remaining.includes('B')}, sequence+' erased '+letter);
+    }
+  }
 }
 
 async function erasure(folder,locale) {

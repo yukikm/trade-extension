@@ -14,15 +14,19 @@ async function revisionDigest(parts) {
 }
 
 // Apply the same ownership rules to saved records and to copies already on screen.
-export function planAfterAccountErasure(plan, scope, linked = false) {
+export function planAfterAccountErasure(plan, scope, ownership) {
   if (plan.venue !== scope.venue || plan.mode === 'demo' || plan.dataMode === 'demo') return plan;
   if (plan.account === scope.account) return null;
   const references = [plan.receiptAccount, plan.referenceAccount, plan.dailyAccount].filter(Boolean);
-  if (!plan.account && !references.length && linked) return null;
+  // While a tab waits for the journal transaction it can redact source data
+  // immediately. A verified order in a different account can still own the plan.
+  if (!plan.account && ownership && !ownership.otherOrders.has(plan.id) &&
+      (ownership.orders.has(plan.id) || (!references.length && ownership.claims.has(plan.id)))) return null;
   if (!references.includes(scope.account)) return plan;
   // A receipt source describes earlier orders. Erasing it alone must leave the
   // manual plan available to match the actual order placed on another account.
-  if (!plan.account && !plan.receiptAccount && references.every(account => account === scope.account)) return null;
+  if (!plan.account && !plan.receiptAccount && ownership && !ownership.otherOrders.has(plan.id) &&
+      references.every(account => account === scope.account)) return null;
   const kept = { ...plan };
   if (plan.receiptAccount === scope.account) {
     delete kept.receiptAccount;
@@ -41,11 +45,11 @@ export function planAfterAccountErasure(plan, scope, linked = false) {
   return kept;
 }
 
-function selectPlans(plans, scope, linked) {
+function selectPlans(plans, scope, ownership) {
   const owned = [], legacy = [], redact = [];
   for (const plan of plans) {
     if (plan.venue !== scope.venue || plan.mode === 'demo' || plan.dataMode === 'demo') continue;
-    const kept = planAfterAccountErasure(plan, scope, linked.has(plan.id));
+    const kept = planAfterAccountErasure(plan, scope, ownership);
     if (!kept) owned.push(plan);
     else if (kept !== plan) redact.push(kept);
     else if (!plan.account && ((plan.execution?.basis === 'order-receipts' && !plan.receiptAccount) ||
@@ -60,9 +64,13 @@ function affected(file, { venue, account }) {
   const books = venue === 'bulk' ? file.bulkOrders.filter(book => book.account === account) : [];
   const events = file.events.filter(matches), native = file.nativePositions.filter(matches);
   const links = file.orderLinks.filter(matches), points = file.syncPoints.filter(matches);
-  const plans = new Set([...links.map(link => link.planId), ...books.flatMap(b => b.links?.map(link => link.planId) ?? []),
-    ...events.map(e => e.planId)].filter(Boolean));
-  return { events, native, links, points, books, plans, matches };
+  const orders = new Set([...links, ...books.flatMap(book => book.links ?? [])].map(link => link.planId));
+  const otherOrders = new Set([
+    ...file.orderLinks.filter(link => link.venue === venue && link.account !== account),
+    ...(venue === 'bulk' ? file.bulkOrders.filter(book => book.account !== account).flatMap(book => book.links ?? []) : []),
+  ].map(link => link.planId));
+  const claims = new Set(events.map(event => event.planId).filter(Boolean));
+  return { events, native, links, points, books, ownership:{ orders, otherOrders, claims }, matches };
 }
 
 async function staged(scope, positions, rpcOwner) {
@@ -122,7 +130,7 @@ async function archivedData(scope) {
 async function inspect(scope) {
   const [file, plans, generation] = await Promise.all([loadStoredHistory(), allPlans(), accountGeneration(scope)]);
   const data = affected(file, scope);
-  const { owned, legacy, redact } = selectPlans(plans, scope, data.plans);
+  const { owned, legacy, redact } = selectPlans(plans, scope, data.ownership);
   const positions = new Set(data.native.map(p => p.position).filter(Boolean));
   const rpcOwner = scope.venue === 'gmtrade' ? await rpcOwnerTag(scope.account) : null;
   const [scans, archived] = await Promise.all([staged(scope, positions, rpcOwner), archivedData(scope)]);
@@ -179,7 +187,7 @@ export async function eraseAccountData(scope, { revision, legacyPlanIds = [], to
       delete accountRevisions[JSON.stringify([scope.venue, scope.account])];
       const store = tx.objectStore('plans'), req = store.getAll();
       req.onsuccess = () => {
-        const actual = selectPlans(req.result, scope, data.plans);
+        const actual = selectPlans(req.result, scope, data.ownership);
         if ([['owned', owned], ['legacy', legacy], ['redact', redact]].some(([kind, ids]) =>
           JSON.stringify(actual[kind].map(p => p.id).sort()) !== JSON.stringify(ids))) {
           tx.abort();
