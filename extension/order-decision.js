@@ -27,6 +27,11 @@
 
     const position = decimal(order.position);
     const quantity = decimal(order.quantity);
+    return classifyPosition(order, position, quantity);
+  }
+
+  // Both live estimates and the guard classify in their native fixed-point precision.
+  function classifyPosition(order, position, quantity) {
     if (position === null || quantity === null || quantity <= 0n || !['buy', 'sell'].includes(order.side))
       return 'unknown';
     if (order.mode === 'hedge') {
@@ -63,5 +68,5 @@
       return result('unknown', tr('休止条件の根拠が不足しているため通過します。', 'Allowed. Insufficient data to verify a pause condition.'));
     return result('pass', tr('有効な休止条件に達していないため通過します。', 'Allowed. No enabled pause condition was met.'));
   }
-  globalThis.PerpAtlasOrderDecision = Object.freeze({ decimal, validTime, validPublicKey, evaluateOrder });
+  globalThis.PerpAtlasOrderDecision = Object.freeze({ decimal, validTime, validPublicKey, classifyPosition, evaluateOrder });
 })();

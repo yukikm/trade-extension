@@ -52,14 +52,16 @@
         venue === 'pacifica' ? button.matches('div.flex > button.flex-1') && /^(?:Long \/ Buy|Short \/ Sell)$/.test(label) :
         /^(?:Buy \/ Long|Sell \/ Short|買い \/ ロング|売り \/ ショート)$/.test(label)) changed();
     }
-    for (const type of ['click', 'submit']) window.addEventListener(type, capture, true);
+    // The guard at window capture records the verified pre-action draft first.
+    // Invalidate at document capture before the native button receives the event.
+    for (const type of ['click', 'submit']) document.addEventListener(type, capture, true);
   }
   function ticketMarketMatches(venue, symbol) {
     if (venue === 'pacifica') return globalThis.PerpAtlasDirection?.pacificaMarket()?.symbol === symbol;
     if (venue === 'jupiter') return globalThis.PerpAtlasJupiter?.ticketMarketMatches(symbol) === true;
     return true;
   }
-  function mount({ change, venue, symbol, active, panelOpen = () => true, send }) {
+  function mount({ change, venue, symbol, active, panelOpen = () => true, send, onChange = () => {} }) {
     const el = (tag, text) => {
       const node = document.createElement(tag);
       if (text) node.textContent = text;
@@ -100,6 +102,7 @@
       leg.hidden = true;
       leg.replaceChildren();
       change.setHolding(null);
+      onChange();
     }
     function halt(message, notify = true) {
       const wasTracking = consent !== null;
@@ -119,6 +122,7 @@
       const usable = position?.unit === symbol && ['USD', 'USDC'].includes(position.basisQuote) &&
         globalThis.PerpAtlasOrderDecision.decimal(position.basis) > 0n;
       change.setHolding(usable ? position : null);
+      onChange();
       if (position && !usable) status.textContent = tr(
         '取得済み。原資産数量・建値・建値通貨を確認できる建玉で試算できます。',
         'Retrieved. The estimate requires base quantity and a verified entry price and currency.');
@@ -219,7 +223,11 @@
           (m.type === 'guard-invalidated' && m.account === consent))) afterOrder();
     };
     chrome.runtime.onMessage.addListener(invalidate);
-    return { pause, afterOrder, destroy() { halt(''); lifetime.abort(); chrome.runtime.onMessage.removeListener(invalidate); } };
+    function observation() {
+      if (!ticketMatches() || (preferred === '' && snapshot.positions.length)) return null;
+      return {account:consent,fetchedAt:snapshot.fetchedAt,selectedId:leg.value || null};
+    }
+    return { observation, pause, afterOrder, destroy() { halt(''); lifetime.abort(); chrome.runtime.onMessage.removeListener(invalidate); } };
   }
   globalThis.PerpAtlasAccountSnapshot = Object.freeze({ mount, observeNativeActions, ticketMarketMatches });
 })();

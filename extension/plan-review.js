@@ -11,7 +11,7 @@ function plannedCosts(plan) {
   try {
     const amounts = scenarioSettlement({
       ...plan,
-      notional: entryNotional(plan.notional, plan.inputUnit, plan.side, plan.slippageBps),
+      notional: entryNotional(plan.notional, plan.inputUnit, plan.side, plan.limitEntry ? 0 : plan.slippageBps),
     });
     const result = {};
     for (const [level, row] of Object.entries(amounts)) {
@@ -49,7 +49,7 @@ function closingValue(position, plan, quantity) {
 }
 
 // First change quantity at the planned spread, then replace each execution
-// price at the actual quantity. Both planned prices include adverse slippage.
+// price at the actual quantity. A verified limit caps adverse entry slippage.
 // Keep price × quantity products intact until converting each effect to USD.
 function attribution(plan, row, quantity, target, entryValue, exitValue) {
   if (row.cost.delta == null || exitValue == null) return null;
@@ -69,7 +69,7 @@ function attribution(plan, row, quantity, target, entryValue, exitValue) {
 
   const sign = plan.side === 'long' ? 1n : -1n;
   const slip = sign * decimal(plan.slippageBps);
-  const plannedEntry = decimal(plan.entryPrice) * (BPS + slip);
+  const plannedEntry = decimal(plan.entryPrice) * (plan.limitEntry ? BPS : BPS + slip);
   const plannedExit = decimal(row.price) * (BPS - slip);
   const scale = BPS * UNIT;
   // For USD plans, compare notionals at the same slipped entry before dividing.

@@ -264,3 +264,14 @@ test('BTC and ETH plans preserve the entered base size with slippage and attribu
     assert.ok(result.scenarios.every(row => row.attribution));
   }
 });
+
+test('saved native limit prices bound entry cost reconstruction and fill attribution', () => {
+  const plan = {...saved, limitEntry:true, slippageBps:100};
+  plan.exits = scenario(plan);
+  const settlement = {source:'BULK closed positions',gross:'6.03',fees:'0.12',funding:'-0.02'};
+  const [report] = review([entry,add,trim,{...exit,settlement}],plan);
+  for (const row of report.scenarios) {
+    assert.ok(row.cost.planned);
+    assert.equal(row.attribution.entry,'-3');
+  }
+});
