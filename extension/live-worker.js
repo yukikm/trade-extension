@@ -1,7 +1,7 @@
 import { publicMarketFetch, scopedMarketFetch, subscribe } from './public-market-reads.js';
 import { tr, currentLanguage } from './i18n.js';
 import { isOrderAsset } from './markets.js';
-import { decimal, numeric, UNIT, millisecondsFromNanoseconds, timestampDigits } from './decimal.js';
+import { decimal, numeric, UNIT, timestampDigits } from './decimal.js';
 import { quoteLabels, candleLabels, planNotes } from './plan-labels.js';
 // This service is used only by the extension worker. A venue is recovered from
 // the sending tab; the page never supplies a fetch URL, a stored plan, or a price feed.
