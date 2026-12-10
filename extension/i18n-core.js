@@ -4,8 +4,10 @@
   if (globalThis.PerpAtlasI18n) return;
   const key = 'perp-atlas/language';
   const api = globalThis.chrome;
-  const demo = typeof location !== 'undefined' && location.protocol === 'http:' &&
-    ['localhost', '127.0.0.1'].includes(location.hostname) && !api?.runtime?.id;
+  const demo = typeof location !== 'undefined' && !api?.runtime?.id && (
+    (location.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(location.hostname)) ||
+    (typeof document !== 'undefined' && document.documentElement?.hasAttribute('data-replay-only'))
+  );
   // A tab can override getUILanguage independently of the MV3 worker.
   // Use the locale that Chrome selected for the extension in both contexts.
   const ui = api?.i18n?.getMessage?.('@@ui_locale') || api?.i18n?.getUILanguage?.() || (demo ? navigator.language : 'ja');

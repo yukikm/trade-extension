@@ -35,17 +35,17 @@
     return validPublicKey(key) ? key : null;
   }
 
-  function accountMatches(config, venue, evidence, data = null) {
+  function accountMatches(config, venue, evidence, data, preview) {
     if (venue === 'bulk') {
       if (!/^[a-f0-9-]{36}$/.test(evidence?.identityChannel)) return false;
-      const detail = data ? JSON.stringify({ quantity:data.rawValue, side:data.side }) : null;
+      const detail = JSON.stringify({ quantity:data.rawValue, side:data.side, preview });
       const channel = 'perp-atlas-bulk-wallet-' + evidence.identityChannel;
       const observe = event => {
         if (['market','limit'].includes(event.detail)) data.orderType = event.detail;
       };
-      if (data) window.addEventListener(channel + '-type', observe, { once: true });
+      if (!preview) window.addEventListener(channel + '-type', observe, { once: true });
       try { return !window.dispatchEvent(new CustomEvent(channel, { cancelable:true, detail })); }
-      finally { if (data) window.removeEventListener(channel + '-type', observe); }
+      finally { if (!preview) window.removeEventListener(channel + '-type', observe); }
     }
     if (venue === 'jupiter') {
       if (!/^[a-f0-9-]{36}$/.test(evidence?.identityChannel)) return false;
@@ -86,27 +86,34 @@
       const state = globalThis.PerpAtlasDirection?.pacificaOrder?.(data.input);
       if (state?.status !== 'bound' || state.side !== data.side) return false;
       const label = data.side === 'long' ? 'Long / Buy' : 'Short / Sell';
-      return pacificaAction(scope, button) && normal(button.innerText) === label;
+      return pacificaButton(scope) === button && normal(button.innerText) === label;
     }
     return false;
   }
 
-  function pacificaAction(scope, button) {
+  function pacificaButton(scope) {
     const ctas = [...scope.querySelectorAll('div.flex > button.flex-1')].filter((el) =>
       visible(el) && !el.closest('dialog,[role="dialog"],[role="group"],[role="tablist"]') &&
       !el.matches('[role],[aria-pressed],[aria-haspopup]') &&
       ['Long / Buy','Short / Sell'].includes(normal(el.innerText))
     );
-    return unique(ctas) === button;
+    return unique(ctas);
   }
 
-  // Display the same eligibility as the click path. In particular, a matching
-  // Phoenix authority can still be trading on Isolated or reducing a position.
-  function cooldownButton(venue, scope) {
+  // Reuse click-time checks for the status display. BULK offers two
+  // independent directions, only one of which may be eligible for a pause.
+  function ticketButtons(venue, scope) {
+    if (!scope) return [];
+    if (venue === 'bulk') return globalThis.PerpAtlasBulkGuard.actions(scope);
+    if (venue === 'pacifica') return [pacificaButton(scope)];
+    if (venue === 'jupiter') {
+      const summary = unique([...scope.querySelectorAll('button > [aria-live="polite"][aria-atomic="true"]')].filter(visible));
+      return [summary?.parentElement];
+    }
     const phoenix = venue === 'phoenix';
     const selector = phoenix ? 'button' : 'button[data-qa="confirm-trade-button"]';
-    return unique([...scope.querySelectorAll(selector)].filter(button => visible(button) &&
-      !button.closest('dialog,[role="dialog"]') && (!phoenix || normal(button.innerText) === 'Place Order')));
+    return [unique([...scope.querySelectorAll(selector)].filter(button => visible(button) &&
+      !button.closest('dialog,[role="dialog"]') && (!phoenix || normal(button.innerText) === 'Place Order')))];
   }
 
   function mayChangeAccount(venue, config, data, button) {
@@ -117,7 +124,7 @@
     if (!scope) return false;
     if (venue === 'pacifica') {
       const selected = pacificaAccount();
-      return (selected === null || selected === config.account) && pacificaAction(scope, button);
+      return (selected === null || selected === config.account) && pacificaButton(scope) === button;
     }
     if (venue === 'bulk') return globalThis.PerpAtlasBulkGuard?.isEntryAction(data.input, button) === true;
     if (venue === 'phoenix') return scope.contains(button) && normal(button.innerText) === 'Place Order';
@@ -125,7 +132,7 @@
     return venue === 'jupiter' && globalThis.PerpAtlasJupiter?.isTicketAction(data.input, button) === true;
   }
 
-  function decision(venue, config, evidence, data, button, now) {
+  function decision(venue, config, evidence, data, button, now, preview) {
     if (!config || !evidence?.ok || evidence.account !== config.account || evidence.ruleRevision !== config.ruleRevision ||
         data?.status !== 'bound' || data.unit !== (evidence.symbol ?? 'SOL') ||
         !Number.isFinite(data.value) || data.value <= 0 ||
@@ -137,7 +144,7 @@
     if (venue === 'bulk') data = { ...data, side:globalThis.PerpAtlasBulkGuard?.side(data.input, button) };
     if (!['long','short'].includes(data.side)) return null;
     const scope = ticket(venue, data.input);
-    if (!scope || !entryRoute(venue, data, button, scope) || !accountMatches(config, venue, evidence, data)) return null;
+    if (!scope || !entryRoute(venue, data, button, scope) || !accountMatches(config, venue, evidence, data, preview)) return null;
     if (venue === 'phoenix') {
       // The venue can round an opposite-side request down to a reduction.
       const net = globalThis.PerpAtlasOrderDecision.decimal(evidence.position);
@@ -465,9 +472,8 @@
         return;
       }
       const data = getOrder(), scope = data?.input && ticket(venue, data.input);
-      const matched = scope && (closedDaily
-        ? decision(venue, config, evidence, data, cooldownButton(venue, scope), now)
-        : accountMatches(config, venue, evidence));
+      const checks = ticketButtons(venue, scope)
+        .map(button => decision(venue, config, evidence, data, button, now, true)).filter(Boolean);
       const rules = evidence.rules.map((rule) => {
         if (rule.status === 'active' && rule.until > now) {
           const until = new Intl.DateTimeFormat(tr('ja-JP', 'en-US'), {timeZone:config.timeZone, month:'numeric',
@@ -478,18 +484,17 @@
         }
         return rule.label + (rule.status === 'unknown' ? tr('：判定保留', ' · Unverified') : tr('：待機なし', ' · No pause'));
       });
-      const waiting = evidence.rules.some((rule) => rule.status === 'active' && rule.until > now);
-      const passing = closedDaily && !matched;
-      scene.hidden = !scenery.checked || !waiting || passing;
-      header.textContent = tr('休止ルール', 'Order safeguards') + (passing ? tr(' · 注文は通過', ' · Orders can proceed')
-        : waiting ? tr(' · 待機条件に到達', ' · Pause triggered') : tr(' · 有効', ' · Enabled')) + (config.ruleVersion ? ' · v' + config.ruleVersion : '');
+      const paused = checks.filter(result => result.decision === 'pause');
+      const passing = !checks.some(result => result.decision !== 'unknown' && !['close','reduce'].includes(result.purpose));
+      const oneSide = venue === 'bulk' && paused.length === 1;
+      const label = passing ? tr('注文は通過', 'Orders can proceed')
+        : oneSide ? (paused[0].side === 'long' ? tr('買いのみ休止', 'Buy paused only') : tr('売りのみ休止', 'Sell paused only'))
+        : paused.length ? tr('待機条件に到達', 'Pause triggered') : tr('有効', 'Enabled');
+      scene.hidden = !scenery.checked || !paused.length;
+      header.textContent = tr('休止ルール', 'Order safeguards') + ' · ' + label + (config.ruleVersion ? ' · v' + config.ruleVersion : '');
       let scopeNote = '';
-      if (passing) scopeNote = tr('対象口座での' + symbol + 'の新規・増玉を確認できません。この注文操作は通過します。',
+      if (passing) scopeNote = checks[0]?.reason || tr('対象口座での' + symbol + 'の新規・増玉を確認できません。この注文操作は通過します。',
         'Could not verify an eligible ' + symbol + ' entry or increase for this account. This order can proceed.');
-      else if (!matched) scopeNote = tr('取引口座を照合できません。注文操作は通過します。', 'Could not verify the trading account. Orders can proceed.');
-      else if (data?.status !== 'bound' || data.value == null ||
-               (evidence.mode === 'net' && (evidence.position == null || data.unit !== symbol)))
-        scopeNote = tr('建玉または' + symbol + 'の注文数量を照合できません。注文操作は通過します。', 'Could not verify the position or ' + symbol + ' order size. Orders can proceed.');
       const selected = config.account.slice(0, 5) + '…' + config.account.slice(-5) +
         (venue === 'phoenix' ? ' / PDA ' + config.pdaIndex + ' / sub ' + config.subaccount : '');
       status.textContent = [lastReason, selected, ...rules, evidence.coverage, scopeNote].filter(Boolean).join(tr(' ｜ ', ' | '));

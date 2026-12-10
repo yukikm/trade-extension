@@ -40,12 +40,22 @@ const venueNames = {
   phoenix: 'Phoenix Perp',
 };
 const pages = { analysis: tr('注文前分析', 'Pre-trade analysis'), journal: tr('取引レビュー', 'Trade review'), plans: tr('保存した計画', 'Saved plans') };
-const query = new URLSearchParams(location.search);
+// The portable HTML is a replay viewer. Even a copied exchange link must
+// never enable live data, account lookup or order handoff in this build.
+const replayOnly = document.documentElement.hasAttribute('data-replay-only');
+if (replayOnly) {
+  $('mode').querySelector('[value="live"]').remove();
+  $('mode').closest('label').hidden = true;
+}
+const params = new URLSearchParams(location.search);
+const requestedDemo = replayOnly || params.get('mode') === 'demo';
+// A replay URL may select a market, but never consume an exchange handoff.
+const query = requestedDemo ? new URLSearchParams() : params;
 const sourceVenue = query.get('venue');
-if (Object.hasOwn(venueNames, sourceVenue)) $('venue').value = sourceVenue;
-const sourceSymbol = query.get('symbol');
+if (Object.hasOwn(venueNames, params.get('venue'))) $('venue').value = params.get('venue');
+const sourceSymbol = params.get('symbol');
 if (isOrderAsset(sourceSymbol)) $('asset').value = sourceSymbol;
-else if (sourceSymbol) {
+else if (sourceSymbol && !requestedDemo) {
   // Leave every supported asset selectable, including the default SOL.
   const prompt = new Option(tr('銘柄を選択', 'Select an asset'), '');
   prompt.disabled = true;
@@ -58,7 +68,6 @@ try {
   if (isOrderAsset(sourceSymbol) && query.has('bar')) linkedBar = chartBar(sourceVenue, JSON.parse(query.get('bar')), Date.now(), sourceSymbol);
 } catch { /* Invalid links leave the chart unselected. */ }
 const reviewLink = (query.has('review') || query.has('openedTrade')) && location.hash === '#journal';
-const requestedDemo = query.get('mode') === 'demo' && !sourceVenue && !reviewLink;
 $('mode').value = requestedDemo ? 'demo' : 'live';
 initExplanationSettings();
 // An invalid or expired receipt still needs an explicit empty selection.
@@ -268,6 +277,7 @@ function renderPage({ preserveReview = false } = {}) {
   if (page && page !== requested && (requested === 'plans' || requested === 'journal')) void refreshPlans();
   if (page === 'journal' && requested !== 'journal') disposeReview($('review-body'));
   page = Object.hasOwn(pages, requested) ? requested : 'analysis';
+  showReplayGuide();
   const symbol = selectedAsset();
   $('asset-label').hidden = page !== 'analysis' && !(page === 'journal' && $('mode').value === 'demo');
   showInterventions($('interventions'), page === 'journal' && $('mode').value === 'live' ? $('venue').value : null);
@@ -649,6 +659,7 @@ function calculate() {
         'The table uses fixed slippage. See the depth and liquidation section for repriced results.'));
     refreshImpact?.();
   } finally {
+    showReplayResult();
     showDetails();
     showPreview();
   }
@@ -1133,11 +1144,71 @@ function applyPreset(rule) {
   updateExitControls();
   calculate();
 }
+function showReplayGuide() {
+  const fromReview = page === 'journal' && reviewSelection;
+  const show = data?.mode === 'demo' && Number.isFinite(selectedTime) && (page === 'analysis' || fromReview);
+  $('replay-guide').hidden = !show;
+  if (!show) return;
+  $('replay-candle').hidden = $('replay-review').hidden = !!fromReview;
+  $('replay-origin').hidden = !fromReview;
+  if (fromReview) {
+    const side = reviewSelection.side === 'long' ? tr('ロング', 'Long') : tr('ショート', 'Short');
+    text('replay-origin', tr('元の注文案 ', 'Original draft · ') + side + ' · ' + utc(reviewSelection.start));
+  }
+}
+function showReplayResult() {
+  const box = $('replay-result');
+  const visible = data?.mode === 'demo' && calc?.sim.signalMode === 'similar';
+  box.hidden = !visible;
+  const output = box.querySelector('[role="status"]');
+  if (!visible) {
+    output.textContent = '';
+    return;
+  }
+  const { sim, draft } = calc;
+  if (!sim.evaluated) {
+    output.textContent = tr('評価できる類似局面がありません。チャートでもっと後の足を選んでください。',
+      'No similar setups to evaluate. Select a later candle on the chart.');
+    return;
+  }
+  const heading = tr('類似局面の仮想損益平均 · 固定の滑り', 'Avg. simulated P&L · similar setups, fixed slippage');
+  output.textContent = heading + ' · ' + count(sim.evaluated) + tr('', ' setups') + '\n' +
+    tr('今回 ', 'Current ') + number(draft.notional) + ' → ' + number(sim.current.mean) + '\n' +
+    tr('比較 ', 'Comparison ') + number(draft.compareNotional) + ' → ' + number(sim.comparison.mean);
+}
 function openSimilar(positionId) {
   reviewSelection = { ...historySelection(), positionId };
   location.hash = 'journal';
+  if (data.mode === 'demo' && !positionId) {
+    renderPage();
+    $('title').tabIndex = -1;
+    $('title').focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  }
 }
 $('similar').onclick = () => openSimilar();
+$('replay-candle').onclick = () => {
+  const slider = $('chart').querySelector('[role="slider"]');
+  slider.focus({ preventScroll: true });
+  slider.scrollIntoView({ block: 'nearest' });
+};
+$('replay-review').onclick = () => openSimilar();
+$('replay-compare').onclick = () => {
+  if (page === 'journal') {
+    reviewSelection = null;
+    location.hash = 'analysis';
+    renderPage();
+  }
+  // Only this explicit action changes the signal. Manual navigation retains the draft.
+  if ($('signalMode').value !== 'similar') {
+    $('signalMode').value = 'similar';
+    $('signalMode').dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  $('compareNotional').focus({ preventScroll: true });
+  $('compareNotional').select();
+  $('compareNotional').scrollIntoView({ block: 'center' });
+};
+$('replay-table').onclick = () => revealEvidence($('metrics').closest('table'));
 const refreshMarket = () => load({ refreshMarket: true });
 $('provider').onchange = async () => {
   if ($('provider').value === 'local' && globalThis.chrome?.permissions) {
@@ -1172,6 +1243,16 @@ $('archive-file').onchange = async (e) => {
     e.target.value = '';
   }
 };
+function rememberReplayMarket() {
+  if (replayOnly || $('mode').value !== 'demo') return;
+  // Language changes reload the document. Keep that reload offline and
+  // discard any one-use receipt or chart context from the previous market.
+  const url = new URL(location.href);
+  url.search = new URLSearchParams({ mode: 'demo', venue: $('venue').value, symbol: selectedAsset() || 'SOL' });
+  history.replaceState(history.state, '', url);
+}
+// Keep an ordinary Back navigation tied to the original market and draft.
+window.addEventListener('perp-language-reload', rememberReplayMarket);
 $('asset').onchange = () => {
   manualMarket = true;
   $('window').value = 'latest';
@@ -1180,7 +1261,9 @@ $('asset').onchange = () => {
 };
 $('venue').onchange = load;
 $('mode').onchange = () => {
+  // Never turn a replay link into a live-data link on navigation or reload.
   if ($('mode').value === 'live') void syncClickHistory();
+  else rememberReplayMarket();
   load();
 };
 $('reload').onclick = () => load({ refreshMarket: true, keepPosition: true });

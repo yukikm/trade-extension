@@ -49,7 +49,7 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     'english-panel', 'click-rows', 'click-panel', 'click-review', 'click-candle',
     'guard-replay', 'interventions', 'multi-market', 'dashboard-markets',
     'bulk-receipt', 'history-sync', 'venue-guards', 'execution',
-    'explanations', 'explanation-handoff', 'review-explanations',
+    'explanations', 'explanation-handoff', 'review-explanations', 'replay-journey',
   ];
   for (const check of checks) {
     const [name, ...args] = check.split(' ');

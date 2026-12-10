@@ -180,6 +180,9 @@ export function installBulkGuardIdentity(expectedAccount, channel, path, until, 
     // For opposite-side orders the venue rounds the requested size to its lot.
     // Let all those orders pass, including any which might only reduce the position.
     if (net !== 0 && (net > 0) !== (request.side === 'long')) return false;
+    // A status refresh only checks eligibility. It must never prepare a
+    // receipt observer or report an order type as if a button was clicked.
+    if (request.preview === true) return true;
     candidate = { scope, buy, sell, tab: binding.tab, quantity: order.size, price: order.price };
     return binding.tab;
   }

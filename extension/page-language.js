@@ -13,6 +13,11 @@ const labels = {
   '銘柄': 'Asset',
   'データ': 'Data',
   'リプレイ': 'Replay',
+  '3分リプレイ': '3-minute replay',
+  '1. ローソク足を選ぶ': '1. Select a candle',
+  '2. 類似取引を見る': '2. Review similar trades',
+  '3. 選択足に似た局面で元本を比較': '3. Compare sizes on similar setups',
+  'サイズ別の損益表を見る': 'View the P&L table by size',
   '公開市場': 'Public market',
   '対象期間': 'Period',
   '直近3日間': 'Last 3 days',
@@ -95,11 +100,13 @@ const labels = {
   '試算に反映': 'Apply to estimate',
   'Perp Atlas · Chromeへの導入': 'Perp Atlas · Install in Chrome',
   'Chrome拡張を読み込む': 'Install the Chrome extension',
+  'Perp Atlasを3分で試す': 'Try Perp Atlas in 3 minutes',
+  'ウォレットや拡張機能のインストールは不要です。5社から取引所を選び、架空の相場と約定で注文サイズごとの損益を比べられます。': 'Choose one of five exchanges and compare P&L by order size with synthetic markets and fills. No wallet or extension required.',
   'Perp Atlas は取引所の注文画面に損益の試算を表示します。': 'Perp Atlas displays P&L estimates alongside your order on the exchange.',
   'Chrome で': 'In Chrome, open',
   'を開き、「デベロッパー モード」を有効にします。': 'and turn on Developer mode.',
   '「パッケージ化されていない拡張機能を読み込む」で': 'Click Load unpacked and select',
-  'を選びます。ZIPを使用する場合は展開し、': '. If you have a ZIP, extract it and select the folder containing',
+  'を選びます。ZIPを使用する場合は展開し、': '. If you have a ZIP, extract it and select the folder containing ',
   'のあるフォルダーを選びます。': '.',
   'SOL・BTC・ETHの先物を開き、パネルと同じ単位の数量欄を選びます。Phoenixでは「Order Size」を取引する銘柄の単位にしてください。': 'Open a SOL, BTC or ETH perpetual market. Select the size field that matches the unit in Perp Atlas. On Phoenix, set Order Size to the asset you are trading.',
   'BULK のSOL注文画面を開く ↗': 'Open BULK SOL ↗',
@@ -138,6 +145,7 @@ if (toggle) {
     ))) return;
     try {
       await saveLanguage(toggle.lang);
+      window.dispatchEvent(new Event('perp-language-reload'));
       location.reload();
     } catch {
       alert(tr('言語設定を保存できませんでした。', 'Could not save your language preference.'));

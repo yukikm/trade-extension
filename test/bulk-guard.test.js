@@ -33,9 +33,9 @@ function fixture(position = '1', symbol = 'SOL') {
   });
   const types = [];
   target.addEventListener('perp-atlas-bulk-wallet-' + channel + '-type', event => types.push(event.detail));
-  function ask(side = 'long', quantity = '2') {
+  function ask(side = 'long', quantity = '2', preview) {
     return !target.dispatchEvent(new CustomEvent('perp-atlas-bulk-wallet-' + channel, {
-      cancelable: true, detail: JSON.stringify({ quantity, side }),
+      cancelable: true, detail: JSON.stringify({ quantity, side, preview }),
     }));
   }
   return { ask, order, publicRisk, risk, modal, location, buy, sell, root, tabs, types };
@@ -61,6 +61,9 @@ test('BULK requires the current ticket, modal and position all to match the sele
 
 test('BULK returns the active order type only with a verified ticket', () => {
   const s = fixture();
+  assert.equal(s.ask('long', '2', true), true);
+  assert.equal(s.ask('short', '2', true), false);
+  assert.deepEqual(s.types, [], 'status previews are not order clicks');
   s.ask();
   s.tabs.activeTab = 'limit';
   s.ask();

@@ -769,6 +769,51 @@ main.setup {
 .setup > p > a {
   color: var(--green);
 }
+.setup p { line-height: 1.7; }
+.setup h2 {
+  margin-top: 32px;
+  border-top: 1px solid var(--rule);
+  padding-top: 24px;
+}
+#replay-guide {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: -6px 0 16px;
+  font-size: 13px;
+}
+#replay-guide strong { margin-right: 6px; }
+#replay-origin { color: var(--muted); }
+#replay-guide button,
+#replay-table {
+  color: var(--green);
+  font-weight: 600;
+  min-height: 38px;
+}
+#replay-guide button:hover { background: var(--soft); }
+#replay-result {
+  background: var(--soft);
+  border-radius: 6px;
+  padding: 10px 12px 0;
+  font-size: 13px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+#replay-result div { white-space: pre-line; }
+#replay-table {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+@media (max-width: 520px) {
+  #replay-guide strong { width: 100%; }
+  #replay-guide button { flex: auto; padding-inline: 8px; }
+}
 
 #similar-preview {
   padding: 18px 20px 14px;

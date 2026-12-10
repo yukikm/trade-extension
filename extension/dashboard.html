@@ -75,6 +75,13 @@
         <span>注文欄と連動する試算は、取引所のタブで拡張アイコンを押して開きます。</span>
       </div>
       <p id="status" role="status"></p>
+      <div id="replay-guide" hidden>
+        <strong>3分リプレイ</strong>
+        <button type="button" id="replay-candle">1. ローソク足を選ぶ</button>
+        <button type="button" id="replay-review">2. 類似取引を見る</button>
+        <span id="replay-origin" hidden></span>
+        <button type="button" id="replay-compare">3. 選択足に似た局面で元本を比較</button>
+      </div>
       <div id="archive-import" hidden>
         <label
           >企画書の照合コマンドで保存した相場JSONを選択
@@ -200,6 +207,10 @@
                   max="1000000000"
                   value="500"
               /></label>
+              <div id="replay-result" hidden>
+                <div role="status"></div>
+                <button type="button" id="replay-table">サイズ別の損益表を見る</button>
+              </div>
               <label>過去の局面の入口条件
                 <select id="signalMode" aria-describedby="signal-note">
                   <option value="threshold">直近15分の現物変動幅</option>

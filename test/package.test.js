@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -36,12 +36,52 @@ test('direct packaging rejects unsafe inputs before replacing a previous ZIP', t
   }
 });
 
-test('a beta build pins exactly one HTTPS explanation host without changing the local extension', t => {
+function packageFixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'atlas-explanation-package-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const dir of ['extension', 'scripts']) mkdirSync(join(root, dir));
   for (const file of ['scripts/package.js', 'scripts/beta-identity.js', 'package.json', 'extension/manifest.json', 'extension/explanation-endpoint.js'])
     copyFileSync(new URL('../' + file, import.meta.url), join(root, file));
+  return root;
+}
+
+test('both release ZIPs have reproducible bytes and regular file metadata', t => {
+  const root = packageFixture(t);
+  const source = join(root, 'extension');
+  mkdirSync(join(source, 'icons'));
+  writeFileSync(join(source, 'icons/test.png'), Buffer.from([0, 255, 13, 10]));
+  const files = ['manifest.json', 'explanation-endpoint.js', 'icons/test.png'];
+  const build = (args, tz) => {
+    const result = spawnSync(process.execPath, ['scripts/package.js', ...args],
+      { cwd: root, encoding: 'utf8', env: { ...process.env, TZ: tz } });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const editions = [[], ['--explanation-origin=https://ai.example.org']];
+  const originals = editions.map(args => readFileSync(build(args, 'UTC')));
+  for (const file of files) {
+    chmodSync(join(source, file), 0o700);
+    utimesSync(join(source, file), 946684800, 946684800);
+  }
+  for (const [index, args] of editions.entries()) {
+    const zip = build(args, 'Asia/Tokyo');
+    assert.deepEqual(readFileSync(zip), originals[index]);
+    const check = spawnSync('python3', ['-c', `
+import pathlib, stat, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    assert z.namelist() == sorted(sys.argv[2:])
+    assert z.read('icons/test.png') == pathlib.Path('extension/icons/test.png').read_bytes()
+    for entry in z.infolist():
+        assert entry.date_time == (1980, 1, 1, 0, 0, 0)
+        assert entry.create_system == 3
+        assert entry.external_attr >> 16 == stat.S_IFREG | 0o644
+`, zip, ...files], { cwd: root, encoding: 'utf8' });
+    assert.equal(check.status, 0, check.stderr);
+  }
+});
+
+test('a beta build pins exactly one HTTPS explanation host without changing the local extension', t => {
+  const root = packageFixture(t);
   const run = origin => spawnSync(process.execPath, ['scripts/package.js', '--explanation-origin=' + origin],
     { cwd: root, encoding: 'utf8' });
   for (const origin of ['http://example.org', 'https://*.example.org', 'https://example.org/v2',

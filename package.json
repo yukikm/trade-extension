@@ -1,11 +1,14 @@
 {
   "name": "perp-atlas",
-  "version": "0.23.0",
+  "version": "0.24.0",
   "private": true,
   "type": "module",
   "scripts": {
     "test": "node --test test/*.test.js",
     "package": "node scripts/package.js",
+    "package:demo": "node scripts/package-demo.mjs",
+    "test:demo": "node scripts/package-demo.mjs && node scripts/check-portable-demo.mjs",
+    "test:replay-journey": "node scripts/check-replay-journey.cjs",
     "start": "node scripts/demo.js",
     "test:explanations": "node scripts/check-explanations.cjs && node scripts/check-explanation-handoff.cjs && node scripts/check-review-explanations.cjs",
     "test:explanations-live": "node --env-file=.env scripts/check-explanations-live.js",
@@ -40,7 +43,10 @@
     "test:candle": "node scripts/check-click-candle.cjs",
     "test:clicks": "node scripts/check-click-rows.cjs && node scripts/check-click-panel.cjs && node scripts/check-click-review.cjs",
     "worker": "node scripts/worker.mjs",
-    "test:worker": "node --test test/cloudflare-worker.test.js test/worker-usage.test.js test/explanations-api.test.js test/package.test.js && node scripts/check-beta-explanations.mjs"
+    "test:worker": "node --test test/cloudflare-worker.test.js test/worker-usage.test.js test/explanations-api.test.js test/package.test.js && node scripts/check-beta-explanations.mjs",
+    "check:release": "node scripts/check-release.mjs",
+    "package:release": "npm run package && npm run worker -- package && npm run package:demo && npm run check:release",
+    "record:demo": "npm run package:demo && node scripts/record-demo.mjs"
   },
   "engines": {
     "node": ">=22.13.0"

@@ -40,28 +40,35 @@ const built = spawnSync(
   [
     '-c',
     `
-import json, os, pathlib, sys, tempfile, zipfile
+import json, os, pathlib, stat, sys, tempfile, zipfile
 root=pathlib.Path(sys.argv[1])
 output = pathlib.Path(sys.argv[2])
 origin = sys.argv[3]
 beta_key = sys.argv[4]
 with tempfile.TemporaryDirectory(dir=output.parent) as directory:
     target = pathlib.Path(directory) / output.name
-    with zipfile.ZipFile(target, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
-        for file in sorted(root.rglob('*')):
+    with zipfile.ZipFile(target, 'w') as archive:
+        for file in sorted(root.rglob('*'), key=lambda path: path.relative_to(root).as_posix()):
             if file.is_symlink():
                 sys.exit('Unsafe extension path: ' + str(file))
             if file.is_file():
                 name = file.relative_to(root).as_posix()
                 if origin and name == 'manifest.json':
-                    manifest = json.loads(file.read_text())
+                    manifest = json.loads(file.read_bytes())
                     manifest['key'] = beta_key
                     manifest['optional_host_permissions'].append(origin + '/*')
-                    archive.writestr(name, json.dumps(manifest, indent=2))
+                    content = json.dumps(manifest, indent=2)
                 elif origin and name == 'explanation-endpoint.js':
-                    archive.writestr(name, 'export const explanationOrigin = ' + json.dumps(origin) + ';')
+                    content = 'export const explanationOrigin = ' + json.dumps(origin) + ';'
                 else:
-                    archive.write(file, name)
+                    content = file.read_bytes()
+                # Use the ZIP epoch and regular Unix file mode for both source
+                # files and generated entries. Neither checkout nor build time
+                # should change the checksum of an otherwise identical release.
+                entry = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
+                entry.create_system = 3
+                entry.external_attr = (stat.S_IFREG | 0o644) << 16
+                archive.writestr(entry, content, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
     with zipfile.ZipFile(target) as archive:
         if 'manifest.json' not in archive.namelist() or archive.testzip() is not None:
             sys.exit('Invalid extension archive')

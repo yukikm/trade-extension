@@ -4,9 +4,29 @@ Perp Atlas adds a pre-trade P&L panel to supported SOL, BTC and ETH perpetual ma
 
 [日本語の使い方](README.md)
 
+## On the exchange
+
+This is the [BULK SOL-USD trading page](https://app.bulk.trade/trade/SOL-USD) on December 10, 2026, with no wallet connected. BULK supplies the chart, order book and order form. Perp Atlas adds the green panel on the left. Select a five-minute candle to compare the perp and spot moves over the same interval.
+
+![BULK SOL-USD chart and the Perp Atlas panel for a selected five-minute candle](docs/images/bulk-live-chart.png)
+
+The light dashboard is a separate Perp Atlas view. Public market mode fetches public prices. The Replay walkthrough below uses synthetic prices and fills.
+
+## Try v0.24.0 in three minutes
+
+Open `perp-atlas-0.24.0-demo.html` in desktop Chrome. It works offline without a wallet, server or extension. From a source checkout, run `npm start` with Node.js 22.13 or later and [open Replay](http://127.0.0.1:3000/dashboard.html?mode=demo). No API key or dependency installation is needed to run this local server.
+
+1. Start on BULK and SOL. Choose **1. Select a candle** and press the left arrow once. Compare the spot and perp moves and relative volume at 23:50 UTC on December 7.
+2. Choose **2. Review similar trades**. Nine of the 48 simulated positions were long trades with matching spot direction and volume category.
+3. Choose **3. Compare sizes on similar setups** and change the comparison notional to **$400**. The same 2,150 market setups average −$2.68 at $1,000 and −$1.07 at $400. Open the P&L table to check the worst 10% and inspect the assumptions.
+
+The nine trades come from a sample ledger. The 2,150 hypothetical entries come from a market replay with overlapping holding periods and fixed slippage. The five exchanges share synthetic prices for each asset. These examples cannot measure venue performance. The portable file blocks network connections, uses local explanation examples and saves plans separately from the extension.
+
+In the extension’s public mode, CoinGecko’s GeckoTerminal supplies spot candles, including SOL and wrapped BTC pools on Solana. Perp Atlas matches those candles to exchange prices and the time of each trade. Signing and placing orders stay on the exchange.
+
 ## Install the extension
 
-1. For the hosted beta, unzip `perp-atlas-0.23.0-beta.zip`. For the local edition, unzip `perp-atlas-0.23.0.zip` into a folder you can keep. If you have the source code, use the `extension/` folder directly.
+1. For the hosted beta, unzip `perp-atlas-0.24.0-beta.zip`. For the local edition, unzip `perp-atlas-0.24.0.zip` into a folder you can keep. If you have the source code, use the `extension/` folder directly.
 2. In desktop Chrome, open `chrome://extensions` and turn on **Developer mode**.
 3. Click **Load unpacked** and select the folder containing `manifest.json`. Pin **Perp Atlas** from Chrome’s Extensions menu for quick access.
 4. Reload any exchange tabs you already had open.
@@ -19,7 +39,7 @@ On a tab outside the supported exchanges, click the Perp Atlas toolbar icon. In 
 
 ![Pre-trade analysis in the English extension using synthetic data](docs/images/english-analysis.png)
 
-### Optional explanations in v0.23
+### Optional explanations
 
 Choose a question below the relevant table. Pre-trade analysis compares sizes, spot and perp moves, and simulated versus imported results. Trade review covers take-profit and stop-loss plan gaps, hypothetical pauses, and losses after a losing streak. The detailed comparison needs at least ten losing positions in each group. Replay uses offline examples.
 
@@ -180,3 +200,18 @@ Perp Atlas does not modify outgoing requests, sign transactions or place orders.
 The interface opens in English unless Chrome’s display language is Japanese. To switch, save any unfinished plan, click **English** or **日本語** at the top right of the dashboard, confirm and refresh existing exchange tabs. The choice is saved in that Chrome profile. Exchange controls, custom rule names and imported text keep their original language. The extension listing and toolbar tooltip follow Chrome’s own language.
 
 Plans, rules and imported history stay in the browser. Replay and public-market plans are separate. Live prices use public data providers. Account lookups send the selected public address to the relevant data provider. The optional local API is only needed for additional market context, on-demand commentary and optional local AI explanations.
+
+## Build and verify a release
+
+Use Node.js 22.13+, Python 3 and Chromium. The following checks use fixtures and local emulation. They do not deploy code or consume paid AI requests.
+
+```sh
+npm ci
+npx playwright install chromium
+npm run test:beta
+npm run test:worker
+npm run test:demo
+npm run package:release
+```
+
+The release command builds both ZIPs and the portable HTML under `dist/`, compares them with a separate rebuild and writes `perp-atlas-0.24.0-SHA256SUMS.txt`. Use `npm run check:release` to verify existing files. Run `npm run package:demo` for the portable file alone or `npm run record:demo` with FFmpeg installed to record silent English and Japanese walkthroughs.

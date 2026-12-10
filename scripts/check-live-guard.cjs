@@ -86,6 +86,14 @@ async function pacifica(page,symbol) {
     await page.clock.fastForward(5000);
     await page.waitForFunction(() => evidence.validUntil > Date.now());
   }
+  async function expectPreview(paused) {
+    await page.clock.fastForward(1050);
+    assert.equal(await page.locator('#mount summary').textContent(),
+      paused ? '休止ルール · 待機条件に到達' : '休止ルール · 注文は通過');
+    assert.equal(await page.locator('#mount canvas').isVisible(), paused);
+  }
+  await page.getByLabel('休止中に風景を表示').check();
+  await expectPreview(true);
   await expectClick('#entry', 0); // Sell 3 units against +2: reverses.
   await page.locator('#qty').fill('3.');
   await expectClick('#entry', 0);
@@ -104,12 +112,14 @@ async function pacifica(page,symbol) {
   await refreshEvidence();
   await expectClick('#cancel', 1);
   await page.locator('#qty').fill('1.999999999999999999');
+  await expectPreview(false);
   await expectClick('#entry', 1);
   assert.equal(await page.evaluate(() => window.invalidations[0].account), address);
   await page.locator('#qty').fill('3');
   await expectClick('#entry', 1); // Previous position cannot pause a second order.
   await refreshEvidence();
   await page.locator('#qty').fill('2');
+  await expectPreview(false);
   await expectClick('#entry', 1);
   await refreshEvidence();
   await page.locator('#qty').fill('2.000000000000000001');
@@ -152,9 +162,11 @@ async function pacifica(page,symbol) {
   const invalidations = () => page.evaluate(() => window.invalidations.length);
   const beforeSwitch = await invalidations();
   await set('#switch', 'title', '11111111111111111111111111111112');
+  await expectPreview(false);
   await expectClick('#entry', 1);
   assert.equal(await invalidations(), beforeSwitch);
   await set('#switch', 'title', address);
+  await expectPreview(true);
   await expectClick('#entry', 0); // B's known order leaves A's active rule and position usable.
   await set('#switch', 'title', 'z'.repeat(44)); // Base58 characters, but not a 32-byte address.
   await expectClick('#entry', 1);
@@ -170,8 +182,10 @@ async function pacifica(page,symbol) {
   await set('#switch', 'aria-expanded', 'false');
   await refreshEvidence();
   await page.locator('#entry').evaluate((el) => el.parentElement.append(el.cloneNode(true)));
+  await expectPreview(false);
   await expectClick('#entry:first-child', 1); // Two matching submit paths are ambiguous.
   await page.locator('#entry:last-child').evaluate((el) => el.remove());
+  await expectPreview(true);
   await page.evaluate(() => {
     evidence.validUntil = Date.now() - 1;
   });
@@ -229,9 +243,16 @@ async function bulkInvalidation(page,symbol) {
   assert.deepEqual(await counts(), [2,2]);
   await page.clock.fastForward(5000);
   await page.waitForFunction(() => bulkState.reads === 2);
+  const header = page.locator('#mount summary');
+  assert.equal(await header.textContent(), '休止ルール · 待機条件に到達');
+  await page.getByRole('button',{name:'Sell / Short'}).evaluate(el => el.disabled = true);
+  await page.clock.fastForward(1050);
+  assert.equal(await header.textContent(), '休止ルール · 買いのみ休止');
   await buy.click();
   assert.deepEqual(await counts(), [2,2]);
   await page.evaluate(() => { bulkState.closing = true; });
+  await page.clock.fastForward(1050);
+  assert.equal(await header.textContent(), '休止ルール · 注文は通過');
   await buy.click(); // Reduce Only passes even though native identity verification excludes this mode.
   assert.deepEqual(await counts(), [3,3]);
   await page.evaluate(() => { bulkState.closing = false; });
@@ -331,6 +352,7 @@ async function jupiterIdentity(page, symbol) {
     await page.getByLabel('取引口座の公開アドレス').fill(address);
     await page.getByLabel('日次損失上限（USD）').fill('1');
     await page.getByRole('button',{name:'このタブで有効にする'}).click();
+    assert.equal(await page.locator('summary').textContent(), '休止ルール · 待機条件に到達');
     await page.locator('#journal-toggle').click();
     await page.locator('#submit').click();
     assert.equal(await page.evaluate(() => window.savedPause?.quantity), '0.050000000000000001');

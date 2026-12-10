@@ -336,8 +336,9 @@ async function installed() {
     await track(panel);
     assert.equal(calls.filter(t=>t==='fullAccount').length, 2);
     await panel.click('Enable in this tab');
-    await pauseUntil(() => panel.read(root => root.textContent.includes('Pause triggered') &&
-      root.textContent.includes('Orders can proceed.')), 8000, 'daily limit with unverified native identity');
+    await pauseUntil(() => panel.read(root => root.textContent.includes('Order safeguards · Orders can proceed') &&
+      root.textContent.includes('Daily loss limit · Until') && !root.textContent.includes('Pause triggered')),
+      8000, 'daily limit with unverified native identity');
     assert.equal(calls.filter(t=>t==='fills').length, 1);
 
     // The poller can switch to tracking before its position request finishes.
