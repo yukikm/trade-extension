@@ -115,7 +115,14 @@ async function collectPages(readPage, decode, keepRow, { scan, stream, getTime, 
       for (const row of distinct) rows.push(row);
       return { next, missing: decoded.missing, ...pageBounds(distinct, getTime ?? (() => null)) };
     }
-    if (scan) await scan.read(stream, cursor, () => readPage(cursor), accept);
+    if (scan) {
+      try { await scan.read(stream, cursor, () => readPage(cursor), accept); }
+      catch (error) {
+        if (!scan.onUnavailablePage || !(error instanceof ExchangeRequestError) || error.phoenixUserMissing || !rows.length) throw error;
+        scan.onUnavailablePage(error);
+        return rows;
+      }
+    }
     else accept(await readPage(cursor));
     if (next == null) return rows;
     cursor = next;
@@ -1219,7 +1226,7 @@ function dateValue(str) {
 }
 
 // @ellipsis-labs/rise 0.14.1 src/api/positions/client.ts and types.ts.
-async function phoenixPages(input, index, suffix, params, fetcher, signal, scan) {
+export async function phoenixPages(input, index, suffix, params, fetcher, signal, scan) {
   const account = publicKey(input);
   if (!Number.isInteger(index) || index < 0 || index > 255) fail(tr('Trader PDA index は0〜255の整数です。', 'Trader PDA index must be an integer from 0 to 255.'));
   const read = async (url, options) => {
@@ -1243,7 +1250,7 @@ async function phoenixPages(input, index, suffix, params, fetcher, signal, scan)
     },
     (body) => ({ data: body?.data, next: nextCursor(body?.hasMore, body?.nextCursor) }), null,
     { scan, stream: 'positions' + suffix, getTime: row => Date.parse(row.closedAt ?? row.timestamp),
-      identity: row => suffix ? JSON.stringify([row.slot, row.slotIndex, row.eventIndex]) : row.positionId }
+      identity: row => suffix.endsWith('/events') ? row.eventId : suffix ? JSON.stringify([row.slot, row.slotIndex, row.eventIndex]) : row.positionId }
   );
 }
 
