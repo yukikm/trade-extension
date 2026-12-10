@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import { installBulkGuardIdentity } from '../extension/bulk-guard.js';
 
 const expected = '11111111111111111111111111111111';
-function fixture(position = '1', symbol = 'SOL') {
+function fixture(position = '1', symbol = 'SOL', oppositeUntil = null) {
   const buy = { isConnected: true, checkVisibility: () => true, form: null, innerText: 'Buy / Long', disabled: false };
   const sell = { ...buy, innerText: 'Sell / Short' };
   const onBuy = () => assert.fail('An observer must never execute a trading callback.');
@@ -27,9 +27,9 @@ function fixture(position = '1', symbol = 'SOL') {
   buy.__reactFiber$test = { return: { memoizedProps: order, return: { memoizedProps: tabs, return: riskFiber } } };
   const target = new EventTarget(), channel = 'synthetic-channel';
   const location = { origin: 'https://app.bulk.trade', pathname: '/trade/' + instrument, search: '', hash: '' };
-  vm.runInNewContext('(' + installBulkGuardIdentity.toString() + ')(owner,channel,location.pathname,Date.now()+5000,net,symbol)', {
+  vm.runInNewContext('(' + installBulkGuardIdentity.toString() + ')(owner,channel,location.pathname,Date.now()+5000,net,symbol,null,oppositeUntil)', {
     document: { querySelectorAll: () => [scope] }, location, window: target, setTimeout: () => {},
-    owner: expected, channel, net: position, symbol, CustomEvent,
+    owner: expected, channel, net: position, symbol, oppositeUntil, CustomEvent,
   });
   const types = [];
   target.addEventListener('perp-atlas-bulk-wallet-' + channel + '-type', event => types.push(event.detail));
@@ -95,4 +95,18 @@ test('BULK exclusion checks run synchronously against the current render', () =>
     change(s);
     assert.equal(s.ask(), false);
   }
+});
+
+test('opposite BULK actions require both an active market rule and exact native render', () => {
+  const live = fixture('2','SOL',Date.now()+5000);
+  live.order.size = '3';
+  assert.equal(live.ask('short','3'),true);
+  live.order.reduceOnly = true;
+  assert.equal(live.ask('short','3'),false);
+  const expired = fixture('2','SOL',Date.now()-1);
+  expired.order.size = '3';
+  assert.equal(expired.ask('short','3'),false);
+  const rounded = fixture('2.000000000000000001','SOL',Date.now()+5000);
+  rounded.order.size = '3';
+  assert.equal(rounded.ask('short','3'),false);
 });
