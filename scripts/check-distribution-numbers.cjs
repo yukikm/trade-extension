@@ -1,0 +1,233 @@
+// Run the dashboard from each packaged ZIP in isolated, offline Chromium profiles.
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
+const { once } = require('node:events');
+const { access, mkdtemp, readFile, rename, rm, writeFile } = require('node:fs/promises');
+const { createServer } = require('node:http');
+const path = require('node:path');
+const { chromium } = require('playwright');
+const { launchOptions } = require('./extension-browser.cjs');
+const fixture = require('./distribution-fixtures.cjs');
+
+const root = path.resolve(__dirname,'..'), dist = path.join(root,'dist');
+const cases = ['numbers','unfilled','erasure'];
+const requested = process.argv[2];
+if ((requested && !cases.includes(requested)) || process.argv.length > 3) throw Error('Expected numbers, unfilled or erasure.');
+const activeCases = requested ? [requested] : cases;
+const version = require('../package.json').version;
+const betaHost = 'https://perp-atlas-explanations.perp-atlas.workers.dev';
+const money = n => (n < 0 ? '-$' : '$') + Math.abs(n).toFixed(2);
+const label = (locale,ja,en) => locale === 'ja' ? ja : en;
+const select = (page,id,value) => page.locator('#'+id).selectOption(value);
+
+async function serve(folder) {
+  const server = createServer(async (req,res) => {
+    const name = new URL(req.url,'http://localhost').pathname.slice(1);
+    if (!/^[a-zA-Z0-9_-]+\.(html|js|css|png|svg)$/.test(name)) return res.writeHead(404).end();
+    try {
+      const content = await readFile(path.join(folder,name));
+      const type = {'.html':'text/html','.js':'text/javascript','.css':'text/css','.png':'image/png','.svg':'image/svg+xml'};
+      res.writeHead(200,{'Content-Type':type[path.extname(name)],'Cache-Control':'no-store'}).end(content);
+    } catch { res.writeHead(404).end(); }
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  return { origin:'http://127.0.0.1:'+server.address().port, close:()=>server.close() };
+}
+
+async function browserProfile(profile,origin,locale,scenario) {
+  const options = launchOptions(false,true,locale);
+  options.args.push('--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1');
+  const context = await chromium.launchPersistentContext(profile,{...options,locale,timezoneId:'UTC',serviceWorkers:'block'});
+  context.setDefaultTimeout(6000);
+  let data = fixture.quotes(scenario);
+  const unexpected = [];
+  await context.route('**/*',route=>{
+    const url = new URL(route.request().url());
+    if (url.origin === origin) return route.continue();
+    let body;
+    if (url.hostname === 'api.geckoterminal.com' && url.pathname === '/api/v2/networks/solana/pools/Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE/ohlcv/minute') body = data.spot;
+    else if (url.hostname === 'mainnet-api1.bulk.trade' && url.pathname === '/api/v1/klines' && url.searchParams.get('symbol') === 'SOL-USD') body = data.perp;
+    else { unexpected.push(url.origin+url.pathname); return route.abort(); }
+    return route.fulfill({json:body,headers:{'Access-Control-Allow-Origin':'*'}});
+  });
+  const page = await context.newPage();
+  await page.clock.setFixedTime(new Date(fixture.now));
+  return {context,page,unexpected,setScenario(name){data=fixture.quotes(name);}};
+}
+async function enter(page,origin,locale,changedFuture=false) {
+  await page.goto(origin+'/dashboard.html?venue=bulk&symbol=SOL');
+  await page.locator('html[lang='+locale+'] #chart [role=slider]').waitFor();
+  await select(page,'signalMode','similar');
+  await select(page,'holdMinutes','5');
+  for (const [id,v] of [['notional','100'],['compareNotional','200'],['feeBps','0'],['slippageBps','0'],['carryBpsPerHour','0']]) {
+    const field=page.locator('#'+id);
+    if (!(await field.isVisible())) await field.locator('xpath=ancestor::details[1]/summary').click();
+    await field.fill(v);
+  }
+  const chart = page.locator('#chart [role=slider]');
+  await chart.press('End');
+  // Confirm the replacement arrived at the far end of the chart before
+  // returning to the original candle. A cached or rejected reply must fail.
+  assert.equal(Number.parseFloat(await page.locator('#spot-change').textContent()),changedFuture ? 40 : -1);
+  for (let i=fixture.bars-1;i>fixture.selected;i--) await chart.press('ArrowLeft');
+}
+async function row(page,locale,ja,en) {
+  const label = locale === 'ja' ? ja : en;
+  return page.locator('#metrics tr').filter({has:page.getByText(label,{exact:true})}).locator('td:not(:first-child)').allTextContents();
+}
+async function numbers(page,locale) {
+  for (const [ja,en,small,large] of [
+    ['勝った局面の平均','Average win',18,36],['負けた局面の平均','Average loss',-17,-34],
+    ['全局面の平均','Average across all setups',4,8],['下位10%の平均','Worst 10% avg.',-30,-60],
+  ]) assert.deepEqual(await row(page,locale,ja,en),[money(small),money(large)],en);
+  const evidence = await page.locator('#evidence').textContent();
+  assert.match(evidence,locale==='ja' ? /該当 100件のうち評価 100件/ : /Matches 100 · Evaluated 100/);
+  assert.match(evidence,locale==='ja' ? /利益 60件 · 損失 40件/ : /Wins 60 · Losses 40/);
+  assert.match(await page.locator('#estimate').textContent(), locale==='ja' ? /推定保留/ : /Expected value unavailable/);
+  assert.notEqual(await page.locator('#top-profit').textContent(),'—');
+  const daily = page.locator('#dailyPnl');
+  if (!(await daily.isVisible())) await daily.locator('xpath=ancestor::details[1]/summary').click();
+  await select(page,'dailyZone','UTC');
+  await daily.fill('50');
+  assert.deepEqual(await page.locator('#metrics tr').filter({hasText:label(locale,'下振れ後の当日損益','Daily P&L after downside')})
+    .locator('td:not(:first-child)').allTextContents(),[money(20),money(-10)]);
+  return Promise.all(['selected','spot-change','volume','entry','evidence','metrics'].map(id=>page.locator('#'+id).textContent()));
+}
+async function hundred(origin,profile,locale) {
+  let session = await browserProfile(profile,origin,locale,'hundred');
+  try {
+    const {page} = session;
+    await enter(page,origin,locale);
+    const before = await numbers(page,locale);
+    await page.locator('#execution-model summary').first().click();
+    await page.locator('#execution-model input[type=file]').setInputFiles({
+      name:'hundred-synthetic-books.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(fixture.hundredBooks())),
+    });
+    await page.locator('#execution-maxGapBps').fill('10000');
+    const estimate = page.locator('#execution-result').getByText(/Conditional mean per trade|条件付き期待値/);
+    await estimate.waitFor();
+    for (const n of [3,6]) assert.ok((await estimate.textContent()).includes(money(n)),'Book-valued mean omitted '+n);
+    assert.deepEqual(await row(page,locale,'全局面の平均','Average across all setups'),[money(4),money(8)]);
+    await page.locator('#save').click();
+    await page.locator('#save-msg:not(:empty)').waitFor();
+    session.setScenario('future');
+    await enter(page,origin,locale,true);
+    assert.deepEqual(await numbers(page,locale),before,'Selected candle, matches and paired outcomes changed after future-only changes');
+    session.setScenario('missing');
+    await enter(page,origin,locale);
+    assert.match(await page.locator('#evidence').textContent(),locale==='ja' ? /該当 100件のうち評価 99件/ : /Matches 100 · Evaluated 99/);
+    session.setScenario('insufficient');
+    await enter(page,origin,locale);
+    assert.match(await page.locator('#evidence').textContent(),locale==='ja' ? /該当 100件のうち評価 0件/ : /Matches 100 · Evaluated 0/);
+    assert.deepEqual(await row(page,locale,'全局面の平均','Average across all setups'),['—','—']);
+    assert.notEqual(await page.locator('#top-profit').textContent(),'—');
+    assert.match(await page.locator('#estimate').textContent(),locale==='ja' ? /推定保留/ : /Expected value unavailable/);
+    assert.deepEqual(session.unexpected,[]);
+  } finally { await session.context.close(); }
+  session = await browserProfile(profile,origin,locale,'future');
+  try {
+    const {page} = session;
+    await page.goto(origin+'/dashboard.html?venue=bulk&symbol=SOL#plans');
+    const saved = page.locator('.plan-item').first();
+    await saved.waitFor();
+    const display = await saved.textContent();
+    assert.match(display,locale === 'ja' ? /保存時の参考試算 100件/ : /Estimate at save time · 100/);
+    for (const value of [money(4),money(8),money(20),money(-10)]) assert.ok(display.includes(value),'Saved plan omitted '+value);
+    assert.deepEqual(session.unexpected,[]);
+  } finally { await session.context.close(); }
+}
+
+async function unfilled(origin,profile,locale) {
+  const session = await browserProfile(profile,origin,locale,'three');
+  try {
+    const {page} = session;
+    await enter(page,origin,locale);
+    await page.locator('#execution-model summary').first().click();
+    await page.locator('#execution-model input[type=file]').setInputFiles({
+      name:'three-synthetic-books.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(fixture.threeBooks())),
+    });
+    const result = page.locator('#execution-result');
+    await result.getByText(/Matched \d+\/3|共通 \d+\/3/).waitFor();
+    const display = await result.innerText();
+    const matched = /(?:Matched|共通) (\d+)\/3/.exec(display)?.[1];
+    const expected = fixture.three.filter(row=>row.small.net != null && row.large.net != null);
+    const means = ['small','large'].map(side=>money(expected.reduce((sum,row)=>sum+row[side].net,0)/expected.length));
+    assert.deepEqual(session.unexpected,[]);
+    assert.ok(matched === '2' && means.every(v=>display.includes(v)) && /(?:Unfilled|未約定)\D*1/i.test(display) &&
+      /(?:unknown cost|cost unknown|費用不明)/i.test(display),
+      'Issue #11 receipt coverage: expected 2/3, $8 / $9, one confirmed unfilled and one unknown cost; packaged UI displayed '+display);
+  } finally { await session.context.close(); }
+}
+
+async function erasure(folder,locale) {
+  const script = path.join(__dirname,'check-account-erasure.cjs');
+  try { await access(script); }
+  catch (error) { if (error.code === 'ENOENT') throw Error('Issue #18 account erasure browser check is absent from this checkout.'); throw error; }
+  const output = execFileSync(process.execPath,[script],{cwd:root,encoding:'utf8',
+    env:{...process.env,PERP_ERASURE_EXTENSION:folder,PERP_ERASURE_LOCALE:locale}});
+  // Require the fixture to attest to the locale and extracted dashboard it
+  // actually served; an older English-only run against the checkout is distinct.
+  assert.ok(output.includes('PASS '+locale+' '+folder),'Deletion check did not verify this ZIP and locale: '+output);
+}
+async function run() {
+  const { betaManifestKey } = await import('./beta-identity.js');
+  const report = { version, results:[] };
+  const temp = await mkdtemp(path.join(dist,'.numbers-'));
+  try {
+    for (const kind of ['standard','beta']) {
+      const name = 'perp-atlas-'+version+(kind==='beta' ? '-beta' : '')+'.zip';
+      const zip = path.join(dist,name), folder = path.join(temp,kind);
+      let sha256;
+      try {
+        sha256 = createHash('sha256').update(await readFile(zip)).digest('hex');
+        // The script consumes the two releases built from this checkout. Refuse
+        // paths or special entries outside the product's known regular files.
+        execFileSync('python3',['-c',`
+import pathlib, stat, sys, zipfile
+archive, dest, source = map(pathlib.Path, sys.argv[1:])
+files = {p.relative_to(source).as_posix() for p in source.rglob('*') if p.is_file() and not p.is_symlink()}
+with zipfile.ZipFile(archive) as z:
+    if sorted(z.namelist()) != sorted(files) or any(not stat.S_ISREG(i.external_attr >> 16) for i in z.infolist()):
+          sys.exit('Unexpected ZIP paths or entry types')
+    z.extractall(dest)
+`,zip,folder,path.join(root,'extension')]);
+        const manifest = JSON.parse(await readFile(path.join(folder,'manifest.json'),'utf8'));
+        assert.equal(manifest.version,version);
+        assert.equal(manifest.key,kind==='beta' ? betaManifestKey : undefined);
+        assert.equal(manifest.optional_host_permissions.includes(betaHost+'/*'),kind==='beta');
+      } catch (error) {
+        report.results.push({archive:name,sha256,scenario:'archive',passed:false,error:error.message});
+        console.error('FAIL '+kind+' archive · '+error.message);
+        continue;
+      }
+      const server = await serve(folder);
+      try {
+        for (const locale of ['ja','en']) for (const scenario of activeCases) {
+          const result = {archive:name,sha256,locale,scenario};
+          try {
+            const profile = path.join(temp,kind+'-'+locale+'-'+scenario);
+            if (scenario === 'numbers') await hundred(server.origin,profile,locale);
+            else if (scenario === 'unfilled') await unfilled(server.origin,profile,locale);
+            else await erasure(folder,locale);
+            result.passed = true;
+          } catch (e) {
+            result.passed = false;
+            result.error = e.message;
+          }
+          report.results.push(result);
+          console.log((result.passed ? 'PASS' : 'FAIL')+' '+kind+' '+locale+' '+scenario+(result.error ? ' · '+result.error : ''));
+        }
+      } finally {server.close();}
+    }
+  } finally {
+    const reportName = 'distribution-numbers-' + (requested ? requested+'-' : '') + 'report.json';
+    const pending = path.join(temp,reportName);
+    await writeFile(pending,JSON.stringify(report,null,2)+'\n');
+    await rename(pending,path.join(dist,reportName));
+    await rm(temp,{recursive:true,force:true});
+  }
+  if (report.results.some(row=>!row.passed)) process.exitCode = 1;
+}
+run().catch(error=>{console.error(error);process.exitCode=1;});
