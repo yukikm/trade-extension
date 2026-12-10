@@ -3,6 +3,7 @@
 import {createHash} from 'node:crypto';
 import {readFile,writeFile} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
+import {reviewUsd} from '../extension/review-money.js';
 import {sizeExplanation} from '../extension/pretrade-explanations.js';
 import {planGap} from '../extension/review-explanations.js';
 import {validExplanation} from '../extension/explanation-contract.js';
@@ -11,6 +12,8 @@ const methods=['display','local','ai'], questions=['mean','gap','hold'];
 const orders=[[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]];
 const check=(ok,msg)=>{if(!ok) throw Error(msg);};
 const fields=(o,keys)=>check(o && typeof o==='object' && !Array.isArray(o) && Object.keys(o).every(k=>keys.includes(k)),'Unexpected field');
+const identifier=(value,pattern)=>typeof value==='string' && pattern.test(value);
+const personId=id=>identifier(id,/^P(?:0[1-9]|1[0-9]|20)$/);
 const finite=n=>Number.isFinite(n) && Math.abs(n)<=1e9;
 const median=values=>{
   if(!values.length) return null;
@@ -32,6 +35,15 @@ export const syntheticCases={
 const ms=120000;
 const policy={participants:20,minimumPairs:15,deadlineMs:ms,timeReduction:0.20,accuracyGain:0.10,
   maxCallUsd:0.02,baseline:'local',missingLatency:'censor at deadline',version:1};
+
+function holdCause(count,large,small,book) {
+  const causes=[];
+  if(book) causes.push('depth-missing');
+  if(!count) causes.push('no-common-sample');
+  if(reviewUsd(large,false)===reviewUsd(small,false)) causes.push('same-size');
+  check(causes.length===1,'Use one unambiguous displayed hold cause');
+  return causes[0];
+}
 
 function buildCase(q,values,synthetic,observed) {
   check(Array.isArray(values),'Invalid case');
@@ -65,7 +77,7 @@ function buildCase(q,values,synthetic,observed) {
       comparison:{count,notional:small,totalExact:String(count*smallMean)},training:{count:observed?.training??count},holdout:{count:observed?.holdout??count},cases};
     explanation=sizeExplanation({sim,replay:synthetic,book,execution:book?{status:'pending'}:null});
     if(held) {
-      const reason=book?'depth-missing':large===small?'same-size':!count?'no-common-sample':null;
+      const reason=holdCause(count,large,small,book);
       check(reason===values[0] && !explanation.input,'Hold cause must match displayed data');
       answer=reason;
       evidence={'depth-missing':'depth','no-common-sample':'sample','same-size':'size'}[reason];
@@ -87,9 +99,9 @@ function buildCase(q,values,synthetic,observed) {
 export function prepare(input,now=Date.now()) {
   fields(input,['participants','material','start','end','cases','responses','previous','build','caseReceipts']);
   check(['fixture','consented-beta'].includes(input.participants) && ['synthetic','deidentified-real'].includes(input.material) &&
-    /^[a-f0-9]{40}$/.test(input.build) && Number.isSafeInteger(input.start) && Number.isSafeInteger(input.end) &&
+    identifier(input.build,/^[a-f0-9]{40}$/) && Number.isSafeInteger(input.start) && Number.isSafeInteger(input.end) &&
     now<input.start && input.start<input.end,'Freeze identity, build and schedule before enrollment');
-  check(!input.previous || /^[a-f0-9]{64}$/.test(input.previous),'Invalid prior protocol');
+  check(input.previous==null || identifier(input.previous,/^[a-f0-9]{64}$/),'Invalid prior protocol');
   const bank=input.material==='synthetic'?syntheticCases:input.cases;
   check(input.material!=='synthetic' || input.cases==null,'Synthetic cases are built in');
   fields(bank,questions);
@@ -100,7 +112,7 @@ export function prepare(input,now=Date.now()) {
       const k=q+'-'+i, observed=input.caseReceipts?.[k];
       if(input.material==='deidentified-real') {
         fields(observed,['sourceHash','planned','scenario','commonCount','training','holdout','periods']);
-        check(/^[a-f0-9]{64}$/.test(observed.sourceHash),'Missing deidentified original card commitment');
+        check(identifier(observed.sourceHash,/^[a-f0-9]{64}$/),'Missing deidentified original card commitment');
       } else check(!observed,'Synthetic and observed materials cannot be combined');
       const c=buildCase(q,raw,input.material==='synthetic',observed), e=c.explanation;
       const supplied=input.responses?.[k];
@@ -108,7 +120,7 @@ export function prepare(input,now=Date.now()) {
         fields(supplied,['requestHash','result','source','responseMs','costUsd','callId','failed']);
         check(['synthetic-fixture','validated-provider'].includes(supplied.source) &&
           (input.participants==='fixture' || supplied.source==='validated-provider') &&
-          /^K\d{6}$/.test(supplied.callId) && e.input && supplied.requestHash===hash(e.input) &&
+          identifier(supplied.callId,/^K\d{6}$/) && (supplied.failed===undefined || typeof supplied.failed==='boolean') && e.input && supplied.requestHash===hash(e.input) &&
           (supplied.failed===true ? supplied.result==null : validExplanation(e.input,supplied.result)) && finite(supplied.responseMs) && supplied.responseMs>=0 &&
           (supplied.costUsd===null || (finite(supplied.costUsd) && supplied.costUsd>=0)),'Unverified or incompatible AI response');
       }
@@ -128,9 +140,26 @@ export function prepare(input,now=Date.now()) {
     }))};
   return {data,commitment:hash(data)};
 }
-const checked=f=>{check(f?.commitment===hash(f.data),'Changed study commitment');return f.data;};
+function checked(f) {
+  check(f && f.commitment===hash(f.data),'Changed study commitment');
+  const p=f.data;
+  check(identifier(p.build,/^[a-f0-9]{40}$/) && (p.previous==null || identifier(p.previous,/^[a-f0-9]{64}$/)),'Invalid frozen identity');
+  const ids=new Set();
+  for(const c of Object.values(p.cards)) {
+    check(c.sourceHash==null || identifier(c.sourceHash,/^[a-f0-9]{64}$/),'Invalid frozen source ID');
+    if (c.call) {
+      check(identifier(c.call.callId,/^K\d{6}$/) && !ids.has(c.call.callId),'Invalid frozen generation ID');
+      ids.add(c.call.callId);
+    }
+    if(c.q==='hold') {
+      const rows=Object.fromEntries(c.rows.map(r=>[r.id,r.value]));
+      check(c.answer===holdCause(rows.sample,...rows.size,rows.depth==='missing'),'Ambiguous frozen answer');
+    }
+  }
+  return p;
+}
 export function schedule(participant) {
-  check(/^P(?:0[1-9]|1[0-9]|20)$/.test(participant),'Use a study token P01–P20');
+  check(personId(participant),'Use a study token P01–P20');
   const n=Number(participant.slice(1))-1, order=orders[n%6], assignments=[];
   for(let round=0;round<3;round++) for(let offset=0;offset<3;offset++) {
     const q=(offset+round+n)%3;
@@ -139,6 +168,7 @@ export function schedule(participant) {
   return assignments;
 }
 export function card(frozen,participant,step) {
+  check(personId(participant) && Number.isSafeInteger(step),'Invalid participant or step');
   const p=checked(frozen), entry=p.assignments[participant]?.[step-1];
   check(entry && step===entry.step,'Invalid step');
   const c=p.cards[entry.case], extra=entry.method==='local'?c.local:entry.method==='ai'?c.ai?.text ?? c.local:null;
@@ -151,19 +181,20 @@ export function report(frozen,collection,now=Date.now()) {
   fields(collection,['commitment','roster','trials']);
   check(collection.commitment===frozen.commitment && now>=p.end && Array.isArray(collection.roster) && Array.isArray(collection.trials),'Await frozen end or check the commitment');
   const roster=new Map(), trials=new Map(), groups=[];
-    for(const person of collection.roster) {
+  for(const person of collection.roster) {
     fields(person,['id','consent','withdrawn']);
-    check(Object.hasOwn(p.assignments,person.id),'Unknown roster ID');
+    check(personId(person.id) && Object.hasOwn(p.assignments,person.id),'Unknown roster ID');
     check(!roster.has(person.id) && person.consent===(p.participants==='consented-beta') && typeof person.withdrawn==='boolean','Invalid roster');
     roster.set(person.id,person);
   }
   for(const row of collection.trials) {
     fields(row,['participant','step','startedAt','elapsedMs','answer','evidence','evidenceMs','displayMs']);
+    check(personId(row.participant) && Number.isSafeInteger(row.step),'Invalid trial participant or step');
     const key=row.participant+'/'+row.step, participant=roster.get(row.participant), entry=p.assignments[row.participant]?.[row.step-1], c=p.cards[entry?.case];
     check(participant && entry?.step===row.step && !trials.has(key) && Number.isSafeInteger(row.startedAt) &&
       row.startedAt>=p.start && row.startedAt+row.elapsedMs<=p.end && Number.isSafeInteger(row.elapsedMs) && row.elapsedMs>=0 && row.elapsedMs<=policy.deadlineMs &&
       (row.answer===null || p.options[entry.q].includes(row.answer)) && (row.evidence===null || c.rows.some(r=>r.id===row.evidence)) &&
-      (row.evidence===null ? row.evidenceMs===null : Number.isSafeInteger(row.evidenceMs) && row.evidenceMs>=0 && row.evidenceMs<=row.elapsedMs) &&
+      (row.evidence===null ? row.evidenceMs===null : Number.isSafeInteger(row.evidenceMs) && row.evidenceMs>=row.displayMs && row.evidenceMs<=row.elapsedMs) &&
       Number.isSafeInteger(row.displayMs) && row.displayMs>=0 && row.displayMs<=row.elapsedMs,'Invalid trial, timestamps or duplicate assignment');
     trials.set(key,row);
   }
@@ -183,26 +214,34 @@ export function report(frozen,collection,now=Date.now()) {
     for (const method of methods) {
       let correct=0, attempted=0, reached=0, unavailable=0, wrongEvidence=0;
       const misreads={},times=[],display=[];
-      const calls=new Map();
+      const prepared=method==='ai'?Object.values(p.cards).filter(c=>c.q===q && c.call).map(c=>c.call):[];
+      const presented=new Set();
+      let aiPresentations=0;
       for (const {id} of enrolled) {
         const a=p.assignments[id].find(s=>s.q===q && s.method===method), c=p.cards[a.case], r=trials.get(id+'/'+a.step);
         if(method==='ai' && !c.ai) unavailable++;
         if(!r) continue;
         attempted++;
         display.push(r.displayMs);
-        if(method==='ai' && c.call) calls.set(c.call.callId,c.call);
+        if(method==='ai' && c.ai && c.call) {
+          presented.add(c.call.callId);
+          aiPresentations++;
+        }
         const right=r.answer===c.answer, found=r.evidence===c.evidence;
         if(right) correct++; else {const key=r.answer??'no-answer';misreads[key]=(misreads[key]??0)+1;}
         if(found) {reached++;times.push(r.evidenceMs);} else if(r.evidence!==null) wrongEvidence++;
         if(!paired.has(id)) paired.set(id,{});
         paired.get(id)[method]={right,latency:found?r.evidenceMs:policy.deadlineMs,available:method!=='ai'||Boolean(c.ai)};
       }
-      const costs=[...calls.values()];
+      const paid=prepared.filter(c=>c.source==='validated-provider');
+      const known=items=>items.reduce((sum,c)=>sum+(c.costUsd??0),0);
       groups.push({q,method,assigned:enrolled.length,attempted,correct,correctRate:enrolled.length?correct/enrolled.length:null,reached,
         medianEvidenceMs:median(times),misreads,wrongEvidence,missing:enrolled.length-attempted,unavailable,
-        medianDisplayMs:median(display),distinctGenerationCalls:costs.length,medianGenerationMs:median(costs.map(c=>c.responseMs)),
-        failedGenerationCalls:costs.filter(c=>c.failed).length,missingCost:costs.filter(c=>c.costUsd==null).length,
-        totalGenerationUsd:costs.length && costs.every(c=>c.costUsd!=null)?costs.reduce((s,c)=>s+c.costUsd,0):null,newCallsDuringPresentation:0});
+        medianDisplayMs:median(display),distinctGenerationCalls:prepared.length,medianGenerationMs:median(prepared.map(c=>c.responseMs)),
+        presentedGenerationCalls:presented.size,aiPresentations,fallbackPresentations:method==='ai'?attempted-aiPresentations:0,
+        failedGenerationCalls:prepared.filter(c=>c.failed).length,missingCost:prepared.filter(c=>c.costUsd==null).length,
+        providerGenerationCalls:paid.length,knownProviderUsd:known(paid),unpricedProviderCalls:paid.filter(c=>c.costUsd==null).length,
+        totalGenerationUsd:prepared.every(c=>c.costUsd!=null)?known(prepared):null,newCallsDuringPresentation:0});
     }
     const pairs=[...paired.values()].filter(a=>a.local && a.ai && a.ai.available);
     const stats=key=>({accuracy:pairs.length?pairs.filter(r=>r[key].right).length/pairs.length:null,latency:median(pairs.map(r=>r[key].latency))});
