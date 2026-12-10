@@ -106,7 +106,7 @@ async function main() {
     await peer.goto(origin + '/fixture.html');
     const fill = (account, id) => ({ venue:'bulk', account, id, type:'fill', symbol:'SOL', time:1740000000000,
       side:'buy', quantity:'1', price:'100', fee:'0' });
-    const current = [{...fill(a, 'fill-A'),planId:'b'}, fill(b, 'fill-B')];
+    const current = [{...fill(a, 'fill-A'),planId:'b',fee:'3.25'}, {...fill(b, 'fill-B'),fee:'0.50'}];
     const withdrawn = { ...fill(a, 'cancelled-A'), symbol:'BTC-USD', time:1739900000000 };
     await replaceJournal(peer, { version:1, startsFlat:true, events:[withdrawn, ...current] });
     await replaceJournal(peer, { version:1, startsFlat:true, events:current });
@@ -202,6 +202,25 @@ async function main() {
     const ui = page.locator('#account-erasure');
     const markets = await page.evaluate(async scope=>(await (await import('./account-erasure.js')).previewErasure(scope)).markets,scope);
     assert.deepEqual(markets.sort(),['bulk/BTC','bulk/SOL'],'withdrawn BTC-only history must invalidate old trade insights');
+    async function ledgerSnapshot() {
+      return peer.evaluate(async ({a,b}) => {
+        const {readDerivedRows} = await import('./derived-history.js');
+        const {reviewHistory, reviewPositions} = await import('./review-history.js');
+        const {cashPostings, cashDays} = await import('./cash-postings.js');
+        const [walletA,walletB] = await Promise.all([a,b].map(async account => {
+          const index = await readDerivedRows({venue:'bulk',account});
+          return index.scopes.map(({postings,days}) => ({postings,days}));
+        }));
+        const demo = reviewHistory({demo:true,venue:'bulk',spot:[{time:1740000000000}],perp:[]});
+        const {open,closed} = reviewPositions(demo);
+        const demoReceipts = cashPostings([...closed,...open]);
+        return {walletA,walletB,demoDays:cashDays(demoReceipts)};
+      },{a,b});
+    }
+    const cashBefore = await ledgerSnapshot();
+    assert.ok(cashBefore.walletA.some(g => g.days.length && g.postings.some(r => r.kind==='tradeFee' && r.usdAmount==='-3.25')));
+    assert.ok(cashBefore.walletB.some(g => g.days.length && g.postings.some(r => r.kind==='tradeFee' && r.usdAmount==='-0.5')));
+    assert.ok(cashBefore.demoDays.length);
     const versionsBefore = await peer.evaluate(async ({a,b}) => {
       const {journalRevisions} = await import('./journal-versions.js');
       return Promise.all([a,b].map(async account => (await journalRevisions({venue:'bulk',account})).length));
@@ -265,9 +284,10 @@ async function main() {
     assert.deepEqual([survivors.oldStored,survivors.stalePlan,survivors.aSettings,survivors.bSettings],[false,false,0,2]);
     assert.deepEqual(survivors.tokens,['perp-atlas/interventions/bulk/' + b]);
     assert.deepEqual((await readJournal(peer)).events.map(e=>e.account),[b]);
+    assert.deepEqual(await ledgerSnapshot(),{...cashBefore,walletA:[]});
     await uploaderB.evaluate(()=>window.releaseFile());
     await uploaderB.getByText('Saved 1 event.',{exact:true}).waitFor();
-    assert.deepEqual((await readJournal(peer)).events.map(e=>e.id),['current-B']);
+    assert.deepEqual((await readJournal(peer)).events.map(e=>e.id).sort(),['current-B','fill-B']);
     await Promise.all([uploader.close(), uploaderB.close()]);
     const v = await pauseUntil(() => [...versions.values()].find(v => v.scriptURL.endsWith('/restart-worker.js') && v.runningStatus === 'running'));
     await devtools.send('ServiceWorker.stopWorker',{versionId:v.versionId});
