@@ -29,6 +29,7 @@ import { renderPresets, activePreset, matchesLiveConditions } from './presets.js
 import { showVenueMetrics } from './venue-metrics.js';
 import { renderControlLab } from './control-lab.js';
 import './position-change.js';
+import './position-estimate-ui.js';
 import { addPlan, allPlans, removePlan } from './storage.js';
 
 const $ = (id) => document.getElementById(id);
@@ -361,10 +362,15 @@ function renderPlans() {
   }
   for (const p of shown) {
     const box = el('article', undefined, 'plan-item');
+    if (p.positionComparison) {
+      const position = el('section');
+      globalThis.PerpAtlasPositionEstimateUI.render(position,p.positionComparison);
+      box.append(position);
+    }
     const scenarios = el('table');
     const amounts = el('div', undefined, 'amount-scroll');
     amounts.append(scenarios);
-    scenarios.createCaption().textContent = tr('保存時の条件付き損益（費用控除後）', 'Estimated net P&L at save time');
+    scenarios.createCaption().textContent = p.positionComparison ? tr('全量を新規と仮定した参考試算','Reference assuming the entire order opens new exposure') : tr('保存時の条件付き損益（費用控除後）', 'Estimated net P&L at save time');
     const head = scenarios.createTHead().insertRow();
     for (const label of [tr('出口', 'Exit'), tr('今回', 'Current'), tr('比較', 'Comparison')]) head.append(el('th', label));
     const body = scenarios.createTBody();
@@ -419,7 +425,7 @@ function renderPlans() {
           tr('　比較元本 ', ' · Comparison notional ') +
           number(p.compareNotional)
       ),
-      amounts,
+      ...(p.orderTicket?.operation === 'reduceOnly' ? [] : [amounts]),
       ...(daily ? [el('p', dailyContext(daily) + ' · ' + (daily.reason || tr('下位10%の平均を加算。他の建玉は固定。', 'Adds the average of the worst 10% of outcomes, holding other positions fixed.')))] : []),
       ...(p.venue === 'jupiter' && p.dataMode === 'live-order' ? [el('p',tr('取引所の注文ボタンに表示された丸め済みの' + p.symbol + '建玉数量を使用。', 'Uses the rounded ' + p.symbol + ' position size shown on the exchange order button.'))] : []),
       ...(p.usdAssumption ? [el('p', p.usdAssumption)] : []),

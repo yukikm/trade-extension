@@ -160,7 +160,24 @@ async function verifySnapshot(sender, url, context, account, channel, operation,
   return result?.documentId === sender.documentId && result.result === true;
 }
 
-async function handle(message, sender, snapshotRequest) {
+function orderScope(tabId, documentId, venue, pathname) {
+  return tabId + ':' + JSON.stringify([documentId ?? null, venue, pathname]);
+}
+
+// Keep the account supplying cost basis and the account supplying daily P&L
+// current through the eventual write. Acquire distinct wallet locks in order.
+function withOrderAccounts(venue, position, daily, action) {
+  const scopes = [position, daily].filter(scope => scope?.account)
+    .sort((a, b) => a.account < b.account ? -1 : a.account > b.account ? 1 : 0);
+  if (scopes.length === 2 && scopes[0].account === scopes[1].account) {
+    if ((scopes[0].generation ?? null) !== (scopes[1].generation ?? null))
+      throw Error(tr('口座の明細が変わりました。再試算してください。','The account observation changed. Refresh the estimate.'));
+    scopes.pop();
+  }
+  return scopes.reduceRight((next, {account, generation}) => () => accountWrite({venue, account}, generation, next), action)();
+}
+
+async function handle(message, sender, snapshotRequest, clickedDraft) {
   await ready;
   let url = contentUrl(message, sender);
   // Confirm live-data and persistence requests against the current tab when
@@ -229,8 +246,8 @@ async function handle(message, sender, snapshotRequest) {
     if (!bar) throw Error(result?.error || tr('選択した足の市場・時間足・四本値を特定できません。', 'Cannot identify the market, timeframe or OHLC prices of the selected candle.'));
     return { bar };
   }
-  const scope =
-    sender.tab.id + ':' + JSON.stringify([sender.documentId ?? null, context.venue, url.pathname]);
+  const scope = orderScope(sender.tab.id, sender.documentId, context.venue, url.pathname);
+  const observed = account => snapshots.current(sender.tab.id,sender.documentId,context.venue,context.symbol,account);
   if (message.type === 'live-account-snapshot') {
     if (snapshotRequests.get(sender.tab.id) !== snapshotRequest) return { ok: false, error: 'account_changed' };
     const owner = {venue:context.venue,account:message.account};
@@ -319,7 +336,7 @@ async function handle(message, sender, snapshotRequest) {
   }
   if (message.type === 'live-rules') return {ok:true, records:await listPresets(context.venue,'live')};
   if (message.type === 'live-rule-save' || message.type === 'live-analysis') {
-    const draft = await live.pendingDraft(scope, message.id);
+    const draft = await live.pendingDraft(scope, message.id, observed);
     if (message.type === 'live-rule-save') {
       if (typeof message.name !== 'string') throw Error(tr('ルール名を指定してください。', 'Enter a rule name.'));
       const record = await savePreset({venue:context.venue,mode:'live',name:message.name,draft});
@@ -353,12 +370,15 @@ async function handle(message, sender, snapshotRequest) {
   }
   if (message.type === 'live-market') return live.refresh(context.venue, scope, context.symbol);
   if (message.type === 'live-estimate') {
-    const estimate = () => live.estimate(context.venue, scope, message.draft, context.symbol);
-    return message.draft.dailyAccount ? accountWrite({ venue:context.venue, account:message.draft.dailyAccount }, message.draft.dailyGeneration, estimate) : estimate();
+    const draft = message.draft, observation = draft.orderDraft?.observation;
+    return withOrderAccounts(context.venue, observation, {account:draft.dailyAccount, generation:draft.dailyGeneration},
+      () => live.estimate(context.venue, scope, draft, context.symbol, observed));
   }
   if (message.type === 'live-entry-save') {
-    const result = await accountWrite({ venue:context.venue, account:message.action.account }, message.action.accountGeneration,
-      () => live.capture(context.venue, scope, {...message.action, symbol:context.symbol}));
+    const pending = await clickedDraft, action = message.action;
+    const result = await withOrderAccounts(context.venue, {account:action.account, generation:action.accountGeneration},
+      {account:pending?.dailyAccount, generation:pending?.dailyGeneration},
+      () => live.capture(context.venue, scope, {...action, symbol:context.symbol}, observed, pending));
     if (result.ok && context.venue === 'bulk' && sender.documentId) {
       const now = Date.now();
       for (const [id, item] of pendingBulk) if (item.until <= now) pendingBulk.delete(id);
@@ -378,9 +398,9 @@ async function handle(message, sender, snapshotRequest) {
     return { ok };
   }
   if (message.type === 'live-save') {
-    const record = await live.pendingDraft(scope, message.id);
-    const save = () => live.save(scope, message.id);
-    return record?.dailyAccount ? accountWrite({ venue:context.venue, account:record.dailyAccount }, record.dailyGeneration, save) : save();
+    const record = await live.pendingDraft(scope, message.id, observed);
+    return withOrderAccounts(context.venue, record.observation, {account:record.dailyAccount, generation:record.dailyGeneration},
+      () => live.save(scope, message.id, observed));
   }
 }
 
@@ -467,7 +487,13 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     snapshotRequests.set(tabId, snapshotRequest);
     snapshots.cancel(tabId, sender.documentId);
   }
-  const operation = () => handle(message, sender, snapshotRequest);
+  let clickedDraft;
+  if (message.type === 'live-entry-save') {
+    const { venue, symbol } = contextFromUrl(url);
+    clickedDraft = live.clickDraft(orderScope(tabId, sender.documentId, venue, url.pathname), message.action,
+      account => snapshots.current(tabId, sender.documentId, venue, symbol, account));
+  }
+  const operation = () => handle(message, sender, snapshotRequest, clickedDraft);
   const venue = contextFromUrl(url)?.venue;
   const result = message.type === 'live-guard' && isGuardScope({ venue, account: message.account })
     ? withGuardHistoryRead(venue, message.account, operation) : operation();

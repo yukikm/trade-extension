@@ -687,28 +687,29 @@
       const clickedAt = Date.now();
       const result = decision(venue, config, evidence, data, button, clickedAt);
       if (result?.decision !== 'pause') {
-        if (event.isTrusted && (result || mayChangeAccount(venue, config, data, button)))
-          invalidateAfterAction();
+        const changes = event.isTrusted && (result || mayChangeAccount(venue, config, data, button));
         // A native button activation can still be cancelled by the venue or
         // wallet. Preserve the action separately from its optional estimate.
         if (result && onEntry && event.type === 'click' && event.isTrusted &&
             ['open', 'increase', 'reverse', 'open-or-increase'].includes(result.purpose)) {
-          const seq = version;
           let pending;
           try {
             pending = onEntry({...config, symbol, eventId:crypto.randomUUID(), clickedAt, side:result.side, unit:data.unit,
               value:data.value, rawQuantity:data.rawValue, purpose:result.purpose, orderType:result.orderType}, result.receiptChannel);
           } catch {
+            invalidateAfterAction();
             planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.');
             return;
           }
+          invalidateAfterAction();
+          const seq = version;
           void Promise.resolve(pending).then((saved) => {
             if (seq === version) planStatus.textContent = saved
               ? (saved.estimated === false ? tr('注文ボタン操作を試算なしで保存しました。実約定は未照合です。', 'Saved the order click without an estimate. Fills have not been verified.')
                 : tr('注文ボタン操作時の試算を保存しました。実約定は未照合です。', 'Saved the estimate at the time of the order click. Fills have not been verified.'))
               : tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.');
           }).catch(() => { if (seq === version) planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.'); });
-        }
+        } else if (changes) invalidateAfterAction();
         return;
       }
       const recordPause = event.isTrusted && event.type === 'click' && !event.defaultPrevented;
