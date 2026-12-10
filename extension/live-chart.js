@@ -19,6 +19,7 @@ const prices = ['open', 'high', 'low', 'close'];
 // A minute can end between two five-minute closes. Sparse venue history can
 // also leave the last trade bar earlier than the end of a longer interval.
 export function simulationBar(selection, bars) {
+  if (selection.provisional) return null;
   const end = selection.start + selection.minutes * 60_000;
   return bars.reduce((last, bar) => {
     const closed = bar.time + step;
@@ -29,7 +30,7 @@ export function simulationBar(selection, bars) {
 }
 
 export function chartBar(venue, raw, now = Date.now(), asset = 'SOL') {
-  if (!isOrderAsset(asset) || !Object.hasOwn(series, venue) || !raw) return null;
+  if (raw?.provisional || !Number.isSafeInteger(now) || !isOrderAsset(asset) || !Object.hasOwn(series, venue) || !raw) return null;
   const [exchange, template] = series[venue];
   const symbol = template.replace('SOL', asset);
   if (raw.exchange !== exchange || raw.symbol !== symbol) return null;
@@ -43,15 +44,27 @@ export function chartBar(venue, raw, now = Date.now(), asset = 'SOL') {
   return { exchange, symbol, start, minutes, open, high, low, close };
 }
 
+// A snapshot acquired before the boundary stays provisional even if its
+// reply arrives after the boundary. Only a new closed export may replace it.
+export function observedChartBar(venue, raw, now, asset) {
+  if (!raw?.provisional) return chartBar(venue, raw, now, asset);
+  const { observedAt, start, minutes } = raw;
+  const end = start + minutes * 60_000;
+  if (raw.provisional !== true || !Number.isSafeInteger(observedAt) || !Number.isSafeInteger(now) ||
+      observedAt < start || observedAt >= end || observedAt > now) return null;
+  const bar = chartBar(venue, { ...raw, provisional: false }, end, asset);
+  return bar && { ...bar, provisional: true, observedAt };
+}
+
 // This function is serialized by chrome.scripting and runs in the venue's MAIN world.
 // It reads the existing chart on a user click and returns plain values to the worker.
-export async function pickChartBar(path, language = 'ja', token) {
+export async function pickChartBar(path, language = 'ja', token, expected = null) {
   // Chrome serializes this function without its module bindings.
   const tr = (ja, en) => language === 'en' ? en : ja;
   const fail = (error) => ({ error });
   // A cancel event sent before executeScript starts cannot reach this world.
   // Confirm the panel is still waiting before touching the chart.
-  if (token && document.dispatchEvent(new Event('perp-atlas:check-' + token, { cancelable: true })))
+  if (!expected && token && document.dispatchEvent(new Event('perp-atlas:check-' + token, { cancelable: true })))
     return fail('');
   const frames = [...document.querySelectorAll('iframe[id^="tradingview_"]')]
     .filter((frame) => frame.checkVisibility() && frame.getBoundingClientRect().width > 0);
@@ -68,56 +81,110 @@ export async function pickChartBar(path, language = 'ja', token) {
     return fail(tr('チャートの価格欄を読み取れません。読み込み後に選び直してください。', 'Cannot read chart prices. Wait for the chart to load and try again.'));
   }
   const route = location.href;
-  return new Promise((resolve) => {
+  const identity = () => frame.isConnected && doc === frame.contentDocument && pane.isConnected &&
+    route === location.href && frame.contentWindow.tradingViewApi.activeChart() === chart;
+  const changed = () => Error(tr('チャートが切り替わりました。選び直してください。', 'The chart changed. Select a candle again.'));
+  const eventName = 'perp-atlas:chart-' + token;
+  async function read(seconds, resolution, exchange, symbol, unchanged) {
+    const minutes = resolution === '1D' ? 1440 : Number(resolution);
+    if (!Number.isSafeInteger(minutes) || minutes <= 0 || minutes > 1440 || (minutes !== 1 && minutes % 5))
+      throw Error(tr('1分足、5分の倍数の分足、または日足で選んでください。', 'Select a 1-minute candle, a multiple of 5 minutes or a daily candle.'));
+    const start = seconds * 1000, end = start + minutes * 60_000;
+    const observedAt = Date.now();
+    if (!Number.isSafeInteger(seconds) || start > observedAt || seconds <= 0)
+      throw Error(tr('選択位置に足がありません。', 'No candle at this location.'));
+    if (expected && (start !== expected.start || minutes !== expected.minutes || symbol !== expected.symbol ||
+        exchange !== expected.exchange || observedAt < end)) throw changed();
+    const { schema, data } = await chart.exportData({
+      from: seconds, to: seconds, includeTime: true, includeSeries: true, includedStudies: [],
+    });
+    if (!identity() || chart.symbol() !== symbol || chart.symbolExt()?.exchange !== exchange ||
+        chart.resolution() !== resolution || chart.chartType() !== 1 || !unchanged()) throw changed();
+    const timeColumn = schema.findIndex(col => col.type === 'time');
+    if (data.length !== 1 || data[0][timeColumn] !== seconds)
+      throw Error(tr('その時刻の価格足を特定できません。', 'Cannot identify the candle for this time.'));
+    const bar = { exchange, symbol, start, minutes };
+    for (const key of ['open', 'high', 'low', 'close']) {
+      const ix = schema.findIndex(col => col.sourceType === 'series' && col.plotTitle === key);
+      if (ix < 0 || !Number.isFinite(data[0][ix]))
+        throw Error(tr('ローソク足の四本値を確認できません。', 'Cannot verify the candle’s OHLC prices.'));
+      bar[key] = data[0][ix];
+    }
+    return observedAt < end ? { ...bar, provisional: true, observedAt } : bar;
+  }
+
+  if (expected) {
+    // The original selection in this document must still own the chart.
+    const ownsChart = () => !document.dispatchEvent(new Event(eventName + '-check', { cancelable: true }));
+    try {
+      if (!ownsChart() || !identity() || chart.chartType() !== 1) throw changed();
+      return { bar: await read(expected.start / 1000, chart.resolution(), chart.symbolExt()?.exchange, chart.symbol(), ownsChart) };
+    } catch (err) { return fail(err.message); }
+  }
+  return new Promise(resolve => {
     const listeners = new AbortController();
-    const finish = (value) => {
-      clearTimeout(timer);
-      listeners.abort();
-      resolve(value);
-    };
+    const options = { capture: true, signal: listeners.signal };
+    const finish = value => { clearTimeout(timer); listeners.abort(); resolve(value); };
     const timer = setTimeout(() => finish(fail(tr('足の選択を終了しました。', 'Candle selection ended.'))), 30_000);
-    const cancel = (event) => { if (event.key === 'Escape') finish(fail(tr('足の選択を終了しました。', 'Candle selection ended.'))); };
-    for (const target of [document, doc]) target.addEventListener('keydown', cancel, { capture: true, signal: listeners.signal });
-    if (token) document.addEventListener('perp-atlas:cancel-' + token, () => finish(fail('')), { signal: listeners.signal });
-    const pick = async (event) => {
-      if (!event.isTrusted || event.button !== 0 || event.target.tagName !== 'CANVAS' || !pane.contains(event.target)) return;
-      // Keep Escape and panel cancellation active during the async export.
-      doc.removeEventListener('click', pick, true);
-      try {
-        if (!frame.isConnected || route !== location.href || doc !== frame.contentDocument || !pane.isConnected)
-          throw Error(tr('市場が切り替わりました。選び直してください。', 'The market changed. Select a candle again.'));
-        if (chart.chartType() !== 1) throw Error(tr('通常のローソク足に切り替えて選んでください。', 'Switch to standard candlesticks and try again.'));
-        const resolution = chart.resolution();
-        const minutes = resolution === '1D' ? 1440 : Number(resolution);
-        if (!Number.isSafeInteger(minutes) || minutes <= 0 || minutes > 1440 || (minutes !== 1 && minutes % 5))
-          throw Error(tr('1分足、5分の倍数の分足、または日足で選んでください。', 'Select a 1-minute candle, a multiple of 5 minutes or a daily candle.'));
-        const scale = chart.getTimeScale();
-        const rect = pane.getBoundingClientRect();
-        const seconds = scale.coordinateToTime((event.clientX - rect.left) * scale.width() / rect.width);
-        if (!Number.isSafeInteger(seconds) || seconds <= 0) throw Error(tr('選択位置に足がありません。', 'No candle at this location.'));
-        if ((seconds + minutes * 60) * 1000 > Date.now()) throw Error(tr('形成中の足です。確定した足を選んでください。', 'This candle is still forming. Select a closed candle.'));
-        const symbol = chart.symbol();
-        const exchange = chart.symbolExt()?.exchange;
-        const { schema, data } = await chart.exportData({
-          from: seconds, to: seconds, includeTime: true, includeSeries: true, includedStudies: [],
-        });
-        if (listeners.signal.aborted) return;
-        if (route !== location.href || !frame.isConnected || frame.contentDocument !== doc ||
-            frame.contentWindow.tradingViewApi.activeChart() !== chart || chart.symbol() !== symbol ||
-            chart.symbolExt()?.exchange !== exchange || chart.resolution() !== resolution || chart.chartType() !== 1)
-          throw Error(tr('チャートが切り替わりました。選び直してください。', 'The chart changed. Select a candle again.'));
-        const timeColumn = schema.findIndex((col) => col.type === 'time');
-        if (data.length !== 1 || data[0][timeColumn] !== seconds) throw Error(tr('その時刻の価格足を特定できません。', 'Cannot identify the candle for this time.'));
-        const bar = { exchange, symbol, start: seconds * 1000, minutes };
-        for (const key of ['open', 'high', 'low', 'close']) {
-          const ix = schema.findIndex((col) => col.sourceType === 'series' && col.plotTitle === key);
-          if (ix < 0 || !Number.isFinite(data[0][ix])) throw Error(tr('ローソク足の四本値を確認できません。', 'Cannot verify the candle’s OHLC prices.'));
-          bar[key] = data[0][ix];
-        }
-        finish({ bar });
-      } catch (err) { finish(fail(err.message || tr('チャートの読み取りに失敗しました。', 'Could not read the chart.'))); }
+    const cancel = event => {
+      if (event.key === 'Escape') finish(fail(tr('足の選択を終了しました。', 'Candle selection ended.')));
     };
-    doc.addEventListener('click', pick, { capture: true, signal: listeners.signal });
+    for (const target of [document, doc]) target.addEventListener('keydown', cancel, options);
+    if (token) document.addEventListener('perp-atlas:cancel-' + token, () => finish(fail('')), options);
+    const pick = async event => {
+      if (!event.isTrusted || event.button !== 0 || event.target.tagName !== 'CANVAS' || !pane.contains(event.target)) return;
+      doc.removeEventListener('click', pick, true);
+      let watch;
+      try {
+        if (!identity()) throw changed();
+        if (chart.chartType() !== 1)
+          throw Error(tr('通常のローソク足に切り替えて選んでください。', 'Switch to standard candlesticks and try again.'));
+        const resolution = chart.resolution(), symbol = chart.symbol(), exchange = chart.symbolExt()?.exchange;
+        const scale = chart.getTimeScale(), rect = pane.getBoundingClientRect();
+        const fraction = (event.clientX - rect.left) / rect.width;
+        const atPointer = () => scale.coordinateToTime(fraction * scale.width());
+        const seconds = atPointer();
+        watch = new AbortController();
+        const stopPending = () => watch.abort();
+        listeners.signal.addEventListener('abort', stopPending, { once:true });
+        const watchOptions = { capture: true, passive: true, signal: watch.signal };
+        const invalidate = () => {
+          watch.abort();
+          document.dispatchEvent(new Event(eventName + '-invalid'));
+        };
+        for (const type of ['scroll', 'wheel', 'pointerdown', 'touchstart', 'keydown']) doc.addEventListener(type, invalidate, watchOptions);
+        document.addEventListener('scroll', invalidate, watchOptions);
+        const bar = await read(seconds, resolution, exchange, symbol, () => !watch.signal.aborted && atPointer() === seconds);
+        if (listeners.signal.aborted) { watch.abort(); return; }
+        if (!bar.provisional) { watch.abort(); finish({ bar }); return; }
+        listeners.signal.removeEventListener('abort', stopPending);
+        const end = bar.start + bar.minutes * 60_000;
+        // Auto-follow can move the pointer onto the next candle at close. The
+        // selected time still has to be visible in the same chart and series.
+        const inView = () => {
+          if (Date.now() < end || !chart.getVisibleRange) return atPointer() === seconds;
+          const range = chart.getVisibleRange();
+          return Number.isFinite(range?.from) && Number.isFinite(range?.to) && range.from <= seconds && seconds <= range.to;
+        };
+        const stillSelected = () => {
+          try {
+            return identity() && chart.symbol() === symbol && chart.symbolExt()?.exchange === exchange &&
+              chart.resolution() === resolution && chart.chartType() === 1 && inView();
+          } catch { return false; }
+        };
+        document.addEventListener(eventName + '-stop', () => watch.abort(), watchOptions);
+        document.addEventListener(eventName + '-check', e => {
+          if (stillSelected()) e.preventDefault();
+          else invalidate();
+        }, { signal:watch.signal });
+        let verified = false;
+        document.addEventListener(eventName + '-verified', () => { verified = true; }, watchOptions);
+        const check = setInterval(() => { if (!stillSelected() || (!verified && Date.now() > end + 60_000)) invalidate(); }, 500);
+        watch.signal.addEventListener('abort', () => clearInterval(check), { once:true });
+        finish({ bar });
+      } catch (err) { watch?.abort(); finish(fail(err.message || tr('チャートの読み取りに失敗しました。', 'Could not read the chart.'))); }
+    };
+    doc.addEventListener('click', pick, options);
   });
 }
 
@@ -175,6 +242,7 @@ export async function pacificaIntervalBar(selection, fetcher = publicMarketFetch
 }
 
 export async function matchChartSelection(selection, data, fetcher = publicMarketFetch) {
+  if (selection.provisional) throw Error(tr('確定足を確認できません。', 'Cannot verify a closed candle.'));
   if (data.exchange !== 'pacifica' || selection.minutes <= 5) return matchChartBar(selection, data);
   const end = selection.start + selection.minutes * 60_000;
   const perp = aggregate(data.perp, selection.start, end) ?? await pacificaIntervalBar(selection, fetcher);
@@ -182,6 +250,7 @@ export async function matchChartSelection(selection, data, fetcher = publicMarke
 }
 
 export function matchChartBar(selection, data, venueInterval = null) {
+  if (selection.provisional) throw Error(tr('確定足を確認できません。', 'Cannot verify a closed candle.'));
   const width = selection.minutes * 60_000;
   const end = selection.start + width;
   const interval = selection.minutes === 1 ? 60000 : step;

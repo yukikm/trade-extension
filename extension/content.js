@@ -976,7 +976,7 @@
     // context releases it immediately, even if the MAIN-world script is still
     // starting or awaiting exportData. Ignore late replies from prior picks.
     let selection;
-    function cancelCandle(message = '') {
+    function cancelCandle(message = '', keepPreview = false) {
       if (!selection) return;
       const { token, feedback, controls, listeners, timer } = selection;
       selection = null;
@@ -985,6 +985,7 @@
       for (const control of controls) control.disabled = false;
       fixed(feedback, message);
       document.dispatchEvent(new Event('perp-atlas:cancel-' + token));
+      if (!keepPreview) document.dispatchEvent(new Event('perp-atlas:chart-' + token + '-stop'));
     }
     const pickingField = () => size.status === 'picking' || price.status === 'picking';
     async function selectCandle(feedback) {
@@ -1011,11 +1012,12 @@
       for (const frame of document.querySelectorAll('iframe[id^="tradingview_"]'))
         frame.contentDocument?.addEventListener('keydown', escape, options);
       for (const control of controls) control.disabled = true;
-      fixed(feedback, tr('30秒以内にチャートの確定足をクリックしてください。Escで終了します。',
-        'Click a closed candle on the chart within 30 seconds. Press Esc to cancel.'));
+      fixed(feedback, tr('30秒以内にチャートのローソク足をクリックしてください。Escで終了します。',
+        'Click a candle on the chart within 30 seconds. Press Esc to cancel.'));
       const result = await send('live-chart', { token }).catch(() => null);
       if (selection?.token !== token || !active()) return;
-      cancelCandle(result?.bar ? '' : result?.error || tr('足を特定できませんでした。', 'Could not identify the candle.'));
+      cancelCandle(result?.bar ? '' : result?.error || tr('足を特定できませんでした。', 'Could not identify the candle.'),
+        result?.bar?.provisional === true);
       return result?.bar;
     }
     async function openCandle(bar, estimateId) {
@@ -1035,6 +1037,10 @@
         const estimateId = estimate?.id;
         const bar = await selectCandle(feedback);
         if (!bar) return;
+        if (bar.provisional) {
+          insights.candle(bar);
+          return;
+        }
         await openCandle(bar, estimateId);
         if (active()) fixed(feedback, tr('選択した足の分析を開きました。', 'Opened analysis for the selected candle.'));
       } catch (err) { if (active()) fixed(feedback, err.message || tr('足を選び直してください。', 'Select the candle again.')); }
