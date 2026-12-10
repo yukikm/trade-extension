@@ -1,0 +1,248 @@
+// Feature permissions and each one-time confirmation are independent of the
+// existing comparison explanations. Values and journal identity remain local.
+import { currentLanguage, tr } from './i18n.js';
+import { assistanceFeatures, assistanceFieldScope, assistanceInput, assistancePermission, assistanceSpec, validAssistance } from './assistance-contract.js';
+import { explanationOrigin } from './explanation-endpoint.js';
+import { errorText } from './explanation-ui.js';
+import { localHistoryChanges } from './review-history.js';
+
+const names = {direction:['方向','Direction'],size:['サイズ','Size'],behavior:['行動','Behavior'],
+  news:['ニュース','News'],chat:['対話','Conversation'],pause:['休止','Pause']};
+const slots = {
+  long_net:['ロング純損益','Long net P&L'],short_net:['ショート純損益','Short net P&L'],holdout_count:['独立評価件数','Holdout count'],
+  budget_remaining:['予算残額','Budget remaining'],candidate_net:['候補の純損益','Candidate net P&L'],candidate_loss:['候補の損失','Candidate loss'],
+  waiting_delta:['待機時間差','Waiting time difference'],size_delta:['数量差','Size difference'],closed_count:['決済件数','Closed count'],
+  publication_lead:['発表時刻と対象時刻の差','Publication lead'],price_change:['価格変化','Price change'],counterexamples:['反例件数','Counterexamples'],
+  plan_delta:['計画との差','Plan difference'],history_net:['履歴の純損益','Historical net P&L'],sample_count:['対象件数','Sample count'],
+  daily_remaining:['当日残額','Daily balance remaining'],waiting_remaining:['残り待機時間','Remaining wait'],eligible_count:['対象件数','Eligible count'],
+};
+const scopes = {public:['公開指標','Public indicators'],personal:['個人履歴','Personal history'],mixed:['公開指標と個人履歴','Public indicators and personal history']};
+const wording = {
+  compare_sides:['両方向の結果を比較','Compare both directions'],consider_waiting:['見送り条件を確認','Review conditions for waiting'],
+  compare_candidate:['候補サイズを比較','Compare candidate size'],compare_behavior:['行動の違いを比較','Compare behavior'],
+  ask_user:['自分の判断を振り返る','Review your own decision'],compare_timing:['時点を比較','Compare timing'],
+  consider_counterexamples:['反例を確認','Review counterexamples'],compare_plan:['計画と比較','Compare the plan'],
+  compare_history:['履歴と比較','Compare history'],review_rule:['設定した休止条件を確認','Review your pause rule'],
+  conditional_sample:['対象局面に限った比較です。','Comparison covers the selected cases.'],
+  user_budget:['利用者が設定した予算が基準です。','Uses the budget you set.'],
+  motivation_unknown:['行動の理由は利用者にのみ確認できます。','Only you can confirm the reason for an action.'],
+  association_only:['時間的な関係を示します。原因は確定できません。','Timing alone cannot establish causation.'],
+  selected_evidence_only:['選択した根拠が対象です。','Covers the selected evidence.'],
+  user_rule_only:['利用者の休止ルールが基準です。','Uses your own pause rule.'],
+};
+const sessionKey = 'perp-atlas/explanation-session';
+const sampleNumbers = {direction:[12,-8,100],size:[100,8,-4],behavior:[5,-2,12],news:[5,-2,3],chat:[-2,8,12],pause:[20,0,4]};
+function el(tag,text) {
+  const node=document.createElement(tag);
+  if (text != null) node.textContent=text;
+  return node;
+}
+function button(text,click) {
+  const node=el('button',text);
+  node.type='button'; node.addEventListener('click',click);
+  return node;
+}
+const wrap = (label,control) => { const node=el('label',label); node.append(control); return node; };
+function sample(feature) {
+  return {values:Object.fromEntries(assistanceFeatures[feature].slots.map((key,i)=>[key,String(sampleNumbers[feature][i])]))};
+}
+
+// The consumer reads a fresh snapshot at every authorization boundary.
+// Local values, source revisions and owner identity never enter the model payload.
+export function initAssistanceSettings({readEvidence = () => null,
+  api = location.protocol === 'chrome-extension:' ? globalThis.chrome : null} = {}) {
+  const live = () => !!api?.runtime?.id && mode.value === 'live' && !document.documentElement.hasAttribute('data-replay-only');
+  const panel=document.getElementById('assistance-settings'), mode=document.getElementById('mode');
+  const select=el('select'), enabled=el('input'), status=el('p'), state=el('div'), details=el('div');
+  enabled.type='checkbox'; enabled.autocomplete='off';
+  for (const [feature,label] of Object.entries(names)) select.add(new Option(tr(...label),feature));
+  const cancel=button(tr('閉じる・同意を撤回','Close and withdraw consent'),()=>stop());
+  const review=button(tr('送信内容を確認','Review request'),event=>{if(event.isTrusted) preview(false);});
+  const example=button(tr('送信せずに例を見る','Preview an offline example'),()=>preview(true));
+  const connectionTest=button(tr('公開の合成例で接続を試す','Test connection with a public example'),event=>{
+    if (event.isTrusted && live() && assistanceFeatures[select.value].scope==='public') preview(false,true);
+  });
+  const pairing=button(tr('接続設定を開く','Open connection settings'),()=>{
+    const settings=document.getElementById('ai-settings'); settings.open=true; settings.querySelector('summary')?.focus();
+  });
+  const enableLabel=wrap('',enabled), enableText=el('span');
+  enableLabel.append(enableText); enableLabel.className='ai-consent';
+  const actions=el('div'); actions.className='ai-actions'; actions.append(example,review,connectionTest,pairing);
+  state.className='ai-body'; state.setAttribute('aria-live','polite'); status.setAttribute('role','status');
+  panel.append(el('summary',tr('追加AI機能の設定','Additional AI feature settings')),
+    wrap(tr('機能','Feature'),select),enableLabel,details,actions,status,state,cancel);
+  let request=null, channel=null, timer, watch, expiresAt=0, generation=0, enabledHere=false;
+  function stop(message='') {
+    generation++;
+    const old=channel; channel=null; old?.disconnect();
+    clearTimeout(timer); clearInterval(watch); request=null; state.replaceChildren(); state.hidden=cancel.hidden=true;
+    status.textContent=message;
+  }
+  function invalidate() {
+    if (request) stop(tr('条件が変わりました。内容を確認し直してください。','Conditions changed. Review the request again.'));
+  }
+  function read(feature,offline) {
+    try {
+      const source=offline ? sample(feature) : readEvidence(feature);
+      if (!source) return null;
+      const {slots,scope}=assistanceFeatures[feature];
+      const input=assistanceInput(feature,source.values,currentLanguage());
+      if (!input) return null;
+      const values=slots.map(k=>String(source.values[k]));
+      let owner;
+      if (!offline && scope!=='public') {
+        const o=source.owner;
+        if (!o?.account || !o.venue || !o.revision) return null;
+        owner={venue:o.venue,account:o.account,revision:o.revision};
+      }
+      const fingerprint=JSON.stringify([feature,input.locale,values,source.revision ?? null,owner]);
+      return {input,values,owner,fingerprint};
+    } catch { return null; }
+  }
+  function valid(r) {
+    return request===r && panel.isConnected && panel.open && !panel.hidden &&
+      select.value===r.feature && (r.offline || live() && enabledHere && Date.now()<Math.min(r.dayEnd,expiresAt)) &&
+      read(r.feature,r.offline || r.connectionTest)?.fingerprint===r.fingerprint;
+  }
+  function showResult(r,data,offline) {
+    if (!valid(r) || !validAssistance(r.input,data)) return stop(errorText('invalid_explanation'));
+    const closed=channel; channel=null; closed?.disconnect();
+    const list=el('ul');
+    for (const id of data.evidence) {
+      const i=r.input.facts.indexOf(id), key=assistanceFeatures[r.feature].slots[i];
+      list.append(el('li',tr(...slots[key])+' · '+r.values[i]));
+    }
+    state.replaceChildren(el('strong',tr(...wording[data.focus])),list,el('p',tr(...wording[data.caveat])));
+    status.textContent=offline ? tr('合成例 · 端末内で表示','Synthetic example · shown on device') : r.connectionTest ?
+      tr('接続確認済み · 公開の合成例','Connection verified · synthetic public example') : tr('照合済みの端末集計','Verified local comparison');
+  }
+  function outgoing(r) {
+    const box=el('details'); box.open=true;
+    const fields=el('ul');
+    for (const [i,key] of assistanceFeatures[r.feature].slots.entries()) {
+      const scope=assistanceFieldScope(r.feature,key);
+      fields.append(el('li',tr(...scopes[scope])+' · '+tr(...slots[key])+' · '+r.input.facts[i]));
+    }
+    box.append(el('summary',tr('モデルへ送信する全項目','All fields sent to the model')),fields,el('pre',JSON.stringify(r.input,null,2)));
+    return box;
+  }
+  function preview(offline,connectionTest=false) {
+    stop();
+    const feature=select.value, snapshot=read(feature,offline || connectionTest);
+    if (!snapshot) { status.textContent=tr('照合できる端末内の集計がありません。','Verified local evidence is unavailable.'); return; }
+    if (!offline && (!live() || !enabledHere)) return;
+    const dayEnd=(Math.floor(Date.now()/86400000)+1)*86400000;
+    const r=request={...snapshot,feature,offline,connectionTest,dayEnd};
+    cancel.hidden=state.hidden=false;
+    if (offline) {
+      const spec=assistanceSpec(r.input);
+      showResult(r,{focus:spec.focus[0],evidence:spec.required,caveat:spec.caveat[0],next:spec.next[0]},true);
+      state.append(outgoing(r));
+      return;
+    }
+    timer=setTimeout(invalidate,Math.max(0,Math.min(dayEnd,expiresAt)-Date.now()));
+    watch=setInterval(()=>{if (!valid(r)) invalidate();},500);
+    const id=crypto.randomUUID();
+    const port=channel=api.runtime.connect({name:'perp-assistance-v1'});
+    const local=el('details');
+    local.append(el('summary',tr('比較に使う端末内の数値','Local values used in this comparison')));
+    const values=el('ul');
+    assistanceFeatures[feature].slots.forEach((key,i)=>values.append(el('li',tr(...slots[key])+' · '+r.values[i])));
+    local.append(values);
+    state.replaceChildren(outgoing(r),local);
+    if (connectionTest) state.prepend(el('strong',tr('公開の合成例 · 接続テスト（通常枠を1回使用）','Synthetic public example · connection test (one standard request)')));
+    status.textContent=tr('利用枠を照会中…','Checking allowance…');
+    let consented, challenge, stage='preview';
+    port.onDisconnect.addListener(()=>{if(channel===port)stop(errorText('offline'));});
+    port.onMessage.addListener(reply=>{
+      if (channel!==port) return;
+      if (!valid(r)) return invalidate();
+      if (reply.op==='error') return stop(errorText(reply.code));
+      if (reply.generation!==id) return stop(errorText('invalid_explanation'));
+      if (stage==='preview' && reply.op==='preview') {
+        const remaining=reply.remaining?.standard;
+        if (!Number.isSafeInteger(remaining) || remaining<=0) return stop(errorText('quota_exceeded'));
+        challenge=reply.challenge; stage='consent';
+        const title=tr(...names[feature]);
+        status.textContent=tr('本日の通常枠の残り '+remaining+'回（UTC）','Standard requests left today (UTC) · '+remaining);
+        const controls=el('div'); controls.className='ai-consent';
+        const checks={};
+        for (const scope of ['public','personal']) {
+          if (r.input.scope!==scope && r.input.scope!=='mixed') continue;
+          const check=el('input'); check.type='checkbox'; check.autocomplete='off';
+          const label=wrap('',check);
+          label.append(tr('今回「'+title+'」に'+tr(...scopes[scope])+'の分類を送る',
+            'Share '+tr(...scopes[scope])+' classifications once for '+title));
+          controls.append(label);
+          checks[scope]=check;
+        }
+        consented=()=>Object.values(checks).every(check=>check.checked);
+        const submit=button(tr('同意して送信','Confirm and send'),event=>{
+          if (!event.isTrusted || stage!=='consent' || !consented()) return;
+          if (!valid(r)) return invalidate();
+          stage='confirm'; submit.disabled=true;
+          port.postMessage({op:'confirm',challenge,generation:id,feature,
+            public:checks.public?.checked===true,personal:checks.personal?.checked===true});
+        });
+        submit.disabled=true;
+        for (const check of Object.values(checks)) check.onchange=()=>{
+          if (stage!=='consent') return invalidate();
+          submit.disabled=!consented();
+        };
+        controls.append(submit); state.append(controls);
+      } else if (stage==='confirm' && reply.op==='verify' && reply.challenge===challenge && consented()) {
+        stage='result'; port.postMessage({op:'verified',challenge,generation:id});
+      } else if (stage==='result' && reply.op==='result' && consented()) showResult(r,reply.explanation,false);
+      else stop(errorText('invalid_explanation'));
+    });
+    port.postMessage({op:'preview',generation:id,mode:'live',input:r.input,...(r.owner && {owner:r.owner})});
+  }
+  async function refresh() {
+    stop(); enabledHere=false;
+    const version=generation, feature=select.value, key=assistancePermission(feature), f=assistanceFeatures[feature];
+    enableText.textContent=tr('この端末で「'+tr(...names[feature])+'」を有効にする','Enable '+tr(...names[feature])+' on this device');
+    enabled.disabled=true; enabled.checked=false; review.hidden=connectionTest.hidden=pairing.hidden=true;
+    details.replaceChildren(el('p',tr(...scopes[f.scope])+' · '+f.slots.map(k=>tr(...slots[k])).join(' / ')),
+      el('p',tr('元の数値は端末に残り、選択した項目の正・負・ゼロを送ります。','The original values stay on this device. Each selected field is sent as positive, negative or zero.')),
+      el('p',tr(explanationOrigin+' → OpenAI · 通常枠は1人1日10回まで。同時1件。サーバー予算に達すると受付を終了します。',
+        explanationOrigin+' → OpenAI · Up to 10 standard requests per person per UTC day, one at a time. The server budget also applies.')),
+      el('p',tr('アプリは要求本文と応答を保存しません。OpenAIの不正利用監視で通常最長30日間保持される場合があります。無効化するとこの端末の許可を消去し、進行中の要求と表示を終了します。',
+        'The app does not store request or response bodies. OpenAI may retain them for abuse monitoring for up to 30 days. Disabling a feature removes its local permission, cancels a pending request and clears the result.')));
+    if (!live()) {status.textContent=tr('端末内の合成例を確認できます。','Explore the synthetic example on this device.');return;}
+    try {
+      const [stored,sessions]=await Promise.all([api.storage.local.get(key),api.storage.session.get(sessionKey)]);
+      if (generation!==version || !live()) return;
+      const session=sessions[sessionKey], paired=session?.origin===explanationOrigin && session.expiresAt>Date.now();
+      enabled.checked=enabledHere=stored[key]===true; enabled.disabled=false;
+      expiresAt=paired ? session.expiresAt : 0;
+      pairing.hidden=!!paired;
+      const available=!!read(feature,false);
+      review.hidden=!available; review.disabled=!paired || !enabledHere || !available;
+      connectionTest.hidden=f.scope!=='public'; connectionTest.disabled=!paired || !enabledHere;
+      status.textContent=available?'':tr('この機能の照合済み集計はまだありません。端末内の例を確認できます。','No verified evidence is available for this feature. You can preview the on-device example.');
+    } catch { if (version===generation) status.textContent=errorText('offline'); }
+  }
+  localHistoryChanges.addEventListener('change',invalidate);
+  enabled.onchange=async event=>{
+    if (!event.isTrusted || !live()) return;
+    const key=assistancePermission(select.value), on=enabled.checked;
+    stop(); enabledHere=false; enabled.disabled=true;
+    try {
+      if (on) await api.storage.local.set({[key]:true}); else await api.storage.local.remove(key);
+      await refresh();
+    } catch {
+      await refresh();
+      status.textContent=tr('この端末に許可の変更を保存できませんでした。','Could not save the permission change on this device.');
+    }
+  };
+  select.onchange=refresh; mode.addEventListener('change',refresh);
+  panel.addEventListener('toggle',()=>{if(panel.open)void refresh();else stop();});
+  for (const name of ['pagehide','hashchange','storage','perp-account-erasing','perp-plans-changed']) window.addEventListener(name,invalidate);
+  for (const name of ['input','change']) document.addEventListener(name,event=>{if(!panel.contains(event.target))invalidate();},true);
+  api?.storage?.onChanged?.addListener((changes,area)=>{
+    if (area==='local' && (changes[assistancePermission(select.value)] || changes['perp-atlas/language']) ||
+        area==='session' && changes[sessionKey]) void refresh();
+  });
+  void refresh();
+  return {refresh,invalidate};
+}

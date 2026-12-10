@@ -120,11 +120,21 @@ test('GMTrade books a partial exit and holds its nominal funding payment until f
   const result = await check('gmtrade',gmtrade([partial,entry]));
   assert.equal(result.dailyComplete,true,result.dailyReason);
   assert.deepEqual(result.cashflows.map(r => [r.time,r.amount]),[[start+1000,null]]);
-  const zero = await check('gmtrade',gmtrade([{...partial,feesFundingFeeAmount:'0'},entry]));
+  const zeroPaid = [{...partial,feesFundingFeeAmount:'0'},entry];
+  const zero = await check('gmtrade',gmtrade(zeroPaid));
   assert.deepEqual(zero.cashflows.map(r => [r.time,r.amount]),[[start+1000,'10']]);
+  const {createGuardService} = await import('../extension/guard-evidence.js');
+  const trackedReady = await createGuardService({clock:()=>now,fetcher:gmtrade(zeroPaid)})('gmtrade',{account,timeZone:'UTC',dailyOnly:true});
+  assert.deepEqual([trackedReady.daily.net,trackedReady.rules],['10',[]]);
+  const held = await createGuardService({clock:()=>now,fetcher:gmtrade([partial,entry])})('gmtrade',{account,timeZone:'UTC',dailyOnly:true});
+  assert.deepEqual([held.daily.net,held.rules],[null,[]]);
   partial.feesClaimableFundingFeeShortTokenAmount = '1000000';
   const claim = await check('gmtrade',gmtrade([partial,entry]));
   assert.ok(claim.cashflows.some(r => r.amount == null));
+  const lookup = createGuardService({clock:()=>now,fetcher:gmtrade([partial,entry])});
+  const tracked = await lookup('gmtrade',{account,timeZone:'UTC',dailyOnly:true});
+  assert.deepEqual([tracked.daily.net,tracked.rules],[null,[]]);
+
 });
 
 test('Phoenix reconciles each side of a same-key reversal and sums only their allocated fees', async () => {
@@ -262,6 +272,8 @@ for (const endpoint of ['events','trades']) test('Phoenix preserves a proved pos
   const recovered = await lookup('phoenix',args);
   assert.deepEqual([recovered.rules[0].status,recovered.rules[0].time,recovered.daily.net],['active',start+2000,'2.6']);
   assert.equal((await lookup('phoenix',raised)).rules[0].status,'inactive');
+  const tracked = await lookup('phoenix',{account,timeZone:'UTC',dailyOnly:true});
+  assert.deepEqual([tracked.daily.net,tracked.rules],['2.6',[]]);
   f.unavailable = 'p0';
   at += 31_000;
   assert.equal((await lookup('phoenix',args)).rules[0].status,'unknown');

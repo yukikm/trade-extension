@@ -500,7 +500,7 @@ test('a suspended MV3 worker can save its exact pending plan and reuse only its 
   await assert.rejects(resumed.save(scope, changed.id));
   await assert.rejects(resumed.estimate('bulk', scope, draft));
   await resumed.closeTab(71);
-  assert.deepEqual([...memory.keys()], ['perp-atlas/public-history/bulk']);
+  assert.deepEqual([...memory.keys()], []);
 });
 
 test('a delayed read of an expired draft cannot erase the next estimate for the tab', async () => {
@@ -608,7 +608,7 @@ test('live replay separates entry modes in the cache and freezes the reference a
   await assert.rejects(service.save(scope, latest.id), /更新/);
 });
 
-test('half-cent replay means agree across the order panel, daily projection and saved periods', async () => {
+test('half-cent replay means agree across the order panel and saved periods; daily downside needs matched settlements', async () => {
   const until = Math.floor(start / barMs) * barMs;
   const data = replayWindow(until);
   // Identical $100 fills. A 41 bp fee on each side costs $0.205 per $25 order.
@@ -627,7 +627,8 @@ test('half-cent replay means agree across the order panel, daily projection and 
     assert.equal(estimate.comparison[key], -0.41);
   }
   assert.equal(estimate.current.winMean, null);
-  assert.equal(estimate.dailyProjection.current, -0.205);
+  assert.equal(estimate.dailyProjection.current, null);
+  assert.match(estimate.dailyProjection.reason,/独立評価/);
   for (const part of Object.values(plan.results.split)) {
     assert.equal(part.mean, plan.mean);
     assert.equal(part.comparisonMean, plan.comparisonMean);

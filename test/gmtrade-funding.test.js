@@ -139,3 +139,28 @@ test('bare finalized coordinates from an older import cannot confirm a debit or 
     }
   }
 });
+
+test('upgrading an existing v6 journal invalidates its pre-reconciliation derived amounts', async () => {
+  const previous = globalThis.indexedDB;
+  const markers = new Map([['revision','stored-source'],['derivedRevision','stored-source']]);
+  globalThis.indexedDB = {open(name,version) {
+    assert.equal(name,'perp-atlas');
+    const request = {result:{},transaction:{objectStore(name) {
+      assert.equal(name,'journalMeta');
+      return markers;
+    }}};
+    queueMicrotask(() => {
+      if (version > 6) request.onupgradeneeded({oldVersion:6});
+      request.onsuccess();
+    });
+    return request;
+  }};
+  try {
+    const {database} = await import('../extension/storage.js?gmtrade-funding-upgrade');
+    await database();
+    assert.deepEqual([...markers],[['revision','stored-source']]);
+  } finally {
+    if (previous === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = previous;
+  }
+});

@@ -124,8 +124,8 @@ export function createGuardReplay({ onInspect, demo }) {
     el('p', tr('初期値は試算例です。使わない損失額は空欄にします。注文や保存した休止条件は変わりません。',
       'The starting values are examples. Clear either loss amount to disable that rule. Orders and saved settings stay unchanged.')),
     controls, note, basisNote, coverage, output, breakdown,
-    el('small', tr('同一口座・サブ口座の全銘柄で、BULKの注文IDと照合済みなら注文ボタンの操作直前、それ以外は初回約定直前を判定します。取込外の明細がなく、各明細は発生時に判明したと仮定します。訂正前の履歴は再現できません。',
-      'Uses all markets on this account and subaccount just before the verified BULK order click or, otherwise, the first fill. Assumes no missing trades and immediate reporting. Earlier revisions are unavailable.')),
+    el('small', tr('現在の取込版による試算です。同一口座・サブ口座の全銘柄で、BULKの注文IDと照合済みなら注文ボタンの操作直前、それ以外は初回約定直前を判定します。取込外の明細がなく、各明細は発生時に判明したと仮定します。確定時に保存した台帳は「注文確定時の台帳で休止ルールを再検証」で確認できます。',
+      'Estimates from the current import. Uses all markets on this account and subaccount just before the verified BULK order click or, otherwise, the first fill. Assumes no missing trades and immediate reporting. Recorded decisions are available under “Replay safeguards on the confirmation-time ledger”.')),
     el('p', tr('日次上限に達すると翌日まで継続します。待機は該当する決済のたびに延長します。見送る建玉の純損益だけを除き、後続の判定と実績は固定します。',
       'The daily pause stays active until the next day. Each qualifying close restarts the cooldown. Only skipped positions’ net P&L is removed. Later classifications and outcomes stay fixed.'))
   );
