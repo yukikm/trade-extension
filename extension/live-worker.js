@@ -108,7 +108,7 @@ async function fetchTicker(venue, symbol, fetcher, clock) {
     cache: 'no-store',
     signal: AbortSignal.timeout(6000),
   });
-  if (!response.ok) throw new Error(tr('取引所の価格照会に失敗しました。', 'The exchange price request failed.'));
+  if (!response.ok) throw Object.assign(new Error(tr('取引所の価格照会に失敗しました。', 'The exchange price request failed.')), { status: response.status });
   const data = await response.json();
   const trade = provider.read(data, symbol);
   const { observedAt } = trade;
@@ -359,22 +359,19 @@ export function createLiveService({
     );
   }
 
+  function marketTicker(venue, symbol) {
+    if (!Object.hasOwn(TICKER, venue) || (venue === 'gmtrade' && symbol !== 'SOL')) return Promise.resolve(null);
+    return cachedRead(requests, marketKey(venue, symbol) + '-ticker', clock,
+      (quote, at) => Math.min(at + 15_000, quote.validUntil), () => fetchTicker(venue, symbol, fetcher, clock));
+  }
+
   async function refresh(venue, scope, symbol = 'SOL') {
     const key = marketKey(venue, symbol);
     const language = currentLanguage();
     const tabId = tabOf(scope);
     const view = views.get(tabId)?.scope === scope ? views.get(tabId) : { scope };
     views.set(tabId, view);
-    const ticker =
-      Object.hasOwn(TICKER, venue) && (venue !== 'gmtrade' || symbol === 'SOL')
-        ? cachedRead(
-            requests,
-            key + '-ticker',
-            clock,
-            (quote, at) => Math.min(at + 15_000, quote.validUntil),
-            () => fetchTicker(venue, symbol, fetcher, clock)
-          )
-        : Promise.resolve(null);
+    const ticker = marketTicker(venue, symbol);
     let requestedAt = clock();
     let [tick, bars] = await Promise.allSettled([ticker, readBars(venue, requestedAt, symbol)]);
     // A ticker can still be fresh after the bar window rolls over. Renew the
@@ -722,5 +719,5 @@ export function createLiveService({
     const history = await getHistory(marketKey(venue, symbol));
     return !history?.historyError && currentCandleWindow(history?.data, venue, clock(), symbol) ? history.data : null;
   }
-  return { refresh, estimate, save, capture, clickDraft, closeTab, pendingDraft, marketBars, cachedBars };
+  return { refresh, estimate, save, capture, clickDraft, closeTab, pendingDraft, marketBars, cachedBars, marketTicker };
 }
