@@ -1,4 +1,5 @@
 import { tr, currentLanguage } from './i18n.js';
+import { isOrderAsset } from './markets.js';
 import { quoteLabels, candleLabels, planNotes } from './plan-labels.js';
 // This service is used only by the extension worker. A venue is recovered from
 // the sending tab; the page never supplies a fetch URL, a stored plan, or a price feed.
@@ -17,14 +18,14 @@ const BAR = 300_000;
 const MINUTE = 60_000;
 const TICKER = {
   gmtrade: gmtradeTicker,
-  bulk: { url: 'https://mainnet-api1.bulk.trade/api/v1/ticker/SOL-USD', read: bulkLastTrade },
-  pacifica: { url: 'https://api.pacifica.fi/api/v1/trades?symbol=SOL', read: pacificaLastTrade },
-  phoenix: { url: 'https://perp-api.phoenix.trade/v1/trades/SOL/fills?limit=20', read: phoenixLastTrade },
+  bulk: { url: symbol => 'https://mainnet-api1.bulk.trade/api/v1/ticker/' + symbol + '-USD', read: bulkLastTrade },
+  pacifica: { url: symbol => 'https://api.pacifica.fi/api/v1/trades?symbol=' + symbol, read: pacificaLastTrade },
+  phoenix: { url: symbol => 'https://perp-api.phoenix.trade/v1/trades/' + symbol + '/fills?limit=20', read: phoenixLastTrade },
 };
 const finite = (value) => typeof value === 'number' && Number.isFinite(value);
 
-function bulkLastTrade(row) {
-  if (!row || row.symbol !== 'SOL-USD' || !['number', 'string'].includes(typeof row.lastPrice))
+function bulkLastTrade(row, symbol) {
+  if (!row || row.symbol !== symbol + '-USD' || !['number', 'string'].includes(typeof row.lastPrice))
     throw new Error(tr('BULKの市場・価格を照合できません。', 'Cannot verify the BULK market and price.'));
   const price = Number(row.lastPrice);
   if (!Number.isFinite(price) || price <= 0) throw new Error(tr('BULKの約定価格を読み取れません。', 'Cannot read the BULK fill price.'));
@@ -48,7 +49,7 @@ function uniqueFillPrice(fills, venue) {
   return price;
 }
 
-function pacificaLastTrade(payload) {
+function pacificaLastTrade(payload, symbol) {
   if (payload?.success !== true || !Array.isArray(payload.data))
     throw new Error(tr('Pacificaの約定履歴を読み取れません。', 'Cannot read Pacifica trades.'));
   // The API scopes rows to the symbol in the URL. Its last_order_id belongs
@@ -57,15 +58,15 @@ function pacificaLastTrade(payload) {
     (row) => row && ['fulfill_maker', 'fulfill_taker'].includes(row.event_type)
   );
   if (!fills.length || fills.some((row) =>
-    !Number.isSafeInteger(row.created_at) || (row.symbol != null && row.symbol !== 'SOL')
+    !Number.isSafeInteger(row.created_at) || (row.symbol != null && row.symbol !== symbol)
   )) throw new Error(tr('Pacificaの市場・約定時刻を照合できません。', 'Cannot verify the Pacifica market or trade time.'));
   const observedAt = fills.reduce((latest, row) => Math.max(latest, row.created_at), 0);
   const price = uniqueFillPrice(fills.filter((row) => row.created_at === observedAt), 'Pacifica');
   return { price, observedAt, source: tr(...quoteLabels.pacifica) };
 }
 
-function phoenixFillTime(fill) {
-  if (fill?.marketSymbol !== 'SOL' || typeof fill.timestamp !== 'string') return null;
+function phoenixFillTime(fill, symbol) {
+  if (fill?.marketSymbol !== symbol || typeof fill.timestamp !== 'string') return null;
   const parts = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(?:Z|[+-]\d\d:\d\d)$/.exec(fill.timestamp);
   if (!parts) return null;
   // Date.parse normalizes February 30 and 24:00. Round-trip the local calendar
@@ -79,11 +80,11 @@ function phoenixFillTime(fill) {
   return { ms, subMs };
 }
 
-function phoenixLastTrade(payload) {
+function phoenixLastTrade(payload, symbol) {
   const fills = payload?.data;
   if (!Array.isArray(fills) || !fills.length || typeof payload.hasMore !== 'boolean')
     throw new Error(tr('Phoenixの約定履歴を読み取れません。', 'Cannot read Phoenix trades.'));
-  const times = fills.map(phoenixFillTime);
+  const times = fills.map(fill => phoenixFillTime(fill, symbol));
   const compare = (a, b) => a.ms - b.ms || a.subMs.localeCompare(b.subMs, 'en');
   if (times.some((time, i) => !time || (i > 0 && compare(time, times[i - 1]) > 0)))
     throw new Error(tr('Phoenixの市場・約定時刻を照合できません。', 'Cannot verify the Phoenix market or trade time.'));
@@ -96,9 +97,9 @@ function phoenixLastTrade(payload) {
   return { price, observedAt: times[0].ms, source: tr(...quoteLabels.phoenix) };
 }
 
-async function fetchTicker(venue, fetcher, clock) {
+async function fetchTicker(venue, symbol, fetcher, clock) {
   const provider = TICKER[venue];
-  const response = await fetcher(provider.url, {
+  const response = await fetcher(venue === 'gmtrade' ? provider.url : provider.url(symbol), {
     credentials: 'omit',
     referrerPolicy: 'no-referrer',
     redirect: 'error',
@@ -107,14 +108,14 @@ async function fetchTicker(venue, fetcher, clock) {
   });
   if (!response.ok) throw new Error(tr('取引所の価格照会に失敗しました。', 'The exchange price request failed.'));
   const data = await response.json();
-  const trade = provider.read(data);
+  const trade = provider.read(data, symbol);
   const { observedAt } = trade;
   const fetchedAt = clock();
   if (!Number.isSafeInteger(observedAt) || observedAt > fetchedAt || observedAt + MINUTE <= fetchedAt)
     throw new Error(tr('最新の約定時刻を確認できません。', 'Cannot confirm the latest trade time.'));
   return {
     ...trade,
-    venue,
+    venue, symbol,
     priceKind: provider.priceKind ?? 'last-trade',
     fetchedAt,
     candleTime: null,
@@ -147,8 +148,15 @@ function cachedRead(cache, key, clock, expiresAt, load, deadline = Infinity) {
   return record.promise;
 }
 
-function validateDraft(draft) {
-  if (!draft || !['SOL', 'USD'].includes(draft.unit) || !['long', 'short'].includes(draft.side))
+function marketKey(venue, symbol) {
+  if (!isOrderAsset(symbol))
+    throw new Error(tr('対象外の銘柄です。', 'Unsupported market.'));
+  // Keep the original SOL cache key across worker upgrades.
+  return symbol === 'SOL' ? venue : venue + '/' + symbol;
+}
+
+function validateDraft(draft, symbol) {
+  if (!draft || ![symbol, 'USD'].includes(draft.unit) || !['long', 'short'].includes(draft.side))
     throw new Error(tr('注文欄の単位と売買方向を指定してください。', 'Choose an order size unit and direction.'));
   const {
     value,
@@ -187,7 +195,7 @@ function validateDraft(draft) {
       entryPrice > 1e9 ||
       (draft.entrySource != null && !['manual', 'limit-field'].includes(draft.entrySource)))
   )
-    throw new Error(tr('SOLの想定入口価格と出典を確認してください。', 'Check the SOL entry price and its source.'));
+    throw new Error(tr(symbol + 'の想定入口価格と出典を確認してください。', 'Check the ' + symbol + ' entry price and its source.'));
   return {
     unit: draft.unit,
     side: draft.side,
@@ -219,7 +227,7 @@ export function createLiveService({
     views = new Map();
   const tabOf = (scope) => scope.split(':', 1)[0];
   const slot = (type, tabId) => 'perp-atlas/live/' + tabId + '/' + type;
-  const historyKey = (venue) => 'perp-atlas/public-history/' + venue;
+  const historyKey = market => 'perp-atlas/public-history/' + market;
 
   // Quotes and pending plans belong to individual tabs and documents.
   async function write(type, scope, value, validUntil) {
@@ -259,11 +267,11 @@ export function createLiveService({
     });
   }
 
-  async function rememberHistory(venue, data, historyError, requestedAt) {
+  async function rememberHistory(market, data, historyError, requestedAt) {
     const language = currentLanguage();
     // A reawakened worker may receive a failed refresh before its first estimate.
     // Recover the saved replay window before replacing it with an error.
-    const previous = historyError ? await getHistory(venue) : markets.get(venue);
+    const previous = historyError ? await getHistory(market) : markets.get(market);
     if (language !== currentLanguage()) return;
     if (historyError && previous?.data && !previous.historyError && previous.data.until + 2 * BAR > clock())
       return;
@@ -272,9 +280,9 @@ export function createLiveService({
       previous.requestedAt = requestedAt;
       return;
     }
-    markets.set(venue, { data, historyError, requestedAt, language, stats: new Map() });
+    markets.set(market, { data, historyError, requestedAt, language, stats: new Map() });
     if (session) {
-      // Keep one public three-day window per venue, shared by all its tabs.
+      // Keep one public three-day window per market, shared across tabs.
       // This lets an awakened worker recalculate with changed fees and direction.
       const history =
         data && !historyError
@@ -291,10 +299,12 @@ export function createLiveService({
               priceBasis: data.priceBasis,
             }
           : null;
+      // A full set of 15 windows exceeds Chrome's session memory quota as
+      // nested objects. Persist plain JSON, keeping the live arrays in memory.
       await session.set({
-        [historyKey(venue)]: {
+        [historyKey(market)]: {
           language,
-          data: history,
+          data: history && JSON.stringify(history),
           historyError: historyError ?? null,
           requestedAt,
           validUntil: history ? history.until + 2 * BAR : clock() + 15_000,
@@ -303,23 +313,30 @@ export function createLiveService({
     }
   }
 
-  async function getHistory(venue) {
-    const current = markets.get(venue);
+  async function getHistory(market) {
+    const current = markets.get(market);
     if (current || !session) return current?.language === currentLanguage() ? current : undefined;
-    const key = historyKey(venue);
+    const key = historyKey(market);
     const saved = (await session.get(key))[key];
     // A refresh in another tab may have completed during the storage read.
-    if (!markets.has(venue) && saved?.language === currentLanguage() && saved.validUntil > clock())
-      markets.set(venue, { ...saved, stats: new Map() });
-    const latest = markets.get(venue);
+    if (!markets.has(market) && saved?.language === currentLanguage() && saved.validUntil > clock()) {
+      let data = saved.data; // Previous SOL windows used plain objects.
+      try {
+        if (typeof data === 'string') data = JSON.parse(data);
+      } catch { return; }
+      if (data && (!isOrderAsset(data.symbol) || marketKey(data.exchange, data.symbol) !== market ||
+          !Array.isArray(data.spot) || !Array.isArray(data.perp))) return;
+      markets.set(market, { ...saved, data, stats: new Map() });
+    }
+    const latest = markets.get(market);
     return latest?.language === currentLanguage() ? latest : undefined;
   }
 
-  function readBars(venue, requestedAt) {
+  function readBars(venue, requestedAt, symbol = 'SOL') {
     const until = Math.floor(requestedAt / BAR) * BAR;
     return cachedRead(
       requests,
-      venue + '-bars',
+      marketKey(venue, symbol) + '-bars',
       clock,
       (data, at) => {
         // A present latest candle alone is insufficient. The volume baseline
@@ -328,46 +345,52 @@ export function createLiveService({
           !hasSpotRegime(spotFeatures(priceIndex(data.spot, until), until - BAR, until));
         return incomplete ? at + 15_000 : Infinity;
       },
-      () => load(venue, { now: requestedAt, fetcher, allowPerpOnly: true }),
+      async () => {
+        const data = await load(venue, { symbol, now: requestedAt, fetcher, allowPerpOnly: true });
+        if ((data.symbol ?? 'SOL') !== symbol || (data.exchange != null && data.exchange !== venue))
+          throw new Error(tr('価格履歴の市場を照合できません。', 'Could not verify the market for the price history.'));
+        return data;
+      },
       until + BAR
     );
   }
 
-  async function refresh(venue, scope) {
+  async function refresh(venue, scope, symbol = 'SOL') {
+    const key = marketKey(venue, symbol);
     const language = currentLanguage();
     const tabId = tabOf(scope);
     const view = views.get(tabId)?.scope === scope ? views.get(tabId) : { scope };
     views.set(tabId, view);
     const ticker =
-      Object.hasOwn(TICKER, venue)
+      Object.hasOwn(TICKER, venue) && (venue !== 'gmtrade' || symbol === 'SOL')
         ? cachedRead(
             requests,
-            venue + '-ticker',
+            key + '-ticker',
             clock,
             (quote, at) => Math.min(at + 15_000, quote.validUntil),
-            () => fetchTicker(venue, fetcher, clock)
+            () => fetchTicker(venue, symbol, fetcher, clock)
           )
         : Promise.resolve(null);
     let requestedAt = clock();
-    let [tick, bars] = await Promise.allSettled([ticker, readBars(venue, requestedAt)]);
+    let [tick, bars] = await Promise.allSettled([ticker, readBars(venue, requestedAt, symbol)]);
     // A ticker can still be fresh after the bar window rolls over. Renew the
     // history once so that the panel need not wait for that ticker to expire.
     const receivedAt = clock();
     if (Math.floor(receivedAt / BAR) > Math.floor(requestedAt / BAR)) {
       requestedAt = receivedAt;
-      [bars] = await Promise.allSettled([readBars(venue, requestedAt)]);
+      [bars] = await Promise.allSettled([readBars(venue, requestedAt, symbol)]);
     }
     const data = bars.status === 'fulfilled' ? bars.value : null;
     const historyError = bars.status === 'rejected' ? bars.reason.message : data.historyError;
     const latest = data?.perp.at(-1);
-    if (language === currentLanguage()) await rememberHistory(venue, data, historyError, requestedAt);
+    if (language === currentLanguage()) await rememberHistory(key, data, historyError, requestedAt);
     let market = tick.status === 'fulfilled' && tick.value?.validUntil > clock() ? tick.value : null;
     // A closed source candle can supply a reference close when the feed omits
     // volume. Traded-bar replay independently requires positive executed volume.
     if (!market && latest && latest.volume !== 0 &&
         clock() >= latest.time + BAR && clock() < latest.time + 2 * BAR) {
       market = {
-        venue,
+        venue, symbol,
         price: latest.close,
         priceKind: 'candle-close',
         source: data.perpSource + tr(...candleLabels.close),
@@ -394,14 +417,16 @@ export function createLiveService({
     return livePresetProvenance(await readPreset(venue,id), venue, id, conditions);
   }
 
-  async function calculate(venue, scope, draft) {
-    const input = validateDraft(draft);
-    if (['phoenix', 'jupiter'].includes(venue) && input.unit !== 'SOL')
-      throw new Error(tr('注文サイズをSOL単位に切り替えてください。', 'Switch the order size unit to SOL.'));
+  async function calculate(venue, scope, draft, symbol) {
+    const key = marketKey(venue, symbol);
+    const input = validateDraft(draft, symbol);
+    if (['phoenix', 'jupiter'].includes(venue) && input.unit !== symbol)
+      throw new Error(tr('注文サイズを' + symbol + '単位に切り替えてください。', 'Switch the order size unit to ' + symbol + '.'));
     const now = clock();
     const reference =
       input.entryPrice != null
         ? {
+            venue, symbol,
             price: input.entryPrice,
             priceKind: input.entrySource === 'limit-field' ? 'limit-field' : 'manual',
             source: input.entrySource === 'limit-field' ? tr(...quoteLabels.limit) : tr(...quoteLabels.manual),
@@ -410,11 +435,11 @@ export function createLiveService({
             validUntil: now + 2 * MINUTE,
           }
         : await read('quote', scope);
-    if (!reference || now >= reference.validUntil)
+    if (!reference || (reference.symbol ?? 'SOL') !== symbol || reference.venue !== venue || now >= reference.validUntil)
       throw new Error(tr('価格を更新するか、指値欄または想定入口価格を指定してください。', 'Refresh the price, select a limit field or enter an estimated entry price.'));
     const entryPrice = reference.price;
     const direction = input.side === 'long' ? 1 : -1;
-    const notional = input.unit === 'SOL' ? input.value * entryPrice : input.value;
+    const notional = input.unit === symbol ? input.value * entryPrice : input.value;
     const compareNotional = notional * input.compareRatio;
     if (![notional, compareNotional].every((n) => finite(n) && n >= 0.00000001 && n <= 1e9))
       throw new Error(tr('想定元本・比較元本は0.00000001〜10億 USDの範囲で指定してください。', 'Enter both notionals between 0.00000001 and 1 billion USD.'));
@@ -435,14 +460,14 @@ export function createLiveService({
       targetPct: input.targetPct,
       stopPct: input.stopPct,
     };
-    // The model normally fixes USD spent at the slipped entry. A SOL order
+    // The model normally fixes USD spent at the slipped entry. A base order
     // instead fixes base units, so keep that exact quantity after entry slippage.
     const sizeExits = (size) => scenario({
       ...terms, notional: entryNotional(size, input.unit, input.side, input.slippageBps),
     });
     const exits = sizeExits(notional);
     const comparisonExits = sizeExits(compareNotional);
-    const feed = await getHistory(venue);
+    const feed = await getHistory(key);
     const data = feed?.data;
     let sim = null,
       historyReason = feed?.historyError ?? tr(...planNotes.load);
@@ -473,7 +498,7 @@ export function createLiveService({
       }
       historyReason = sim.reason;
     } else if (data && !feed.historyError) historyReason = tr(...planNotes.stale);
-    // Replay fixes a USD notional at each historical entry; current SOL inputs
+    // Replay fixes a USD notional at each historical entry; current base inputs
     // are compared at the USD notional equivalent shown in the panel.
     function sizedResult(exits, stats) {
       return {
@@ -488,7 +513,7 @@ export function createLiveService({
     const comparison = sizedResult(comparisonExits, sim?.comparison);
     const daily = dailyProjection({
       baseline: draft.dailyPnl, timeZone: draft.dailyTimeZone, asOf: now,
-      bulk: venue === 'bulk' && draft.dailySource === 'bulk'
+      bulk: symbol === 'SOL' && venue === 'bulk' && draft.dailySource === 'bulk'
         ? { net: draft.dailyNetExact, validUntil: draft.dailyValidUntil } : null,
       enteredAt: draft.dailyEnteredAt, holdMinutes: terms.holdMinutes,
       current: current.worstDecileMean, comparison: comparison.worstDecileMean,
@@ -525,7 +550,7 @@ export function createLiveService({
       dailyProjection: daily,
       version: 1,
       venue,
-      symbol: 'SOL',
+      symbol,
       mode: 'live',
       dataMode: 'live-order',
       inputUnit: input.unit,
@@ -551,7 +576,7 @@ export function createLiveService({
       preset,
       usdAssumption,
       assumptions: [
-        ...(venue === 'jupiter' ? [tr('注文ボタンに表示された丸め済みのSOL建玉数量を使用。', 'Uses the rounded SOL position size on the order button.')] : []),
+        ...(venue === 'jupiter' ? [tr('注文ボタンに表示された丸め済みの' + symbol + '建玉数量を使用。', 'Uses the rounded ' + symbol + ' position size on the order button.')] : []),
         ...(usdAssumption ? [usdAssumption] : []),
         ...(sim?.assumptions ?? [tr('片道手数料・スリッページ・1時間の保有費用は指定値を仮定。', 'Assumes the specified fee and slippage per side, and hourly holding cost.')]),
         historyReason,
@@ -562,10 +587,10 @@ export function createLiveService({
     return { ok: true, estimate: result };
   }
 
-  function estimate(venue, scope, draft) {
+  function estimate(venue, scope, draft, symbol = 'SOL') {
     return ordered(tabOf(scope), async () => {
       try {
-        return await calculate(venue, scope, draft);
+        return await calculate(venue, scope, draft, symbol);
       } catch (error) {
         await erase('pending', tabOf(scope));
         throw error;
@@ -598,7 +623,9 @@ export function createLiveService({
   function capture(venue, scope, action) {
     return ordered(tabOf(scope), async () => {
       const pending = action.estimateId ? await read('pending', scope, action.clickedAt) : null;
-      let record = nativeEntryPlan(venue, action, pending, clock());
+      // This path records SOL activations only. A USD draft from any other
+      // market must not be relabelled as SOL, even if a caller reuses a scope.
+      let record = nativeEntryPlan(venue, action, pending?.symbol === 'SOL' ? pending : null, clock());
       if (!record.capture.estimateId) {
         const terms = action.ruleInputs;
         record.preset = terms && (terms.signalMode ?? 'threshold') === record.signalMode

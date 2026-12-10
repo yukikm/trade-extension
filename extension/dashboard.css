@@ -124,6 +124,7 @@ main {
 }
 .page-head {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: flex-end;
   gap: 16px;
@@ -237,6 +238,16 @@ details > label {
   justify-content: center;
   gap: 3px;
 }
+.solmark[data-asset="BTC"] { background: #8c4908; }
+.solmark[data-asset="ETH"] { background: #414e89; }
+.solmark:not([data-asset="SOL"]) b { display: none; }
+.solmark[data-asset="BTC"]::before,
+.solmark[data-asset="ETH"]::before {
+  color: white;
+  font: bold 24px/1 system-ui, sans-serif;
+}
+.solmark[data-asset="BTC"]::before { content: "₿"; }
+.solmark[data-asset="ETH"]::before { content: "Ξ"; }
 .solmark b {
   display: block;
   width: 22px;

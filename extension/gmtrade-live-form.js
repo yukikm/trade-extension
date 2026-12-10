@@ -2,6 +2,7 @@
 // includes leverage. Margin and the percentage slider represent different units.
 (() => {
   const tr = globalThis.PerpAtlasI18n?.tr ?? ((ja) => ja);
+  const asset = () => /^\/trade\/(SOL|BTC|ETH)-USD\/?$/.exec(location.pathname)?.[1];
   const formSelector = '.tradeBox-exchangeForm';
   const visible = (element) => element.isConnected &&
     !element.closest('[hidden],[inert],[aria-hidden="true"]') &&
@@ -13,7 +14,7 @@
   }
 
   function denomination(input) {
-    if (location.origin !== 'https://gmtrade.xyz' || !/^\/trade\/SOL-USD\/?$/.test(location.pathname) ||
+    if (location.origin !== 'https://gmtrade.xyz' || !asset() ||
         !(input instanceof HTMLInputElement) || input.type !== 'text' || input.inputMode !== 'decimal' ||
         input.readOnly || input.disabled || !visible(input) || input.closest('dialog,[role="dialog"]')) return '';
     const form = input.closest(formSelector);
@@ -25,19 +26,19 @@
     if (frame.matches('.tradeBox-exchangeForm-sizeInputCom')) {
       if (only(frame, ':scope > .box > label')?.innerText.trim() !== 'Size') return '';
       const unit = only(parent, ':scope > .item-select--sizeUnit > span')?.innerText.trim();
-      return ['USD', 'SOL'].includes(unit) ? unit : '';
+      return ['USD', asset()].includes(unit) ? unit : '';
     }
     return only(frame, ':scope > .box > .priceInputCom-header > label')?.innerText.trim() === 'Price' &&
       only(parent, ':scope > span')?.innerText.trim() === 'USD' ? 'PRICE' : '';
   }
 
   function order(input) {
-    const held = { status: 'held', message: tr('GMTradeのSOL注文フォーム、市場、売買方向を確認できません。', 'Could not verify the SOL order form, market or side on GMTrade.') };
+    const held = { status: 'held', message: tr('GMTradeの注文フォーム、市場、売買方向を確認できません。', 'Could not verify the order form, market or side on GMTrade.') };
     if (!denomination(input)) return held;
     const market = only(document, '.trade-header .market-selector .token-info .token-symbol');
     if (!market) return held;
-    if (market.innerText.replace(/\s/g, '') !== 'SOL/USD[USDC-USDC]') {
-      return { status: 'lost', message: tr('GMTradeのSOL/USD［USDC-USDC］市場で注文欄を選び直してください。', 'Reselect the order field on the GMTrade SOL/USD [USDC-USDC] market.') };
+    if (market.innerText.replace(/\s/g, '') !== asset() + '/USD[USDC-USDC]') {
+      return { status: 'lost', message: tr('GMTradeの' + asset() + '/USD［USDC-USDC］市場で注文欄を選び直してください。', 'Reselect the order field on the GMTrade ' + asset() + '/USD [USDC-USDC] market.') };
     }
     const form = input.closest(formSelector);
     const tabs = only(form, ':scope > .tradeBox-exchangeForm-marketTypeCom');
@@ -62,7 +63,7 @@
   // The normal tradeBox uses MarketIncrease/LimitIncrease for its Long and
   // Short tabs. Close dialogs, swaps and wallet connection reuse button styles.
   function isEntryAction(input, button) {
-    if (!(button instanceof HTMLButtonElement) || button.disabled || !visible(button) ||
+    if (asset() !== 'SOL' || !(button instanceof HTMLButtonElement) || button.disabled || !visible(button) ||
         button.closest('dialog,[role="dialog"],[aria-disabled="true"]') || denomination(input) === 'PRICE') return false;
     const ticket = order(input);
     if (ticket.status !== 'bound') return false;

@@ -145,7 +145,7 @@ test('Pacifica takes the latest timestamped SOL fill and reuses it across tabs u
   });
   const [a, b] = await Promise.all([service.refresh('pacifica', 'a'), service.refresh('pacifica', 'b')]);
   assert.deepEqual(a.market, {
-    venue: 'pacifica', price: 101.5, priceKind: 'last-trade', source: 'Pacifica 公開約定履歴・最終約定値',
+    venue: 'pacifica', symbol: 'SOL', price: 101.5, priceKind: 'last-trade', source: 'Pacifica 公開約定履歴・最終約定値',
     observedAt, fetchedAt: start, validUntil: start + 1000, candleTime: null,
   });
   assert.deepEqual(a.market, b.market);
@@ -251,7 +251,7 @@ test('Phoenix sizes and saves from a fresh SOL fill, deduplicates tab reads and 
   });
   const [first, second] = await Promise.all([f.service.refresh('phoenix', 'a'), f.service.refresh('phoenix', 'b')]);
   assert.deepEqual(first.market, {
-    venue: 'phoenix', price: 110.5, observedAt: start - 1000, fetchedAt: start, validUntil: start + 59_000,
+    venue: 'phoenix', symbol: 'SOL', price: 110.5, observedAt: start - 1000, fetchedAt: start, validUntil: start + 59_000,
     priceKind: 'last-trade', source: 'Phoenix Perp 公開約定履歴・最終約定値', candleTime: null,
   });
   assert.deepEqual(second.market, first.market);
@@ -450,6 +450,16 @@ test('toolbar installs the declared scripts once in a pre-install tab; SPA save/
     tab.url = 'https://app.bulk.trade/trade/BTC-USD';
     assert.equal((await send(msg)).ok, false);
     assert.equal((await send({ ...msg, path: '/trade/BTC-USD' })).ok, false);
+    const btc = { ...msg, path: '/trade/BTC-USD', draft: { ...msg.draft, unit: 'BTC' } };
+    assert.equal((await send(btc)).estimate.notional, 202);
+    for (const type of ['live-entry-save', 'live-guard', 'live-guard-invalidate', 'live-guard-settings',
+      'live-intervention', 'live-candle', 'live-chart']) {
+      const result = await send({ type, path: btc.path });
+      assert.equal(result?.ok, false, type);
+      assert.match(result.error, /市場/, type);
+    }
+    tab.url = 'https://app.bulk.trade/trade/DOGE-USD';
+    assert.equal((await send({ ...btc, path: '/trade/DOGE-USD' })).ok, false);
   } finally {
     delete globalThis.chrome;
   }
@@ -876,6 +886,12 @@ test('native activations fix the verified account, click time and exact snapshot
     assert.equal(rows.get(result.id).exits, undefined);
   }
   await assert.rejects(service.capture('bulk','1:document',{...action,subaccount:1}), /確認/);
+  const other = await service.estimate('bulk', '1:document', { ...draft, unit: 'USD', entryPrice: 50000 }, 'BTC');
+  const mismatch = await service.capture('bulk', '1:document', {
+    ...action, eventId: crypto.randomUUID(), unit: 'USD', estimateId: other.estimate.id,
+  });
+  assert.equal(mismatch.estimated, false);
+  assert.equal(rows.get(mismatch.id).quote, undefined);
 });
 
 test('a bound BULK limit survives a missing or mismatched estimate and cannot change on retry', async () => {
@@ -971,4 +987,99 @@ test('manual plan uses the save action time, separate from the estimate and any 
   assert.equal(f.stored[0].time, start + 40_000);
   assert.equal(f.stored[0].savedAt, start + 40_000);
   assert.equal(f.stored[0].asOf, start);
+});
+
+test('BTC and ETH keep distinct ticker, replay, and session receipts when the worker restarts', async () => {
+  const { session, memory } = sessionStorage();
+  const until = Math.floor(start / barMs) * barMs;
+  const prices = { BTC: 50000, ETH: 2000 };
+  const reads = [], windows = [], stored = [];
+  const options = {
+    session, clock: () => start,
+    fetcher: async url => {
+      reads.push(url);
+      const symbol = new URL(url).pathname.split('/').at(-1);
+      return json({ symbol, lastPrice: prices[symbol.split('-')[0]], timestamp: start * 1e6 });
+    },
+    load: async (exchange, { symbol }) => {
+      windows.push(symbol);
+      const window = replayWindow(until);
+      return { ...window, exchange, symbol, spotSource: symbol + ' spot', perpSource: symbol + ' perp' };
+    },
+    savePlan: async plan => stored.push(plan),
+  };
+  const live = createLiveService(options);
+  const [btc, eth, second] = await Promise.all([
+    live.refresh('bulk', '11:btc', 'BTC'),
+    live.refresh('bulk', '12:eth', 'ETH'),
+    live.refresh('bulk', '13:btc', 'BTC'),
+  ]);
+  assert.equal(reads.length, 2);
+  assert.deepEqual(windows.sort(), ['BTC', 'ETH']);
+  assert.deepEqual(btc.market, second.market);
+  assert.equal(btc.market.price, 50000);
+  assert.equal(eth.market.price, 2000);
+  assert.equal(btc.market.symbol, 'BTC');
+  assert.ok(memory.has('perp-atlas/public-history/bulk/BTC'));
+  assert.ok(memory.has('perp-atlas/public-history/bulk/ETH'));
+  const resumed = createLiveService(options);
+  for (const [symbol, scope] of [['BTC', '11:btc'], ['ETH', '12:eth']]) {
+    const { estimate } = await resumed.estimate('bulk', scope, { ...draft, unit: symbol, value: 0.02 }, symbol);
+    assert.equal(estimate.notional, prices[symbol] * 0.02);
+    assert.equal(estimate.current.takeProfit, estimate.notional * 0.05);
+    assert.ok(estimate.evaluated > 0);
+    await resumed.save(scope, estimate.id);
+    const plan = stored.at(-1);
+    assert.equal(plan.symbol, symbol);
+    assert.equal(plan.inputUnit, symbol);
+    assert.equal(plan.quote.symbol, symbol);
+    assert.deepEqual(plan.source.slice(1), [symbol + ' spot', symbol + ' perp']);
+  }
+  assert.equal(reads.length, 2);
+  await assert.rejects(resumed.estimate('bulk', '11:btc', { ...draft, unit: 'USD' }, 'ETH'), /価格を更新/);
+  await assert.rejects(resumed.estimate('bulk', '11:btc', draft, 'BTC'), /単位/);
+  await assert.rejects(resumed.refresh('bulk', '11:btc', 'BTC?secret'), /対象外/);
+  assert.equal(reads.length, 2);
+});
+
+test('cross-market ticker and candle responses cannot supply a BTC quote or a replay', async () => {
+  const until = Math.floor(start / barMs) * barMs;
+  for (const [venue, wrong] of [
+    ['bulk', { symbol: 'SOL-USD', lastPrice: 99, timestamp: start * 1e6 }],
+    ['phoenix', { data: [phoenixFill], hasMore: false }],
+    ['pacifica', { success: true, data: [{ symbol: 'ETH', price: '99', created_at: start, event_type: 'fulfill_maker' }] }],
+  ]) {
+    const urls = [];
+    const service = createLiveService({
+      clock: () => start, fetcher: async url => { urls.push(url); return json(wrong); },
+      load: async () => ({ ...replayWindow(until), exchange: venue, symbol: 'ETH' }),
+    });
+    await assert.rejects(service.refresh(venue, venue, 'BTC'), /市場/);
+    assert.equal(urls.length, 1);
+    assert.match(urls[0], /BTC/);
+    await assert.rejects(service.estimate(venue, venue, { ...draft, unit: 'BTC' }, 'BTC'), /価格を更新/);
+    const manual = await service.estimate(venue, venue, { ...draft, unit: 'BTC', entryPrice: 50000 }, 'BTC');
+    assert.equal(manual.estimate.current.mean, null);
+    assert.match(manual.estimate.historyReason, /市場/);
+  }
+});
+
+test('a late earlier route cannot overwrite a same-tab ETH quote with BTC', async () => {
+  const { promise, resolve } = Promise.withResolvers();
+  const live = createLiveService({
+    clock: () => start,
+    fetcher: async url => {
+      const btc = url.includes('BTC');
+      if (btc) await promise;
+      return json({ symbol: btc ? 'BTC-USD' : 'ETH-USD', lastPrice: btc ? 50000 : 2000, timestamp: start * 1e6 });
+    },
+    load: async () => { throw new Error('offline'); },
+  });
+  const old = live.refresh('bulk', '5:btc', 'BTC');
+  await live.refresh('bulk', '5:eth', 'ETH');
+  resolve();
+  await assert.rejects(old, /移動/);
+  const { estimate } = await live.estimate('bulk', '5:eth', { ...draft, unit: 'ETH' }, 'ETH');
+  assert.equal(estimate.entryPrice, 2000);
+  assert.equal(estimate.notional, 4000);
 });

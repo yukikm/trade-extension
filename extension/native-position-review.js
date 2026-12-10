@@ -28,14 +28,16 @@ export function nativeScope(venue, positions, recent, selection, context) {
   }) : positions;
   const scoped = recent ? beforeCutoff.slice(0,100) : beforeCutoff;
   const eligible = scoped.filter((p) => nativeSolEntry(venue, p) && (!selection?.side || selection.side === p.side));
-  const shown = selection ? eligible.filter((p) => matchesSpotRegime(selection.reference, context(p))) : scoped;
+  const shown = selection?.symbol && selection.symbol !== 'SOL' ? [] : selection ? eligible.filter((p) => matchesSpotRegime(selection.reference, context(p))) : scoped;
   return { scoped, eligible, shown };
 }
 
 // Only public candles are shared. Native accounts, fills and balances stay in
 // the requesting panel. A backfill may supply the reference's baseline too.
 export function nativeSpotSource(spot, selection, cache = reviewSpotCache()) {
-  const decision = selection && { symbol: 'SOL', openedAt: selection.cutoff };
+  // The direct lookup panel verifies SOL entries only. Other markets are
+  // compared after import in the shared review, never against a SOL baseline.
+  const decision = selection && { symbol: selection.symbol ?? 'SOL', openedAt: selection.cutoff };
   cache.setSource(spot);
   const context = p => cache.context(spot)(p);
   return {
@@ -53,6 +55,9 @@ export function nativeSpotSource(spot, selection, cache = reviewSpotCache()) {
 
 export function selectionNote(selection, count) {
   if (!selection) return '';
+  if (selection.symbol && selection.symbol !== 'SOL')
+    return tr('直接照会の類似判定はSOLのみです。取り込み後に共通レビューで比較できます。',
+      'Direct lookup compares SOL only. Use Trade review after importing to compare other markets.');
   const side = selection.side === 'long' ? tr('ロング', 'long') : selection.side === 'short' ? tr('ショート', 'short') : tr('両方向', 'long and short');
   const cutoff = new Date(selection.cutoff).toISOString();
   return tr(

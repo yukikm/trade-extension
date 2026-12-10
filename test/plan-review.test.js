@@ -236,3 +236,16 @@ test('a conflicting plan ID on an exit cannot allocate the full settlement to th
     assert.match(result.reason, /配分できません/);
   }
 });
+
+test('BTC and ETH plans preserve the entered base size with slippage and attribute only matching fills', () => {
+  for (const symbol of ['BTC', 'ETH']) {
+    const plan = { ...saved, symbol, inputUnit: symbol, slippageBps: 10 };
+    const notional = entryNotional(200, symbol, 'long', 10);
+    assert.equal(notional, 200 * 1.001);
+    plan.exits = scenario({ ...plan, notional });
+    const [result] = review([entry, add, trim, exit].map(event => ({ ...event, symbol: symbol + '-USD' })), plan);
+    assert.equal(result.quantity.planned, '2');
+    assert.equal(result.quantity.delta, '-0.5');
+    assert.ok(result.scenarios.every(row => row.attribution));
+  }
+});

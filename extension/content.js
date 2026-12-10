@@ -90,7 +90,7 @@
 `;
 
   // Build elements directly. DEX pages can require Trusted Types and disallow inline style tags.
-  function buildPanel(shadow) {
+  function buildPanel(shadow, symbol) {
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(panelCss);
     shadow.adoptedStyleSheets = [sheet];
@@ -130,7 +130,7 @@
           tr('注文数量欄の単位', 'Order size unit'),
           choice('unit', [
             ['', tr('選択してください', 'Select a unit')],
-            ['SOL', tr('SOL 数量', 'Quantity in SOL')],
+            [symbol, tr(symbol + ' 数量', 'Quantity in ' + symbol)],
             ['USD', tr('想定元本 USD', 'Notional in USD')],
           ])
         ),
@@ -164,7 +164,7 @@
         p('field-info', 'quote', tr('指値の入力欄を選んでください。', 'Select the limit price field.')),
         button('pick-price', tr('指値欄を選択', 'Select limit price field'))
       ),
-      label(tr('入口価格 (USD / SOL)', 'Entry price (USD / SOL)'), numeric('manual', '0', '1000000000', ''), {
+      label(tr('入口価格 (USD / ' + symbol + ')', 'Entry price (USD / ' + symbol + ')'), numeric('manual', '0', '1000000000', ''), {
         id: 'manual-ui',
         hidden: '',
       }),
@@ -304,7 +304,7 @@
       'div',
       { class: 'main', id: 'body' },
       el('p', { id: 'unsupported', class: 'unsupported', hidden: '' }),
-      box('row', button('market-view', tr('SOL の市況 ↗', 'SOL market ↗')), button('pick-chart', tr('足を選んで検証 ↗', 'Backtest a candle ↗'))),
+      box('row', button('market-view', tr(symbol + ' の市況 ↗', symbol + ' market ↗')), button('pick-chart', tr('足を選んで検証 ↗', 'Backtest a candle ↗'))),
       p('chart-status', 'note'),
       form,
       box(
@@ -324,7 +324,9 @@
     host.setAttribute('aria-label', 'Perp Atlas');
     host.toggleAttribute('data-right', dockRight);
     const shadow = host.attachShadow({ mode: 'closed' });
-    buildPanel(shadow);
+    const { symbol } = context;
+    const editing = ['SOL', 'BTC', 'ETH'].includes(symbol);
+    buildPanel(shadow, editing ? symbol : 'SOL');
     // Keep panel edits and keyboard shortcuts out of the venue's bubbling handlers.
     for (const type of ['keydown', 'keyup', 'keypress', 'input', 'change', 'click']) {
       shadow.addEventListener(type, (event) => event.stopPropagation());
@@ -361,8 +363,7 @@
       if (declaration && localDate(declaration.enteredAt) !== localDate(Date.now()))
         resetDaily(tr('日付が変わりました。確定損益を入力し直してください。', 'A new day has started. Re-enter your realized P&L.'));
     }
-    const editing = context.symbol === 'SOL';
-    const priceUnit = context.venue === 'phoenix' ? 'USDC / SOL' : 'USD / SOL';
+    const priceUnit = (context.venue === 'phoenix' ? 'USDC / ' : 'USD / ') + symbol;
     const hasPublic = Object.hasOwn(names, context.venue);
     let appliedRuleId = null;
     let open = true,
@@ -385,9 +386,9 @@
     if (editing && ['phoenix', 'jupiter'].includes(context.venue)) {
       // The other native denomination is USDC. The estimate is denominated in USD.
       const unit = byId('unit');
-      unit.value = 'SOL';
+      unit.value = symbol;
       unit.disabled = true;
-      unit.selectedOptions[0].textContent = tr('SOL 数量のみ', 'SOL quantity only');
+      unit.selectedOptions[0].textContent = tr(symbol + ' 数量のみ', symbol + ' quantity only');
     }
 
     if (editing && context.venue === 'jupiter') {
@@ -395,8 +396,8 @@
       const note = document.createElement('p');
       note.className = 'note';
       note.textContent = tr(
-        '担保額を入力すると、取引所の注文ボタンに表示された丸め済みのSOL建玉数量で試算します。',
-        'Enter collateral to estimate P&L using the rounded SOL position size shown on the exchange’s order button.'
+        '担保額を入力すると、取引所の注文ボタンに表示された丸め済みの' + symbol + '建玉数量で試算します。',
+        'Enter collateral to estimate P&L using the rounded ' + symbol + ' position size shown on the exchange’s order button.'
       );
       byId('pick-size').after(note);
     }
@@ -460,6 +461,7 @@
     const makeBinder = (callback) =>
       globalThis.PerpAtlasBinding?.create({
         onChange: callback,
+        changedMarket,
         ignoreTarget: (target) => target === host || host.contains(target),
       });
     const whenBound = (state, type) => {
@@ -476,7 +478,7 @@
             ? priceFormat.format(state.value) + ' ' + state.unit
             : null;
         fixed(byId('size'), value || sizeLabels[state.status] || sizeLabels.idle);
-        fixed(byId('bound-label'), tr('取引所の注文数量 · ', 'Order size on exchange · ') + (names[context.venue] || context.venue) + ' SOL');
+        fixed(byId('bound-label'), tr('取引所の注文数量 · ', 'Order size on exchange · ') + (names[context.venue] || context.venue) + ' ' + symbol);
         fixed(byId('pick-size'), context.venue === 'jupiter' ? tr('Amount（担保）欄を選択', 'Select Amount (collateral) field') : state.status === 'bound' ? tr('注文数量欄を選び直す', 'Reselect order size field') : tr('注文数量欄を選択', 'Select order size field'));
       } else {
         price = state;
@@ -540,7 +542,7 @@
       byId('daily-help').hidden = Boolean(automatic);
       updateEstimate();
     }
-    const guard = editing && globalThis.PerpAtlasGuard?.mount({
+    const guard = symbol === 'SOL' && globalThis.PerpAtlasGuard?.mount({
       container:guardContainer, venue:context.venue, active,
       onDaily:displayBulkDaily,
       onPause(details) {
@@ -627,8 +629,8 @@
         return status(size.message || tr('取引所の数量欄を選び、注文数量を入力してください。', 'Select the size field on the exchange and enter the order size.'));
       if (!byId('side').value)
         return status(venueSideRequired
-          ? tr(names[context.venue] + 'のSOL注文欄で売買方向を確認してください。',
-            'Check the side on the ' + names[context.venue] + ' SOL order form.')
+          ? tr(names[context.venue] + 'の' + symbol + '注文欄で売買方向を確認してください。',
+            'Check the side on the ' + names[context.venue] + ' ' + symbol + ' order form.')
           : tr('試算する方向を選んでください。', 'Select a side for the estimate.'));
       const source = byId('source').value;
       const draft = {unit:size.unit, value:size.value, side:byId('side').value, ...ruleInputs()};
@@ -663,7 +665,7 @@
         draft.entrySource = source === 'field' ? 'limit-field' : 'manual';
         if (!Number.isFinite(draft.entryPrice) || draft.entryPrice <= 0)
           return status(tr('正の入口価格（', 'Enter a positive entry price (') +
-            (source === 'field' ? priceUnit : 'USD / SOL') + tr('）が必要です。', ').'));
+            (source === 'field' ? priceUnit : 'USD / ' + symbol) + tr('）が必要です。', ').'));
       }
       status(tr('試算中…', 'Calculating…'));
       debounceTimer = setTimeout(async () => {
@@ -723,7 +725,7 @@
               priceFormat.format(estimate.takeProfitPrice) +
               tr(' · 損切 ', ' · Stop loss ') +
               priceFormat.format(estimate.stopLossPrice) +
-              ' USD / SOL' +
+              ' USD / ' + symbol +
               (estimate.usdAssumption ? tr('。', '. ') + estimate.usdAssumption : '')
           );
           const similar = draft.signalMode === 'similar';
@@ -790,6 +792,7 @@
         if (
           !result?.ok ||
           !Number.isFinite(result.market?.price) ||
+          (result.market.symbol ?? 'SOL') !== symbol ||
           !Number.isFinite(result.market.validUntil) ||
           result.market.validUntil <= Date.now()
         ) {
@@ -863,7 +866,17 @@
       hiddenPath = path;
       controller.destroy();
     };
-    for (const id of ['market-view', 'pick-chart']) byId(id).hidden = context.symbol !== 'SOL';
+    byId('market-view').hidden = !editing;
+    byId('pick-chart').hidden = symbol !== 'SOL';
+    if (editing && symbol !== 'SOL') {
+      const note = document.createElement('p');
+      note.className = 'note';
+      note.textContent = tr(
+        symbol + 'の試算と計画保存ができます。この市場では注文休止と取引所チャートの足選択は使えません。',
+        'Estimates and plans are available for ' + symbol + '. Safeguards and exchange candle picking are unavailable here.'
+      );
+      byId('trade').prepend(note);
+    }
     byId('market-view').onclick = async (e) => {
       if (!e.isTrusted || !active()) return;
       try {
@@ -1190,6 +1203,12 @@
           ? tr('この市場（' + context.symbol + '）の注文連携は未対応です。', 'Order linking is unavailable for ' + context.symbol + '.')
           : tr('このURLでは銘柄を特定できません。', 'Could not identify the market from this URL.')
       );
+      if (context.venue === 'jupiter' && /^\/perps\/(?:long|short)\/(?:BTC|ETH)\/?$/.test(path)) {
+        fixed(byId('unsupported'), tr(
+          'このURLの銘柄は担保を表す場合があります。Jupiterの市場一覧で建玉の銘柄を選択してください。',
+          'This URL may identify the collateral. Choose the position market from Jupiter’s market list.'
+        ));
+      }
       if (context.venue === 'phoenix' && path === '/') {
         const link = document.createElement('a');
         link.href = 'https://www.phoenix.trade/SOL';

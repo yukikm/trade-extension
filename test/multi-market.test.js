@@ -1,0 +1,183 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { loadMarket, loadExitDay } from '../extension/market.js';
+import { orderBook, priceAtSize } from '../extension/book-impact.js';
+import { loadVenueMetrics } from '../extension/venue-metrics.js';
+import { reviewMarkets } from '../extension/review-markets.js';
+import { reviewSpotCache } from '../extension/review-spot.js';
+import { similarTrades, accountKey } from '../extension/similar-trades.js';
+import { createExitMarkets } from '../extension/exit-markets.js';
+import { jupiterMints } from '../extension/markets.js';
+
+const now = Date.UTC(2026, 11, 5, 12), step = 300_000, time = now - step;
+const row = { t: time, o: '1000', h: '1100', l: '990', c: '1050', v: '3', i: '5m' };
+function spot(symbol) {
+  const { token, coin, counter, counterCoin } = reviewMarkets[symbol];
+  return {
+    meta: {
+      base: { address: token, coingecko_coin_id: coin },
+      quote: { address: counter, coingecko_coin_id: counterCoin },
+    },
+    data: { attributes: { ohlcv_list: [[time / 1000, 1000, 1100, 995, 1070, 55]] } },
+  };
+}
+
+for (const symbol of ['BTC', 'ETH']) {
+  test(symbol + ' identifies the wrapped spot token, quote and distinct contracts on all five exchanges', async () => {
+    const payloads = {
+      bulk: url => {
+        assert.equal(url.searchParams.get('symbol'), symbol + '-USD');
+        return [{ ...row, s: symbol + '-USD' }];
+      },
+      pacifica: url => {
+        assert.equal(url.searchParams.get('symbol'), symbol);
+        return { success: true, data: [{ ...row, s: symbol }] };
+      },
+      phoenix: url => {
+        assert.ok(url.pathname.endsWith('/' + symbol));
+        return { symbol, timeframe: '5m', from: Number(url.searchParams.get('from')), to: now,
+          bars: [{ time, open: 1000, close: 1050, high: 1100, low: 990, volume: 3, isFinal: true }] };
+      },
+      jupiter: url => {
+        assert.equal(url.searchParams.get('symbol'), symbol + 'USD');
+        return { s: 'ok', t: [time / 1000], o: [1000], h: [1100], l: [990], c: [1050] };
+      },
+      gmtrade: url => {
+        assert.equal(url.searchParams.get('tokenSymbol'), symbol);
+        return { tokenSymbol: symbol, period: '5m', candles: [[time / 1000, 1000, 1100, 990, 1050]] };
+      },
+    };
+    for (const [venue, payload] of Object.entries(payloads)) {
+      const market = await loadMarket(venue, { now, symbol, fetcher: async (href, opts) => {
+        const url = new URL(href);
+        assert.equal(opts.credentials, 'omit');
+        if (url.host !== 'api.geckoterminal.com') return Response.json(payload(url));
+        const network = symbol === 'BTC' ? 'solana' : 'eth';
+        assert.ok(url.pathname.includes('/' + network + '/pools/' + reviewMarkets[symbol].pool + '/'));
+        assert.equal(url.searchParams.get('token'), reviewMarkets[symbol].token);
+        return Response.json(spot(symbol));
+      } });
+      assert.equal(market.symbol, symbol);
+      assert.equal(market.spot[0].close, 1070);
+      assert.equal(market.perp[0].close, 1050);
+      assert.ok(market.spotSource.includes(symbol === 'BTC' ? 'Orca cbBTC/USDC' : 'Uniswap v3 WETH/USDC'));
+      assert.ok(market.perpSource.includes(symbol) && !market.perpSource.includes('SOL'));
+      assert.equal(market.priceBasis, ['jupiter', 'gmtrade'].includes(venue) ? 'oracle' : 'trade');
+    }
+  });
+}
+
+test('unsupported markets and the SOL-only local provider cannot cause cross-asset requests', async () => {
+  let calls = 0;
+  const fetcher = () => { calls++; };
+  for (const options of [{ symbol: 'BTC/ETH' }, { symbol: 'ETH', spotProvider: 'local' }, { symbol: 'NEAR' }])
+    await assert.rejects(loadMarket('bulk', { now, fetcher, ...options }), /銘柄/);
+  assert.equal(calls, 0);
+  for (const side of ['base', 'quote']) {
+    const payload = spot('ETH');
+    payload.meta[side].address = reviewMarkets.BTC.token;
+    await assert.rejects(loadMarket('bulk', { now, symbol: 'ETH',
+      fetcher: async url => Response.json(url.includes('gecko') ? payload : [row]) }), /形式/);
+  }
+});
+
+test('backfilled SOL data, same-time BTC chart, and ETH trades remain separate in similar outcomes and exits', () => {
+  const cache = reviewSpotCache('BTC');
+  const bars = Array.from({ length: 13 }, (_, i) => ({
+    time: now - (13 - i) * step, open: 1000, high: 1100, low: 990, close: 1050, volume: 1,
+  }));
+  cache.setSource(bars);
+  cache.add(bars.map(b => ({ ...b, close: 995 })), 'SOL', [time]);
+  cache.add(bars.map(b => ({ ...b, close: 995 })), 'BTC', [time]);
+  const context = cache.context(bars);
+  const positions = ['SOL-USD', 'BTC-USD', 'ETH-USD'].map((symbol, i) => ({
+    id: String(i), venue: 'bulk', account: 'local', side: 'long', symbol, openedAt: now,
+    closedAt: now + 1, netExact: String(i + 1), costExact: '0',
+  }));
+  const [sol, btc, eth] = positions;
+  assert.equal(context(sol).move, -1);
+  assert.equal(context(btc).move, 1);
+  assert.equal(context(eth), null);
+  const selection = { symbol: 'BTC', reference: context(btc), cutoff: now + 1 };
+  const report = similarTrades({ closed: positions, group: accountKey(btc), selection, context });
+  assert.deepEqual(report.rows, [btc]);
+  assert.equal(report.stats.total, 2);
+  for (const venue of ['bulk', 'pacifica', 'phoenix']) {
+    const market = createExitMarkets({ venue, perp: bars, historicalExits: { sourceSymbol: 'BTC', bars: new Map() } });
+    for (const symbol of ['SOL', 'BTC', 'ETH'])
+      assert.equal(market({ venue, symbol }).perp.length, symbol === 'BTC' ? 13 : 0);
+  }
+});
+
+test('traded BTC and ETH exits filter out wrong-market rows, even if the timestamp is right', async () => {
+  for (const symbol of ['BTC', 'ETH']) {
+    const bars = await loadExitDay('pacifica', symbol, time, { now, fetcher: async href => {
+      assert.equal(new URL(href).searchParams.get('symbol'), symbol);
+      return Response.json({ success: true, data: [{ ...row, s: 'SOL', o: '999' }, { ...row, s: symbol }] });
+    } });
+    assert.deepEqual(bars.map(b => b.open), [1000]);
+  }
+});
+
+test('two sizes independently walk asks or bids in best-price order, with a partial final level', () => {
+  const [bids, asks] = orderBook([[[80, 2], [90, 1]], [[110, 2], [100, 1]]], r => r);
+  assert.deepEqual(priceAtSize(asks, 'long', 100), { average: 100, bps: 0 });
+  assert.deepEqual(priceAtSize(asks, 'long', 210), { average: 105, bps: 500 });
+  assert.equal(priceAtSize(bids, 'short', 170).average, 85);
+  assert.ok(Math.abs(priceAtSize(bids, 'short', 170).bps - 555.55556) < 0.00001);
+  assert.equal(priceAtSize(asks, 'long', 320).average, 320 / 3);
+  assert.deepEqual(priceAtSize(asks, 'long', '320.00000000000000001'), { visible: '320' });
+  assert.equal(priceAtSize(asks, 'long', NaN), null);
+  assert.deepEqual(priceAtSize(bids, 'short', '0.01'), { average: 90, bps: 0 });
+  assert.equal(orderBook([[[1, 2]], [[3, 2], ['3.0', 1]]], r => r), null);
+});
+
+test('book inputs must be lossless at the fixed-point precision, including exponent notation', () => {
+  const [, asks] = orderBook([[[90, 1]], [[100, 1]]], r => r);
+  assert.equal(priceAtSize(asks, 'long', '100.0000000000000000000000000000001'), null);
+  assert.equal(priceAtSize(asks, 'long', '100.0000000000000000000000000000000').average, 100);
+  assert.equal(priceAtSize(asks, 'long', '123e-31'), null);
+  assert.equal(priceAtSize(asks, 'long', '120e-31').average, 100);
+  assert.equal(orderBook([[[90, 1]], [[100, '1.0000000000000000000000000000001']]], r => r), null);
+  const [bids] = orderBook([[['1e-25', '3e-25']], [[100, 1]]], r => r);
+  assert.equal(priceAtSize(bids, 'short', 1).visible, '0.' + '0'.repeat(49) + '3');
+});
+
+test('current BTC metrics never reuse a SOL book, pool, or GMTrade ticker', async () => {
+  const now = Date.now();
+  const symbol = 'BTC', calls = [];
+  const fetcher = async href => {
+    calls.push(href);
+    return Response.json({ symbol: 'SOL-USD', levels: [[{ px: 10, sz: 2 }], [{ px: 11, sz: 1 }]],
+      updateType: 'snapshot', timestamp: now * 1e6 });
+  };
+  const [book, ticker] = await loadVenueMetrics('bulk', { symbol, fetcher });
+  assert.ok(book.error && ticker.error && !book.levels);
+  assert.ok(calls.every(url => url.includes('BTC-USD')));
+  await loadVenueMetrics('jupiter', { symbol, fetcher });
+  assert.ok(calls.at(-1).endsWith(jupiterMints.BTC));
+  const gm = await loadVenueMetrics('gmtrade', { symbol, fetcher });
+  assert.equal(calls.length, 3);
+  assert.equal(gm.length, 1);
+  assert.match(gm[0].source, /docs.gmtrade/);
+});
+
+test('a numeric book size just below the requested amount must not round up to a fill', async () => {
+  const [row] = await loadVenueMetrics('phoenix', { symbol: 'BTC', fetcher: async () =>
+    new Response('{"symbol":"BTC","slot":1,"bids":[[49999,1]],"asks":[[50000,0.00199999999999999999]]}') });
+  assert.ok(row.levels, row.error);
+  assert.deepEqual(priceAtSize(row.levels[1], 'long', 100), { visible: '99.9999999999999995' });
+  assert.ok(row.lines[1].includes('0.00199999999999999999 BTC'));
+  assert.equal(priceAtSize(row.levels[1], 'long', 99).average, 50000);
+});
+
+test('SOL spot data and Jupiter pool metrics reject contradictory token identities', async () => {
+  await assert.rejects(loadMarket('bulk', { now, symbol: 'SOL',
+    fetcher: async url => Response.json(url.includes('gecko') ? spot('BTC') : [row]) }), /形式/);
+  const values = { longBorrowRatePercent: 1, shortBorrowRatePercent: 2, openFeePercent: 3,
+    longAvailableLiquidity: 10, shortAvailableLiquidity: 20 };
+  for (const tags of [{ mint: jupiterMints.SOL }, { symbol: 'SOL' }, {}, { mint: jupiterMints.BTC, symbol: 'BTC' }]) {
+    const [pool] = await loadVenueMetrics('jupiter', { symbol: 'BTC', fetcher: async () => Response.json({ ...values, ...tags }) });
+    assert.equal(Boolean(pool.error), tags.mint === jupiterMints.SOL || tags.symbol === 'SOL');
+  }
+});

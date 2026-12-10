@@ -36,6 +36,13 @@
               <option value="phoenix">Phoenix Perp</option>
             </select></label
           >
+          <label id="asset-label"
+            >銘柄<select id="asset" autocomplete="off">
+              <option>SOL</option>
+              <option>BTC</option>
+              <option>ETH</option>
+            </select></label
+          >
           <label
             >データ<select id="mode" autocomplete="off">
               <option value="demo">リプレイ</option>
@@ -89,7 +96,7 @@
                 <div class="asset">
                   <span class="solmark" aria-hidden="true"><b></b><b></b><b></b></span>
                   <div>
-                    <h2>SOL <small>/ USD</small></h2>
+                    <h2><span id="market-asset">SOL</span> <small>/ USD</small></h2>
                     <span id="contract">無期限先物</span>
                   </div>
                 </div>
@@ -159,7 +166,7 @@
           <aside class="panel ticket">
             <div class="row">
               <h2>注文の試算</h2>
-              <span class="ticket-symbol">SOL-PERP</span>
+              <span class="ticket-symbol" id="ticket-symbol">SOL-PERP</span>
             </div>
             <form id="draft" autocomplete="off">
               <fieldset>
@@ -314,7 +321,10 @@
         <div id="venue-metrics" class="market-details"></div>
         <div id="control-lab"></div>
       </section>
-      <section id="journal" hidden><div class="panel" id="review-body"></div></section>
+      <section id="journal" hidden>
+        <div id="interventions" hidden></div>
+        <div class="panel" id="review-body"></div>
+      </section>
       <section id="plans" hidden>
         <div class="panel">
           <div class="row">

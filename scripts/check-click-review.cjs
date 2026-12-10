@@ -3,6 +3,12 @@
 const assert = require('node:assert/strict');
 const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./extension-browser.cjs');
 const start = Date.UTC(2025, 5, 1);
+// Opening this trade now also loads the dashboard's *current* BTC market.
+// Only a verified exit comparison may request the historical UTC trading day.
+const isTradeDay = href => {
+  const params = new URL(href).searchParams;
+  return params.get('symbol') === 'BTC-USD' && params.get('startTime') === String(start);
+};
 const exchange = 'https://app.bulk.trade/trade/SOL-USD';
 const pageBody = `<!doctype html><meta charset="utf-8">
 <style>body{margin:20px 10px 20px 410px;font:14px system-ui}td,th{padding:8px}</style>
@@ -35,7 +41,7 @@ async function check(locale) {
       const url = route.request().url();
       if (url === exchange) return route.fulfill({ contentType:'text/html', body:pageBody });
       requests.push(url);
-      if (new URL(url).searchParams.get('symbol') === 'BTC-USD') {
+      if (isTradeDay(url)) {
         await resume.promise;
         return route.fulfill({ json:[3, 6, 12].map(i => [start + i * 300_000, 102, 105, 100, 101, 4]) });
       }
@@ -120,7 +126,7 @@ async function check(locale) {
     assert.equal(browser.pages().length, tabs);
     await panel.click('#compare-exits');
     await pauseUntil(() => panel.read(root => /No verified match|照合できる取引がありません/.test(root.getElementById('insight').innerText)));
-    assert.ok(!requests.some(url => url.includes('symbol=BTC-USD')));
+    assert.ok(!requests.some(isTradeDay));
 
     // Simulate a revision between worker verification and journal load.
     const delayed = await store.evaluate(async () => {
@@ -143,7 +149,7 @@ async function check(locale) {
     await page.bringToFront();
     await select();
     await panel.click('#compare-exits');
-    await pauseUntil(() => requests.some(url => url.includes('symbol=BTC-USD')), 6000, 'public exit request');
+    await pauseUntil(() => requests.some(isTradeDay), 6000, 'public exit request');
     await write({ version:1, startsFlat:true, events:[] });
     resume.resolve();
     await pauseUntil(() => panel.read(root => /No verified match|照合できる取引がありません/.test(root.getElementById('insight').innerText)));

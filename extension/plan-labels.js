@@ -1,3 +1,5 @@
+import { orderAssets } from './markets.js';
+import { poolLabels } from './review-markets.js';
 import { tr } from './i18n.js';
 
 // Older snapshots store system messages as text. Keep both renderings beside
@@ -76,14 +78,17 @@ export function marketHttpNote(status) {
 }
 
 const tradeVenues = ['BULK', 'Pacifica', 'Phoenix Perp'];
-const marketSources = [...tradeVenues, 'Jupiter Perps', 'GMTrade', 'CoinGecko'];
-const entrySources = [
+const marketSources = [
+  ...orderAssets.filter(asset => asset !== 'SOL').map(poolLabels),
+  ...[...tradeVenues, 'Jupiter Perps', 'GMTrade', 'CoinGecko'].map(name => [name, name]),
+];
+const entrySources = orderAssets.flatMap(symbol => [
   ...Object.values(quoteLabels),
   ...[
     ...tradeVenues.map(name => candleLabels.trade.map(suffix => name + suffix)),
     candleLabels.jupiter, candleLabels.gmtrade,
   ].map(source => source.map((name, i) => name + candleLabels.close[i])),
-];
+].map(pair => pair.map(label => label.replace('SOL', symbol))));
 
 function knownLabel(value, pairs) {
   const match = pairs.find(pair => pair.includes(value));
@@ -93,12 +98,14 @@ function knownLabel(value, pairs) {
 // A replay may report several issues in one string. Match whole messages and
 // require a complete parse, so unrecognized notes survive verbatim.
 function historyLabel(value) {
-  const source = marketSources.find(name => value.startsWith(name + ' '));
-  if (source) {
+  for (const names of marketSources) {
+    const source = names.find(name => value.startsWith(name + ' '));
+    if (!source) continue;
     const note = value.slice(source.length);
     const status = note.match(/ HTTP (\d{3})/)?.[1];
     const labels = status ? [marketHttpNote(Number(status))] : Object.values(marketNotes);
-    return source + knownLabel(note, labels);
+    const match = labels.find(pair => pair.includes(note));
+    return match ? tr(...names) + tr(...match) : value;
   }
   const parts = [];
   let rest = value;

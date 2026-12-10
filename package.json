@@ -1,12 +1,17 @@
 {
   "name": "perp-atlas",
-  "version": "0.16.0",
+  "version": "0.18.0",
   "private": true,
   "type": "module",
   "scripts": {
     "test": "node --test test/*.test.js",
     "package": "node scripts/package.js",
     "start": "node scripts/demo.js",
+    "test:beta": "node scripts/check-beta.mjs",
+    "test:guard-replay": "node scripts/check-guard-replay.cjs",
+    "test:interventions": "node scripts/check-interventions.cjs",
+    "test:multi-market": "node scripts/check-multi-market.cjs",
+    "test:dashboard-markets": "node scripts/check-dashboard-markets.cjs",
     "test:browser": "node scripts/smoke.cjs",
     "test:launcher": "node scripts/check-launcher.cjs",
     "test:bulk-live": "node scripts/check-bulk-live.cjs",

@@ -78,7 +78,7 @@ test('invalid inputs, non-traded markets and premature requests never contact an
     { side: 'buy' }, { quantity: 0 }, { entry: null }, { exit: Infinity }, { openedAt: -1 },
     { openedAt: trade.closedAt + 1 }, { closedAt: now + 1 }, { closedAt: now, closedAfterMs: true },
   ]) assert.deepEqual(await clickExits('bulk', 'SOL', { ...trade, ...patch }, { now, fetcher }), []);
-  for (const [venue, symbol] of [['bulk', 'NEAR'], ['phoenix', 'BTC'], ['jupiter', 'SOL'], ['gmtrade', 'SOL']])
+  for (const [venue, symbol] of [['bulk', 'NEAR'], ['phoenix', 'BTC-PERP'], ['jupiter', 'SOL'], ['gmtrade', 'SOL']])
     assert.deepEqual(await clickExits(venue, symbol, trade, { now, fetcher }), []);
   assert.deepEqual(await clickExits('bulk', 'SOL', trade, { now: start + 4 * bar - 1, fetcher }), []);
   assert.deepEqual(await clickExits('bulk', 'SOL', trade, { now, signal: AbortSignal.abort(), fetcher }), []);

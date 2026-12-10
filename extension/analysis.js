@@ -1,3 +1,4 @@
+import { isOrderAsset } from './markets.js';
 import { tr } from './i18n.js';
 import { replayNotes } from './plan-labels.js';
 import { hasSpotRegime, matchesSpotRegime, spotFeatures } from './spot-regime.js';
@@ -90,10 +91,10 @@ function settlement(entry, exit, model) {
   return { gross, entryFee, exitFee, carry, net: gross + entryFee + exitFee + carry };
 }
 
-// The live form fixes SOL units even at a slipped entry. USD-sized simulations
+// The live form fixes base units even at a slipped entry. USD-sized simulations
 // instead keep the quote value fixed. Reuse this basis when reviewing fees.
 export function entryNotional(notional, unit, side, slippageBps) {
-  if (unit !== 'SOL') return notional;
+  if (!isOrderAsset(unit)) return notional;
   return notional * (1 + ((side === 'long' ? 1 : -1) * slippageBps) / 10_000);
 }
 

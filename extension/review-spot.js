@@ -97,7 +97,7 @@ export async function backfillReviewSpot(windows, { signal, onWindow, onRateLimi
 
 // A single market load owns this cache. Share backfilled public bars between
 // the analysis and review pages, without changing the chart or replay input.
-export function reviewSpotCache() {
+export function reviewSpotCache(sourceAsset = 'SOL') {
   const additional = new Map(), checked = new Map();
   let originalTimes = new Set(), indexed, context;
   return {
@@ -105,7 +105,7 @@ export function reviewSpotCache() {
     setSource(bars) {
       context = null;
       originalTimes = new Set(bars.map((bar) => bar.time));
-      for (const time of originalTimes) additional.get('SOL')?.delete(time);
+      for (const time of originalTimes) additional.get(sourceAsset)?.delete(time);
     },
     add(bars, asset, times) {
       context = null;
@@ -113,7 +113,7 @@ export function reviewSpotCache() {
       // Don't replace an observed revision (including one published too late
       // for an entry) with a historical bar assumed available at its close.
       for (const bar of bars) {
-        if (asset !== 'SOL' || !originalTimes.has(bar.time)) additional.get(asset).set(bar.time, bar);
+        if (asset !== sourceAsset || !originalTimes.has(bar.time)) additional.get(asset).set(bar.time, bar);
       }
       if (!checked.has(asset)) checked.set(asset, new Set());
       for (const time of times) checked.get(asset).add(time);
@@ -121,9 +121,9 @@ export function reviewSpotCache() {
     context(spot) {
       // Reuse the same immutable market series between draft keystrokes.
       if (context && indexed === spot) return context;
-      const lookups = new Map([['SOL', spotContext([...(additional.get('SOL')?.values() ?? []), ...spot])]]);
+      const lookups = new Map([[sourceAsset, spotContext([...(additional.get(sourceAsset)?.values() ?? []), ...spot], sourceAsset)]]);
       for (const [asset, bars] of additional) {
-        if (asset !== 'SOL') lookups.set(asset, spotContext([...bars.values()], asset));
+        if (asset !== sourceAsset) lookups.set(asset, spotContext([...bars.values()], asset));
       }
       indexed = spot;
       context = p => lookups.get(spotReferenceAsset(p))?.(p) ?? null;

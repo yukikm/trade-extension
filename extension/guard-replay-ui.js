@@ -1,0 +1,232 @@
+import { tr } from './i18n.js';
+import { replayGuards } from './guard-replay.js';
+import { button, el, pnl, table } from './review-elements.js';
+import { reviewUsd } from './review-money.js';
+import { accountKey } from './similar-trades.js';
+
+const labels = {
+  daily: tr('日次上限', 'Daily limit'),
+  cooldown: tr('損失後の待機', 'Cooldown'),
+  either: tr('どちらか一方以上', 'Either rule'),
+};
+const states = {
+  hit: tr('見送り', 'Skipped'), held: tr('判定保留', 'Unclassified'),
+  add: tr('増玉のみ', 'Add only'), clear: tr('該当なし', 'No pause'),
+};
+const reasons = {
+  costs: tr('費用と決済集計の不一致', 'Settlement cost mismatch'),
+  clear: tr('該当なし', 'No pause'), missing: tr('明細不足', 'Missing data'),
+  tie: tr('同時刻で順序不明', 'Tied timestamps'), funding: tr('資金調達の計上時刻不明', 'Funding time unknown'),
+};
+const utc = ({ time, subMs = '' }) => (new Date(time).toISOString().slice(0, -1).replace('T', ' ') + subMs)
+  .replace(/\.000$/, '').replace(/:00$/, '');
+const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+const pageSize = 10;
+
+function settingsScope(position) {
+  if (!position || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(position.account)) return null;
+  const { account, subaccount, venue } = position;
+  if (venue === 'phoenix') {
+    const parts = position.native && /^PDA (\d+) \/ (\d+)$/.exec(subaccount);
+    return parts ? { account, pdaIndex: Number(parts[1]), subaccount: Number(parts[2]) } : null;
+  }
+  return subaccount == null ? { account, pdaIndex: 0, subaccount: 0 } : null;
+}
+
+function evidence(check, rule) {
+  const box = el('div', null, 'streak-evidence');
+  for (const key of rule === 'either' ? ['daily', 'cooldown'] : [rule]) {
+    const state = check?.[key] ?? { status: 'missing' };
+    const line = el('span', labels[key] + ' · ');
+    if (state.status === 'hit') line.append(utc(state) + ' ', pnl(state.amount));
+    else line.append(reasons[state.status]);
+    box.append(line);
+  }
+  return box;
+}
+
+export function createGuardReplay({ onInspect, demo }) {
+  const panel = el('details', null, 'review-help guard-replay');
+  const controls = el('div', null, 'review-tools');
+  function field(name, caption, mode) {
+    const outer = el('label', caption), input = el('input');
+    input.name = name;
+    input.inputMode = mode;
+    input.autocomplete = 'off';
+    input.size = mode === 'text' ? 20 : 12;
+    input.maxLength = mode === 'text' ? 100 : 51;
+    outer.append(input);
+    controls.append(outer);
+    return input;
+  }
+  const daily = field('dailyLimit', tr('日次損失上限（USD）', 'Daily loss limit (USD)'), 'decimal');
+  const loss = field('lossThreshold', tr('待機を始める決済損失（USD）', 'Loss on close (USD)'), 'decimal');
+  const minutes = field('minutes', tr('待機（分）', 'Cooldown (min)'), 'numeric');
+  const zone = field('timeZone', tr('日付の基準', 'Time zone'), 'text');
+  const note = el('p', null, 'review-status'), coverage = el('p'), output = el('div');
+  note.setAttribute('role', 'status');
+  coverage.setAttribute('role', 'status');
+  let positions = [], sample = [], linkedPlans, scope, generation = 0, report, selected, page = 0;
+  function setForm(c) {
+    daily.value = c.dailyLimit;
+    loss.value = c.lossThreshold;
+    minutes.value = c.cooldownMs ? c.cooldownMs / 60_000 : 30;
+    zone.value = c.timeZone;
+  }
+  const load = button(tr('この口座の保存条件を試す', 'Test this account’s saved settings'), async () => {
+    const token = ++generation, position = sample[0], target = settingsScope(position);
+    if (demo || !target) return;
+    note.textContent = tr('保存条件を読み込み中…', 'Loading saved settings…');
+    try {
+      const { createGuardSettings } = await import('./guard-settings.js');
+      const record = await createGuardSettings().read(position.venue, target);
+      if (generation !== token || !panel.isConnected) return;
+      if (!record) {
+        note.textContent = tr('この口座には保存条件がありません。', 'No settings saved for this account.');
+        return;
+      }
+      setForm(record.config);
+      note.textContent = tr('保存時の条件 v' + record.version + ' を試算欄にコピーしました。', `Copied saved settings v${record.version} into the simulation.`);
+      render();
+    } catch (error) {
+      if (generation === token) note.textContent = error.message;
+    }
+  });
+  controls.append(load);
+  const breakdown = el('section', null, 'guard-positions exit-breakdown'), list = el('div'), pager = el('div', null, 'review-tools');
+  const prev = button(tr('前の10件', 'Previous 10'), () => { page--; drawPositions(); });
+  const next = button(tr('次の10件', 'Next 10'), () => { page++; drawPositions(); });
+  const range = el('span');
+  range.setAttribute('role', 'status');
+  pager.append(prev, range, next);
+  breakdown.append(list, pager);
+  panel.append(
+    el('summary', tr('休止ルールを過去の取引で試す', 'Test safeguards on past trades')),
+    el('p', tr('初期値は試算例です。使わない損失額は空欄にします。注文や保存した休止条件は変わりません。',
+      'The starting values are examples. Clear either loss amount to disable that rule. Orders and saved settings stay unchanged.')),
+    controls, note, coverage, output, breakdown,
+    el('small', tr('同一口座・サブ口座の全銘柄で、BULKの注文IDと照合済みなら注文ボタンの操作直前、それ以外は初回約定直前を判定します。取込外の明細がなく、各明細は発生時に判明したと仮定します。訂正前の履歴は再現できません。',
+      'Uses all markets on this account and subaccount just before the verified BULK order click or, otherwise, the first fill. Assumes no missing trades and immediate reporting. Earlier revisions are unavailable.')),
+    el('p', tr('日次は部分決済と費用を発生時に計上し、一度上限に達すると翌日まで継続します。待機は該当する決済のたびに延長します。見送る建玉の純損益だけを除き、後続の判定と実績は固定します。',
+      'The daily limit includes partial closes and costs as posted and stays active until the next day. Each qualifying close restarts the cooldown. Only skipped positions’ net P&L is removed. Later classifications and outcomes stay fixed.'))
+  );
+
+  function drawPositions() {
+    list.replaceChildren();
+    breakdown.hidden = !selected;
+    if (!selected) return;
+    const { rule, state } = selected, rows = report.scenarios[rule].groups[state];
+    const start = page * pageSize, visible = rows.slice(start, start + pageSize);
+    pager.hidden = rows.length <= pageSize;
+    prev.disabled = page === 0;
+    next.disabled = start + pageSize >= rows.length;
+    range.textContent = `${start + 1}–${start + visible.length} / ${rows.length}`;
+    list.append(
+      el('h4', labels[rule] + ' · ' + states[state] + ' · ' + rows.length),
+      el('small', tr('開始日時を選ぶと約定明細が開きます。根拠は日次上限に達した時の累計額、または待機を始めた決済の純損益です。',
+        'Select an entry time to view fills. Evidence shows the daily total at the limit or the net P&L of the close that started the cooldown.')),
+      table(
+        [tr('開始 UTC', 'Opened (UTC)'), tr('銘柄・方向', 'Market and side'), tr('純損益', 'Net P&L'),
+          tr('判定 UTC', 'Checked (UTC)'), tr('根拠 UTC', 'Evidence (UTC)')],
+        visible.map(({ position: p, check }) => {
+          const inspect = button(utc(p.events[0]), () => onInspect(p));
+          const market = p.symbol + (p.side === 'long' ? tr(' ロング', ' Long') : tr(' ショート', ' Short'));
+          inspect.setAttribute('aria-label', tr(inspect.textContent + ' UTC 開始の' + market + 'の約定明細',
+            `View fills for ${market} opened at ${inspect.textContent} UTC`));
+          return [inspect, market, pnl(p.netExact), check ? utc(check.event) + (check.clicked ? tr(' 操作', ' Click') : tr(' 約定', ' Fill')) : '—', evidence(check, rule)];
+        })
+      )
+    );
+  }
+
+  function render() {
+    minutes.disabled = !loss.value.trim();
+    zone.disabled = !daily.value.trim();
+    output.replaceChildren();
+    coverage.textContent = '';
+    selected = report = null;
+    drawPositions();
+    if (!panel.open || !sample.length) return;
+    try {
+      const duration = minutes.value.trim();
+      report = replayGuards({
+        positions, sample, linkedPlans, dailyLimit: daily.value.trim(), lossThreshold: loss.value.trim(),
+        cooldownMs: /^\d+$/.test(duration) ? Number(duration) * 60_000 : NaN, timeZone: zone.value.trim(),
+      });
+    } catch (error) {
+      coverage.textContent = error.message;
+      return;
+    }
+    coverage.append(
+      demo ? tr('合成データ · ', 'Simulated data · ') : '',
+      tr('対象 ' + report.count + '件 · 実績 ', `${report.count} positions · Actual `), pnl(report.total),
+      !demo ? tr(' · 注文操作で判定 ' + report.clicks + '件 / 初回約定で推定 ' + (report.count - report.clicks) + '件', ` · Order clicks: ${report.clicks} · First-fill estimates: ${report.count - report.clicks}`) : '',
+      report.scenarios.either ? tr(' · 両条件に該当 ' + report.overlap + '件（重複を除外）', ` · Both rules: ${report.overlap} (counted once)`) : '',
+      report.excluded ? tr(' · 集計外 ' + report.excluded + '件', ` · Excluded: ${report.excluded}`) : ''
+    );
+    const buttons = [];
+    function count(rule, state) {
+      const size = report.scenarios[rule].groups[state].length;
+      if (!size) return 0;
+      const b = button(size, () => {
+        selected = selected?.rule === rule && selected.state === state ? null : { rule, state };
+        page = 0;
+        for (const btn of buttons) btn.setAttribute('aria-expanded', String(!!selected && btn === b));
+        drawPositions();
+        if (selected) {
+          const h = list.querySelector('h4');
+          h.tabIndex = -1;
+          h.focus({ preventScroll: true });
+          if (h.getBoundingClientRect().top > innerHeight - 180) h.scrollIntoView({ block: 'start' });
+        }
+      });
+      b.setAttribute('aria-label', labels[rule] + ' · ' + states[state] + ' · ' + size);
+      b.setAttribute('aria-expanded', 'false');
+      buttons.push(b);
+      return b;
+    }
+    const stats = table(
+      [tr('条件', 'Rule'), states.hit, tr('回避する損失', 'Losses avoided'), tr('見送る利益', 'Gains forgone'),
+        tr('見送り後の純損益', 'Net after skipping'), tr('実績との差', 'Vs. actual'), states.add, states.held, states.clear],
+      Object.entries(report.scenarios).map(([rule, r]) => [
+        labels[rule], count(rule, 'hit'), reviewUsd(r.avoided, false), reviewUsd(r.forgone, false),
+        pnl(r.remaining), pnl(r.difference), count(rule, 'add'), count(rule, 'held'), count(rule, 'clear'),
+      ])
+    );
+    stats.querySelector('table').dataset.guardStats = '';
+    output.append(stats, el('small', tr('件数を選ぶと判定の根拠が開きます。増玉だけが該当する場合は損益を分けられないため、判定保留分とともに実績を残します。',
+      'Select a count to see the evidence. Adds cannot be valued separately. Add-only and unclassified positions keep their actual P&L.')));
+    if (sample[0].native && sample[0].venue === 'phoenix' && report.scenarios.daily)
+      output.append(el('p', tr('Phoenixの取引所履歴は資金調達の計上時刻が不明なため、日次判定を保留します。',
+        'Daily results are unavailable for Phoenix exchange history because funding times are unknown.')));
+  }
+
+  panel.addEventListener('toggle', render);
+  controls.addEventListener('input', () => { generation++; note.textContent = ''; render(); });
+  return {
+    panel,
+    update(history, rows, links) {
+      // Opening fill details redraws the journal with the same ledger.
+      // Leave the selected evidence group and its page intact in that case.
+      if (rows.length && linkedPlans === links && rows.length === sample.length && history.length === positions.length &&
+          rows.every((p, i) => p === sample[i]) && history.every((p, i) => p === positions[i])) return;
+      linkedPlans = links;
+      positions = history;
+      sample = rows;
+      // A filter with no matches detaches the panel. Invalidate pending
+      // reads, but keep this draft until a different account is displayed.
+      if (!rows.length) {
+        generation++;
+        note.textContent = '';
+      } else if (scope !== accountKey(rows[0])) {
+        generation++;
+        scope = accountKey(rows[0]);
+        note.textContent = '';
+        load.hidden = demo || !globalThis.chrome?.storage?.local || !settingsScope(rows[0]);
+        setForm(demo ? { dailyLimit: '2', lossThreshold: '3', cooldownMs: 54_000_000, timeZone: 'UTC' }
+          : { dailyLimit: '100', lossThreshold: '50', cooldownMs: 1_800_000, timeZone: localZone });
+      }
+      render();
+    },
+  };
+}

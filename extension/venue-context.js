@@ -25,18 +25,17 @@ export function contextFromUrl(value) {
   if (venue === 'jupiter' && !/^\/perps(?:\/|$)/.test(path)) return null;
   if (/^\/(?:learn|blog|docs|legal|careers)(?:\/|$)/.test(path)) return null;
   // The Phoenix home page can show the last selected market on the same URL.
-  if (venue === 'phoenix' && url.hostname === 'www.phoenix.trade' && path === '/SOL')
-    return { venue, symbol: 'SOL' };
-  if (venue === 'gmtrade' && url.hostname === 'gmtrade.xyz' && path === '/trade/SOL-USD')
-    return { venue, symbol: 'SOL' };
+  // Jupiter's first token is collateral. Bare BTC and ETH can display
+  // a SOL position, so only trust an explicit market suffix for those assets.
   const marketRoute = {
     bulk: /^\/trade\/([A-Za-z0-9]{1,16})-USD$/,
     pacifica: /^\/trade\/([A-Za-z0-9]{1,16})$/,
-    jupiter: /^\/perps\/(?:long|short)\/(SOL|BTC|ETH|SOL-SOL|USDC-SOL)$/,
+    phoenix: url.hostname === 'www.phoenix.trade' ? /^\/(SOL|BTC|ETH)$/ : null,
+    gmtrade: url.hostname === 'gmtrade.xyz' ? /^\/trade\/(SOL|BTC|ETH)-USD$/ : null,
+    jupiter: /^\/perps\/(?:long|short)\/(SOL|SOL-SOL|USDC-SOL|(?:SOL|BTC|ETH|USDC)-(?:BTC|ETH))$/,
   }[venue];
   const asset = marketRoute?.exec(path)?.[1];
-  // Jupiter's Limit tab can encode the collateral and position tokens together.
-  const symbol = venue === 'jupiter' && ['SOL-SOL','USDC-SOL'].includes(asset) ? 'SOL' : asset;
+  const symbol = venue === 'jupiter' ? asset?.split('-').at(-1) : asset;
   if (venue === 'jupiter' && symbol) return { venue, symbol, side: path.split('/')[2] };
   return symbol ? { venue, symbol } : { venue };
 }

@@ -53,13 +53,13 @@ export function summarizeTrades(rows) {
 // account, after applying the closing cutoff but before side and asset filters.
 // Both reference and context come from spotContext at their respective times.
 export function similarTrades({ closed, group, selection, context, range = '100' }) {
-  const { cutoff, side, reference } = selection ?? {};
+  const { cutoff, side, reference, symbol = 'SOL' } = selection ?? {};
   const validCutoff = Number.isSafeInteger(cutoff);
   const historical = validCutoff ? closed.filter((p) =>
     accountKey(p) === group && Number.isSafeInteger(p.openedAt) && closedBy(p, cutoff) && p.openedAt <= p.closedAt
   ).sort((a, b) => b.closedAt - a.closedAt) : [];
   const scoped = range === 'all' ? historical : historical.slice(0, 100);
-  const eligible = scoped.filter((p) => spotReferenceAsset(p) === 'SOL' && (!side || p.side === side));
+  const eligible = scoped.filter((p) => spotReferenceAsset(p) === symbol && (!side || p.side === side));
   let available = 0;
   const rows = eligible.filter((p) => {
     const entry = context(p);

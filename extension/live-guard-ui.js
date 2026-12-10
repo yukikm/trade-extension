@@ -129,6 +129,133 @@
     }), side:data.side, orderType: data.orderType };
   }
 
+  // This opt-in lives only in the active tab. Changing accounts, disabling
+  // safeguards or switching to tracking must never carry consent forward.
+  function pauseJournal({ venue, make, details, active, signal }) {
+    if (!['bulk', 'pacifica', 'jupiter'].includes(venue)) return;
+    const wrap = make('div'), toggle = make('button'), message = make('p'), outcomes = make('div');
+    const help = make('p', tr(
+      '任意の行動記録です。休止した注文クリックの口座・時刻・方向・SOL数量・発動条件と回答を、この端末に口座ごとに最新100件保存します。取引レビューで確認・削除できます。',
+      'Optional pause journal. This device keeps the last 100 paused clicks per account, including address, time, side, SOL size, triggered safeguards and your answer. Review or delete them in Trade review.'
+    ));
+    toggle.type = 'button';
+    toggle.id = 'journal-toggle';
+    message.className = help.className = 'note';
+    message.setAttribute('role', 'status');
+    wrap.className = 'fields';
+    wrap.hidden = true;
+    wrap.append(help, toggle, message, outcomes);
+    details.append(wrap);
+    let account, token, revision = 0;
+    function reset(selected) {
+      revision++;
+      token = null;
+      account = selected;
+      wrap.hidden = !account;
+      toggle.disabled = false;
+      toggle.textContent = tr('このタブで休止を記録する', 'Record pauses in this tab');
+      message.textContent = '';
+      outcomes.replaceChildren();
+    }
+    async function send(operation, values = {}) {
+      const reply = await chrome.runtime.sendMessage({
+        type:'live-intervention', path:location.pathname, operation, account, ...values,
+      });
+      if (!reply?.ok) throw Error(reply?.error);
+      return reply;
+    }
+    const failed = tr('行動記録を保存できません。休止判定に影響はありません。',
+      'Could not save the journal entry. Safeguards are unchanged.');
+    toggle.addEventListener('click', async event => {
+      if (!event.isTrusted || !active() || !account || toggle.disabled) return;
+      if (token) {
+        reset(account);
+        message.textContent = tr('行動記録を停止しました。', 'Recording stopped.');
+        return;
+      }
+      const seq = ++revision;
+      toggle.disabled = true;
+      try {
+        const reply = await send('start');
+        if (seq !== revision || !active() || signal.aborted) return;
+        if (!reply.token) throw Error();
+        token = reply.token;
+        toggle.textContent = tr('休止の記録を停止', 'Stop recording pauses');
+        message.textContent = tr('このタブで休止を記録中です。', 'Recording pauses in this tab.');
+      } catch {
+        if (seq === revision) message.textContent = failed;
+      } finally {
+        if (seq === revision) toggle.disabled = false;
+      }
+    }, { signal });
+    const changed = (changes, area) => {
+      if (area !== 'local' || !account) return;
+      const change = changes['perp-atlas/interventions/' + venue + '/' + account];
+      if (!change || change.newValue || (!token && !toggle.disabled)) return;
+      reset(account);
+      message.textContent = tr('履歴が削除されたため、記録を停止しました。', 'Journal deleted. Recording stopped.');
+    };
+    globalThis.chrome?.storage?.onChanged?.addListener(changed);
+    signal.addEventListener('abort', () => globalThis.chrome?.storage?.onChanged?.removeListener(changed), { once:true });
+
+    async function pause(config, data, result, evidence, at) {
+      if (!token || account !== config.account || config.dailyOnly) return;
+      const seq = ++revision;
+      const current = () => seq === revision && !signal.aborted && active();
+      outcomes.replaceChildren();
+      message.textContent = tr('休止を記録中…', 'Saving this pause…');
+      try {
+        // evaluateRules returns enabled rules in daily, cooldown order. Use
+        // the original rule identities instead of comparing translated labels.
+        const until = rule => result.activeRules.includes(rule) ? rule.until : null;
+        const quantity = data.rawValue ?? data.value.toLocaleString('en-US', { useGrouping:false, maximumFractionDigits:18 });
+        const saved = await send('pause', {
+          token, at, side:result.side, quantity, ruleVersion:config.ruleVersion ?? null,
+          dailyUntil:config.dailyLimit ? until(evidence.rules[0]) : null,
+          cooldownUntil:config.lossThreshold ? until(evidence.rules.at(-1)) : null,
+        });
+        if (!current()) return;
+        const side = result.side === 'long' ? tr('ロング', 'Long') : tr('ショート', 'Short');
+        const origin = account.slice(0, 5) + '…' + account.slice(-5) + ' · ';
+        message.textContent = origin + tr(
+          side + ' ' + quantity + ' SOL の休止を記録しました。その後の判断は？ 回答しても注文の送信や休止の解除は行いません。',
+          'Recorded the pause for ' + side + ' ' + quantity + ' SOL. What did you decide? Answering cannot send an order or end the pause.'
+        );
+        for (const [outcome, label] of [['skipped', tr('見送った', 'Skipped')], ['reduced', tr('数量を減らした', 'Reduced size')],
+          ['continued', tr('続行した', 'Continued')]]) {
+          const button = make('button', label);
+          button.type = 'button';
+          button.addEventListener('click', async event => {
+            if (!event.isTrusted || !current() || button.disabled) return;
+            for (const choice of outcomes.children) choice.disabled = true;
+            try {
+              await send('answer', { id:saved.id, outcome, expectedRevision:saved.revision });
+              if (!current()) return;
+              message.textContent = tr('回答を保存しました（' + label + '）。取引レビューから修正できます。',
+                'Saved your answer (' + label + '). Edit it in Trade review.');
+            } catch {
+              if (current()) message.textContent = tr('回答を保存できません。取引レビューで確認してください。',
+                'Could not save your answer. Check Trade review.');
+            }
+            if (current()) outcomes.replaceChildren();
+          });
+          outcomes.append(button);
+        }
+        outcomes.scrollIntoView({ block:'nearest' });
+      } catch {
+        if (current()) message.textContent = failed;
+      }
+    }
+    function setScope(config) {
+      // Saving a rule also refreshes other tabs. Retain each tab's choice
+      // while safeguards stay enabled on the same account.
+      const selected = config && !config.dailyOnly && (config.dailyLimit || config.lossThreshold)
+        ? config.account : undefined;
+      if (selected !== account) reset(selected);
+    }
+    return { setScope, pause };
+  }
+
   function mount({ container, venue, active, getOrder, onEntry, onPause, onDaily }) {
     const make = (tag, text) => {
       const el = document.createElement(tag);
@@ -206,7 +333,9 @@
     let config = null, evidence = null, timer, busy = false, version = 0, lastReason = '', nextRead = 0;
     let editingRules = false, editVersion = 0;
     const signal = new AbortController();
-    function clear() {
+    const journal = pauseJournal({ venue, make, details, active, signal:signal.signal });
+    function clear(next) {
+      journal?.setScope(next);
       version++;
       editVersion++;
       config = evidence = null;
@@ -347,7 +476,7 @@
       zone.value = c.timeZone;
     }
     function activate(c) {
-      clear();
+      clear(c);
       config = c;
       nextRead = 0;
       consent.hidden = apply.hidden = !c.dailyOnly;
@@ -472,12 +601,14 @@
         }
         return;
       }
+      const recordPause = event.isTrusted && event.type === 'click' && !event.defaultPrevented;
       event.preventDefault();
       event.stopImmediatePropagation();
       lastReason = tr('この注文には新規建玉が含まれるため、このタブで確定を一時停止しました。', 'Confirmation paused in this tab because this order adds exposure.');
       details.open = true;
       paint();
       onPause?.(details);
+      if (recordPause && event.defaultPrevented) void journal?.pause(config, data, result, evidence, clickedAt);
     }
     const configPath = location.pathname;
     for (const type of ['click','submit']) window.addEventListener(type,capture,{ capture:true, signal:signal.signal });

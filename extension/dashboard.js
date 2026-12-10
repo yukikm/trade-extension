@@ -1,3 +1,5 @@
+import { isOrderAsset } from './markets.js';
+import { showInterventions } from './interventions-ui.js';
 import { tr } from './i18n.js';
 import { planForDisplay } from './plan-labels.js';
 import { demoMarket, loadMarket, loadChartMinute } from './market.js';
@@ -37,6 +39,15 @@ const query = new URLSearchParams(location.search);
 const sourceVenue = query.get('venue');
 if (Object.hasOwn(venueNames, sourceVenue)) $('venue').value = sourceVenue;
 const sourceSymbol = query.get('symbol');
+if (isOrderAsset(sourceSymbol)) $('asset').value = sourceSymbol;
+else if (sourceSymbol) {
+  // Leave every supported asset selectable, including the default SOL.
+  const prompt = new Option(tr('銘柄を選択', 'Select an asset'), '');
+  prompt.disabled = true;
+  $('asset').prepend(prompt);
+}
+const selectedAsset = () => $('mode').value === 'demo' ? 'SOL' : $('asset').value;
+let manualMarket = false;
 let linkedBar;
 try {
   if (sourceSymbol === 'SOL' && query.has('bar')) linkedBar = chartBar(sourceVenue, JSON.parse(query.get('bar')));
@@ -56,11 +67,11 @@ if (reviewLink && query.has('review')) {
 
 let nativeOrder = null;
 const orderToken = query.get('order');
-if (orderToken && /^[a-f0-9-]{36}$/.test(orderToken) && sourceSymbol === 'SOL' && globalThis.chrome?.storage?.session) {
+if (orderToken && /^[a-f0-9-]{36}$/.test(orderToken) && isOrderAsset(sourceSymbol) && globalThis.chrome?.storage?.session) {
   const key = 'perp-atlas/order-view/' + orderToken;
   try {
     const receipt = (await chrome.storage.session.get(key))[key];
-    if (receipt?.venue === sourceVenue && receipt.until > Date.now()) nativeOrder = receipt;
+    if (receipt?.venue === sourceVenue && (receipt.symbol ?? 'SOL') === sourceSymbol && receipt.until > Date.now()) nativeOrder = receipt;
   } catch { /* The dashboard explains how to reopen unavailable order conditions. */ }
 }
 const missingOrder = Boolean(orderToken && !nativeOrder);
@@ -88,7 +99,7 @@ let data,
   revision = 0,
   plansRequest = 0;
 let plans = [], reviewSelection = null, focusPlan = null;
-let preview, previewPreferences = {}, spotCache = reviewSpotCache();
+let refreshImpact, preview, previewPreferences = {}, spotCache = reviewSpotCache();
 function clearPreview() {
   preview?.dispose();
   preview = null;
@@ -114,7 +125,7 @@ function historySelection() {
   const cutoff = selectedCutoff();
   return {
     start: nativeContext && nativeContext.simulationTime === selectedTime ? nativeContext.start : selectedTime,
-    cutoff, side: $('draft').elements.side.value,
+    cutoff, symbol: data.symbol, side: $('draft').elements.side.value,
     ...previewPreferences,
   };
 }
@@ -209,6 +220,9 @@ function renderPage({ preserveReview = false } = {}) {
   if (page && page !== requested && (requested === 'plans' || requested === 'journal')) void refreshPlans();
   if (page === 'journal' && requested !== 'journal') disposeReview($('review-body'));
   page = Object.hasOwn(pages, requested) ? requested : 'analysis';
+  const symbol = selectedAsset();
+  $('asset-label').hidden = page !== 'analysis' || $('mode').value !== 'live';
+  showInterventions($('interventions'), page === 'journal' && $('mode').value === 'live' ? $('venue').value : null);
   for (const name of Object.keys(pages)) $(name).hidden = name !== page;
   for (const button of document.querySelectorAll('[data-page]')) {
     button.classList.toggle('active', button.dataset.page === page);
@@ -218,7 +232,7 @@ function renderPage({ preserveReview = false } = {}) {
   showPreview();
   text('title', pages[page]);
   document.title = pages[page] + ' · Perp Atlas';
-  if (page === 'journal' && missingOrder && $('venue').value === sourceVenue && $('mode').value === 'live') {
+  if (page === 'journal' && !manualMarket && missingOrder && $('venue').value === sourceVenue && $('mode').value === 'live') {
     disposeReview($('review-body'));
   } else if (page === 'journal' && requestedSimilar && !data) {
     disposeReview($('review-body'));
@@ -236,7 +250,7 @@ function renderPage({ preserveReview = false } = {}) {
       spot: data?.spot || [],
       perp: data?.perp || [],
       selection: reviewSelection,
-      spotCache,
+      spotCache, sourceSymbol: symbol,
       focusPlan, focusTrade,
       preserveView: preserveReview,
       demo: $('mode').value === 'demo',
@@ -245,18 +259,23 @@ function renderPage({ preserveReview = false } = {}) {
     focusTrade = null;
   }
   if (page === 'plans') renderPlans();
+  showTradeLink();
+}
+function showTradeLink() {
+  const symbol = selectedAsset();
+  const side = $('draft').elements.side.value === 'short' ? 'short' : 'long';
   const tradeUrls = {
     bulk: 'https://app.bulk.trade/trade/SOL-USD',
     pacifica: 'https://app.pacifica.fi/trade/SOL',
     phoenix: 'https://www.phoenix.trade/SOL',
     gmtrade: 'https://gmtrade.xyz/trade/SOL-USD',
-    jupiter: 'https://jup.ag/perps/long/SOL',
+    jupiter: 'https://jup.ag/perps/' + side + '/SOL',
   };
-  const hostPage = tradeUrls[$('venue').value];
+  const hostPage = symbol && tradeUrls[$('venue').value]?.replace('SOL', $('venue').value === 'jupiter' && symbol !== 'SOL' ? 'SOL-' + symbol : symbol);
   $('native-entry').hidden = page !== 'analysis' || $('mode').value !== 'live' || !hostPage;
   if (hostPage) {
     $('trade-tab').href = hostPage;
-    text('trade-tab', venueNames[$('venue').value] + tr(' のSOL注文画面を開く ↗', ' SOL trading page ↗'));
+    text('trade-tab', venueNames[$('venue').value] + tr(' の' + symbol + '注文画面を開く ↗', ' ' + symbol + ' trading page ↗'));
   }
 }
 function renderPlans() {
@@ -267,7 +286,7 @@ function renderPlans() {
   if (!shown.length)
     list.append(el('p', tr('この取引所・データモードの計画はまだありません。注文前分析から保存できます。', 'No plans for this exchange and mode yet. Save one in Pre-trade analysis.')));
   let destinations;
-  if (shown.length && $('mode').value === 'live' && !(missingOrder && $('venue').value === sourceVenue)) {
+  if (shown.length && $('mode').value === 'live' && !(!manualMarket && missingOrder && $('venue').value === sourceVenue)) {
     try {
       destinations = planDestinations(shown);
     } catch {
@@ -296,7 +315,7 @@ function renderPlans() {
         tr(' · 取引口座 ', ' · Account ') + p.account + ' · ' + (p.capture.ruleVersion ? tr('休止ルール v', 'Order safeguards v') + p.capture.ruleVersion : tr('このタブの休止条件', 'Safeguards for this tab'))));
     }
     if (p.capture && p.status === 'no-estimate') {
-      box.append(el('h3', venueNames[p.venue] + ' · SOL ' + (p.side === 'long' ? tr('ロング', 'Long') : tr('ショート', 'Short'))),
+      box.append(el('h3', venueNames[p.venue] + ' · ' + p.symbol + ' ' + (p.side === 'long' ? tr('ロング', 'Long') : tr('ショート', 'Short'))),
         el('p', utc(p.time) + tr(' · 注文欄 ', ' · Order field ') + (p.capture.rawQuantity ?? p.inputValue) + ' ' + p.inputUnit),
         el('p', tr('操作時点の試算なし。約定は取引明細で照合できます。', 'No estimate at the time of the action. Check fills in Trade review.')),
         ...(p.preset ? [el('p',tr('ルール ', 'Rule ') + p.preset.name + ' v' + p.preset.version)] : []),
@@ -305,7 +324,7 @@ function renderPlans() {
       el(
         'h3',
         venueNames[p.venue] +
-          ' · SOL ' +
+          ' · ' + p.symbol + ' ' +
           (p.side === 'long' ? tr('ロング', 'Long') : tr('ショート', 'Short')) +
           tr('　', ' ') +
           number(p.notional)
@@ -336,7 +355,7 @@ function renderPlans() {
       ),
       amounts,
       ...(daily ? [el('p', dailyContext(daily) + ' · ' + (daily.reason || tr('下位10%の平均を加算。他の建玉は固定。', 'Adds the average of the worst 10% of outcomes, holding other positions fixed.')))] : []),
-      ...(p.venue === 'jupiter' && p.dataMode === 'live-order' ? [el('p',tr('取引所の注文ボタンに表示された丸め済みのSOL建玉数量を使用。', 'Uses the rounded SOL position size shown on the exchange order button.'))] : []),
+      ...(p.venue === 'jupiter' && p.dataMode === 'live-order' ? [el('p',tr('取引所の注文ボタンに表示された丸め済みの' + p.symbol + '建玉数量を使用。', 'Uses the rounded ' + p.symbol + ' position size shown on the exchange order button.'))] : []),
       ...(p.usdAssumption ? [el('p', p.usdAssumption)] : []),
       el(
         'p',
@@ -538,6 +557,15 @@ function readDraft({ includeExitWidths = false } = {}) {
     d[id] = $(id).valueAsNumber;
   return d;
 }
+// Preserve the input digits when comparing a notional with the last level.
+function bookDraft() {
+  const amount = field => field.validity.valid ? field.value : null;
+  return {
+    side: $('draft').elements.side.value,
+    notional: amount($('notional')),
+    compareNotional: amount($('compareNotional')),
+  };
+}
 function metric(table, label, a, b) {
   const tr = el('tr');
   tr.append(el('td', label));
@@ -547,6 +575,7 @@ function metric(table, label, a, b) {
 function calculate() {
   try {
     compute();
+    refreshImpact?.();
   } finally {
     showDetails();
     showPreview();
@@ -669,9 +698,17 @@ async function load({ refreshMarket = false } = {}) {
   // link's empty account selection) with the first account in the journal.
   const preserveReview = refreshMarket && reviewLink && page === 'journal' &&
     mode === 'live' && venue === sourceVenue && !reviewSelection;
-  const fromChart = mode === 'live' && venue === sourceVenue && query.has('bar') &&
+  const linkedMarket = !manualMarket && mode === 'live' && venue === sourceVenue;
+  const unsupported = linkedMarket && sourceSymbol && !isOrderAsset(sourceSymbol);
+  if (unsupported) $('asset').value = '';
+  else if (!$('asset').value) $('asset').value = 'SOL';
+  const symbol = selectedAsset();
+  text('market-asset', symbol || '—');
+  text('ticket-symbol', symbol ? symbol + '-PERP' : '—');
+  document.querySelector('.solmark').dataset.asset = symbol;
+  const fromChart = linkedMarket && query.has('bar') &&
     (venue !== 'bulk' || $('window').value === 'latest');
-  const fromMarket = mode === 'live' && venue === sourceVenue && query.get('view') === 'market';
+  const fromMarket = linkedMarket && query.get('view') === 'market';
   const selectedBar = fromChart ? linkedBar : null;
   const chartEnd = selectedBar ? selectedBar.start + selectedBar.minutes * 60_000 : null;
   nativeContext = null;
@@ -690,16 +727,16 @@ async function load({ refreshMarket = false } = {}) {
     latest.href = url.href;
     linked.append(latest);
   }
-  const historical = venue === 'bulk' && mode === 'live' && $('window').value !== 'latest';
+  const historical = symbol === 'SOL' && venue === 'bulk' && mode === 'live' && $('window').value !== 'latest';
   const fileMode = historical && $('window').value === 'archive';
-  $('window-label').hidden = mode !== 'live' || venue !== 'bulk';
+  $('window-label').hidden = mode !== 'live' || venue !== 'bulk' || symbol !== 'SOL';
   $('archive-import').hidden = !fileMode;
   reviewSelection = null;
   clearPreview();
   previewPreferences = {};
-  if (!preserveReview) spotCache = reviewSpotCache();
+  if (!preserveReview) spotCache = reviewSpotCache(symbol);
   $('dailyPnl').value = '';
-  if (nativeOrder && venue === sourceVenue && mode === 'live') {
+  if (nativeOrder && linkedMarket && symbol === sourceSymbol) {
     if (!nativeOrder.applied) {
       applyPreset(nativeOrder.values);
       nativeOrder.applied = true;
@@ -718,18 +755,19 @@ async function load({ refreshMarket = false } = {}) {
   });
   renderControlLab($('control-lab'), mode);
   const venueMetrics = $('venue-metrics');
+  refreshImpact = null;
   venueMetrics.replaceChildren();
-  if (mode === 'live' && (venue !== sourceVenue || !sourceSymbol || sourceSymbol === 'SOL'))
-    showVenueMetrics(venueMetrics,venue);
+  if (mode === 'live' && !unsupported)
+    refreshImpact = showVenueMetrics(venueMetrics, venue, symbol, bookDraft);
   data = null;
   selectedTime = null;
   defaults();
   drawMarket();
   calculate();
   renderPage({ preserveReview });
-  $('reload').hidden = mode !== 'live' || fileMode;
-  $('provider-label').hidden = mode !== 'live' || fileMode;
-  if (missingOrder && mode === 'live' && venue === sourceVenue) {
+  $('reload').hidden = mode !== 'live' || fileMode || !symbol;
+  $('provider-label').hidden = mode !== 'live' || fileMode || symbol !== 'SOL';
+  if (missingOrder && linkedMarket) {
     text('status', tr('注文条件の有効期限が切れたか、読み込めませんでした。取引所の注文パネルから開き直してください。 ', 'The order settings expired or could not be loaded. Reopen analysis from the exchange panel. '));
     const link = el('a', tr('注文条件を使わずに開く', 'Continue without order settings'));
     const url = new URL(location.href);
@@ -742,17 +780,17 @@ async function load({ refreshMarket = false } = {}) {
     text('status', tr('選択足の市場・時刻・価格が不正です。取引所で選び直してください。', 'Invalid candle market, time or price. Select a candle again on the exchange.'));
     return;
   }
-  if (mode === 'live' && sourceSymbol && sourceSymbol !== 'SOL' && venue === sourceVenue) {
+  if (unsupported) {
     text(
       'status',
       tr('取引所で選択中の ', 'Market data for ') +
         sourceSymbol +
-        tr(' は市場データ未対応です。リプレイに切り替えるとSOLのデモを確認できます。', ' is unavailable. Switch to Replay to try the SOL demo.')
+        tr(' は市場データ未対応です。注文前分析でSOL・BTC・ETHのいずれかを選んでください。', ' is unavailable. Select SOL, BTC or ETH in Pre-trade analysis.')
     );
     return;
   }
   const routeNote =
-    sourceVenue === venue && mode === 'live'
+    linkedMarket
       ? (sourceSymbol
           ? tr('　取引所URLの銘柄 ', ' · Symbol from exchange URL: ') + sourceSymbol
           : tr('　取引所URLから銘柄を判別できないため、手動選択の SOL を表示。', ' · Symbol not found in exchange URL. Showing manually selected SOL.')) +
@@ -798,7 +836,7 @@ async function load({ refreshMarket = false } = {}) {
         : fileMode
           ? archive
           : await loadMarket(venue, {
-              spotProvider: $('provider').value,
+              symbol, spotProvider: symbol === 'SOL' ? $('provider').value : 'public',
               ...(historical ? { endTime: Date.UTC(2026, 11, 7) } : {}),
               ...(selectedBar ? { endTime: chartEnd, allowPerpOnly: true, chartMinutes: selectedBar.minutes } : {}),
             });
@@ -820,7 +858,7 @@ async function load({ refreshMarket = false } = {}) {
           tr(' ／ 比較 ', '  / Comparison ') + number(nativeOrder.values.compareNotional)));
     } else if (fromMarket) {
       const spot = result.spot.at(-1), perp = result.perp.at(-1);
-      linked.append(el('strong', tr('SOL 市況', 'SOL market')), el('p', tr('現物終値 ', 'Spot close ') + number(spot?.close) + tr('（', ' (') + utc(spot?.time) +
+      linked.append(el('strong', symbol + tr(' 市況', ' market')), el('p', tr('現物終値 ', 'Spot close ') + number(spot?.close) + tr('（', ' (') + utc(spot?.time) +
         tr(' 開始） ／ 先物終値 ', ' start) / Perp close ') + number(perp.close) + tr('（', ' (') + utc(perp.time) + tr(' 開始）', ' start)')));
     }
     data = result;
@@ -840,7 +878,7 @@ async function load({ refreshMarket = false } = {}) {
               ? tr('公開市場 · 企画書の検証期間', 'Public market · Reference period')
               : tr('公開市場', 'Public market')) +
             ' · ' +
-            venueNames[venue] +
+            venueNames[venue] + ' · ' + symbol +
             tr('　｜　収録時の取得 ', ' | Retrieved at recording time ') +
             utc(result.fetchedAt) +
             tr('　｜　費用と約定条件は入力した仮定を使用', ' | Costs and fills use your assumptions') +
@@ -867,7 +905,10 @@ $('draft').oninput = (e) => {
     nativeOrder.preset = null;
     $('presets').querySelector('[role="status"]').textContent = tr('条件を変更したため、手動設定で試算します。', 'Settings changed. Using manual inputs.');
   }
-  if (e.target.name === 'side') defaults();
+  if (e.target.name === 'side') {
+    defaults();
+    showTradeLink();
+  }
   if (e.target.id === 'signalMode') updateSignalControls();
   if (e.target.id === 'exitMode') updateExitControls();
   calculate();
@@ -882,7 +923,7 @@ $('draft').onsubmit = async (e) => {
     time: Date.now(),
     venue: $('venue').value,
     mode: $('mode').value,
-    symbol: 'SOL',
+    symbol: data.symbol,
     entryPrice,
     preset: activePreset($('presets')),
     candleTime: selectedTime,
@@ -966,6 +1007,7 @@ window.addEventListener('focus', refreshPlans);
 function applyPreset(rule) {
   if (rule.side === 'long' || rule.side === 'short') {
     $('draft').elements.side.value = rule.side;
+    showTradeLink();
   }
   for (const key of [
     'notional',
@@ -1024,6 +1066,12 @@ $('archive-file').onchange = async (e) => {
   } finally {
     e.target.value = '';
   }
+};
+$('asset').onchange = () => {
+  manualMarket = true;
+  $('window').value = 'latest';
+  $('provider').value = 'public';
+  load();
 };
 $('venue').onchange = load;
 $('mode').onchange = () => {

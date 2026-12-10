@@ -38,7 +38,7 @@ export const gmtradeTicker = {
   },
 };
 
-export async function gmtradeMetrics(fetcher = fetch, signal) {
+export async function gmtradeMetrics(fetcher = fetch, signal, symbol = 'SOL') {
   const schedule = {
     title: tr('GMTrade 暗号資産の基本手数料（公式資料）', 'GMTrade base trading fees (official documentation)'),
     lines: [
@@ -47,6 +47,8 @@ export async function gmtradeMetrics(fetcher = fetch, signal) {
     ],
     source: 'https://docs.gmtrade.xyz/about/trading_fees_and_rebates/',
   };
+  // Only SOL has a verified token address and decimal scale for the ticker.
+  if (symbol !== 'SOL') return [schedule];
   let snapshot;
   try {
     const response = await fetcher(gmtradeTicker.url, {

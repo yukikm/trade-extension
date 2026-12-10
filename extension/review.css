@@ -116,15 +116,16 @@
   line-height: 1.7;
 }
 
-:is(.exit-comparison, .review-streaks) {
+:is(.exit-comparison, .review-streaks, .guard-replay) {
   color: var(--ink);
   container-type: inline-size;
   font-variant-numeric: tabular-nums;
 }
-:is(.exit-comparison, .review-streaks) > summary {
+:is(.exit-comparison, .review-streaks, .guard-replay) > summary {
   color: var(--green);
   font-size: 1rem;
 }
+.guard-replay small,
 .review-streaks small,
 .exit-comparison small,
 .exit-comparison li {
@@ -186,12 +187,12 @@
   font-weight: 400;
 }
 .exit-comparison > .review-tools:not(:has(button:not([hidden]), span:not(:empty))) { display: none; }
-:is(.exit-comparison, .review-streaks) .review-table :is(td, th):not(:first-child) { text-align: right; }
-:is(.exit-comparison, .review-streaks) .review-table td:not(:first-child) {
+:is(.exit-comparison, .review-streaks, .guard-replay) .review-table :is(td, th):not(:first-child) { text-align: right; }
+:is(.exit-comparison, .review-streaks, .guard-replay) .review-table td:not(:first-child) {
   font-family: ui-monospace, monospace;
   font-size: 0.95rem;
 }
-:is(.exit-comparison, .review-streaks) .review-table thead { background: var(--soft); }
+:is(.exit-comparison, .review-streaks, .guard-replay) .review-table thead { background: var(--soft); }
 .exit-comparison [data-exit-stats] tr:first-child td { font-weight: 600; }
 .review-plotted {
   display: inline-grid;
@@ -232,7 +233,7 @@
 @container (max-width: 54rem) {
   .review-scale { display: none; }
   .review-plotted { display: inline; }
-  :is(.exit-comparison, .review-streaks) .review-table :is(th, td) { padding-inline: 0.5rem; }
+  :is(.exit-comparison, .review-streaks, .guard-replay) .review-table :is(th, td) { padding-inline: 0.5rem; }
 }
 @container (max-width: 36rem) {
   .exit-inputs .review-tools {
@@ -242,13 +243,13 @@
   }
   .exit-inputs input[type='number'] { width: 100%; }
   .exit-comparison fieldset label { margin-right: 0.6rem; }
-  :is(.exit-comparison, .review-streaks) :is(button, select, summary) { min-height: 40px; }
-  :is(.exit-comparison, .review-streaks) .review-table :is(td, th):first-child {
+  :is(.exit-comparison, .review-streaks, .guard-replay) :is(button, select, summary) { min-height: 40px; }
+  :is(.exit-comparison, .review-streaks, .guard-replay) .review-table :is(td, th):first-child {
     position: sticky;
     left: 0;
     background: var(--paper);
   }
-  :is(.exit-comparison, .review-streaks) .review-table th:first-child { background: var(--soft); }
+  :is(.exit-comparison, .review-streaks, .guard-replay) .review-table th:first-child { background: var(--soft); }
   .exit-breakdown .review-table td button { width: 7rem; white-space: normal; }
 }
 

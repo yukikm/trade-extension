@@ -1,4 +1,5 @@
 import { tr, ready, currentLanguage } from './i18n.js';
+import { isOrderAsset } from './markets.js';
 import { contextFromUrl, dashboardUrl } from './venue-context.js';
 import { chartBar, pickChartBar } from './live-chart.js';
 import { createLiveService } from './live-worker.js';
@@ -12,6 +13,7 @@ import { listPresets, savePreset } from './presets.js';
 import { createGuardService } from './guard-evidence.js';
 import { installBulkGuardIdentity } from './bulk-guard.js';
 import { createGuardSettings } from './guard-settings.js';
+import { writeIntervention } from './interventions.js';
 import { installJupiterGuardIdentity } from './jupiter-guard-identity.js';
 
 const live = createLiveService();
@@ -20,7 +22,7 @@ const guardSettings = createGuardSettings();
 chrome.tabs.onRemoved?.addListener((tabId) => {
   void live.closeTab(tabId);
 });
-const requests = new Set(['read-venue', 'open-analysis', 'live-chart', 'live-candle', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-entry-save', 'live-guard', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
+const requests = new Set(['read-venue', 'open-analysis', 'live-chart', 'live-candle', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-entry-save', 'live-guard', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
 const clickRequests = new Set(['live-click-market', 'live-click-history', 'live-click-exits']);
 
 function openDashboard(context, section, bar) {
@@ -126,8 +128,13 @@ async function handle(message, sender) {
     await openDashboard(context, message.section, bar);
     return { opened: true };
   }
-  if (context.symbol !== 'SOL' || !Number.isInteger(sender.tab.id))
-    throw new Error(tr('SOLの市場を取引所URLから確認できません。', 'Cannot confirm the SOL market from the exchange URL.'));
+  // Only the analysis path supports other assets. The chart, intervention
+  // journal and native order controls have independently verified SOL routes.
+  const analysisOnly = ['live-market', 'live-estimate', 'live-save', 'live-rules', 'live-rule-save',
+    'live-analysis', 'live-daily-editor'].includes(message.type) && !message.bar;
+  if (!Number.isInteger(sender.tab.id) || (context.symbol !== 'SOL' &&
+      (!analysisOnly || !isOrderAsset(context.symbol))))
+    throw new Error(tr('この機能に対応する市場を取引所URLから確認できません。', 'Cannot confirm a supported market for this feature from the exchange URL.'));
   if (message.type === 'live-daily-editor') {
     if (typeof message.token !== 'string' || !/^[a-f0-9-]{36}$/.test(message.token))
       throw Error(tr('入力元の注文パネルを確認できません。', 'Cannot verify the originating order panel.'));
@@ -161,6 +168,11 @@ async function handle(message, sender) {
     guard.invalidate(context.venue, message);
     await notifyGuardTabs(url.origin, context.venue, message, sender.tab.id);
     return {ok:true};
+  }
+  if (message.type === 'live-intervention') {
+    if (context.symbol !== 'SOL' || !['start', 'pause', 'answer'].includes(message.operation))
+      throw Error(tr('対象の休止操作を確認できません。', 'Cannot verify this safeguard action.'));
+    return { ok: true, ...await writeIntervention(context.venue, message) };
   }
   if (message.type === 'live-guard-settings') {
     const {venue} = context;
@@ -219,7 +231,7 @@ async function handle(message, sender) {
     const fields = ['side','notional','compareNotional','signalMode','thresholdPct','holdMinutes','feeBps','slippageBps','carryBpsPerHour','targetPct','stopPct','exitMode'];
     const values = Object.fromEntries(fields.map(key=>[key,draft[key]]));
     const similar = message.section === 'similar';
-    await chrome.storage.session.set({[key]:{venue:context.venue,values,similar,
+    await chrome.storage.session.set({[key]:{venue:context.venue,symbol:context.symbol,values,similar,
       inputValue:draft.inputValue,inputUnit:draft.inputUnit,preset:draft.preset ?? null,until:draft.validUntil ?? draft.quote.validUntil}});
     url.searchParams.set('order',token);
     if (similar) url.hash = 'journal';
@@ -227,8 +239,8 @@ async function handle(message, sender) {
     catch (error) { await chrome.storage.session.remove(key); throw error; }
     return {opened:true};
   }
-  if (message.type === 'live-market') return live.refresh(context.venue, scope);
-  if (message.type === 'live-estimate') return live.estimate(context.venue, scope, message.draft);
+  if (message.type === 'live-market') return live.refresh(context.venue, scope, context.symbol);
+  if (message.type === 'live-estimate') return live.estimate(context.venue, scope, message.draft, context.symbol);
   if (message.type === 'live-entry-save') return live.capture(context.venue, scope, message.action);
   if (message.type === 'live-save') return live.save(scope, message.id);
 }

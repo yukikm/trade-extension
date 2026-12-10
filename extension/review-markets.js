@@ -4,6 +4,24 @@ import { tr } from './i18n.js';
 const nearUsdc = '17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1';
 export const reviewMarkets = {
   SOL: { label: 'Orca SOL/USDC' },
+  BTC: {
+    label: 'Orca cbBTC/USDC · Solana',
+    network: 'solana',
+    pool: 'HxA6SKW5qA4o12fjVgTpXdq2YnZ5Zv1s7SB4FFomsyLM',
+    token: 'cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij',
+    coin: 'coinbase-wrapped-btc',
+    counter: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+    counterCoin: 'usd-coin',
+  },
+  ETH: {
+    label: 'Uniswap v3 WETH/USDC · Ethereum',
+    network: 'eth',
+    pool: '0x88e6a0c2ddd26feeb64f039a2c41296fcb3f5640',
+    token: '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2',
+    coin: 'weth',
+    counter: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48',
+    counterCoin: 'usd-coin',
+  },
   NEAR: {
     label: 'Rhea Finance wNEAR/USDC',
     network: 'near',
@@ -37,10 +55,16 @@ export const reviewMarkets = {
 };
 
 export function spotReferenceAsset(position) {
-  if (/^SOL(?:[-/](?:USD|USDC|USDT|PERP))*$/i.test(position.symbol)) return 'SOL';
+  const common = /^(SOL|BTC|ETH)(?:[-/](?:USD|USDC|USDT|PERP))*$/i.exec(position.symbol);
+  if (common) return common[1].toUpperCase();
   if (position.venue !== 'bulk') return null;
   const symbol = /^([A-Z0-9]{1,16})-USD$/.exec(position.symbol)?.[1];
   return Object.hasOwn(reviewMarkets, symbol) ? symbol : null;
+}
+
+export function poolLabels(asset) {
+  const { label } = reviewMarkets[asset];
+  return ['CoinGecko（GeckoTerminal） · ' + label, 'CoinGecko (GeckoTerminal) · ' + label];
 }
 
 export function reviewPoolRequest(asset, until, count) {
@@ -62,7 +86,7 @@ export function reviewPoolRequest(asset, until, count) {
   });
   return {
     url,
-    source: tr('CoinGecko（GeckoTerminal） · ', 'CoinGecko (GeckoTerminal) · ') + spec.label,
+    source: tr(...poolLabels(asset)),
     extract(payload) {
       // GeckoTerminal returns the selected token in meta.base even when it
       // occupies the pool's quote side. Check both identities before joining.

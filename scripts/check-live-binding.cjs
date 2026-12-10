@@ -118,6 +118,11 @@ async function main() {
     await page.waitForFunction(
       () => binding.snapshot().status === 'lost' && priceBinding.snapshot().status === 'lost'
     );
+    await choose('USD');
+    await page.locator('[name=notional]').click();
+    assert.equal((await value()).status, 'picking', 'USD alone cannot identify the new market');
+    await page.evaluate(() => document.querySelector('main').insertAdjacentHTML('afterbegin',
+      '<div><h1>BTC-USD</h1><div><h4>Perp</h4></div></div>'));
     for (const change of ['hidden', 'disabled', 'replaced']) {
       await choose('USD');
       const notional = page.locator('[name=notional]');
@@ -144,7 +149,7 @@ async function main() {
     });
     await page.evaluate(() => history.replaceState({}, '', '/trade/SOL-USD'));
     await page.setContent(`
-      <main style="margin-top:100px"><div>
+      <main style="margin-top:100px"><div id="orderForm">
         <div><div><input inputmode="decimal" value="10"></div><div><div>
           <div aria-haspopup="menu"><div hidden><span id="bulk-alt-unit">SOL</span></div>
             <div><span id="bulk-unit">USD</span></div><div><svg></svg></div></div>
@@ -155,6 +160,22 @@ async function main() {
     await page.addScriptTag({ path: path.join(__dirname, '../extension/live-direction.js') });
     await page.evaluate(() => { window.binding = PerpAtlasBinding.create(); });
     const bulkSize = page.locator('input[inputmode=decimal]');
+    assert.equal(await bulkSize.evaluate(input => PerpAtlasBinding.isOrderField(input)), true,
+      'the anonymous native size selector should return the panel to Order');
+    await choose('PRICE');
+    await bulkSize.click();
+    assert.equal((await value()).status, 'picking', 'a USD quantity menu is not a limit price');
+    await page.evaluate(() => {
+      binding.destroy();
+      window.binding = PerpAtlasBinding.create({ changedMarket: true });
+    });
+    await choose('USD');
+    await bulkSize.click();
+    assert.equal((await value()).status, 'picking', 'a return to SOL must wait for the market heading');
+    await page.evaluate(() => {
+      binding.destroy();
+      window.binding = PerpAtlasBinding.create();
+    });
     await choose('SOL');
     await bulkSize.click();
     assert.equal((await value()).status, 'picking');
@@ -162,6 +183,18 @@ async function main() {
     await bulkSize.click();
     await waitValue(10);
     assert.equal(await page.evaluate(() => binding.canRemember()), false);
+    const changedHeader = await page.evaluate(() => {
+      const header = document.createElement('h1');
+      header.textContent = 'BTC-USD';
+      document.querySelector('main').prepend(header);
+      const state = binding.refresh();
+      header.remove();
+      return state;
+    });
+    assert.equal(changedHeader.status, 'lost', 'a conflicting market heading must invalidate SOL even without a Perp badge');
+    await choose('USD');
+    await bulkSize.click();
+    await waitValue(10);
     const held = await page.evaluate(() => {
       document.querySelector('#reduce').checked = true;
       return binding.refresh(); // Same synchronous check the Save button performs.
@@ -408,6 +441,16 @@ async function checkJupiter(page) {
   assert.equal(await page.evaluate(() => binder.refresh().value), 9.93);
   await page.getByRole('textbox', { name: 'Limit price' }).fill('$1,510.23');
   assert.equal(await page.evaluate(() => limitBinder.refresh().value), 1510.23);
+  const ambiguous = await page.evaluate(() => {
+    const second = document.querySelector('section').cloneNode(true);
+    second.querySelector('[aria-label="Limit price"]').value = '$1,010';
+    document.body.append(second);
+    const values = [binder.refresh().value, limitBinder.refresh().value];
+    second.remove();
+    return values;
+  });
+  assert.deepEqual(ambiguous, [null, null], 'visible duplicate tickets cannot supply different inputs');
+  assert.equal(await page.evaluate(() => limitBinder.refresh().value), 1510.23);
   await page.getByRole('textbox', { name: 'Limit price' }).evaluate((el) => el.setAttribute('aria-invalid','true'));
   assert.equal(await page.evaluate(() => binder.refresh().status), 'held');
   assert.equal(await isAction('entry'), false);
@@ -415,8 +458,10 @@ async function checkJupiter(page) {
   await page.getByRole('tab', { name: 'Limit' }).evaluate((b) => b.setAttribute('aria-selected', 'false'));
   await page.getByRole('tab', { name: 'Market' }).evaluate((b) => b.setAttribute('aria-selected', 'true'));
   await page.locator('#perps-market-sidebar button').evaluate((b) => b.setAttribute('aria-label', 'Select BTC market'));
-  assert.equal(await page.evaluate(() => binder.refresh().value), null);
+  assert.equal(await page.evaluate(() => binder.refresh().status), 'lost');
   assert.equal(await isAction('entry'), false);
+  await page.locator('#perps-market-sidebar button').evaluate((b) => b.setAttribute('aria-label', 'Select SOL market'));
+  assert.equal(await page.evaluate(() => binder.refresh().status), 'lost', 'a market mismatch requires a new pick');
 }
 
 async function checkPhoenix(page) {

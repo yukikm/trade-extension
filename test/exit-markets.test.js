@@ -236,7 +236,7 @@ test('Pacifica requests only the canonical SOL 5m market, never a position ID or
   assert.equal(bars[0].open, 10);
   // On the same UTC day the next completed candle may still be requested.
   assert.deepEqual(missingExitDays(rows, refreshed), days);
-  await assert.rejects(loadExitDay(venue, 'BTC', start, { now, fetcher }), /契約/);
+  await assert.rejects(loadExitDay(venue, 'BTC-PERP', start, { now, fetcher }), /契約/);
 });
 
 test('rate limits and cancellation retain completed days, ignore stale responses and leave remaining days retryable', async () => {

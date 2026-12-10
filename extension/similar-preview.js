@@ -1,3 +1,4 @@
+import { reviewMarkets } from './review-markets.js';
 import { tr } from './i18n.js';
 import { numeric } from './decimal.js';
 import { reviewHistory, reviewPositions, reviewAccountName } from './review-history.js';
@@ -68,17 +69,17 @@ function showTrades(box, rows, openTrade) {
   }
 }
 
-function coverageText(c) {
+function coverageText(c, symbol) {
   return tr('決済済み ' + count(c.historical) + 'のうち対象 ' + count(c.scoped) +
-    '。同方向のSOL ' + count(c.eligible) + '、現物照合 ' + count(c.available) +
+    '。同方向の' + symbol + ' ' + count(c.eligible) + '、現物照合 ' + count(c.available) +
     '、現物不足 ' + count(c.missing) + '、類似 ' + count(c.matched) + '。' +
     (c.incomplete ? 'うち損益・費用未確定 ' + count(c.incomplete) + 'は集計外。' : ''),
-    `${count(c.scoped)} of ${count(c.historical)} closed positions in scope. SOL on the same side ${count(c.eligible)} · spot matched ${count(c.available)} · spot missing ${count(c.missing)} · similar ${count(c.matched)}. ` +
+    `${count(c.scoped)} of ${count(c.historical)} closed positions in scope. ${symbol} on the same side ${count(c.eligible)} · spot matched ${count(c.available)} · spot missing ${count(c.missing)} · similar ${count(c.matched)}. ` +
     (c.incomplete ? `Excluded ${count(c.incomplete)} with unconfirmed P&L or costs. ` : ''));
 }
 
 export function savedSimilar(snapshot) {
-  const { range, reference, stats, coverage, cutoff, side, demo } = snapshot;
+  const { range, reference, stats, coverage, cutoff, side, demo, symbol = 'SOL' } = snapshot;
   const detail = document.createElement('details');
   detail.className = 'plan-similar';
   const summary = document.createElement('summary');
@@ -87,9 +88,9 @@ export function savedSimilar(snapshot) {
     `Similar trades when saved (${demo ? 'simulated fills' : 'imported history'}) · ${count(stats.count)} · Avg. per trade ${money(reviewAmounts(stats).mean)}`);
   const description = document.createElement('p');
   description.textContent = new Date(cutoff).toISOString().slice(0, 16).replace('T', ' ') +
-    tr(' UTCまでの' + scopeName(range) + ' ／ SOL ' + sideName(side), ` UTC · ${scopeName(range)} · SOL ${sideName(side)}`) +
+    tr(' UTCまでの' + scopeName(range) + ' ／ ' + symbol + ' ' + sideName(side), ` UTC · ${scopeName(range)} · ${symbol} ${sideName(side)}`) +
     tr(' ／ 現物5分足が', ' · 5-minute spot candle · ') + regime(reference) + tr('。', '. ') +
-    coverageText(coverage) + tr('保存時に参照した1口座の約定数量で集計しています。', 'Based on fills from the single account selected when the plan was saved.');
+    coverageText(coverage, symbol) + tr('保存時に参照した1口座の約定数量で集計しています。', 'Based on fills from the single account selected when the plan was saved.');
   const box = document.createElement('div');
   showStats(box, stats);
   detail.append(summary, description, box);
@@ -100,6 +101,7 @@ export function savedSimilar(snapshot) {
 // a history change, never on each price, size, or fee keystroke.
 export function mountSimilarPreview({ data, venue, cache, preferences, onChange, openTrade }) {
   const $ = id => document.getElementById('similar-' + id);
+  const symbol = data.symbol;
   const demo = data.mode === 'demo';
   const account = $('account'), range = $('range'), backfill = $('backfill');
   const stats = $('stats'), status = $('status'), coverage = $('coverage');
@@ -163,13 +165,14 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
       return;
     }
     const { cutoff, side } = selection;
-    const decision = { symbol: 'SOL', openedAt: cutoff };
+    const decision = { symbol, openedAt: cutoff };
     const reference = context(decision);
     const { coverage: c, stats: results, eligibleRows, rows } = similarTrades({
-      closed, group, selection: { cutoff, side, reference }, context, range: range.value,
+      closed, group, selection: { cutoff, side, reference, symbol }, context, range: range.value,
     });
     if (!demo && (c.missing || !c.referenceReady)) {
-      windows = reviewSpotWindows([decision, ...eligibleRows], context, Date.now(), 'SOL', null, cache.checked.get('SOL'));
+      windows = reviewSpotWindows([decision, ...eligibleRows], context, Date.now(), symbol, null, cache.checked.get(symbol))
+        .map(([until, times]) => [until, times, symbol]);
       backfill.hidden = !windows.length;
       backfill.textContent = tr('不足分の現物足を取得（' + windows.length + '期間）', `Load missing spot candles (${windows.length} ${windows.length === 1 ? 'period' : 'periods'})`);
     }
@@ -178,9 +181,9 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
         (backfill.hidden ? tr('別の足を選んでください。', 'Choose another candle.') : tr('不足分を取得するか、別の足を選んでください。', 'Load the missing data or choose another candle.'));
       return;
     }
-    $('regime').textContent = 'SOL ' + sideName(side) + tr(' ／ 現物5分足が', ' · 5-minute spot candle · ') + regime(reference);
+    $('regime').textContent = symbol + ' ' + sideName(side) + tr(' ／ 現物5分足が', ' · 5-minute spot candle · ') + regime(reference);
     if (grossOnly) {
-      coverage.textContent = coverageText(c) + tr('GMTradeの純損益は未確定です。取引レビューで費用控除前の損益を確認できます。',
+      coverage.textContent = coverageText(c, symbol) + tr('GMTradeの純損益は未確定です。取引レビューで費用控除前の損益を確認できます。',
         'GMTrade net P&L is unverified. See gross P&L in Trade review.');
       return;
     }
@@ -191,13 +194,13 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
       outcomes.querySelector('summary').textContent = tr('直近' + count(Math.min(10, results.count)) + 'の純損益と約定を見る', `View net P&L and fills for the latest ${count(Math.min(10, results.count))} ${results.count === 1 ? 'trade' : 'trades'}`);
       showTrades(trades, rows, openTrade);
     }
-    coverage.textContent = coverageText(c) +
+    coverage.textContent = coverageText(c, symbol) +
       (results.count ? tr('当時の数量で集計。下位10%は' + count(results.tailCount) + '。', `Uses historical sizes. Worst 10% includes ${count(results.tailCount)} ${results.tailCount === 1 ? 'trade' : 'trades'}.`) :
         c.missing ? tr('照合できた範囲に確定した類似取引はありません。', 'No settled similar trades were found in the matched history.') : tr('この条件で損益が確定した取引はありません。', 'No trades with settled P&L match these conditions.')) +
       (demo ? '' : tr(' 計画には口座名を除いた集計を保存します。', ' The plan saves the totals without the account name.'));
     // A reference account is not proof that the user placed this order on it.
     // Preserve only the aggregate and selection, never its ID or raw fills.
-    snapshot = { demo, cutoff, side, range: range.value, reference, stats: results, coverage: c };
+    snapshot = { demo, symbol, cutoff, side, range: range.value, reference, stats: results, coverage: c };
   }
   function changed() {
     if (run) context = cache.context(data.spot);
@@ -219,7 +222,7 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
     backfill.textContent = tr('現物足の照会を中断', 'Stop loading spot candles');
     const total = windows.length;
     let completed = 0;
-    status.textContent = tr('CoinGecko（GeckoTerminal）のOrca SOL/USDCを照会中です。', 'Loading Orca SOL/USDC from CoinGecko (GeckoTerminal)…');
+    status.textContent = tr('CoinGecko（GeckoTerminal）の' + reviewMarkets[symbol].label + 'を照会中です。', 'Loading ' + reviewMarkets[symbol].label + ' from CoinGecko (GeckoTerminal)…');
     const result = await backfillReviewSpot(windows, {
       signal: controller.signal,
       onRateLimit: ms => {

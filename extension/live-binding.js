@@ -7,12 +7,18 @@
   const jupiter = location.origin === 'https://jup.ag';
   const gmtrade = location.origin === 'https://gmtrade.xyz';
   const strictOrder = phoenix || pacifica || jupiter || gmtrade;
+  // The SPA may reuse these scripts across markets. Resolve the active unit
+  // on each read, and compare it to the independently checked order ticket.
+  const asset = () => /(?:^|[\/-])(SOL|BTC|ETH)(?:-USD)?\/?$/.exec(location.pathname)?.[1];
+  const quantity = symbol => tr('注文数量（' + symbol + '）', 'order size (' + symbol + ')');
   const units = {
-    get SOL() { return tr('注文数量（SOL）', 'order size (SOL)'); },
+    get SOL() { return quantity('SOL'); },
+    get BTC() { return quantity('BTC'); },
+    get ETH() { return quantity('ETH'); },
     get USD() { return tr('注文の想定元本（USD）', 'order notional (USD)'); },
     get PRICE() {
-      return phoenix ? tr('Limit Price（USDC / SOL）', 'Limit Price (USDC / SOL)')
-        : tr('指値価格（USD / SOL）', 'limit price (USD / SOL)');
+      return phoenix ? tr('Limit Price（USDC / ' + asset() + '）', 'Limit Price (USDC / ' + asset() + ')')
+        : tr('指値価格（USD / ' + asset() + '）', 'limit price (USD / ' + asset() + ')');
     },
   };
   const owners = new WeakMap();
@@ -131,7 +137,7 @@
         const buttons = Array.from(labels[0].parentElement.querySelectorAll(
           ':scope > [data-input-frame-action="true"] > button'
         )).filter(visible);
-        return buttons.length === 1 && displayedText(buttons[0]) === 'SOL' ? 'SOL' : '';
+        return buttons.length === 1 && displayedText(buttons[0]) === asset() ? asset() : '';
       }
       // The dollar prefix is visual (aria-hidden). Its sibling mirrors the
       // number for input sizing; inspect only the dedicated prefix element.
@@ -150,11 +156,16 @@
       if (badges.length !== 1 || badges[0].childElementCount) return '';
       return badgeText(badges[0]);
     }
+    return localUnit(input).unit;
+  }
+
+  function localUnit(input) {
     // A nearby standalone unit badge often changes while React retains the input.
     // Check only immediate siblings of the input/wrapper to avoid a page-wide guess.
     const bulk = location.hostname === 'app.bulk.trade';
     const unitToken = /^(SOL|USD|USDC|USDT|BTC|ETH|%)$/;
     const seen = new Set();
+    let menu = false;
     let node = input;
     for (let level = 0; level < 2 && node.parentElement; level++, node = node.parentElement) {
       if (bulk && node.parentElement.querySelectorAll('input').length > 1) break;
@@ -166,10 +177,11 @@
           ? [sibling]
           : Array.from(sibling.querySelectorAll(':scope > div > [aria-haspopup="menu"]')).filter(visible);
         if (triggers.length) {
+          menu = true;
           for (const trigger of triggers) {
             const token = displayedText(trigger).toUpperCase();
             if (unitToken.test(token)) seen.add(token);
-            else if (bulk) return null; // An unreadable unit selector cannot be overridden by a label.
+            else if (bulk) return { unit: null, menu }; // A label cannot override an unreadable selector.
           }
         } else if (badgeText(sibling)) {
           const token = displayedText(sibling).toUpperCase();
@@ -178,10 +190,10 @@
       }
       if (!bulk && seen.size) break;
     }
-    return [...seen].sort().join('/');
+    return { unit: [...seen].sort().join('/'), menu };
   }
 
-  function check(input, unit) {
+  function checkField(input, unit, changedMarket = false) {
     if (
       !(input instanceof HTMLInputElement) ||
       !['text', 'number'].includes(input.type) ||
@@ -191,6 +203,9 @@
     )
       return tr('表示中の編集可能な数値入力欄を選んでください。', 'Select a visible, editable number field.');
     if (!['', 'off', 'on'].includes(input.autocomplete)) return tr('取引注文の数値欄を選んでください。', 'Select a number field on the order form.');
+    const symbol = asset();
+    if (!symbol || ![symbol, 'USD', 'PRICE'].includes(unit))
+      return tr('選択した単位と市場が一致しません。', 'The selected unit does not match the market.');
     if (jupiter || gmtrade) {
       if (denomination(input) === unit) return '';
       if (jupiter) return unit === 'PRICE' ? tr('Jupiterの指値価格欄を選んでください。', 'Select the limit price field on Jupiter.') : tr('JupiterのAmount（担保）欄を選んでください。', 'Select the Amount (collateral) field on Jupiter.');
@@ -199,8 +214,8 @@
     if (phoenix) {
       const shownUnit = denomination(input);
       if (unit === 'PRICE') return shownUnit === 'PRICE' ? '' : tr('PhoenixのLimit Price（$）欄を選んでください。', 'Select the Limit Price ($) field on Phoenix.');
-      if (shownUnit === 'SOL' && unit === 'SOL') return '';
-      return tr('PhoenixのOrder Sizeの単位をSOLに切り替え、数量欄を選んでください。', 'Switch Order Size to SOL on Phoenix, then select the field.');
+      if (shownUnit === symbol && unit === symbol) return '';
+      return tr('PhoenixのOrder Sizeの単位を' + symbol + 'に切り替え、数量欄を選んでください。', 'Switch Order Size to ' + symbol + ' on Phoenix, then select the field.');
     }
     if (pacifica) {
       const ticket = input.closest('#placeorder-section');
@@ -228,6 +243,17 @@
       isAmount;
     if (!numericControl) return tr('数値欄を特定できません。注文画面の数量または価格欄を選び直してください。', 'Could not identify a number field. Reselect the size or price field on the order form.');
     const bulkSize = location.hostname === 'app.bulk.trade' && unit !== 'PRICE';
+    // A USD field alone cannot identify its market during a BULK route change.
+    // Verify the native Perp heading for new markets and reject mismatched
+    // headings on SOL, retaining compatibility with older SOL layouts.
+    if (location.hostname === 'app.bulk.trade') {
+      const headings = Array.from(document.querySelectorAll('h1')).filter(node =>
+        visible(node) && (/^[A-Za-z0-9._-]+-USD$/.test(node.innerText.trim()) ||
+          node.parentElement.querySelector(':scope > div > h4')?.innerText.trim() === 'Perp'));
+      if ((headings.length || changedMarket || symbol !== 'SOL') &&
+          (headings.length !== 1 || headings[0].innerText.trim() !== symbol + '-USD'))
+        return tr('BULKの表示銘柄を確認して注文欄を選び直してください。', 'Check the displayed BULK market and reselect the order field.');
+    }
     const unitWords = bulkSize ? fieldWords(input, true) : words;
     const labelUnits = unitWords.match(/\b(sol|usd|usdc|usdt|btc|eth)\b/g) || [];
     if (unit !== 'PRICE' && labelUnits.some((word) => word.toUpperCase() !== unit)) {
@@ -236,11 +262,16 @@
     if (
       unit === 'PRICE' &&
       labelUnits.length &&
-      (!labelUnits.includes('usd') || labelUnits.some((word) => word !== 'usd' && word !== 'sol'))
+      (!labelUnits.includes('usd') || labelUnits.some((word) => word !== 'usd' && word.toUpperCase() !== symbol))
     ) {
-      return tr('USD / SOL 表示の指値価格を選んでください。', 'Select the limit price in USD / SOL.');
+      return tr('USD / ' + symbol + ' 表示の指値価格を選んでください。', 'Select the limit price in USD / ' + symbol + '.');
     }
-    const badge = denomination(input);
+    const { unit: badge, menu } = location.hostname === 'app.bulk.trade'
+      ? localUnit(input) : { unit: denomination(input) };
+    // A USD size selector switches the base quantity to notional. It never
+    // denotes a limit price, even on an otherwise unlabelled field.
+    if (menu && unit === 'PRICE')
+      return tr('数量の単位を切り替える欄は指値価格に使えません。', 'A size unit selector cannot be used as a limit price.');
     const expected = unit === 'PRICE' ? 'USD' : unit;
     if (badge && badge !== expected)
       return tr('表示単位 ' + badge + ' と選択した単位 ' + expected + ' が一致しません。',
@@ -274,13 +305,13 @@
     if (
       location.origin !== 'https://app.bulk.trade' ||
       !['size', 'price'].includes(kind) ||
-      !/^\/trade\/SOL-USD\/?$/.test(location.pathname) ||
+      !/^\/trade\/(SOL|BTC|ETH)-USD\/?$/.test(location.pathname) ||
       location.search ||
       location.hash ||
       window !== window.top
     )
       return null;
-    const route = location.pathname.endsWith('/') ? 'sol-usd-slash' : 'sol-usd';
+    const route = asset().toLowerCase() + (location.pathname.endsWith('/') ? '-usd-slash' : '-usd');
     return 'perp-atlas:binding:v1:bulk:' + route + ':' + kind;
   }
 
@@ -296,7 +327,7 @@
     return null;
   }
 
-  function mappingEvidence(input, unit) {
+  function fieldEvidence(input, unit, check) {
     const identity = identifier(input);
     const form = input.closest('form,[role="form"]');
     if (!identity || !form || check(input, unit)) return null;
@@ -325,7 +356,7 @@
     const labelUnits = [...new Set(shown.toUpperCase().match(/\b(SOL|USD|USDC|USDT|ETH|BTC)\b/g) || [])];
     const expected = unit === 'PRICE' ? 'USD' : unit;
     if (badge !== expected && !labelUnits.includes(expected)) return null;
-    if (labelUnits.some((token) => token !== expected && !(unit === 'PRICE' && token === 'SOL'))) return null;
+    if (labelUnits.some((token) => token !== expected && !(unit === 'PRICE' && token === asset()))) return null;
     return {
       identity,
       meaning: [
@@ -346,7 +377,9 @@
     return Array.from(new Uint8Array(bytes), (x) => x.toString(16).padStart(2, '0')).join('');
   }
 
-  function create({ onChange = () => {}, ignoreTarget = () => false } = {}) {
+  function create({ onChange = () => {}, ignoreTarget = () => false, changedMarket = false } = {}) {
+    const check = (input, unit) => checkField(input, unit, changedMarket);
+    const mappingEvidence = (input, unit) => fieldEvidence(input, unit, check);
     let target = null,
       unit = null,
       picking = null,
@@ -637,7 +670,7 @@
         record.version !== 1 ||
         !hash.test(record.field) ||
         !hash.test(record.meaning) ||
-        !(kind === 'price' ? ['PRICE'] : ['SOL', 'USD']).includes(record.unit)
+        !(kind === 'price' ? ['PRICE'] : [asset(), 'USD']).includes(record.unit)
       )
         return result;
       const fields = document.querySelectorAll('input:not([type]),input[type=text],input[type=number]');
@@ -693,8 +726,13 @@
   // Identify the control without reading its contents or implicitly binding it.
   function isOrderField(input) {
     if (!(input instanceof HTMLInputElement) || !['number', 'text'].includes(input.type)) return false;
-    if (!strictOrder && !/\b(size|quantity|qty|notional|amount|price)\b|数量|元本|価格|指値/i.test(fieldWords(input))) return false;
-    return ['SOL', 'USD', 'PRICE'].some(unit => !check(input, unit));
+    if (!strictOrder && !/\b(size|quantity|qty|notional|amount|price)\b|数量|元本|価格|指値/i.test(fieldWords(input))) {
+      // BULK's native size control may have only a unit menu and no label.
+      if (location.hostname !== 'app.bulk.trade' || !input.closest('#orderForm') || input.inputMode !== 'decimal') return false;
+      const { menu, unit } = localUnit(input);
+      return menu && !checkField(input, unit);
+    }
+    return [asset(), 'USD', 'PRICE'].some(unit => !checkField(input, unit));
   }
   globalThis.PerpAtlasBinding = Object.freeze({ create, isOrderField });
 })();

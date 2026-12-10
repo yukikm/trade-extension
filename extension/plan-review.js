@@ -1,3 +1,4 @@
+import { isOrderAsset } from './markets.js';
 import { tr } from './i18n.js';
 import { BPS, decimal, displayValue, numeric, positive, textAmount, UNIT } from './decimal.js';
 import { entryNotional, scenarioSettlement } from './analysis.js';
@@ -33,7 +34,7 @@ const pair = (planned, actual) => ({
 // Reconstruct the exit from the actual position legs. The ledger has already
 // split reversals; rounded display averages would lose precision on split fills.
 function closingValue(position, plan, quantity) {
-  if (plan.symbol !== 'SOL' || plan.side !== position.side || quantity <= 0n) return null;
+  if (!isOrderAsset(plan.symbol) || position.symbol?.replace(/(?:[-/](?:USD|USDC|USDT|PERP))+$/, '') !== plan.symbol || plan.side !== position.side || quantity <= 0n) return null;
   const sell = plan.side === 'long';
   let closed = 0n, value = 0n;
   for (const e of position.events) {
@@ -55,7 +56,7 @@ function attribution(plan, row, quantity, target, entryValue, exitValue) {
   const raw = plan.capture?.rawQuantity ?? plan.inputValue;
   if (plan.capture?.rawQuantity != null && (!positive(raw) || !positive(plan.inputValue) ||
       decimal(raw) !== decimal(plan.inputValue))) return null;
-  if (plan.inputUnit === 'SOL') {
+  if (isOrderAsset(plan.symbol) && plan.inputUnit === plan.symbol) {
     // The worker stores a JS numeric product. Some exact decimal inputs
     // produce a neighboring number when the worker multiplies them.
     const workerProduct = Number.isFinite(plan.inputValue) && Number.isFinite(plan.entryPrice) &&
@@ -100,9 +101,9 @@ export function compareExecution(position, plan, fills) {
     fees += decimal(e.fee);
   }
   const raw = plan.capture?.rawQuantity ?? plan.inputValue;
-  const sol = plan.inputUnit === 'SOL' && positive(raw);
+  const baseQuantity = isOrderAsset(plan.symbol) && plan.inputUnit === plan.symbol && positive(raw);
   const reverse = plan.capture?.purpose === 'reverse';
-  const target = !reverse && sol ? decimal(raw) : null;
+  const target = !reverse && baseQuantity ? decimal(raw) : null;
   const price = positive(plan.entryPrice) ? decimal(plan.entryPrice) : null;
   let notional = null;
   if (!reverse) {

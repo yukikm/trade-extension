@@ -1,3 +1,4 @@
+import { jupiterMints } from './markets.js';
 import { tr } from './i18n.js';
 // Read-only public schemas from pacifica-fi/pacifica-mcp (account.ts, orders.ts)
 // and Bulk-trade/bulk-client (bulk_api/messages/history.py).
@@ -743,11 +744,7 @@ function nativeDetails(title, lines) {
   return details;
 }
 
-const MINTS = {
-  So11111111111111111111111111111111111111112: 'SOL',
-  '3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh': 'BTC',
-  '7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs': 'ETH',
-};
+const MINTS = Object.fromEntries(Object.entries(jupiterMints).map(([asset, mint]) => [mint, asset]));
 
 const iso = (time) => new Date(time).toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
 

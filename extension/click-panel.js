@@ -81,6 +81,7 @@
       return node;
     };
     const chartSymbol = symbol || context.symbol;
+    const canPickCandle = editing && chartSymbol === 'SOL';
     const title = {
       order: tr('注文前', 'Order'), market: tr('銘柄', 'Market'),
       history: tr('取引履歴', 'History'), position: tr('保有中', 'Position'),
@@ -104,7 +105,7 @@
     market.setAttribute('aria-pressed', 'false');
     const inspect = button(tr('足を選択', 'Pick candle'), inspectCandle);
     inspect.id = 'inspect-candle';
-    inspect.hidden = !editing;
+    inspect.hidden = !canPickCandle;
     const candle = button(tr('選択足', 'Candle'), () => show(lastCandle));
     candle.id = 'last-candle';
     candle.hidden = true;
@@ -158,7 +159,7 @@
     // selection must not overwrite a different view or a newly mounted market.
     async function inspectCandle() {
       const direct = shadow.getElementById('pick-chart');
-      if (!editing || direct.disabled) return;
+      if (!canPickCandle || direct.disabled) return;
       feedback.hidden = false;
       card.scrollTop = 0;
       const own = revision;
@@ -325,7 +326,7 @@
       current = pick.kind;
       feedback.hidden = true;
       if (current === 'candle') lastCandle = pick;
-      inspect.hidden = !editing || Boolean(lastCandle) || current === 'market';
+      inspect.hidden = !canPickCandle || Boolean(lastCandle) || current === 'market';
       candle.hidden = !lastCandle;
       const isRow = current === 'history' || current === 'position';
       if (isRow) {
@@ -380,7 +381,7 @@
         void imported(block, { ...pick, symbol: asset }, valid);
       }
       if (context.venue === 'phoenix') view.append(note(tr('1 USDC＝1 USDと仮定。', 'Assumes 1 USDC = 1 USD.')));
-      if (current === 'market' && editing) {
+      if (current === 'market' && canPickCandle) {
         const pickBar = button(tr('チャートの足を選択', 'Pick a chart candle'), inspectCandle);
         pickBar.id = 'inspect-market-candle';
         view.append(pickBar);

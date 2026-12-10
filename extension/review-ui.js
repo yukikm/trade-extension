@@ -17,6 +17,7 @@ import { button, choice, el, table } from './review-elements.js';
 import { createExitMarkets, loadExitDays, missingExitDays } from './exit-markets.js';
 import { createExitComparison } from './exit-comparison-ui.js';
 import { createStreakComparison } from './streaks-ui.js';
+import { createGuardReplay } from './guard-replay-ui.js';
 import { replayExit } from './exit-replay.js';
 import { reviewSpotWindows, backfillReviewSpot, reviewSpotCache } from './review-spot.js';
 import { spotReferenceAsset, reviewMarkets } from './review-markets.js';
@@ -302,7 +303,7 @@ function exitScenario(p, mode, perp, venue, historicalExits, draft) {
         )
       );
       if (contract && historicalExits.bars.get(contract)?.has(result.exitTime) &&
-          !(symbol === 'SOL' && perp.some(bar => bar.time === result.exitTime)))
+          !(symbol === historicalExits.sourceSymbol && perp.some(bar => bar.time === result.exitTime)))
         output.append(el('small', tr('出口の出典　' + exchangeName + '公開' + contract + '約定足 · ' + day(result.exitTime) + ' UTC開始', `Exit source · ${exchangeName} public ${contract} trade candle starting at ${day(result.exitTime)} UTC`)));
       output.append(el('small', result.assumptions));
     }
@@ -392,12 +393,12 @@ export function disposeReview(container) {
 export function renderReview(
   container,
   { plans = [], spot = [], perp = [], venue = '', demo = false, selection = null, focusPlan = null, focusTrade = null,
-    spotCache = reviewSpotCache(), preserveView = false } = {}
+    sourceSymbol = 'SOL', spotCache = reviewSpotCache(sourceSymbol), preserveView = false } = {}
 ) {
   // A delayed market or plan read should preserve what is open now, including
   // a manual close or a switch to a different account after following a plan.
   const previous = preserveView && activeViews.get(container);
-  if (previous && previous.demo === demo && !focusPlan && !focusTrade && previous.venue === venue &&
+  if (previous && previous.demo === demo && previous.sourceSymbol === sourceSymbol && !focusPlan && !focusTrade && previous.venue === venue &&
       previous.selection === selection && (!demo || previous.perp === perp)) {
     previous.refresh(plans, spot, perp);
     return;
@@ -412,7 +413,7 @@ export function renderReview(
   let similar = Number.isFinite(cutoff), range = selection?.range === 'all' ? 'all' : '100', group = selection?.group, asset = '',
     side = selection?.side ?? '', regime = '', planFilter = '', page = 0, selected = selection?.positionId ?? '';
   let detailDraft, updateAccountSpot, updateGmtradeSpot;
-  activeViews.set(container, { token, venue, demo, selection, refresh, perp });
+  activeViews.set(container, { token, venue, demo, selection, refresh, perp, sourceSymbol });
   const groupName = demo ? tr('デモ口座 · 架空の約定', 'Demo account · simulated fills') : tr('端末に保存した口座履歴', 'Account history on this device');
   const source = el('p', groupName, 'review-source');
   const status = el('p', null, 'review-status');
@@ -445,7 +446,7 @@ export function renderReview(
     spotStatus = '';
   }
   token.signal.addEventListener('abort', cancelSpot, { once: true });
-  const historicalExits = { bars: new Map(), signal: token.signal };
+  const historicalExits = { sourceSymbol, bars: new Map(), signal: token.signal };
   const exitTime = () => similar ? cutoff : demo ? asOf + 300_000 : Date.now();
   const newDetail = (positionId, minutes) => ({ positionId, minutes, costs: comparisonPanel.costs, getAsOf: exitTime });
   function focusSection(section, block) {
@@ -461,6 +462,7 @@ export function renderReview(
     focusSection(listing.querySelector('.review-detail'), 'start');
   }
   const streakPanel = createStreakComparison({ onInspect, demo });
+  const guardPanel = createGuardReplay({ onInspect, demo });
   const comparisonPanel = createExitComparison({
     venue, demo, historicalExits, getAsOf: exitTime, onInspect,
     onDetailChange: () => detailDraft?.exit?.refresh(perp),
@@ -694,12 +696,13 @@ export function renderReview(
     drawListing();
     if (!listing.contains(comparisonPanel.panel)) comparisonPanel.update([], []);
     if (!listing.contains(streakPanel.panel)) streakPanel.update([], []);
+    if (!listing.contains(guardPanel.panel)) guardPanel.update([], []);
   }
 
   function drawListing() {
     source.textContent = groupName;
     if (similar) source.append(tr(' ／ 選択足 ' + day(selection.start) + ' UTC開始、決済締切 ' + day(cutoff) +
-      ' UTC。' + (side ? direction(side) : '両方向') + 'の取引を、入口直前の確定SOL現物5分足で照合します。', ` · Selected candle opened at ${day(selection.start)} UTC · Close cutoff ${day(cutoff)} UTC. Matching ${side ? direction(side).toLowerCase() : 'long and short'} trades using the last closed 5-minute SOL spot candle before entry.`));
+      ' UTC。' + (side ? direction(side) : '両方向') + 'の取引を、入口直前の確定' + sourceSymbol + '現物5分足で照合します。', ` · Selected candle opened at ${day(selection.start)} UTC · Close cutoff ${day(cutoff)} UTC. Matching ${side ? direction(side).toLowerCase() : 'long and short'} trades using the last closed 5-minute ${sourceSymbol} spot candle before entry.`));
     if (detailDraft?.positionId !== selected) detailDraft = newDetail(selected);
     controls.replaceChildren();
     listing.replaceChildren();
@@ -805,7 +808,7 @@ export function renderReview(
       )
     );
     const contexts = new Map(scoped.map((p) => [p, context(p)]));
-    const decision = similar ? { symbol: 'SOL', openedAt: cutoff } : null;
+    const decision = similar ? { symbol: sourceSymbol, openedAt: cutoff } : null;
     const reference = decision && context(decision);
     if (!demo) {
       const lookups = decision ? [decision, ...scoped] : scoped;
@@ -891,7 +894,7 @@ export function renderReview(
       );
     }
     const comparison = similar
-      ? similarTrades({ closed: all, group, selection: { cutoff, side, reference }, range, context: p => contexts.get(p) })
+      ? similarTrades({ closed: all, group, selection: { cutoff, side, reference, symbol: sourceSymbol }, range, context: p => contexts.get(p) })
       : null;
     const candidates = comparison?.rows ?? scoped;
     const rows = candidates.filter((p) => {
@@ -955,6 +958,10 @@ export function renderReview(
         comparisonPanel.update(rows, perp);
         listing.append(comparisonPanel.panel);
       }
+      // Earlier partial closes and costs on positions still open at the
+      // selected cutoff can change a historical day's realized balance.
+      guardPanel.update([...all, ...active], rows, linkedPlans);
+      listing.append(guardPanel.panel);
       streakPanel.update(historical, rows);
       listing.append(streakPanel.panel, previousResults(rows, historical));
     }
@@ -1142,6 +1149,7 @@ export function renderReview(
           positions = file = null;
           comparisonPanel.update([], []);
           streakPanel.update([], []);
+          guardPanel.update([], []);
           group = '';
           controls.replaceChildren();
           listing.replaceChildren();

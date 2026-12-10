@@ -90,3 +90,22 @@ test('known Phoenix settlement assumptions and history errors localize, unknown 
   };
   assert.deepEqual(planForDisplay(untouched), untouched);
 });
+
+test('BTC and ETH pool errors saved on the live panel switch languages along with the market', async () => {
+  const { loadMarket } = await import('../extension/market.js');
+  for (const symbol of ['BTC', 'ETH']) {
+    const errorFor = async lang => {
+      language(lang);
+      const now = Date.UTC(2026, 11, 5);
+      const data = await loadMarket('bulk', { now, symbol, allowPerpOnly: true,
+        fetcher: async url => url.includes('gecko') ? new Response('', { status: 429 }) :
+          Response.json([[now - 300000, 100, 101, 99, 100, 1]]) });
+      return data.historyError;
+    };
+    const ja = await errorFor('ja'), en = await errorFor('en');
+    assert.match(en, /HTTP 429/);
+    assert.equal(planForDisplay({ historyReason: ja }).historyReason, en);
+    language('ja');
+    assert.equal(planForDisplay({ historyReason: en }).historyReason, ja);
+  }
+});

@@ -1,9 +1,10 @@
 import { tr } from './i18n.js';
 import { candleLabels, planNotes, marketNotes, marketHttpNote } from './plan-labels.js';
 // Timestamps identify the UTC start of a five-minute bar. Volume is USD on
-// GeckoTerminal and SOL on the perp feeds. Never add the two volumes together.
+// GeckoTerminal and base units on the perp feeds. Never add the two volumes together.
 import { jupiterPerpRequest } from './jupiter-market.js';
 import { gmtradeCandleRequest } from './gmtrade-live-market.js';
+import { isOrderAsset } from './markets.js';
 import { reviewPoolRequest } from './review-markets.js';
 import { decimal, numeric, textAmount } from './decimal.js';
 
@@ -11,6 +12,7 @@ const INTERVAL = 300_000;
 const COUNT = 864;
 const POOL = 'Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE';
 const SOL_MINT = 'So11111111111111111111111111111111111111112';
+const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 const VENUES = Object.freeze({
   bulk: 'BULK',
   pacifica: 'Pacifica',
@@ -273,7 +275,14 @@ function spotRequest(provider, from, until, now, limit = COUNT, minutes = 5) {
       token: SOL_MINT,
     }),
     source: 'CoinGecko',
-    extract: (p) => p?.data?.attributes?.ohlcv_list,
+    extract(p) {
+      const { base, quote } = p?.meta ?? {};
+      if ((base?.address != null && base.address !== SOL_MINT) ||
+          (quote?.address != null && quote.address !== USDC_MINT) ||
+          (base?.symbol != null && !['SOL', 'WSOL'].includes(base.symbol)) ||
+          (quote?.symbol != null && quote.symbol !== 'USDC')) return null;
+      return p?.data?.attributes?.ohlcv_list;
+    },
     unpack: (r) => (Array.isArray(r) ? [number(r[0]) * 1000, ...r.slice(1, 6)] : null),
   };
 }
@@ -293,13 +302,13 @@ export async function loadSpotWindow(until, { now = Date.now(), fetcher = global
 // The order date stays local. The public API receives a UTC trading day
 // for the named contract and the same traded-price series as the dashboard.
 export function bulkExitMarket(symbol) {
-  if (symbol === 'SOL') return 'SOL-USD';
+  if (isOrderAsset(symbol)) return symbol + '-USD';
   return typeof symbol === 'string' && /^[A-Z0-9]{1,16}-USD$/.test(symbol) ? symbol : null;
 }
 
 export function exitContract(venue, symbol) {
   if (venue === 'bulk') return bulkExitMarket(symbol);
-  return ['phoenix', 'pacifica'].includes(venue) && symbol === 'SOL' ? 'SOL' : null;
+  return ['phoenix', 'pacifica'].includes(venue) && isOrderAsset(symbol) ? symbol : null;
 }
 
 export function loadBulkExitDay(symbol, exitTime, options) {
@@ -348,12 +357,15 @@ export async function loadMarket(
     now = Date.now(),
     fetcher = globalThis.fetch,
     spotProvider = 'public',
+    symbol = 'SOL',
     endTime = now,
     allowPerpOnly = false,
     chartMinutes = 5,
     chartOnly = false,
   } = {}
 ) {
+  if (!isOrderAsset(symbol) || (symbol !== 'SOL' && spotProvider !== 'public'))
+    throw new Error(tr('銘柄と現物データの取得元を確認してください。', 'Check the asset and spot data source.'));
   if (!Number.isSafeInteger(now) || now < COUNT * INTERVAL) throw new Error(tr('取得時刻を確認してください。', 'Check the retrieval time.'));
   if (!Number.isSafeInteger(endTime) || endTime > now || endTime < COUNT * INTERVAL)
     throw new Error(tr('取得期間を確認してください。', 'Check the date range.'));
@@ -367,8 +379,12 @@ export async function loadMarket(
   // GMTrade returns the latest N candles regardless of the requested end.
   // Keep its full historical reach even when inspecting a single older candle.
   const limit = exchange === 'gmtrade' ? undefined : barCount;
-  const perpSpec = perpRequest(exchange, from, until, undefined, 5, limit);
-  const spotSpec = spotRequest(spotProvider, from, until, now, barCount);
+  const contract = exchange === 'bulk' ? symbol + '-USD' : symbol;
+  const perpSpec = perpRequest(exchange, from, until, contract, 5, limit);
+  const spotFor = (start, end, count) => symbol === 'SOL'
+    ? spotRequest(spotProvider, start, end, now, count)
+    : reviewPoolRequest(symbol, end, count);
+  const spotSpec = spotFor(from, until, barCount);
   const source = VENUES[exchange];
   const [spotResult, perpResult] = await Promise.all([
     getRows(spotSpec.url, spotSpec.source, fetcher, spotSpec.extract).catch((error) => {
@@ -394,7 +410,7 @@ export async function loadMarket(
   let spotError = spotResult.error;
   for (let end = from; spot.length && end > baselineFrom;) {
     const start = Math.max(baselineFrom, end - 1000 * INTERVAL);
-    const spec = spotRequest(spotProvider, start, end, until, (end - start) / INTERVAL);
+    const spec = spotFor(start, end, (end - start) / INTERVAL);
     try {
       const { rows } = await getRows(spec.url, spec.source, fetcher, spec.extract);
       earlierSpot.push(...normalize(rows, spec.unpack, start, end, until));
@@ -406,7 +422,7 @@ export async function loadMarket(
   }
   return {
     exchange,
-    symbol: 'SOL',
+    symbol,
     mode: 'live',
     ...(exchange === 'phoenix' ? { usdAssumption: phoenixAssumption() } : {}),
     ...(allowPerpOnly && !overlaps
@@ -421,9 +437,9 @@ export async function loadMarket(
     fetchedAt: Math.min(now, spotResult.fetchedAt ?? now),
     spotFetchedAt: spotResult.fetchedAt ?? now,
     perpFetchedAt: now,
-    spotSource: spotProvider === 'local' ? tr('CoinGecko · Orca SOL/USDC · ローカル市場API経由', 'CoinGecko · Orca SOL/USDC · via local market API') : spotLabel(),
+    spotSource: symbol !== 'SOL' ? spotSpec.source : spotProvider === 'local' ? tr('CoinGecko · Orca SOL/USDC · ローカル市場API経由', 'CoinGecko · Orca SOL/USDC · via local market API') : spotLabel(),
     priceBasis: ['gmtrade', 'jupiter'].includes(exchange) ? 'oracle' : 'trade',
-    perpSource: perpSpec.source ?? source + tr(...candleLabels.trade),
+    perpSource: perpSpec.source ?? source + tr(...candleLabels.trade).replace('SOL', symbol),
     spotUrl: spotSpec.url.href,
     perpUrl: perpSpec.url.href,
     missingSpot: barCount - spotTimes.size,

@@ -15,10 +15,23 @@
     return [...root.querySelectorAll(selector)].filter(visible);
   }
 
+  function asset() {
+    const route = /^\/perps\/(?:long|short)\/(SOL|SOL-SOL|USDC-SOL|(?:SOL|BTC|ETH|USDC)-(?:BTC|ETH))\/?$/.exec(location.pathname);
+    return route?.[1].split('-').at(-1);
+  }
+
+  function positionSummary(ticket) {
+    const summaries = shown(ticket, 'button > [aria-live="polite"][aria-atomic="true"]');
+    if (summaries.length !== 1) return null;
+    return /^(Long\/Buy|Short\/Sell)\s+((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s+([A-Z0-9]+)$/.exec(
+      summaries[0].innerText.trim()
+    );
+  }
+
   function ticketFor(input) {
     if (
       location.origin !== 'https://jup.ag' ||
-      !/^\/perps\/(?:long|short)\/(?:SOL|SOL-SOL|USDC-SOL)\/?$/.test(location.pathname) ||
+      !asset() ||
       !input.matches(
         'input[inputmode="decimal"]:is([aria-label="Collateral amount"],[aria-label="Limit price"])'
       ) ||
@@ -38,13 +51,21 @@
   function order(input) {
     const ticket = ticketFor(input);
     if (!ticket)
-      return { status: 'lost', message: tr('JupiterのSOL注文フォームにあるAmount欄を選んでください。', 'Select the Amount field on the Jupiter SOL order form.') };
+      return { status: 'lost', message: tr('Jupiterの注文フォームにあるAmount欄を選んでください。', 'Select the Amount field on the Jupiter order form.') };
     const markets = shown(
       document,
       '#perps-market-sidebar button[aria-current="true"][aria-label^="Select "]'
     );
-    if (markets.length !== 1 || markets[0].ariaLabel !== 'Select SOL market')
-      return { status: 'held', message: tr('Jupiterの選択中のSOL市場を確認しています。', 'Checking the selected SOL market on Jupiter.') };
+    // A second visible ticket can otherwise contribute the price to a size
+    // picked in the first ticket. Wait for responsive layout changes to settle.
+    if (shown(document, 'input[aria-label="Collateral amount"]').length !== 1)
+      return { status: 'held', message: tr('Jupiterの注文フォームを一つに特定できません。', 'Could not identify a single Jupiter order form.') };
+    const summary = positionSummary(ticket);
+    if ((markets.length === 1 && markets[0].ariaLabel !== 'Select ' + asset() + ' market') ||
+        (summary && summary[3] !== asset()))
+      return { status: 'lost', message: tr('Jupiterの建玉の銘柄を確認し、注文欄を選び直してください。', 'Check the position market on Jupiter and reselect the field.') };
+    if (markets.length !== 1)
+      return { status: 'held', message: tr('Jupiterの選択中の' + asset() + '市場を確認しています。', 'Checking the selected ' + asset() + ' market on Jupiter.') };
     const groups = shown(ticket, '[role="radiogroup"][aria-label="Trade side"]');
     const sides = groups.length === 1 ? shown(groups[0], 'button[role="radio"]') : [];
     const selected = sides.filter((button) => button.getAttribute('aria-checked') === 'true');
@@ -62,7 +83,7 @@
     const tabs = shown(ticket, '[role="tab"][aria-selected="true"]');
     const mode = tabs.length === 1 && tabs[0].innerText.trim();
     if (!['Market', 'Limit'].includes(mode))
-      return { status: 'held', message: tr('JupiterのSOLのMarketまたはLimit注文を選んでください。', 'Choose a Market or Limit order for SOL on Jupiter.') };
+      return { status: 'held', message: tr('JupiterのMarketまたはLimit注文を選んでください。', 'Choose a Market or Limit order on Jupiter.') };
     const limits = shown(ticket, 'input[inputmode="decimal"][aria-label="Limit price"]');
     if (
       (mode === 'Limit' &&
@@ -98,12 +119,8 @@
     if (!ticket || !Number.isFinite(amount) || amount <= 0 ||
         !/^(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)$/.test(collateral))
       return null;
-    const summaries = shown(ticket, 'button > [aria-live="polite"][aria-atomic="true"]');
-    if (summaries.length !== 1) return null;
-    const match = /^(Long\/Buy|Short\/Sell)\s+((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s+SOL$/.exec(
-      summaries[0].innerText.trim()
-    );
-    if (!match || (match[1] === 'Long/Buy' ? 'long' : 'short') !== location.pathname.split('/')[2])
+    const match = positionSummary(ticket);
+    if (!match || match[3] !== asset() || (match[1] === 'Long/Buy' ? 'long' : 'short') !== location.pathname.split('/')[2])
       return null;
     const value = Number(match[2].replaceAll(',', ''));
     return Number.isFinite(value) && value > 0 ? value : null;
@@ -111,7 +128,7 @@
 
   function isTicketAction(input, button) {
     if (
-      !quantity(input) ||
+      asset() !== 'SOL' || !quantity(input) ||
       !button.matches('button[type="button"]') ||
       button.disabled ||
       button.getAttribute('aria-disabled') === 'true'
@@ -130,7 +147,7 @@
     unit(input) {
       const ticket = ticketFor(input);
       if (!ticket) return '';
-      if (input.ariaLabel === 'Collateral amount') return 'SOL';
+      if (input.ariaLabel === 'Collateral amount') return asset();
       const tabs = shown(ticket, '[role="tab"][aria-selected="true"]');
       const limits = shown(ticket, 'input[inputmode="decimal"][aria-label="Limit price"]');
       return tabs.length === 1 &&

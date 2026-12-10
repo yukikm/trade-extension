@@ -15,8 +15,8 @@ export function createExitMarkets({ venue, demo, perp = [], historicalExits, pri
     const contract = demo ? null : exitContract(venue, position.symbol);
     if (demo ? position.symbol !== 'SOL' : !contract || priceBasis !== 'trade') return null;
     if (!markets.has(contract)) {
-      const symbol = contract && venue === 'bulk' ? contract.slice(0, -4) : 'SOL';
-      const base = symbol === 'SOL' ? exitPriceBars(perp) : [];
+      const symbol = demo ? 'SOL' : venue === 'bulk' ? contract.slice(0, -4) : contract;
+      const base = symbol === (historicalExits?.sourceSymbol ?? 'SOL') ? exitPriceBars(perp) : [];
       const times = new Set(base.map(bar => bar?.time));
       const extra = [];
       // A newer public history read cannot replace a late or conflicting

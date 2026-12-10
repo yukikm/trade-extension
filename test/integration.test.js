@@ -7,7 +7,16 @@ test('launcher transmits only the recognized venue and route market', () => {
   for (const [url, venue, symbol, side] of [
     ['https://app.bulk.trade/trade/SOL-USD?ref=abc', 'bulk', 'SOL'],
     ['https://app.pacifica.fi/trade/kBONK/', 'pacifica', 'kBONK'],
-    ['https://jup.ag/perps/long/BTC', 'jupiter', 'BTC', 'long'],
+    ['https://jup.ag/perps/long/BTC', 'jupiter', undefined],
+    ['https://jup.ag/perps/short/ETH', 'jupiter', undefined],
+    ['https://jup.ag/perps/long/SOL-BTC', 'jupiter', 'BTC', 'long'],
+    ['https://jup.ag/perps/short/USDC-ETH', 'jupiter', 'ETH', 'short'],
+    ['https://jup.ag/perps/short/ETH-ETH', 'jupiter', 'ETH', 'short'],
+    ['https://jup.ag/perps/long/BTC-BTC', 'jupiter', 'BTC', 'long'],
+    ['https://jup.ag/perps/long/FAKE-BTC', 'jupiter', undefined],
+    ['https://gmtrade.xyz/trade/ETH-USD/', 'gmtrade', 'ETH'],
+    ['https://gmtrade.xyz/trade/ETH-USDT', 'gmtrade', undefined],
+    ['https://trade.gmtrade.xyz/trade/ETH-USD', 'gmtrade', undefined],
     ['https://jup.ag/perps/short/SOL', 'jupiter', 'SOL', 'short'],
     ['https://jup.ag/perps/long/SOL-SOL', 'jupiter', 'SOL', 'long'],
     ['https://jup.ag/perps/short/USDC-SOL', 'jupiter', 'SOL', 'short'],
@@ -17,7 +26,7 @@ test('launcher transmits only the recognized venue and route market', () => {
     ['https://www.phoenix.trade/SOL/?ref=abc', 'phoenix', 'SOL'],
     ['https://www.phoenix.trade/?symbol=SOL', 'phoenix', undefined],
     ['https://www.phoenix.trade/markets/SOL', 'phoenix', undefined],
-    ['https://www.phoenix.trade/BTC', 'phoenix', undefined],
+    ['https://www.phoenix.trade/BTC', 'phoenix', 'BTC'],
     ['https://app.phoenix.trade/SOL', 'phoenix', undefined],
     ['https://app.bulk.trade/positions', 'bulk', undefined],
   ]) {
@@ -88,7 +97,7 @@ test('service worker binds the launcher to the top-level sender and an internal 
   try {
     await import('../extension/background.js');
     const sender = { id, frameId: 0, tab: { id: 1 }, url: 'https://jup.ag/swap?ref=private' };
-    const message = { type: 'open-analysis', path: '/perps/short/ETH', url: 'https://example.com/' };
+    const message = { type: 'open-analysis', path: '/perps/short/USDC-ETH', url: 'https://example.com/' };
     for (const altered of [
       { id: 'other' },
       { frameId: 2 },

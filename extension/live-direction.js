@@ -70,8 +70,9 @@
 
   function pacificaOrder(input) {
     const scope = input.closest('#placeorder-section');
-    const unknown = { status: 'held', message: tr('PacificaのSOL注文欄で市場と売買方向を確認できません。', 'Could not verify the market and side on the Pacifica SOL order form.') };
-    if (!scope || location.origin !== 'https://app.pacifica.fi' || !/^\/trade\/SOL\/?$/.test(location.pathname))
+    const asset = /^\/trade\/(SOL|BTC|ETH)\/?$/.exec(location.pathname)?.[1];
+    const unknown = { status: 'held', message: tr('Pacificaの注文欄で市場と売買方向を確認できません。', 'Could not verify the market and side on the Pacifica order form.') };
+    if (!scope || location.origin !== 'https://app.pacifica.fi' || !asset)
       return unknown;
     // Size and price are picked independently. Both must belong to the single
     // visible ticket, including while desktop/mobile layouts are switching.
@@ -83,7 +84,7 @@
     const controls = (selector) => Array.from(scope.querySelectorAll(selector)).filter(
       (node) => node.closest('dialog,[role="dialog"]') === dialog && usable(node)
     );
-    // The server initially renders BTC even on /trade/SOL. Require both SOL buttons
+    // The server initially renders BTC even on /trade/SOL. Require both market buttons
     // in the same direction selector, with opposite explicit pressed states.
     const groups = controls('[role="group"][data-segmented-control="direction"]');
     if (groups.length !== 1) return unknown;
@@ -93,8 +94,8 @@
     if (buttons.length !== 2 || !buy || !sell) return unknown;
     const market = buy.innerText.trim().slice(4);
     if (market !== sell.innerText.trim().slice(5)) return unknown;
-    if (market !== 'SOL')
-      return { status: 'lost', message: tr('Pacificaの注文欄はSOL市場と一致しません。SOLの表示を確認して欄を選び直してください。', 'The Pacifica order form does not match SOL. Check the market and reselect the field.') };
+    if (market !== asset)
+      return { status: 'lost', message: tr('Pacificaの注文欄は' + asset + '市場と一致しません。銘柄の表示を確認して欄を選び直してください。', 'The Pacifica order form does not match ' + asset + '. Check the market and reselect the field.') };
     const states = [buy, sell].map((b) => b.getAttribute('aria-pressed')).join('/');
     if (states !== 'true/false' && states !== 'false/true') return unknown;
     const modes = controls('button[aria-haspopup="menu"][aria-label^="Order Type:"]');
@@ -127,10 +128,11 @@
   }
 
   function phoenixOrder(input) {
-    const unknown = { status: 'held', message: tr('PhoenixのSOL注文フォームと売買方向を一つに特定できません。', 'Could not identify a single SOL order form and side on Phoenix.') };
+    const asset = /^\/(SOL|BTC|ETH)\/?$/.exec(location.pathname)?.[1];
+    const unknown = { status: 'held', message: tr('Phoenixの注文フォームと売買方向を一つに特定できません。', 'Could not identify a single order form and side on Phoenix.') };
     const panel = '[role="tabpanel"][id$="-content-orderEntry"]';
     const scope = input.closest(panel);
-    if (location.origin !== 'https://www.phoenix.trade' || !/^\/SOL\/?$/.test(location.pathname) ||
+    if (location.origin !== 'https://www.phoenix.trade' || !asset ||
         !scope || input.closest('dialog,[role="dialog"]')) return unknown;
     const tickets = Array.from(document.querySelectorAll(panel)).filter(shown);
     if (tickets.length !== 1 || scope !== tickets[0] || scope.getAttribute('data-state') !== 'active') return unknown;
@@ -140,7 +142,7 @@
     const markets = Array.from(document.querySelectorAll('[data-testid="market-selector-controls"] button[role="combobox"]')).filter(usable);
     const symbol = markets.length === 1 && markets[0].innerText.trim().match(/^(\S+)\s+\d+(?:\.\d+)?x$/)?.[1];
     if (!symbol) return unknown;
-    if (symbol !== 'SOL') return { status: 'lost', message: tr('Phoenixの表示銘柄がSOLと一致しません。SOL市場で注文欄を選び直してください。', 'Phoenix is not showing SOL. Reselect the order field on the SOL market.') };
+    if (symbol !== asset) return { status: 'lost', message: tr('Phoenixの表示銘柄が' + asset + 'と一致しません。該当市場で注文欄を選び直してください。', 'Phoenix is not showing ' + asset + '. Check the market and reselect the order field.') };
 
     const controls = (selector) => Array.from(scope.querySelectorAll(selector)).filter(
       (node) => node.closest(panel) === scope && !node.closest('dialog,[role="dialog"]') && shown(node)
