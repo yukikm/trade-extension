@@ -68,7 +68,7 @@ function missingEvents(account,index,p,trades,now) {
       (!closed && (p.closeKey != null || p.closedAt != null))) invalid();
   return {held,overlap:tradeOverlap(account,index,p,trades),lastTrade:last,
     gap:{sourceId:p.positionId,sourceType:'phoenix-missing-events',symbol:p.marketSymbol,usdAmount:null,
-      postedAt:first.time,subMs:first.subMs ?? '',reason:'unavailable'}};
+      postedAt:first.time,subMs:first.subMs ?? '',slot:first.slot,coordinate:first,reason:'unavailable'}};
 }
 
 // The public position-events endpoint dates settled funding, including
@@ -156,7 +156,7 @@ async function positionCash(account, index, p, fetcher, now, eventIds) {
     return { held, overlap:tradeOverlap(account,index,p,boundaries),
       lastTrade:final.coordinate ?? {slot:final.slot},
       gap:{sourceId:p.positionId,sourceType:'phoenix-missing-trades',symbol:p.marketSymbol,usdAmount:null,
-        postedAt:first.time,subMs:first.subMs,reason:'unavailable'} };
+        postedAt:first.time,subMs:first.subMs,slot:first.slot,coordinate:first,reason:'unavailable'} };
   }
   const last = trades.at(-1), first = trades[0];
   if (i !== trades.length || coordinate(first) !== coordinate(p.openKey) ||
@@ -235,7 +235,7 @@ async function posted(account, index, subaccount, fetcher, now, start, closed) {
     if (expected.has(p.marketSymbol)) invalid();
     overlaps.push(row.overlap);
     if (row.gap) {
-      gaps.push(row.gap.postedAt < start ? {...row.gap,postedAt:start,subMs:''} : row.gap);
+      gaps.push(row.gap.postedAt < start ? {...row.gap,postedAt:start,subMs:'',slot:undefined,coordinate:undefined} : row.gap);
       observed.push(row.lastTrade);
     }
     for (const r of row.receipts ?? []) {
@@ -255,28 +255,28 @@ async function posted(account, index, subaccount, fetcher, now, start, closed) {
   // Funding-only events without an in-slot index require a later snapshot slot.
   if ([balances,after].some(s => observed.some(e => s.slot < e.slot ||
       (s.slot === e.slot && (!uint(e.slotIndex) || s.slotIndex < e.slotIndex))))) invalid();
-  // Funding-only events have a slot but no order within the slot. Keep
-  // simultaneous mixed movements ambiguous unless the chain orders all of them.
-  const times = new Map();
-  for (const r of receipts) {
-    const id = JSON.stringify([r.postedAt,r.subMs]);
-    if (!times.has(id)) times.set(id, []);
-    times.get(id).push(r);
+  // Trades have a full chain coordinate; funding-only receipts have just a
+  // slot. Keep the order of the indexed receipts without assigning funding an
+  // index. Reversal legs at one coordinate represent one atomic payment.
+  const postings = [...receipts,...gaps];
+  const indexed = postings.filter(r => r.coordinate).sort((a,b) => byCoordinate(a.coordinate,b.coordinate));
+  let sequence = 0;
+  for (const [i,r] of indexed.entries()) {
+    if (i && byCoordinate(indexed[i-1].coordinate,r.coordinate)) sequence++;
+    r.accountSequence = sequence;
   }
-  for (const rows of times.values()) {
-    rows.sort((a,b) => a.slot - b.slot || (a.coordinate && b.coordinate ? byCoordinate(a.coordinate,b.coordinate) : 0));
-    if (rows.some((r,i) => i && r.slot === rows[i-1].slot && (!r.coordinate || !rows[i-1].coordinate))) continue;
-    let seq = 0;
-    for (const [i,r] of rows.entries()) {
-      if (i && (r.slot !== rows[i-1].slot || byCoordinate(r.coordinate,rows[i-1].coordinate))) seq++;
-      r.accountSequence = seq;
-    }
-  }
-  const evidence = postingDayEvidence([...receipts,...gaps],start,now);
+  const evidence = postingDayEvidence(postings,start,now);
   if (gaps.length) {
-    const firstGap = gaps.map(gap => ({time:gap.postedAt,subMs:gap.subMs})).sort(byStamp)[0];
-    if (!evidence.cashflows.some(flow => flow.amount != null && byStamp({time:flow.time,subMs:flow.subMs ?? ''},firstGap) < 0))
-      return {...evidence,dailyComplete:false};
+    const compare = (a,b) => byStamp(a,b) || a.slot - b.slot || a.sequence - b.sequence;
+    const firstGap = gaps.map(gap => ({
+      time:gap.postedAt,subMs:gap.subMs,slot:gap.slot ?? -1,sequence:gap.accountSequence ?? -1,
+    })).sort(compare)[0];
+    // An unindexed funding receipt cannot establish a prefix ahead of a gap
+    // in its own slot. An earlier slot can do so without any in-slot index.
+    const beforeGap = evidence.cashflows.some(flow => flow.amount != null && compare({
+      time:flow.time,subMs:flow.subMs ?? '',slot:flow.slot ?? Infinity,sequence:flow.sequence ?? Infinity,
+    },firstGap) < 0);
+    if (!beforeGap) return {...evidence,dailyComplete:false};
   }
   return evidence;
 }
