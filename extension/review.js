@@ -416,10 +416,14 @@ export function reconstructPositions(history) {
 // Return a join function. No still-open or stale bars are used as pre-entry data.
 export function spotContext(candles, symbol = 'SOL') {
   const bars = priceIndex(candles, Number.MAX_SAFE_INTEGER);
-  return (p) => {
+  let first = Infinity, last = -Infinity;
+  for (const t of bars.keys()) { first = Math.min(first, t); last = Math.max(last, t); }
+  return (p, field) => {
     const asset = p.symbol.toUpperCase().replace(/(?:[-/](?:USD|USDC|USDT|PERP))+$/, '');
     if (asset !== symbol.toUpperCase()) return null;
     const start = Math.floor(p.openedAt / FIVE_MINUTES) * FIVE_MINUTES - FIVE_MINUTES;
+    if (field === 'candle') return bars.get(start, p.openedAt);
+    if (field === 'outside') return last >= first && (start < first || start > last);
     return spotFeatures(bars, start, p.openedAt);
   };
 }

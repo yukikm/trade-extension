@@ -64,7 +64,7 @@
     ['unrealized', /^(?:upnl|unrealizedp(?:n|&)l|含み損益|未実現損益|評価損益)$/],
     ['pnl', /^(?:p(?:n|&)l|netp(?:n|&)l|純損益|損益)$/],
     ['fee', /^(?:(?:trading|trade|execution)?fees?|(?:取引|約定)?手数料)$/],
-    ['id', /^(?:(?:order|trade|fill|execution)id|(?:取引|注文|約定)id)$/],
+    ['id', /^(?:(?:order|trade|fill|execution|transaction)id|txhash|(?:取引|注文|約定)id)$/],
     ['status', /^(?:status|orderstatus|状態|ステータス|注文状況)$/],
     ['time', /^(?:(?:order|trade|fill|execution|close|closed)?time|datetime|date\/time|timestamp|date|時間|日付|(?:取引|注文|約定|決済)?(?:日時|時刻))$/],
   ];
@@ -147,7 +147,7 @@
     const unit = match[5]?.toUpperCase() || headerUnit || (match[2] ? 'USD' : null);
     if ((headerUnit && unit !== headerUnit) || (match[2] && !['USD', 'USDC'].includes(unit))) return null;
     const number = Number((match[1] || match[3]) + match[4].replaceAll(',', ''));
-    return Number.isFinite(number) ? { number, unit } : null;
+    return Number.isFinite(number) ? { number, unit, exact: (match[1] || match[3]) + match[4].replaceAll(',', '') } : null;
   }
 
   function timestamp(cell, heading) {
@@ -171,7 +171,7 @@
           el.hasAttribute('aria-rowspan')) || cell.getAttribute('aria-colindex') !== header.getAttribute('aria-colindex')) return null;
       const heading = text(header);
       const key = column(heading);
-      if (!key) continue;
+      if (!key || (key === 'id' && /transaction|tx\s*hash/i.test(heading) && !['jupiter', 'gmtrade'].includes(venue))) continue;
       if (fields.has(key)) return null;
       fields.set(key, { cell, heading });
     }
@@ -203,7 +203,7 @@
     const pnlKey = type === 'position' ? (has('unrealized') ? 'unrealized' : 'pnl') :
       (has('realized') ? 'realized' : 'pnl');
     const pnl = dollars(read(pnlKey));
-    const id = /^(?:[a-z0-9_-]{1,96}|\d{1,36}:\d{1,36})$/i.test(get('id')) ? get('id') : null;
+    const id = /^(?:[a-z0-9_-]{1,96}|\d{1,36}:\d{1,36}|\d{1,20}\/\d{1,10}\/\d{1,10}|[1-9A-HJ-NP-Za-km-z]{64,90}\/\d{1,10}\.\d{1,10})$/i.test(get('id')) ? get('id') : null;
     const unfilled = has('filled') && size?.number === 0 ||
       /cancel|expired|rejected|failed|unfilled|pending|取消|キャンセル|拒否|失効|未約定/i.test(get('status'));
     const row = {
@@ -219,6 +219,16 @@
       ...(get('id') && { idKind: /order|注文/i.test(fields.get('id').heading) ? 'order' : 'fill' }),
       ...(unfilled && { unfilled: true }),
     };
+    if (type === 'history' && ['gmtrade', 'jupiter'].includes(venue)) {
+      const amounts = {};
+      for (const field of [has('filled') ? 'filled' : 'size', 'notional', 'price', 'fee', pnlKey]) {
+        if (!has(field) || !get(field)) continue;
+        const value = read(field);
+        amounts[field] = value ? [value.exact, value.unit] : null;
+      }
+      row.nativeAmounts = amounts;
+      if ((has('time') && get('time') && row.time == null) || row.unfilled) row.nativeAmounts = null;
+    }
     return [row.entry, row.exit, row.mark, row.price, row.liquidation, row.pnl, row.quantity, row.notional].some(Number.isFinite) ? row : null;
   }
 

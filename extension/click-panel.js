@@ -343,14 +343,15 @@
     async function imported(block, pick, valid) {
       const isTrade = pick.kind === 'history' && !pick.tab;
       const { symbol, id, idKind, time, side, quantity, entry, exit, price, pnl } = pick;
-      const query = { symbol, evidence: isTrade ? { id, idKind, time, side, quantity, entry, exit, price, pnl } : {} };
+      const query = { symbol, evidence: isTrade ? { id, idKind, time, side, quantity, entry, exit, price, pnl, nativeAmounts: pick.nativeAmounts } : {} };
       const reply = await send('live-click-history', query).catch(() => null);
       if (!valid()) return;
       const summary = reply?.summary, trade = summary?.matched;
       block.replaceChildren();
       if (isTrade && trade) {
         block.append(el('h3', '', tr('取込履歴と一致', 'Matched to imported history')),
-          pair(tr('純損益', 'Net P&L'), summary.matchedNetLabel ?? money(trade.net), trade.net),
+          pair(Object.hasOwn(trade, 'tradeNet') ? tr('取引純損益', 'Trade net P&L') : tr('純損益', 'Net P&L'),
+            summary.matchedNetLabel ?? money(trade.net), trade.tradeNet ?? trade.net),
           pair(tr('保有時間', 'Held for'), priceFormat.format((trade.closedAt - trade.openedAt) / 60000) + tr('分', ' min')));
         if (summary.matchKey) {
           query.matchKey = summary.matchKey;
