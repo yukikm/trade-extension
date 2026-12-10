@@ -1,3 +1,4 @@
+import { millisecondsFromNanoseconds } from './decimal.js';
 import { tr } from './i18n.js';
 import { quoteLabels } from './plan-labels.js';
 
@@ -14,9 +15,7 @@ function bulkLastTrade(row, symbol) {
   const price = Number(row.lastPrice);
   if (!Number.isFinite(price) || price <= 0) throw new Error(tr('BULKの約定価格を読み取れません。', 'Cannot read the BULK fill price.'));
   // BULK timestamps its ticker snapshots in Unix nanoseconds.
-  const observedAt = typeof row.timestamp === 'string' && /^\d{1,20}$/.test(row.timestamp)
-    ? Number(BigInt(row.timestamp) / 1_000_000n)
-    : Number.isInteger(row.timestamp) ? Math.floor(row.timestamp / 1_000_000) : NaN;
+  const observedAt = millisecondsFromNanoseconds(row.timestamp);
   return { price, observedAt, source: tr(...quoteLabels.bulk) };
 }
 

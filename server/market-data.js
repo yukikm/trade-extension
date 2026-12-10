@@ -1,3 +1,4 @@
+import { timestampDigits } from '../extension/decimal.js';
 import { bonkSpot, contractVenues } from '../extension/contract-registry.js';
 import { derivativeSnapshot } from './derivatives.js';
 import { matchesSpotPair, spotSeries } from '../extension/spot-series.js';
@@ -216,7 +217,7 @@ export function createMarketData({
       signal: deadline });
     if (response.status === 429) throw new ApiError(429, 'rate_limited', response.headers.get('retry-after'));
     assertSource(response.ok);
-    return response.json();
+    return JSON.parse(await response.text(), timestampDigits);
   }
 
   async function snapshot({ venue }) {
