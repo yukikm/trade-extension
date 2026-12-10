@@ -1,4 +1,4 @@
-import { historicalCosts } from './historical-costs.js';
+import { convertQuote, historicalCosts, matchesCostSchedule, observedFx, quoteCurrency } from './historical-costs.js';
 import { isOrderAsset } from './markets.js';
 import { tr } from './i18n.js';
 import { replayNotes } from './plan-labels.js';
@@ -98,6 +98,40 @@ function settlement(entry, exit, model, limitEntry = false) {
   const exitFee = -((proceeds * decimal(model.feeBps)) / BPS);
   const carry = -((size * decimal(model.carryBpsPerHour) * BigInt(model.holdMinutes)) / (60n * BPS));
   return { gross, entryFee, exitFee, carry, net: gross + entryFee + exitFee + carry };
+}
+
+// A USD order fixes its USD entry budget. Linear futures settle the native
+// price difference at the exit FX, independently of changes to the principal.
+function replayCosts(model, options, entryPrice, exitPrice, entryTime, exitTime, referencePrice) {
+  const { venue, symbol, market, costSchedule } = options;
+  const { side, direction } = model;
+  const matched = matchesCostSchedule(costSchedule, venue, symbol, side, market) ? costSchedule : null;
+  const currency = quoteCurrency(venue);
+  const entryFx = observedFx(matched, currency, entryTime);
+  const exitFx = observedFx(matched, currency, exitTime);
+  const usd = decimal(model.notional);
+  const sign = BigInt(direction), slip = sign * decimal(model.slippageBps);
+  const enter = decimal(entryPrice) * (BPS + slip);
+  const close = decimal(exitPrice) * (BPS - slip);
+  let quantity = null, nativeEntry = null, nativeExit = null;
+  if (entryFx) {
+    const fx = decimal(entryFx.usdPerUnit);
+    nativeEntry = usd * UNIT / fx;
+    nativeExit = usd * UNIT * close / (fx * enter);
+    if (!referencePrice) quantity = usd * UNIT * UNIT * BPS / (fx * enter);
+  }
+  const gross = close === enter ? 0n : nativeExit == null ? null : sign * (nativeExit - nativeEntry);
+  const exitValue = convertQuote(nativeExit, exitFx);
+  const missingQuoteFx = !entryFx || !exitFx;
+  const detail = historicalCosts(costSchedule, { venue, symbol, side, market,
+    entries: [{ time: entryTime, usd, quantity }], exitTime, exitValue, gross,
+    grossCurrency: currency, missingQuoteFx });
+  const asText = value => value == null ? null : textAmount(value);
+  detail.inputs = { venue, symbol, side, ...(market && { market }), usd: textAmount(usd),
+    entryPrice: String(entryPrice), exitPrice: String(exitPrice), entryQuote: asText(nativeEntry),
+    exitQuote: asText(nativeExit), entryFx,
+    quantity: asText(quantity), exitValue: asText(exitValue), missingQuoteFx };
+  return detail;
 }
 
 // The live form fixes base units even at a slipped entry. USD-sized simulations
@@ -292,20 +326,16 @@ export function replay(options) {
     const result = settlement(entryPrice, exitPrice, { ...model, holdMinutes });
     const comparison = settlement(entryPrice, exitPrice, { ...compare, holdMinutes });
     if (options.costSchedule) {
-      const pair = [[model, result], [compare, comparison]].map(([size, cash]) => {
-        const usd = decimal(size.notional);
-        // Preserve the price change after the configured slippage. Do not apply
-        // the fixed fee and carry a second time when using a historical schedule.
-        const exitValue = usd + BigInt(size.direction) * cash.gross;
-        const slip = BPS + BigInt(size.direction) * decimal(size.slippageBps);
-        const quantity = usd * UNIT * BPS / (decimal(entryPrice) * slip);
-        const detail = historicalCosts(options.costSchedule, { venue: options.venue, symbol: options.symbol,
-          side: size.side, entries: [{ time: entryTime, usd, quantity: referencePrice ? null : quantity }],
-          exitTime, exitValue, gross: cash.gross });
-        detail.inputs = { venue: options.venue, symbol: options.symbol, side: size.side, usd: textAmount(usd),
-          quantity: referencePrice ? null : textAmount(quantity), exitValue: textAmount(exitValue) };
-        return detail;
-      });
+      const exitBar = executions.get(exitTime);
+      const entering = entryBar.openExact ?? entryPrice, closing = exitBar.openExact ?? exitPrice;
+      if (!positivePrice(entering) || !positivePrice(closing) ||
+          Number(entering) !== Number(entryPrice) || Number(closing) !== Number(exitPrice)) {
+        exclusions.missingBar++;
+        missingPerp++;
+        continue;
+      }
+      const pair = [model, compare].map(size => replayCosts(size, options, entering, closing,
+        entryTime, exitTime, referencePrice));
       const [current, compared] = pair.map(({ lines, ...summary }) => summary);
       costEvidence.push({ time, entryTime, exitTime, current, comparison: compared });
       if (pair.some(x => x.net == null)) { exclusions.cost = (exclusions.cost || 0) + 1; continue; }
@@ -313,7 +343,7 @@ export function replay(options) {
         const cash = i ? comparison : result;
         const sum = kinds => details.lines.filter(l => !l.inPrice && kinds.includes(l.kind))
           .reduce((v, l) => v + decimal(l.usd), 0n);
-        Object.assign(cash, { entryFee: sum(['entry']), exitFee: sum(['exit']),
+        Object.assign(cash, { gross: decimal(details.gross), entryFee: sum(['entry']), exitFee: sum(['exit']),
           carry: sum(['funding','borrowing']), net: decimal(details.net) });
       });
     }
