@@ -62,3 +62,54 @@ test('withdrawal leaves only anonymous totals, deadlines also apply to historica
   assert.throws(() => report(study,11));
   assert.throws(() => onboardingReport(study,'2030-02-30T00:00:00.000Z',Date.parse(at(10))));
 });
+
+test('future evidence fails even for a past cutoff; observations already received after the cutoff stay outside it',()=>{
+  for (const change of [
+    x=>{x.participants[3].venues[0].invitedAt=at(11);},
+    x=>{x.participants[2].participationAt=at(11);},
+    x=>{x.participants[2].dataUseAt=at(11);},
+    x=>{x.participants[0].venues[1].installedAt=at(11);delete x.participants[0].venues[1].feedbackAt;delete x.participants[0].venues[1].feedback;},
+    x=>{x.participants[0].venues[0].comparedAt=at(11);},
+    x=>{x.participants[0].venues[0].feedbackAt=at(11);},
+    x=>{x.participants[0].venues[1].blockers=[{stage:'importedAt',reportedAt:at(11),reason:null}];},
+    x=>{x.withdrawals[0].at=at(11);},
+  ]) {
+    const s=fixture();change(s);assert.throws(()=>report(s,3),/later than the current time/);
+  }
+  const s=fixture();s.participants[0].venues[0].comparedAt=at(10);
+  assert.equal(report(s,3).byVenue.BULK.comparedAt,0);
+  assert.equal(report(s,10).byVenue.BULK.comparedAt,1);
+});
+
+test('the next missing stage uses the current response per venue, and per person across active venues',()=>{
+  const s=fixture(), [bulk,pacifica]=s.participants[0].venues;
+  bulk.blockers=[{stage:'comparedAt',reportedAt:at(3),reason:'comparison-unclear'}];
+  pacifica.blockers=[
+    {stage:'importedAt',reportedAt:at(2),reason:'history-unavailable'},
+    {stage:'importedAt',reportedAt:at(4),reason:'permission-blocked'},
+    {stage:'importedAt',reportedAt:at(5),reason:null},
+  ];
+  let out=report(s,3);
+  assert.equal(out.unmetByVenue.BULK.comparedAt.reasons['comparison-unclear'],1);
+  assert.equal(out.unmetByVenue.Pacifica.importedAt.reasons['history-unavailable'],1);
+  assert.equal(out.unmetByVenue.Pacifica.comparedAt.awaitingPriorStage,1);
+  assert.equal(out.unmetByVenue.Jupiter.installedAt.unanswered,1);
+  assert.equal(out.unmetByVenue.Phoenix.installedAt.notReached,0);
+  assert.equal(out.unmetPeople.comparedAt.notReached,2);
+  assert.equal(out.unmetPeople.comparedAt.withReason,1);
+  out=report(s,4);
+  assert.equal(out.unmetByVenue.BULK.comparedAt.notReached,0);
+  assert.equal(out.unmetByVenue.Pacifica.importedAt.reasons['permission-blocked'],1);
+  assert.equal(out.unmetByVenue.Pacifica.importedAt.reasons['history-unavailable'],0);
+  assert.equal(out.feedbackPeople['comparison-unclear'],1);
+  assert.equal(out.unmetPeople.comparedAt.withReason,0);
+  assert.equal(report(s,5).unmetByVenue.Pacifica.importedAt.unanswered,1);
+  for (const group of [out.unmetPeople,...Object.values(out.unmetByVenue)]) for (const v of Object.values(group))
+    assert.equal(v.notReached,v.withReason+v.unanswered+v.awaitingPriorStage);
+  for (const invalid of [
+    [{stage:'installedAt',reportedAt:at(3),reason:'install-blocked'}],
+    [{stage:'importedAt',reportedAt:at(2),reason:'sizing-helpful'}],
+    [{stage:'comparedAt',reportedAt:at(3),reason:'other-blocker'}],
+    [{stage:'importedAt',reportedAt:at(3),reason:null},{stage:'importedAt',reportedAt:at(3),reason:'other-blocker'}],
+  ]) {pacifica.blockers=invalid;assert.throws(()=>report(s));}
+});
