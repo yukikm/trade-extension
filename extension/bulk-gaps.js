@@ -1,4 +1,5 @@
 import { tr } from './i18n.js';
+import { decimal, numeric, textAmount } from './decimal.js';
 
 // Unresolved source evidence is kept outside the ledger. Later confirmation
 // removes matching rows only in their original owner, market and account lane.
@@ -6,8 +7,13 @@ const lane = r => JSON.stringify([r.account, r.symbol, r.subaccount ?? null]);
 const id = r => JSON.stringify([r.type, r.id]);
 // Match an unscoped fragment only if its source coordinates and all recorded
 // economics agree with one verified lane. Another lane can reuse an event ID.
+const exactAmount = value => {
+  if (!numeric(value)) return value ?? null;
+  const amount = decimal(value,{exact:true});
+  return amount === null ? String(value) : textAmount(amount);
+};
 const economics = r => JSON.stringify([r.account,r.symbol,r.type,r.id,r.time,r.subMs ?? '',r.side ?? null,
-  r.quantity ?? null,r.price ?? null,r.orderId ?? null,r.receiptField,r.receiptRaw]);
+  exactAmount(r.quantity),exactAmount(r.price),r.orderId ?? null,r.receiptField,exactAmount(r.receiptRaw)]);
 
 export function updateBulkGaps(saved = [], owner, observed, verified) {
   if (!Array.isArray(observed)) return saved;

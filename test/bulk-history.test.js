@@ -428,7 +428,7 @@ test('a malformed BTC receipt holds only its market, and conflicting side fees h
 
 test('an unknown subaccount fragment resolves only with a unique matching receipt',async()=>{
   const {updateBulkGaps}=await import('../extension/bulk-gaps.js');
-  const trade={...fills[0],amount:'1',price:'10'}, sol={...current,size:'1',price:'10'};
+  const trade={...fills[0],amount:'1.00000',price:'10.00'}, sol={...current,size:'1',price:'10'};
   const options={positions:[],omitFunding:true,snapshots:[sol,sol]};
   const first=await reviewBulk({...options,trades:[{...trade,iso:undefined}]});
   const second=await reviewBulk({...options,trades:[trade]});
