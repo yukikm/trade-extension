@@ -135,8 +135,9 @@ test('bottom receipts use the same matched population and each size’s own orde
   const row = (i,a,b,delayA,delayB) => ({time:i,entryTime:i,net:[a,b],cashBy:[i+delayA,i+delayB],
     cash:[a,b].map(n=>({grossUsd:n,feeUsd:'0',currency:'USD'}))});
   const rows = [row(0,'-30','8',30,2),row(1,'5','-60',2,60),row(2,'4','8',900,900)];
-  const a = {status:'eligible',count:3,universe:3,periods:[{rows:rows.slice(0,1)},{rows:rows.slice(1)}],
-    rule:{notionals:['100','200'],settlementSource:'position'},orderSource:'orders',asOf};
+  const period = part => ({rows:part,count:part.length,signals:part.length,universe:part.length,unknown:0});
+  const a = {status:'eligible',count:3,universe:3,periods:[period(rows.slice(0,1)),period(rows.slice(1))],
+    rule:{notionals:['100','200'],minCount:2,maxMissingPct:'0',settlementSource:'position'},orderSource:'orders',asOf};
   const tails = dailyOpeningTails(a,[100,200]);
   assert.deepEqual(tails.map(x => [x.amount,x.maxDelay,x.caseTimes]),[['-30',30,[0]],['-60',60,[1]]]);
   const leg={purpose:'open'},changes=dailyOrderChanges({quote:'USD',current:leg,comparison:leg},tails);

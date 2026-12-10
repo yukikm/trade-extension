@@ -71,3 +71,23 @@ test('daily tail keeps all costs of unfilled and partially filled orders at the 
   const worst=a.periods.flatMap(p=>p.rows).find(row=>row.time===tails[0].caseTimes[0]);
   assert.deepEqual(worst.cash.map(c=>[c.state,c.grossUsd,c.feeUsd]),[['unfilled','0','-45'],['partial','-30','-40']]);
 });
+
+test('a qualified frozen rule uses all 99 matched pairs after one allowed exclusion, never the one-sided outcome',()=>{
+  const raw=holdoutFixture();
+  Object.assign(raw.rule,{minCount:99,maxMissingPct:'1',maxGapUsd:['100','100']});
+  raw.orders.windows[2].orders[1].feeCashUsd=null;
+  const parsed=parseAssessmentBundle(JSON.stringify(raw));
+  const evaluate=()=>assessBundle({...parsed,registration:testRegistration(parsed.rule)},assessmentContext(parsed.rule));
+  const eligible=evaluate(), tails=dailyOpeningTails(eligible,[100,200]);
+  assert.deepEqual([eligible.status,eligible.count,eligible.universe],['eligible',99,100]);
+  assert.deepEqual(tails.map(t=>[50+Number(t.amount),t.matched,t.universe,t.count]),[[20,99,100,10],[-10,99,100,10]]);
+  const matched=eligible.periods[0].rows.find(r=>!r.reasons);
+  matched.cash[0].feeUsd='-1';
+  assert.equal(dailyOpeningTails(eligible,[100,200]),null);
+  matched.cash[0].feeUsd='0'; matched.cashBy[1]=null;
+  assert.equal(dailyOpeningTails(eligible,[100,200]),null);
+  const badCount=evaluate(); badCount.periods[0].count--;
+  assert.equal(dailyOpeningTails(badCount,[100,200]),null);
+  parsed.rule.maxMissingPct='0.99';
+  assert.equal(dailyOpeningTails(evaluate(),[100,200]),null);
+});

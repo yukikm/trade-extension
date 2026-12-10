@@ -1,6 +1,6 @@
 import { tr } from './i18n.js';
 import { dailyLabels, planNotes } from './plan-labels.js';
-import { decimal, numeric, textAmount } from './decimal.js';
+import { UNIT, decimal, numeric, textAmount } from './decimal.js';
 
 const hour = 3600000;
 export function dayBounds(now, timeZone) {
@@ -28,19 +28,33 @@ export function dayBounds(now, timeZone) {
 // A timing bound is needed for every row: otherwise the two sizes could end
 // up ranked over a different set of same-day cash flows.
 export function dailyOpeningTails(assessment, notionals) {
-  if (assessment?.status !== 'eligible' || assessment.count !== assessment.universe ||
-      !assessment.count || assessment.periods?.length !== 2 ||
-      !assessment.rule?.notionals.every((n,i) => numeric(notionals[i]) && decimal(n) === decimal(notionals[i]))) return null;
-  const rows = assessment.periods.flatMap(p => p.rows);
-  if (rows.length !== assessment.count || rows.some(r => r.reasons || r.net?.length !== 2 ||
-      !r.net.every(numeric) || r.cash?.length !== 2 || r.cash.some(c => !c || !numeric(c.grossUsd) || !numeric(c.feeUsd)) || !Number.isSafeInteger(r.entryTime) || r.cashBy?.length !== 2 ||
+  if (assessment?.status !== 'eligible' || !Number.isSafeInteger(assessment.count) ||
+      !Number.isSafeInteger(assessment.universe) || assessment.universe < assessment.count ||
+      assessment.count < assessment.rule.minCount || !assessment.count || !numeric(assessment.rule.maxMissingPct) ||
+      BigInt(assessment.universe-assessment.count)*100n*UNIT > BigInt(assessment.universe)*decimal(assessment.rule.maxMissingPct) ||
+      assessment.periods?.length !== 2 || !assessment.rule.notionals.every((n,i) =>
+        numeric(notionals[i]) && decimal(n) === decimal(notionals[i]))) return null;
+  const rows = [];
+  let universe = 0;
+  for (const period of assessment.periods) {
+    if (!Array.isArray(period.rows) || !Number.isSafeInteger(period.unknown) || period.unknown < 0 ||
+        period.rows.length !== period.signals || period.universe !== period.signals + period.unknown) return null;
+    const matched = period.rows.filter(r => !r.reasons);
+    if (!matched.length || matched.length !== period.count) return null;
+    universe += period.universe;
+    rows.push(...matched);
+  }
+  if (universe !== assessment.universe || rows.length !== assessment.count || rows.some(r =>
+      !Number.isSafeInteger(r.time) || !Number.isSafeInteger(r.entryTime) || r.time > r.entryTime ||
+      r.net?.length !== 2 || !r.net.every(numeric) || r.cash?.length !== 2 || r.cashBy?.length !== 2 ||
+      r.cash.some((c,i) => !c || !numeric(c.grossUsd) || !numeric(c.feeUsd) || decimal(c.grossUsd)+decimal(c.feeUsd) !== decimal(r.net[i])) ||
       !r.cashBy.every(t => Number.isSafeInteger(t) && t >= r.entryTime))) return null;
   const count = Math.ceil(rows.length / 10);
   return [0,1].map(i => {
     const bottom = rows.map(r => ({n:decimal(r.net[i]),row:r})).sort((a,b) =>
       a.n < b.n ? -1 : a.n > b.n ? 1 : a.row.time-b.row.time).slice(0,count);
     const amount = bottom.reduce((sum,x) => sum+x.n,0n) / BigInt(count);
-    return {amount:textAmount(amount),currency:'USD',basis:'matched-settlements',count,matched:rows.length,
+    return {amount:textAmount(amount),currency:'USD',basis:'matched-settlements',count,matched:rows.length,universe,
       source:assessment.orderSource,settlementSource:assessment.rule.settlementSource,asOf:assessment.asOf,
       nativeCurrency:bottom[0].row.cash[i].currency,caseTimes:bottom.map(x=>x.row.time),
       maxDelay:bottom.reduce((max,{row}) => Math.max(max,row.cashBy[i]-row.entryTime),0)};
