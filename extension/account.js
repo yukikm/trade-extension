@@ -222,7 +222,8 @@ function normalizePacifica(account, fills, funding, balance, prefix = [], staged
       side: buy ? 'buy' : 'sell',
       quantity,
       price: decimal(row.price, tr('約定価格', 'Fill price'), true),
-      fee: decimal(row.fee, tr('手数料', 'Fee')),
+      fee: decimal(row.fee, tr('手数料', 'Fee')), receiptField: 'trades/history.fee', receiptRaw: String(row.fee),
+      ...(row.pnl != null && { reportedGross: decimal(row.pnl, tr('取引損益', 'Trade P&L')) }),
       ...(row.order_id != null ? {orderId:bigint(row.order_id,tr('注文ID', 'Order ID')).toString()} : {}),
     };
     records.push({ event, qty: units(quantity) * (buy ? 1n : -1n), opening: row.side.startsWith('open_') });
@@ -232,7 +233,7 @@ function normalizePacifica(account, fills, funding, balance, prefix = [], staged
     const payout = decimal(row.payout, tr('資金調達額', 'Funding amount'));
     const amount = payout.startsWith('-') ? payout.slice(1) : '-' + payout;
     records.push({
-      event: { ...base(row, 'funding'), amount },
+      event: { ...base(row, 'funding'), amount, receiptField: 'funding/history.payout', receiptRaw: String(row.payout) },
       qty: units(decimal(row.amount, tr('資金調達時の建玉', 'Position at funding'), true)) * (row.side === 'bid' ? 1n : -1n),
     });
   }
@@ -849,8 +850,8 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
             if (r.unassignedFundingSymbols.length) {
               const symbols = bulkSymbols(r.unassignedFundingSymbols);
               summary += tr(
-                ` 資金調達を建玉に対応付けられない市場の履歴は保留しました（${symbols}）。`,
-                ` Skipped markets with funding that could not be matched to positions (${symbols}).`
+                ` 建玉への帰属が未確認の資金調達は口座明細に記録し、市場の建玉履歴を保留しました（${symbols}）。`,
+                ` Recorded unattributed funding on the account; position histories remain unresolved for (${symbols}).`
               );
             }
             if (r.offGridSymbols.length) {

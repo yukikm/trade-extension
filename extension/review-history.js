@@ -10,9 +10,9 @@ export const historyRevisionKey = 'perp-review.revision.v2';
 export const localHistoryChanges = new EventTarget();
 export const journalBaseline = (file, venue, account) => file?.accountRevisions?.[JSON.stringify([venue, account])] ?? null;
 
-function decodeHistory(data) {
+function decodeHistory(data, eventSource = data) {
   return {
-    ...parseHistory(data, { allowSettlements: true, stored: true }),
+    ...parseHistory(eventSource, { allowSettlements: true, stored: true }),
     nativePositions: checkedNativePositions(data.nativePositions),
     revision: data.revision ?? null,
     ledgerVersion: data.ledgerVersion ?? 0,
@@ -44,7 +44,9 @@ export async function loadStoredHistory() {
       const raw = localStorage.getItem(historyKey);
       const file = raw === null
         ? decodeHistory({ version: 1, startsFlat: true, events: [] })
-        : decodeHistory(JSON.parse(raw));
+        // Native summaries and metadata retain their original JS types. Read
+        // normalized event amounts from the tokens while the text still exists.
+        : decodeHistory(JSON.parse(raw), raw);
       if (raw !== null && file.revision == null) file.revision = crypto.randomUUID();
       file.accountRevisions = await saveJournal(file, { expected: undefined, valid: () => localStorage.getItem(historyKey) === raw });
       if (raw !== null && localStorage.getItem(historyKey) === raw) localStorage.removeItem(historyKey);

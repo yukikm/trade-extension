@@ -34,7 +34,7 @@ function normalize(account, p) {
       type: row.kind === 'fill' ? 'usdFill' : 'collateral', id: row.txHash, time: row.time, action: kind,
       sizeUsd: row.size, price: row.price, remainingUsd: remaining, collateralUsdDelta: row.collateralUsdDelta,
       // The API fee includes borrow. The common review shows them separately.
-      fee: textAmount(total - interest), borrow: row.borrowFee, gross: row.pnl,
+      reportedFee: row.fee, fee: textAmount(total - interest), borrow: row.borrowFee, gross: row.pnl,
     });
   }
   if (!added || added !== removed || gross !== decimal(p.gross) || cost !== decimal(p.fees) ||

@@ -10,7 +10,7 @@ import { historyDigest, syncFailed } from './history-sync.js';
 // Localized labels are intentionally omitted. Older imports without a digest
 // always require a fresh trade request.
 function fingerprint({ title, lines, ...summary }, { phoenixSummaryHash, ...position }) {
-  return historyDigest(['phoenix-v1', summary, position]);
+  return historyDigest(['phoenix-v2', summary, position]);
 }
 
 const positionKey = row => JSON.stringify(['native', 'phoenix', row.account,
@@ -76,7 +76,12 @@ function closedPosition(row, trades) {
   if (closed.length !== 1 || open.length || symbol.trim() !== symbol) return null;
   // The normalized ledger uppercases tickers. Preserve venue identifiers
   // verbatim to avoid combining distinct markets in native history.
-  for (const event of closed[0].events) event.symbol = symbol;
+  for (const [index, event] of closed[0].events.entries()) {
+    const source = records[index];
+    event.symbol = symbol;
+    if (source.realizedPnl != null) event.reportedRealizedPnl = source.realizedPnl;
+    if (source.funding != null) event.intervalFunding = source.funding;
+  }
   const fundingExact = textAmount(-decimal(row.funding));
   return {
     ...closed[0], symbol, id: JSON.stringify(['native', venue, account, subaccount, row.id]),

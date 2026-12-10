@@ -1,7 +1,6 @@
 import { database } from './storage.js';
 import { reviewPositions } from './review-history.js';
-import { mergeReversals, postings } from './guard-replay.js';
-import { textAmount } from './decimal.js';
+import { cashPostings, cashDays } from './cash-postings.js';
 import { orderIndex, retainOrderLinks } from './plan-link.js';
 import { withNativeReferences } from './native-plan-link.js';
 import { keyedClickHistory, marketKey } from './click-history.js';
@@ -16,6 +15,20 @@ function scopes(file) {
     if (!groups.has(id)) groups.set(id, { key, events: [], nativePositions: [], orderLinks: [] });
     groups.get(id)[row.native ? 'nativePositions' : 'events'].push(row);
   }
+  // Account receipts post in their own source market once. Other markets in
+  // the same import can depend on them for position attribution, not day cash.
+  const shared = new Map();
+  const accountKey = key => JSON.stringify([...key.slice(0, 3), key.at(-1)]);
+  for (const g of groups.values()) {
+    const payments = g.events.filter(e => e.allocation === 'account');
+    if (payments.length) {
+      const k = accountKey(g.key);
+      if (!shared.has(k)) shared.set(k, []);
+      shared.get(k).push(...payments);
+    }
+  }
+  for (const g of groups.values())
+    g.otherPayments = (shared.get(accountKey(g.key)) ?? []).filter(e => e.symbol !== g.key[3]);
   for (const link of file?.orderLinks ?? []) {
     // Old native links need not include a GMTrade pool ID. The position
     // lifecycle ID already contains the owner's address and market identity.
@@ -27,25 +40,6 @@ function scopes(file) {
   return groups;
 }
 
-function utcDays(positions) {
-  const entries = positions.flatMap(p => postings(p));
-  mergeReversals(entries);
-  const days = new Map();
-  // A settlement discrepancy cannot be dated to the closing fill. Leave all
-  // days touched by the affected lifecycle uncertified.
-  const undated = new Set(entries.filter(row => row.conflict).map(row => row.position));
-  for (const { amount, event, position } of entries) {
-    const day = new Date(event.time).toISOString().slice(0, 10);
-    const result = days.get(day) ?? { total: 0n, complete: true };
-    // Phoenix settlement dates and GMTrade wallet costs cannot be recovered
-    // from the native position net alone. Keep unknown postings visible.
-    if (amount == null || undated.has(position) || (position.native && ['phoenix','gmtrade'].includes(position.venue))) result.complete = false;
-    else result.total += amount;
-    days.set(day, result);
-  }
-  return [...days].map(([day, r]) => ({ day, complete: r.complete, amount: r.complete ? textAmount(r.total) : null }));
-}
-
 function materialize(group) {
   const records = new Map();
   if (!group) return records;
@@ -53,10 +47,16 @@ function materialize(group) {
     const key = ['scope', group.key, type, id];
     records.set(JSON.stringify(key), { key, value });
   };
-  const positions = reviewPositions(group), all = [...positions.closed, ...positions.open];
+  const positions = reviewPositions({ ...group, events: [...group.events, ...group.otherPayments] });
+  const all = [...positions.closed, ...positions.open];
+  const receipts = cashPostings(all, group.events.filter(e => e.allocation === 'account'));
   add('meta', '', { complete: true });
   for (const p of all) add('position', p.id, p);
-  for (const day of utcDays(all)) add('day', day.day, day);
+  for (const row of receipts) {
+    const id = [row.sourceType ?? '', row.idScope ?? '', row.sourceId, row.field, row.part ?? '', row.positionId ?? ''];
+    add('posting', id, { ...row, symbol: group.key[3] });
+  }
+  for (const day of cashDays(receipts)) add('day', day.day, day);
   const orders = orderIndex(withNativeReferences(positions));
   for (const link of retainOrderLinks(group.orderLinks, orders))
     add('link', [link.planId, link.orderId ?? link.nativeEntryId], link);
@@ -76,6 +76,7 @@ export async function prepareDerived(previous, file, { rebuild = false } = {}) {
       if (JSON.stringify(prior.get(key)?.value) !== JSON.stringify(entry.value)) puts.push(entry);
     }
     if (rebuild || JSON.stringify(old?.events) !== JSON.stringify(next?.events) ||
+        JSON.stringify(old?.otherPayments) !== JSON.stringify(next?.otherPayments) ||
         JSON.stringify(old?.nativePositions) !== JSON.stringify(next?.nativePositions)) {
       const [venue,,,symbol] = (next ?? old).key;
       markets.add(marketKey(venue, symbol));
@@ -84,7 +85,7 @@ export async function prepareDerived(previous, file, { rebuild = false } = {}) {
   for (const market of markets) {
     if (!market) continue;
     const selected = [...after.values()].filter(({ key: [venue,,,symbol] }) => marketKey(venue, symbol) === market);
-    const index = await keyedClickHistory({ events: selected.flatMap(g => g.events),
+    const index = await keyedClickHistory({ events: [...new Set(selected.flatMap(g => [...g.events, ...g.otherPayments]))],
       nativePositions: selected.flatMap(g => g.nativePositions) });
     const key = ['click', market];
     if (index.has(market)) puts.push({ key, value: index.get(market) });
@@ -149,11 +150,12 @@ export function readDerivedRows({ venue, account, subaccount = null, symbol, rev
       const scopes = new Map();
       for (const [i, [, key, type]] of keys.result.entries()) {
         const id = JSON.stringify(key), value = values.result[i];
-        if (!scopes.has(id)) scopes.set(id, { key, positions: { closed: [], open: [] }, days: [], orderLinks: [], complete: false });
+        if (!scopes.has(id)) scopes.set(id, { key, positions: { closed: [], open: [] }, days: [], postings: [], orderLinks: [], complete: false });
         const group = scopes.get(id);
         if (type === 'meta') group.complete = value.complete;
         if (type === 'position') group.positions[value.closedAt == null ? 'open' : 'closed'].push(value);
         if (type === 'day') group.days.push(value);
+        if (type === 'posting') group.postings.push(value);
         if (type === 'link') group.orderLinks.push(value);
       }
       return { revision, scopes: [...scopes.values()] };

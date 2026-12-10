@@ -159,7 +159,7 @@ function matchPosition(rows, { id, idKind, time, side, entry, exit, price, quant
     if (candidate) return;
     candidate = row;
   }
-  if (!candidate || candidate.candleOnly || !closedBy(candidate, now)) return;
+  if (!candidate || candidate.candleOnly || candidate.net == null || !closedBy(candidate, now)) return;
   const p = candidate;
   // Check the same execution, not an ID on one fill and a price on another.
   // A fill ID still identifies a single leg when the venue omits its price.
