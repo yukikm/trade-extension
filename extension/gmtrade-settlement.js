@@ -71,13 +71,13 @@ function validMovement(e) {
     e.executionUsd === textAmount(decimal(e.executionPerAtom) * 1000000000n));
 }
 
-export function gmtradeHistoryReason(events, source) {
+export function gmtradeHistoryReason(events, source, { allowOpen = false } = {}) {
   const first = events[0], last = events.at(-1);
   if (!['rpc', 'indexer'].includes(source)) return 'source';
   if (!GMTRADE_POOLS.has(first?.market)) return 'market';
-  if (events.length < 2 || first.action !== '新規' || first.beforeAtoms !== '0' ||
-      first.beforeUsd !== '0' || last.action !== '最終決済' || last.afterAtoms !== '0' ||
-      last.afterUsd !== '0') return 'history';
+  if (first.action !== '新規' || first.beforeAtoms !== '0' || first.beforeUsd !== '0' ||
+      (!allowOpen && (events.length < 2 || last.action !== '最終決済' || last.afterAtoms !== '0' ||
+        last.afterUsd !== '0'))) return 'history';
   for (const [i, event] of events.entries()) {
     const previous = events[i - 1];
     if (event.continuous !== true || !usd(event.pnl) || !validIdentity(event, source) || !validMovement(event) ||

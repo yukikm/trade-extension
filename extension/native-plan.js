@@ -44,6 +44,6 @@ export function nativeEntryPlan(venue, input, draft, now) {
       ...(venue === 'bulk' && ['market','limit'].includes(input.orderType) ? { orderType:input.orderType } : {}),
       ...(limitPrice ? { limitPrice } : {}),
       rules:{dailyLimit:input.dailyLimit,
-        ...(input.dailyBasis === 'closed-positions' && {dailyBasis:input.dailyBasis}), lossThreshold:input.lossThreshold, cooldownMs:input.cooldownMs,
+        ...(['closed-positions','posted-cashflows'].includes(input.dailyBasis) && {dailyBasis:input.dailyBasis}), lossThreshold:input.lossThreshold, cooldownMs:input.cooldownMs,
         timeZone:input.timeZone}}};
 }
