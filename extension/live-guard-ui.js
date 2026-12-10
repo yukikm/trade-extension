@@ -631,8 +631,8 @@
         respond?.({ invalidated: true });
         return;
       }
-      if (message?.type === 'guard-invalidated' && message.venue === venue && config &&
-          ['account','pdaIndex','subaccount'].every(k => config[k] === message[k])) {
+      if (message?.venue === venue && config && (message.type === 'snapshot-invalidated' ||
+          (message.type === 'guard-invalidated' && ['account','pdaIndex','subaccount'].every(k => config[k] === message[k])))) {
         discardObservation();
         if (message.positionsChanged)
           lastReason = tr('口座の変化を検知したため再確認しています。注文操作は通過します。',
@@ -718,5 +718,5 @@
       destroy() { clear(); signal.abort(); details.remove(); }
     };
   }
-  globalThis.PerpAtlasGuard = Object.freeze({ mount });
+  globalThis.PerpAtlasGuard = Object.freeze({ mount, pacificaAccount });
 })();
