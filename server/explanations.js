@@ -79,7 +79,7 @@ export function createExplanations(config) {
 
   return async (req, path, readBody, signal) => {
     const { origin, authorization } = req.headers;
-    if (!['/v2/pair', '/v2/quota', '/v2/explanations', '/v2/unpair'].includes(path))
+    if (!['/v2/pair', '/v2/quota', '/v2/explanations', '/v2/assistance', '/v2/unpair'].includes(path))
       throw new ApiError(404, 'not_found');
     if (req.method !== (path === '/v2/quota' ? 'GET' : 'POST')) throw new ApiError(405, 'method_not_allowed');
     if (path === '/v2/pair') return pair(await readBody(req, parseUniqueJson), origin);
@@ -88,7 +88,8 @@ export function createExplanations(config) {
       if (!body || Array.isArray(body) || typeof body !== 'object' || Object.keys(body).length)
         throw new ApiError(400, 'invalid_request');
     }
-    const input = path === '/v2/explanations' ? await readBody(req, parseUniqueJson) : null;
+    const assistance = path === '/v2/assistance';
+    const input = assistance || path === '/v2/explanations' ? await readBody(req, parseUniqueJson) : null;
     const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(authorization)?.[1];
     if (!sessions.has(token)) throw new ApiError(401, 'unauthorized');
     refresh();
@@ -102,7 +103,7 @@ export function createExplanations(config) {
       return { revoked: true };
     }
     if (path === '/v2/quota') return { remaining: usage.remaining(session.user) };
-    const explanation = await explain(config, usage, session, req.headers['x-request-id'], input, signal);
+    const explanation = await explain(config, usage, session, req.headers['x-request-id'], input, signal, assistance);
     refresh();
     if (!sessions.has(token)) throw new ApiError(401, 'unauthorized');
     return { explanation, remaining: usage.remaining(session.user) };

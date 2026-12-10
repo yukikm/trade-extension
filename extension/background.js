@@ -7,7 +7,7 @@ import { isOrderAsset } from './markets.js';
 import { contextFromUrl, dashboardUrl } from './venue-context.js';
 import { chartBar, observedChartBar, pickChartBar } from './live-chart.js';
 import { createLiveService } from './live-worker.js';
-import { bulkReceiptFor } from './bulk-receipt.js';
+import { timedBulkReceipt } from './bulk-receipt.js';
 import { attachBulkReceipt } from './storage.js';
 import { openClickReview } from './click-review.js';
 import { clickCandle } from './click-candle.js';
@@ -454,7 +454,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
         Date.now() >= item.until) return { ok: false };
     pendingBulk.delete(message.id);
     const ok = await attachBulkReceipt(message.id, item.account, plan =>
-      plan.time === item.clickedAt && bulkReceiptFor(plan, message.response));
+      plan.time === item.clickedAt && timedBulkReceipt(plan, message.response, Date.now()));
     return { ok };
   }
   if (message.type === 'live-save') {

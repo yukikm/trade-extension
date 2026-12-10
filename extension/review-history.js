@@ -21,6 +21,7 @@ function decodeHistory(data, eventSource = data) {
     accountRevisions: data.accountRevisions ?? {},
     orderLinks: data.orderLinks ?? [],
     bulkOrders: data.bulkOrders ?? [],
+    bulkGaps: data.bulkGaps ?? [],
     syncPoints: Array.isArray(data.syncPoints) ? data.syncPoints.filter(p => p?.version === 1) : [],
   };
 }
