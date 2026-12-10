@@ -1,7 +1,7 @@
 import { tr, currentLanguage } from './i18n.js';
 import { explanationSpec, validExplanation } from './explanation-contract.js';
 import { explanationOrigin } from './explanation-endpoint.js';
-import { historyRevisionKey } from './review-history.js';
+import { historyRevisionKey, journalBaseline, storedHistory } from './review-history.js';
 
 const destination = new URL(explanationOrigin);
 const originPattern = destination.protocol + '//' + destination.hostname + '/*';
@@ -10,24 +10,33 @@ const liveMode = () => document.getElementById('mode').value === 'live';
 const installed = () => location.protocol === 'chrome-extension:' && !!globalThis.chrome?.runtime?.id;
 const connect = () => chrome.runtime.connect({ name: 'perp-explanation-v2' });
 const active = new Map(), changed = new WeakSet();
-const revisions = new WeakMap();
+const revisions = new WeakMap(), checks = new WeakMap();
 
 // Storage events run later, and never reach the tab which made the edit.
 // Bind personal comparisons to the ledger that produced the visible rows.
-export function bindExplanationHistory(container, file) {
-  revisions.set(container, file.revision ?? null);
+export function bindExplanationHistory(container, file, group) {
+  revisions.set(container, { revision:file.revision ?? null, accountRevisions:file.accountRevisions, group });
 }
 
 function historyCheck(root) {
   let owner = root;
   while (owner && !revisions.has(owner)) owner = owner.parentElement;
   try {
-    const raw = localStorage.getItem(historyRevisionKey);
-    if (owner && raw != null && JSON.parse(raw) === revisions.get(owner)) {
-      return () => {
-        try { return localStorage.getItem(historyRevisionKey) === raw; }
-        catch { return false; }
+    if (owner) {
+      const binding = revisions.get(owner), key = binding.group?.();
+      const [venue, account] = key ? JSON.parse(key) : [];
+      const revision = account && journalBaseline(binding, venue, account);
+      const valid = () => {
+        try {
+          const raw = localStorage.getItem(historyRevisionKey);
+          if (!raw) return false;
+          if (raw === JSON.stringify(binding.revision)) return true;
+          if (!revision || !(raw.startsWith('pending/erasure/') || raw.startsWith('"erased/'))) return false;
+          return journalBaseline(storedHistory(), venue, account) === revision;
+        } catch { return false; }
       };
+      valid.owner = revision ? {venue,account,revision} : {revision:binding.revision};
+      return valid;
     }
   } catch { /* A deleted or unreadable ledger cannot authorize a comparison. */ }
   return () => false;
@@ -93,7 +102,19 @@ export function initExplanationSettings() {
   const invalidate = () => { for (const close of [...active.values()]) close(true); };
   window.addEventListener('pagehide', invalidate);
   window.addEventListener('hashchange', invalidate);
-  window.addEventListener('storage', invalidate);
+  window.addEventListener('storage', event => {
+    if (event.key !== historyRevisionKey) return invalidate();
+    for (const [root, close] of active) {
+      const check = checks.get(root);
+      if (check && !check()) close(true);
+    }
+  });
+  window.addEventListener('perp-account-erasing', ({detail}) => {
+    for (const [root, close] of active) {
+      const owner = checks.get(root)?.owner;
+      if (owner && (!owner.account || (owner.venue === detail.venue && owner.account === detail.account))) close(true);
+    }
+  });
   window.addEventListener('perp-plans-changed', invalidate);
   document.addEventListener('toggle', event => {
     if (event.target.tagName !== 'DETAILS' || event.target.open) return;
@@ -104,7 +125,7 @@ export function initExplanationSettings() {
     for (const [root, close] of active) if (!root.isConnected || root.closest('[hidden]')) close(true);
   }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
   document.addEventListener('input', event => {
-    if (!event.target.closest('.ai-comparison, #ai-settings')) invalidate();
+    if (!event.target.closest('.ai-comparison, #ai-settings, #account-erasure')) invalidate();
   }, true);
   if (!installed()) return;
   const summary = el('summary'), code = el('input'), label = el('label', tr('接続コード', 'Pairing code'));
@@ -264,6 +285,7 @@ export function mountExplanation(container, options) {
     const dayEnd = (Math.floor(Date.now() / 86_400_000) + 1) * 86_400_000;
     dayTimer = setTimeout(() => close(true), dayEnd - Date.now());
     const currentHistory = input.scope === 'public' ? () => true : historyCheck(root);
+    checks.set(root, currentHistory);
     const valid = () => Date.now() < dayEnd && active.has(root) && root.isConnected && !root.closest('[hidden]') &&
       liveMode() && !root.closest('details:not([open])') && currentLanguage() === input.locale && currentHistory();
     function fail(code) {
@@ -335,7 +357,7 @@ export function mountExplanation(container, options) {
             cancel.focus({ preventScroll: true });
         } else fail('invalid_explanation');
       });
-      channel.postMessage({ op: 'preview', generation, input, mode: 'live' });
+      channel.postMessage({ op: 'preview', generation, input, mode: 'live', ...(currentHistory.owner && { owner: currentHistory.owner }) });
     }
     preview();
   }

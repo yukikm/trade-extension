@@ -84,7 +84,7 @@ export async function readJournal() {
   });
 }
 
-export async function saveJournal(file, { expected, valid, discardReceipts, scan, deletePages, purgeGroup } = {}) {
+export async function saveJournal(file, { expected, valid, discardReceipts, scan, deletePages, erase, purgeGroup } = {}) {
   const db = await database();
   const prior = await readJournal();
   const derived = await prepareDerived(prior, file, { rebuild: prior?.derivedRevision === undefined || prior.derivedRevision !== prior.revision });
@@ -97,8 +97,8 @@ export async function saveJournal(file, { expected, valid, discardReceipts, scan
   }
   return new Promise((resolve, reject) => {
     const names = ['journalMeta', 'journalRows', 'journalVersions', 'journalDerived'];
-    if (discardReceipts) names.push('plans');
-    if (deletePages) names.push('scans', 'streams', 'pages');
+    if (discardReceipts || erase) names.push('plans');
+    if (deletePages || erase) names.push('scans', 'streams', 'pages');
     else if (scan) names.push('scans');
     const tx = db.transaction(names, 'readwrite');
     const meta = tx.objectStore('journalMeta');
@@ -150,8 +150,9 @@ export async function saveJournal(file, { expected, valid, discardReceipts, scan
         const version = (sequence.result ?? 0) + 1;
         const ledgerGroups = { ...prior?.ledgerGroups };
         let economicChanges = false;
+        const erasing = key => erase && key[0] === 'live' && key[1] === erase.scope.venue && key[2] === erase.scope.account;
         function archive(key, old, fresh) {
-          if (!isEconomicRow(key)) return fresh;
+          if (!isEconomicRow(key) || erasing(key)) return fresh;
           const { id, scope } = archivedGroup(key);
           if (id === purgeGroup) return fresh;
           ledgerGroups[id] = scope;
@@ -165,7 +166,7 @@ export async function saveJournal(file, { expected, valid, discardReceipts, scan
           const key = keys.result[i], id = JSON.stringify(key);
           const record = next.get(id);
           let old = values.result[i];
-          if (isEconomicRow(key) && old.ledgerVersion == null && archivedGroup(key).id !== purgeGroup) {
+          if (isEconomicRow(key) && old.ledgerVersion == null && !erasing(key) && archivedGroup(key).id !== purgeGroup) {
             const { id, scope } = archivedGroup(key);
             ledgerGroups[id] = scope;
             old = seedLegacyVersion(versions, key, old, expected);
@@ -195,6 +196,7 @@ export async function saveJournal(file, { expected, valid, discardReceipts, scan
           purgeRevisions(versions, purgeGroup);
           delete ledgerGroups[purgeGroup];
         }
+        if (erase) erase.remove(tx, revisions, ledgerGroups);
         file.ledgerGroups = ledgerGroups;
         meta.put(ledgerGroups, 'ledgerGroups');
         file.ledgerVersion = economicChanges ? version : (sequence.result ?? 0);

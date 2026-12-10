@@ -1,3 +1,4 @@
+import { fileImportFences, checkFileImport } from './account-erasure.js';
 import { tr } from './i18n.js';
 import {
   closedBy,
@@ -31,7 +32,7 @@ import { spotReferenceAsset, reviewMarkets } from './review-markets.js';
 import { reviewAmounts, reviewUsd } from './review-money.js';
 import { formatVolumeRatio } from './spot-regime.js';
 import { savedSimilar } from './similar-preview.js';
-import { historyKey as STORE, localHistoryChanges, loadStoredHistory, reviewHistory, storedHistory, reviewPositions, reviewAccountName as accountName } from './review-history.js';
+import { journalBaseline, historyKey as STORE, localHistoryChanges, loadStoredHistory, reviewHistory, storedHistory, reviewPositions, reviewAccountName as accountName } from './review-history.js';
 import { assertCorrectionOrder, verifyPastWithdrawals } from './journal-versions.js';
 import { revisionPanel } from './journal-revision-ui.js';
 import { withGuardHistoryUpdate } from './guard-history-update.js';
@@ -599,11 +600,24 @@ export function renderReview(
   let importVersion = 0;
 
   function apply(next) {
-    cancelSpot();
-    detailDraft = null;
+    const selectedScope = group && JSON.parse(group);
+    const retainGroup = next.revision?.startsWith('erased/') && selectedScope &&
+      journalBaseline(file,...selectedScope) != null && journalBaseline(file,...selectedScope) === journalBaseline(next,...selectedScope);
+    if (!retainGroup) {
+      cancelSpot();
+      detailDraft = null;
+    }
     file = next;
-    if (!demo) bindExplanationHistory(container, file);
+    if (!demo) bindExplanationHistory(container, file, () => group);
     ({ positions, indexedOrders, linkedPlans } = reviewIndex(file, reviewPlans, demo ? 'demo' : 'live'));
+    if (retainGroup) {
+      // The selected wallet's evidence and any consent already shown for it
+      // remain current. Remove deleted wallet options without replacing that UI.
+      for (const option of controls.querySelectorAll('select[data-review-accounts] option')) {
+        if (option.value && !journalBaseline(file,...JSON.parse(option.value))) option.remove();
+      }
+      return;
+    }
     if (focusTrade) {
       const target = focusTrade;
       focusTrade = null;
@@ -635,19 +649,29 @@ export function renderReview(
     }
     draw();
   }
-  async function accept(input, version = importVersion, { keepExisting, allowSettlements = false, bulk, source } = {}) {
+  function unchangedAfterErasure(before, after, records) {
+    return after?.revision?.startsWith('erased/') && records.every(({venue, account}) =>
+      journalBaseline(before, venue, account) === journalBaseline(after, venue, account));
+  }
+
+  async function accept(input, version = importVersion, { keepExisting, allowSettlements = false, bulk, source, fileFences } = {}) {
     const imported = parseHistory(input, { allowSettlements });
     for (const event of imported.events) event.importSource = source ? 'exchange' : 'file';
     const withdrawals = (imported.cancelledEvents ?? []).map(row => ({ ...row, importSource: 'file' }));
     const removed = new Set(withdrawals.map(sourceEventKey));
     if (!imported.events.length && !removed.size && !bulk?.plans?.length && !bulk?.partial) throw new Error(tr('取込ファイルに明細がありません。', 'The file contains no events.'));
     const touched = new Set(imported.events.map(market));
-    const expectedRevision = source ? source.revision : file?.revision ?? null;
-    const valid = () => current() && version === importVersion &&
-      (!source || (source.current() && file?.revision === expectedRevision));
+    const before = file;
+    const fileRecords = [...imported.events, ...withdrawals];
+    const expectedRevision = source ? source.revision : before?.revision ?? null;
+    const sameSource = target => target?.revision === expectedRevision ||
+      (fileFences && unchangedAfterErasure(before, target, fileRecords)) || (source?.owner &&
+      target?.revision?.startsWith('erased/') && journalBaseline(target,venue,source.owner) === source.baseline);
+    const valid = () => current() && version === importVersion && (!source || (source.current() && sameSource(file)));
     let appliedWithdrawals = 0;
     const next = await editStore(async (old) => {
-      if (!valid() || expectedRevision !== old.revision)
+      if (fileFences) await checkFileImport(fileFences, fileRecords);
+      if (!valid() || !sameSource(old))
         throw new Error(tr('表示または保存対象が切り替わりました。', 'The view or save destination changed.'));
       if (bulk?.partial) return { ...old, bulkOrders: updateBulkOrders(old.bulkOrders, bulk.account, null, null) };
       reconstructPositions(imported);
@@ -689,12 +713,14 @@ export function renderReview(
     }
   }
 
-  async function acceptNative({ positions: incoming, excluded }, isCurrent, version, scan) {
-    const revision = file?.revision;
-    const valid = () => current() && version === importVersion && isCurrent() && file?.revision === revision;
+  async function acceptNative({ positions: incoming, excluded }, isCurrent, version, scan, fileFences) {
+    const initial = file;
+    const sameTargets = target => target?.revision === initial?.revision || unchangedAfterErasure(initial, target, incoming);
+    const valid = () => current() && version === importVersion && isCurrent() && sameTargets(file);
     if (!incoming.length || !valid()) throw Error(tr('取込対象が変わりました。再取得してください。', 'Import selection changed. Reload the history.'));
-    const next = await editStore(old => {
-      if (!valid() || old.revision !== revision)
+    const next = await editStore(async old => {
+      if (fileFences) await checkFileImport(fileFences, incoming);
+      if (!valid() || !sameTargets(old))
         throw Error(tr('口座または履歴が変わりました。再取得してください。', 'The account or history changed. Reload the history.'));
       const nativePositions = mergeNativePositions(old.nativePositions ?? [], incoming, venue);
       const orderLinks = retainOrderLinks(old.orderLinks,
@@ -850,10 +876,12 @@ export function renderReview(
     if (!groups.has(group)) group = '';
     const accounts = [...groups].map(([id, p]) => [id, accountName(p)]);
     if (!group) accounts.unshift(['', tr('口座を選択', 'Select account')]);
-    controls.append(choice(tr('口座', 'Account'), accounts, group, redraw((v) => {
+    const accountChoice = choice(tr('口座', 'Account'), accounts, group, redraw((v) => {
       group = v;
       asset = '';
-    })));
+    }));
+    accountChoice.querySelector('select').dataset.reviewAccounts = '';
+    controls.append(accountChoice);
     if (!group) {
       listing.append(el('p', tr('参照していた口座の履歴が変更されました。口座を選んでください。', 'The account history changed. Select an account.')));
       return;
@@ -1186,7 +1214,8 @@ export function renderReview(
         const chosen = input.files[0];
         if (!chosen) return;
         if (chosen.size > 5_000_000) throw new Error(tr('5 MB以下のJSONファイルを選択してください。', 'Choose a JSON file no larger than 5 MB.'));
-        await accept(await chosen.text(), version);
+        const [fences, contents] = await Promise.all([fileImportFences(),chosen.text()]);
+        await accept(contents, version, {fileFences:fences});
       } catch (err) {
         status.textContent = tr(`取込を完了できませんでした。 ${err.message}`, `Import failed. ${err.message}`);
       }
@@ -1245,7 +1274,7 @@ export function renderReview(
         import('./gmtrade.js').then(({ renderGmtrade }) => {
           if (current() && panel.isConnected)
             updateGmtradeSpot = renderGmtrade(panel, { spot, selection, spotCache, onSpotChange, signal, getHistory: () => file,
-              onNativeImport: (batch, valid, scan) => acceptNative(batch, valid, accountVersion, scan) });
+              onNativeImport: (batch, valid, scan, fences) => acceptNative(batch, valid, accountVersion, scan, fences) });
         }).catch(error => {
           panel.textContent = tr(`GMTrade履歴を読み込めません。 ${error.message}`, `Cannot load GMTrade history. ${error.message}`);
         });
@@ -1267,7 +1296,9 @@ export function renderReview(
     mountAccount();
     localHistoryChanges.addEventListener('change', ({ detail: { history, fromJournal } }) => {
       if (!current() || history.revision === file?.revision) return;
-      if (fromJournal) {
+      // Erasure already cancels the matching account form through its scoped
+      // notification. Other wallets can finish a lookup against the new journal.
+      if (fromJournal && !history.revision?.startsWith('erased/')) {
         importVersion++;
         mountAccount();
         selected = '';
