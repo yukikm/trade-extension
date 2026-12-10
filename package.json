@@ -32,6 +32,7 @@
     "test:exit-comparison": "node scripts/check-exit-comparison.cjs",
     "test:exit-costs": "node scripts/check-exit-costs.cjs && node scripts/check-execution-orders.cjs",
     "test:exit-comparison-live": "node scripts/check-exit-comparison-live.cjs",
+    "test:review-breakdown": "node scripts/check-review-breakdown.cjs",
     "test:review": "node scripts/check-bulk-open.cjs && node scripts/check-native-review.cjs && node scripts/check-review-refresh.cjs",
     "test:native-import": "node scripts/check-native-import.cjs && node scripts/check-gmtrade-import.cjs",
     "test:similar": "node scripts/check-similar.cjs",
