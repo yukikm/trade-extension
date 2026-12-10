@@ -1,6 +1,6 @@
 // This function is serialized into the opted-in tab. Compare public data from
 // the committed order button render. Never call a venue, wallet or store method.
-export function installVenueGuardIdentity(account, channel, path, until, venue, pdaIndex, subaccount, symbol = 'SOL') {
+export function installVenueGuardIdentity(account, channel, path, until, venue, pdaIndex, subaccount, symbol = 'SOL', accountProbe) {
   const phoenix = venue === 'phoenix';
   if (!['SOL','BTC','ETH'].includes(symbol) ||
       !(phoenix ? location.origin === 'https://www.phoenix.trade' && path.replace(/\/$/, '') === '/' + symbol
@@ -98,23 +98,39 @@ export function installVenueGuardIdentity(account, channel, path, until, venue, 
   }
 
   const name = 'perp-atlas-' + venue + '-wallet-' + channel;
-  function check(event) {
-    try {
-      if (!event.cancelable || event.target !== window || typeof event.detail !== 'string' ||
-          event.detail.length > 80 || location.pathname !== path || location.search || location.hash ||
-          Date.now() >= until) return;
-      const { side, mode } = JSON.parse(event.detail);
+  function matches(side, mode) {
+      if (location.pathname !== path || location.search || location.hash || Date.now() >= until) return false;
       if (!['long', 'short'].includes(side) || !['Market', 'Limit'].includes(mode)) return;
       const selector = phoenix ? '[role="tabpanel"][id$="-content-orderEntry"][data-state="active"]'
         : '.tradeBox-exchangeForm';
       const scope = only([...document.querySelectorAll(selector)].filter(visible));
-      if (!scope) return;
+      if (!scope) return false;
+      if (accountProbe && phoenix) {
+        const margin = only([...scope.querySelectorAll('button')].filter(b => visible(b) &&
+          /^(Cross|Isolated)(?:\s|$)/.test(b.innerText.trim())));
+        if (!margin || margin.innerText.trim() !== 'Cross' || margin.matches('[aria-expanded="true"]')) return false;
+      }
+      if (accountProbe && !phoenix) {
+        const market = only([...document.querySelectorAll('.trade-header .market-selector .token-info .token-symbol')].filter(visible));
+        if (market?.innerText.replace(/\s/g, '') !== symbol + '/USD[USDC-USDC]') return false;
+      }
       const button = only([...scope.querySelectorAll(phoenix ? 'button' :
         ':scope > .tradeBox-exchangeForm-buttonDiv > button[type="submit"][data-qa="confirm-trade-button"]')]
         .filter(b => visible(b) && (!phoenix || b.innerText.trim() === 'Place Order')));
       if (!button || button.disabled || button.closest('[aria-disabled="true"]')) return;
       const node = currentButton(button);
-      if (node && (phoenix ? phoenixMatches(node, side) : gmtradeMatches(node, side, mode))) event.preventDefault();
+      return !!node && (phoenix ? phoenixMatches(node, side) : gmtradeMatches(node, side, mode));
+  }
+  const current = () => ['long', 'short'].some(side => ['Market', 'Limit'].some(mode => matches(side, mode)));
+  if (accountProbe && !current()) return false;
+  if (accountProbe === 'check') return true;
+  function check(event) {
+    try {
+      if (!event.cancelable || event.target !== window) return;
+      if (accountProbe) { if (current()) event.preventDefault(); return; }
+      if (typeof event.detail !== 'string' || event.detail.length > 80) return;
+      const { side, mode } = JSON.parse(event.detail);
+      if (matches(side, mode)) event.preventDefault();
     } catch { /* Unrecognized or changing screens must let the venue proceed. */ }
   }
   window.addEventListener(name, check);

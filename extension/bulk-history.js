@@ -177,6 +177,10 @@ export async function bulkMasterState(owner, fetcher, masterOnly = true) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ type: 'fullAccount', user: owner }),
   }, undefined, receiptFields);
+  return parseBulkMasterState(payload, owner, masterOnly);
+}
+
+export function parseBulkMasterState(payload, owner, masterOnly = true) {
   const state = Array.isArray(payload) && payload.length === 1 && payload[0]?.fullAccount;
   if (state?.kind !== 'MasterEOA' || state.parent != null || (state.owner != null && state.owner !== owner) ||
       !Array.isArray(state.positions) || bulkSubaccount(state, owner) != null) return null;
