@@ -7,6 +7,17 @@ export const numeric = (value) =>
 export const positive = (value) => numeric(value) && Number(value) > 0;
 export const positivePrice = (value) => positive(value) && decimal(value) > 0n;
 
+// Keep the source digits of a native nanosecond timestamp before converting to milliseconds.
+export function timestampDigits(key, value, context) {
+  return key === 'timestamp' && typeof value === 'number' && !Number.isSafeInteger(value)
+    ? context?.source ?? null : value;
+}
+export function millisecondsFromNanoseconds(value) {
+  if (typeof value !== 'string' && !Number.isSafeInteger(value)) return NaN;
+  const digits = String(value);
+  return /^\d{1,20}$/.test(digits) ? Number(BigInt(digits) / 1_000_000n) : NaN;
+}
+
 // Fixed-point decimal USD. Executions retain 30 decimal places through aggregation.
 export const PRECISION = 30n;
 export const UNIT = 10n ** PRECISION;

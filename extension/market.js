@@ -300,9 +300,9 @@ function spotRequest(provider, from, until, now, limit = COUNT, minutes = 5, sym
 
 // Three days of entry times plus the 12 preceding bars used by the volume
 // median. This read contains only the public pool ID and the window end.
-export async function loadSpotWindow(until, { now = Date.now(), fetcher = globalThis.fetch, signal, asset = 'SOL' } = {}) {
-  const count = COUNT + 12;
-  if (!Number.isSafeInteger(until) || until % INTERVAL || until > now || until < count * INTERVAL)
+export async function loadSpotWindow(until, { now = Date.now(), fetcher = globalThis.fetch, signal, asset = 'SOL', count = COUNT + 12 } = {}) {
+  if (!Number.isSafeInteger(count) || count < 1 || count > COUNT + 12 ||
+      !Number.isSafeInteger(until) || until % INTERVAL || until > now || until < count * INTERVAL)
     throw new Error(tr('照合する現物足の期間を確認してください。', 'Check the spot candle period.'));
   const from = until - count * INTERVAL;
   const spec = asset === 'SOL' ? spotRequest('public', from, until, now, count) : reviewPoolRequest(asset, until, count);
