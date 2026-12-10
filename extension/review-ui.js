@@ -38,7 +38,7 @@ import { withGuardHistoryUpdate } from './guard-history-update.js';
 import { mergeNativePositions } from './native-history.js';
 import { nativeNote, nativeEvents, gmtradeSummary } from './native-review-ui.js';
 import { writeReviewHistory } from './click-history.js';
-import { deleteHistoryPages } from './history-pages.js';
+import { deleteHistoryPages, rpcOwnerTag } from './history-pages.js';
 import { nextSyncPoints, sameSource } from './history-sync.js';
 import { accountKey as identity, similarTrades, summarizeTrades } from './similar-trades.js';
 
@@ -1176,12 +1176,14 @@ export function renderReview(
         const target = group;
         const [selectedVenue, account, subaccount, ...lanes] = JSON.parse(target);
         const positions = new Set(file.nativePositions?.filter(p => identity(p) === target).map(p => p.position));
-        const deletePages = lanes.includes('file') ? undefined :
-          tx => deleteHistoryPages(tx, { venue: selectedVenue, account, subaccount, positions });
+        const deleteRpc = selectedVenue === 'gmtrade' && !lanes.includes('file');
         importVersion++;
         mountAccount();
         try {
           const expectedRevision = file.revision;
+          const rpcOwner = deleteRpc ? await rpcOwnerTag(account) : undefined;
+          const deletePages = lanes.includes('file') ? undefined :
+            tx => deleteHistoryPages(tx, { venue: selectedVenue, account, subaccount, positions, rpcOwner });
           const next = await editStore((old, _plan, discardReceipts) => {
             if (old.revision !== expectedRevision)
               throw new Error(tr('別の画面で履歴が更新されました。再度確認してください。', 'The history changed in another tab. Review it again.'));
