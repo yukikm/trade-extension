@@ -66,6 +66,7 @@
         "account-snapshot-ui.js",
         "click-rows.js",
         "click-candle-ui.js",
+        "click-market-ui.js",
         "click-panel.js",
         "content.js"
       ],

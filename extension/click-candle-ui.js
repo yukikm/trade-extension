@@ -171,6 +171,7 @@
       status.setAttribute('role', 'status');
       status.hidden = true;
       const dashboard = button(label, async () => {
+        if (!valid()) return;
         dashboard.disabled = true;
         status.hidden = true;
         try { await openCandle(bar, order?.id); }
@@ -187,7 +188,25 @@
         figure(sideText(order.side) + ' · ' + amount(order.notional))));
       else again.before(note(tr('注文条件を引き継がずに開きます。', 'Opens without linked order settings.')));
       again.before(dashboard, status);
+      return true;
     }
+    render.forming = function(view, bar, again) {
+      const observed = new Date(bar.observedAt).toISOString().replace('T', ' ').replace('Z', ' UTC');
+      const end = bar.start + bar.minutes * 60_000;
+      const block = el('div', 'block', el('h2', '', tr('形成中の足', 'Forming candle') + ' · ' + bar.exchange + ' ' + bar.symbol),
+        note(tr('開始・終了予定 ', 'Start and scheduled close ') + range(bar.start, end)),
+        note(tr('観測時刻 ', 'Observed at ') + observed),
+        note(tr('チャートの暫定値。終了時に公開価格足と照合します。', 'Provisional chart values. The close will be checked against public candles.')));
+      block.id = 'forming-candle';
+      block.append(note(['GMX','Jupiter Perps'].includes(bar.exchange)
+        ? tr('照合元　取引所のオラクル価格足', 'Reference series · exchange oracle candles')
+        : tr('照合元　取引所の約定価格足', 'Reference series · exchange trade candles')));
+      for (const [key, label] of [['open', tr('始値', 'Open')], ['high', tr('高値', 'High')],
+        ['low', tr('安値', 'Low')], ['close', tr('暫定終値', 'Provisional close')]]) {
+        block.append(row(label, price(bar[key])));
+      }
+      view.append(block, again);
+    };
     return render;
   }
   globalThis.PerpAtlasCandle = Object.freeze({ create });

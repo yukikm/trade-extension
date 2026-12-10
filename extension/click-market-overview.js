@@ -1,0 +1,74 @@
+import { candleContext, priceIndex } from './analysis.js';
+import { summarizeMarket } from './click-market.js';
+import { loadRecentPerp, loadSpotWindow } from './market.js';
+import { commentaryInput, requestCommentary } from './market-details.js';
+import { poolLabels } from './review-markets.js';
+import { loadVenueMetrics } from './venue-metrics.js';
+import { fetchTicker } from './live-worker.js';
+import { tr } from './i18n.js';
+
+const BAR = 300_000;
+const failure = result => result.status === 'rejected' && result.reason?.status === 429 ? 'limited' : 'unavailable';
+
+// The content script receives only public display values. A short-lived worker
+// receipt binds the explicit commentary request to the numbers the user saw.
+export function createMarketOverview({ permitted, clock = Date.now, fetcher = globalThis.fetch }) {
+  const previews = new Map();
+  async function read(tabId, documentId, venue, symbol) {
+    const receipt = { documentId, venue, symbol };
+    previews.set(tabId, receipt);
+    const now = clock(), end = now - now % BAR, start = end - BAR;
+    const oracle = ['jupiter', 'gmtrade'].includes(venue);
+    // BULK and GMTrade publish the quote and other metrics at the same URL.
+    // Both readers validate independent fields of the same public observation.
+    const requests = new Map();
+    async function snapshotGet(url, options) {
+      if (!requests.has(url)) requests.set(url, fetcher(url, options));
+      return (await requests.get(url)).clone();
+    }
+    const [perpRead, spotRead, tick, metrics, permission] = await Promise.allSettled([
+      loadRecentPerp(venue, symbol, { now, fetcher }),
+      loadSpotWindow(end, { now, fetcher, asset: symbol, count: 13 }),
+      fetchTicker(venue, symbol, snapshotGet, clock),
+      loadVenueMetrics(venue, { symbol, fetcher: snapshotGet }),
+      permitted(),
+    ]);
+    const market = summarizeMarket(perpRead.value, end, oracle);
+    const perp = market ? priceIndex(perpRead.value, end).get(start, end) : null;
+    const spotBars = spotRead.value || [];
+    const spot = priceIndex(spotBars, end).get(start, end);
+    const context = candleContext({ spot: spotBars, perp: !oracle && perp ? [perp] : [], time: start, asOf: end });
+    const input = commentaryInput(start, context, null, BAR, symbol);
+    if (input && permission.value && previews.get(tabId) === receipt) {
+      Object.assign(receipt, { input, token: crypto.randomUUID(), expires: end + BAR });
+    }
+    const quote = tick.value?.validUntil > clock() ? tick.value : null;
+    return { ok: true, market, overview: {
+      end, spot: spot && { close: spot.close, high: spot.high, low: spot.low, volume: spot.volume },
+      spotSource: tr(...poolLabels(symbol)), spotStatus: failure(spotRead),
+      perpVolume: perp?.volume ?? null, perpStatus: failure(perpRead),
+      quote, quoteStatus: failure(tick),
+      // Book levels are fixed-point BigInts. Only formatted public lines cross the messaging boundary.
+      rows: (metrics.value || []).map(({ title, source, lines, error, slot, fetchedAt, observedAt }) =>
+        ({ title, source, lines, error, slot, fetchedAt, observedAt })),
+      configured: permission.value === true, input, token: receipt.token,
+    } };
+  }
+  async function comment(tabId, documentId, venue, symbol, token) {
+    const receipt = previews.get(tabId);
+    if (!receipt?.token || receipt.token !== token || receipt.documentId !== documentId ||
+        receipt.venue !== venue || receipt.symbol !== symbol || clock() >= receipt.expires)
+      return { ok: false, status: 'expired' };
+    if (!await permitted()) return { ok: false, status: 'disabled' };
+    if (previews.get(tabId) !== receipt || receipt.token !== token || clock() >= receipt.expires)
+      return { ok: false, status: 'expired' };
+    delete receipt.token;
+    try {
+      return { ok: true, ...await requestCommentary(receipt.input, { fetcher }) };
+    } catch (error) {
+      return { ok: false, status: error.code === 'commentary_disabled' ? 'disabled' :
+        error.status === 429 ? 'limited' : 'unavailable' };
+    }
+  }
+  return { read, comment, forget: tabId => previews.delete(tabId) };
+}

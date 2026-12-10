@@ -285,6 +285,10 @@ test('commentary is opt-in, rejects unknown metrics and only returns evidence pr
     400
   );
   assert.equal(count, 0);
+  const limited = await server(t, {
+    commentaryEnabled: true, modelKey: 'test-model-key', fetcher: async () => new Response(null, { status: 429 }),
+  });
+  assert.equal((await limited('/v1/commentaries', jsonPost(input))).status, 429);
   assert.equal((await request('/v1/commentaries', jsonPost(input))).status, 503);
   const ok = await request('/v1/commentaries', jsonPost(input));
   assert.equal(ok.status, 200);
