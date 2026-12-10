@@ -142,7 +142,7 @@ export function installBulkGuardIdentity(expectedAccount, channel, path, until, 
         const [status] = Object.keys(rows[0]), row = rows[0][status];
         if (!['resting', 'working', 'filled', 'partiallyFilled'].includes(status) ||
             typeof row?.oid !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(row.oid)) return;
-        const detail = JSON.stringify({ orderId: row.oid, status, limitPrice,
+        const detail = JSON.stringify({ orderId: row.oid, status, limitPrice, submittedAt: pending.sentAt,
           filled: status === 'working' ? row.filledSz : row.totalSz,
           remaining: row.remainingSz, price: status === 'working' ? row.vwap : row.avgPx });
         if (detail.length <= 400) window.dispatchEvent(new CustomEvent(name + '-receipt', { detail }));

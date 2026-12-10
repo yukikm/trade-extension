@@ -1,3 +1,4 @@
+import { matchesConfirmation } from './confirmation-ledger.js';
 import { isOrderAsset } from './markets.js';
 import { tr } from './i18n.js';
 // One local plan per trusted native entry activation. A venue can still reject
@@ -40,7 +41,7 @@ export function nativeEntryPlan(venue, input, draft, now) {
     delete plan.referenceAccount; delete plan.referenceGeneration; delete plan.similarSnapshot;
     plan.similarEvidenceState = 'ambiguous';
   }
-  return {...plan, id:'native-' + eventId, time:clickedAt, asOf:matched ? draft.asOf : clickedAt,
+  const record = {...plan, id:'native-' + eventId, time:clickedAt, asOf:matched ? draft.asOf : clickedAt,
     venue, account, subaccount:venue === 'phoenix' ? 'PDA 0 / 0' : null, symbol, side, signalMode, inputUnit:unit, inputValue:value,
     mode:'live', dataMode:'live-order', version:1, status:matched ? draft.status : 'no-estimate',
     capture:{purpose, estimateId:matched ? draft.id : null, ruleRevision:ruleRevision ?? null,
@@ -50,4 +51,6 @@ export function nativeEntryPlan(venue, input, draft, now) {
       rules:{dailyLimit:input.dailyLimit,
         ...(['closed-positions','posted-cashflows'].includes(input.dailyBasis) && {dailyBasis:input.dailyBasis}), lossThreshold:input.lossThreshold, cooldownMs:input.cooldownMs,
         timeZone:input.timeZone}}};
+  if (venue === 'bulk' && matchesConfirmation(input.clickLedger, record)) record.capture.clickLedger = input.clickLedger;
+  return record;
 }
