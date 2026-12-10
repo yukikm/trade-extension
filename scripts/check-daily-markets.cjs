@@ -79,12 +79,14 @@ async function check(browser,venue) {
   },account);
   await panel.click('#'+venue+'-daily-only');
   const values=()=>panel.read(root=>['d1','d2'].map(id=>root.querySelector('#'+id+' .private-amount')?.getAttribute('aria-label')));
-  await pauseUntil(async()=>(await values())[0]?.includes('20.00'),7000,venue+' two-size daily projection');
-  assert.match((await values())[1],/-\$10.00/);
+  await pauseUntil(async()=>panel.read(root=>root.querySelector('#daily-status .private-amount')?.getAttribute('aria-label')==='$50.00'),
+    7000,venue+' account-wide receipts');
+  assert.deepEqual(await values(),['—','—']);
+  assert.match(await panel.read(root=>root.getElementById('daily-status').textContent),/独立評価|Independent matched/);
   await panel.click('#save');
   await page.waitForFunction(()=>data.saved.length===1);
   const saved=await page.evaluate(()=>data.saved[0].dailyProjection);
-  assert.deepEqual([saved.baselineExact,saved.current,saved.comparison,saved.source,saved.account],['50',20,-10,venue,account]);
+  assert.deepEqual([saved.baselineExact,saved.current,saved.comparison,saved.source,saved.account],['50',null,null,venue,account]);
   await page.locator('#order').click();
   assert.equal(await page.evaluate(()=>data.clicks),1);
   await page.evaluate(()=>{data.missing=true;});
@@ -92,7 +94,7 @@ async function check(browser,venue) {
   await pauseUntil(async()=>!(await values())[0],7000,venue+' expired or missing receipts');
   assert.deepEqual(errors,[]);
   await page.close();
-  console.log('PASS '+venue+' daily-only panel, +20/-10, saved source, expiry and unpaused order');
+  console.log('PASS '+venue+' daily-only panel, incomplete independent evidence, saved source, expiry and unpaused order');
 }
 (async()=>{const browser=await chromium.launch(launchOptions(false,true,'en-US'));
   try{for(const venue of Object.keys(venues))await check(browser,venue);}finally{await browser.close();}

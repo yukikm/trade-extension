@@ -247,8 +247,8 @@
       el('p', { id: 'daily-note', class: 'note', role: 'status' }, tr('拡張の別ウィンドウで入力します（USD・任意）。', 'Enter an optional USD amount in a separate extension window.')),
       button('clear-daily', tr('申告額を消去', 'Clear entered P&L'), { hidden: '' }),
       p('daily-help', 'note', tr(
-        '自己申告額に過去の下位10%の平均を加えます。他の建玉は固定し、休止判定には使いません。',
-        'Adds the historical bottom 10% average to your reported P&L. Other positions stay fixed. This does not affect safeguards.'
+        '他の建玉を固定し、当日中の決済・費用を照合できた独立評価の下位10%平均を加えます。自己申告額は休止判定の対象外です。',
+        'Adds the worst 10% mean of matched same-day independent settlements and costs. Other positions stay fixed. Reported P&L is excluded from safeguards.'
       ))
     );
     form.append(remembered, rules, daily);
@@ -840,8 +840,8 @@
             dailyRow.hidden = dailyStatus.hidden = false;
             const origin = draft.dailySource ? names[context.venue] + tr(' 自動取得 ', ' automatic P&L ') : tr('自己申告 ', 'Reported P&L ');
             dailyStatus.replaceChildren(origin, privateAmount(daily.baseline),
-              tr('（' + daily.timeZone + '）', ' (' + daily.timeZone + ')') +
-              (daily.reason ? ' · ' + daily.reason : (daily.changes ? tr(' ＋ 新たな決済分と新規分の下位平均', ' + new closing P&L and downside on added exposure') : tr(' ＋ 新規入口の下位10%の平均（他の建玉は固定）', ' + worst 10% average for a fresh entry (other positions fixed)'))));
+              tr('（' + daily.timeZone + '）', ' (' + daily.timeZone + ')') + (daily.valuationNote ? ' · ' + daily.valuationNote : '') + (daily.projectionNote ? ' · ' + daily.projectionNote : '') +
+              (daily.reason ? ' · ' + daily.reason : (daily.changes ? tr(' ＋ 独立評価の当日受払の下位10%平均', ' + worst 10% mean of same-day independent net receipts') : tr(' ＋ 新規入口の下位10%の平均（他の建玉は固定）', ' + worst 10% average for a fresh entry (other positions fixed)'))));
             for (const [id, value] of [['d1', daily.current], ['d2', daily.comparison]]) {
               const cell = byId(id);
               cell.replaceChildren(privateAmount(value));

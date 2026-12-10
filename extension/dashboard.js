@@ -13,7 +13,7 @@ import { showInterventions } from './interventions-ui.js';
 import { tr } from './i18n.js';
 import { planForDisplay } from './plan-labels.js';
 import { demoMarket, loadMarket, loadChartMinute } from './market.js';
-import { dailyProjection } from './daily-pnl.js';
+import { dailyOpeningTails, dailyOrderChanges, dailyProjection } from './daily-pnl.js';
 import { candleContext, replay, scenario } from './analysis.js';
 import { chartBar, matchChartBar, matchChartSelection, simulationBar } from './live-chart.js';
 import { historyRevisionKey, localHistoryChanges, refreshStoredHistory } from './review-history.js';
@@ -221,9 +221,9 @@ function dailyContext(daily) {
     const scope = daily.account && [daily.account, ...(daily.source === 'phoenix' ? ['PDA ' + daily.pdaIndex + ' / ' + daily.subaccount] : [])].join(' · ');
     const bounds = Number.isSafeInteger(daily.start) && Number.isSafeInteger(daily.end)
       ? dailyTime(daily.start,daily.timeZone) + ' – ' + dailyTime(daily.end,daily.timeZone) : null;
-    return [label + number(daily.baseline),scope,dailyTime(daily.enteredAt,daily.timeZone),bounds,daily.coverage].filter(Boolean).join(' · ');
+    return [label + number(daily.baseline),scope,dailyTime(daily.enteredAt,daily.timeZone),bounds,daily.coverage,daily.valuationNote,daily.projectionNote].filter(Boolean).join(' · ');
   }
-  return tr('自己申告 ', 'Reported P&L ') + number(daily.baseline) + tr('（', ' (') + dailyTime(daily.asOf, daily.timeZone) + tr('）', ')');
+  return tr('自己申告 ', 'Reported P&L ') + number(daily.baseline) + tr('（', ' (') + dailyTime(daily.asOf, daily.timeZone) + tr('）', ')') + (daily.projectionNote ? ' · ' + daily.projectionNote : '');
 }
 function showDailyTime() {
   text('dailyAt', $('dailyPnl').disabled
@@ -436,7 +436,7 @@ function renderPlans() {
           number(p.compareNotional)
       ),
       ...(p.orderTicket?.operation === 'reduceOnly' ? [] : [amounts]),
-      ...(daily ? [el('p', dailyContext(daily) + ' · ' + (daily.reason || (daily.changes ? tr('新たな決済分と新規分の下位平均を加算。', 'Adds the new closing P&L and downside on added exposure.') : tr('新規入口の下位10%の平均を加算。他の建玉は固定。', 'Adds the worst 10% average for a fresh entry, holding other positions fixed.'))))] : []),
+      ...(daily ? [el('p', dailyContext(daily) + ' · ' + (daily.reason || (daily.changes ? tr('独立評価の当日受払の下位10%平均を加算。', 'Adds the worst 10% mean of same-day independent net receipts.') : tr('新規入口の下位10%の平均を加算。他の建玉は固定。', 'Adds the worst 10% average for a fresh entry, holding other positions fixed.'))))] : []),
       ...(p.venue === 'jupiter' && p.dataMode === 'live-order' ? [el('p',tr('取引所の注文ボタンに表示された丸め済みの' + p.symbol + '建玉数量を使用。', 'Uses the rounded ' + p.symbol + ' position size shown on the exchange order button.'))] : []),
       ...(p.usdAssumption ? [el('p', p.usdAssumption)] : []),
       el(
@@ -683,9 +683,9 @@ function calculate() {
     if (adjusted?.status === 'conditional')
       text('estimate', tr('下表は固定の滑りを使った参考値です。板と清算条件を使った結果は下の再試算欄に表示しています。',
         'The table uses fixed slippage. See the depth and liquidation section for repriced results.'));
-    const assessment=independent.apply(data,calc && {...calc.draft,...bookDraft()},selectedCutoff());
+    const assessment=calc?.assessment;
+    if (!calc) independent.apply(data,null,selectedCutoff());
     if (calc) {
-      calc.assessment=assessment;
       if (assessment) text('estimate',assessmentTitle(assessment));
       if (independent.pending) $('save').disabled=true;
     }
@@ -733,12 +733,15 @@ function compute() {
     const sim = replay({ ...draft, priceBasis: data.priceBasis, spot: data.spot, perp: data.perp, asOf: selectedCutoff() });
     const exits = scenario({ ...draft, entryPrice });
     const other = scenario({ ...draft, entryPrice, notional: draft.compareNotional });
+    const assessment = independent.apply(data,{...draft,...bookDraft()},selectedCutoff());
+    const tails = dailyOpeningTails(assessment,[draft.notional,draft.compareNotional]);
+    const fresh = {purpose:'open',realized:'0',closingFee:'0'};
     const daily = dailyProjection({
       baseline: $('dailyPnl').value === '' ? null : $('dailyPnl').valueAsNumber,
       timeZone: $('dailyZone').value, asOf: selectedCutoff(), holdMinutes: draft.holdMinutes,
-      current: sim.current.worstDecileMean, comparison: sim.comparison.worstDecileMean,
+      changes:dailyOrderChanges({quote:'USD',current:fresh,comparison:fresh},tails),
     });
-    calc = { sim, draft, entryPrice, exits, other, daily };
+    calc = { sim, draft, entryPrice, exits, other, daily, assessment };
     for (const [id, v] of [
       ['top-profit', exits.takeProfit],
       ['top-loss', exits.stopLoss],

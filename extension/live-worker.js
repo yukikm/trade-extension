@@ -6,7 +6,7 @@ import { quoteLabels, candleLabels, planNotes } from './plan-labels.js';
 // This service is used only by the extension worker. A venue is recovered from
 // the sending tab; the page never supplies a fetch URL, a stored plan, or a price feed.
 import { readLivePreset, livePresetProvenance } from './presets.js';
-import { dailyOrderChanges, dailyProjection } from './daily-pnl.js';
+import { dailyOpeningTails, dailyOrderChanges, dailyProjection } from './daily-pnl.js';
 import { nativeEntryPlan } from './native-plan.js';
 import { loadMarket, phoenixAssumption } from './market.js';
 import { currentCandleWindow } from './click-candle.js';
@@ -564,16 +564,12 @@ export function createLiveService({
     const scopeMismatch = draft.dailySource && snapshot && (snapshot.account !== draft.dailyAccount ||
       (snapshot.subaccount ?? 0) !== (draft.dailyEvidence?.subaccount ?? 0) ||
       (snapshot.pdaIndex ?? 0) !== (draft.dailyEvidence?.pdaIndex ?? 0));
-    const linked = snapshot || ['reduceOnly','close'].includes(draft.orderDraft?.ticket?.operation);
-    const changes = draft.dailyPnl != null && linked && positionComparison && dailyOrderChanges(positionComparison, (a,b) => {
-      const sized = forSizes(a ?? b, b ?? a);
-      return [sized?.current.worstDecileMean, sized?.comparison.worstDecileMean];
-    });
+    const tails = draft.dailyPnl != null ? dailyOpeningTails(assessment,[notional,compareNotional]) : null;
+    const changes = dailyOrderChanges(positionComparison,tails);
     const daily = dailyProjection({
       baseline:draft.dailyPnl, timeZone:draft.dailyTimeZone, asOf:now, enteredAt:draft.dailyEnteredAt, holdMinutes:terms.holdMinutes,
-      venue, account:draft.dailyAccount, evidence:draft.dailyEvidence, changes:changes || undefined, scopeMismatch,
+      venue, account:draft.dailyAccount, evidence:draft.dailyEvidence, changes, scopeMismatch,
       bulk:venue === 'bulk' && draft.dailySource === 'bulk' ? {net:draft.dailyNetExact,validUntil:draft.dailyValidUntil} : null,
-      current:current.worstDecileMean, comparison:comparison.worstDecileMean,
     });
     const validUntil = Math.min(assessment?.status === 'eligible' ? assessment.rule.validUntil : Infinity,
       snapshot?.validUntil ?? Infinity, reference.validUntil, daily?.validUntil ?? Infinity, similar || sim ? cutoff + BAR : Infinity);

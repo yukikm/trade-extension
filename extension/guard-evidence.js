@@ -136,7 +136,7 @@ async function historyEvidence(venue, account, pdaIndex, subaccount, fetcher, cl
     for (const e of history.events) e.importSource = 'exchange';
     const { closed, open } = reconstructPositions(history);
     const payments = history.events.filter(e => e.allocation === 'account');
-    const evidence = posted ? postingDayEvidence(cashPostings([...closed, ...open], payments), dailyStart, asOf) :
+    const evidence = posted ? postingDayEvidence(cashPostings([...closed, ...open], payments), dailyStart, asOf,{valuations:true}) :
       { cashflows, dailyComplete: true };
     return {
       ...evidence,
@@ -151,7 +151,7 @@ async function historyEvidence(venue, account, pdaIndex, subaccount, fetcher, cl
   if (venue === 'jupiter') {
     const r = await loadJupiterPositionReview(account, { fetcher, now: asOf, scan });
     const rows = r.positions.filter((p) => p.verified && !r.warning);
-    const evidence = jupiterDailyEvidence(r, dailyStart, posted);
+    const evidence = jupiterDailyEvidence(r, dailyStart, posted, asOf);
     return {
       ...unknown,
       ...evidence,
@@ -318,7 +318,7 @@ export function createGuardService({
       (r.time !== item.asOf || !r.subMs));
     const knownTotal = verified && currentFlows.every(r => ['number','string'].includes(typeof r.amount) && /^-?\d{1,38}(?:\.\d{1,30})?$/.test(r.amount));
     const daily = venue === 'bulk' || posted ? {
-      status: knownTotal ? 'verified' : 'unknown', timeZone, start, end, asOf: item.asOf,
+      status: knownTotal ? 'verified' : 'unknown', ...(knownTotal && {currency:'USD',valuations:history.valuations ?? []}), timeZone, start, end, asOf: item.asOf,
       ...((posted || venue === 'bulk') && { basis:'posted-cashflows' }), venue, account, pdaIndex, subaccount, source:history.coverage ?? venue + ' · ' + tr('当日全市場の受払', 'account-wide posted cash flows'), validUntil: fresh ? item.until : 0,
       net: knownTotal ? textAmount(currentFlows.reduce((sum, row) => sum + decimal(row.amount), 0n)) : null,
       reason: knownTotal ? null : history.dailyReason || uncertainCash(),
