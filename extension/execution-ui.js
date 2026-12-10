@@ -2,6 +2,7 @@ import { tr } from './i18n.js';
 import { mountBookArchive } from './public-book-archive-ui.js';
 import { decimal, numeric } from './decimal.js';
 import { reviewUsd } from './review-money.js';
+import { orderCaseDetails } from './execution-order-ui.js';
 import { defaultScreen, executionEstimate } from './execution-estimate.js';
 import { demoExecutionEvidence, maxExecutionEvidenceBytes, parseExecutionEvidence } from './execution-evidence.js';
 
@@ -19,19 +20,20 @@ function summaryText(result) {
     synthetic ? tr('合成データ', 'Synthetic data') :
       (result.automatic ? tr('公開APIの記録 · ', 'Recorded public API · ') : tr('持込資料 · ', 'Imported source · ')) + source,
     ...(result.notional ? [tr('元本（今回／比較）', 'Notionals (current / comparison) ') +
-      result.notional + ' / ' + result.compareNotional + ' ' + (result.quote ?? 'USD')] : []),
+      result.notional + ' / ' + result.compareNotional + ' ' + (result.automatic ? result.quote : 'USD')] : []),
     tr('共通 ', 'Matched ') + count + '/' + universe,
     tr('前半 ', 'Earlier ') + earlier + tr('件、後半 ', ' · Later ') + later + tr('件', ''),
     tr('欠損率 ', 'Missing rate ') + rate + ' (' + missing + '/' + universe + ')',
     tr('未確定・除外・判定不能 ', 'Pending, excluded or unknown ') + (missing - result.depth - result.missing),
+    ...(result.orderCases ? [tr('注文資料で評価できなかった局面 ', 'Setups withheld from order evidence ') + result.missing] : [
     tr('板不足 ', 'Insufficient depth ') + result.depth,
     tr('時点データ欠損 ', 'Missing snapshots ') + result.missing,
-    tr('清算仮定 ', 'Liquidation threshold ') + screen.lossPct + '%',
+    tr('清算仮定 ', 'Liquidation threshold ') + screen.lossPct + '%']),
   ].join(' · ');
 }
 
 function quoteAmount(result, value) {
-  if (result.quote !== 'USDC') return reviewUsd(value);
+  if (!result.automatic || result.quote !== 'USDC') return reviewUsd(value);
   return numeric(value) ? new Intl.NumberFormat('en-US', { maximumFractionDigits: 8, signDisplay: 'exceptZero' }).format(value) + ' USDC' : '—';
 }
 
@@ -50,8 +52,10 @@ function outcomeText(result) {
 
 export function savedExecution(result) {
   const box = node('details');
-  box.append(node('summary',tr('保存した板・清算の試算', 'Saved depth and liquidation model')),
+  box.append(node('summary',result.orderCases ? tr('保存した注文の再生','Saved order replay') :
+    tr('保存した板・清算の試算', 'Saved depth and liquidation model')),
     node('p',outcomeText(result)),node('p',summaryText(result)),node('p',criteria(result.screen)));
+  if (result.orderCases) box.append(orderCaseDetails(result));
   if (result.count) box.append(periodTable(result));
   return box;
 }
@@ -66,6 +70,7 @@ function periodTable(result) {
   for (const [id,title,format] of [['early',tr('前半の平均','Early mean'),value => quoteAmount(result,value)],
       ['late',tr('後半の平均','Late mean'),value => quoteAmount(result,value)],['gapBps',tr('平均差 (bp)','Gap (bp)'),v => numeric(v) ? Number(v).toFixed(2) : '—'],
       ['liquidations',tr('清算仮定に該当','Liquidations'),String]]) {
+    if (id === 'liquidations' && result.orderCases) continue;
     const row = body.insertRow();
     row.append(node('th',title));
     for (const stat of result.estimates) row.append(node('td',format(stat[id])));
@@ -97,7 +102,7 @@ export function mountExecution(panel, recalculate) {
     wrapper.append(input);
     inputs.append(wrapper);
   }
-  const uploader = node('label',tr('5分ごとの板とマーク価格（JSON、端末内のみ）', '5-minute books and mark prices (local JSON only)'));
+  const uploader = node('label',tr('板・マーク価格または注文の期間別資料（端末内のJSON）', 'Books and marks or order replay evidence (local JSON)'));
   const file = node('input');
   file.type = 'file';
   file.accept = '.json,application/json';
@@ -177,6 +182,8 @@ export function mountExecution(panel, recalculate) {
     if (!supported) {
       return unavailable(tr('オラクル参照足では当時の板を確認できないため推定を保留します。', 'Oracle candles do not provide historical order books. Estimate withheld.'));
     }
+    fields.lossPct.parentElement.hidden = !!evidence?.windows;
+    note.hidden = !!evidence?.windows;
     if (loading) return unavailable(tr('板とマーク価格を読み込み中です。', 'Reading books and mark prices.'));
     if (!calc) {
       output.textContent = tr('注文の試算欄の入力と市場データを確認してください。', 'Check the order inputs and market data.');
@@ -190,11 +197,12 @@ export function mountExecution(panel, recalculate) {
     }
     // The saved thresholds are numbers. Never silently round an entered
     // threshold onto the other side of a liquidation or quality boundary.
-    if (!Object.values(fields).every(f => f.validity.valid && numeric(f.value) &&
+    const activeFields = Object.entries(fields).filter(([key]) => key !== 'lossPct' || !chosen.windows);
+    if (!activeFields.every(([,f]) => f.validity.valid && numeric(f.value) &&
         decimal(f.value,{exact:true}) === decimal(f.valueAsNumber)))
       return unavailable(tr('清算条件と表示基準の範囲・桁数を確認してください。',
         'Check the range and precision of the liquidation threshold and sample criteria.'));
-    const screen = Object.fromEntries(Object.entries(fields).map(([id,field]) => [id,field.valueAsNumber]));
+    const screen = {...defaultScreen,...Object.fromEntries(activeFields.map(([id,field]) => [id,field.valueAsNumber]))};
     const native = chosen.automatic && chosen.quote === 'USDC';
     const nativeAmounts = native ? archive.notionals() : {};
     if (native && ![nativeAmounts.notional,nativeAmounts.compareNotional].every(v => numeric(v) && Number(v) > 0))
@@ -208,6 +216,7 @@ export function mountExecution(panel, recalculate) {
     // A native USDC result does not verify the USD notionals in the order plan.
     if (!native) calc.execution = result;
     output.append(node('strong',outcomeText(result)),node('p',summaryText(result)));
+    if (result.orderCases) output.append(orderCaseDetails(result));
     if (result.count) output.append(periodTable(result));
     return result;
   };
