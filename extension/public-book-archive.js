@@ -21,12 +21,13 @@ export function captureBook(venue, symbol, startedAt, metrics) {
     update.markPoint = { value: textAmount(decimal(ticker.markPrice)), observedAt: ticker.observedAt,
       fetchedAt: ticker.fetchedAt, source: ticker.source };
   }
-  if (!depth?.levels || !Number.isSafeInteger(depth.fetchedAt)) return { ...update, bookGap: depth?.errorCode === 'crossed' ? 'crossed' : 'missing' };
-  const [bids, asks] = depth.levels;
+  if (!Number.isSafeInteger(depth?.fetchedAt)) return { ...update, bookGap: 'missing' };
   const { observedAt, slot, fetchedAt, source } = depth;
-  const book = { bids, asks, fetchedAt, source, ...(slot != null && { slot }), ...(observedAt != null && { observedAt }) };
+  const book = { fetchedAt, source, ...(slot != null && { slot }), ...(observedAt != null && { observedAt }) };
+  if (!depth.levels) return { ...update, book, bookGap: depth.errorCode ?? 'missing' };
+  [book.bids, book.asks] = depth.levels;
   let bookGap;
-  if (bids[0][0] >= asks[0][0]) bookGap = 'crossed';
+  if (book.bids[0][0] >= book.asks[0][0]) bookGap = 'crossed';
   else if (!Number.isSafeInteger(observedAt)) bookGap = 'clock';
   else if (observedAt > fetchedAt || fetchedAt > time || observedAt < time - 5000) bookGap = 'stale';
   return { ...update, book, bookGap };
@@ -71,16 +72,23 @@ export function mergeCapture(previous, update) {
   const result = { ...previous, venue: update.venue, symbol: update.symbol, time: update.time };
   if (update.attemptedAt != null) {
     result.attemptedAt = Math.max(result.attemptedAt ?? 0, update.attemptedAt);
-    result.bookSource = update.bookSource ?? result.bookSource;
     const old = result.book, fresh = update.book;
-    const oldTimely = old && (!result.bookGap || result.bookGap === 'conflict');
-    const freshTimely = fresh && (!update.bookGap || update.bookGap === 'conflict');
-    if (oldTimely && freshTimely && old.observedAt === fresh.observedAt) {
-      if (update.bookGap === 'conflict' || !sameLevels(old.bids, fresh.bids) || !sameLevels(old.asks, fresh.asks))
-        result.bookGap = 'conflict';
-    } else if (!old || (freshTimely && (!oldTimely || fresh.observedAt > old.observedAt)) ||
-        (!oldTimely && fresh && fresh.fetchedAt > old.fetchedAt)) {
+    // A timed rejection is an observation too. A newer crossed or malformed
+    // snapshot invalidates an earlier book regardless of response arrival order.
+    const rank = book => book && Number.isSafeInteger(book.observedAt) &&
+      book.observedAt >= update.time - 5000 && book.observedAt <= book.fetchedAt && book.fetchedAt <= update.time
+      ? book.observedAt : -1;
+    const oldRank = rank(old), freshRank = rank(fresh);
+    if (old && fresh && freshRank >= 0 && freshRank === oldRank) {
+      if (!result.bookGap && update.bookGap) {
+        result.book = fresh;
+        result.bookGap = update.bookGap;
+      } else if (!result.bookGap && !update.bookGap &&
+          (!sameLevels(old.bids, fresh.bids) || !sameLevels(old.asks, fresh.asks))) result.bookGap = 'conflict';
+    } else if (!old || (fresh && (freshRank > oldRank ||
+        (oldRank < 0 && freshRank < 0 && fresh.fetchedAt >= old.fetchedAt)))) {
       result.book = fresh;
+      result.bookSource = update.bookSource ?? result.bookSource;
       result.bookGap = update.bookGap;
     }
   }

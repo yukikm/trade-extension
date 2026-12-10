@@ -37,9 +37,9 @@ function unix(value, unit) {
 }
 function book(sides, quote, unpack, symbol) {
   const levels = orderBook(sides, unpack);
-  if (!levels) throw Error(tr('板の価格・数量を照合できません。', 'Cannot verify order book prices and quantities.'));
-  if (levels[0][0][0] > levels[1][0][0])
-    throw Object.assign(Error(tr('買い板と売り板の順序を確認できません。', 'Cannot verify the bid and ask order.')), { code: 'crossed' });
+  if (!levels) return { errorCode: 'invalid', error: tr('板の価格・数量を照合できません。', 'Cannot verify order book prices and quantities.') };
+  if (levels[0][0][0] >= levels[1][0][0])
+    return { errorCode: 'crossed', error: tr('買い板と売り板の順序を確認できません。', 'Cannot verify the bid and ask order.') };
   const lines = levels.map(([[price, size]], i) =>
     (i ? tr('最良売り', 'Best ask') : tr('最良買い', 'Best bid')) + ' ' + bookFormat.format(textAmount(price)) +
     ' ' + quote + ' × ' + bookFormat.format(textAmount(size)) + ' ' + symbol);
@@ -47,6 +47,9 @@ function book(sides, quote, unpack, symbol) {
 }
 
 function impactLines({ levels, quote }, { side, notional, compareNotional }) {
+  // The dashboard inputs are USD. This view has no verified USD/USDC rate.
+  if (quote !== 'USD') return [tr('USD元本をUSDCへ換算するレートを確認できないため、板でのサイズ別試算を保留します。',
+    'Size estimates require a verified USD to USDC exchange rate.')];
   const direction = side === 'long' ? tr('買い', 'Buy') : tr('売り', 'Sell');
   const rows = [notional, compareNotional].map(amount => {
     const estimate = priceAtSize(levels[side === 'long' ? 1 : 0], side, amount);
@@ -88,7 +91,7 @@ export async function loadVenueMetrics(venue, { fetcher = fetch, signal, symbol 
           if (!response.ok) throw Error('HTTP ' + response.status);
           return { title, source: url, ...read(JSON.parse(await response.text(), levelDigits)), fetchedAt: Date.now() };
         } catch (err) {
-          return { title, source: url, error: err.message, ...(err.code === 'crossed' && { errorCode: 'crossed' }) };
+          return { title, source: url, error: err.message };
         }
       })()
     );

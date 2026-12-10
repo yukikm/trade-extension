@@ -50,6 +50,39 @@ test('late, old, locked and contradicted books stay unavailable; duplicate snaps
   assert.equal(evidence(initial).markLow, undefined);
 });
 
+test('later locked, crossed or malformed exchange snapshots disqualify earlier valid books in either arrival order', async () => {
+  const evidence = (venue, row) => recordedEvidence(venue, 'SOL', [row], at + bar).rows.get(at);
+  for (const venue of ['bulk', 'pacifica']) {
+    const prior = book(venue, at), nativeTime = at - 1000;
+    for (const [size, ask, gap] of [['8', '99', 'crossed'], ['8', '98', 'crossed'], ['0', '101', 'invalid']]) {
+      const fetcher = async url => {
+        if (url.includes('l2book')) return Response.json({ symbol: 'SOL-USD', updateType: 'snapshot', timestamp: nativeTime,
+          levels: [[{ px: '99', sz: size }], [{ px: ask, sz: '8' }]] });
+        if (url.includes('book?')) return Response.json({ success: true, data: { s: 'SOL', t: nativeTime,
+          l: [[{ p: '99', a: size }], [{ p: ask, a: '8' }]] } });
+        return new Response('', { status: 503 });
+      };
+      const [depth] = await loadVenueMetrics(venue, { symbol: 'SOL', fetcher });
+      assert.equal(depth.errorCode, gap);
+      assert.equal(depth.observedAt, nativeTime);
+      assert.ok(Number.isSafeInteger(depth.fetchedAt));
+      const rejected = captureBook(venue, 'SOL', nativeTime, [{ ...depth, fetchedAt: nativeTime + 50 }]);
+      const recovered = book(venue, at, { observedAt: nativeTime + 200, fetchedAt: at - 100 });
+      for (const [first, second] of [[prior, rejected], [rejected, prior]]) {
+        const merged = mergeCapture(first, second);
+        assert.equal(merged.book.observedAt, nativeTime);
+        assert.equal(merged.bookGap, gap);
+        assert.equal(evidence(venue, merged).bids, undefined);
+        assert.deepEqual(evidence(venue, mergeCapture(merged, recovered)).bids, levels[0]);
+        assert.deepEqual(evidence(venue, mergeCapture(recovered, merged)).bids, levels[0]);
+      }
+      const tied = book(venue, at, { observedAt: nativeTime });
+      assert.equal(evidence(venue, mergeCapture(rejected, tied)).bids, undefined);
+      assert.equal(evidence(venue, mergeCapture(tied, rejected)).bids, undefined);
+    }
+  }
+});
+
 test('only the correct closed mark series and period qualifies; conflicting revisions are withheld', async () => {
   const candle = {s:'SOL',i:'5m',t:at,T:at+bar,o:'99',l:'97',h:'102',c:'100',v:'0.000'};
   const other = { ...candle, t: at + bar, T: at + 2*bar };

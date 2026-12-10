@@ -35,14 +35,14 @@ export function mountBookArchive(node, recalculate) {
       if (row.bookGap in counts) counts[row.bookGap]++;
       if (row.markConflict) counts.conflict++;
     }
-    const last = latestCapture?.book ? latestCapture : records.findLast(row => row.book), mark = records.findLast(row => row.mark && !row.markConflict);
+    const last = latestCapture ?? records.findLast(row => row.book), mark = records.findLast(row => row.mark && !row.markConflict);
     const currency = current?.exchange === 'bulk' ? 'USD' : 'USDC';
     const market = span(), intervals = market ? (market.end - market.from) / bar + 1 : 0;
     const lines = [tr('時刻照合済みの板 ', 'Time-verified books ') + counts.books + '/' + intervals +
       tr(' · 確定マーク足 ', ' · Closed mark candles ') + counts.marks + '/' + intervals,
       tr('期限外 ', 'Outside freshness window ') + counts.stale + tr(' · 板の交差 ', ' · Locked/crossed ') + counts.crossed +
       tr(' · 時刻不明 ', ' · Unknown exchange time ') + counts.clock + tr(' · 内容の矛盾 ', ' · Conflicts ') + counts.conflict];
-    if (last) lines.push(tr('観測板（最良買／売） ', 'Observed book (best bid/ask) ') +
+    if (last?.book?.bids) lines.push(tr('観測板（最良買／売） ', 'Observed book (best bid/ask) ') +
       textAmount(last.book.bids[0][0]) + ' / ' + textAmount(last.book.asks[0][0]) + ' ' + currency + ' · ' +
       (last.book.observedAt ? utc(last.book.observedAt) : 'slot ' + last.book.slot) +
       tr(' · 取得 ', ' · Retrieved ') + utc(last.book.fetchedAt) + ' · ' + last.book.source);
@@ -94,11 +94,15 @@ export function mountBookArchive(node, recalculate) {
         const firstBook = records.find(row => row.book).time;
         const lastBook = records.findLast(row => row.book).time;
         const end = Math.min(market.end + bar, Math.floor(Date.now() / bar) * bar, lastBook + bar);
+        const updates = [];
         for (let from = Math.max(firstBook, market.from); from < end; from += 300 * bar) {
-          const updates = await readClosedMarks(data.symbol, from, Math.min(end, from + 300 * bar), fetch, signal);
-          signal.throwIfAborted();
-          await saveCaptures(updates);
+          const page = await readClosedMarks(data.symbol, from, Math.min(end, from + 300 * bar), fetch, signal);
+          if (signal.aborted || request !== refreshTicket) return;
+          updates.push(...page);
         }
+        // Publish the whole refresh in one transaction. A later page can fail
+        // after an earlier page returned a revision to an existing mark.
+        await saveCaptures(updates);
         const refreshed = await readCaptures(data.exchange, data.symbol, market.from, market.end);
         if (signal.aborted || request !== refreshTicket) return;
         records = refreshed;

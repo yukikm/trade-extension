@@ -81,6 +81,54 @@ async function start(clock) {
       return (await readCaptures('pacifica','SOL',at,at+bar)).map(r=>[r.book.bids.length, r.mark.low]);
     },{at,bar});
     assert.deepEqual(counts,[[1,'98'],[1,'98']]);
+    // The dashboard's USD draft must not become a USDC budget in the current
+    // market metrics, even when the visible book could fill that amount.
+    await state.page.evaluate(async () => {
+      const {showVenueMetrics} = await import('./venue-metrics.js');
+      showVenueMetrics(document.body, 'pacifica', 'SOL', () => window.archiveCalculation.draft);
+    });
+    await state.page.locator('details').last().locator('summary').click();
+    await state.page.getByRole('button',{name:/Get latest public|市場の最新公表値を照会/}).click();
+    const comparison = await state.page.locator('.book-impact').innerText();
+    assert.match(comparison, /USD.*USDC/);
+    assert.doesNotMatch(comparison, /9000|9,000|9999|9,999|平均価格|Average price/);
+
+    // A correction on page one and a 429 on page two leave both the visible
+    // and persisted replay on the same previously committed set of marks.
+    await state.page.evaluate(async ({at,bar}) => {
+      const {readCaptures,saveCaptures} = await import('./public-book-archive.js');
+      const {mountBookArchive} = await import('./public-book-archive-ui.js');
+      const [entry] = await readCaptures('pacifica','SOL',at,at);
+      await saveCaptures([{...entry,time:at+300*bar,mark:undefined}]);
+      window.fixtureNow = at + 301*bar;
+      const node = (tag, text) => { const el=document.createElement(tag); el.textContent=text ?? ''; return el; };
+      const archive = window.longArchive = mountBookArchive(node, () => {});
+      archive.box.id = 'long-archive';
+      document.body.append(archive.box);
+      archive.select({mode:'live',exchange:'pacifica',symbol:'SOL',perp:[{time:at},{time:at+300*bar}]});
+    },{at,bar});
+    let pages = 0;
+    await state.context.route('**/kline/mark?**', async route => {
+      const start = Number(new URL(route.request().url()).searchParams.get('start_time'));
+      pages++;
+      const headers = {'access-control-allow-origin':'*'};
+      if(start === at+300*bar) return route.fulfill({status:429,headers,body:''});
+      assert.equal(start,at);
+      return route.fulfill({headers,json:{success:true,data:[
+        {s:'SOL',i:'5m',t:at,T:at+bar,o:'100',h:'120',l:'98',c:'101',v:'0'},
+      ]}});
+    });
+    const archive = state.page.locator('#long-archive');
+    await archive.getByRole('button',{name:/Reload archive|記録を再読込/}).click();
+    await archive.getByRole('status').filter({hasText:'429'}).waitFor();
+    assert.equal(pages,2);
+    const stateAfterFailure = await state.page.evaluate(async ({at,bar}) => {
+      const {readCaptures,recordedEvidence} = await import('./public-book-archive.js');
+      const saved = await readCaptures('pacifica','SOL',at,at);
+      return [window.longArchive.evidence(at+bar),recordedEvidence('pacifica','SOL',saved,at+bar)]
+        .map(data=>data.rows.get(at).markHigh);
+    },{at,bar});
+    assert.deepEqual(stateAfterFailure,['103','103']);
     console.log('PASS · recorded venue snapshots, browser restart, native quote replay, duplicate writes');
   } finally {
     if(state) await state.context.close();
