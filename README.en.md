@@ -6,7 +6,7 @@ Perp Atlas adds a pre-trade P&L panel to supported SOL, BTC and ETH perpetual ma
 
 ## Install the extension
 
-1. For v0.19.0, unzip `perp-atlas-0.19.0.zip` into a folder you can keep. If you have the source code, use the `extension/` folder directly.
+1. For v0.22.0, unzip `perp-atlas-0.22.0.zip` into a folder you can keep. If you have the source code, use the `extension/` folder directly.
 2. In desktop Chrome, open `chrome://extensions` and turn on **Developer mode**.
 3. Click **Load unpacked** and select the folder containing `manifest.json`. Pin **Perp Atlas** from Chrome’s Extensions menu for quick access.
 4. Reload any exchange tabs you already had open.
@@ -19,6 +19,14 @@ On a tab outside the supported exchanges, click the Perp Atlas toolbar icon. In 
 
 ![Pre-trade analysis in the English extension using synthetic data](docs/images/english-analysis.png)
 
+### Estimates in v0.22
+
+- Open **Estimate a reduction, close or reversal** on the dashboard or exchange panel. Enter the held side, quantity and average cost. The calculator separates realized P&L after the closing fee from new exposure and its opening fee. It excludes earlier costs, funding and borrowing. No orders are placed.
+  Scripts on the exchange page may be able to read keystrokes in the panel. Use the extension dashboard to keep position inputs separate from the exchange page. Refreshing the same market there preserves the quantity and average cost you entered. Changing the asset, exchange or data source clears them.
+- In **Replay**, expand **Reprice using market depth and liquidation**. The example uses synthetic books and marks. Both sizes need sufficient entry depth and, for a normal exit, sufficient closing depth. Trading fees and carry apply. If the mark reaches the chosen adverse move, the model realizes that loss. Actual liquidation rules vary. Minimum sample, maximum missing share and period gap are editable example thresholds. Save with this section open to retain the model results and settings.
+- For public BULK, Pacifica and Phoenix data, load a [local historical book and mark file](docs/detail/execution-evidence.md). The source is user-declared. Jupiter and GMTrade provide reference prices for hypothetical exit comparisons, with no claim that the trade could fill there. The GMTrade comparison uses up to 1,000 recent candles and the preceding closed five-minute price for BTC and ETH entries.
+- For recorded orders in **Saved plans**, register the Pacifica order ID, Phoenix fill ID (slot/slotIndex/eventIndex), Jupiter fill transaction ID or GMTrade order address. The extension rechecks that reference at each import. You can also link a specific entry in Trade review. Only BULK supports direct response capture.
+
 ### Compare pause rules
 
 In **Trade review**, open **Test safeguards on past trades**. Click a count to inspect the positions and the evidence for each decision. With the starting settings, 6 synthetic positions meet the daily limit and 10 meet the cooldown. Four overlap. Skipping those 12 positions avoids $18.89 in losses but gives up $19.71 in gains. Net P&L falls from +$4.79 to +$3.96. Totals use unrounded amounts.
@@ -29,11 +37,11 @@ The comparison uses all markets on the same account and subaccount to identify t
 
 In **Pre-trade analysis**, choose **Public market**, then select SOL, BTC or ETH under **Asset**. On BULK, Pacifica and Phoenix, expand **Exchange market metrics** and request the latest data. Each size uses the same order book independently. When there is enough visible depth, you see the average price and impact relative to the best quote. This snapshot excludes fees and later book changes and does not affect historical results.
 
-BTC uses Orca cbBTC/USDC on Solana as its spot reference. ETH uses Uniswap v3 WETH/USDC on Ethereum. Wrapped assets may diverge from the index. Missing bars stay missing. Jupiter and GMTrade use the latest closed five-minute reference price for BTC and ETH. On Jupiter, use an explicit market such as [BTC with SOL collateral](https://jup.ag/perps/long/SOL-BTC) and check the selected market. Exchange chart picking, live safeguards, synthetic Replay and the local spot API support SOL only.
+BTC uses Orca cbBTC/USDC on Solana as its spot reference. ETH uses Uniswap v3 WETH/USDC on Ethereum. Wrapped assets may diverge from the index. Missing bars stay missing. Jupiter and GMTrade use the latest closed five-minute reference price for BTC and ETH. On Jupiter, use an explicit market such as [BTC with SOL collateral](https://jup.ag/perps/long/SOL-BTC) and check the selected market. Exchange chart picking, live safeguards, synthetic Replay and the local spot API support SOL, BTC and ETH.
 
 ### Record what you did after a pause
 
-On any of the five exchanges, enable [order safeguards](#enable-order-safeguards-on-sol) on a supported SOL ticket and choose **Record pauses in this tab**. Recording is off by default. Your Chrome profile keeps the last 100 paused clicks per exchange and account, including time, direction, displayed size, rule evidence and your answer. In **Public market** → **Trade review** → **Pause journal**, choose **Skipped**, **Reduced size** or **Continued**. Answers do not affect fills or P&L. **Delete this account’s pause journal** stops recording that account across tabs and keeps imported history, plans and rules. Deleting imported history does not clear the journal.
+On any of the five exchanges, enable [order safeguards](#enable-order-safeguards) on a supported ticket and choose **Record pauses in this tab**. Recording is off by default. Your Chrome profile keeps the last 100 paused clicks per exchange and account, including time, direction, displayed size, rule evidence and your answer. In **Public market** → **Trade review** → **Pause journal**, choose **Skipped**, **Reduced size** or **Continued**. Answers do not affect fills or P&L. **Delete this account’s pause journal** stops recording that account across tabs and keeps imported history, plans and rules. Deleting imported history does not clear the journal.
 
 ## Import history into Trade review
 
@@ -69,15 +77,15 @@ For 11 identified SOL, BTC and ETH pools, Perp Atlas deducts order, liquidation,
 
 The review shows how many closes have verified costs. Only those closes contribute to the trade net total, average, win/loss counts and similar-trade results. Missing or contradictory prices, unresolved funding claims, unidentified pools and unverified local transaction files leave the result unavailable. Reimport older records from the indexer or finalized Solana RPC to check the price range.
 
-Similar-trade statistics from direct GMTrade imports are not saved with a plan. Direct GMTrade imports stay out of the market panel’s general net P&L and win rate, streaks, historical safeguard comparisons and timed exit comparisons. [GMTrade calculation details and sources (Japanese)](docs/gmtrade-history.md)
+Similar-trade statistics from direct GMTrade imports are not saved with a plan. The market panel’s general net P&L, win rate and streaks exclude direct GMTrade imports. Verified trade net P&L is available in safeguard replays and timed exit comparisons. [GMTrade calculation details and sources (Japanese)](docs/gmtrade-history.md)
 
 ## Explore a market, a trade or an open position
 
-Click a market or a row in the exchange’s own interface, or use **Pick candle** to inspect the SOL chart. Perp Atlas changes the analysis in the same panel. If the panel covers a tab, use **Move right**. You can also switch between **Order**, **Market** and your last selected row in the panel.
+Click a market or a row in the exchange’s own interface, or use **Pick candle** to inspect the exchange chart. Perp Atlas changes the analysis in the same panel. If the panel covers a tab, use **Move right**. You can also switch between **Order**, **Market** and your last selected row in the panel.
 
 | On the exchange | What appears in Perp Atlas |
 | --- | --- |
-| Select a closed SOL candle | [Exchange and spot prices, volume and imported fills](docs/images/click-candle.png) for that interval. |
+| Select a closed candle | [Exchange and spot prices, volume and imported fills](docs/images/click-candle.png) for that interval. |
 | Click the current market name or switch markets | The latest closed five-minute price, 15-minute and one-hour changes, and the past hour’s range. Jupiter and GMTrade use oracle prices. When a single source and account match the market, verified net results include win rate and net P&L over up to 100 recent closes. |
 | Open order or trade history and click a row | The prices, size and P&L the row identifies. **Position details** opens the matching imported trade, including split fills. For a verified single entry and exit, **Compare 15, 30 and 60 min exits** checks available historical candles on BULK or on SOL, BTC and ETH markets at Pacifica and Phoenix. |
 | Open Positions and click a row | A snapshot of the selected position. Where available, see the distance from mark to liquidation. Type a hypothetical exit price or use **−1%** and **+1%** to change it without editing the exchange order. |
@@ -95,8 +103,8 @@ These examples use synthetic data.
 
 ## Inspect a candle without leaving the exchange
 
-1. On a supported SOL chart, click **Pick candle** and select a closed, standard candlestick within 30 seconds. Press Esc to cancel. Ordinary chart clicks leave the panel alone.
-2. Check the UTC interval and the exchange prices alongside CoinGecko (GeckoTerminal) spot prices for Orca SOL/USDC. Each move runs from open to close. **Close vs. spot** measures the closing price difference as a percentage of the spot close. Volume compares with the median of the preceding 12 equal intervals. Missing values appear as dashes.
+1. On a supported chart, click **Pick candle** and select a closed, standard candlestick within 30 seconds. Press Esc to cancel. Ordinary chart clicks leave the panel alone.
+2. Check the UTC interval and the exchange prices alongside CoinGecko (GeckoTerminal) spot prices for the selected reference pool. Each move runs from open to close. **Close vs. spot** measures the closing price difference as a percentage of the spot close. Volume compares with the median of the preceding 12 equal intervals. Missing values appear as dashes.
 3. When the exchange prices match and a single imported source and account match, see its first 12 execution legs in that interval. Fills exactly at the end belong to the next candle. A reversal has two legs. Where verified, net P&L covers every position fully closed in that candle, including those outside the 12 displayed legs. Direct Jupiter imports show USD sizes. For direct GMTrade imports, **Trade net P&L** shows the total and the number of closes with verified costs out of all closes in the candle.
 4. Use **Pick another candle** to change the interval, or **Candle** to return after checking your order. **Backtest with order settings** carries the displayed side and notional into the dashboard. If the order changed, check **Order** again. **Backtest a candle** in the Order view goes straight to the dashboard after you pick a candle.
 
@@ -114,17 +122,19 @@ Choose **Position details** on a closing leg or a matched exchange history row t
 
 Estimates depend on the price reference and cost assumptions. They cannot guarantee an execution price or account for every liquidation or liquidity constraint. Perp Atlas does not sign transactions or submit orders.
 
-## Enable order safeguards on SOL
+## Enable order safeguards
 
 Link the order field on the exchange, open **Order safeguards** and enter the **Public trading account address** for the account you are using. For a cooldown, set **Loss on close that triggers a pause (USD)** and **Pause duration (min)**. Where supported, you can also set a **Daily loss limit (USD)** and its time zone. Choose **Enable in this tab**. Use **Disable** to stop. Saving settings does not enable checks in a new tab.
 
-| Exchange | Available rules | Supported SOL order controls |
+| Exchange | Available rules | Supported order controls |
 | --- | --- | --- |
-| BULK | Daily limit and cooldown | Master account, SOL-sized market or limit orders opening a position or adding on the same side. Opposite-side orders pass through. |
-| Pacifica | Daily limit and cooldown | Regular SOL-sized orders on the selected trading account, including reversals that add exposure. |
-| Jupiter | Daily limit and cooldown | Opening or adding to the identified SOL long or short position. Link the collateral **Amount** field and check the SOL size on the button. |
-| Phoenix | Cooldown only | On the English **Cross** ticket, set **Trader PDA index** and **Subaccount index** to 0. Only SOL-sized **Place Order** clicks opening or adding on the same side qualify. The check covers up to 20 recent losing closes over 24 hours and assumes 1 USDC = 1 USD. Other account scopes support history review only. |
-| GMTrade | Cooldown only | Choose **Allow access to GMTrade history**. On the English SOL/USD [USDC-USDC] market or limit ticket, set **Size** to SOL and leave **Take Profit / Stop Loss** off. Only long or short entries and additions qualify. The cooldown uses [trade net P&L](#gmtrade-fees-and-trade-net-pl) from complete SOL, BTC or ETH closes in the owner’s latest 100 indexer events. |
+| BULK | Daily limit and cooldown | Master account, base-asset market or limit orders opening a position or adding on the same side. Opposite-side orders pass through. |
+| Pacifica | Daily limit and cooldown | Regular base-asset orders on the selected trading account, including reversals that add exposure. |
+| Jupiter | Daily limit and cooldown | Opening or adding to the identified long or short position. Link the collateral **Amount** field and check the base size on the button. |
+| Phoenix | Cooldown and closed-position daily limit | On the English **Cross** ticket, set **Trader PDA index** and **Subaccount index** to 0. Only base-asset **Place Order** clicks opening or adding on the same side qualify. The check covers up to 20 recent losing closes over 24 hours and assumes 1 USDC = 1 USD. Other account scopes support history review only. |
+| GMTrade | Cooldown and closed-position daily limit | Choose **Allow access to GMTrade history**. On the English SOL, BTC or ETH market with [USDC-USDC] market or limit ticket, set **Size** to the base asset and leave **Take Profit / Stop Loss** off. Only long or short entries and additions qualify. The cooldown uses [trade net P&L](#gmtrade-fees-and-trade-net-pl) from complete SOL, BTC or ETH closes in the owner’s latest 100 indexer events. |
+
+Phoenix and GMTrade group a position’s entire result on its final close date. This optional limit can differ from account cash flows. It requires verification of every close today, up to 20 for Phoenix and within the latest 100 events for GMTrade. Incomplete history leaves this rule inactive.
 
 Enabling checks sends the public address to the exchange or its indexer. For recognized clicks that add exposure and pass through, the extension saves the account, time, size and any matching estimate on this device. Recording paused clicks is [optional](#record-what-you-did-after-a-pause).
 
@@ -139,13 +149,13 @@ On [BULK SOL-USD](https://app.bulk.trade/trade/SOL-USD), open **Daily P&L after 
 
 The daily total counts realized changes on reductions and closes, signed fees, rebates and funding when posted across the master account’s USD markets. It excludes open P&L, transfers, isolated accounts and subaccounts. History expires after at most 30 seconds. Incomplete records leave the total unavailable. Manual entries never trigger safeguards.
 
-The pause applies only to verified SOL-sized entry actions in this tab. Opposite-side orders, reductions, exits, cancellations and unverified actions pass through. A separate cooldown after a loss can still apply if daily history is unavailable.
+The pause applies only to verified base-asset entry actions in this tab. Opposite-side orders, reductions, exits, cancellations and unverified actions pass through. A separate cooldown after a loss can still apply if daily history is unavailable.
 
 Switching accounts clears any manual fallback and invalidates the previous entry window. Deleting a saved account’s settings stops checks in every tab using that account. Updating a saved limit leaves tracking-only tabs in tracking mode.
 
 ## Track a BULK order and match its fills
 
-1. Enable safeguards for the BULK master account and link the SOL size field. Perp Atlas records recognized clicks to open or add to a position, even when an estimate is unavailable. If you link the limit price field, it also saves the limit price at the time of the click. **Track daily P&L only** does not record clicks.
+1. Enable safeguards for the BULK master account and link the base quantity field. Perp Atlas records recognized clicks to open or add to a position, even when an estimate is unavailable. If you link the limit price field, it also saves the limit price at the time of the click. **Track daily P&L only** does not record clicks.
 2. Open **Trade review** for BULK in public market mode. Enter the same address, choose **Load history**, then **Verify fills and funding, then import into Trade review**. If there are saved clicks for that account, the import also checks open and completed orders.
 3. In **Saved plans**, look for **BULK · Order ID matched to response**. For a trusted user click on a verified desktop market or limit order, the extension can read the order ID and execution status from a single successful response to that same order ticket on BULK’s existing trading connection. The extension observes the response for up to 15 seconds. Another click, a confirmation dialog, a changed ticket or an ambiguous response can prevent capture.
 4. If **BULK · Plan unmatched** appears, compare the full ID under **Possible order IDs** with BULK before choosing **Confirm order ID**. A suggestion alone never links a trade. **Unlink order ID** clears the link and prevents the saved response from linking it again.

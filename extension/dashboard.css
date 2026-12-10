@@ -944,3 +944,27 @@ main.setup {
 .bulk-order-match select { display: block; margin-top: 4px; width: 100%; }
 .bulk-order-match :is(select, button) { min-height: 40px; }
 .bulk-order-match small { color: var(--muted); }
+.entry-reference summary { overflow-wrap: anywhere; cursor: pointer; }
+.entry-reference form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: end; }
+.entry-reference label { flex: 1 1 16rem; min-width: 0; }
+.entry-reference input { display: block; width: 100%; }
+.entry-reference p:empty { display: none; }
+
+.position-change { margin-top: 12px; }
+.position-change .fields { display: grid; gap: 10px; }
+.position-change :is(input, select) { width: 100%; min-width: 0; margin-top: 4px; }
+.position-change button { flex: 1; padding: 8px; font-size: 12px; }
+.position-change .position-result {
+  padding: 10px; background: var(--paper); border: 1px solid var(--rule); border-radius: 6px;
+  color: var(--ink); font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.position-change .position-line { display: flex; justify-content: space-between; gap: 8px; margin-top: 5px; }
+.position-change .position-line b { min-width: 0; text-align: right; overflow-wrap: anywhere; }
+.execution-fields { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr)); }
+.execution-fields:not([hidden]) { margin: 16px 0; }
+.execution-fields[hidden] { display: none; }
+#execution-model input { max-width: 100%; }
+#execution-model label { min-width: 0; }
+#execution-result { overflow-wrap: anywhere; }
+#execution-result strong { display: block; margin: 12px 0; color: var(--green); }
+#execution-result .numbers { margin-bottom: 8px; }

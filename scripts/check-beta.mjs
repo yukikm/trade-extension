@@ -48,7 +48,7 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     'bulk-daily', 'bulk-orders', 'similar', 'similar-replay', 'exit-comparison', 'streaks', 'english',
     'english-panel', 'click-rows', 'click-panel', 'click-review', 'click-candle',
     'guard-replay', 'interventions', 'multi-market', 'dashboard-markets',
-    'bulk-receipt', 'history-sync', 'venue-guards',
+    'bulk-receipt', 'history-sync', 'venue-guards', 'execution',
   ];
   for (const check of checks) {
     const [name, ...args] = check.split(' ');

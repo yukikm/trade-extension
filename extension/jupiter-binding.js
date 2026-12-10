@@ -111,7 +111,7 @@
     return Number.isFinite(value) && value > 0 ? value : null;
   }
 
-  function quantity(input) {
+  function quantityDigits(input) {
     if (input.ariaLabel !== 'Collateral amount') return null;
     const ticket = ticketFor(input);
     const collateral = input.value.trim();
@@ -122,13 +122,18 @@
     const match = positionSummary(ticket);
     if (!match || match[3] !== asset() || (match[1] === 'Long/Buy' ? 'long' : 'short') !== location.pathname.split('/')[2])
       return null;
-    const value = Number(match[2].replaceAll(',', ''));
-    return Number.isFinite(value) && value > 0 ? value : null;
+    const digits = match[2].replaceAll(',', '');
+    return Number.isFinite(Number(digits)) && Number(digits) > 0 ? digits : null;
+  }
+
+  function quantity(input) {
+    const digits = quantityDigits(input);
+    return digits == null ? null : Number(digits);
   }
 
   function isTicketAction(input, button) {
     if (
-      asset() !== 'SOL' || !quantity(input) ||
+      !asset() || !quantity(input) ||
       !button.matches('button[type="button"]') ||
       button.disabled ||
       button.getAttribute('aria-disabled') === 'true'
@@ -141,6 +146,7 @@
   globalThis.PerpAtlasJupiter = {
     order,
     quantity,
+    quantityDigits,
     price,
     isTicketAction,
     isEntryAction: (input, button) => order(input).status === 'bound' && isTicketAction(input, button),

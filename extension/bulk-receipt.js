@@ -1,6 +1,7 @@
 // A successful, single-action response is evidence of an order ID, never a
 // substitute for the independently retrieved order and fill ledgers.
 import './order-decision.js';
+import { isOrderAsset } from './markets.js';
 import { decimal, textAmount } from './decimal.js';
 
 const amount = value => ['string', 'number'].includes(typeof value) &&
@@ -10,7 +11,7 @@ export function bulkReceiptFor(plan, response) {
   const { orderId, status, filled, remaining, price } = response ?? {};
   if (!globalThis.PerpAtlasOrderDecision.validPublicKey(orderId) ||
       plan?.venue !== 'bulk' || plan.mode !== 'live' || plan.dataMode !== 'live-order' ||
-      plan.symbol !== 'SOL' || plan.subaccount != null || plan.inputUnit !== 'SOL' ||
+      !isOrderAsset(plan.symbol) || plan.subaccount != null || plan.inputUnit !== plan.symbol ||
       !['open', 'increase'].includes(plan.capture?.purpose) || !['short', 'long'].includes(plan.side) ||
       !['limit', 'market'].includes(plan.capture.orderType)) return null;
   const quantity = amount(plan.capture.rawQuantity);
@@ -56,7 +57,7 @@ function matchesPrefix(fills, order, size, price) {
 
 export function receiptMatches(plan, order, fills = []) {
   const receipt = plan.bulkReceipt;
-  if (!receipt || receipt.orderId !== order.orderId || !globalThis.PerpAtlasOrderDecision.validPublicKey(order.orderId) ||
+  if ((order.symbol ?? 'SOL') !== plan.symbol || !receipt || receipt.orderId !== order.orderId || !globalThis.PerpAtlasOrderDecision.validPublicKey(order.orderId) ||
       plan.capture.orderType !== order.type || order.status.startsWith('rejected')) return false;
   if (order.type === 'limit' && (!(amount(receipt.limitPrice) > 0n) ||
       amount(receipt.limitPrice) !== decimal(order.price))) return false;

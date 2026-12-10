@@ -1,6 +1,7 @@
 import { tr } from './i18n.js';
+import { spotSeries } from './spot-series.js';
 const ROOT = 'http://127.0.0.1:8787/v1/';
-const MARKET = 'orca-sol-usdc';
+
 const INTERVAL = 300000;
 const active = new WeakMap();
 const utc = (value) =>
@@ -18,7 +19,8 @@ const names = {
 
 // Build a fresh payload exclusively from the public market context. In
 // particular the user's journal, sizing and price levels are never serialized.
-export function commentaryInput(selectedTime, context, sim, interval = INTERVAL) {
+export function commentaryInput(selectedTime, context, sim, interval = INTERVAL, symbol = 'SOL') {
+  if (!Object.hasOwn(spotSeries, symbol)) return null;
   const asOf = selectedTime + interval;
   if (
     !Number.isSafeInteger(selectedTime) ||
@@ -41,7 +43,7 @@ export function commentaryInput(selectedTime, context, sim, interval = INTERVAL)
   }
   if (Object.hasOwn(metrics, 'volumeVsMedianRatio')) metrics.baselineBarCount = 12;
   if (Number.isSafeInteger(sim?.evaluated) && sim.evaluated >= 0) metrics.evaluatedCount = sim.evaluated;
-  return Object.keys(metrics).length ? { market: MARKET, asOf, metrics } : null;
+  return Object.keys(metrics).length ? { market: spotSeries[symbol].market, asOf, metrics } : null;
 }
 
 function validatedReply(reply, sent) {
@@ -87,15 +89,15 @@ function element(doc, tag, text) {
   return node;
 }
 
-function snapshotLines(doc, response) {
+function snapshotLines(doc, response, symbol) {
   if (
-    response?.market !== MARKET ||
+    response?.market !== spotSeries[symbol].market ||
     response.priceKind !== 'coin_aggregate' ||
     !Array.isArray(response.data)
   ) {
     throw new Error(tr('市場指標の応答を読み取れません。', 'Cannot read the market metrics response.'));
   }
-  const labels = { spot_price: tr('SOL の集計現物価格', 'Aggregate SOL spot price'), coin_volume_24h: tr('SOL の24時間出来高', 'SOL 24-hour volume') };
+  const labels = { spot_price: tr(symbol + ' の集計現物価格', 'Aggregate ' + symbol + ' spot price'), coin_volume_24h: tr(symbol + ' の24時間出来高', symbol + ' 24-hour volume') };
   const lines = [];
   for (const metric of response.data) {
     if (
@@ -123,8 +125,8 @@ function snapshotLines(doc, response) {
   return lines;
 }
 
-function materialLines(doc, response, from, cutoff) {
-  if (response?.market !== MARKET || response.knownThrough !== cutoff || !Array.isArray(response.data)) {
+function materialLines(doc, response, from, cutoff, market) {
+  if (response?.market !== market || response.knownThrough !== cutoff || !Array.isArray(response.data)) {
     throw new Error(tr('記事の応答を読み取れません。', 'Cannot read the news response.'));
   }
   const lines = [];
@@ -187,7 +189,7 @@ export function renderMarketDetails(
   container.hidden = !(
     provider === 'local' &&
     data?.mode === 'live' &&
-    data.symbol === 'SOL' &&
+    Object.hasOwn(spotSeries, data.symbol) &&
     Number.isSafeInteger(selectedTime) &&
     selectedTime >= 0 &&
     selectedTime % INTERVAL === 0 &&
@@ -200,7 +202,8 @@ export function renderMarketDetails(
   const cutoff = nativeContext?.end ?? selectedTime + INTERVAL;
   const intervalStart = nativeContext?.start ?? selectedTime;
   const minutes = (cutoff - intervalStart) / 60_000;
-  const base = 'markets/' + MARKET + '/';
+  const market = spotSeries[data.symbol].market;
+  const base = 'markets/' + market + '/';
   const create = (tag, text) => element(doc, tag, text);
   const section = create('details');
   section.append(create('summary', tr('現物市場・公開記事・短評', 'Spot market, news and commentary')));
@@ -227,7 +230,7 @@ export function renderMarketDetails(
     };
   }
   action(tr('現在の現物市場を照会', 'Get current spot data'), async () =>
-    snapshotLines(doc, await localRequest(fetcher, base + 'snapshot?quote=USD', {}, controller.signal))
+    snapshotLines(doc, await localRequest(fetcher, base + 'snapshot?quote=USD', {}, controller.signal), data.symbol)
   );
   action(tr('選択した', 'Find news for the selected ') + minutes + tr('分間の公開記事を照会', '-minute candle'), async () => {
     const query = new URLSearchParams({ from: intervalStart, to: cutoff + 1, knownThrough: cutoff });
@@ -235,7 +238,8 @@ export function renderMarketDetails(
       doc,
       await localRequest(fetcher, base + 'materials?' + query, {}, controller.signal),
       intervalStart,
-      cutoff
+      cutoff,
+      market
     );
   });
 
@@ -246,7 +250,7 @@ export function renderMarketDetails(
     perpChangePct: change(nativeContext.perp),
     volumeRatio: nativeContext.volumeRatio,
   } : context;
-  const input = commentaryInput(intervalStart, metrics, sim, cutoff - intervalStart);
+  const input = commentaryInput(intervalStart, metrics, sim, cutoff - intervalStart, data.symbol);
   if (!input) return;
   const label = create('label');
   const check = create('input');
@@ -258,7 +262,7 @@ export function renderMarketDetails(
   send.type = 'button';
   const result = create('div');
   result.setAttribute('aria-live', 'polite');
-  preview.append(create('p', tr('選択した', 'Selected ') + minutes + tr('分足の短評。ローカルサーバーから OpenAI に送る値　', '-minute candle. The local server will send these values to OpenAI: ') + MARKET + ' · ' + utc(cutoff)));
+  preview.append(create('p', tr('選択した', 'Selected ') + minutes + tr('分足の短評。ローカルサーバーから OpenAI に送る値　', '-minute candle. The local server will send these values to OpenAI: ') + market + ' · ' + utc(cutoff)));
   for (const [key, value] of Object.entries(input.metrics))
     preview.append(create('small', names[key] + tr('　', ' ') + value));
   preview.append(send, result);

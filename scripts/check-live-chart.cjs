@@ -23,9 +23,12 @@ async function changeResolution(frame, page, box) {
 }
 
 async function check(context, venue) {
+  const symbol = process.argv.find(arg => arg.startsWith('--symbol='))?.slice(9) ?? 'SOL';
+  assert.ok(['SOL','BTC','ETH'].includes(symbol));
+  const market = venue === 'jupiter' && symbol !== 'SOL' ? 'SOL-' + symbol : symbol;
   const page = await context.newPage();
   try {
-    await page.goto(venues[venue], { waitUntil: 'domcontentloaded' });
+    await page.goto(venues[venue].replace('SOL',market), { waitUntil: 'domcontentloaded' });
     const plot = page.frameLocator('iframe[id^="tradingview_"]')
       .locator('[data-name="pane-widget-chart-gui-wrapper"]').first();
     await plot.waitFor();
@@ -111,7 +114,7 @@ async function check(context, venue) {
         const time = Date.parse(actual.interval.slice(0, 16).replace(' ', 'T') + ':00Z') / 1000;
         assert.ok(expected.wall === time || expected.wall === time + expected.offset / 1000, actual.interval);
         assert.equal(context.pages().length, tabs);
-        console.log(venue, actual.interval, actual.prices.replaceAll('\n', ' '));
+        console.log(venue, symbol, actual.interval, actual.prices.replaceAll('\n', ' '));
         if (left === 0.6) await changeResolution(frame, page, box);
         continue;
       }
@@ -120,6 +123,7 @@ async function check(context, venue) {
         if (feedback && !/30秒|分析を開きました/.test(feedback)) throw Error(feedback);
         return context.pages().find((p) => p.url().startsWith('chrome-extension:') && p.url().includes('bar='));
       }, 7000, 'selected candle in dashboard');
+      assert.equal(new URL(analysis.url()).searchParams.get('symbol'),symbol);
       const packet = JSON.parse(new URL(analysis.url()).searchParams.get('bar'));
       if (order) {
         assert.ok(new URL(analysis.url()).searchParams.has('order'));
@@ -155,7 +159,7 @@ async function check(context, venue) {
       await analysis.locator('#draft label').filter({has:analysis.locator('input[name="side"][value="'+side+'"]')}).click();
       await analysis.locator('#similar:enabled').click();
       await analysis.getByText('決済締切 ' + end + ' UTC。' + (side === 'long' ? 'ロング' : 'ショート') +
-        'の取引を、入口直前の確定SOL現物5分足で照合します。',{exact:false}).first().waitFor();
+        'の取引を、入口直前の確定' + symbol + '現物5分足で照合します。',{exact:false}).first().waitFor();
       await analysis.close();
       if (left === 0.6) await changeResolution(frame, page, box);
     }

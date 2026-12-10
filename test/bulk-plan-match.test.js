@@ -44,7 +44,7 @@ function review(file, plans = [plan]) {
   return { ...positions, results, match: results.get(plan.id), claims };
 }
 
-test('only native clicks for master SOL entries are eligible, including unestimated adds', () => {
+test('only native clicks for supported master entries are eligible, including unestimated adds', () => {
   assert.ok(trackedPlan(plan));
   assert.ok(trackedPlan({ ...plan, status: 'no-estimate', side: 'short',
     capture: { purpose: 'increase', rawQuantity: '1' } }));
@@ -385,5 +385,18 @@ test('a confirmed terminal order cannot become live or a different completion on
     file.bulkOrders = updateBulkOrders(file.bulkOrders, account,
       { ...snapshot, orders: [{ ...order, ...patch }] }, [plan], file, verified);
     assert.equal(review(file).match.order, undefined);
+  }
+});
+
+test('BULK matches BTC and ETH by exact market, including legacy SOL records', () => {
+  for (const symbol of ['BTC','ETH']) {
+    const p = {...plan, symbol, inputUnit:symbol};
+    const rows = [first, second].map(e => ({...e, symbol:symbol + '-USD'}));
+    const o = {...order, symbol};
+    const book = fileFor(rows,[o],[link],[p]);
+    assert.equal(review(book,[p]).match.matched,true);
+    assert.match(orderSummary(o), new RegExp(symbol));
+    assert.equal(review(fileFor(rows,[order],[link],[p]),[p]).match.matched,undefined);
+    assert.equal(review(fileFor([first,second],[o],[link],[p]),[p]).match.matched,undefined);
   }
 });

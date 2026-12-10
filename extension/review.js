@@ -1,5 +1,6 @@
 import { tr } from './i18n.js';
-import { priceIndex } from './analysis.js';
+import { priceIndex, scenario } from './analysis.js';
+import { replayScale } from './markets.js';
 import { spotFeatures } from './spot-regime.js';
 export { hasSpotRegime, matchesSpotRegime } from './spot-regime.js';
 // Linear, USD-settled positions. Quantities are base units and costs are signed USD.
@@ -322,31 +323,35 @@ export function summarizePositions(positions, { exact = false } = {}) {
 // Bundled pre-entry snapshot for the final example in demoMarket's synthetic month.
 // Explicit source IDs link its two entry fills; times never infer a user-plan link.
 const sampleEntryIds = new Set(['demo-47-1796638200000', 'demo-47-1796638800000']);
-export function demoOrderPlan(venue) {
-  return {
-    id: `demo-plan-${venue}-47`,
+export function demoOrderPlan(venue, symbol = 'SOL') {
+  const scale = replayScale(symbol);
+  // Snapshot of the last closed synthetic bar known at the plan time.
+  const entryPrice = { SOL: 145.33356381, BTC: 72657.00130019, ETH: 2901.87970437 }[symbol];
+  const plan = {
+    id: symbol === 'SOL' ? `demo-plan-${venue}-47` : `demo-plan-${venue}-${symbol}-47`,
     venue,
-    symbol: 'SOL',
+    symbol,
     account: 'demo',
     mode: 'demo',
     example: true,
     time: 1796637900000,
     side: 'long',
-    entryPrice: 145.33356381,
-    notional: 436.00069143,
-    takeProfitPrice: 148.24023509,
-    stopLossPrice: 143.88022817,
+    entryPrice,
+    notional: Number((entryPrice * 3 / scale).toFixed(12)),
+    takeProfitPrice: Number((entryPrice * 1.02).toFixed(8)),
+    stopLossPrice: Number((entryPrice * 0.99).toFixed(8)),
     holdMinutes: 30,
     status: 'held',
-    exits: { takeProfit: 8.23397088803836, stopLoss: -4.8362427334208 },
     feeBps: 3.5,
     slippageBps: 2,
     carryBpsPerHour: 0,
   };
+  return { ...plan, exits: scenario(plan) };
 }
 
 // A deliberately synthetic example, associated with the displayed demo period.
-export function demoHistory(asOf, venue = 'bulk', perp = []) {
+export function demoHistory(asOf, venue = 'bulk', perp = [], symbol = 'SOL') {
+  const scale = replayScale(symbol);
   if (perp.length >= 24) {
     // Create regular round trips across the rendered market; execution prices derive
     // from their displayed bars. These never enter the user's persisted history.
@@ -363,18 +368,19 @@ export function demoHistory(asOf, venue = 'bulk', perp = []) {
         type: 'fill',
         id: `demo-${round}-${bar.time}`,
         account: 'demo',
-        symbol: 'SOL',
+        symbol,
         venue,
         time: bar.time,
         side: open === buy ? 'buy' : 'sell',
-        quantity,
+        quantity: quantity / scale,
         price: bar.open.toFixed(8),
-        fee: (quantity * bar.open * 0.00035).toFixed(8),
+        fee: (quantity / scale * bar.open * 0.00035).toFixed(8),
       });
       events.push(trade(entry, true, 2), trade(add, true, 1), trade(trim, false, 1), trade(exit, false, 2));
     }
     for (const event of events) {
-      if (sampleEntryIds.has(event.id)) event.planId = demoOrderPlan(venue).id;
+      if (sampleEntryIds.has(event.id)) event.planId = demoOrderPlan(venue, symbol).id;
+      if (symbol !== 'SOL') event.id += '-' + symbol;
     }
     return { version: 1, startsFlat: true, events };
   }
@@ -384,11 +390,11 @@ export function demoHistory(asOf, venue = 'bulk', perp = []) {
     id: `sample-${n}`,
     venue,
     account: 'demo',
-    symbol: 'SOL',
+    symbol,
     time: base + n * FIVE_MINUTES,
     side,
-    quantity,
-    price,
+    quantity: quantity / scale,
+    price: price * scale,
     fee: +(quantity * price * 0.00035).toFixed(5),
   });
   return {
@@ -403,7 +409,7 @@ export function demoHistory(asOf, venue = 'bulk', perp = []) {
         id: 'sample-f',
         venue,
         account: 'demo',
-        symbol: 'SOL',
+        symbol,
         time: base + 4 * FIVE_MINUTES,
         amount: 0.03,
       },

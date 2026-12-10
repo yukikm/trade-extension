@@ -7,15 +7,15 @@ const step = 300_000;
 const isOracle = venue => venue === 'jupiter' || venue === 'gmtrade';
 const validBasis = basis => basis == null || ['published', 'observed', 'assumed'].includes(basis);
 
-export function currentCandleWindow(data, venue, now) {
-  return typeof venue === 'string' && data?.exchange === venue && data.symbol === 'SOL' && data.mode === 'live' &&
+export function currentCandleWindow(data, venue, now, symbol = 'SOL') {
+  return typeof venue === 'string' && data?.exchange === venue && data.symbol === symbol && data.mode === 'live' &&
     data.priceBasis === (isOracle(venue) ? 'oracle' : 'trade') && !data.historyError && validBasis(data.availabilityBasis) &&
     (data.intervalMs ?? step) === step && data.until === now - now % step &&
     Array.isArray(data.spot) && Array.isArray(data.perp);
 }
 
-function cachedMatch(data, venue, bar, now) {
-  if (!currentCandleWindow(data, venue, now)) return null;
+function cachedMatch(data, venue, bar, now, symbol) {
+  if (!currentCandleWindow(data, venue, now, symbol)) return null;
   const width = bar.minutes * 60_000;
   const end = bar.start + width;
   // The worker's three-day series may contain revisions and later candles.
@@ -40,13 +40,13 @@ function cachedMatch(data, venue, bar, now) {
 
 // Revalidate the isolated panel's selection before any network request. The
 // native chart identifies the interval, never the source of the market data.
-export async function clickCandle(venue, raw, { now = Date.now(), fetcher = globalThis.fetch, readCache } = {}) {
-  const bar = typeof venue === 'string' && Number.isSafeInteger(now) && chartBar(venue, raw, now);
-  if (!bar) throw Error(tr('選択したSOLの確定足を確認できません。', 'Cannot verify the selected closed SOL candle.'));
+export async function clickCandle(venue, raw, { now = Date.now(), fetcher = globalThis.fetch, readCache, symbol = 'SOL' } = {}) {
+  const bar = typeof venue === 'string' && Number.isSafeInteger(now) && chartBar(venue, raw, now, symbol);
+  if (!bar) throw Error(tr('選択した市場の確定足を確認できません。', 'Cannot verify the selected closed candle.'));
   const oracle = isOracle(venue);
   if (bar.minutes !== 1 && readCache) {
     try {
-      const match = cachedMatch(await readCache(venue), venue, bar, now);
+      const match = cachedMatch(await readCache(venue, symbol), venue, bar, now, symbol);
       if (match) return { ...match, oracle };
     } catch { /* A missing or conflicting cache entry needs an independent read. */ }
   }
@@ -55,10 +55,8 @@ export async function clickCandle(venue, raw, { now = Date.now(), fetcher = glob
   // newer rows. A missing spot feed must not hide a verified venue candle.
   const end = bar.start + bar.minutes * 60_000;
   const data = bar.minutes === 1
-    ? await loadChartMinute(venue, bar.start, { now: end, fetcher })
-    : await loadMarket(venue, { now: end, fetcher, chartMinutes: bar.minutes, chartOnly: true, allowPerpOnly: true });
+    ? await loadChartMinute(venue, bar.start, { now: end, symbol, fetcher })
+    : await loadMarket(venue, { now: end, symbol, fetcher, chartMinutes: bar.minutes, chartOnly: true, allowPerpOnly: true });
   const match = await matchChartSelection(bar, data, fetcher);
-  if (!oracle && match.perp.volume === 0)
-    throw Error(tr('選択した足に約定がありません。', 'The selected candle has no trades.'));
   return { ...match, oracle, ...(data.spotError && { spotError: data.spotError }) };
 }

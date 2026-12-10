@@ -14,8 +14,8 @@ export function nativeNote(venue) {
   const messages = {
     phoenix: tr('Phoenixの決済集計と個別約定を照合済みです。資金調達は支払いが正、受け取りが負です。1 USDCを1 USDとして集計します。',
       'Phoenix fills reconcile with the settlement. Funding paid is positive and funding received is negative. Assumes 1 USDC = 1 USD.'),
-    jupiter: tr('Jupiterの建玉と照合できた決済のみです。サイズはUSD建てで、借入料は合計手数料から分けて表示します。原資産数量が不明なため、保有時間別の決済比較はできません。',
-      'Only closes verified against Jupiter positions are included. Sizes are in USD. Borrow fees are shown separately. Exit comparisons require a verified base quantity.'),
+    jupiter: tr('Jupiterの建玉と照合できた決済のみです。サイズはUSD建てで、借入料は合計手数料から分けて表示します。保有時間別の試算には各入口のUSD元本とPyth参照価格を使います。',
+      'Only closes verified against Jupiter positions are included. Sizes are in USD. Borrow fees are shown separately. Exit simulations use USD entry sizes and Pyth reference prices.'),
     gmtrade: gmtradeScopeNote() + tr(
       ' 履歴が途切れた建玉、未照合の取引JSON、資金調達の受領が不明な建玉は取引純損益の集計外です。',
       ' Incomplete histories, unverified local files and unresolved funding claims are excluded from trade net P&L.'),

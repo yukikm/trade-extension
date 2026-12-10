@@ -1,5 +1,6 @@
 import { tr } from './i18n.js';
 import { validExitCosts } from './exit-replay.js';
+import { exitBasis, exitSettlement, oracleNote } from './exit-reference.js';
 import { compareExits } from './exit-comparison.js';
 import { createExitMarkets, EXIT_DAY_LIMIT, loadExitDays, missingExitDays } from './exit-markets.js';
 import { phoenixAssumption } from './market.js';
@@ -63,7 +64,7 @@ function breakdown(onInspect) {
           cell.append(pnl(result.netExact), delta);
           return cell;
         });
-        return [inspect, market, pnl(p.netExact), ...cells];
+        return [inspect, market, pnl(exitSettlement(p).netExact), ...cells];
       })
     );
     content.replaceChildren(grid);
@@ -99,6 +100,8 @@ function costInput(parent, name, text, initial, min) {
 // The journal owns one instance. Reattach its controls after a background
 // refresh, but never apply a pending lookup to a new account or filter.
 export function createExitComparison({ venue, demo, historicalExits, getAsOf, onInspect, onDetailChange }) {
+  const priceBasis = exitBasis(venue, demo);
+  const oracle = priceBasis === 'oracle';
   const panel = el('details', null, 'review-help exit-comparison');
   const form = el('div', null, 'exit-inputs');
   const times = el('fieldset'), costs = el('div', null, 'review-tools');
@@ -132,9 +135,11 @@ export function createExitComparison({ venue, demo, historicalExits, getAsOf, on
   const note = el('small', tr('1 bp＝0.01%。保有費用は各入口の元本に対する1時間の率で、受取は負の値を入力します。', '1 bp = 0.01%. Holding cost is the hourly rate on each entry’s notional. Enter a negative rate for payments received.'));
   panel.append(
     el('summary', tr('保有時間別に決済結果を比較', 'Compare exits by holding time')),
-    el('p', tr('絞り込んだ建玉の新規・増玉と入口手数料を固定し、部分決済を含むすべての出口を一括決済に置き換えます。', 'Keep the actual entry fills, additions and entry fees for the filtered positions. Replace all exits, including partial closes, with one full exit.')),
+    el('p', oracle ? tr('指定した時間で全量を決済する試算です。参照価格は実際の約定価格と異なる場合があります。', 'Simulates a full exit after each holding time. Reference prices can differ from execution prices.') : tr('絞り込んだ建玉の新規・増玉と入口手数料を固定し、部分決済を含むすべての出口を一括決済に置き換えます。', 'Keep the actual entry fills, additions and entry fees for the filtered positions. Replace all exits, including partial closes, with one full exit.')),
     form, note, coverage, actions, result, detail.section
   );
+  const basisNote = el('small');
+  if (oracle) panel.insertBefore(basisNote, form);
   if (!demo && venue === 'phoenix') panel.append(el('small', phoenixAssumption()));
 
   let positions = [], perp, days = [], run, resetPage = true;
@@ -149,7 +154,8 @@ export function createExitComparison({ venue, demo, historicalExits, getAsOf, on
     const total = Math.min(days.length, EXIT_DAY_LIMIT);
     const update = ({ completed, failed, lastError }) => {
       if (request !== run) return;
-      progress.textContent = tr('先物足の照会 ' + (completed + (failed ?? 0)) + ' / ' + total + '件', `Loading perp candles ${completed + (failed ?? 0)} / ${total}`) +
+      progress.textContent = (oracle ? tr('参照足の照会 ', 'Loading reference candles ') : tr('先物足の照会 ', 'Loading perp candles ')) +
+        tr('' + (completed + (failed ?? 0)) + ' / ' + total + '件', `${completed + (failed ?? 0)} / ${total}`) +
         (failed ? tr('、失敗 ' + failed + '件。' + lastError, ` · ${failed} failed. ${lastError}`) : '');
     };
     backfill.hidden = true;
@@ -184,7 +190,7 @@ export function createExitComparison({ venue, demo, historicalExits, getAsOf, on
       return;
     }
     const asOf = getAsOf();
-    const marketFor = createExitMarkets({ venue, demo, perp, historicalExits });
+    const marketFor = createExitMarkets({ venue, demo, perp, historicalExits, priceBasis });
     const comparison = compareExits({ positions, venue, asOf, minutes, marketFor, ...fees() });
     const { common, rows } = comparison;
     coverage.replaceChildren(
@@ -194,8 +200,13 @@ export function createExitComparison({ venue, demo, historicalExits, getAsOf, on
     days = missingExitDays(rows, marketFor);
     if (days.length) {
       backfill.hidden = Boolean(run);
-      backfill.textContent = tr('不足する先物足を取得（' + Math.min(days.length, EXIT_DAY_LIMIT) + ' / ' + days.length + '件）', `Load missing perp candles (${Math.min(days.length, EXIT_DAY_LIMIT)} / ${days.length})`);
-      result.append(el('small', tr('1銘柄の1日分（UTC）を1件として照会します。口座や約定明細は送信しません。', 'Each request covers one market for one UTC day. No account or fill details are sent.')));
+      backfill.textContent = oracle ? tr(
+        `不足する参照足を取得（${Math.min(days.length, EXIT_DAY_LIMIT)} / ${days.length}件）`,
+        `Load missing reference candles (${Math.min(days.length, EXIT_DAY_LIMIT)} / ${days.length})`
+      ) : tr('不足する先物足を取得（' + Math.min(days.length, EXIT_DAY_LIMIT) + ' / ' + days.length + '件）', `Load missing perp candles (${Math.min(days.length, EXIT_DAY_LIMIT)} / ${days.length})`);
+      result.append(el('small', venue === 'gmtrade' ?
+        tr('銘柄ごとに最新の参照足を取得します。口座や約定明細は送信しません。', 'Loads the latest reference candles per market. No account or fill details are sent.')
+        : tr('1銘柄の1日分（UTC）を1件として照会します。口座や約定明細は送信しません。', 'Each request covers one market for one UTC day. No account or fill details are sent.')));
     }
     if (common) {
       result.append(
@@ -216,9 +227,9 @@ export function createExitComparison({ venue, demo, historicalExits, getAsOf, on
       for (const [reason, count] of reasons) list.append(el('li', tr(count + '件　' + reason, `${count} · ${reason}`)));
       result.append(el('small', tr('保留の内訳（同じ建玉に複数の理由がある場合があります）', 'Reasons for exclusion (a position can have more than one)')), list);
     }
-    if (rows.some(row => marketFor(row.position))) result.append(el('small', tr((demo ? '合成データ' : '取引所の先物約定足') +
-      'を使用。指定時間以降、最初の確定5分足の始値で全量を決済すると仮定します。流動性・清算や後続取引への影響は含みません。', `Uses ${demo ? 'simulated data' : 'perp trade candles from the exchange'}. Assumes a full exit at the open of the first closed 5-minute candle starting at or after the selected time. Excludes liquidity, liquidation and effects on later trades.`)));
-    else result.append(el('small', tr('公開足を使った比較にはBULKのUSD建て契約、Pacifica・PhoenixのSOL・BTC・ETH約定履歴が必要です。', 'Public candle comparisons require fills for BULK USD contracts or SOL, BTC or ETH on Pacifica or Phoenix.')));
+    if (rows.some(row => marketFor(row.position))) result.append(el('small', tr((demo ? '合成データ' : oracle ? '取引所の参照価格' : '取引所の先物約定足') +
+      'を使用。指定時間以降、最初の確定5分足の始値で全量を決済すると仮定します。流動性・清算や後続取引への影響は含みません。', `Uses ${demo ? 'simulated data' : oracle ? 'reference prices from the exchange' : 'perp trade candles from the exchange'}. Assumes a full exit at the open of the first closed 5-minute candle starting at or after the selected time. Excludes liquidity, liquidation and effects on later trades.`)));
+    else result.append(el('small', oracle ? tr('参照価格での比較はSOL・BTC・ETHに対応しています。', 'Reference price comparisons support SOL, BTC and ETH.') : tr('公開足を使った比較にはBULKのUSD建て契約、Pacifica・PhoenixのSOL・BTC・ETH約定履歴が必要です。', 'Public candle comparisons require fills for BULK USD contracts or SOL, BTC or ETH on Pacifica or Phoenix.')));
     detail.section.hidden = false;
     detail.update(comparison, minutes, resetPage);
     resetPage = false;
@@ -247,6 +258,8 @@ export function createExitComparison({ venue, demo, historicalExits, getAsOf, on
         detail.clear();
         backfill.hidden = stop.hidden = true;
       }
+      if (oracle) basisNote.textContent = next.some(p => p.native) ? oracleNote(venue) :
+        tr('正規化済みの約定と入口手数料を固定し、出口のみに参照価格を使います。', 'Uses imported fills and entry fees, with reference prices for the exit only.');
       positions = next;
       perp = bars;
       render();

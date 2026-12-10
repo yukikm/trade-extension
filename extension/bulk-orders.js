@@ -39,7 +39,7 @@ function readOrder(row, open, owner, seen, asOf) {
   const { time } = historyTimestamp(Number(nano / 1_000_000n));
   const subMs = String(nano % 1_000_000n).padStart(6, '0').replace(/0+$/, '');
   if (nano > BigInt(asOf) * 1_000_000n) invalid();
-  if (lane || row.symbol !== 'SOL-USD' || row.reduceOnly === true || row.trigger != null ||
+  if (lane || !/^(SOL|BTC|ETH)-USD$/.test(row.symbol) || row.reduceOnly === true || row.trigger != null ||
       ['stop', 'stopLimit', 'takeProfit', 'range', 'trigger', 'trailing'].includes(row.orderType)) return null;
   if (!['market', 'limit'].includes(row.orderType) || row.reduceOnly !== false ||
       !(open ? live : terminal).has(row.status)) invalid();
@@ -57,7 +57,7 @@ function readOrder(row, open, owner, seen, asOf) {
   if (open && amount(row, 'size') !== (side === 'sell' ? filled - quantity : quantity - filled)) invalid();
   if (filled && row.orderType === 'limit' &&
       (side === 'sell' ? price - vwap : vwap - price) > decimal('0.000001')) invalid();
-  return { orderId: row.orderId, side, type: row.orderType, status: row.status, time,
+  return { orderId: row.orderId, ...(row.symbol !== 'SOL-USD' && { symbol:row.symbol.slice(0, -4) }), side, type: row.orderType, status: row.status, time,
     ...(open && { tif: row.tif, maker: row.maker }),
     ...(subMs && { subMs }), quantity: textAmount(quantity), filled: textAmount(filled),
     price: textAmount(price), vwap: textAmount(vwap) };

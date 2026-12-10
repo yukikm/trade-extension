@@ -73,7 +73,7 @@ test('BULK keeps unfilled orders, cancellations, partial terminations and reject
 });
 
 test('BULK excludes other markets, reduce-only, triggered and isolated orders without hiding duplicate IDs', async () => {
-  const other = [{ symbol: 'BTC-USD' }, { reduceOnly: true }, { trigger: { px: 120 } },
+  const other = [{ symbol: 'NEAR-USD' }, { reduceOnly: true }, { trigger: { px: 120 } },
     { orderType: 'stop' }, { iso: true, isoPubkey: key('Q') }];
   const rows = other.map((fields, i) => ({ ...closed, ...fields, sequence: 7 - i, orderId: key('GHJKL'[i]) }));
   assert.deepEqual((await load({ rows, first: [] })).orders, []);
@@ -157,4 +157,13 @@ test('BULK does not infer coverage from timestamps that contradict slot and sequ
     { page: { ...page, hasMore: true, nextCursor: 'older' }, data: [closed] },
     { page, data: [earlier] },
   ] }));
+});
+
+test('BULK keeps explicit market tags for BTC and ETH orders and rejects a market swap', async () => {
+  for (const symbol of ['BTC','ETH']) {
+    const row = {...open,symbol:symbol+'-USD'};
+    const {orders} = await load({first:[row],last:[row],rows:[]});
+    assert.equal(orders[0].symbol,symbol);
+    await assert.rejects(load({first:[row],last:[open],rows:[]}));
+  }
 });

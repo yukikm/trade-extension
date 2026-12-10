@@ -60,6 +60,8 @@ function validMovement(e) {
       BigInt(e.previousId) >= BigInt(e.tradeId) || BigInt(e.tradeId) >= 2n ** 64n ||
       ![e.beforeUsd, e.afterUsd, e.executionPerAtom].every(n => usd(n) && decimal(n) >= 0n)) return false;
   const before = BigInt(e.beforeAtoms), after = BigInt(e.afterAtoms);
+  // A partial close cannot leave only one of the two position balances flat.
+  if ((after === 0n) !== (decimal(e.afterUsd) === 0n)) return false;
   const delta = after - before, size = delta < 0n ? -delta : delta;
   const action = delta === 0n ? '担保等の変更' : delta > 0n ? (before ? '増玉' : '新規') :
     (after ? '部分決済' : '最終決済');

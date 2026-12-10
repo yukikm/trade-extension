@@ -1,3 +1,5 @@
+import { mountExecution, savedExecution } from './execution-ui.js';
+import { referenceControl } from './reference-ui.js';
 import { isOrderAsset } from './markets.js';
 import { showInterventions } from './interventions-ui.js';
 import { tr } from './i18n.js';
@@ -22,6 +24,7 @@ import { renderMarketDetails } from './market-details.js';
 import { renderPresets, activePreset, matchesLiveConditions } from './presets.js';
 import { showVenueMetrics } from './venue-metrics.js';
 import { renderControlLab } from './control-lab.js';
+import './position-change.js';
 import { addPlan, allPlans, removePlan } from './storage.js';
 
 const $ = (id) => document.getElementById(id);
@@ -46,11 +49,11 @@ else if (sourceSymbol) {
   prompt.disabled = true;
   $('asset').prepend(prompt);
 }
-const selectedAsset = () => $('mode').value === 'demo' ? 'SOL' : $('asset').value;
+const selectedAsset = () => $('asset').value;
 let manualMarket = false;
 let linkedBar;
 try {
-  if (sourceSymbol === 'SOL' && query.has('bar')) linkedBar = chartBar(sourceVenue, JSON.parse(query.get('bar')));
+  if (isOrderAsset(sourceSymbol) && query.has('bar')) linkedBar = chartBar(sourceVenue, JSON.parse(query.get('bar')), Date.now(), sourceSymbol);
 } catch { /* Invalid links leave the chart unselected. */ }
 const reviewLink = (query.has('review') || query.has('openedTrade')) && location.hash === '#journal';
 const requestedDemo = query.get('mode') === 'demo' && !sourceVenue && !reviewLink;
@@ -221,7 +224,7 @@ function renderPage({ preserveReview = false } = {}) {
   if (page === 'journal' && requested !== 'journal') disposeReview($('review-body'));
   page = Object.hasOwn(pages, requested) ? requested : 'analysis';
   const symbol = selectedAsset();
-  $('asset-label').hidden = page !== 'analysis' || $('mode').value !== 'live';
+  $('asset-label').hidden = page !== 'analysis' && !(page === 'journal' && $('mode').value === 'demo');
   showInterventions($('interventions'), page === 'journal' && $('mode').value === 'live' ? $('venue').value : null);
   for (const name of Object.keys(pages)) $(name).hidden = name !== page;
   for (const button of document.querySelectorAll('[data-page]')) {
@@ -385,7 +388,7 @@ function renderPlans() {
           number(p.mean) +
           tr(' · 比較 ', ' · Comparison ') +
           number(p.comparisonMean) +
-          tr(' · 期待値は推定保留', ' · Expected value unavailable')
+          (p.execution?.status === 'conditional' ? tr(' · 板の試算あり', ' · Depth model saved') : tr(' · 期待値は推定保留', ' · Expected value unavailable'))
       ),
       el(
         'p',
@@ -404,10 +407,16 @@ function renderPlans() {
       box.append(details);
     }
     if (!p.evaluated && p.historyReason) box.append(el('p', p.historyReason));
+    if (p.execution) box.append(savedExecution(p.execution));
     if (p.similarSnapshot) box.append(savedSimilar(p.similarSnapshot));
     if (destinations) {
       const state = destinations.matches.get(p.id);
       const tracking = destinations.tracking.get(p.id);
+      referenceControl(box, p, state, async () => {
+        const index = [...list.children].indexOf(box);
+        await refreshPlans();
+        if (page === 'plans') list.children[index]?.querySelector('.entry-reference summary')?.focus({ preventScroll:true });
+      });
       if (p.bulkReceipt && !tracking?.orderId) box.append(el('p',
         tr('BULK応答の注文IDを取得済み。取引レビューで履歴を取り込むと照合します。',
           'BULK returned an order ID. Import history in Trade review to verify it.')));
@@ -451,7 +460,7 @@ async function refreshPlans() {
     const saved = await allPlans();
     if (
       req !== plansRequest ||
-      (plans.length === saved.length && plans.every((p, i) => p.id === saved[i].id && p.bulkReceipt?.orderId === saved[i].bulkReceipt?.orderId))
+      (plans.length === saved.length && plans.every((p, i) => p.id === saved[i].id && p.entryReference === saved[i].entryReference && p.bulkReceipt?.orderId === saved[i].bulkReceipt?.orderId))
     )
       return;
     plans = saved.map(planForDisplay);
@@ -576,9 +585,19 @@ function metric(table, label, a, b) {
   for (const v of [a, b]) tr.append(el('td', number(v), v > 0 ? 'profit' : v < 0 ? 'loss' : undefined));
   table.append(tr);
 }
+const renderExecution = mountExecution($('execution-model'), calculate);
+let positionChange;
 function calculate() {
   try {
+    positionChange?.sync({
+      reference: data?.perp.find(bar => bar.time === selectedTime)?.close,
+      orderSide: $('draft').elements.side.value, fee: $('feeBps').value, slip: $('slippageBps').value,
+    });
     compute();
+    const adjusted = renderExecution(data, calc, selectedCutoff(), bookDraft());
+    if (adjusted?.status === 'conditional')
+      text('estimate', tr('下表は固定の滑りを使った参考値です。板と清算条件を使った結果は下の再試算欄に表示しています。',
+        'The table uses fixed slippage. See the depth and liquidation section for repriced results.'));
     refreshImpact?.();
   } finally {
     showDetails();
@@ -694,7 +713,7 @@ function compute() {
   }
 }
 
-async function load({ refreshMarket = false } = {}) {
+async function load({ refreshMarket = false, keepPosition = false } = {}) {
   const req = ++revision,
     venue = $('venue').value,
     mode = $('mode').value;
@@ -720,7 +739,7 @@ async function load({ refreshMarket = false } = {}) {
   linked.hidden = !fromChart && !fromMarket;
   linked.replaceChildren();
   if (selectedBar) {
-    linked.append(el('strong', venueNames[venue] + tr(' · SOL · 本番チャートの', ' · SOL · Exchange chart · ') + selectedBar.minutes + tr('分足', '-minute candle')));
+    linked.append(el('strong', venueNames[venue] + ' · ' + symbol + tr(' · 本番チャートの', ' · Exchange chart · ') + selectedBar.minutes + tr('分足', '-minute candle')));
     linked.append(el('p', utc(selectedBar.start) + ' ～ ' + utc(chartEnd) +
       tr('　始値 ', ' · Open ') + selectedBar.open + tr(' ／ 高値 ', '  / High ') + selectedBar.high + tr(' ／ 安値 ', '  / Low ') + selectedBar.low + tr(' ／ 終値 ', '  / Close ') + selectedBar.close));
   }
@@ -757,7 +776,13 @@ async function load({ refreshMarket = false } = {}) {
     },
     onSelect:() => { if (nativeOrder) nativeOrder.preset = null; },
   });
-  renderControlLab($('control-lab'), mode);
+  renderControlLab($('control-lab'), mode, symbol);
+  // A different market, venue or data source must not inherit an old cost basis.
+  if (!keepPosition) {
+    positionChange?.root.remove();
+    positionChange = isOrderAsset(symbol) ? globalThis.PerpAtlasPositionChange.create({ symbol }) : null;
+    if (positionChange) $('draft').after(positionChange.root);
+  }
   const venueMetrics = $('venue-metrics');
   refreshImpact = null;
   venueMetrics.replaceChildren();
@@ -770,7 +795,7 @@ async function load({ refreshMarket = false } = {}) {
   calculate();
   renderPage({ preserveReview });
   $('reload').hidden = mode !== 'live' || fileMode || !symbol;
-  $('provider-label').hidden = mode !== 'live' || fileMode || symbol !== 'SOL';
+  $('provider-label').hidden = mode !== 'live' || fileMode || !symbol;
   if (missingOrder && linkedMarket) {
     text('status', tr('注文条件の有効期限が切れたか、読み込めませんでした。取引所の注文パネルから開き直してください。 ', 'The order settings expired or could not be loaded. Reopen analysis from the exchange panel. '));
     const link = el('a', tr('注文条件を使わずに開く', 'Continue without order settings'));
@@ -822,7 +847,7 @@ async function load({ refreshMarket = false } = {}) {
     }
     let minuteMatch;
     if (selectedBar?.minutes === 1) {
-      const minuteData = await loadChartMinute(venue, selectedBar.start);
+      const minuteData = await loadChartMinute(venue, selectedBar.start, {symbol});
       if (req !== revision) return;
       minuteMatch = matchChartBar(selectedBar, minuteData);
       showMatch(minuteMatch);
@@ -836,11 +861,11 @@ async function load({ refreshMarket = false } = {}) {
     }
     const result =
       mode === 'demo'
-        ? demoMarket(venue)
+        ? demoMarket(venue, symbol)
         : fileMode
           ? archive
           : await loadMarket(venue, {
-              symbol, spotProvider: symbol === 'SOL' ? $('provider').value : 'public',
+              symbol, spotProvider: $('provider').value,
               ...(historical ? { endTime: Date.UTC(2026, 11, 7) } : {}),
               ...(selectedBar ? { endTime: chartEnd, allowPerpOnly: true, chartMinutes: selectedBar.minutes } : {}),
             });
@@ -875,7 +900,7 @@ async function load({ refreshMarket = false } = {}) {
     text(
       'status',
       mode === 'demo'
-        ? tr('リプレイ · 架空の相場と約定を使ったデモ　｜　5分足 · UTC', 'Replay · Synthetic market and fills | 5-minute candles · UTC')
+        ? tr('リプレイ · 架空の相場と約定を使ったデモ　｜　5分足 · UTC', 'Replay · Synthetic market and fills | 5-minute candles · UTC') + ' · ' + symbol
         : (fileMode
             ? tr('持込履歴（出典はファイルの申告）', 'Imported history (source as stated in file)')
             : historical
@@ -933,6 +958,7 @@ $('draft').onsubmit = async (e) => {
     candleTime: selectedTime,
     asOf: selectedCutoff(),
     reference: sim.reference,
+    ...($('execution-model').open && calc.execution && {execution:calc.execution}),
     historyReason: sim.reason,
     mean: sim.current.mean,
     comparisonMean: sim.comparison.mean,
@@ -966,12 +992,15 @@ $('draft').onsubmit = async (e) => {
   };
   // History, account and range can change without a new simulation.
   const submitted = calc;
+  const skippedExecution = $('execution-model').open && !record.execution;
   const stillShown = () => submitted === calc && (preview?.snapshot() ?? null) === record.similarSnapshot;
   $('save').disabled = true;
   try {
     await addPlan(record);
     await refreshPlans();
-    if (stillShown()) text('save-msg', tr('計画を保存しました。', 'Plan saved.'));
+    if (stillShown()) text('save-msg', skippedExecution
+      ? tr('計画を保存しました。板の試算は含まれていません。', 'Plan saved without a depth estimate.')
+      : tr('計画を保存しました。', 'Plan saved.'));
   } catch {
     if (stillShown()) text('save-msg', tr('端末に保存できませんでした。空き容量を確認してください。', 'Could not save on this device. Check available space.'));
   } finally {
@@ -1085,7 +1114,7 @@ $('mode').onchange = () => {
   if ($('mode').value === 'live') void syncClickHistory();
   load();
 };
-$('reload').onclick = refreshMarket;
+$('reload').onclick = () => load({ refreshMarket: true, keepPosition: true });
 if ($('mode').value === 'live') void syncClickHistory();
 refreshPlans();
 // load() renders synchronously before fetching market data. Mount the journal

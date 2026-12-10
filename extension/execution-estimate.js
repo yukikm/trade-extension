@@ -1,0 +1,128 @@
+// Reprice the same historical signals at their recorded times. Work in
+// quote USD at entry and close exactly that much base, not the original USD.
+import { BPS, UNIT, decimal, textAmount, positive, numeric } from './decimal.js';
+import { isOrderAsset } from './markets.js';
+
+const BAR = 300_000;
+const PERCENT = 100n * UNIT;
+const abs = n => n < 0n ? -n : n;
+const avg = (total, n) => n ? textAmount(total / BigInt(n)) : null;
+
+// Preserve the fractional last level through both book walks. The numerator
+// represents base units scaled by UNIT and multiplied by the denominator.
+function enter(levels, size) {
+  let remaining = size * UNIT, base = 0n;
+  for (const [price, qty] of levels) {
+    if (remaining <= price * qty) return { num:base * price + remaining, den:price };
+    base += qty;
+    remaining -= price * qty;
+  }
+}
+function close(levels, {num, den}) {
+  let amount = 0n, left = num;
+  for (const [price, qty] of levels) {
+    const sold = left < qty * den ? left : qty * den;
+    amount += sold * price;
+    left -= sold;
+    if (!left) return amount / (den * UNIT);
+  }
+}
+
+function outcome(rows, signal, model, size) {
+  const {entryTime, exitTime} = signal;
+  const entry = rows.get(entryTime);
+  if (!entry) return {error:'missing'};
+  const base = enter(model.buy ? entry.asks : entry.bids, size);
+  if (!base) return {error:'depth'};
+  let liquidation = false, settledAt = exitTime;
+  // The stress model spends the specified isolated margin on the first
+  // breached mark bar. It does not predict the venue's liquidation engine.
+  const threshold = size * UNIT * base.den * (PERCENT - model.sign * model.loss);
+  for (let at = entryTime; at < exitTime; at += BAR) {
+    const tick = rows.get(at);
+    if (!tick) return {error:'missing'};
+    const mark = decimal(model.buy ? tick.markLow : tick.markHigh);
+    if (model.sign * (mark * base.num * PERCENT - threshold) <= 0n) {
+      liquidation = true;
+      settledAt = at + BAR;
+      break;
+    }
+  }
+  let proceeds;
+  if (liquidation) proceeds = size * (PERCENT - model.sign * model.loss) / PERCENT;
+  else {
+    const exit = rows.get(exitTime);
+    if (!exit) return {error:'missing'};
+    proceeds = close(model.buy ? exit.bids : exit.asks, base);
+    if (proceeds == null) return {error:'depth'};
+  }
+  const gross = model.sign * (proceeds - size);
+  const fees = (size * model.fee / BPS) + (proceeds * model.fee / BPS);
+  const carry = size * model.carry * BigInt(settledAt - entryTime) / (3_600_000n * BPS);
+  return {net:gross - fees - carry, liquidation};
+}
+
+export const defaultScreen = Object.freeze({minCount:30, maxMissingPct:10, maxGapBps:100, lossPct:10});
+
+export function executionEstimate(sim, draft, evidence, {venue,symbol,asOf,mode}, screen = defaultScreen) {
+  // A single rounded digit can incorrectly make the final level fillable.
+  const sizes = [draft.notional, draft.compareNotional].map(
+    value => positive(value) ? decimal(value, {exact:true}) : null
+  );
+  if (!evidence || evidence.venue !== venue || evidence.symbol !== symbol || !isOrderAsset(symbol) ||
+      (mode === 'demo') !== (evidence.synthetic === true) || !Number.isSafeInteger(asOf) ||
+      !['long','short'].includes(draft.side) || sizes.some(n => !n) ||
+      ![draft.feeBps,draft.carryBpsPerHour].every(n => Number.isFinite(n) && n >= 0 && n <= 100) ||
+      !Number.isSafeInteger(screen.minCount) || screen.minCount < 2 || screen.minCount > 100000 ||
+      !Number.isFinite(screen.maxMissingPct) || screen.maxMissingPct < 0 || screen.maxMissingPct > 100 ||
+      !Number.isFinite(screen.maxGapBps) || screen.maxGapBps < 0 || screen.maxGapBps > 10000 ||
+      !Number.isFinite(screen.lossPct) || screen.lossPct < 0.01 || screen.lossPct >= 100) return null;
+  const model = {buy:draft.side === 'long', sign:draft.side === 'long' ? 1n : -1n,
+    fee:decimal(draft.feeBps), carry:decimal(draft.carryBpsPerHour), loss:decimal(screen.lossPct)};
+  const stats = [0,1].map(() => ({total:0n, early:0n, late:0n, liquidations:0}));
+  let count=0, earlier=0, later=0, depth=0, missing=0;
+  for (const c of sim.cases) {
+    if (!Number.isSafeInteger(c.entryTime) || !Number.isSafeInteger(c.exitTime) ||
+        c.entryTime % BAR || c.exitTime % BAR || c.entryTime <= c.time || c.exitTime <= c.entryTime ||
+        c.exitTime + BAR > asOf || c.exitTime - c.entryTime > 86_400_000) { missing++; continue; }
+    const pair = sizes.map(size => outcome(evidence.rows, c, model, size));
+    if (pair.some(x => x.error)) {
+      if (pair.some(x => x.error === 'depth')) depth++; else missing++;
+      continue;
+    }
+    const early = c.exitTime + BAR <= sim.period.holdoutStart;
+    const late = c.time >= sim.period.holdoutStart;
+    count++;
+    if (early) earlier++;
+    if (late) later++;
+    pair.forEach((x,i) => {
+      stats[i].total += x.net;
+      if (x.liquidation) stats[i].liquidations++;
+      if (early) stats[i].early += x.net;
+      if (late) stats[i].late += x.net;
+    });
+  }
+  const universe = sim.signals + sim.missingSpot;
+  const reasons = [];
+  if (count < screen.minCount) reasons.push('sample');
+  if (!earlier || !later) reasons.push('split');
+  if (!universe || BigInt(universe-count)*PERCENT > BigInt(universe)*decimal(screen.maxMissingPct))
+    reasons.push('coverage');
+  const estimates = stats.map(({total,early,late,liquidations}, i) => {
+    let gapBps = null;
+    if (earlier && later) {
+      const distance = abs(early * BigInt(later) - late * BigInt(earlier));
+      const denominator = sizes[i] * BigInt(earlier) * BigInt(later);
+      gapBps = textAmount(distance * BPS / denominator);
+      if (distance * BPS > decimal(screen.maxGapBps)*denominator && !reasons.includes('gap')) reasons.push('gap');
+    }
+    return {mean:avg(total,count), early:avg(early,earlier), late:avg(late,later), gapBps, liquidations};
+  });
+  // Imported price ratios can exceed the display range even when every
+  // individual price is finite. Don't call an unreadable result an estimate.
+  if (estimates.some(s => [s.mean,s.early,s.late,s.gapBps].some(v => v != null && !numeric(v))))
+    reasons.push('range');
+  return { version:1, source:evidence.source, synthetic:mode === 'demo', screen:{...screen},
+    notional:String(draft.notional), compareNotional:String(draft.compareNotional),
+    count, earlier, later, universe, depth, missing, reasons, status:reasons.length ? 'held' : 'conditional', estimates };
+}

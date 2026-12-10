@@ -5,7 +5,7 @@ const { chromium } = require('playwright');
 const { launchOptions } = require('./extension-browser.cjs');
 const address = '11111111111111111111111111111111';
 
-async function pacifica(page) {
+async function pacifica(page,symbol) {
   await page.route('https://app.pacifica.fi/**', (route) =>
     route.fulfill({
       contentType: 'text/html; charset=utf-8',
@@ -13,10 +13,10 @@ async function pacifica(page) {
     <header><div class="desktop:shrink-0"><button id="switch" aria-haspopup="menu" aria-expanded="false" aria-label="Switch account" title="${address}">11…11</button></div></header>
     <main id="placeorder-section">
       <div role="group" data-segmented-control="direction">
-        <button type="button" aria-pressed="false">Buy SOL</button><button type="button" aria-pressed="true">Sell SOL</button>
+        <button type="button" aria-pressed="false">Buy ${symbol}</button><button type="button" aria-pressed="true">Sell ${symbol}</button>
       </div>
       <button aria-label="Order Type: Market" aria-haspopup="menu">Market</button>
-      <div><input id="qty" inputmode="decimal" placeholder="Amount" value="3"><div><span>SOL</span></div></div>
+      <div><input id="qty" inputmode="decimal" placeholder="Amount" value="3"><div><span>${symbol}</span></div></div>
       <button id="reduce" role="switch" aria-label="Reduce Only" aria-checked="false">Reduce Only</button>
       <button role="switch" aria-label="TP/SL" aria-checked="false">TP/SL</button>
       <div class="flex"><button type="button" id="entry" class="flex-1">Short / Sell</button></div>
@@ -24,11 +24,12 @@ async function pacifica(page) {
     </main><div id="mount"></div>`,
     })
   );
-  await page.goto('https://app.pacifica.fi/trade/SOL');
+  await page.goto('https://app.pacifica.fi/trade/' + symbol);
   await page.clock.install();
   for (const file of ['order-decision.js', 'live-direction.js', 'live-binding.js', 'live-guard-ui.js'])
     await page.addScriptTag({ path: path.resolve(__dirname, '../extension', file) });
   await page.evaluate(() => {
+    const symbol = location.pathname.split('/').at(-1);
     window.count = 0;
     window.saved = [];
     const key = document.getElementById('switch').title;
@@ -36,7 +37,7 @@ async function pacifica(page) {
       window.count++;
     };
     const binding = PerpAtlasBinding.create();
-    binding.pick('SOL');
+    binding.pick(symbol);
     chrome.runtime = {
       onMessage: {addListener:fn => { window.guardNotice = fn; }, removeListener:() => {}},
       sendMessage: async (msg) => {
@@ -47,7 +48,7 @@ async function pacifica(page) {
         if (msg.type !== 'live-guard' || msg.account !== key) throw Error('unexpected request');
         window.evidence = {
           ok: true,
-          account: key,
+          account: key, symbol,
           observedAt: Date.now(),
           validUntil: Date.now() + (window.shortNextObservation ? 1500 : 5000),
           rules: [{ label: '損失後の待機', status: window.ruleStatus ?? 'active', until: Date.now() + 60000 }],
@@ -61,7 +62,7 @@ async function pacifica(page) {
     };
     window.guard = PerpAtlasGuard.mount({
       container: document.getElementById('mount'),
-      venue: 'pacifica',
+      venue: 'pacifica', symbol,
       active: () => true,
       getOrder: () => binding.orderSnapshot(),
       onEntry: (entry) => {
@@ -85,7 +86,7 @@ async function pacifica(page) {
     await page.clock.fastForward(5000);
     await page.waitForFunction(() => evidence.validUntil > Date.now());
   }
-  await expectClick('#entry', 0); // 3 SOL sell against +2: reverses.
+  await expectClick('#entry', 0); // Sell 3 units against +2: reverses.
   await page.locator('#qty').fill('3.');
   await expectClick('#entry', 0);
   await page.evaluate(() => {
@@ -123,9 +124,10 @@ async function pacifica(page) {
   ]);
   const captured = await page.evaluate(() => {
     const e = saved[0];
-    return {account:e.account, eventId:e.eventId, clickedAt:e.clickedAt, quantity:e.rawQuantity, timeZone:e.timeZone};
+    return {account:e.account, symbol:e.symbol, eventId:e.eventId, clickedAt:e.clickedAt, quantity:e.rawQuantity, timeZone:e.timeZone};
   });
   assert.equal(captured.account, address);
+  assert.equal(captured.symbol, symbol);
   assert.match(captured.eventId, /^[\da-f-]{36}$/);
   assert.ok(Number.isSafeInteger(captured.clickedAt));
   assert.equal(captured.quantity, '2.000000000000000001');
@@ -185,14 +187,15 @@ async function pacifica(page) {
   await page.evaluate(() => guard.destroy());
 }
 
-async function bulkInvalidation(page) {
+async function bulkInvalidation(page,symbol) {
   await page.route('https://app.bulk.trade/**', route => route.fulfill({contentType:'text/html', body:
     '<main id="orderForm"><input id="quantity" value="2"><button>Buy / Long</button><button>Sell / Short</button></main><div id="mount"></div>'}));
-  await page.goto('https://app.bulk.trade/trade/SOL-USD');
+  await page.goto('https://app.bulk.trade/trade/' + symbol + '-USD');
   for (const file of ['order-decision.js','bulk-guard-form.js','live-guard-ui.js'])
     await page.addScriptTag({path:path.resolve(__dirname,'../extension',file)});
   await page.evaluate(account => {
     const channel = crypto.randomUUID();
+    const symbol = location.pathname.split('/').at(-1).split('-')[0];
     window.bulkState = {invalidations:0, submissions:0, closing:false, reads:0};
     const state = window.bulkState;
     window.addEventListener('perp-atlas-bulk-wallet-' + channel, event => {
@@ -202,14 +205,14 @@ async function bulkInvalidation(page) {
       if (msg.type === 'live-guard-invalidate') { state.invalidations++; return {ok:true}; }
       if (msg.type !== 'live-guard') throw Error('unexpected guard request');
       if (++state.reads === 1) await new Promise(resolve => { window.releaseFirstRead = resolve; });
-      return {ok:true, account, identityChannel:channel, observedAt:Date.now(), validUntil:Date.now()+5000,
+      return {ok:true, account, symbol, identityChannel:channel, observedAt:Date.now(), validUntil:Date.now()+5000,
         mode:'net', position:'0', rules:[{label:'待機',status:'active',until:Date.now()+60000}]};
     }};
     document.querySelector('#orderForm').addEventListener('click', e => {
       if (e.target.matches('button')) state.submissions++;
     });
-    PerpAtlasGuard.mount({container:document.querySelector('#mount'), venue:'bulk', active:() => true,
-      getOrder:() => ({input:document.querySelector('#quantity'), unit:'SOL', rawValue:'2', value:2,
+    PerpAtlasGuard.mount({container:document.querySelector('#mount'), venue:'bulk', symbol, active:() => true,
+      getOrder:() => ({input:document.querySelector('#quantity'), unit:symbol, rawValue:'2', value:2,
         status:state.closing ? 'closing' : 'bound'})});
   }, address);
   await page.getByText('休止ルール',{exact:true}).click();
@@ -236,23 +239,46 @@ async function bulkInvalidation(page) {
   assert.deepEqual(await counts(), [4,4]);
 }
 
-async function jupiterIdentity(page) {
+async function jupiterIdentity(page, symbol) {
   await page.route('https://jup.ag/**', (route) =>
     route.fulfill({
       contentType: 'text/html; charset=utf-8',
       body: `
     <div id="app-root"><div><header><button><div class="ml-2 flex items-center"><span><span translate="no">11…11</span></span>
-      <span class="ph--caret-down-bold">▾</span></div></button></header></div></div>`,
+      <span class="ph--caret-down-bold">▾</span></div></button></header></div></div>
+      <aside id="perps-market-sidebar"><button aria-current="true" aria-label="Select ${symbol} market">${symbol}</button></aside>
+      <section>
+        <div role="radiogroup" aria-label="Trade side">
+          <button role="radio" aria-label="Long" aria-checked="true">Long/Buy</button>
+          <button role="radio" aria-label="Short" aria-checked="false">Short/Sell</button>
+        </div>
+        <button role="tab" aria-selected="true">Market</button>
+        <input inputmode="decimal" aria-label="Collateral amount" value="1">
+        <button role="switch" aria-label="Add TP/SL" aria-checked="false">Add TP/SL</button>
+        <button type="button" id="submit"><span aria-live="polite" aria-atomic="true">Long/Buy 0.05 ${symbol}</span></button>
+      </section>`,
     })
   );
-  await page.goto('https://jup.ag/perps/long/SOL');
+  await page.goto('https://jup.ag/perps/long/' + (symbol === 'SOL' ? symbol : 'SOL-' + symbol));
   const { installJupiterGuardIdentity } = await import('../extension/jupiter-guard-identity.js');
   const channel = 'abcd1234-1111-1111-1111-111111111111';
   await page.addScriptTag({ content: installJupiterGuardIdentity.toString() });
+  await page.addScriptTag({ path: path.resolve(__dirname, '../extension/jupiter-binding.js') });
+  assert.equal(await page.evaluate(([address,channel,symbol]) =>
+    installJupiterGuardIdentity(address,channel,location.pathname,Date.now()+5000,symbol === 'SOL' ? 'ETH' : 'SOL'),
+    [address,channel,symbol]), false);
+  const matches = () => page.evaluate(() =>
+    PerpAtlasJupiter.isEntryAction(document.querySelector('input'), document.querySelector('#submit')));
+  assert.equal(await matches(),true);
+  await page.locator('#submit span').evaluate(el => el.textContent = 'Long/Buy 0.05 USDC');
+  assert.equal(await matches(),false);
+  await page.locator('#submit span').evaluate((el,market) => el.textContent = 'Long/Buy 0.05 ' + market, symbol);
+  await page.locator('#perps-market-sidebar button').evaluate(el => el.setAttribute('aria-label','Select USDC market'));
+  assert.equal(await matches(),false);
   const installed = await page.evaluate(
-    ([address, channel]) =>
-      installJupiterGuardIdentity(address, channel, location.pathname, Date.now() + 5000),
-    [address, channel]
+    ([address, channel, symbol]) =>
+      installJupiterGuardIdentity(address, channel, location.pathname, Date.now() + 5000, symbol),
+    [address, channel, symbol]
   );
   assert.equal(installed, true);
   const test = () =>
@@ -279,6 +305,36 @@ async function jupiterIdentity(page) {
     };
   }, address);
   assert.equal(await test(), true);
+  if (symbol === 'BTC') {
+    // The approximate size shown by Jupiter is distinct from collateral.
+    // Keep the visible digits even if Number would round them away.
+    for (const file of ['order-decision.js','live-binding.js','live-guard-ui.js'])
+      await page.addScriptTag({path:path.resolve(__dirname,'../extension',file)});
+    await page.evaluate(({address,channel,symbol}) => {
+      document.querySelector('#perps-market-sidebar button').setAttribute('aria-label','Select BTC market');
+      document.querySelector('#submit span').textContent = 'Long/Buy 0.050000000000000001 BTC';
+      const binding = PerpAtlasBinding.create();
+      binding.pick(symbol);
+      chrome.runtime = {sendMessage:async msg => {
+        if (msg.type === 'live-guard') return {ok:true, account:address, symbol, identityChannel:channel,
+          observedAt:Date.now(), validUntil:Date.now()+5000, mode:'hedge',
+          rules:[{label:'日次',status:'active',until:Date.now()+60000}]};
+        if (msg.operation === 'start') return {ok:true, token:'fixture'};
+        if (msg.operation === 'pause') { window.savedPause = msg; return {ok:true}; }
+        throw Error('Unexpected guard request');
+      }};
+      PerpAtlasGuard.mount({container:document.body, venue:'jupiter', symbol,
+        active:() => true, getOrder:() => binding.orderSnapshot()});
+    }, {address,channel,symbol});
+    await page.getByLabel('Collateral amount').click();
+    await page.getByText('休止ルール', {exact:true}).click();
+    await page.getByLabel('取引口座の公開アドレス').fill(address);
+    await page.getByLabel('日次損失上限（USD）').fill('1');
+    await page.getByRole('button',{name:'このタブで有効にする'}).click();
+    await page.locator('#journal-toggle').click();
+    await page.locator('#submit').click();
+    assert.equal(await page.evaluate(() => window.savedPause?.quantity), '0.050000000000000001');
+  }
   await page.evaluate(() => {
     document.querySelector(
       'header button'
@@ -291,10 +347,13 @@ async function jupiterIdentity(page) {
 (async () => {
   const browser = await chromium.launch(launchOptions(false));
   try {
-    const page = await browser.newPage();
-    await pacifica(page);
-    await bulkInvalidation(page);
-    await jupiterIdentity(page);
+    for (const symbol of ['SOL', 'BTC', 'ETH']) {
+      const page = await browser.newPage();
+      await pacifica(page, symbol);
+      await bulkInvalidation(page, symbol);
+      await jupiterIdentity(page, symbol);
+      await page.close();
+    }
     console.log(
       'PASS native order guard: exact reversal, reductions, cancellation, account switches, stale evidence and Jupiter account identity.'
     );

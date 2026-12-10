@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
-import { ApiError, createMarketData, registry } from './market-data.js';
+import { ApiError, createMarketData, registries } from './market-data.js';
 
 const textMetrics = new Set([
   'spotReturnPct',
@@ -16,7 +16,7 @@ function checkCommentary(body, now) {
   if (
     !object(body) ||
     Object.keys(body).length !== 3 ||
-    body.market !== registry.market ||
+    !registries.has(body.market) ||
     !Number.isSafeInteger(body.asOf) ||
     body.asOf < 0 ||
     body.asOf > now ||
@@ -116,7 +116,7 @@ export function createMarketServer(options = {}) {
     commentaryEnabled: process.env.COMMENTARY_ENABLED === '1',
     ...options,
   };
-  const marketData = createMarketData(config);
+  const marketData = new Map([...registries].map(([id, spec]) => [id, createMarketData(config, spec)]));
   return createServer(
     { requestTimeout: 15_000, headersTimeout: 10_000, maxHeaderSize: 8192 },
     async (req, res) => {
@@ -159,9 +159,9 @@ export function createMarketServer(options = {}) {
         }
         const match = /^\/v1\/markets\/([^/]+)\/(snapshot|bars|materials)$/.exec(url.pathname);
         if (!match) throw new ApiError(404, 'not_found');
-        if (match[1] !== registry.market) throw new ApiError(404, 'unknown_market');
+        if (!marketData.has(match[1])) throw new ApiError(404, 'unknown_market');
         if (req.method !== 'GET') throw new ApiError(405, 'method_not_allowed');
-        send(200, await marketData(match[2], url.searchParams));
+        send(200, await marketData.get(match[1])(match[2], url.searchParams));
       } catch (e) {
         const err =
           e instanceof ApiError

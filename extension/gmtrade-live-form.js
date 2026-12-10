@@ -63,14 +63,14 @@
   // The normal tradeBox uses MarketIncrease/LimitIncrease for its Long and
   // Short tabs. Close dialogs, swaps and wallet connection reuse button styles.
   function isEntryAction(input, button) {
-    if (asset() !== 'SOL' || !(button instanceof HTMLButtonElement) || button.disabled || !visible(button) ||
+    if (!asset() || !(button instanceof HTMLButtonElement) || button.disabled || !visible(button) ||
         button.closest('dialog,[role="dialog"],[aria-disabled="true"]') || denomination(input) === 'PRICE') return false;
     const ticket = order(input);
     if (ticket.status !== 'bound') return false;
     const form = input.closest(formSelector);
     if (only(form, ':scope > .tradeBox-exchangeForm-buttonDiv > button[type="submit"][data-qa="confirm-trade-button"]') !== button)
       return false;
-    const expected = ticket.mode === 'Limit' ? 'Create Limit Order' : (ticket.side === 'long' ? 'Long SOL' : 'Short SOL');
+    const expected = ticket.mode === 'Limit' ? 'Create Limit Order' : (ticket.side === 'long' ? 'Long ' : 'Short ') + asset();
     return button.innerText.trim() === expected;
   }
 

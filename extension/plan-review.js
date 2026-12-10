@@ -93,13 +93,39 @@ function attribution(plan, row, quantity, target, entryValue, exitValue) {
 // "fills" contains only the entry legs of this one verified association.
 // An order's filled size never shrinks when the trader later takes profit.
 export function compareExecution(position, plan, fills) {
-  let quantity = 0n, value = 0n, fees = 0n;
-  for (const e of fills) {
-    const size = decimal(e.quantity);
-    quantity += size;
-    value += size * decimal(e.price);
-    fees += decimal(e.fee);
+  const tradeOnly = position.native && position.venue === 'gmtrade';
+  const usdSize = position.native && (position.venue === 'jupiter' || tradeOnly);
+  let quantity = 0n, value = 0n, entryProduct = 0n, priceActual = null, fees = 0n;
+  if (usdSize) {
+    // Jupiter reports a USD change, not a base fill. GMTrade SOL has a
+    // verified token scale. Never infer BTC/ETH units from index prices.
+    const [e] = fills;
+    if (fills.length !== 1 || !e.nativeEntryId) throw new RangeError('Unverified native entry');
+    if (tradeOnly) {
+      value = decimal(e.afterUsd) - decimal(e.beforeUsd);
+      quantity = positive(e.quantitySol) ? decimal(e.quantitySol) : null;
+      priceActual = positive(e.executionUsd) ? decimal(e.executionUsd) : null;
+      fees = position.tradeCostExact != null && numeric(e.fees?.order?.valueUsd)
+        ? decimal(e.fees.order.valueUsd) : null;
+    } else {
+      quantity = null;
+      value = decimal(e.sizeUsd);
+      priceActual = decimal(e.price);
+      fees = decimal(e.fee) + decimal(e.borrow);
+    }
+  } else {
+    for (const e of fills) {
+      const size = decimal(e.quantity);
+      quantity += size;
+      value += size * decimal(e.price);
+      fees += decimal(e.fee);
+    }
+    entryProduct = value;
+    priceActual = value / quantity;
+    value /= UNIT;
   }
+  const netActual = tradeOnly ? position.tradeNetExact : position.netExact;
+  const costActual = tradeOnly ? position.tradeCostExact : position.costExact;
   const raw = plan.capture?.rawQuantity ?? plan.inputValue;
   const baseQuantity = isOrderAsset(plan.symbol) && plan.inputUnit === plan.symbol && positive(raw);
   const reverse = plan.capture?.purpose === 'reverse';
@@ -113,9 +139,9 @@ export function compareExecution(position, plan, fills) {
   }
   const report = {
     quantity: pair(target, quantity),
-    value: pair(notional, value / UNIT),
-    price: pair(price, value / quantity),
-    fees: textAmount(fees),
+    value: pair(notional, value),
+    price: pair(price, priceActual),
+    fees: fees == null ? null : textAmount(fees),
     scenarios: [],
   };
   if (reverse) report.reason = tr('反転注文は決済分と新規分の予定数量を分離できません。', 'The planned size of a reversal cannot be split between the closing and opening trades.');
@@ -124,20 +150,20 @@ export function compareExecution(position, plan, fills) {
   else if (position.events.some((e) =>
     e.planId !== plan.id && (e.planId != null || ['新規', '増玉'].includes(e.action))))
     report.reason = tr('別の計画IDまたは未照合の入口を含むため、建玉全体の費用・損益をこの計画に配分できません。', 'This position includes another plan ID or an unmatched entry. Its full costs and P&L cannot be attributed to this plan.');
-  else if (!numeric(position.netExact) || !numeric(position.costExact))
+  else if (!numeric(netActual) || !numeric(costActual))
     report.reason = tr('確定した費用・純損益がありません。', 'Final costs or net P&L are unavailable.');
   else {
     const costs = plannedCosts(plan);
-    const exitValue = closingValue(position, plan, quantity);
+    const exitValue = usdSize ? null : closingValue(position, plan, quantity);
     for (const key of ['takeProfit', 'stopLoss']) {
       if (!numeric(plan.exits?.[key])) continue;
       const row = {
         key,
         price: plan[key + 'Price'],
-        cost: pair(costs[key], decimal(position.costExact)),
-        net: pair(decimal(plan.exits[key]), decimal(position.netExact)),
+        cost: pair(costs[key], decimal(costActual)),
+        net: pair(decimal(plan.exits[key]), decimal(netActual)),
       };
-      row.attribution = attribution(plan, row, quantity, target, value, exitValue);
+      row.attribution = attribution(plan, row, quantity, target, entryProduct, exitValue);
       report.scenarios.push(row);
     }
     if (!report.scenarios.length) report.reason = tr('保存時の出口試算がありません。', 'No exit estimate was saved.');

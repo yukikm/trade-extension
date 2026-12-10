@@ -3,13 +3,15 @@ import { orderKey } from './plan-link.js';
 import { tr } from './i18n.js';
 import { receiptMatches } from './bulk-receipt.js';
 
-const scope = account => ({ venue: 'bulk', account, subaccount: null, symbol: 'SOL-USD' });
-const key = (account, id) => orderKey(scope(account), id);
+import { isOrderAsset } from './markets.js';
+// Orders persisted through 0.20 have no asset field and were SOL-only.
+const scope = (account, symbol) => ({ venue: 'bulk', account, subaccount: null, symbol: symbol + '-USD' });
+const key = (account, id, symbol) => orderKey(scope(account, symbol), id);
 const side = plan => plan.side === 'long' ? 'buy' : 'sell';
 
 export function trackedPlan(plan) {
   return plan?.venue === 'bulk' && plan.mode === 'live' && plan.dataMode === 'live-order' &&
-    plan.symbol === 'SOL' && plan.account && plan.subaccount == null && plan.inputUnit === 'SOL' &&
+    isOrderAsset(plan.symbol) && plan.account && plan.subaccount == null && plan.inputUnit === plan.symbol &&
     ['long', 'short'].includes(plan.side) && ['open', 'increase'].includes(plan.capture?.purpose) &&
     Number.isSafeInteger(plan.time) && positive(plan.capture.rawQuantity) &&
     positive(plan.inputValue) && Number(plan.capture.rawQuantity) === plan.inputValue;
@@ -22,7 +24,7 @@ const nearClick = (plan, order) => !later(order, { time: plan.time + 120_000 });
 // A terminal timestamp is not a submission timestamp. Nearness can narrow a
 // list for the user, never establish a link, even for a single exact match.
 function compatible(plan, order) {
-  if (order.side !== side(plan) || order.time < plan.time ||
+  if ((order.symbol ?? 'SOL') !== plan.symbol || order.side !== side(plan) || order.time < plan.time ||
       (plan.capture.orderType && plan.capture.orderType !== order.type) ||
       decimal(order.quantity) !== decimal(plan.capture.rawQuantity)) return false;
   const limit = plan.capture.limitPrice ?? (plan.quote?.priceKind === 'limit-field' ? plan.quote.price : plan.bulkReceipt?.limitPrice);
@@ -62,7 +64,7 @@ export function updateBulkOrders(books, account, snapshot, plans, imported, orde
   const verified = new Map();
   for (const e of imported.events) {
     if (e.venue !== 'bulk' || e.account !== account || e.subaccount != null ||
-        e.symbol !== 'SOL-USD' || e.type !== 'fill') continue;
+        !/^(SOL|BTC|ETH)-USD$/.test(e.symbol) || e.type !== 'fill') continue;
     if (!verified.has(e.orderId)) verified.set(e.orderId, []);
     verified.get(e.orderId).push(e);
   }
@@ -70,13 +72,13 @@ export function updateBulkOrders(books, account, snapshot, plans, imported, orde
   const orders = sameAccount ? snapshot.orders
     .filter(o => selected.has(o.orderId) || local.some(p => compatible(p, o)))
     .filter(o => positive(o.filled) || !orderFills?.has(o.orderId))
-    .map(o => ({ ...o, imported: verified.has(o.orderId) && orderFills?.get(o.orderId) === true })) : [];
+    .map(o => ({ ...o, imported: verified.has(o.orderId) && verified.get(o.orderId).every(e => e.symbol === (o.symbol ?? 'SOL') + '-USD') && orderFills?.get(o.orderId) === true })) : [];
   // Only a one-to-one response ID can establish the first link. A click,
   // matching sizes or terminal timestamps alone are never sufficient.
   for (const plan of local) {
     const orderId = plan.bulkReceipt?.orderId;
     if (!orderId || selected.has(orderId) || links.some(l => l.planId === plan.id) ||
-        manual.some(l => l.planId === plan.id || orderKey(l, l.orderId) === key(account, orderId)) ||
+        manual.some(l => l.planId === plan.id || orderKey(l, l.orderId) === key(account, orderId, plan.symbol)) ||
         imported.events.some(e => e.planId === plan.id) ||
         !Number.isSafeInteger(snapshot?.asOf) || snapshot.asOf < plan.time) continue;
     const rows = orders.filter(o => o.orderId === orderId);
@@ -138,7 +140,7 @@ export function reconcileBulkPlans(file, plans, index) {
     for (const plan of local) {
       const link = active.find(l => l.planId === plan.id);
       if (link) {
-        const { orderId } = link, id = key(account, orderId);
+        const { orderId } = link, id = key(account, orderId, plan.symbol);
         const order = orders.find(o => o.orderId === orderId);
         const result = { orderId, asOf, ...(link.automatic && { automatic: true }) };
         results.set(plan.id, result);
@@ -162,7 +164,7 @@ export function reconcileBulkPlans(file, plans, index) {
         result.fillCount = entry.fills.length;
       } else if (!claimed.has(plan.id)) {
         const candidates = orders.filter(order => {
-          const id = key(account, order.orderId), entry = index.get(id);
+          const id = key(account, order.orderId, plan.symbol), entry = index.get(id);
           if (reserved.has(id) || selected.has(order.orderId) || !compatible(plan, order)) return false;
           return !entry || (entry.position && entry.fills[0].time >= plan.time && entry.fills[0].action === expectedAction(plan) &&
             positive(order.filled) && entry.fills.every(e => !e.planId && e.side === order.side));
@@ -180,7 +182,7 @@ export function reconcileBulkPlans(file, plans, index) {
       // different ID (or the conflicting record itself) for confirmation.
       if (p.bulkReceipt || result?.candidates?.length !== 1) continue;
       const [candidate] = result.candidates;
-      const entry = index.get(key(account, candidate.orderId));
+      const entry = index.get(key(account, candidate.orderId, p.symbol));
       if (counts.get(candidate.orderId) === 1 && Number.isSafeInteger(book.coveredFrom) &&
           book.coveredFrom <= p.time && nearClick(p, candidate) &&
           (!positive(candidate.filled) || verifiedFills(p, candidate, entry, asOf)))
@@ -216,6 +218,7 @@ export function orderSummary(order) {
     : order.status === 'partiallyFilled' ? tr('一部約定で終了', 'Partially filled · ended')
     : order.status.startsWith('rejected') ? tr('受付拒否', 'Rejected')
     : filled ? tr('一部約定後に取消', 'Partially filled · remainder canceled') : tr('未約定で取消', 'Canceled without fills');
+  const unit = ' ' + (order.symbol ?? 'SOL');
   return status + tr(' · 成立 ', ' · Filled ') + order.filled + ' / ' + order.quantity +
-    ' SOL' + (remaining === '0' ? '' : tr(' · 未成立 ', ' · Unfilled ') + remaining + ' SOL');
+    unit + (remaining === '0' ? '' : tr(' · 未成立 ', ' · Unfilled ') + remaining + unit);
 }

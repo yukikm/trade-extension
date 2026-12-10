@@ -1,18 +1,11 @@
-// The SOL amount of a contract differs by venue. This registry identifies only
-// the coin and the spot series. Never infer a derivative from its ticker.
-export const registry = Object.freeze({
-  market: 'orca-sol-usdc',
-  version: '1',
-  coin: 'solana',
-  network: 'solana',
-  token: 'So11111111111111111111111111111111111111112',
-  pool: 'Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE',
-  quote: 'USD',
-  volumeUnit: 'USD',
-  intervalMs: 300_000,
-});
-const step = registry.intervalMs;
-const series = registry.market + ':spot:usd:5m';
+import { matchesSpotPair, spotSeries } from '../extension/spot-series.js';
+
+// Each registered pool gets its own bounded cache and revision history.
+// Coin-level snapshots and news refer to the underlying asset.
+export const registries = new Map(Object.values(spotSeries).map(spec =>
+  [spec.market, Object.freeze({ ...spec, version: '1', quote: 'USD', volumeUnit: 'USD', intervalMs: 300_000 })]
+));
+const step = 300_000;
 const decimalFormat = new Intl.NumberFormat('en-US', { useGrouping: false, maximumSignificantDigits: 21 });
 const dec = (value) => decimalFormat.format(value);
 const saneTime = (value) => Number.isSafeInteger(value) && value >= 0;
@@ -117,10 +110,8 @@ function timeOf(value) {
 
 function normalize(row) {
   if (!Array.isArray(row) || row.length !== 6) return null;
-  const [time, o, h, l, c, v] = row;
+  const [, o, h, l, c, v] = row;
   if (
-    !saneTime(time * 1000) ||
-    (time * 1000) % step !== 0 ||
     ![o, h, l, c].every((n) => Number.isFinite(n) && n > 0) ||
     h < Math.max(o, c) ||
     l > Math.min(o, c) ||
@@ -137,7 +128,7 @@ function gap(gaps, from, to, reason) {
   else if (from < to) gaps.push({ from, to, reason });
 }
 
-function metadata(result) {
+function metadata(result, registry) {
   const { fetchedAt, expiresAt, freshness, failureReason } = result;
   return {
     market: registry.market,
@@ -156,7 +147,8 @@ export function createMarketData({
   proKey,
   demoKey,
   timeoutMs = 9000,
-} = {}) {
+} = {}, registry = registries.get(spotSeries.SOL.market)) {
+  const series = registry.market + ':spot:usd:5m';
   const cache = new Cache(now);
   const history = new Map();
   const articleHistory = new Map();
@@ -184,9 +176,9 @@ export function createMarketData({
   }
 
   async function snapshot() {
-    const res = await cache.read('coins:solana:usd', 30_000, async () => {
-      const rows = await get('/coins/markets', { vs_currency: 'usd', ids: registry.coin });
-      const row = Array.isArray(rows) && rows.find((r) => r?.id === registry.coin);
+    const res = await cache.read('coins:' + registry.aggregateCoin + ':usd', 30_000, async () => {
+      const rows = await get('/coins/markets', { vs_currency: 'usd', ids: registry.aggregateCoin });
+      const row = Array.isArray(rows) && rows.find((r) => r?.id === registry.aggregateCoin);
       assertSource(row && saneTime(timeOf(row.last_updated)) && timeOf(row.last_updated) <= now());
       return row;
     });
@@ -198,7 +190,7 @@ export function createMarketData({
       ['coin_volume_24h', 'total_volume'],
     ]) {
       const value = row[field],
-        seriesId = 'solana:coin:usd:' + kind;
+        seriesId = registry.aggregateCoin + ':coin:usd:' + kind;
       if (!Number.isFinite(value) || value < 0 || (kind === 'spot_price' && value === 0)) {
         gaps.push({ seriesId, reason: 'upstream_missing' });
       } else {
@@ -216,7 +208,7 @@ export function createMarketData({
     }
     gaps.push({ kind: 'derivatives', reason: 'contract_unmapped' });
     return {
-      ...metadata(res),
+      ...metadata(res, registry),
       priceKind: 'coin_aggregate',
       quote: 'USD',
       coverage: data.length ? 'partial' : 'none',
@@ -252,14 +244,13 @@ export function createMarketData({
 
   async function barRange(from, to) {
     const data = new Map(),
-      issues = new Map(),
-      fields = new Map();
+      issues = new Map();
     let cursor = to;
     let interruption;
     for (let page = 0; cursor > from && page < 12; page++) {
       let rows;
       try {
-        const result = await get('/onchain/networks/solana/pools/' + registry.pool + '/ohlcv/minute', {
+        const result = await get('/onchain/networks/' + registry.network + '/pools/' + registry.pool + '/ohlcv/minute', {
           aggregate: '5',
           currency: 'usd',
           token: registry.token,
@@ -267,17 +258,23 @@ export function createMarketData({
           limit: String(Math.min(1000, (cursor - from) / step)),
           include_empty_intervals: 'false',
         });
+        assertSource(matchesSpotPair(registry, result?.meta));
         rows = result?.data?.attributes?.ohlcv_list;
         assertSource(Array.isArray(rows));
       } catch (err) {
-        if (!fields.size) throw err;
+        if (!data.size) throw err;
         interruption = failure(err).code;
         break;
       }
       if (!rows.length) break;
+      // The latest candle can still be forming when its page arrives. A
+      // slower request for older pages must not turn it into a closed bar.
+      const observedAt = now();
+      const fields = new Map();
       let earliest = cursor;
       for (const row of rows) {
-        const time = Array.isArray(row) ? row[0] * 1000 : NaN;
+        if (!Array.isArray(row) || !saneTime(row[0])) continue;
+        const time = row[0] * 1000;
         if (!saneTime(time) || time % step || time >= cursor) continue;
         earliest = Math.min(earliest, time);
         if (time < from) continue;
@@ -287,12 +284,11 @@ export function createMarketData({
           issues.set(time, 'conflicting_revision');
         else fields.set(time, value);
       }
+      for (const [time, value] of fields) {
+        if (!issues.has(time)) data.set(time, record(time, value, observedAt));
+      }
       if (earliest >= cursor) break;
       cursor = earliest;
-    }
-    const at = now();
-    for (const [time, value] of fields) {
-      if (!issues.has(time)) data.set(time, record(time, value, at));
     }
     return { data, issues, interruption };
   }
@@ -319,7 +315,7 @@ export function createMarketData({
         );
     }
     return {
-      ...metadata(res),
+      ...metadata(res, registry),
       seriesId: series,
       priceKind: 'spot',
       quote: 'USD',
@@ -342,7 +338,7 @@ export function createMarketData({
       let rows;
       try {
         rows = await get('/news', {
-          coin_id: registry.coin,
+          coin_id: registry.aggregateCoin,
           type: 'news',
           per_page: '20',
           page: String(page),
@@ -359,7 +355,7 @@ export function createMarketData({
         if (
           !object(row) ||
           !Array.isArray(row.related_coin_ids) ||
-          !row.related_coin_ids.includes(registry.coin) ||
+          !row.related_coin_ids.includes(registry.aggregateCoin) ||
           row.type !== 'news'
         )
           continue;
@@ -411,7 +407,7 @@ export function createMarketData({
   }
 
   async function materials({ from, to, knownThrough }) {
-    const res = await cache.read('news:solana:' + from, 60_000, () => newsRange(from));
+    const res = await cache.read('news:' + registry.aggregateCoin + ':' + from, 60_000, () => newsRange(from));
     const data = res.value.articles
       .map((versions) => versions.findLast((v) => v.versionAvailableAt <= knownThrough))
       .filter((n) => n && from <= n.publishedAt && n.publishedAt < to && n.publishedAt <= knownThrough)
@@ -424,7 +420,7 @@ export function createMarketData({
     const end = Math.min(to, knownThrough + 1, res.fetchedAt + 1);
     gap(gaps, Math.max(from, end, min), to, 'outside_cutoff');
     return {
-      ...metadata(res),
+      ...metadata(res, registry),
       knownThrough,
       availableRange: res.value.oldest == null ? null : { from: min, to: res.fetchedAt + 1 },
       coverage: !gaps.length ? 'complete' : min >= end ? 'none' : 'partial',

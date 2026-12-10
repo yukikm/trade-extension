@@ -55,8 +55,8 @@ export function reviewAccountName(p) {
 
 // Keep the example ledger identical in the chart preview and the full journal.
 // Demo mode must never need access to the user's imported history.
-export function reviewHistory({ demo, venue, spot, perp }) {
+export function reviewHistory({ demo, venue, spot, perp, sourceSymbol = 'SOL' }) {
   return demo
-    ? parseHistory(demoHistory(spot.at(-1)?.time ?? Date.now(), venue || 'bulk', perp))
+    ? parseHistory(demoHistory(spot.at(-1)?.time ?? Date.now(), venue || 'bulk', perp, sourceSymbol))
     : storedHistory();
 }

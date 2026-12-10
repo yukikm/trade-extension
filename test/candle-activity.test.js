@@ -157,3 +157,7 @@ test('weighted position prices agree across split entries and partial closes, an
   assert.deepEqual(clickSummary(rows, evidence, end), summary);
   assert.equal(inspect(rows), null);
 });
+
+test('legacy empty GMTrade USD legs are unknown until the history index refreshes', () => {
+  assert.equal(candleActivity([{candleOnly:true, fills:[], tradeNet:'1', openedAt:start, closedAt:end-1}],start,end,end),null);
+});

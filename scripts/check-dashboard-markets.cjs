@@ -28,6 +28,61 @@ function history() {
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(dashboard + '?mode=demo');
     await page.locator('#save:enabled').waitFor();
+    // Synthetic data is available on every market without a network request.
+    const network = [];
+    const received = req => { if (/^https?:/.test(req.url())) network.push(req.url()); };
+    page.on('request', received);
+    for (const symbol of ['BTC', 'ETH']) {
+      await page.selectOption('#asset', symbol);
+      await page.locator('#save:enabled').waitFor();
+      assert.equal(await page.locator('#ticket-symbol').innerText(), symbol + '-PERP');
+      assert.match(await page.locator('#similar-regime').innerText(), new RegExp(symbol));
+      assert.match(await page.locator('#control-lab').textContent(), new RegExp('Current position in ' + symbol));
+      const change = page.locator('#position-change');
+      await change.locator('summary').click();
+      assert.equal(await change.locator('#change-held').inputValue(), '');
+      assert.ok(Number(await change.locator('#change-reference').inputValue()) > 0);
+      assert.equal(await change.locator('#change-order').inputValue(), '');
+      await change.locator('#change-heldSide').selectOption('long');
+      await change.locator('#change-orderSide').selectOption('short');
+      for (const [key,value] of Object.entries({ held:'2', basis:'100', reference:'110', order:'3', fee:'0', slip:'0' }))
+        await change.locator('#change-' + key).fill(value);
+      assert.equal(await change.locator('[data-change-type]').getAttribute('data-change-type'), 'reverse');
+      assert.equal(await change.locator('[data-change-value=realized]').textContent(), '$20.00');
+      assert.equal(await change.locator('[data-change-value=added]').textContent(), '1 ' + symbol);
+      await page.locator('#notional').dispatchEvent('input');
+      assert.equal(await change.locator('#change-reference').inputValue(), '110');
+      await change.getByRole('button', { name:'Use full size' }).click();
+      assert.equal(await change.locator('[data-change-type]').getAttribute('data-change-type'), 'close');
+      await change.locator('#change-order').fill('1');
+      assert.equal(await change.locator('[data-change-type]').getAttribute('data-change-type'), 'reduce');
+      await change.locator('#change-compare').fill('3');
+      const alternative = change.locator('[data-position-comparison]');
+      assert.equal(await alternative.locator('[data-change-type]').getAttribute('data-change-type'), 'reverse');
+      assert.equal(await alternative.locator('[data-change-value=realized]').textContent(), '$20.00');
+      assert.equal(await alternative.locator('[data-change-value=added]').textContent(), '1 ' + symbol);
+      await change.locator('#change-execution').selectOption('reduceOnly');
+      assert.match(await alternative.textContent(), /Reduce only exceeds/);
+      assert.equal(await alternative.locator('[data-change-value]').count(), 0);
+      assert.equal(await change.locator('[data-change-value=realized]').textContent(), '$10.00');
+      await change.locator('#change-basis').fill('');
+      assert.equal(await change.locator('[data-change-value]').count(), 0);
+      await change.locator('summary').click();
+      await page.locator('[data-page=journal]').click();
+      const journal = page.locator('#review-body');
+      const panel = journal.locator('details.exit-comparison');
+      await panel.locator(':scope > summary').click();
+      await panel.locator('[data-exit-coverage]').filter({ hasText: '48 of 48 comparable' }).waitFor();
+      const sample = journal.locator('tr').filter({hasText: 'Sample plan'});
+      assert.match(await sample.innerText(), new RegExp(symbol + ' Long'));
+      await sample.locator('button').click();
+      await journal.locator('.review-comparison').filter({hasText:'Demo plan'}).waitFor();
+      assert.match(await journal.locator('.review-detail').innerText(), new RegExp('Quantity .*' + symbol));
+      assert.equal(await page.locator('#asset-label').isVisible(), true);
+      await page.locator('[data-page=analysis]').click();
+    }
+    assert.deepEqual(network, []);
+    page.off('request', received);
     const markets = await page.evaluate(async ledger => {
       localStorage.setItem('perp-review.history.v1', JSON.stringify(ledger));
       return (await import('./review-markets.js')).reviewMarkets;
@@ -36,6 +91,18 @@ function history() {
     await browser.route(/^https?:/, async route => {
       const href = route.request().url(), url = new URL(href);
       requests.push(href);
+      if (url.origin === 'http://127.0.0.1:8787') {
+        const symbol = ['BTC', 'ETH'].find(k => url.pathname === '/v1/markets/' + markets[k].market + '/bars');
+        if (!symbol) return route.abort();
+        const price = base[symbol];
+        return route.fulfill({ headers: { 'access-control-allow-origin': '*' }, json: {
+          market: markets[symbol].market, quote: 'USD', priceKind: 'spot', intervalMs: step, freshness: 'fresh',
+          data: Array.from({ length: 40 }, (_, i) => ({
+            startAt: at(i), endAt: at(i + 1), availableAt: at(i + 1), closed: true, revision: 'r1',
+            open: price, high: price + 1, low: price - 1, close: price + 1, volume: 100,
+          })),
+        } });
+      }
       const pool = ['BTC', 'ETH'].find(k => url.pathname.includes(markets[k].pool));
       const symbol = pool || (url.host.includes('gecko') ? 'SOL' : /SOL|BTC|ETH/.exec(href)?.[0]);
       const price = base[symbol];
@@ -88,9 +155,19 @@ function history() {
       assert.equal(await page.locator('#similar-stats [data-stat=count]').innerText(), '1');
       assert.ok((await page.locator('#similar-stats [data-stat=mean]').innerText()).includes('$' + base[symbol] / 100 + '.00'));
       assert.ok(await page.locator('#window-label').isHidden());
-      assert.ok(await page.locator('#provider-label').isHidden());
+      assert.ok(await page.locator('#provider-label').isVisible());
     };
     await ready('BTC');
+    const position = page.locator('#position-change');
+    await position.locator('summary').click();
+    await position.locator('#change-held').fill('0.2');
+    await position.locator('#change-basis').fill('49000');
+    await page.locator('#reload').click();
+    await ready('BTC');
+    assert.equal(await position.locator('#change-held').inputValue(), '0.2');
+    assert.equal(await position.locator('#change-basis').inputValue(), '49000');
+    assert.equal(await position.locator('#change-reference').inputValue(), String(base.BTC + 1));
+    await position.locator('summary').click();
     await page.locator('#notional').fill('100');
     await page.locator('#compareNotional').fill('210');
     await page.locator('#venue-metrics summary').click();
@@ -127,6 +204,8 @@ function history() {
     assert.ok(await page.locator('#save').isDisabled());
     await page.selectOption('#asset', 'ETH');
     await ready('ETH');
+    assert.equal(await position.locator('#change-held').inputValue(), '');
+    assert.equal(await position.locator('#change-basis').inputValue(), '');
     const response = page.waitForResponse(res => res.url().includes('symbol=SOL-USD'));
     release();
     await response;
@@ -139,6 +218,24 @@ function history() {
     assert.ok(await page.locator('#save').isDisabled());
     assert.equal(await page.locator('#last').innerText(), '—');
     assert.equal(requests.some(url => url.includes('fixture') || url.includes('127.0.0.1')), false);
+    // The local source is opt-in. A fresh asset selection returns to public
+    // data and must not reuse the prior market's API response.
+    wrongPool = false;
+    await page.evaluate(() => {
+      chrome.permissions.request = async ({ origins }) => origins.length === 1 && origins[0] === 'http://127.0.0.1/*';
+    });
+    for (const symbol of ['BTC', 'ETH']) {
+      if (symbol === 'ETH') {
+        await page.selectOption('#asset', symbol);
+        await ready(symbol);
+        assert.equal(await page.locator('#provider').inputValue(), 'public');
+      }
+      await page.selectOption('#provider', 'local');
+      await page.locator('#sources').filter({ hasText: 'via local market API' }).waitFor();
+      await ready(symbol);
+      await page.locator('#market-details summary').waitFor();
+      assert.ok(requests.some(url => url.startsWith('http://127.0.0.1:8787/v1/markets/' + markets[symbol].market + '/bars?')));
+    }
     await page.goto(dashboard + '?venue=jupiter&symbol=BTC&side=short');
     const link = page.locator('#trade-tab');
     await link.waitFor();

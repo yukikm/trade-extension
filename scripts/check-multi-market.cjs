@@ -1,7 +1,7 @@
 // Installed MV3 in a disposable profile. The default is offline. --live opens
 // public tickets, edits a quantity, and saves a plan locally. No order clicks.
 const assert = require('node:assert/strict');
-const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./extension-browser.cjs');
+const { launchInstalled, workerInfo, panelDriver, pauseUntil, openDailyEditor } = require('./extension-browser.cjs');
 const live = process.argv.includes('--live');
 const urls = {
   bulk: symbol => 'https://app.bulk.trade/trade/' + symbol + '-USD',
@@ -116,8 +116,7 @@ async function check(browser, venue, symbol) {
         await page.locator('.item-select--sizeUnit:visible').filter({ hasText: /^USD$/ }).waitFor();
       }
     }
-    assert.equal(await panel.read(root => !root.querySelector('#journal-toggle, #bulk-daily-only') &&
-      root.getElementById('inspect-candle').hidden && root.getElementById('pick-chart').hidden), true);
+    assert.equal(await panel.read(root => !root.getElementById('inspect-candle').hidden && !root.getElementById('pick-chart').hidden), true);
     const unit = ['bulk', 'gmtrade'].includes(venue) ? 'USD' : symbol;
     const quantity = unit === 'USD' ? '120' : venue === 'jupiter' ? '1' : '0.05';
     if (!live && venue === 'bulk') {
@@ -155,6 +154,31 @@ async function check(browser, venue, symbol) {
     if (!live) {
       assert.equal(state.entryPrice, prices[symbol]);
       assert.equal(state.quantity, unit === 'USD' ? 120 : 0.05);
+      const change = await panel.read((root, price, unit) => {
+        const detail = root.getElementById('position-change');
+        detail.open = true;
+        const input = key => root.getElementById('change-' + key);
+        const set = (key,value) => {
+          input(key).value = value;
+          input(key).dispatchEvent(new Event('input', {bubbles:true}));
+        };
+        const seeded = { reference:input('reference').value, side:input('orderSide').value, order:input('order').value };
+        set('heldSide','short');
+        set('held','0.03');
+        set('basis',String(price + 100));
+        if (unit === 'USD') set('order','0.05');
+        set('fee','0');
+        set('slip','0');
+        const result = key => detail.querySelector('[data-change-value=' + key + ']')?.getAttribute('aria-label');
+        detail.open = false;
+        return { seeded, type:detail.querySelector('[data-change-type]')?.dataset.changeType,
+          realized:result('realized'), added:result('added') };
+      },prices[symbol],unit);
+      assert.deepEqual(change, {
+        seeded:{ reference:String(prices[symbol]), side:'long', order:unit === 'USD' ? '' : '0.05' },
+        type:'reverse', realized:'$3.00', added:'0.02 ' + symbol,
+      });
+      assert.equal(await field.inputValue(), quantity);
     }
     const expected = unit === 'USD' ? state.quantity : state.quantity * state.entryPrice;
     assert.ok(Math.abs(state.notional - expected) < 0.011);
@@ -180,10 +204,15 @@ async function check(browser, venue, symbol) {
         await analysis.waitForFunction(({ symbol, expected }) => document.getElementById('asset')?.value === symbol &&
           document.getElementById('notional')?.valueAsNumber === expected, { symbol, expected });
         await analysis.close();
+        const editor = await openDailyEditor(page, panel);
+        assert.match(await editor.locator('#context').textContent(), new RegExp('BULK · ' + symbol + '\\s'));
+        await editor.close();
       }
       await page.locator('#market').evaluate(node => { node.textContent = node.textContent.replace(/BTC|ETH/, 'SOL'); });
       await pauseUntil(() => panel.read(root => root.getElementById('save').disabled &&
         root.getElementById('n1').textContent === '—'), 5000, 'stale ' + venue + ' ticket');
+      assert.equal(await panel.read(root => root.querySelector('[data-change-value]') === null), true,
+        'a stale ' + venue + ' binding must clear its closing estimates');
     }
     console.log('PASS', live ? 'public' : 'offline', venue, symbol, 'estimate and saved plan', state.quantity, unit);
   } catch (error) {
@@ -220,14 +249,17 @@ async function checkWindowStorage(browser) {
 }
 
 (async () => {
-  for (const symbol of ['BTC', 'ETH']) {
+  const markets = live && process.argv.includes('--eth') ? ['ETH'] : ['BTC','ETH'];
+  const requested = process.argv.filter(arg => Object.hasOwn(urls,arg));
+  const venues = live && requested.length ? requested : Object.keys(urls);
+  for (const symbol of markets) {
     const browser = await launchInstalled(live || symbol === 'BTC' ? 'en-US' : 'ja-JP',
       live ? [] : ['--host-resolver-rules=MAP * ~NOTFOUND']);
     try {
       browser.setDefaultTimeout(live ? 25000 : 8000);
       await workerInfo(browser);
       if (!live) await browser.route(/^https?:/, fixture);
-      for (const venue of Object.keys(urls)) await check(browser, venue, symbol);
+      for (const venue of venues) await check(browser, venue, symbol);
       if (!live && symbol === 'ETH') await checkWindowStorage(browser);
     } finally { await browser.close(); }
   }

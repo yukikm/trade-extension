@@ -81,7 +81,7 @@
       return node;
     };
     const chartSymbol = symbol || context.symbol;
-    const canPickCandle = editing && chartSymbol === 'SOL';
+    const canPickCandle = editing && ['SOL','BTC','ETH'].includes(chartSymbol);
     const title = {
       order: tr('注文前', 'Order'), market: tr('銘柄', 'Market'),
       history: tr('取引履歴', 'History'), position: tr('保有中', 'Position'),
@@ -152,7 +152,7 @@
       return open;
     }
     const renderCandle = globalThis.PerpAtlasCandle.create({
-      el, note, button, sideText, number, pct, figure, tone, reviewButton, send, linkedOrder, openCandle, amount,
+      el, note, button, sideText, number, pct, figure, tone, reviewButton, send, linkedOrder, openCandle, amount, symbol:chartSymbol,
     });
 
     // Share the native one-shot picker with the dashboard shortcut. A late

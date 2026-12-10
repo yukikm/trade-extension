@@ -20,7 +20,7 @@
 
 同じスロットで決済して建て直すと、取引IDだけでは前後関係を判定できない。インデクサーではイベントID順、同じトランザクション内では命令順で照合する。RPC・取引JSONで同じ建玉アドレスの複数の署名が同じスロットにある場合は、順序を確認できないため該当する建玉の保存を見送る。
 
-「口座」で「取引所履歴」を選び、決済日時を開くと、取得元、費用控除前の損益、費用別の参考換算と個別イベントを確認できる。連勝連敗や保有時間別の決済比較には使わない。[5社の取込範囲と保存の扱い](exchange-integration.md#v0160-5社の取引履歴と共通レビュー)
+「口座」で「取引所履歴」を選び、決済日時を開くと、取得元、費用控除前の損益、費用別の参考換算と個別イベントを確認できる。v0.16時点では連勝連敗や保有時間別の決済比較には使わない。[5社の取込範囲と保存の扱い](exchange-integration.md#v0160-5社の取引履歴と共通レビュー)
 
 ### 新しい決済だけを取り込む（v0.19.0）
 
@@ -45,3 +45,7 @@ Storeプログラム `Gmso1uvJnLbawvw7yezdfCDcPydwW2s2iqG3w6MDucLo` がプログ
 数量の変化は `after.size_in_tokens - before.size_in_tokens` の絶対値。元本はイベントの `size_in_usd`、PnLは取引所が処理した `pnl.pnl`。USDは20桁の固定小数で扱う。数量は指数トークンの最小単位で表示する。GMTrade公式インデクサーの `marketInfos` で `indexTokenMint = So1Zu7vPQQxrguzUehKAyVLpjcc769zxgBuDAsxTUMH` のSOL/USD市場を照合した。2026年12月9日に確認したWSOL-WSOL、WSOL-USDC、USDC-USDCの3プールは、市場トークンのIDで識別し、9桁のSOL数量とUSD/SOL価格も表示する。この3プールでは、履歴上で建玉の開始を確認できた場合に、同時期のSOL現物足を公開APIから追加取得できる。約定価格にも「USD / 指数トークン最小単位」の単位を付ける。売買方向と増減フラグ、数量、取引ID、スロットを照合し、途中の状態がつながらない箇所を表示する。[イベント構造](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/programs/store/src/events/trade/event.rs#L47)・[増減とPnLの設定](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/programs/store/src/events/trade/data.rs#L346)・[USDの桁数](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/crates/programs/src/constants/mod.rs#L4)
 
 注文手数料はプール分と受取人分を合計する。清算料・借入料はそれぞれのtotalを使う。各受取人分はすでにtotalの内訳に含まれる。支払資金調達料と、long/short各トークンの請求可能額は別々に表示する。USD換算はイベント時の該当トークンの最低オラクル価格を掛けた参考値。ビルダー料の精算や実際の請求・受取、ネットワーク費用は別の記録となるため、このビューでは約定PnLと個別費用、上記の範囲で計算した取引純損益を提示する。ウォレット残高と突合した最終純損益は未対応。[費用割り当て](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/programs/store/src/events/trade/data.rs#L174)・[ビルダー料の決済時期](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/crates/sdk/src/client/order_completion.rs#L7)
+
+### 日次上限と保有時間別の決済比較（v0.20以降）
+
+費用を確認できた取引純損益は、最終決済日を基準にした休止ルールの検証と保有時間別の決済比較に利用できる。日次上限の判定には直近100イベントで当日の履歴を確認できることが必要。仮の決済にはチャートの参照価格を使う。v0.21以降、選択した足と取込履歴の照合対象はSOL・BTC・ETH。[各取引所の対応範囲](exchange-integration.md#v020v022)

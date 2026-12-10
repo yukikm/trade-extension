@@ -1,9 +1,10 @@
 // This function is serialized into the opted-in tab. Compare public data from
 // the committed order button render. Never call a venue, wallet or store method.
-export function installVenueGuardIdentity(account, channel, path, until, venue, pdaIndex, subaccount) {
+export function installVenueGuardIdentity(account, channel, path, until, venue, pdaIndex, subaccount, symbol = 'SOL') {
   const phoenix = venue === 'phoenix';
-  if (!(phoenix ? location.origin === 'https://www.phoenix.trade' && /^\/SOL\/?$/.test(path)
-      : venue === 'gmtrade' && location.origin === 'https://gmtrade.xyz' && /^\/trade\/SOL-USD\/?$/.test(path)) ||
+  if (!['SOL','BTC','ETH'].includes(symbol) ||
+      !(phoenix ? location.origin === 'https://www.phoenix.trade' && path.replace(/\/$/, '') === '/' + symbol
+      : venue === 'gmtrade' && location.origin === 'https://gmtrade.xyz' && path.replace(/\/$/, '') === '/trade/' + symbol + '-USD') ||
       location.pathname !== path || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(account) ||
       !/^[a-f0-9-]{36}$/.test(channel) || pdaIndex !== 0 || subaccount !== 0 ||
       !Number.isSafeInteger(until) || until <= Date.now() || until > Date.now() + 6000) return false;

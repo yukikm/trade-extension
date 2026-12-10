@@ -130,17 +130,14 @@ async function handle(message, sender) {
   if (clickRequests.has(message.type) && Number.isInteger(sender.tab.id))
     return clickAnalysis(context, url, message, live.marketBars);
   if (message.type === 'open-analysis') {
-    const bar = message.bar && chartBar(context.venue, message.bar);
-    if (message.bar && (!bar || context.symbol !== 'SOL')) throw Error(tr('選択足の市場または時刻を確認できません。', 'Cannot verify the selected candle’s market or time.'));
+    const bar = message.bar && chartBar(context.venue, message.bar, Date.now(), context.symbol);
+    if (message.bar && (!bar || !isOrderAsset(context.symbol))) throw Error(tr('選択足の市場または時刻を確認できません。', 'Cannot verify the selected candle’s market or time.'));
     await openDashboard(context, message.section, bar);
     return { opened: true };
   }
-  // Only the analysis path supports other assets. The chart, intervention
-  // journal and native order controls have independently verified SOL routes.
-  const analysisOnly = ['live-market', 'live-estimate', 'live-save', 'live-rules', 'live-rule-save',
-    'live-analysis', 'live-daily-editor'].includes(message.type) && !message.bar;
-  if (!Number.isInteger(sender.tab.id) || (context.symbol !== 'SOL' &&
-      (!analysisOnly || !isOrderAsset(context.symbol))))
+  // Every live capture, guard and chart operation is scoped to the tab's
+  // verified market. Never use an asset supplied by a page as the authority.
+  if (!Number.isInteger(sender.tab.id) || !isOrderAsset(context.symbol))
     throw new Error(tr('この機能に対応する市場を取引所URLから確認できません。', 'Cannot confirm a supported market for this feature from the exchange URL.'));
   if (message.type === 'live-daily-editor') {
     if (typeof message.token !== 'string' || !/^[a-f0-9-]{36}$/.test(message.token))
@@ -153,10 +150,10 @@ async function handle(message, sender) {
     return { opened: true };
   }
   if (message.type === 'live-candle') {
-    const candle = await clickCandle(context.venue, message.bar, { readCache: live.cachedBars });
+    const candle = await clickCandle(context.venue, message.bar, { readCache: live.cachedBars, symbol:context.symbol });
     // Read the journal only after verifying the public interval, so a deleted
     // import cannot linger across the network wait. No private fields leave it.
-    const activity = await clickCandleActivity(context.venue, message.bar.start, candle.end);
+    const activity = await clickCandleActivity(context.venue, message.bar.start, candle.end, context.symbol);
     return { ok: true, candle: { ...candle, volumeRatioLabel: formatVolumeRatio(candle.volumeRatio) }, activity };
   }
   if (message.type === 'live-chart') {
@@ -165,7 +162,7 @@ async function handle(message, sender) {
     const [{ result } = {}] = await chrome.scripting.executeScript({
       target, world: 'MAIN', func: pickChartBar, args: [url.pathname, currentLanguage(), message.token],
     });
-    const bar = chartBar(context.venue, result?.bar);
+    const bar = chartBar(context.venue, result?.bar, Date.now(), context.symbol);
     if (!bar) throw Error(result?.error || tr('選択した足の市場・時間足・四本値を特定できません。', 'Cannot identify the market, timeframe or OHLC prices of the selected candle.'));
     return { bar };
   }
@@ -177,9 +174,9 @@ async function handle(message, sender) {
     return {ok:true};
   }
   if (message.type === 'live-intervention') {
-    if (context.symbol !== 'SOL' || !['start', 'pause', 'answer'].includes(message.operation))
+    if (!['start', 'pause', 'answer'].includes(message.operation))
       throw Error(tr('対象の休止操作を確認できません。', 'Cannot verify this safeguard action.'));
-    return { ok: true, ...await writeIntervention(context.venue, message) };
+    return { ok: true, ...await writeIntervention(context.venue, {...message, symbol:context.symbol}) };
   }
   if (message.type === 'live-guard-settings') {
     const {venue} = context;
@@ -191,12 +188,12 @@ async function handle(message, sender) {
   if (message.type === 'live-guard') {
     // A one-tab read must never inherit saved rules or install a click hook.
     if (context.venue === 'bulk' && message.dailyOnly === true)
-      return { ...await guard('bulk', message), ruleRevision: null };
+      return { ...await guard('bulk', {...message, symbol:context.symbol}), ruleRevision: null };
     const initial = await guardSettings.current(context.venue, message);
     if (!initial.matches) return {ok:false, settingsChanged:true, record:initial.record};
     if (context.venue === 'gmtrade' && !(await chrome.permissions.contains(gmtradeIndexer)))
       throw Error(tr('GMTradeの履歴照会を許可してください。', 'Allow access to GMTrade history first.'));
-    const evidence = await guard(context.venue, message);
+    const evidence = await guard(context.venue, {...message, symbol:context.symbol});
     // The poller may have changed settings or switched to tracking while the
     // snapshot was in flight. Invalidate every matching tab before checking revisions.
     if (evidence.positionsChanged) await notifyGuardTabs(url.origin, context.venue, evidence);
@@ -211,6 +208,7 @@ async function handle(message, sender) {
         const args = [evidence.account, channel, url.pathname, evidence.validUntil];
         if (bulk) args.push(evidence.position);
         if (extended) args.push(context.venue, evidence.pdaIndex, evidence.subaccount);
+        args.push(context.symbol);
         const [{ result } = {}] = await chrome.scripting.executeScript({
           target: { tabId: sender.tab.id, documentIds: [sender.documentId] },
           world: 'MAIN',
@@ -232,7 +230,7 @@ async function handle(message, sender) {
     }
     const url = new URL(dashboardUrl(chrome.runtime.getURL('/'),context));
     if (message.bar) {
-      const bar = chartBar(context.venue, message.bar);
+      const bar = chartBar(context.venue, message.bar, Date.now(), context.symbol);
       if (!bar) throw Error(tr('選択足の市場または時刻を確認できません。', 'Cannot verify the selected candle’s market or time.'));
       url.searchParams.set('bar', JSON.stringify(bar));
     }
@@ -253,7 +251,7 @@ async function handle(message, sender) {
   if (message.type === 'live-market') return live.refresh(context.venue, scope, context.symbol);
   if (message.type === 'live-estimate') return live.estimate(context.venue, scope, message.draft, context.symbol);
   if (message.type === 'live-entry-save') {
-    const result = await live.capture(context.venue, scope, message.action);
+    const result = await live.capture(context.venue, scope, {...message.action, symbol:context.symbol});
     if (result.ok && context.venue === 'bulk' && sender.documentId) {
       const now = Date.now();
       for (const [id, item] of pendingBulk) if (item.until <= now) pendingBulk.delete(id);
@@ -289,7 +287,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   // Chrome drops the transient user gesture after an async tab lookup. A
   // trusted panel click may request this one optional host, never read data.
   if (message.type === 'live-guard-settings' && message.operation === 'grant-indexer') {
-    if (url.origin !== 'https://gmtrade.xyz' || contextFromUrl(url)?.symbol !== 'SOL') return;
+    if (url.origin !== 'https://gmtrade.xyz' || !isOrderAsset(contextFromUrl(url)?.symbol)) return;
     chrome.permissions.request(gmtradeIndexer).then(ok => respond({ ok }), () => respond({ ok:false }));
     return true;
   }

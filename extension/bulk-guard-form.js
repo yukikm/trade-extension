@@ -4,7 +4,7 @@
     ['Sell / Short', 'short'], ['売り / ショート', 'short']]);
   const visible = (e) => e?.isConnected && e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
   function ticket(input) {
-    if (location.origin !== 'https://app.bulk.trade' || location.pathname !== '/trade/SOL-USD' ||
+    if (location.origin !== 'https://app.bulk.trade' || !/^\/trade\/(SOL|BTC|ETH)-USD\/?$/.test(location.pathname) ||
         !(input instanceof HTMLInputElement) || !visible(input) || input.closest('dialog,[role="dialog"]')) return null;
     const forms = [...document.querySelectorAll('#orderForm')].filter(visible);
     return forms.length === 1 && forms[0].contains(input) ? forms[0] : null;

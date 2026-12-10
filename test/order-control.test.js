@@ -14,6 +14,18 @@ const order = {
   rules: [{ label: '待機', status: 'active', until: now + 1000 }],
 };
 const decision = (overrides) => evaluateOrder({ ...order, ...overrides });
+test('closed-position daily rule keeps GMTrade precision, latches on recovery and handles uncertain ties', () => {
+  const daily = cashflows => evaluateRules({ now, dailyLimit:'1', dailyBasis:'closed-positions',
+    dailyComplete:true, cashflows })[0];
+  const cashflows = [
+    {time:now - 2, amount:'-0.99999999999999999999'},
+    {time:now - 1, amount:'-0.00000000000000000001'},
+    {time:now, amount:'10'},
+  ];
+  assert.equal(daily(cashflows).time, now - 1);
+  assert.equal(daily(cashflows.slice(0,1)).status,'inactive');
+  assert.equal(daily(cashflows.map(r => ({...r, time:now}))).status,'unknown');
+});
 test('net mode includes the exact new exposure on a reversal, reductions always pass', () => {
   for (const [quantity, result, purpose] of [
     ['1', 'pass', 'reduce'],

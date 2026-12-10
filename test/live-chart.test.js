@@ -27,6 +27,20 @@ test('native selections bind venue and symbol to a closed and aligned, positive 
     assert.equal(chartBar('bulk', { ...raw, ...patch }, t + step), null);
 });
 
+test('linked BTC and ETH trade candles with zero volume cannot verify a fill price', async () => {
+  for (const symbol of ['BTC', 'ETH']) for (const minutes of [1, 5, 15]) {
+    const intervalMs = minutes === 1 ? 60_000 : step;
+    const selection = { ...raw, symbol: symbol + '-USD', minutes };
+    const perp = Array.from({ length: minutes * 60_000 / intervalMs }, (_, i) => ({
+      ...five, time: t + i * intervalMs, availableAt: t + (i + 1) * intervalMs, volume: 0,
+    }));
+    const data = { exchange: 'bulk', symbol, intervalMs, perp, spot: [] };
+    await assert.rejects(matchChartSelection(selection, data), /約定がありません/);
+    const oracle = { ...data, exchange: 'jupiter' };
+    assert.equal(matchChartBar({ ...selection, exchange: 'Jupiter', symbol }, oracle).perp.close, 60);
+  }
+});
+
 test('native timeframe requires every component and all four prices, never a neighbouring candle', () => {
   const selection = { ...raw, minutes: 15 };
   const perp = [0, 1, 2].map((n) => ({ ...five, time: t + n * step, availableAt: t + (n + 1) * step }));

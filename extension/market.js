@@ -4,15 +4,13 @@ import { candleLabels, planNotes, marketNotes, marketHttpNote } from './plan-lab
 // GeckoTerminal and base units on the perp feeds. Never add the two volumes together.
 import { jupiterPerpRequest } from './jupiter-market.js';
 import { gmtradeCandleRequest } from './gmtrade-live-market.js';
-import { isOrderAsset } from './markets.js';
+import { isOrderAsset, replayScale } from './markets.js';
+import { matchesSpotPair, spotSeries } from './spot-series.js';
 import { reviewPoolRequest } from './review-markets.js';
 import { decimal, numeric, textAmount } from './decimal.js';
 
 const INTERVAL = 300_000;
 const COUNT = 864;
-const POOL = 'Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE';
-const SOL_MINT = 'So11111111111111111111111111111111111111112';
-const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 const VENUES = Object.freeze({
   bulk: 'BULK',
   pacifica: 'Pacifica',
@@ -22,6 +20,7 @@ const VENUES = Object.freeze({
 });
 const spotLabel = () => tr('CoinGecko（GeckoTerminal）· Orca SOL/USDC · USD 換算', 'CoinGecko (GeckoTerminal) · Orca SOL/USDC · USD equivalent');
 const tradeSources = new Set([VENUES.bulk, VENUES.pacifica, VENUES.phoenix]);
+const candleSources = new Set(Object.values(VENUES));
 export const phoenixAssumption = () => tr(...planNotes.phoenix);
 
 function makeUrl(base, query) {
@@ -41,12 +40,19 @@ async function getRows(url, source, fetcher, extract, signal) {
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(12_000)]) : AbortSignal.timeout(12_000),
     });
     if (response.ok) {
-      // Keep the original opening price even when the venue uses a JSON
-      // number instead of a decimal string (BULK arrays use index 1).
-      payload = tradeSources.has(source)
-        ? JSON.parse(await response.text(), (key, value, context) =>
-            typeof value === 'number' && (key === 'open' || key === 'o' || key === '1')
-              ? context?.source ?? value : value)
+      // Exit comparisons use the opening price and, for some markets, the
+      // preceding close. Jupiter uses parallel arrays, BULK and GMTrade tuples.
+      payload = candleSources.has(source)
+        ? JSON.parse(await response.text(), function (key, value, context) {
+            if (typeof value !== 'number' || !context?.source || String(value) === context.source) return value;
+            // Jupiter's parallel arrays include integer timestamps. A trailing
+            // decimal zero must not turn a valid numeric timestamp into text.
+            if (Number.isSafeInteger(value) && numeric(context.source) &&
+                decimal(context.source, { exact: true }) === decimal(value)) return value;
+            if (Array.isArray(this))
+              return source === VENUES.jupiter || key === '1' || key === '4' ? context.source : value;
+            return ['open', 'o', 'close', 'c'].includes(key) ? context.source : value;
+          })
         : await response.json();
     }
   } catch {
@@ -76,7 +82,7 @@ export const exitPriceBars = bars => reviewSeries.get(bars) ?? bars;
 function normalize(rows, unpack, from, until, knownThrough, { interval = INTERVAL, trade = false, exit = false } = {}) {
   const bars = new Map();
   const unusable = new Map();
-  let preciseOpens = false;
+  let precisePrices = false;
   for (const raw of rows) {
     if (!raw || typeof raw !== 'object') continue;
     const fields = unpack(raw);
@@ -100,18 +106,23 @@ function normalize(rows, unpack, from, until, knownThrough, { interval = INTERVA
     if (availableAt > knownThrough) continue;
     const bar = { time, open, high, low, close, volume, availableAt, availabilityBasis };
     if (trade || exit) {
-      if (typeof fields[1] === 'string' && String(open) !== fields[1]) {
-        const exact = decimal(fields[1]);
-        if (exact !== decimal(open)) {
-          bar.openExact = textAmount(exact);
-          preciseOpens = true;
+      for (const [name, rawPrice] of [['open', fields[1]], ['close', fields[4]]]) {
+        if (typeof rawPrice !== 'string' || String(bar[name]) === rawPrice) continue;
+        const exact = decimal(rawPrice, { exact: true });
+        if (exact == null) {
+          unusable.set(key, { time, availableAt });
+          break;
+        }
+        if (exact !== decimal(bar[name])) {
+          bar[name + 'Exact'] = textAmount(exact);
+          precisePrices = true;
         }
       }
     }
     if (typeof revision === 'string') bar.revision = revision;
     // A response with conflicting revisions provides no publication times.
     const prev = bars.get(key);
-    if (prev && ['open', 'openExact', 'high', 'low', 'close', 'volume'].some((k) => prev[k] !== bar[k])) {
+    if (prev && ['open', 'openExact', 'high', 'low', 'close', 'closeExact', 'volume'].some((k) => prev[k] !== bar[k])) {
       unusable.set(key, { time, availableAt });
     } else {
       bars.set(key, bar);
@@ -120,8 +131,9 @@ function normalize(rows, unpack, from, until, knownThrough, { interval = INTERVA
   for (const key of unusable.keys()) bars.delete(key);
   const order = (a, b) => a.time - b.time || a.availableAt - b.availableAt;
   const series = Array.from(bars.values()).sort(order);
-  if ((trade || exit) && (unusable.size || preciseOpens)) {
-    const exits = series.map(bar => bar.openExact == null ? bar : { ...bar, open: bar.openExact });
+  if ((trade || exit) && (unusable.size || precisePrices)) {
+    const exits = series.map(bar => bar.openExact == null && bar.closeExact == null ? bar :
+      { ...bar, open: bar.openExact ?? bar.open, close: bar.closeExact ?? bar.close });
     const output = exit ? exits : series;
     // A timestamp without prices is observed but not fillable in indexExitBars.
     const blocked = new Map();
@@ -226,10 +238,11 @@ export async function loadRecentPerp(venue, symbol, { now, fetcher }) {
   return normalize(rows, spec.unpack, from, until, until, { trade: tradeSources.has(source) });
 }
 
-function spotRequest(provider, from, until, now, limit = COUNT, minutes = 5) {
+function spotRequest(provider, from, until, now, limit = COUNT, minutes = 5, symbol = 'SOL') {
+  const spec = spotSeries[symbol];
   if (provider === 'local') {
     return {
-      url: makeUrl('http://127.0.0.1:8787/v1/markets/orca-sol-usdc/bars', {
+      url: makeUrl('http://127.0.0.1:8787/v1/markets/' + spec.market + '/bars', {
         quote: 'USD',
         intervalMs: INTERVAL,
         from,
@@ -241,7 +254,8 @@ function spotRequest(provider, from, until, now, limit = COUNT, minutes = 5) {
         if (p?.freshness === 'stale')
           throw new Error(tr('ローカル市場APIの現物足は期限切れです。再取得してください。', 'Local spot candles have expired. Refresh the data.'));
         return (
-          p?.market === 'orca-sol-usdc' &&
+          p?.market === spec.market &&
+          (p.seriesId == null || p.seriesId === spec.market + ':spot:usd:5m') &&
           p.priceKind === 'spot' &&
           p.quote === 'USD' &&
           p.intervalMs === INTERVAL &&
@@ -266,21 +280,18 @@ function spotRequest(provider, from, until, now, limit = COUNT, minutes = 5) {
     };
   }
   if (provider !== 'public') throw new Error(tr('現物データの取得元を確認してください。', 'Check the spot data source.'));
+  if (symbol !== 'SOL') return reviewPoolRequest(symbol, until, limit, minutes);
   return {
-    url: makeUrl('https://api.geckoterminal.com/api/v2/networks/solana/pools/' + POOL + '/ohlcv/minute', {
+    url: makeUrl('https://api.geckoterminal.com/api/v2/networks/solana/pools/' + spec.pool + '/ohlcv/minute', {
       aggregate: minutes,
       before_timestamp: until / 1000 - 1,
       limit,
       currency: 'usd',
-      token: SOL_MINT,
+      token: spec.token,
     }),
     source: 'CoinGecko',
     extract(p) {
-      const { base, quote } = p?.meta ?? {};
-      if ((base?.address != null && base.address !== SOL_MINT) ||
-          (quote?.address != null && quote.address !== USDC_MINT) ||
-          (base?.symbol != null && !['SOL', 'WSOL'].includes(base.symbol)) ||
-          (quote?.symbol != null && quote.symbol !== 'USDC')) return null;
+      if (!matchesSpotPair(spec, p?.meta)) return null;
       return p?.data?.attributes?.ohlcv_list;
     },
     unpack: (r) => (Array.isArray(r) ? [number(r[0]) * 1000, ...r.slice(1, 6)] : null),
@@ -306,7 +317,9 @@ export function bulkExitMarket(symbol) {
   return typeof symbol === 'string' && /^[A-Z0-9]{1,16}-USD$/.test(symbol) ? symbol : null;
 }
 
-export function exitContract(venue, symbol) {
+export function exitContract(venue, symbol, priceBasis = 'trade') {
+  if (priceBasis === 'oracle') return ['jupiter', 'gmtrade'].includes(venue) && isOrderAsset(symbol) ? symbol : null;
+  if (priceBasis !== 'trade') return null;
   if (venue === 'bulk') return bulkExitMarket(symbol);
   return ['phoenix', 'pacifica'].includes(venue) && isOrderAsset(symbol) ? symbol : null;
 }
@@ -315,29 +328,32 @@ export function loadBulkExitDay(symbol, exitTime, options) {
   return loadExitDay('bulk', symbol, exitTime, options);
 }
 
-export async function loadExitDay(venue, symbol, exitTime, { now = Date.now(), fetcher = globalThis.fetch, signal } = {}) {
+export async function loadExitDay(venue, symbol, exitTime, { now = Date.now(), fetcher = globalThis.fetch, signal, priceBasis } = {}) {
   if (!Number.isSafeInteger(exitTime) || exitTime < 0 || exitTime % INTERVAL || exitTime + INTERVAL > now)
     throw new Error(tr('出口時刻の5分足が確定していません。', 'The 5-minute exit candle has not closed.'));
   const day = 86400000;
-  const from = exitTime - exitTime % day;
-  const until = Math.min(from + day, Math.floor(now / INTERVAL) * INTERVAL);
-  const contract = exitContract(venue, symbol);
+  // GMTrade returns one rolling window per token, with no date argument.
+  const recent = venue === 'gmtrade';
+  const from = recent ? Math.max(0, now - now % INTERVAL - 1000 * INTERVAL) : exitTime - exitTime % day;
+  const until = Math.min(recent ? now : from + day, Math.floor(now / INTERVAL) * INTERVAL);
+  const contract = exitContract(venue, symbol, priceBasis);
   if (!contract) throw new Error(tr('出口を照合する取引所と契約を特定できません。', 'Cannot identify the exchange or contract for this exit.'));
   const spec = perpRequest(venue, from, until, contract);
   const { rows } = await getRows(spec.url, VENUES[venue], fetcher, spec.extract, signal);
   return normalize(rows, spec.unpack, from, until, now, { exit: true });
 }
 
-// Verify a specific venue chart minute and its twelve preceding SOL/USDC
-// spot candles. The separate five-minute replay continues to use loadMarket.
-export async function loadChartMinute(exchange, start, { now = Date.now(), fetcher = globalThis.fetch } = {}) {
+// Verify a specific venue chart minute and its twelve preceding spot
+// candles. The separate five-minute replay continues to use loadMarket.
+export async function loadChartMinute(exchange, start, { now = Date.now(), fetcher = globalThis.fetch, symbol = 'SOL' } = {}) {
   const minute = 60000;
   const end = start + minute;
   if (!Number.isSafeInteger(start) || start % minute || start < Date.UTC(2020, 0, 1) || end > now)
     throw new Error(tr('選択した1分足が確定していません。', 'The selected 1-minute candle is still forming.'));
   const from = start - 12 * minute;
-  const spotSpec = spotRequest('public', from, end, now, 13, 1);
-  const perpSpec = perpRequest(exchange, from, end, undefined, 1);
+  if (!isOrderAsset(symbol)) throw Error(tr('銘柄を確認してください。', 'Check the market symbol.'));
+  const spotSpec = symbol === 'SOL' ? spotRequest('public', from, end, now, 13, 1) : reviewPoolRequest(symbol, end, 13, 1);
+  const perpSpec = perpRequest(exchange, from, end, exchange === 'bulk' ? symbol + '-USD' : symbol, 1);
   async function read(spec, source) {
     const result = await getRows(spec.url, source, fetcher, spec.extract);
     return normalize(result.rows, spec.unpack, from, end, end, { interval: minute });
@@ -364,7 +380,7 @@ export async function loadMarket(
     chartOnly = false,
   } = {}
 ) {
-  if (!isOrderAsset(symbol) || (symbol !== 'SOL' && spotProvider !== 'public'))
+  if (!isOrderAsset(symbol) || !['public', 'local'].includes(spotProvider))
     throw new Error(tr('銘柄と現物データの取得元を確認してください。', 'Check the asset and spot data source.'));
   if (!Number.isSafeInteger(now) || now < COUNT * INTERVAL) throw new Error(tr('取得時刻を確認してください。', 'Check the retrieval time.'));
   if (!Number.isSafeInteger(endTime) || endTime > now || endTime < COUNT * INTERVAL)
@@ -381,9 +397,7 @@ export async function loadMarket(
   const limit = exchange === 'gmtrade' ? undefined : barCount;
   const contract = exchange === 'bulk' ? symbol + '-USD' : symbol;
   const perpSpec = perpRequest(exchange, from, until, contract, 5, limit);
-  const spotFor = (start, end, count) => symbol === 'SOL'
-    ? spotRequest(spotProvider, start, end, now, count)
-    : reviewPoolRequest(symbol, end, count);
+  const spotFor = (start, end, count) => spotRequest(spotProvider, start, end, now, count, 5, symbol);
   const spotSpec = spotFor(from, until, barCount);
   const source = VENUES[exchange];
   const [spotResult, perpResult] = await Promise.all([
@@ -394,7 +408,7 @@ export async function loadMarket(
     getRows(perpSpec.url, source, fetcher, perpSpec.extract),
   ]);
   const spot = normalize(spotResult.rows, spotSpec.unpack, from, until, now);
-  const perp = normalize(perpResult.rows, perpSpec.unpack, from, until, now, { trade: tradeSources.has(source) });
+  const perp = normalize(perpResult.rows, perpSpec.unpack, from, until, now, { trade: true });
   // A preview can independently verify a longer Pacifica kline even if the
   // requested 5m feed is empty. A replay still requires its component bars.
   const nativePreview = chartOnly && exchange === 'pacifica' && chartMinutes > 5 && !perpResult.rows.length;
@@ -437,7 +451,9 @@ export async function loadMarket(
     fetchedAt: Math.min(now, spotResult.fetchedAt ?? now),
     spotFetchedAt: spotResult.fetchedAt ?? now,
     perpFetchedAt: now,
-    spotSource: symbol !== 'SOL' ? spotSpec.source : spotProvider === 'local' ? tr('CoinGecko · Orca SOL/USDC · ローカル市場API経由', 'CoinGecko · Orca SOL/USDC · via local market API') : spotLabel(),
+    spotSource: spotProvider === 'local'
+      ? 'CoinGecko · ' + spotSeries[symbol].label + tr(' · ローカル市場API経由', ' · via local market API')
+      : symbol === 'SOL' ? spotLabel() : spotSpec.source,
     priceBasis: ['gmtrade', 'jupiter'].includes(exchange) ? 'oracle' : 'trade',
     perpSource: perpSpec.source ?? source + tr(...candleLabels.trade).replace('SOL', symbol),
     spotUrl: spotSpec.url.href,
@@ -450,13 +466,14 @@ export async function loadMarket(
 
 // A fixed, synthetic month allows the full review flow to run offline. Each
 // venue uses the same synthetic market; it is never presented as venue history.
-export function demoMarket(exchange = 'bulk') {
+export function demoMarket(exchange = 'bulk', symbol = 'SOL') {
+  const scale = replayScale(symbol);
   if (!Object.hasOwn(VENUES, exchange)) throw new Error(tr('デモの取引所を確認してください。', 'Check the demo exchange.'));
   const from = Date.UTC(2026, 10, 8);
   const until = Date.UTC(2026, 11, 8);
   const spot = [],
     perp = [];
-  let state = 23823;
+  let state = { SOL: 23823, BTC: 91193, ETH: 51787 }[symbol];
   function noise() {
     state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
     return state / 4294967296;
@@ -469,30 +486,30 @@ export function demoMarket(exchange = 'bulk') {
     const perpClose = close + 0.11 + 0.34 * Math.sin(i / 8) + (noise() - 0.5) * 0.35;
     const bar = (open, end, volume) => ({
       time,
-      open,
-      high: Math.max(open, end) + noise() * 0.25,
-      low: Math.min(open, end) - noise() * 0.25,
-      close: end,
+      open: open * scale,
+      high: (Math.max(open, end) + noise() * 0.25) * scale,
+      low: (Math.min(open, end) - noise() * 0.25) * scale,
+      close: end * scale,
       volume,
       availableAt: time + INTERVAL,
       availabilityBasis: 'synthetic',
     });
     spot.push(bar(previousSpot, close, 9000 + noise() * 42000));
-    perp.push(bar(previousPerp, perpClose, 125 + noise() * 360));
+    perp.push(bar(previousPerp, perpClose, (125 + noise() * 360) / scale));
     previousSpot = close;
     previousPerp = perpClose;
   }
   return {
     exchange,
-    symbol: 'SOL',
+    symbol,
     mode: 'demo',
     spot,
     perp,
     from,
     until,
     fetchedAt: until,
-    spotSource: tr('合成データ · SOL 現物', 'Synthetic data · SOL spot'),
-    perpSource: tr('合成データ · SOL 無期限先物', 'Synthetic data · SOL perpetual'),
+    spotSource: tr(`合成データ · ${symbol} 現物`, `Synthetic data · ${symbol} spot`),
+    perpSource: tr(`合成データ · ${symbol} 無期限先物`, `Synthetic data · ${symbol} perpetual`),
     missingSpot: 0,
     missingPerp: 0,
     availabilityBasis: 'synthetic',

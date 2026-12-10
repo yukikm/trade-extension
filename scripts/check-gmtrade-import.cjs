@@ -145,6 +145,12 @@ function tx(id, before, after, price, gross = 0n) {
     assert.equal(verified[0].tradeNetExact, '5.97000000000000000001');
     assert.equal(verified[0].tradeCostExact, '0.03');
     assert.equal(verified[0].netExact, null);
+    const exits = body.locator('details.exit-comparison');
+    await exits.locator(':scope > summary').click();
+    await exits.getByText(/0 of 1 comparable/).waitFor();
+    assert.match(await exits.innerText(), /latest 1,000 candles/);
+    await exits.getByRole('button', { name: /Load missing reference candles/ }).waitFor();
+    await exits.locator(':scope > summary').click();
     await page.reload();
     await entry.click();
     assert.match(await detail.innerText(), /Trade net P&L \+\$5\.97/);

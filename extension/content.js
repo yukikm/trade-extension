@@ -84,6 +84,9 @@
     .status {font-size:12px;line-height:1.45;margin:0;color:#e0edcf;overflow-wrap:anywhere}
     .cta button {font-size:12px}.primary {color:#1d362c;background:#d3e79f;border-color:#d3e79f;font-weight:650}
     .compact {width:auto;min-width:190px}.compact .bar {border-radius:13px}
+    .position-change .position-line {display:flex;justify-content:space-between;gap:8px;font-size:12px;overflow-wrap:anywhere}
+    .position-change .position-line b {text-align:right;min-width:0}
+    .position-change button {font-size:11px}
     .unsupported {font-size:12px;margin:0}
     .unsupported a {color:inherit}
     @media(max-height:560px){.card{max-height:calc(100vh - 12px)}:host{bottom:6px}}
@@ -341,6 +344,8 @@
     const dailyRow = byId('d1').parentElement;
     const dailyStatus = byId('daily-status');
     const resultCells = shadow.querySelectorAll('.results tbody td');
+    const change = editing && globalThis.PerpAtlasPositionChange?.create({ symbol, overlay:true });
+    if (change) byId('saved-plans').after(change.root);
     // Chromium's page find and selection can reach text nodes even in a
     // closed shadow tree. Keep both the baseline and its derived totals out
     // of searchable text while giving each visible value an accessible name.
@@ -542,7 +547,8 @@
       byId('daily-help').hidden = Boolean(automatic);
       updateEstimate();
     }
-    const guard = symbol === 'SOL' && globalThis.PerpAtlasGuard?.mount({
+    const guard = editing && globalThis.PerpAtlasGuard?.mount({
+      symbol,
       container:guardContainer, venue:context.venue, active,
       onDaily:displayBulkDaily,
       onPause(details) {
@@ -639,11 +645,25 @@
       };
     }
 
+    function syncPositionChange() {
+      if (!change) return;
+      const source = byId('source').value;
+      const reference = source === 'market'
+        ? (market?.validUntil > Date.now() ? market.price : null)
+        : source === 'field' ? (price.status === 'bound' ? price.rawValue ?? price.value : null) : byId('manual').value;
+      change.sync({
+        reference, orderSide: byId('side').value,
+        order: size.status === 'bound' && size.unit === symbol ? size.rawValue ?? size.displayedSize : null,
+        roundedSize: context.venue === 'jupiter',
+        fee: byId('fee').value, slip: byId('slip').value,
+      });
+    }
     function updateEstimate() {
       const own = ++generation;
       clearTimeout(debounceTimer);
       if (!active() || !editing) return;
       resetPastDate();
+      syncPositionChange();
       clearOutputs('');
       fixed(byId('compare-label'), tr('比較 ', 'Compare ') + (byId('ratio').value || '—') + '%');
       if (!open) return;
@@ -891,16 +911,7 @@
       controller.destroy();
     };
     byId('market-view').hidden = !editing;
-    byId('pick-chart').hidden = symbol !== 'SOL';
-    if (editing && symbol !== 'SOL') {
-      const note = document.createElement('p');
-      note.className = 'note';
-      note.textContent = tr(
-        symbol + 'の試算と計画保存ができます。この市場では注文休止と取引所チャートの足選択は使えません。',
-        'Estimates and plans are available for ' + symbol + '. Safeguards and exchange candle picking are unavailable here.'
-      );
-      byId('trade').prepend(note);
-    }
+    byId('pick-chart').hidden = !editing;
     byId('market-view').onclick = async (e) => {
       if (!e.isTrusted || !active()) return;
       try {
@@ -1181,7 +1192,7 @@
           if (editor.ready) return { ok: false };
           editor.token = crypto.randomUUID();
           editor.ready = true;
-          return { ok: true, token: editor.token, venue: names[context.venue], date: editor.date, timeZone: dailyZone.value,
+          return { ok: true, token: editor.token, venue: names[context.venue], symbol, date: editor.date, timeZone: dailyZone.value,
             baseline: declaration?.baseline ?? null };
         }
         if (!editor.ready) return { ok: false };

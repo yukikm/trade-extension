@@ -154,3 +154,31 @@ test('news request enforces both publication and revision cutoff and safe articl
   assert.match(contents(root), /収録範囲に欠損/);
   assert.doesNotMatch(contents(root), /遅い記事|後日訂正|無効URL/);
 });
+
+test('BTC and ETH local market panels use the selected asset in snapshots, news and opt-in commentary', async () => {
+  for (const [symbol, market] of [['BTC', 'orca-cbbtc-usdc'], ['ETH', 'uniswap-weth-usdc']]) {
+    const root = view(), calls = [];
+    const fetcher = async (url, opts) => {
+      calls.push(url);
+      if (url.endsWith('/commentaries')) {
+        assert.equal(JSON.parse(opts.body).market, market);
+        return Response.json({ text: 'ok', evidence: ['spotReturnPct'] });
+      }
+      assert.ok(url.includes('/markets/' + market + '/'));
+      return Response.json({ market, priceKind: 'coin_aggregate', knownThrough: cutoff,
+        data: [{ kind: 'spot_price', value: '104', unit: 'USD', observedAt: start }] });
+    };
+    renderMarketDetails(root, { ...local, data: { mode: 'live', symbol }, fetcher });
+    assert.equal(root.hidden, false);
+    await button(root, '現在の現物市場を照会').onclick();
+    await button(root, '選択した5分間の公開記事を照会').onclick();
+    assert.match(contents(root), new RegExp(symbol + ' の集計現物価格'));
+    assert.doesNotMatch(contents(root), /SOL|orca-sol-usdc|読み取れません/);
+    const toggle = descendants(root).find(n => n.tag === 'input');
+    toggle.checked = true;
+    toggle.onchange();
+    await button(root, 'この内容で短評を取得').onclick();
+    assert.equal(calls.length, 3);
+  }
+  assert.equal(commentaryInput(start, context, sim, 300000, 'unknown'), null);
+});

@@ -1,0 +1,199 @@
+import { tr } from './i18n.js';
+import { decimal, numeric } from './decimal.js';
+import { reviewUsd } from './review-money.js';
+import { defaultScreen, executionEstimate } from './execution-estimate.js';
+import { demoExecutionEvidence, maxExecutionEvidenceBytes, parseExecutionEvidence } from './execution-evidence.js';
+
+function node(tag, text) {
+  const el = document.createElement(tag);
+  if (text != null) el.textContent = text;
+  return el;
+}
+
+function summaryText(result) {
+  const {screen, count, universe, earlier, later, synthetic, source} = result;
+  const missing = universe - count;
+  const rate = universe ? (100 * missing / universe).toFixed(2) + '%' : '—';
+  return [
+    synthetic ? tr('合成データ', 'Synthetic data') : tr('持込資料 · ', 'Imported source · ') + source,
+    ...(result.notional ? [tr('元本（今回／比較）', 'Notionals (current / comparison) ') +
+      result.notional + ' / ' + result.compareNotional + ' USD'] : []),
+    tr('共通 ', 'Matched ') + count + '/' + universe,
+    tr('前半 ', 'Earlier ') + earlier + tr('件、後半 ', ' · Later ') + later + tr('件', ''),
+    tr('欠損率 ', 'Missing rate ') + rate + ' (' + missing + '/' + universe + ')',
+    tr('未確定・除外・判定不能 ', 'Pending, excluded or unknown ') + (missing - result.depth - result.missing),
+    tr('板不足 ', 'Insufficient depth ') + result.depth,
+    tr('時点データ欠損 ', 'Missing snapshots ') + result.missing,
+    tr('清算仮定 ', 'Liquidation threshold ') + screen.lossPct + '%',
+  ].join(' · ');
+}
+
+function outcomeText(result) {
+  const codes = {
+    sample:tr('件数不足', 'small sample'), split:tr('比較期間不足', 'missing period'),
+    coverage:tr('欠損率超過', 'missing data above limit'), gap:tr('期間差超過', 'period gap above limit'),
+    range:tr('表示範囲外の金額・期間差', 'amount or period gap out of range'),
+  };
+  if (result.status === 'held') return tr('板を使った推定を保留 · ', 'Book estimate withheld · ') +
+    result.reasons.map(k => codes[k]).join(' / ');
+  return (result.synthetic ? tr('合成例 · ', 'Synthetic example · ') : '') +
+    tr('条件付き期待値（1回平均）　今回 ', 'Conditional mean per trade · Current ') +
+    reviewUsd(result.estimates[0].mean) + tr(' ／ 比較 ', ' / Comparison ') + reviewUsd(result.estimates[1].mean);
+}
+
+export function savedExecution(result) {
+  const box = node('details');
+  box.append(node('summary',tr('保存した板・清算の試算', 'Saved depth and liquidation model')),
+    node('p',outcomeText(result)),node('p',summaryText(result)),node('p',criteria(result.screen)));
+  if (result.count) box.append(periodTable(result));
+  return box;
+}
+
+function periodTable(result) {
+  const table = node('table');
+  table.className = 'numbers';
+  const head = table.createTHead().insertRow();
+  for (const title of [tr('費用控除後','After costs'),tr('今回','Current'),tr('比較','Comparison')])
+    head.append(node('th',title));
+  const body = table.createTBody();
+  for (const [id,title,format] of [['early',tr('前半の平均','Early mean'),reviewUsd],
+      ['late',tr('後半の平均','Late mean'),reviewUsd],['gapBps',tr('平均差 (bp)','Gap (bp)'),v => numeric(v) ? Number(v).toFixed(2) : '—'],
+      ['liquidations',tr('清算仮定に該当','Liquidations'),String]]) {
+    const row = body.insertRow();
+    row.append(node('th',title));
+    for (const stat of result.estimates) row.append(node('td',format(stat[id])));
+  }
+  const scroll = node('div');
+  scroll.className = 'amount-scroll';
+  scroll.append(table);
+  return scroll;
+}
+
+function criteria(s) {
+  return tr('最低件数 ', 'Minimum sample ') + s.minCount + tr(' · 最大欠損率 ', ' · Max missing ') +
+    s.maxMissingPct + tr('% · 最大期間差 ', '% · Max period gap ') + s.maxGapBps + ' bp';
+}
+
+export function mountExecution(panel, recalculate) {
+  let currentData, evidence, generation = 0, loading = false;
+  const fields = {}, inputs = node('div');
+  inputs.className = 'execution-fields';
+  for (const [id, label, min, max, step] of [
+    ['lossPct', tr('清算とみなす逆行幅 (%)', 'Adverse move for liquidation (%)'), 0.01, 99.99, 'any'],
+    ['minCount', tr('最低共通件数', 'Minimum matched trades'), 2, 100000, 1],
+    ['maxMissingPct', tr('最大欠損率 (%)', 'Max missing (%)'), 0, 100, 'any'],
+    ['maxGapBps', tr('前後半の平均差の上限 (bp)', 'Max gap between means (bp)'), 0, 10000, 'any'],
+  ]) {
+    const wrapper = node('label',label);
+    const input = fields[id] = node('input');
+    Object.assign(input, {type:'number', id:'execution-'+id, min, max, step, value:defaultScreen[id], required:true});
+    wrapper.append(input);
+    inputs.append(wrapper);
+  }
+  const uploader = node('label',tr('5分ごとの板とマーク価格（JSON、端末内のみ）', '5-minute books and mark prices (local JSON only)'));
+  const file = node('input');
+  file.type = 'file';
+  file.accept = '.json,application/json';
+  const clear = node('button',tr('持込資料を外す', 'Remove data'));
+  clear.type = 'button';
+  const fileStatus = node('small');
+  uploader.append(file);
+  const summary = node('summary',tr('板の厚みと清算を含めて再試算', 'Reprice using market depth and liquidation'));
+  const output = node('div');
+  output.setAttribute('role','status');
+  output.id = 'execution-result';
+  function unavailable(message) {
+    output.textContent = message + tr(' この状態で計画を保存しても板の試算は含まれません。',
+      ' Saving now will omit the depth estimate.');
+  }
+  const note = node('p',tr(
+    '入口と出口の板を順に消費し、手数料と保有費用を引きます。固定の滑りは重ねません。マーク価格が指定幅に達した場合は、その幅で損失を固定します。取引所の実際の清算条件とは異なります。',
+    'Walks the entry and exit books and deducts fees and carry. Fixed slippage is replaced. If the mark reaches the threshold, the model realizes that loss. Actual liquidation rules vary.'));
+  const limits = node('small',tr(
+    '初期値は検証用の例です。後半30%と前半の1回平均の差を、それぞれの元本に対するbpで判定します。未確定・除外・判定不能も欠損に含めます。将来の利益を予測するものではありません。',
+    'Defaults are illustrative. Compares the first 70% with the last 30% in bp of each notional. Pending, excluded and unknown setups count as missing. These are historical scenarios, not forecasts.'));
+  panel.append(summary, uploader, clear, fileStatus, inputs, output, note, limits);
+  panel.addEventListener('toggle',recalculate);
+  inputs.addEventListener('input',recalculate);
+  clear.onclick = () => {
+    generation++;
+    loading = false;
+    file.value = '';
+    evidence = null;
+    fileStatus.textContent = '';
+    recalculate();
+  };
+  file.onchange = async () => {
+    const item = file.files[0], ticket = ++generation;
+    evidence = null;
+    loading = !!item && !!currentData;
+    fileStatus.textContent = '';
+    recalculate();
+    if (!item || !currentData) return;
+    try {
+      if (item.size > maxExecutionEvidenceBytes) throw Error(tr('8 MiB以下の資料を選んでください。','Choose a file up to 8 MiB.'));
+      const bytes = await item.arrayBuffer();
+      if (ticket !== generation) return;
+      let text;
+      try { text = new TextDecoder('utf-8', {fatal:true}).decode(bytes); }
+      catch { throw Error(tr('UTF-8のJSONファイルを選んでください。', 'Choose a UTF-8 JSON file.')); }
+      evidence = parseExecutionEvidence(text, currentData.exchange, currentData.symbol);
+      fileStatus.textContent = tr('取込済み · 出典は利用者の申告です。','Loaded · Source supplied by user.');
+    } catch (e) {
+      if (ticket === generation) fileStatus.textContent = e.message;
+    }
+    if (ticket === generation) {
+      loading = false;
+      recalculate();
+    }
+  };
+  return (data,calc,asOf,bookDraft) => {
+    if (currentData !== data) {
+      currentData = data;
+      generation++;
+      loading = false;
+      evidence = null;
+      file.value = '';
+      fileStatus.textContent = '';
+    }
+    output.replaceChildren();
+    panel.hidden = !data;
+    if (calc) delete calc.execution;
+    if (!data || !panel.open) return;
+    const demo = data.mode === 'demo';
+    const supported = demo || ['bulk','pacifica','phoenix'].includes(data.exchange);
+    uploader.hidden = demo || !supported;
+    clear.hidden = uploader.hidden || !file.value;
+    inputs.hidden = note.hidden = limits.hidden = !supported;
+    if (!supported) {
+      return unavailable(tr('オラクル参照足では当時の板を確認できないため推定を保留します。', 'Oracle candles do not provide historical order books. Estimate withheld.'));
+    }
+    if (loading) return unavailable(tr('板とマーク価格を読み込み中です。', 'Reading books and mark prices.'));
+    if (!calc) {
+      output.textContent = tr('注文の試算欄の入力と市場データを確認してください。', 'Check the order inputs and market data.');
+      return;
+    }
+    if (demo && !evidence) evidence = demoExecutionEvidence(data);
+    if (!evidence) {
+      return unavailable(tr('同じ取引所・銘柄の過去の板とマーク価格を読み込んでください。リプレイでは合成例を試せます。',
+        'Load historical order books and marks for this market. Switch to Replay for a synthetic example.'));
+    }
+    // The saved thresholds are numbers. Never silently round an entered
+    // threshold onto the other side of a liquidation or quality boundary.
+    if (!Object.values(fields).every(f => f.validity.valid && numeric(f.value) &&
+        decimal(f.value,{exact:true}) === decimal(f.valueAsNumber)))
+      return unavailable(tr('清算条件と表示基準の範囲・桁数を確認してください。',
+        'Check the range and precision of the liquidation threshold and sample criteria.'));
+    const screen = Object.fromEntries(Object.entries(fields).map(([id,field]) => [id,field.valueAsNumber]));
+    const result = executionEstimate(calc.sim,{...calc.draft,...bookDraft},evidence,
+      {venue:data.exchange,symbol:data.symbol,asOf,mode:data.mode},screen);
+    if (!result) {
+      return unavailable(tr('元本（小数点以下30桁まで）、清算条件、表示基準を確認してください。',
+        'Check the notionals (up to 30 decimal places), liquidation threshold and sample criteria.'));
+    }
+    calc.execution = result;
+    output.append(node('strong',outcomeText(result)),node('p',summaryText(result)));
+    if (result.count) output.append(periodTable(result));
+    return result;
+  };
+}

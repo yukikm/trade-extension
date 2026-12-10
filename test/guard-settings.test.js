@@ -74,3 +74,18 @@ test('cooldown-only tabs can use a legacy rule without rewriting its daily limit
     assert.deepEqual(await store.read(venue, input), legacy);
   }
 });
+
+test('final-close basis is versioned and cannot be confused with a legacy or cashflow limit', async () => {
+  const store = createGuardSettings(() => storageArea);
+  const storageArea = storage();
+  const daily = {...input, dailyBasis:'closed-positions'};
+  await assert.rejects(store.write('bulk', daily));
+  for (const venue of ['phoenix','gmtrade']) {
+    const saved = await store.write(venue, daily);
+    const message = {...saved.config, ruleRevision:saved.revision};
+    assert.equal(saved.config.dailyBasis, daily.dailyBasis);
+    assert.equal((await store.current(venue, message)).matches,true);
+    assert.equal((await store.current(venue, {...message, dailyBasis:undefined})).matches,false);
+    assert.equal((await store.current(venue, {...message, dailyBasis:undefined, dailyLimit:''})).matches,false);
+  }
+});

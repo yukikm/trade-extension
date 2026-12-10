@@ -47,6 +47,13 @@ async function fixtures(context, state) {
     const url = new URL(route.request().url());
     const list = dataList => route.fulfill({ json: { dataList, count: dataList.length } });
     const rows = data => route.fulfill({ json: { data, hasMore: false, nextCursor: null } });
+    if (url.hostname === 'perps-api.jup.ag' && url.pathname.startsWith('/v1/pyth/') &&
+        url.searchParams.get('from') === String(at(0) / 1000)) {
+      assert.equal(url.searchParams.get('symbol'), 'SOLUSD');
+      assert.equal(url.href.includes(owner), false);
+      const t = [25, 40, 70].map(n => at(n) / 1000), prices = [55, 50, 45];
+      return route.fulfill({ json: { s: 'ok', t, o: prices, h: prices, l: prices, c: prices } });
+    }
     if (url.hostname === 'perps-api.jup.ag' && url.searchParams.get('walletAddress') === owner) {
       const n = state.minute;
       if (url.pathname === '/v2/positions') return list([{
@@ -147,6 +154,14 @@ async function checkJupiter(page, state) {
   await detail.waitFor();
   assert.match(await detail.innerText(), /Net P&L \+\$9\.55 .* Fees excluding borrow \$0\.15 .* Borrow fees \$0\.30/);
   assert.match(await detail.innerText(), /Add collateral/);
+  const exits = body.locator('details.exit-comparison');
+  await exits.locator(':scope > summary').click();
+  await exits.getByRole('button', { name: /Load missing reference candles/ }).click();
+  await exits.getByText(/1 of 1 comparable/).waitFor();
+  assert.match(await exits.innerText(), /Pyth reference price/);
+  assert.match(await exits.locator('[data-exit-stats] tbody tr').nth(1).innerText(), /\+\$9\.89/);
+  assert.match(await detail.innerText(), /Jupiter public SOL reference candle/);
+  await exits.locator(':scope > summary').click();
   assert.doesNotMatch(await detail.innerText(), /[ぁ-んァ-ヶ一-龥]|NaN|undefined/);
   await save(page, await lookup(page, 'jupiter'));
   assert.deepEqual(await nativeRows(page, 'jupiter'), original);
@@ -223,6 +238,33 @@ async function checkJupiter(page, state) {
   await body.getByText('この取引所の履歴はまだありません。').waitFor();
   assert.equal((await nativeRows(page, 'jupiter')).length, 0);
   await save(page, await lookup(page, 'jupiter'));
+
+  // Link by the USD fill transaction, then verify a new import leaves the
+  // native snapshot untouched and the manual association removable.
+  const plan = {
+    id: 'fixture-jup', mode: 'live', dataMode: 'live-order', venue: 'jupiter', account: owner,
+    symbol: 'SOL', side: 'long', time: at(29), savedAt: at(29), inputUnit: 'SOL', inputValue: 2,
+    notional: 100, entryPrice: 50, takeProfitPrice: 55, stopLossPrice: 45,
+    holdMinutes: 15, feeBps: 0, slippageBps: 0, carryBpsPerHour: 0, exits: { takeProfit: 10, stopLoss: -10 },
+  };
+  await page.evaluate(async plan => (await import('./storage.js')).addPlan(plan), plan);
+  await page.reload();
+  const latest = body.getByRole('button', { name: '2026-10-15 00:35', exact: true });
+  await latest.click();
+  await detail.getByLabel('入口の明細ID').selectOption('jup-30');
+  await detail.getByLabel('保存済みの計画').selectOption(plan.id);
+  await detail.getByRole('button', { name: 'この明細と計画を照合して保存' }).click();
+  await detail.getByText(/本人が照合した入口明細 jup-30/).waitFor();
+  assert.match(await detail.innerText(), /原資産の数量は推定せず/);
+  assert.match(await detail.innerText(), /-\$0\.45/);
+  const linked = await history(page);
+  assert.equal(linked.orderLinks[0].nativeEntryId, 'jup-30');
+  assert.equal(linked.nativePositions[0].events[0].planId, undefined);
+  await save(page, await lookup(page, 'jupiter'));
+  await latest.click();
+  await detail.getByRole('button', {name: '明細 jup-30 と計画の照合を解除'}).click();
+  await detail.getByLabel('入口の明細ID').waitFor();
+  assert.deepEqual((await history(page)).orderLinks, []);
 }
 
 async function checkPhoenix(page, state) {

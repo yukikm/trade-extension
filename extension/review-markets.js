@@ -1,27 +1,10 @@
+import { matchesSpotPair, spotSeries } from './spot-series.js';
 import { tr } from './i18n.js';
 // These mappings name the token whose USD OHLC is used as a public spot
 // reference. A wrapped spot token can differ from the perpetual's index.
 const nearUsdc = '17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1';
 export const reviewMarkets = {
-  SOL: { label: 'Orca SOL/USDC' },
-  BTC: {
-    label: 'Orca cbBTC/USDC · Solana',
-    network: 'solana',
-    pool: 'HxA6SKW5qA4o12fjVgTpXdq2YnZ5Zv1s7SB4FFomsyLM',
-    token: 'cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij',
-    coin: 'coinbase-wrapped-btc',
-    counter: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
-    counterCoin: 'usd-coin',
-  },
-  ETH: {
-    label: 'Uniswap v3 WETH/USDC · Ethereum',
-    network: 'eth',
-    pool: '0x88e6a0c2ddd26feeb64f039a2c41296fcb3f5640',
-    token: '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2',
-    coin: 'weth',
-    counter: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48',
-    counterCoin: 'usd-coin',
-  },
+  ...spotSeries,
   NEAR: {
     label: 'Rhea Finance wNEAR/USDC',
     network: 'near',
@@ -67,7 +50,7 @@ export function poolLabels(asset) {
   return ['CoinGecko（GeckoTerminal） · ' + label, 'CoinGecko (GeckoTerminal) · ' + label];
 }
 
-export function reviewPoolRequest(asset, until, count) {
+export function reviewPoolRequest(asset, until, count, minutes = 5) {
   const spec = reviewMarkets[asset];
   if (!spec?.pool) throw Error(tr('対応する現物プールを特定できません。', 'No matching spot pool was found.'));
   const url = new URL(
@@ -78,7 +61,7 @@ export function reviewPoolRequest(asset, until, count) {
       '/ohlcv/minute'
   );
   url.search = new URLSearchParams({
-    aggregate: '5',
+    aggregate: String(minutes),
     currency: 'usd',
     token: spec.token,
     before_timestamp: String(until / 1000 - 1),
@@ -90,14 +73,7 @@ export function reviewPoolRequest(asset, until, count) {
     extract(payload) {
       // GeckoTerminal returns the selected token in meta.base even when it
       // occupies the pool's quote side. Check both identities before joining.
-      const { base, quote } = payload?.meta ?? {};
-      if (
-        base?.address !== spec.token ||
-        base.coingecko_coin_id !== spec.coin ||
-        quote?.address !== spec.counter ||
-        quote.coingecko_coin_id !== spec.counterCoin
-      )
-        return null;
+      if (!matchesSpotPair(spec, payload?.meta)) return null;
       return payload?.data?.attributes?.ohlcv_list;
     },
     unpack: (row) =>

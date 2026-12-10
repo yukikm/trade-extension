@@ -67,10 +67,10 @@ for (const symbol of ['BTC', 'ETH']) {
   });
 }
 
-test('unsupported markets and the SOL-only local provider cannot cause cross-asset requests', async () => {
+test('unsupported markets and unknown providers cannot cause cross-asset requests', async () => {
   let calls = 0;
   const fetcher = () => { calls++; };
-  for (const options of [{ symbol: 'BTC/ETH' }, { symbol: 'ETH', spotProvider: 'local' }, { symbol: 'NEAR' }])
+  for (const options of [{ symbol: 'BTC/ETH' }, { symbol: 'ETH', spotProvider: 'invalid' }, { symbol: 'NEAR' }])
     await assert.rejects(loadMarket('bulk', { now, fetcher, ...options }), /銘柄/);
   assert.equal(calls, 0);
   for (const side of ['base', 'quote']) {
@@ -179,5 +179,28 @@ test('SOL spot data and Jupiter pool metrics reject contradictory token identiti
   for (const tags of [{ mint: jupiterMints.SOL }, { symbol: 'SOL' }, {}, { mint: jupiterMints.BTC, symbol: 'BTC' }]) {
     const [pool] = await loadVenueMetrics('jupiter', { symbol: 'BTC', fetcher: async () => Response.json({ ...values, ...tags }) });
     assert.equal(Boolean(pool.error), tags.mint === jupiterMints.SOL || tags.symbol === 'SOL');
+  }
+});
+
+test('local BTC and ETH candles validate the market ID, freshness and series before using revisions', async () => {
+  for (const symbol of ['BTC', 'ETH']) {
+    const id = reviewMarkets[symbol].market;
+    const load = extra => loadMarket('bulk', { now, symbol, spotProvider: 'local', fetcher: async href => {
+      const url = new URL(href);
+      if (url.hostname !== '127.0.0.1') return Response.json([{ ...row, s: symbol + '-USD' }]);
+      assert.equal(url.pathname, '/v1/markets/' + id + '/bars');
+      return Response.json({ market: id, seriesId: id + ':spot:usd:5m', freshness: 'fresh',
+        priceKind: 'spot', quote: 'USD', intervalMs: step, data: [{
+          startAt: time, endAt: now, closed: true, availableAt: now, revision: 'r1', availabilityBasis: 'assumed',
+          open: '101', high: '103', low: '100', close: '102', volume: '2',
+        }], ...extra });
+    } });
+    const data = await load();
+    assert.equal(data.spot[0].revision, 'r1');
+    assert.ok(data.spotSource.includes(reviewMarkets[symbol].label));
+    assert.match(data.spotSource, /ローカル/);
+    await assert.rejects(load({ market: 'orca-sol-usdc' }));
+    await assert.rejects(load({ seriesId: 'orca-sol-usdc:spot:usd:5m' }));
+    await assert.rejects(load({ freshness: 'stale' }));
   }
 });

@@ -1,6 +1,7 @@
 // A pause is an observation of a browser action, never an exchange order or a
 // fill. Keep this journal separate from imported history, P&L and saved plans.
 import { tr } from './i18n.js';
+import { isOrderAsset } from './markets.js';
 import './order-decision.js';
 const { validPublicKey, validTime, decimal } = globalThis.PerpAtlasOrderDecision;
 const prefix = 'perp-atlas/interventions/';
@@ -22,6 +23,7 @@ export function interventionPrefix(venue) {
 }
 function record(input, now) {
   const { at, side, quantity, dailyUntil, cooldownUntil, ruleVersion } = input;
+  check(input.symbol === undefined || isOrderAsset(input.symbol));
   check(validTime(at) && at <= now && at >= now - 60000);
   check(['long', 'short'].includes(side) && typeof quantity === 'string' && decimal(quantity) > 0n);
   check(ruleVersion === null || (Number.isSafeInteger(ruleVersion) && ruleVersion > 0));
@@ -29,6 +31,8 @@ function record(input, now) {
     [dailyUntil, cooldownUntil].every(t => t === null || (validTime(t) && t > at && t <= at + 48 * 3600000)));
   return {
     id: crypto.randomUUID(), at, side, quantity, dailyUntil, cooldownUntil, ruleVersion,
+    ...(input.symbol && { symbol:input.symbol }),
+    ...(dailyUntil && input.dailyBasis === 'closed-positions' && { dailyBasis:input.dailyBasis }),
     outcome: 'unanswered', revision: crypto.randomUUID(),
   };
 }
@@ -71,7 +75,8 @@ export async function writeIntervention(venue, input, {
     let records = saved?.records ?? [], row;
     if (operation === 'pause') {
       current(input.token && input.token === (await session.get(key))[key]);
-      if (['phoenix', 'gmtrade'].includes(venue)) check(input.dailyUntil === null);
+      if (['phoenix', 'gmtrade'].includes(venue)) check(input.dailyUntil === null || input.dailyBasis === 'closed-positions');
+      else check(input.dailyBasis == null);
       row = record(input, clock());
       records = [row, ...records].sort((a, b) => b.at - a.at).slice(0, maxRows);
       current(records.includes(row));

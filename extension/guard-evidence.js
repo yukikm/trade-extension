@@ -1,4 +1,5 @@
 import { tr, currentLanguage } from './i18n.js';
+import { isOrderAsset } from './markets.js';
 import {
   publicKey,
   request,
@@ -22,53 +23,49 @@ const pacApi = 'https://api.pacifica.fi/api/v1/';
 const amount = (value) =>
   ['number', 'string'].includes(typeof value) && /^-?\d{1,32}(\.\d{1,18})?$/.test(String(value));
 
-async function netPosition(venue, account, fetcher, pdaIndex, subaccount) {
+async function netPosition(venue, account, fetcher, pdaIndex, subaccount, symbol) {
+  const ambiguous = p => !p || typeof p.symbol !== 'string' || !p.symbol || p.symbol.trim() !== p.symbol ||
+    (p.symbol.toUpperCase() === symbol && p.symbol !== symbol);
   if (venue === 'bulk') {
     const state = await bulkMasterState(account, fetcher);
     if (!state) return null;
     const { positions, openOrders } = state;
-    const quantity = textAmount(positions.get('SOL-USD')?.size ?? 0n);
+    const market = symbol + '-USD';
+    if ([...positions.keys()].some(key => key !== market &&
+        [symbol, market].includes(key.trim().toUpperCase()))) return null;
+    const quantity = textAmount(positions.get(market)?.size ?? 0n);
     const position = Array.isArray(openOrders) && !openOrders.length && amount(quantity) ? quantity : null;
     return { position, positions, margin: state.margin };
   }
   if (venue === 'pacifica') {
-    const [positions, orders] = await Promise.all(
-      ['positions', 'orders'].map((path) => request(fetcher, pacApi + path + '?account=' + account))
-    );
-    if (
-      positions.success !== true ||
-      orders.success !== true ||
-      !Array.isArray(positions.data) ||
-      !Array.isArray(orders.data) ||
-      orders.data.length ||
-      positions.data.some((p) => !p || typeof p.symbol !== 'string')
-    )
+    // Keep numeric tokens exact on both reads. Rounding the position down
+    // can make an exact close look like a reversal.
+    const snapshot = path => request(fetcher, pacApi + path + '?account=' + account, {}, new Set(['amount']));
+    const complete = page => page?.success === true && Array.isArray(page.data) &&
+      (page.has_more == null || page.has_more === false) && page.next_cursor == null;
+    const [positions, orders] = await Promise.all([snapshot('positions'), snapshot('orders')]);
+    if (!complete(positions) || !complete(orders) || orders.data.length || positions.data.some(ambiguous))
       return null;
-    const sol = positions.data.filter((p) => p.symbol === 'SOL');
+    const leg = positions.data.filter((p) => p.symbol === symbol);
     // Positions and resting orders have distinct snapshot endpoints. Sample
-    // the SOL leg again to catch a change while the order query was running.
-    const after = await request(fetcher, pacApi + 'positions?account=' + account);
+    // the selected leg again to catch a change while the order query was running.
+    const after = await snapshot('positions');
+    if (!complete(after) || after.data.some(ambiguous)) return null;
+    const latest = after.data.filter((p) => p.symbol === symbol);
     if (
-      after.success !== true ||
-      !Array.isArray(after.data) ||
-      after.data.some((p) => !p || typeof p.symbol !== 'string')
+      latest.length !== leg.length ||
+      leg.some((p, i) => ['side', 'amount', 'updated_at'].some((k) => p[k] !== latest[i][k]))
     )
       return null;
-    const latest = after.data.filter((p) => p.symbol === 'SOL');
+    if (!leg.length) return '0';
     if (
-      latest.length !== sol.length ||
-      sol.some((p, i) => ['side', 'amount', 'updated_at'].some((k) => p[k] !== latest[i][k]))
+      leg.length !== 1 ||
+      !['bid', 'ask'].includes(leg[0].side) ||
+      !amount(leg[0].amount) ||
+      Number(leg[0].amount) <= 0
     )
       return null;
-    if (!sol.length) return '0';
-    if (
-      sol.length !== 1 ||
-      !['bid', 'ask'].includes(sol[0].side) ||
-      !amount(sol[0].amount) ||
-      Number(sol[0].amount) <= 0
-    )
-      return null;
-    return (sol[0].side === 'ask' ? '-' : '') + sol[0].amount;
+    return (leg[0].side === 'ask' ? '-' : '') + leg[0].amount;
   }
   if (venue === 'phoenix') {
     const state = await phoenixState(account, pdaIndex, fetcher);
@@ -80,17 +77,16 @@ async function netPosition(venue, account, fetcher, pdaIndex, subaccount) {
       (selected.traderPdaIndex != null && selected.traderPdaIndex !== pdaIndex) ||
       !['orders', 'splines', 'triggers'].every((k) => Array.isArray(selected[k]) && !selected[k].length) ||
       !Array.isArray(selected.positions) ||
-      selected.positions.some(p => !p || typeof p.symbol !== 'string' || !p.symbol || p.symbol.trim() !== p.symbol ||
-        (p.symbol.toUpperCase() === 'SOL' && p.symbol !== 'SOL') ||
+      selected.positions.some(p => ambiguous(p) ||
         (p.traderPdaIndex != null && p.traderPdaIndex !== pdaIndex) ||
         (p.subaccountIndex != null && p.subaccountIndex !== subaccount))
     )
       return null;
-    const sol = selected.positions.filter((p) => p.symbol === 'SOL');
-    if (!sol.length) return '0';
-    const [p] = sol;
+    const leg = selected.positions.filter((p) => p.symbol === symbol);
+    if (!leg.length) return '0';
+    const [p] = leg;
     if (
-      sol.length !== 1 ||
+      leg.length !== 1 ||
       ![
         'takeProfitTriggers',
         'stopLossTriggers',
@@ -103,7 +99,7 @@ async function netPosition(venue, account, fetcher, pdaIndex, subaccount) {
       return null;
     const markets = await request(fetcher, 'https://perp-api.phoenix.trade/v1/view/exchange/markets');
     const source =
-      Array.isArray(markets) && markets.filter((m) => m.symbol === 'SOL' && m.marketStatus === 'active');
+      Array.isArray(markets) && markets.filter((m) => m.symbol === symbol && m.marketStatus === 'active');
     if (source.length !== 1) return null;
     const places = source[0].baseLotsDecimals;
     if (!Number.isInteger(places) || places < 0 || places > 18) return null;
@@ -154,18 +150,38 @@ async function historyEvidence(venue, account, pdaIndex, subaccount, fetcher, cl
     const rows = await loadPhoenixPositions(account, pdaIndex, { fetcher });
     // No cooldown can exceed 24 hours. Check each recent loss against the
     // underlying fills, bounded to avoid unbounded API fan-out on busy accounts.
-    const selected = rows.filter(row => row.subaccount === subaccount && row.closed >= now - 86400000)
-      .sort((a,b) => b.closed - a.closed);
+    // loadPhoenixPositions is newest first, including sub-ms and trade keys.
+    const selected = rows.filter(row => row.subaccount === subaccount &&
+      row.closed >= Math.min(now - 86400000, dailyStart ?? Infinity));
     const observed = row => row.closed + Number(!!row.closedAfterMs) <= now;
-    const losses = selected.filter(row => row.complete && observed(row) && decimal(row.net) < 0n);
-    const { positions, excluded } = await phoenixImport(account, pdaIndex, losses.slice(0, 20), { fetcher, liveCooldown:true });
+    const losses = selected.filter(row => row.closed >= now - 86400000 && row.complete && observed(row) && decimal(row.net) < 0n);
+    // Verify profitable closes too. A missing winner can cause a false stop.
+    // Keep the independent cooldown available when a day exceeds the budget.
+    const today = dailyStart == null ? [] : selected.filter(row => row.closed >= dailyStart);
+    const targets = new Set(losses.slice(0, 20));
+    if (today.length <= 20) for (const row of today) if (row.complete && observed(row)) targets.add(row);
+    const { positions } = await phoenixImport(account, pdaIndex, [...targets], { fetcher, liveCooldown:true });
+    const byId = new Map(positions.map(p => [p.nativeId, p]));
+    const verified = row => row.complete && observed(row) && byId.has(row.id) &&
+      decimal(row.gross) - decimal(row.totalFees) + decimal(row.funding) === decimal(row.net);
+    const dailyComplete = dailyStart != null && today.length <= 20 && today.every(verified);
     return {
       ...unknown,
+      dailyComplete,
+      cashflows: dailyComplete ? today.toReversed().map((row, i, ordered) => {
+        const position = byId.get(row.id), prior = ordered[i - 1];
+        // Do not turn identical native coordinates into an arbitrary sequence.
+        const tied = prior && prior.closed === row.closed && prior.closedSubMs === row.closedSubMs &&
+          byId.get(prior.id).events.at(-1).id === position.events.at(-1).id;
+        return { time:row.closed, amount:position.netExact, sequence:tied ? null : i };
+      }) : [],
       closes: positions.map(row => ({ time: row.closedAt + Number(!!row.closedAfterMs), pnl: row.netExact })),
-      closesComplete: !excluded && losses.length <= 20 && selected.every(row => row.complete && observed(row) &&
+      closesComplete: losses.length <= 20 && losses.every(verified) && selected.every(row => row.complete && observed(row) &&
         decimal(row.gross) - decimal(row.totalFees) + decimal(row.funding) === decimal(row.net)),
       coverage: tr('Phoenixの指定サブ口座で過去24時間の損失決済を直近20件まで約定と照合（1 USDC＝1 USDと仮定）。',
-        'Checked up to 20 recent losing closes against fills in the selected Phoenix subaccount over 24 hours, assuming 1 USDC = 1 USD.'),
+        'Checked up to 20 recent losing closes against fills in the selected Phoenix subaccount over 24 hours, assuming 1 USDC = 1 USD.') +
+        (dailyStart == null ? '' : tr(' 日次判定は当日決済の全件を照合できる場合のみ（最大20件）。',
+          ' The daily rule requires all closes today to match, up to 20.')),
     };
   }
   if (venue === 'gmtrade') {
@@ -176,14 +192,35 @@ async function historyEvidence(venue, account, pdaIndex, subaccount, fetcher, cl
     // Use only a contiguous, verified lifecycle from the indexer, never a
     // user-supplied file or partial closing leg. The rule threshold is limited
     // to 18 places. Truncation toward zero preserves the loss >= comparison.
-    const closes = closed.filter(p => p.complete && p.user === account && p.lastAt <= now && p.tradeNetExact != null &&
-      p.events.every(e => e.recordId)).map(p => ({
+    const verified = p => p.complete && p.user === account && p.lastAt <= now && p.tradeNetExact != null &&
+      p.events.every(e => e.recordId);
+    const closes = closed.filter(verified).map(p => ({
         time:p.lastAt, pnl:textAmount(decimal(p.tradeNetExact) / 10n ** 12n, 18),
       }));
+    const today = dailyStart == null ? [] : closed.filter(p => p.lastAt >= dailyStart);
+    // A page boundary is safe only when it precedes the day and every close
+    // in the window can be reconstructed from its opening event.
+    const coherent = e => e.time <= now && (e.afterAtoms === '0') === (e.afterUsd === '0');
+    const lastByPosition = new Map();
+    const dailyComplete = dailyStart != null && (!next || events[0]?.time < dailyStart) &&
+      events.every((e, i) => {
+        if (!coherent(e) || (i && events[i - 1].time > e.time)) return false;
+        const prior = lastByPosition.get(e.position);
+        lastByPosition.set(e.position, e);
+        // Reusing a position address starts a new lifecycle. If its prior
+        // balance never went flat, a missing close could belong to today.
+        return e.time < dailyStart || !prior ||
+          (prior.afterAtoms === e.beforeAtoms && prior.afterUsd === e.beforeUsd);
+      }) &&
+      today.every(verified) && positions.every(p => p.lastAt < dailyStart || p.complete);
     return {
       ...unknown, closes,
+      dailyComplete,
+      // gmtradePositions uses descending indexer IDs for same-second closes.
+      cashflows: dailyComplete ? today.toReversed().map((p, sequence) =>
+        ({ time:p.lastAt, amount:p.tradeNetExact, sequence })) : [],
       closesComplete: !next && closes.length === closed.length && positions.every(p => p.complete) &&
-        events.every(e => e.time <= now),
+        events.every(coherent),
       coverage: tr('GMTradeインデクサーの直近100イベントで照合したSOL・BTC・ETHの決済 ', 'Verified SOL, BTC and ETH closes in the latest 100 GMTrade indexer events: ') +
         closes.length + tr('件。', '. ') + gmtradeScopeNote(),
     };
@@ -217,7 +254,7 @@ export function createGuardService({
   readPosition = netPosition,
 } = {}) {
   const cache = new Map();
-  // A partial state response can omit SOL even though it still parses as a
+  // A partial state response can omit the selected market even though it still parses as a
   // valid snapshot. Never infer a flat position from that response.
   const read = async (url, options) => {
     const response = await fetcher(url, options);
@@ -231,9 +268,12 @@ export function createGuardService({
       subaccount = msg.subaccount ?? 0;
     if (![pdaIndex, subaccount].every((n) => Number.isInteger(n) && n >= 0 && n <= 255))
       throw Error(tr('サブ口座の番号を確認してください。', 'Check the subaccount number.'));
-    const { dailyLimit, lossThreshold, cooldownMs, timeZone } = msg;
-    if (['gmtrade', 'phoenix'].includes(venue) && dailyLimit)
-      throw Error(tr('この取引所では損失決済後の待機だけを設定してください。', 'Only cooldowns after a loss are available on this exchange.'));
+    const { dailyLimit, lossThreshold, cooldownMs, timeZone, symbol = 'SOL' } = msg;
+    if (!isOrderAsset(symbol))
+      throw Error(tr('休止対象の銘柄を確認してください。', 'Check the market for safeguards.'));
+    const closedDaily = ['gmtrade', 'phoenix'].includes(venue) && !!dailyLimit;
+    if (closedDaily ? msg.dailyBasis !== 'closed-positions' : msg.dailyBasis != null)
+      throw Error(tr('日次上限の集計対象を確認してください。', 'Check the basis for the daily limit.'));
     for (const n of [dailyLimit, lossThreshold]) {
       if (n != null && n !== '' && (!amount(n) || Number(n) <= 0))
         throw Error(tr('損失額には正のUSD額を指定してください。', 'Enter a positive loss amount in USD.'));
@@ -251,7 +291,7 @@ export function createGuardService({
     new Intl.DateTimeFormat('en', { timeZone });
     const scope = scopeKey(venue, msg);
     const now = clock();
-    const [start, end] = venue === 'bulk' ? dayBounds(now, timeZone) : [null, Infinity];
+    const [start, end] = venue === 'bulk' || closedDaily ? dayBounds(now, timeZone) : [null, Infinity];
     const key = JSON.stringify([scope, msg.ruleRevision ?? null, currentLanguage(), start, end]);
     for (const [k, v] of cache) if (v.until <= now) cache.delete(k);
     let item = cache.get(key);
@@ -263,7 +303,7 @@ export function createGuardService({
     }
     const history = await item.reading;
     const observedAt = clock();
-    const observation = dailyOnly ? null : await readPosition(venue, account, read, pdaIndex, subaccount).catch(() => null);
+    const observation = dailyOnly ? null : await readPosition(venue, account, read, pdaIndex, subaccount, symbol).catch(() => null);
     const isSnapshot = venue === 'bulk' && observation?.positions instanceof Map;
     const position = isSnapshot ? observation.position : observation;
     // A fill on another tab or device can change any market while history
@@ -283,7 +323,8 @@ export function createGuardService({
     } : null;
     const rules = evaluateRules({
       ...history,
-      ...(daily && { dailyComplete: verified }),
+      ...((daily || closedDaily) && { dailyComplete: verified }),
+      ...(closedDaily && { dailyBasis: 'closed-positions' }),
       now: decisionAt,
       dailyLimit,
       lossThreshold,
@@ -293,6 +334,7 @@ export function createGuardService({
     return {
       ok: true,
       account,
+      symbol,
       pdaIndex,
       subaccount,
       mode: ['gmtrade', 'jupiter'].includes(venue) ? 'hedge' : 'net',
@@ -302,7 +344,9 @@ export function createGuardService({
       ...(positionsChanged && { positionsChanged: true }),
       ...(daily && { daily }),
       rules,
-      coverage: history.coverage,
+      coverage: closedDaily && verified ? history.coverage + tr(' 本日決済の合計 ', ' Today’s closed positions: ') +
+        textAmount(history.cashflows.reduce((sum, row) => sum + decimal(row.amount), 0n)) +
+        tr(' USD（' + history.cashflows.length + '件）。', ' USD (' + history.cashflows.length + ').') : history.coverage,
     };
   }
   guard.invalidate = (venue, msg) => {

@@ -8,7 +8,7 @@
   const range = (start, end) => date(start) + ' – ' +
     (date(start).slice(0, 10) === date(end).slice(0, 10) ? date(end).slice(11) : date(end)) + ' UTC';
 
-  function create({ el, note, button, sideText, number, pct, figure, tone, reviewButton, send, linkedOrder, openCandle, amount }) {
+  function create({ el, note, button, sideText, number, pct, figure, tone, reviewButton, send, linkedOrder, openCandle, amount, symbol = 'SOL' }) {
     const actions = {
       '新規': tr('新規', 'Open'), '増玉': tr('増玉', 'Add'),
       '部分決済': tr('部分決済', 'Reduce'), '決済': tr('決済', 'Close'),
@@ -49,7 +49,8 @@
           result.append(note(tr('出来高または比較元の中央値を確認できません。', 'Volume or its comparison median is unavailable.')));
       } else if (!spotError) result.append(note(tr('同じ時間帯の現物足が不足しています。', 'Spot candles are missing for this interval.')));
       if (spotError) result.append(note(spotError + tr('「選択足」で再取得できます。', ' Choose Candle to retry.')));
-      result.append(note(tr('現物はCoinGecko（GeckoTerminal）のOrca SOL/USDC。騰落は始値から終値まで。', 'Spot data from CoinGecko (GeckoTerminal) · Orca SOL/USDC. Moves are open to close.')));
+      const pool = {SOL:'Orca SOL/USDC', BTC:'Orca cbBTC/USDC · Solana', ETH:'Uniswap v3 WETH/USDC · Ethereum'}[symbol];
+      result.append(note(tr('現物はCoinGecko（GeckoTerminal）の' + pool + '。騰落は始値から終値まで。', 'Spot data from CoinGecko (GeckoTerminal) · ' + pool + '. Moves are open to close.')));
       return result;
     }
 
@@ -74,16 +75,16 @@
         for (const item of activity.items) {
           const line = el('div', 'block fill-line',
             el('div', 'topline', el('span', '', actions[item.action] + ' · ' + sideText(item.side)), figure(time(item.time) + ' UTC')),
-            el('div', 'topline', figure(item.sizeUsd != null ? number(item.sizeUsd) + ' USD' : number(item.quantity) + ' SOL'), figure(price(item.price))));
+            el('div', 'topline', figure(item.sizeUsd != null ? number(item.sizeUsd) + ' USD' : number(item.quantity) + ' ' + symbol), figure(price(item.price))));
           if (Number.isFinite(item.tradeNet)) {
-            const link = item.matchKey ? reviewButton({symbol: 'SOL', matchKey: item.matchKey}, valid)
+            const link = item.matchKey ? reviewButton({symbol, matchKey: item.matchKey}, valid)
               : note(tr('取引純損益', 'Trade net P&L'));
             line.append(el('div', 'topline', link, figure(item.tradeNetLabel, item.tradeNet)));
           } else if (item.unverifiedNet) {
             line.append(note(tr('純損益は未確定です。', 'Net P&L is unverified.')));
-            if (item.matchKey) line.append(reviewButton({symbol: 'SOL', matchKey: item.matchKey}, valid));
+            if (item.matchKey) line.append(reviewButton({symbol, matchKey: item.matchKey}, valid));
           } else if (Number.isFinite(item.net)) {
-            const link = item.matchKey ? reviewButton({symbol: 'SOL', matchKey: item.matchKey}, valid)
+            const link = item.matchKey ? reviewButton({symbol, matchKey: item.matchKey}, valid)
               : note(tr('純損益', 'Net P&L'));
             line.append(el('div', 'topline', link, figure(item.netLabel, item.net)));
           }
@@ -102,7 +103,7 @@
       const metrics = el('div', 'block', note(tr('公開価格と照合中…', 'Checking public candles…')));
       metrics.id = 'candle-metrics';
       metrics.setAttribute('role', 'status');
-      view.append(el('div', 'block', el('h2', '', 'SOL · ' + duration), note(range(bar.start, bar.start + bar.minutes * 60_000))), metrics, again);
+      view.append(el('div', 'block', el('h2', '', symbol + ' · ' + duration), note(range(bar.start, bar.start + bar.minutes * 60_000))), metrics, again);
       const reply = await send('live-candle', { bar }).catch(() => null);
       if (!valid()) return;
       if (!reply?.ok) {

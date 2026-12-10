@@ -112,3 +112,18 @@ test('recheck retained links to older estimates without discarding the user conf
   assert.match(claims.get(snapshot.position).get(plan.id).reason, /最初の約定以前/);
   assert.equal(links.length, 1);
 });
+
+test('an opening and an add cannot exchange captured plans via the manual or imported order ID', () => {
+  for (const venue of ['bulk', 'pacifica']) {
+    const records = events.map((e, i) => ({ ...e, venue, orderId: ['open', 'add', 'close'][i] }));
+    for (const [index, purpose] of [[0, 'increase'], [1, 'open']]) {
+      const captured = { ...plan, venue, dataMode: 'live-order', capture: { purpose } };
+      const snapshot = ledger(records);
+      assert.throws(() => bind(snapshot, captured, records[index].orderId));
+      assert.equal(bind(snapshot, captured, records[1 - index].orderId).planId, captured.id);
+      const imported = ledger(records.map((e, i) => i === index ? { ...e, planId: captured.id } : e));
+      const claims = indexPlanFills({ closed: [imported.position], open: [] }, [captured], 'live', imported.index);
+      assert.ok(claims.get(imported.position).get(captured.id).reason);
+    }
+  }
+});

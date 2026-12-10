@@ -178,6 +178,60 @@ test('an imported Phoenix close can trigger a cooldown without assigning funding
   assert.equal(either.groups.held.length, 1);
 });
 
+test('Phoenix and GMTrade final-close replay charges a position once on its closing day and keeps trade P&L separate', () => {
+  for (const venue of ['phoenix','gmtrade']) {
+    const positions = history(trade(1439, -10), trade(1442, 2), trade(2880, -1)).map(p => ({
+      ...p, native:true, venue, ...(venue === 'gmtrade' && {
+        tradeCostExact:p.costExact, tradeNetExact:p.netExact, netExact:null, costExact:null,
+        events:p.events.map(e => ({...e, type:'gmtrade'})),
+      }),
+    }));
+    const options = {positions, ...both, dailyBasis:'closed-positions'};
+    const {total,scenarios} = replayGuards(options);
+    assert.equal(total, '-9');
+    for (const scenario of Object.values(scenarios)) {
+      assert.deepEqual(scenario.groups.hit.map(r => r.position), [positions[1]]);
+      assert.equal(scenario.forgone, '2');
+      assert.equal(scenario.remaining, '-11');
+    }
+    if (venue === 'gmtrade') {
+      assert.ok(positions.every(p => p.netExact === null));
+      positions[2].tradeNetExact = null;
+      const result = replayGuards(options);
+      assert.equal(result.excluded, 1);
+      assert.equal(result.scenarios.daily.groups.held.length, 1);
+    }
+  }
+});
+
+test('native replay uses chain order for tied closes, without ordering unrelated RPC transactions in one slot', () => {
+  for (const venue of ['phoenix', 'gmtrade']) {
+    for (const lossFirst of [true,false]) {
+      const positions = history(trade(0, -10), trade(0, 12, {symbol:'ETH'}), trade(3, 1)).map(p => ({
+        ...p, native:true, venue,
+        ...(venue === 'gmtrade' && {tradeNetExact:p.netExact, tradeCostExact:p.costExact}),
+        events:p.events.map((event, i) => {
+          const order = (Number(p.netExact) < 0) === lossFirst ? 1 : 2;
+          const slot = p.openedAt === time(3) ? i + 3 : i + 1;
+          return venue === 'phoenix' ? {...event, id:slot + '/' + order + '/0'}
+            : {...event, type:'gmtrade', slot, recordId:String(slot).padStart(12,'0') + '-Abcde-00000' + order + '-000000-000001'};
+        }),
+      }));
+      const run = () => replayGuards({positions, sample:[positions[0]], ...both, dailyBasis:'closed-positions'}).scenarios;
+      assert.equal(run().daily.groups[lossFirst ? 'hit' : 'clear'].length, 1, venue);
+      assert.equal(run().cooldown.groups.hit.length, 1);
+      if (venue === 'gmtrade') {
+        for (const p of positions) for (const e of p.events) {
+          delete e.recordId;
+          e.signature = p.symbol;
+          e.instruction = '0.1';
+        }
+        assert.equal(run().daily.groups.held.length, 1);
+      }
+    }
+  }
+});
+
 test('Jupiter books collateral-moving fees, borrowing and trading costs exactly once', () => {
   const positions = history(trade(0, -10), trade(5, 0)).map(p => ({ ...p, native: true, venue: 'jupiter' }));
   positions[1].events = [

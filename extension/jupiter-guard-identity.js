@@ -1,12 +1,13 @@
-// Serialized by chrome.scripting into a single opted-in SOL order document.
+// Serialized by chrome.scripting into a single opted-in order document.
 // Jupiter's desktop app header passes the active address to its connected
 // wallet button. Read only the committed host button's displayed address
 // component. An abbreviated label alone cannot establish which wallet it is.
-export function installJupiterGuardIdentity(expected, channel, path, until) {
+export function installJupiterGuardIdentity(expected, channel, path, until, symbol = 'SOL') {
+  const market = /^\/perps\/(?:long|short)\/(SOL|SOL-SOL|USDC-SOL|(?:SOL|BTC|ETH|USDC)-(?:BTC|ETH))\/?$/.exec(path)?.[1];
   if (
     location.origin !== 'https://jup.ag' ||
     location.pathname !== path ||
-    !/^\/perps\/(long|short)\/(?:SOL|SOL-SOL|USDC-SOL)\/?$/.test(path) ||
+    !market || market.split('-').at(-1) !== symbol ||
     !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(expected) ||
     !/^[a-f0-9-]{36}$/.test(channel) ||
     !Number.isSafeInteger(until) ||

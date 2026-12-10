@@ -120,7 +120,7 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
   account.replaceChildren();
   range.value = preferences.range ?? '100';
   try {
-    const file = reviewHistory({ venue, demo, spot: data.spot, perp: data.perp });
+    const file = reviewHistory({ venue, demo, spot: data.spot, perp: data.perp, sourceSymbol: symbol });
     const events = file.events.filter(e => e.venue === venue);
     const nativePositions = (file.nativePositions ?? []).filter(p => p.venue === venue);
     const groups = new Map([...events, ...nativePositions].map(e => [accountKey(e), e]));

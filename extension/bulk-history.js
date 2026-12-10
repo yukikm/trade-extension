@@ -439,7 +439,7 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
   // a normal order click, including rows withheld from the saved ledger.
   const orderFills = new Map();
   if (includeOpen) for (const { event, unsupported, otherOrderId } of trades) {
-    if (event.subaccount != null || event.symbol !== 'SOL-USD') continue;
+    if (event.subaccount != null || !/^(SOL|BTC|ETH)-USD$/.test(event.symbol)) continue;
     if (otherOrderId) orderFills.set(otherOrderId, false);
     if (!event.orderId) continue;
     const verified = Boolean(fills.interval && !unsupported && allowed.has(scope(event)));

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { demoMarket, loadMarket } from '../extension/market.js';
+import { demoMarket, exitPriceBars, loadExitDay, loadMarket } from '../extension/market.js';
 
 const step = 300000;
 const now = Date.UTC(2026, 11, 7, 12, 23);
@@ -9,6 +9,34 @@ const time = end - step;
 const spotRow = (t, c = 150) => [t / 1000, 149, 152, 148, c, 1234.5];
 const spotPayload = (...rows) => ({ data: { attributes: { ohlcv_list: rows } } });
 const perpBar = { t: time, o: '149', h: '153', l: '148', c: '150.1', v: '12' };
+
+test('oracle exits and prior GMTrade closes keep original JSON digits in the chart and backfill', async () => {
+  const opening = '149.004999999999999999', closing = '150.000000000000000001';
+  for (const venue of ['gmtrade', 'jupiter']) {
+    const raw = venue === 'gmtrade'
+      ? `{"tokenSymbol":"BTC","period":"5m","candles":[[${time / 1000},${opening},153,148,${closing}]]}`
+      : `{"s":"ok","t":[${time / 1000}.0],"o":[${opening}],"h":[153],"l":[148],"c":[${closing}]}`;
+    const fetcher = async url => url.includes('geckoterminal') ? new Response('', { status: 503 }) : new Response(raw);
+    const { perp } = await loadMarket(venue, { now, symbol: 'BTC', fetcher, allowPerpOnly: true });
+    assert.ok(Number.isFinite(perp[0].open) && Number.isFinite(perp[0].close));
+    const backfill = await loadExitDay(venue, 'BTC', time, { now, priceBasis: 'oracle', fetcher });
+    for (const [bar] of [exitPriceBars(perp), backfill]) {
+      assert.equal(bar.open, opening, venue);
+      assert.equal(bar.close, closing, venue);
+    }
+  }
+});
+
+test('conflicting GMTrade entry references cannot collapse to the same rounded close', async () => {
+  const raw = `{"tokenSymbol":"ETH","period":"5m","candles":[
+    [${time / 1000},149,153,148,150.000000000000000001],
+    [${time / 1000},149,153,148,150.000000000000000002]]}`;
+  const bars = await loadExitDay('gmtrade', 'ETH', time, {
+    now, priceBasis: 'oracle', fetcher: async () => new Response(raw),
+  });
+  assert.deepEqual(bars, []);
+  assert.deepEqual(exitPriceBars(bars), [{ time, availableAt: end }]);
+});
 function fakeApis(spot, perp, verify = () => {}) {
   return async (url, options) => {
     const req = new URL(url);

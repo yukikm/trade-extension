@@ -1,5 +1,6 @@
 import { tr } from './i18n.js';
 import { numeric } from './decimal.js';
+import { isOrderAsset } from './markets.js';
 
 const form = document.querySelector('form');
 const input = document.getElementById('baseline');
@@ -50,9 +51,9 @@ input.oninput = () => {
 };
 
 const state = await contact('daily-read', route?.[2]);
-if (!state) expired();
+if (!isOrderAsset(state?.symbol)) expired();
 else {
-  context.textContent = state.venue + tr(' · SOL　', ' · SOL · ') + state.date + tr('（', ' (') + state.timeZone + tr('）', ')');
+  context.textContent = state.venue + ' · ' + state.symbol + tr('　', ' · ') + state.date + tr('（', ' (') + state.timeZone + tr('）', ')');
   input.value = state.baseline ?? '';
   input.disabled = submit.disabled = false;
   input.focus();

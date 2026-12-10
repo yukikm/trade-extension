@@ -1,6 +1,8 @@
 import { tr } from './i18n.js';
 import { decimal, numeric, textAmount, UNIT } from './decimal.js';
 import { accountKey } from './similar-trades.js';
+import { comparePhoenixEvents } from './phoenix-overlap.js';
+import { compareGmtradeEvents } from './gmtrade-order.js';
 
 const usdStep = UNIT / 10n ** 18n;
 const byTime = (a, b) => a.time - b.time ||
@@ -8,6 +10,8 @@ const byTime = (a, b) => a.time - b.time ||
 const clear = { status: 'clear' };
 const tie = { status: 'tie' };
 const missing = { status: 'missing' };
+const tradeOnly = p => p.native && p.venue === 'gmtrade';
+export const safeguardNet = p => tradeOnly(p) ? p.tradeNetExact : p.netExact;
 
 function limit(value) {
   if (value == null || value === '') return null;
@@ -114,14 +118,38 @@ function mergeReversals(rows) {
   }
 }
 
-function classify(records, { daily, loss, cooldownMs, calendar, linkedPlans }, results) {
-  const timeline = records.flatMap(p => postings(p, linkedPlans?.get(p))).sort((a, b) => byTime(a.event, b.event));
+// Native timestamps can hide a loss followed by a recovery. Use the same
+// ordering as the live guard, keeping ambiguous RPC transactions tied.
+function settlementOrder(venue, timeline) {
+  if (venue === 'phoenix') return (a, b) => byTime(a, b) || comparePhoenixEvents(a, b);
+  const sources = new Map();
+  for (const {event} of timeline) {
+    const source = event.recordId?.slice(0, 18) ?? event.signature;
+    if (!sources.has(event.slot)) sources.set(event.slot, source);
+    else if (sources.get(event.slot) !== source) sources.set(event.slot, null);
+  }
+  return (a, b) => byTime(a, b) || a.slot - b.slot ||
+    (sources.get(a.slot) ? compareGmtradeEvents(a, b) ?? 0 : 0);
+}
+
+function classify(records, { daily, loss, cooldownMs, calendar, linkedPlans, dailyBasis }, results) {
+  const timeline = records.flatMap(p => postings(p, linkedPlans?.get(p)));
+  const phoenix = records[0].native && records[0].venue === 'phoenix';
+  const onClose = tradeOnly(records[0]) || (phoenix && dailyBasis === 'closed-positions');
+  const compare = onClose ? settlementOrder(records[0].venue, timeline) : byTime;
+  timeline.sort((a, b) => compare(a.event, b.event));
+  // Use final settlement values only for this explicitly scoped rule. Never
+  // assign a posting time to funding or treat a partial close as a full one.
+  if (onClose) for (const row of timeline) {
+    const net = safeguardNet(row.position);
+    row.amount = !row.closing ? 0n : numeric(net) ? decimal(net) : null;
+  }
   mergeReversals(timeline);
-  const unsupported = records[0].native && records[0].venue === 'phoenix';
+  const unsupported = phoenix && !onClose;
   let date, running = 0n, dailyState = clear, lastLoss, lastMissing;
   for (let i = 0; i < timeline.length;) {
     const start = i, stamp = timeline[i++].event;
-    while (i < timeline.length && !byTime(stamp, timeline[i].event)) i++;
+    while (i < timeline.length && !compare(stamp, timeline[i].event)) i++;
     const batch = timeline.slice(start, i);
     const day = daily && calendar.format(stamp.time);
     if (day !== date) {
@@ -160,7 +188,7 @@ function classify(records, { daily, loss, cooldownMs, calendar, linkedPlans }, r
             crossing = part.crossing = { status: 'hit', time: stamp.time, subMs: stamp.subMs, amount: textAmount(running + part.dip) };
         }
       }
-      if (loss && closing && (!numeric(position.netExact) || decimal(position.netExact) <= -loss)) {
+      if (loss && closing && (!numeric(safeguardNet(position)) || decimal(safeguardNet(position)) <= -loss)) {
         triggers++;
         part.triggers++;
         if (row.flip) row.flip.ownTrigger = true;
@@ -179,7 +207,7 @@ function classify(records, { daily, loss, cooldownMs, calendar, linkedPlans }, r
         : !clicked && moving === 1 && row.priorHit ? row.priorHit
         : running + dip - part.dip + row.priorDip <= -daily ? tie : clear;
       if (loss) check.cooldown = active(lastLoss)
-        ? { status: 'hit', time: lastLoss.event.time, subMs: lastLoss.event.subMs, amount: lastLoss.position.netExact }
+        ? { status: 'hit', time: lastLoss.event.time, subMs: lastLoss.event.subMs, amount: safeguardNet(lastLoss.position) }
         : active(lastMissing) ? missing : triggers > part.triggers + (row.ownTrigger ? 1 : 0) ? tie : clear;
       // A resting increase can have been submitted before the order that
       // eventually opened this position. Only the opening owns its full P&L.
@@ -198,8 +226,8 @@ function classify(records, { daily, loss, cooldownMs, calendar, linkedPlans }, r
     }
     if (loss) for (const row of batch) {
       if (!row.closing) continue;
-      if (!numeric(row.position.netExact)) lastMissing = row;
-      else if (decimal(row.position.netExact) <= -loss) lastLoss = row;
+      if (!numeric(safeguardNet(row.position))) lastMissing = row;
+      else if (decimal(safeguardNet(row.position)) <= -loss) lastLoss = row;
     }
   }
 }
@@ -217,7 +245,7 @@ function scenario(rows, rule, total) {
     const first = checks[0];
     let check = first, status = first ? decision(first, rule) : 'held';
     if (status === 'hit') {
-      const net = decimal(position.netExact);
+      const net = decimal(safeguardNet(position));
       if (net < 0n) avoided -= net;
       else forgone += net;
     } else if (status === 'clear') {
@@ -244,7 +272,7 @@ function scenario(rows, rule, total) {
 // Replay the imported event stream once per source and account. The visible
 // sample limits which outcomes are compared, never which events set a rule.
 // This fixed-history comparison does not recursively remove later triggers.
-export function replayGuards({ positions, sample = positions, linkedPlans, dailyLimit, lossThreshold, cooldownMs, timeZone = 'UTC' }) {
+export function replayGuards({ positions, sample = positions, linkedPlans, dailyLimit, lossThreshold, cooldownMs, timeZone = 'UTC', dailyBasis }) {
   const daily = limit(dailyLimit), loss = limit(lossThreshold);
   if (!daily && !loss) throw Error(tr('試す損失額を1つ以上入力してください。', 'Enter at least one loss threshold to test.'));
   if (loss && (!Number.isInteger(cooldownMs) || cooldownMs % 60_000 || cooldownMs < 60_000 || cooldownMs > 86_400_000))
@@ -258,16 +286,17 @@ export function replayGuards({ positions, sample = positions, linkedPlans, daily
   const accounts = new Map(), results = new Map();
   let total = 0n;
   for (const p of sample) {
-    if (!Number.isSafeInteger(p.closedAt) || !numeric(p.netExact) || !numeric(p.costExact) || results.has(p)) continue;
+    if (!Number.isSafeInteger(p.closedAt) || !numeric(safeguardNet(p)) ||
+        !numeric(tradeOnly(p) ? p.tradeCostExact : p.costExact) || results.has(p)) continue;
     results.set(p, []);
-    total += decimal(p.netExact);
+    total += decimal(safeguardNet(p));
   }
   for (const p of positions) {
     const key = accountKey(p);
     if (!accounts.has(key)) accounts.set(key, []);
     accounts.get(key).push(p);
   }
-  for (const records of accounts.values()) classify(records, { daily, loss, cooldownMs, calendar, linkedPlans }, results);
+  for (const records of accounts.values()) classify(records, { daily, loss, cooldownMs, calendar, linkedPlans, dailyBasis }, results);
   const rows = [...results].map(([position, checks]) => ({ position, checks }));
   const scenarios = {};
   if (daily) scenarios.daily = scenario(rows, 'daily', total);

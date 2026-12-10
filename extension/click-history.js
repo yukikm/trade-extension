@@ -70,7 +70,14 @@ function candleLegs(p, gmOrder) {
   return p.events.flatMap(e => {
     const leg = { time: e.time, positionSide: p.side, action: e.action };
     if (e.type === 'usdFill') return [{ ...leg, price: e.price, sizeUsd: e.sizeUsd }];
-    if (e.type !== 'gmtrade' || !e.quantitySol || e.action === '担保等の変更') return [];
+    if (e.type !== 'gmtrade' || e.action === '担保等の変更') return [];
+    if (!e.quantitySol) {
+      if (!['BTC','ETH'].includes(p.symbol) || e.afterUsd == null || e.beforeUsd == null) return [];
+      const delta = decimal(e.afterUsd) - decimal(e.beforeUsd);
+      if (!delta) return [];
+      return [{ ...leg, action: e.action === '最終決済' ? '決済' : e.action,
+        rank: gmOrder.get(e), sizeUsd:textAmount(delta < 0n ? -delta : delta) }];
+    }
     return [{ ...leg, action: e.action === '最終決済' ? '決済' : e.action,
       rank: gmOrder.get(e), quantity: e.quantitySol, price: e.executionUsd }];
   });
@@ -326,6 +333,9 @@ export function candleActivity(rows, start, end, now = Date.now()) {
   let closes = 0, net = 0n, tradeCloses = 0, tradeGrossOnly = 0, tradeNet = 0n;
   const ordered = [...rows.filter(row => row.closedAt != null).reverse(), ...rows.filter(row => row.closedAt == null)];
   for (const row of ordered) {
+    // Pre-0.21 GMTrade BTC/ETH indexes omitted USD-only legs. An empty
+    // legacy index is not proof of zero fills. Dashboard sync replaces it.
+    if (row.candleOnly && !row.fills.length) return null;
     for (const fill of row.fills) {
       // Old indexes lack leg types. Never guess direction from a price or
       // assume that an absence of usable data means zero executions.
@@ -361,6 +371,6 @@ export function candleActivity(rows, start, end, now = Date.now()) {
     ...(tradeCloses && { tradeCloses, tradeGrossOnly, tradeNet: displayValue(tradeNet), tradeNetLabel: reviewUsd(textAmount(tradeNet)) }) };
 }
 
-export function clickCandleActivity(venue, start, end) {
-  return withMarketRows(venue, 'SOL', rows => candleActivity(rows, start, end));
+export function clickCandleActivity(venue, start, end, symbol = 'SOL') {
+  return withMarketRows(venue, symbol, rows => candleActivity(rows, start, end));
 }

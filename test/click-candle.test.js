@@ -264,3 +264,44 @@ test('a long Pacifica preview can verify its native timeframe when the five-minu
   assert.deepEqual(intervals, ['5m', '15m']);
   await assert.rejects(inspect({ c: 72 }));
 });
+
+test('BTC and ETH charts require the exact venue display, tab asset and cache key for every market', async () => {
+  for (const symbol of ['BTC','ETH']) {
+    const charts = {bulk:['BULK',symbol+'-USD'], pacifica:['Pacifica',symbol], phoenix:['Phoenix',symbol],
+      gmtrade:['GMX',symbol+'/USD'], jupiter:['Jupiter Perps',symbol+'USD']};
+    for (const [venue,[exchange,contract]] of Object.entries(charts)) {
+      const oracle = ['gmtrade','jupiter'].includes(venue);
+      const bar = {...selection, exchange, symbol:contract};
+      const cache = {...cacheWindow(), exchange:venue, symbol, priceBasis:oracle ? 'oracle' : 'trade'};
+      const opts = {now:cache.until, symbol, readCache:(v,s) => {
+        assert.deepEqual([v,s],[venue,symbol]); return cache;
+      },fetcher:offline};
+      const result = await clickCandle(venue,bar,opts);
+      assert.equal(result.oracle,oracle);
+      assert.equal(result.volumeRatio,2);
+      await assert.rejects(clickCandle(venue, bar, {...opts,symbol:'SOL'}));
+      await assert.rejects(clickCandle(venue, bar, {...opts,readCache:() => cacheWindow()}));
+    }
+  }
+});
+
+test('BTC/ETH one-minute selection joins each verified pool to the matching BULK market', async () => {
+  const {reviewMarkets} = await import('../extension/review-markets.js');
+  for (const symbol of ['BTC','ETH']) {
+    const spec = reviewMarkets[symbol];
+    const fetcher = async href => {
+      const url = new URL(href);
+      if (url.hostname !== pool) {
+        assert.ok(url.href.includes(symbol+'-USD'));
+        return Response.json([bulk(start)]);
+      }
+      assert.equal(url.searchParams.get('aggregate'),'1');
+      assert.ok(url.pathname.includes(spec.pool));
+      return Response.json({meta:{base:{address:spec.token,coingecko_coin_id:spec.coin},
+        quote:{address:spec.counter,coingecko_coin_id:spec.counterCoin}},
+        data:{attributes:{ohlcv_list:Array.from({length:13},(_,i) => [(start-i*minute)/1000,69,71,68,70,i ? 4:8])}}});
+    };
+    const result = await clickCandle('bulk',{...selection,minutes:1,symbol:symbol+'-USD'},{symbol,now,fetcher});
+    assert.equal(result.volumeRatio,2);
+  }
+});

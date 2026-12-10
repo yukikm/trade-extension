@@ -513,7 +513,7 @@ export function createLiveService({
     const comparison = sizedResult(comparisonExits, sim?.comparison);
     const daily = dailyProjection({
       baseline: draft.dailyPnl, timeZone: draft.dailyTimeZone, asOf: now,
-      bulk: symbol === 'SOL' && venue === 'bulk' && draft.dailySource === 'bulk'
+      bulk: venue === 'bulk' && draft.dailySource === 'bulk'
         ? { net: draft.dailyNetExact, validUntil: draft.dailyValidUntil } : null,
       enteredAt: draft.dailyEnteredAt, holdMinutes: terms.holdMinutes,
       current: current.worstDecileMean, comparison: comparison.worstDecileMean,
@@ -623,9 +623,8 @@ export function createLiveService({
   function capture(venue, scope, action) {
     return ordered(tabOf(scope), async () => {
       const pending = action.estimateId ? await read('pending', scope, action.clickedAt) : null;
-      // This path records SOL activations only. A USD draft from any other
-      // market must not be relabelled as SOL, even if a caller reuses a scope.
-      let record = nativeEntryPlan(venue, action, pending?.symbol === 'SOL' ? pending : null, clock());
+      const symbol = action.symbol ?? 'SOL';
+      let record = nativeEntryPlan(venue, action, pending?.symbol === symbol ? pending : null, clock());
       if (!record.capture.estimateId) {
         const terms = action.ruleInputs;
         record.preset = terms && (terms.signalMode ?? 'threshold') === record.signalMode
@@ -635,7 +634,7 @@ export function createLiveService({
       catch (error) {
         if (error.name !== 'ConstraintError') throw error;
         const original = await readPlan(record.id);
-        if (!original?.capture || original.account !== record.account || original.venue !== venue ||
+        if (!original?.capture || original.account !== record.account || original.venue !== venue || original.symbol !== symbol ||
             (original.signalMode ?? 'threshold') !== record.signalMode ||
             original.time !== record.time || original.side !== record.side || original.inputValue !== record.inputValue ||
             original.inputUnit !== record.inputUnit || original.capture.purpose !== record.capture.purpose ||
@@ -662,9 +661,9 @@ export function createLiveService({
   // Share the closed-candle cache without replacing the order quote or draft.
   const marketBars = venue => readBars(venue, clock());
   // Peeking at a historical selection must not refresh the current market.
-  async function cachedBars(venue) {
-    const history = await getHistory(venue);
-    return !history?.historyError && currentCandleWindow(history?.data, venue, clock()) ? history.data : null;
+  async function cachedBars(venue, symbol = 'SOL') {
+    const history = await getHistory(marketKey(venue, symbol));
+    return !history?.historyError && currentCandleWindow(history?.data, venue, clock(), symbol) ? history.data : null;
   }
   return { refresh, estimate, save, capture, closeTab, pendingDraft, marketBars, cachedBars };
 }

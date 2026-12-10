@@ -452,9 +452,13 @@ test('toolbar installs the declared scripts once in a pre-install tab; SPA save/
     assert.equal((await send({ ...msg, path: '/trade/BTC-USD' })).ok, false);
     const btc = { ...msg, path: '/trade/BTC-USD', draft: { ...msg.draft, unit: 'BTC' } };
     assert.equal((await send(btc)).estimate.notional, 202);
+    const wrongChart = await send({type:'live-candle', path:btc.path, bar:{symbol:'SOL-USD'}});
+    assert.equal(wrongChart.ok,false);
+    assert.match(wrongChart.error,/確定足/);
+    tab.url = 'https://app.bulk.trade/trade/DOGE-USD';
     for (const type of ['live-entry-save', 'live-guard', 'live-guard-invalidate', 'live-guard-settings',
       'live-intervention', 'live-candle', 'live-chart']) {
-      const result = await send({ type, path: btc.path });
+      const result = await send({ type, path: '/trade/DOGE-USD' });
       assert.equal(result?.ok, false, type);
       assert.match(result.error, /市場/, type);
     }

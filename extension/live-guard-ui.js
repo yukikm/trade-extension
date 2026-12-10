@@ -55,7 +55,7 @@
     if (venue === 'phoenix' || venue === 'gmtrade') {
       if (config.pdaIndex !== 0 || config.subaccount !== 0 || evidence.pdaIndex !== 0 ||
           evidence.subaccount !== 0 || !/^[a-f0-9-]{36}$/.test(evidence.identityChannel) ||
-          data?.status !== 'bound' || data.unit !== 'SOL' ||
+          data?.status !== 'bound' || data.unit !== (evidence.symbol ?? 'SOL') ||
           !(globalThis.PerpAtlasOrderDecision.decimal(data.rawValue) > 0n)) return false;
       const order = venue === 'phoenix' ? globalThis.PerpAtlasDirection?.phoenixOrder(data.input)
         : globalThis.PerpAtlasGMTrade?.order(data.input);
@@ -70,10 +70,10 @@
   function entryRoute(venue, data, button, scope) {
     if (!(button instanceof HTMLButtonElement) || !scope.contains(button) || !visible(button) ||
         button.disabled || button.closest('[aria-disabled="true"],dialog,[role="dialog"]')) return false;
-    if (venue === 'bulk') return data.unit === 'SOL' && data.rawValue &&
+    if (venue === 'bulk') return data.rawValue &&
       globalThis.PerpAtlasBulkGuard?.isEntryAction(data.input, button) === true;
     if (venue === 'jupiter') return globalThis.PerpAtlasJupiter?.isEntryAction(data.input, button) === true;
-    if (venue === 'gmtrade') return globalThis.PerpAtlasGMTrade?.denomination(data.input) === 'SOL' &&
+    if (venue === 'gmtrade') return globalThis.PerpAtlasGMTrade?.denomination(data.input) === data.unit &&
       globalThis.PerpAtlasGMTrade.isEntryAction(data.input, button);
     if (venue === 'phoenix') {
       const buttons = [...scope.querySelectorAll('button')].filter(el => visible(el) && !el.closest('dialog,[role="dialog"]'));
@@ -82,7 +82,7 @@
         unique(buttons.filter(el => normal(el.innerText) === 'Place Order')) === button;
     }
     if (venue === 'pacifica') {
-      if (!data.rawValue || data.unit !== 'SOL') return false;
+      if (!data.rawValue) return false;
       const state = globalThis.PerpAtlasDirection?.pacificaOrder?.(data.input);
       if (state?.status !== 'bound' || state.side !== data.side) return false;
       const label = data.side === 'long' ? 'Long / Buy' : 'Short / Sell';
@@ -127,7 +127,7 @@
 
   function decision(venue, config, evidence, data, button, now) {
     if (!config || !evidence?.ok || evidence.account !== config.account || evidence.ruleRevision !== config.ruleRevision ||
-        data?.status !== 'bound' ||
+        data?.status !== 'bound' || data.unit !== (evidence.symbol ?? 'SOL') ||
         !Number.isFinite(data.value) || data.value <= 0 ||
         !Number.isSafeInteger(evidence.observedAt) || evidence.observedAt > now ||
         !Number.isSafeInteger(evidence.validUntil) || evidence.validUntil <= now ||
@@ -163,12 +163,12 @@
 
   // This opt-in lives only in the active tab. Changing accounts, disabling
   // safeguards or switching to tracking must never carry consent forward.
-  function pauseJournal({ venue, make, details, active, signal }) {
+  function pauseJournal({ venue, symbol, make, details, active, signal }) {
     if (!['bulk', 'pacifica', 'jupiter', 'phoenix', 'gmtrade'].includes(venue)) return;
     const wrap = make('div'), toggle = make('button'), message = make('p'), outcomes = make('div');
     const help = make('p', tr(
-      '任意の行動記録です。休止した注文クリックの口座・時刻・方向・SOL数量・発動条件と回答を、この端末に口座ごとに最新100件保存します。取引レビューで確認・削除できます。',
-      'Optional pause journal. This device keeps the last 100 paused clicks per account, including address, time, side, SOL size, triggered safeguards and your answer. Review or delete them in Trade review.'
+      '任意の行動記録です。休止した注文クリックの口座・時刻・方向・銘柄・数量・発動条件と回答を、この端末に口座ごとに最新100件保存します。取引レビューで確認・削除できます。',
+      'Optional pause journal. This device keeps the last 100 paused clicks per account, including address, time, side, market, size, triggered safeguards and your answer. Review or delete them in Trade review.'
     ));
     toggle.type = 'button';
     toggle.id = 'journal-toggle';
@@ -240,18 +240,20 @@
         // evaluateRules returns enabled rules in daily, cooldown order. Use
         // the original rule identities instead of comparing translated labels.
         const until = rule => result.activeRules.includes(rule) ? rule.until : null;
-        const quantity = data.rawValue ?? data.value.toLocaleString('en-US', { useGrouping:false, maximumFractionDigits:18 });
+        const quantity = data.rawValue ?? data.displayedSize ??
+          data.value.toLocaleString('en-US', { useGrouping:false, maximumFractionDigits:18 });
         const saved = await send('pause', {
-          token, at, side:result.side, quantity, ruleVersion:config.ruleVersion ?? null,
+          token, at, side:result.side, symbol, quantity, ruleVersion:config.ruleVersion ?? null,
           dailyUntil:config.dailyLimit ? until(evidence.rules[0]) : null,
+          ...(config.dailyBasis && { dailyBasis:config.dailyBasis }),
           cooldownUntil:config.lossThreshold ? until(evidence.rules.at(-1)) : null,
         });
         if (!current()) return;
         const side = result.side === 'long' ? tr('ロング', 'Long') : tr('ショート', 'Short');
         const origin = account.slice(0, 5) + '…' + account.slice(-5) + ' · ';
         message.textContent = origin + tr(
-          side + ' ' + quantity + ' SOL の休止を記録しました。その後の判断は？ 回答しても注文の送信や休止の解除は行いません。',
-          'Recorded the pause for ' + side + ' ' + quantity + ' SOL. What did you decide? Answering cannot send an order or end the pause.'
+          side + ' ' + quantity + ' ' + symbol + ' の休止を記録しました。その後の判断は？ 回答しても注文の送信や休止の解除は行いません。',
+          'Recorded the pause for ' + side + ' ' + quantity + ' ' + symbol + '. What did you decide? Answering cannot send an order or end the pause.'
         );
         for (const [outcome, label] of [['skipped', tr('見送った', 'Skipped')], ['reduced', tr('数量を減らした', 'Reduced size')],
           ['continued', tr('続行した', 'Continued')]]) {
@@ -288,7 +290,8 @@
     return { setScope, pause };
   }
 
-  function mount({ container, venue, active, getOrder, onEntry, onPause, onDaily }) {
+  function mount({ container, venue, symbol = 'SOL', active, getOrder, onEntry, onPause, onDaily }) {
+    if (!['SOL','BTC','ETH'].includes(symbol)) return;
     const make = (tag, text) => {
       const el = document.createElement(tag);
       if (text) el.textContent = text;
@@ -308,12 +311,12 @@
     }
     const account = field(tr('取引口座の公開アドレス', 'Public trading account address'),'text','');
     account.maxLength = 44;
-    const daily = field(tr('日次損失上限（USD）', 'Daily loss limit (USD)'),'number','');
-    const cooldownOnly = venue === 'phoenix' || venue === 'gmtrade';
-    if (cooldownOnly) daily.parentElement.hidden = true;
+    const closedDaily = venue === 'phoenix' || venue === 'gmtrade';
+    const daily = field(closedDaily ? tr('当日決済分の損失上限（USD）', 'Daily closed-position loss limit (USD)') :
+      tr('日次損失上限（USD）', 'Daily loss limit (USD)'),'number','');
     const loss = field(tr('待機を始める決済損失（USD）', 'Loss on close that triggers a pause (USD)'),'number','');
     const minutes = field(tr('待機時間（分）', 'Pause duration (min)'),'number','30');
-    const zone = field(cooldownOnly ? tr('時刻の表示タイムゾーン', 'Display time zone') : tr('日付を区切るタイムゾーン', 'Time zone for daily limits'),'text',Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+    const zone = field(tr('日付を区切るタイムゾーン', 'Time zone for daily limits'),'text',Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
     const pda = venue === 'phoenix' ? field('Trader PDA index','number','0') : null;
     const sub = venue === 'phoenix' ? field('Subaccount index','number','0') : null;
     const scenery = field(tr('休止中に風景を表示', 'Show a landscape during a pause'),'checkbox','');
@@ -331,13 +334,19 @@
       help.className = 'note';
       details.append(header, fields, help, track);
     } else details.append(header, fields);
-    if (cooldownOnly) {
+    if (closedDaily) {
+      const basis = make('p', tr(
+        '上限は任意です。建玉全体の損益を最終決済日に合算し、一度でも上限に達すると翌日0時まで休止します。口座全体の当日損益とは異なり、保有中の建玉やその部分決済は含みません。履歴不足時はこの上限による休止を保留します。',
+        'Optional limit. The full result of each position counts on its final closing day. Reaching the limit pauses entries until local midnight. This differs from account P&L and excludes open positions and their partial closes. Incomplete records cannot trigger this limit.'
+      ));
+      basis.className = 'note';
+      daily.parentElement.after(basis);
       const help = make('p', venue === 'phoenix' ? tr(
-        '損失決済後の待機のみ。英語画面のCross（PDA 0・サブ口座0）でSOL数量の新規・同方向の増玉が対象です。ほかの口座は履歴の確認のみです。',
-        'Loss cooldown only. On the English Cross form, only new or same-side SOL orders on PDA 0, subaccount 0 can pause. Other scopes show history only.'
+        '英語画面のCross（PDA 0・サブ口座0）で' + symbol + '数量の新規・同方向の増玉が対象です。ほかの口座は履歴の確認のみです。',
+        'On the English Cross form, only new or same-side ' + symbol + ' orders on PDA 0, subaccount 0 can pause. Other scopes show history only.'
       ) : tr(
-        '損失決済後の待機のみ。有効にすると公開アドレスをGMTradeインデクサーに送り、直近100イベントで確認できるSOL・BTC・ETHの取引損益を使います。ビルダー料・スワップ・ネットワーク費用は対象外です。英語のSOL/USD［USDC-USDC］でSizeをSOLにしてください。',
-        'Loss cooldown only. Enabling sends your public address to the GMTrade indexer and uses SOL, BTC and ETH trade P&L from its latest 100 events. Excludes builder, swap and network fees. On the English SOL/USD [USDC-USDC] form, set Size to SOL.'
+        '有効にすると公開アドレスをGMTradeインデクサーに送り、直近100イベントで確認できるSOL・BTC・ETHの取引損益を使います。ビルダー料・スワップ・ネットワーク費用は対象外です。英語の' + symbol + '/USD［USDC-USDC］でSizeを' + symbol + 'にしてください。',
+        'Enabling sends your public address to the GMTrade indexer and uses SOL, BTC and ETH trade P&L from its latest 100 events. Excludes builder, swap and network fees. On the English ' + symbol + '/USD [USDC-USDC] form, set Size to ' + symbol + '.'
       ));
       help.className = 'note';
       details.append(help);
@@ -398,7 +407,7 @@
         if (granted && config) { nextRead = 0; void refresh(); }
       }, {signal:signal.signal});
     }
-    const journal = pauseJournal({ venue, make, details, active, signal:signal.signal });
+    const journal = pauseJournal({ venue, symbol, make, details, active, signal:signal.signal });
     function clear(next) {
       journal?.setScope(next);
       version++;
@@ -456,7 +465,7 @@
         return;
       }
       const data = getOrder(), scope = data?.input && ticket(venue, data.input);
-      const matched = scope && (cooldownOnly
+      const matched = scope && (closedDaily
         ? decision(venue, config, evidence, data, cooldownButton(venue, scope), now)
         : accountMatches(config, venue, evidence));
       const rules = evidence.rules.map((rule) => {
@@ -470,17 +479,17 @@
         return rule.label + (rule.status === 'unknown' ? tr('：判定保留', ' · Unverified') : tr('：待機なし', ' · No pause'));
       });
       const waiting = evidence.rules.some((rule) => rule.status === 'active' && rule.until > now);
-      const passing = cooldownOnly && !matched;
+      const passing = closedDaily && !matched;
       scene.hidden = !scenery.checked || !waiting || passing;
       header.textContent = tr('休止ルール', 'Order safeguards') + (passing ? tr(' · 注文は通過', ' · Orders can proceed')
         : waiting ? tr(' · 待機条件に到達', ' · Pause triggered') : tr(' · 有効', ' · Enabled')) + (config.ruleVersion ? ' · v' + config.ruleVersion : '');
       let scopeNote = '';
-      if (passing) scopeNote = tr('対象口座でのSOLの新規・増玉を確認できません。この注文操作は通過します。',
-        'Could not verify an eligible SOL entry or increase for this account. This order can proceed.');
+      if (passing) scopeNote = tr('対象口座での' + symbol + 'の新規・増玉を確認できません。この注文操作は通過します。',
+        'Could not verify an eligible ' + symbol + ' entry or increase for this account. This order can proceed.');
       else if (!matched) scopeNote = tr('取引口座を照合できません。注文操作は通過します。', 'Could not verify the trading account. Orders can proceed.');
       else if (data?.status !== 'bound' || data.value == null ||
-               (evidence.mode === 'net' && (evidence.position == null || data.unit !== 'SOL')))
-        scopeNote = tr('建玉またはSOLの注文数量を照合できません。注文操作は通過します。', 'Could not verify the position or SOL order size. Orders can proceed.');
+               (evidence.mode === 'net' && (evidence.position == null || data.unit !== symbol)))
+        scopeNote = tr('建玉または' + symbol + 'の注文数量を照合できません。注文操作は通過します。', 'Could not verify the position or ' + symbol + ' order size. Orders can proceed.');
       const selected = config.account.slice(0, 5) + '…' + config.account.slice(-5) +
         (venue === 'phoenix' ? ' / PDA ' + config.pdaIndex + ' / sub ' + config.subaccount : '');
       status.textContent = [lastReason, selected, ...rules, evidence.coverage, scopeNote].filter(Boolean).join(tr(' ｜ ', ' | '));
@@ -491,10 +500,10 @@
       busy = true;
       nextRead = Date.now() + 4000;
       try {
-        const result = await chrome.runtime.sendMessage({ type:'live-guard', path:location.pathname, ...config });
+        const result = await chrome.runtime.sendMessage({ type:'live-guard', path:location.pathname, ...config, symbol });
         if (seq !== version) return;
         if (settings && !config.dailyOnly && result?.settingsChanged) { settings.follow(result.record); return; }
-        if (!result?.ok || result.account !== config.account || !Array.isArray(result.rules) ||
+        if (!result?.ok || result.account !== config.account || (result.symbol ?? 'SOL') !== symbol || !Array.isArray(result.rules) ||
             (settings && !config.dailyOnly && result.ruleRevision !== config.ruleRevision))
           throw Error(result?.error || tr('休止ルールの根拠を取得できません。', 'Could not load data for the safeguards.'));
         evidence = result;
@@ -533,6 +542,7 @@
           (loss.value && (!Number.isInteger(minutes.valueAsNumber) || minutes.valueAsNumber < 1 || minutes.valueAsNumber > 1440)))
         throw Error(tr('正の損失額と1〜1440分の待機時間を指定してください。', 'Enter a positive loss amount and a pause of 1–1,440 minutes.'));
       return {...selected, dailyLimit:daily.value, lossThreshold:loss.value,
+        ...(closedDaily && daily.value && {dailyBasis:'closed-positions'}),
         cooldownMs:loss.value ? Number(minutes.value) * 60000 : 0, timeZone:timeZone()};
     }
     function setForm(c) {
@@ -542,7 +552,7 @@
       account.value = c.account;
       if (pda) pda.value = c.pdaIndex;
       if (sub) sub.value = c.subaccount;
-      daily.value = cooldownOnly ? '' : c.dailyLimit;
+      daily.value = c.dailyLimit;
       loss.value = c.lossThreshold;
       minutes.value = c.cooldownMs ? c.cooldownMs / 60000 : 30;
       zone.value = c.timeZone;
@@ -658,7 +668,7 @@
           const seq = version;
           let pending;
           try {
-            pending = onEntry({...config, eventId:crypto.randomUUID(), clickedAt, side:result.side, unit:data.unit,
+            pending = onEntry({...config, symbol, eventId:crypto.randomUUID(), clickedAt, side:result.side, unit:data.unit,
               value:data.value, rawQuantity:data.rawValue, purpose:result.purpose, orderType:result.orderType}, result.receiptChannel);
           } catch {
             planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.');

@@ -155,6 +155,38 @@ test('invalid or conflicting bars stay gaps and a later 429 serves the last succ
   assert.equal((await miss.json()).lastSuccessAt, null);
 });
 
+test('a candle still forming on the first page stays open when pagination crosses its close', async t => {
+  let clock = to - 100;
+  const request = await server(t, {
+    now: () => clock,
+    fetcher: async url => {
+      if (Number(url.searchParams.get('before_timestamp')) === to / 1000 - 1) return candles(row(from + step));
+      clock = to + 100;
+      return candles(row(from));
+    },
+  });
+  const first = await (await request(bars(clock))).json();
+  const recent = first.data.find(b => b.startAt === from + step);
+  assert.equal(recent?.closed, false);
+  assert.equal(recent.observedAt, to - 100);
+  const cached = await (await request(bars(to))).json();
+  assert.equal(cached.data.find(b => b.startAt === from + step).closed, false);
+});
+
+test('wrapped spot markets reject array and string timestamps instead of coercing them to seconds', async t => {
+  const { spotSeries: { BTC } } = await import('../extension/spot-series.js');
+  const request = await server(t, { fetcher: async () => response({
+    meta: { base: { address: BTC.token, coingecko_coin_id: BTC.coin },
+      quote: { address: BTC.counter, coingecko_coin_id: BTC.counterCoin } },
+    data: { attributes: { ohlcv_list: [
+      [[from / 1000], ...row(from).slice(1)], [String((from + step) / 1000), ...row(from).slice(1)],
+    ] } },
+  }) });
+  const result = await (await request(bars().replace('orca-sol-usdc', BTC.market))).json();
+  assert.equal(result.coverage, 'none');
+  assert.deepEqual(result.data, []);
+});
+
 test('bars collect shorter upstream pages and mark ranges after timeout', async (t) => {
   let n = 0;
   const request = await server(t, {
@@ -265,4 +297,68 @@ test('commentary is opt-in, rejects unknown metrics and only returns evidence pr
   assert.match(prompts[2], /in English/);
   assert.match(prompts[1], /日本語/);
   assert.equal(prompts[3], prompts[1]);
+});
+
+test('BTC and ETH local markets isolate pool bars, aggregate prices, news and commentary', async t => {
+  const { spotSeries } = await import('../extension/spot-series.js');
+  const ids = { BTC: ['orca-cbbtc-usdc', 'bitcoin', 103], ETH: ['uniswap-weth-usdc', 'ethereum', 101] };
+  const requests = [];
+  const request = await server(t, {
+    commentaryEnabled: true, modelKey: 'fixture',
+    fetcher: async (url, init) => {
+      if (init.method === 'POST') {
+        const input = JSON.parse(JSON.parse(init.body).messages[1].content);
+        return response({ choices: [{ message: { content: JSON.stringify({
+          text: input.market, evidence: ['spotReturnPct'],
+        }) } }] });
+      }
+      requests.push(url);
+      if (url.pathname.endsWith('/coins/markets')) return response(Object.values(ids).map(([, id, price]) =>
+        ({ id, current_price: price, total_volume: 7, last_updated: new Date(from).toISOString() })));
+      if (url.pathname.endsWith('/news')) return response(Object.values(ids).map(([, id]) => ({
+        type: 'news', related_coin_ids: [id], title: id, source_name: 'sample', url: 'https://example.org/' + id,
+        posted_at: new Date(from + 1).toISOString(),
+      })));
+      const symbol = ['BTC', 'ETH'].find(s => url.pathname.includes(spotSeries[s].pool));
+      const spec = spotSeries[symbol];
+      assert.equal(url.pathname, '/api/v3/onchain/networks/' + spec.network + '/pools/' + spec.pool + '/ohlcv/minute');
+      assert.equal(url.searchParams.get('token'), spec.token);
+      return response({ meta: {
+        base: { address: spec.token, coingecko_coin_id: spec.coin },
+        quote: { address: spec.counter, coingecko_coin_id: spec.counterCoin },
+      }, data: { attributes: { ohlcv_list: [row(from, ids[symbol][2])] } } });
+    },
+  });
+  for (const [market, coin, price] of Object.values(ids)) {
+    const base = '/v1/markets/' + market + '/';
+    const data = await (await request(bars().replace('orca-sol-usdc', market))).json();
+    assert.equal(data.market, market);
+    assert.equal(data.seriesId, market + ':spot:usd:5m');
+    assert.deepEqual(data.data.map(v => [v.close, v.revision]), [[String(price), 'r1']]);
+    const snapshot = await (await request(base + 'snapshot?quote=USD')).json();
+    assert.equal(requests.at(-1).searchParams.get('ids'), coin);
+    assert.equal(snapshot.data[0].seriesId, coin + ':coin:usd:spot_price');
+    assert.equal(snapshot.data[0].value, String(price));
+    const news = await (await request(base + 'materials?' + new URLSearchParams({ from, to, knownThrough: to }))).json();
+    assert.equal(requests.at(-1).searchParams.get('coin_id'), coin);
+    assert.deepEqual(news.data.map(n => n.title), [coin]);
+    const answer = await request('/v1/commentaries', jsonPost({ market, asOf: to, metrics: { spotReturnPct: '1' } }));
+    assert.equal((await answer.json()).text, market);
+  }
+  assert.equal(requests.length, 6);
+});
+
+test('a mismatched token, coin or quote cannot seed a local wrapped market series', async t => {
+  const { spotSeries: { BTC } } = await import('../extension/spot-series.js');
+  let bad = 'address';
+  const request = await server(t, { fetcher: async () => response({
+    meta: { base: { address: BTC.token, coingecko_coin_id: BTC.coin, [bad]: 'wrong' },
+      quote: { address: BTC.counter, coingecko_coin_id: bad === 'quote' ? 'wrong' : BTC.counterCoin } },
+    data: { attributes: { ohlcv_list: [row(from)] } },
+  }) });
+  for (bad of ['address', 'coingecko_coin_id', 'quote']) {
+    const result = await request(bars().replace('orca-sol-usdc', BTC.market));
+    assert.equal(result.status, 503);
+    assert.equal((await result.json()).code, 'source_unavailable');
+  }
 });

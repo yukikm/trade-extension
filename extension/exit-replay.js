@@ -1,6 +1,7 @@
 import { tr } from './i18n.js';
 import { priceIndex } from './analysis.js';
 import { BPS, UNIT, decimal, displayValue, numeric, positive, positivePrice, textAmount } from './decimal.js';
+import { exitBasis, exitSettlement, oracleEntries, oracleNote } from './exit-reference.js';
 import { closedBy } from './review.js';
 
 const BAR = 300_000;
@@ -50,6 +51,7 @@ export function replayExit({
   perp = [],
   venue,
   symbol = 'SOL',
+  priceBasis = 'trade',
   holdMinutes,
   asOf = Date.now(),
   bars,
@@ -73,38 +75,57 @@ export function replayExit({
   ) {
     return heldExit(tr('評価時点までに確定した決済履歴が必要です。', 'The position must have closed by the evaluation time.'));
   }
-  const entries = position.events?.filter((e) => e.type === 'fill' && ['新規', '増玉'].includes(e.action)) ?? [];
-  if (
-    entries[0]?.action !== '新規' || entries[0].time !== position.openedAt ||
-    entries.some((e) => !positivePrice(e.quantity) || !positivePrice(e.price) || !numeric(e.fee) ||
-      !Number.isSafeInteger(e.time) || e.time < position.openedAt || e.time > position.closedAt)
-  ) {
-    return heldExit(tr('全入口の時刻・数量・価格・手数料が必要です。', 'Each entry needs a timestamp, quantity, price and fee.'));
-  }
+  const oracle = priceBasis === 'oracle';
+  if ((oracle || position.native) && priceBasis !== exitBasis(venue, false))
+    return heldExit(tr('取引所と価格の種類が一致しません。', 'The price basis does not match the exchange.'));
+  // Check the schedule before requesting GMTrade's preceding entry closes.
+  // No historical price can make an unfinished or truncated scenario valid.
+  const nativeOracle = oracle && position.native;
+  const fills = position.events?.filter(e => (nativeOracle || e.type === 'fill') && ['新規', '増玉'].includes(e.action)) ?? [];
+  const invalidEntry = () => heldExit(tr('全入口の時刻・数量・価格・手数料が必要です。', 'Each entry needs a timestamp, quantity, price and fee.'));
+  if (fills[0]?.action !== '新規' || fills[0].time !== position.openedAt ||
+      fills.some(e => !Number.isSafeInteger(e.time) || e.time < position.openedAt || e.time > position.closedAt))
+    return invalidEntry();
   // A first fill even one microsecond after a boundary must wait for the
   // following five-minute open after the full holding time has elapsed.
-  const afterMs = position.openedAfterMs || entries[0].subMs ? 1 : 0;
+  const afterMs = position.openedAfterMs || fills[0].subMs ? 1 : 0;
   const exitTime = Math.ceil((position.openedAt + afterMs) / BAR) * BAR + holdMinutes * 60_000;
-  if (entries.some((e) => e.time >= exitTime))
+  if (fills.some(e => e.time >= exitTime))
     return heldExit(tr('仮の決済時刻以降に増玉があります。全入口を固定できません。', 'The position increased at or after the simulated exit. This would omit an entry.'));
   if (exitTime + BAR > asOf) return heldExit(tr('仮の出口に使う5分足は評価時点で未確定です。', 'The exit candle had not closed by the evaluation time.'));
+  const settlement = exitSettlement(position);
   const index = bars ?? indexExitBars(perp, asOf);
+  let entries = fills;
+  if (nativeOracle) {
+    if (!numeric(settlement.netExact) || !numeric(settlement.costExact))
+      return heldExit(tr('実際の取引純損益と費用を照合できません。', 'Trade net P&L and costs could not be verified.'));
+    const normalized = oracleEntries(position, fills, index);
+    if (normalized.reason) return { ...heldExit(normalized.reason), ...normalized };
+    entries = normalized.entries ?? [];
+  }
+  if (entries.length !== fills.length || entries.some(e =>
+      !positivePrice(nativeOracle ? e.quantity ?? e.sizeUsd : e.quantity) || !positivePrice(e.price) || !numeric(e.fee)))
+    return invalidEntry();
   const bar = index.get(exitTime);
   if (!bar && index.has(exitTime)) return heldExit(tr('5分足の終了までに有効な出口価格を確認できません。', 'No valid exit price was available by the end of the 5-minute candle.'));
   if (!bar) return { ...heldExit(tr('仮の出口に使う5分足を取得できていません。', 'The 5-minute exit candle is missing.')), missingExitBarAt: exitTime };
-  if (!positive(bar.volume)) return heldExit(tr('仮の出口に使う5分足の正の出来高を確認できません。', 'The 5-minute exit candle has no confirmed positive volume.'));
+  if (!oracle && !positive(bar.volume)) return heldExit(tr('仮の出口に使う5分足の正の出来高を確認できません。', 'The 5-minute exit candle has no confirmed positive volume.'));
   const direction = position.side === 'long' ? 1n : -1n;
   const slippedPrice = decimal(bar.open) * (BPS - direction * decimal(slippageBps));
   const exitPrice = slippedPrice / BPS;
-  let quantity = 0n,
+  let usdExitValue = 0n, quantity = 0n,
     entryValue = 0n,
     entryFees = 0n,
     exposureTime = 0n;
   for (const entry of entries) {
-    const qty = decimal(entry.quantity);
+    const usd = oracle && position.native && entry.sizeUsd != null;
+    const qty = usd ? 0n : decimal(entry.quantity);
     // Keep products at scale² until settlement. Rounding each entry separately
     // would turn splitting a flat trade into a non-zero gain or loss.
-    const value = qty * decimal(entry.price);
+    const value = usd ? decimal(entry.sizeUsd) * UNIT : qty * decimal(entry.price);
+    // Apply the price ratio directly to each USD entry. In particular, never
+    // turn a Jupiter size change into an alleged number of filled tokens.
+    if (usd) usdExitValue += value * slippedPrice / (BPS * decimal(entry.price));
     quantity += qty;
     entryValue += value;
     entryFees += decimal(entry.fee);
@@ -112,15 +133,15 @@ export function replayExit({
     exposureTime += value * (BigInt(exitTime - entry.time) * UNIT - fraction);
   }
   // Apply slippage to the whole exit before reducing to the ledger scale.
-  const exitValue = (slippedPrice * quantity) / BPS;
+  const exitValue = (slippedPrice * quantity) / BPS + usdExitValue;
   // Match the ledger's precision when comparing with a reconstructed gross.
   // Exchange settlements supply their own amounts, independent of this rule.
-  const step = position.grossExact != null && !position.settlementSource ? HISTORY_STEP : 1n;
+  const step = !position.native && position.grossExact != null && !position.settlementSource ? HISTORY_STEP : 1n;
   const gross = direction * (exitValue - entryValue) / (UNIT * step) * step;
   const exitFee = (exitValue * decimal(feeBps)) / (BPS * UNIT);
   const carry = (exposureTime * decimal(carryBpsPerHour)) / (BPS * BigInt(HOUR) * UNIT * UNIT);
   const net = gross - entryFees - exitFee - carry;
-  const actual = position.netExact ?? position.net;
+  const actual = settlement.netExact ?? settlement.net;
   const difference = numeric(actual) ? net - decimal(actual) : null;
   return {
     status: 'reference',
@@ -131,12 +152,15 @@ export function replayExit({
     entryFees: displayValue(entryFees),
     exitFee: displayValue(exitFee),
     carry: displayValue(carry),
-    quantity: displayValue(quantity),
+    quantity: quantity ? displayValue(quantity) : null,
     exitPrice: displayValue(exitPrice),
     exitPriceExact: textAmount(exitPrice),
     exitTime,
     difference: difference == null ? null : displayValue(difference),
     differenceExact: difference == null ? null : textAmount(difference),
-    assumptions: tr(`新規・増玉の実約定と入口手数料を固定。全数量を最初の入口から${holdMinutes}分後以降の最初の5分足始値で一括決済。出口手数料${feeBps} bps、滑り${slippageBps} bps、各入口元本の保有費用${carryBpsPerHour} bps/時を仮定。流動性・清算は未反映。`, `Uses actual entry fills, additions and entry fees. Exits the full position at the first 5-minute candle open at least ${holdMinutes} min after entry. Assumes a ${feeBps} bp exit fee, ${slippageBps} bp slippage and ${carryBpsPerHour} bp/hour on each entry’s notional. Excludes liquidity and liquidation effects.`),
+    assumptions: oracle ? (position.native ? oracleNote(venue) : tr('取込約定と参照価格を使用。', 'Uses imported fills and reference prices. ')) +
+      tr(` 最初の入口から${holdMinutes}分後以降の最初の確定5分足始値で一括決済。出口手数料${feeBps} bp、滑り${slippageBps} bp、保有費用${carryBpsPerHour} bp/時を仮定。出来高・流動性・清算は未反映。`,
+        ` Full exit at the first closed 5-minute candle open at least ${holdMinutes} min after entry. Assumes a ${feeBps} bp exit fee, ${slippageBps} bp slippage and ${carryBpsPerHour} bp/h holding costs. Excludes volume, liquidity and liquidation.`)
+      : tr(`新規・増玉の実約定と入口手数料を固定。全数量を最初の入口から${holdMinutes}分後以降の最初の5分足始値で一括決済。出口手数料${feeBps} bps、滑り${slippageBps} bps、各入口元本の保有費用${carryBpsPerHour} bps/時を仮定。流動性・清算は未反映。`, `Uses actual entry fills, additions and entry fees. Exits the full position at the first 5-minute candle open at least ${holdMinutes} min after entry. Assumes a ${feeBps} bp exit fee, ${slippageBps} bp slippage and ${carryBpsPerHour} bp/hour on each entry’s notional. Excludes liquidity and liquidation effects.`),
   };
 }

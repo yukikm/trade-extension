@@ -17,8 +17,11 @@ function scope(venue, input) {
 function key(venue, selected) {
   return prefix + JSON.stringify([venue, selected.account, selected.pdaIndex, selected.subaccount]);
 }
-function ruleFields(input) {
+function ruleFields(venue, input) {
   const {dailyLimit, lossThreshold, timeZone} = input;
+  if (input.dailyBasis != null && (input.dailyBasis !== 'closed-positions' ||
+      !['phoenix','gmtrade'].includes(venue) || !dailyLimit))
+    throw Error(tr('日次上限の集計対象を確認してください。', 'Check the basis for the daily limit.'));
   if (![dailyLimit, lossThreshold].every(s => s === '' ||
       (typeof s === 'string' && /^\d{1,32}(\.\d{1,18})?$/.test(s) && Number(s) > 0)))
     throw Error(tr('有効にする条件には正のUSD額を入力してください。', 'Enter a positive amount in USD for each enabled condition.'));
@@ -27,7 +30,7 @@ function ruleFields(input) {
     throw Error(tr('待機時間は1〜1440分の整数で指定してください。', 'Enter whole minutes from 1 to 1,440.'));
   if (typeof timeZone !== 'string' || !timeZone || timeZone.length > 100) throw Error(tr('タイムゾーンを指定してください。', 'Specify a time zone.'));
   new Intl.DateTimeFormat('en', {timeZone});
-  return {dailyLimit, lossThreshold, cooldownMs, timeZone};
+  return {dailyLimit, lossThreshold, cooldownMs, timeZone, ...(input.dailyBasis && {dailyBasis:input.dailyBasis})};
 }
 
 export function createGuardSettings(area = () => chrome.storage.local) {
@@ -57,7 +60,7 @@ export function createGuardSettings(area = () => chrome.storage.local) {
         return null;
       }
       if (msg.operation !== 'save') throw Error(tr('保存操作を確認してください。', 'Check the save action.'));
-      const config = {...selected, ...ruleFields(msg)};
+      const config = {...selected, ...ruleFields(venue, msg)};
       const record = {venue, config, revision:crypto.randomUUID(), version:(current?.version ?? 0) + 1, savedAt:Date.now()};
       await area().set({[id]:record});
       return record;
@@ -68,11 +71,11 @@ export function createGuardSettings(area = () => chrome.storage.local) {
   async function current(venue, msg) {
     const record = await read(venue, msg);
     if (!record) return {matches:msg.ruleRevision == null, record};
-    const fields = ruleFields(msg);
+    const fields = ruleFields(venue, msg);
     // A legacy daily limit may remain in storage for review. Live cooldowns
     // ignore it without rewriting the user's record or changing its revision.
-    if (['phoenix', 'gmtrade'].includes(venue) && fields.dailyLimit === '') delete fields.dailyLimit;
-    return {matches:record.revision === msg.ruleRevision &&
+    if (['phoenix', 'gmtrade'].includes(venue) && fields.dailyLimit === '' && !record.config.dailyBasis) delete fields.dailyLimit;
+    return {matches:record.revision === msg.ruleRevision && fields.dailyBasis === record.config.dailyBasis &&
       Object.keys(fields).every(field => record.config[field] === fields[field]), record};
   }
   return {read, list, write, current};

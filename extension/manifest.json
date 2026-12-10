@@ -3,7 +3,7 @@
   "name": "Perp Atlas",
   "default_locale": "en",
   "description": "__MSG_description__",
-  "version": "0.19.0",
+  "version": "0.22.0",
   "permissions": [
     "activeTab",
     "scripting",
@@ -58,6 +58,7 @@
         "live-direction.js",
         "live-binding.js",
         "order-decision.js",
+        "position-change.js",
         "bulk-guard-form.js",
         "guard-settings-ui.js",
         "live-guard-ui.js",

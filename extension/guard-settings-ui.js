@@ -4,14 +4,14 @@
 (() => {
   const tr = globalThis.PerpAtlasI18n?.tr ?? ((ja) => ja);
   const sameScope = (a,b) => a && b && a.account === b.account && a.pdaIndex === b.pdaIndex && a.subaccount === b.subaccount;
-  const sameRules = (a,b) => ['dailyLimit','lossThreshold','timeZone'].every(k => a[k] === b[k]) &&
+  const sameRules = (a,b) => ['dailyLimit','dailyBasis','lossThreshold','timeZone'].every(k => a[k] === b[k]) &&
     (!a.lossThreshold || a.cooldownMs === b.cooldownMs);
   function mount({venue, fields, active, signal, getScope, readForm, setForm, getActive, sync, clear}) {
     if (!globalThis.chrome?.storage?.onChanged) return;
     // Older versions could save a daily limit for cooldown-only venues.
     // Keep the original for change confirmations, never activate that limit.
-    const liveRules = config => ['phoenix', 'gmtrade'].includes(venue) && config.dailyLimit
-      ? {...config, dailyLimit:''} : config;
+    const liveRules = config => ['phoenix', 'gmtrade'].includes(venue) && config.dailyLimit && config.dailyBasis !== 'closed-positions'
+      ? {...config, dailyLimit:'', dailyBasis:undefined} : config;
     const box = document.createElement('div'), select = document.createElement('select'), note = document.createElement('p');
     const button = (text, run) => {
       const b = document.createElement('button');
@@ -33,7 +33,8 @@
       return reply;
     };
     const named = c => c.account + (venue === 'phoenix' ? ' · PDA ' + c.pdaIndex + ' / sub ' + c.subaccount : '');
-    const describe = c => tr('日次 ', 'Daily limit ') + (c.dailyLimit ? c.dailyLimit + ' USD' : tr('無効', 'Off')) +
+    const describe = c => (c.dailyBasis === 'closed-positions' ? tr('当日決済分の上限 ', 'Daily closed-position limit ') :
+      tr('日次 ', 'Daily limit ')) + (c.dailyLimit ? c.dailyLimit + ' USD' : tr('無効', 'Off')) +
       tr(' / 決済損失 ', ' / Loss on close ') + (c.lossThreshold ? c.lossThreshold + tr(' USD・', ' USD · ') + c.cooldownMs / 60000 + tr(' 分', ' min') : tr('無効', 'Off')) + ' / ' + c.timeZone;
     let pending = null, choices = [], generation = 0;
     function cancelConfirmation() {

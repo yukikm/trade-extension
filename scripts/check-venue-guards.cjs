@@ -35,14 +35,14 @@ const tickets = {
       <div class="tradeBox-exchangeForm-buttonDiv"><button type="submit" data-qa="confirm-trade-button" id="entry">Long SOL</button></div>
     </div>`],
 };
-async function run(venue) {
+async function run(venue, symbol) {
   const { account, guardFixtures } = await import('../test/venue-guard-fixtures.js');
   const phoenix = venue === 'phoenix';
   const tr = (ja,en) => phoenix ? ja : en;
   const browser = await launchInstalled(tr('ja-JP','en-US'), ['--host-resolver-rules=MAP * ~NOTFOUND']);
   try {
     const { worker } = await workerInfo(browser);
-    const [url, html] = tickets[venue];
+    const [url, html] = tickets[venue].map(s => s.replaceAll('SOL', symbol));
     await browser.route(/^https?:/, route => route.request().url() === url ?
       route.fulfill({contentType:'text/html', body:'<main style="margin:120px 0 0 45vw">' + html + '</main>'}) : route.abort());
     await worker.evaluate(data => {
@@ -94,7 +94,7 @@ async function run(venue) {
     }, {account,phoenix});
     await page.locator('aside[aria-label="Perp Atlas"]').waitFor();
     const panel = await panelDriver(page);
-    await panel.setUnit('SOL');
+    await panel.setUnit(symbol);
     await panel.click('#pick-size');
     await page.locator('main input').click();
     await panel.read((root, [header, accountLabel, lossLabel, account]) => {
@@ -112,7 +112,7 @@ async function run(venue) {
     const savedKey = 'perp-atlas/guard-settings/' + JSON.stringify([venue, account, 0, 0]);
     await worker.evaluate(async ({savedKey, venue, account}) => {
       const config = {account, pdaIndex:0, subaccount:0, dailyLimit:'100', lossThreshold:'2.2',
-        cooldownMs:1800000, timeZone:'UTC'};
+        cooldownMs:1800000, timeZone:new Date().getUTCHours() === 0 ? 'Asia/Tokyo' : 'UTC'};
       await chrome.storage.local.set({[savedKey]:{venue, config, revision:crypto.randomUUID(), version:3, savedAt:Date.now()}});
     }, {savedKey, venue, account});
     await panel.click(tr('保存した口座を選ぶ', 'Choose a saved account'));
@@ -135,7 +135,7 @@ async function run(venue) {
     const route = page.locator(phoenix ? '#margin' : '#entry');
     await route.evaluate((el, text) => el.textContent = text, phoenix ? 'Isolated' : 'Connect Wallet');
     await seen(tr('この注文操作は通過します。', 'This order can proceed.'));
-    await route.evaluate((el, text) => el.textContent = text, phoenix ? 'Cross' : 'Long SOL');
+    await route.evaluate((el, text) => el.textContent = text, phoenix ? 'Cross' : 'Long ' + symbol);
     await pauseUntil(() => panel.read((root, text) => !root.textContent.includes(text),
       tr('この注文操作は通過します。', 'This order can proceed.')));
     const submit = async expected => {
@@ -150,8 +150,29 @@ async function run(venue) {
     const records = () => worker.evaluate(async key => (await chrome.storage.local.get(key))[key]?.records, 'perp-atlas/interventions/' + venue + '/' + account);
     assert.equal((await records()).length, 1);
     assert.equal((await records())[0].quantity,'1.5');
+    assert.equal((await records())[0].symbol, symbol);
     assert.equal((await records())[0].ruleVersion,3);
     assert.equal((await records())[0].dailyUntil,null);
+    // An explicit new daily limit should work even without a cooldown.
+    await panel.read((root, [dailyText, lossText]) => {
+      for (const [label,value] of [[dailyText,'2.2'],[lossText,'']]) {
+        const input = [...root.querySelectorAll('label')].find(el => el.textContent === label).querySelector('input');
+        input.value = value;
+        input.dispatchEvent(new Event('input',{bubbles:true}));
+      }
+    }, [tr('当日決済分の損失上限（USD）','Daily closed-position loss limit (USD)'),
+      tr('待機を始める決済損失（USD）','Loss on close that triggers a pause (USD)')]);
+    await panel.click(tr('この端末に条件を保存','Save settings on this device'));
+    await seen(tr('変更を確定する','Confirm changes'));
+    await panel.click(tr('変更を確定する','Confirm changes'));
+    await seen(tr('本日決済の合計','Today’s closed positions'));
+    await submit(0);
+    await pauseUntil(async () => (await records())?.length === 2);
+    const daily = (await records())[0];
+    assert.equal(daily.ruleVersion,4);
+    assert.equal(daily.dailyBasis,'closed-positions');
+    assert.equal(daily.cooldownUntil,null);
+    assert.ok(daily.dailyUntil > daily.at);
     // Scripted clicks allow exercising multiple fail-open branches against
     // the same unexpired observation without recording any synthetic action.
     await page.evaluate(phoenix => {
@@ -179,11 +200,11 @@ async function run(venue) {
       else wallet.publicKey._bn.words[0] = 1;
     }, phoenix);
     await submit(4);
-    assert.equal((await records()).length, 1);
-    console.log('PASS ' + venue + ': installed cooldown, opt-in journal and native account/order changes');
+    assert.equal((await records()).length, 2);
+    console.log('PASS ' + venue + ' ' + symbol + ': installed cooldown, final-close daily limit, opt-in journal and native account/order changes');
   } finally {
     await browser.close();
   }
 }
-(async () => { for (const venue of ['phoenix', 'gmtrade']) await run(venue); })()
+(async () => { for (const venue of ['phoenix', 'gmtrade']) for (const symbol of ['SOL','BTC','ETH']) await run(venue,symbol); })()
   .catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,0 +1,80 @@
+// A user can register a venue receipt before the fills arrive. On every read
+// recheck the reference against the independent journal. Never infer identity
+// from proximity, a displayed price or the absence of competing clicks.
+import { syncPoint } from './history-sync.js';
+import { GMTRADE_POOLS } from './gmtrade-settlement.js';
+import { decimal } from './decimal.js';
+import { tr } from './i18n.js';
+
+const kinds = {
+  pacifica: [/^[1-9]\d{0,19}$/, '注文ID', 'Order ID'],
+  phoenix: [/^\d{1,20}\/\d{1,10}\/\d{1,10}$/, '約定ID（slot/slotIndex/eventIndex）', 'Fill ID (slot/slotIndex/eventIndex)'],
+  jupiter: [/^[1-9A-HJ-NP-Za-km-z]{64,88}$/, '約定のトランザクションID', 'Fill transaction ID'],
+  gmtrade: [/^[1-9A-HJ-NP-Za-km-z]{32,44}$/, '注文アドレス', 'Order address'],
+};
+export function referenceLabel(p) {
+  if (!Object.hasOwn(kinds, p?.venue) || p.mode !== 'live' || p.dataMode !== 'live-order' ||
+      !p.account || !Number.isSafeInteger(p.time) || !['open','increase','open-or-increase'].includes(p.capture?.purpose) ||
+      !['long','short'].includes(p.side) || !['SOL','BTC','ETH'].includes(p.symbol)) return null;
+  const [, ja, en] = kinds[p.venue];
+  return tr(ja, en);
+}
+export function validReference(p, value) {
+  return !!referenceLabel(p) && typeof value === 'string' && kinds[p.venue][0].test(value);
+}
+
+const key = (p, id) => JSON.stringify([p.venue, p.account, p.subaccount ?? null, id]);
+export function applyVerifiedPlans(positions, plans, file) {
+  const refs = new Map(), taken = new Set((file.orderLinks ?? []).map(l => l.planId));
+  for (const plan of plans) {
+    if (!validReference(plan, plan.entryReference)) continue;
+    const k = key(plan, plan.entryReference);
+    refs.set(k, refs.has(k) ? null : {plan, fills:[]});
+  }
+  if (!refs.size) return;
+  // A JSON replacement invalidates this direct-import checkpoint. Also
+  // reject a partial saved ledger before using any of its order identifiers.
+  const counts = new Map();
+  for (const row of file.events ?? []) {
+    if (row.venue === 'pacifica') counts.set(row.account, (counts.get(row.account) ?? 0) + 1);
+  }
+  for (const p of [...positions.closed, ...positions.open]) {
+    for (const e of p.events) {
+      if (e.planId) taken.add(e.planId);
+      if (p.venue !== 'pacifica' && !p.native) continue;
+      const id = p.venue === 'pacifica' ? e.orderId : p.venue === 'gmtrade' ? e.order : e.id;
+      const target = id && refs.get(key(p, id));
+      if (!target) continue;
+      if (target.position && target.position !== p) target.conflict = true;
+      target.position = p;
+      target.fills.push(e);
+    }
+  }
+  for (const match of refs.values()) {
+    if (!match?.position || match.conflict) continue;
+    const {plan, position:p, fills} = match;
+    const symbol = p.symbol;
+    if (taken.has(plan.id) || symbol !== plan.symbol || p.side !== plan.side ||
+        fills.some(e => e.planId || !Number.isSafeInteger(e.time) || e.time < plan.time ||
+          !['新規','増玉'].includes(e.action)) ||
+        (plan.capture.purpose === 'open' && fills[0].action !== '新規') ||
+        (plan.capture.purpose === 'increase' && fills[0].action !== '増玉')) continue;
+    if (p.venue === 'pacifica') {
+      const point = syncPoint(file, p.venue, p.account);
+      if (p.native || !point || point.count !== counts.get(p.account) || point.checkedAt < plan.time ||
+          fills.some(e => e.type !== 'fill' || e.time > point.through ||
+          e.time > point.checkedAt || e.side !== (plan.side === 'long' ? 'buy' : 'sell'))) continue;
+    } else if (fills.length !== 1 || !fills[0].nativeEntryId ||
+        (p.venue === 'gmtrade' && (!['indexer','rpc'].includes(p.historySource) ||
+          GMTRADE_POOLS.get(p.market) !== plan.symbol + '/USD [USDC-USDC]'))) continue;
+    if (['pacifica','phoenix'].includes(p.venue) && plan.inputUnit === symbol) {
+      const amount = plan.capture.rawQuantity ?? String(plan.inputValue);
+      if (!/^\d{1,20}(?:\.\d{1,18})?$/.test(amount) ||
+          fills.reduce((n, e) => n + decimal(e.quantity), 0n) > decimal(amount)) continue;
+    }
+    for (const e of fills) {
+      e.planId = plan.id;
+      e.verifiedReference = true;
+    }
+  }
+}

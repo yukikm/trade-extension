@@ -1,3 +1,4 @@
+import { isOrderAsset } from './markets.js';
 import { tr } from './i18n.js';
 // One local plan per trusted native entry activation. A venue can still reject
 // or cancel the operation after this observation, so only imported fills can
@@ -9,15 +10,16 @@ const fieldAmount = value => typeof value === 'string' && /^\d{1,32}(\.\d{1,30})
   decimal(value) > 0n ? value : null;
 
 export function nativeEntryPlan(venue, input, draft, now) {
+  const symbol = input.symbol ?? 'SOL';
   const {eventId, clickedAt, side, value, unit, purpose, ruleRevision, ruleVersion} = input;
   const signalMode = input.signalMode ?? input.ruleInputs?.signalMode ?? draft?.signalMode ?? 'threshold';
-  if (!['bulk','pacifica','jupiter','phoenix','gmtrade'].includes(venue) ||
-      (venue === 'phoenix' && (unit !== 'SOL' || !['open', 'increase'].includes(purpose))) ||
-      (venue === 'gmtrade' && (unit !== 'SOL' || purpose !== 'open-or-increase')) ||
+  if (!isOrderAsset(symbol) || !['bulk','pacifica','jupiter','phoenix','gmtrade'].includes(venue) ||
+      (venue === 'phoenix' && (unit !== symbol || !['open', 'increase'].includes(purpose))) ||
+      (venue === 'gmtrade' && (unit !== symbol || purpose !== 'open-or-increase')) ||
       typeof eventId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(eventId) ||
       !Number.isSafeInteger(clickedAt) || clickedAt > now || now - clickedAt > 60_000 ||
       !['long','short'].includes(side) || !['open','increase','reverse','open-or-increase'].includes(purpose) ||
-      !['USD','SOL'].includes(unit) || !Number.isFinite(value) || value <= 0 ||
+      !['USD',symbol].includes(unit) || !Number.isFinite(value) || value <= 0 ||
       !['threshold', 'similar'].includes(signalMode) ||
       input.pdaIndex !== 0 || input.subaccount !== 0)
     throw Error(tr('確定操作の市場・口座・数量・時刻を確認できません。', 'Cannot verify the market, account, size or time of the order action.'));
@@ -27,7 +29,7 @@ export function nativeEntryPlan(venue, input, draft, now) {
   const rawQuantity = fieldAmount(input.rawQuantity);
   const limitPrice = venue === 'bulk' && input.orderType === 'limit' && fieldAmount(input.limitPrice);
   const sameQuantity = input.rawQuantity == null || (rawQuantity && decimal(rawQuantity) === decimal(value));
-  const matched = sameQuantity && draft && draft.id === input.estimateId && draft.venue === venue &&
+  const matched = sameQuantity && draft && (draft.symbol ?? 'SOL') === symbol && draft.id === input.estimateId && draft.venue === venue &&
     draft.time <= clickedAt && draft.quote?.validUntil > clickedAt && (draft.validUntil ?? Infinity) > clickedAt &&
     (!limitPrice || draft.quote.priceKind !== 'limit-field' || decimal(draft.quote.price) === decimal(limitPrice)) &&
     (draft.signalMode ?? 'threshold') === signalMode &&
@@ -35,12 +37,13 @@ export function nativeEntryPlan(venue, input, draft, now) {
   const plan = matched ? {...draft} : {};
   delete plan.saved;
   return {...plan, id:'native-' + eventId, time:clickedAt, asOf:matched ? draft.asOf : clickedAt,
-    venue, account, subaccount:venue === 'phoenix' ? 'PDA 0 / 0' : null, symbol:'SOL', side, signalMode, inputUnit:unit, inputValue:value,
+    venue, account, subaccount:venue === 'phoenix' ? 'PDA 0 / 0' : null, symbol, side, signalMode, inputUnit:unit, inputValue:value,
     mode:'live', dataMode:'live-order', version:1, status:matched ? draft.status : 'no-estimate',
     capture:{purpose, estimateId:matched ? draft.id : null, ruleRevision:ruleRevision ?? null,
       ruleVersion:ruleVersion ?? null, rawQuantity,
       ...(venue === 'bulk' && ['market','limit'].includes(input.orderType) ? { orderType:input.orderType } : {}),
       ...(limitPrice ? { limitPrice } : {}),
-      rules:{dailyLimit:input.dailyLimit, lossThreshold:input.lossThreshold, cooldownMs:input.cooldownMs,
+      rules:{dailyLimit:input.dailyLimit,
+        ...(input.dailyBasis === 'closed-positions' && {dailyBasis:input.dailyBasis}), lossThreshold:input.lossThreshold, cooldownMs:input.cooldownMs,
         timeZone:input.timeZone}}};
 }

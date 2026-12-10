@@ -26,8 +26,8 @@ export function showInterventions(container, venue) {
   const status = el('p', '', 'review-status'), body = el('div');
   status.setAttribute('role', 'status');
   details.append(summary, el('p', tr(
-    'この取引所で休止したSOL注文のクリックと自己申告です。約定・損益には含みません。口座ごとにこの端末に最新100件を保存します。',
-    'Paused SOL order clicks and self-reported decisions on this exchange. Excluded from fills and P&L. This device keeps the latest 100 per account.'
+    'この取引所で休止したSOL・BTC・ETH注文のクリックと自己申告です。約定・損益には含みません。口座ごとにこの端末に最新100件を保存します。',
+    'Paused SOL, BTC and ETH order clicks and self-reported decisions on this exchange. Excluded from fills and P&L. This device keeps the latest 100 per account.'
   )), status, body);
   container.append(details);
   container.hidden = false;
@@ -119,10 +119,11 @@ export function showInterventions(container, venue) {
         void change({ operation:'answer', id:row.id, outcome:select.value, expectedRevision:row.revision });
       });
       const rules = el('div');
-      if (row.dailyUntil) rules.append(el('div', tr('日次上限 ', 'Daily limit ') + utc(row.dailyUntil)));
+      if (row.dailyUntil) rules.append(el('div', (row.dailyBasis === 'closed-positions'
+        ? tr('当日決済分の上限 ', 'Daily closed-position limit ') : tr('日次上限 ', 'Daily limit ')) + utc(row.dailyUntil)));
       if (row.cooldownUntil) rules.append(el('div', tr('損失後の待機 ', 'Cooldown ') + utc(row.cooldownUntil)));
       return [utc(row.at), (row.side === 'long' ? tr('ロング', 'Long') : tr('ショート', 'Short')) + ' ' +
-        (venue === 'jupiter' ? '≈' : '') + row.quantity + ' SOL', select, rules,
+        (venue === 'jupiter' ? '≈' : '') + row.quantity + ' ' + (row.symbol ?? 'SOL'), select, rules,
         row.ruleVersion ? 'v' + row.ruleVersion : tr('タブ限定', 'This tab only')];
     });
     const grid = table([tr('休止時刻（UTC）', 'Paused at (UTC)'), tr('注文欄の表示', 'Displayed size'),

@@ -30,6 +30,14 @@ const pause = {
   operation:'pause', side:'long', quantity:'1.000000000000000001', at:now, dailyUntil:now + 600000,
   cooldownUntil:now + 1500000, ruleVersion:2,
 };
+test('pause records keep the original market across symbols and reject unsupported tickers', async () => {
+  const { write, list } = fixture();
+  const { token } = await write({ operation:'start' });
+  for (const symbol of ['SOL','BTC','ETH']) await write({ ...pause, token, symbol });
+  await assert.rejects(write({ ...pause, token, symbol:'DOGE' }));
+  const [group] = await list();
+  assert.deepEqual(group.records.map(row => row.symbol), ['ETH','BTC','SOL']);
+});
 
 test('journal only persists paused actions with prior tab consent and a minimal, language-independent record', async () => {
   const { write, list } = fixture();
@@ -128,5 +136,7 @@ test('Phoenix and GMTrade journals accept scoped cooldowns and reject unverified
     await assert.rejects(write({ ...pause, token, dailyUntil:null, subaccount:1 }, venue));
     await write({ ...pause, token, dailyUntil:null }, venue);
     assert.equal((await list(venue))[0].records.length, 1);
+    await write({ ...pause, token, dailyBasis:'closed-positions' }, venue);
+    assert.equal((await list(venue))[0].records[0].dailyBasis, 'closed-positions');
   }
 });

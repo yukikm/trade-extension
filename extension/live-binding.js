@@ -401,12 +401,18 @@
     let epoch = 0;
     let pendingWrite = Promise.resolve();
     const snapshot = () => ({ ...state });
-    function publish(status, selectedUnit, value, message, side = null) {
-      const next = { status, unit: selectedUnit, value, message, side };
+    function publish(status, selectedUnit, value, message, side = null, displayedSize = null) {
+      // A sub-ULP change can switch an exact close to a reversal. Keep
+      // the verified input digits for local position calculations.
+      const rawValue = status === 'bound' && value != null && target && !jupiter
+        ? target.value.trim().replaceAll(',', '').replace(/^\./, '0.').replace(/\.$/, '') : null;
+      const next = { status, unit: selectedUnit, value, message, side, rawValue, displayedSize };
       if (
         state.status === status &&
         state.unit === selectedUnit &&
         state.value === value &&
+        state.rawValue === rawValue &&
+        state.displayedSize === displayedSize &&
         state.side === side &&
         state.message === message
       )
@@ -534,8 +540,12 @@
         publish('closing', unit, null, tr('決済専用の注文では、新規建玉の損益試算と計画の保存を休止します。', 'New position estimates and plan saving are paused for reduce-only orders.'));
         return;
       }
+      // Jupiter shows a rounded base size in a separate summary. Preserve
+      // those display digits without treating them as the native input.
+      const displayedSize = jupiter && unit !== 'PRICE' ? globalThis.PerpAtlasJupiter?.quantityDigits(target) ?? null : null;
       const value = jupiter
-        ? globalThis.PerpAtlasJupiter?.[unit === 'PRICE' ? 'price' : 'quantity'](target) ?? null
+        ? unit === 'PRICE' ? globalThis.PerpAtlasJupiter?.price(target) ?? null
+          : displayedSize == null ? null : Number(displayedSize)
         : amount(target);
       const direction = unit === 'PRICE' ? null : order?.side ?? globalThis.PerpAtlasDirection?.read(target);
       const side = direction === 'long' || direction === 'short' ? direction : null;
@@ -545,7 +555,8 @@
         value,
         value === null ? tr('注文欄に正の数値を入力してください。', 'Enter a positive number in the order field.')
           : tr(units[unit] + ' の入力に連動しています。', 'Linked to the ' + units[unit] + ' field.'),
-        side
+        side,
+        displayedSize
       );
     }
     function pick(selectedUnit) {
@@ -715,9 +726,7 @@
     const canRemember = () => Boolean(target && state.status === 'bound' && mappingEvidence(target, unit));
     function orderSnapshot() {
       const state = refresh();
-      const rawValue = state.status === 'bound' && state.value != null && target && !jupiter
-        ? target.value.trim().replaceAll(',', '').replace(/^\./, '0.').replace(/\.$/, '') : null;
-      return { ...state, input: target, rawValue };
+      return { ...state, input: target, rawValue: state.rawValue ?? null };
     }
     const api = { orderSnapshot, pick, reset, destroy, snapshot, refresh, canRemember, remember, restore, forget,
       tracks: input => target === input };

@@ -1,4 +1,5 @@
 import { tr } from './i18n.js';
+import { replayScale } from './markets.js';
 import { evaluateRules, evaluateOrder } from './order-control.js';
 
 function node(type, value) {
@@ -25,9 +26,10 @@ function field(grid, label, values, initial) {
   grid.append(wrap);
   return control;
 }
-export function renderControlLab(container, mode) {
+export function renderControlLab(container, mode, symbol = 'SOL') {
   container.replaceChildren();
   if (mode !== 'demo') return;
+  const scale = replayScale(symbol);
   const details = node('details');
   details.className = 'panel';
   const description = node(
@@ -37,7 +39,7 @@ export function renderControlLab(container, mode) {
   details.append(node('summary', tr('休止ルールをリプレイで試す', 'Test order safeguards in replay')), description);
   const grid = node('div');
   grid.className = 'lab-grid';
-  const position = field(grid, tr('現在の建玉（SOL、ショートは負）', 'Current position in SOL (negative for short)'), null, '2');
+  const position = field(grid, tr(`現在の建玉（${symbol}、ショートは負）`, `Current position in ${symbol} (negative for short)`), null, String(2 / scale));
   const operation = field(
     grid,
     tr('操作', 'Action'),
@@ -57,7 +59,7 @@ export function renderControlLab(container, mode) {
     ],
     'sell'
   );
-  const quantity = field(grid, tr('注文数量（SOL）', 'Order size (SOL)'), null, '3');
+  const quantity = field(grid, tr(`注文数量（${symbol}）`, `Order size (${symbol})`), null, String(3 / scale));
   const dailyLimit = field(grid, tr('日次損失上限（USD）', 'Daily loss limit (USD)'), null, '100');
   const lossThreshold = field(grid, tr('待機を発動する損失（USD）', 'Loss that starts a cooldown (USD)'), null, '50');
   const elapsed = field(grid, tr('最終決済からの経過（分）', 'Minutes since last close'), null, '10');

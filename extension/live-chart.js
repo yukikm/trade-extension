@@ -2,7 +2,9 @@ import { tr } from './i18n.js';
 import { decimal, displayValue, numeric } from './decimal.js';
 import { relativeVolume } from './spot-regime.js';
 
-// Only these venue/symbol pairs have been observed on the corresponding SOL order routes.
+import { isOrderAsset } from './markets.js';
+// Chart display identifiers follow venue-specific templates. Bind the expected
+// asset to the selected tab, never to untrusted chart data.
 const series = {
   bulk: ['BULK', 'SOL-USD'],
   gmtrade: ['GMX', 'SOL/USD'],
@@ -25,9 +27,10 @@ export function simulationBar(selection, bars) {
   }, null);
 }
 
-export function chartBar(venue, raw, now = Date.now()) {
-  if (!Object.hasOwn(series, venue) || !raw) return null;
-  const [exchange, symbol] = series[venue];
+export function chartBar(venue, raw, now = Date.now(), asset = 'SOL') {
+  if (!isOrderAsset(asset) || !Object.hasOwn(series, venue) || !raw) return null;
+  const [exchange, template] = series[venue];
+  const symbol = template.replace('SOL', asset);
   if (raw.exchange !== exchange || raw.symbol !== symbol) return null;
   const { start, minutes, open, high, low, close } = raw;
   if (!Number.isSafeInteger(minutes) || minutes <= 0 || minutes > 1440 || (minutes !== 1 && minutes % 5)) return null;
@@ -146,14 +149,16 @@ export async function pacificaIntervalBar(selection, fetcher = fetch) {
   const end = selection.start + selection.minutes * 60_000;
   const interval = selection.minutes >= 1440 ? '1d' : selection.minutes >= 60 && !(selection.minutes % 60)
     ? selection.minutes / 60 + 'h' : selection.minutes + 'm';
+  const symbol = selection.symbol ?? 'SOL';
+  if (!isOrderAsset(symbol)) throw Error(tr('銘柄を確認してください。', 'Check the market symbol.'));
   const url = new URL('https://api.pacifica.fi/api/v1/kline');
-  url.search = new URLSearchParams({ symbol: 'SOL', interval, start_time: selection.start, end_time: end - 1 });
+  url.search = new URLSearchParams({ symbol, interval, start_time: selection.start, end_time: end - 1 });
   const response = await fetcher(url, { credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
     signal: AbortSignal.timeout(12000) });
   if (!response.ok) throw Error(tr('Pacificaの選択時間足を照会できません。', 'Could not fetch the selected Pacifica timeframe.'));
   const payload = await response.json();
   const rows = payload.success === true && Array.isArray(payload.data) ?
-    payload.data.filter((r) => r?.s === 'SOL' && r.i === interval && r.t === selection.start && r.T === end) : [];
+    payload.data.filter((r) => r?.s === symbol && r.i === interval && r.t === selection.start && r.T === end) : [];
   if (rows.length !== 1) throw Error(tr('Pacificaの選択時間足を特定できません。', 'Cannot identify the selected Pacifica timeframe.'));
   const [r] = rows;
   // A direct interval must meet the same finality and timing checks as its
@@ -185,6 +190,8 @@ export function matchChartBar(selection, data, venueInterval = null) {
     Math.abs(bar[k] - selection[k]) <= 1e-9 * Math.max(1, bar[k]));
   let previousClose = null;
   if (!perp) throw Error(tr('選択区間の公開価格足が不足しています。', 'Some public candles are missing for this interval.'));
+  if (perp.volume === 0 && data.exchange !== 'jupiter' && data.exchange !== 'gmtrade')
+    throw Error(tr('選択した足に約定がありません。', 'The selected candle has no trades.'));
   if (!agrees(perp)) {
     // Phoenix can render its candle from the previous close. Check the complete
     // displayed OHLC independently; keep the unmodified trade bar for analysis.

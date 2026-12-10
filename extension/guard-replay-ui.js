@@ -1,5 +1,6 @@
 import { tr } from './i18n.js';
-import { replayGuards } from './guard-replay.js';
+import { replayGuards, safeguardNet } from './guard-replay.js';
+import { gmtradeScopeNote } from './gmtrade-settlement.js';
 import { button, el, pnl, table } from './review-elements.js';
 import { reviewUsd } from './review-money.js';
 import { accountKey } from './similar-trades.js';
@@ -63,7 +64,7 @@ export function createGuardReplay({ onInspect, demo }) {
   const loss = field('lossThreshold', tr('待機を始める決済損失（USD）', 'Loss on close (USD)'), 'decimal');
   const minutes = field('minutes', tr('待機（分）', 'Cooldown (min)'), 'numeric');
   const zone = field('timeZone', tr('日付の基準', 'Time zone'), 'text');
-  const note = el('p', null, 'review-status'), coverage = el('p'), output = el('div');
+  const note = el('p', null, 'review-status'), coverage = el('p'), output = el('div'), basisNote = el('p');
   note.setAttribute('role', 'status');
   coverage.setAttribute('role', 'status');
   let positions = [], sample = [], linkedPlans, scope, generation = 0, report, selected, page = 0;
@@ -85,8 +86,11 @@ export function createGuardReplay({ onInspect, demo }) {
         note.textContent = tr('この口座には保存条件がありません。', 'No settings saved for this account.');
         return;
       }
-      setForm(record.config);
+      const legacy = position.native && ['phoenix','gmtrade'].includes(position.venue) &&
+        record.config.dailyLimit && record.config.dailyBasis !== 'closed-positions';
+      setForm(legacy ? {...record.config, dailyLimit:''} : record.config);
       note.textContent = tr('保存時の条件 v' + record.version + ' を試算欄にコピーしました。', `Copied saved settings v${record.version} into the simulation.`);
+      if (legacy) note.textContent += tr(' 旧版の日次上限は除外しました。', ' Legacy daily limit excluded.');
       render();
     } catch (error) {
       if (generation === token) note.textContent = error.message;
@@ -104,11 +108,11 @@ export function createGuardReplay({ onInspect, demo }) {
     el('summary', tr('休止ルールを過去の取引で試す', 'Test safeguards on past trades')),
     el('p', tr('初期値は試算例です。使わない損失額は空欄にします。注文や保存した休止条件は変わりません。',
       'The starting values are examples. Clear either loss amount to disable that rule. Orders and saved settings stay unchanged.')),
-    controls, note, coverage, output, breakdown,
+    controls, note, basisNote, coverage, output, breakdown,
     el('small', tr('同一口座・サブ口座の全銘柄で、BULKの注文IDと照合済みなら注文ボタンの操作直前、それ以外は初回約定直前を判定します。取込外の明細がなく、各明細は発生時に判明したと仮定します。訂正前の履歴は再現できません。',
       'Uses all markets on this account and subaccount just before the verified BULK order click or, otherwise, the first fill. Assumes no missing trades and immediate reporting. Earlier revisions are unavailable.')),
-    el('p', tr('日次は部分決済と費用を発生時に計上し、一度上限に達すると翌日まで継続します。待機は該当する決済のたびに延長します。見送る建玉の純損益だけを除き、後続の判定と実績は固定します。',
-      'The daily limit includes partial closes and costs as posted and stays active until the next day. Each qualifying close restarts the cooldown. Only skipped positions’ net P&L is removed. Later classifications and outcomes stay fixed.'))
+    el('p', tr('日次上限に達すると翌日まで継続します。待機は該当する決済のたびに延長します。見送る建玉の純損益だけを除き、後続の判定と実績は固定します。',
+      'The daily pause stays active until the next day. Each qualifying close restarts the cooldown. Only skipped positions’ net P&L is removed. Later classifications and outcomes stay fixed.'))
   );
 
   function drawPositions() {
@@ -133,7 +137,7 @@ export function createGuardReplay({ onInspect, demo }) {
           const market = p.symbol + (p.side === 'long' ? tr(' ロング', ' Long') : tr(' ショート', ' Short'));
           inspect.setAttribute('aria-label', tr(inspect.textContent + ' UTC 開始の' + market + 'の約定明細',
             `View fills for ${market} opened at ${inspect.textContent} UTC`));
-          return [inspect, market, pnl(p.netExact), check ? utc(check.event) + (check.clicked ? tr(' 操作', ' Click') : tr(' 約定', ' Fill')) : '—', evidence(check, rule)];
+          return [inspect, market, pnl(safeguardNet(p)), check ? utc(check.event) + (check.clicked ? tr(' 操作', ' Click') : tr(' 約定', ' Fill')) : '—', evidence(check, rule)];
         })
       )
     );
@@ -147,10 +151,17 @@ export function createGuardReplay({ onInspect, demo }) {
     selected = report = null;
     drawPositions();
     if (!panel.open || !sample.length) return;
+    const onClose = sample[0].native && ['phoenix','gmtrade'].includes(sample[0].venue);
+    basisNote.textContent = onClose ? tr(
+      '当日決済分の上限を試算します。建玉全体の損益を最終決済日に合算します。対象は取込済みの履歴で、注文画面の照会件数制限は適用しません。',
+      'Tests the daily closed-position limit. Counts the whole position on the day of its final close. Uses imported history without live query limits.'
+    ) : tr('日次は部分決済と費用を発生時に計上します。', 'Daily limits include partial closes and costs as posted.');
+    if (onClose && sample[0].venue === 'gmtrade') basisNote.append(' ', gmtradeScopeNote());
     try {
       const duration = minutes.value.trim();
       report = replayGuards({
         positions, sample, linkedPlans, dailyLimit: daily.value.trim(), lossThreshold: loss.value.trim(),
+        ...(onClose && {dailyBasis:'closed-positions'}),
         cooldownMs: /^\d+$/.test(duration) ? Number(duration) * 60_000 : NaN, timeZone: zone.value.trim(),
       });
     } catch (error) {
@@ -196,9 +207,6 @@ export function createGuardReplay({ onInspect, demo }) {
     stats.querySelector('table').dataset.guardStats = '';
     output.append(stats, el('small', tr('件数を選ぶと判定の根拠が開きます。増玉だけが該当する場合は損益を分けられないため、判定保留分とともに実績を残します。',
       'Select a count to see the evidence. Adds cannot be valued separately. Add-only and unclassified positions keep their actual P&L.')));
-    if (sample[0].native && sample[0].venue === 'phoenix' && report.scenarios.daily)
-      output.append(el('p', tr('Phoenixの取引所履歴は資金調達の計上時刻が不明なため、日次判定を保留します。',
-        'Daily results are unavailable for Phoenix exchange history because funding times are unknown.')));
   }
 
   panel.addEventListener('toggle', render);

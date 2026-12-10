@@ -30,14 +30,46 @@ test('guard caches one scope but samples current position on every read, expires
   await lookup('phoenix', { ...config, subaccount: 3 });
   assert.equal(histories.length, 2);
   assert.deepEqual(positions, [
-    [0, 0],
-    [0, 0],
-    [0, 3],
+    [0, 0, 'SOL'],
+    [0, 0, 'SOL'],
+    [0, 3, 'SOL'],
   ]);
   now += 31000;
   await lookup('phoenix', config);
   assert.equal(histories.length, 3);
   await assert.rejects(lookup('phoenix', { ...config, cooldownMs: 1 }));
+});
+test('guard history stays account-wide while current position and lot precision follow the order market', async () => {
+  const markets = ['SOL','BTC','ETH'], sizes = [2, -0.003, 0.05];
+  const amounts = markets.map((symbol,i) => ({symbol, size:sizes[i], price:100}));
+  for (const venue of ['bulk','phoenix','pacifica']) {
+    let histories = 0;
+    const lookup = createGuardService({clock:() => at, readHistory:async () => { histories++; return readHistory(); },
+      fetcher: async url => {
+        if (venue === 'bulk') return Response.json([{ fullAccount:{owner:account,kind:'MasterEOA',openOrders:[],
+          positions:amounts.map(p => ({...p, symbol:p.symbol+'-USD'}))} }]);
+        if (venue === 'pacifica') return Response.json({success:true, data:String(url).includes('/orders?') ? [] :
+          amounts.map(p => ({symbol:p.symbol, side:p.size > 0 ? 'bid' : 'ask', amount:String(Math.abs(p.size))}))});
+        if (String(url).includes('exchange/markets')) return Response.json(markets.map((symbol,i) =>
+          ({symbol,marketStatus:'active',baseLotsDecimals:i + 2})));
+        return Response.json({authority:account,traderPdaIndex:0,slot:1,slotIndex:0,
+          snapshot:{version:1,capabilities:{state:'active'},subaccounts:[{subaccountIndex:0, orders:[],splines:[],triggers:[],
+            positions:amounts.map((p,i) => ({
+              symbol:p.symbol, basePositionLots:String(p.size * 10 ** (i+2)), basePositionUnits:String(p.size),
+              takeProfitTriggers:[],stopLossTriggers:[],conditionalTakeProfitTriggers:[],conditionalStopLossTriggers:[],
+            }))}]}});
+      }});
+    for (const [i,symbol] of markets.entries()) {
+      const result = await lookup(venue, {...config,symbol});
+      assert.equal(result.symbol,symbol);
+      assert.equal(result.position,String(sizes[i]));
+    }
+    amounts[1].symbol = 'btc';
+    assert.equal((await lookup(venue,{...config,symbol:'BTC'})).position,null);
+    amounts[1].symbol = 'BTC';
+    await assert.rejects(lookup(venue, {...config,symbol:'DOGE'}));
+    assert.equal(histories,1);
+  }
 });
 test('Phoenix current size needs own PDA, active subaccount, exact SOL lots and no pending changes', async () => {
   const base = {
@@ -159,4 +191,22 @@ test('Pacifica accepts the public positions envelope and rejects an in-flight po
   assert.equal((await lookup('pacifica', config)).position, '-1');
   unstable = true;
   assert.equal((await lookup('pacifica', config)).position, null);
+});
+
+test('Pacifica retains exact BTC size for close vs. reversal and rejects unfinished snapshot pages', async () => {
+  let continuation, change = false, reads = 0;
+  const lookup = createGuardService({clock:() => at, readHistory, fetcher: async url => {
+    const orders = new URL(url).pathname.endsWith('/orders');
+    const more = continuation === (orders ? 'orders' : 'positions');
+    if (orders) return Response.json({success:true, data:[], has_more:more});
+    const size = change && ++reads === 2 ? '1' : '1.000000000000000001';
+    return new Response(`{"success":true,"next_cursor":${more ? '"next"' : 'null'},
+      "data":[{"symbol":"BTC","side":"bid","amount":${size},"updated_at":${at}}]}`);
+  }});
+  const position = async () => (await lookup('pacifica', {...config, symbol:'BTC'})).position;
+  assert.equal(await position(), '1.000000000000000001');
+  for (continuation of ['orders','positions']) assert.equal(await position(), null);
+  continuation = null;
+  change = true;
+  assert.equal(await position(), null);
 });

@@ -11,9 +11,12 @@ import {
 import { allPlans, getPlan, forgetBulkReceipts } from './storage.js';
 import { changeBulkLink, orderSummary, reconcileBulkPlans, updateBulkOrders } from './bulk-plan-match.js';
 import { compareExecution } from './plan-review.js';
+import { referenceId, withNativeReferences } from './native-plan-link.js';
+import { applyVerifiedPlans } from './verified-references.js';
 import { orderIndex, orderKey, indexPlanFills, retainOrderLinks, applyOrderLinks, eligiblePlans, confirmPlanOrder } from './plan-link.js';
 import { phoenixAssumption } from './market.js';
 import { button, choice, el, table } from './review-elements.js';
+import { exitBasis } from './exit-reference.js';
 import { createExitMarkets, loadExitDays, missingExitDays } from './exit-markets.js';
 import { createExitComparison } from './exit-comparison-ui.js';
 import { createStreakComparison } from './streaks-ui.js';
@@ -39,10 +42,11 @@ const sign = (n) => (n < 0 ? 'review-negative' : n > 0 ? 'review-positive' : '')
 const market = (p) => JSON.stringify([identity(p), p.symbol]);
 
 function reviewIndex(file, plans, mode) {
-  const positions = reviewPositions(file);
+  const positions = withNativeReferences(reviewPositions(file));
   const indexedOrders = orderIndex(positions);
   file.orderLinks = retainOrderLinks(file.orderLinks, indexedOrders);
   applyOrderLinks(file.orderLinks, indexedOrders);
+  if (mode === 'live') applyVerifiedPlans(positions, plans, file, indexedOrders);
   const tracking = mode === 'live' ? reconcileBulkPlans(file, plans, indexedOrders) : new Map();
   return { positions, indexedOrders, tracking, linkedPlans: indexPlanFills(positions, plans, mode, indexedOrders) };
 }
@@ -137,7 +141,9 @@ function renderAttribution(scenarios) {
 function comparePlans(p, claims) {
   const section = el('section', null, 'review-plan review-comparison');
   section.append(el('h4', tr('注文時の計画と約定', 'Order plan and fills')));
-  if (!claims?.size)
+  if (!claims?.size && p.native)
+    section.append(el('p', tr('計画未照合。保存計画と新規・増玉の明細を選んで照合できます。', 'No linked plan. Select a saved plan and an opening or add-on fill to link them.')));
+  else if (!claims?.size)
     section.append(el('p', tr('計画未照合。入口の注文IDで保存計画を選ぶか、取込明細に planId を指定してください。', 'No linked plan. Select a saved plan using the entry order ID or include planId in the imported fills.')));
   for (const [id, claim] of claims ?? []) {
     if (claim.reason) {
@@ -149,7 +155,9 @@ function comparePlans(p, claims) {
     if (plan.example)
       section.append(el('p', tr('デモ用の注文計画。入口前に固定したシナリオと架空の約定を比較します。', 'Demo plan. Compares scenarios fixed before entry with simulated fills.')));
     const tracked = fills[0].bulkOrder;
-    const label = tracked ? tr('確認済みの注文IDで自動照合 ', 'Matched by confirmed order ID ') + tracked.orderId + tr(' ／ 計画 ', ' / Plan ') :
+    const label = fills[0].verifiedReference ? tr('登録IDと取引所の明細が一致 ', 'Registered ID matched exchange history ') + plan.entryReference + tr(' ／ 計画 ', ' / Plan ') :
+      p.native ? tr('本人が照合した入口明細 ', 'Manually linked entry ') + referenceId(fills[0]) + tr(' ／ 計画 ', ' / Plan ') :
+      tracked ? tr('確認済みの注文IDで自動照合 ', 'Matched by confirmed order ID ') + tracked.orderId + tr(' ／ 計画 ', ' / Plan ') :
       fills.some((e) => e.confirmedOrder) ? tr('本人が照合した注文 ', 'Manually linked order ') + fills[0].orderId + tr(' ／ 計画 ', ' / Plan ') :
       tr('明細が指定した計画 ', 'Plan from the imported fills ');
     section.append(
@@ -166,10 +174,13 @@ function comparePlans(p, claims) {
         ].map(([title, row, format]) => [title, format(row.planned), format(row.actual), difference(row.delta, format)])
       )
     );
+    if (fills[0].verifiedReference) section.append(el('small', tr('自動照合を解除するには「保存した計画」で登録IDを削除してください。', 'To unlink this match, remove the ID in Saved plans.')));
     if (plan.similarSnapshot) section.append(savedSimilar(plan.similarSnapshot));
     const delta = report.quantity.delta;
     let summary = tr('入口の約定手数料 ' + money(report.fees) + '。', `Entry fees ${money(report.fees)}. `);
     if (tracked) summary += orderSummary(tracked);
+    else if (report.quantity.actual == null)
+      summary += tr('原資産の数量は推定せず、USDでの建玉の増加額を比較します。', 'The comparison uses the USD increase in position size. Base quantity is unavailable.');
     else if (delta == null && plan.capture?.purpose !== 'reverse')
       summary += tr('USD建ての計画は約定代金で比較します。数量の未成立分は判定できません。', 'USD plans use the fill value for comparison. The unfilled quantity is unknown.');
     else if (Number(delta) < 0)
@@ -183,6 +194,9 @@ function comparePlans(p, claims) {
       continue;
     }
     section.append(
+      p.native && p.venue === 'gmtrade' ? el('p', tr(
+        '取引純損益 ' + money(p.tradeNetExact) + ' ／ 取引の4費目 ' + money(p.tradeCostExact) + '。口座全体の損益は含みません。',
+        `Trade net P&L ${money(p.tradeNetExact)} · Four verified trade costs ${money(p.tradeCostExact)}. Account-wide P&L is excluded.`)) :
       el('p', tr('実際の平均出口 ' + money(p.avgExit) + ' ／ 費用合計 ' + money(p.costExact) +
         ' ／ 実現純損益 ' + money(p.netExact) + '。保存時の過去局面の平均 ' + money(plan.mean) + '。', `Avg. exit ${money(p.avgExit)} · Total costs ${money(p.costExact)} · Realized net P&L ${money(p.netExact)}. Historical average when saved ${money(plan.mean)}.`)),
       table(
@@ -212,8 +226,12 @@ function detail(p, context, claims, mode, perp, venue, historicalExits, draft) {
       tr('　', ' · ') + accountName(p))
   );
   if (p.native) {
-    section.append(nativeEvents(p));
-    if (p.venue !== 'phoenix') return section;
+    section.append(nativeEvents(p), comparePlans(p, claims));
+    if (p.venue !== 'phoenix') {
+      if (p.venue === 'jupiter' || p.tradeNetExact != null)
+        section.append(exitScenario(p, mode, perp, venue, historicalExits, draft));
+      return section;
+    }
   }
   section.append(
     p.closedAt == null
@@ -253,15 +271,18 @@ function exitScenario(p, mode, perp, venue, historicalExits, draft) {
     return draft.exit.section;
   }
   const replay = el('section', null, 'review-plan');
-  replay.append(el('h4', tr('実際の入口で出口を変える', 'Test a different exit with actual entries')));
+  const priceBasis = exitBasis(venue, mode === 'demo');
+  const oracle = priceBasis === 'oracle';
+  replay.append(el('h4', oracle ? tr('参照価格で決済を試算', 'Simulate an exit at a reference price')
+    : tr('実際の入口で出口を変える', 'Test a different exit with actual entries')));
   const output = el('div');
-  const exchangeName = { phoenix: 'Phoenix', bulk: 'BULK', pacifica: 'Pacifica' }[venue];
+  const exchangeName = { jupiter: 'Jupiter', gmtrade: 'GMTrade', phoenix: 'Phoenix', bulk: 'BULK', pacifica: 'Pacifica' }[venue];
   let exitRequest = 0, loading = false;
   const update = (minutes, loadError = '') => {
     loading = false;
     const version = ++exitRequest;
     const asOf = draft.getAsOf();
-    const marketFor = createExitMarkets({ venue, demo: mode === 'demo', perp, historicalExits });
+    const marketFor = createExitMarkets({ venue, demo: mode === 'demo', perp, historicalExits, priceBasis });
     const market = marketFor(p);
     output.replaceChildren();
     if (!market) {
@@ -274,12 +295,14 @@ function exitScenario(p, mode, perp, venue, historicalExits, draft) {
       return;
     }
     const { contract, symbol } = market;
-    const result = replayExit({ position: p, perp: market.perp, venue, symbol, holdMinutes: Number(minutes), asOf, ...costs });
+    const result = replayExit({ position: p, perp: market.perp, venue, symbol, priceBasis, holdMinutes: Number(minutes), asOf, ...costs });
     if (result.status === 'held') {
       output.append(el('p', tr('試算保留　', 'Estimate unavailable. ') + result.reason));
       const days = missingExitDays([{ position: p, results: [result] }], marketFor);
       if (days.length) {
-        const load = button(tr(exchangeName + 'の出口日の5分足を取得', `Load ${exchangeName} 5-minute candles for the exit date`), async () => {
+        const load = button(oracle
+          ? tr(exchangeName + 'の参照価格の5分足を取得', `Load ${exchangeName} 5-minute reference candles`)
+          : tr(exchangeName + 'の出口日の5分足を取得', `Load ${exchangeName} 5-minute candles for the exit date`), async () => {
           loading = load.disabled = true;
           message.textContent = tr(exchangeName + 'の' + contract + '確定足を照会しています。', `Loading closed ${contract} candles from ${exchangeName}…`);
           try {
@@ -310,7 +333,10 @@ function exitScenario(p, mode, perp, venue, historicalExits, draft) {
           [[money(result.netExact), money(result.differenceExact), money(result.exitPriceExact), day(result.exitTime)]]
         )
       );
-      if (contract && historicalExits.bars.get(contract)?.has(result.exitTime) &&
+      if (oracle) output.append(el('small', tr(
+        `出口の出典　${exchangeName} 公開${contract}参照価格 · ${day(result.exitTime)} UTC開始`,
+        `Exit source · ${exchangeName} public ${contract} reference candle starting at ${day(result.exitTime)} UTC`)));
+      else if (contract && historicalExits.bars.get(contract)?.has(result.exitTime) &&
           !(symbol === historicalExits.sourceSymbol && perp.some(bar => bar.time === result.exitTime)))
         output.append(el('small', tr('出口の出典　' + exchangeName + '公開' + contract + '約定足 · ' + day(result.exitTime) + ' UTC開始', `Exit source · ${exchangeName} public ${contract} trade candle starting at ${day(result.exitTime)} UTC`)));
       output.append(el('small', result.assumptions));
@@ -493,11 +519,11 @@ export function renderReview(
     nativeExits.set(section, draft.exit.refresh);
     return section;
   }
-  let reviewPlans = demo ? [demoOrderPlan(venue), ...plans] : plans;
+  let reviewPlans = demo ? [demoOrderPlan(venue, sourceSymbol), ...plans] : plans;
   // Keep the mounted form, pending account requests and backfilled history.
   // The plan list and market data finish independently of user interactions.
   function refresh(nextPlans, nextSpot, nextPerp) {
-    reviewPlans = demo ? [demoOrderPlan(venue), ...nextPlans] : nextPlans;
+    reviewPlans = demo ? [demoOrderPlan(venue, sourceSymbol), ...nextPlans] : nextPlans;
     const changed = perp !== nextPerp;
     perp = nextPerp;
     if (spot !== nextSpot && (spot.length || nextSpot.length)) {
@@ -574,14 +600,15 @@ export function renderReview(
       if (bulk?.partial) return { ...old, bulkOrders: updateBulkOrders(old.bulkOrders, bulk.account, null, null) };
       const kept = keepExisting ? keepExisting(old, imported) : old.events.filter((e) => !touched.has(market(e)));
       const combined = parseHistory({ ...old, events: [...kept, ...imported.events] }, { allowSettlements: true });
-      const orderLinks = retainOrderLinks(old.orderLinks, orderIndex(reconstructPositions(combined)));
+      const orderLinks = retainOrderLinks(old.orderLinks,
+        orderIndex(withNativeReferences(reviewPositions({ ...combined, nativePositions: old.nativePositions }))));
       let bulkOrders = old.bulkOrders ?? [];
       if (bulk) {
         bulkOrders = updateBulkOrders(bulkOrders, bulk.account, bulk.orders, bulk.plans, imported, bulk.orderFills, orderLinks);
       } else {
         // A JSON replacement is not a fresh BULK lookup. Retain the user's
         // chosen IDs, but never apply the previous exchange proof to new rows.
-        bulkOrders = bulkOrders.map(book => touched.has(market({venue:'bulk', account:book.account, symbol:'SOL-USD'}))
+        bulkOrders = bulkOrders.map(book => ['SOL','BTC','ETH'].some(asset => touched.has(market({venue:'bulk', account:book.account, symbol:asset + '-USD'})))
           ? { ...book, orders: [], asOf: null } : book);
       }
       const syncPoints = nextSyncPoints(old, combined, imported, source?.point);
@@ -608,7 +635,9 @@ export function renderReview(
       if (!valid() || old.revision !== revision)
         throw Error(tr('口座または履歴が変わりました。再取得してください。', 'The account or history changed. Reload the history.'));
       const nativePositions = mergeNativePositions(old.nativePositions ?? [], incoming, venue);
-      return { ...old, nativePositions };
+      const orderLinks = retainOrderLinks(old.orderLinks,
+        orderIndex(withNativeReferences(reviewPositions({ ...old, nativePositions }))));
+      return { ...old, nativePositions, orderLinks };
     }, { source: token, stillCurrent: valid });
     if (current()) {
       if (valid()) {
@@ -639,7 +668,7 @@ export function renderReview(
     const tracked = (file.bulkOrders ?? []).flatMap(book => book.links
       .filter(l => reviewPlans.some(v => v.id === l.planId)).map(l => ({ ...l, account: book.account })));
     const rows = [...indexedOrders.values()].filter((o) => o.position === p && o.fills.every((f) => !f.planId) &&
-      !(p.venue === 'bulk' && p.symbol === 'SOL-USD' && p.subaccount == null &&
+      !(p.venue === 'bulk' && /^(SOL|BTC|ETH)-USD$/.test(p.symbol) && p.subaccount == null &&
         tracked.some(l => l.account === p.account && l.orderId === o.fills[0].orderId)));
     const existing = file.orderLinks.filter((link) => link.positionId === p.id);
     const version = file.revision;
@@ -650,7 +679,7 @@ export function renderReview(
               !draft.form.isConnected || (!remove && (draft.orderId !== orderId || draft.planId !== plan.id)))
             throw Error(tr('履歴または表示中の建玉が変わりました。選び直してください。', 'The history or selected position changed. Select it again.'));
           const links = file.orderLinks;
-          const target = links.find(l => l.positionId === p.id && l.orderId === orderId);
+          const target = links.find(l => l.positionId === p.id && referenceId(l) === orderId);
           let orderLinks;
           if (remove) orderLinks = links.filter(l => l !== target);
           else {
@@ -677,13 +706,16 @@ export function renderReview(
       } catch (error) { if (current()) status.textContent = error.message; }
     }
     for (const link of existing)
-      section.append(button(tr('注文 ' + link.orderId + ' と計画の照合を解除', `Unlink order ${link.orderId} from the plan`), () => saveChange(link.orderId, null, true)));
+      section.append(button(p.native ?
+        tr('明細 ' + referenceId(link) + ' と計画の照合を解除', `Unlink entry ${referenceId(link)} from the plan`) :
+        tr('注文 ' + link.orderId + ' と計画の照合を解除', `Unlink order ${link.orderId} from the plan`),
+      () => saveChange(referenceId(link), null, true)));
     if (!rows.length || !reviewPlans.length) {
       draft.planId = '';
       return section;
     }
     const fields = el('div', null, 'review-tools'), planField = el('div');
-    const orders = new Map(rows.map((o) => [o.fills[0].orderId, o.fills]));
+    const orders = new Map(rows.map((o) => [referenceId(o.fills[0]), o.fills]));
     function selectOrder(id) {
       if (draft.orderId !== id) draft.planId = '';
       draft.orderId = id;
@@ -697,7 +729,8 @@ export function renderReview(
       }
       let chosen = candidates.find(v => v.id === draft.planId);
       if (!chosen) draft.planId = '';
-      const confirmButton = button(tr('この注文と計画を照合して保存', 'Link order and plan'), () => { if (chosen) saveChange(id, chosen, false); });
+      const confirmButton = button(p.native ? tr('この明細と計画を照合して保存', 'Link entry and plan') :
+        tr('この注文と計画を照合して保存', 'Link order and plan'), () => { if (chosen) saveChange(id, chosen, false); });
       confirmButton.disabled = !chosen;
       planField.append(choice(tr('保存済みの計画', 'Saved plans'), [['', tr('選択してください', 'Select an option')], ...candidates.map((v) =>
         [v.id, day(v.time) + tr(' UTC ／ ', ' UTC / ') + money(v.notional) + tr(' ／ ', ' / ') + v.id])], draft.planId, (planId) => {
@@ -706,11 +739,15 @@ export function renderReview(
         confirmButton.disabled = !chosen;
       }), confirmButton);
     }
-    const orderInput = choice(tr('入口の注文ID', 'Entry order ID'), [['', tr('選択してください', 'Select an option')], ...[...orders].map(([id, fills]) =>
+    const orderInput = choice(p.native ? tr('入口の明細ID', 'Entry event ID') :
+      tr('入口の注文ID', 'Entry order ID'), [['', tr('選択してください', 'Select an option')], ...[...orders].map(([id, fills]) =>
       [id, id + tr(' ／ ', ' / ') + day(fills[0].time) + tr(' UTC ／ ', ' UTC / ') + tr(fills.length + '約定', `${fills.length} ${fills.length === 1 ? 'fill' : 'fills'}`)])], draft.orderId ?? '', selectOrder);
     if (orders.has(draft.orderId)) selectOrder(draft.orderId);
     fields.append(orderInput, planField);
-    section.append(el('h4', tr('注文IDで計画を照合', 'Link a plan by order ID')), fields);
+    if (p.native) section.append(el('h4', tr('入口の明細で計画を照合', 'Link a plan by entry event')),
+      el('small', tr('取引所の明細と保存計画を確認して選んでください。口座未指定の計画は、この口座の取引かご自身で確認してください。複数の入口がある場合は、建玉全体の損益差を保留します。',
+        'Check the exchange event and saved plan. For plans without an account, verify the account yourself. P&L differences are withheld for positions with multiple entries.')), fields);
+    else section.append(el('h4', tr('注文IDで計画を照合', 'Link a plan by order ID')), fields);
     return section;
   }
 
@@ -758,10 +795,7 @@ export function renderReview(
     const sourceAccount = groups.get(group);
     const native = sourceAccount.native === true;
     const gmtradeNative = native && sourceAccount.venue === 'gmtrade';
-    if (native) {
-      planFilter = '';
-      listing.append(nativeNote(sourceAccount.venue));
-    }
+    if (native) listing.append(nativeNote(sourceAccount.venue));
     const active = positions.open.filter((p) => identity(p) === group).sort((a, b) => b.openedAt - a.openedAt);
     const all = positions.closed.filter((p) => identity(p) === group);
     const allowOpen = !similar && active.length > 0;
@@ -809,12 +843,12 @@ export function renderReview(
           side = v;
         })
       ),
-      ...(!native ? [choice(
+      choice(
         tr('注文計画', 'Order plan'),
         [['', tr('すべて', 'All')], ...['照合あり', '未照合', '要確認'].map(key => [key, linkLabel(key)])],
         planFilter,
         redraw((v) => { planFilter = v; })
-      )] : []),
+      ),
       choice(
         tr('開始直前の現物', 'Spot before entry'),
         [
@@ -976,15 +1010,15 @@ export function renderReview(
       listing.append(el('p', tr('条件に合う建玉はありません。', 'No positions match these filters.')));
       return;
     }
-    if (!showingOpen && !gmtradeNative) {
-      if (!native || sourceAccount.venue === 'phoenix') {
-        comparisonPanel.update(rows, perp);
-        listing.append(comparisonPanel.panel);
-      }
+    if (!showingOpen && (!gmtradeNative || rows.some(p => p.tradeNetExact != null))) {
+      comparisonPanel.update(rows, perp);
+      listing.append(comparisonPanel.panel);
       // Earlier partial closes and costs on positions still open at the
       // selected cutoff can change a historical day's realized balance.
       guardPanel.update([...all, ...active], rows, linkedPlans);
       listing.append(guardPanel.panel);
+    }
+    if (!showingOpen && !gmtradeNative) {
       streakPanel.update(historical, rows);
       listing.append(streakPanel.panel, previousResults(rows, historical));
     }
@@ -996,7 +1030,7 @@ export function renderReview(
     const visible = rows.slice(page * pageSize, (page + 1) * pageSize);
     const tradeNet = gmtradeNative && rows.some(p => p.tradeNetExact != null);
     const grid = table(
-      [showingOpen ? tr('開始 UTC', 'Opened (UTC)') : tr('決済 UTC', 'Closed (UTC)'), tr('銘柄・方向', 'Market and side'), showingOpen ? tr('保有数量', 'Open quantity') : gmtradeNative ? tr('費用前損益', 'Gross P&L') : tr('純損益', 'Net P&L'), ...(tradeNet ? [tr('取引純損益', 'Trade net P&L')] : []), native ? tr('明細数', 'Events') : tr('注文計画', 'Order plan'), tr('直前値幅', 'Prior range'), tr('出来高¹', 'Volume¹')],
+      [showingOpen ? tr('開始 UTC', 'Opened (UTC)') : tr('決済 UTC', 'Closed (UTC)'), tr('銘柄・方向', 'Market and side'), showingOpen ? tr('保有数量', 'Open quantity') : gmtradeNative ? tr('費用前損益', 'Gross P&L') : tr('純損益', 'Net P&L'), ...(tradeNet ? [tr('取引純損益', 'Trade net P&L')] : []), ...(native ? [tr('明細数', 'Events')] : []), tr('注文計画', 'Order plan'), tr('直前値幅', 'Prior range'), tr('出来高¹', 'Volume¹')],
       visible.map((p) => {
         const c = contexts.get(p);
         const action = button(day(showingOpen ? p.openedAt : p.closedAt), () => {
@@ -1012,7 +1046,7 @@ export function renderReview(
           showingOpen ? quantity(p.quantityExact) : gmtradeNative ? el('span', money(p.grossExact), sign(p.gross))
             : el('span', money(p.netExact), sign(p.net)),
           ...(tradeNet ? [el('span', money(p.tradeNetExact), sign(p.tradeNetExact))] : []),
-          native ? p.events.length : linkLabel(linkStatus(linkedPlans.get(p))),
+          ...(native ? [p.events.length] : []), linkLabel(linkStatus(linkedPlans.get(p))),
           c ? `${c.rangePct.toFixed(2)}%` : '—',
           c?.volumeRatio != null ? tr(`${formatVolumeRatio(c.volumeRatio)}倍`, `${formatVolumeRatio(c.volumeRatio)}×`) : '—',
         ];
@@ -1065,7 +1099,7 @@ export function renderReview(
           detailDraft
         )
       );
-    if (pos && !demo && !pos.native) listing.querySelector('.review-detail')?.append(planLinkControls(pos, detailDraft));
+    if (pos && !demo) listing.querySelector('.review-detail')?.append(planLinkControls(pos, detailDraft));
   }
 
   container.append(source, toolbar, status, account, controls, listing);
@@ -1191,7 +1225,7 @@ export function renderReview(
     );
   }
   try {
-    apply(reviewHistory({ demo, venue, spot, perp }));
+    apply(reviewHistory({ demo, venue, spot, perp, sourceSymbol }));
     if (selected) {
       const section = listing.querySelector(focusDetail ? '.review-detail' : '.review-comparison');
       if (section) focusSection(section, focusDetail ? 'start' : 'nearest');

@@ -1,15 +1,17 @@
 import { tr } from './i18n.js';
 import { dayBounds } from './daily-pnl.js';
+import { decimal as exactDecimal } from './decimal.js';
 import './order-decision.js';
 const { decimal, validTime, evaluateOrder } = globalThis.PerpAtlasOrderDecision;
 export { evaluateOrder };
 const disabled = (value) => value === undefined || value === null || value === '';
-function dailyRule({ now, timeZone, dailyLimit, cashflows, dailyComplete }) {
-  const label = tr('日次損失上限', 'Daily loss limit');
+function dailyRule({ now, timeZone, dailyLimit, cashflows, dailyComplete, dailyBasis }) {
+  const settled = dailyBasis === 'closed-positions';
+  const label = settled ? tr('当日決済分の損失上限', 'Daily closed-position loss limit') : tr('日次損失上限', 'Daily loss limit');
   const unknown = { label, status: 'unknown' };
-  const limit = decimal(dailyLimit);
-  if (limit === null || limit <= 0n || !validTime(now) || !dailyComplete || !Array.isArray(cashflows))
+  if (!(decimal(dailyLimit) > 0n) || !validTime(now) || !dailyComplete || !Array.isArray(cashflows))
     return unknown;
+  const limit = settled ? exactDecimal(dailyLimit) : decimal(dailyLimit);
   let bounds;
   try {
     bounds = dayBounds(now, timeZone);
@@ -24,7 +26,10 @@ function dailyRule({ now, timeZone, dailyLimit, cashflows, dailyComplete }) {
   for (const row of cashflows) {
     if (!validTime(row?.time)) return unknown;
     if (row.time < start || row.time > now) continue;
-    const amount = decimal(row.amount);
+    // GMTrade settles at finer precision than the 18-place user input.
+    // Keep sub-threshold fractions through the full day's accumulation.
+    const amount = settled && typeof row.amount === 'string' && /^-?\d{1,38}(?:\.\d{1,30})?$/.test(row.amount)
+      ? exactDecimal(row.amount) : settled ? null : decimal(row.amount);
     const group = groups.get(row.time) ?? { total: 0n, negative: 0n, incomplete: false, rows: [] };
     if (amount === null) group.incomplete = true;
     else {
@@ -38,8 +43,8 @@ function dailyRule({ now, timeZone, dailyLimit, cashflows, dailyComplete }) {
   let uncertain = false;
   for (const [time, group] of [...groups].sort(([a], [b]) => a - b)) {
     if (group.incomplete) return unknown;
-    // BULK preserves the source ordering even within a millisecond.
-    // Other feeds may provide timestamps only, so keep those ties grouped.
+    // BULK, Phoenix and GMTrade can supply an exact order within a timestamp.
+    // Keep ties grouped if the complete source sequence is unavailable.
     if (group.rows.length > 1 && group.rows.every(row => Number.isSafeInteger(row.sequence)) &&
         new Set(group.rows.map(row => row.sequence)).size === group.rows.length) {
       for (const row of group.rows.sort((a, b) => a.sequence - b.sequence)) {

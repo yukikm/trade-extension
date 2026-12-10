@@ -95,9 +95,26 @@ async function editorCheck(page, panel) {
       const state = await panel.observation();
       return state.ready && state.notional === 240 && state.compareNotional === 120 && state.side === 'short';
     });
+    // The local position calculator follows the actual base-size digits,
+    // even if a size change would be invisible in a binary floating point value.
+    const positionType = () => panel.read(root => root.querySelector('[data-change-type]')?.dataset.changeType);
+    await panel.read(root => {
+      for (const [key,value] of Object.entries({ heldSide:'long', held:'2', basis:'99' })) {
+        const input = root.getElementById('change-' + key);
+        input.value = value;
+        input.dispatchEvent(new Event('input'));
+      }
+    });
+    assert.equal(await positionType(), 'close');
+    await size.fill('2.000000000000000001');
+    await pauseUntil(async () => await positionType() === 'reverse');
+    await size.fill('2');
+    await pauseUntil(async () => await positionType() === 'close');
     await page.locator('#reduce').check();
     await pauseUntil(() => panel.read(root => root.getElementById('save').disabled &&
       root.getElementById('status').textContent.includes('reduce-only')));
+    assert.equal(await panel.read(root => root.getElementById('change-order').value), '');
+    assert.equal(await panel.read(root => root.querySelector('[data-change-value]') === null), true);
     await page.locator('#reduce').uncheck();
     await pauseUntil(async () => (await panel.observation()).ready);
     await panel.read(root => {
@@ -124,6 +141,7 @@ async function editorCheck(page, panel) {
     await other.locator('aside[aria-label="Perp Atlas"][lang="ja"]').waitFor();
     const jp = await panelDriver(other);
     assert.equal(await jp.read(root => root.getElementById('pick-size').textContent), '注文数量欄を選択');
+    assert.equal(await jp.read(root => root.querySelector('#position-change summary').textContent), '縮小・決済・反転を試算');
     assert.equal(await jp.read(root => root.querySelector('.card').getAttribute('aria-label')), '注文前分析');
     // The worker briefly caches failed reads. Its previous English failure
     // must not be combined with the Japanese recovery instructions here.

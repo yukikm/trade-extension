@@ -81,3 +81,23 @@ export function forgetBulkReceipts(account, planId, saveJournal) {
     return req;
   });
 }
+
+// Compare-and-set so a stale tab cannot recreate a deleted plan or override
+// a newer choice. A reference is a public identifier, never a transaction.
+export function replaceEntryReference(plan, value, current) {
+  return request('readwrite', (store, abort) => {
+    const req = store.get(plan.id);
+    req.onsuccess = () => {
+      const saved = req.result;
+      if (!saved || !current() || saved.account !== plan.account || saved.venue !== plan.venue ||
+          saved.time !== plan.time || saved.entryReference !== plan.entryReference) {
+        abort(Error(tr('計画が変わりました。再度確認してください。', 'The plan changed. Check it again.')));
+        return;
+      }
+      if (value) saved.entryReference = value;
+      else delete saved.entryReference;
+      store.put(saved);
+    };
+    return req;
+  });
+}

@@ -1,7 +1,9 @@
 // Serialized into the venue's MAIN world. Inspect only public order/risk render
 // fields and compare callbacks by identity; never invoke a venue callback.
-export function installBulkGuardIdentity(expectedAccount, channel, path, until, position) {
-  if (location.origin !== 'https://app.bulk.trade' || path !== '/trade/SOL-USD' || location.pathname !== path ||
+export function installBulkGuardIdentity(expectedAccount, channel, path, until, position, symbol = 'SOL') {
+  const instrument = symbol + '-USD';
+  if (location.origin !== 'https://app.bulk.trade' || !['SOL','BTC','ETH'].includes(symbol) ||
+      path.replace(/\/$/, '') !== '/trade/' + instrument || location.pathname !== path ||
       !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(expectedAccount) || !/^[a-zA-Z0-9-]{8,100}$/.test(channel) ||
       !Number.isSafeInteger(until) || until <= Date.now() || until - Date.now() > 60_000) return false;
   const labels = { long: ['Buy / Long', '買い / ロング'], short: ['Sell / Short', '売り / ショート'] };
@@ -28,7 +30,7 @@ export function installBulkGuardIdentity(expectedAccount, channel, path, until, 
     let fiber = committed(reactField(buy, '__reactFiber$')), order, tab;
     for (let depth = 0; fiber && depth < 60 && fiber.stateNode !== scope; depth++, fiber = fiber.return) {
       const p = fiber.memoizedProps;
-      if (p?.symbol === 'SOL-USD' && p.baseSymbol === 'SOL' && p.onBuy === buyClick && p.onSell === sellClick &&
+      if (p?.symbol === instrument && p.baseSymbol === symbol && p.onBuy === buyClick && p.onSell === sellClick &&
           p.isMobileView === false && p.authenticated === true && p.reduceOnly === false &&
           p.tpslEnabled === false && p.isLoading === loading) order = p;
       if (order && p?.activeTab && Array.isArray(p.tabs)) tab = p.activeTab;
@@ -52,7 +54,7 @@ export function installBulkGuardIdentity(expectedAccount, channel, path, until, 
         const node = stack.pop();
         if (!node) continue;
         const props = node.memoizedProps;
-        if (props?.instrumentId === 'SOL-USD' && Object.hasOwn(props, 'subaccountAddress') &&
+        if (props?.instrumentId === instrument && Object.hasOwn(props, 'subaccountAddress') &&
             Object.hasOwn(props, 'isOrderConfirmationOpen') && Object.hasOwn(props, 'pendingOrder')) {
           if (modal) return null;
           modal = props;
@@ -173,7 +175,7 @@ export function installBulkGuardIdentity(expectedAccount, channel, path, until, 
         sell.disabled || order.isSellMarginInsufficient !== false) return false;
     if (typeof position !== 'string' || !/^-?\d+(?:\.\d+)?$/.test(position) ||
         !risk.positions || typeof risk.positions !== 'object' || Array.isArray(risk.positions)) return false;
-    const net = Object.hasOwn(risk.positions, 'SOL-USD') ? risk.positions['SOL-USD']?.quantity : 0;
+    const net = Object.hasOwn(risk.positions, instrument) ? risk.positions[instrument]?.quantity : 0;
     if (!Number.isFinite(net) || net !== Number(position)) return false;
     // For opposite-side orders the venue rounds the requested size to its lot.
     // Let all those orders pass, including any which might only reduce the position.
