@@ -1,27 +1,11 @@
+import { needsPayment, paidFunding } from './gmtrade-funding-paid.js';
+import { fundingReceipt } from './gmtrade-funding.js';
 import { decimal, textAmount, UNIT } from './decimal.js';
 import { compareGmtradeEvents } from './gmtrade-order.js';
 import { tr } from './i18n.js';
 
-// GMTrade marketInfos keyed by market token (2026-12-10). Only SOL has a
-// verified index quantity scale. Cost valuation uses the event's per-atom
-// collateral price, independent of the size convention of the index token.
-export const SOL_POOLS = new Map([
-  ['xiLDzynfr7JEoYinAEunZtdz9ubjVAqa5Ap7gJ9y43L', 'SOL/USD [WSOL-WSOL]'],
-  ['BwN2FWixP5JyKjJNyD1YcRKN1XhgvFtnzrPrkfyb4DkW', 'SOL/USD [WSOL-USDC]'],
-  ['6UU9sF5fryafHDYPcmVcV7ucfnYs6iMVcvb8p7SBQgTc', 'SOL/USD [USDC-USDC]'],
-]);
-
-export const GMTRADE_POOLS = new Map([
-  ...SOL_POOLS,
-  ['9JMZj2F9EEMLoJTpftpxSHeixoPZXXkbJ9qLH5vhPXWT', 'BTC/USD [WBTC-WBTC]'],
-  ['7RNev94wKusSmFEqo3gvv1d1zMweP6sa2LtjJjroAvym', 'BTC/USD [WBTC-USDC]'],
-  ['EE889Nsvqkk3A82GXhxbCbpNkM6Fkqdgp8UNv5sZ2qU', 'BTC/USD [WSOL-USDC]'],
-  ['Dqq58gS1TgRMDouUbdvhhzc51XXTNHG921WLxH9X2eB8', 'BTC/USD [USDC-USDC]'],
-  ['AC7iz89CBopxsuzoPU5drW59PB9rZJYpvqaedGxAjFeK', 'ETH/USD [WETH-WETH]'],
-  ['5KSsaGZebQSAxZcYuzRz5JWCxoYztWYcfTcRBWLCwoMX', 'ETH/USD [WETH-USDC]'],
-  ['73mxoziw5uKnrXSAKA693b225r5aru1Sdkn9msXznh4R', 'ETH/USD [WSOL-USDC]'],
-  ['DAY6Qr1FKgJQFvjJAhFUZUWHzx8UbbbkRmt6G6AYswWG', 'ETH/USD [USDC-USDC]'],
-]);
+import { GMTRADE_POOLS, SOL_POOLS } from './gmtrade-tokens.js';
+export { GMTRADE_POOLS, SOL_POOLS };
 export const gmtradeSymbol = market => GMTRADE_POOLS.get(market)?.split('/')[0];
 export const gmtradeRecordKey = /^\d{12}-[1-9A-HJ-NP-Za-km-z]{5}-\d{6}-\d{6}(?:-\d{6})+$/;
 
@@ -33,7 +17,15 @@ export function sameGmtradeEconomics(a, b) {
   const old = a.feeOracle, next = b.feeOracle;
   if (old && next && (old.token !== next.token || old.min !== next.min ||
       (old.max != null && next.max != null && old.max !== next.max))) return false;
-  const values = ({ type, id, signature, instruction, recordId, continuous, feeOracle, ...event }) => JSON.stringify(event);
+  if (a.transferOut && b.transferOut && JSON.stringify(a.transferOut) !== JSON.stringify(b.transferOut)) return false;
+  for (const role of ['long','short']) {
+    const q = a.claimOracles?.[role], r = b.claimOracles?.[role];
+    if (q && r && (q.min !== r.min || (q.max != null && r.max != null && q.max !== r.max))) return false;
+    if (a.fundingReceipts?.[role] && b.fundingReceipts?.[role] &&
+        JSON.stringify(a.fundingReceipts[role]) !== JSON.stringify(b.fundingReceipts[role])) return false;
+  }
+  if (a.fundingPayment && b.fundingPayment && JSON.stringify(a.fundingPayment) !== JSON.stringify(b.fundingPayment)) return false;
+  const values = ({ fundingPayment, fundingIncrease, type, id, signature, instruction, recordId, continuous, feeOracle, transferOut, claimOracles, fundingReceipts, ...event }) => JSON.stringify(event);
   return values(a) === values(b);
 }
 
@@ -98,42 +90,70 @@ export function gmtradeSettlement(events, source) {
   const reason = gmtradeHistoryReason(events, source);
   if (reason) return { reason };
   const first = events[0];
-  let gross = 0n, cost = 0n;
+  let gross = 0n, cost = 0n, received = 0n, pending = null;
+  const receiptIds = new Set();
   const totals = new Map(paid.map(name => [name, 0n]));
   for (const event of events) {
-    const quote = event.feeOracle;
-    if (event.fees?.claimLong?.atoms !== '0' || event.fees?.claimShort?.atoms !== '0' ||
-        event.fees.claimLong.token !== 'long' || event.fees.claimShort.token !== 'short' ||
-        event.fees.claimLong.valueUsd !== '0' || event.fees.claimShort.valueUsd !== '0')
-      return { reason: 'claim' };
-    if (!quote || !['long', 'short'].includes(quote.token) || quote.token !== first.feeOracle.token ||
-        !unsigned(quote.min) || !unsigned(quote.max) ||
-        BigInt(quote.min) <= 0n || BigInt(quote.min) > BigInt(quote.max))
-      return { reason: 'oracle' };
     gross += decimal(event.pnl);
+    const quote = event.feeOracle;
+    for (const [role,key] of [['long','claimLong'],['short','claimShort']]) {
+      const claim = event.fees?.[key];
+      if (claim?.token !== role || !unsigned(claim.atoms) || (claim.atoms === '0' && claim.valueUsd !== '0')) {
+        pending = 'claim';
+        continue;
+      }
+      if (claim.atoms === '0') continue;
+      const receipt = fundingReceipt(event,role);
+      if (!receipt || receiptIds.has(receipt.id)) { pending = 'claim'; continue; }
+      receiptIds.add(receipt.id);
+      if (receipt.usd == null) pending ??= 'receipt_oracle';
+      else received += decimal(receipt.usd);
+    }
+    if (!quote || !['long', 'short'].includes(quote.token) || quote.token !== first.feeOracle?.token ||
+        !unsigned(quote.min) || !unsigned(quote.max) ||
+        BigInt(quote.min) <= 0n || BigInt(quote.min) > BigInt(quote.max)) {
+      pending ??= 'oracle';
+      continue;
+    }
     for (const name of paid) {
       const fee = event.fees[name];
-      if (fee?.token !== quote.token || !unsigned(fee.atoms)) return { reason: 'oracle' };
+      if (name === 'funding' && needsPayment(event)) {
+        const payment = paidFunding(event);
+        if (!payment.verified) { pending ??= 'payment'; continue; }
+        if (event.fundingPayment.instruction) {
+          for (const leg of payment.legs) {
+            if (leg.valueUsd == null) { pending ??= 'oracle'; continue; }
+            const value = decimal(leg.valueUsd);
+            cost += value;
+            totals.set(name,totals.get(name) + value);
+          }
+          continue;
+        }
+      }
+      if (fee?.token !== quote.token || !unsigned(fee.atoms)) { pending ??= 'oracle'; continue; }
       const amount = BigInt(fee.atoms) * BigInt(quote.min) * oracleScale;
-      if (textAmount(amount) !== fee.valueUsd) return { reason: 'oracle' };
+      if (textAmount(amount) !== fee.valueUsd) { pending ??= 'oracle'; continue; }
       cost += amount;
       totals.set(name, totals.get(name) + amount);
     }
   }
   const fees = Object.fromEntries([...totals].map(([name, value]) => [name, textAmount(value)]));
-  return { gross: textAmount(gross), cost: textAmount(cost), net: textAmount(gross - cost), fees };
+  const known = { gross:textAmount(gross), knownCost:textAmount(cost), receiptsUsd:textAmount(received), fees };
+  return pending ? { ...known, reason:pending } : { ...known, cost:textAmount(cost), net:textAmount(gross - cost + received) };
 }
 
 export function gmtradeScopeNote() {
   return tr(
-    '取引純損益は約定損益から注文・清算・借入・支払資金調達の4費目を控除します。各約定時の担保トークンの最低オラクル価格でUSDに換算し、ビルダー料・スワップ・ネットワーク費用は含めません。ウォレットの最終損益とは異なります。',
-    'Trade net P&L deducts order, liquidation, borrowing and paid funding fees at the collateral token’s minimum oracle price for each fill. Excludes builder, swap and network fees. Wallet P&L may differ.'
+    '取引純損益は約定損益から注文・清算・借入・支払資金調達の4費目を控除し、受領時のUSD換算も確認できた資金調達額を加えます。各約定時の支払トークンの最低オラクル価格でUSDに換算し、ビルダー料・スワップ・ネットワーク費用は含めません。ウォレットの最終損益とは異なります。',
+    'Trade net P&L deducts order, liquidation, borrowing and paid funding fees at each paid token’s minimum oracle price for the fill and adds verified funding receipts valued at receipt time. Excludes builder, swap and network fees. Wallet P&L may differ.'
   );
 }
 
 export function gmtradeHoldReason(reason) {
   switch (reason) {
     case 'source': return tr('取引JSONはネットワークと未照合です。', 'Local transaction JSON has not been verified on-chain.');
+    case 'payment': return tr('記録上の資金調達費用について、担保不足時の実支払を確定済み取引と照合できません。','The recorded funding fee has not been checked against finalized payments for a possible collateral shortfall.');
+    case 'receipt_oracle': return tr('資金調達の受領額は確認できましたが、受領時点のオラクル価格を照合できません。','Funding receipt confirmed in tokens. Its USD price at receipt time is unavailable.');
     case 'claim': return tr('請求可能な資金調達額の受領を確認できません。', 'Receipt of claimable funding is unverified.');
     case 'market': return tr('市場のトークン構成を確認できません。', 'The market’s token pair is unverified.');
     case 'oracle': return tr('担保通貨またはオラクル価格を照合できません。', 'Collateral token or oracle prices could not be verified.');

@@ -271,8 +271,10 @@ test('GMTrade SOL candle legs preserve details without inventing net P&L or disc
   assert.equal(match.id, nativePositions[0].id);
 });
 
-const priced = rows.map(row => ({
-  ...row, pricesLongMax: '11000000000000', pricesShortMax: '100000000000001',
+// These indexer-only cases have no funding charge on reductions. A paid
+// reduction requires the additional finalized execution evidence tested below.
+const priced = rows.map((row,i) => ({
+  ...row, feesFundingFeeAmount:['200','800','0','0','0'][i], pricesLongMax: '11000000000000', pricesShortMax: '100000000000001',
   feesClaimableFundingFeeLongTokenAmount: '0', feesClaimableFundingFeeShortTokenAmount: '0',
 }));
 const nativeTrade = async records => gmtradeImport(gmtradePositions(await events(records))).positions[0];

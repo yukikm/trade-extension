@@ -1,3 +1,6 @@
+import { needsPayment, observePayment, paidFunding } from './gmtrade-funding-paid.js';
+import { PROGRAM, AUTHORITY, base58, base58Bytes, validKey } from './gmtrade-wire.js';
+import { verifyFunding, fundingReceipt, hasFundingClaim, tokenFor } from './gmtrade-funding.js';
 import { tr } from './i18n.js';
 import { checkFileImport, fileImportFences } from './account-erasure.js';
 import { baselineForScan, describeScan, openHistoryScan, pageBounds, rpcOwnerTag, scanProgress } from './history-pages.js';
@@ -11,55 +14,11 @@ import { compareGmtradeEvents, gmtradeDisplayOrder } from './gmtrade-order.js';
 import { backfillReviewSpot } from './review-spot.js';
 import { nativeScope, nativeSpotSource, selectionNote } from './native-position-review.js';
 
-const PROGRAM = 'Gmso1uvJnLbawvw7yezdfCDcPydwW2s2iqG3w6MDucLo';
-const AUTHORITY = '8a4wJ2bMiH6XWDZ7biTnejkss8VG7GMwd9Mg6F5fDfHF';
 const TRADE_TAG = [228, 69, 165, 46, 81, 203, 154, 29, 189, 219, 127, 211, 78, 230, 97, 238];
 const RPC = 'https://api.mainnet-beta.solana.com';
-const ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 const INDEXER = 'https://gmx-solana-sqd.squids.live/gmx-solana-base:prod/api/graphql';
 const PAGE = 8;
 const DISPLAY_PAGE = 100;
-
-function base58Bytes(value, limit) {
-  if (typeof value !== 'string' || !value.length || value.length > limit)
-    throw new Error(tr('Base58データの長さが不正です。', 'Invalid Base58 data length.'));
-  let number = 0n;
-  for (const char of value) {
-    const digit = ALPHABET.indexOf(char);
-    if (digit < 0) throw new Error(tr('Base58以外の文字が含まれています。', 'The value contains invalid Base58 characters.'));
-    number = number * 58n + BigInt(digit);
-  }
-  const bytes = [];
-  while (number) {
-    bytes.push(Number(number % 256n));
-    number /= 256n;
-  }
-  for (let i = 0; value[i] === '1'; i++) bytes.push(0);
-  return Uint8Array.from(bytes.reverse());
-}
-
-function base58(bytes) {
-  let result = '',
-    n = 0n;
-  for (const b of bytes) n = n * 256n + BigInt(b);
-  while (n) {
-    result = ALPHABET[Number(n % 58n)] + result;
-    n /= 58n;
-  }
-  for (const b of bytes) {
-    if (b !== 0) break;
-    result = '1' + result;
-  }
-  return result;
-}
-
-function validKey(value) {
-  return (
-    typeof value === 'string' &&
-    /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(value) &&
-    base58Bytes(value, 44).length === 32
-  );
-}
 
 function fixedUsd(raw) {
   const unsigned = raw < 0n ? -raw : raw;
@@ -104,13 +63,17 @@ function decodeTrade(bytes, signature, slot) {
     user = key(),
     position = key(),
     order = key();
-  skip(32);
+  const finalMint = key();
   const ts = integer(8, true),
     tradeSlot = integer(8);
   const before = state(),
     after = state();
   if (tradeSlot !== BigInt(slot)) throw new Error(tr('イベントのスロットが一致しません。', 'Event slots do not match.'));
-  skip(80); // EventTransferOut and trailing padding
+  const transferOut = { executed: Number(integer(1)), finalMint };
+  skip(7);
+  for (const field of ['final', 'secondary', 'long', 'short', 'userLong', 'userShort', 'holdingLong', 'holdingShort'])
+    transferOut[field] = String(integer(8));
+  skip(8);
   const prices = {};
   for (const token of ['index', 'long', 'short']) prices[token] = { min: integer(16), max: integer(16) };
   const execution = integer(16),
@@ -128,7 +91,7 @@ function decodeTrade(bytes, signature, slot) {
     claimLong = integer(16),
     claimShort = integer(16);
   return tradeView({
-    signature, slot, flags, trade, store, market, user, position, order, ts, before, after, prices,
+    signature, slot, flags, trade, store, market, user, position, order, ts, before, after, prices, transferOut,
     execution, impact, impactDiff, pnl, uncappedPnl, receiver, pool, liquidation,
     liquidationReceiver, borrow, borrowReceiver, funding, claimLong, claimShort,
   });
@@ -136,7 +99,7 @@ function decodeTrade(bytes, signature, slot) {
 
 function tradeView({
   signature, recordId, slot, flags, trade, store, market, user, position, order, ts, before, after,
-  prices, execution, impact, impactDiff, pnl, uncappedPnl, receiver, pool, liquidation,
+  prices, transferOut, execution, impact, impactDiff, pnl, uncappedPnl, receiver, pool, liquidation,
   liquidationReceiver, borrow, borrowReceiver, funding, claimLong, claimShort,
 }) {
   if (
@@ -203,6 +166,13 @@ function tradeView({
     uncappedPnl: fixedUsd(uncappedPnl),
     feeOracle: { token: collateral, min: String(prices[collateral].min),
       max: prices[collateral].max == null ? null : String(prices[collateral].max) },
+    ...(funding && action === '担保等の変更' && increase ? {fundingIncrease:true} : {}),
+    ...((claimLong || claimShort || (funding && !increase)) ? {
+      ...(transferOut && (claimLong || claimShort) ? {transferOut} : {}),
+      claimOracles: Object.fromEntries(['long', 'short'].map(side => [side, {
+        min: String(prices[side].min), max: prices[side].max == null ? null : String(prices[side].max),
+      }])),
+    } : {}),
     fees: {
       order: cost(receiver + pool),
       liquidation: cost(liquidation),
@@ -242,6 +212,7 @@ export function decodeGmtradeTransaction(input) {
   for (const group of tx.meta.innerInstructions) {
     if (!Number.isSafeInteger(group?.index) || group.index < 0 || !Array.isArray(group.instructions))
       throw new Error(tr('内部命令の位置を照合できません。', 'Could not verify the inner instruction offsets.'));
+    const start = events.length;
     for (const [index, ix] of group.instructions.entries()) {
       if (
         keys[ix.programIdIndex] !== PROGRAM ||
@@ -252,6 +223,7 @@ export function decodeGmtradeTransaction(input) {
       const event = decodeTrade(base58Bytes(ix.data, 32000), sig, tx.slot);
       if (event) events.push({ ...event, instruction: group.index + '.' + index });
     }
+    observePayment(events.slice(start),group,keys,message);
   }
   return { failed: false, events };
 }
@@ -266,16 +238,21 @@ function orderAndCheck(events) {
     if (identity.has(key)) {
       // Page overlap can change the continuity flag, never the event itself.
       const prior = identity.get(key);
-      if (JSON.stringify({ ...prior, continuous: undefined }) !== JSON.stringify({ ...e, continuous: undefined }))
+      if (!sameGmtradeEconomics(prior,e))
         throw new GmtradeConflict(tr('同じIDのGMTradeイベントに矛盾があります。', 'Conflicting GMTrade events share an ID.'));
+      if (e.fundingReceipts) prior.fundingReceipts = {...prior.fundingReceipts,...e.fundingReceipts};
+      if (e.fundingPayment) prior.fundingPayment = e.fundingPayment;
+      if (e.transferOut) prior.transferOut = e.transferOut;
+      if (e.claimOracles) prior.claimOracles = e.claimOracles;
       continue;
     }
-    identity.set(key, e);
+    const copy = {...e};
+    identity.set(key, copy);
     // The indexer orders the entire slot. For RPC, an ambiguous transaction
     // order should affect only the position address that needs that order.
     const group = e.recordId ? e.slot : e.position + '/' + e.slot;
     if (!bySlot.has(group)) bySlot.set(group, []);
-    bySlot.get(group).push(e);
+    bySlot.get(group).push(copy);
   }
   const groups = [...bySlot.values()].sort((a, b) => a[0].slot - b[0].slot);
   return groups.flatMap(group => {
@@ -310,7 +287,7 @@ export function importGmtrade(input) {
     try {
       const decoded = decodeGmtradeTransaction(r);
       if (decoded.failed) failed++;
-      else events.push(...decoded.events);
+      else events.push(...decoded.events.map(({fundingPayment,...event}) => event));
     } catch (e) {
       throw new Error(tr('取引 ', 'Transaction ') + (i + 1) + tr('　', ' · ') + e.message);
     }
@@ -318,9 +295,8 @@ export function importGmtrade(input) {
   return { events: orderAndCheck(events), failed, examined: rows.length };
 }
 
-export async function gmtradePage(position, { before, fetcher = fetch, signal } = {}) {
-  if (!validKey(position)) throw new Error(tr('32バイトの建玉アドレスを入力してください。', 'Enter a 32-byte position address.'));
-  async function rpc(method, params) {
+function finalizedRpc(fetcher, signal) {
+  return async function rpc(method, params) {
     const response = await fetcher(RPC, {
       method: 'POST',
       redirect: 'error',
@@ -336,7 +312,17 @@ export async function gmtradePage(position, { before, fetcher = fetch, signal } 
     if (data?.error || !Object.hasOwn(data ?? {}, 'result'))
       throw new Error(tr('Solana RPC で履歴を取得できません。', 'Could not load history from Solana RPC.'));
     return data.result;
-  }
+  };
+}
+
+async function fundingEvents(events, enabled, fetcher, signal) {
+  if (!enabled || !events.some(e => hasFundingClaim(e) || needsPayment(e))) return events;
+  return verifyFunding(events, finalizedRpc(fetcher, signal), decodeGmtradeTransaction, sameGmtradeEconomics, signal);
+}
+
+export async function gmtradePage(position, { before, fetcher = fetch, signal, checkFunding = true } = {}) {
+  if (!validKey(position)) throw new Error(tr('32バイトの建玉アドレスを入力してください。', 'Enter a 32-byte position address.'));
+  const rpc = finalizedRpc(fetcher, signal);
   const list = await rpc('getSignaturesForAddress', [
     position,
     { limit: PAGE, commitment: 'finalized', ...(before ? { before } : {}) },
@@ -386,7 +372,7 @@ export async function gmtradePage(position, { before, fetcher = fetch, signal } 
     examined++;
   }
   return {
-    events: orderAndCheck(events),
+    events: orderAndCheck(await fundingEvents(events, checkFunding, fetcher, signal)),
     examined,
     failed,
     unavailable,
@@ -445,7 +431,7 @@ function indexedTrade(row, owner) {
   });
 }
 
-export async function gmtradeOwnerPage(owner, { before = null, fetcher = fetch, signal } = {}) {
+export async function gmtradeOwnerPage(owner, { before = null, fetcher = fetch, signal, checkFunding = false } = {}) {
   if (!validKey(owner) || (before !== null && !recordKey.test(before)))
     throw new Error(tr('GMTradeの口座アドレスまたはページ位置が不正です。', 'Invalid GMTrade account address or page cursor.'));
   const response = await fetcher(INDEXER, {
@@ -466,7 +452,7 @@ export async function gmtradeOwnerPage(owner, { before = null, fetcher = fetch, 
     cursor = row.id;
     return indexedTrade(row, owner);
   });
-  return { events: orderAndCheck(parsed), examined: rows.length, next: rows.length === 100 ? cursor : null,
+  return { events: orderAndCheck(await fundingEvents(parsed, checkFunding, fetcher, signal)), examined: rows.length, next: rows.length === 100 ? cursor : null,
     unavailable: 0, failed: 0 };
 }
 
@@ -512,14 +498,14 @@ function refreshConflict() {
 // Read newest-first using the indexer's strict id_lt cursor. Look through
 // the saved close to its opening AND the opening of every newer close. A
 // position closed today may have opened well before the last saved close.
-export async function gmtradeOwnerChanges(owner, history, { fetcher = fetch, signal, scan } = {}) {
+export async function gmtradeOwnerChanges(owner, history, { fetcher = fetch, signal, scan, checkFunding = false } = {}) {
   const anchor = latestIndexerClose(history, owner);
   if (!anchor || !validKey(owner)) refreshConflict();
   const byId = new Map(), pending = new Set();
   const nextByPosition = new Map(), predecessor = new Map();
   let before = null;
   do {
-    const page = await readGmtradePage(gmtradeOwnerPage, owner, before, { fetcher, signal }, scan);
+    const page = await readGmtradePage(gmtradeOwnerPage, owner, before, { fetcher, signal, checkFunding }, scan);
     if (signal?.aborted) signal.throwIfAborted();
     for (const e of [...page.events].reverse()) {
       if (e.recordId < anchor.recordId && !byId.has(anchor.recordId)) refreshConflict();
@@ -591,12 +577,13 @@ export function gmtradePositions(events, source) {
     const complete = p.closed && p.complete;
     const gross = complete ? total(p.events.map((e) => e.pnl)) : null;
     const fees = Object.fromEntries(['order','liquidation','borrowing','funding','claimLong','claimShort'].map((name) =>
-      [name, complete ? total(p.events.map((e) => e.fees[name].valueUsd)) : null]
+      [name, complete ? total(p.events.map(e => name === 'funding' && e.fundingPayment?.instruction ?
+        total(paidFunding(e).legs.map(leg => leg.valueUsd)) : e.fees[name].valueUsd)) : null]
     ));
     const paid = total([fees.order, fees.liquidation, fees.borrowing, fees.funding]);
     const afterCosts = gross !== null && paid !== null ? textAmount(decimal(gross) - decimal(paid)) : null;
     const settlement = complete ? gmtradeSettlement(p.events, p.events[0].recordId ? 'indexer' : source) : { reason: 'history' };
-    return { ...p, gross, fees, afterCosts, tradeNetExact: settlement.net ?? null,
+    return { ...p, gross, fees, afterCosts, knownCost: settlement.knownCost, tradeNetExact: settlement.net ?? null,
       tradeCostExact: settlement.cost ?? null, tradeHoldReason: settlement.reason ?? null };
   }).sort((a, b) => b.lastAt - a.lastAt || gmtradeDisplayOrder(b.events.at(-1), a.events.at(-1)));
 }
@@ -705,15 +692,33 @@ function eventDetails(e) {
     order: tr('注文手数料', 'Order fee'),
     liquidation: tr('清算手数料', 'Liquidation fee'),
     borrowing: tr('借入料', 'Borrow fee'),
-    funding: tr('支払資金調達料', 'Funding paid'),
+    funding: tr('記録上の資金調達費用', 'Recorded funding fee'),
     claimLong: tr('請求可能額（long token）', 'Claimable (long token)'),
     claimShort: tr('請求可能額（short token）', 'Claimable (short token)'),
   })) {
     const fee = e.fees[key];
     fields.push([
       label,
-      fee.atoms + ' ' + fee.token + tr(' token 最小単位（参考換算 ', ' token base units (est. ') + (fee.valueUsd ?? '—') + tr(' USD）', ' USD)'),
+      fee.atoms + ' ' + fee.token + tr(' token 最小単位（参考換算 ', ' token base units (est. ') + (fee.valueUsd ?? '—') + tr(' USD）', ' USD)') +
+        (['funding','claimLong','claimShort'].includes(key) && fee.atoms !== '0' ? ' · mint ' + (tokenFor(e,fee.token)?.mint ?? '—') : ''),
     ]);
+  }
+  if (needsPayment(e)) {
+    const payment = paidFunding(e);
+    fields.push([tr('資金調達の実支払', 'Actual funding paid'),payment.verified ?
+      payment.legs.map(leg => leg.atoms + ' ' + leg.token + tr(' 最小単位',' atoms') + ' · ' + (leg.valueUsd ?? '—') + ' USD').join(' / ') + ' · ' +
+      e.fundingPayment.signature + '/' + (e.fundingPayment.instruction ?? e.fundingPayment.trade) : gmtradeHoldReason('payment')]);
+  }
+  if (hasFundingClaim(e)) {
+    for (const [role,key] of [['long','claimLong'],['short','claimShort']]) {
+      if (e.fees[key].atoms === '0') continue;
+      const receipt = fundingReceipt(e,role);
+      fields.push([tr('資金調達の受領 ', 'Funding receipt · ') + role, receipt ?
+        receipt.atoms + tr(' 最小単位 · mint ', ' atoms · mint ') + receipt.mint + ' · ' +
+        new Date(receipt.time).toISOString() + ' · ' + (receipt.usd == null ? gmtradeHoldReason('receipt_oracle') :
+          receipt.usd + ' USD') + ' · ' + receipt.id + tr(' · 約定 ', ' · Trade ') + receipt.execution +
+          '/' + receipt.executionGroup + '.' + receipt.trade : gmtradeHoldReason('claim')]);
+    }
   }
   const list = element('dl');
   for (const [label, value] of fields) {
@@ -767,8 +772,12 @@ function appendTradeDetails(outer, p, fees) {
       ? tr('取引純損益 ', 'Trade net P&L ') + reviewUsd(p.tradeNetExact) +
         tr(' · 控除した費用 ', ' · Costs deducted ') + usd(p.tradeCostExact)
       : tr('純損益は未確定です。', 'Net P&L is unavailable. ') + gmtradeHoldReason(p.tradeHoldReason)));
+    if (p.tradeNetExact == null) {
+      const known = p.knownCost ?? (p.historySource && gmtradeSettlement(p.events,p.historySource).knownCost);
+      if (known != null) outer.append(element('p',tr('換算済み費用の小計 ', 'Subtotal of verified costs ') + usd(known)));
+    }
     outer.append(element('p', tr('注文手数料 ', 'Order fee ') + usd(fees.order) + tr(' · 清算料 ', ' · Liquidation fee ') + usd(fees.liquidation) +
-      tr(' · 借入料 ', ' · Borrow fee ') + usd(fees.borrowing) + tr(' · 支払資金調達料 ', ' · Funding paid ') + usd(fees.funding)),
+      tr(' · 借入料 ', ' · Borrow fee ') + usd(fees.borrowing) + tr(' · 記録上の資金調達費用 ', ' · Recorded funding costs ') + usd(fees.funding)),
       element('p', (p.tradeNetExact != null ? '' :
         tr('記録済み費用控除後（参考） ', 'After recorded costs (estimate) ') + usd(p.afterCosts) + ' · ') +
       tr('別途請求可能な資金調達額 ', 'Separately claimable funding ') + usd(fees.claimLong) + tr('（long token） / ', ' (long token) / ') + usd(fees.claimShort) + tr('（short token）', ' (short token)')));
@@ -798,7 +807,7 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
   const headline = element('h3', tr('GMTrade 約定イベント', 'GMTrade fill events'));
   const help = element(
     'p',
-    tr('公開口座はGMTradeのインデクサーに、建玉アドレスはSolana RPCに照会します。再開用に取得したページを端末に保存します。決済済みの建玉を開くと新規・増玉・部分決済と費用を確認できます。', 'Public account lookups use the GMTrade indexer. Position address lookups use Solana RPC. Retrieved pages are stored on this device for resuming. Expand a closed position to see entries, additions, reductions and costs.')
+    tr('公開口座はGMTradeのインデクサーに、建玉アドレスと資金調達の受払確認に使う注文アドレスはSolana RPCに照会します。再開用に取得したページを端末に保存します。決済済みの建玉を開くと新規・増玉・部分決済と費用を確認できます。', 'Public account lookups use the GMTrade indexer. Solana RPC receives position addresses and order addresses used to verify funding payments and receipts. Retrieved pages are stored on this device for resuming. Expand a closed position to see entries, additions, reductions and costs.')
   );
   const controls = element('div', undefined, 'review-tools');
   const field = element('label');
@@ -838,6 +847,10 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
   const allPages = element('button', tr('口座の全期間を照会', 'Load all account history'));
   allPages.type = 'button';
   controls.append(sourceLabel, field, load, more, fileLabel, viewLabel, allPages);
+  const receiptsButton = element('button', tr('注文の資金調達の受払をSolana RPCで照合', 'Check order funding payments and receipts on Solana RPC'));
+  receiptsButton.type = 'button';
+  receiptsButton.hidden = true;
+  controls.append(receiptsButton);
   const changes = element('button', tr('新しい決済を照会', 'Load newer closes'));
   changes.type = 'button';
   changes.hidden = true;
@@ -971,6 +984,8 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
     spotController = null;
     spotNote = '';
     spotButton.hidden = true;
+    receiptsButton.hidden = true;
+    receiptsButton.disabled = false;
     save.hidden = true;
     saveStatus.textContent = '';
     matchStatus.textContent = '';
@@ -1083,7 +1098,27 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
     offset += DISPLAY_PAGE;
     drawPage();
   };
+  receiptsButton.onclick = async () => {
+    if (receiptsButton.hidden || receiptsButton.disabled || !run) return;
+    const controller = run;
+    const loaded = events;
+    receiptsButton.disabled = true;
+    try {
+      const granted = !globalThis.chrome?.permissions || await chrome.permissions.request({origins:[RPC + '/*']});
+      if (!granted || controller.signal.aborted || loaded !== events) return;
+      const updated = await fundingEvents(loaded,true,fetch,controller.signal);
+      if (controller === run && loaded === events && !controller.signal.aborted) {
+        events = updated;
+        show(tr('取得できた確定済み送金を照合しました。', 'Checked available finalized transfers.'));
+      }
+    } catch (error) {
+      if (controller === run && !controller.signal.aborted) status.textContent = error.message;
+    } finally {
+      if (controller === run) receiptsButton.disabled = false;
+    }
+  };
   function show(extra) {
+    receiptsButton.hidden = ![indexerLabel,'Solana RPC'].includes(originLabel) || !events.some(e => hasFundingClaim(e) || needsPayment(e));
     positions = gmtradePositions(events, originLabel === 'Solana RPC' ? 'rpc' : 'file');
     const closes = positions.filter((p) => p.closed);
     if (onNativeImport) {
@@ -1142,6 +1177,8 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
       }
       if (!current()) return;
       importFences = fences;
+      const checkFunding = !byOwner || (globalThis.chrome?.permissions?.contains ?
+        await chrome.permissions.contains({origins:[RPC + '/*']}) : false);
       if (globalThis.indexedDB && !append) {
         scanBaseline = ownerBaseline;
         const lookupKind = byOwner && view.value === 'recent' ? 'recent' : 'page';
@@ -1161,7 +1198,7 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
       resume.hidden = true;
       if (incremental) {
         if (!byOwner || !snapshot?.revision) refreshConflict();
-        const delta = await gmtradeOwnerChanges(key, snapshot, { signal: controller.signal, scan: activeScan });
+        const delta = await gmtradeOwnerChanges(key, snapshot, { signal: controller.signal, scan: activeScan, checkFunding });
         if (!current()) return;
         if (incrementalBaseline(getHistory?.()) !== incrementalBaseline(snapshot)) refreshConflict();
         changeBaseline = incrementalBaseline(snapshot);
@@ -1200,7 +1237,7 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
         }
       };
       do {
-        const page = await readGmtradePage(query, key, cursor, { signal: controller.signal }, scan, verifyOwners);
+        const page = await readGmtradePage(query, key, cursor, { signal: controller.signal, checkFunding }, scan, verifyOwners);
         if (!current()) return;
         queriedCursors.add(cursor);
         if (page.next && queriedCursors.has(page.next))

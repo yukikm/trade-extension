@@ -30,13 +30,23 @@
 
 ### 取引純損益を確認する（v0.19.0）
 
-インデクサーまたは確定済みのSolana RPC履歴から開始と決済を照合できた建玉では、約定損益から注文手数料、清算料、借入料、支払資金調達料を引いた金額を「取引純損益」として表示する。増玉・部分決済・担保変更も含めて、各イベントの担保トークン最小単位に、その時点の最低オラクル価格を掛ける。USDの小数20桁を残して合計し、画面の金額表示で丸める。手数料の受取人分を二重に引かない。ビルダー料、外部スワップ、ネットワーク費用は含まない。ウォレットの最終損益とは一致しないことがある。
+インデクサーまたは確定済みのSolana RPC履歴から開始と決済を照合できた建玉では、約定損益から注文手数料、清算料、借入料、支払資金調達料を引き、同じ取引内で受領とUSD換算を照合した資金調達額を加えた金額を「取引純損益」として表示する。増玉・部分決済・担保変更も含めて、各イベントの担保トークン最小単位に、その時点の最低オラクル価格を掛ける。USDの小数20桁を残して合計し、画面の金額表示で丸める。手数料の受取人分を二重に引かない。ビルダー料、外部スワップ、ネットワーク費用は含まない。ウォレットの最終損益とは一致しないことがある。
 
-2026年12月10日に[公式インデクサー](https://gmx-solana-sqd.squids.live/gmx-solana-base:prod/api/graphql)の `marketInfos` で指数と両トークンのミントを照合したSOL 3プール・BTC 4プール・ETH 4プールが対象。識別子は[市場と費用の照合処理](../extension/gmtrade-settlement.js)に記載。BTC・ETHの指数トークン数量は最小単位で表示し、SOL単位には換算しない。
+2026年12月10日に[公式インデクサー](https://gmx-solana-sqd.squids.live/gmx-solana-base:prod/api/graphql)の `marketInfos` で指数と両トークンのミントを照合したSOL 3プール・BTC 4プール・ETH 4プールが対象。識別子は[市場とトークンの定義](../extension/gmtrade-tokens.js)に記載。BTC・ETHの指数トークン数量は最小単位で表示し、SOL単位には換算しない。
 
 取引JSONだけの履歴、未確認市場、請求可能な資金調達額の実受領が未確認の建玉、途中で担保通貨が変わった建玉、価格の上限・下限を検証できない建玉は取引純損益の集計外。以前の履歴には価格上限がないため、必要な場合はネットワークから再照会して取り込む。確認できない費用にゼロを補わない。
 
 取引レビューでは該当する全建玉の費用前損益と、費用照合済みの件数・取引純損益合計・平均・勝ち負けを分けて表示する。類似取引と選択したSOLの足でも、照合できた決済だけを取引純損益に含める。実口座を使わず、模擬インデクサーと模擬RPCで照合、再取込、言語切替、欠落・矛盾時の保留をテストしている。
+
+### 注文の資金調達受払を照合する
+
+建玉の確定済みRPC履歴では、資金調達請求のある注文を自動照会する。公開口座のインデクサー履歴も、Solana RPCの権限をすでに許可していれば自動照会する。履歴画面の「注文の資金調達の受払をSolana RPCで照合」で権限を付与して再照会できる。残高・秘密鍵・署名は要求しない。RPCには公開注文アドレスを送る。
+
+- 支払には約定時の担保トークンとその最低オラクル価格を使う。減玉・決済では、担保不足により記載額よりも少ない数量、または別通貨で徴収される場合がある。1つのStore命令の確定済み取引から `InsufficientFundingFeePayment` の有無を確認する。該当すれば担保・二次トークンの実数量をそれぞれ同じ約定の最低オラクル価格で換算する。インデクサー単体ではこの場合の実支払を確定せず、イベントに記録された費用と保留理由を残す。
+- 請求額は約定時の long/short 最小単位。まず注文の `TradeEvent` と同じ命令内で、Storeが署名した `TransferChecked` による注文エスクローへの入金を確認する。さらに完了した `CloseOrderV2` の所有者・受取人・プール・ミントと、注文が署名した同額のエスクローから受取人ATAへの送金を照合する。出金後の `OrderRemoved` まで確認して初めて受取原額を記録する。決済益・担保返却と同一ミントで区別できない出力、ラップ解除のみのSOL受取、16件以上で調査範囲を超える注文、欠損・順序不明の記録は保留する。
+- 同一取引の送金は命令番号で順序を確認する。同一スロットの別取引は確定ブロック内の署名順で確認する。受取額の換算には同じ取引かつ同一時刻に観測した当該プール・トークンのオラクル下限を使う。別取引の受領は、原額・ミント・受領時刻・受領イベントIDを表示して、受領時の独立した価格が確認できるまでUSDと取引純損益を保留する。
+
+実装と固定試験では、合成した新規・部分決済・最終決済、同一および別取引の受払を照合する。許諾済みの部分決済明細との実額照合は未実施。公表する検証記録には実口座のアドレス、署名、注文ID、個別の金額を掲載しない。[公式の資金調達額の振分け](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/programs/store/src/states/order.rs#L281)・[注文終了時の振込先](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/programs/store/src/instructions/exchange/order.rs#L770)・[担保不足時の実支払](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/crates/model/src/action/decrease_position/collateral_processor.rs#L482)
 
 ### 表示値の出典
 
@@ -44,7 +54,7 @@ Storeプログラム `Gmso1uvJnLbawvw7yezdfCDcPydwW2s2iqG3w6MDucLo` がプログ
 
 数量の変化は `after.size_in_tokens - before.size_in_tokens` の絶対値。元本はイベントの `size_in_usd`、PnLは取引所が処理した `pnl.pnl`。USDは20桁の固定小数で扱う。数量は指数トークンの最小単位で表示する。GMTrade公式インデクサーの `marketInfos` で `indexTokenMint = So1Zu7vPQQxrguzUehKAyVLpjcc769zxgBuDAsxTUMH` のSOL/USD市場を照合した。2026年12月9日に確認したWSOL-WSOL、WSOL-USDC、USDC-USDCの3プールは、市場トークンのIDで識別し、9桁のSOL数量とUSD/SOL価格も表示する。この3プールでは、履歴上で建玉の開始を確認できた場合に、同時期のSOL現物足を公開APIから追加取得できる。約定価格にも「USD / 指数トークン最小単位」の単位を付ける。売買方向と増減フラグ、数量、取引ID、スロットを照合し、途中の状態がつながらない箇所を表示する。[イベント構造](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/programs/store/src/events/trade/event.rs#L47)・[増減とPnLの設定](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/programs/store/src/events/trade/data.rs#L346)・[USDの桁数](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/crates/programs/src/constants/mod.rs#L4)
 
-注文手数料はプール分と受取人分を合計する。清算料・借入料はそれぞれのtotalを使う。各受取人分はすでにtotalの内訳に含まれる。支払資金調達料と、long/short各トークンの請求可能額は別々に表示する。USD換算はイベント時の該当トークンの最低オラクル価格を掛けた参考値。ビルダー料の精算や実際の請求・受取、ネットワーク費用は別の記録となるため、このビューでは約定PnLと個別費用、上記の範囲で計算した取引純損益を提示する。ウォレット残高と突合した最終純損益は未対応。[費用割り当て](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/programs/store/src/events/trade/data.rs#L174)・[ビルダー料の決済時期](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/crates/sdk/src/client/order_completion.rs#L7)
+注文手数料はプール分と受取人分を合計する。清算料・借入料はそれぞれのtotalを使う。各受取人分はすでにtotalの内訳に含まれる。支払資金調達料と、long/short各トークンの請求可能額は別々に表示する。USD換算はイベント時の該当トークンの最低オラクル価格を掛けた参考値。ビルダー料の精算やネットワーク費用は別の記録となるため、このビューでは約定PnLと個別費用、上記の範囲で計算した取引純損益を提示する。ウォレット残高と突合した最終純損益は未対応。[費用割り当て](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/programs/store/src/events/trade/data.rs#L174)・[ビルダー料の決済時期](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/crates/sdk/src/client/order_completion.rs#L7)
 
 ### 日次上限と保有時間別の決済比較（v0.20以降）
 
