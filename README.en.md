@@ -25,6 +25,8 @@ The nine trades come from a sample ledger. The 2,150 hypothetical entries come f
 
 In the extension’s public mode, CoinGecko’s GeckoTerminal supplies spot candles, including SOL and wrapped BTC pools on Solana. Perp Atlas matches those candles to exchange prices and the time of each trade. Signing and placing orders stay on the exchange.
 
+[Recorded screens and pre-release verification](docs/detail/release-rehearsal.md)
+
 ## Install the extension
 
 1. For the hosted beta, unzip `perp-atlas-0.24.0-beta.zip`. For the local edition, unzip `perp-atlas-0.24.0.zip` into a folder you can keep. If you have the source code, use the `extension/` folder directly.
