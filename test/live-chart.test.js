@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chartBar, matchChartBar, matchChartSelection, simulationBar } from '../extension/live-chart.js';
+import { chartBar, observedChartBar, matchChartBar, matchChartSelection, simulationBar } from '../extension/live-chart.js';
 import { loadMarket } from '../extension/market.js';
 import { formatVolumeRatio } from '../extension/spot-regime.js';
 
@@ -17,6 +17,21 @@ test('linked review keeps the exact close while replay chooses an available five
   const longer = {...raw,minutes:15};
   assert.equal(simulationBar(longer, [previous,five,{...five,time:t+step*2,availableAt:t+step*3+1}]), t);
   assert.equal(simulationBar(longer,[previous]),null);
+});
+
+test('a forming observation stays display-only across its closing boundary', () => {
+  const forming = { ...raw, provisional:true, observedAt:t + step - 1 };
+  assert.deepEqual(observedChartBar('bulk', forming, t + step + 1, 'SOL'), forming);
+  for (const observedAt of [t - 1, t + step, NaN])
+    assert.equal(observedChartBar('bulk', { ...forming, observedAt }, t + step, 'SOL'), null);
+  assert.equal(observedChartBar('bulk', forming, t + step - 2, 'SOL'), null);
+  assert.equal(observedChartBar('bulk', forming, t + step, 'BTC'), null);
+  for (const time of [t + step - 1, t + step, t + step + 1]) {
+    assert.equal(chartBar('bulk', forming, time), null);
+    assert.equal(simulationBar(forming, [{ time:t, availableAt:t + step }]), null);
+    assert.throws(() => matchChartBar(forming, { perp:[], spot:[] }));
+  }
+  assert.deepEqual(observedChartBar('bulk', raw, t + step, 'SOL'), raw);
 });
 
 test('native selections bind venue and symbol to a closed and aligned, positive OHLC', () => {

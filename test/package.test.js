@@ -140,6 +140,17 @@ test('code-only Worker updates preserve remote secrets and ambiguous local invit
   assert.deepEqual(JSON.parse(deployed.stdout), {
     args: ['deploy', '--config', 'server/worker/wrangler.jsonc', '--keep-vars'], inherited: [],
   });
+  const addedNews = run('news-invite', 'reader');
+  assert.equal(addedNews.status, 0, addedNews.stderr);
+  const newsPath = join(home, '.perp-atlas/news-invites/reader.json');
+  const news = JSON.parse(readFileSync(newsPath, 'utf8'));
+  assert.match(news.code, /^news_[A-Za-z0-9_-]{43}$/);
+  assert.ok(!addedNews.stdout.includes(news.code));
+  const newsAccess = run('deploy-news-access');
+  assert.equal(newsAccess.status, 0, newsAccess.stderr);
+  assert.deepEqual(JSON.parse(newsAccess.stdout).args.slice(0, 2), ['secret', 'bulk']);
+  assert.equal(run('news-rotate', 'reader').status, 0);
+  assert.notEqual(JSON.parse(readFileSync(newsPath, 'utf8')).code, news.code);
   assert.equal(run('invite', 'test').status, 0);
   const invite = join(home, '.perp-atlas/worker-invites/test.json');
   const original = JSON.parse(readFileSync(invite, 'utf8'));

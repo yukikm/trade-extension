@@ -1,6 +1,7 @@
+import { costPicker, costDetails } from './historical-cost-ui.js';
 import { tr } from './i18n.js';
-import { validExitCosts } from './exit-replay.js';
-import { exitBasis, exitSettlement, oracleNote } from './exit-reference.js';
+import { bulkReversalFees, validExitCosts } from './exit-replay.js';
+import { exitBasis, oracleNote } from './exit-reference.js';
 import { compareExits } from './exit-comparison.js';
 import { createExitMarkets, EXIT_DAY_LIMIT, loadExitDays, missingExitDays } from './exit-markets.js';
 import { phoenixAssumption } from './market.js';
@@ -52,19 +53,24 @@ function breakdown(onInspect) {
     }
     const grid = table(
       [tr('開始 UTC', 'Opened (UTC)'), tr('銘柄・方向', 'Market and side'), tr('実績', 'Actual'), ...minutes.map(t => t + tr('分', ' min'))],
-      visible.map(({ position: p, results, eligible }) => {
+      visible.map(({ position: p, actualNetExact, results, eligible }) => {
         const inspect = button(utc(p.openedAt), () => onInspect(p, minutes[0]));
         inspect.setAttribute('aria-label', tr(utc(p.openedAt) + ' UTC 開始の' + p.symbol + 'の約定明細', `View fills for ${p.symbol} opened at ${utc(p.openedAt)} UTC`));
         const market = el('span', p.symbol + (p.side === 'long' ? tr(' ロング', ' Long') : tr(' ショート', ' Short')));
         if (!eligible) market.append(el('small', tr('集計外', 'Excluded')));
         const cells = results.map(result => {
-          if (result.status === 'held') return el('span', result.reason, 'exit-reason');
+          if (result.status === 'held') {
+            const held = el('span', result.reason, 'exit-reason');
+            if (result.costs) held.append(costDetails(result.costs));
+            return held;
+          }
           const cell = el('span'), delta = el('small');
           delta.append(pnl(result.differenceExact));
           cell.append(pnl(result.netExact), delta);
+          if (result.costs) cell.append(costDetails(result.costs));
           return cell;
         });
-        return [inspect, market, pnl(exitSettlement(p).netExact), ...cells];
+        return [inspect, market, pnl(actualNetExact), ...cells];
       })
     );
     content.replaceChildren(grid);
@@ -116,7 +122,17 @@ export function createExitComparison({ venue, demo, historicalExits, getAsOf, on
   const fee = costInput(costs, 'exit-fee', tr('出口手数料（bp）', 'Exit fee (bp)'), 3.5, 0);
   const slip = costInput(costs, 'exit-slip', tr('出口の滑り（bp）', 'Exit slippage (bp)'), 2, 0);
   const carry = costInput(costs, 'exit-carry', tr('保有費用（bp/時）', 'Holding cost (bp/h)'), 0, -100);
-  const fees = () => ({ feeBps: fee.value, slippageBps: slip.value, carryBpsPerHour: carry.value });
+  const historical = demo ? null : costPicker(form, () => {
+    cancel(); resetPage = true; render(); onDetailChange();
+  });
+  let accountPositions = [], reversalFees;
+  function fees() {
+    const result = { feeBps: fee.value, slippageBps: slip.value, carryBpsPerHour: carry.value };
+    const costSchedule = historical?.get();
+    if (!costSchedule) return result;
+    reversalFees ??= bulkReversalFees(accountPositions);
+    return { ...result, costSchedule, reversalFees };
+  }
   const validCosts = () => [fee, slip, carry].every(field => field.validity.valid) && validExitCosts(fees());
   form.append(times, costs);
   const coverage = el('p', null, 'exit-coverage'), result = el('div'), actions = el('div', null, 'review-tools');
@@ -247,7 +263,9 @@ export function createExitComparison({ venue, demo, historicalExits, getAsOf, on
   return {
     panel, render,
     costs: () => validCosts() ? fees() : null,
-    update(next, bars) {
+    update(next, bars, account = next) {
+      accountPositions = account;
+      reversalFees = undefined;
       if (positions.length !== next.length || positions.some((p, i) => p !== next[i])) {
         cancel();
         resetPage = true;

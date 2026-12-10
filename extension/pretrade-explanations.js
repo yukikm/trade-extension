@@ -54,7 +54,10 @@ export function sizeExplanation({ sim, execution, book, replay, oracle = false }
   const direction = a.amount < 0 && b.amount < 0 ? tr('どちらもマイナス', 'both negative')
     : a.amount > 0 && b.amount > 0 ? tr('どちらもプラス', 'both positive')
       : a.amount * b.amount < 0 ? tr('平均の符号は逆', 'with opposite signs') : '';
-  const assumption = book
+  const orderEvidence = book && execution?.version === 2;
+  const assumption = orderEvidence
+    ? tr('取込資料の注文期限、成立量、決済と費用を照合した局面です。', 'Includes setups with reconciled order deadlines, fills, exits and fees.')
+    : book
     ? tr('当時の板と仮の清算条件による試算です。', 'Uses historical depth and a hypothetical liquidation threshold.')
     : tr('滑りを固定し、板や清算を含めていません。', 'Slippage is fixed. Depth and liquidation are excluded.');
   const caveat = (overlaps ? tr('保有期間の重複があります。', 'Holding periods overlap. ') : '') + assumption +
@@ -62,13 +65,13 @@ export function sizeExplanation({ sim, execution, book, replay, oracle = false }
   const enough = book || (n >= 10 && sim.training.count && sim.holdout.count);
   const local = sample + amounts + tr('。', '.') + (enough ? '' :
     tr(' 比較には前半と後半を含む共通10件以上が必要です。', ' Comparison requires at least 10 shared setups across both periods.'));
-  const input = enough ? request('size_compare', 'public', 'common_sample', [
+  const input = enough && !orderEvidence ? request('size_compare', 'public', 'common_sample', [
     'common_sample', 'larger_mean_' + sign(larger.amount), 'smaller_mean_' + sign(smaller.amount),
     same ? 'rate_equal' : 'rate_differs', 'costs_included',
   ], overlaps ? 'overlapping_periods' : 'hypothetical') : null;
   return {
     question, replay, local, input, caveat,
-    source: book ? tr('仮想試算 · 板と清算', 'Simulation · depth and liquidation')
+    source: orderEvidence ? tr('取込資料 · 注文の再生', 'Imported order replay') : book ? tr('仮想試算 · 板と清算', 'Simulation · depth and liquidation')
       : tr('仮想試算 · 固定の滑り', 'Simulation · fixed slippage'),
     render: ({ focus, evidence }) => {
       const parts = focus === 'compare_rates' ? [ratesText, amounts] : [amounts, direction, ratesText].filter(Boolean);
