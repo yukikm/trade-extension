@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { cpSync, lstatSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { verifyMedia } from './release-media.mjs';
 import { betaManifestKey } from './beta-identity.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -66,6 +67,13 @@ with zipfile.ZipFile(standard) as local, zipfile.ZipFile(hosted) as beta:
     if (!bytes.equals(readFileSync(join(temp, 'dist', name)))) throw Error('Release differs from rebuild: ' + name);
     return createHash('sha256').update(bytes).digest('hex') + '  ' + name + '\n';
   });
+  if (process.argv.includes('--media')) {
+    const media = verifyMedia(dist,'perp-atlas-'+version+'-demo');
+    const all = checksums.replace('.txt','-with-media.txt');
+    writeFileSync(join(temp,all),[...lines,...media].join(''));
+    renameSync(join(temp,all),join(dist,all));
+    console.log('PASS English and Japanese walkthroughs and screenshots · dist/'+all);
+  }
   writeFileSync(join(temp, checksums), lines.join(''));
   renameSync(join(temp, checksums), join(dist, checksums));
   console.log(`PASS Perp Atlas ${version} · ${count} files per ZIP, pinned beta and offline demo · dist/${checksums}`);

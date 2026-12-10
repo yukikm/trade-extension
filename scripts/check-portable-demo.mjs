@@ -12,11 +12,22 @@ const file = new URL('../dist/perp-atlas-' + version + '-demo.html', import.meta
 const folder = await mkdtemp(join(tmpdir(), 'atlas-offline-'));
 let browser;
 try {
-  const url = pathToFileURL(join(folder, 'Perp Atlas 体験版.html'));
-  await copyFile(file, url);
+  const copy = pathToFileURL(join(folder, 'Perp Atlas 体験版.html'));
+  await copyFile(file, copy);
+  const memory = process.argv.includes('--memory');
+  const url = memory ? new URL('http://localhost:8737/demo.html') : copy;
   browser = await chromium.launch(launchOptions(false));
   const page = await browser.newPage({ locale: 'en-US', offline: true });
   page.setDefaultTimeout(8000);
+  if (memory) {
+    const body = await readFile(copy);
+    await page.route('**/*', route => {
+      const request = route.request();
+      if (request.resourceType() === 'document' && request.url().split(/[?#]/)[0] === url.href)
+        return route.fulfill({contentType:'text/html',body});
+      return route.abort();
+    });
+  }
   const errors = [], requests = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
@@ -64,7 +75,7 @@ try {
   assert.equal(await page.locator('#ai-settings').isVisible(), false);
   assert.deepEqual(requests, []);
   assert.deepEqual(errors, []);
-  console.log('PASS portable HTML · 15 markets · offline review, local plan, EN/JA, no subrequests');
+  console.log('PASS portable HTML ('+(memory?'in-memory document':'file URL')+') · 15 markets · offline review, local plan, EN/JA, no subrequests');
 } finally {
   await browser?.close();
   await rm(folder, { recursive: true, force: true });

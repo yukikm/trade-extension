@@ -6,6 +6,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { writeMediaReceipt } from './release-media.mjs';
 import { launchOptions } from './extension-browser.cjs';
 
 const dist = fileURLToPath(new URL('../dist/', import.meta.url));
@@ -92,6 +93,7 @@ async function record(browser, lang, dir) {
   await center('#selected');
   await chapter('確定した5分足で現物と先物を比較', 'Compare spot and perp moves on one closed candle');
   assert.match(await get('#selected').innerText(), /23:50 UTC/);
+  await page.screenshot({path:join(dist,base+'-'+lang+'-candle.png')});
   await wait(4400);
   await point('#similar', true);
   await chapter('48件中、方向と出来高が似た取引は9件', 'Nine of 48 trades matched the spot move and volume');
@@ -127,6 +129,7 @@ async function record(browser, lang, dir) {
   await get('.review-comparison').waitFor();
   await center('.review-comparison');
   await chapter('保存済みの計画例と分割約定を照合', 'Compare a sample plan with its simulated fills');
+  await page.screenshot({path:join(dist,base+'-'+lang+'-plan.png')});
   await wait(6200);
   await point('[data-page=analysis]', true);
   await get('#replay-guide').evaluate(node => node.ownerDocument.defaultView.scrollTo(0, 0));
@@ -146,6 +149,7 @@ const directory = await mkdtemp(join(dist, '.record-'));
 const browser = await chromium.launch(launchOptions(false));
 try {
   await Promise.all(['en', 'ja'].map(lang => record(browser, lang, directory)));
+  writeMediaReceipt(dist,base,html);
 } finally {
   await browser.close();
   await rm(directory, { recursive:true, force:true });
