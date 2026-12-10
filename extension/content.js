@@ -77,7 +77,7 @@
     summary {cursor:pointer;color:#d2e7d8;font-size:12px}
     details[open] summary {margin-bottom:6px}
     .fields {display:grid;gap:7px}
-    .results {color:inherit;border-collapse:collapse;width:100%;font-size:12px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+    .results, .assessment-table {color:inherit;border-collapse:collapse;width:100%;font-size:12px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
     th,td {padding:4px 2px;border-bottom:1px solid #304b40;text-align:right}
     th:first-child {text-align:left;color:#bdcfc2;font-weight:500}
     thead th {color:#d9e8de;font-weight:600}
@@ -94,16 +94,16 @@
 `;
 
   // Build elements directly. DEX pages can require Trusted Types and disallow inline style tags.
+  function el(tag, attrs = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+    node.append(...children);
+    return node;
+  }
   function buildPanel(shadow, symbol) {
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(panelCss);
     shadow.adoptedStyleSheets = [sheet];
-    function el(tag, attrs, ...children) {
-      const node = document.createElement(tag);
-      for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
-      node.append(...children);
-      return node;
-    }
     const box = (cls, ...children) => el('div', { class: cls }, ...children);
     const button = (id, text, options = {}) => el('button', { id, type: 'button', ...options }, text);
     const p = (id, cls, text = '') => el('p', { id, class: cls }, text);
@@ -247,8 +247,8 @@
       el('p', { id: 'daily-note', class: 'note', role: 'status' }, tr('拡張の別ウィンドウで入力します（USD・任意）。', 'Enter an optional USD amount in a separate extension window.')),
       button('clear-daily', tr('申告額を消去', 'Clear entered P&L'), { hidden: '' }),
       p('daily-help', 'note', tr(
-        '自己申告額に過去の下位10%の平均を加えます。他の建玉は固定し、休止判定には使いません。',
-        'Adds the historical bottom 10% average to your reported P&L. Other positions stay fixed. This does not affect safeguards.'
+        '他の建玉を固定し、当日中の決済・費用を照合できた独立評価の下位10%平均を加えます。自己申告額は休止判定の対象外です。',
+        'Adds the worst 10% mean of matched same-day independent settlements and costs. Other positions stay fixed. Reported P&L is excluded from safeguards.'
       ))
     );
     form.append(remembered, rules, daily);
@@ -265,6 +265,7 @@
     ];
     form.append(
       el('section',{id:'position-estimate','aria-live':'polite'}),
+      el('section',{id:'order-assessment','aria-live':'polite'}),
       el(
         'table',
         { class: 'results' },
@@ -478,6 +479,7 @@
         node.className = '';
       }
       byId('position-estimate')?.replaceChildren();
+      byId('order-assessment')?.replaceChildren();
       shadow.querySelector('.results').hidden = false;
       fixed(byId('basis'), '');
       byId('signal-status').hidden = true;
@@ -528,7 +530,7 @@
     const guardContainer = document.createElement('div');
     byId('trade').append(guardContainer);
     const bulkDaily = document.createElement('p');
-    bulkDaily.id = 'bulk-daily-status';
+    bulkDaily.id = context.venue + '-daily-status';
     bulkDaily.className = 'status';
     bulkDaily.setAttribute('role', 'status');
     bulkDaily.hidden = true;
@@ -540,32 +542,33 @@
       dailySignature = signature;
       clearTimeout(dailyTimer);
       const previous = automatic;
-      const accountChanged = dailyAccount !== reading?.account;
-      dailyAccount = reading?.account;
+      const scopeKey = reading && JSON.stringify([reading.account, reading.pdaIndex ?? 0, reading.subaccount ?? 0, reading.timeZone]);
+      const accountChanged = dailyAccount !== scopeKey;
+      dailyAccount = scopeKey;
       automatic = reading?.status === 'verified' ? reading : null;
       bulkDaily.hidden = !reading;
       bulkDaily.replaceChildren();
       if (reading) {
         const { account, timeZone } = reading;
-        const scope = account.slice(0, 5) + '…' + account.slice(-5) + ' · ' + timeZone;
+        const scope = account.slice(0, 5) + '…' + account.slice(-5) + (context.venue === 'phoenix' ? ' · PDA ' + reading.pdaIndex + ' / ' + reading.subaccount : '') + ' · ' + timeZone;
         if (automatic) {
           const format = new Intl.DateTimeFormat(locale, { timeZone, month:'numeric', day:'numeric',
             hour:'2-digit', minute:'2-digit', second:'2-digit' });
-          bulkDaily.append(tr('BULK 当日確定損益 ', 'BULK realized P&L today '), privateAmount(Number(reading.net)),
+          bulkDaily.append(names[context.venue] + tr(' 当日確定損益 ', ' realized P&L today '), privateAmount(Number(reading.net)),
             ' · ' + scope + tr(' · 取得 ', ' · As of ') + format.format(reading.asOf) +
-            tr(' · リセット ', ' · Reset ') + format.format(reading.end));
-          dailyTimer = setTimeout(() => displayBulkDaily({ status:'unknown', account, timeZone,
+            tr(' · リセット ', ' · Reset ') + format.format(reading.end) + (reading.source ? ' · ' + reading.source : ''));
+          dailyTimer = setTimeout(() => displayBulkDaily({ status:'unknown', account, timeZone, pdaIndex:reading.pdaIndex, subaccount:reading.subaccount,
             reason:tr('当日損益を再確認しています。', 'Rechecking today’s P&L.') }),
             Math.max(1, reading.validUntil - Date.now()));
         } else {
-          fixed(bulkDaily, tr('BULK 当日確定損益 · 保留 ', 'BULK daily P&L unavailable · ') + scope + ' · ' + reading.reason);
+          fixed(bulkDaily, names[context.venue] + tr(' 当日確定損益 · 保留 ', ' daily P&L unavailable · ') + scope + ' · ' + reading.reason);
         }
       }
       if (!previous && !automatic && !(accountChanged && (declaration || editor))) return;
       // Never silently fall back to a declaration from before an account
       // lookup, or allow a late editor response to replace a verified amount.
       resetDaily(automatic
-        ? tr('BULKの当日確定損益を自動反映中です。', 'Using verified daily P&L from BULK.')
+        ? tr(names[context.venue] + 'の当日確定損益を自動反映中です。', 'Using verified daily P&L from ' + names[context.venue] + '.')
         : accountChanged && (declaration || editor)
           ? tr('照会する口座が変わりました。確定損益を入力し直してください。', 'The account changed. Re-enter your realized P&L.')
           : tr('確定損益は別ウィンドウで入力できます。', 'Enter your realized P&L in a separate window.'));
@@ -637,12 +640,12 @@
         return result?.ok ? result : false;
       },
     });
-    if (guard?.show && context.venue === 'bulk') {
+    if (guard?.show) {
       guardContainer.prepend(bulkDaily);
       const setup = document.createElement('button');
-      setup.id = 'bulk-daily-settings';
+      setup.id = context.venue + '-daily-settings';
       setup.type = 'button';
-      setup.textContent = tr('BULK 自動取得・日次損失上限の設定', 'Set up BULK tracking and daily limit');
+      setup.textContent = names[context.venue] + tr(' 自動取得・日次損失上限の設定', ' tracking and daily limit settings');
       setup.onclick = event => { if (event.isTrusted && active()) guard.show(); };
       byId('daily').querySelector('summary').after(setup);
     }
@@ -691,7 +694,8 @@
     function orderDraft() {
       const observation = accountTracking?.observation() ?? null;
       const input = size.positionOrder ?? {size:{kind:'unknown'},ticket:{operation:'unknown'}};
-      return {observation,...input,ratioPct:byId('ratio').value};
+      const market = context.venue === 'bulk' ? observation && accountTracking.bulkMarketOrder() : size.mode === 'Market';
+      return {observation,...input,ticket:{...input.ticket,orderType:market ? 'market' : null},ratioPct:byId('ratio').value};
     }
     function orderIdentity() {
       const source = byId('source').value;
@@ -699,6 +703,51 @@
         source === 'field' ? price.fingerprint : source === 'manual' ? byId('manual').value : market?.fetchedAt,
         byId('side').value,ruleInputs()]);
     }
+    function showAssessment({ assessment, assessmentNote, assessmentExclusions }) {
+      const section = byId('order-assessment');
+      section.replaceChildren();
+      if (assessment?.status !== 'eligible') {
+        section.append(el('p', {class:'note'}, tr('期待損益は推定保留。', 'Expected P&L withheld. ') + (assessmentNote ?? '')));
+      } else {
+        const values = assessment.sizes.map(size => amount(Number(size.mean)));
+        section.append(el('strong', {}, tr('独立評価の期待損益 ', 'Expected P&L from independent evaluation ') +
+          values.join(' / ')));
+      }
+      if (!assessment?.sizes?.length) return;
+      const {rule, sizes} = assessment;
+      const details = el('details', {}, el('summary', {}, assessment.reasons?.includes('registration') ?
+        tr('参考成績の期間と分母', 'Historical reference periods and counts') : tr('独立評価の期間と分母', 'Evaluation periods and counts')));
+      const date = at => new Date(at).toISOString();
+      const privateText = value => el('span',{class:'private-amount',role:'img','aria-label':value});
+      details.append(el('p', {}, privateText(rule.id), ' · ', privateText(assessment.dataset), ' · ' +
+        date(rule.evaluationFrom) + ' – ' + date(rule.evaluationTo)),
+        el('p', {}, tr('共通件数 ', 'Matched setups ') + assessment.count + ' / ' + assessment.universe));
+      const table = el('table', {class:'assessment-table'}, el('thead', {}, el('tr', {},
+        el('th',{},tr('費用反映後', 'After costs')),el('th',{},tr('今回','Current')),el('th',{},tr('比較','Comparison')))));
+      const body = el('tbody');
+      for (const [label, key, denominator] of [
+        [tr('勝ち平均','Average win'),'winMean','wins'],[tr('負け平均','Average loss'),'lossMean','losses'],
+        [tr('全件平均','Overall mean'),'mean','count'],[tr('下位10%平均','Bottom 10% mean'),'bottomMean','bottomCount'],
+        [tr('期間差','Period gap'),'gapUsd',null],
+      ]) {
+        body.append(el('tr',{},el('th',{scope:'row'},label),...sizes.map(size =>
+          el('td',{},(size[key] == null ? '—' : amount(Number(size[key]))) +
+            (denominator ? ' (' + size[denominator] + ')' : '')))));
+      }
+      table.append(body);
+      details.append(table);
+      if (assessmentNote && assessment.status === 'eligible') details.append(el('p', {}, assessmentNote));
+      for (const period of assessment.periods) {
+        details.append(el('p', {}, date(period.from) + ' – ' + date(period.to) + ' · ' + period.count + ' / ' + period.universe +
+          ' · ' + period.sizes.map(s => s.mean == null ? '—' : amount(Number(s.mean))).join(' / ')));
+      }
+      if (assessmentExclusions) details.append(el('p',{},assessmentExclusions));
+      section.append(details);
+    }
+    const changedAssessment = (changes, area) => {
+      if (area === 'local' && Object.hasOwn(changes, 'holdoutAssessmentRevision')) updateEstimate();
+    };
+    chrome.storage?.onChanged?.addListener(changedAssessment);
     function updateEstimate() {
       const own = ++generation;
       clearTimeout(debounceTimer);
@@ -731,7 +780,8 @@
         draft.dailyNetExact = automatic.net;
         draft.dailyEnteredAt = automatic.asOf;
         draft.dailyTimeZone = automatic.timeZone;
-        draft.dailySource = 'bulk';
+        draft.dailySource = context.venue;
+        draft.dailyEvidence = automatic;
         draft.dailyAccount = automatic.account;
         draft.dailyGeneration = automatic.accountGeneration ?? null;
         draft.dailyValidUntil = automatic.validUntil;
@@ -771,6 +821,7 @@
           estimate.orderIdentity = draftIdentity;
           shadow.querySelector('.results').hidden = closingSize(size);
           globalThis.PerpAtlasPositionEstimateUI?.render(byId('position-estimate'),estimate.positionComparison,{privateValues:true});
+          showAssessment(estimate);
           if (estimate.validUntil <= Date.now()) return updateEstimate();
           if ((source !== 'market' || estimate.validUntil < market?.validUntil) && Number.isFinite(estimate.validUntil)) {
             estimateTimer = setTimeout(() => {
@@ -787,13 +838,15 @@
           const { current, comparison, dailyProjection: daily } = estimate;
           if (daily) {
             dailyRow.hidden = dailyStatus.hidden = false;
-            const origin = draft.dailySource === 'bulk' ? tr('BULK 自動取得 ', 'BULK automatic P&L ') : tr('自己申告 ', 'Reported P&L ');
+            const origin = draft.dailySource ? names[context.venue] + tr(' 自動取得 ', ' automatic P&L ') : tr('自己申告 ', 'Reported P&L ');
             dailyStatus.replaceChildren(origin, privateAmount(daily.baseline),
-              tr('（' + daily.timeZone + '）', ' (' + daily.timeZone + ')') +
-              (daily.reason ? ' · ' + daily.reason : tr(' ＋ 下位10%の平均', ' + bottom 10% average')));
+              tr('（' + daily.timeZone + '）', ' (' + daily.timeZone + ')') + (daily.valuationNote ? ' · ' + daily.valuationNote : '') + (daily.projectionNote ? ' · ' + daily.projectionNote : '') +
+              (daily.reason ? ' · ' + daily.reason : (daily.changes ? tr(' ＋ 独立評価の当日受払の下位10%平均', ' + worst 10% mean of same-day independent net receipts') : tr(' ＋ 新規入口の下位10%の平均（他の建玉は固定）', ' + worst 10% average for a fresh entry (other positions fixed)'))));
             for (const [id, value] of [['d1', daily.current], ['d2', daily.comparison]]) {
               const cell = byId(id);
               cell.replaceChildren(privateAmount(value));
+              const reason = id === 'd1' ? daily.currentReason : daily.comparisonReason;
+              if (reason) cell.append(el('small', {}, reason));
               cell.className = value > 0 ? 'up' : value < 0 ? 'down' : '';
             }
           }
@@ -1288,6 +1341,7 @@
         clearTimeout(dailyTimer);
         document.removeEventListener('visibilitychange', visible);
         insights?.destroy();
+        chrome.storage?.onChanged?.removeListener(changedAssessment);
         accountTracking?.destroy();
         guard?.destroy?.();
         sizeBinder?.destroy();

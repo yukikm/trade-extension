@@ -44,7 +44,7 @@ async function start(clock) {
       const data={mode:'live',exchange:'pacifica',symbol:'SOL',perp:[{time:at-bar},{time:at},{time:at+bar}]};
       const draft={side:'long',notional:'9000',compareNotional:'9999',feeBps:0,carryBpsPerHour:0};
       const calc=window.archiveCalculation={draft,sim:{signals:1,missingSpot:0,cases:[{time:at-bar,entryTime:at,exitTime:at+bar}],period:{holdoutStart:at+bar*2}}};
-      const view=mountExecution(document.querySelector('#panel'),()=>view(data,calc,at+bar*2,draft));
+      const view=mountExecution(document.querySelector('#panel'),()=>view(data,calc,at+bar*2,draft,window.fixtureCosts));
       view(data,calc,at+bar*2,draft);
     },{at,bar});
     return {context,page};
@@ -74,6 +74,13 @@ async function start(clock) {
     assert.match(result,/100 \/ 200 USDC/);
     assert.match(result,/Matched 1\/1|共通 1\/1/);
     assert.equal(await state.page.evaluate(()=>window.archiveCalculation.execution),undefined);
+    await state.page.evaluate(()=>{window.fixtureCosts={source:'USD schedule',scope:'test'};});
+    await native.nth(1).fill('201');
+    await state.page.getByText(/USDC建ての自動記録とUSD基準|native USDC book cannot be reconciled/).waitFor();
+    assert.equal(await state.page.evaluate(()=>window.archiveCalculation.nativeBookExecution),undefined);
+    await state.page.evaluate(()=>{delete window.fixtureCosts;});
+    await native.nth(1).fill('200');
+    assert.equal(await state.page.evaluate(()=>window.archiveCalculation.nativeBookExecution.count),1);
     const counts=await state.page.evaluate(async({at,bar})=>{
       const {readCaptures,saveCaptures}=await import('./public-book-archive.js');
       const rows=await readCaptures('pacifica','SOL',at,at+bar);

@@ -1,4 +1,5 @@
 import { decimal, numeric, positive, textAmount } from './decimal.js';
+import { orderBook } from './book-impact.js';
 import { isOrderAsset } from './markets.js';
 import { loadVenueMetrics } from './venue-metrics.js';
 import { publicMarketFetch } from './public-market-reads.js';
@@ -185,4 +186,30 @@ export function recordedEvidence(venue, symbol, records, asOf) {
     rows.set(row.time, values);
   }
   return { venue, symbol, rows, quote: quoteUnits[venue], source: venue + ' · ' + symbol, automatic: true };
+}
+
+// Retain the observed rows and their gaps in the saved plan even if a later
+// archive refresh receives a revision. Encode fixed-point levels losslessly.
+export function encodeRecordedBooks(venue, symbol, asOf, records) {
+  const rows = records.filter(row => row.time <= asOf);
+  return JSON.stringify({version:1,venue,symbol,asOf,rows}, (_, value) =>
+    typeof value === 'bigint' ? textAmount(value) : value);
+}
+
+export function restoreRecordedBooks(text, venue, symbol, asOf) {
+  const file = JSON.parse(text);
+  if (file?.version !== 1 || file.venue !== venue || file.symbol !== symbol || file.asOf !== asOf ||
+      !recordsBooks(venue) || !isOrderAsset(symbol) || !Array.isArray(file.rows)) throw Error('book archive');
+  const seen = new Set();
+  for (const row of file.rows) {
+    if (row?.venue !== venue || row.symbol !== symbol || !Number.isSafeInteger(row.time) ||
+        row.time < 0 || row.time > asOf || row.time % bookInterval || seen.has(row.time)) throw Error('book interval');
+    seen.add(row.time);
+    if (row.book?.bids || row.book?.asks) {
+      const sides = orderBook([row.book.bids,row.book.asks], level => level);
+      if (!sides) throw Error('book levels');
+      [row.book.bids,row.book.asks] = sides;
+    }
+  }
+  return recordedEvidence(venue,symbol,file.rows,asOf);
 }

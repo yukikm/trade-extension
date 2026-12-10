@@ -177,5 +177,6 @@ export function mountBookArchive(node, recalculate) {
   box.hidden = true;
   return { box, select,
     evidence(asOf) { return !box.hidden && loaded ? recordedEvidence(current.exchange, current.symbol, records, asOf) : null; },
+    snapshot() { return records; },
     notionals() { return { notional: amounts[0].value, compareNotional: amounts[1].value }; } };
 }

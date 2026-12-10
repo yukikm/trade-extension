@@ -128,18 +128,18 @@ const current = { symbol: 'SOL-USD', iso: false, size: '1', price: '13.5' };
 const moment = Number(BigInt(nano(10)) / 1000000n);
 
 async function reviewBulk({ trades = openFills, positions = closed, snapshots = [current, current],
-  extraFunding = [], page = () => ({}), elapsed = 1000, includeOpen = true, now = moment, scan } = {}) {
+  extraFunding = [], omitFunding = false, refresh, page = () => ({}), elapsed = 1000, includeOpen = true, now = moment, scan } = {}) {
   let reads = 0, start = true;
   const defaultFetch = fixture(positions, trades);
   const result = await loadBulkHistory(account, {
-    includeOpen, scan,
+    includeOpen, scan, refresh,
     clock: () => {
       if (start) { start = false; return now; }
       return now + elapsed;
     },
     fetcher: async (url, init) => {
       if (!init.body) return defaultFetch(url, init);
-      const { type, user } = JSON.parse(init.body);
+      const { type, user, startSlot } = JSON.parse(init.body);
       assert.equal(user, account);
       if (type === 'fullAccount') {
         const snapshot = snapshots[reads++];
@@ -148,7 +148,8 @@ async function reviewBulk({ trades = openFills, positions = closed, snapshots = 
           positions: [snapshot], ...snapshot?.state } }]);
       }
       const result = await (await defaultFetch(url, init)).json();
-      if (type === 'fundingHistory') result.data.push(...extraFunding);
+      if (type === 'fundingHistory') result.data = [...omitFunding ? [] : result.data, ...extraFunding];
+      if (startSlot != null) { result.data = result.data.filter(row => row.slot >= startSlot); result.page.startSlot = startSlot; }
       Object.assign(result.page, { coverage: 'complete' }, page(type));
       return Response.json(result);
     },
@@ -345,7 +346,7 @@ test('changed or missing current position, history gaps and unverified openings 
     { page: () => ({ endSlot: 9 }) },
     { trades: openFills.map(e => e.slot === 6 ? { ...e, timestamp: nano(4) } : e) },
     { trades: [...openFills, { ...fills[1], slot: 8, timestamp: nano(8), amount: '0.5' }],
-      snapshots: Array(2).fill({ ...current, size: '0.5' }) },
+      snapshots: Array(2).fill({ ...current, size: '0.5', price: '12' }) },
   ]) {
     const result = await reviewBulk(options);
     assert.equal(result.importedOpenCount, 0, JSON.stringify(options));
@@ -365,4 +366,75 @@ test('an older open snapshot cannot absorb a newer saved round trip or erase a l
     assert.throws(() => keepBulkHistory(saved, confirmedHistory), /既存の建玉/);
   }
   assert.deepEqual(keepBulkHistory(confirmedHistory, confirmedHistory), []);
+});
+
+test('a verified first opening can partially close, increase and settle on an idempotent delta', async () => {
+  const trades = [[1,true,'2','10'], [3,false,'1','12'], [4,true,'1','16']].map(([slot,isBuy,amount,price]) =>
+    ({ ...fills[0], slot, timestamp:nano(slot), isBuy, amount, price, orderIdTaker:slot === 1 ? 'partially-filled-then-cancelled' : 'ord' + slot }));
+  const openFunding = [{ owner:account, symbol:current.symbol, iso:false, slot:5, sequence:1, timestamp:nano(5), size:'2', payment:'-0.1' }];
+  const balance = { ...current, size:'2', price:'13', funding:'-0.1', fees:'-0.06', realizedPnl:'2' };
+  const options = { trades, positions:[], omitFunding:true, extraFunding:openFunding, snapshots:[balance,balance] };
+  const initial = await reviewBulk(options);
+  assert.equal(initial.importedOpenCount, 1);
+  const pos = reconstructPositions(initial.confirmedHistory).open[0];
+  assert.deepEqual(pos.events.map(row => row.action), ['新規','部分決済','増玉','資金調達']);
+  assert.equal(pos.quantityExact, '2');
+  assert.equal(initial.checkpoint.count, 4);
+  const bad = await reviewBulk({ ...options, snapshots:[{...balance,price:'12'}, {...balance,price:'12'}] });
+  assert.equal(bad.importedOpenCount, 0);
+  assert.equal(bad.gaps[0].reason, 'balance');
+  assert.equal(bad.gaps[0].fragments.length, 4);
+  for (const wrong of [{ ...openFunding[0], size:'1' },{ ...openFunding[0], payment:'0.1' }]) {
+    assert.equal((await reviewBulk({ ...options, extraFunding:[wrong] })).gaps[0].reason, 'funding');
+  }
+  const bounded = await reviewBulk({ ...options, page:() => ({startSlot:1}) });
+  assert.equal(bounded.importedOpenCount, 0);
+  assert.equal(bounded.gaps[0].reason, 'start');
+  const nextTrades = [...trades,{...trades[1],slot:11,timestamp:nano(11),amount:'2',price:'15'}];
+  const native = [{ ...closed[0], openTime:nano(1), closeTime:nano(11), closeSlot:11,
+    totalVolume:'6', quantity:'2', avgOpenPrice:'12', avgClosePrice:'14', realizedPnl:'6', fees:'-0.08', funding:'-0.1' }];
+  const { prepareSync } = await import('../extension/history-sync.js');
+  const next = await reviewBulk({ ...options, trades:nextTrades, positions:native, now:moment+5000, snapshots:Array(2).fill({state:{positions:[]}}),
+    refresh:await prepareSync({ ...initial.confirmedHistory, syncPoints:[initial.checkpoint] },'bulk',account),
+    page:() => ({endSlot:12,asOfSlot:12}) });
+  assert.equal(next.importedCount, 1);
+  assert.equal(next.importedOpenCount, 0);
+  assert.equal(next.confirmedHistory.events.length, 5);
+  assert.equal(reconstructPositions(next.confirmedHistory).closed[0].netExact, '5.82');
+  assert.deepEqual(keepBulkHistory(initial.confirmedHistory,next.confirmedHistory), []);
+});
+
+test('unscoped BULK fragments hold their market while other verified records import', async () => {
+  const ambiguous = { ...fills[0], symbol:'HYPE-USD', iso:undefined };
+  const result = await reviewBulk({ trades:[...openFills,ambiguous] });
+  assert.equal(result.importedCount, 2);
+  assert.equal(result.importedOpenCount, 1);
+  assert.deepEqual(result.gaps.map(g => [g.symbol,g.subaccount,g.reason,g.fragments.length]), [['HYPE-USD','?','scope',1]]);
+  assert.ok(result.confirmedHistory.events.every(e => e.symbol === current.symbol));
+});
+
+test('a malformed BTC receipt holds only its market, and conflicting side fees hold the affected fill', async () => {
+  const trade={...fills[0],amount:'1',price:'10'};
+  const sol={...current,size:'1',price:'10'};
+  const btc={...sol,symbol:'BTC-USD',fees:'unverified'};
+  const options={trades:[trade],positions:[],omitFunding:true,snapshots:Array(2).fill({state:{positions:[sol,btc]}})};
+  const complete = await reviewBulk(options);
+  assert.equal(complete.importedOpenCount,1);
+  assert.ok(complete.gaps.some(g=>g.symbol==='BTC-USD' && g.reason==='receipts'));
+  const unknown = await reviewBulk({...options,trades:[{...trade,takerFee:'-1.75'}]});
+  assert.equal(unknown.importedOpenCount,0);
+  assert.ok(unknown.gaps.some(g=>g.symbol==='SOL-USD' && g.reason==='receipts'));
+});
+
+test('an unknown subaccount fragment resolves only with a unique matching receipt',async()=>{
+  const {updateBulkGaps}=await import('../extension/bulk-gaps.js');
+  const trade={...fills[0],amount:'1.00000',price:'10.00'}, sol={...current,size:'1',price:'10'};
+  const options={positions:[],omitFunding:true,snapshots:[sol,sol]};
+  const first=await reviewBulk({...options,trades:[{...trade,iso:undefined}]});
+  const second=await reviewBulk({...options,trades:[trade]});
+  const verified=second.confirmedHistory.events;
+  assert.ok(first.gaps.some(g=>g.subaccount==='?'));
+  assert.deepEqual(updateBulkGaps(first.gaps,account,[],verified).filter(g=>g.subaccount==='?'),[]);
+  for (const records of [[{...verified[0],quantity:'3'}],[...verified,{...verified[0],subaccount:'another'}]])
+    assert.ok(updateBulkGaps(first.gaps,account,[],records).some(g=>g.subaccount==='?'));
 });
