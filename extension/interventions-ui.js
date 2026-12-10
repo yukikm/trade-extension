@@ -1,4 +1,5 @@
 import { tr } from './i18n.js';
+import { accountWrite, readAccountFence } from './account-erasure.js';
 import { el, table, button, choice } from './review-elements.js';
 import { interventionPrefix, journalOutcomes, journalVenues, listInterventions, writeIntervention } from './interventions.js';
 
@@ -64,7 +65,8 @@ export function showInterventions(container, venue) {
     const { account, records } = group;
     const change = async payload => {
       try {
-        await writeIntervention(venue, { account, ...payload });
+        const scope = { venue, account }, generation = await readAccountFence(scope);
+        await accountWrite(scope, generation, () => writeIntervention(venue, { account, ...payload }));
         if (disposed) return;
         if (selected === account || !selected) status.textContent = payload.operation === 'delete'
           ? tr('選択した口座の行動記録を削除しました。', 'Pause journal deleted for the selected account.')
