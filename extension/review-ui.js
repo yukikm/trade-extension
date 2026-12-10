@@ -8,12 +8,14 @@ import {
   parseHistory,
   sourceEventKey,
   reconstructPositions,
+  unallocatedReceipts,
   previousOutcomes,
   summarizePositions,
 } from './review.js';
 import { savedPlanEvidence } from './plan-evidence-ui.js';
 import { allPlans, getPlan } from './storage.js';
 import { changeBulkLink, orderSummary, reconcileBulkPlans, updateBulkOrders } from './bulk-plan-match.js';
+import { receiptTerms } from './cash-terms.js';
 import { compareExecution } from './plan-review.js';
 import { planGap } from './review-explanations.js';
 import { bindExplanationHistory, mountExplanation } from './explanation-ui.js';
@@ -172,7 +174,70 @@ function renderAttribution(scenarios, replay) {
   return block;
 }
 
-function comparePlans(p, claims, mode) {
+function planReceipt(event, position, pending = false) {
+  const record = el('details', null, 'plan-fill-receipt');
+  const name = event.action ?? ({funding:'資金調達',borrow:'借入料',rebate:'還元',liquidation:'清算料',tradeFee:'手数料'})[event.type] ?? event.type;
+  const action = tr(name, ({'新規':'Open','増玉':'Add','部分決済':'Reduce','決済':'Close','最終決済':'Close',
+    '担保移動':'Collateral transfer','借入料':'Borrow fee','資金調達':'Funding','清算料':'Liquidation fee',
+    '手数料':'Trading fee','還元':'Rebate'})[name] ?? event.type);
+  record.append(el('summary', (pending ? tr('配分保留の明細 ', 'Unresolved record ') : tr('元明細 ', 'Source record ')) +
+    event.id + ' · ' + action + (event.part ? ' · ' + event.part : '')));
+  const utc = Number.isSafeInteger(event.time) ? new Date(event.time).toISOString().replace('Z',(event.subMs ?? '')+'Z') : '—';
+  const fields = [[tr('元明細ID', 'Source fill or receipt ID'),[event.idScope,event.id].filter(Boolean).join(' / ')],
+    [tr('時刻 UTC', 'Time (UTC)'),utc], [tr('注文ID', 'Order ID'),event.orderId ?? event.order ?? '—']];
+  if (event.quantity != null) fields.push([tr('成立数量', 'Filled quantity'),event.quantity+' '+event.symbol.replace(/(?:[-/](?:USD|USDC|USDT|PERP))+$/,'')]);
+  if (event.sizeUsd != null) fields.push([tr('建玉の変動額','Change in position size'),event.sizeUsd+' USD']);
+  if (event.deltaAtoms != null) fields.push([tr('指数トークン最小単位','Index token atoms'),event.deltaAtoms]);
+  if (event.price != null) fields.push([tr('約定価格', 'Fill price'),event.price]);
+  if (event.cash || event.fee != null || event.amount != null) {
+    const currency = position.native && position.venue==='phoenix' ? 'USDC' :
+      receiptTerms(event,event.originalCost ?? event.fee ?? event.amount).currency;
+    fields.push([tr('費用・配分済みUSD', 'Cost allocated (USD)'),event.allocation==='account' ? '—' : event.fee ?? event.amount ?? '—'],
+      [tr('元明細の金額', 'Source amount'),[event.receiptRaw ?? event.originalCost ?? event.fee ?? event.amount,
+        currency,event.receiptField].filter(v=>v!=null).join(' ')]);
+  }
+  for (const ref of event.entryAllocations ?? []) fields.push([tr('配分先の入口約定', 'Referenced entry fill'),
+    [ref.idScope,ref.fillId,ref.quantity==null ? ref.amount : ref.quantity].filter(v=>v!=null).join(' / ')]);
+  record.append(table([tr('項目','Field'),tr('元明細','Source record')],fields));
+  return record;
+}
+
+function allocationEvidence(report, fills, p, accountReceipts) {
+  const box = el('div',null,'plan-allocation');
+  if (report.reversal) {
+    const r = report.reversal;
+    box.append(el('p',tr('反転注文の成立内訳。同じ元約定の決済分と反転後の新規分を分けて照合します。',
+      'Reversal fills. Closing and newly opened portions of the source execution are reconciled separately.')),
+      table([tr('数量','Quantity'),tr('保存時','Saved'),tr('成立','Filled')], [
+        [tr('旧建玉の決済','Close previous position'),r.closed], [tr('反転後の新規','Open reversed position'),r.opened],
+        [tr('注文全体','Entire order'),r.quantity]].map(([label,row])=>[label,quantity(row.planned),quantity(row.actual)])),
+      el('p',tr('旧建玉の決済時損益（建玉台帳・決済手数料控除後）','Previous position at this close (position ledger, after closing fee)') +
+        ' · '+tr('計画 ','Planned ')+money(r.plannedClosingNet)+' · '+tr('実績 ','Actual ')+money(r.closingNet)),
+      el('p',tr('以下の出口比較は反転後の新規分です。','The exit comparisons below cover the newly opened portion.')));
+  }
+  const pending = new Set([...(report.allocation?.pending ?? []), ...accountReceipts]);
+  if (report.reason && !pending.size) {
+    for (const e of p.events) if (!fills.includes(e)) pending.add(e);
+    if (!pending.size) for (const e of fills) pending.add(e);
+  }
+  const rows = new Set([...(report.reversal?.closing ?? []),...(report.allocation?.receipts ?? fills),...pending]);
+  if (rows.size) {
+    const source = el('details');
+    source.append(el('summary',tr('配分の根拠と元明細','Allocation evidence and source records')+
+      (pending.size ? tr(' · 保留 ',' · Unresolved ')+pending.size : '')));
+    source.addEventListener('toggle',()=>{
+      if (!source.open || source.childElementCount !== 1) return;
+      if (p.events.some(e=>e.entryAllocations)) source.append(el('p',tr(
+        '取込元が指定した入口約定ID・数量と照合しました。ファイル取込の配分はそのファイルの申告です。',
+        'Entry fill IDs and quantities are checked against the imported receipts. File allocations are assertions from that file.')));
+      for (const e of rows) source.append(planReceipt(e,p,pending.has(e)));
+    });
+    box.append(source);
+  }
+  return box;
+}
+
+function comparePlans(p, claims, mode, accountReceipts = []) {
   const section = el('section', null, 'review-plan review-comparison');
   section.append(el('h4', tr('注文時の計画と約定', 'Order plan and fills')));
   if (!claims?.size && p.native)
@@ -182,10 +247,12 @@ function comparePlans(p, claims, mode) {
   for (const [id, claim] of claims ?? []) {
     if (claim.reason) {
       section.append(el('p', tr('計画 ' + id + ' の照合を保留しました。' + claim.reason, `Cannot link plan ${id}. ${claim.reason}`)));
+      const records = p.events.filter(e=>e.planId===id);
+      for (const e of records) section.append(planReceipt(e,p,true));
       continue;
     }
     const { plan, fills } = claim;
-    const report = compareExecution(p, plan, fills);
+    const report = compareExecution(p, plan, fills, claim.reversal);
     if (plan.example)
       section.append(el('p', tr('デモ用の注文計画。入口前に固定したシナリオと架空の約定を比較します。', 'Demo plan. Compares scenarios fixed before entry with simulated fills.')));
     const tracked = fills[0].bulkOrder;
@@ -223,12 +290,16 @@ function comparePlans(p, claims, mode) {
     else if (Number(delta) > 0)
       summary += tr('計画数量を ' + quantity(delta) + ' ' + plan.symbol + ' 超えています。', `Exceeds the planned quantity by ${quantity(delta)} ${plan.symbol}.`);
     else if (delta === '0') summary += tr('計画数量と成立数量が一致しました。', 'The filled quantity matches the plan.');
-    section.append(el('p', summary));
+    section.append(el('p', summary),allocationEvidence(report,fills,p,accountReceipts));
     if (report.reason) {
       section.append(el('small', report.reason));
       continue;
     }
     section.append(
+      report.allocation ? el('p', tr('この計画への配分 ', 'Allocated to this plan ') +
+        tr('平均出口 ', 'Average exit ') + money(report.allocation.averageExit) + ' · ' +
+        tr('費用 ', 'Costs ') + money(report.allocation.cost) + ' · ' +
+        tr('実現純損益 ', 'Realized net P&L ') + money(report.allocation.net)) :
       p.native && p.venue === 'gmtrade' ? el('p', tr(
         '取引純損益 ' + money(p.tradeNetExact) + ' ／ 取引の4費目 ' + money(p.tradeCostExact) + '。口座全体の損益は含みません。',
         `Trade net P&L ${money(p.tradeNetExact)} · Four verified trade costs ${money(p.tradeCostExact)}. Account-wide P&L is excluded.`)) :
@@ -253,7 +324,7 @@ function comparePlans(p, claims, mode) {
   return section;
 }
 
-function detail(p, context, claims, mode, perp, venue, historicalExits, draft, peers) {
+function detail(p, context, claims, mode, perp, venue, historicalExits, draft, peers, accountReceipts) {
   const section = el('div', null, 'review-detail');
   section.append(
     el('h4', `${p.symbol} · ${direction(p.side)}`),
@@ -275,7 +346,7 @@ function detail(p, context, claims, mode, perp, venue, historicalExits, draft, p
         ' ／ 保有数量 ' + quantity(p.quantityExact) + '。決済済みの集計には含めません。', `Total filled ${quantity(p.entryQtyExact)} · Closed ${quantity(p.exitQtyExact)} · Open ${quantity(p.quantityExact)}. Excluded from closed-position totals.`))
       : el('p', tr(`純損益 ${difference(p.netExact)} ／ 値動きによる損益 ${money(p.grossExact)} ／ 手数料 ${money(p.feesExact)}・資金調達 ${money(p.fundingExact)}・借入 ${money(p.borrowExact)}`, `Net P&L ${difference(p.netExact)} · Price P&L ${money(p.grossExact)} · Fees ${money(p.feesExact)} · Funding ${money(p.fundingExact)} · Borrow fee ${money(p.borrowExact)}`))
   );
-  if (!p.native) section.append(comparePlans(p, claims, mode));
+  if (!p.native) section.append(comparePlans(p, claims, mode, accountReceipts));
   if (p.cashHold) section.append(el('p', p.cashHold === 'unallocated'
     ? tr('口座共通費用の建玉への帰属が未確認です。', 'This position’s share of an account payment is unknown.')
     : p.cashHold === 'allocation-precision'
@@ -743,7 +814,7 @@ export function renderReview(
     draft.form = section;
     const tracked = (file.bulkOrders ?? []).flatMap(book => book.links
       .filter(l => reviewPlans.some(v => v.id === l.planId)).map(l => ({ ...l, account: book.account })));
-    const rows = [...indexedOrders.values()].filter((o) => o.position === p && o.fills.every((f) => !f.planId) &&
+    const rows = [...indexedOrders.values()].map(o=>o.reverse ?? o).filter((o) => o.position === p && o.fills.every((f) => !f.planId) &&
       !(p.venue === 'bulk' && /^(SOL|BTC|ETH)-USD$/.test(p.symbol) && p.subaccount == null &&
         tracked.some(l => l.account === p.account && l.orderId === o.fills[0].orderId)));
     const existing = file.orderLinks.filter((link) => link.positionId === p.id);
@@ -761,7 +832,8 @@ export function renderReview(
           else {
             // A plan refresh can rebuild the positions while waiting for the
             // history lock. Recheck the original position ID in the new index.
-            const position = indexedOrders.get(orderKey(p, orderId))?.position;
+            const order = indexedOrders.get(orderKey(p, orderId));
+            const position = (order?.reverse ?? order)?.position;
             if (position?.id !== p.id)
               throw Error(tr('建玉が変わりました。選び直してください。', 'The position changed. Select it again.'));
             orderLinks = [...links, confirmPlanOrder(storedPlan, position, orderId, indexedOrders, old, links)];
@@ -791,13 +863,14 @@ export function renderReview(
       return section;
     }
     const fields = el('div', null, 'review-tools'), planField = el('div');
-    const orders = new Map(rows.map((o) => [referenceId(o.fills[0]), o.fills]));
+    const orders = new Map(rows.map((o) => [referenceId(o.fills[0]), o]));
     function selectOrder(id) {
       if (draft.orderId !== id) draft.planId = '';
       draft.orderId = id;
       planField.replaceChildren();
       if (!orders.has(id)) return;
-      const candidates = eligiblePlans(reviewPlans, p, orders.get(id), file, [...file.orderLinks, ...tracked]);
+      const order = orders.get(id);
+      const candidates = eligiblePlans(reviewPlans, p, order.fills, file, [...file.orderLinks, ...tracked], order.closing);
       if (!candidates.length) {
         draft.planId = '';
         planField.append(el('p', tr('この入口までに保存した同じ市場・方向の未照合計画はありません。', 'No unlinked plans for this market and side were saved by the entry time.')));
@@ -816,7 +889,7 @@ export function renderReview(
       }), confirmButton);
     }
     const orderInput = choice(p.native ? tr('入口の明細ID', 'Entry event ID') :
-      tr('入口の注文ID', 'Entry order ID'), [['', tr('選択してください', 'Select an option')], ...[...orders].map(([id, fills]) =>
+      tr('入口の注文ID', 'Entry order ID'), [['', tr('選択してください', 'Select an option')], ...[...orders].map(([id, {fills}]) =>
       [id, id + tr(' ／ ', ' / ') + day(fills[0].time) + tr(' UTC ／ ', ' UTC / ') + tr(fills.length + '約定', `${fills.length} ${fills.length === 1 ? 'fill' : 'fills'}`)])], draft.orderId ?? '', selectOrder);
     if (orders.has(draft.orderId)) selectOrder(draft.orderId);
     fields.append(orderInput, planField);
@@ -1207,7 +1280,8 @@ export function renderReview(
           venue,
           historicalExits,
           detailDraft,
-          [...all, ...active]
+          [...all, ...active],
+          unallocatedReceipts(pos,file.events)
         )
       );
     if (pos && !demo) listing.querySelector('.review-detail')?.append(planLinkControls(pos, detailDraft));
