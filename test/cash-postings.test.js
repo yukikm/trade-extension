@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseHistory, previousOutcomes, reconstructPositions } from '../extension/review.js';
 import { prepareDerived } from '../extension/derived-history.js';
+import { mergeReversals, postings } from '../extension/guard-replay.js';
+import { textAmount } from '../extension/decimal.js';
 import { cashDays, cashPostings } from '../extension/cash-postings.js';
 
 const start = Date.UTC(2026, 10, 16), day = start + 86400000;
@@ -125,5 +127,49 @@ test('a missing conversion makes only the affected cost bucket and the preceding
     const rows = await published(events);
     assert.equal(comp(rows, 'position').find(r => r.id === p.id)[bucket + 'Exact'], null);
     assert.deepEqual(comp(rows, 'day').map(r => r.amount), [null, '0']);
+  }
+});
+
+test('a reversal posts its exact whole receipt even when neither USD allocation fits the position ledger', async () => {
+  const exchangeRate = '1.000000000000000005';
+  const terms = rate => ({ currency: 'USDC', decimals: 6, ...(rate != null && {
+    conversion: { kind: 'observed', rate, market: 'USDC/USD', source: 'Venue observation', time: day + 1 },
+  }) });
+  for (const [fee, rate, expected, positionFees] of [
+    ['0.2', exchangeRate, '-0.200000000000000001', null],
+    ['-0.2', exchangeRate, '0.200000000000000001', null],
+    ['0.2', '1', '-0.2', '0.1'],
+    ['0.2', '1.000000000000000001', null, null],
+    ['0.2', null, null, null],
+  ]) {
+    const events = [fill('entry', day, 'buy', '1', '10'),
+      fill('reverse', day + 1, 'sell', '2', '10', { fee, cash: terms(rate) }),
+      fill('exit', day + 2, 'buy', '1', '10')];
+    const positions = reconstructPositions(parsed(events)).closed;
+    assert.deepEqual(positions.map(p => p.feesExact), [positionFees, positionFees]);
+    const receipts = cashPostings(positions);
+    const inverse = cashPostings([...positions].reverse());
+    const feeRows = rows => rows.filter(r => r.sourceId === 'reverse' && r.kind !== 'realized');
+    assert.equal(cashDays(receipts)[0].amount, expected);
+    assert.equal(cashDays(inverse)[0].amount, expected);
+    assert.equal((await published(events)).find(r => r.key[2] === 'day').value.amount, expected);
+    if (rate === exchangeRate) {
+      assert.ok(positions.every(p => p.netExact === null && p.cashHold === 'allocation-precision'));
+      assert.deepEqual(feeRows(receipts), feeRows(inverse));
+      const rows = feeRows(receipts);
+      assert.equal(rows.length, 1);
+      assert.deepEqual([rows[0].positionId, rows[0].part, rows[0].originalAmount, rows[0].currency, rows[0].usdAmount,
+        rows[0].conversion.rate, rows[0].allocationReason], [null, null, fee === '0.2' ? '-0.2' : '0.2',
+        'USDC', expected, rate, 'precision']);
+      assert.ok(positions.every(p => p.events.find(e => e.id === 'reverse').originalCost === (fee === '0.2' ? '0.1' : '-0.1')));
+    } else {
+      assert.equal(feeRows(receipts).length, 2);
+      assert.ok(feeRows(receipts).every(r => r.positionId && (r.usdAmount === null) === (expected === null)));
+    }
+    const replay = positions.flatMap(p => postings(p));
+    mergeReversals(replay);
+    const flip = replay.find(r => r.event.id === 'reverse' && r.entry);
+    assert.equal(flip.amount == null ? null : textAmount(flip.amount), expected);
+    assert.equal(replay.find(r => r.event.id === 'reverse' && r.closing).amount, 0n);
   }
 });

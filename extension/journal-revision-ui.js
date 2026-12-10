@@ -71,7 +71,9 @@ export function revisionPanel(source, group, file) {
             (r.usdAmount ?? '—') + (r.reason ? ' · ' + r.reason : ''),
             [modes[r.conversion.kind], r.conversion.rate, r.conversion.market, r.conversion.source,
               r.conversion.time == null ? null : utc(r.conversion.time)].filter(v => v != null).join(' · '),
-            (r.positionId ?? tr('口座共通', 'Account only')) + (r.allocationSource ? ' · ' + r.allocationSource : ''),
+            (r.positionId ?? tr('口座共通', 'Account only')) + (r.allocationReason === 'precision'
+              ? tr(' · 建玉へのUSD配分に小数18桁を超える精度が必要', ' · Per-position USD allocations require more than 18 decimals')
+              : r.allocationSource ? ' · ' + r.allocationSource : ''),
           ])));
         }
       }

@@ -1,6 +1,7 @@
 import { decimal, numeric, textAmount } from './decimal.js';
 import { postings, mergeReversals } from './guard-replay.js';
 import { convertedCost, receiptTerms } from './cash-terms.js';
+import { sourceEventKey } from './review.js';
 import { nativeCashPostings } from './native-cash-postings.js';
 
 const signedReceipt = cost => numeric(cost) ? textAmount(-decimal(cost)) : null;
@@ -23,7 +24,7 @@ function payment(event, positionId) {
 }
 
 export function cashPostings(positions, accountPayments = []) {
-  const entries = [], rawReceipts = new Map();
+  const entries = [], rawReceipts = new Map(), postedWholeFees = new Set();
   function recordPayment(row, event) {
     entries.push(row);
     if (event.importSource !== 'exchange' || !numeric(event.receiptRaw)) return;
@@ -44,7 +45,15 @@ export function cashPostings(positions, accountPayments = []) {
       fee.originalAmount = fee.usdAmount = textAmount(-allocatedFee);
       fee.allocationSource = 'BULK closed positions';
     }
-    recordPayment(fee, event);
+    if (event.accountFee) {
+      const key = sourceEventKey(event);
+      if (!postedWholeFees.has(key)) {
+        const receipt = payment({ ...event, part: null, originalCost: event.accountFee.original }, null);
+        receipt.allocationReason = 'precision';
+        recordPayment(receipt, event);
+        postedWholeFees.add(key);
+      }
+    } else recordPayment(fee, event);
     if (event.type === 'fill' && ['決済','部分決済'].includes(event.action)) {
       const amount = grossAmount == null ? null : textAmount(grossAmount);
       const terms = receiptTerms({ ...event, cash: undefined }, amount);

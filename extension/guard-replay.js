@@ -71,7 +71,7 @@ export function postings(position, plans) {
 // One fill can end one position and open another. Its close cannot have
 // triggered a cooldown before its own opening, and its cash posts only once.
 export function mergeReversals(rows) {
-  const key = row => JSON.stringify([row.position.symbol, row.event.idScope, row.event.id]);
+  const key = row => JSON.stringify([accountKey(row.position), row.position.symbol, row.event.idScope, row.event.id]);
   const closes = new Map(), settled = new Map(), carried = new Set();
   for (const row of rows) {
     if (row.closing && row.event.type === 'fill') closes.set(key(row), row);
@@ -82,7 +82,10 @@ export function mergeReversals(rows) {
     const closing = closes.get(key(opening));
     if (!closing || byTime(closing.event, opening.event)) continue;
     closing.flip = opening;
-    opening.amount = opening.amount == null || closing.amount == null ? null : opening.amount + closing.amount;
+    const wholeFee = opening.event.accountFee;
+    if (wholeFee && closing.event.accountFee?.usd === wholeFee.usd && closing.grossAmount != null)
+      opening.amount = closing.grossAmount - decimal(wholeFee.usd);
+    else opening.amount = opening.amount == null || closing.amount == null ? null : opening.amount + closing.amount;
     closing.amount = 0n;
     if (closing.feeGap != null) carried.add(opening.position);
   }

@@ -117,7 +117,9 @@ const preciseQuantity = new Intl.NumberFormat(tr('ja-JP', 'en-US'), { maximumFra
 const money = value => reviewUsd(value, false);
 function eventCost(event, usd) {
   if (usd == null && event.originalCost != null && event.cash?.currency)
-    return event.originalCost + ' ' + event.cash.currency + tr('（USD換算未確認）', ' (USD conversion unavailable)');
+    return event.originalCost + ' ' + event.cash.currency + (event.accountFee
+      ? tr('（建玉へのUSD配分未確定）', ' (USD allocation unavailable)')
+      : tr('（USD換算未確認）', ' (USD conversion unavailable)'));
   return money(usd);
 }
 const quantity = (value) => value == null || !Number.isFinite(Number(value)) ? '—' : preciseQuantity.format(value);
@@ -292,6 +294,9 @@ function detail(p, context, claims, mode, perp, venue, historicalExits, draft) {
   if (!p.native) section.append(comparePlans(p, claims, mode));
   if (p.cashHold) section.append(el('p', p.cashHold === 'unallocated'
     ? tr('口座共通費用の建玉への帰属が未確認です。', 'This position’s share of an account payment is unknown.')
+    : p.cashHold === 'allocation-precision'
+      ? tr('反転約定の手数料は口座に計上済みです。建玉ごとのUSD配分には小数18桁を超える精度が必要です。',
+        'The reversal fee is posted to the account. Its per-position USD allocations require more than 18 decimals.')
     : tr('費用のUSD換算が未確認です。', 'A cost lacks a verified USD conversion.')));
   if (p.settlementSource === 'BULK closed positions')
     section.append(el('p', tr('建玉の損益・手数料・資金調達にはBULKの決済集計を使用しています。反転約定の手数料は建玉ごとの配分と元明細の金額が異なる場合があります。', 'P&L, fees and funding use BULK settlement totals. Reversal fees are allocated across positions and may differ from the original fill fee.')));

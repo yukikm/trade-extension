@@ -287,7 +287,7 @@ function result(p) {
     out.netExact = decimalString(gross - cost);
     out.net = Number(out.netExact);
   }
-  if (p.cashHold === 'unconverted') {
+  if (p.cashHold) {
     for (const e of p.events) {
       if ((e.type === 'fill' ? e.fee : e.amount) == null) {
         const bucket = costBucket(e.type);
@@ -337,11 +337,15 @@ export function reconstructPositions(history) {
     const originalFee = decimal(e.fee, 'fee');
     const usdFee = convertedCost(e.fee, e.cash);
     const fee = usdFee == null ? 0n : decimal(usdFee, 'fee');
-    const markFee = (position, original, part, usable = usdFee !== null) => {
+    const markFee = (position, original, part, usable = usdFee !== null, accountFee) => {
       const row = position.events.at(-1);
       if (e.cash || part) row.originalCost = decimalString(original);
       if (part) row.part = part;
-      if (!usable) { position.cashHold = 'unconverted'; row.fee = null; }
+      if (accountFee) row.accountFee = accountFee;
+      if (!usable) {
+        position.cashHold = accountFee ? position.cashHold ?? 'allocation-precision' : 'unconverted';
+        row.fee = null;
+      }
     };
     if (!p || p.side === side) {
       if (!p) {
@@ -356,6 +360,12 @@ export function reconstructPositions(history) {
     const quantum = 10n ** BigInt(18 - (e.cash?.decimals ?? 18));
     const originalExit = originalFee * qty / quantity / quantum * quantum;
     const convertedExit = convertedCost(decimalString(originalExit), e.cash);
+    const originalOpen = originalFee - originalExit;
+    const convertedOpen = quantity > qty ? convertedCost(decimalString(originalOpen), e.cash) : null;
+    // The receipt may be exactly representable in USD even when its individual
+    // position allocations would require rounding beyond the ledger precision.
+    const accountFee = quantity > qty && usdFee != null && (convertedExit == null || convertedOpen == null)
+      ? { original: e.fee, usd: usdFee } : null;
     const exitFee = convertedExit == null ? 0n : decimal(convertedExit, 'fee');
     p.fees += exitFee;
     p.exitQty += qty;
@@ -367,7 +377,7 @@ export function reconstructPositions(history) {
       fee: decimalString(exitFee),
       action: p.quantity ? '部分決済' : '決済',
     });
-    markFee(p, originalExit, quantity > qty ? 'close' : undefined, convertedExit != null);
+    markFee(p, originalExit, quantity > qty ? 'close' : undefined, convertedExit != null, accountFee);
     if (p.quantity === 0n) {
       p.closedAt = e.time;
       if (e.subMs) p.closedAfterMs = true;
@@ -375,10 +385,8 @@ export function reconstructPositions(history) {
       active.delete(group);
       if (quantity > qty) {
         const reversed = startPosition(e, side);
-        const originalOpen = originalFee - originalExit;
-        const convertedOpen = convertedCost(decimalString(originalOpen), e.cash);
         enter(reversed, e, quantity - qty, price, convertedOpen == null ? 0n : decimal(convertedOpen, 'fee'));
-        markFee(reversed, originalOpen, 'open', convertedOpen != null);
+        markFee(reversed, originalOpen, 'open', convertedOpen != null, accountFee);
         active.set(group, reversed);
       }
     }
