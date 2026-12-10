@@ -113,7 +113,7 @@ async function collectPages(readPage, decode, keepRow, { scan, stream, getTime, 
       if (!scan && rows.length + selected.length > MAX_ROWS) fail(tr('履歴が取込上限を超えています。', 'History exceeds the import limit.'));
       const distinct = scan && identity ? distinctPageRows(selected, identity, previous) : selected;
       for (const row of distinct) rows.push(row);
-      return { next, missing: decoded.missing, ...pageBounds(distinct, getTime ?? (() => null)) };
+      return { next, missing: decoded.missing,sourceRange:decoded.sourceRange, ...pageBounds(distinct, getTime ?? (() => null)) };
     }
     if (scan) {
       try { await scan.read(stream, cursor, () => readPage(cursor), accept); }
@@ -390,7 +390,7 @@ export async function loadBulkPositions(input, { fetcher = globalThis.fetch, sca
         fail(tr('BULKの履歴範囲が取得中に変化しました。', 'BULK history coverage changed during the request.'));
       coverage = p.coverage;
       interval = range;
-      return { data: body.data, next: nextCursor(p.hasMore, p.nextCursor), missing: p.coverage !== 'complete' || end !== asOf };
+      return { data: body.data, next: nextCursor(p.hasMore, p.nextCursor), missing: p.coverage !== 'complete' || end !== asOf,sourceRange:{unit:'slot',from:String(start),to:String(asOf)} };
     }, null, { scan, stream, getTime: row => bulkTime(row.closeTime)[0],
       identity: row => JSON.stringify([row.owner, bulkSubaccount(row, account), row.symbol, row.closeSlot ?? row.closeTime, row.sequence ?? row.openTime]) }
   );

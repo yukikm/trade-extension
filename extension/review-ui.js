@@ -27,6 +27,7 @@ import { exitBasis } from './exit-reference.js';
 import { createExitMarkets, loadExitDays, missingExitDays } from './exit-markets.js';
 import { createExitComparison } from './exit-comparison-ui.js';
 import { createGmtradeBehavior } from './gmtrade-behavior-ui.js';
+import { reviewBreakdown } from './review-breakdown-ui.js';
 import { createStreakComparison } from './streaks-ui.js';
 import { createGuardReplay } from './guard-replay-ui.js';
 import { replayExit } from './exit-replay.js';
@@ -476,6 +477,7 @@ export function renderReview(
   const focusDetail = Boolean(selection?.positionId || focusTrade);
   let similar = Number.isFinite(cutoff), range = selection?.range === 'all' ? 'all' : '100', group = selection?.group, asset = '',
     side = selection?.side ?? '', regime = '', planFilter = '', page = 0, selected = selection?.positionId ?? '';
+  const breakdownState = {open:false, dimension:'all'};
   let detailDraft, updateAccountSpot, updateGmtradeSpot;
   activeViews.set(container, { token, venue, demo, selection, refresh, perp, sourceSymbol });
   const groupName = demo ? tr('デモ口座 · 架空の約定', 'Demo account · simulated fills') : tr('端末に保存した口座履歴', 'Account history on this device');
@@ -1046,12 +1048,12 @@ export function renderReview(
       ? similarTrades({ closed: all, group, selection: { cutoff, side, reference, symbol: sourceSymbol }, range, context: p => contexts.get(p) })
       : null;
     const candidates = comparison?.rows ?? scoped;
+    const matchesSelection = p => (!planFilter || linkStatus(linkedPlans.get(p)) === planFilter) &&
+      (!asset || p.symbol === asset) && (!side || p.side === side);
     const rows = candidates.filter((p) => {
       const c = contexts.get(p);
       return (
-        (!planFilter || linkStatus(linkedPlans.get(p)) === planFilter) &&
-        (!asset || p.symbol === asset) &&
-        (!side || p.side === side) &&
+        matchesSelection(p) &&
         (!regime ||
           (regime === 'missing'
             ? !c
@@ -1069,13 +1071,14 @@ export function renderReview(
     } else {
       const stats = gmtradeNative ? null : !comparison ? summarizePositions(rows, { exact: true })
         : reviewAmounts(rows.length === candidates.length ? comparison.stats : summarizeTrades(rows));
-      const matched = [...contexts.values()].filter(Boolean).length;
-      const withVolume = [...contexts.values()].filter(c => c?.volumeRatio != null).length;
+      const selectedCandidates=(comparison?.eligibleRows ?? scoped).filter(matchesSelection);
+      const matched=selectedCandidates.filter(p=>contexts.get(p)).length;
+      const withVolume=selectedCandidates.filter(p=>contexts.get(p)?.volumeRatio!=null).length;
       listing.append(
         el(
           'p',
-          tr(`決済済み ${historical.length}件 ／ 対象期間 ${scoped.length}件 ／ 現物足照合 ${matched}件 ／ 出来高比較 ${withVolume}件`,
-            `Closed ${historical.length} · In scope ${scoped.length} · Spot matched ${matched} · Volume compared ${withVolume}`) +
+          tr(`決済済み ${historical.length}件 ／ 対象期間 ${selectedCandidates.length}件 ／ 現物足照合 ${matched}件 ／ 出来高比較 ${withVolume}件`,
+            `Closed ${historical.length} · In scope ${selectedCandidates.length} · Spot matched ${matched} · Volume compared ${withVolume}`) +
             (native ? tr(' ／ 取込済みの決済のみ', ' · Imported closes only') : tr(` ／ 保有中 ${open}件`, ` · Open ${open}`))
         ),
         gmtradeNative ? gmtradeSummary(rows) : table(
@@ -1091,6 +1094,10 @@ export function renderReview(
           ]
         )
       );
+      listing.append(reviewBreakdown({file, account:sourceAccount, stored:[...all,...active], history:historical,asset,
+        candidates:selectedCandidates, matches:rows, contexts,
+        conditions:{similar, regime, reference}, state:breakdownState, gapsFor:context.missingTimes,
+        inspect:p => detail(p,context,linkedPlans.get(p),demo ? 'demo' : 'live',perp,venue,historicalExits,newDetail(p.id),[...all,...active])}));
       if (similar && rows.length && !gmtradeNative) {
         listing.append(el('p',
           tr('勝ち ' + stats.wins + '件（平均 ' + difference(stats.winMean) + '） ／ 負け ' + stats.losses +
