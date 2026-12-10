@@ -93,6 +93,46 @@ test('broken publisher revision times keep a publication gap alongside independe
   assert.deepEqual(result.gaps, [{ from: start + 10, to: start + 13, reason: 'headline_version_unavailable' }]);
 });
 
+test('a later publisher timestamp confirms an unchanged headline for the same cutoff on warm and cold reads', async () => {
+  let now = end + 1000, revision;
+  const create = () => createMarketData({ now: () => now, fetcher: async () => Response.json([
+    item('Same headline', start, 'story', revision),
+  ]) });
+  const warm = create();
+  assert.equal((await readMaterials(warm)).data.length, 0);
+  now += 61_000;
+  revision = end - 1;
+  const confirmed = await readMaterials(warm);
+  assert.deepEqual(confirmed.data, (await readMaterials(create())).data);
+  assert.equal(confirmed.data[0].versionAvailableAt, revision);
+  assert.equal(confirmed.data[0].availabilityBasis, 'publisher_revision');
+  assert.deepEqual(confirmed.gaps, []);
+  assert.equal((await readMaterials(warm, revision - 1)).data.length, 0);
+});
+
+test('late revision evidence cannot cross the last observation of a different headline', async () => {
+  let now = end + 1000, title = 'Earlier', revision;
+  const market = createMarketData({ now: () => now, fetcher: async () => Response.json([
+    item(title, start, 'story', revision),
+  ]) });
+  await readMaterials(market);
+  now += 61_000;
+  await readMaterials(market);
+  const lastEarlier = now;
+  now += 61_000;
+  title = 'Current';
+  await readMaterials(market);
+  now += 61_000;
+  revision = lastEarlier;
+  const conflicting = await readMaterials(market, revision);
+  assert.deepEqual(conflicting.data.map(n => n.title), ['Earlier']);
+  now += 61_000;
+  revision = lastEarlier + 1;
+  const supported = await readMaterials(market, revision);
+  assert.deepEqual(supported.data.map(n => [n.title, n.versionAvailableAt]), [['Current', revision]]);
+  assert.deepEqual((await readMaterials(market, revision - 1)).data.map(n => n.title), ['Earlier']);
+});
+
 test('all full pages sharing the inclusive start must be read before marking the boundary complete', async () => {
   for (const mode of ['short-page', 'empty-page', 'rate-limited', 'page-limit']) {
     let pages = 0;
