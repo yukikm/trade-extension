@@ -387,21 +387,27 @@ export function createMarketData({
         if (url.protocol !== 'https:' || url.username || url.password) continue;
         earliest = Math.min(earliest, publishedAt);
         if (articles.has(url.href)) continue;
+        // A provider can return a corrected headline on the very first read.
+        // An explicit revision timestamp is a lower bound for this version.
+        const revised = row.updated_at == null ? publishedAt : timeOf(row.updated_at);
+        if (!saneTime(revised) || revised < publishedAt || revised > now()) continue;
         const versions = articleHistory.get(url.href) ?? [];
         const old = versions.at(-1);
         if (
           !old ||
           old.title !== row.title ||
           old.source !== row.source_name ||
-          old.publishedAt !== publishedAt
+          old.publishedAt !== publishedAt ||
+          (revised > publishedAt && revised !== old.publisherRevision)
         ) {
           versions.push({
             source: row.source_name,
             title: row.title,
             url: url.href,
             publishedAt,
-            versionAvailableAt: old ? now() : publishedAt,
-            availabilityBasis: old ? 'observed' : 'published',
+            publisherRevision: revised,
+            versionAvailableAt: old ? now() : revised,
+            availabilityBasis: old ? 'observed' : revised > publishedAt ? 'publisher_revision' : 'published',
           });
           if (versions.length > 8) versions.shift();
           boundedPut(articleHistory, url.href, versions, 1600);
@@ -428,6 +434,14 @@ export function createMarketData({
     gap(gaps, from, Math.min(to, min), res.value.partialReason ?? 'archive_unverified');
     const end = Math.min(to, knownThrough + 1, res.fetchedAt + 1);
     gap(gaps, Math.max(from, end, min), to, 'outside_cutoff');
+    // The publication can be in range while its original headline is
+    // unavailable. Do not represent an unverified revision as a zero result.
+    for (const versions of res.value.articles) {
+      const first = versions[0];
+      if (first.publishedAt >= from && first.publishedAt < end && first.versionAvailableAt > knownThrough)
+        gap(gaps, first.publishedAt, first.publishedAt + 1, 'headline_version_unavailable');
+    }
+    gaps.sort((a, b) => a.from - b.from);
     return {
       ...metadata(res, registry),
       knownThrough,

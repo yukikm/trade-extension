@@ -15,16 +15,17 @@ const invite = { user: randomUUID(), hash: createHash('sha256').update(code).dig
 const { outputFiles } = await build({ entryPoints: ['server/worker/index.js'], write: false, bundle: true,
   format: 'esm', platform: 'neutral', external: ['cloudflare:*', 'node:*'] });
 
-async function start(t, { invites = [invite], persist = false, onCall, key = 'offline-model' } = {}) {
+async function start(t, { invites = [invite], persist = false, onCall, news, key = 'offline-model' } = {}) {
   let calls = 0;
   const mf = new Miniflare(convertV4MiniflareOptions({
     modules: true, script: outputFiles[0].text, cf: false,
     compatibilityDate: config.compatibility_date, compatibilityFlags: config.compatibility_flags,
-    durableObjects: { GATE: { className: 'ExplanationGate', useSQLite: true } },
+    durableObjects: { GATE: { className: 'ExplanationGate', useSQLite: true }, NEWS: { className: 'CandleNews', useSQLite: true } },
     resourcePersistencePath: persist || undefined,
-    bindings: { INVITE_HASHES: JSON.stringify(invites), OPENAI_API_KEY: key },
+    bindings: { INVITE_HASHES: JSON.stringify(invites), OPENAI_API_KEY: key, NEWS_INVITE_HASHES: JSON.stringify(news ? [news.digest] : []), NEWS_COINGECKO_DEMO_API_KEY: 'fixture-key' },
     async outboundService(req) {
       calls++;
+      if (news) return news.upstream(req);
       assert.equal(req.url, 'https://api.openai.com/v1/responses');
       assert.equal(req.headers.get('authorization'), 'Bearer offline-model');
       const body = await req.json();
@@ -143,5 +144,36 @@ test('Worker blocks overlapping generations across sessions and discards results
     await send('unpair', 200, { token: a.token });
   } finally { finish.resolve(); }
   await first;
+  assert.equal(calls(), 1);
+});
+
+test('invited candle news has a separate read capability, cutoff and rate limit', async t => {
+  const secret = 'news_' + randomBytes(32).toString('base64url');
+  const digest = createHash('sha256').update(secret).digest('hex');
+  const end = Date.UTC(2026, 0, 2), from = end - 300_000;
+  const article = (title, at) => ({ title, url: 'https://publisher.test/' + title, related_coin_ids: ['bitcoin'],
+    posted_at: new Date(at).toISOString(), type: 'news', source_name: 'Publisher' });
+  const { send, pair, calls } = await start(t, { news: { digest, upstream: req => {
+    const url = new URL(req.url);
+    assert.equal(url.hostname, 'api.coingecko.com'); assert.equal(url.pathname, '/api/v3/news');
+    assert.equal(url.searchParams.get('coin_id'), 'bitcoin');
+    assert.equal(req.headers.get('x-cg-demo-api-key'), 'fixture-key');
+    assert.equal(req.headers.get('authorization'), null);
+    return EdgeResponse.json([article('late', end + 1), article('included', end), article('older', from - 1)]);
+  } } });
+  const path = '../news/v1/markets/orca-cbbtc-usdc/materials?' + new URLSearchParams({ from, to: end + 1, knownThrough: end });
+  const read = (status, token = secret, extra = {}) => send(path, status, { method: 'GET', token, ...extra });
+  await read(401, (await pair()).token);
+  await send('quota', 401, { token: secret });
+  await read(403, secret, { from: 'https://elsewhere.test' });
+  await read(405, secret, { method: 'POST' });
+  await send(path + '&venue=bulk', 400, { method: 'GET', token: secret });
+  await read(401, code);
+  assert.equal(calls(), 0);
+  const result = await read(200);
+  assert.equal(result.coverage, 'complete');
+  assert.deepEqual(result.data.map(i => i.title), ['included']);
+  for (let i = 1; i < 12; i++) await read(200);
+  assert.equal((await read(429)).code, 'rate_limited');
   assert.equal(calls(), 1);
 });

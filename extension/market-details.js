@@ -1,3 +1,4 @@
+import { articleEvidence } from './candle-news.js';
 import { tr } from './i18n.js';
 import { spotSeries } from './spot-series.js';
 const ROOT = 'http://127.0.0.1:8787/v1/';
@@ -130,27 +131,11 @@ function materialLines(doc, response, from, cutoff, market) {
     throw new Error(tr('記事の応答を読み取れません。', 'Cannot read the news response.'));
   }
   const lines = [];
-  for (const item of response.data) {
-    if (
-      !item ||
-      typeof item.title !== 'string' ||
-      typeof item.source !== 'string' ||
-      !Number.isSafeInteger(item.publishedAt) ||
-      item.publishedAt < from ||
-      item.publishedAt > cutoff ||
-      !Number.isSafeInteger(item.versionAvailableAt) ||
-      item.versionAvailableAt > cutoff
-    )
-      continue;
-    let url;
-    try {
-      url = new URL(item.url);
-    } catch {
-      continue;
-    }
-    if (url.protocol !== 'https:' || url.username || url.password) continue;
+  for (const raw of response.data) {
+    const item = articleEvidence(raw, from, cutoff);
+    if (!item) continue;
     const link = element(doc, 'a', item.title);
-    link.href = url.href;
+    link.href = item.url;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
     const row = element(doc, 'p', utc(item.publishedAt) + ' · ' + item.source + tr('　', ' '));
