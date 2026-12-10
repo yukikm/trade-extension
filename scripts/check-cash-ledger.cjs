@@ -93,6 +93,26 @@ const { launchOptions, pauseUntil } = require('./extension-browser.cjs');
       const result = await readDerivedRows(scope);
       return result?.scopes[0]?.postings.some(r => r.sourceId === 'missing-FX');
     }, { venue:scope.venue, account:scope.account }));
+    const other = await legacy.newPage();
+    await other.route('**/seed-v4', route => route.fulfill({ contentType:'text/html', body:'<title>Concurrent import</title>' }));
+    await other.goto(new URL('/seed-v4',url).href);
+    const baseline = await migrated.evaluate(async () => (await import('./journal-db.js')).readJournal());
+    async function race(tab, funding) {
+      return tab.evaluate(async ({ baseline, funding }) => {
+        const { saveJournal } = await import('./journal-db.js');
+        const next = { ...baseline, revision:crypto.randomUUID(), events:baseline.events
+          .filter(e => e.id !== 'missing-FX').map(e => e.id === 'fund' ? { ...e, amount:funding } : e) };
+        try { await saveJournal(next,{ expected:baseline.revision }); return { ok:true, revision:next.revision, funding }; }
+        catch { return { ok:false }; }
+      }, { baseline, funding });
+    }
+    const updates = await Promise.all([race(migrated,'3'),race(other,'4')]);
+    assert.equal(updates.filter(r => r.ok).length, 1);
+    const winner = updates.find(r => r.ok);
+    const projection = await migrated.evaluate(async s => (await import('./derived-history.js')).readDerivedRows(s),
+      { venue:scope.venue, account:scope.account, revision:winner.revision });
+    assert.equal(projection.scopes[0].days.at(-1).amount, String(10-Number(winner.funding)));
+    assert.equal(projection.scopes[0].postings.find(r => r.sourceId === 'fund').originalAmount, '-' + winner.funding);
     await legacy.close();
     console.log('PASS dashboard import, dated account receipts −3/+8, lifecycle +5, FX evidence, reimport unresolved original token display and v4 migration');
   } finally { server.kill(); await browser?.close(); }
