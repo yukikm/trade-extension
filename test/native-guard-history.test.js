@@ -186,7 +186,7 @@ function twoPhoenixLifecycles() {
     return {p,events,trades};
   });
   let reads=0;
-  const scenario = { unavailable:null, endpoint:'events', slots:[123], indexes:[3], async fetcher(raw) {
+  const scenario = { records, unavailable:null, endpoint:'events', slots:[123], indexes:[3], async fetcher(raw) {
     const {pathname} = new URL(raw);
     if (pathname.includes('/trader/state/')) {
       const n = reads++;
@@ -240,4 +240,22 @@ for (const endpoint of ['events','trades']) test('Phoenix preserves a proved pos
   assert.equal((await lookup('phoenix',args)).rules[0].status,'unknown');
   at = start+86_400_000+1000;
   assert.equal((await lookup('phoenix',args)).rules[0].status,'inactive');
+});
+
+test('Phoenix locates an empty detail history only when the other endpoint verifies the position boundary', async () => {
+  const {createGuardService} = await import('../extension/guard-evidence.js');
+  const args = {account,timeZone:'UTC',dailyBasis:'posted-cashflows',dailyLimit:'1'};
+  async function outcome(recordsAt, missing, conflict = false) {
+    const fixture = twoPhoenixLifecycles(), p = fixture.records[recordsAt];
+    for (const endpoint of missing) p[endpoint] = [];
+    if (conflict) p.p.openedAt = iso(start + 3500);
+    const result = await createGuardService({fetcher:fixture.fetcher,clock:() => now})('phoenix',args);
+    return [result.rules[0].status,result.rules[0].time,result.daily.net];
+  }
+  for (const endpoint of ['events','trades']) {
+    assert.deepEqual(await outcome(1,[endpoint]),['active',start+2000,null]);
+    assert.deepEqual(await outcome(0,[endpoint]),['unknown',undefined,null]);
+    assert.deepEqual(await outcome(1,[endpoint],true),['unknown',undefined,null]);
+  }
+  assert.deepEqual(await outcome(1,['events','trades']),['unknown',undefined,null]);
 });

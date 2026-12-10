@@ -78,15 +78,16 @@ async function positionCash(account, index, p, fetcher, now, eventIds) {
   const path = '/' + encodeURIComponent(p.positionId) + '/events';
   const unavailable = error => {
     if (!(error instanceof ExchangeRequestError) || error.phoenixUserMissing) throw error;
-    return null;
+    return [];
   };
   const [events, trades] = await Promise.all([
     phoenixPages(account, index, path, {}, fetcher, undefined, guardPages).catch(unavailable),
     phoenixTrades(account, index, p.positionId, { fetcher, scan: guardPages, position: {symbol:p.marketSymbol, subaccount:p.subaccountIndex} }).catch(unavailable),
   ]);
-  if ((!trades && !events) || trades?.length === 0 || p.complete !== true || !['long','short'].includes(p.side)) invalid();
-  if (!events) return missingEvents(account,index,p,trades,now);
-  if (!events.length) invalid();
+  // The inventory requires an opening fill. An exhausted but empty endpoint
+  // supplies no boundary evidence; verify the independent endpoint instead.
+  if ((!trades.length && !events.length) || p.complete !== true || !['long','short'].includes(p.side)) invalid();
+  if (!events.length) return missingEvents(account,index,p,trades,now);
   let previous, held = 0n, entry = 0n, exit = 0n, peak = 0n, fees = 0n, gross = 0n, funding = 0n, intervalFunding = 0n, i = 0;
   const sign = p.side === 'long' ? 1n : -1n, receipts = [], boundaries = [];
   for (const e of events) {
@@ -107,12 +108,12 @@ async function positionCash(account, index, p, fetcher, now, eventIds) {
       if (!held || before !== after || size || pnl) invalid();
     } else {
       const opening = e.kind === 'open' || e.kind === 'increase';
-      const t = trades?.[i++];
       if (!size || size < 0n || after !== before + (opening ? sign : -sign) * size ||
           e.kind !== (opening ? before ? 'increase' : 'open' : after ? 'reduce' : 'close') ||
           (e.kind === 'open' && e !== events[0]) || (e.kind === 'close' && e !== events.at(-1)) ||
           (opening && pnl !== 0n) || amount(e.price) <= 0n) invalid();
-      if (trades) {
+      if (trades.length) {
+        const t = trades[i++];
         if (!t || e.kind !== t.action || e.slot !== t.slot ||
             byStamp(when, { time:t.time, subMs:t.subMs ?? '' }) || amount(t.quantity) !== size ||
             amount(e.price) !== amount(t.price) || after !== amount(t.sizeAfter) ||
@@ -144,7 +145,7 @@ async function positionCash(account, index, p, fetcher, now, eventIds) {
       usdAmount:textAmount(pnl + payment - paid), slot:e.slot, coordinate:key });
   }
   const closed = p.status === 'closed';
-  if (!trades) {
+  if (!trades.length) {
     if (!boundaries.length || boundaries[0].action !== 'open' ||
         closed !== (boundaries.at(-1).action === 'close') || closed !== !held ||
         (!closed && (p.closeKey != null || p.closedAt != null)) ||
