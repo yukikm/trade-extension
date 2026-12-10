@@ -554,7 +554,8 @@ async function refreshPlans() {
     if (
       req !== plansRequest ||
       (plans.length === saved.length && plans.every((p, i) => p.id === saved[i].id &&
-        p.entryReference === saved[i].entryReference && p.bulkReceipt?.orderId === saved[i].bulkReceipt?.orderId &&
+        p.entryReference === saved[i].entryReference && p.gmSubmissionRevision === saved[i].gmSubmissionRevision &&
+        p.bulkReceipt?.orderId === saved[i].bulkReceipt?.orderId &&
         p.referenceAccount === saved[i].referenceAccount && p.dailyAccount === saved[i].dailyAccount &&
         p.similarEvidenceState === saved[i].similarEvidenceState))
     )

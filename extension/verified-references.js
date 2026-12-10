@@ -2,7 +2,7 @@
 // recheck the reference against the independent journal. Never infer identity
 // from proximity, a displayed price or the absence of competing clicks.
 import { syncPoint } from './history-sync.js';
-import { GMTRADE_POOLS } from './gmtrade-settlement.js';
+import { GMTRADE_POOLS, gmtradeRecordKey } from './gmtrade-settlement.js';
 import { decimal } from './decimal.js';
 import { tr } from './i18n.js';
 
@@ -73,7 +73,10 @@ export function applyVerifiedPlans(positions, plans, file) {
           !['partial','partialCanceled','filled'].includes(r.status) || fills.length!==r.fills.length ||
           new Set(fills.map(e=>e.tradeId)).size!==fills.length || fills.some(e=>!e.nativeEntryId || e.position!==r.position ||
           e.order!==r.order || e.store!==r.store || !r.fills.some(f=>f.tradeId===e.tradeId && f.previousId===e.previousId &&
-            f.slot===e.slot && f.before===e.beforeUsd && f.after===e.afterUsd && f.atoms===e.deltaAtoms && f.price===e.executionPerAtom))) continue;
+            f.slot===e.slot && f.time===e.time && f.before===e.beforeUsd && f.after===e.afterUsd && f.atoms===e.deltaAtoms &&
+            f.beforeAtoms===e.beforeAtoms && f.afterAtoms===e.afterAtoms && f.price===e.executionPerAtom &&
+            (p.historySource==='rpc' ? f.signature===e.signature && f.instruction===e.instruction :
+              gmtradeRecordKey.test(e.recordId) && Number(e.recordId.slice(0,12))===e.slot)))) continue;
     } else if (fills.length !== 1 || !fills[0].nativeEntryId ||
         (p.venue === 'gmtrade' && (!['indexer','rpc'].includes(p.historySource) ||
           GMTRADE_POOLS.get(p.market) !== plan.symbol + '/USD [USDC-USDC]'))) continue;

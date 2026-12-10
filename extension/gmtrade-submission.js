@@ -117,13 +117,14 @@ export async function gmSubmission(plan,input,rpc=publicRpc) {
       if(row.err!==null) continue;
       const tx=await get(row.signature),{keys,slot}=transaction(tx,row.signature);
       check(slot===row.slot && tx.meta.err===null && Array.isArray(tx.meta.innerInstructions));
+      const previousFillCount=fills.length, previousTerminal=terminal;
       const decoded=decodeGmtradeTransaction(tx);
       for(const e of decoded.events.filter(e=>e.order===receipt.order)) {
         check(!terminal && e.time>=receipt.time && e.time===tx.blockTime*1000 && e.user===receipt.owner && e.store===store && e.market===receipt.pool && e.position===receipt.position &&
           e.side===receipt.side && ['新規','増玉'].includes(e.action) && !ids.has(e.tradeId));
         const amount=decimal(e.afterUsd)-decimal(e.beforeUsd);check(amount>0n);
         ids.add(e.tradeId);
-        fills.push({tradeId:e.tradeId,previousId:e.previousId,amount:textAmount(amount),before:e.beforeUsd,after:e.afterUsd,atoms:e.deltaAtoms,price:e.executionPerAtom,slot,signature:row.signature,instruction:e.instruction});
+        fills.push({tradeId:e.tradeId,previousId:e.previousId,amount:textAmount(amount),before:e.beforeUsd,after:e.afterUsd,atoms:e.deltaAtoms,beforeAtoms:e.beforeAtoms,afterAtoms:e.afterAtoms,price:e.executionPerAtom,time:e.time,slot,signature:row.signature,instruction:e.instruction});
       }
       for(const group of tx.meta.innerInstructions) for(const [at,ix] of group.instructions.entries()) {
         if(keys[ix.programIdIndex]!==program || ix.accounts?.length!==1 || keys[ix.accounts[0]]!==authority) continue;
@@ -139,6 +140,8 @@ export async function gmSubmission(plan,input,rpc=publicRpc) {
         }
         terminal={state:bytes[169],signature:row.signature,instruction:group.index+'.'+at};
       }
+      // An unrecognized order update may change its requested size.
+      check(row.signature===sig || previousFillCount!==fills.length || previousTerminal!==terminal);
     }
     const head=await history();check(head[0]?.signature===rows[0].signature);
     const filled=fills.reduce((n,f)=>n+decimal(f.amount),0n), total=decimal(receipt.requested);

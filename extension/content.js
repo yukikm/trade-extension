@@ -319,7 +319,8 @@
         button('save', tr('計画を保存', 'Save plan'), { class: 'primary', disabled: '' }),
         button('dashboard', tr('取引レビューを開く ↗', 'Trade review ↗'))
       ),
-      button('saved-plans', tr('保存した計画を見る ↗', 'Saved plans ↗'), { hidden: '' })
+      button('saved-plans', tr('保存した計画を見る ↗', 'Saved plans ↗'), { hidden: '' }),
+      button('gm-result', tr('この計画の送信結果リンクを選ぶ','Select submission link for this plan'), {hidden:''})
     );
     shadow.append(el('section', { class: 'card', 'aria-label': tr('注文前分析', 'Pre-trade analysis') }, bar, body));
   }
@@ -579,6 +580,31 @@
     const accountTracking = change && globalThis.PerpAtlasAccountSnapshot?.mount({
       change, venue: context.venue, symbol, active, panelOpen: () => open, send, onChange:updateEstimate,
     });
+    let gmSelection, gmOperation=0;
+    function offerGmResult(id, operation) {
+      if (operation!==gmOperation || !active()) return;
+      const pick=byId('gm-result');
+      pick.hidden=false;
+      pick.onclick=event=>{
+        if (!event.isTrusted || !active() || operation!==gmOperation) return;
+        gmSelection?.abort();
+        const controller=new AbortController();
+        gmSelection=controller;
+        fixed(byId('status'),tr('GMTradeがこの計画の送信後に表示した本番取引リンクを選んでください。',
+          'Select the mainnet transaction link GMTrade displayed after you submitted this plan.'));
+        document.addEventListener('click',async click=>{
+          if (!click.isTrusted || !active() || operation!==gmOperation) return;
+          const link=click.target?.closest?.('a[href]');
+          if (!link || !/^https:\/\/(?:solscan\.io|explorer\.solana\.com)\/tx\/[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(link.href)) return;
+          click.preventDefault(); click.stopImmediatePropagation(); controller.abort(); pick.hidden=true;
+          const result=await send('live-gmtrade-submission',{id,submit:link.href}).catch(()=>null);
+          if (active()) fixed(byId('status'),result?.ok ? tr('送信結果を照合しました。保存した計画で確認できます。',
+            'Submission verified. View it in Saved plans.') : tr('保存した計画で送信リンクを指定し、RPCの読み取りを許可してください。',
+            'Open Saved plans, select the submission link and permit the RPC read.'));
+        },{capture:true,signal:controller.signal});
+        setTimeout(()=>controller.abort(),60000);
+      };
+    }
     const guard = editing && globalThis.PerpAtlasGuard?.mount({
       symbol,
       container:guardContainer, venue:context.venue, active,
@@ -589,7 +615,8 @@
       },
       getOrder:() => sizeBinder?.orderSnapshot?.() ?? blank,
       async onEntry(action, receiptChannel) {
-        const own = generation;
+        const own = generation, operation=++gmOperation;
+        if (context.venue==='gmtrade') { gmSelection?.abort(); byId('gm-result').hidden=true; }
         sizeBinder?.refresh();
         if (byId('source').value === 'field') {
           // The linked limit is evidence about the order even when the
@@ -632,6 +659,7 @@
           result = await send('live-entry-save', payload);
         }
         if (result?.ok && active()) {
+          if (context.venue==='gmtrade' && result.id) offerGmResult(result.id,operation);
           byId('saved-plans').hidden = false;
           if (receipt) void receipt.then(response => {
             if (response && active()) return send('live-bulk-receipt', { id: result.id, response });
