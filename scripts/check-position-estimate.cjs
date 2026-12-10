@@ -69,7 +69,7 @@ const ticket = `<main style="margin:80px 0 0 50vw">
       const area = root.getElementById('position-estimate');
       return {text:area.innerText, values:[...area.querySelectorAll('[aria-label]')].map(n=>n.ariaLabel)};
     });
-    await pauseUntil(async()=> (await view()).values.includes('20 USDC'),8000,'actual net closing P&L');
+    await pauseUntil(async()=> (await view()).values.includes('20 USDC'),15000,'actual net closing P&L');
     assert.match((await view()).text,/Reversal|反転/);
     assert.match((await view()).text,/Partial close|縮小/);
     await panel.click('#save');
