@@ -39,6 +39,7 @@ export function nativeEntryPlan(venue, input, draft, now) {
   // The account of Pacifica's selected subaccount is already its public key.
   // BULK's verified action is specifically its cross-margin master account.
   const rawQuantity = fieldAmount(input.rawQuantity);
+  const displayedQuantity = venue === 'jupiter' && fieldAmount(input.displayedQuantity);
   const limitPrice = venue === 'bulk' && input.orderType === 'limit' && fieldAmount(input.limitPrice);
   const sameQuantity = input.rawQuantity == null || (rawQuantity && decimal(rawQuantity) === decimal(value));
   const matched = sameQuantity && draft && (!confirmation ||
@@ -54,6 +55,7 @@ export function nativeEntryPlan(venue, input, draft, now) {
     mode:'live', dataMode:'live-order', version:1, status:matched ? draft.status : 'no-estimate',
     capture:{purpose, estimateId:matched ? draft.id : null, ruleRevision:ruleRevision ?? null,
       ruleVersion:ruleVersion ?? null, rawQuantity, ...(confirmation && {confirmation}),
+      ...(displayedQuantity && {displayedQuantity}),
       ...(venue === 'bulk' && ['market','limit'].includes(input.orderType) ? { orderType:input.orderType } : {}),
       ...(limitPrice ? { limitPrice } : {}),
       rules:{dailyLimit:input.dailyLimit,

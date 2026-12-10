@@ -67,13 +67,28 @@
     return false;
   }
 
-  const dialogSelector = 'dialog,[role="dialog"],[role="alertdialog"]';
+  const dialogSelector = 'dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"]';
   function dialogAction(button) {
     if (!button) return false;
     if (button.closest(dialogSelector) || button.hasAttribute('popovertarget') ||
         button.getAttribute('command') === 'show-modal' || button.getAttribute('aria-haspopup') === 'dialog') return true;
     return (button.getAttribute('aria-controls') || '').split(/\s+/).some(id =>
       id && button.getRootNode().getElementById(id)?.matches(dialogSelector));
+  }
+
+  // Read the form synchronously at activation, but allow the native handler to
+  // open its own confirmation before persisting that snapshot. A macrotask
+  // observes both native default actions and synchronous framework renders.
+  function completedActivation(button) {
+    return new Promise(resolve => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => {
+        channel.port1.close();
+        channel.port2.close();
+        resolve(![...document.querySelectorAll(dialogSelector)].some(visible) && !dialogAction(button));
+      };
+      channel.port2.postMessage(null);
+    });
   }
 
   function entryRoute(venue, data, button, scope) {
@@ -669,9 +684,13 @@
     let pendingActivation, enterTarget, lastSave = 0;
     const trackedEvents = {capture:true, signal:signal.signal};
     window.addEventListener('keydown', event => {
-      enterTarget = event.isTrusted && event.key === 'Enter' && !event.isComposing
-        ? event.composedPath()[0] : null;
-      if (enterTarget) setTimeout(() => { enterTarget = null; }, 0);
+      enterTarget = null;
+      if (!config || config.dailyOnly || !active() || location.pathname !== configPath ||
+          !event.isTrusted || event.key !== 'Enter' || event.isComposing) return;
+      const target = event.composedPath()[0], scope = ticket(venue, getOrder()?.input);
+      if (!scope?.contains(target)) return;
+      const key = enterTarget = {target};
+      setTimeout(() => { if (enterTarget === key) enterTarget = null; }, 0);
     }, trackedEvents);
 
     function capture(event) {
@@ -708,15 +727,15 @@
         return;
       }
       const keyboard = event.isTrusted && event.detail === 0 &&
-        (enterTarget === button || (enterTarget === data?.input && button.form && button.form === data.input.form));
+        (enterTarget?.target === button || (enterTarget?.target === data?.input && button.form && data?.input && button.form === data.input.form));
       enterTarget = null;
       if (event.isTrusted && scope?.contains(button) && button.form) {
         const token = pendingActivation = {button, form:button.form};
         setTimeout(() => { if (pendingActivation === token) pendingActivation = null; }, 0);
       }
       const clickedAt = Date.now();
-      const observed = evidence;
       let result = decision(venue, config, evidence, data, button, clickedAt);
+      const observed = result && evidence;
       // Pacifica identifies its active account independently of the expiring
       // position observation, including between two physical activations.
       if (!result && venue === 'pacifica' && event.isTrusted && data?.status === 'bound' &&
@@ -734,14 +753,18 @@
           let pending;
           try {
             pending = onEntry({...config, symbol, eventId:crypto.randomUUID(), clickedAt, side:result.side, unit:data.unit,
-              value:data.value, rawQuantity:data.rawValue, purpose:result.purpose, orderType:result.orderType,
+              value:data.value, rawQuantity:data.rawValue, displayedQuantity:data.displayedSize, purpose:result.purpose, orderType:result.orderType,
               confirmation:{route:venue + '.order-button.v1', activation:keyboard ? 'enter-click' : 'click',
-                decision:result.decision, observedAt:observed?.observedAt ?? null}}, result.receiptChannel);
+                decision:result.decision, observedAt:observed?.observedAt ?? null}}, result.receiptChannel, completedActivation(button));
           } catch {
             planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.');
             return;
           }
           void Promise.resolve(pending).then((saved) => {
+            if (current() && saved?.openedConfirmation) {
+              planStatus.textContent = tr('確認画面を開きました。最終確定は未確認です。', 'Opened a confirmation dialog. Its final submission route is unverified.');
+              return;
+            }
             if (current()) planStatus.textContent = saved
               ? (saved.estimated === false ? tr('注文ボタン操作を試算なしで保存しました。実約定は未照合です。', 'Saved the order click without an estimate. Fills have not been verified.')
                 : tr('注文ボタン操作時の試算を保存しました。実約定は未照合です。', 'Saved the estimate at the time of the order click. Fills have not been verified.'))

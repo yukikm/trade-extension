@@ -65,13 +65,18 @@ async function pacifica(page,symbol) {
       venue: 'pacifica', symbol,
       active: () => true,
       getOrder: () => binding.orderSnapshot(),
-      onEntry: (entry) => {
-        if (window.failNextSave) {
-          window.failNextSave = false;
-          throw new Error('Simulated storage quota');
-        }
-        window.saved.push(entry);
-        return true;
+      onEntry: (entry, receipt, activation) => {
+        const save = activation.then(direct => {
+          if (!direct) return {openedConfirmation:true};
+          if (window.failNextSave) {
+            window.failNextSave = false;
+            throw new Error('Simulated storage quota');
+          }
+          window.saved.push(entry);
+          return true;
+        });
+        (window.saves ??= []).push(save);
+        return save;
       },
     });
   });
@@ -81,9 +86,11 @@ async function pacifica(page,symbol) {
   await page.getByLabel('待機を始める決済損失（USD）').fill('10');
   await page.getByRole('button', { name: 'このタブで有効にする' }).click();
   await page.waitForFunction(() => !!window.evidence);
+  const settle = () => page.evaluate(() => Promise.allSettled(window.saves ?? []));
   async function expectClick(selector, delta) {
     const count = await page.evaluate(() => window.count);
     await page.locator(selector).click();
+    await settle();
     assert.equal(await page.evaluate(() => window.count), count + delta, selector);
   }
   async function refreshEvidence() {
@@ -212,16 +219,21 @@ async function pacifica(page,symbol) {
   });
   const before = await page.evaluate(() => saved.length);
   await page.locator('#entry').press('Enter');
+  await settle();
   assert.deepEqual(await page.evaluate(() => [submits,saved.at(-1).confirmation.activation,saved.length]),
     [1,'enter-click',before+1]);
   await page.locator('#entry').click({clickCount:2});
+  await settle();
   const counts = await page.evaluate(() => [submits, new Set(saved.map(x => x.eventId)).size, saved.length]);
   assert.deepEqual(counts, [3,before+3,before+3]);
   await page.locator('#entry').click();
+  await settle();
   assert.equal(await page.evaluate(() => saved.length), before+4, 'a separate rapid activation receives its own ID');
   // A later submit with no activating click has no proven handler mapping.
   await page.locator('#entry').evaluate(button => button.form.requestSubmit(button));
   assert.equal(await page.evaluate(() => saved.length), before+4);
+  await refreshEvidence();
+  await page.evaluate(() => { window.ruleStatus = evidence.rules[0].status = 'active'; });
   await page.locator('#entry').evaluate(button => {
     button.type = 'button';
     button.setAttribute('aria-haspopup', 'dialog');
@@ -231,8 +243,15 @@ async function pacifica(page,symbol) {
     button.onclick = () => modal.showModal();
   });
   await page.locator('#entry').press('Enter');
+  await settle();
   await page.getByRole('button', {name:'Dismiss'}).click();
   assert.equal(await page.evaluate(() => saved.length), before+4);
+  await page.evaluate(() => { window.ruleStatus = evidence.rules[0].status = 'inactive'; });
+  await page.locator('#entry').evaluate(button => button.removeAttribute('aria-haspopup'));
+  await page.locator('#entry').click();
+  await settle();
+  await page.getByRole('button', {name:'Dismiss'}).click();
+  assert.equal(await page.evaluate(() => saved.length), before+4, 'a synchronous unlabelled opener is not a submitted plan');
   await page.locator('#entry').evaluate(button => {
     const replacement = button.cloneNode(true);
     button.replaceWith(replacement);

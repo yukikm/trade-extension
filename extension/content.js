@@ -560,7 +560,7 @@
         details.scrollIntoView({ block: 'nearest' });
       },
       getOrder:() => sizeBinder?.orderSnapshot?.() ?? blank,
-      async onEntry(action, receiptChannel) {
+      async onEntry(action, receiptChannel, activation) {
         const own = generation;
         sizeBinder?.refresh();
         if (byId('source').value === 'field') {
@@ -598,6 +598,8 @@
             window.dispatchEvent(new Event(name + '-watch'));
           });
         }
+        if (!await activation) return {openedConfirmation:true};
+        if (!active()) return false;
         let result;
         try { result = await send('live-entry-save', payload); }
         catch {

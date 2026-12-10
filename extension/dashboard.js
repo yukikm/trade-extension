@@ -381,6 +381,9 @@ function renderPlans() {
       box.append(el('h3', venueNames[p.venue] + ' · ' + p.symbol + ' ' + (p.side === 'long' ? tr('ロング', 'Long') : tr('ショート', 'Short'))),
         el('p', utc(p.time) + tr(' · 注文欄 ', ' · Order field ') + (p.capture.rawQuantity ?? p.inputValue) + ' ' + p.inputUnit),
         el('p', tr('操作時点の試算なし。約定は取引明細で照合できます。', 'No estimate at the time of the action. Check fills in Trade review.')),
+        ...(p.capture.confirmation ? [el('p', p.capture.confirmation.route + ' · ' +
+          (p.capture.confirmation.activation === 'enter-click' ? 'Enter' : tr('ボタン', 'Button')) +
+          tr(' · 入力版 ', ' · Input revision ') + p.capture.confirmation.inputRevision)] : []),
         ...(p.preset ? [el('p',tr('ルール ', 'Rule ') + p.preset.name + ' v' + p.preset.version)] : []),
         el('p', tr('計画 ID　', 'Plan ID ') + p.id));
     } else box.append(
