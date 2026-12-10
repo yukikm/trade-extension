@@ -1,3 +1,4 @@
+import { readAccountFence, accountWrite } from './account-erasure.js';
 import { tr, ready, currentLanguage } from './i18n.js';
 import { isOrderAsset } from './markets.js';
 import { contextFromUrl, dashboardUrl } from './venue-context.js';
@@ -21,7 +22,7 @@ import { installJupiterGuardIdentity } from './jupiter-guard-identity.js';
 
 import { installExplanationWorker } from './explanation-worker.js';
 
-installExplanationWorker(chrome);
+const invalidateExplanations = installExplanationWorker(chrome);
 const live = createLiveService();
 // Short-lived one-use authorizations. Worker suspension falls back to the
 // regular manual order picker; never recover a receipt from a different tab.
@@ -100,6 +101,16 @@ async function notifyGuardTabs(origin, venue, scope, exceptTab) {
     chrome.tabs.sendMessage(tab.id, notice, {frameId:0})));
 }
 
+async function eraseNotice(scope) {
+  guard.invalidateAccount(scope);
+  invalidateExplanations(scope);
+  for (const [id, p] of pendingBulk) if (scope.venue === 'bulk' && p.account === scope.account) pendingBulk.delete(id);
+  const tabs = await chrome.tabs.query({});
+  await Promise.allSettled(tabs.filter(tab => contextFromUrl(tab.url)?.venue === scope.venue).map(tab =>
+    chrome.tabs.sendMessage(tab.id, { type: 'account-erased', ...scope }, { frameId: 0 })));
+  return { ok: true };
+}
+
 async function handle(message, sender) {
   await ready;
   let url = contentUrl(message, sender);
@@ -176,22 +187,30 @@ async function handle(message, sender) {
     await notifyGuardTabs(url.origin, context.venue, message, sender.tab.id);
     return {ok:true};
   }
+  const ownerScope = { venue: context.venue, account: message.account };
   if (message.type === 'live-intervention') {
     if (!['start', 'pause', 'answer'].includes(message.operation))
       throw Error(tr('対象の休止操作を確認できません。', 'Cannot verify this safeguard action.'));
-    return { ok: true, ...await writeIntervention(context.venue, {...message, symbol:context.symbol}) };
+    return { ok: true, ...await accountWrite(ownerScope, message.accountGeneration, () => writeIntervention(context.venue, {...message, symbol:context.symbol})) };
   }
   if (message.type === 'live-guard-settings') {
     const {venue} = context;
     if (message.operation === 'list') return {ok:true, records:await guardSettings.list(venue)};
-    const record = message.operation === 'read'
-      ? await guardSettings.read(venue, message) : await guardSettings.write(venue, message);
+    if (message.operation === 'read') return {ok:true, accountGeneration:await readAccountFence(ownerScope), record:await guardSettings.read(venue, message)};
+    const record = await accountWrite(ownerScope, message.accountGeneration, () => guardSettings.write(venue, message));
     return {ok:true, record};
   }
   if (message.type === 'live-guard') {
+    const assertGeneration = async () => {
+      if ((message.accountGeneration ?? null) !== await readAccountFence(ownerScope)) throw Error(tr('口座をもう一度有効にしてください。','Enable the account again.'));
+    };
+    await assertGeneration();
     // A one-tab read must never inherit saved rules or install a click hook.
-    if (context.venue === 'bulk' && message.dailyOnly === true)
-      return { ...await guard('bulk', {...message, symbol:context.symbol}), ruleRevision: null };
+    if (context.venue === 'bulk' && message.dailyOnly === true) {
+      const result = await guard('bulk', {...message, symbol:context.symbol});
+      await assertGeneration();
+      return { ...result, ruleRevision: null };
+    }
     const initial = await guardSettings.current(context.venue, message);
     if (!initial.matches) return {ok:false, settingsChanged:true, record:initial.record};
     if (context.venue === 'gmtrade' && !(await chrome.permissions.contains(gmtradeIndexer)))
@@ -221,6 +240,7 @@ async function handle(message, sender) {
         if (result === true) evidence.identityChannel = channel;
       } catch { /* A moved or closed document cannot verify the active account. */ }
     }
+    await assertGeneration();
     return evidence;
   }
   if (message.type === 'live-rules') return {ok:true, records:await listPresets(context.venue,'live')};
@@ -258,9 +278,13 @@ async function handle(message, sender) {
     return {opened:true};
   }
   if (message.type === 'live-market') return live.refresh(context.venue, scope, context.symbol);
-  if (message.type === 'live-estimate') return live.estimate(context.venue, scope, message.draft, context.symbol);
+  if (message.type === 'live-estimate') {
+    const estimate = () => live.estimate(context.venue, scope, message.draft, context.symbol);
+    return message.draft.dailyAccount ? accountWrite({ venue:context.venue, account:message.draft.dailyAccount }, message.draft.dailyGeneration, estimate) : estimate();
+  }
   if (message.type === 'live-entry-save') {
-    const result = await live.capture(context.venue, scope, {...message.action, symbol:context.symbol});
+    const result = await accountWrite({ venue:context.venue, account:message.action.account }, message.action.accountGeneration,
+      () => live.capture(context.venue, scope, {...message.action, symbol:context.symbol}));
     if (result.ok && context.venue === 'bulk' && sender.documentId) {
       const now = Date.now();
       for (const [id, item] of pendingBulk) if (item.until <= now) pendingBulk.delete(id);
@@ -279,10 +303,19 @@ async function handle(message, sender) {
       plan.time === item.clickedAt && bulkReceiptFor(plan, message.response));
     return { ok };
   }
-  if (message.type === 'live-save') return live.save(scope, message.id);
+  if (message.type === 'live-save') {
+    const record = await live.pendingDraft(scope, message.id);
+    const save = () => live.save(scope, message.id);
+    return record?.dailyAccount ? accountWrite({ venue:context.venue, account:record.dailyAccount }, record.dailyGeneration, save) : save();
+  }
 }
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if (message?.type === 'erase-account-notice' && sender.id === chrome.runtime.id && sender.frameId === 0 &&
+      sender.tab && sender.url?.split(/[?#]/)[0] === chrome.runtime.getURL('dashboard.html')) {
+    eraseNotice({ venue: message.venue, account: message.account }).then(respond, () => respond({ok:false}));
+    return true;
+  }
   if (sender.id !== chrome.runtime.id || !sender.tab || sender.frameId !== 0 ||
       (!requests.has(message?.type) && !clickRequests.has(message?.type)))
     return;

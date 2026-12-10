@@ -58,10 +58,10 @@
     async function change(operation) {
       edit();
       const seq = generation, draft = operation === 'save' ? readForm(true) : getScope();
-      const {record} = await api('read', draft);
+      const {record, accountGeneration} = await api('read', draft);
       if (seq !== generation) return;
       if (!record && operation === 'delete') throw Error(tr('この口座には保存条件がありません。', 'No settings saved for this account.'));
-      const payload = {operation, ...draft, expectedRevision:record?.revision ?? null};
+      const payload = {operation, ...draft, accountGeneration, expectedRevision:record?.revision ?? null};
       if (!record) return store(payload);
       pending = payload;
       confirm.textContent = operation === 'save' ? tr('変更を確定する', 'Confirm changes') : tr('削除を確定する', 'Confirm deletion');
@@ -124,7 +124,7 @@
       if (c.dailyOnly || record.revision === c.ruleRevision) return;
       const rules = liveRules(record.config);
       setForm(rules);
-      sync({...rules, ruleRevision:record.revision, ruleVersion:record.version});
+      sync({...rules, accountGeneration:c.accountGeneration, ruleRevision:record.revision, ruleVersion:record.version});
     }
     function changed(changes, area) {
       if (area !== 'local') return;
@@ -138,15 +138,15 @@
     return {
       follow,
       async prepare(draft) {
-        const {record} = await api('read', draft);
+        const {record, accountGeneration} = await api('read', draft);
         const rules = record && liveRules(record.config);
         if (record && !sameRules(rules, draft))
           throw Error(tr(
             'この口座には別の条件が保存されています。「保存した口座を選ぶ」で読み込むか、変更を保存してください。',
             'This account has different settings. Use “Choose a saved account” to load them or save your changes.'
           ));
-        return record ? {...rules, ruleRevision:record.revision, ruleVersion:record.version}
-          : {...draft, ruleRevision:null};
+        return record ? {...rules, accountGeneration, ruleRevision:record.revision, ruleVersion:record.version}
+          : {...draft, accountGeneration, ruleRevision:null};
       },
     };
   }

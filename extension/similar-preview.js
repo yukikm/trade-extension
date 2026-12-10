@@ -107,7 +107,7 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
   const demo = data.mode === 'demo';
   const account = $('account'), range = $('range'), backfill = $('backfill');
   const stats = $('stats'), status = $('status'), coverage = $('coverage');
-  let closed, context, selection, snapshot, tradeSnapshot, run, windows;
+  let closed, context, selection, snapshot, tradeSnapshot, run, windows, historyRevision;
   const outcomes = $('outcomes'), trades = $('trades');
   outcomes.open = false;
   outcomes.hidden = true;
@@ -122,7 +122,10 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
   range.value = preferences.range ?? '100';
   try {
     const file = reviewHistory({ venue, demo, spot: data.spot, perp: data.perp, sourceSymbol: symbol });
-    if (!demo) bindExplanationHistory($('preview'), file);
+    if (!demo) {
+      historyRevision = file.revision ?? null;
+      bindExplanationHistory($('preview'), file, () => account.value);
+    }
     const events = file.events.filter(e => e.venue === venue);
     const nativePositions = (file.nativePositions ?? []).filter(p => p.venue === venue);
     const groups = new Map([...events, ...nativePositions].map(e => [accountKey(e), e]));
@@ -213,9 +216,9 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
     coverage.textContent = coverageText(c, symbol) +
       (results.count ? tr('当時の数量で集計。下位10%は' + count(results.tailCount) + '。', `Uses historical sizes. Worst 10% includes ${count(results.tailCount)} ${results.tailCount === 1 ? 'trade' : 'trades'}.`) :
         c.missing ? tr('照合できた範囲に確定した類似取引はありません。', 'No settled similar trades were found in the matched history.') : tr('この条件で損益が確定した取引はありません。', 'No trades with settled P&L match these conditions.')) +
-      (demo ? '' : tr(' 計画には口座名を除いた集計を保存します。', ' The plan saves the totals without the account name.'));
+      (demo ? '' : tr(' 計画には集計と削除に使う参照口座を端末内に保存します。', ' The plan stores the totals and their source account on this device for deletion.'));
     // A reference account is not proof that the user placed this order on it.
-    // Preserve only the aggregate and selection, never its ID or raw fills.
+    // Keep the reference separate from trade ownership.
     snapshot = { demo, symbol, cutoff, side, range: range.value, reference, stats: results, coverage: c };
   }
   function changed() {
@@ -263,6 +266,7 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
       return true;
     },
     snapshot: () => snapshot,
+    owner: () => !demo && account.value && snapshot ? { account: JSON.parse(account.value)[1], revision: historyRevision } : null,
     explanationSnapshot: () => tradeSnapshot ?? snapshot,
     dispose() {
       stop();

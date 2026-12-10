@@ -353,5 +353,11 @@ export function createGuardService({
     const scope = scopeKey(venue, msg);
     for (const [key, item] of cache) if (item.scope === scope) cache.delete(key);
   };
+  guard.invalidateAccount = ({ venue, account }) => {
+    for (const [key, item] of cache) {
+      const [v, a] = JSON.parse(item.scope);
+      if (v === venue && a === account) cache.delete(key);
+    }
+  };
   return guard;
 }

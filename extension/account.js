@@ -747,6 +747,13 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
     status.textContent = hadBulkPreview
       ? tr('アドレスが変わりました。履歴を取得し直してください。', 'The address changed. Reload the history.') : '';
   };
+  globalThis.addEventListener?.('perp-account-erasing', ({detail}) => {
+    if (detail.venue !== venue || detail.account !== input.value.trim()) return;
+    input.value = '';
+    clearResult();
+    showProgress();
+    showSyncInfo();
+  }, { signal });
   input.addEventListener('input', clearResult);
   if (venue === 'phoenix') index.addEventListener('input', clearResult);
   form.addEventListener('submit', async (e) => {

@@ -14,8 +14,8 @@ const revisions = new WeakMap();
 
 // Storage events run later, and never reach the tab which made the edit.
 // Bind personal comparisons to the ledger that produced the visible rows.
-export function bindExplanationHistory(container, file) {
-  revisions.set(container, file.revision ?? null);
+export function bindExplanationHistory(container, file, group) {
+  revisions.set(container, { revision: file.revision ?? null, group });
 }
 
 function historyCheck(root) {
@@ -23,11 +23,17 @@ function historyCheck(root) {
   while (owner && !revisions.has(owner)) owner = owner.parentElement;
   try {
     const raw = localStorage.getItem(historyRevisionKey);
-    if (owner && raw != null && JSON.parse(raw) === revisions.get(owner)) {
-      return () => {
+    if (owner && raw != null && JSON.parse(raw) === revisions.get(owner).revision) {
+      const binding = revisions.get(owner), key = binding.group?.();
+      const valid = () => {
         try { return localStorage.getItem(historyRevisionKey) === raw; }
         catch { return false; }
       };
+      if (key) {
+        const [venue, account] = JSON.parse(key);
+        valid.owner = { venue, account, revision: binding.revision };
+      }
+      return valid;
     }
   } catch { /* A deleted or unreadable ledger cannot authorize a comparison. */ }
   return () => false;
@@ -335,7 +341,7 @@ export function mountExplanation(container, options) {
             cancel.focus({ preventScroll: true });
         } else fail('invalid_explanation');
       });
-      channel.postMessage({ op: 'preview', generation, input, mode: 'live' });
+      channel.postMessage({ op: 'preview', generation, input, mode: 'live', ...(currentHistory.owner && { owner: currentHistory.owner }) });
     }
     preview();
   }

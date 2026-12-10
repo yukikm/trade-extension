@@ -575,7 +575,7 @@ export function renderReview(
     cancelSpot();
     detailDraft = null;
     file = next;
-    if (!demo) bindExplanationHistory(container, file);
+    if (!demo) bindExplanationHistory(container, file, () => group);
     ({ positions, indexedOrders, linkedPlans } = reviewIndex(file, reviewPlans, demo ? 'demo' : 'live'));
     if (focusTrade) {
       const target = focusTrade;

@@ -1,3 +1,5 @@
+import { database } from './storage.js';
+import { readAccountFence } from './account-erasure.js';
 import { explanationSpec, validExplanation } from './explanation-contract.js';
 import { explanationOrigin } from './explanation-endpoint.js';
 
@@ -14,13 +16,14 @@ const quota = value => {
 // A port belongs to one top-level extension document and one preview. A
 // navigation, tab close or local invalidation disconnects it, aborting fetch.
 export function installExplanationWorker(api, fetcher = (...args) => fetch(...args)) {
-  const ports = new Map();
+  const ports = new Map(), owners = new Map();
   let pairing = false;
   let sessionVersion = 0;
   const cancelAll = () => {
     sessionVersion++;
     for (const [active, pending] of ports) { pending.abort(); active.disconnect(); }
     ports.clear();
+    owners.clear();
   };
   api.permissions?.onRemoved?.addListener(({ origins }) => {
     const host = new URL(explanationOrigin);
@@ -66,6 +69,7 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
     port.onDisconnect.addListener(() => {
       controller.abort();
       ports.delete(port);
+      owners.delete(port);
     });
     const send = msg => {
       if (signal.aborted) return;
@@ -110,6 +114,7 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
           typeof message.generation === 'string' && /^[a-f0-9-]{36}$/.test(message.generation) &&
           explanationSpec(message.input)) {
         ports.set(port, controller);
+        if (message.input.scope !== 'public') owners.set(port, message.owner || null);
         // Build a fresh payload. No tab IDs, receipt, generation, consent or
         // extension storage fields go into the model request.
         const { task, locale, scope, basis, facts, limits } = message.input;
@@ -133,10 +138,22 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
         return;
       }
       // The page verifies the mounted data version and both consent controls
-      // again after async storage reads. No asynchronous gap before fetch.
+      // again after async storage reads. Check the owning ledger before sending.
       if (prior === 'verify' && message.op === 'verified' && message.challenge === challenge &&
           message.generation === generation && version === sessionVersion && paired.expiresAt > Date.now() && !signal.aborted) {
         stage = 'sent';
+        const owner = owners.get(port);
+        if (owner) {
+          await readAccountFence(owner);
+          const db = await database();
+          const revision = await new Promise((resolve, reject) => {
+            const req = db.transaction('journalMeta').objectStore('journalMeta').get('revision');
+            req.onsuccess = () => resolve(req.result ?? null);
+            req.onerror = () => reject(req.error);
+          });
+          if (revision !== owner.revision) throw failed('invalid_request');
+          signal.throwIfAborted();
+        }
         const data = await request('explanations', signal, paired.token, input, crypto.randomUUID());
         if (!validExplanation(input, data.explanation)) throw failed('invalid_explanation');
         send({ op: 'result', generation, explanation: data.explanation, remaining: quota(data.remaining) });
@@ -159,4 +176,12 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
       });
     });
   });
+  return ({ venue, account }) => {
+    for (const [port, owner] of owners) {
+      if (owner && (owner.venue !== venue || owner.account !== account)) continue;
+      ports.get(port)?.abort();
+      port.disconnect();
+      owners.delete(port);
+    }
+  };
 }

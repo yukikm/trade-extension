@@ -511,6 +511,8 @@ export function createLiveService({
     }
     const current = sizedResult(exits, sim?.current);
     const comparison = sizedResult(comparisonExits, sim?.comparison);
+    if (draft.dailySource === 'bulk' && !draft.dailyAccount)
+      throw new Error(tr('自動取得をもう一度有効にしてください。', 'Enable account tracking again.'));
     const daily = dailyProjection({
       baseline: draft.dailyPnl, timeZone: draft.dailyTimeZone, asOf: now,
       bulk: venue === 'bulk' && draft.dailySource === 'bulk'
@@ -548,6 +550,7 @@ export function createLiveService({
       time: now,
       asOf: now,
       dailyProjection: daily,
+      ...(daily?.source === 'bulk' && draft.dailyAccount && { dailyAccount:draft.dailyAccount, dailyGeneration:draft.dailyGeneration ?? null }),
       version: 1,
       venue,
       symbol,
@@ -602,6 +605,8 @@ export function createLiveService({
     return ordered(tabOf(scope), async () => {
       const record = await read('pending', scope);
       if (!record || record.id !== id) throw new Error(tr('試算を更新してから計画を保存してください。', 'Refresh the estimate before saving a plan.'));
+      if (record.dailyProjection?.source === 'bulk' && !record.dailyAccount)
+        throw new Error(tr('試算を更新してから計画を保存してください。', 'Refresh the estimate before saving a plan.'));
       if (!record.saved) {
         const validUntil = record.validUntil ?? Math.min(record.quote.validUntil, record.dailyProjection?.validUntil ?? Infinity);
         // Check the timestamp written to the plan, including a cutoff crossed
@@ -609,7 +614,8 @@ export function createLiveService({
         const savedAt = clock();
         if (savedAt >= validUntil) throw new Error(tr('試算を更新してから計画を保存してください。', 'Refresh the estimate before saving a plan.'));
         try {
-          await savePlan({ ...record, time: savedAt, savedAt });
+          const generations = record.dailyAccount ? { [JSON.stringify([record.venue, record.dailyAccount])]: record.dailyGeneration } : {};
+          await savePlan({ ...record, time: savedAt, savedAt }, generations);
         } catch (error) {
           // The worker might have stopped after committing the IndexedDB write
           // but before acknowledging the click. The UUID identifies that snapshot.
@@ -624,13 +630,16 @@ export function createLiveService({
     return ordered(tabOf(scope), async () => {
       const pending = action.estimateId ? await read('pending', scope, action.clickedAt) : null;
       const symbol = action.symbol ?? 'SOL';
-      let record = nativeEntryPlan(venue, action, pending?.symbol === symbol ? pending : null, clock());
+      const usesLegacyDaily = pending?.dailyProjection?.source === 'bulk' && !pending.dailyAccount;
+      let record = nativeEntryPlan(venue, action, !usesLegacyDaily && pending?.symbol === symbol ? pending : null, clock());
       if (!record.capture.estimateId) {
         const terms = action.ruleInputs;
         record.preset = terms && (terms.signalMode ?? 'threshold') === record.signalMode
           ? await appliedPreset(venue, action.ruleId, terms) : null;
       }
-      try { await savePlan(record); }
+      const generations = { [JSON.stringify([venue, record.account])]: action.accountGeneration ?? null };
+      if (record.dailyAccount) generations[JSON.stringify([venue, record.dailyAccount])] = record.dailyGeneration;
+      try { await savePlan(record, generations); }
       catch (error) {
         if (error.name !== 'ConstraintError') throw error;
         const original = await readPlan(record.id);

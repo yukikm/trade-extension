@@ -978,6 +978,15 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
     load.disabled = allPages.disabled = false;
     status.textContent = '';
   }
+  globalThis.addEventListener?.('perp-account-erasing', ({detail}) => {
+    if (detail.venue !== 'gmtrade') return;
+    const owner = detail.account;
+    if (!(source.value === 'owner' && address.value.trim() === owner) &&
+        !events.some(event => event.user === owner) &&
+        !getHistory?.()?.nativePositions?.some(p => p.venue === 'gmtrade' && p.account === owner && p.position === address.value.trim())) return;
+    address.value = '';
+    reset();
+  }, { signal });
   signal?.addEventListener('abort', reset, { once: true });
   function positionScope() {
     const source = view.value === 'recent' ? positions.filter((p) => p.closed) : positions;

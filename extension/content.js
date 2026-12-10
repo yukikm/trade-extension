@@ -688,6 +688,8 @@
         draft.dailyEnteredAt = automatic.asOf;
         draft.dailyTimeZone = automatic.timeZone;
         draft.dailySource = 'bulk';
+        draft.dailyAccount = automatic.account;
+        draft.dailyGeneration = automatic.accountGeneration ?? null;
         draft.dailyValidUntil = automatic.validUntil;
       } else if (declaration) {
         draft.dailyPnl = declaration.baseline;
