@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { nativeCashPostings } from '../extension/native-cash-postings.js';
+import { decimal as cashDecimal, textAmount as cashText } from '../extension/decimal.js';
 import assert from 'node:assert/strict';
 import { gmtradeImport, gmtradeOwnerPage, gmtradeOwnerChanges, gmtradePositions, gmtradeReviewDetails, renderGmtrade } from '../extension/gmtrade.js';
 import { summarizeTrades } from '../extension/similar-trades.js';
@@ -526,4 +528,25 @@ test('GMTrade incremental preview excludes the boundary, and invalidates on anot
   address.oninput();
   assert.equal(changes.hidden, true);
   assert.equal(save.hidden, true);
+});
+
+test('native cash ties the original GMTrade charges to per-atom collateral oracle prices, excluding unreceived claims', async () => {
+  const capture = await nativeTrade(priced.map(r => ({ ...r, marketToken:'BwN2FWixP5JyKjJNyD1YcRKN1XhgvFtnzrPrkfyb4DkW',
+    flags:String(Number(r.flags) | 2), feesClaimableFundingFeeLongTokenAmount:'7' })));
+  const ledger = nativeCashPostings(capture);
+  const fee = ledger.find(r => r.kind === 'tradeFee');
+  assert.deepEqual([fee.sourceId, fee.postedAt, fee.currency, fee.decimals, fee.sourceAmount, fee.originalAmount, fee.usdAmount],
+    [priced[0].id, capture.events[0].time, 'WSOL', 9, '350', '-0.00000035', '-0.0000378']);
+  assert.deepEqual([fee.conversion.kind, fee.conversion.market, fee.conversion.rate, fee.conversion.time],
+    ['observed', capture.market, '108', fee.postedAt]);
+  assert.deepEqual(ledger.slice(0,4).map(r => r.kind), ['tradeFee','liquidation','borrow','funding']);
+  const paid = ledger.filter(r => r.kind !== 'realized' && !r.reason);
+  assert.equal(cashText(paid.reduce((total, r) => total + cashDecimal(r.usdAmount),0n)), '-0.00054');
+  const claim = ledger.find(r => r.reason === 'unverified_claim');
+  assert.deepEqual([claim.sourceAmount, claim.originalAmount, claim.usdAmount, claim.postedAt], ['7',null,null,null]);
+  const gap = nativeCashPostings(await nativeTrade(priced.with(0,{...priced[0],pricesShortMax:null}))).find(r => r.kind === 'borrow');
+  assert.equal(gap.originalAmount, '-0.0004');
+  assert.equal(gap.usdAmount, null);
+  assert.equal(gap.conversion.kind, 'missing');
+  assert.deepEqual(nativeCashPostings({...capture, historySource:'file'}).filter(r => r.usdAmount != null), []);
 });
