@@ -26,9 +26,16 @@ function rate(amount, notional) {
 
 export function sizeExplanation({ sim, execution, book, replay, oracle = false }) {
   const question = tr('サイズで何が変わる？', 'What changes with size?');
-  if (book && execution?.basis==='order-receipts')
-    return held(question,tr('持込の注文・決済記録を照合しました。再試算欄で共通局面の平均と費用が不明な件数を確認できます。',
-      'See the repricing section for matched means and missing costs from the imported order and settlement records.'),replay);
+  if (book && execution?.basis === 'order-receipts') {
+    if (execution.status !== 'conditional')
+      return held(question, tr('注文記録の比較は表示基準を満たしていません。再試算欄で共通件数、費用不明、期間差を確認してください。',
+        'The order receipt comparison is on hold. Check the matched count, missing costs and period gap in the repricing section.'), replay);
+    const [current, comparison] = execution.estimates.map(row => money(row.mean));
+    return { question, replay, input: null, source: tr('注文・決済記録', 'Order and settlement receipts'),
+      local: tr('共通' + count(execution.count) + 'の費用控除後の平均は、今回 ' + current + '、比較 ' + comparison + ' です。',
+        'Across ' + count(execution.count) + ' matched setups, the means after recorded costs are ' + current + ' (current) and ' + comparison + ' (comparison).'),
+      caveat: tr('利用者が持ち込んだ記録と選択中の表示基準に基づいています。', 'Based on user-supplied records and the selected sample criteria.') };
+  }
   if (book && execution?.status !== 'conditional')
     return held(question, tr('板と清算の試算を保留しています。再試算欄で資料、共通件数、欠損率、期間差を確認してください。',
       'The depth estimate is on hold. Check the data, matched count, missing rate and period gap in the repricing section.'), replay);

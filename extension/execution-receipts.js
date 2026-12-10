@@ -57,11 +57,13 @@ export function readOrderReceipts(records, now) {
           costs.complete!==true || !stamp(costs.through) || costs.through!==(executed?r.exitAt:r.terminalAt) ||
           !Array.isArray(costs.postings)) bad();
       unique('statement',costs.id);
+      const openedAt = r.entryFills.reduce((earliest, fill) => Math.min(earliest, fill.time), Infinity);
       let cash=0n;
       for (const row of costs.postings) {
         if (!fields(row,['id','time','kind','signedUsd']) || !stamp(row.time) || row.time<r.submittedAt || row.time>costs.through ||
             !['fee','rebate','funding','borrow'].includes(row.kind)) bad();
         unique('posting',row.id);
+        if (['funding','borrow'].includes(row.kind) && row.time < openedAt) bad();
         const signed=amount(row.signedUsd,true);
         if ((['fee','borrow'].includes(row.kind) && signed>0n) || (row.kind==='rebate' && signed<0n)) bad();
         cash+=signed;

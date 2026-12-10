@@ -24,7 +24,8 @@ function selectPlans(plans, scope, linked) {
     }
     if ([plan.account, plan.referenceAccount, plan.dailyAccount].includes(scope.account) ||
         (!plan.account && linked.has(plan.id) && !plan.referenceAccount && !plan.dailyAccount)) owned.push(plan);
-    else if ((plan.similarSnapshot && !plan.referenceAccount) ||
+    else if ((plan.execution?.basis === 'order-receipts' && !plan.account) ||
+        (plan.similarSnapshot && !plan.referenceAccount) ||
         (plan.dailyProjection?.source === 'bulk' && !plan.dailyAccount))
       legacy.push(plan);
   }

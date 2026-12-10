@@ -153,12 +153,99 @@ async function unfilled(origin,profile,locale) {
     const display = await result.innerText();
     const matched = /(?:Matched|共通) (\d+)\/3/.exec(display)?.[1];
     const expected = fixture.three.filter(row=>row.small.net != null && row.large.net != null);
-    const means = ['small','large'].map(side=>money(expected.reduce((sum,row)=>sum+row[side].net,0)/expected.length));
+    const means = ['small','large'].map(side => {
+      const mean = expected.reduce((sum,row) => sum + row[side].net,0) / expected.length;
+      return (mean > 0 ? '+' : '') + money(mean);
+    });
+    const meanCells = result.locator('tr').filter({has:page.getByText(
+      label(locale,'共通局面の平均','Matched mean'),{exact:true},
+    )}).locator('td');
+    assert.deepEqual(await meanCells.allTextContents(),means);
     assert.deepEqual(session.unexpected,[]);
-    assert.ok(matched === '2' && means.every(v=>display.includes(v)) && /(?:Unfilled|未約定)[^·]*0 \/ 1/i.test(display) && /(?:Partial|一部成立)[^·]*0 \/ 2/i.test(display) &&
+    assert.ok(matched === '2' && /(?:Unfilled|未約定)[^·]*0 \/ 1/i.test(display) && /(?:Partial|一部成立)[^·]*0 \/ 2/i.test(display) &&
       /(?:Unknown cost|費用不明) 1/i.test(display),
       'Issue #11 receipt coverage: expected 2/3, $8 / $9, one confirmed unfilled and one unknown cost; packaged UI displayed '+display);
+    const complete = fixture.threeReceipts();
+    const final = complete.orders.at(-1);
+    final.costs = {id:'final-costs',orderId:final.orderId,exitOrderId:final.exitOrderId,through:final.exitAt,
+      currency:'USD',complete:true,signedTotalUsd:'0',postings:[]};
+    await page.locator('#execution-model input[type=file]').setInputFiles({
+      name:'complete-orders.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(complete)),
+    });
+    await page.locator('#execution-minCount').fill('2');
+    await page.locator('#execution-maxGapBps').fill('10000');
+    await result.getByText(/Conditional mean per trade|条件付き期待値/).waitFor();
+    const question = page.locator('#explain-size');
+    await question.locator('.ai-question').click();
+    await question.getByText(/Order and settlement receipts|注文・決済記録/).first().waitFor();
+    assert.ok((await question.innerText()).includes('+$4.00'));
+    assert.ok((await question.innerText()).includes('+$4.67'));
+    assert.doesNotMatch(await question.innerText(),/Comparison on hold|集計保留/);
+    await checkReceiptErasure(page,session.context,origin,locale);
   } finally { await session.context.close(); }
+}
+
+// Observe the ordinary upload/save path and a deletion from another open page.
+async function checkReceiptErasure(page,context,origin,locale) {
+  const personal = account => ({...fixture.threeReceipts(),account,source:'Personal statement for '+account});
+  const upload = (p,account) => p.locator('#execution-model input[type=file]').setInputFiles({
+    name:'orders.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(personal(account))),
+  });
+  const save = async (p,account) => {
+    await upload(p,account);
+    await p.locator('#execution-result').getByText(new RegExp('Personal statement for '+account)).waitFor();
+    await p.locator('#save').click();
+    await p.waitForFunction(() => /計画を保存しました|Plan saved/.test(document.querySelector('#save-msg').textContent));
+  };
+  const peer = await context.newPage();
+  await peer.clock.setFixedTime(new Date(fixture.now));
+  await enter(peer,origin,locale);
+  await peer.locator('#execution-model summary').first().click();
+  await save(peer,'wallet-B');
+  await save(page,'wallet-A');
+  const plans = await context.newPage();
+  await plans.goto(origin+'/dashboard.html?venue=bulk&symbol=SOL#plans');
+  const savedA = plans.locator('.plan-item').filter({hasText:'Personal statement for wallet-A'});
+  await savedA.waitFor();
+  assert.match(await savedA.textContent(),/\+\$8\.00/);
+  assert.match(await savedA.textContent(),/\+\$9\.00/);
+  const erase = (account) => plans.evaluate(async account => {
+    const {previewErasure,confirmErasure} = await import('./account-erasure.js');
+    const scope = {venue:'bulk',account};
+    const preview = await previewErasure(scope);
+    await confirmErasure(scope,preview,[]);
+  },account);
+  await erase('wallet-A');
+  await savedA.waitFor({state:'detached'});
+  await page.waitForFunction(() => !document.querySelector('#execution-result').textContent.includes('Personal statement for wallet-A'));
+  assert.equal(await page.locator('#execution-model input[type=file]').inputValue(),'');
+  assert.match(await peer.locator('#execution-result').textContent(),/Personal statement for wallet-B/);
+  const savedOwners = () => plans.evaluate(async () => (await (await import('./storage.js')).allPlans())
+    .filter(p => p.execution?.basis === 'order-receipts').map(p => p.account).sort());
+  assert.deepEqual(await savedOwners(),['wallet-B']);
+
+  // A fresh import after deletion is allowed. An import from before the next
+  // deletion, whose wallet is discovered only when its file resolves, is stale.
+  await save(page,'wallet-A');
+  await page.evaluate(() => {
+    const read = File.prototype.arrayBuffer;
+    File.prototype.arrayBuffer = function() {
+      File.prototype.arrayBuffer = read;
+      return new Promise(resolve => { window.finishReceiptRead = () => resolve(read.call(this)); });
+    };
+  });
+  await upload(page,'wallet-A');
+  await page.waitForFunction(() => typeof window.finishReceiptRead === 'function');
+  await erase('wallet-A');
+  await page.evaluate(() => window.finishReceiptRead());
+  await page.waitForFunction(() => /口座のデータが変更|Account data changed/.test(document.querySelector('#execution-model small').textContent));
+  assert.equal(await page.locator('#execution-model input[type=file]').inputValue(),'');
+  assert.doesNotMatch(await page.locator('#execution-result').textContent(),/Personal statement/);
+  await page.locator('#save').click();
+  await page.locator('#save-msg:not(:empty)').waitFor();
+  assert.deepEqual(await savedOwners(),['wallet-B']);
+  await plans.close();
+  await peer.close();
 }
 
 async function erasure(folder,locale) {

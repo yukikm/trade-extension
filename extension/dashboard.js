@@ -1089,21 +1089,32 @@ $('draft').onsubmit = async (e) => {
   };
   // History, account and range can change without a new simulation.
   const submitted = calc;
+  const receiptOwner = record.execution?.basis === 'order-receipts' ? calc.executionOwner : null;
+  if (receiptOwner) record.account = receiptOwner.account;
   const skippedExecution = $('execution-model').open && !record.execution;
   const stillShown = () => submitted === calc && (preview?.snapshot() ?? null) === record.similarSnapshot;
   $('save').disabled = true;
   try {
-    const owner = preview?.owner?.();
-    if (record.similarSnapshot && owner) {
+    const owner = record.similarSnapshot && preview?.owner?.();
+    const generations = {};
+    const save = () => {
+      if (!stillShown() || (owner && localStorage.getItem(historyRevisionKey) !== JSON.stringify(owner.revision)))
+        throw Error('history_changed');
+      return addPlan(record, generations);
+    };
+    const saveWithHistory = async () => {
+      if (!owner) return save();
       record.referenceAccount = owner.account;
-      const scope = { venue: record.venue, account: owner.account };
+      if (owner.account === receiptOwner?.account) return save();
+      const scope = {venue:record.venue,account:owner.account};
       const generation = await readAccountFence(scope);
-      await accountWrite(scope, generation, async () => {
-        if (!stillShown() || localStorage.getItem(historyRevisionKey) !== JSON.stringify(owner.revision))
-          throw Error('history_changed');
-        await addPlan(record, { [JSON.stringify([scope.venue, scope.account])]: generation });
-      });
-    } else await addPlan(record);
+      generations[JSON.stringify([scope.venue,scope.account])] = generation;
+      return accountWrite(scope,generation,save);
+    };
+    if (receiptOwner) {
+      generations[JSON.stringify([receiptOwner.venue,receiptOwner.account])] = receiptOwner.generation;
+      await accountWrite(receiptOwner,receiptOwner.generation,saveWithHistory);
+    } else await saveWithHistory();
     await refreshPlans();
     if (stillShown()) text('save-msg', skippedExecution
       ? tr('計画を保存しました。板の試算は含まれていません。', 'Plan saved without a depth estimate.')
@@ -1122,6 +1133,15 @@ for (const btn of document.querySelectorAll('[data-page]'))
     else location.hash = btn.dataset.page;
   };
 listenForAccountErasure();
+window.addEventListener('perp-account-erasing', ({detail}) => {
+  const keep = plans.filter(plan => !(plan.execution?.basis === 'order-receipts' &&
+    plan.venue === detail.venue && plan.account === detail.account));
+  if (keep.length !== plans.length) {
+    plansRequest++;
+    plans = keep;
+    renderPlans();
+  }
+});
 window.addEventListener('hashchange', () => {
   // A completed read may already have rendered the new hash before this event.
   if (location.hash.slice(1) !== page) renderPage();

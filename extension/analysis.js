@@ -229,7 +229,7 @@ export function replay(options) {
   const end = Math.floor((lastDecision - offset) / interval) * interval + offset;
   const slots = Math.max(0, (end - start) / interval + 1);
   const holdoutStart = slots ? start + Math.floor(slots * 7 / 10) * interval : null;
-  const cases = [];
+  const cases = [], receiptCases = [];
   let missingSpot = 0;
   let missingPerp = 0;
   let signals = 0;
@@ -255,6 +255,12 @@ export function replay(options) {
       pending++;
       continue;
     }
+    // A time exit is known at the signal. The user's terminal order records can
+    // establish the actual outcome even if the candle has no executed volume.
+    if (exitRule.exitMode === 'time' && entryBar) receiptCases.push({
+      time, entryTime, exitTime: entryTime + hold, entryPrice: entryBar.open,
+      ...(entryBar.openExact != null && { entryPriceExact: entryBar.openExact }),
+    });
     if (!usableReplayBar(entryBar, referencePrice)) {
       missingPerp++;
       exclusions.missingBar++;
@@ -341,6 +347,7 @@ export function replay(options) {
     signalMode,
     reference,
     cases,
+    receiptCases: exitRule.exitMode === 'time' ? receiptCases.sort((a, b) => a.time - b.time) : cases,
     signals,
     evaluated: cases.length,
     missing: missingSpot + missingPerp,

@@ -1,3 +1,4 @@
+import { checkFileImport, fileImportFences } from './account-erasure.js';
 import { tr } from './i18n.js';
 import { decimal, numeric } from './decimal.js';
 import { reviewUsd } from './review-money.js';
@@ -21,7 +22,7 @@ function summaryText(result) {
     tr('共通 ', 'Matched ') + count + '/' + universe,
     tr('前半 ', 'Earlier ') + earlier + tr('件、後半 ', ' · Later ') + later + tr('件', ''),
     tr('欠損率 ', 'Missing rate ') + rate + ' (' + missing + '/' + universe + ')',
-    tr('未確定・除外・判定不能 ', 'Pending, excluded or unknown ') + (missing - result.depth - result.missing - (result.unknownCost ?? 0)),
+    tr('未確定・除外・判定不能 ', 'Pending, excluded or unknown ') + (missing - (result.excluded ?? (result.depth + result.missing + (result.unknownCost ?? 0)))),
     ...(result.basis==='order-receipts' ? [
       tr('成立（今回／比較） ', 'Filled (current / comparison) ') + result.states.map(s=>s.filled).join(' / '),
       tr('一部成立（今回／比較） ', 'Partial (current / comparison) ') + result.states.map(s=>s.partial).join(' / '),
@@ -83,7 +84,7 @@ function criteria(s) {
 }
 
 export function mountExecution(panel, recalculate) {
-  let currentData, evidence, generation = 0, loading = false;
+  let currentData, evidence, owner, erasedDuringRead, generation = 0, loading = false;
   const fields = {}, inputs = node('div');
   inputs.className = 'execution-fields';
   for (const [id, label, min, max, step] of [
@@ -125,32 +126,55 @@ export function mountExecution(panel, recalculate) {
   inputs.addEventListener('input',recalculate);
   clear.onclick = () => {
     generation++;
+    owner = erasedDuringRead = null;
     loading = false;
     file.value = '';
     evidence = null;
     fileStatus.textContent = '';
     recalculate();
   };
+  window.addEventListener('perp-account-erasing', ({detail}) => {
+    erasedDuringRead?.add(JSON.stringify([detail.venue,detail.account]));
+    if (owner?.account === detail.account && owner.venue === detail.venue) clear.onclick();
+  });
   file.onchange = async () => {
     const item = file.files[0], ticket = ++generation;
-    evidence = null;
+    evidence = owner = null;
     loading = !!item && !!currentData;
+    erasedDuringRead = loading ? new Set() : null;
     fileStatus.textContent = '';
     recalculate();
     if (!item || !currentData) return;
     try {
       if (item.size > maxExecutionEvidenceBytes) throw Error(tr('8 MiB以下の資料を選んでください。','Choose a file up to 8 MiB.'));
+      // Public book files also use this picker and can be read without local storage.
+      const fenceRead = fileImportFences().then(fences => ({fences}), error => ({error}));
       const bytes = await item.arrayBuffer();
       if (ticket !== generation) return;
       let text;
       try { text = new TextDecoder('utf-8', {fatal:true}).decode(bytes); }
       catch { throw Error(tr('UTF-8のJSONファイルを選んでください。', 'Choose a UTF-8 JSON file.')); }
-      evidence = parseExecutionEvidence(text, currentData.exchange, currentData.symbol);
+      const parsed = parseExecutionEvidence(text, currentData.exchange, currentData.symbol);
+      if (parsed.orders) {
+        const { venue, account } = parsed, id = JSON.stringify([venue,account]);
+        const {fences,error} = await fenceRead;
+        if (error) throw error;
+        const generations = await checkFileImport(fences,[{venue,account}]);
+        if (ticket !== generation) return;
+        if (erasedDuringRead.has(id)) throw Error(tr('口座のデータが変更されました。資料を再選択してください。',
+          'Account data changed. Select the file again.'));
+        owner = { venue, account, generation:generations[id] };
+      }
+      evidence = parsed;
       fileStatus.textContent = tr('取込済み · 出典は利用者の申告です。','Loaded · Source supplied by user.');
     } catch (e) {
-      if (ticket === generation) fileStatus.textContent = e.message;
+      if (ticket === generation) {
+        file.value = '';
+        fileStatus.textContent = e.message;
+      }
     }
     if (ticket === generation) {
+      erasedDuringRead = null;
       loading = false;
       recalculate();
     }
@@ -158,6 +182,7 @@ export function mountExecution(panel, recalculate) {
   return (data,calc,asOf,bookDraft) => {
     if (currentData !== data) {
       currentData = data;
+      owner = erasedDuringRead = null;
       generation++;
       loading = false;
       evidence = null;
@@ -166,7 +191,10 @@ export function mountExecution(panel, recalculate) {
     }
     output.replaceChildren();
     panel.hidden = !data;
-    if (calc) delete calc.execution;
+    if (calc) {
+      delete calc.execution;
+      delete calc.executionOwner;
+    }
     fields.lossPct.parentElement.hidden = false;
     if (!data || !panel.open) return;
     const demo = data.mode === 'demo';
@@ -207,6 +235,7 @@ export function mountExecution(panel, recalculate) {
     if (receipts) output.append(node('p',tr('持込の成行注文と出口約定を記録の成立量・USD費用で照合しました。出典は利用者の申告です。',
       'Matches imported market orders and exit fills using executed quantities and recorded USD costs. Source supplied by the user.')));
     calc.execution = result;
+    if (receipts) calc.executionOwner = owner;
     output.append(node('strong',outcomeText(result)),node('p',summaryText(result)));
     if (result.count) output.append(periodTable(result));
     return result;

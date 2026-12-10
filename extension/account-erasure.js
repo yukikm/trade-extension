@@ -50,11 +50,14 @@ export async function fileImportFences() {
 export async function checkFileImport(fences, records) {
   const scopes = new Map(records.map(({venue,account}) => [JSON.stringify([venue,account]),{venue,account}]));
   const current = await fileImportFences();
-  for (const scope of scopes.values()) {
+  const generations = {};
+  for (const [id,scope] of scopes) {
     const [,hash] = await journalErasureKey(scope);
     if (fences.pending.has(hash) || current.pending.has(hash) ||
         fences.generations.get(hash) !== current.generations.get(hash)) throw changed();
+    generations[id] = fences.generations.get(hash) ?? null;
   }
+  return generations;
 }
 export async function accountWrite(scope, generation, action) {
   const key = await erasureKey(scope);

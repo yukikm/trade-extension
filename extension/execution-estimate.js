@@ -84,16 +84,18 @@ export function executionEstimate(sim, draft, evidence, {venue,symbol,asOf,mode}
   let count=0, earlier=0, later=0, depth=0, missing=0, unknownCost=0;
   const states=[0,1].map(()=>({filled:0,partial:0,unfilled:0}));
   let heldUntil = -Infinity, overlaps = false;
-  for (const c of sim.cases) {
+  let excluded = 0;
+  for (const c of (evidence.orders ? sim.receiptCases ?? sim.cases : sim.cases)) {
     if (!Number.isSafeInteger(c.entryTime) || !Number.isSafeInteger(c.exitTime) ||
         c.entryTime % BAR || c.exitTime % BAR || c.entryTime <= c.time || c.exitTime <= c.entryTime ||
-        c.exitTime + BAR > asOf || c.exitTime - c.entryTime > 86_400_000) { missing++; continue; }
+        c.exitTime + BAR > asOf || c.exitTime - c.entryTime > 86_400_000) { missing++; excluded++; continue; }
     const pair = sizes.map(size => evidence.orders ? receiptOutcome(evidence.orders,c,model,size,asOf) : outcome(evidence.rows,c,model,size));
     for (const [i,x] of pair.entries()) if (x.state) states[i][x.state]++;
     if (pair.some(x => x.error)) {
+      excluded++;
       if (pair.some(x => x.error === 'unknownCost')) unknownCost++;
-      else if (pair.some(x => x.error === 'depth')) depth++;
-      else missing++;
+      if (pair.some(x => x.error === 'depth')) depth++;
+      if (pair.some(x => x.error === 'missing')) missing++;
       continue;
     }
     // Replay emits entries in chronological order. Only matched positions
@@ -134,5 +136,5 @@ export function executionEstimate(sim, draft, evidence, {venue,symbol,asOf,mode}
     reasons.push('range');
   return { version:1, ...(evidence.orders && {basis:'order-receipts',unknownCost,states}), source:evidence.source, synthetic:mode === 'demo', screen:{...screen},
     notional:String(draft.notional), compareNotional:String(draft.compareNotional),
-    count, earlier, later, universe, depth, missing, overlaps, reasons, status:reasons.length ? 'held' : 'conditional', estimates };
+    count, earlier, later, universe, depth, missing, excluded, overlaps, reasons, status:reasons.length ? 'held' : 'conditional', estimates };
 }

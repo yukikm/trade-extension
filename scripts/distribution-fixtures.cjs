@@ -49,7 +49,7 @@ function threeReceipts() {
       costs:large && i===2 ? null : {id:id+'-costs',orderId:id,exitOrderId,through:executed==='0'?terminalAt:exit,
         currency:'USD',complete:true,signedTotalUsd:'0',postings:[]}});
   }
-  return {version:2,venue:'bulk',symbol:'SOL',source:'Synthetic market-order and final USD statements',orders};
+  return {version:2,venue:'bulk',symbol:'SOL',account:'wallet-A',source:'Synthetic market-order and final USD statements',orders};
 }
 function hundredBooks() {
   const rows = [];
