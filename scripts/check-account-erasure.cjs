@@ -49,7 +49,10 @@ async function main() {
     await peer.goto(origin + '/fixture.html');
     const fill = (account, id) => ({ venue:'bulk', account, id, type:'fill', symbol:'SOL', time:1740000000000,
       side:'buy', quantity:'1', price:'100', fee:'0' });
-    await replaceJournal(peer, { version:1, startsFlat:true, events:[fill(a, 'fill-A'), fill(b, 'fill-B')] });
+    const current = [fill(a, 'fill-A'), fill(b, 'fill-B')];
+    const withdrawn = { ...fill(a, 'cancelled-A'), time:1739900000000 };
+    await replaceJournal(peer, { version:1, startsFlat:true, events:[withdrawn, ...current] });
+    await replaceJournal(peer, { version:1, startsFlat:true, events:current });
     await peer.evaluate(async ({a,b,stage}) => {
       const { addPlan } = await import('./storage.js');
       const { renderAccount } = await import('./account.js');
@@ -100,7 +103,7 @@ async function main() {
     await ui.locator('input').first().fill(a);
     const preview = ui.getByRole('button', { name:'Review data to delete' }), remove = ui.getByRole('button', { name:'Delete this account’s data' });
     await preview.click();
-    for (const label of ['History rows · 1','Plans or plan aggregates · 2','Guard settings · 1','Pause records · 1'])
+    for (const label of ['History rows · 1','History versions · 3','Plans or plan aggregates · 2','Guard settings · 1','Pause records · 1'])
       await ui.getByText(label, {exact:true}).waitFor();
     await ui.getByRole('button', {name:'Cancel'}).click();
     assert.equal((await readJournal(peer)).events.length, 2);
@@ -130,10 +133,19 @@ async function main() {
       try { await addPlan({id:'late-A',venue:'bulk',mode:'live',account:a}); }
       catch { stalePlan = false; }
       const storage = await chrome.storage.local.get(null), session = await chrome.storage.session.get(null);
-      return { generation, ids:(await allPlans()).map(p => p.id).sort(), oldStored, stalePlan,
+      const { journalRevisions } = await import('./journal-versions.js');
+      const { readDerivedRows } = await import('./derived-history.js');
+      const { loadStoredHistory } = await import('./review-history.js');
+      const groups = Object.values((await loadStoredHistory()).ledgerGroups);
+      const versionsA = await journalRevisions(scope);
+      const versionsB = await journalRevisions({ ...scope, account:b });
+      const derivedA = await readDerivedRows(scope);
+      return { versionsA:versionsA.length, versionsB:versionsB.length, derivedA:derivedA.scopes.length,
+        groupAccounts:groups.map(g => g.account), generation, ids:(await allPlans()).map(p => p.id).sort(), oldStored, stalePlan,
         aSettings:Object.keys(storage).filter(k => k.includes(a)).length, bSettings:Object.keys(storage).filter(k => k.includes(b)).length,
         tokens:Object.keys(session) };
     }, {a,b,scope,stage});
+    assert.deepEqual([survivors.versionsA,survivors.versionsB,survivors.derivedA,survivors.groupAccounts],[0,1,0,[b]]);
     assert.deepEqual(survivors.ids,['b','demo','new-A']);
     assert.deepEqual([survivors.oldStored,survivors.stalePlan,survivors.aSettings,survivors.bSettings],[false,false,0,2]);
     assert.deepEqual(survivors.tokens,['perp-atlas/interventions/bulk/' + b]);
