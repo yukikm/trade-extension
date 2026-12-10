@@ -28,6 +28,7 @@ async function pacifica(page,symbol) {
   await page.clock.install();
   for (const file of ['order-decision.js', 'live-direction.js', 'live-binding.js', 'live-guard-ui.js'])
     await page.addScriptTag({ path: path.resolve(__dirname, '../extension', file) });
+  await page.addScriptTag({path:require.resolve('./guard-port-fixture.js')});
   await page.evaluate(() => {
     const symbol = location.pathname.split('/').at(-1);
     window.count = 0;
@@ -38,7 +39,7 @@ async function pacifica(page,symbol) {
     };
     const binding = PerpAtlasBinding.create();
     binding.pick(symbol);
-    chrome.runtime = {
+    chrome.runtime = {connect:window.fixtureGuardConnect,
       onMessage: {addListener:fn => { window.guardNotice = fn; }, removeListener:() => {}},
       sendMessage: async (msg) => {
         if (msg.type === 'live-guard-invalidate') {
@@ -218,6 +219,7 @@ async function bulkInvalidation(page,symbol) {
   await page.goto('https://app.bulk.trade/trade/' + symbol + '-USD');
   for (const file of ['order-decision.js','bulk-guard-form.js','live-guard-ui.js'])
     await page.addScriptTag({path:path.resolve(__dirname,'../extension',file)});
+  await page.addScriptTag({path:require.resolve('./guard-port-fixture.js')});
   await page.evaluate(account => {
     const channel = crypto.randomUUID();
     const symbol = location.pathname.split('/').at(-1).split('-')[0];
@@ -226,7 +228,7 @@ async function bulkInvalidation(page,symbol) {
     window.addEventListener('perp-atlas-bulk-wallet-' + channel, event => {
       if (!state.closing) event.preventDefault();
     });
-    chrome.runtime = {sendMessage:async msg => {
+    chrome.runtime = {connect:window.fixtureGuardConnect, sendMessage:async msg => {
       if (msg.type === 'live-guard-invalidate') { state.invalidations++; return {ok:true}; }
       if (msg.type !== 'live-guard') throw Error('unexpected guard request');
       if (++state.reads === 1) await new Promise(resolve => { window.releaseFirstRead = resolve; });
@@ -342,12 +344,13 @@ async function jupiterIdentity(page, symbol) {
     // Keep the visible digits even if Number would round them away.
     for (const file of ['order-decision.js','live-binding.js','live-guard-ui.js'])
       await page.addScriptTag({path:path.resolve(__dirname,'../extension',file)});
+    await page.addScriptTag({path:require.resolve('./guard-port-fixture.js')});
     await page.evaluate(({address,channel,symbol}) => {
       document.querySelector('#perps-market-sidebar button').setAttribute('aria-label','Select BTC market');
       document.querySelector('#submit span').textContent = 'Long/Buy 0.050000000000000001 BTC';
       const binding = PerpAtlasBinding.create();
       binding.pick(symbol);
-      chrome.runtime = {sendMessage:async msg => {
+      chrome.runtime = {connect:window.fixtureGuardConnect, sendMessage:async msg => {
         if (msg.type === 'live-guard') return {ok:true, account:address, symbol, identityChannel:channel,
           observedAt:Date.now(), validUntil:Date.now()+5000, mode:'hedge',
           rules:[{label:'日次',status:'active',until:Date.now()+60000}]};

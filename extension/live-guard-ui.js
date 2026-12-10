@@ -116,6 +116,13 @@
       !button.closest('dialog,[role="dialog"]') && (!phoenix || normal(button.innerText) === 'Place Order')))];
   }
 
+  function isCancellation(button) {
+    if (!(button instanceof HTMLButtonElement) || !visible(button) || button.disabled ||
+        button.closest('[aria-disabled="true"],[role="tablist"],[role="switch"]') || button.matches('[aria-haspopup],[aria-pressed]')) return false;
+    return /^(?:cancel (?:all(?: orders)?|(?:this )?order)|注文をキャンセル|すべての注文をキャンセル)$/i
+      .test(normal(button.getAttribute('aria-label') || button.innerText));
+  }
+
   function mayChangeAccount(venue, config, data, button) {
     const scope = ticket(venue, data?.input);
     // An unverified action always passes, but it can still change the account
@@ -123,8 +130,7 @@
     // before the first response provides its short-lived wallet channel.
     // A cancellation in the venue's open-order list can be outside its entry
     // ticket. It only expires a read. The native button always receives the click.
-    const actionName = normal(button.getAttribute('aria-label') || button.innerText);
-    if (/^(?:cancel (?:all(?: orders)?|(?:this )?order)|注文をキャンセル|すべての注文をキャンセル)$/i.test(actionName)) return true;
+    if (isCancellation(button)) return true;
     if (!scope) return false;
     if (venue === 'pacifica') {
       const selected = pacificaAccount();
@@ -306,7 +312,7 @@
     return { setScope, pause };
   }
 
-  function mount({ container, venue, symbol = 'SOL', active, getOrder, onEntry, onPause, onDaily }) {
+  function mount({ container, venue, symbol = 'SOL', active, getOrder, onEntry, onPause, onDaily, nativeActionsObserved = false }) {
     if (!['SOL','BTC','ETH'].includes(symbol)) return;
     const make = (tag, text) => {
       const el = document.createElement(tag);
@@ -452,6 +458,7 @@
     scene.hidden = true;
     details.append(consent,apply,disable,formError,status,freshnessDetails,scene,planStatus);
     container.append(details);
+    let workerPort;
     let config = null, evidence = null, timer, busy = false, version = 0, lastReason = '', nextRead = 0;
     let editingRules = false, editVersion = 0, previousPosition, previousPda, pendingWitness;
     const {validCoordinate,chainOrder} = globalThis.PerpAtlasOrderDecision;
@@ -478,6 +485,9 @@
     }
     const journal = pauseJournal({ venue, symbol, make, details, active, signal:signal.signal });
     function clear(next) {
+      const lastPort = workerPort;
+      workerPort = null;
+      lastPort?.disconnect();
       journal?.setScope(next);
       if (!next || !config || next.account !== config.account || next.pdaIndex !== config.pdaIndex) previousPda = null;
       if (!previousPda || next?.subaccount !== config?.subaccount) previousPosition = pendingWitness = null;
@@ -567,12 +577,36 @@
         (venue === 'phoenix' ? ' / PDA ' + config.pdaIndex + ' / sub ' + config.subaccount : '');
       status.textContent = [lastReason, selected, ...rules, evidence.coverage, scopeNote].filter(Boolean).join(tr(' ｜ ', ' | '));
     }
+    function workerDisconnected(port) {
+      if (port !== workerPort) return;
+      workerPort = null;
+      discardObservation();
+      lastReason = tr('拡張の接続が切れました。再確認まで注文は通過します。',
+        'The extension disconnected. Orders can proceed until the next check.');
+      paint();
+    }
+    function observeWorker() {
+      if (workerPort) return;
+      const port = chrome.runtime.connect({name:'perp-atlas-guard'});
+      workerPort = port;
+      port.onDisconnect.addListener(() => {
+        void chrome.runtime.lastError;
+        workerDisconnected(port);
+      });
+      port.onMessage.addListener(message => {
+        if (port === workerPort && message?.type === 'guard-peer-action') {
+          discardObservation();
+          paint();
+        }
+      });
+    }
     async function refresh() {
       if (navigator.onLine === false || !config || !(config.dailyOnly || config.dailyLimit || config.lossThreshold) || busy || !active() || Date.now() < nextRead) return;
       const seq = version;
       busy = true;
       nextRead = Date.now() + 4000;
       try {
+        observeWorker();
         const result = await chrome.runtime.sendMessage({ type:'live-guard', path:location.pathname, ...config, symbol,
           ...(previousPda && {previousPda}), ...(previousPosition && {previousPosition}) });
         if (seq !== version) return;
@@ -757,8 +791,8 @@
         }
         return;
       }
-      if (message?.venue === venue && config && (message.type === 'snapshot-invalidated' ||
-          (message.type === 'guard-invalidated' && ['account','pdaIndex','subaccount'].every(k => config[k] === message[k])))) {
+      if (message?.venue === venue && config && message.type === 'guard-invalidated' &&
+          ['account','pdaIndex','subaccount'].every(k => config[k] === message[k])) {
         discardObservation();
         if (message.positionsChanged)
           lastReason = tr('口座の変化を検知したため再確認しています。注文操作は通過します。',
@@ -800,10 +834,14 @@
       queueMicrotask(paint);
     }
     function capture(event) {
-      if (!(config?.dailyOnly || config?.dailyLimit || config?.lossThreshold) || !event.cancelable || !active() ||
-          location.pathname !== configPath) return;
+      if (!event.cancelable || !active() || location.pathname !== configPath) return;
       const button = event.type === 'submit' ? event.submitter : event.composedPath()[0]?.closest?.('button');
       if (!button) return;
+      if (!(config?.dailyOnly || config?.dailyLimit || config?.lossThreshold)) {
+        if (!nativeActionsObserved && event.type === 'click' && event.isTrusted && isCancellation(button))
+          void chrome.runtime.sendMessage({type:'live-guard-invalidate', path:location.pathname}).catch(() => {});
+        return;
+      }
       const data = getOrder();
       if (config.dailyOnly) {
         if (event.isTrusted && mayChangeAccount(venue, config, data, button)) invalidateAfterAction();
@@ -835,6 +873,13 @@
               : tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.');
           }).catch(() => { if (seq === version) planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.'); });
         } else if (changes) invalidateAfterAction();
+        return;
+      }
+      // Chrome can mark the port disconnected before its onDisconnect task
+      // runs in this document. Check the same port synchronously at capture.
+      try { workerPort.postMessage({type:'guard-observation'}); }
+      catch {
+        workerDisconnected(workerPort);
         return;
       }
       const recordPause = event.isTrusted && event.type === 'click' && !event.defaultPrevented;

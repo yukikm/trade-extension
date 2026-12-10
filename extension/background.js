@@ -103,6 +103,29 @@ function contentUrl(message, sender) {
   return origin;
 }
 
+// Only explicitly enabled guards open a port. The sending tab never has to
+// read an account, order, or quantity to retire old observations in its venue.
+const guardPorts = new Map();
+chrome.runtime.onConnect?.addListener(port => {
+  if (port.name !== 'perp-atlas-guard') return;
+  const sender = port.sender;
+  const venue = contextFromUrl(sender?.url)?.venue;
+  if (!venue || sender.id !== chrome.runtime.id || sender.frameId !== 0 || !Number.isInteger(sender.tab?.id)) {
+    port.disconnect();
+    return;
+  }
+  guardPorts.set(port, {venue, tabId:sender.tab.id});
+  port.onDisconnect.addListener(() => guardPorts.delete(port));
+});
+
+function notifyGuardAction(venue, fromTab) {
+  for (const [port, scope] of guardPorts) {
+    if (scope.venue !== venue || scope.tabId === fromTab) continue;
+    try { port.postMessage({type:'guard-peer-action'}); }
+    catch { guardPorts.delete(port); }
+  }
+}
+
 async function notifyGuardTabs(venue, scope, exceptTab) {
   const {account, pdaIndex = 0, subaccount = 0, positionsChanged = false} = scope;
   const tabs = await chrome.tabs.query({url:venueTabPatterns(venue)});
@@ -495,11 +518,19 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   // Establish order at receipt, before tab lookups can reorder a read with
   // a dismissal or an order action from another, possibly navigating document.
   const tabId = sender.tab.id;
+  if (message.type === 'live-guard-invalidate' && message.account == null && isOrderAsset(contextFromUrl(url)?.symbol)) {
+    const { venue } = contextFromUrl(url);
+    guard.invalidateVenue(venue);
+    notifyGuardAction(venue, tabId);
+    respond({ok:true});
+    return;
+  }
   if (message.type === 'live-account-changed') {
     const { venue } = contextFromUrl(url);
     for (const [id, pending] of snapshotRequests) if (pending.venue === venue) snapshotRequests.delete(id);
     snapshots.invalidate(venue);
     guard.invalidateVenue(venue);
+    notifyGuardAction(venue);
     chrome.tabs.query({}).then(tabs => Promise.allSettled(tabs
       .filter(tab => contextFromUrl(tab.url)?.venue === venue)
       .map(tab => chrome.tabs.sendMessage(tab.id, { type: 'snapshot-invalidated', venue }, { frameId: 0 }))))
