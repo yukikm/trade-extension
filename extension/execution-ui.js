@@ -44,7 +44,7 @@ function outcomeText(result) {
   if (result.status === 'held') return tr('板を使った推定を保留 · ', 'Book estimate withheld · ') +
     result.reasons.map(k => codes[k]).join(' / ');
   return (result.synthetic ? tr('合成例 · ', 'Synthetic example · ') : '') +
-    tr('条件付き期待値（1回平均）　今回 ', 'Conditional mean per trade · Current ') +
+    tr('板モデルの参考成績（1回平均）　今回 ', 'Book model reference mean per trade · Current ') +
     reviewUsd(result.estimates[0].mean) + tr(' ／ 比較 ', ' / Comparison ') + reviewUsd(result.estimates[1].mean);
 }
 
