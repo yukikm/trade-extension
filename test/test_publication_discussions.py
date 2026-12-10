@@ -15,6 +15,16 @@ from publication_indicators import indicators
 
 
 class DiscussionAudit(TestCase):
+    def test_invitation_boundaries_use_the_ascii_token_alphabet(self):
+        sample = base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip('=')
+        for prefix, suffix in (('招待コードは', ''), ('', 'です'), ('招待コードは', 'です')):
+            text = prefix + sample + suffix
+            self.assertIn('possible_invite_43', indicators(text))
+            self.assertIn('possible_invite_43', audit['document_candidates'](text))
+        for value in (sample[:-1], 'x' + sample, sample + '0', '_' + sample, sample + '-',
+                      'long_' + sample + '_value'):
+            self.assertNotIn('possible_invite_43', indicators('招待コードは' + value + 'です'))
+
     def test_issue_review_and_comments_use_git_invitation_rule(self):
         # Include base64url characters outside the Solana base58 alphabet.
         sample = base64.urlsafe_b64encode(bytes(range(224, 256))).decode().rstrip('=')
