@@ -212,3 +212,42 @@ test('an unidentified GMTrade SOL pool cannot confirm either pool schedule', () 
     assert.equal(calculate().netExact,'10');
   }
 });
+
+test('actual and simulated exits value original fees at the posting, including previously unconverted ledgers', () => {
+  const base = Date.UTC(2026, 0, 1), exit = base + 15*m;
+  for (const venue of ['bulk','pacifica']) {
+    const market = {symbol:'SOL',priceBasis:'trade',perp:[candle(exit,110)]};
+    const terms = {...schedule(), venue, market:venue === 'bulk' ? 'SOL-USD' : 'SOL', from:base, to:base+h,
+      rates:zeroRates().map(r=>({...r,from:base,to:base+h})), funding:[],
+      fx:[base,exit].map(at=>({currency:'USDC',at,usdPerUnit:'0.8',source:'Dated exchange rate'}))};
+    for (const conversion of [undefined, {kind:'fixed',rate:'1',source:'Legacy peg'}]) {
+      const fill = {venue,symbol:'SOL',account:'a',type:'fill',quantity:'1'};
+      const {closed} = reconstructPositions(parseHistory({version:1,startsFlat:true, events:[
+        {...fill,id:'a',time:base,side:'buy',price:'100',fee:'1',cash:{currency:'USDC',decimals:6,conversion}},
+        {...fill,id:'z',time:exit,side:'sell',price:'110',fee:'0'}]}));
+      assert.equal(closed[0].netExact, conversion ? '9' : null);
+      const options = {positions:closed,venue,asOf:base+h,minutes:[15],slippageBps:0,marketFor:()=>market};
+      const expected = venue === 'bulk' ? '9.2' : '7.2';
+      const result = compareExits({...options,costSchedule:parse(terms)});
+      assert.equal(result.common,1);
+      assert.equal(result.actual.total,expected);
+      assert.equal(result.rows[0].actualNetExact,expected);
+      assert.equal(result.scenarios[0].difference,'0');
+      assert.equal(compareExits({...options,costSchedule:parse({...terms,fx:terms.fx.slice(1)})}).common,0);
+      const unallocated = {...closed[0],cashHold:'unallocated',netExact:null,costExact:null};
+      assert.equal(compareExits({...options,positions:[unallocated],costSchedule:parse(terms)}).common,0);
+    }
+  }
+});
+
+test('unknown base quantity only holds funding which actually changes the USD result', () => {
+  const terms = {...schedule(),venue:'jupiter',market:jupiterMints.SOL,rates:zeroRates()};
+  const spec = {...inputs,venue:'jupiter',gross:decimal('10'),entries:[{...inputs.entries[0],quantity:null}]};
+  for (const [perUsd,inPrice,net,amount] of [['0',false,'10','0'],['0.01',true,'10',null],['0.01',false,null,null]]) {
+    terms.funding = [{...terms.funding[0],base:'marked-notional',markUsd:'100',inPrice,perUsd}];
+    const result = historicalCosts(parse(terms),spec);
+    assert.equal(result.net,net);
+    assert.equal(result.lines.find(row=>row.kind==='funding')?.usd ?? null,amount);
+    assert.deepEqual(result.gaps,net == null ? ['quantity'] : []);
+  }
+});

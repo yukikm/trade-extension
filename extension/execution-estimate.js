@@ -91,7 +91,7 @@ export function executionEstimate(sim, draft, evidence, {venue,symbol,asOf,mode,
       !Number.isFinite(screen.maxMissingPct) || screen.maxMissingPct < 0 || screen.maxMissingPct > 100 ||
       !Number.isFinite(screen.maxGapBps) || screen.maxGapBps < 0 || screen.maxGapBps > 10000 ||
       !Number.isFinite(screen.lossPct) || screen.lossPct < 0.01 || screen.lossPct >= 100) return null;
-  const schedule = !evidence.windows && mode === 'live' ? costSchedule : null;
+  const schedule = !evidence.windows && mode !== 'demo' ? costSchedule : null;
   const model = {venue, symbol, side:draft.side, costSchedule:schedule, buy:draft.side === 'long', sign:draft.side === 'long' ? 1n : -1n,
     fee:decimal(draft.feeBps), carry:decimal(draft.carryBpsPerHour), loss:decimal(screen.lossPct)};
   const stats = [0,1].map(() => ({total:0n, early:0n, late:0n, liquidations:0}));

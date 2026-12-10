@@ -158,8 +158,9 @@ export function historicalCosts(schedule, { venue, symbol, side, market, entries
     if (r.at > exitTime || (r.at === exitTime && !before)) continue;
     const active = entries.filter(e => e.time < r.at || (e.time === r.at && !before && !e.subMs));
     if (!active.length) continue;
-    if (r.base === 'marked-notional' && active.some(e => e.quantity == null)) { gaps.add('quantity'); continue; }
-    const value = r.base === 'entry-notional' && active.some(e => e.usd == null) ? null :
+    const missingQuantity = r.base === 'marked-notional' && active.some(e => e.quantity == null);
+    if (missingQuantity && !r.inPrice && decimal(r.perUsd) !== 0n) { gaps.add('quantity'); continue; }
+    const value = missingQuantity || (r.base === 'entry-notional' && active.some(e => e.usd == null)) ? null :
       active.reduce((sum, e) => sum + (r.base === 'entry-notional' ? e.usd : e.quantity * decimal(r.markUsd) / UNIT), 0n);
     apply('funding', r, r.at, charge(value, r));
   }

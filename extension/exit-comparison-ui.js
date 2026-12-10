@@ -1,7 +1,7 @@
 import { costPicker, costDetails } from './historical-cost-ui.js';
 import { tr } from './i18n.js';
 import { bulkReversalFees, validExitCosts } from './exit-replay.js';
-import { exitBasis, exitSettlement, oracleNote } from './exit-reference.js';
+import { exitBasis, oracleNote } from './exit-reference.js';
 import { compareExits } from './exit-comparison.js';
 import { createExitMarkets, EXIT_DAY_LIMIT, loadExitDays, missingExitDays } from './exit-markets.js';
 import { phoenixAssumption } from './market.js';
@@ -53,7 +53,7 @@ function breakdown(onInspect) {
     }
     const grid = table(
       [tr('開始 UTC', 'Opened (UTC)'), tr('銘柄・方向', 'Market and side'), tr('実績', 'Actual'), ...minutes.map(t => t + tr('分', ' min'))],
-      visible.map(({ position: p, results, eligible }) => {
+      visible.map(({ position: p, actualNetExact, results, eligible }) => {
         const inspect = button(utc(p.openedAt), () => onInspect(p, minutes[0]));
         inspect.setAttribute('aria-label', tr(utc(p.openedAt) + ' UTC 開始の' + p.symbol + 'の約定明細', `View fills for ${p.symbol} opened at ${utc(p.openedAt)} UTC`));
         const market = el('span', p.symbol + (p.side === 'long' ? tr(' ロング', ' Long') : tr(' ショート', ' Short')));
@@ -70,8 +70,7 @@ function breakdown(onInspect) {
           if (result.costs) cell.append(costDetails(result.costs));
           return cell;
         });
-        return [inspect, market, pnl(results.some(r => r.costs) && ['phoenix','pacifica'].includes(p.venue) ?
-          results.find(r => r.actualNetExact != null)?.actualNetExact : exitSettlement(p).netExact), ...cells];
+        return [inspect, market, pnl(actualNetExact), ...cells];
       })
     );
     content.replaceChildren(grid);

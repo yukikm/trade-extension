@@ -74,15 +74,24 @@ export function bulkReversalFees(positions) {
 
 // A legacy account total may contain a fixed stablecoin peg. Use dated
 // receipts for the actual side of a comparison with a historically valued exit.
-function actualUsd(position, schedule, currency, matched) {
+export function actualExitUsd(position, schedule, symbol) {
   const actual = exitSettlement(position);
-  if (!schedule || currency === 'USD') return actual.netExact ?? actual.net;
-  if (!matched || !numeric(actual.netExact) || !numeric(actual.costExact)) return null;
+  if (!schedule) return actual.netExact ?? actual.net;
+  if (!matchesCostSchedule(schedule, position.venue, symbol, position.side, position.market)) return null;
+  const currency = quoteCurrency(position.venue);
+  const complete = numeric(actual.netExact) && numeric(actual.costExact);
+  if (!complete && position.cashHold !== 'unconverted') return null;
+  // A verified USD settlement can be retained when its fees are already in
+  // USD or valued at the receipt time. A fixed peg needs a dated valuation.
+  const needsFx = currency !== 'USD' || position.events.some(e =>
+    e.cash && e.cash.currency !== 'USD' && e.cash.conversion?.kind !== 'observed');
+  if (complete && !needsFx) return actual.netExact;
+  if (position.events.some(e => e.accountFee || e.coverageHold)) return null;
   const receipts = cashPostings([position]);
   if (!receipts.some(r => r.kind === 'realized')) return null;
   let value = 0n;
   for (const r of receipts) {
-    if (r.reason || !numeric(r.originalAmount)) return null;
+    if ((r.reason && r.reason !== 'unconverted') || !numeric(r.originalAmount)) return null;
     const denomination = r.kind === 'realized' ? currency : r.currency;
     const fx = r.conversion?.kind === 'observed' && denomination === r.currency
       ? { usdPerUnit: r.conversion.rate } : observedFx(schedule, denomination, r.postedAt);
@@ -105,7 +114,7 @@ export function replayExit({
   feeBps = 3.5,
   slippageBps = 2,
   carryBpsPerHour = 0,
-  costSchedule, reversalFees,
+  costSchedule, reversalFees, actualNetExact,
 }) {
   if (
     typeof position?.symbol !== 'string' ||
@@ -231,7 +240,7 @@ export function replayExit({
     return { ...heldExit(tr('時点別費用に不足があります。', 'Historical cost evidence is incomplete.')), gross: costs.gross == null ? null : displayValue(decimal(costs.gross)), costs };
   }
   const net = costs ? decimal(costs.net) : gross - entryFees - exitFee - carry;
-  const actual = actualUsd(position, costSchedule, currency, matched);
+  const actual = actualNetExact === undefined ? actualExitUsd(position, costSchedule, symbol) : actualNetExact;
   const difference = numeric(actual) ? net - decimal(actual) : null;
   return {
     status: 'reference',

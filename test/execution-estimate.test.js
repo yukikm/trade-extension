@@ -141,6 +141,9 @@ test('book replay applies the historical schedule to the walked quantities and e
   assert.equal(expand(comparison).lines.find(x=>x.kind==='exit').at,first.exitTime);
   assert.equal(expand(comparison).net,comparison.net);
   assert.equal(r.costBasis,'schedule');
+  const archived = executionEstimate(sim,{...draft,feeBps:90,carryBpsPerHour:99},book,
+    {...context,costSchedule,mode:'archive'},{...defaultScreen,minCount:2});
+  assert.deepEqual(archived,r);
   const missing = parseCostSchedule(JSON.stringify({...raw,fx:[],rates:raw.rates.map(row=>
     row.kind==='exit' ? {...row,currency:'BTC'} : row)}));
   const held=executionEstimate(sim,draft,book,{...context,costSchedule:missing});
