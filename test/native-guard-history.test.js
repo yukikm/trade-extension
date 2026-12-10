@@ -171,6 +171,31 @@ test('simultaneous funding-only receipts on different markets carry no invented 
   assert.ok(evidence.cashflows.every(r => r.sequence == null));
 });
 
+test('Phoenix keeps verified slot order when funding has no in-slot index on multiple markets', async () => {
+  const {createGuardService} = await import('../extension/guard-evidence.js');
+  const sol = phoenixLifecycle('sol',false), btc = phoenixLifecycle('btc',true);
+  btc.record.marketSymbol = 'BTC';
+  sol.state.snapshot.subaccounts[0].positions = [{symbol:'BTC',basePositionLots:'1'}];
+  const close = sol.trades.at(-1), event = sol.events.at(-1);
+  close.timestamp = event.timestamp = sol.record.closedAt = iso(start+1000);
+  const fetcher = async url => {
+    const {pathname,searchParams} = new URL(url);
+    if (pathname.includes('/trader/state/')) return Response.json(sol.state);
+    if (pathname.endsWith('/exchange/markets')) return Response.json([{symbol:'BTC',baseLotsDecimals:0}]);
+    if (pathname.endsWith('/positions')) return page(searchParams.has('status') ? [sol.record] : [btc.record,sol.record]);
+    const position = pathname.includes('/btc/') ? btc : sol;
+    return page(pathname.endsWith('/trades') ? position.trades : position.events);
+  };
+  const args = {account,timeZone:'UTC',dailyBasis:'posted-cashflows',dailyLimit:'3'};
+  for (const [slot,status] of [[4,'active'],[3,'unknown']]) {
+    close.slot = event.slot = sol.record.closeKey.slot = slot;
+    const result = await createGuardService({fetcher,clock:() => now})('phoenix',args);
+    assert.equal(result.daily.net,'6');
+    assert.equal(result.rules[0].status,status);
+    assert.equal(result.rules[0].time,status === 'active' ? start+1000 : undefined);
+  }
+});
+
 function twoPhoenixLifecycles() {
   const {summary,fills,state} = guardFixtures(now);
   const records = [0,1].map(i => {
@@ -187,7 +212,7 @@ function twoPhoenixLifecycles() {
     return {p,events,trades};
   });
   let reads=0;
-  const scenario = { unavailable:null, endpoint:'events', slots:[123], indexes:[3], async fetcher(raw) {
+  const scenario = { records, unavailable:null, endpoint:'events', slots:[123], indexes:[3], async fetcher(raw) {
     const {pathname} = new URL(raw);
     if (pathname.includes('/trader/state/')) {
       const n = reads++;
@@ -278,4 +303,36 @@ test('Phoenix can verify the daily guard from settled funding on an open positio
   assert.equal(stale.validUntil,0);
   data.state.slot=3;
   assert.equal((await check('phoenix',fetcher)).dailyComplete,false);
+});
+
+test('Phoenix keeps a confirmed crossing before a missing position in the same millisecond', async () => {
+  const {createGuardService} = await import('../extension/guard-evidence.js');
+  for (const endpoint of ['events','trades']) {
+    const fixture = twoPhoenixLifecycles(), next = fixture.records[1];
+    const tied = fixture.records[0].p.closedAt;
+    next.p.openedAt = next.trades[0].timestamp = next.events[0].timestamp = tied;
+    next[endpoint] = [];
+    const result = await createGuardService({fetcher:fixture.fetcher,clock:() => now})('phoenix',{
+      account,timeZone:'UTC',dailyBasis:'posted-cashflows',dailyLimit:'1',
+    });
+    assert.deepEqual([result.rules[0].status,result.rules[0].time,result.daily.net],['active',start+2000,null]);
+  }
+});
+
+test('Phoenix locates an empty detail history only when the other endpoint verifies the position boundary', async () => {
+  const {createGuardService} = await import('../extension/guard-evidence.js');
+  const args = {account,timeZone:'UTC',dailyBasis:'posted-cashflows',dailyLimit:'1'};
+  async function outcome(recordsAt, missing, conflict = false) {
+    const fixture = twoPhoenixLifecycles(), p = fixture.records[recordsAt];
+    for (const endpoint of missing) p[endpoint] = [];
+    if (conflict) p.p.openedAt = iso(start + 3500);
+    const result = await createGuardService({fetcher:fixture.fetcher,clock:() => now})('phoenix',args);
+    return [result.rules[0].status,result.rules[0].time,result.daily.net];
+  }
+  for (const endpoint of ['events','trades']) {
+    assert.deepEqual(await outcome(1,[endpoint]),['active',start+2000,null]);
+    assert.deepEqual(await outcome(0,[endpoint]),['unknown',undefined,null]);
+    assert.deepEqual(await outcome(1,[endpoint],true),['unknown',undefined,null]);
+  }
+  assert.deepEqual(await outcome(1,['events','trades']),['unknown',undefined,null]);
 });

@@ -43,7 +43,8 @@ export function postingDayEvidence(postings, start, now, { sources: includeSourc
     const sources = times.get(when);
     const key = JSON.stringify([r.symbol, r.sourceType, r.idScope, r.sourceId]);
     const row = sources.get(key) ?? { time, subMs, symbol: r.symbol, sourceType: r.sourceType, sourceId: r.sourceId,
-      idScope: r.idScope, amount: 0n, orderByHistoryId: r.orderByHistoryId, accountSequence: r.accountSequence, sourceOrder: r.sourceOrder };
+      idScope: r.idScope, slot: r.slot, amount: 0n, orderByHistoryId: r.orderByHistoryId, accountSequence: r.accountSequence, sourceOrder: r.sourceOrder };
+    if (row.slot !== r.slot) row.slot = null;
     if (row.accountSequence !== r.accountSequence) row.accountSequence = null;
     if (row.sourceOrder !== r.sourceOrder) row.sourceOrder = null;
     if (!r.orderByHistoryId) row.orderByHistoryId = false;
@@ -66,10 +67,19 @@ export function postingDayEvidence(postings, start, now, { sources: includeSourc
         items.forEach((r,i) => { r.stream = stream; r.streamOrder = i; });
       }
     }
-    const sequenceKey = rows.every(r => Number.isSafeInteger(r.accountSequence)) ? 'accountSequence' :
+    // A Phoenix slot precedes the next one even if members of that slot
+    // have no transaction index. Indexed trades still form a chain within it.
+    const slotted = rows.every(r => Number.isSafeInteger(r.slot));
+    if (slotted) {
+      for (const r of rows) if (Number.isSafeInteger(r.accountSequence)) {
+        r.stream = 'account';
+        r.streamOrder = r.accountSequence;
+      }
+    }
+    const sequenceKey = slotted || rows.every(r => Number.isSafeInteger(r.accountSequence)) ? 'accountSequence' :
       rows.every(r => r.stream != null && r.stream === rows[0].stream) ? 'streamOrder' : null;
     for (const r of rows) cashflows.push({ time: r.time, ...(r.subMs && { subMs: r.subMs }),
-      amount: r.amount == null ? null : textAmount(r.amount), ...(sequenceKey && { sequence: r[sequenceKey] }),
+      amount: r.amount == null ? null : textAmount(r.amount), ...(slotted && {slot:r.slot}), ...(sequenceKey && Number.isSafeInteger(r[sequenceKey]) && { sequence: r[sequenceKey] }),
       ...(r.stream != null && {stream:r.stream,streamOrder:r.streamOrder}),
       ...(includeSources && { symbol: r.symbol, sourceId: r.sourceId, sourceType: r.sourceType, idScope: r.idScope,
         accountSequence: r.accountSequence, sourceOrder: r.sourceOrder }) });

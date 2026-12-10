@@ -36,15 +36,18 @@ function dailyRule({ now, timeZone, dailyLimit, cashflows, dailyComplete, dailyB
     // Keep sub-threshold fractions through the full day's accumulation.
     const amount = precise && typeof row.amount === 'string' && /^-?\d{1,38}(?:\.\d{1,30})?$/.test(row.amount)
       ? exactDecimal(row.amount) : precise ? null : decimal(row.amount);
-    const key = JSON.stringify([row.time, subMs]);
-    const group = groups.get(key) ?? { time: row.time, subMs, incomplete: false, rows: [] };
+    const slot = posted && Number.isSafeInteger(row.slot) ? row.slot : 0;
+    const key = JSON.stringify([row.time, subMs, slot]);
+    const group = groups.get(key) ?? { time: row.time, subMs, slot, incomplete: false, rows: [] };
     group.rows.push({amount,sequence:row.sequence,stream:row.stream,streamOrder:row.streamOrder});
+    if (posted && row.cashBounds) group.cashBounds = row.cashBounds;
     if (amount === null) group.incomplete = true;
     groups.set(key, group);
   }
   let running = 0n;
   let uncertain = false;
-  const ordered = [...groups.values()].sort((a, b) => a.time - b.time || (a.subMs < b.subMs ? -1 : a.subMs > b.subMs ? 1 : 0));
+  const ordered = [...groups.values()].sort((a, b) =>
+    a.time - b.time || (a.subMs < b.subMs ? -1 : a.subMs > b.subMs ? 1 : 0) || a.slot - b.slot);
   for (const group of ordered) {
     const time = group.time + Number(Boolean(group.subMs));
     if (group.rows.every(row => Number.isSafeInteger(row.sequence)) &&
@@ -56,8 +59,12 @@ function dailyRule({ now, timeZone, dailyLimit, cashflows, dailyComplete, dailyB
       }
       continue;
     }
-    if (group.incomplete) return unknown;
-    const {worst,best,total} = prefixBounds(cashStreams(group.rows));
+    const constrained = group.cashBounds;
+    if (group.incomplete) {
+      if (constrained && running + constrained.best <= -limit) return {label,status:'active',until,time};
+      return unknown;
+    }
+    const {worst,best,total} = constrained ?? prefixBounds(cashStreams(group.rows));
     if (running + best <= -limit) return { label, status: 'active', until, time };
     if (running + worst <= -limit) uncertain = true;
     running += total;
