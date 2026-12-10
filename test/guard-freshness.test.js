@@ -1,0 +1,147 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { assessGuardFreshness, guardRoutePolicies } from '../extension/guard-freshness.js';
+import { createGuardService } from '../extension/guard-evidence.js';
+import { evaluateOrder } from '../extension/order-control.js';
+
+const account = '11111111111111111111111111111111';
+const closeAt = Date.parse('2026-12-08T23:50:00Z'), midnight = Date.parse('2026-12-09T00:00:00Z');
+const waitEnd = closeAt + 30 * 60_000;
+const config = { account, timeZone:'UTC', dailyLimit:'3', dailyBasis:'posted-cashflows', lossThreshold:'3',
+  cooldownMs:30*60_000, ruleVersion:2, ruleRevision:'r2' };
+const marker = (sourceAt, sequence = '100') => ({ sourceAt, sequence, verified:true });
+const calibrated = venue => ({ [venue]:{...guardRoutePolicies[venue],ttlMs:5000,calibration:'loopback-freshness-v1'} });
+function click(e, now) {
+  return evaluateOrder({ now, position:e.position, mode:'net', side:'buy', operation:'order',
+    quantity:'1', routeVerified:true, positionFresh:now < e.validUntil, rules:e.rules }).decision;
+}
+
+test('all five routes separate measured source, request latency, saved rule and uncalibrated release TTL', () => {
+  for (const [venue, policy] of Object.entries(guardRoutePolicies)) {
+    const observation = { history:marker(closeAt), state:marker(closeAt + 500), historyStartedAt:closeAt,
+      historyReceivedAt:closeAt+400, startedAt:closeAt, stateStartedAt:closeAt+400, receivedAt:closeAt+1000,
+      localUntil:closeAt+30_000, ruleVersion:2, ruleRevision:'r2' };
+    const unmeasured = assessGuardFreshness({ policy, ...observation });
+    assert.deepEqual([unmeasured.route,unmeasured.ttlMs, unmeasured.validUntil,unmeasured.reason],
+      [policy.route,null,0,'unmeasured_policy']);
+    const check = fields => assessGuardFreshness({ policy:calibrated(venue)[venue], ...observation, ...fields });
+    const valid = check({});
+    assert.deepEqual([valid.historyLatencyMs,valid.stateLatencyMs,valid.latencyMs,valid.validUntil,valid.ruleRevision],
+      [400,600,1000,closeAt+5000,'r2']);
+    assert.equal(check({ receivedAt:closeAt+5000 }).reason,'expired');
+    assert.equal(check({ history:marker(closeAt-5000) }).reason,'expired');
+    assert.equal(check({ state:marker(closeAt+1001) }).reason,'future_source');
+    assert.equal(check({ state:{sourceAt:closeAt,sequence:'5',verified:false} }).reason,'missing_source_clock');
+    assert.equal(check({ history:null }).reason,'missing_source_clock');
+    assert.equal(check({ receivedAt:closeAt-1 }).reason,'clock_changed');
+    assert.equal(check({ invalidatedAt:closeAt }).reason,'awaiting_new_source');
+    assert.equal(check({ policy:{...policy,ttlMs:5000} }).reason,'unmeasured_policy');
+  }
+});
+
+test('Pacifica verified API fixtures reproduce 23:50, local midnight, 00:20 and a restarted worker', async () => {
+  // The carry leg remains open. A dated zero-fee increase witnesses a new
+  // exchange revision; the prior losing close remains in immutable history.
+  let now = closeAt-1000, rows = [], seq = 100;
+  const trade = (id, symbol, t, side, amount, price, pnl) =>
+    ({account,history_id:id,symbol,created_at:t,side,amount,price,pnl,fee:'0'});
+  const first = trade(1,'BTC',closeAt-3000,'open_long','1','100','0');
+  const close = trade(2,'BTC',closeAt,'close_long','1','96','-4');
+  function update(t) {
+    seq++;
+    rows.push(trade(seq,'SOL',t,'open_long','1','100','0'));
+    now=t+1;
+  }
+  let wrongNonce=false;
+  const fetcher = async raw => {
+    const path = new URL(raw).pathname, page = data => Response.json({success:true,data,has_more:false,next_cursor:null,
+      last_order_id:String(seq - Number(wrongNonce && path.endsWith('/orders')))});
+    if (path.endsWith('/info')) return page(['SOL','BTC'].map(symbol=>({symbol,instrument_type:'perpetual'})));
+    if (path.endsWith('/trades/history')) return page([first,close,...rows]);
+    if (path.endsWith('/funding/history') || path.endsWith('/orders')) return page([]);
+    if (path.endsWith('/positions')) return page([{account,symbol:'SOL',side:'bid',amount:String(rows.length),
+      updated_at:rows.at(-1).created_at}]);
+    throw Error('unexpected '+path);
+  };
+  const service = policies => createGuardService({clock:()=>now,fetcher,freshnessPolicies:policies});
+  const live=service(calibrated('pacifica')), production=service();
+  update(closeAt+1);
+  const firstHit = await live('pacifica',config);
+  assert.deepEqual(firstHit.rules.map(r=>[r.status,r.until]),[['active',midnight],['active',waitEnd]]);
+  assert.equal(click(firstHit,now),'pause');
+  assert.deepEqual([firstHit.freshness.history.sourceAt,firstHit.freshness.state.sequence,firstHit.freshness.ruleVersion],
+    [closeAt+1,String(seq),2]);
+  const held = await production('pacifica',config);
+  assert.equal(click(held,now),'unknown');
+  assert.equal(held.freshness.reason,'unmeasured_policy');
+  const restarted = service(calibrated('pacifica'));
+  const delayed = await restarted('pacifica',config);
+  assert.equal(delayed.freshness.reason,'awaiting_new_source');
+  update(midnight);
+  const waiting = await restarted('pacifica',config);
+  assert.deepEqual(waiting.rules.map(r=>r.status),['inactive','active']);
+  assert.equal(click(waiting,now),'pause');
+  assert.equal(waiting.rules[1].until, waitEnd);
+  wrongNonce=true;
+  const unbound = await restarted('pacifica',config);
+  assert.equal(unbound.validUntil,0);
+  assert.equal(unbound.freshness.state.verified,false);
+  wrongNonce=false;
+  update(waitEnd);
+  const after = await restarted('pacifica',config);
+  assert.deepEqual(after.rules.map(r=>r.status),['inactive','inactive']);
+  assert.equal(click(after,now),'pass');
+});
+
+test('invalidation rejects old account states received afterwards and a delayed completion cannot replace a later read', async () => {
+  let now = closeAt-100, sourceAt = closeAt, nonce='105', release;
+  const guard=createGuardService({clock:()=>now,freshnessPolicies:calibrated('pacifica'),
+    readHistory:async()=>({closes:[],closesComplete:true,historySource:marker(sourceAt)}),
+    readPosition:async()=>{
+      const stateSource=marker(sourceAt,nonce);
+      if (release === null) await new Promise(resolve=>{release=resolve;});
+      return {position:'0',stateSource};
+    }});
+  now=closeAt+1;
+  const initial=await guard('pacifica',config);
+  assert.ok(initial.validUntil>now);
+  guard.invalidate('pacifica',config);
+  assert.equal(guard.deliveryIsCurrent(initial),false);
+  assert.equal((await guard('pacifica',config)).freshness.reason,'awaiting_new_source');
+  sourceAt=closeAt+15;now=sourceAt+1;nonce='106';
+  guard.invalidate('pacifica',config);
+  sourceAt=now+1;now=sourceAt+1;
+  assert.ok((await guard('pacifica',config)).validUntil>now);
+  nonce='104';
+  assert.equal((await guard('pacifica',config)).freshness.reason,'source_regressed');
+  nonce='107';release=null;
+  const older=guard('pacifica',config);
+  while (!release) await new Promise(resolve=>setImmediate(resolve));
+  const latest=await guard('pacifica',config);
+  release();
+  const late=await older;
+  assert.equal(late.freshness.reason,'invalidated');
+  assert.equal(guard.deliveryIsCurrent(late),false);
+  assert.equal(guard.deliveryIsCurrent(latest),true);
+});
+
+test('a partial fill or cancellation on a different market invalidates cached evidence for the whole account', async () => {
+  for (const venue of ['bulk','pacifica']) {
+    let orders = [], now=closeAt;
+    const guard = createGuardService({ clock:()=>now, readHistory:async()=>({closes:[],closesComplete:true}), fetcher:async raw => {
+      if (venue === 'bulk') return Response.json([{fullAccount:{owner:account,kind:'MasterEOA',positions:[],openOrders:orders}}]);
+      return Response.json({success:true,data:new URL(raw).pathname.endsWith('/orders') ? orders : []});
+    }});
+    const start = await guard(venue,{...config,symbol:'SOL'});
+    const read = () => guard(venue,{...config,symbol:'BTC'});
+    now++;
+    orders = [{symbol:'ETH', orderId:'8',order_id:8,initial_amount:'3',originalSize:'3',filledSize:'0',filled_amount:'0'}];
+    assert.equal((await read()).positionsChanged,true);
+    assert.equal(guard.deliveryIsCurrent(start),false);
+    assert.notEqual((await read()).positionsChanged,true);
+    orders[0].filledSize=orders[0].filled_amount='1';
+    assert.equal((await read()).positionsChanged,true);
+    orders=[];
+    assert.equal((await read()).positionsChanged,true);
+  }
+});

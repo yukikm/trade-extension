@@ -24,9 +24,9 @@ test('guard caches one scope but samples current position on every read, expires
   });
   const a = await lookup('phoenix', config);
   assert.equal(a.rules[0].status, 'active');
-  assert.equal(a.validUntil, at + 5000);
+  assert.deepEqual([a.validUntil,a.freshness.latencyMs,a.freshness.reason], [0,3000,'unmeasured_policy']);
   const b = await lookup('phoenix', config);
-  assert.equal(b.validUntil, at + 8000);
+  assert.deepEqual([b.validUntil,b.freshness.latencyMs,b.freshness.historyReceivedAt], [0,3000,at]);
   await lookup('phoenix', { ...config, subaccount: 3 });
   assert.equal(histories.length, 2);
   assert.deepEqual(positions, [
@@ -129,7 +129,8 @@ test('an order invalidates in-flight observations and cached history only for it
   await lookup('phoenix', config);
   const refreshed = await lookup('phoenix', selected);
   assert.equal(histories, 3);
-  assert.ok(refreshed.validUntil > at);
+  assert.equal(lookup.deliveryIsCurrent(refreshed), true);
+  assert.equal(refreshed.validUntil, 0);
 });
 
 test('BULK and Pacifica never infer a flat account from a partial position or order response', async () => {

@@ -1,3 +1,4 @@
+import { latestReceipt } from './guard-freshness.js';
 import { loadPhoenixPositions, phoenixPages, phoenixState, phoenixTrades, request } from './account.js';
 import { phoenixImport } from './phoenix-import.js';
 import { checkPhoenixOverlap } from './phoenix-overlap.js';
@@ -207,7 +208,8 @@ export async function phoenixGuardHistory(account, index, subaccount, fetcher, n
   const { positions } = await phoenixImport(account,index,[...targets],{ fetcher,liveCooldown:true,scan:guardPages });
   const byId = new Map(positions.map(p => [p.nativeId,p]));
   const coherent = r => r.complete && observed(r) && decimal(r.gross) - decimal(r.totalFees) + decimal(r.funding) === decimal(r.net);
-  const result = { closes:positions.map(p => ({ time:p.closedAt + Number(!!p.closedAfterMs),pnl:p.netExact })),
+  const historySource = latestReceipt(positions.flatMap(p => p.events), e => e.time, e => e.id);
+  const result = { historySource, closes:positions.map(p => ({ time:p.closedAt + Number(!!p.closedAfterMs),pnl:p.netExact })),
     closesComplete:!missingPage && losses.every(p => byId.has(p.id)) && selected.every(coherent),
     cashflows:[], dailyComplete:false,
     coverage:tr('Phoenixの指定サブ口座の全市場を照合（1 USDC＝1 USDの仮定）。','Phoenix markets in the selected subaccount, assuming 1 USDC = 1 USD.'),

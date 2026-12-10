@@ -70,6 +70,18 @@ module.exports = async function checkWorker(browser) {
     if (url === '/fixture-worker.js') {
       res.end("import './fixture-bindings.js'; import './"+manifest.background.service_worker+"';");return;
     }
+    // Serve an explicit loopback-only measured policy to the real worker.
+    // The shipped registry keeps the production duration unset.
+    if (url === '/guard-freshness.js') {
+      res.end(`export * from './guard-freshness-release.js';
+        import {guardRoutePolicies as release} from './guard-freshness-release.js';
+        export const guardRoutePolicies = {...release, phoenix:{...release.phoenix,
+          ttlMs:60000, calibration:'loopback-Phoenix-guard-v1'}};`);
+      return;
+    }
+    if (url === '/guard-freshness-release.js') {
+      fs.createReadStream(path.join(extension,'guard-freshness.js')).pipe(res);return;
+    }
     if (url === '/fixture-bindings.js') {res.end('('+installBindings.toString()+')();');return;}
     if (!/^\/[a-z0-9-]+\.js$/.test(url) || !fs.existsSync(path.join(extension,url))) {res.writeHead(404);res.end();return;}
     fs.createReadStream(path.join(extension,url)).pipe(res);
@@ -110,7 +122,9 @@ module.exports = async function checkWorker(browser) {
     assert.equal(first.result.position,'2');
     assert.equal(first.result.orderLot.step,'1');
     assert.equal(first.result.positionVersion.slot,100);
-    assert.ok(first.result.identityChannel);
+    assert.equal(first.result.validUntil,0);
+    assert.equal(first.result.freshness.reason,'missing_source_clock');
+    assert.equal(first.result.identityChannel,undefined);
     const {acceptedLotQuantity,evaluateOrder}=globalThis.PerpAtlasOrderDecision;
     const settle = (e,raw) => evaluateOrder({mode:'net',side:'sell',operation:'order',routeVerified:true,positionFresh:true,
       position:e.position,quantity:acceptedLotQuantity(raw,e.orderLot,'SOL',Date.now()),

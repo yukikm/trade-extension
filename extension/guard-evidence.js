@@ -1,3 +1,5 @@
+import { assessGuardFreshness, guardObservationMs, guardRoutePolicies, latestReceipt } from './guard-freshness.js';
+export { guardObservationMs } from './guard-freshness.js';
 import { guardOrderLot } from './order-lots.js';
 import { tr, currentLanguage } from './i18n.js';
 import { isOrderAsset } from './markets.js';
@@ -23,6 +25,14 @@ const pacApi = 'https://api.pacifica.fi/api/v1/';
 const amount = (value) =>
   ['number', 'string'].includes(typeof value) && /^-?\d{1,32}(\.\d{1,18})?$/.test(String(value));
 
+// The order set is account-wide. Bind the ordinary open-order fields that
+// change on placement, partial execution, amendment and cancellation. Keep the
+// fingerprint in this worker only; the tabs need just an invalidation notice.
+function orderWitness(rows, fields) {
+  if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object')) return null;
+  return JSON.stringify(rows.map(row => JSON.stringify(fields.map(k => row[k] ?? null))).sort());
+}
+
 async function netPosition(venue, account, fetcher, pdaIndex, subaccount, symbol, clock) {
   const ambiguous = p => !p || typeof p.symbol !== 'string' || !p.symbol || p.symbol.trim() !== p.symbol ||
     (p.symbol.toUpperCase() === symbol && p.symbol !== symbol);
@@ -35,17 +45,21 @@ async function netPosition(venue, account, fetcher, pdaIndex, subaccount, symbol
         [symbol, market].includes(key.trim().toUpperCase()))) return null;
     const quantity = textAmount(positions.get(market)?.size ?? 0n);
     const position = Array.isArray(openOrders) && !openOrders.length && amount(quantity) ? quantity : null;
-    return { position, positions, margin: state.margin };
+    return { position, positions, margin: state.margin, orderWitness: orderWitness(openOrders,
+      ['orderId','symbol','side','price','originalSize','filledSize','size','status','reduceOnly','timestamp']) };
   }
   if (venue === 'pacifica') {
     // Keep numeric tokens exact on both reads. Rounding the position down
     // can make an exact close look like a reversal.
     const snapshot = path => request(fetcher, pacApi + path + '?account=' + account, {}, new Set(['amount']));
-    const complete = page => page?.success === true && Array.isArray(page.data) &&
+    const complete = page => page?.success === true && !page.error && !page.code && (page.account == null || page.account === account) &&
+      Array.isArray(page.data) && page.data.every(r => r && (r.account == null || r.account === account)) &&
       (page.has_more == null || page.has_more === false) && page.next_cursor == null;
     const [positions, orders] = await Promise.all([snapshot('positions'), snapshot('orders')]);
-    if (!complete(positions) || !complete(orders) || orders.data.length || positions.data.some(ambiguous))
-      return null;
+    if (!complete(positions) || !complete(orders) || positions.data.some(ambiguous)) return null;
+    const ordersSeen = orderWitness(orders.data,
+      ['order_id','symbol','side','price','initial_amount','filled_amount','cancelled_amount','reduce_only','updated_at']);
+    if (orders.data.length) return { position: null, orderWitness: ordersSeen };
     const leg = positions.data.filter((p) => p.symbol === symbol);
     // Positions and resting orders have distinct snapshot endpoints. Sample
     // the selected leg again to catch a change while the order query was running.
@@ -57,7 +71,16 @@ async function netPosition(venue, account, fetcher, pdaIndex, subaccount, symbol
       leg.some((p, i) => ['side', 'amount', 'updated_at'].some((k) => p[k] !== latest[i][k]))
     )
       return null;
-    if (!leg.length) return '0';
+    // last_order_id is an exchange-wide nonce on positions and open orders.
+    // A dated row stamps these snapshots only when both endpoints report the
+    // same generation. A row update by itself is not an order-book clock.
+    const nonce = page => (typeof page.last_order_id === 'string' || Number.isSafeInteger(page.last_order_id)) &&
+      /^\d{1,20}$/.test(page.last_order_id) ? String(page.last_order_id) : null;
+    const sequence = nonce(after);
+    const joined = !!sequence && sequence === nonce(positions) && sequence === nonce(orders);
+    const row = latestReceipt(after.data, p => p.updated_at, () => sequence);
+    const stateSource = { sourceAt: row?.sourceAt ?? null, sequence, verified: !!row && joined };
+    if (!leg.length) return { position: '0', stateSource, orderWitness: ordersSeen };
     if (
       leg.length !== 1 ||
       !['bid', 'ask'].includes(leg[0].side) ||
@@ -65,7 +88,7 @@ async function netPosition(venue, account, fetcher, pdaIndex, subaccount, symbol
       Number(leg[0].amount) <= 0
     )
       return null;
-    return (leg[0].side === 'ask' ? '-' : '') + leg[0].amount;
+    return { position: (leg[0].side === 'ask' ? '-' : '') + leg[0].amount, stateSource, orderWitness: ordersSeen };
   }
   if (venue === 'phoenix') {
     const state = await phoenixState(account, pdaIndex, fetcher);
@@ -118,6 +141,7 @@ async function historyEvidence(venue, account, pdaIndex, subaccount, fetcher, cl
     return {
       ...unknown,
       ...r.dailyEvidence,
+      historySource: latestReceipt(r.confirmedHistory.events, e => e.time, e => e.id),
       closes: r.cooldownCloses,
       closesCoveredFrom: r.closesCoveredFrom,
       closesComplete:
@@ -138,6 +162,7 @@ async function historyEvidence(venue, account, pdaIndex, subaccount, fetcher, cl
       { cashflows, dailyComplete: true };
     return {
       ...evidence,
+      historySource: latestReceipt(history.events, e => e.time, e => e.type + '/' + e.id),
       closes: closed.map(p => ({ time: p.closedAt, pnl: p.netExact })),
       closesComplete: true,
       coverage: tr('Pacificaの全先物市場の約定と資金調達を全ページ取得し、残数量を現在建玉と照合。',
@@ -160,6 +185,9 @@ async function historyEvidence(venue, account, pdaIndex, subaccount, fetcher, cl
     return {
       ...unknown,
       ...evidence,
+      stateSource: r.stateSource,
+      historySource: r.scopeComplete && !r.warning
+        ? latestReceipt(r.rows, e => e.time, () => null) : null,
       closes: rows.map((p) => ({ time: p.closedAt, pnl: p.net })),
       closesComplete:
         r.scopeComplete === true &&
@@ -176,15 +204,19 @@ async function historyEvidence(venue, account, pdaIndex, subaccount, fetcher, cl
   throw Error(tr('取引所を確認してください。', 'Check the exchange.'));
 }
 
-export const guardObservationMs = 5000;
-
 export function createGuardService({
   fetcher = (url, options) => globalThis.fetch(url, options),
   clock = Date.now,
   readHistory = historyEvidence,
   readPosition = (...args) => netPosition(...args, clock),
+  freshnessPolicies = guardRoutePolicies,
 } = {}) {
   const cache = new Map();
+  const invalidations = new Map(), latestRead = new Map(), sourceFloors = new Map();
+  const deliveries = new WeakMap(), ordersByAccount = new Map();
+  let serial = 0;
+  const accountKey = (venue, account) => JSON.stringify([venue, account]);
+  const bootAt = clock();
   // Keep chain order independent of optional account tracking and history cache
   // expiry. Concurrent reads update the watermark synchronously on completion.
   const phoenixVersions = new Map(), phoenixPdas = new Map();
@@ -273,6 +305,9 @@ export function createGuardService({
     new Intl.DateTimeFormat('en', { timeZone });
     const scope = scopeKey(venue, msg);
     const now = clock();
+    const legScope = JSON.stringify([scope,symbol]);
+    const readToken = ++serial;
+    latestRead.set(legScope, readToken);
     const [start, end] = venue === 'bulk' || closedDaily || posted ? dayBounds(now, timeZone) : [null, Infinity];
     const key = JSON.stringify([scope, msg.ruleRevision ?? null, msg.dailyBasis ?? null, currentLanguage(), start, end]);
     for (const [k, v] of cache) if (v.until <= now) cache.delete(k);
@@ -281,6 +316,8 @@ export function createGuardService({
       item = { scope, venue, account, asOf: now, until: Math.min(now + 30000, end),
         reading: readHistory(venue, account, pdaIndex, subaccount, read, clock, start, msg.dailyBasis) };
       if (cache.size >= 32) cache.delete(cache.keys().next().value);
+      const captured = item;
+      item.reading = item.reading.then(value => { captured.receivedAt = clock(); return value; });
       cache.set(key, item);
     }
     const history = await item.reading;
@@ -292,15 +329,48 @@ export function createGuardService({
       phoenix = cache.get(key) === item
         ? observePhoenix(account,pdaIndex,subaccount,symbol,observation,msg) : {position:null};
     }
-    const position = phoenix ? phoenix.position : isSnapshot ? observation.position : observation;
+    const position = phoenix ? phoenix.position : observation && typeof observation === 'object' ? observation.position : observation;
     // A fill on another tab or device can change any market while history
     // is cached. Never pair a changed position with the old daily ledger.
-    const positionsChanged = phoenix?.changed || isSnapshot && cache.get(key) === item && history.masterState &&
+    let ordersChanged = false;
+    const previousOrders = ordersByAccount.get(scope);
+    if (typeof observation?.orderWitness === 'string' && cache.get(key) === item &&
+        (!previousOrders || readToken > previousOrders.token)) {
+      ordersChanged = !!previousOrders && observation.orderWitness !== previousOrders.witness;
+      ordersByAccount.set(scope, { token: readToken, witness: observation.orderWitness });
+    }
+    const positionsChanged = ordersChanged || phoenix?.changed || isSnapshot && cache.get(key) === item && history.masterState &&
       !sameMasterState(history.masterState, observation);
     if (positionsChanged) guard.invalidate(venue, msg);
     const decisionAt = clock();
     const fresh = cache.get(key) === item && decisionAt >= observedAt && observedAt >= now && decisionAt < item.until;
-    const validUntil = fresh ? Math.min(dailyOnly ? Infinity : observedAt + guardObservationMs, item.until) : 0;
+    const historySource = history.historySource ? { verified: true, ...history.historySource } : null;
+    let state = observation?.stateSource ?? null;
+    if (venue === 'phoenix' && phoenix?.position != null && phoenix.version) {
+      const coordinate = phoenix.version;
+      const [slot, index] = String(historySource?.sequence ?? '').split('/').map(Number);
+      const linked = !!historySource?.sequence && Number.isSafeInteger(slot) && slot > 0 && Number.isSafeInteger(index) &&
+        (coordinate.slot > slot || coordinate.slot === slot && coordinate.slotIndex >= index);
+      state = { sequence: coordinate.slot + '/' + coordinate.slotIndex,
+        sourceAt: linked ? historySource.sourceAt : null, verified: linked };
+    }
+    // These hedge tickets independently identify a native increase. Their
+    // guard needs the proven account trigger, not a signed net-size guess.
+    if (venue === 'gmtrade' || venue === 'jupiter') state = history.stateSource ?? null;
+    const invalidatedAt = Math.max(bootAt, invalidations.get(scope) ?? 0, invalidations.get(accountKey(venue,account)) ?? 0,
+      invalidations.get(venue) ?? 0);
+    const freshness = assessGuardFreshness({ policy: freshnessPolicies[venue], ruleRevision: msg.ruleRevision,
+      ruleVersion: msg.ruleVersion, history: historySource, state, startedAt: now, historyStartedAt: item.asOf,
+      historyReceivedAt: item.receivedAt, stateStartedAt: observedAt, receivedAt: decisionAt, invalidatedAt, localUntil: item.until });
+    if (!fresh || latestRead.get(legScope) !== readToken || readToken < (previousOrders?.token ?? 0)) Object.assign(freshness, { validUntil: 0, reason: 'invalidated' });
+    if (state?.verified && Number.isSafeInteger(state.sourceAt) && state.sourceAt <= decisionAt && fresh && latestRead.get(legScope) === readToken) {
+      const floor = sourceFloors.get(legScope);
+      const olderNonce = venue === 'pacifica' && /^\d{1,20}$/.test(state.sequence) && /^\d{1,20}$/.test(floor?.sequence) &&
+        BigInt(state.sequence) < BigInt(floor.sequence);
+      if (floor && (state.sourceAt < floor.sourceAt || olderNonce)) Object.assign(freshness, { validUntil: 0, reason: 'source_regressed' });
+      else sourceFloors.set(legScope,state);
+    }
+    const validUntil = dailyOnly ? (fresh ? item.until : 0) : freshness.validUntil;
     const verified = fresh && history.dailyComplete && Array.isArray(history.cashflows);
     const currentFlows = (history.cashflows ?? []).filter(r => r.time >= start && r.time <= item.asOf &&
       (r.time !== item.asOf || !r.subMs));
@@ -321,7 +391,7 @@ export function createGuardService({
       cooldownMs,
       timeZone,
     });
-    return {
+    const result = {
       ok: true,
       account,
       symbol,
@@ -334,6 +404,7 @@ export function createGuardService({
       ...(phoenix?.version && {positionVersion:phoenix.version}),
       ...(phoenix?.position != null && observation?.orderLot && {orderLot:observation.orderLot}),
       observedAt,
+      freshness,
       validUntil,
       ...(positionsChanged && { positionsChanged: true }),
       ...(daily && { daily }),
@@ -344,7 +415,13 @@ export function createGuardService({
         textAmount(history.cashflows.reduce((sum, row) => sum + decimal(row.amount), 0n)) +
         tr(' USD（' + history.cashflows.length + '件）。', ' USD (' + history.cashflows.length + ').') : history.coverage,
     };
+    deliveries.set(result, { legScope, readToken, key, item });
+    return result;
   }
+  guard.deliveryIsCurrent = result => {
+    const x = deliveries.get(result);
+    return !!x && latestRead.get(x.legScope) === x.readToken && cache.get(x.key) === x.item;
+  };
   guard.positionIsCurrent = evidence => {
     if (!evidence.positionVersion) return true;
     const key = phoenixKey(evidence.account,evidence.pdaIndex,evidence.subaccount,evidence.symbol);
@@ -352,14 +429,30 @@ export function createGuardService({
     return floor && !chainOrder(floor,evidence.positionVersion) && phoenixVersions.get(key) === evidence.positionVersion;
   };
   guard.invalidateVenue = venue => {
+    invalidations.set(venue, clock());
     for (const [key, item] of cache) if (item.venue === venue) cache.delete(key);
   };
   guard.invalidate = (venue, msg) => {
     const scope = scopeKey(venue, msg);
+    invalidations.set(scope, clock());
     for (const [key, item] of cache) if (item.scope === scope) cache.delete(key);
   };
   guard.invalidateAccount = (venue, account, {forgetPosition = true} = {}) => {
-    for (const [key, item] of cache) if (item.venue === venue && item.account === account) cache.delete(key);
+    invalidations.set(accountKey(venue,account), clock());
+    for (const [key, item] of cache) if (item.venue === venue && item.account === account) {
+      invalidations.set(item.scope, clock());
+      cache.delete(key);
+    }
+    if (forgetPosition) {
+      for (const k of ordersByAccount.keys()) {
+        const [v, a] = JSON.parse(k);
+        if (v === venue && a === account) ordersByAccount.delete(k);
+      }
+      for (const k of sourceFloors.keys()) {
+        const [v, a] = JSON.parse(JSON.parse(k)[0]);
+        if (v === venue && a === account) sourceFloors.delete(k);
+      }
+    }
     if (forgetPosition && venue === 'phoenix') {
       for (const versions of [phoenixVersions,phoenixPdas])
         for (const key of versions.keys()) if (JSON.parse(key)[0] === account) versions.delete(key);

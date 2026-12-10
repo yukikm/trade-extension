@@ -1166,7 +1166,13 @@ export async function loadJupiterPositionReview(input, { fetcher = globalThis.fe
     return true;
   });
   const scopeComplete = Boolean(before) && consistent && before.every((p) => openings.has(p.id) && updates.has(p.id));
-  const result = { account, rows, warning, scopeComplete, ...groupJupiterPositions(rows, before ?? []) };
+  // The reconciled complete PDA inventory timestamps its rows in seconds. The
+  // order API has a separate clock; this can date an explicit hedge increase
+  // ticket but cannot certify the freshness of pending orders.
+  let stateSource = null;
+  for (const position of before ?? []) if (!stateSource || position.updatedAt > stateSource.sourceAt)
+    stateSource = { sourceAt: position.updatedAt, sequence: null, verified: scopeComplete, kind: 'position_update' };
+  const result = { account, rows, warning, scopeComplete, stateSource, ...groupJupiterPositions(rows, before ?? []) };
   if (!saved) return result;
   const batch = verifyJupiterUpdate(result, saved, before, from);
   // A bounded update must never be accepted for a full daily guard calculation.
