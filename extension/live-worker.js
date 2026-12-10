@@ -232,7 +232,8 @@ export function createLiveService({
     localSession = new Map(),
     queues = new Map(),
     views = new Map(),
-    revisions = new Map();
+    revisions = new Map(),
+    confirmations = new Map();
   const tabOf = (scope) => scope.split(':', 1)[0];
   const slot = (type, tabId) => 'perp-atlas/live/' + tabId + '/' + type;
   const historyKey = market => 'perp-atlas/public-history/' + market;
@@ -711,6 +712,31 @@ export function createLiveService({
       return await currentAssessment(record) ? record : null;
     }).catch(() => null);
   }
+  function expireConfirmation(key, token) {
+    if (confirmations.get(key)?.token === token) confirmations.delete(key);
+  }
+  function prepareConfirmation(venue, scope, action, observed) {
+    if (!action?.estimateId || typeof action.eventId !== 'string') return;
+    const key = JSON.stringify([scope, action.eventId]);
+    if (confirmations.size >= 100) confirmations.delete(confirmations.keys().next().value);
+    const pin = {scope, venue, account:action.account, id:action.estimateId, token:Symbol(), until:clock()+5000,
+      draft:clickDraft(scope,action,observed)};
+    confirmations.set(key,pin);
+    setTimeout(expireConfirmation,5000,key,pin.token);
+  }
+  function confirmationDraft(scope, action, observed) {
+    const key = JSON.stringify([scope, action?.eventId]);
+    const pin = confirmations.get(key);
+    confirmations.delete(key);
+    return pin && clock() < pin.until && action.account === pin.account && action.estimateId === pin.id
+      ? pin.draft : clickDraft(scope,action,observed);
+  }
+  async function forgetConfirmations(venue,account) {
+    for (const [key, pin] of confirmations) {
+      if (pin.venue === venue && (pin.account === account || (await pin.draft)?.dailyAccount === account) &&
+          confirmations.get(key) === pin) confirmations.delete(key);
+    }
+  }
   function capture(venue, scope, action, observed, clickedDraft = clickDraft(scope, action, observed)) {
     return ordered(tabOf(scope), async () => {
       const pending = await clickedDraft;
@@ -744,6 +770,7 @@ export function createLiveService({
     });
   }
   function closeTab(tabId) {
+    for (const [key, pin] of confirmations) if (tabOf(pin.scope) === String(tabId)) confirmations.delete(key);
     views.delete(String(tabId));
     for (const scope of revisions.keys()) if (tabOf(scope) === String(tabId)) revisions.delete(scope);
     return ordered(String(tabId), () => Promise.all([erase('pending', tabId), erase('quote', tabId)]));
@@ -762,5 +789,5 @@ export function createLiveService({
     const history = await getHistory(marketKey(venue, symbol));
     return !history?.historyError && currentCandleWindow(history?.data, venue, clock(), symbol) ? history.data : null;
   }
-  return { refresh, estimate, save, capture, clickDraft, closeTab, pendingDraft, marketBars, cachedBars };
+  return { refresh, estimate, save, capture, clickDraft, prepareConfirmation, confirmationDraft, forgetConfirmations, closeTab, pendingDraft, marketBars, cachedBars };
 }

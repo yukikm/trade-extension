@@ -26,6 +26,8 @@ import { exitBasis } from './exit-reference.js';
 import { createExitMarkets, loadExitDays, missingExitDays } from './exit-markets.js';
 import { createExitComparison } from './exit-comparison-ui.js';
 import { createStreakComparison } from './streaks-ui.js';
+import { confirmationPlans } from './confirmed-replay.js';
+import { createConfirmedReplay } from './confirmed-replay-ui.js';
 import { createGuardReplay } from './guard-replay-ui.js';
 import { replayExit } from './exit-replay.js';
 import { gapLabel, missingTimes } from './market-coverage.js';
@@ -548,6 +550,7 @@ export function renderReview(
     focusSection(listing.querySelector('.review-detail'), 'start');
   }
   const streakPanel = createStreakComparison({ onInspect, demo });
+  const confirmedPanel = createConfirmedReplay(p => {group=identity(p);onInspect(p);});
   const guardPanel = createGuardReplay({ onInspect, demo });
   const lossPanel = createLossReview({ demo });
   const comparisonPanel = createExitComparison({
@@ -869,6 +872,12 @@ export function renderReview(
       const account = { venue, account: book.account };
       groups.set(identity(account), account);
     }
+    if (!demo) for (const plan of reviewPlans) {
+      if (plan.mode !== 'live' || plan.dataMode !== 'live-order' || !plan.capture || (venue && plan.venue !== venue)) continue;
+      const scope = {venue:plan.venue,account:plan.account,subaccount:plan.subaccount,
+        ...(['phoenix','jupiter','gmtrade'].includes(plan.venue) && {native:true})};
+      if (!groups.has(identity(scope))) groups.set(identity(scope),scope);
+    }
     // Only a first visit may choose the default. If a prior account was
     // removed, never show or delete another account's trades in its place.
     if (group === undefined) group = groups.keys().next().value;
@@ -891,7 +900,16 @@ export function renderReview(
       return;
     }
     const sourceAccount = groups.get(group);
-    if (!demo) controls.append(revisionPanel(sourceAccount, group, file));
+    if (!demo) {
+      controls.append(revisionPanel(sourceAccount, group, file));
+      const timeLimit=similar ? cutoff : Infinity;
+      const confirmed=confirmationPlans(reviewPlans,sourceAccount,timeLimit).sort((a,b)=>b.time-a.time);
+      const sourcePositions=[...positions.open,...positions.closed].filter(p=>identity(p)===group);
+      if (confirmed.length || sourcePositions.length) {
+        confirmedPanel.update(confirmed,linkedPlans,timeLimit,sourcePositions);
+        listing.append(confirmedPanel.panel);
+      }
+    }
     const native = sourceAccount.native === true;
     const gmtradeNative = native && sourceAccount.venue === 'gmtrade';
     if (native) listing.append(nativeNote(sourceAccount.venue));

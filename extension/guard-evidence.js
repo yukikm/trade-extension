@@ -17,6 +17,7 @@ import { jupiterDailyEvidence } from './jupiter-history.js';
 import { bulkMasterState, loadBulkHistory } from './bulk-history.js';
 import { sameMasterState } from './bulk-daily.js';
 import { dayBounds } from './daily-pnl.js';
+import { confirmationLedger } from './confirmation-ledger.js';
 import { evaluateRules } from './order-control.js';
 import { reconstructPositions } from './review.js';
 
@@ -287,7 +288,7 @@ export function createGuardService({
     for (const [k, v] of cache) if (v.until <= now) cache.delete(k);
     let item = cache.get(key);
     if (!item || item.asOf > now) {
-      item = { scope, venue, account, asOf: now, until: Math.min(now + 30000, end),
+      item = { revision:crypto.randomUUID(), scope, venue, account, asOf: now, until: Math.min(now + 30000, end),
         reading: readHistory(venue, account, pdaIndex, subaccount, read, clock, start, msg.dailyBasis) };
       if (cache.size >= 32) cache.delete(cache.keys().next().value);
       cache.set(key, item);
@@ -346,6 +347,13 @@ export function createGuardService({
       ...(phoenix?.position != null && observation?.orderLot && {orderLot:observation.orderLot}),
       observedAt,
       validUntil,
+      ...(fresh && !dailyOnly && {guardLedger:confirmationLedger({
+        revision:item.revision,venue,account,pdaIndex,subaccount,symbol,
+        history:{...history,...((daily || closedDaily) && {dailyComplete:verified})},
+        settings:{dailyLimit,lossThreshold,cooldownMs,timeZone,
+          ...(msg.dailyBasis && {dailyBasis:msg.dailyBasis}),ruleRevision:msg.ruleRevision ?? null},
+        readAt:item.asOf,checkedAt:decisionAt,validUntil,
+      })}),
       ...(positionsChanged && { positionsChanged: true }),
       ...(daily && { daily }),
       rules,

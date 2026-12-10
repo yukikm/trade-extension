@@ -220,12 +220,19 @@ async function bulkInvalidation(page,symbol) {
       if (msg.type !== 'live-guard') throw Error('unexpected guard request');
       if (++state.reads === 1) await new Promise(resolve => { window.releaseFirstRead = resolve; });
       return {ok:true, account, symbol, identityChannel:channel, observedAt:Date.now(), validUntil:Date.now()+5000,
-        mode:'net', position:'0', rules:[{label:'待機',status:'active',until:Date.now()+60000}]};
+        guardLedger:{revision:'fixture'},mode:'net', position:'0', rules:[{label:'待機',status:state.testRoute?'inactive':'active',until:Date.now()+60000}]};
     }};
     document.querySelector('#orderForm').addEventListener('click', e => {
-      if (e.target.matches('button')) state.submissions++;
+      if (e.target.matches('button')) {
+        state.submissions++;
+        if (state.openDialog) {
+          const dialog=document.createElement('dialog');
+          document.body.append(dialog);dialog.showModal();
+        }
+      }
     });
     PerpAtlasGuard.mount({container:document.querySelector('#mount'), venue:'bulk', symbol, active:() => true,
+      onEntry:async (action,receipt,checkRoute)=>{state.routeResult=checkRoute && await checkRoute ? action.guardRoute : null;return true;},
       getOrder:() => ({input:document.querySelector('#quantity'), unit:symbol, rawValue:'2', value:2,
         status:state.closing ? 'closing' : 'bound'})});
   }, address);
@@ -258,6 +265,14 @@ async function bulkInvalidation(page,symbol) {
   await page.evaluate(() => { bulkState.closing = false; });
   await buy.click();
   assert.deepEqual(await counts(), [4,4]);
+  await page.evaluate(()=>{bulkState.testRoute=true;});
+  for (const modal of [false,true]) {
+    await page.evaluate(modal=>{bulkState.openDialog=modal;delete bulkState.routeResult;},modal);
+    await page.clock.fastForward(4500);
+    await buy.click();
+    await page.waitForFunction(()=>'routeResult' in bulkState);
+    assert.equal(await page.evaluate(()=>bulkState.routeResult),modal?null:'bulk.order-button.v1');
+  }
 }
 
 async function jupiterIdentity(page, symbol) {
