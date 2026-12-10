@@ -68,3 +68,41 @@ test('missing inputs and cross-account or partial-liquidation records never coun
   assert.equal(both.matched,1);
   assert.equal(both.counts[1].normal,1);
 });
+
+test('a terminal outcome cannot hide an overlapping interval or repeated slot',()=>{
+  const good=position(), first=good.periods[0];
+  const conflict={...first,low:price(70)};
+  const larger=position('long',200,{collateralAmount:'50000000'});
+  for (const periods of [[first,conflict],[conflict,first],
+    [{...first,positionChange:'partialLiquidation',remainingSizeInTokens:'300000000',receipt:'receipt'},conflict],
+    [{...first,collateralAmount:'1'},conflict],
+    [first,{...first,slot:11,from:end-1,until:end+1,knownAt:end+1,effectiveUntil:end+1}],
+    [first,{...first,from:end,until:end+1,knownAt:end+1,effectiveUntil:end+1}]]) {
+    const result=run([{...good,periods},larger]);
+    assert.deepEqual(result.counts,[{missing:1},{normal:1}]);
+    assert.equal(result.matched,0);
+  }
+  const later={...conflict,slot:11,from:end,until:end+1,knownAt:end+2,effectiveUntil:end+1};
+  assert.equal(run([{...good,periods:[first,later]}]).counts[0].normal,1);
+});
+
+test('comparison requires distinct USD20 notionals and separate evidence for both',()=>{
+  for (const same of ['100','100.0','1e2']) assert.equal(run([position()],{compareNotional:same}),null);
+  assert.equal(run([position()],{compareNotional:'100.00000000000000000001'}).matched,0);
+});
+
+test('the three verified SOL pools value their own collateral mint in its native atoms',()=>{
+  const usdc=model.collateralMint, wsol='So11111111111111111111111111111111111111112';
+  const mixed='BwN2FWixP5JyKjJNyD1YcRKN1XhgvFtnzrPrkfyb4DkW', wrapped='xiLDzynfr7JEoYinAEunZtdz9ubjVAqa5Ap7gJ9y43L';
+  for (const [market,collateralMint] of [[model.market,usdc],[mixed,usdc],[mixed,wsol],[wrapped,wsol]]) {
+    const amounts=collateralMint===wsol ? {collateralAmount:'200000000',collateralMinPrice:price(100),
+      closeCostAmount:'10000000',liquidationFeeAmount:'20000000'} : {};
+    const archive=parseMarginArchive(JSON.stringify({...model,market,collateralMint,positions:[
+      position('long',100,{...amounts,low:price(86)})]}),'gmtrade','SOL');
+    const result=replayMargin(archive,[at],{side:'long',exitMode:'time',notional:'100',compareNotional:'200',holdMinutes:5},end);
+    assert.deepEqual(result.counts,[{normal:1},{missing:1}]);
+    assert.deepEqual(result.examples[0],{at,collateral:'20',leverage:'5',maintenance:'5',fee:'2'});
+  }
+  for (const [market,collateralMint] of [[wrapped,usdc],[model.market,wsol],[mixed,'unverified']])
+    assert.throws(()=>parseMarginArchive(JSON.stringify({...model,market,collateralMint,positions:[]}),'gmtrade','SOL'));
+});

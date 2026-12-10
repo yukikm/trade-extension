@@ -43,6 +43,18 @@ const example = JSON.parse([...docs.matchAll(/```json\n([\s\S]*?)\n```/g)].at(-1
     assert.match(await panel.innerText(), /Held to deadline\s+1\s+0/);
     assert.match(await panel.innerText(), /Insufficient opening collateral\s+0\s+1/);
     assert.match(await panel.innerText(), /Opening maintenance 5 USD/);
+    await page.locator('#compareNotional').fill('100.0');
+    await panel.getByText('Choose two distinct notionals and a valid cutoff.').waitFor();
+    assert.equal(await panel.locator('table').count(),0);
+    await page.locator('#compareNotional').fill('200');
+    example.market='BwN2FWixP5JyKjJNyD1YcRKN1XhgvFtnzrPrkfyb4DkW';
+    // The first size has two contradictory versions of the same interval.
+    // Keep the larger size's independent opening-collateral result.
+    p.periods=[period,{...period,low:'7000000000000'}];
+    await panel.locator('input').setInputFiles({name:'mixed-pool.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(example))});
+    await panel.getByText(/SOL\/USD \[WSOL-USDC\]/).waitFor();
+    assert.match(await panel.innerText(),/Held to deadline\s+0\s+0/);
+    assert.match(await panel.innerText(),/Insufficient opening collateral\s+0\s+1/);
     await page.selectOption('#mode','demo');
     await page.waitForFunction(()=>document.querySelector('#venue-margin-model')?.innerText.includes('withheld'));
     assert.equal(await panel.locator('table').count(),0);

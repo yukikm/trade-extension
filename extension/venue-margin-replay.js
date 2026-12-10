@@ -2,6 +2,7 @@
 // The imported archive supplies historical inputs; this module decides risk.
 import { decimal, numeric, textAmount } from './decimal.js';
 import { SOL_POOLS } from './gmtrade-settlement.js';
+import { gmtradeCollateralMints } from './native-cash-postings.js';
 import { tr } from './i18n.js';
 
 export const marginRevision = '15bedeb8be949184e248bd502a2d46b154176e0b';
@@ -23,13 +24,29 @@ function notionalUsd(value) {
   return n > 0n && n % (10n ** 10n) === 0n ? n / (10n ** 10n) : null;
 }
 
+// A terminal event can precede the end of the supplied archive. Verify the
+// entire sequence before trusting its first outcome, including later rows that
+// claim a second state for an already covered period or slot.
+function consistentPeriods(position, deployment) {
+  let cursor = position.entryTime, priorSlot = 0;
+  for (const row of position.periods) {
+    if (!row || row.from !== cursor || !time(row.until) || row.until <= cursor ||
+        !time(row.knownAt) || row.knownAt < row.until || !time(row.slot) || row.slot <= priorSlot ||
+        row.slot < deployment.fromSlot || row.slot > deployment.untilSlot || !reference(row.source) ||
+        row.complete !== true || !time(row.effectiveFrom) || row.effectiveFrom > row.from ||
+        !time(row.effectiveUntil) || row.effectiveUntil < row.until) return false;
+    cursor = row.until;
+    priorSlot = row.slot;
+  }
+  return true;
+}
+
 export function parseMarginArchive(text, venue, symbol) {
   if (text.length > 8 * 1024 * 1024) throw Error(tr('8 MiB以下の資料を選んでください。','Choose a file up to 8 MiB.'));
   const a = JSON.parse(text);
   if (venue !== 'gmtrade' || symbol !== 'SOL' || a?.venue !== venue || a.symbol !== symbol || a.version !== 1 ||
-      SOL_POOLS.get(a.market) !== 'SOL/USD [USDC-USDC]' || a.modelRevision !== marginRevision ||
+      !SOL_POOLS.has(a.market) || !gmtradeCollateralMints(a.market).includes(a.collateralMint) || a.modelRevision !== marginRevision ||
       a.program !== 'Gmso1uvJnLbawvw7yezdfCDcPydwW2s2iqG3w6MDucLo' || a.commitment !== 'finalized' ||
-      a.collateralMint !== 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v' ||
       !reference(a.source) || !time(a.deployment?.fromSlot) || !time(a.deployment.untilSlot) ||
       a.deployment.fromSlot > a.deployment.untilSlot || !reference(a.deployment.source) || !Array.isArray(a.positions) || a.positions.length > 10000)
     throw Error(tr('市場・担保・対応するモデル版を確認できません。','Cannot verify the market, collateral or model revision.'));
@@ -42,9 +59,9 @@ export function parseMarginArchive(text, venue, symbol) {
       throw Error(tr('建玉の時刻・方向・元本・記録数を確認してください。','Check opening time, side, notional and observation count.'));
     const key = [p.entryTime,p.side,size].join('/');
     if (positions.has(key)) throw Error(tr('同じ建玉条件の資料が重複しています。','Duplicate position evidence for the same scenario.'));
-    positions.set(key, p);
+    positions.set(key, consistentPeriods(p, a.deployment) ? p : null);
   }
-  return { market:a.market, source:a.source, deployment:a.deployment, positions };
+  return { market:a.market, collateralMint:a.collateralMint, source:a.source, deployment:a.deployment, positions };
 }
 
 // Each constant-state period contains both extremes of the directional oracle:
@@ -79,7 +96,7 @@ function insufficient(value, size, factor, minimum) {
   return value <= 0n || value < minimum || value < size * factor / usd;
 }
 
-function replayPosition(position, draft, asOf, deployment) {
+function replayPosition(position, draft, asOf) {
   if (!position) return { outcome:'missing' };
   if (position.mode !== 'isolated') return { outcome:'account' };
   const {entryTime,periods} = position, size = integer(position.sizeUsd), qty = integer(position.sizeInTokens);
@@ -92,13 +109,9 @@ function replayPosition(position, draft, asOf, deployment) {
   const percent = 100n * (10n ** 30n);
   const widths = bracket ? [draft.targetPct,draft.stopPct].map(v => numeric(v) && decimal(v,{exact:true})) : [];
   if (bracket && widths.some(v => !v || v < 0n || v >= percent)) return { outcome:'missing' };
-  let cursor = entryTime, priorSlot = 0, summary;
+  let summary;
   for (const row of periods) {
-    if (!row || row.from !== cursor || !time(row.until) || row.until <= cursor || row.until > asOf ||
-        !time(row.knownAt) || row.knownAt < row.until || row.knownAt > asOf ||
-        !time(row.slot) || row.slot <= priorSlot || row.slot < deployment.fromSlot || row.slot > deployment.untilSlot || !reference(row.source) || row.complete !== true ||
-        !time(row.effectiveFrom) || row.effectiveFrom > row.from || !time(row.effectiveUntil) || row.effectiveUntil < row.until)
-      return { outcome:'missing' };
+    if (row.knownAt > asOf) return { outcome:'missing' };
     // A coarse observation that straddles the deadline cannot put its extrema on either side.
     if (row.until > deadline) return { outcome:'missing' };
     if (row.positionChange === 'partialLiquidation') {
@@ -108,7 +121,7 @@ function replayPosition(position, draft, asOf, deployment) {
     if (row.positionChange !== 'none') return { outcome:'missing' };
     const state = terms(row);
     if (!state || state.liquidationFeeAmount * state.collateralMinPrice > u128) return { outcome:'missing' };
-    if (cursor === entryTime) {
+    if (row.from === entryTime) {
       if (entryOracle < state.low || entryOracle > state.high) return { outcome:'missing' };
       const collateral = state.collateralAmount * state.collateralMinPrice;
       const opening = collateralAt(entryOracle,state,size,qty,sign);
@@ -133,20 +146,18 @@ function replayPosition(position, draft, asOf, deployment) {
     if (events.length > 1) return { outcome:'ambiguous', summary };
     if (events.length) return { outcome:events[0], summary, from:row.from, until:row.until,
       liquidationFee:money(state.liquidationFeeAmount*state.collateralMinPrice) };
-    cursor = row.until;
-    if (cursor === deadline) return { outcome:'normal', summary };
-    priorSlot = row.slot;
+    if (row.until === deadline) return { outcome:'normal', summary };
   }
   return { outcome:'missing' };
 }
 
 export function replayMargin(archive, entries, draft, asOf) {
   const sizes = [draft.notional,draft.compareNotional].map(notionalUsd);
-  if (!archive || !time(asOf) || sizes.some(v => !v) || !['long','short'].includes(draft.side)) return null;
+  if (!archive || !time(asOf) || sizes.some(v => !v) || sizes[0] === sizes[1] || !['long','short'].includes(draft.side)) return null;
   const counts = [{},{}], examples = [];
   let matched = 0;
   for (const entry of entries) {
-    const pair = sizes.map(size => replayPosition(archive.positions.get([entry,draft.side,size].join('/')),draft,asOf,archive.deployment));
+    const pair = sizes.map(size => replayPosition(archive.positions.get([entry,draft.side,size].join('/')),draft,asOf));
     if (pair.every(result => ['normal','target','stop','liquidatable'].includes(result.outcome))) matched++;
     pair.forEach((r,i) => {
       counts[i][r.outcome] = (counts[i][r.outcome] || 0) + 1;

@@ -1,4 +1,5 @@
 import { tr } from './i18n.js';
+import { SOL_POOLS } from './gmtrade-settlement.js';
 import { parseMarginArchive, replayMargin } from './venue-margin-replay.js';
 
 const outcomes = {
@@ -38,7 +39,8 @@ export function mountVenueMargin(panel, recalculate) {
       const text = new TextDecoder('utf-8',{fatal:true}).decode(await item.arrayBuffer());
       if (revision !== own) return;
       archive = parseMarginArchive(text,current.exchange,current.symbol);
-      feedback.textContent = tr('持込資料（取得元は利用者の申告） · ','Imported evidence (user-supplied source) · ') + archive.source;
+      feedback.textContent = [tr('持込資料（取得元は利用者の申告）','Imported evidence (user-supplied source)'), archive.source,
+        SOL_POOLS.get(archive.market), tr('担保mint ','Collateral mint ') + archive.collateralMint].join(' · ');
     } catch (error) {
       if (revision === own) feedback.textContent = error.message;
     } finally {
@@ -56,8 +58,8 @@ export function mountVenueMargin(panel, recalculate) {
     const supported = data.mode === 'live' && data.exchange === 'gmtrade' && data.symbol === 'SOL';
     label.hidden = !supported;
     if (!supported) {
-      output.textContent = tr('取引所の条件を再現できる対象は公開市場のGMTrade SOL/USD [USDC-USDC]です。この市場の清算判定は保留します。',
-        'Verified rule coverage is GMTrade SOL/USD [USDC-USDC] in Public market. Liquidation checks for this market are withheld.');
+      output.textContent = tr('公開市場のGMTrade SOL/USDの3プールに対応しています。この市場の清算判定は保留します。',
+        'Verified rule coverage includes three GMTrade SOL/USD pools in Public market. Liquidation checks for this market are withheld.');
       return;
     }
     if (!archive || !calc) {
@@ -66,7 +68,7 @@ export function mountVenueMargin(panel, recalculate) {
       return;
     }
     const result = replayMargin(archive,calc.sim.orderSignals.map(signal => signal.entryTime),{...calc.draft,...budget},asOf);
-    if (!result) { output.textContent = tr('元本と対象時刻を確認してください。','Check the notionals and cutoff.'); return; }
+    if (!result) { output.textContent = tr('金額の異なる2つの元本と有効な判定時刻を指定してください。','Choose two distinct notionals and a valid cutoff.'); return; }
     const table = make('table'), head = table.createTHead().insertRow(), body = table.createTBody();
     head.append(make('th',tr('判定','Outcome')),make('th',budget.notional+' USD'),make('th',budget.compareNotional+' USD'));
     for (const [id,text] of Object.entries(outcomes)) {
