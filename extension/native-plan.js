@@ -37,6 +37,10 @@ export function nativeEntryPlan(venue, input, draft, now) {
     draft.side === side && draft.inputUnit === unit && draft.inputValue === value;
   const plan = matched ? {...draft} : {};
   delete plan.saved;
+  if (plan.referenceAccount && plan.referenceAccount !== account) {
+    delete plan.referenceAccount; delete plan.referenceGeneration; delete plan.similarSnapshot;
+    plan.similarEvidenceState = 'ambiguous';
+  }
   const record = {...plan, id:'native-' + eventId, time:clickedAt, asOf:matched ? draft.asOf : clickedAt,
     venue, account, subaccount:venue === 'phoenix' ? 'PDA 0 / 0' : null, symbol, side, signalMode, inputUnit:unit, inputValue:value,
     mode:'live', dataMode:'live-order', version:1, status:matched ? draft.status : 'no-estimate',

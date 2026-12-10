@@ -52,10 +52,16 @@ const {launchOptions,extension}=require('./extension-browser.cjs');
     await page.locator('#assessment-result summary').click();
     assert.match(await page.locator('#assessment-result').innerText(),/\+\$4.00/);
     assert.match(await page.locator('#assessment-result').innerText(),/-\$60.00/);
+    await page.locator('details').filter({has:page.locator('#dailyPnl')}).locator('summary').click();
+    await page.locator('#dailyPnl').fill('50');
+    const dailyRow = page.locator('#metrics tr').filter({hasText:'Daily P&L after downside'});
+    assert.match(await dailyRow.innerText(),/20\.00/);
+    assert.match(await dailyRow.innerText(),/-\$10\.00/);
     await page.locator('#save').click();
     await page.getByText('Plan saved.',{exact:true}).waitFor();
     const plans=()=>page.evaluate(async()=>(await import('./storage.js')).allPlans());
-    const original=(await plans())[0].assessment;
+    const first=(await plans())[0],original=first.assessment;
+    assert.deepEqual([first.dailyProjection.current,first.dailyProjection.comparison],[20,-10]);
     assert.deepEqual(original.sizes.map(s=>s.mean),['4','8']);
     assert.equal(original.registeredAt,bundle.rule.evaluationFrom-1000);
     const conflict=structuredClone(bundle);conflict.rule.minCount=4;
@@ -77,9 +83,16 @@ const {launchOptions,extension}=require('./extension-browser.cjs');
       catch(error) { return error.name; }
     },original);
     assert.equal(staleError,'AssessmentChangedError');
+    await page.getByRole('button',{name:'Remove data for this market'}).click();
+    await page.locator('#holdout-assessment [role=status]').filter({hasText:'No active rule'}).waitFor();
     await page.locator('[data-page=plans]').click();
     await page.getByText('Saved plans',{exact:true}).first().waitFor();
     assert.equal(await page.locator('#plans').getByText('Independent evaluation and frozen criteria',{exact:true}).count(),2);
+    for (const saved of await page.locator('#plans .plan-evidence').all()) {
+      await saved.locator(':scope > summary').click();
+      await saved.getByText(/Original registration, bundle and result matched/).waitFor();
+      await saved.getByRole('button',{name:/Download original assessment bundle/}).waitFor();
+    }
     await page.locator('[data-page=analysis]').click();
     const late=structuredClone(bundle); late.rule.id+='-retrospective';
     await upload(late);

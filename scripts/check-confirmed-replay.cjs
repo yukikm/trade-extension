@@ -43,7 +43,7 @@ const {extension,launchOptions}=require('./extension-browser.cjs');
       const fill=(id,index,side,price,quantity)=>({venue:'bulk',account,symbol:'SOL-USD',orderId:ids['ABCD'.indexOf(id)] ?? id,id,type:'fill',
         time:at+index*60000,side,price:String(price),quantity:String(quantity),fee:'0'});
       const events=[fill('A',1,'buy',100,1),fill('outA',2,'sell',88,1),fill('B',3,'buy',100,1),fill('outB',4,'sell',107,1),
-        fill('C',5,'buy',100,1),fill('D',6,'buy',120,1),fill('outCD',7,'sell',110,2)];
+        fill('C',5,'buy',100,1),fill('D',6,'buy',120,1),fill('trimCD',7,'sell',105,1),fill('outCD',8,'sell',115,1)];
       async function publish(price) {
         events[1].price=price;
         const file=parseHistory({version:1,startsFlat:true,events}), positions=reconstructPositions(file), orders=orderIndex(positions);

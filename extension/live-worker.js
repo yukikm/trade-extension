@@ -6,7 +6,7 @@ import { quoteLabels, candleLabels, planNotes } from './plan-labels.js';
 // This service is used only by the extension worker. A venue is recovered from
 // the sending tab; the page never supplies a fetch URL, a stored plan, or a price feed.
 import { readLivePreset, livePresetProvenance } from './presets.js';
-import { dailyProjection } from './daily-pnl.js';
+import { dailyOpeningTails, dailyOrderChanges, dailyProjection } from './daily-pnl.js';
 import { nativeEntryPlan } from './native-plan.js';
 import { loadMarket, phoenixAssumption } from './market.js';
 import { currentCandleWindow } from './click-candle.js';
@@ -17,6 +17,10 @@ import { gmtradeTicker } from './gmtrade-live-market.js';
 import { positionEstimates } from './position-estimate.js';
 import { activeAssessment, assessmentReason, readAssessment } from './holdout-assessment.js';
 import { loadOrderLot } from './order-lots.js';
+import { accountWrite } from './account-erasure.js';
+import { writePending,readPending,removePending } from './pending-evidence.js';
+import { freezeAssessment,freezePlanEvidence,packEvidence,unpackEvidence } from './plan-evidence.js';
+import { readPlanSimilar } from './plan-similar.js';
 import { addPlan, getPlan } from './storage.js';
 
 const BAR = 300_000;
@@ -219,6 +223,7 @@ export function createLiveService({
   clock = Date.now,
   load = loadMarket,
   savePlan = addPlan,
+  readSimilar = readPlanSimilar,
   readLot = loadOrderLot,
   readPreset = readLivePreset,
   readPlan = getPlan,
@@ -241,13 +246,20 @@ export function createLiveService({
   async function write(type, scope, value, validUntil) {
     const key = slot(type, tabOf(scope));
     const receipt = { scope, validUntil, value };
-    if (session) await session.set({ [key]: receipt });
-    else localSession.set(key, receipt);
+    const commit = () => !session ? localSession.set(key,receipt) :
+      type==='pending' ? writePending(session,key,receipt) : session.set({[key]:receipt});
+    // The caller holds fences for the current and daily accounts. A separate
+    // imported reference account also needs a fence around session writes.
+    if (type === 'pending' && value.referenceAccount &&
+        value.referenceAccount !== value.account && value.referenceAccount !== value.dailyAccount) {
+      await accountWrite({venue:value.venue,account:value.referenceAccount},value.referenceGeneration,commit);
+    } else await commit();
   }
 
   async function read(type, scope, clickedAt) {
     const key = slot(type, tabOf(scope));
-    const receipt = session ? (await session.get(key))[key] : localSession.get(key);
+    const receipt = !session ? localSession.get(key) :
+      type==='pending' ? await readPending(session,key) : (await session.get(key))[key];
     if (!receipt || receipt.scope !== scope) return null;
     const now = clock();
     // A native click can arrive after the worker wakes. Its plan describes
@@ -262,7 +274,8 @@ export function createLiveService({
 
   async function erase(type, tabId) {
     const key = slot(type, tabId);
-    if (session) await session.remove(key);
+    if (session && type==='pending') await removePending(session,key);
+    else if (session) await session.remove(key);
     else localSession.delete(key);
   }
 
@@ -288,7 +301,8 @@ export function createLiveService({
       previous.requestedAt = requestedAt;
       return;
     }
-    markets.set(market, { data, historyError, requestedAt, language, stats: new Map() });
+    const entry={ data, historyError, requestedAt, language, stats: new Map() };
+    markets.set(market,entry);
     if (session) {
       // Keep one public three-day window per market, shared across tabs.
       // This lets an awakened worker recalculate with changed fees and direction.
@@ -298,8 +312,12 @@ export function createLiveService({
               exchange: data.exchange,
               symbol: data.symbol,
               mode: data.mode,
-              intervalMs: data.intervalMs ?? BAR,
+              intervalMs: data.intervalMs,
               retrievedAt: data.retrievedAt,
+              fetchedAt: data.fetchedAt,
+              spotFetchedAt: data.spotFetchedAt,
+              perpFetchedAt: data.perpFetchedAt,
+              availabilityBasis: data.availabilityBasis,
               until: data.until,
               spot: data.spot,
               perp: data.perp,
@@ -309,11 +327,13 @@ export function createLiveService({
             }
           : null;
       // A full set of 15 windows exceeds Chrome's session memory quota as
-      // nested objects. Persist plain JSON, keeping the live arrays in memory.
+      // nested objects. Store compressed JSON and keep the live arrays in memory.
+      const packed=history && await packEvidence(JSON.stringify(history));
+      if (markets.get(market)!==entry) return;
       await session.set({
         [historyKey(market)]: {
           language,
-          data: history && JSON.stringify(history),
+          data: packed,
           historyError: historyError ?? null,
           requestedAt,
           validUntil: history ? history.until + BAR : clock() + 15_000,
@@ -327,15 +347,22 @@ export function createLiveService({
     if (current || !session) return current?.language === currentLanguage() ? current : undefined;
     const key = historyKey(market);
     const saved = (await session.get(key))[key];
+    // An expired public window has no tab owner. Its original saved copies
+    // live separately and remain available even after a failed refresh.
+    if (!markets.has(market) && saved && saved.validUntil<=clock()) {
+      await session.remove?.(key);
+      return markets.get(market);
+    }
     // A refresh in another tab may have completed during the storage read.
     if (!markets.has(market) && saved?.language === currentLanguage() && saved.validUntil > clock()) {
       let data = saved.data; // Previous SOL windows used plain objects.
       try {
         if (typeof data === 'string') data = JSON.parse(data);
+        else if (data?.gzip) data=JSON.parse(await unpackEvidence(data));
       } catch { return; }
       if (data && (!isOrderAsset(data.symbol) || marketKey(data.exchange, data.symbol) !== market ||
           !Array.isArray(data.spot) || !Array.isArray(data.perp))) return;
-      markets.set(market, { ...saved, data, stats: new Map() });
+      if (!markets.has(market)) markets.set(market, { ...saved, data, stats: new Map() });
     }
     const latest = markets.get(market);
     return latest?.language === currentLanguage() ? latest : undefined;
@@ -484,12 +511,13 @@ export function createLiveService({
     // Every live estimate requires the current completed window.
     const similar = terms.signalMode === 'similar';
     const cutoff = Math.floor(now / BAR) * BAR;
-    if (data && !feed.historyError && data.until === cutoff) {
+    function forSizes(notional, compareNotional) {
+      if (!data || feed.historyError || data.until !== cutoff) return null;
       // Settle at the requested sizes. Rescaling a rounded fill from a
       // fixed-size replay can put its period mean on the wrong side of a cent.
       const key = [notional, compareNotional, terms.signalMode, terms.side, terms.feeBps, terms.slippageBps, terms.holdMinutes, terms.thresholdPct,
         terms.carryBpsPerHour, terms.exitMode, ...(terms.exitMode === 'bracket' ? [terms.targetPct, terms.stopPct] : [])].join('/');
-      sim = feed.stats.get(key);
+      let sim = feed.stats.get(key);
       if (!sim) {
         sim = replay({
           ...terms,
@@ -500,14 +528,14 @@ export function createLiveService({
           asOf: data.until,
           priceBasis: data.priceBasis,
         });
-        // Only aggregates are needed for the panel and its saved plans.
-        delete sim.cases;
-        delete sim.orderSignals;
         if (feed.stats.size >= 8) feed.stats.clear();
         feed.stats.set(key, sim);
       }
-      historyReason = sim.reason;
-    } else if (data && !feed.historyError) historyReason = tr(...planNotes.stale);
+      return sim;
+    }
+    sim = forSizes(notional, compareNotional);
+    if (sim) historyReason = sim.reason;
+    else if (data && !feed.historyError) historyReason = tr(...planNotes.stale);
     // Replay fixes a USD notional at each historical entry; current base inputs
     // are compared at the USD notional equivalent shown in the panel.
     function sizedResult(exits, stats) {
@@ -521,15 +549,6 @@ export function createLiveService({
     }
     const current = sizedResult(exits, sim?.current);
     const comparison = sizedResult(comparisonExits, sim?.comparison);
-    if (draft.dailySource === 'bulk' && !draft.dailyAccount)
-      throw new Error(tr('自動取得をもう一度有効にしてください。', 'Enable account tracking again.'));
-    const daily = dailyProjection({
-      baseline: draft.dailyPnl, timeZone: draft.dailyTimeZone, asOf: now,
-      bulk: venue === 'bulk' && draft.dailySource === 'bulk'
-        ? { net: draft.dailyNetExact, validUntil: draft.dailyValidUntil } : null,
-      enteredAt: draft.dailyEnteredAt, holdMinutes: terms.holdMinutes,
-      current: current.worstDecileMean, comparison: comparison.worstDecileMean,
-    });
     const link = draft.orderDraft?.observation;
     const snapshot = link && observed?.(link.account);
     const stale = () => new Error(tr('口座の明細が変わりました。再試算してください。','The account observation changed. Refresh the estimate.'));
@@ -563,6 +582,19 @@ export function createLiveService({
       }
     } else assessmentNote = tr('USD元本の成行と、両サイズが新規となる口座・未約定注文の状態を照合してください。',
       'Verify a USD-sized market order and an account with no working orders for which both sizes open new exposure.');
+    if (draft.dailySource && (!draft.dailyAccount || draft.dailySource !== venue ||
+        (!draft.dailyEvidence && draft.dailySource !== 'bulk')))
+      throw new Error(tr('自動取得をもう一度有効にしてください。', 'Enable account tracking again.'));
+    const scopeMismatch = draft.dailySource && snapshot && (snapshot.account !== draft.dailyAccount ||
+      (snapshot.subaccount ?? 0) !== (draft.dailyEvidence?.subaccount ?? 0) ||
+      (snapshot.pdaIndex ?? 0) !== (draft.dailyEvidence?.pdaIndex ?? 0));
+    const tails = draft.dailyPnl != null ? dailyOpeningTails(assessment,[notional,compareNotional]) : null;
+    const changes = dailyOrderChanges(positionComparison,tails);
+    const daily = dailyProjection({
+      baseline:draft.dailyPnl, timeZone:draft.dailyTimeZone, asOf:now, enteredAt:draft.dailyEnteredAt, holdMinutes:terms.holdMinutes,
+      venue, account:draft.dailyAccount, evidence:draft.dailyEvidence, changes, scopeMismatch,
+      bulk:venue === 'bulk' && draft.dailySource === 'bulk' ? {net:draft.dailyNetExact,validUntil:draft.dailyValidUntil} : null,
+    });
     const validUntil = Math.min(assessment?.status === 'eligible' ? assessment.rule.validUntil : Infinity,
       snapshot?.validUntil ?? Infinity, reference.validUntil, daily?.validUntil ?? Infinity, similar || sim ? cutoff + BAR : Infinity);
     const usdAssumption = venue === 'phoenix' ? phoenixAssumption() : null;
@@ -593,7 +625,7 @@ export function createLiveService({
     const preset = await appliedPreset(venue, draft.ruleId, input);
     result.preset = preset;
     const record = {
-      ...terms, ...(limitEntry && {limitEntry:true}),
+      ...terms, ...(draft.revision != null && {revision:draft.revision}), ...(limitEntry && {limitEntry:true}),
       ...(positionComparison && {positionComparison, revision:draft.revision, orderInput:draft.orderDraft.size,
         orderTicket:draft.orderDraft.ticket, ratioPercent:draft.orderDraft.ratioPct}),
       ...(snapshot && {account:snapshot.account, observation:{account:snapshot.account, generation:link.generation ?? null, fetchedAt:snapshot.fetchedAt}}),
@@ -601,7 +633,7 @@ export function createLiveService({
       time: now,
       asOf: now,
       dailyProjection: daily,
-      ...(daily?.source === 'bulk' && draft.dailyAccount && { dailyAccount:draft.dailyAccount, dailyGeneration:draft.dailyGeneration ?? null }),
+      ...(daily?.source && draft.dailyAccount && { dailyAccount:draft.dailyAccount, dailyGeneration:draft.dailyGeneration ?? null }),
       version: 1,
       venue,
       symbol,
@@ -638,6 +670,8 @@ export function createLiveService({
       ],
       source: [reference.source, ...(sim ? [data.spotSource, data.perpSource] : [])],
     };
+    record.reproduction = await freezePlanEvidence(data,sim,{...terms,notional,compareNotional},cutoff,draft.revision ?? record.id);
+    if (sim) Object.assign(record,await readSimilar({venue,symbol,side:terms.side,cutoff,data,account:record.account ?? record.dailyAccount}));
     if (draft.revision != null && revisions.get(scope) !== draft.revision) throw Error(tr('注文入力が更新されました。','Order inputs have changed.'));
     if (snapshot && (observed(link.account) !== snapshot || clock() >= validUntil)) throw stale();
     await write('pending', scope, record, validUntil);
@@ -665,8 +699,16 @@ export function createLiveService({
       (!record.observation || observed?.(record.observation.account)?.fetchedAt === record.observation.fetchedAt);
   }
 
-  async function currentAssessment(record) {
-    return !record.assessment || (await assessmentVersion(record.venue,record.symbol))?.digest === record.assessment.digest;
+  // Resolve the source at the confirmation, before any asynchronous work on
+  // the order. Pending tabs retain only their result and source fingerprint.
+  async function pinAssessment(record) {
+    if (!record.assessment) return record;
+    const source = await assessmentVersion(record.venue,record.symbol);
+    if (source?.digest !== record.assessment.digest) return null;
+    const assessmentArchive = await freezeAssessment(source,record.assessment,{
+      ...record,orderType:'market',asOf:record.assessment.asOf,
+    });
+    return {...record,assessmentArchive};
   }
   function save(scope, id, observed) {
     return ordered(tabOf(scope), async () => {
@@ -678,14 +720,16 @@ export function createLiveService({
         const validUntil = record.validUntil ?? Math.min(record.quote.validUntil, record.dailyProjection?.validUntil ?? Infinity);
         // Check the timestamp written to the plan, including a cutoff crossed
         // between reading the session receipt and starting the IndexedDB write.
-        if (!await currentAssessment(record))
+        const pinned = await pinAssessment(record);
+        if (!pinned)
           throw new Error(tr('固定評価資料が変わりました。試算を更新してください。', 'The evaluation evidence changed. Refresh the estimate.'));
         const savedAt = clock();
         if (savedAt >= validUntil) throw new Error(tr('試算を更新してから計画を保存してください。', 'Refresh the estimate before saving a plan.'));
         try {
           const generations = record.dailyAccount ? { [JSON.stringify([record.venue, record.dailyAccount])]: record.dailyGeneration } : {};
+          if (record.referenceAccount) generations[JSON.stringify([record.venue,record.referenceAccount])] = record.referenceGeneration;
           if (record.observation) generations[JSON.stringify([record.venue, record.account])] = record.observation.generation;
-          await savePlan({ ...record, time: savedAt, savedAt }, generations);
+          await savePlan({ ...pinned, time: savedAt, savedAt }, generations);
         } catch (error) {
           // The worker might have stopped after committing the IndexedDB write
           // but before acknowledging the click. The UUID identifies that snapshot.
@@ -708,7 +752,7 @@ export function createLiveService({
         return null;
       if (record.assessment?.status === 'eligible' &&
           (action.purpose !== 'open' || (action.orderType && action.orderType !== 'market'))) return null;
-      return await currentAssessment(record) ? record : null;
+      return pinAssessment(record);
     }).catch(() => null);
   }
   function capture(venue, scope, action, observed, clickedDraft = clickDraft(scope, action, observed)) {
@@ -721,10 +765,13 @@ export function createLiveService({
       let record = nativeEntryPlan(venue, action, !usesLegacyDaily && sameOwner && pending?.symbol === symbol ? pending : null, clock());
       if (!record.capture.estimateId) {
         const terms = action.ruleInputs;
+        record.reproduction = await freezePlanEvidence(null,null,{...terms,side:record.side,signalMode:record.signalMode},action.clickedAt,action.ruleRevision ?? action.eventId);
+        record.reproduction.state = 'no-estimate';
         record.preset = terms && (terms.signalMode ?? 'threshold') === record.signalMode
           ? await appliedPreset(venue, action.ruleId, terms) : null;
       }
       const generations = { [JSON.stringify([venue, record.account])]: action.accountGeneration ?? null };
+      if (record.referenceAccount) generations[JSON.stringify([venue,record.referenceAccount])] = record.referenceGeneration;
       if (record.dailyAccount) generations[JSON.stringify([venue, record.dailyAccount])] = record.dailyGeneration;
       try { await savePlan(record, generations); }
       catch (error) {

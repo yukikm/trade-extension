@@ -344,16 +344,16 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
       if ((message.accountGeneration ?? null) !== await readAccountFence(ownerScope)) throw Error(tr('口座をもう一度有効にしてください。','Enable the account again.'));
     };
     await assertGeneration();
-    // A one-tab read must never inherit saved rules or install a click hook.
-    if (context.venue === 'bulk' && message.dailyOnly === true) {
-      const result = await guard('bulk', {...message, symbol:context.symbol});
+    if (context.venue === 'gmtrade' && !(await chrome.permissions.contains(gmtradeIndexer)))
+      throw Error(tr('GMTradeの履歴照会を許可してください。', 'Allow access to GMTrade history first.'));
+    // A one-tab ledger read has no rule revision or order hook.
+    if (message.dailyOnly === true) {
+      const result = await guard(context.venue, {...message, symbol:context.symbol});
       await assertGeneration();
       return { ...result, ruleRevision: null };
     }
     const initial = await guardSettings.current(context.venue, message);
     if (!initial.matches) return {ok:false, settingsChanged:true, record:initial.record};
-    if (context.venue === 'gmtrade' && !(await chrome.permissions.contains(gmtradeIndexer)))
-      throw Error(tr('GMTradeの履歴照会を許可してください。', 'Allow access to GMTrade history first.'));
     // An unavailable sizing rule must not delay safeguards for same-side entries.
     let observedLot = null;
     if (context.venue === 'bulk') {

@@ -93,6 +93,12 @@ const ticket='<main style="margin:100px 0 0 50vw"><div id="orderForm"><div><div>
     const held=(await plans()).find(p=>p.assessment.status==='held');
     assert.equal(held.assessment.exclusions.order_fees,1);
     assert.ok(held.exits.takeProfit>0 && held.exits.stopLoss<0);
+    const replayed=await page.evaluate(async()=>{
+      await (await import('/holdout-assessment.js')).removeAssessment('bulk','SOL');
+      const {reproducePlan}=await import('/plan-evidence.js');
+      return Promise.all((await (await import('/storage.js')).allPlans()).map(async plan=>(await reproducePlan(plan)).assessment?.state));
+    });
+    assert.deepEqual(replayed,['matched','matched']);
     assert.deepEqual(errors,[]);
     console.log('PASS linked USD order, independent evaluation, correction, held scenarios and saved plans');
   } finally {await browser.close();}

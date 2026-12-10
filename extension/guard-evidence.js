@@ -136,14 +136,15 @@ async function historyEvidence(venue, account, pdaIndex, subaccount, fetcher, cl
     const { history, cashflows } = await loadPacificaHistory(account, { fetcher, withRiskEvidence: true, scan });
     for (const e of history.events) e.importSource = 'exchange';
     const { closed, open } = reconstructPositions(history);
-    const evidence = posted ? postingDayEvidence(cashPostings([...closed, ...open]), dailyStart, asOf) :
+    const payments = history.events.filter(e => e.allocation === 'account');
+    const evidence = posted ? postingDayEvidence(cashPostings([...closed, ...open], payments), dailyStart, asOf,{valuations:true}) :
       { cashflows, dailyComplete: true };
     return {
       ...evidence,
       closes: closed.map(p => ({ time: p.closedAt, pnl: p.netExact })),
       closesComplete: true,
-      coverage: tr('Pacificaの全先物市場の約定と資金調達を全ページ取得し、残数量を現在建玉と照合。',
-        'All Pacifica perp markets, fills and funding pages reconciled against current positions.'),
+      coverage: tr('Pacificaの全先物市場の約定と資金調達を全ページ取得し、残数量を現在建玉と照合（1 USDC＝1 USDの仮定）。',
+        'All Pacifica perp markets, fills and funding pages reconciled against current positions, assuming 1 USDC = 1 USD.'),
     };
   }
   if (venue === 'phoenix' || venue === 'gmtrade')
@@ -151,7 +152,7 @@ async function historyEvidence(venue, account, pdaIndex, subaccount, fetcher, cl
   if (venue === 'jupiter') {
     const r = await loadJupiterPositionReview(account, { fetcher, now: asOf, scan });
     const rows = r.positions.filter((p) => p.verified && !r.warning);
-    const evidence = jupiterDailyEvidence(r, dailyStart, posted);
+    const evidence = jupiterDailyEvidence(r, dailyStart, posted, asOf);
     return {
       ...unknown,
       ...evidence,
@@ -262,7 +263,9 @@ export function createGuardService({
     const { dailyLimit, lossThreshold, cooldownMs, timeZone, symbol = 'SOL' } = msg;
     if (!isOrderAsset(symbol))
       throw Error(tr('休止対象の銘柄を確認してください。', 'Check the market for safeguards.'));
-    const posted = msg.dailyBasis === 'posted-cashflows' && !!dailyLimit;
+    const dailyOnly = msg.dailyOnly === true && !dailyLimit && !lossThreshold;
+    const basis = dailyOnly ? 'posted-cashflows' : msg.dailyBasis;
+    const posted = basis === 'posted-cashflows' && (dailyOnly || !!dailyLimit);
     const closedDaily = !posted && ['gmtrade', 'phoenix'].includes(venue) && !!dailyLimit;
     if (!posted && (closedDaily ? msg.dailyBasis !== 'closed-positions' : msg.dailyBasis != null))
       throw Error(tr('日次上限の集計対象を確認してください。', 'Check the basis for the daily limit.'));
@@ -270,11 +273,10 @@ export function createGuardService({
       if (n != null && n !== '' && (!amount(n) || Number(n) <= 0))
         throw Error(tr('損失額には正のUSD額を指定してください。', 'Enter a positive loss amount in USD.'));
     }
-    const dailyOnly = venue === 'bulk' && msg.dailyOnly === true && !dailyLimit && !lossThreshold;
     if (venue !== 'phoenix' && (pdaIndex || subaccount))
       throw Error(tr('サブ口座の番号を確認してください。', 'Check the subaccount number.'));
-    if (msg.dailyOnly && !dailyOnly)
-      throw Error(tr('BULKの通常口座と照会条件を確認してください。', 'Check the BULK master account and lookup settings.'));
+    if (msg.dailyOnly && (!dailyOnly || msg.dailyBasis != null && msg.dailyBasis !== basis))
+      throw Error(tr('当日損益の照会条件を確認してください。', 'Check the daily P&L lookup settings.'));
     if (!dailyOnly && !dailyLimit && !lossThreshold) throw Error(tr('使用する休止条件を設定してください。', 'Set a condition for pausing orders.'));
     if (lossThreshold && (!Number.isInteger(cooldownMs) || cooldownMs < 60000 || cooldownMs > 86400000))
       throw Error(tr('待機時間は1〜1440分です。', 'Choose a cooldown of 1 to 1,440 minutes.'));
@@ -284,12 +286,12 @@ export function createGuardService({
     const scope = scopeKey(venue, msg);
     const now = clock();
     const [start, end] = venue === 'bulk' || closedDaily || posted ? dayBounds(now, timeZone) : [null, Infinity];
-    const key = JSON.stringify([scope, msg.ruleRevision ?? null, msg.dailyBasis ?? null, currentLanguage(), start, end]);
+    const key = JSON.stringify([scope, msg.ruleRevision ?? null, basis ?? null, currentLanguage(), start, end]);
     for (const [k, v] of cache) if (v.until <= now) cache.delete(k);
     let item = cache.get(key);
     if (!item || item.asOf > now) {
       item = { revision:crypto.randomUUID(), scope, venue, account, asOf: now, until: Math.min(now + 30000, end),
-        reading: readHistory(venue, account, pdaIndex, subaccount, read, clock, start, msg.dailyBasis) };
+        reading: readHistory(venue, account, pdaIndex, subaccount, read, clock, start, basis) };
       if (cache.size >= 32) cache.delete(cache.keys().next().value);
       cache.set(key, item);
     }
@@ -298,7 +300,7 @@ export function createGuardService({
     const observation = dailyOnly ? null : await readPosition(venue, account, read, pdaIndex, subaccount, symbol).catch(() => null);
     const isSnapshot = venue === 'bulk' && observation?.positions instanceof Map;
     let phoenix;
-    if (venue === 'phoenix' && typeof observation === 'object') {
+    if (venue === 'phoenix' && !dailyOnly && typeof observation === 'object') {
       const legDigest = observation?.position == null ? null : await digest([observation.position, observation.orderLot?.step ?? null]);
       phoenix = await withPhoenixWrite(account, msg.accountGeneration, () => clocks.change(account, saved =>
         cache.get(key) === item ? observePhoenix(account,pdaIndex,subaccount,symbol,observation,msg,saved,legDigest) : {position:null}));
@@ -317,12 +319,12 @@ export function createGuardService({
       (r.time !== item.asOf || !r.subMs));
     const knownTotal = verified && currentFlows.every(r => ['number','string'].includes(typeof r.amount) && /^-?\d{1,38}(?:\.\d{1,30})?$/.test(r.amount));
     const daily = venue === 'bulk' || posted ? {
-      status: knownTotal ? 'verified' : 'unknown', timeZone, start, end, asOf: item.asOf,
-      ...(posted && { basis: msg.dailyBasis }), validUntil: fresh ? item.until : 0,
+      status: knownTotal ? 'verified' : 'unknown', ...(knownTotal && {currency:'USD',valuations:history.valuations ?? []}), timeZone, start, end, asOf: item.asOf,
+      ...((posted || venue === 'bulk') && { basis:'posted-cashflows' }), venue, account, pdaIndex, subaccount, source:history.coverage ?? venue + ' · ' + tr('当日全市場の受払', 'account-wide posted cash flows'), validUntil: fresh ? item.until : 0,
       net: knownTotal ? textAmount(currentFlows.reduce((sum, row) => sum + decimal(row.amount), 0n)) : null,
       reason: knownTotal ? null : history.dailyReason || uncertainCash(),
     } : null;
-    const rules = evaluateRules({
+    const rules = dailyOnly ? [] : evaluateRules({
       ...history,
       ...((daily || closedDaily) && { dailyComplete: verified }),
       dailyBasis: msg.dailyBasis,
