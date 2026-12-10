@@ -156,7 +156,7 @@ export async function confirmErasure(scope, preview, legacyPlanIds, storage = gl
       await eraseAccountData(scope, { revision: preview.revision, token: pending.token, legacyPlanIds });
     }
     // Clear insights opened between the initial stop and the journal commit.
-    await invalidate(notice);
+    await invalidate({ ...notice, committed: true });
     await marker(key, 'readwrite', null);
   });
 }

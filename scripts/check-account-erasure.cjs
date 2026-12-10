@@ -176,17 +176,17 @@ async function checkPhoenixClocks(context, origin) {
   await ui.locator('summary').click();
   await ui.locator('input').first().fill(a);
   const review = async () => {
-    await ui.getByRole('button',{name:'Review data to delete'}).click();
-    await ui.getByText('Cached records · 1',{exact:true}).waitFor();
+    await ui.getByRole('button',{name:t('削除対象を確認','Review data to delete')}).click();
+    await ui.getByText(t('一時データ · 1','Cached records · 1'),{exact:true}).waitFor();
   };
-  const remove = ui.getByRole('button',{name:'Delete this account’s data'});
+  const remove = ui.getByRole('button',{name:t('この口座のデータを削除','Delete this account’s data')});
   // The outer storage key count stays at one in every case. A new PDA or
   // replacement market is a new deletion scope and must retain the old data.
   for (const change of [{pda:2}, {symbol:'BTC',advance:true}]) {
     await review();
     await page.evaluate(change => window.pollPhoenix(change), change);
     await remove.click();
-    await ui.getByText(/Deletion did not complete/).waitFor();
+    await ui.getByText(t(/削除は完了していません/,/Deletion did not complete/)).waitFor();
     assert.ok((await clocks())[keys[0]]);
   }
   await review();
@@ -196,7 +196,7 @@ async function checkPhoenixClocks(context, origin) {
   assert.ok(refreshed.slot > reviewed.slot);
   assert.deepEqual(Object.keys(refreshed.legs),Object.keys(reviewed.legs));
   await remove.click();
-  await ui.getByText('Account data deleted.',{exact:true}).waitFor();
+  await ui.getByText(t('口座データを削除しました。','Account data deleted.'),{exact:true}).waitFor();
   assert.deepEqual(await clocks(),{[keys[1]]:before[keys[1]]});
   assert.ok(await page.evaluate(() => window.readNewPhoenixGeneration()));
   assert.equal(await page.evaluate(() => window.writeOldPhoenixClock()),false);

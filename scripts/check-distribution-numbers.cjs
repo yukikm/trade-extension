@@ -108,7 +108,9 @@ async function hundred(origin,profile,locale) {
     await page.locator('#execution-maxGapBps').fill('10000');
     const estimate = page.locator('#execution-result').getByText(/Conditional mean per trade|条件付き期待値/);
     await estimate.waitFor();
-    for (const n of [3,6]) assert.ok((await estimate.textContent()).includes(money(n)),'Book-valued mean omitted '+n);
+    assert.equal(await estimate.textContent(),label(locale,
+      '条件付き期待値（1回平均）　今回 +$3.00 ／ 比較 +$6.00',
+      'Conditional mean per trade · Current +$3.00 / Comparison +$6.00'));
     assert.deepEqual(await row(page,locale,'全局面の平均','Average across all setups'),[money(4),money(8)]);
     await page.locator('#save').click();
     await page.locator('#save-msg:not(:empty)').waitFor();
@@ -132,9 +134,15 @@ async function hundred(origin,profile,locale) {
     await page.goto(origin+'/dashboard.html?venue=bulk&symbol=SOL#plans');
     const saved = page.locator('.plan-item').first();
     await saved.waitFor();
-    const display = await saved.textContent();
-    assert.match(display,locale === 'ja' ? /保存時の参考試算 100件/ : /Estimate at save time · 100/);
-    for (const value of [money(4),money(8),money(20),money(-10)]) assert.ok(display.includes(value),'Saved plan omitted '+value);
+    await saved.getByText(label(locale,
+      '保存時の参考試算 100件 · 平均 $4.00 · 比較 $8.00 · 板の試算あり',
+      'Estimate at save time · 100 · Average $4.00 · Comparison $8.00 · Depth model saved'),{exact:true}).waitFor();
+    await saved.getByText(label(locale,
+      '条件付き期待値（1回平均）　今回 +$3.00 ／ 比較 +$6.00',
+      'Conditional mean per trade · Current +$3.00 / Comparison +$6.00'),{exact:true}).waitFor({state:'attached'});
+    assert.deepEqual(await saved.locator('tr').filter({has:page.getByText(
+      label(locale,'下振れ後の当日損益','Daily P&L after downside'),{exact:true})})
+      .locator('td:not(:first-child)').allTextContents(),[money(20),money(-10)]);
     assert.deepEqual(session.unexpected,[]);
   } finally { await session.context.close(); }
 }
@@ -203,13 +211,39 @@ async function checkReceiptErasure(page,context,origin,locale) {
   await peer.locator('#execution-model summary').first().click();
   await save(peer,'wallet-B');
   await save(page,'wallet-A');
+  const baseId = await page.evaluate(async () => {
+    const {allPlans,addPlan} = await import('./storage.js');
+    const {eligiblePlans} = await import('./plan-link.js');
+    const list = await allPlans();
+    const source = list.find(p => p.receiptAccount === 'wallet-A');
+    if (!source || source.account) throw Error('Receipt owner restricted a manual plan to a trading wallet');
+    for (const [account,subaccount] of [['wallet-B',null],['wallet-A','1']]) {
+      const position = {venue:source.venue, symbol:source.symbol, side:source.side, account, subaccount};
+      if (eligiblePlans([source],position,[{time:source.time+1000}],{events:[]},[]).length !== 1)
+        throw Error('Could not link a manual plan to the later order');
+    }
+    // Open two saved records attributed to different receipt / comparison sources.
+    const stats = {count:1, wins:1, losses:0, flat:0, mean:73, total:73, winMean:73, tailMean:73, cost:0};
+    const similarSnapshot = {symbol:'SOL', side:'long', range:'all', cutoff:source.time, stats,
+      reference:{move:1,volumeRatio:1},coverage:{historical:1,scoped:1,eligible:1,available:1,missing:0,matched:1}};
+    for (const [id,receiptAccount,referenceAccount] of [
+      ['mixed-delete-similar','wallet-B','wallet-A'],['mixed-delete-receipt','wallet-A','wallet-B']]) {
+      const original = list.find(p => p.receiptAccount === receiptAccount);
+      await addPlan({...original,id,referenceAccount,similarSnapshot});
+    }
+    return source.id;
+  });
   const plans = await context.newPage();
   await plans.goto(origin+'/dashboard.html?venue=bulk&symbol=SOL#plans');
-  const savedA = plans.locator('.plan-item').filter({hasText:'Personal statement for wallet-A'});
+  const article = id => plans.locator('.plan-item').filter({hasText:id});
+  const savedA = article(baseId).filter({hasText:'Personal statement for wallet-A'});
+  const removeSimilar = article('mixed-delete-similar'), removeReceipt = article('mixed-delete-receipt');
+  for (const item of [removeSimilar,removeReceipt])
+    await item.locator('.plan-similar summary').filter({hasText:'+$73.00'}).waitFor();
   await savedA.waitFor();
   assert.match(await savedA.textContent(),/\+\$8\.00/);
   assert.match(await savedA.textContent(),/\+\$9\.00/);
-  const erase = (account) => plans.evaluate(async account => {
+  const erase = (account) => peer.evaluate(async account => {
     const {previewErasure,confirmErasure} = await import('./account-erasure.js');
     const scope = {venue:'bulk',account};
     const preview = await previewErasure(scope);
@@ -217,12 +251,21 @@ async function checkReceiptErasure(page,context,origin,locale) {
   },account);
   await erase('wallet-A');
   await savedA.waitFor({state:'detached'});
+  await removeSimilar.locator('.plan-similar').waitFor({state:'detached'});
+  assert.match(await removeSimilar.textContent(),/Personal statement for wallet-B/);
+  await removeReceipt.getByText(/Personal statement for wallet-A/).waitFor({state:'detached'});
+  assert.match(await removeReceipt.locator('.plan-similar summary').textContent(),/\+\$73\.00/);
+  assert.deepEqual(await plans.evaluate(async () => {
+    const {getPlan} = await import('./storage.js');
+    const a = await getPlan('mixed-delete-similar'), b = await getPlan('mixed-delete-receipt');
+    return [a.receiptAccount,a.referenceAccount ?? null,!!a.similarSnapshot,b.referenceAccount,b.receiptAccount ?? null,!!b.execution];
+  }),['wallet-B',null,false,'wallet-B',null,false]);
   await page.waitForFunction(() => !document.querySelector('#execution-result').textContent.includes('Personal statement for wallet-A'));
   assert.equal(await page.locator('#execution-model input[type=file]').inputValue(),'');
   assert.match(await peer.locator('#execution-result').textContent(),/Personal statement for wallet-B/);
   const savedOwners = () => plans.evaluate(async () => (await (await import('./storage.js')).allPlans())
-    .filter(p => p.execution?.basis === 'order-receipts').map(p => p.account).sort());
-  assert.deepEqual(await savedOwners(),['wallet-B']);
+    .filter(p => p.execution?.basis === 'order-receipts').map(p => p.receiptAccount).sort());
+  assert.deepEqual(await savedOwners(),['wallet-B','wallet-B']);
 
   // A fresh import after deletion is allowed. An import from before the next
   // deletion, whose wallet is discovered only when its file resolves, is stale.
@@ -243,7 +286,7 @@ async function checkReceiptErasure(page,context,origin,locale) {
   assert.doesNotMatch(await page.locator('#execution-result').textContent(),/Personal statement/);
   await page.locator('#save').click();
   await page.locator('#save-msg:not(:empty)').waitFor();
-  assert.deepEqual(await savedOwners(),['wallet-B']);
+  assert.deepEqual(await savedOwners(),['wallet-B','wallet-B']);
   await plans.close();
   await peer.close();
 }

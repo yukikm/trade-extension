@@ -13,21 +13,44 @@ async function revisionDigest(parts) {
   return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
 }
 
+// Apply the same ownership rules to saved records and to copies already on screen.
+export function planAfterAccountErasure(plan, scope, linked = false) {
+  if (plan.venue !== scope.venue || plan.mode === 'demo' || plan.dataMode === 'demo') return plan;
+  if (plan.account === scope.account) return null;
+  const references = [plan.receiptAccount, plan.referenceAccount, plan.dailyAccount].filter(Boolean);
+  if (!plan.account && !references.length && linked) return null;
+  if (!references.includes(scope.account)) return plan;
+  // A receipt source describes earlier orders. Erasing it alone must leave the
+  // manual plan available to match the actual order placed on another account.
+  if (!plan.account && !plan.receiptAccount && references.every(account => account === scope.account)) return null;
+  const kept = { ...plan };
+  if (plan.receiptAccount === scope.account) {
+    delete kept.receiptAccount;
+    delete kept.execution;
+  }
+  if (plan.referenceAccount === scope.account) {
+    delete kept.referenceAccount;
+    delete kept.similarSnapshot;
+  }
+  if (plan.dailyAccount === scope.account) {
+    delete kept.dailyAccount;
+    delete kept.dailyGeneration;
+    delete kept.dailyProjection;
+    delete kept.dailyPnl;
+  }
+  return kept;
+}
+
 function selectPlans(plans, scope, linked) {
   const owned = [], legacy = [], redact = [];
   for (const plan of plans) {
     if (plan.venue !== scope.venue || plan.mode === 'demo' || plan.dataMode === 'demo') continue;
-    // Imported plan IDs are claims. They cannot transfer another account's plan.
-    if (plan.account && plan.account !== scope.account) {
-      if (plan.referenceAccount === scope.account || plan.dailyAccount === scope.account) redact.push(plan);
-      continue;
-    }
-    if ([plan.account, plan.referenceAccount, plan.dailyAccount].includes(scope.account) ||
-        (!plan.account && linked.has(plan.id) && !plan.referenceAccount && !plan.dailyAccount)) owned.push(plan);
-    else if ((plan.execution?.basis === 'order-receipts' && !plan.account) ||
+    const kept = planAfterAccountErasure(plan, scope, linked.has(plan.id));
+    if (!kept) owned.push(plan);
+    else if (kept !== plan) redact.push(kept);
+    else if (!plan.account && ((plan.execution?.basis === 'order-receipts' && !plan.receiptAccount) ||
         (plan.similarSnapshot && !plan.referenceAccount) ||
-        (plan.dailyProjection?.source === 'bulk' && !plan.dailyAccount))
-      legacy.push(plan);
+        (plan.dailyProjection?.source === 'bulk' && !plan.dailyAccount))) legacy.push(plan);
   }
   return { owned, legacy, redact };
 }
@@ -163,18 +186,7 @@ export async function eraseAccountData(scope, { revision, legacyPlanIds = [], to
           return;
         }
         for (const id of dropPlans) store.delete(id);
-        for (const plan of actual.redact) {
-          if (plan.referenceAccount === scope.account) {
-            delete plan.referenceAccount;
-            delete plan.similarSnapshot;
-          }
-          if (plan.dailyAccount === scope.account) {
-            delete plan.dailyAccount;
-            delete plan.dailyGeneration;
-            delete plan.dailyProjection;
-          }
-          store.put(plan);
-        }
+        for (const plan of actual.redact) store.put(plan);
       };
       deleteHistoryPages(tx, { ...scope, positions, rpcOwner });
       tx.objectStore('journalMeta').put(token, key);

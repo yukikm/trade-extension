@@ -4,7 +4,7 @@ let connection;
 export function database() {
   if (!connection)
     connection = new Promise((resolve, reject) => {
-      const req = indexedDB.open('perp-atlas', 5);
+      const req = indexedDB.open('perp-atlas', 6);
       req.onupgradeneeded = ({ oldVersion }) => {
         const db = req.result;
         if (oldVersion < 1) db.createObjectStore('plans', { keyPath: 'id' });
@@ -20,6 +20,23 @@ export function database() {
           versions.createIndex('account', ['mode', 'venue', 'account']);
           versions.createIndex('accountVersion', ['mode', 'venue', 'account', 'version']);
           db.createObjectStore('journalDerived');
+        }
+        // Earlier dashboard receipt comparisons put the imported wallet in the
+        // order-account field. Captured exchange plans have their own real account.
+        if (oldVersion > 0 && oldVersion < 6) {
+          const rows = req.transaction.objectStore('plans').openCursor();
+          rows.onsuccess = () => {
+            const cursor = rows.result;
+            if (!cursor) return;
+            const plan = cursor.value;
+            if (plan.execution?.basis === 'order-receipts' && !plan.receiptAccount && plan.account &&
+                !plan.capture && plan.dataMode !== 'live-order') {
+              plan.receiptAccount = plan.account;
+              delete plan.account;
+              cursor.update(plan);
+            }
+            cursor.continue();
+          };
         }
         // Rebuild the projections, including receipts on pre-upgrade imports.
         if (oldVersion >= 4 && oldVersion < 5) req.transaction.objectStore('journalMeta').delete('derivedRevision');
@@ -74,7 +91,7 @@ export async function accountGeneration(scope) {
 
 export async function addPlan(plan, generations = {}) {
   const accounts = plan.mode === 'demo' || plan.dataMode === 'demo' ? [] :
-    [...new Set([plan.account, plan.dailyAccount, plan.referenceAccount].filter(Boolean))];
+    [...new Set([plan.account, plan.dailyAccount, plan.referenceAccount, plan.receiptAccount].filter(Boolean))];
   if (!accounts.length) return request('readwrite', store => store.add(plan));
   const records = await Promise.all(accounts.map(async account => ({
     key: await erasureKey({ venue: plan.venue, account }),

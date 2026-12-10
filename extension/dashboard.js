@@ -1,4 +1,5 @@
 import { accountWrite, listenForAccountErasure, readAccountFence } from './account-erasure.js';
+import { planAfterAccountErasure } from './account-erasure-db.js';
 import { mountAccountErasure } from './account-erasure-ui.js';
 import { mountExecution, savedExecution } from './execution-ui.js';
 import { initExplanationSettings, mountExplanation } from './explanation-ui.js';
@@ -115,6 +116,7 @@ let data,
   calc,
   revision = 0,
   plansRequest = 0;
+const erasingAccounts = new Map();
 let plans = [], reviewSelection = null, focusPlan = null;
 // Deleting a plan or changing its matched order ID in IndexedDB does not
 // generate a window storage event. Subscribe after the initial async reads.
@@ -528,10 +530,13 @@ function renderPlans() {
 async function refreshPlans() {
   const req = ++plansRequest;
   try {
-    const saved = await allPlans();
+    let saved = await allPlans();
+    for (const scope of erasingAccounts.values()) saved = saved.map(p => planAfterAccountErasure(p, scope)).filter(Boolean);
     if (
       req !== plansRequest ||
-      (plans.length === saved.length && plans.every((p, i) => p.id === saved[i].id && p.entryReference === saved[i].entryReference && p.bulkReceipt?.orderId === saved[i].bulkReceipt?.orderId))
+      (plans.length === saved.length && plans.every((p, i) => p.id === saved[i].id && p.entryReference === saved[i].entryReference &&
+        p.bulkReceipt?.orderId === saved[i].bulkReceipt?.orderId && p.receiptAccount === saved[i].receiptAccount &&
+        p.referenceAccount === saved[i].referenceAccount && p.dailyAccount === saved[i].dailyAccount))
     )
       return;
     plans = saved.map(planForDisplay);
@@ -1090,7 +1095,7 @@ $('draft').onsubmit = async (e) => {
   // History, account and range can change without a new simulation.
   const submitted = calc;
   const receiptOwner = record.execution?.basis === 'order-receipts' ? calc.executionOwner : null;
-  if (receiptOwner) record.account = receiptOwner.account;
+  if (receiptOwner) record.receiptAccount = receiptOwner.account;
   const skippedExecution = $('execution-model').open && !record.execution;
   const stillShown = () => submitted === calc && (preview?.snapshot() ?? null) === record.similarSnapshot;
   $('save').disabled = true;
@@ -1134,13 +1139,16 @@ for (const btn of document.querySelectorAll('[data-page]'))
   };
 listenForAccountErasure();
 window.addEventListener('perp-account-erasing', ({detail}) => {
-  const keep = plans.filter(plan => !(plan.execution?.basis === 'order-receipts' &&
-    plan.venue === detail.venue && plan.account === detail.account));
-  if (keep.length !== plans.length) {
-    plansRequest++;
-    plans = keep;
-    renderPlans();
+  ++plansRequest;
+  const key = JSON.stringify([detail.venue, detail.account]);
+  if (detail.committed) erasingAccounts.delete(key);
+  else erasingAccounts.set(key, detail);
+  const keep = plans.map(plan => planAfterAccountErasure(plan, detail));
+  if (keep.some((plan, i) => plan !== plans[i])) {
+    plans = keep.filter(Boolean);
+    if (page === 'plans' || page === 'journal') renderPage({ preserveReview:true });
   }
+  if (detail.committed) void refreshPlans();
 });
 window.addEventListener('hashchange', () => {
   // A completed read may already have rendered the new hash before this event.
