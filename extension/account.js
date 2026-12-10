@@ -1162,20 +1162,20 @@ export async function loadJupiterPositionReview(input, { fetcher = globalThis.fe
       warning = error.message;
     }
   }
-  const openings = new Set(), updates = new Set();
   const nativeByPda = new Map((before ?? []).map((s) => [s.id,s]));
   // The endpoint returns the three JLP markets. A new/unrecognized identity,
   // missing position, or a trade after the native update makes broad cashflow
   // coverage uncertain even if some individual positions still reconcile.
   const consistent = rows.every((row) => {
     const p = nativeByPda.get(row.positionId);
-    if (!p || p.mint !== row.mint || p.side !== row.side || row.time > p.updatedAt) return false;
-    if (row.time === p.openedAt && row.kind === 'fill' && row.action === 'Increase') openings.add(p.id);
-    if (row.time === p.updatedAt) updates.add(p.id);
-    return true;
+    return p && p.mint === row.mint && p.side === row.side && row.time <= p.updatedAt;
   });
-  const scopeComplete = Boolean(before) && consistent && before.every((p) => openings.has(p.id) && updates.has(p.id));
-  const result = { account, rows, warning, scopeComplete, ...groupJupiterPositions(rows, before ?? []) };
+  const grouped = groupJupiterPositions(rows, before ?? []);
+  // An opening and update timestamp alone do not prove the USD balance.
+  // Only the latest lifecycle per PDA has an authoritative micro-USD anchor.
+  const reconciled = new Set([...grouped.open, ...grouped.positions.filter(p => p.verified)].map(p => p.id));
+  const scopeComplete = Boolean(before) && consistent && before.every(p => reconciled.has(p.id));
+  const result = { account, rows, warning, scopeComplete, ...grouped };
   if (!saved) return result;
   const batch = verifyJupiterUpdate(result, saved, before, from);
   // A bounded update must never be accepted for a full daily guard calculation.
@@ -1274,7 +1274,7 @@ export async function phoenixState(account, index, fetcher) {
       !Number.isSafeInteger(data.slot) || data.slot <= 0 || !Number.isSafeInteger(data.slotIndex) ||
       data.slotIndex < 0 || data.snapshot?.version !== 1 || !Array.isArray(data.snapshot.subaccounts))
     fail(tr('Phoenixの取引口座とスナップショットを照合できません。', 'The Phoenix trading account does not match the snapshot.'));
-  return data.snapshot;
+  return {...data.snapshot,slot:data.slot,slotIndex:data.slotIndex};
 }
 
 export async function loadPhoenixPositions(input, index = 0, { fetcher = globalThis.fetch, signal, scan } = {}) {

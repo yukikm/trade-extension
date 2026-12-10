@@ -17,6 +17,8 @@ function payment(event, positionId) {
   return { kind, symbol: event.symbol ?? null, sourceId: event.id, sourceType: event.type, idScope: event.idScope ?? null,
     field: event.receiptField ?? (fill ? 'fee' : 'amount'), postedAt: event.time, subMs: event.subMs ?? '',
     sourceOrder: event.sourceOrder ?? null, part: event.part ?? null,
+    ...(event.venue === 'pacifica' && event.importSource === 'exchange' && /^\d+$/.test(event.id) &&
+      {orderByHistoryId:true}),
     originalAmount: signedReceipt(original), currency: terms.currency, decimals: terms.decimals,
     conversion: terms.conversion, usdAmount: signedReceipt(usd), positionId,
     ...(event.receiptRaw != null && { sourceAmount: event.receiptRaw }),

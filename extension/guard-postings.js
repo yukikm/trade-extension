@@ -43,9 +43,10 @@ export function postingDayEvidence(postings, start, now, { sources: includeSourc
     const sources = times.get(when);
     const key = JSON.stringify([r.symbol, r.sourceType, r.idScope, r.sourceId]);
     const row = sources.get(key) ?? { time, subMs, symbol: r.symbol, sourceType: r.sourceType, sourceId: r.sourceId,
-      idScope: r.idScope, amount: 0n, accountSequence: r.accountSequence, sourceOrder: r.sourceOrder };
+      idScope: r.idScope, amount: 0n, orderByHistoryId: r.orderByHistoryId, accountSequence: r.accountSequence, sourceOrder: r.sourceOrder };
     if (row.accountSequence !== r.accountSequence) row.accountSequence = null;
     if (row.sourceOrder !== r.sourceOrder) row.sourceOrder = null;
+    if (!r.orderByHistoryId) row.orderByHistoryId = false;
     row.amount = known && row.amount != null ? row.amount + decimal(r.usdAmount) : null;
     sources.set(key, row);
   }
@@ -53,6 +54,13 @@ export function postingDayEvidence(postings, start, now, { sources: includeSourc
   for (const sources of times.values()) {
     const rows = [...sources.values()];
     const singleMarket = rows.every(r => r.symbol === rows[0].symbol);
+    // Direct Pacifica history IDs order receipts within one market and
+    // endpoint only. Their native values can exceed Number.MAX_SAFE_INTEGER.
+    if (singleMarket && rows.every(r => r.orderByHistoryId && r.sourceType === rows[0].sourceType) &&
+        new Set(rows.map(r => r.sourceId)).size === rows.length) {
+      rows.sort((a,b) => BigInt(a.sourceId) < BigInt(b.sourceId) ? -1 : 1);
+      rows.forEach((row,i) => { row.sourceOrder = i; });
+    }
     const sequenceKey = rows.every(r => Number.isSafeInteger(r.accountSequence)) ? 'accountSequence' :
       singleMarket && rows.every(r => Number.isSafeInteger(r.sourceOrder)) ? 'sourceOrder' : null;
     for (const r of rows) cashflows.push({ time: r.time, ...(r.subMs && { subMs: r.subMs }),
