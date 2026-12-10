@@ -396,7 +396,7 @@
     details.append(consent,apply,disable,formError,status,scene,planStatus);
     container.append(details);
     let config = null, evidence = null, timer, busy = false, version = 0, lastReason = '', nextRead = 0;
-    let editingRules = false, editVersion = 0;
+    let editingRules = false, editVersion = 0, previousPosition;
     const signal = new AbortController();
     if (venue === 'gmtrade') {
       const grant = make('button', tr('GMTradeの履歴照会を許可', 'Allow access to GMTrade history'));
@@ -421,6 +421,7 @@
     const journal = pauseJournal({ venue, symbol, make, details, active, signal:signal.signal });
     function clear(next) {
       journal?.setScope(next);
+      if (!next || !config || ['account','pdaIndex','subaccount'].some(key=>config[key] !== next[key])) previousPosition = null;
       version++;
       editVersion++;
       config = evidence = null;
@@ -509,12 +510,14 @@
       busy = true;
       nextRead = Date.now() + 4000;
       try {
-        const result = await chrome.runtime.sendMessage({ type:'live-guard', path:location.pathname, ...config, symbol });
+        const result = await chrome.runtime.sendMessage({ type:'live-guard', path:location.pathname, ...config, symbol,
+          ...(venue === 'phoenix' && previousPosition && {previousPosition}) });
         if (seq !== version) return;
         if (settings && !config.dailyOnly && result?.settingsChanged) { settings.follow(result.record); return; }
         if (!result?.ok || result.account !== config.account || (result.symbol ?? 'SOL') !== symbol || !Array.isArray(result.rules) ||
             (settings && !config.dailyOnly && result.ruleRevision !== config.ruleRevision))
           throw Error(result?.error || tr('休止ルールの根拠を取得できません。', 'Could not load data for the safeguards.'));
+        if (venue === 'phoenix' && result.positionVersion) previousPosition = result.positionVersion;
         evidence = result;
         // The history cutoff can precede the next position poll on any venue.
         // Only shorten the interval for a still-valid response. Failed or

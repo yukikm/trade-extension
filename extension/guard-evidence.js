@@ -1,3 +1,4 @@
+import { guardOrderLot } from './order-lots.js';
 import { tr, currentLanguage } from './i18n.js';
 import { isOrderAsset } from './markets.js';
 import {
@@ -23,7 +24,7 @@ const pacApi = 'https://api.pacifica.fi/api/v1/';
 const amount = (value) =>
   ['number', 'string'].includes(typeof value) && /^-?\d{1,32}(\.\d{1,18})?$/.test(String(value));
 
-async function netPosition(venue, account, fetcher, pdaIndex, subaccount, symbol) {
+async function netPosition(venue, account, fetcher, pdaIndex, subaccount, symbol, clock) {
   const ambiguous = p => !p || typeof p.symbol !== 'string' || !p.symbol || p.symbol.trim() !== p.symbol ||
     (p.symbol.toUpperCase() === symbol && p.symbol !== symbol);
   if (venue === 'bulk') {
@@ -69,9 +70,10 @@ async function netPosition(venue, account, fetcher, pdaIndex, subaccount, symbol
   }
   if (venue === 'phoenix') {
     const state = await phoenixState(account, pdaIndex, fetcher);
-    if (state.capabilities?.state !== 'active') return null;
+    const unknown = {slot:state.slot,slotIndex:state.slotIndex,position:null};
+    if (state.capabilities?.state !== 'active') return unknown;
     const matches = state.subaccounts.filter((p) => p?.subaccountIndex === subaccount);
-    if (matches.length !== 1) return null;
+    if (matches.length !== 1) return unknown;
     const [selected] = matches;
     if (
       (selected.traderPdaIndex != null && selected.traderPdaIndex !== pdaIndex) ||
@@ -81,9 +83,9 @@ async function netPosition(venue, account, fetcher, pdaIndex, subaccount, symbol
         (p.traderPdaIndex != null && p.traderPdaIndex !== pdaIndex) ||
         (p.subaccountIndex != null && p.subaccountIndex !== subaccount))
     )
-      return null;
+      return unknown;
     const leg = selected.positions.filter((p) => p.symbol === symbol);
-    if (!leg.length) return '0';
+    if (!leg.length) return {...unknown,position:'0'};
     const [p] = leg;
     if (
       leg.length !== 1 ||
@@ -96,20 +98,14 @@ async function netPosition(venue, account, fetcher, pdaIndex, subaccount, symbol
       !(typeof p.basePositionLots === 'string' || Number.isSafeInteger(p.basePositionLots)) ||
       !/^-?\d{1,20}$/.test(p.basePositionLots)
     )
-      return null;
-    const markets = await request(fetcher, 'https://perp-api.phoenix.trade/v1/view/exchange/markets');
-    const source =
-      Array.isArray(markets) && markets.filter((m) => m.symbol === symbol && m.marketStatus === 'active');
-    if (source.length !== 1) return null;
-    const places = source[0].baseLotsDecimals;
-    if (!Number.isInteger(places) || places < 0 || places > 18) return null;
-    const size = decimal(p.basePositionLots) / 10n ** BigInt(places);
-    if (
-      p.basePositionUnits != null &&
-      (!amount(p.basePositionUnits) || decimal(p.basePositionUnits) !== size)
-    )
-      return null;
-    return textAmount(size);
+      return unknown;
+    // One exact metadata observation determines both the held base amount and
+    // the rounded native order for this snapshot. Never mix two market revisions.
+    const lot = await guardOrderLot({venue,symbol,marketId:symbol,fetcher,now:clock(),fresh:true});
+    if (!lot || lot.validUntil <= clock()) return unknown;
+    const size = BigInt(p.basePositionLots) * decimal(lot.step);
+    if (p.basePositionUnits != null && (!amount(p.basePositionUnits) || decimal(p.basePositionUnits) !== size)) return unknown;
+    return {...unknown,position:textAmount(size),orderLot:lot};
   }
   return null;
 }
@@ -253,9 +249,42 @@ export function createGuardService({
   fetcher = (url, options) => globalThis.fetch(url, options),
   clock = Date.now,
   readHistory = historyEvidence,
-  readPosition = netPosition,
+  readPosition = (...args) => netPosition(...args, clock),
 } = {}) {
   const cache = new Map();
+  // Keep chain order independent of optional account tracking and history cache
+  // expiry. Concurrent reads update the watermark synchronously on completion.
+  const phoenixVersions = new Map();
+  const phoenixKey = (account,pda,sub,symbol) => JSON.stringify([account,pda,sub,symbol]);
+  function chainOrder(a,b) { return a.slot - b.slot || a.slotIndex - b.slotIndex; }
+  function differentBalance(a,b) { return a.position !== b.position || a.step !== b.step; }
+  function observePhoenix(scope, observation, previous) {
+    let prior = phoenixVersions.get(scope);
+    // An opted-in tab carries its last coordinate across MV3 worker suspension.
+    if (previous && Number.isSafeInteger(previous.slot) && previous.slot > 0 &&
+        Number.isSafeInteger(previous.slotIndex) && previous.slotIndex >= 0) {
+      if (!prior || chainOrder(previous,prior) > 0) prior = previous;
+      else if (!chainOrder(previous,prior) && (previous.conflicted ||
+          (prior.position != null && previous.position != null && differentBalance(previous,prior)))) {
+        prior = {...prior,position:null,step:null,conflicted:true};
+      }
+      phoenixVersions.set(scope,prior);
+    }
+    if (!observation || prior && chainOrder(observation,prior) < 0) return {position:null};
+    const version = {slot:observation.slot,slotIndex:observation.slotIndex,position:observation.position,
+      step:observation.orderLot?.step ?? null};
+    const changed = prior?.position != null && differentBalance(version,prior);
+    if (prior && !chainOrder(version,prior)) {
+      if (prior.conflicted || (changed && version.position != null)) {
+        Object.assign(version,{position:null,step:null,conflicted:true});
+      } else if (version.position == null) {
+        // A missing market response cannot replace the last verified state.
+        Object.assign(version,{position:prior.position,step:prior.step});
+      }
+    }
+    phoenixVersions.set(scope,version);
+    return {position:observation.position == null ? null : version.position,version,changed};
+  }
   // A partial state response can omit the selected market even though it still parses as a
   // valid snapshot. Never infer a flat position from that response.
   const read = async (url, options) => {
@@ -307,10 +336,15 @@ export function createGuardService({
     const observedAt = clock();
     const observation = dailyOnly ? null : await readPosition(venue, account, read, pdaIndex, subaccount, symbol).catch(() => null);
     const isSnapshot = venue === 'bulk' && observation?.positions instanceof Map;
-    const position = isSnapshot ? observation.position : observation;
+    let phoenix;
+    if (venue === 'phoenix' && typeof observation === 'object') {
+      const scope = phoenixKey(account,pdaIndex,subaccount,symbol);
+      phoenix = cache.get(key) === item ? observePhoenix(scope,observation,msg.previousPosition) : {position:null};
+    }
+    const position = phoenix ? phoenix.position : isSnapshot ? observation.position : observation;
     // A fill on another tab or device can change any market while history
     // is cached. Never pair a changed position with the old daily ledger.
-    const positionsChanged = isSnapshot && cache.get(key) === item && history.masterState &&
+    const positionsChanged = phoenix?.changed || isSnapshot && cache.get(key) === item && history.masterState &&
       !sameMasterState(history.masterState, observation);
     if (positionsChanged) guard.invalidate(venue, msg);
     const decisionAt = clock();
@@ -341,6 +375,8 @@ export function createGuardService({
       subaccount,
       mode: ['gmtrade', 'jupiter'].includes(venue) ? 'hedge' : 'net',
       position,
+      ...(phoenix?.version && {positionVersion:phoenix.version}),
+      ...(phoenix?.position != null && observation?.orderLot && {orderLot:observation.orderLot}),
       observedAt,
       validUntil,
       ...(positionsChanged && { positionsChanged: true }),
@@ -351,6 +387,11 @@ export function createGuardService({
         tr(' USD（' + history.cashflows.length + '件）。', ' USD (' + history.cashflows.length + ').') : history.coverage,
     };
   }
+  guard.positionIsCurrent = evidence => {
+    if (!evidence.positionVersion) return true;
+    const key = phoenixKey(evidence.account,evidence.pdaIndex,evidence.subaccount,evidence.symbol);
+    return phoenixVersions.get(key) === evidence.positionVersion;
+  };
   guard.invalidateVenue = venue => {
     for (const [key, item] of cache) if (item.venue === venue) cache.delete(key);
   };
@@ -358,8 +399,11 @@ export function createGuardService({
     const scope = scopeKey(venue, msg);
     for (const [key, item] of cache) if (item.scope === scope) cache.delete(key);
   };
-  guard.invalidateAccount = (venue, account) => {
+  guard.invalidateAccount = (venue, account, {forgetPosition = true} = {}) => {
     for (const [key, item] of cache) if (item.venue === venue && item.account === account) cache.delete(key);
+    if (forgetPosition && venue === 'phoenix') {
+      for (const key of phoenixVersions.keys()) if (JSON.parse(key)[0] === account) phoenixVersions.delete(key);
+    }
   };
   return guard;
 }

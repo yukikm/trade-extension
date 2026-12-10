@@ -83,7 +83,7 @@ function marketLot(body, venue, symbol, marketId) {
   return step ? Object.freeze({ step, unit: symbol, rounding, ...(limits && {notionalLimitsUsd:limits}), source: endpoints[venue] }) : null;
 }
 
-export async function loadOrderLot({ venue, symbol, marketId, fetcher = fetch, now = Date.now() }) {
+export async function loadOrderLot({ venue, symbol, marketId, fetcher = fetch, now = Date.now(), fresh = false }) {
   if (!isOrderAsset(symbol)) return null;
   if (venue === 'jupiter') {
     // jup-ag/cli d8d73866, PerpsCommand.ts and NumberConverter.toMicroUsd:
@@ -105,7 +105,7 @@ export async function loadOrderLot({ venue, symbol, marketId, fetcher = fetch, n
   let cache = caches.get(fetcher);
   if (!cache) caches.set(fetcher, cache = new Map());
   const key = venue + '/' + marketId, previous = cache.get(key);
-  if (previous && now >= previous.at && now - previous.at < lifetime) return previous.promise;
+  if (!fresh && previous && now >= previous.at && now - previous.at < lifetime) return previous.promise;
   const entry = { at: now }, signal = AbortSignal.timeout(lifetime);
   entry.promise = readJson(fetcher, endpoints[venue], { signal }, exactFields)
     .then(body => marketLot(body, venue, symbol, marketId)).catch(() => null).then(lot => {

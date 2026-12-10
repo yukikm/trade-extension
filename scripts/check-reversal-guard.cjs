@@ -84,6 +84,8 @@ async function checkVenue(browser, venue) {
 (async () => {
   const browser = await chromium.launch(launchOptions(false));
   try {
+    await import('../extension/order-decision.js');
+    await require('./guard-worker-fixture.cjs')(browser);
     for (const venue of ['bulk','phoenix']) await checkVenue(browser,venue);
     console.log('PASS BULK and Phoenix preview and actual click, both directions, exact close, reversal, lot boundaries and unavailable metadata');
   } finally { await browser.close(); }

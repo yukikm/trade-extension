@@ -247,9 +247,8 @@ async function handle(message, sender, snapshotRequest, clickedDraft) {
       throw Error(tr('GMTradeの履歴照会を許可してください。', 'Allow access to GMTrade history first.'));
     // An unavailable sizing rule must not delay safeguards for same-side entries.
     let observedLot = null;
-    if (['bulk','phoenix'].includes(context.venue)) {
-      const marketId = context.venue === 'bulk' ? context.symbol + '-USD' : context.symbol;
-      void guardOrderLot({ venue: context.venue, symbol: context.symbol, marketId })
+    if (context.venue === 'bulk') {
+      void guardOrderLot({ venue:'bulk', symbol:context.symbol, marketId:context.symbol + '-USD' })
         .then(lot => { observedLot = lot; }, () => {});
     }
     const evidence = await guard(context.venue, {...message, symbol:context.symbol});
@@ -282,6 +281,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft) {
         if (result === true) evidence.identityChannel = channel;
       } catch { /* A moved or closed document cannot verify the active account. */ }
     }
+    if (!guard.positionIsCurrent(evidence)) evidence.position = null;
     return evidence;
   }
   if (message.type === 'live-rules') return {ok:true, records:await listPresets(context.venue,'live')};
@@ -345,7 +345,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft) {
 
 async function invalidateJournalGuards(scopes) {
   if (!Array.isArray(scopes) || !scopes.every(isGuardScope)) return { ok: false };
-  for (const { venue, account } of scopes) guard.invalidateAccount(venue, account);
+  for (const { venue, account } of scopes) guard.invalidateAccount(venue, account, {forgetPosition:false});
   const expires = Date.now() + guardObservationMs;
   const tabs = await chrome.tabs.query({});
   const results = await Promise.allSettled(tabs.filter(tab => tab.url && Number.isInteger(tab.id)).map(async tab => {
