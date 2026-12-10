@@ -66,3 +66,13 @@ test('unknown ordering and overlapping future wins never count as post-win raise
   assert.equal(stats.raised.count, 0);
   assert.throws(() => analyzeBehavior({ positions: [], waitMinutes: 0 }), /待機時間/);
 });
+
+test('unpriced costs hold the current outcome and the next entry classification', () => {
+  const prior = position('unknown', 0, 1, null, 1, { netExact: null });
+  const next = position('next', 2, 3, 2, 1);
+  const result = analyzeBehavior({ positions: [prior, next] });
+  assert.equal(result.unknown.count, 1);
+  assert.equal(result.unknown.total, 2);
+  assert.equal(result.flat.count, 0);
+  assert.equal(result.quick.count, 0);
+});

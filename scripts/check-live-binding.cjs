@@ -39,6 +39,7 @@ async function main() {
         <form>
           <label>Size <input name="size" inputmode="decimal" value="1.0"><span id="unit">SOL</span></label>
           <label>Limit price <input name="price" type="number" value="150"></label>
+          <label>Contract size SOL <input name="contracts" inputmode="decimal" value="20"></label>
           <label>Collateral <input name="collateral" inputmode="decimal" value="200"></label>
           <label>Password <input type="password" name="pass"></label>
           <label>Notional USD <input type="text" name="notional" value="1,500.40"></label>
@@ -73,7 +74,7 @@ async function main() {
       page.waitForFunction(([id, v]) => window[id].snapshot().value === v, [id, expected]);
     const field = page.locator('input[name=size]');
     await choose('SOL');
-    for (const selector of ['[type=password]', '[name=collateral]', '[name=price]', '[name=notional]']) {
+    for (const selector of ['[type=password]', '[name=contracts]', '[name=collateral]', '[name=price]', '[name=notional]']) {
       await page.locator(selector).click();
       assert.equal((await value()).status, 'picking');
     }
@@ -159,6 +160,7 @@ async function main() {
       </div><div><label><input type="checkbox" checked>Reduce Only</label><button>Long / Buy</button></div></main>`);
     await page.addScriptTag({ path: path.join(__dirname, '../extension/live-direction.js') });
     await page.evaluate(() => { window.binding = PerpAtlasBinding.create(); });
+    await page.addScriptTag({ path: path.join(__dirname, '../extension/bulk-guard-form.js') });
     const bulkSize = page.locator('input[inputmode=decimal]');
     assert.equal(await bulkSize.evaluate(input => PerpAtlasBinding.isOrderField(input)), true,
       'the anonymous native size selector should return the panel to Order');
@@ -201,6 +203,12 @@ async function main() {
     });
     assert.equal(held.status, 'closing');
     assert.equal(held.value, null);
+    assert.deepEqual(held.positionOrder, {size:{kind:'usd', raw:'10'}, ticket:{operation:'reduceOnly'}});
+    const checkbox = page.locator('#reduce');
+    await checkbox.evaluate(el => { el.indeterminate = true; });
+    assert.equal((await page.evaluate(() => binding.refresh())).positionOrder, null,
+      'an indeterminate reduce-only checkbox cannot authorize a position preview');
+    await checkbox.evaluate(el => { el.indeterminate = false; });
     await page.locator('#reduce').uncheck();
     await waitValue(10);
     await page.locator('#bulk-alt-unit').evaluate((el) => { el.parentElement.hidden = false; });
@@ -340,6 +348,17 @@ async function main() {
     for (const [control, status] of [['#reduce', 'closing'], ['#exits', 'held']]) {
       await page.locator(control).evaluate((el) => el.setAttribute('aria-checked', 'true'));
       assert.deepEqual((await refresh()).map((s) => [s.status, s.value]), [[status, null], [status, null]]);
+      if (control === '#reduce') {
+        const [size, price] = await refresh();
+        assert.deepEqual(size.positionOrder, {size:{kind:'usd', raw:'200'}, ticket:{operation:'reduceOnly'}});
+        assert.equal(size.side, 'short');
+        assert.equal(price.rawValue, '150');
+        await page.locator('#exits').evaluate(el => el.setAttribute('aria-checked', 'true'));
+        const [mixed, mixedPrice] = await refresh();
+        assert.equal(mixed.positionOrder, null);
+        assert.equal(mixedPrice.rawValue, null);
+        await page.locator('#exits').evaluate(el => el.setAttribute('aria-checked', 'false'));
+      }
       await page.locator(control).evaluate((el) => el.setAttribute('aria-checked', 'false'));
       assert.deepEqual((await refresh()).map((s) => s.value), [200, 150]);
     }
@@ -397,6 +416,9 @@ async function checkJupiter(page) {
   const collateral = page.getByRole('textbox', { name: 'Collateral amount' });
   await collateral.click();
   assert.equal(await page.evaluate(() => binder.refresh().value), 9.93);
+  const before = await page.evaluate(() => binder.refresh());
+  assert.deepEqual(before.positionOrder, {size:{kind:'displayed', raw:'9.93'}, ticket:{operation:'open', leg:'long'}});
+  assert.equal(before.rawValue, null);
   const isAction = (id) => collateral.evaluate((input, id) =>
     PerpAtlasJupiter.isEntryAction(input, document.getElementById(id)), id);
   assert.equal(await isAction('entry'), true);
@@ -408,6 +430,8 @@ async function checkJupiter(page) {
     PerpAtlasJupiter.isTicketAction(input, document.getElementById('entry'))), true);
   await exits.evaluate(button => button.setAttribute('aria-checked','false'));
   await collateral.fill('1,000.25');
+  assert.notEqual((await page.evaluate(() => binder.refresh())).fingerprint, before.fingerprint,
+    'collateral edits invalidate a rounded summary even if the displayed size is unchanged');
   assert.equal(await page.evaluate(() => binder.refresh().value), 9.93);
   await collateral.fill('1,00.25');
   assert.equal(await page.evaluate(() => binder.refresh().value), null);
@@ -510,6 +534,12 @@ async function checkPhoenix(page) {
   await price.click();
   assert.deepEqual((await refresh()).map((s) => [s.status, s.value, s.side]),
     [['bound', 1.5, 'short'], ['bound', 60, null]]);
+  assert.deepEqual((await refresh())[0].positionOrder, {size:{kind:'base', raw:'1.5'}, ticket:{operation:'net'}});
+  await size.fill('1.50000000000000001');
+  const exact = (await refresh())[0];
+  assert.equal(exact.value, 1.5);
+  assert.equal(exact.positionOrder.size.raw, '1.50000000000000001');
+  await size.fill('1.5');
   await price.fill('62.5');
   assert.equal((await refresh())[1].value, 62.5);
   const setFlag = (locator, attr, value) => locator.evaluate((node, [attr, value]) => node.setAttribute(attr, value), [attr, value]);

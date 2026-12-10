@@ -10,11 +10,14 @@ export const historyRevisionKey = 'perp-review.revision.v2';
 export const localHistoryChanges = new EventTarget();
 export const journalBaseline = (file, venue, account) => file?.accountRevisions?.[JSON.stringify([venue, account])] ?? null;
 
-function decodeHistory(data) {
+function decodeHistory(data, eventSource = data) {
   return {
-    ...parseHistory(data, { allowSettlements: true, stored: true }),
+    ...parseHistory(eventSource, { allowSettlements: true, stored: true }),
     nativePositions: checkedNativePositions(data.nativePositions),
     revision: data.revision ?? null,
+    ledgerVersion: data.ledgerVersion ?? 0,
+    ledgerGroups: data.ledgerGroups ?? {},
+    derivedRevision: data.derivedRevision,
     accountRevisions: data.accountRevisions ?? {},
     orderLinks: data.orderLinks ?? [],
     bulkOrders: data.bulkOrders ?? [],
@@ -41,13 +44,30 @@ export async function loadStoredHistory() {
       const raw = localStorage.getItem(historyKey);
       const file = raw === null
         ? decodeHistory({ version: 1, startsFlat: true, events: [] })
-        : decodeHistory(JSON.parse(raw));
+        // Native summaries and metadata retain their original JS types. Read
+        // normalized event amounts from the tokens while the text still exists.
+        : decodeHistory(JSON.parse(raw), raw);
       if (raw !== null && file.revision == null) file.revision = crypto.randomUUID();
       file.accountRevisions = await saveJournal(file, { expected: undefined, valid: () => localStorage.getItem(historyKey) === raw });
       if (raw !== null && localStorage.getItem(historyKey) === raw) localStorage.removeItem(historyKey);
       return file;
     };
     saved = await navigator.locks.request('perp-atlas/journal-migration', migrate);
+  }
+  // A crash can occur after the complete journal transaction commits and
+  // before the legacy duplicate is removed. IndexedDB is authoritative then.
+  if (localStorage.getItem(historyKey) !== null) localStorage.removeItem(historyKey);
+  if (!saved.ledgerGroups || saved.derivedRevision !== saved.revision) {
+    await navigator.locks.request('perp-atlas/journal-migration', async () => {
+      const prior = await readJournal();
+      if (prior.ledgerGroups && prior.derivedRevision === prior.revision) return;
+      try { await saveJournal(prior, { expected: prior.revision }); }
+      catch (error) {
+        const latest = await readJournal();
+        if (!latest?.ledgerGroups || latest.derivedRevision !== latest.revision) throw error;
+      }
+    });
+    saved = await readJournal();
   }
   return decodeHistory(saved);
 }

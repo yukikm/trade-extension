@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { nativeCashPostings } from '../extension/native-cash-postings.js';
+import { decimal as cashDecimal, textAmount as cashText } from '../extension/decimal.js';
 import assert from 'node:assert/strict';
 import { loadPhoenixPositions, phoenixTrades } from '../extension/account.js';
 import { phoenixImport } from '../extension/phoenix-import.js';
@@ -297,4 +299,40 @@ test('Phoenix updates reject missing saved closes within the selected wallet and
   }), /差分/);
   const unrelated = [{ ...saved[0], account: 'other' }, { ...saved[0], subaccount: 'PDA 20 / 1' }];
   assert.equal((await phoenixImport(account, index, recent, { saved: unrelated, fetcher })).positions.length, 1);
+});
+
+test('Phoenix cash keeps exact reduced-leg P&L, rebates and funding with unknown posting times', async () => {
+  const {positions:[p]} = await one(fills);
+  const postings = nativeCashPostings(p);
+  const pnl = postings.filter(r => r.kind === 'realized');
+  assert.deepEqual(pnl.map(r => [r.sourceId,r.usdAmount,r.postedAt,r.subMs]),[
+    ['3/2/0','-1.67',p.events[2].time,'003'],['4/2/0','-0.33',p.events[3].time,'003']]);
+  const rebate = postings.find(r => r.kind === 'rebate');
+  assert.deepEqual([rebate.sourceId,rebate.currency,rebate.originalAmount,rebate.conversion.kind],['2/2/0','USDC','0.01','fixed']);
+  assert.deepEqual(postings.filter(r=>r.kind === 'funding').map(r=>[r.sourceId,r.originalAmount,r.postedAt,r.intervalEnd]),[
+    ['1/2/0','0.04',null,p.events[1].time],['2/2/0','0.1',null,p.events[2].time]]);
+  assert.equal(cashText(postings.reduce((sum,r)=>sum+cashDecimal(r.usdAmount),0n)),p.netExact);
+  const legacy = {...p,events:p.events.map(({reportedRealizedPnl,intervalFunding,...event})=>event)};
+  const pending = nativeCashPostings(legacy).filter(r=>r.kind==='realized' || r.kind==='funding');
+  assert.deepEqual(pending.map(r=>[r.sourceId,r.originalAmount,r.postedAt]),[[p.nativeId,'-2',null],[p.nativeId,'0.14',null]]);
+});
+
+test('Phoenix keeps both allocated parts of a reversing fill on their own verified positions', async () => {
+  const newId = 'next-long';
+  const next = { positionId:newId, reversedFrom:summary.positionId, side:'long', openedAt:iso(4), closedAt:iso(5),
+    openKey:key(4),closeKey:key(5),entrySize:'2',exitSize:'2',avgEntryPrice:'100',avgExitPrice:'101',
+    fees:'0.07',fundingPayment:'0',realizedPnl:'2',netPnl:'1.93' };
+  const newFills = [
+    {...key(4),timestamp:iso(4),action:'open',size:'2',price:'100',sizeAfter:'2',fees:'0.04',funding:'0',realizedPnl:'0'},
+    {...key(5),timestamp:iso(5),action:'close',size:'2',price:'101',sizeAfter:'0',fees:'0.03',funding:'0',realizedPnl:'2'},
+  ];
+  const summaryRows = await load({reversedInto:newId},next);
+  const {positions} = await phoenixImport(account,index,summaryRows,{
+    fetcher:async url => page(url.pathname.includes(newId) ? newFills : fills),
+  });
+  assert.equal(positions.length,2);
+  const fees = positions.flatMap(nativeCashPostings).filter(r => r.kind === 'tradeFee' && r.sourceId === '4/2/0');
+  assert.equal(new Set(fees.map(row => row.part)).size,2);
+  assert.deepEqual(fees.map(r => r.originalAmount).sort(),['-0.02','-0.04']);
+  assert.equal(cashText(fees.reduce((sum,row) => sum + cashDecimal(row.usdAmount),0n)),'-0.06');
 });

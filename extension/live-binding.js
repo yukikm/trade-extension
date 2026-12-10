@@ -228,7 +228,7 @@
     }
     const words = fieldWords(input);
     const forbidden =
-      /password|passphrase|mnemonic|seed phrase|private key|secret|\b(pin|otp|code|cvv|cvc|card|phone|email|wallet|address|search|leverage|margin|collateral|deposit|withdraw|balance|percent|percentage|take profit|stop loss|trigger)\b|パスワード|認証|アドレス|証拠金|担保|レバレッジ|入金|出金|残高|割合|利確|損切/;
+      /password|passphrase|mnemonic|seed phrase|private key|secret|\b(pin|otp|code|cvv|cvc|card|phone|email|wallet|address|search|leverage|margin|collateral|contracts?|lots?|deposit|withdraw|balance|percent|percentage|take profit|stop loss|trigger)\b|パスワード|認証|アドレス|証拠金|担保|レバレッジ|契約枚数|枚数|ロット|入金|出金|残高|割合|利確|損切/;
     if (forbidden.test(words))
       return tr('この欄は対象外です。注文数量・想定元本または指値価格の欄を選んでください。', 'Unsupported field. Select the order size, notional or limit price field.');
     const isPrice = /\bprice\b|価格|指値/.test(words);
@@ -401,17 +401,17 @@
     let epoch = 0;
     let pendingWrite = Promise.resolve();
     const snapshot = () => ({ ...state });
-    function publish(status, selectedUnit, value, message, side = null, displayedSize = null) {
-      // A sub-ULP change can switch an exact close to a reversal. Keep
-      // the verified input digits for local position calculations.
-      const rawValue = status === 'bound' && value != null && target && !jupiter
-        ? target.value.trim().replaceAll(',', '').replace(/^\./, '0.').replace(/\.$/, '') : null;
-      const next = { status, unit: selectedUnit, value, message, side, rawValue, displayedSize };
+    function publish(status, selectedUnit, value, message, side = null, displayedSize = null, evidence = null) {
+      // Preserve sub-ULP changes through both live calculations and the final save check.
+      const rawValue = evidence?.rawValue ?? null;
+      const positionOrder = evidence?.positionOrder ?? null;
+      const fingerprint = evidence ? JSON.stringify([evidence, side, originalScope]) : null;
+      const next = { status, unit: selectedUnit, value, message, side, rawValue, displayedSize, positionOrder, fingerprint };
       if (
         state.status === status &&
         state.unit === selectedUnit &&
         state.value === value &&
-        state.rawValue === rawValue &&
+        state.fingerprint === fingerprint &&
         state.displayedSize === displayedSize &&
         state.side === side &&
         state.message === message
@@ -523,7 +523,9 @@
       if (picking) return;
       const order = venueOrder(target);
       if (order?.status === 'lost') return lost(order.message);
-      if (strictOrder && order?.status !== 'bound') {
+      const bulkOperation = !strictOrder ? globalThis.PerpAtlasDirection?.bulkOperation?.(target) : null;
+      const reducing = bulkOperation === 'reduceOnly' || order?.status === 'closing' && order.operation === 'reduceOnly';
+      if (strictOrder && order?.status !== 'bound' && !reducing) {
         publish(order?.status || 'held', unit, null, order?.message || tr('取引所の注文の状態を確認できません。', 'Could not verify the order status on the exchange.'));
         return;
       }
@@ -536,7 +538,11 @@
         publish('held', unit, null, tr('Phoenixの選択した欄に入力エラーがあります。値を修正してください。', 'Correct the value in the selected Phoenix field.'));
         return;
       }
-      if (!order && unit !== 'PRICE' && globalThis.PerpAtlasDirection?.isClosing?.(target)) {
+      if (target.matches(':invalid,[aria-invalid="true"]') && reducing) {
+        publish('held', unit, null, tr('注文欄の入力エラーを修正してください。', 'Correct the input error in the order field.'));
+        return;
+      }
+      if (!order && !reducing && unit !== 'PRICE' && globalThis.PerpAtlasDirection?.isClosing?.(target)) {
         publish('closing', unit, null, tr('決済専用の注文では、新規建玉の損益試算と計画の保存を休止します。', 'New position estimates and plan saving are paused for reduce-only orders.'));
         return;
       }
@@ -549,14 +555,27 @@
         : amount(target);
       const direction = unit === 'PRICE' ? null : order?.side ?? globalThis.PerpAtlasDirection?.read(target);
       const side = direction === 'long' || direction === 'short' ? direction : null;
+      const digits = value === null ? null : target.value.trim().replace(/^\$/, '').replaceAll(',', '').replace(/^\./, '0.').replace(/\.$/, '');
+      const rawValue = jupiter && unit !== 'PRICE' ? null : digits;
+      let positionOrder = null;
+      if (unit !== 'PRICE' && value !== null) {
+        const size = { kind: jupiter ? 'displayed' : unit === 'USD' ? 'usd' : 'base', raw: displayedSize ?? rawValue };
+        let ticket = { operation: 'unknown' };
+        if (reducing) ticket = { operation: 'reduceOnly' };
+        else if (jupiter || gmtrade) ticket = { operation: 'open', leg: side };
+        else if (pacifica || phoenix) ticket = { operation: 'net' };
+        else if (bulkOperation) ticket = { operation: bulkOperation };
+        positionOrder = { size, ticket };
+      }
       publish(
-        'bound',
+        reducing ? 'closing' : 'bound',
         unit,
-        value,
-        value === null ? tr('注文欄に正の数値を入力してください。', 'Enter a positive number in the order field.')
+        reducing ? null : value,
+        reducing ? order?.message ?? tr('決済専用の注文です。', 'This is a reduce-only order.') : value === null ? tr('注文欄に正の数値を入力してください。', 'Enter a positive number in the order field.')
           : tr(units[unit] + ' の入力に連動しています。', 'Linked to the ' + units[unit] + ' field.'),
         side,
-        displayedSize
+        displayedSize,
+        { rawValue, positionOrder, mode: order?.mode ?? null, fieldDigits: digits }
       );
     }
     function pick(selectedUnit) {

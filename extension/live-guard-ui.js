@@ -185,7 +185,7 @@
     wrap.hidden = true;
     wrap.append(help, toggle, message, outcomes);
     details.append(wrap);
-    let account, token, revision = 0;
+    let account, token, accountGeneration, revision = 0;
     function reset(selected) {
       revision++;
       token = null;
@@ -198,7 +198,7 @@
     }
     async function send(operation, values = {}) {
       const reply = await chrome.runtime.sendMessage({
-        type:'live-intervention', path:location.pathname, operation, account, ...values,
+        type:'live-intervention', path:location.pathname, operation, account, accountGeneration, ...values,
       });
       if (!reply?.ok) throw Error(reply?.error);
       return reply;
@@ -288,6 +288,7 @@
       }
     }
     function setScope(config) {
+      accountGeneration = config?.accountGeneration;
       // Saving a rule also refreshes other tabs. Retain each tab's choice
       // while safeguards stay enabled on the same account.
       const selected = config && !config.dailyOnly && !config.pdaIndex && !config.subaccount && (config.dailyLimit || config.lossThreshold)
@@ -456,7 +457,7 @@
           ? tr('変更を反映するまで、休止判定は変更前の条件を使い、自動試算を保留します。',
             'Until you apply the changes, safeguards use the previous settings and automatic estimates are on hold.')
           : (daily?.status === 'unknown' && daily.reason) || lastReason || tr('当日損益を確認中です。', 'Checking today’s P&L.');
-        onDaily?.(verified ? { ...daily, validUntil, account:config.account }
+        onDaily?.(verified ? { ...daily, validUntil, account:config.account, accountGeneration:config.accountGeneration }
           : { status:'unknown', account:config.account, timeZone:config.timeZone, reason });
       }
       if (config.dailyOnly) {
@@ -575,11 +576,17 @@
     }
     const settings = globalThis.PerpAtlasGuardSettings?.mount({venue, fields, active, signal:signal.signal,
       getScope, readForm, setForm, getActive:() => config, sync:activate, clear});
-    track?.addEventListener('click', event => {
+    track?.addEventListener('click', async event => {
       if (!event.isTrusted || !active() || track.hidden) return;
-      editVersion++;
+      const seq = ++editVersion;
       try {
-        activate({...getScope(), timeZone:timeZone(), dailyOnly:true, dailyLimit:'', lossThreshold:'', cooldownMs:0});
+        const next = {...getScope(), timeZone:timeZone(), dailyOnly:true, dailyLimit:'', lossThreshold:'', cooldownMs:0};
+        if (settings) {
+          const reply = await chrome.runtime.sendMessage({type:'live-guard-settings', path:location.pathname, operation:'read', ...next});
+          if (!reply?.ok) throw Error(reply?.error);
+          next.accountGeneration = reply.accountGeneration;
+        }
+        if (seq === editVersion && !signal.signal.aborted && active()) activate(next);
       } catch (error) { formError.textContent = error.message; }
     }, {signal:signal.signal});
     apply.addEventListener('click', async event => {
@@ -620,7 +627,23 @@
       nextRead = Date.now() + 4000;
       lastReason = tr('注文操作後の口座状態を再確認しています。注文操作は通過します。', 'Rechecking the account after an order action. Orders can proceed.');
     }
-    function notice(message) {
+    function eraseAccount(erased) {
+      settings?.eraseAccount?.(erased);
+      if (config?.account !== erased && account.value.trim() !== erased) return;
+      clear();
+      account.value = '';
+    }
+    function notice(message, sender, respond) {
+      if (message?.type === 'guard-journal-invalidated' && message.venue === venue) {
+        if (config && message.accounts?.includes(config.account)) {
+          discardObservation();
+          lastReason = tr('履歴の更新後に口座状態を再確認します。注文操作は通過します。',
+            'Rechecking the account after a history update. Orders can proceed.');
+          paint();
+        }
+        respond?.({ invalidated: true });
+        return;
+      }
       if (message?.venue === venue && config && (message.type === 'snapshot-invalidated' ||
           (message.type === 'guard-invalidated' && ['account','pdaIndex','subaccount'].every(k => config[k] === message[k])))) {
         discardObservation();
@@ -664,28 +687,29 @@
       const clickedAt = Date.now();
       const result = decision(venue, config, evidence, data, button, clickedAt);
       if (result?.decision !== 'pause') {
-        if (event.isTrusted && (result || mayChangeAccount(venue, config, data, button)))
-          invalidateAfterAction();
+        const changes = event.isTrusted && (result || mayChangeAccount(venue, config, data, button));
         // A native button activation can still be cancelled by the venue or
         // wallet. Preserve the action separately from its optional estimate.
         if (result && onEntry && event.type === 'click' && event.isTrusted &&
             ['open', 'increase', 'reverse', 'open-or-increase'].includes(result.purpose)) {
-          const seq = version;
           let pending;
           try {
             pending = onEntry({...config, symbol, eventId:crypto.randomUUID(), clickedAt, side:result.side, unit:data.unit,
               value:data.value, rawQuantity:data.rawValue, purpose:result.purpose, orderType:result.orderType}, result.receiptChannel);
           } catch {
+            invalidateAfterAction();
             planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.');
             return;
           }
+          invalidateAfterAction();
+          const seq = version;
           void Promise.resolve(pending).then((saved) => {
             if (seq === version) planStatus.textContent = saved
               ? (saved.estimated === false ? tr('注文ボタン操作を試算なしで保存しました。実約定は未照合です。', 'Saved the order click without an estimate. Fills have not been verified.')
                 : tr('注文ボタン操作時の試算を保存しました。実約定は未照合です。', 'Saved the estimate at the time of the order click. Fills have not been verified.'))
               : tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.');
           }).catch(() => { if (seq === version) planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.'); });
-        }
+        } else if (changes) invalidateAfterAction();
         return;
       }
       const recordPause = event.isTrusted && event.type === 'click' && !event.defaultPrevented;
@@ -700,6 +724,7 @@
     const configPath = location.pathname;
     for (const type of ['click','submit']) window.addEventListener(type,capture,{ capture:true, signal:signal.signal });
     return {
+      eraseAccount,
       show() {
         details.open = true;
         details.scrollIntoView({ block:'nearest' });
