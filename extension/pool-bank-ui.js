@@ -61,13 +61,16 @@ export function mountPoolBank(panel) {
         const result = gmBankPair(capture,gmOptions());
         output.append(el('p', GMTRADE_POOLS.get(result.pool) + ' · Slot ' + result.slot + ' · ' + new Date(result.at).toISOString()),
           el('p', tr('建玉USD（ロング・ショート） ', 'Open interest in USD (long / short) ') +
-            result.longOpenUsd + ' / ' + result.shortOpenUsd));
+            result.longOpenUsd + ' / ' + result.shortOpenUsd),
+          el('p', tr('同方向の建玉上限までの余額 (USD) ', 'Remaining open-interest capacity for this side (USD) ') +
+            result.openInterestHeadroomUsd));
         if (result.oracleMin != null && result.oracleMax != null)
           output.append(el('p', tr('オラクル USD / 指数トークン最小単位 ', 'Oracle USD / index atom ') + result.oracleMin + ' – ' + result.oracleMax));
         for (const q of result.quotes) {
           const lines = [q.size + ' USD'];
           for (const [label, value] of [[tr('価格影響 (USD)', 'Impact (USD)'),q.impactUsd],
-            [tr('手数料 (USD)', 'Fee (USD)'),q.feeUsd], [tr('執行単価 (USD / 最小単位)', 'Execution price (USD / atom)'),q.executionPricePerAtom],
+            [tr('割引前の注文手数料 (USD)', 'Order fee before discounts (USD)'),q.feeUsd],
+            [tr('担保建て手数料の最小単位数', 'Fee in collateral atoms'),q.feeCollateralAtoms], [tr('執行単価 (USD / 最小単位)', 'Execution price (USD / atom)'),q.executionPricePerAtom],
             [tr('指数トークン最小単位数', 'Index token atoms'),q.quantityAtoms]])
             lines.push(label + ' ' + (value ?? '—'));
           output.append(el('p', lines.join(' · ')));
