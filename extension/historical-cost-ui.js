@@ -57,15 +57,24 @@ export function costPicker(parent, changed) {
 export function costDetails(cost) {
   const box = el('details');
   box.append(el('summary', tr('価格差と受払 · ', 'Price change and cash flows · ') + cost.scope),
-    el('p', cost.source + ' · ' + tr('価格差 ', 'Gross ') + cost.gross + ' USD · ' +
+    el('p', cost.source + ' · ' + tr('価格差 ', 'Gross ') + (cost.gross ?? '—') + ' USD · ' +
       tr('既知の受払 ', 'Known cash flows ') + cost.knownCash + ' USD · ' + tr('純額 ', 'Net ') + (cost.net ?? '—') + ' USD'));
+  if (cost.grossCurrency && cost.grossCurrency !== 'USD') {
+    const rate = fx => fx.usdPerUnit + ' USD/' + fx.currency + ' · ' + utc(fx.at) + ' · ' + fx.source;
+    box.append(el('p', tr('元通貨の価格差 ', 'Price change in quote currency ') +
+      (cost.grossNative ?? '—') + ' ' + cost.grossCurrency));
+    if (cost.entryFx) box.append(el('p', tr('入口時換算 ', 'Entry conversion ') + rate(cost.entryFx)));
+    if (cost.grossFx) box.append(el('p', tr('出口時換算 ', 'Exit conversion ') + rate(cost.grossFx)));
+  }
   const kinds = { ...gapLabels(), funding: tr('資金調達', 'Funding'), borrowing: tr('借入', 'Borrowing') };
   const bases = { receipt: tr('取込明細', 'Imported receipt'), published: tr('資料記載の料率による推定', 'Estimate using supplied terms'),
     estimated: tr('推定', 'Estimated'), imported: tr('入力明細', 'User-supplied entry') };
   if (cost.gaps.length) box.append(el('p', tr('未確認 · ', 'Unverified · ') + cost.gaps.map(g => gapLabels()[g]).join(', ')));
   for (const line of cost.lines) {
     const header = [utc(line.at), kinds[line.kind], bases[line.basis], line.source];
-    if (line.inPrice) header.push(tr('執行価格に算入済み', 'Already included in the execution price'));
+    if (line.inPrice) header.push([tr('執行価格に算入済み', 'Already included in the execution price'), line.inclusionSource].filter(Boolean).join(' · '));
+    if (line.notionalFx) header.push(tr('入口元本の換算 ', 'Entry notional conversion ') + line.notionalFx.usdPerUnit +
+      ' USD/' + line.notionalFx.currency + ' · ' + line.notionalFx.source);
     if (line.native != null) header.push(line.native + ' ' + line.currency);
     if (line.fx != null && line.currency !== 'USD') header.push(line.fx + ' USD/' + line.currency + ' · ' + line.fxSource);
     if (line.original != null && line.terms) header.push(tr('元明細 ', 'Original ') + line.original + ' ' + line.terms.currency,
@@ -85,7 +94,12 @@ export function replayCostDetails(rows, schedule) {
   function show() {
     const r = rows[select.selectedIndex];
     values.replaceChildren();
-    if (r) values.append(el('b', tr('今回', 'Current')), costDetails(expandReplayCosts(r.current, schedule, r.entryTime, r.exitTime)), el('b', tr('比較', 'Comparison')), costDetails(expandReplayCosts(r.comparison, schedule, r.entryTime, r.exitTime)));
+    if (!r) return;
+    for (const [label, summary] of [[tr('今回', 'Current'), r.current], [tr('比較', 'Comparison'), r.comparison]]) {
+      values.append(el('b', label), summary
+        ? costDetails(expandReplayCosts(summary, schedule, r.entryTime, summary.exitTime ?? r.exitTime))
+        : el('p', tr('執行価格・数量を確認できません。', 'Execution price or quantity is unavailable.')));
+    }
   }
   select.onchange = show;
   box.ontoggle = () => { if (box.open) show(); };

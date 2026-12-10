@@ -71,48 +71,75 @@ export function archiveCostSchedule(s) {
 
 export function expandReplayCosts(summary, schedule, entryTime, exitTime) {
   if (!schedule || !summary.inputs) return { ...summary, lines: [] };
-  const { venue, symbol, side, usd, quantity, exitValue } = summary.inputs;
-  return historicalCosts(schedule, { venue, symbol, side,
+  const { venue, symbol, side, market, usd, quantity, exitValue, missingQuoteFx, entryFx } = summary.inputs;
+  const gross = Object.hasOwn(summary, 'grossNative') ? summary.grossNative : summary.gross;
+  const result = historicalCosts(schedule, { venue, symbol, side, market,
     entries: [{ time: entryTime, usd: decimal(usd), quantity: quantity == null ? null : decimal(quantity) }],
-    exitTime, exitValue: decimal(exitValue), gross: decimal(summary.gross) });
+    exitTime, exitValue: exitValue == null ? null : decimal(exitValue), gross: gross == null ? null : decimal(gross),
+    grossCurrency: summary.grossCurrency, missingQuoteFx });
+  return { ...result, entryFx };
 }
 
 const rateAt = (rates, at) => rates.find(r => r.from <= at && at < r.to);
+const stringAmount = value => value == null ? null : textAmount(value);
 
-// Entries and exitValue are USD notionals scaled by UNIT. A fixed entry carries
-// its allocated entry fee once. Mark-based funding needs independently known
-// base quantity, which a USD-sized Jupiter position cannot supply.
-export function matchesCostSchedule(schedule, venue, symbol, side, market) {
-  return schedule.venue === venue && schedule.symbol === symbol && schedule.side === side &&
-    (!market || schedule.market === market);
+export const quoteCurrency = venue => ['pacifica', 'phoenix'].includes(venue) ? 'USDC' : 'USD';
+
+export function observedFx(schedule, currency, at) {
+  if (currency === 'USD') return { currency, at, usdPerUnit: '1', source: 'USD' };
+  const row = schedule?.fx?.get(currency + ':' + at);
+  return row ? { currency, at, usdPerUnit: row.usdPerUnit, source: row.source } : null;
 }
 
-export function historicalCosts(schedule, { venue, symbol, side, market, entries, exitTime, exitValue, gross }) {
+export function convertQuote(value, fx) {
+  if (value === 0n) return 0n;
+  return value != null && fx ? value * decimal(fx.usdPerUnit) / UNIT : null;
+}
+
+export function matchesCostSchedule(schedule, venue, symbol, side, market) {
+  return schedule.venue === venue && schedule.symbol === symbol && schedule.side === side &&
+    (venue === 'gmtrade' ? !!market && schedule.market === market : !market || schedule.market === market);
+}
+
+// Amount-dependent rates need a known USD notional. An explicit zero rate
+// remains zero even when that notional cannot be converted.
+function charge(value, rate) {
+  const perUsd = decimal(rate.perUsd);
+  return perUsd === 0n ? 0n : value == null ? null : value * perUsd / UNIT;
+}
+
+export function historicalCosts(schedule, { venue, symbol, side, market, entries, exitTime, exitValue, gross, grossCurrency = 'USD', missingQuoteFx = false }) {
   const lines = [], gaps = new Set();
   let total = 0n;
+  const matched = matchesCostSchedule(schedule, venue, symbol, side, market);
+  const grossFx = observedFx(matched ? schedule : null, grossCurrency, exitTime);
+  const grossUsd = convertQuote(gross, grossFx);
+  if (grossUsd == null || missingQuoteFx) gaps.add('fx');
   function finish() {
-    return { gross: textAmount(gross), knownCash: textAmount(total), net: gaps.size ? null : textAmount(gross + total),
+    return { gross: stringAmount(grossUsd), grossNative: stringAmount(gross), grossCurrency, grossFx,
+      knownCash: textAmount(total), net: gaps.size ? null : textAmount(grossUsd + total),
       source: schedule.source, scope: schedule.scope, market: schedule.market, lines, gaps: [...gaps] };
   }
-  const matched = matchesCostSchedule(schedule, venue, symbol, side, market);
   function apply(kind, row, at, native) {
-    const fx = row.currency === 'USD' ? { usdPerUnit: '1', source: 'USD' } : schedule.fx.get(row.currency + ':' + at);
-    const converted = fx ? native * decimal(fx.usdPerUnit) / UNIT : native === 0n ? 0n : null;
+    const fx = observedFx(schedule, row.currency, at);
+    const converted = convertQuote(native, fx);
     if (!row.inPrice && converted == null) gaps.add('fx');
     else if (!row.inPrice) total += converted;
-    lines.push({ kind, at, currency: row.currency, native: textAmount(native), usd: converted == null ? null : textAmount(converted),
+    lines.push({ kind, at, currency: row.currency, native: stringAmount(native), usd: stringAmount(converted),
       basis: row.basis, source: row.source, perUsd: row.perUsd, inPrice: row.inPrice, fx: fx?.usdPerUnit ?? null,
       fxSource: fx?.source ?? null, ...(row.id && { id: row.id }) });
   }
   for (const e of entries) {
+    const rate = matched && rateAt(schedule.rates.entry, e.time);
     if (Object.hasOwn(e, 'fixedFee')) {
-      if (e.fixedFee == null) gaps.add('entry');
-      else total -= e.fixedFee;
+      const inPrice = rate?.inPrice === true;
+      if (e.fixedFee == null && (!inPrice || e.original == null)) gaps.add('entry');
+      else if (!inPrice) total -= e.fixedFee;
       lines.push({ kind: 'entry', at: e.time, usd: e.fixedFee == null ? null : textAmount(-e.fixedFee),
-        basis: e.feeBasis, source: e.feeSource, original: e.original ?? null, terms: e.terms ?? null });
+        basis: e.feeBasis, source: e.feeSource, notionalFx: e.notionalFx, original: e.original ?? null, terms: e.terms ?? null,
+        inPrice, ...(inPrice && { inclusionSource: rate.source }) });
     } else if (matched) {
-      const rate = rateAt(schedule.rates.entry, e.time);
-      if (rate) apply('entry', rate, e.time, e.usd * decimal(rate.perUsd) / UNIT);
+      if (rate) apply('entry', rate, e.time, charge(e.usd, rate));
       else gaps.add('entry');
     }
   }
@@ -121,7 +148,7 @@ export function historicalCosts(schedule, { venue, symbol, side, market, entries
     return finish();
   }
   const exit = rateAt(schedule.rates.exit, exitTime);
-  if (exit) apply('exit', exit, exitTime, exitValue * decimal(exit.perUsd) / UNIT);
+  if (exit) apply('exit', exit, exitTime, charge(exitValue, exit));
   else gaps.add('exit');
 
   const start = entries[0].time;
@@ -132,8 +159,9 @@ export function historicalCosts(schedule, { venue, symbol, side, market, entries
     const active = entries.filter(e => e.time < r.at || (e.time === r.at && !before && !e.subMs));
     if (!active.length) continue;
     if (r.base === 'marked-notional' && active.some(e => e.quantity == null)) { gaps.add('quantity'); continue; }
-    const value = active.reduce((sum, e) => sum + (r.base === 'entry-notional' ? e.usd : e.quantity * decimal(r.markUsd) / UNIT), 0n);
-    apply('funding', r, r.at, value * decimal(r.perUsd) / UNIT);
+    const value = r.base === 'entry-notional' && active.some(e => e.usd == null) ? null :
+      active.reduce((sum, e) => sum + (r.base === 'entry-notional' ? e.usd : e.quantity * decimal(r.markUsd) / UNIT), 0n);
+    apply('funding', r, r.at, charge(value, r));
   }
   // Borrowing accrues continuously on each open entry. Settle at each rate
   // change or the hypothetical exit, using only FX recorded for that instant.
@@ -147,10 +175,12 @@ export function historicalCosts(schedule, { venue, symbol, side, market, entries
     for (const e of entries) {
       const open = Math.max(from, e.time);
       if (open >= to) continue;
+      if (e.usd == null) { exposure = null; break; }
       const fraction = e.time === open && e.subMs ? decimal('0.' + e.subMs.slice(0, 30)) : 0n;
       exposure += e.usd * (BigInt(to - open) * UNIT - fraction);
     }
-    apply('borrowing', r, to, exposure * decimal(r.perUsd) / (hour * UNIT * UNIT));
+    const rate = decimal(r.perUsd);
+    apply('borrowing', r, to, rate === 0n ? 0n : exposure == null ? null : exposure * rate / (hour * UNIT * UNIT));
   }
   if (coveredTo < exitTime) gaps.add('borrowing');
   return finish();

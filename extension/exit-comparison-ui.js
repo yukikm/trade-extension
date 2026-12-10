@@ -1,6 +1,6 @@
 import { costPicker, costDetails } from './historical-cost-ui.js';
 import { tr } from './i18n.js';
-import { validExitCosts } from './exit-replay.js';
+import { bulkReversalFees, validExitCosts } from './exit-replay.js';
 import { exitBasis, exitSettlement, oracleNote } from './exit-reference.js';
 import { compareExits } from './exit-comparison.js';
 import { createExitMarkets, EXIT_DAY_LIMIT, loadExitDays, missingExitDays } from './exit-markets.js';
@@ -70,7 +70,8 @@ function breakdown(onInspect) {
           if (result.costs) cell.append(costDetails(result.costs));
           return cell;
         });
-        return [inspect, market, pnl(exitSettlement(p).netExact), ...cells];
+        return [inspect, market, pnl(results.some(r => r.costs) && ['phoenix','pacifica'].includes(p.venue) ?
+          results.find(r => r.actualNetExact != null)?.actualNetExact : exitSettlement(p).netExact), ...cells];
       })
     );
     content.replaceChildren(grid);
@@ -125,7 +126,14 @@ export function createExitComparison({ venue, demo, historicalExits, getAsOf, on
   const historical = demo ? null : costPicker(form, () => {
     cancel(); resetPage = true; render(); onDetailChange();
   });
-  const fees = () => ({ ...(historical?.get() && { costSchedule: historical.get() }), feeBps: fee.value, slippageBps: slip.value, carryBpsPerHour: carry.value });
+  let accountPositions = [], reversalFees;
+  function fees() {
+    const result = { feeBps: fee.value, slippageBps: slip.value, carryBpsPerHour: carry.value };
+    const costSchedule = historical?.get();
+    if (!costSchedule) return result;
+    reversalFees ??= bulkReversalFees(accountPositions);
+    return { ...result, costSchedule, reversalFees };
+  }
   const validCosts = () => [fee, slip, carry].every(field => field.validity.valid) && validExitCosts(fees());
   form.append(times, costs);
   const coverage = el('p', null, 'exit-coverage'), result = el('div'), actions = el('div', null, 'review-tools');
@@ -256,7 +264,9 @@ export function createExitComparison({ venue, demo, historicalExits, getAsOf, on
   return {
     panel, render,
     costs: () => validCosts() ? fees() : null,
-    update(next, bars) {
+    update(next, bars, account = next) {
+      accountPositions = account;
+      reversalFees = undefined;
       if (positions.length !== next.length || positions.some((p, i) => p !== next[i])) {
         cancel();
         resetPage = true;

@@ -1,6 +1,8 @@
 import { nativeCashPostings } from './native-cash-postings.js';
+import { cashPostings } from './cash-postings.js';
+import { sourceEventKey } from './review.js';
 import { receiptTerms } from './cash-terms.js';
-import { historicalCosts, matchesCostSchedule } from './historical-costs.js';
+import { convertQuote, historicalCosts, matchesCostSchedule, observedFx, quoteCurrency } from './historical-costs.js';
 import { tr } from './i18n.js';
 import { priceIndex } from './analysis.js';
 import { BPS, UNIT, decimal, displayValue, numeric, positive, positivePrice, textAmount } from './decimal.js';
@@ -49,6 +51,48 @@ export function indexExitBars(perp, asOf) {
   };
 }
 
+// The closing lifecycle and the newly opened lifecycle share one exchange
+// receipt. Resolve both before filtering the comparison to a side or a date.
+export function bulkReversalFees(positions) {
+  const bulk = positions.filter(p => p.venue === 'bulk' && p.events?.some(e => e.part));
+  const key = (positionId, id, scope, part, at) => JSON.stringify([positionId, id, scope, part, at]);
+  const rows = new Map(cashPostings(bulk).filter(r => r.part && ['tradeFee', 'rebate'].includes(r.kind))
+    .map(r => [key(r.positionId, r.sourceId, r.idScope, r.part, r.postedAt), r]));
+  const shares = new Map();
+  for (const p of bulk) for (const e of p.events) {
+    if (!e.part) continue;
+    const receipt = sourceEventKey(e);
+    if (!shares.has(receipt)) shares.set(receipt, {});
+    shares.get(receipt)[e.part] = rows.get(key(p.id, e.id, e.idScope, e.part, e.time));
+  }
+  const confirmed = new Map();
+  for (const [id, { open, close }] of shares) {
+    if (open && close && !open.reason && !close.reason) confirmed.set(id, open);
+  }
+  return confirmed;
+}
+
+// A legacy account total may contain a fixed stablecoin peg. Use dated
+// receipts for the actual side of a comparison with a historically valued exit.
+function actualUsd(position, schedule, currency, matched) {
+  const actual = exitSettlement(position);
+  if (!schedule || currency === 'USD') return actual.netExact ?? actual.net;
+  if (!matched || !numeric(actual.netExact) || !numeric(actual.costExact)) return null;
+  const receipts = cashPostings([position]);
+  if (!receipts.some(r => r.kind === 'realized')) return null;
+  let value = 0n;
+  for (const r of receipts) {
+    if (r.reason || !numeric(r.originalAmount)) return null;
+    const denomination = r.kind === 'realized' ? currency : r.currency;
+    const fx = r.conversion?.kind === 'observed' && denomination === r.currency
+      ? { usdPerUnit: r.conversion.rate } : observedFx(schedule, denomination, r.postedAt);
+    const amount = convertQuote(decimal(r.originalAmount), fx);
+    if (amount == null) return null;
+    value += amount;
+  }
+  return textAmount(value);
+}
+
 export function replayExit({
   position,
   perp = [],
@@ -61,7 +105,7 @@ export function replayExit({
   feeBps = 3.5,
   slippageBps = 2,
   carryBpsPerHour = 0,
-  costSchedule,
+  costSchedule, reversalFees,
 }) {
   if (
     typeof position?.symbol !== 'string' ||
@@ -123,6 +167,7 @@ export function replayExit({
     exposureTime = 0n;
   const costEntries = [];
   const market = venue === 'gmtrade' ? position.market : null;
+  const currency = quoteCurrency(venue);
   const matched = costSchedule && matchesCostSchedule(costSchedule, venue, symbol, position.side, market);
   const nativeFees = new Map();
   if (costSchedule && position.native) {
@@ -145,23 +190,27 @@ export function replayExit({
     if (fee != null) entryFees += fee;
     if (costSchedule) {
       const event = fills[i];
-      const nativeFee = nativeFees.get(event.id);
-      const exchange = position.native || event.importSource === 'exchange';
-      const original = position.native ? nativeFee?.originalAmount :
+      const reversal = venue === 'bulk' && event.part === 'open';
+      const fromLedger = position.native || reversal;
+      const receipt = reversal ? reversalFees?.get(sourceEventKey(event)) : nativeFees.get(event.id);
+      const exchange = position.native || receipt?.allocationSource || event.importSource === 'exchange';
+      const original = fromLedger ? receipt?.originalAmount :
         numeric(event.originalCost ?? entry.fee) ? textAmount(-decimal(event.originalCost ?? entry.fee)) : null;
-      const terms = position.native ? nativeFee : receiptTerms(event, event.originalCost ?? entry.fee);
-      let signedUsd = position.native ? nativeFee?.usdAmount : fee == null ? null : textAmount(-fee);
+      const terms = fromLedger ? receipt : receiptTerms(event, event.originalCost ?? entry.fee);
+      let signedUsd = fromLedger ? receipt?.usdAmount : fee == null ? null : textAmount(-fee);
       let conversion = terms?.conversion;
       if (terms && terms.currency !== 'USD' && conversion?.kind !== 'observed') {
-        const fx = matched && costSchedule.fx.get(terms.currency + ':' + entry.time);
+        const fx = observedFx(matched ? costSchedule : null, terms.currency, entry.time);
         signedUsd = original === '0' ? '0' : fx && numeric(original)
           ? textAmount(decimal(original) * decimal(fx.usdPerUnit) / UNIT) : null;
         conversion = fx ? { kind: 'observed', time: entry.time, rate: fx.usdPerUnit, source: fx.source } : null;
       }
-      costEntries.push({ time: entry.time, subMs: entry.subMs ?? event.subMs, usd: value / UNIT,
-        quantity: usd ? null : qty, fixedFee: numeric(signedUsd) ? -decimal(signedUsd) : null,
+      const entryFx = observedFx(matched ? costSchedule : null, currency, entry.time);
+      costEntries.push({ time: entry.time, subMs: entry.subMs ?? event.subMs, usd: convertQuote(value / UNIT, entryFx),
+        notionalFx: currency === 'USD' ? undefined : entryFx, quantity: usd ? null : qty, fixedFee: numeric(signedUsd) ? -decimal(signedUsd) : null,
         original, terms: terms && { currency: terms.currency, conversion },
-        feeSource: venue + ' · ' + (nativeFee?.field || event.importSource || 'journal'),
+        feeSource: [venue, receipt?.allocationSource, receipt?.field || event.importSource || 'journal', event.id]
+          .filter(Boolean).join(' · '),
         feeBasis: exchange ? 'receipt' : 'imported' });
     }
     const fraction = entry.subMs ? decimal('0.' + entry.subMs.slice(0, 30)) : 0n;
@@ -176,20 +225,22 @@ export function replayExit({
   const exitFee = (exitValue * decimal(feeBps)) / (BPS * UNIT);
   const carry = (exposureTime * decimal(carryBpsPerHour)) / (BPS * BigInt(HOUR) * UNIT * UNIT);
   const costs = costSchedule && historicalCosts(costSchedule, { venue, symbol, market, side: position.side,
-    entries: costEntries, exitTime, exitValue: exitValue / UNIT, gross });
+    entries: costEntries, exitTime, exitValue: convertQuote(exitValue / UNIT, observedFx(matched ? costSchedule : null, currency, exitTime)),
+    gross, grossCurrency: currency });
   if (costs && costs.net == null) {
-    return { ...heldExit(tr('時点別費用に不足があります。', 'Historical cost evidence is incomplete.')), gross: displayValue(gross), costs };
+    return { ...heldExit(tr('時点別費用に不足があります。', 'Historical cost evidence is incomplete.')), gross: costs.gross == null ? null : displayValue(decimal(costs.gross)), costs };
   }
   const net = costs ? decimal(costs.net) : gross - entryFees - exitFee - carry;
-  const actual = settlement.netExact ?? settlement.net;
+  const actual = actualUsd(position, costSchedule, currency, matched);
   const difference = numeric(actual) ? net - decimal(actual) : null;
   return {
     status: 'reference',
     reason: '',
     net: displayValue(net),
     netExact: textAmount(net),
-    gross: displayValue(gross),
-    entryFees: costs ? -displayValue(costs.lines.filter(l => l.kind === 'entry' && l.usd != null)
+    gross: displayValue(costs ? decimal(costs.gross) : gross),
+    actualNetExact: numeric(actual) ? textAmount(decimal(actual)) : null,
+    entryFees: costs ? displayValue(-costs.lines.filter(l => l.kind === 'entry' && !l.inPrice && l.usd != null)
       .reduce((sum, l) => sum + decimal(l.usd), 0n)) : displayValue(entryFees),
     exitFee: costs ? -Number(costs.lines.find(l => l.kind === 'exit' && !l.inPrice)?.usd ?? 0) : displayValue(exitFee),
     carry: costs ? -displayValue(costs.lines.filter(l => !l.inPrice && ['funding','borrowing'].includes(l.kind))

@@ -375,7 +375,8 @@ function exitScenario(p, mode, perp, venue, historicalExits, draft) {
       output.append(
         table(
           [tr('仮想の純損益', 'Simulated net P&L'), tr('実際との差', 'Vs. actual'), tr('出口価格', 'Exit price'), tr('出口 UTC', 'Exit (UTC)')],
-          [[money(result.netExact), money(result.differenceExact), money(result.exitPriceExact), day(result.exitTime)]]
+          [[money(result.netExact), money(result.differenceExact),
+            result.costs?.grossCurrency === 'USDC' ? result.exitPriceExact + ' USDC' : money(result.exitPriceExact), day(result.exitTime)]]
         )
       );
       if (oracle) output.append(el('small', tr(
@@ -551,7 +552,7 @@ export function renderReview(
   const lossPanel = createLossReview({ demo });
   const comparisonPanel = createExitComparison({
     venue, demo, historicalExits, getAsOf: exitTime, onInspect,
-    onDetailChange: () => detailDraft?.exit?.refresh(perp),
+    onDetailChange: () => { detailDraft?.exit?.refresh(perp); refreshNativeExits(); },
   });
   const nativeExits = new WeakMap();
   // A UTC day can supply several holds and multiple open details. Re-evaluate
@@ -566,7 +567,7 @@ export function renderReview(
     refreshNativeExits();
   };
   function renderNativeExit(position) {
-    const draft = { getAsOf: () => cutoff ?? Date.now() };
+    const draft = { getAsOf: () => cutoff ?? Date.now(), costs: comparisonPanel.costs };
     const section = exitScenario(position, 'live', perp, venue, historicalExits, draft);
     nativeExits.set(section, draft.exit.refresh);
     return section;
@@ -1121,7 +1122,7 @@ export function renderReview(
       return;
     }
     if (!showingOpen && (!gmtradeNative || rows.some(p => p.tradeNetExact != null))) {
-      comparisonPanel.update(rows, perp);
+      comparisonPanel.update(rows, perp, [...all, ...active]);
       listing.append(comparisonPanel.panel);
       // Earlier partial closes and costs on positions still open at the
       // selected cutoff can change a historical day's realized balance.

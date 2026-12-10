@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import { decimal } from '../extension/decimal.js';
 import { archiveCostSchedule, expandReplayCosts, historicalCosts, parseCostSchedule } from '../extension/historical-costs.js';
 import { replay } from '../extension/analysis.js';
-import { replayExit } from '../extension/exit-replay.js';
+import { bulkReversalFees, replayExit } from '../extension/exit-replay.js';
 import { jupiterMints } from '../extension/markets.js';
+import { compareExits } from '../extension/exit-comparison.js';
+import { parseHistory, reconstructPositions } from '../extension/review.js';
 import { SOL_POOLS } from '../extension/gmtrade-settlement.js';
 
 const m = 60_000, h = 60*m;
@@ -129,8 +131,84 @@ test('an exchange entry retains its original USDC debit and requires its own eff
   assert.equal(held.costs.lines[0].original,'-0.3');
   assert.equal(held.costs.lines[0].terms.currency,'USDC');
   s.fx.push({currency:'USDC',at:time,usdPerUnit:'0.98',source:'Synthetic USDC quote at fill time'});
+  assert.equal(calculate().netExact,null);
+  assert.equal(calculate().costs.grossNative,'10');
+  assert.equal(calculate().costs.knownCash,'-0.294');
+  s.fx.push({currency:'USDC',at:40*m,usdPerUnit:'0.8',source:'Synthetic USDC quote at exit time'});
   const result = calculate();
-  assert.equal(result.netExact,'9.706');
+  assert.equal(result.costs.gross,'8');
+  assert.equal(result.netExact,'7.706');
   assert.equal(result.costs.lines[0].basis,'receipt');
   assert.equal(result.costs.lines[0].terms.conversion.source,s.fx[0].source);
+});
+
+const zeroRates = () => [rate('entry','0'),rate('exit','0'),rate('borrowing','0')];
+test('fixed-entry uses both BULK lifecycles even when the comparison selects only the new short', () => {
+  const base = Date.UTC(2026, 0, 1);
+  const fill = (minutes, side, price, extra={}) => ({ type:'fill', venue:'bulk', account:'a', symbol:'SOL',
+    time:base+minutes*m, id:String(minutes), quantity:'1', side, price, fee:'0.02', ...extra });
+  const settlement = (gross, fees) => ({source:'BULK closed positions',gross,fees,funding:'0'});
+  const {closed} = reconstructPositions(parseHistory({ version:1,startsFlat:true,events:[
+    fill(0,'buy','110'),fill(5,'sell','100',{quantity:'2',settlement:settlement('-10','0.031')}),
+    fill(10,'buy','99',{settlement:settlement('1','0.029')})] },{allowSettlements:true}));
+  const short = closed.find(p=>p.side==='short');
+  const market = {symbol:'SOL',priceBasis:'trade',perp:[candle(base+20*m,99)]};
+  const costSchedule = parse({...schedule(),side:'short',from:base,to:base+3*h,rates:zeroRates().map(r=>({...r,from:base,to:base+3*h})),funding:[]});
+  const options = {positions:[short],venue:'bulk',asOf:base+h,minutes:[15],slippageBps:0,marketFor:()=>market,costSchedule};
+  assert.equal(short.events[0].fee,'0.01');
+  assert.equal(compareExits(options).rows[0].results[0].netExact,null);
+  const result = compareExits({...options,reversalFees:bulkReversalFees(closed)}).rows[0].results[0];
+  assert.equal(result.netExact,'0.991');
+  assert.equal(result.costs.lines[0].basis,'receipt');
+  assert.equal(result.costs.lines[0].original,'-0.009');
+  assert.equal(result.costs.lines[0].usd,'-0.009');
+  assert.match(result.costs.lines[0].source,/BULK closed positions/);
+});
+
+test('fixed fees included at the actual fill time retain receipt and inclusion source without another debit', () => {
+  const s = {...schedule(),funding:[],rates:[rate('entry','-0.01',{inPrice:true,source:'Fee-inclusive execution'}),
+    rate('borrowing','0'),rate('exit','0')]};
+  const position = {venue:'bulk',symbol:'SOL',side:'long',openedAt:25*m,closedAt:50*m,
+    events:[{type:'fill',importSource:'exchange',action:'新規',id:'7',time:25*m,price:'100',quantity:'1',fee:'1'}]};
+  const result = replayExit({position,venue:'bulk',holdMinutes:15,slippageBps:0,asOf:h,perp:[candle(40*m,110)],costSchedule:parse(s)});
+  assert.equal(result.netExact,'10');
+  assert.equal(result.entryFees,0);
+  assert.equal(result.costs.lines[0].usd,'-1');
+  assert.equal(result.costs.lines[0].basis,'receipt');
+  assert.equal(result.costs.lines[0].inclusionSource,'Fee-inclusive execution');
+});
+
+test('native USDC profit is retained in both trade venues until a matching exit-time observation exists', () => {
+  for (const venue of ['pacifica','phoenix']) {
+    const s = {...schedule(),venue,market:'SOL',funding:[],rates:zeroRates()};
+    const position = {venue,symbol:'SOL',side:'long',openedAt:25*m,closedAt:50*m,
+      events:[{venue,type:'fill',action:'新規',time:25*m,quantity:'1',price:'100',fee:'0'}]};
+    const calculate = () => replayExit({position,venue,holdMinutes:15,slippageBps:0,asOf:h,perp:[candle(40*m,110)],costSchedule:parse(s)});
+    s.fx = [{currency:'USDC',at:40*m-1,source:'Wrong instant',usdPerUnit:'1'}];
+    const held = calculate();
+    assert.equal(held.gross,null);
+    assert.equal(held.costs.grossCurrency,'USDC');
+    assert.equal(held.costs.grossNative,'10');
+    assert.equal(held.netExact,null);
+    s.fx.push({currency:'USDC',at:40*m,source:'Exit-time source',usdPerUnit:'0.8'});
+    assert.equal(calculate().netExact,'8');
+    assert.equal(calculate().costs.grossFx.source,'Exit-time source');
+  }
+});
+
+test('an unidentified GMTrade SOL pool cannot confirm either pool schedule', () => {
+  const [first,second] = SOL_POOLS.keys();
+  for (const market of [first,second]) {
+    const s = parse({...schedule(),venue:'gmtrade',market,funding:[],rates:zeroRates()});
+    const position = {venue:'gmtrade',symbol:'SOL',side:'long',openedAt:25*m,closedAt:50*m,
+      events:[{type:'fill',action:'新規',time:25*m,quantity:'1',price:'100',fee:'0'}]};
+    const calculate = () => replayExit({position,venue:'gmtrade',holdMinutes:15,priceBasis:'oracle',slippageBps:0,
+      asOf:h,perp:[candle(40*m,110)],costSchedule:s});
+    assert.equal(calculate().netExact,null);
+    assert.deepEqual(calculate().costs.gaps,['scope']);
+    position.market = market === first ? second : first;
+    assert.equal(calculate().netExact,null);
+    position.market = market;
+    assert.equal(calculate().netExact,'10');
+  }
 });
