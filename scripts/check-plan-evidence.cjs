@@ -33,6 +33,14 @@ async function open(revision) {
     const {page}=state;
     await page.locator('#thresholdPct').fill('0');
     await page.selectOption('#holdMinutes','5');
+    await page.locator('#historical-costs summary').click();
+    const from=times[15], to=end;
+    const costs={version:1,venue:'bulk',market:'SOL-USD',symbol:'SOL',scope:'Fixture schedule',source:'Original fee version',
+      side:'long',from,to,fundingAtBoundary:'before-trades',funding:[],fx:[],rates:['entry','exit','borrowing'].map(kind=>({
+        kind,from,to,perUsd:'0.001',currency:'USD',basis:'published',inPrice:false,source:'Dated rate'}))};
+    await page.locator('#historical-costs input[type=file]').setInputFiles({
+      name:'rates.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(costs))});
+    await page.locator('#historical-costs [role=status]').filter({hasText:'Original fee version'}).waitFor();
     await page.locator('#execution-model summary').click();
     const file=JSON.stringify({version:1,venue:'bulk',symbol:'SOL',source:'Synthetic persistent depth',rows:times.map(time=>({
       time,observedAt:time,bids:[['99','100']],asks:[['101','100']],markLow:99,markHigh:103}))});
@@ -45,6 +53,9 @@ async function open(revision) {
       return {id:p.id,fingerprint:p.reproduction.market.sha256,evaluated:p.evaluated,depth:p.execution.count};
     });
     assert.ok(saved.evaluated>0 && saved.depth>0);
+    await page.locator('#historical-costs input[type=file]').setInputFiles({name:'changed.json',mimeType:'application/json',
+      buffer:Buffer.from(JSON.stringify({...costs,source:'Changed fee version'}))});
+    await page.locator('#historical-costs [role=status]').filter({hasText:'Changed fee version'}).waitFor();
     await state.context.close();
     state=await open(2);
     await state.page.locator('details').filter({has:state.page.locator('#feeBps')}).locator(':scope > summary').last().click();
@@ -53,6 +64,7 @@ async function open(revision) {
     const evidence=state.page.locator('.plan-evidence');
     await evidence.locator('summary').first().click();
     await evidence.getByText(/Replayed the original|当初の数値と対象局面が一致/).waitFor();
+    assert.match(await evidence.innerText(),/Original fee version/);
     assert.match(await evidence.innerText(),/Depth\/order replay · matched|板・注文の再試算 · 一致/);
     const verified=await state.page.evaluate(async id=>{
       const {getPlan}=await import('./storage.js'),{reproducePlan}=await import('./plan-evidence.js');

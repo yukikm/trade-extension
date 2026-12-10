@@ -30,6 +30,10 @@ async function update(session,key,receipt) {
     const {similarSnapshot,...value}=receipt.value;
     receipt={...receipt,value:{...value,sessionSimilar:await packEvidence(JSON.stringify(similarSnapshot))}};
   }
+  if (receipt?.value?.assessment) {
+    const {assessment,...value}=receipt.value;
+    receipt={...receipt,value:{...value,sessionAssessment:await packEvidence(JSON.stringify(assessment))}};
+  }
   const pending=receipt?.value, reproduction=pending?.reproduction;
   const changes={};
   if (reproduction?.market?.gzip && reproduction?.result?.gzip) {
@@ -54,6 +58,10 @@ export const removePending=(session,key)=>locked(session,()=>update(session,key,
 export function readPending(session,key) {
   return locked(session,async()=>{
     let receipt=(await session.get(key))[key];
+    if (receipt?.value?.sessionAssessment) {
+      const {sessionAssessment,...value}=receipt.value;
+      receipt={...receipt,value:{...value,assessment:JSON.parse(await unpackEvidence(sessionAssessment))}};
+    }
     if (receipt?.value?.sessionSimilar) {
       const {sessionSimilar,...value}=receipt.value;
       value.similarSnapshot=JSON.parse(await unpackEvidence(sessionSimilar));

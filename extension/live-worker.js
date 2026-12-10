@@ -1,7 +1,7 @@
 import { publicMarketFetch, scopedMarketFetch, subscribe } from './public-market-reads.js';
 import { tr, currentLanguage } from './i18n.js';
 import { isOrderAsset } from './markets.js';
-import { millisecondsFromNanoseconds, timestampDigits } from './decimal.js';
+import { decimal, numeric, UNIT, millisecondsFromNanoseconds, timestampDigits } from './decimal.js';
 import { quoteLabels, candleLabels, planNotes } from './plan-labels.js';
 // This service is used only by the extension worker. A venue is recovered from
 // the sending tab; the page never supplies a fetch URL, a stored plan, or a price feed.
@@ -15,10 +15,11 @@ import { hasSpotRegime, spotFeatures } from './spot-regime.js';
 import { replaySummary } from './replay-summary.js';
 import { gmtradeTicker } from './gmtrade-live-market.js';
 import { positionEstimates } from './position-estimate.js';
+import { activeAssessment, assessmentReason, readAssessment } from './holdout-assessment.js';
 import { loadOrderLot } from './order-lots.js';
 import { accountWrite } from './account-erasure.js';
 import { writePending,readPending,removePending } from './pending-evidence.js';
-import { freezePlanEvidence,packEvidence,unpackEvidence } from './plan-evidence.js';
+import { freezeAssessment,freezePlanEvidence,packEvidence,unpackEvidence } from './plan-evidence.js';
 import { readPlanSimilar } from './plan-similar.js';
 import { addPlan, getPlan } from './storage.js';
 
@@ -226,6 +227,8 @@ export function createLiveService({
   readLot = loadOrderLot,
   readPreset = readLivePreset,
   readPlan = getPlan,
+  assess = activeAssessment,
+  assessmentVersion = readAssessment,
   session = globalThis.chrome?.storage?.session,
   uuid = () => crypto.randomUUID(),
 } = {}) {
@@ -563,10 +566,35 @@ export function createLiveService({
       reference:draft.orderDraft.entryExact ?? entryPrice, terms, limitEntry,
     });
     if (draft.orderDraft?.ticket?.operation === 'reduceOnly' && !snapshot) throw stale();
-    const validUntil = Math.min(snapshot?.validUntil ?? Infinity, reference.validUntil, daily?.validUntil ?? Infinity, similar || sim ? cutoff + BAR : Infinity);
+    // The fixed evaluation uses quote budgets for a fresh market entry.
+    // A base-sized, reducing or already-working order can have different fills.
+    const size = draft.orderDraft?.size, ratio = draft.orderDraft?.ratioPct;
+    const exact = value => numeric(value) ? decimal(value,{exact:true}) : null;
+    const sizeUsd = exact(size?.raw), ratioPct = exact(ratio);
+    const supported = input.unit === 'USD' && size?.kind === 'usd' && sizeUsd === decimal(notional) &&
+      ratioPct > 0n && sizeUsd * ratioPct === decimal(compareNotional) * 100n * UNIT &&
+      draft.orderDraft?.ticket?.orderType === 'market' && !limitEntry && positionComparison?.quote === 'USD' &&
+      snapshot?.orders?.length === 0 && positionComparison.current.purpose === 'open' &&
+      positionComparison.comparison.purpose === 'open';
+    let assessment = null, assessmentNote;
+    if (supported) {
+      try {
+        assessment = await assess({venue,symbol,mode:'live',...terms,orderType:'market',notional,compareNotional,asOf:now});
+        assessmentNote = assessment ? assessment.reasons.map(assessmentReason).join(' / ') :
+          tr('分析画面でこの市場の固定評価資料を採用してください。', 'Select fixed evaluation evidence for this market in Analysis.');
+      } catch {
+        assessmentNote = tr('固定評価資料を読み取れません。', 'Could not read the fixed evaluation evidence.');
+      }
+    } else assessmentNote = tr('USD元本の成行と、両サイズが新規となる口座・未約定注文の状態を照合してください。',
+      'Verify a USD-sized market order and an account with no working orders for which both sizes open new exposure.');
+    const validUntil = Math.min(assessment?.status === 'eligible' ? assessment.rule.validUntil : Infinity,
+      snapshot?.validUntil ?? Infinity, reference.validUntil, daily?.validUntil ?? Infinity, similar || sim ? cutoff + BAR : Infinity);
     const usdAssumption = venue === 'phoenix' ? phoenixAssumption() : null;
     const result = {
       id: uuid(),
+      assessment, assessmentNote,
+      assessmentExclusions: assessment && Object.entries(assessment.exclusions)
+        .map(([code,count]) => assessmentReason(code) + ' ' + count).join(' · '),
       ...(positionComparison && {positionComparison}),
       validUntil,
       dailyProjection: daily,
@@ -611,7 +639,8 @@ export function createLiveService({
       quote: reference,
       candleTime: reference.candleTime,
       exitMode: terms.exitMode,
-      status: 'held',
+      status: assessment?.status === 'eligible' ? 'eligible' : 'held',
+      assessment, assessmentNote,
       notional,
       compareNotional,
       mean: current.mean,
@@ -662,6 +691,17 @@ export function createLiveService({
       (!record.observation || observed?.(record.observation.account)?.fetchedAt === record.observation.fetchedAt);
   }
 
+  // Resolve the source at the confirmation, before any asynchronous work on
+  // the order. Pending tabs retain only their result and source fingerprint.
+  async function pinAssessment(record) {
+    if (!record.assessment) return record;
+    const source = await assessmentVersion(record.venue,record.symbol);
+    if (source?.digest !== record.assessment.digest) return null;
+    const assessmentArchive = await freezeAssessment(source,record.assessment,{
+      ...record,orderType:'market',asOf:record.assessment.asOf,
+    });
+    return {...record,assessmentArchive};
+  }
   function save(scope, id, observed) {
     return ordered(tabOf(scope), async () => {
       const record = await read('pending', scope);
@@ -672,13 +712,16 @@ export function createLiveService({
         const validUntil = record.validUntil ?? Math.min(record.quote.validUntil, record.dailyProjection?.validUntil ?? Infinity);
         // Check the timestamp written to the plan, including a cutoff crossed
         // between reading the session receipt and starting the IndexedDB write.
+        const pinned = await pinAssessment(record);
+        if (!pinned)
+          throw new Error(tr('固定評価資料が変わりました。試算を更新してください。', 'The evaluation evidence changed. Refresh the estimate.'));
         const savedAt = clock();
         if (savedAt >= validUntil) throw new Error(tr('試算を更新してから計画を保存してください。', 'Refresh the estimate before saving a plan.'));
         try {
           const generations = record.dailyAccount ? { [JSON.stringify([record.venue, record.dailyAccount])]: record.dailyGeneration } : {};
           if (record.referenceAccount) generations[JSON.stringify([record.venue,record.referenceAccount])] = record.referenceGeneration;
           if (record.observation) generations[JSON.stringify([record.venue, record.account])] = record.observation.generation;
-          await savePlan({ ...record, time: savedAt, savedAt }, generations);
+          await savePlan({ ...pinned, time: savedAt, savedAt }, generations);
         } catch (error) {
           // The worker might have stopped after committing the IndexedDB write
           // but before acknowledging the click. The UUID identifies that snapshot.
@@ -695,10 +738,14 @@ export function createLiveService({
     if (!action?.estimateId) return null;
     const revision = revisions.get(scope);
     const position = observed?.(action.account);
-    return read('pending', scope, action.clickedAt).then(record =>
-      record?.id === action.estimateId && (revision == null || record.revision === revision) &&
-      (!record.observation || (record.observation.account === action.account &&
-        position?.fetchedAt === record.observation.fetchedAt)) ? record : null).catch(() => null);
+    return read('pending', scope, action.clickedAt).then(async record => {
+      if (record?.id !== action.estimateId || (revision != null && record.revision !== revision) ||
+          (record.observation && (record.observation.account !== action.account || position?.fetchedAt !== record.observation.fetchedAt)))
+        return null;
+      if (record.assessment?.status === 'eligible' &&
+          (action.purpose !== 'open' || (action.orderType && action.orderType !== 'market'))) return null;
+      return pinAssessment(record);
+    }).catch(() => null);
   }
   function capture(venue, scope, action, observed, clickedDraft = clickDraft(scope, action, observed)) {
     return ordered(tabOf(scope), async () => {

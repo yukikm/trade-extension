@@ -1,11 +1,15 @@
 // Freeze only the public inputs consumed by market replay. Private account
 // evidence remains in the plan fields covered by the account-erasure policy.
+import { tr } from './i18n.js';
 import { replay } from './analysis.js';
 import { replaySummary } from './replay-summary.js';
 import { demoExecutionEvidence, parseExecutionEvidence } from './execution-evidence.js';
+import { assessBundle, parseAssessmentBundle } from './holdout-assessment.js';
+import { archiveCostSchedule, parseCostSchedule } from './historical-costs.js';
 import { executionEstimate } from './execution-estimate.js';
 
-const engine = 'market-replay/1';
+const engine = 'market-replay/2';
+const holdoutEngine = 'holdout-assessment/2';
 const barFields = ['time','availableAt','revision','availabilityBasis','isFinal','open','high','low','close','openExact','closeExact','volume','volumeExact'];
 const inputs = ['side','notional','compareNotional','holdMinutes','feeBps','slippageBps','carryBpsPerHour','signalMode','thresholdPct','exitMode','targetPct','stopPct'];
 const marketFields = ['exchange','symbol','mode','intervalMs','priceBasis','spotSource','perpSource','retrievedAt','fetchedAt','spotFetchedAt','perpFetchedAt','until','availabilityBasis'];
@@ -48,6 +52,7 @@ function caseSnapshot(sim) {
   if (sim.slots) add(next,sim.period.end,'missingSpot');
   return { ...replaySummary(sim), signalMode:sim.signalMode, reference:sim.reference,
     current:sim.current, comparison:sim.comparison, training:sim.training, holdout:sim.holdout,
+    ...(sim.costEvidence && {costEvidence:sim.costEvidence}),
     decisions:ranges, cases:sim.cases.map(c=>({...c})), orderSignals:sim.orderSignals };
 }
 
@@ -63,9 +68,16 @@ function packedMarket(data,asOf) {
   return packed;
 }
 
-export async function freezePlanEvidence(data,sim,draft,asOf,inputRevision=null) {
+export async function freezePlanEvidence(data,sim,draft,asOf,inputRevision=null,schedule=null) {
   const terms = pick(draft,inputs);
   const base = {version:1,engine,asOf,inputRevision,inputs:terms};
+  if (schedule) {
+    // The plan already retains the canonical cost rows for the ordinary
+    // details view. Fingerprint those rows once; invalid inputs remain held.
+    const archive = archiveCostSchedule(schedule);
+    if (archive) base.costFingerprint = await hex(enc.encode(JSON.stringify(archive)));
+    else base.invalidCosts = pick(schedule,['source','scope']);
+  }
   if (!data || !sim) return {...base,state:'no-history'};
   let savedResult = resultCache.get(sim);
   if (!savedResult) {
@@ -88,15 +100,51 @@ export async function readOriginalPlan(plan) {
   } catch { return {state:'damaged'}; }
 }
 
+const assessmentFields = ['venue','symbol','mode','side','orderType','signalMode','exitMode','holdMinutes','thresholdPct','notional','compareNotional','asOf'];
+
+export async function freezeAssessment(source, original, context) {
+  const changed = () => Object.assign(new Error(tr('評価資料が更新されました。現在の結果を確認してください。','Evaluation data changed. Review the current results.')),
+    {name:'AssessmentChangedError'});
+  if (!source?.text || source.digest !== original.digest) throw changed();
+  const bundle = await packEvidence(source.text);
+  if (bundle.sha256 !== original.digest) throw changed();
+  const archive = {engine:holdoutEngine,bundle,registration:source.registration ?? null,context:pick(context,assessmentFields)};
+  const replayed = assessBundle({...parseAssessmentBundle(source.text),digest:bundle.sha256,registration:archive.registration},archive.context);
+  if (JSON.stringify(replayed) !== JSON.stringify(original)) throw changed();
+  return archive;
+}
+
+async function replayAssessment(plan) {
+  if (!plan?.assessment) return null;
+  const archive = plan.assessmentArchive;
+  if (!archive) return {state:'missing'};
+  if (archive.engine !== holdoutEngine) return {state:'version'};
+  try {
+    const text = await unpackEvidence(archive.bundle);
+    if (archive.bundle.sha256 !== plan.assessment.digest || archive.context.venue !== plan.venue ||
+        archive.context.symbol !== plan.symbol) return {state:'mismatch'};
+    const outcome = assessBundle({...parseAssessmentBundle(text),registration:archive.registration,digest:archive.bundle.sha256},archive.context);
+    return {state:JSON.stringify(outcome) === JSON.stringify(plan.assessment) ? 'matched' : 'mismatch',text};
+  } catch { return {state:'damaged'}; }
+}
+
 export async function reproducePlan(plan) {
-  const original = await readOriginalPlan(plan);
+  const original = {...await readOriginalPlan(plan), assessment:await replayAssessment(plan)};
   if (original.state !== 'recorded') return original;
   const e = plan.reproduction;
-  if (e.engine !== engine) return {...original,state:'version'};
+  if (![engine,'market-replay/1'].includes(e.engine)) return {...original,state:'version'};
   if (original.market.exchange && original.market.exchange !== plan.venue ||
       original.market.symbol && original.market.symbol !== plan.symbol) return {...original,state:'mismatch'};
   const {market} = original;
-  const sim = replay({...e.inputs,asOf:e.asOf,spot:market.spot,perp:market.perp,priceBasis:market.priceBasis});
+  let costSchedule = e.invalidCosts ?? null;
+  if (e.costFingerprint || plan.costSchedule) {
+    try {
+      const encoded = JSON.stringify(plan.costSchedule);
+      if (!e.costFingerprint || await hex(enc.encode(encoded)) !== e.costFingerprint) return {...original,state:'damaged'};
+      costSchedule = parseCostSchedule(encoded);
+    } catch { return {...original,state:'damaged'}; }
+  }
+  const sim = replay({...e.inputs,venue:plan.venue,symbol:plan.symbol,costSchedule,asOf:e.asOf,spot:market.spot,perp:market.perp,priceBasis:market.priceBasis});
   const same = await hex(enc.encode(JSON.stringify(caseSnapshot(sim)))) === e.result.sha256;
   let depth = plan.execution ? 'missing' : null;
   if (same && plan.execution && (plan.executionFile || plan.execution.synthetic)) {
@@ -107,7 +155,9 @@ export async function reproducePlan(plan) {
         : demoExecutionEvidence(market);
       const saved = plan.execution;
       const value = executionEstimate(sim,{...e.inputs,notional:saved.notional,compareNotional:saved.compareNotional},evidence,
-        {venue:plan.venue,symbol:plan.symbol,mode:market.mode,asOf:e.asOf},saved.screen);
+        {venue:plan.venue,symbol:plan.symbol,mode:market.mode,asOf:e.asOf,costSchedule},saved.screen);
+      // Earlier manual/order estimates predate the explicit cost-basis field.
+      if (e.engine === 'market-replay/1' && saved.costBasis == null && value) delete value.costBasis;
       // Synthetic source labels can be localized at viewing time.
       depth = value && JSON.stringify(value.synthetic ? {...value,source:saved.source} : value) === JSON.stringify(saved) ? 'matched' : 'mismatch';
     } catch { depth = 'damaged'; }

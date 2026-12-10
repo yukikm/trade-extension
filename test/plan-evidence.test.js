@@ -3,7 +3,9 @@ import test from 'node:test';
 import { replay } from '../extension/analysis.js';
 import { freezePlanEvidence, packEvidence, readOriginalPlan, reproducePlan } from '../extension/plan-evidence.js';
 import { createLiveService } from '../extension/live-worker.js';
+import { archiveCostSchedule,parseCostSchedule } from '../extension/historical-costs.js';
 import { executionEstimate } from '../extension/execution-estimate.js';
+import { holdoutFixture } from './fixtures/holdout.js';
 import { parseExecutionEvidence } from '../extension/execution-evidence.js';
 
 const bar=300000, start=Date.UTC(2026,11,1), until=start+104*bar;
@@ -77,6 +79,44 @@ test('embedded file reproduces the actual depth model and mismatched file finger
   const other=await packEvidence(json.replace('Synthetic archive','Different archive'));
   original.executionFile={...other,sha256:original.executionFile.sha256};
   assert.equal((await reproducePlan(original)).depth,'damaged');
+});
+
+test('a saved v2 order source replays its two original sizes and windows after the active input changes',async()=>{
+  const draft={...settings,holdMinutes:15,compareNotional:200};
+  const fixture=holdoutFixture(start);
+  const doc=JSON.stringify(fixture.orders), opts={venue:'bulk',symbol:'SOL',asOf:until,mode:'live'};
+  const sim=replay({...draft,...market,...opts});
+  const execution=executionEstimate(sim,draft,parseExecutionEvidence(doc,'bulk','SOL'),opts);
+  assert.ok(execution.count>0 && execution.version===2 && execution.costBasis==='order');
+  const plan={venue:'bulk',symbol:'SOL',execution,executionFile:await packEvidence(doc),
+    reproduction:await freezePlanEvidence(market,sim,draft,until,'order-snapshot')};
+  plan.reproduction.executionFingerprint=plan.executionFile.sha256;
+  fixture.orders.windows[0].orders[0].feeCashUsd='2';
+  assert.equal((await reproducePlan(plan)).depth,'matched');
+  plan.executionFile=await packEvidence(JSON.stringify(fixture.orders));
+  assert.equal((await reproducePlan(plan)).depth,'damaged');
+});
+
+test('replay and depth reuse the exact historical fee rows, with missing windows kept outside the evaluated set',async()=>{
+  const from=start+24*bar, to=until;
+  const input={version:1,venue:'bulk',market:'SOL-USD',symbol:'SOL',scope:'fixture',source:'first terms',side:'long',
+    from,to,fundingAtBoundary:'before-trades',funding:[],fx:[],rates:['entry','exit','borrowing'].map(kind=>({
+      kind,from,to,perUsd:'0.001',currency:'USD',basis:'published',inPrice:false,source:'fee series'}))};
+  const costs=parseCostSchedule(JSON.stringify(input));
+  const options={venue:'bulk',symbol:'SOL',asOf:until,mode:'live',costSchedule:costs};
+  const sim=replay({...settings,...market,...options});
+  const source=JSON.stringify({version:1,venue:'bulk',symbol:'SOL',source:'Synthetic depth',rows:rows.map(({time})=>({
+    time,observedAt:time,bids:[['99','100']],asks:[['101','100']],markLow:99,markHigh:102}))});
+  const result=executionEstimate(sim,settings,parseExecutionEvidence(source,'bulk','SOL'),options);
+  const p={...options,costSchedule:archiveCostSchedule(costs),execution:result,executionFile:await packEvidence(source),
+    reproduction:await freezePlanEvidence(market,sim,settings,until,'dashboard',costs)};
+  const replayed=await reproducePlan(p);
+  assert.deepEqual([replayed.state,replayed.depth],['matched','matched']);
+  assert.ok(replayed.original.decisions.some(r=>r.reason==='cost'));
+  assert.ok(replayed.original.decisions.some(r=>r.reason==='evaluated'));
+  assert.deepEqual(replayed.original.costEvidence,sim.costEvidence);
+  p.costSchedule.rates[0].perUsd='0.1';
+  assert.equal((await reproducePlan(p)).state,'damaged');
 });
 
 test('thirty tab receipts share immutable evidence, restore after restart and release final references under the 10-MiB limit',async t=>{
