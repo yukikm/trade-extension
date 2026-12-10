@@ -352,7 +352,7 @@ export function createLiveService({
         return incomplete ? at + 15_000 : Infinity;
       },
       async lifetime => {
-        const data = await load(venue, { symbol, now: until, fetcher: scopedMarketFetch(fetcher, lifetime), allowPerpOnly: true });
+        const data = await load(venue, { symbol, now: until, clock, fetcher: scopedMarketFetch(fetcher, lifetime), allowPerpOnly: true });
         if ((data.symbol ?? 'SOL') !== symbol || (data.exchange != null && data.exchange !== venue))
           throw new Error(tr('価格履歴の市場を照合できません。', 'Could not verify the market for the price history.'));
         return data;

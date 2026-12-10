@@ -31,7 +31,7 @@ function makeUrl(base, query) {
   return url;
 }
 
-async function getRows(url, source, fetcher, extract, signal) {
+async function getRows(url, source, fetcher, extract, signal, clock = Date.now) {
   let payload;
   let response;
   try {
@@ -69,7 +69,7 @@ async function getRows(url, source, fetcher, extract, signal) {
   }
   const rows = extract(payload);
   if (!Array.isArray(rows)) throw new Error(source + tr(...marketNotes.format));
-  return { rows, fetchedAt: Number.isSafeInteger(payload?.fetchedAt) ? payload.fetchedAt : null };
+  return { rows, receivedAt: clock(), fetchedAt: Number.isSafeInteger(payload?.fetchedAt) ? payload.fetchedAt : null };
 }
 
 function number(value) {
@@ -376,6 +376,7 @@ export async function loadMarket(
     now = Date.now(),
     fetcher = publicMarketFetch,
     spotProvider = 'public',
+    clock = Date.now,
     symbol = 'SOL',
     endTime = now,
     allowPerpOnly = false,
@@ -404,11 +405,11 @@ export async function loadMarket(
   const spotSpec = spotFor(from, until, barCount);
   const source = VENUES[exchange];
   const [spotResult, perpResult] = await Promise.all([
-    getRows(spotSpec.url, spotSpec.source, fetcher, spotSpec.extract).catch((error) => {
+    getRows(spotSpec.url, spotSpec.source, fetcher, spotSpec.extract, undefined, clock).catch((error) => {
       if (!allowPerpOnly) throw error;
       return { rows: [], error: error.message };
     }),
-    getRows(perpSpec.url, source, fetcher, perpSpec.extract),
+    getRows(perpSpec.url, source, fetcher, perpSpec.extract, undefined, clock),
   ]);
   const spot = normalize(spotResult.rows, spotSpec.unpack, from, until, now);
   const perp = normalize(perpResult.rows, perpSpec.unpack, from, until, now, { trade: true });
@@ -422,6 +423,7 @@ export async function loadMarket(
   if (!allowPerpOnly && !overlaps) throw new Error(tr('現物と先物の足に共通する時刻がありません。', 'Spot and perp candles have no matching timestamps.'));
   // Long chart intervals need more than the replay's three days to compare
   // their spot volume with twelve previous intervals. Each API accepts up to 1000 bars.
+  const spotFetchedAt = spotProvider === 'local' ? spotResult.fetchedAt ?? spotResult.receivedAt : spotResult.receivedAt;
   const baselineFrom = until - 13 * chartMinutes * 60_000;
   const earlierSpot = [];
   let spotError = spotResult.error;
@@ -451,9 +453,9 @@ export async function loadMarket(
     ...(chartOnly && spotError && { spotError }),
     from,
     until,
-    fetchedAt: Math.min(now, spotResult.fetchedAt ?? now),
-    spotFetchedAt: spotResult.fetchedAt ?? now,
-    perpFetchedAt: now,
+    fetchedAt: Math.min(perpResult.receivedAt, spotFetchedAt ?? perpResult.receivedAt),
+    spotFetchedAt: spotFetchedAt ?? null,
+    perpFetchedAt: perpResult.receivedAt,
     spotSource: spotProvider === 'local'
       ? 'CoinGecko · ' + spotSeries[symbol].label + tr(' · ローカル市場API経由', ' · via local market API')
       : symbol === 'SOL' ? spotLabel() : spotSpec.source,

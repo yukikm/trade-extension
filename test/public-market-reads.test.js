@@ -168,3 +168,82 @@ test('two dashboard ports and the worker share a read; one navigation detaches o
     assert.equal(fetched.length, 1);
   } finally {globalThis.fetch = original;}
 });
+
+test('a new MV3 broker restores Retry-After before fetching another market on the same origin', async () => {
+  let now = start;
+  const saved = {}, calls = [];
+  const session = {
+    async get(key) { return { [key]: saved[key] }; },
+    async set(items) { Object.assign(saved, items); },
+  };
+  const worker = () => createPublicReads({ session, clock: () => now, fetcher: async url => {
+    calls.push(url);
+    return calls.length === 1 ? http(429, '', { 'Retry-After': '120' }) : http(200, 'ok');
+  } });
+  assert.equal((await worker()(bulk)).status, 429);
+  const restarted = worker();
+  now += 10_000;
+  const other = bulk.replace('SOL', 'BTC');
+  assert.equal((await restarted(other)).headers['Retry-After'], '110');
+  assert.equal(calls.length, 1);
+  assert.equal((await restarted('https://api.pacifica.fi/api/v1/info/prices')).status, 200);
+  now += 110_000;
+  assert.equal((await restarted(other)).status, 200);
+  assert.equal(calls.length, 3);
+});
+
+test('one local GET for a window selects revisions and gaps independently at millisecond cutoffs', async () => {
+  const { createMarketData } = await import('../server/market-data.js');
+  const from = start - 2 * step, end = start;
+  let now = end + 1000, price = 12, reads = 0;
+  const source = createMarketData({ now: () => now, fetcher: async href => {
+    const cursor = Number(new URL(href).searchParams.get('before_timestamp'));
+    return Response.json({ data: { attributes: { ohlcv_list: cursor < (end-step)/1000 ? [] :
+      [[(end-step)/1000, 10, 30, 8, price, 2]] } } });
+  } });
+  let release = deferred();
+  const broker = createPublicReads({ clock: () => now, fetcher: async href => {
+    reads++;
+    const params = new URL(href).searchParams;
+    assert.equal(params.get('knownThrough'), 'latest');
+    await release.promise;
+    return Response.json(await source('bars', params));
+  } });
+  function url(cutoff) {
+    return 'http://127.0.0.1:8787/v1/markets/orca-sol-usdc/bars?' +
+      new URLSearchParams({ quote: 'USD', intervalMs: step, from, to: end, knownThrough: cutoff });
+  }
+  async function overlap(cutoff) {
+    const early = broker(url(cutoff - 1)), later = broker(url(cutoff));
+    release.resolve();
+    return Promise.all([early, later].map(async task => JSON.parse((await task).body)));
+  }
+  const [missing, latest] = await overlap(end);
+  assert.equal(reads, 1);
+  assert.equal(missing.knownThrough, end - 1); assert.equal(missing.coverage, 'none');
+  assert.deepEqual(missing.gaps, [{ from, to: end - step, reason: 'upstream_missing' },
+    { from: end - step, to: end, reason: 'version_unavailable' }]);
+  assert.deepEqual(latest.data.map(r => r.close), ['12']);
+  assert.deepEqual(latest.gaps, [missing.gaps[0]]);
+  now += 61_000; price = 18; release = deferred();
+  const [original, revised] = await overlap(now);
+  assert.equal(reads, 2);
+  assert.deepEqual(original.data.map(r => r.revision), ['r1']);
+  assert.deepEqual(revised.data.map(r => r.close), ['12', '18']);
+  assert.equal(revised.knownThrough, now);
+  assert.deepEqual(revised.gaps, latest.gaps);
+});
+
+test('servers requiring numeric knownThrough still select against the original local cutoff', async () => {
+  const requests = [];
+  const broker = createPublicReads({ clock: () => start, fetcher: async href => {
+    const cutoff = new URL(href).searchParams.get('knownThrough');
+    requests.push(cutoff);
+    return cutoff === 'latest' ? http(400, JSON.stringify({ code: 'invalid_request' })) :
+      Response.json({ knownThrough: Number(cutoff), data: [], coverage: 'none' });
+  } });
+  const base = 'http://127.0.0.1:8787/v1/markets/orca-sol-usdc/bars?';
+  const query = new URLSearchParams({ quote:'USD', intervalMs:step, from:start-step, to:start, knownThrough:start-1 });
+  assert.equal(JSON.parse((await broker(base + query)).body).knownThrough, start-1);
+  assert.deepEqual(requests, ['latest', String(start-1)]);
+});

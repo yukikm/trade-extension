@@ -56,6 +56,41 @@
       area.append(preview);
     }
 
+    function showQuote(area, overview, unit, valid) {
+      const quote = overview.quote;
+      function reference(previous) {
+        if (previous) area.append(note(tr('前回取得時の参考値 ', 'Previous quote (reference only) ') +
+          number(previous.price) + ' ' + unit + ' · ' + date(previous.fetchedAt)));
+      }
+      if (!quote) {
+        area.append(note(status(overview.quoteStatus)));
+        reference(overview.previousQuote);
+        return;
+      }
+      const page = area.ownerDocument;
+      let timer;
+      function update() {
+        clearTimeout(timer);
+        if (!valid() || !area.isConnected || !Number.isSafeInteger(quote.validUntil) || Date.now() >= quote.validUntil) {
+          page.removeEventListener('visibilitychange', update);
+          page.defaultView.removeEventListener('pageshow', update);
+          if (valid() && area.isConnected) {
+            area.replaceChildren(el('h3', '', tr('公表価格の参考値', 'Reference quote')));
+            reference(quote);
+          }
+          return;
+        }
+        timer = setTimeout(update, Math.max(0, quote.validUntil - Date.now()));
+      }
+      area.append(pair(quote.priceKind === 'oracle-mid' ? tr('オラクル中間値', 'Oracle midpoint') :
+        tr('最終約定値', 'Last trade'), number(quote.price) + ' ' + unit),
+        note(quote.source + ' · ' + (venue === 'bulk' ? tr('ティッカー更新時刻 ', 'Ticker update time ') : '') +
+          date(quote.observedAt)));
+      page.addEventListener('visibilitychange', update);
+      page.defaultView.addEventListener('pageshow', update);
+      update();
+    }
+
     return async function marketDetails(block, pick, valid) {
       const reply = await send('live-click-market', { symbol: pick.symbol }).catch(() => null);
       if (!valid()) return;
@@ -64,18 +99,7 @@
       block.replaceChildren();
       if (overview) {
         const area = section(block, 'market-quote', tr('直近の公表価格', 'Latest quoted price'));
-        const quote = overview.quote;
-        if (quote) {
-          area.append(pair(quote.priceKind === 'oracle-mid' ? tr('オラクル中間値', 'Oracle midpoint') :
-            tr('最終約定値', 'Last trade'), number(quote.price) + ' ' + unit),
-            note(quote.source + ' · ' + (venue === 'bulk' ? tr('ティッカー更新時刻 ', 'Ticker update time ') : '') +
-              date(quote.observedAt)));
-        } else {
-          area.append(note(status(overview.quoteStatus)));
-          const previous = overview.previousQuote;
-          if (previous) area.append(note(tr('前回取得時の参考値 ', 'Previous quote (reference only) ') +
-            number(previous.price) + ' ' + unit + ' · ' + date(previous.fetchedAt)));
-        }
+        showQuote(area, overview, unit, valid);
       }
       if (m) {
         block.append(el('div', 'topline', el('h2', '', unit === 'USDC' ? number(m.close) + ' USDC' : '$' + number(m.close)),

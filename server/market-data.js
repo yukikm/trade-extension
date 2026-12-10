@@ -92,7 +92,11 @@ function validateInput(route, query, now) {
   }
   for (const key of keys) {
     if (params[key] == null) throw new ApiError(400, 'invalid_request');
-    if (key === 'quote') {
+    if (route === 'bars' && key === 'knownThrough' && params[key] === 'latest') {
+      // The extension shares a single revision envelope across subscribers,
+      // then filters it to each caller's original numeric cutoff.
+      params[key] = null;
+    } else if (key === 'quote') {
       if (params[key] !== 'USD') throw new ApiError(422, 'unsupported_series');
     } else {
       if (!/^(0|[1-9]\d{0,15})$/.test(params[key])) throw new ApiError(400, 'invalid_request');
@@ -304,6 +308,7 @@ export function createMarketData({
 
   async function bars({ from, to, knownThrough }) {
     const res = await cache.read('bars', 'bars:' + from + ':' + to, 60_000, () => barRange(from, to));
+    knownThrough ??= now();
     const data = [],
       gaps = [];
     let covered = 0;
