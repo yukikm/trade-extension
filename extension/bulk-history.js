@@ -96,11 +96,13 @@ async function records(type, owner, fetcher, startSlot, scan, allowUnknownScope)
           if (!numeric(row.payment)) invalid(tr('資金調達額', 'funding amount'));
           Object.assign(event, { type: 'funding', amount: signedCost(row.payment), receiptField: 'fundingHistory.payment', receiptRaw: String(row.payment) });
         }
-        const ownFee = row.maker === owner ? row.makerFee : row.takerFee;
+        const ownFee = (row.maker === owner || (lane && lane === row.maker)) ? row.makerFee : row.takerFee;
+        const feeConflict = fill && ownFee != null && (!numeric(ownFee) || !numeric(row.fee) ||
+          decimal(ownFee) !== decimal(row.fee));
         const unsupported = fill && (row.maker === row.taker ||
           row.reasonCode !== 0 || (row.reason != null && row.reason !== 'normal') ||
-          (ownFee != null && (!numeric(ownFee) || signedCost(ownFee) !== event.fee)));
-        rows.push({ nano, slot, seq, event, unsupported, fundingSize: fill ? null : row.size,
+          feeConflict);
+        rows.push({ nano, slot, seq, event, unsupported, feeConflict, fundingSize: fill ? null : row.size,
           ...(fill && row.maker === row.taker && { otherOrderId: row.orderIdTaker }) });
       }
       if (!scan && rows.length > 30000) invalid(tr('取得上限（3万明細）', 'import limit (30,000 records)'));
@@ -200,7 +202,11 @@ export function parseBulkMasterState(payload, owner, masterOnly = true) {
     if (positions.has(p.symbol) ||
         !numeric(p.size) || !numeric(p.price) || decimal(p.price) <= 0n || !decimal(p.size)) return null;
     const receipts = snapshotReceipts(p);
-    if (!receipts) return null;
+    if (!receipts) {
+      if (masterOnly) return null;
+      otherLanes.push({symbol:p.symbol,subaccount:null,reason:'receipts'});
+      continue;
+    }
     positions.set(p.symbol, { size: decimal(p.size), price: decimal(p.price), ...receipts });
   }
   return { positions, margin, otherLanes, openOrders: state.openOrders };
@@ -456,7 +462,7 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
       const key = scope(row);
       excluded.add(key);
       openCandidates.set(key, row.symbol);
-      reasons.set(key, 'scope');
+      reasons.set(key, row.reason ?? 'scope');
       if (row.subaccount === '?') unknownMarkets.add(row.symbol);
     }
     for (const symbol of snapshot?.positions.keys() ?? []) {
@@ -480,6 +486,13 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
     if (unknownMarkets.has(row.symbol)) {
       excluded.add(scope(row));
       reasons.set(scope(row), 'scope');
+    }
+  }
+  for (const row of trades) {
+    if (row.feeConflict) {
+      const key = scope(row.event);
+      excluded.add(key);
+      reasons.set(key,'receipts');
     }
   }
   const allowed = new Set([...matched, ...open].map(scope).filter((k) => !excluded.has(k)));

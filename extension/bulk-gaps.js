@@ -4,24 +4,31 @@ import { tr } from './i18n.js';
 // removes matching rows only in their original owner, market and account lane.
 const lane = r => JSON.stringify([r.account, r.symbol, r.subaccount ?? null]);
 const id = r => JSON.stringify([r.type, r.id]);
+// Match an unscoped fragment only if its source coordinates and all recorded
+// economics agree with one verified lane. Another lane can reuse an event ID.
+const economics = r => JSON.stringify([r.account,r.symbol,r.type,r.id,r.time,r.subMs ?? '',r.side ?? null,
+  r.quantity ?? null,r.price ?? null,r.orderId ?? null,r.receiptField,r.receiptRaw]);
 
 export function updateBulkGaps(saved = [], owner, observed, verified) {
   if (!Array.isArray(observed)) return saved;
   const next = new Map(observed.map(g => [lane(g), { ...g, fragments: [...g.fragments] }]));
-  const confirmed = new Map();
+  const confirmed = new Map(), bySource = new Map();
   for (const row of verified) {
     if (row.account !== owner || row.venue !== 'bulk' || row.allocation === 'account') continue;
     const key = lane(row);
     if (!confirmed.has(key)) confirmed.set(key, new Set());
     confirmed.get(key).add(id(row));
+    const source = economics(row);
+    bySource.set(source,bySource.has(source) ? null : key);
   }
   for (const prior of saved) {
     if (prior.account !== owner) { next.set(lane(prior), prior); continue; }
     const key = lane(prior), current = next.get(key);
     const found = new Set(current?.fragments.map(id));
-    const retained = prior.fragments.filter(row => !found.has(id(row)) && !confirmed.get(key)?.has(id(row)));
+    const retained = prior.fragments.filter(row => !found.has(id(row)) && !confirmed.get(key)?.has(id(row)) &&
+      !(prior.subaccount === '?' && row.receiptField && row.receiptRaw != null && bySource.get(economics(row))));
     if (current) current.fragments.push(...retained);
-    else if (retained.length || !confirmed.has(key)) next.set(key, { ...prior, fragments: retained });
+    else if (retained.length || (!prior.fragments.length && !confirmed.has(key))) next.set(key, { ...prior, fragments: retained });
   }
   return [...next.values()];
 }

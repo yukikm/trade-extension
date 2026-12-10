@@ -412,3 +412,29 @@ test('unscoped BULK fragments hold their market while other verified records imp
   assert.deepEqual(result.gaps.map(g => [g.symbol,g.subaccount,g.reason,g.fragments.length]), [['HYPE-USD','?','scope',1]]);
   assert.ok(result.confirmedHistory.events.every(e => e.symbol === current.symbol));
 });
+
+test('a malformed BTC receipt holds only its market, and conflicting side fees hold the affected fill', async () => {
+  const trade={...fills[0],amount:'1',price:'10'};
+  const sol={...current,size:'1',price:'10'};
+  const btc={...sol,symbol:'BTC-USD',fees:'unverified'};
+  const options={trades:[trade],positions:[],omitFunding:true,snapshots:Array(2).fill({state:{positions:[sol,btc]}})};
+  const complete = await reviewBulk(options);
+  assert.equal(complete.importedOpenCount,1);
+  assert.ok(complete.gaps.some(g=>g.symbol==='BTC-USD' && g.reason==='receipts'));
+  const unknown = await reviewBulk({...options,trades:[{...trade,takerFee:'-1.75'}]});
+  assert.equal(unknown.importedOpenCount,0);
+  assert.ok(unknown.gaps.some(g=>g.symbol==='SOL-USD' && g.reason==='receipts'));
+});
+
+test('an unknown subaccount fragment resolves only with a unique matching receipt',async()=>{
+  const {updateBulkGaps}=await import('../extension/bulk-gaps.js');
+  const trade={...fills[0],amount:'1',price:'10'}, sol={...current,size:'1',price:'10'};
+  const options={positions:[],omitFunding:true,snapshots:[sol,sol]};
+  const first=await reviewBulk({...options,trades:[{...trade,iso:undefined}]});
+  const second=await reviewBulk({...options,trades:[trade]});
+  const verified=second.confirmedHistory.events;
+  assert.ok(first.gaps.some(g=>g.subaccount==='?'));
+  assert.deepEqual(updateBulkGaps(first.gaps,account,[],verified).filter(g=>g.subaccount==='?'),[]);
+  for (const records of [[{...verified[0],quantity:'3'}],[...verified,{...verified[0],subaccount:'another'}]])
+    assert.ok(updateBulkGaps(first.gaps,account,[],records).some(g=>g.subaccount==='?'));
+});

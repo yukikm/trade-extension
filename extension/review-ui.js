@@ -850,8 +850,8 @@ export function renderReview(
       if ((!venue || record.venue === venue) && !groups.has(identity(record))) groups.set(identity(record), record);
     }
     if (venue === 'bulk') for (const book of [...file.bulkOrders ?? [], ...file.bulkGaps ?? []]) {
-      const account = { venue, account: book.account };
-      groups.set(identity(account), account);
+      const account = { venue, account: book.account, subaccount:book.subaccount ?? null };
+      if (!groups.has(identity(account))) groups.set(identity(account), account);
     }
     // Only a first visit may choose the default. If a prior account was
     // removed, never show or delete another account's trades in its place.
@@ -876,7 +876,7 @@ export function renderReview(
     }
     const sourceAccount = groups.get(group);
     if (!demo) controls.append(revisionPanel(sourceAccount, group, file));
-    const gaps = file.bulkGaps?.filter(g => identity({ venue:'bulk', account:g.account }) === group);
+    const gaps = file.bulkGaps?.filter(g => identity(g) === group);
     if (gaps?.length) listing.append(bulkGapPanel(gaps));
     const native = sourceAccount.native === true;
     const gmtradeNative = native && sourceAccount.venue === 'gmtrade';
@@ -1257,7 +1257,7 @@ export function renderReview(
             return { ...old, events: old.events.filter((e) => identity(e) !== target),
               syncPoints: (old.syncPoints ?? []).filter(point => !removed || !sameSource(point, removed)),
               nativePositions: (old.nativePositions ?? []).filter(p => identity(p) !== target),
-              bulkGaps: (old.bulkGaps ?? []).filter(gap => identity({ venue:'bulk', account:gap.account }) !== target && identity(gap) !== target),
+              bulkGaps: (old.bulkGaps ?? []).filter(gap => identity(gap) !== target),
               bulkOrders: (old.bulkOrders ?? []).filter(book => identity({ venue:'bulk', account:book.account }) !== target),
               orderLinks: (old.orderLinks ?? []).filter((link) => identity(link) !== target) };
           }, { source: token, deletePages, purgeGroup: target, updateScopes: [{ venue: selectedVenue, account }] });
