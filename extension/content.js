@@ -77,7 +77,7 @@
     summary {cursor:pointer;color:#d2e7d8;font-size:12px}
     details[open] summary {margin-bottom:6px}
     .fields {display:grid;gap:7px}
-    .results {color:inherit;border-collapse:collapse;width:100%;font-size:12px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+    .results, .assessment-table {color:inherit;border-collapse:collapse;width:100%;font-size:12px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
     th,td {padding:4px 2px;border-bottom:1px solid #304b40;text-align:right}
     th:first-child {text-align:left;color:#bdcfc2;font-weight:500}
     thead th {color:#d9e8de;font-weight:600}
@@ -94,16 +94,16 @@
 `;
 
   // Build elements directly. DEX pages can require Trusted Types and disallow inline style tags.
+  function el(tag, attrs = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+    node.append(...children);
+    return node;
+  }
   function buildPanel(shadow, symbol) {
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(panelCss);
     shadow.adoptedStyleSheets = [sheet];
-    function el(tag, attrs, ...children) {
-      const node = document.createElement(tag);
-      for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
-      node.append(...children);
-      return node;
-    }
     const box = (cls, ...children) => el('div', { class: cls }, ...children);
     const button = (id, text, options = {}) => el('button', { id, type: 'button', ...options }, text);
     const p = (id, cls, text = '') => el('p', { id, class: cls }, text);
@@ -265,6 +265,7 @@
     ];
     form.append(
       el('section',{id:'position-estimate','aria-live':'polite'}),
+      el('section',{id:'order-assessment','aria-live':'polite'}),
       el(
         'table',
         { class: 'results' },
@@ -462,6 +463,7 @@
         node.className = '';
       }
       byId('position-estimate')?.replaceChildren();
+      byId('order-assessment')?.replaceChildren();
       shadow.querySelector('.results').hidden = false;
       fixed(byId('basis'), '');
       byId('signal-status').hidden = true;
@@ -675,7 +677,8 @@
     function orderDraft() {
       const observation = accountTracking?.observation() ?? null;
       const input = size.positionOrder ?? {size:{kind:'unknown'},ticket:{operation:'unknown'}};
-      return {observation,...input,ratioPct:byId('ratio').value};
+      const market = context.venue === 'bulk' ? observation && accountTracking.bulkMarketOrder() : size.mode === 'Market';
+      return {observation,...input,ticket:{...input.ticket,orderType:market ? 'market' : null},ratioPct:byId('ratio').value};
     }
     function orderIdentity() {
       const source = byId('source').value;
@@ -683,6 +686,50 @@
         source === 'field' ? price.fingerprint : source === 'manual' ? byId('manual').value : market?.fetchedAt,
         byId('side').value,ruleInputs()]);
     }
+    function showAssessment({ assessment, assessmentNote, assessmentExclusions }) {
+      const section = byId('order-assessment');
+      section.replaceChildren();
+      if (assessment?.status !== 'eligible') {
+        section.append(el('p', {class:'note'}, tr('期待損益は推定保留。', 'Expected P&L withheld. ') + (assessmentNote ?? '')));
+      } else {
+        const values = assessment.sizes.map(size => amount(Number(size.mean)));
+        section.append(el('strong', {}, tr('独立評価の期待損益 ', 'Expected P&L from independent evaluation ') +
+          values.join(' / ')));
+      }
+      if (!assessment?.sizes?.length) return;
+      const {rule, sizes} = assessment;
+      const details = el('details', {}, el('summary', {}, tr('独立評価の期間と分母', 'Evaluation periods and counts')));
+      const date = at => new Date(at).toISOString();
+      const privateText = value => el('span',{class:'private-amount',role:'img','aria-label':value});
+      details.append(el('p', {}, privateText(rule.id), ' · ', privateText(assessment.dataset), ' · ' +
+        date(rule.evaluationFrom) + ' – ' + date(rule.evaluationTo)),
+        el('p', {}, tr('共通件数 ', 'Matched setups ') + assessment.count + ' / ' + assessment.universe));
+      const table = el('table', {class:'assessment-table'}, el('thead', {}, el('tr', {},
+        el('th',{},tr('費用反映後', 'After costs')),el('th',{},tr('今回','Current')),el('th',{},tr('比較','Comparison')))));
+      const body = el('tbody');
+      for (const [label, key, denominator] of [
+        [tr('勝ち平均','Average win'),'winMean','wins'],[tr('負け平均','Average loss'),'lossMean','losses'],
+        [tr('全件平均','Overall mean'),'mean','count'],[tr('下位10%平均','Bottom 10% mean'),'bottomMean','bottomCount'],
+        [tr('期間差','Period gap'),'gapUsd',null],
+      ]) {
+        body.append(el('tr',{},el('th',{scope:'row'},label),...sizes.map(size =>
+          el('td',{},(size[key] == null ? '—' : amount(Number(size[key]))) +
+            (denominator ? ' (' + size[denominator] + ')' : '')))));
+      }
+      table.append(body);
+      details.append(table);
+      if (assessmentNote && assessment.status === 'eligible') details.append(el('p', {}, assessmentNote));
+      for (const period of assessment.periods) {
+        details.append(el('p', {}, date(period.from) + ' – ' + date(period.to) + ' · ' + period.count + ' / ' + period.universe +
+          ' · ' + period.sizes.map(s => s.mean == null ? '—' : amount(Number(s.mean))).join(' / ')));
+      }
+      if (assessmentExclusions) details.append(el('p',{},assessmentExclusions));
+      section.append(details);
+    }
+    const changedAssessment = (changes, area) => {
+      if (area === 'local' && Object.hasOwn(changes, 'holdoutAssessmentRevision')) updateEstimate();
+    };
+    chrome.storage?.onChanged?.addListener(changedAssessment);
     function updateEstimate() {
       const own = ++generation;
       clearTimeout(debounceTimer);
@@ -755,6 +802,7 @@
           estimate.orderIdentity = draftIdentity;
           shadow.querySelector('.results').hidden = closingSize(size);
           globalThis.PerpAtlasPositionEstimateUI?.render(byId('position-estimate'),estimate.positionComparison,{privateValues:true});
+          showAssessment(estimate);
           if (estimate.validUntil <= Date.now()) return updateEstimate();
           if ((source !== 'market' || estimate.validUntil < market?.validUntil) && Number.isFinite(estimate.validUntil)) {
             estimateTimer = setTimeout(() => {
@@ -1274,6 +1322,7 @@
         clearTimeout(retryTimer);
         document.removeEventListener('visibilitychange', visible);
         insights?.destroy();
+        chrome.storage?.onChanged?.removeListener(changedAssessment);
         accountTracking?.destroy();
         guard?.destroy?.();
         sizeBinder?.destroy();

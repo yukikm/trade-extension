@@ -1,6 +1,6 @@
 import { tr, currentLanguage } from './i18n.js';
 import { isOrderAsset } from './markets.js';
-import { millisecondsFromNanoseconds, timestampDigits } from './decimal.js';
+import { decimal, numeric, UNIT, millisecondsFromNanoseconds, timestampDigits } from './decimal.js';
 import { quoteLabels, candleLabels, planNotes } from './plan-labels.js';
 // This service is used only by the extension worker. A venue is recovered from
 // the sending tab; the page never supplies a fetch URL, a stored plan, or a price feed.
@@ -14,6 +14,7 @@ import { hasSpotRegime, spotFeatures } from './spot-regime.js';
 import { replaySummary } from './replay-summary.js';
 import { gmtradeTicker } from './gmtrade-live-market.js';
 import { positionEstimates } from './position-estimate.js';
+import { activeAssessment, assessmentReason, readAssessment } from './holdout-assessment.js';
 import { loadOrderLot } from './order-lots.js';
 import { addPlan, getPlan } from './storage.js';
 
@@ -219,6 +220,8 @@ export function createLiveService({
   readLot = loadOrderLot,
   readPreset = readLivePreset,
   readPlan = getPlan,
+  assess = activeAssessment,
+  assessmentVersion = readAssessment,
   session = globalThis.chrome?.storage?.session,
   uuid = () => crypto.randomUUID(),
 } = {}) {
@@ -534,10 +537,35 @@ export function createLiveService({
       reference:draft.orderDraft.entryExact ?? entryPrice, terms, limitEntry,
     });
     if (draft.orderDraft?.ticket?.operation === 'reduceOnly' && !snapshot) throw stale();
-    const validUntil = Math.min(snapshot?.validUntil ?? Infinity, reference.validUntil, daily?.validUntil ?? Infinity, similar ? cutoff + BAR : Infinity);
+    // The fixed evaluation uses quote budgets for a fresh market entry.
+    // A base-sized, reducing or already-working order can have different fills.
+    const size = draft.orderDraft?.size, ratio = draft.orderDraft?.ratioPct;
+    const exact = value => numeric(value) ? decimal(value,{exact:true}) : null;
+    const sizeUsd = exact(size?.raw), ratioPct = exact(ratio);
+    const supported = input.unit === 'USD' && size?.kind === 'usd' && sizeUsd === decimal(notional) &&
+      ratioPct > 0n && sizeUsd * ratioPct === decimal(compareNotional) * 100n * UNIT &&
+      draft.orderDraft?.ticket?.orderType === 'market' && !limitEntry && positionComparison?.quote === 'USD' &&
+      snapshot?.orders?.length === 0 && positionComparison.current.purpose === 'open' &&
+      positionComparison.comparison.purpose === 'open';
+    let assessment = null, assessmentNote;
+    if (supported) {
+      try {
+        assessment = await assess({venue,symbol,mode:'live',...terms,orderType:'market',notional,compareNotional,asOf:now});
+        assessmentNote = assessment ? assessment.reasons.map(assessmentReason).join(' / ') :
+          tr('分析画面でこの市場の固定評価資料を採用してください。', 'Select fixed evaluation evidence for this market in Analysis.');
+      } catch {
+        assessmentNote = tr('固定評価資料を読み取れません。', 'Could not read the fixed evaluation evidence.');
+      }
+    } else assessmentNote = tr('USD元本の成行と、両サイズが新規となる口座・未約定注文の状態を照合してください。',
+      'Verify a USD-sized market order and an account with no working orders for which both sizes open new exposure.');
+    const validUntil = Math.min(assessment?.status === 'eligible' ? assessment.rule.validUntil : Infinity,
+      snapshot?.validUntil ?? Infinity, reference.validUntil, daily?.validUntil ?? Infinity, similar ? cutoff + BAR : Infinity);
     const usdAssumption = venue === 'phoenix' ? phoenixAssumption() : null;
     const result = {
       id: uuid(),
+      assessment, assessmentNote,
+      assessmentExclusions: assessment && Object.entries(assessment.exclusions)
+        .map(([code,count]) => assessmentReason(code) + ' ' + count).join(' · '),
       ...(positionComparison && {positionComparison}),
       validUntil,
       dailyProjection: daily,
@@ -582,7 +610,8 @@ export function createLiveService({
       quote: reference,
       candleTime: reference.candleTime,
       exitMode: terms.exitMode,
-      status: 'held',
+      status: assessment?.status === 'eligible' ? 'eligible' : 'held',
+      assessment, assessmentNote,
       notional,
       compareNotional,
       mean: current.mean,
@@ -641,6 +670,8 @@ export function createLiveService({
         const validUntil = record.validUntil ?? Math.min(record.quote.validUntil, record.dailyProjection?.validUntil ?? Infinity);
         // Check the timestamp written to the plan, including a cutoff crossed
         // between reading the session receipt and starting the IndexedDB write.
+        if (record.assessment && (await assessmentVersion(record.venue,record.symbol))?.digest !== record.assessment.digest)
+          throw new Error(tr('固定評価資料が変わりました。試算を更新してください。', 'The evaluation evidence changed. Refresh the estimate.'));
         const savedAt = clock();
         if (savedAt >= validUntil) throw new Error(tr('試算を更新してから計画を保存してください。', 'Refresh the estimate before saving a plan.'));
         try {
