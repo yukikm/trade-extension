@@ -19,7 +19,7 @@ try {
   // The isolated build can resolve esbuild from the repo. It has no .env,
   // deployment config or invitation files. Only run the packaging commands.
   for (const path of ['extension', 'package.json', 'scripts/package.js', 'scripts/package-demo.mjs',
-    'scripts/beta-identity.js', 'scripts/worker.mjs', 'server/explanation-model.js', 'server/market-data.js'])
+    'scripts/beta-identity.js', 'scripts/worker.mjs', 'scripts/beta-invite.mjs', 'server/explanation-model.js', 'server/market-data.js'])
     cpSync(join(root, path), join(temp, path), { recursive: true });
   const run = (command, args) => execFileSync(command, args, { cwd: temp, encoding: 'utf8' });
   run(process.execPath, ['scripts/package.js']);
