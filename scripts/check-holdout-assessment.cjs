@@ -83,9 +83,16 @@ const {launchOptions,extension}=require('./extension-browser.cjs');
       catch(error) { return error.name; }
     },original);
     assert.equal(staleError,'AssessmentChangedError');
+    await page.getByRole('button',{name:'Remove data for this market'}).click();
+    await page.locator('#holdout-assessment [role=status]').filter({hasText:'No active rule'}).waitFor();
     await page.locator('[data-page=plans]').click();
     await page.getByText('Saved plans',{exact:true}).first().waitFor();
     assert.equal(await page.locator('#plans').getByText('Independent evaluation and frozen criteria',{exact:true}).count(),2);
+    for (const saved of await page.locator('#plans .plan-evidence').all()) {
+      await saved.locator(':scope > summary').click();
+      await saved.getByText(/Original registration, bundle and result matched/).waitFor();
+      await saved.getByRole('button',{name:/Download original assessment bundle/}).waitFor();
+    }
     await page.locator('[data-page=analysis]').click();
     const late=structuredClone(bundle); late.rule.id+='-retrospective';
     await upload(late);

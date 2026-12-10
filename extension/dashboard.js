@@ -36,6 +36,8 @@ import { showVenueMetrics } from './venue-metrics.js';
 import { renderControlLab } from './control-lab.js';
 import './position-change.js';
 import './position-estimate-ui.js';
+import { freezeAssessment, freezePlanEvidence } from './plan-evidence.js';
+import { savedPlanEvidence } from './plan-evidence-ui.js';
 import { addPlan, allPlans, removePlan } from './storage.js';
 
 const $ = (id) => document.getElementById(id);
@@ -488,8 +490,13 @@ function renderPlans() {
       box.append(details);
     }
     if (!p.evaluated && p.historyReason) box.append(el('p', p.historyReason));
+    box.append(savedPlanEvidence(p));
     if (p.assessment) box.append(assessmentView(p.assessment));
-    const costSchedule = p.costSchedule ? parseCostSchedule(JSON.stringify(p.costSchedule)) : null;
+    let costSchedule = null;
+    if (p.costSchedule) {
+      try { costSchedule = parseCostSchedule(JSON.stringify(p.costSchedule)); }
+      catch { box.append(el('p',tr('保存した費用資料を読み取れません。','Saved cost evidence could not be read.'))); }
+    }
     if (p.historicalCosts?.length) box.append(replayCostDetails(p.historicalCosts, costSchedule));
     if (p.execution) box.append(savedExecution(p.execution, costSchedule));
     if (p.similarSnapshot) box.append(savedSimilar(p.similarSnapshot));
@@ -546,7 +553,10 @@ async function refreshPlans() {
     const saved = await allPlans();
     if (
       req !== plansRequest ||
-      (plans.length === saved.length && plans.every((p, i) => p.id === saved[i].id && p.entryReference === saved[i].entryReference && p.bulkReceipt?.orderId === saved[i].bulkReceipt?.orderId))
+      (plans.length === saved.length && plans.every((p, i) => p.id === saved[i].id &&
+        p.entryReference === saved[i].entryReference && p.bulkReceipt?.orderId === saved[i].bulkReceipt?.orderId &&
+        p.referenceAccount === saved[i].referenceAccount && p.dailyAccount === saved[i].dailyAccount &&
+        p.similarEvidenceState === saved[i].similarEvidenceState))
     )
       return;
     plans = saved.map(planForDisplay);
@@ -738,7 +748,8 @@ function compute() {
     const sim = replay({ ...draft, venue: data.exchange, symbol: data.symbol, costSchedule: data.mode === 'demo' ? null : replayCosts.get(), priceBasis: data.priceBasis, spot: data.spot, perp: data.perp, asOf: selectedCutoff() });
     const exits = scenario({ ...draft, entryPrice });
     const other = scenario({ ...draft, entryPrice, notional: draft.compareNotional });
-    const assessment = independent.apply(data,{...draft,...bookDraft()},selectedCutoff());
+    const assessmentContext = {...draft,...bookDraft(),venue:data.exchange,symbol:data.symbol,mode:data.mode,asOf:selectedCutoff()};
+    const assessment = independent.apply(data,assessmentContext,assessmentContext.asOf);
     const tails = dailyOpeningTails(assessment,[draft.notional,draft.compareNotional]);
     const fresh = {purpose:'open',realized:'0',closingFee:'0'};
     const daily = dailyProjection({
@@ -746,7 +757,7 @@ function compute() {
       timeZone: $('dailyZone').value, asOf: selectedCutoff(), holdMinutes: draft.holdMinutes,
       changes:dailyOrderChanges({quote:'USD',current:fresh,comparison:fresh},tails),
     });
-    calc = { sim, draft, entryPrice, exits, other, daily, assessment };
+    calc = { sim, draft, entryPrice, exits, other, daily, assessment, assessmentContext };
     for (const [id, v] of [
       ['top-profit', exits.takeProfit],
       ['top-loss', exits.stopLoss],
@@ -1011,6 +1022,10 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
         'Comparison expired. Reopen it from the exchange panel.'));
       return;
     }
+    if (mode!=='demo') {
+      await spotCache.restore(symbol);
+      if (req!==revision) return;
+    }
     data = result;
     if (mode === 'live' && !fileMode) {
       const lastBar = result.perp.at(-1);
@@ -1097,10 +1112,10 @@ $('draft').onsubmit = async (e) => {
     candleTime: selectedTime,
     asOf: selectedCutoff(),
     reference: sim.reference,
-    ...($('execution-model').open && calc.execution && {execution:calc.execution}),
+    ...($('execution-model').open && calc.execution && {execution:calc.execution,...(calc.executionFile && {executionFile:calc.executionFile})}),
     ...(calc.assessment && {assessment:calc.assessment}),
     ...(sim.costEvidence && { historicalCosts: sim.costEvidence }),
-    ...((sim.costEvidence || calc.execution?.costBasis === 'schedule') && { costSchedule: archiveCostSchedule(replayCosts.get()) }),
+    ...((sim.costEvidence || ($('execution-model').open && calc.execution?.costBasis === 'schedule')) && { costSchedule: archiveCostSchedule(replayCosts.get()) }),
     historyReason: sim.reason,
     mean: sim.current.mean,
     comparisonMean: sim.comparison.mean,
@@ -1138,6 +1153,7 @@ $('draft').onsubmit = async (e) => {
   const stillShown = () => submitted === calc && (preview?.snapshot() ?? null) === record.similarSnapshot;
   $('save').disabled = true;
   try {
+    const schedule = sim.costEvidence || record.execution?.costBasis === 'schedule' ? replayCosts.get() : null;
     if (record.assessment) {
       const current=await readAssessment(record.venue,record.symbol);
       if (!stillShown() || current?.digest!==record.assessment.digest) {
@@ -1145,8 +1161,12 @@ $('draft').onsubmit = async (e) => {
         text('save-msg',tr('評価資料が更新されました。現在の結果を確認してください。','Evaluation data changed. Review the current results.'));
         return;
       }
+      record.assessmentArchive = await freezeAssessment(current,record.assessment,submitted.assessmentContext);
     }
     const owner = preview?.owner?.();
+    record.reproduction = await freezePlanEvidence(data,sim,draft,record.asOf,record.id,schedule);
+    if (record.executionFile) record.reproduction.executionFingerprint = record.executionFile.sha256;
+    if (!stillShown()) throw Error('inputs_changed');
     if (record.similarSnapshot && owner) {
       record.referenceAccount = owner.account;
       const scope = { venue: record.venue, account: owner.account };

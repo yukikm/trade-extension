@@ -500,7 +500,7 @@ test('a suspended MV3 worker can save its exact pending plan and reuse only its 
   await assert.rejects(resumed.save(scope, changed.id));
   await assert.rejects(resumed.estimate('bulk', scope, draft));
   await resumed.closeTab(71);
-  assert.deepEqual([...memory.keys()], ['perp-atlas/public-history/bulk']);
+  assert.deepEqual([...memory.keys()], []);
 });
 
 test('a delayed read of an expired draft cannot erase the next estimate for the tab', async () => {

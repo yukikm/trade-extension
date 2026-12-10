@@ -15,12 +15,13 @@ const inspect = rows => candleActivity(rows, start, end, end);
 test('a candle includes the first millisecond and excludes future closes, costs and personal identifiers', () => {
   const rows = market(event('private-entry', start), { ...event('private-add', end - 1), subMs: '9999' },
     event('private-exit', end, 'sell', '180', '2'));
-  rows[0].matchKey = 'private-link';
+  const matchKey = 'f'.repeat(64);
+  rows[0].matchKey = matchKey;
   const result = inspect(rows);
   assert.deepEqual(result, {
     count: 2, closes: 0, net: null, items: [
-      { time: start, action: '新規', side: 'long', price: 100, quantity: 1 },
-      { time: end - 1, action: '増玉', side: 'long', price: 100, quantity: 1 },
+      { time: start, action: '新規', side: 'long', price: 100, quantity: 1, matchKey },
+      { time: end - 1, action: '増玉', side: 'long', price: 100, quantity: 1, matchKey },
     ],
   });
   assert.doesNotMatch(JSON.stringify(result), /private/);
@@ -37,7 +38,7 @@ test('a reversal shows both legs in ledger order and only completed position P&L
   rows[1].matchKey = 'first';
   const result = inspect(rows);
   assert.deepEqual(result.items.map(f => [f.action, f.side, f.matchKey]), [
-    ['部分決済', 'long', undefined], ['決済', 'long', 'first'], ['新規', 'short', undefined],
+    ['部分決済', 'long', 'first'], ['決済', 'long', 'first'], ['新規', 'short', 'latest'],
     ['決済', 'short', 'latest'], ['新規', 'short', undefined],
   ]);
   assert.equal(result.count, 5);
@@ -92,8 +93,8 @@ test('without a price column, a fill or order ID still requires its own quantity
 test('a reversal ID cannot create a history link even when each candle leg has an exact target', async () => {
   const events = [event('open', start), event('reverse', start + 1, 'sell', '102', '2'), event('cover', start + 2)];
   const rows = (await keyedClickHistory(parseHistory({ version: 1, startsFlat: true, events }))).get('bulk/SOL');
-  const keys = inspect(rows).items.filter(item => item.matchKey).map(item => item.matchKey);
-  assert.equal(new Set(keys).size, 2);
+  const keys = [...new Set(inspect(rows).items.map(item => item.matchKey))];
+  assert.equal(keys.length, 2);
   assert.equal(clickSummary(rows, { idKind: 'fill', id: 'reverse', quantity: 1 }, end).matchKey, undefined);
   assert.equal(clickSummary(rows, { idKind: 'fill', id: 'open', quantity: 1 }, end).matchKey, keys[0]);
   assert.equal(clickSummary(rows, { idKind: 'fill', id: 'cover', quantity: 1 }, end).matchKey, keys[1]);
