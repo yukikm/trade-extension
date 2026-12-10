@@ -522,7 +522,7 @@ function bulkOpenSummary({ importedOpenCount, openReview }) {
 
 // Saving is separate from lookup. A change of account, PDA or tab invalidates
 // the button as well as any ongoing per-position requests.
-function nativeImportControls(output, venue, data, account, index, active, onNativeImport, getHistory, atStart, scan) {
+function nativeImportControls(output, venue, data, account, index, active, onNativeImport, getHistory, atStart, scan, openNext) {
   if (!onNativeImport) return;
   const phoenix = venue === 'phoenix';
   const rows = phoenix ? data : data.positions;
@@ -571,6 +571,7 @@ function nativeImportControls(output, venue, data, account, index, active, onNat
   describe();
   controls.append(save, ...(phoenix ? [update] : []), cancel);
   output.prepend(help, controls, message);
+  let savedBaseline, savedScan;
   const runImport = async incremental => {
     if (save.disabled || active.aborted) return;
     const controller = new AbortController();
@@ -588,6 +589,12 @@ function nativeImportControls(output, venue, data, account, index, active, onNat
         if (incremental && (!atStart || getHistory?.()?.revision !== atStart.revision)) syncFailed();
       };
       checkRevision();
+      if (savedScan) {
+        const baseline = journalBaseline(getHistory?.(), venue, account);
+        if (baseline !== savedBaseline) syncFailed();
+        scan = await openNext(savedScan, baseline);
+        savedScan = null;
+      }
       if (phoenix) progress(0, batch.length);
       const result = phoenix ? await (await import('./phoenix-import.js')).phoenixImport(account, index, batch,
         { signal, onProgress: progress, saved: incremental ? atStart.nativePositions : undefined,
@@ -599,8 +606,10 @@ function nativeImportControls(output, venue, data, account, index, active, onNat
         'No verified closes. Saved history is unchanged.'));
       message.textContent = tr('端末に保存中…', 'Saving on this device…');
       await scan?.assertCurrent();
-      const jump = await onNativeImport(result, current);
+      const jump = await onNativeImport(result, current, scan);
       await scan?.finish();
+      savedScan = scan?.id;
+      savedBaseline = journalBaseline(getHistory?.(), venue, account);
       if (current()) message.textContent = tr(`決済済み建玉${result.positions.length}件を保存しました。照合保留${result.excluded}件。`,
         `Saved closed positions · ${result.positions.length}. Excluded · ${result.excluded}.`);
       if (current() && incremental) message.append(tr(
@@ -754,16 +763,19 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
     status.textContent = tr('履歴を照会中…', 'Loading history…');
     try {
       const owner = publicKey(input.value), atStart = getHistory?.();
-      const scan = await openHistoryScan(scanScope(), {
-        resume: e.submitter === resume, kind: e.submitter === delta ? 'update' : 'full',
-        baseline: journalBaseline(atStart, venue, owner), signal: active,
+      const selectedScope = scanScope();
+      const options = {
+        signal: active,
         onProgress: info => {
           if (!active.aborted) {
             checkpoint.textContent = describeScan(info);
             resume.hidden = info.complete === true;
           }
         },
-      });
+      };
+      const scan = await openHistoryScan(selectedScope, { ...options, resume: e.submitter === resume,
+        kind: e.submitter === delta ? 'update' : 'full', baseline: journalBaseline(atStart, venue, owner) });
+      const openNext = (after, baseline) => openHistoryScan(selectedScope, { ...options, after, baseline });
       const refresh = scan.kind !== 'update' ? null : venue === 'jupiter'
         ? savedJupiter(atStart, owner) : await prepareSync(atStart, venue, owner);
       const current = () => !active.aborted && container.isConnected && input.value.trim() === owner;
@@ -791,21 +803,32 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
             const { loadBulkHistory, keepBulkHistory } = await import('./bulk-history.js');
             const { allPlans } = await import('./storage.js');
             const { trackedPlan } = await import('./bulk-plan-match.js');
-            const plans = (await allPlans().catch(() => null))?.filter(p => p.account === owner && trackedPlan(p));
+            const plans = (await allPlans()).filter(p => p.account === owner && trackedPlan(p));
             if (!sync.isConnected || active.aborted || owner !== input.value.trim()) return;
             // Stop both paginated walks if the source view closes or another
             // tab invalidates it. A failed ledger read also cancels the order walk.
             const run = new AbortController();
             const signal = AbortSignal.any([active, run.signal]);
             const fetcher = (url, init) => fetch(url, { ...init, signal: AbortSignal.any([init.signal, signal]) });
+            let orderFailure;
             const [r, orders] = await Promise.all([
               loadBulkHistory(owner, { includeOpen: true, fetcher, refresh: update, scan }),
-              plans?.length ? import('./bulk-orders.js').then(m => m.loadBulkOrders(owner, { signal, scan })).catch(() => null) : null,
+              plans?.length ? import('./bulk-orders.js').then(m => m.loadBulkOrders(owner, { signal, scan })).catch(error => {
+                orderFailure = error;
+                return null;
+              }) : null,
             ]).finally(() => run.abort());
             if (!sync.isConnected || active.aborted || owner !== input.value.trim()) return;
+            // A delta must keep its original overlap until all streams agree.
+            // If the order walk fails, suspend old matches but retain the sync point.
+            if (update && orderFailure) {
+              if (getHistory?.()?.bulkOrders?.some(book => book.account === owner))
+                await onHistory(r.confirmedHistory, null, { account: owner, partial: true }, { revision, current, scan });
+              throw orderFailure;
+            }
             if (r.partial) {
               if (getHistory?.()?.bulkOrders?.some(book => book.account === owner))
-                await onHistory(r.confirmedHistory, null, { account: owner, partial: true }, { revision, current });
+                await onHistory(r.confirmedHistory, null, { account: owner, partial: true }, { revision, current, scan });
               throw Error(tr('BULKの応答が一部しか届いていません。約定・資金調達の履歴を維持しました。再取得してください。',
                 'Partial BULK response. Saved fills and funding are unchanged. Reload the history.'));
             }
@@ -832,18 +855,19 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
               throw new Error(tr('取り込める照合済みの建玉がありません。', 'No verified positions are available to import.') + summary);
             await scan.assertCurrent();
             await onHistory(r.confirmedHistory, keepBulkHistory, { account: owner, orders, plans,
-              orderFills: r.orderFills }, { revision, current, point: r.checkpoint });
-            await scan.finish();
+              orderFills: r.orderFills }, { revision, current, scan, point: r.checkpoint });
+            if (!orderFailure) await scan.finish();
             await showProgress();
             showSyncInfo();
             if (update) {
               const added = r.confirmedHistory.events.length - update.events.length;
               summary += tr(` 差分を反映しました（追加${added}件）。`, ` Updates verified. New records: ${added}.`);
             }
-            if (!plans || plans.length) {
+            if (plans.length) {
               summary += orders ? tr(' 注文状況を更新しました。「保存した計画」で注文IDを確認できます。',
                 ' Order status updated. Review order IDs in Saved plans.')
                 : tr(' 注文状況は照合できません。再取得してください。', ' Order status is unavailable. Reload the history.');
+              if (orderFailure) summary += ' ' + orderFailure.message;
             }
             if (plans?.length && orders) {
               const link = el('a', tr('保存した計画で注文IDを確認 →', 'Review order IDs in Saved plans →'));
@@ -864,7 +888,7 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
                 try {
                   await scan.assertCurrent();
                   await onHistory({ version: 1, startsFlat: true, events: [] }, null,
-                    { account: owner, partial: true }, { revision, current });
+                    { account: owner, partial: true }, { revision, current, scan });
                 } catch (failure) { message = failure.message; }
               }
             }
@@ -886,7 +910,7 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
           const batch = review.updates;
           if (batch.positions.length) {
             await scan.assertCurrent();
-            const jump = await onNativeImport(batch, valid);
+            const jump = await onNativeImport(batch, valid, scan);
             if (!current()) return;
             if (jump) output.append(jump);
           }
@@ -898,8 +922,9 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
           return;
         }
         updatePositions = showJupiterReview(output, review, { spot, signal:active, selection, spotCache, onSpotChange });
+        if (!review.positions.length) await scan.finish();
         nativeImportControls(output, venue, review, review.account, null, active, onNativeImport &&
-          (async (...args) => { const jump = await onNativeImport(...args); showSyncInfo(); return jump; }), undefined, undefined, scan);
+          (async (...args) => { const jump = await onNativeImport(...args); showSyncInfo(); return jump; }), getHistory, atStart, scan, openNext);
         status.textContent = tr('取得しました。', 'History loaded.');
       } else if (venue === 'phoenix') {
         const account = publicKey(input.value),
@@ -909,7 +934,8 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
         output.append(el('p', tr('Phoenix 決済済み建玉 ', 'Phoenix closed positions ') + rows.length + tr('件 ｜ Trader PDA index ', ' · Trader PDA index ') + pdaIndex));
         updatePositions = nativePositionList(output, { venue, positions:rows, spot, signal:active, selection, spotCache, onSpotChange,
           draw:(row) => showPhoenixPosition(account, pdaIndex, row, renderExit) });
-        nativeImportControls(output, venue, rows, account, pdaIndex, active, onNativeImport, getHistory, atStart, scan);
+        if (!rows.length) await scan.finish();
+        nativeImportControls(output, venue, rows, account, pdaIndex, active, onNativeImport, getHistory, atStart, scan, openNext);
         status.textContent = tr('取得しました。', 'History loaded.');
       } else {
         const fetcher = (url, init) => fetch(url, { ...init, signal: AbortSignal.any([init.signal, active]) });
@@ -918,7 +944,7 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
         if (history.events.length) {
           const point = await createSyncPoint(venue, owner, history.events, { from: refresh?.boundary, checkedAt: scan.started });
           await scan.assertCurrent();
-          await onHistory(history, null, null, { point, revision: atStart?.revision, current });
+          await onHistory(history, null, null, { point, revision: atStart?.revision, current, scan });
           showSyncInfo();
           const added = history.events.length - (refresh?.events.length ?? 0);
           status.textContent = refresh ? tr(`差分を反映しました（追加${added}件）。`, `Updates verified. New records: ${added}.`)

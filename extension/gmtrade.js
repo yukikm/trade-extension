@@ -1,9 +1,8 @@
 import { tr } from './i18n.js';
-import { describeScan, openHistoryScan, pageBounds, scanProgress } from './history-pages.js';
+import { baselineForScan, describeScan, openHistoryScan, pageBounds, scanProgress } from './history-pages.js';
 // GMTrade Store IDL and SDK revision 15bedeb8be949184e248bd502a2d46b154176e0b.
 // See docs/gmtrade-history.md for the wire format and conversion sources.
 import { UNIT, decimal, textAmount, displayValue } from './decimal.js';
-import { journalBaseline } from './review-history.js';
 import { reviewUsd } from './review-money.js';
 import { SOL_POOLS, GMTRADE_POOLS, gmtradeSymbol, gmtradeSettlement, sameGmtradeEconomics,
   gmtradeScopeNote, gmtradeHoldReason, gmtradeRecordKey as recordKey } from './gmtrade-settlement.js';
@@ -889,13 +888,7 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
     failed = 0,
     unavailable = 0;
   const scanScope = () => ['live', 'gmtrade', address.value.trim(), '', source.value === 'owner' ? 'indexer' : 'rpc-position'];
-  function baseline(file) {
-    const key = address.value.trim();
-    if (source.value === 'owner') return journalBaseline(file, 'gmtrade', key);
-    // RPC is queried by position address; consult only its known owners.
-    const owners = new Set((file?.nativePositions ?? []).filter(p => p.venue === 'gmtrade' && p.position === key).map(p => p.account));
-    return JSON.stringify([...owners].sort().map(owner => [owner, journalBaseline(file, 'gmtrade', owner)]));
-  }
+  const baseline = file => baselineForScan(scanScope(), file);
   let progressRequest = 0;
   async function showCheckpoint() {
     const generation = ++progressRequest;
@@ -924,13 +917,11 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
       const result = gmtradeImport(snapshot, originLabel === 'Solana RPC' ? 'rpc' : 'file');
       if (!result.positions.length)
         throw Error(tr('取り込める決済履歴がありません。', 'No closed positions are available to import.'));
-      const jump = await onNativeImport(result, valid);
+      const jump = await onNativeImport(result, valid, activeScan);
       if (!current()) return;
       const savedBaseline = scanBaseline === undefined ? undefined : baseline(getHistory?.());
       if (activeScan) {
-        if (next) {
-          await activeScan.advanceBaseline(scanBaseline, savedBaseline);
-        } else {
+        if (!next) {
           await activeScan.finish();
           if (!current()) return;
           activeScan = null;

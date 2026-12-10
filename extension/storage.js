@@ -4,13 +4,16 @@ let connection;
 export function database() {
   if (!connection)
     connection = new Promise((resolve, reject) => {
-      const req = indexedDB.open('perp-atlas', 2);
+      const req = indexedDB.open('perp-atlas', 3);
       req.onupgradeneeded = ({ oldVersion }) => {
         const db = req.result;
         if (oldVersion < 1) db.createObjectStore('plans', { keyPath: 'id' });
         if (oldVersion < 2) {
           db.createObjectStore('journalRows');
           db.createObjectStore('journalMeta');
+        }
+        if (oldVersion < 3) {
+          for (const name of ['scans', 'streams', 'pages']) db.createObjectStore(name);
         }
       };
       req.onsuccess = () => {

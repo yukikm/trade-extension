@@ -1,24 +1,8 @@
+import { database } from './storage.js';
 import { tr } from './i18n.js';
 
 // This journal contains unverified pages until the adapter reconciles the complete
 // history. Only the existing import pipeline can publish them to Trade review.
-let connection;
-async function database() {
-  if (!connection) connection = new Promise((resolve, reject) => {
-    const req = indexedDB.open('perp-atlas-history-pages', 1);
-    req.onupgradeneeded = () => {
-      for (const store of ['scans', 'streams', 'pages']) req.result.createObjectStore(store);
-    };
-    req.onerror = () => { connection = undefined; reject(req.error); };
-    req.onsuccess = () => {
-      const db = req.result;
-      db.onversionchange = () => { db.close(); connection = undefined; };
-      resolve(db);
-    };
-  });
-  return connection;
-}
-
 const stores = ['scans', 'streams', 'pages'];
 const range = scope => IDBKeyRange.bound([scope], [scope, []]);
 const conflict = () => Error(tr('別の取得が先に進みました。保存位置を再読してください。',
@@ -42,6 +26,37 @@ export function scanProgress(scope) {
   });
 }
 
+// A staged response can contain multiple subaccounts in a single upstream page.
+// Discard its whole cursor chain when deleting a constituent account's history.
+export function deleteHistoryPages(tx, { venue, account, subaccount, positions }) {
+  const scopes = tx.objectStore('scans');
+  const cursor = scopes.openKeyCursor(IDBKeyRange.bound(['live', venue], ['live', venue, []]));
+  cursor.onsuccess = () => {
+    const item = cursor.result;
+    if (!item) return;
+    const key = item.key;
+    const [, , address, index, source] = key;
+    const matches = source === 'rpc-position' ? positions.has(address) :
+      address === account && (venue !== 'phoenix' || !subaccount || subaccount.startsWith('PDA ' + index + ' / '));
+    if (matches) {
+      for (const name of ['pages', 'streams']) tx.objectStore(name).delete(range(key));
+      scopes.delete(key);
+    }
+    item.continue();
+  };
+}
+
+// The GMTrade RPC reads by position address. Bind its checkpoint to the
+// journal revisions of all owners already seen for that position.
+export function baselineForScan(scope, file) {
+  const [, venue, address, , source] = scope;
+  const revision = owner => file?.accountRevisions?.[JSON.stringify([venue, owner])] ?? null;
+  if (source !== 'rpc-position') return revision(address);
+  const owners = new Set((file?.nativePositions ?? [])
+    .filter(p => p.venue === venue && p.position === address).map(p => p.account));
+  return JSON.stringify([...owners].sort().map(owner => [owner, revision(owner)]));
+}
+
 export function describeScan(info) {
   if (!info?.pages) return '';
   const period = [info.oldest, info.newest].filter(t => t != null).map(t => new Date(t).toISOString()).join(' – ');
@@ -56,11 +71,12 @@ export function describeScan(info) {
     (info.missing ? tr('欠損または範囲不明の取得ページ ' + info.missing + '件。', 'Pages with gaps or unknown coverage: ' + info.missing + '. ') : '') + gaps + name + ' · ' + cursor;
 }
 
-export async function openHistoryScan(scope, { resume = false, signal, onProgress, baseline = null, kind = 'full' } = {}) {
+export async function openHistoryScan(scope, { resume = false, after, signal, onProgress, baseline = null, kind = 'full' } = {}) {
   signal?.throwIfAborted();
   const state = await transaction(stores, 'readwrite', (tx, done, abort) => {
     const scans = tx.objectStore('scans'), req = scans.get(scope);
     req.onsuccess = () => {
+      if (after !== undefined && (req.result?.id !== after || !req.result.complete)) return abort(conflict());
       if (resume) {
         if (!req.result || req.result.complete || req.result.baseline !== baseline) return abort(conflict());
         done(req.result);
@@ -73,21 +89,11 @@ export async function openHistoryScan(scope, { resume = false, signal, onProgres
     };
   });
   return {
-    started: state.started, kind: state.kind, resumed: resume,
+    scope, id: state.id, started: state.started, kind: state.kind, resumed: resume,
     async assertCurrent() {
       signal?.throwIfAborted();
       const info = await scanProgress(scope);
       if (info?.id !== state.id || info.complete) throw conflict();
-    },
-    async advanceBaseline(previous, next) {
-      await transaction(['scans'], 'readwrite', (tx, done, abort) => {
-        const scans = tx.objectStore('scans'), req = scans.get(scope);
-        req.onsuccess = () => {
-          const info = req.result;
-          if (info?.id !== state.id || info.complete || info.baseline !== previous) return abort(conflict());
-          scans.put({ ...info, baseline: next }, scope);
-        };
-      });
     },
     async read(stream, cursor, fetchPage, inspect, { recheck = false } = {}) {
       signal?.throwIfAborted();

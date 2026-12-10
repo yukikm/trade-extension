@@ -34,6 +34,7 @@ import { historyKey as STORE, localHistoryChanges, loadStoredHistory, reviewHist
 import { mergeNativePositions } from './native-history.js';
 import { nativeNote, nativeEvents, gmtradeSummary } from './native-review-ui.js';
 import { writeReviewHistory } from './click-history.js';
+import { deleteHistoryPages } from './history-pages.js';
 import { nextSyncPoints, sameSource } from './history-sync.js';
 import { accountKey as identity, similarTrades, summarizeTrades } from './similar-trades.js';
 
@@ -82,7 +83,7 @@ export async function saveBulkLink(planId, orderId, remove, revision, current) {
   }, { planId });
 }
 
-async function editStore(change, { planId, stillCurrent, source } = {}) {
+async function editStore(change, { planId, stillCurrent, source, scan, deletePages } = {}) {
   const perform = async () => {
     // Another tab may have removed the selected plan while we waited for the lock.
     const plan = planId ? await getPlan(planId) : null;
@@ -94,7 +95,7 @@ async function editStore(change, { planId, stillCurrent, source } = {}) {
       discardReceipts = { account, planId };
     });
     history.revision = crypto.randomUUID();
-    const saved = await writeReviewHistory(history, stillCurrent, discardReceipts, { revision });
+    const saved = await writeReviewHistory(history, stillCurrent, discardReceipts, { revision }, { scan, deletePages });
     // The initiating view handles its own result. If it has been replaced
     // while waiting for the lock or the index, notify the newly mounted view.
     if (!source || source.signal.aborted)
@@ -417,10 +418,10 @@ function importHelp() {
     ),
     el(
       'p',
-      tr('同じ取引所・口座・サブ口座・銘柄の既存履歴をファイルの全期間で置き換えます。サブ口座があれば subaccount を指定してください。USD金額・数量は小数18桁までの文字列でも入力できます。', 'The file replaces the entire history for each matching exchange, account, subaccount and market. Set subaccount when applicable. USD amounts and quantities can be strings with up to 18 decimal places.')
+      tr('同じ取引所・口座・サブ口座・銘柄のファイル取込分を置き換えます。サブ口座があれば subaccount を指定してください。USD金額・数量は小数18桁までの文字列でも入力できます。', 'The file replaces previously imported file records for each matching exchange, account, subaccount and market. Set subaccount when applicable. USD amounts and quantities can be strings with up to 18 decimal places.')
     ),
-    el('p', tr('Phoenix・Jupiter・GMTradeの「取引所履歴」と正規化済みJSONは別の取込元として扱います。口座欄で選んだ履歴だけを集計・消去します。',
-      'Phoenix, Jupiter and GMTrade exchange histories are kept separately from normalized JSON. Totals and deletion apply only to the source selected under Account.')),
+    el('p', tr('取引所から取得した履歴と正規化済みJSONは別の取込元として扱います。口座欄で選んだ履歴だけを集計・消去します。',
+      'Exchange imports and normalized JSON have separate histories. Totals and deletion apply only to the source selected under Account.')),
     el(
       'p',
       tr('注文IDは orderId に文字列で指定します。計画IDを planId に指定する場合は、同じ注文の新規・増玉の全約定に付けてください。決済には付けません。', 'Use a string for orderId. If you supply planId, include it on every opening and add-on fill for that order. Omit it from exit fills.')
@@ -633,7 +634,7 @@ export function renderReview(
       }
       const syncPoints = nextSyncPoints(old, combined, imported, source?.point);
       return { ...combined, nativePositions: old.nativePositions, orderLinks, bulkOrders, syncPoints };
-    }, { source: token, stillCurrent: source && valid });
+    }, { source: token, stillCurrent: source && valid, scan: source?.scan });
     if (current()) {
       const target = bulk?.plans?.length ? { venue:'bulk', account:bulk.account } :
         imported.events.find((e) => !venue || e.venue === venue);
@@ -647,7 +648,7 @@ export function renderReview(
     }
   }
 
-  async function acceptNative({ positions: incoming, excluded }, isCurrent, version) {
+  async function acceptNative({ positions: incoming, excluded }, isCurrent, version, scan) {
     const revision = file?.revision;
     const valid = () => current() && version === importVersion && isCurrent() && file?.revision === revision;
     if (!incoming.length || !valid()) throw Error(tr('取込対象が変わりました。再取得してください。', 'Import selection changed. Reload the history.'));
@@ -658,7 +659,7 @@ export function renderReview(
       const orderLinks = retainOrderLinks(old.orderLinks,
         orderIndex(withNativeReferences(reviewPositions({ ...old, nativePositions }))));
       return { ...old, nativePositions, orderLinks };
-    }, { source: token, stillCurrent: valid });
+    }, { source: token, stillCurrent: valid, scan });
     if (current()) {
       if (valid()) {
         group = identity(incoming[0]);
@@ -1153,6 +1154,10 @@ export function renderReview(
       button(tr('表示口座の履歴を消去', 'Delete this account’s history'), async () => {
         if (!group || !confirm(tr('表示中の口座の取込履歴をこの端末から削除しますか？', 'Delete the selected account’s imported history from this device?'))) return;
         const target = group;
+        const [selectedVenue, account, subaccount, ...lanes] = JSON.parse(target);
+        const positions = new Set(file.nativePositions?.filter(p => identity(p) === target).map(p => p.position));
+        const deletePages = lanes.includes('file') ? undefined :
+          tx => deleteHistoryPages(tx, { venue: selectedVenue, account, subaccount, positions });
         importVersion++;
         mountAccount();
         try {
@@ -1169,7 +1174,7 @@ export function renderReview(
               nativePositions: (old.nativePositions ?? []).filter(p => identity(p) !== target),
               bulkOrders: (old.bulkOrders ?? []).filter(book => identity({ venue:'bulk', account:book.account }) !== target),
               orderLinks: (old.orderLinks ?? []).filter((link) => identity(link) !== target) };
-          }, { source: token });
+          }, { source: token, deletePages });
           if (current()) {
             apply(next);
             status.textContent = tr('口座の取込履歴を削除しました。', 'Deleted the imported account history.');
@@ -1193,7 +1198,7 @@ export function renderReview(
         import('./gmtrade.js').then(({ renderGmtrade }) => {
           if (current() && panel.isConnected)
             updateGmtradeSpot = renderGmtrade(panel, { spot, selection, spotCache, onSpotChange, signal, getHistory: () => file,
-              onNativeImport: (batch, valid) => acceptNative(batch, valid, accountVersion) });
+              onNativeImport: (batch, valid, scan) => acceptNative(batch, valid, accountVersion, scan) });
         }).catch(error => {
           panel.textContent = tr(`GMTrade履歴を読み込めません。 ${error.message}`, `Cannot load GMTrade history. ${error.message}`);
         });
@@ -1204,7 +1209,7 @@ export function renderReview(
           if (current() && panel.isConnected)
             updateAccountSpot = renderAccount(panel, { venue, spot, selection, spotCache, onSpotChange, signal,
               renderExit: renderNativeExit,
-              onNativeImport: (batch, valid) => acceptNative(batch, valid, accountVersion),
+              onNativeImport: (batch, valid, scan) => acceptNative(batch, valid, accountVersion, scan),
               getHistory: () => file,
               onHistory: (input, keepExisting, bulk, source) => accept(input, accountVersion, { keepExisting, bulk, source, allowSettlements: venue === 'bulk' }) });
         })

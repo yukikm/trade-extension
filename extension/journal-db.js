@@ -1,4 +1,5 @@
 import { database, forgetBulkReceipts } from './storage.js';
+import { baselineForScan } from './history-pages.js';
 import { tr } from './i18n.js';
 
 const lists = ['events', 'nativePositions', 'bulkOrders', 'orderLinks', 'syncPoints'];
@@ -13,7 +14,7 @@ function* records(file) {
       const venue = row.venue ?? (kind === 'bulkOrders' ? 'bulk' : '');
       const source = row.importSource ?? row.historySource ?? (kind === 'nativePositions' || kind === 'syncPoints' || kind === 'bulkOrders'
         ? 'exchange' : kind === 'orderLinks' ? 'manual' : 'legacy');
-      const id = kind === 'orderLinks' ? [row.planId, row.orderId] :
+      const id = kind === 'orderLinks' ? [row.planId, row.nativeEntryId ?? row.orderId] :
         kind === 'events' ? [row.type, row.id] : row.id ?? row.account;
       const key = [file.mode ?? 'live', venue, row.account, row.subaccount ?? [], row.market ?? row.symbol ?? [], source, kind, id];
       const value = { ...row };
@@ -69,7 +70,7 @@ export async function readJournal() {
   });
 }
 
-export async function saveJournal(file, { expected, valid, discardReceipts } = {}) {
+export async function saveJournal(file, { expected, valid, discardReceipts, scan, deletePages } = {}) {
   const db = await database();
   const next = new Map();
   for (const item of records(file)) {
@@ -80,16 +81,20 @@ export async function saveJournal(file, { expected, valid, discardReceipts } = {
   return new Promise((resolve, reject) => {
     const names = ['journalMeta', 'journalRows'];
     if (discardReceipts) names.push('plans');
+    if (deletePages) names.push('scans', 'streams', 'pages');
+    else if (scan) names.push('scans');
     const tx = db.transaction(names, 'readwrite');
     const meta = tx.objectStore('journalMeta');
     const rows = tx.objectStore('journalRows');
     const rev = meta.get('revision');
     const accounts = meta.get('accounts');
+    const stage = scan && tx.objectStore('scans').get(scan.scope);
     const keys = rows.getAllKeys(), values = rows.getAll();
     let failure, revisions;
     values.onsuccess = () => {
       try {
-        if (rev.result !== expected || (valid && !valid())) {
+        if (rev.result !== expected || (valid && !valid()) ||
+            (scan && (stage.result?.id !== scan.id || stage.result.complete))) {
           throw Error(tr('履歴または取込対象が変わりました。再取得してください。', 'The history or selection changed. Reload the history.'));
         }
         revisions = accounts.result ?? {};
@@ -113,6 +118,13 @@ export async function saveJournal(file, { expected, valid, discardReceipts } = {
           rows.put(value, key);
         }
         if (discardReceipts) forgetBulkReceipts(tx.objectStore('plans'), discardReceipts.account, discardReceipts.planId);
+        if (deletePages) deletePages(tx);
+        if (scan) {
+          // Check the generation and advance its journal baseline in the same
+          // transaction as the verified rows, even if the tab exits before finish.
+          const baseline = baselineForScan(scan.scope, { nativePositions: file.nativePositions, accountRevisions: revisions });
+          tx.objectStore('scans').put({ ...stage.result, baseline }, scan.scope);
+        }
         meta.put(revisions, 'accounts');
         meta.put(file.revision ?? null, 'revision');
       } catch (error) {
