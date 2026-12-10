@@ -9,7 +9,7 @@ const ticket='<main style="margin:100px 0 0 50vw"><div id="orderForm"><div><div>
 
 (async()=>{
   const {holdoutFixture,hour}=await import('../test/fixtures/holdout.js');
-  const data=holdoutFixture(Math.floor(Date.now()/hour)*hour-101*hour);
+  const now=Date.now(), data=holdoutFixture(Math.floor(now/hour)*hour-101*hour);
   const browser=await chromium.launch(launchOptions(false));
   try {
     const page=await browser.newPage({locale:'en-US'}), errors=[];
@@ -21,8 +21,14 @@ const ticket='<main style="margin:100px 0 0 50vw"><div id="orderForm"><div><div>
       return /^\/[a-z0-9-]+\.js$/.test(u.pathname) ? route.fulfill({path:path.join(extension,u.pathname.slice(1))}) : route.abort();
     });
     await page.goto(origin+'/trade/SOL-USD');
-    await page.evaluate(async({data,account})=>{
+    await page.clock.setFixedTime(data.rule.evaluationFrom-1000);
+    await page.evaluate(async rule=>{
       chrome.i18n={getUILanguage:()=>'en'};
+      const {registerAssessmentRule}=await import('/holdout-assessment.js');
+      await registerAssessmentRule(JSON.stringify({version:2,rule}),rule);
+    },data.rule);
+    await page.clock.setFixedTime(now);
+    await page.evaluate(async({data,account})=>{
       const listeners=new Set();
       chrome.storage={onChanged:{addListener:f=>listeners.add(f),removeListener:f=>listeners.delete(f)},
         local:{set:async o=>listeners.forEach(f=>f(o,'local'))}};
@@ -64,7 +70,11 @@ const ticket='<main style="margin:100px 0 0 50vw"><div id="orderForm"><div><div>
     },account);
     await panel.click('Track in this tab');
     const report=()=>panel.read(root=>root.getElementById('order-assessment').textContent);
-    await pauseUntil(async()=> (await report()).includes('Expected P&L from independent evaluation'),15000,'qualified order-panel estimate');
+    try {
+      await pauseUntil(async()=> (await report()).includes('Expected P&L from independent evaluation'),15000,'qualified order-panel estimate');
+    } catch(error) {
+      throw Error(error.message+' · '+await report()+' · '+(await panel.read(root=>root.getElementById('status')?.textContent)??'')+' · '+errors.join(' / '));
+    }
     assert.match(await report(),/\$4\.00 \/ \$8\.00/);
     assert.match(await report(),/-\$60\.00 \(10\)/);
     await panel.click('#save');

@@ -38,7 +38,14 @@ const {launchOptions,extension}=require('./extension-browser.cjs');
     await page.locator('#holdMinutes').selectOption('15');
     await page.locator('#thresholdPct').fill('0.5');
     await page.locator('#holdout-assessment > details > summary').click();
-    const upload=async data=>page.locator('#holdout-assessment input').setInputFiles({
+    // Advance the browser clock across the independent period. A file's
+    // dates cannot establish that the sampler actually registered it first.
+    await page.clock.setFixedTime(bundle.rule.evaluationFrom-1000);
+    await page.locator('#assessment-rule-file').setInputFiles({
+      name:'rule.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({version:2,rule:bundle.rule}))});
+    await page.locator('#holdout-assessment [role=status]').filter({hasText:'Rule registered'}).waitFor();
+    await page.clock.setFixedTime(now);
+    const upload=async data=>page.locator('#assessment-evidence-file').setInputFiles({
       name:'assessment.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(data))});
     await upload(bundle);
     await page.locator('#estimate').filter({hasText:'Independent evaluation mean'}).waitFor();
@@ -50,6 +57,7 @@ const {launchOptions,extension}=require('./extension-browser.cjs');
     const plans=()=>page.evaluate(async()=>(await import('./storage.js')).allPlans());
     const original=(await plans())[0].assessment;
     assert.deepEqual(original.sizes.map(s=>s.mean),['4','8']);
+    assert.equal(original.registeredAt,bundle.rule.evaluationFrom-1000);
     const conflict=structuredClone(bundle);conflict.rule.minCount=4;
     await upload(conflict);
     await page.locator('#holdout-assessment [role=status]').filter({hasText:'frozen terms differ'}).waitFor();
@@ -72,6 +80,13 @@ const {launchOptions,extension}=require('./extension-browser.cjs');
     await page.locator('[data-page=plans]').click();
     await page.getByText('Saved plans',{exact:true}).first().waitFor();
     assert.equal(await page.locator('#plans').getByText('Independent evaluation and frozen criteria',{exact:true}).count(),2);
+    await page.locator('[data-page=analysis]').click();
+    const late=structuredClone(bundle); late.rule.id+='-retrospective';
+    await upload(late);
+    await page.locator('#estimate').filter({hasText:'Historical reference only'}).waitFor();
+    await page.locator('#assessment-rule-file').setInputFiles({
+      name:'late-rule.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({version:2,rule:late.rule}))});
+    await page.locator('#holdout-assessment [role=status]').filter({hasText:'Register before evaluation begins'}).waitFor();
     assert.deepEqual(errors,[]);
     console.log('PASS independent live assessment, fixed rule, corrected costs and both saved versions');
   } finally {await browser.close();}

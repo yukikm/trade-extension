@@ -4,6 +4,7 @@ import { decimal, numeric, textAmount, UNIT } from './decimal.js';
 import { parseOrderWindows, orderWindowOutcome } from './execution-orders.js';
 import { database } from './storage.js';
 import { tr } from './i18n.js';
+import { spotSeries } from './spot-series.js';
 
 const BAR = 300_000, HOUR = 3_600_000, OFFSET = 4 * BAR;
 export const maxAssessmentBytes = 8 * 1024 * 1024;
@@ -22,39 +23,124 @@ function fields(o,keys) {
 
 const ruleKeys = ['id','source','venue','symbol','side','notionals','thresholdPct','holdMinutes','trainingFrom','frozenAt',
   'evaluationFrom','evaluationSplit','evaluationTo','validUntil','minCount','maxMissingPct','maxGapUsd'];
-export function parseAssessmentBundle(text) {
-  requireValue(typeof text === 'string' && text.length <= maxAssessmentBytes && new TextEncoder().encode(text).length <= maxAssessmentBytes);
-  const raw = JSON.parse(text);
-  fields(raw,['version','dataset','spotSource','rule','spot','orders']);
-  const r = raw.rule;
-  fields(r,ruleKeys);
-  requireValue(raw.version === 1 && [raw.dataset,raw.spotSource,r.id,r.source].every(label) &&
+// Canonicalize fields before comparing an independently uploaded registration
+// and evidence file. The series ID identifies the USD series, not the native
+// USDC counter-token of the registered pool.
+function seriesTerms(s, symbol) {
+  const keys=['symbol','market','network','pool','base','counter','priceKind','quote','intervalMs','seriesId','version'];
+  fields(s,keys);
+  const expected=spotSeries[symbol];
+  requireValue(expected && s.symbol===symbol && s.market===expected.market && s.network===expected.network &&
+    s.pool===expected.pool && s.base===expected.token && s.counter===expected.counter && s.priceKind==='spot' &&
+    s.quote==='USD' && s.intervalMs===BAR && s.seriesId===expected.market+':spot:usd:5m' && s.version==='1');
+  return Object.fromEntries(keys.map(k=>[k,s[k]]));
+}
+function readRule(r,version) {
+  const keys=version===2?[...ruleKeys,'spotSeries','orderSource','settlementSource']:ruleKeys;
+  fields(r,keys);
+  requireValue([r.id,r.source].every(label) && Object.hasOwn(spotSeries,r.symbol) &&
     ['bulk','pacifica','phoenix'].includes(r.venue) && ['long','short'].includes(r.side) &&
-    pair(r.notionals) && r.notionals.every(x=>decimal(x)>0n) && pair(r.maxGapUsd) &&
+    pair(r.notionals) && r.notionals.every(x=>decimal(x)>0n) && (version===1 || decimal(r.notionals[0])!==decimal(r.notionals[1])) && pair(r.maxGapUsd) &&
     value(r.thresholdPct) && decimal(r.thresholdPct) <= 100n*UNIT &&
     Number.isSafeInteger(r.holdMinutes) && r.holdMinutes >= 5 && r.holdMinutes % 5 === 0 && r.holdMinutes <= 1440 &&
     [r.trainingFrom,r.frozenAt,r.evaluationFrom,r.evaluationSplit,r.evaluationTo,r.validUntil].every(instant) &&
     r.trainingFrom < r.frozenAt && r.frozenAt <= r.evaluationFrom && r.evaluationFrom < r.evaluationSplit &&
     r.evaluationSplit < r.evaluationTo && r.evaluationTo < r.validUntil && r.evaluationTo-r.trainingFrom <= 10000*HOUR &&
     Number.isSafeInteger(r.minCount) && r.minCount >= 2 && r.minCount <= 10000 &&
-    value(r.maxMissingPct) && decimal(r.maxMissingPct) <= 100n*UNIT && Array.isArray(raw.spot) && raw.spot.length <= 120000);
+    value(r.maxMissingPct) && decimal(r.maxMissingPct) <= 100n*UNIT);
+  const rule=Object.fromEntries(keys.map(k=>[k,r[k]]));
+  if (version===2) {
+    requireValue(label(r.orderSource) && label(r.settlementSource));
+    rule.spotSeries=seriesTerms(r.spotSeries,r.symbol);
+  }
+  return rule;
+}
+function readJson(text) {
+  requireValue(typeof text === 'string' && text.length <= maxAssessmentBytes && new TextEncoder().encode(text).length <= maxAssessmentBytes);
+  return JSON.parse(text);
+}
+export function parseAssessmentBundle(text) {
+  const raw=readJson(text), current=raw.version===2;
+  requireValue(current || raw.version===1);
+  fields(raw,['version','dataset','spotSource','rule','spot','orders',...(current?['settlements']:[])]);
+  const rule=readRule(raw.rule,raw.version), r=rule, importedAt=Date.now();
+  requireValue(label(raw.dataset) && Array.isArray(raw.spot) && raw.spot.length<=120000);
+  if (current) requireValue(JSON.stringify(seriesTerms(raw.spotSource,r.symbol))===JSON.stringify(r.spotSeries) &&
+    raw.orders.source===r.orderSource);
+  else requireValue(label(raw.spotSource));
   const orders = parseOrderWindows(raw.orders,r.venue,r.symbol);
   requireValue(orders.side === r.side);
-  const closes = new Map();
-  for (const bar of raw.spot) {
-    fields(bar,['time','availableAt','basis','close']);
+  if (current) for (const window of orders.windows.values())
+    for (const order of window.orders.values()) requireValue(order.knownAt<=importedAt);
+  const closes=new Map(), revisions=new Map();
+  // Process by availability so a later contradiction of an immutable revision
+  // cannot change the price an earlier decision was permitted to use.
+  for (const bar of raw.spot.toSorted((a,b)=>a?.availableAt-b?.availableAt)) {
+    fields(bar,['time','availableAt','basis','close',...(current?['seriesId','version','revision','endAt','observedAt','publishedAt']:[])]);
+    if (current) requireValue(bar.seriesId===r.spotSeries.seriesId && bar.version===r.spotSeries.version &&
+      label(bar.revision) && bar.endAt===bar.time+BAR && instant(bar.observedAt) && bar.observedAt>=bar.availableAt && bar.observedAt<=importedAt &&
+      (bar.basis==='observed' ? bar.observedAt===bar.availableAt && bar.publishedAt===null :
+        instant(bar.publishedAt) && bar.publishedAt===bar.availableAt));
     requireValue(instant(bar.time) && bar.time % BAR === 0 && instant(bar.availableAt) && bar.availableAt >= bar.time+BAR &&
       ['observed','published'].includes(bar.basis) && value(bar.close) && decimal(bar.close)>0n);
     if (!closes.has(bar.time)) closes.set(bar.time,new Map());
     const versions = closes.get(bar.time), amount = decimal(bar.close);
-    versions.set(bar.availableAt,versions.has(bar.availableAt) && versions.get(bar.availableAt)!==amount ? null : amount);
+    let close=amount;
+    if (current) {
+      const key=bar.time+'/'+bar.revision;
+      if (revisions.has(key) && revisions.get(key)!==amount) close=null;
+      revisions.set(key,close);
+    }
+    if (versions.has(bar.availableAt) && versions.get(bar.availableAt)!==close) close=null;
+    versions.set(bar.availableAt,close);
   }
-  const rule = Object.fromEntries(ruleKeys.map(key=>[key,r[key]]));
-  return {rule,dataset:raw.dataset,spotSource:raw.spotSource,orders,closes};
+  const settlements=new Map();
+  if (current) {
+    requireValue(Array.isArray(raw.settlements) && raw.settlements.length<=20000);
+    const ids=new Set();
+    for (const receipt of raw.settlements) {
+      fields(receipt,['positionRef','venue','symbol','side','entryTime','notionalUsd','source','knownAt','fills']);
+      requireValue(label(receipt.positionRef) && !ids.has(receipt.positionRef) && receipt.venue===r.venue &&
+        receipt.symbol===r.symbol && receipt.side===r.side && receipt.source===r.settlementSource &&
+        instant(receipt.entryTime) && receipt.entryTime%BAR===0 && instant(receipt.knownAt) &&
+        value(receipt.notionalUsd) && receipt.knownAt<=importedAt && Array.isArray(receipt.fills));
+      const key=receipt.entryTime+'/'+decimal(receipt.notionalUsd);
+      requireValue(!settlements.has(key));
+      ids.add(receipt.positionRef);
+      for (const fill of receipt.fills) {
+        fields(fill,['phase','at','price','quantity','quoteUsd','before','after','sequence']);
+        requireValue(['entry','exit','liquidation'].includes(fill.phase) && instant(fill.at) &&
+          fill.at<=receipt.knownAt && instant(fill.sequence) && [fill.price,fill.quantity,fill.before,fill.after].every(value) &&
+          decimal(fill.price)>0n && decimal(fill.quantity)>0n && (fill.quoteUsd===null || value(fill.quoteUsd) && decimal(fill.quoteUsd)>0n));
+      }
+      settlements.set(key,receipt);
+    }
+  }
+  return {rule,dataset:raw.dataset,spotSource:current?r.spotSeries.seriesId+' v'+r.spotSeries.version:raw.spotSource,
+    orders,closes,settlements,version:raw.version};
+}
+
+// A position-linked receipt independently corroborates every entry and exit
+// actually taken from the simulated liquidity. Its consecutive position-event
+// sequence and balances must span a flat-to-flat lifecycle for this order.
+function confirmedSettlement(receipt, fills, cutoff) {
+  if (!receipt || receipt.knownAt>cutoff || receipt.fills.length!==fills.length || !fills.length) return false;
+  let balance=0n;
+  for (const [i,expected] of fills.entries()) {
+    const f=receipt.fills[i];
+    if (f.phase!==expected.phase || f.at!==expected.at || decimal(f.price)!==expected.price ||
+        decimal(f.quantity)!==expected.quantity || (f.quoteUsd===null?null:decimal(f.quoteUsd))!==expected.quoteUsd ||
+        decimal(f.before)!==balance || (i && f.sequence!==receipt.fills[i-1].sequence+1)) return false;
+    balance+=f.phase==='entry'?expected.quantity:-expected.quantity;
+    if (balance<0n || decimal(f.after)!==balance || (!balance && i<fills.length-1)) return false;
+  }
+  return balance===0n;
 }
 
 export function assessmentReason(key) {
   const reasons = {
+    registration:['事前登録を確認できないため参考成績','Historical reference only · no verified advance registration'],
+    settlement:['保有から実決済までの照合不足','Position continuity or actual settlement unverified'],
     scope:['固定ルールの適用範囲外','Outside the frozen rule scope'], period:['独立評価期間が未完了または適用期限外','Evaluation incomplete or rule expired'],
     training:['調整期間の共通件数なし','No verified training sample'], sample:['独立評価の共通件数不足','Insufficient matched evaluation sample'],
     coverage:['欠損率が基準を超過','Missing share exceeds limit'], split:['評価区間の共通件数なし','Empty evaluation interval'],
@@ -87,7 +173,7 @@ function sample(bundle,from,to,asOf) {
   const {rule:r,orders} = bundle, rows=[], exclusions={};
   let unknown=0, signals=0;
   const sizes=r.notionals.map(n=>decimal(n)), sign=r.side==='long'?1n:-1n;
-  const limit=Math.min(to,asOf);
+  const limit=Math.min(to-1,asOf);
   for (let time=Math.ceil((from-OFFSET)/HOUR)*HOUR+OFFSET; time<to && time<=asOf; time+=HOUR) {
     const closes=Array.from({length:4},(_,i)=>closeAt(bundle,time-(i+1)*BAR,time));
     if (closes.some(x=>x==null)) { unknown++; exclusions.spot=(exclusions.spot??0)+1; continue; }
@@ -98,7 +184,15 @@ function sample(bundle,from,to,asOf) {
     const results=sizes.map(size=>{
       const order=window?.orders.get(size);
       if (order && order.type!=='market') return {error:'order_type'};
-      return orderWindowOutcome(orders,{entryTime,exitTime},size,sign>0n,limit);
+      const fills=[];
+      const result=orderWindowOutcome(orders,{entryTime,exitTime},size,sign>0n,limit,fill=>fills.push(fill));
+      if (!result.error && bundle.version===2) {
+        const receipt=bundle.settlements.get(entryTime+'/'+size);
+        if (receipt && receipt.knownAt>limit) return {error:'boundary'};
+        if (fills.length ? !confirmedSettlement(receipt,fills,limit) : receipt?.fills.length)
+          return {error:'settlement'};
+      }
+      return result;
     });
     const reasons=results.map(x=>x.error==='order_pending'?'boundary':x.error??null);
     if (reasons.some(Boolean)) {
@@ -121,6 +215,11 @@ export function assessBundle(bundle,context) {
       ![context.notional,context.compareNotional].every((n,i)=>numeric(n) && decimal(n,{exact:true})===decimal(r.notionals[i]))) {
     reasons.push('scope'); return result;
   }
+  const registration=bundle.registration;
+  const verified=bundle.version===2 && instant(registration?.registeredAt) &&
+    registration.registeredAt<r.evaluationFrom && registration.terms===JSON.stringify(r) && registration.registeredAt<=asOf;
+  result.registeredAt=verified?registration.registeredAt:null;
+  if (!verified) reasons.push('registration');
   if (asOf<r.evaluationTo || asOf>=r.validUntil) reasons.push('period');
   const training=sample(bundle,r.trainingFrom,r.frozenAt,asOf);
   // Training is evaluated at freeze time. Later receipts and later revisions
@@ -154,23 +253,47 @@ export function assessBundle(bundle,context) {
 }
 
 const activeKey=(venue,symbol)=>['activeAssessment',venue,symbol];
+function recordRule(db,rule,active) {
+  const terms=JSON.stringify(rule);
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction('journalMeta','readwrite'), store=tx.objectStore('journalMeta');
+    const key=['assessmentRule',rule.venue,rule.symbol,rule.id], read=store.get(key);
+    let failure, registration=null;
+    read.onsuccess=()=>{
+      const old=read.result, previous=typeof old==='string'?old:old?.terms;
+      const now=Date.now();
+      if (previous && previous!==terms)
+        failure=Error(tr('このルール版の固定条件と一致しません。','The frozen terms differ for this rule version.'));
+      else if (!active && now>=rule.evaluationFrom)
+        failure=Error(tr('独立評価開始前に登録してください。過去の資料は参考成績として読み込めます。',
+          'Register before evaluation begins. Historical evidence can be loaded as a reference.'));
+      if (failure) { tx.abort(); return; }
+      // Legacy string records did not timestamp registration. Importing a
+      // backdated bundle is never equivalent to registering before evaluation.
+      const registeredAt=old?.registeredAt ?? (active ? null : now);
+      const record={terms,registeredAt};
+      store.put(record,key);
+      if (registeredAt!==null) registration=record;
+      if (active) store.put({...active,registration},activeKey(rule.venue,rule.symbol));
+    };
+    tx.oncomplete=()=>resolve(registration);
+    tx.onabort=()=>reject(failure??tx.error);
+  });
+}
+export async function registerAssessmentRule(text,scope) {
+  const raw=readJson(text);
+  fields(raw,['version','rule']);
+  requireValue(raw.version===2);
+  const rule=readRule(raw.rule,2);
+  requireValue(rule.venue===scope.venue && rule.symbol===scope.symbol);
+  return recordRule(await database(),rule,null);
+}
 export async function installAssessment(text) {
   const bundle=parseAssessmentBundle(text);
   const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));
   const digest=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
-  const {rule}=bundle, fixed=JSON.stringify(rule), db=await database();
-  return new Promise((resolve,reject)=>{
-    const tx=db.transaction('journalMeta','readwrite'), store=tx.objectStore('journalMeta');
-    const ruleKey=['assessmentRule',rule.venue,rule.symbol,rule.id], read=store.get(ruleKey);
-    let conflict=false;
-    read.onsuccess=()=>{
-      if (read.result && read.result!==fixed) { conflict=true; tx.abort(); return; }
-      store.put(fixed,ruleKey);
-      store.put({text,digest},activeKey(rule.venue,rule.symbol));
-    };
-    tx.oncomplete=()=>resolve({...bundle,digest});
-    tx.onabort=()=>reject(conflict?Error(tr('このルール版の固定条件と一致しません。','The frozen terms differ for this rule version.')):tx.error);
-  });
+  const registration=await recordRule(await database(),bundle.rule,{text,digest});
+  return {...bundle,digest,registration};
 }
 export async function readAssessment(venue,symbol) {
   const db=await database();
@@ -191,5 +314,5 @@ export async function removeAssessment(venue,symbol) {
 export async function activeAssessment(context) {
   if (context.mode!=='live' || !['bulk','pacifica','phoenix'].includes(context.venue)) return null;
   const saved=await readAssessment(context.venue,context.symbol);
-  return saved?assessBundle({...parseAssessmentBundle(saved.text),digest:saved.digest},context):null;
+  return saved?assessBundle({...parseAssessmentBundle(saved.text),digest:saved.digest,registration:saved.registration},context):null;
 }

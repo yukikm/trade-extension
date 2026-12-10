@@ -714,7 +714,8 @@
       }
       if (!assessment?.sizes?.length) return;
       const {rule, sizes} = assessment;
-      const details = el('details', {}, el('summary', {}, tr('独立評価の期間と分母', 'Evaluation periods and counts')));
+      const details = el('details', {}, el('summary', {}, assessment.reasons?.includes('registration') ?
+        tr('参考成績の期間と分母', 'Historical reference periods and counts') : tr('独立評価の期間と分母', 'Evaluation periods and counts')));
       const date = at => new Date(at).toISOString();
       const privateText = value => el('span',{class:'private-amount',role:'img','aria-label':value});
       details.append(el('p', {}, privateText(rule.id), ' · ', privateText(assessment.dataset), ' · ' +

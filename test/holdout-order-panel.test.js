@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createLiveService} from '../extension/live-worker.js';
 import {assessBundle, parseAssessmentBundle} from '../extension/holdout-assessment.js';
-import {holdoutFixture} from './fixtures/holdout.js';
+import {holdoutFixture,testRegistration} from './fixtures/holdout.js';
 
 test('an observed new USD order displays and saves the exact independent result and rejects superseded evidence',async()=>{
   const bundle = holdoutFixture();
@@ -12,7 +12,8 @@ test('an observed new USD order displays and saves the exact independent result 
   const live = createLiveService({clock:()=>now, readLot:async()=>({unit:'SOL',step:'1',rounding:'floor'}),
     assess:async context=>{
       reads++;
-      return assessBundle({...parseAssessmentBundle(JSON.stringify(bundle)),digest},context);
+      const parsed=parseAssessmentBundle(JSON.stringify(bundle));
+      return assessBundle({...parsed,registration:testRegistration(parsed.rule),digest},context);
     }, assessmentVersion:async()=>({digest}), savePlan:async plan=>saved.push(plan)});
   const snapshot={account:'account',complete:true,fetchedAt:now,validUntil:now+5000,mode:'net',orders:[],positions:[]};
   const draft={unit:'USD',value:100,side:'long',entryPrice:100,compareRatio:2,orderDraft:{
