@@ -27,8 +27,10 @@ const key = (p, id) => JSON.stringify([p.venue, p.account, p.subaccount ?? null,
 export function applyVerifiedPlans(positions, plans, file) {
   const refs = new Map(), taken = new Set((file.orderLinks ?? []).map(l => l.planId));
   for (const plan of plans) {
-    if (!validReference(plan, plan.entryReference)) continue;
-    const k = key(plan, plan.entryReference);
+    const auto = plan.venue==='gmtrade' && plan.gmSubmission;
+    const reference = plan.entryReference ?? (auto && auto.order);
+    if (!validReference(plan,reference)) continue;
+    const k = key(plan,reference);
     refs.set(k, refs.has(k) ? null : {plan, fills:[]});
   }
   if (!refs.size) return;
@@ -64,6 +66,14 @@ export function applyVerifiedPlans(positions, plans, file) {
       if (p.native || !point || point.count !== counts.get(p.account) || point.checkedAt < plan.time ||
           fills.some(e => e.type !== 'fill' || e.time > point.through ||
           e.time > point.checkedAt || e.side !== (plan.side === 'long' ? 'buy' : 'sell'))) continue;
+    } else if (p.venue==='gmtrade' && plan.gmSubmission && !plan.entryReference) {
+      const r=plan.gmSubmission;
+      if (!['indexer','rpc'].includes(p.historySource) || GMTRADE_POOLS.get(p.market)!==plan.symbol+'/USD [USDC-USDC]' ||
+          r.owner!==p.account || r.pool!==p.market || r.side!==p.side || r.incomplete || !r.fills?.length ||
+          !['partial','partialCanceled','filled'].includes(r.status) || fills.length!==r.fills.length ||
+          new Set(fills.map(e=>e.tradeId)).size!==fills.length || fills.some(e=>!e.nativeEntryId || e.position!==r.position ||
+          e.order!==r.order || e.store!==r.store || !r.fills.some(f=>f.tradeId===e.tradeId && f.previousId===e.previousId &&
+            f.slot===e.slot && f.before===e.beforeUsd && f.after===e.afterUsd && f.atoms===e.deltaAtoms && f.price===e.executionPerAtom))) continue;
     } else if (fills.length !== 1 || !fills[0].nativeEntryId ||
         (p.venue === 'gmtrade' && (!['indexer','rpc'].includes(p.historySource) ||
           GMTRADE_POOLS.get(p.market) !== plan.symbol + '/USD [USDC-USDC]'))) continue;
