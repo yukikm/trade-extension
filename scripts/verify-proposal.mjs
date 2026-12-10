@@ -10,6 +10,10 @@ import { replay, candleContext } from '../extension/analysis.js';
 
 const endTime = Date.UTC(2026, 11, 7);
 const selected = Date.UTC(2026, 11, 6, 0, 25);
+// Format the product's fixed-point USD strings directly, preserving half cents.
+const usdCents = new Intl.NumberFormat('en-US', {
+  useGrouping: false, minimumFractionDigits: 2, maximumFractionDigits: 2, roundingMode: 'halfExpand',
+});
 
 async function fetchArchive() {
   const bodies = new Map();
@@ -55,12 +59,12 @@ async function main() {
   const reference = JSON.parse(audit.stdout);
   const sameCases = reference.cases.length === result.cases.length && reference.cases.every((expected, index) => {
     const actual = result.cases[index];
-    return actual.time === expected.time && actual.net.toFixed(2) === expected.net;
+    return actual.time === expected.time && usdCents.format(actual.cashflows.net) === expected.net;
   });
   const consistent = sameCases && reference.slots === result.slots && reference.signals === result.signals &&
     reference.missingSpot === result.missingSpot && reference.missingExecution + reference.zeroVolume === result.missingPerp &&
     reference.wins === result.current.wins && reference.losses === result.current.losses &&
-    Number(reference.total) === Number(result.current.total.toFixed(2));
+    reference.total === usdCents.format(result.current.totalExact);
   console.log('入力 SHA-256', createHash('sha256').update(archive).digest('hex'));
   console.log('独立検算', reference.cases.length, '件 /', reference.total, 'USD');
   const values = [
@@ -74,7 +78,7 @@ async function main() {
     ['評価件数', result.evaluated, 15],
     ['勝ち', result.current.wins, 5],
     ['負け', result.current.losses, 10],
-    ['費用控除後合計 (USD)', result.current.total, -22.22],
+    ['費用控除後合計 (USD)', Number(usdCents.format(result.current.totalExact)), -22.22],
   ];
   console.log('BULK SOL-USD / Orca SOL-USDC · 2026-12-04〜06 UTC');
   console.log(

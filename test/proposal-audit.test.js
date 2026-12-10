@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { replay } from '../extension/analysis.js';
+import { loadMarket } from '../extension/market.js';
 
 test('independent proposal calculation distinguishes an empty fill bar from missing evidence', () => {
   const start = Date.UTC(2026, 11, 4), minute = 60_000;
@@ -71,4 +72,38 @@ test('proposal CLI audits the original decimal token on fetch, save and replay',
   const inclusive = run([cli, '--input', input]);
   assert.match(inclusive.stdout, /独立検算 1 件/);
   assert.doesNotMatch(inclusive.stderr, mismatch);
+});
+
+test('proposal CLI preserves break-even, signed half cents and unrounded totals', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'proposal-cents-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const input = join(dir, 'archive.json');
+  const cli = fileURLToPath(new URL('../scripts/verify-proposal.mjs', import.meta.url));
+  const audit = fileURLToPath(new URL('../scripts/audit-proposal.py', import.meta.url));
+  const start = Date.UTC(2026, 11, 4), end = Date.UTC(2026, 11, 7);
+  // The exact aggregate is +1.005. Rounding each fill before summing would give +1.02.
+  const exits = [100.055007, 100.1555271, 99.9544869, 100.0555071, 100.0555071, 100.1545269];
+  const spot = [], perp = [];
+  for (let i = 0; i < 864; i++) {
+    const time = start + i * 300_000, hour = Math.floor(i / 12), slot = i % 12;
+    const signal = hour < exits.length && slot === 3 ? 100.5 : 100;
+    const price = slot === 5 ? 99.945007 : slot === 8 && hour < exits.length ? exits[hour] : 100;
+    spot.push([time / 1000, 100, 101, 99, signal, 7]);
+    perp.push([time, price, 101, 99, price, 7]);
+  }
+  const sourceResponses = { spot: JSON.stringify({ data: { attributes: { ohlcv_list: spot } } }), perp: JSON.stringify(perp) };
+  const market = await loadMarket('bulk', { endTime: end, now: end, fetcher: async url =>
+    new Response(sourceResponses[url.includes('geckoterminal') ? 'spot' : 'perp']) });
+  const archive = JSON.stringify({ ...market, sourceResponses });
+  const independent = spawnSync('python3', [audit], { input: archive, encoding: 'utf8' });
+  assert.equal(independent.status, 0, independent.stderr);
+  const ref = JSON.parse(independent.stdout);
+  assert.deepEqual(ref.cases.map(row => row.net), ['0.00', '1.01', '-1.01', '0.01', '0.01', '1.00']);
+  assert.deepEqual([ref.wins, ref.losses, ref.total], [4, 1, '1.01']);
+  await writeFile(input, archive);
+  const checked = spawnSync(process.execPath, [cli, '--input', input], { encoding: 'utf8' });
+  assert.match(checked.stdout, /独立検算 6 件 \/ 1\.01 USD/);
+  assert.equal(checked.stderr, '');
+  // Only the separate published historical figures should differ from this synthetic input.
+  assert.equal(checked.status, 1);
 });

@@ -1,12 +1,12 @@
 """Independent calculation for the archived December 4–6 BULK/Orca example."""
 import json
 import sys
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
+from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 
 MINUTE = 60_000
 START = 1_796_342_400_000
 HOURS = 72
-CENT = Decimal("0.01")
 STEP = 5 * MINUTE
 
 
@@ -65,6 +65,14 @@ def source_series(body, spot, cutoff):
     return {time: bar for time, bar in bars.items() if time not in conflicts}
 
 
+def usd_cents(amount):
+    """Round an exact rational amount to cents, with ties away from zero."""
+    scaled = abs(amount) * 100
+    whole, remainder = divmod(scaled.numerator, scaled.denominator)
+    cents = whole + (2 * remainder >= scaled.denominator)
+    return f"{'-' if amount < 0 else ''}{cents // 100}.{cents % 100:02d}"
+
+
 def audit(archive):
     if "sourceResponses" in archive:
         bodies = archive["sourceResponses"]
@@ -78,37 +86,33 @@ def audit(archive):
     signals = missing_spot = missing_execution = zero_volume = 0
     cases = []
     profits = []
-    with localcontext() as context:
-        context.prec = 60
-        for hour in range(HOURS):
-            start = START + hour * 60 * MINUTE
-            bars = [spot.get(start + m * MINUTE) for m in (0, 5, 10, 15)]
-            if any(row is None or row.get("availableAt", row["time"] + 5 * MINUTE) > start + 20 * MINUTE for row in bars):
-                missing_spot += 1
-                continue
-            with localcontext() as threshold:
-                opening = Decimal(bars[0]["close"])
-                threshold.prec = max(context.prec, len(opening.as_tuple().digits) + 4)
-                if bars[-1]["close"] < opening * Decimal("1.005"):
-                    continue
-            signals += 1
-            entry, exit_bar = (perp.get(start + m * MINUTE) for m in (25, 40))
-            if any(row is None or row.get("volume") is None for row in (entry, exit_bar)):
-                missing_execution += 1
-                continue
-            if entry["volume"] == 0 or exit_bar["volume"] == 0:
-                zero_volume += 1
-                continue
-            units = Decimal(1000) / (entry["open"] * Decimal("1.0002"))
-            proceeds = units * exit_bar["open"] * Decimal("0.9998")
-            net = proceeds - 1000 - (1000 + proceeds) * Decimal("0.00035")
-            profits.append(net)
-            cases.append({"time": start + 20 * MINUTE, "net": str(net.quantize(CENT, rounding=ROUND_HALF_UP))})
-        return {
-            "slots": HOURS, "signals": signals, "missingSpot": missing_spot, "missingExecution": missing_execution,
-            "zeroVolume": zero_volume, "wins": sum(p > 0 for p in profits), "losses": sum(p < 0 for p in profits),
-            "total": str(sum(profits, Decimal(0)).quantize(CENT, rounding=ROUND_HALF_UP)), "cases": cases,
-        }
+    for hour in range(HOURS):
+        start = START + hour * 60 * MINUTE
+        bars = [spot.get(start + m * MINUTE) for m in (0, 5, 10, 15)]
+        if any(row is None or row.get("availableAt", row["time"] + 5 * MINUTE) > start + 20 * MINUTE for row in bars):
+            missing_spot += 1
+            continue
+        if Fraction(bars[-1]["close"]) < Fraction(bars[0]["close"]) * Fraction(1005, 1000):
+            continue
+        signals += 1
+        entry, exit_bar = (perp.get(start + m * MINUTE) for m in (25, 40))
+        if any(row is None or row.get("volume") is None for row in (entry, exit_bar)):
+            missing_execution += 1
+            continue
+        if entry["volume"] == 0 or exit_bar["volume"] == 0:
+            zero_volume += 1
+            continue
+        # A nonterminating base quantity can still settle at exactly zero.
+        units = 1000 / (Fraction(entry["open"]) * Fraction(10002, 10000))
+        proceeds = units * Fraction(exit_bar["open"]) * Fraction(9998, 10000)
+        net = proceeds - 1000 - (1000 + proceeds) * Fraction(35, 100000)
+        profits.append(net)
+        cases.append({"time": start + 20 * MINUTE, "net": usd_cents(net)})
+    return {
+        "slots": HOURS, "signals": signals, "missingSpot": missing_spot, "missingExecution": missing_execution,
+        "zeroVolume": zero_volume, "wins": sum(p > 0 for p in profits), "losses": sum(p < 0 for p in profits),
+        "total": usd_cents(sum(profits, Fraction(0))), "cases": cases,
+    }
 
 
 if __name__ == "__main__":
