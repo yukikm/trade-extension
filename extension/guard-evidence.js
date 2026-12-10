@@ -296,7 +296,7 @@ export function createGuardService({
     for (const [k, v] of cache) if (v.until <= now) cache.delete(k);
     let item = cache.get(key);
     if (!item || item.asOf > now) {
-      item = { scope, asOf: now, until: Math.min(now + 30000, end),
+      item = { venue, scope, asOf: now, until: Math.min(now + 30000, end),
         reading: readHistory(venue, account, pdaIndex, subaccount, read, clock, start) };
       if (cache.size >= 32) cache.delete(cache.keys().next().value);
       cache.set(key, item);
@@ -349,6 +349,9 @@ export function createGuardService({
         tr(' USD（' + history.cashflows.length + '件）。', ' USD (' + history.cashflows.length + ').') : history.coverage,
     };
   }
+  guard.invalidateVenue = venue => {
+    for (const [key, item] of cache) if (item.venue === venue) cache.delete(key);
+  };
   guard.invalidate = (venue, msg) => {
     const scope = scopeKey(venue, msg);
     for (const [key, item] of cache) if (item.scope === scope) cache.delete(key);

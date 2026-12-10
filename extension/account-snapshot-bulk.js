@@ -51,10 +51,10 @@ export async function loadSnapshot({ account, subaccount, symbol, marketId, fetc
       check(remainder * sign > 0n && filled >= 0n && (original - remainder) * sign === filled &&
         (row.side == null || row.side === side));
       check(/^\d{1,20}$/.test(String(row.timestamp)));
-      const ns = BigInt(row.timestamp), updatedAt = Number(ns / 1000000n);
-      check(ns <= 0xffffffffffffffffn && updatedAt > 0 && Number.isSafeInteger(now) && updatedAt <= now);
+      const ns = BigInt(row.timestamp), placedAt = Number(ns / 1000000n);
+      check(ns <= 0xffffffffffffffffn && placedAt > 0 && Number.isSafeInteger(now) && placedAt <= now);
       orders.push({ id: row.orderId, side, remaining: textAmount(remainder * sign), unit: symbol,
-        sequence: null, updatedAt, reduceOnly: row.reduceOnly, ...(row.reduceOnly && pos && { targetPositionId: id }) });
+        sequence: null, updatedAt: null, placedAt, reduceOnly: row.reduceOnly, ...(row.reduceOnly && pos && { targetPositionId: id }) });
     }
     return { positions, orders, mode: 'net', complete: true, source };
   } catch (error) { return snapshotFailure(source, error, signal); }

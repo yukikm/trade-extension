@@ -549,7 +549,7 @@
       updateEstimate();
     }
     const accountTracking = change && globalThis.PerpAtlasAccountSnapshot?.mount({
-      change, venue: context.venue, symbol, active, send,
+      change, venue: context.venue, symbol, active, panelOpen: () => open, send,
     });
     const guard = editing && globalThis.PerpAtlasGuard?.mount({
       symbol,
@@ -892,6 +892,7 @@
     function setOpen(value) {
       if (!value) cancelCandle();
       open = value;
+      if (!value) accountTracking?.pause();
       if (!value) clearTimeout(retryTimer);
       byId('body').hidden = !value;
       shadow.querySelector('.card').classList.toggle('compact', !value);
@@ -1187,6 +1188,7 @@
       reveal: () => { if (!open) setOpen(true); },
     });
     const controller = {
+      afterOrder() { accountTracking?.afterOrder(); },
       dailyMessage(message) {
         const now = Date.now();
         if (!active() || !editor || message.token !== editor.token || editor.date !== localDate(now))
@@ -1338,7 +1340,7 @@
     return controller;
   }
 
-  let lastMarket;
+  let lastMarket, observingNativeActions = false;
   async function update(forceOpen = false) {
     const path = location.pathname;
     const routeUrl = location.href;
@@ -1365,6 +1367,13 @@
       const result = await chrome.runtime.sendMessage({ type: 'read-venue', path, fromPath });
       if (own !== routeGeneration || routeUrl !== location.href || !result?.available || !result.context)
         return;
+      if (!observingNativeActions && globalThis.PerpAtlasAccountSnapshot) {
+        observingNativeActions = true;
+        globalThis.PerpAtlasAccountSnapshot.observeNativeActions(result.context.venue, () => {
+          panel?.afterOrder();
+          void chrome.runtime.sendMessage({ type: 'live-account-changed', path: location.pathname }).catch(() => {});
+        });
+      }
       // A native market selection may navigate synchronously or replace the
       // SPA route after the click. Confirm the new ticker in the worker first.
       const symbol = result.marketSymbol || result.context.symbol;

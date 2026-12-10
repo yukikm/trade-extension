@@ -48,6 +48,15 @@
     return null;
   }
 
+  function ticketMarketMatches(symbol) {
+    const inputs = shown(document, 'input[aria-label="Collateral amount"]');
+    if (inputs.length !== 1) return false;
+    const ticket = ticketFor(inputs[0]);
+    const markets = shown(document, '#perps-market-sidebar button[aria-current="true"][aria-label^="Select "]');
+    return asset() === symbol && markets.length === 1 && markets[0].ariaLabel === 'Select ' + symbol + ' market' &&
+      Boolean(ticket && positionSummary(ticket)?.[3] === symbol);
+  }
+
   function order(input) {
     const ticket = ticketFor(input);
     if (!ticket)
@@ -149,6 +158,7 @@
     quantityDigits,
     price,
     isTicketAction,
+    ticketMarketMatches,
     isEntryAction: (input, button) => order(input).status === 'bound' && isTicketAction(input, button),
     unit(input) {
       const ticket = ticketFor(input);

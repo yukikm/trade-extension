@@ -109,12 +109,18 @@ async function verifySnapshot(sender, url, context, account, channel, operation,
   const target = { tabId: sender.tab.id, documentIds: [sender.documentId] };
   const args = [account, channel, url.pathname, until];
   const { venue, symbol } = context;
-  let func, world = 'MAIN';
-  if (venue === 'pacifica') {
-    world = 'ISOLATED';
-    func = (account, _channel, path) => location.pathname === path &&
-      globalThis.PerpAtlasGuard?.pacificaAccount() === account;
-  } else if (venue === 'bulk') {
+  if (venue === 'pacifica' || venue === 'jupiter') {
+    const [ticket] = await chrome.scripting.executeScript({ target, world: 'ISOLATED',
+      func: (venue, symbol, path, account) => location.pathname === path &&
+        globalThis.PerpAtlasAccountSnapshot?.ticketMarketMatches(venue, symbol) === true &&
+        (venue !== 'pacifica' || globalThis.PerpAtlasGuard?.pacificaAccount() === account),
+      args: [venue, symbol, url.pathname, account],
+    });
+    if (ticket?.documentId !== sender.documentId || ticket.result !== true) return false;
+    if (venue === 'pacifica') return true;
+  }
+  let func;
+  if (venue === 'bulk') {
     func = installBulkGuardIdentity;
     args.push(null, symbol, operation);
   } else if (venue === 'jupiter') {
@@ -124,7 +130,7 @@ async function verifySnapshot(sender, url, context, account, channel, operation,
     func = installVenueGuardIdentity;
     args.push(venue, 0, 0, symbol, operation);
   }
-  const [result] = await chrome.scripting.executeScript({ target, world, func, args });
+  const [result] = await chrome.scripting.executeScript({ target, world: 'MAIN', func, args });
   return result?.documentId === sender.documentId && result.result === true;
 }
 
@@ -199,10 +205,6 @@ async function handle(message, sender, snapshotRequest) {
   }
   const scope =
     sender.tab.id + ':' + JSON.stringify([sender.documentId ?? null, context.venue, url.pathname]);
-  if (message.type === 'live-account-stop') {
-    if (snapshotRequests.get(sender.tab.id) === snapshotRequest) snapshots.cancel(sender.tab.id, sender.documentId);
-    return { ok: true };
-  }
   if (message.type === 'live-account-snapshot') {
     if (snapshotRequests.get(sender.tab.id) !== snapshotRequest) return { ok: false, error: 'account_changed' };
     const channel = crypto.randomUUID();
@@ -210,12 +212,6 @@ async function handle(message, sender, snapshotRequest) {
       venue: context.venue, symbol: context.symbol, account: message.account, subaccount: message.subaccount,
       pdaIndex: message.pdaIndex }, (mode, until) => verifySnapshot(sender, url, context, message.account, channel, mode, until));
     return { ok: true, snapshot, identityChannel: channel };
-  }
-  if (message.type === 'live-account-changed') {
-    snapshots.invalidate(context.venue, message.account);
-    guard.invalidate(context.venue, message);
-    await notifyGuardTabs(url.origin, context.venue, message, sender.tab.id);
-    return { ok: true };
   }
   if (message.type === 'live-guard-invalidate') {
     snapshots.invalidate(context.venue, message.account);
@@ -356,12 +352,32 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     chrome.permissions.request(gmtradeIndexer).then(ok => respond({ ok }), () => respond({ ok:false }));
     return true;
   }
+  // Establish order at receipt, before tab lookups can reorder a read with
+  // a dismissal or an order action from another, possibly navigating document.
+  const tabId = sender.tab.id;
+  if (message.type === 'live-account-changed') {
+    const { venue } = contextFromUrl(url);
+    for (const [id, pending] of snapshotRequests) if (pending.venue === venue) snapshotRequests.delete(id);
+    snapshots.invalidate(venue);
+    guard.invalidateVenue(venue);
+    chrome.tabs.query({}).then(tabs => Promise.allSettled(tabs
+      .filter(tab => contextFromUrl(tab.url)?.venue === venue)
+      .map(tab => chrome.tabs.sendMessage(tab.id, { type: 'snapshot-invalidated', venue }, { frameId: 0 }))))
+      .then(() => respond({ ok: true }), () => respond({ ok: false }));
+    return true;
+  }
+  if (message.type === 'live-account-stop') {
+    const pending = snapshotRequests.get(tabId);
+    if (pending?.documentId === sender.documentId) snapshotRequests.delete(tabId);
+    snapshots.cancel(tabId, sender.documentId);
+    respond({ ok: true });
+    return;
+  }
   let snapshotRequest;
-  if (['live-account-stop', 'live-account-snapshot'].includes(message.type)) {
-    // Establish order at receipt, before async tab inspection can reorder two requests.
-    snapshotRequest = Symbol();
-    snapshotRequests.set(sender.tab.id, snapshotRequest);
-    snapshots.cancel(sender.tab.id, sender.documentId);
+  if (message.type === 'live-account-snapshot') {
+    snapshotRequest = { venue: contextFromUrl(url).venue, documentId: sender.documentId };
+    snapshotRequests.set(tabId, snapshotRequest);
+    snapshots.cancel(tabId, sender.documentId);
   }
   handle(message, sender, snapshotRequest).then(respond, (error) =>
     respond({ ok: false, error: error.message || tr('照会に失敗しました。', 'Request failed.') })

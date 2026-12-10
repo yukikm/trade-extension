@@ -193,11 +193,15 @@
     }
     // Updates affect only fields the user has not edited. Expired or
     // invalidated quotes clear calculated amounts immediately.
+    function linkedReference(quote, verifiedHolding) {
+      const referenceQuote = latest.referenceQuote ?? (verifiedHolding ? null : 'USD');
+      return referenceQuote === quote ? latest.reference ?? '' : '';
+    }
     function sync(values = {}) {
       latest = values;
       for (const key of ['orderSide','reference','order','fee','slip']) {
-        if (!edited.has(key)) inputs[key].value = key === 'reference' && holding &&
-          (values.referenceQuote ?? 'USD') !== holding.basisQuote ? '' : values[key] ?? '';
+        if (!edited.has(key)) inputs[key].value = key === 'reference'
+          ? linkedReference(holding?.basisQuote ?? 'USD', holding) : values[key] ?? '';
       }
       draw();
     }
@@ -211,11 +215,12 @@
         inputs.basis.parentNode.firstChild.textContent = tr('平均建値 · ', 'Avg. entry · ') + quote;
         inputs.reference.parentNode.firstChild.textContent = tr('決済想定価格 · ', 'Exit quote · ') + quote;
         edited.delete('reference');
-        inputs.reference.value = (latest.referenceQuote ?? 'USD') === quote ? latest.reference ?? '' : '';
-        if (!position && manual?.editedReference) {
-          inputs.reference.value = manual.reference;
-          edited.add('reference');
-        }
+      }
+      if (!position && manual?.editedReference) {
+        inputs.reference.value = manual.reference;
+        edited.add('reference');
+      } else if (!edited.has('reference')) {
+        inputs.reference.value = linkedReference(quote, position);
       }
       const shown = position ? { heldSide: position.side, held: position.quantity, basis: position.basis } : manual;
       for (const key of keys) {
