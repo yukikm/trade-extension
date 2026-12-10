@@ -14,24 +14,32 @@ node server/market-api.js
 
 ### REST
 
-以下の3市場に対応する。時刻は UTC Unix ミリ秒。価格・出来高には USD を使う。下のリクエスト例の市場IDを差し替えると、同じ操作を別の市場でも試せる。
+注文画面の3銘柄と契約倍率の照合用BONKに対応する。時刻は UTC Unix ミリ秒。価格・出来高には USD を使う。下のリクエスト例の市場IDを差し替えると、同じ操作を別の市場でも試せる。
 
 | 市場ID | 5分足（プール） | 集計価格・出来高・記事の対象 |
 | --- | --- | --- |
 | `orca-sol-usdc` | SolanaのOrca SOL/USDC | Solana |
 | `orca-cbbtc-usdc` | SolanaのOrca cbBTC/USDC | Bitcoin |
 | `uniswap-weth-usdc` | EthereumのUniswap v3 WETH/USDC | Ethereum |
+| `orca-bonk-usdc` | SolanaのOrca BONK/USDC | Bonk |
 
 BTC・ETHの5分足はラップ資産のUSD換算値であり、原資産の集計価格や取引所の指数とは異なる場合がある。トークンと相手通貨のアドレス、CoinGecko IDを照合できない足は使わない。市場ごとにキャッシュと訂正履歴を分ける。
 
 | 操作 | リクエスト |
 | --- | --- |
 | 集計現物価格・24時間の集計出来高 | `GET /v1/markets/orca-sol-usdc/snapshot?quote=USD` |
+| 現物と指定契約の先物指標 | `GET /v1/markets/orca-sol-usdc/snapshot?quote=USD&venue=pacifica` |
 | Orcaの5分足 | `GET /v1/markets/orca-sol-usdc/bars?quote=USD&intervalMs=300000&from=1796516700000&to=1796517300000&knownThrough=1796517310000` |
 | SOLに関連する公開記事 | `GET /v1/markets/orca-sol-usdc/materials?from=1796516700000&to=1796517000001&knownThrough=1796517000000` |
 | 市場指標の短評 | `POST /v1/commentaries` |
 
-足を取得する期間 `[from,to)` は5分境界で、1回最大1,000区間。サーバーは指定市場のネットワーク・プール・トークンアドレスを共通の[銘柄台帳](../extension/spot-series.js)から取得して照会する。現物価格・出来高の取得元と単位は各応答に含まれる。個別先物の資金調達率は銘柄台帳で未照合のため、snapshot の `gaps` に `contract_unmapped` が残る。
+足を取得する期間 `[from,to)` は5分境界で、1回最大1,000区間。サーバーは指定市場のネットワーク・プール・トークンアドレスを共通の[銘柄台帳](../extension/spot-series.js)から取得して照会する。現物価格・出来高の取得元と単位は各応答に含まれる。
+
+`snapshot` の `venue` には `bulk`、`pacifica`、`phoenix`、`jupiter`、`gmtrade` を指定できる。省略時は現物のみを返す。指定時の `contract` に契約版、適用期間、現物プール、取引所の市場ID、建値、数量単位と倍率が入る。適用開始日は台帳で保証する期間の始点を表す。過去の約定への遡及適用はしない。[契約台帳](../extension/contract-registry.js)
+
+取引所サイトとCoinGeckoの取引所レコードを照合し、個別ティッカーの基礎資産・建値・無期限契約を検証する。そのティッカーと `/derivatives` の市場・シンボル・指数が一意に一致し、取引所の公開約定も確認できる場合、各取得元の最終価格、単位、対象時刻と取得時刻を返す。`pricePerUnderlying` は原資産1単位あたりの値。PacificaのkBONKは1単位1,000 BONKで、価格を1,000で割り数量を1,000倍する。ドル建ての現物とUSDC建ての約定は別の単位で表示する。[CoinGecko API仕様](https://github.com/coingecko/coingecko-api-oas/blob/c48b4b2299bc74a4c9135438ddfb87aa968027e3/pro-api.json#L4872)・[Pacificaの契約仕様](https://docs.pacifica.fi/trading-on-pacifica/contract-specifications/market-specifications)・[Pacificaの単位を確認した記録](https://github.com/nemanull/arbitrage-observatory/blob/ea99d6df18a145a2fa906ce049f80e5484902e02/docs/profiles/pacifica/rest.md#L90)
+
+同名市場・未掲載・契約版の境界・未確認の倍率には `gaps` を返す。JupiterのUSD元本、GMTradeのプール未指定やBTC・ETHの指数数量の桁が未確認の場合は、枚数換算を保留する。CoinGeckoの資金調達率は適用期間・単位を特定できないため、取得できた約定価格と別に欠損理由を示す。[GMTrade市場別の数量単位](../docs/gmtrade-history.md)
 
 最初に取得した確定足には「終了時点に終値を利用できた」とする仮定と版を付ける。以降に観測した変化には実際の観測時刻を付け、`knownThrough` より後の版を除く。保持範囲は市場ごとにプロセス内の直近12,000足・各16版まで。再起動後は再取得した値にバックフィルの仮定を付ける。ニュースの初回取得では配信元の公開日時を用い、観測後の見出しの訂正は次の観測時刻から表示する。新着フィードをさかのぼれた範囲を返し、それより古い期間には `archive_unverified` を付ける。
 

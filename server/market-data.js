@@ -1,8 +1,10 @@
+import { bonkSpot, contractVenues } from '../extension/contract-registry.js';
+import { derivativeSnapshot } from './derivatives.js';
 import { matchesSpotPair, spotSeries } from '../extension/spot-series.js';
 
 // Each registered pool gets its own bounded cache and revision history.
 // Coin-level snapshots and news refer to the underlying asset.
-export const registries = new Map(Object.values(spotSeries).map(spec =>
+export const registries = new Map([...Object.values(spotSeries), bonkSpot].map(spec =>
   [spec.market, Object.freeze({ ...spec, version: '1', quote: 'USD', volumeUnit: 'USD', intervalMs: 300_000 })]
 ));
 const step = 300_000;
@@ -79,6 +81,12 @@ function validateInput(route, query, now) {
   }[route];
   const params = {};
   for (const [key, value] of query) {
+    if (route === 'snapshot' && key === 'venue') {
+      if (Object.hasOwn(params, key)) throw new ApiError(400, 'invalid_request');
+      if (!contractVenues.includes(value)) throw new ApiError(422, 'unsupported_series');
+      params.venue = value;
+      continue;
+    }
     if (!keys.includes(key) || Object.hasOwn(params, key)) throw new ApiError(400, 'invalid_request');
     params[key] = value;
   }
@@ -175,7 +183,16 @@ export function createMarketData({
     return request;
   }
 
-  async function snapshot() {
+  async function publicJson(url) {
+    // CoinGecko credentials only belong to the CoinGecko origin.
+    const response = await fetcher(new URL(url), { credentials: 'omit', redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs) });
+    if (response.status === 429) throw new ApiError(429, 'rate_limited', response.headers.get('retry-after'));
+    assertSource(response.ok);
+    return response.json();
+  }
+
+  async function snapshot({ venue }) {
     const res = await cache.read('coins:' + registry.aggregateCoin + ':usd', 30_000, async () => {
       const rows = await get('/coins/markets', { vs_currency: 'usd', ids: registry.aggregateCoin });
       const row = Array.isArray(rows) && rows.find((r) => r?.id === registry.aggregateCoin);
@@ -206,9 +223,17 @@ export function createMarketData({
         });
       }
     }
-    gaps.push({ kind: 'derivatives', reason: 'contract_unmapped' });
+    let derivative;
+    if (venue) {
+      derivative = await derivativeSnapshot(venue, registry, { now, gecko: get, publicJson,
+        cached: (key, ttl, read) => cache.read(key, ttl, read) });
+      data.push(...derivative.data);
+      gaps.push(...derivative.gaps);
+    } else gaps.push({ kind: 'derivatives', reason: 'contract_unmapped' });
     return {
       ...metadata(res, registry),
+      ...(venue ? { venue, contract: derivative.contract, exchangeId: derivative.exchangeId,
+        ticker: derivative.ticker } : {}),
       priceKind: 'coin_aggregate',
       quote: 'USD',
       coverage: data.length ? 'partial' : 'none',
@@ -433,7 +458,7 @@ export function createMarketData({
   return async (route, query) => {
     const args = validateInput(route, query, now());
     try {
-      if (route === 'snapshot') return await snapshot();
+      if (route === 'snapshot') return await snapshot(args);
       if (route === 'bars') return await bars(args);
       return await materials(args);
     } catch (error) {
