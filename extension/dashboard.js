@@ -7,6 +7,7 @@ import { mountAccountErasure } from './account-erasure-ui.js';
 import { assessmentPicker, assessmentTitle, assessmentView } from './holdout-assessment-ui.js';
 import { readAssessment } from './holdout-assessment.js';
 import { mountExecution, savedExecution } from './execution-ui.js';
+import { initAssistanceSettings } from './assistance-settings.js';
 import { initExplanationSettings, mountExplanation } from './explanation-ui.js';
 import { changePercent as pct, historyExplanation, marketExplanation, matchesOrderView, sizeExplanation, takeOrderView } from './pretrade-explanations.js';
 import { referenceControl } from './reference-ui.js';
@@ -81,6 +82,7 @@ try {
 const reviewLink = (query.has('review') || query.has('openedTrade')) && location.hash === '#journal';
 $('mode').value = requestedDemo ? 'demo' : 'live';
 initExplanationSettings();
+initAssistanceSettings();
 initCandleNewsSettings();
 async function prepareLiveHistory() {
   try { return await refreshStoredHistory(); }

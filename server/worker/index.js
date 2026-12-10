@@ -9,7 +9,7 @@ import { explain, parseUniqueJson, uuid } from '../explanation-model.js';
 import { createWorkerUsage } from './usage.js';
 
 const routes = new Map([
-  ['/v2/pair', 'POST'], ['/v2/quota', 'GET'], ['/v2/explanations', 'POST'], ['/v2/unpair', 'POST'],
+  ['/v2/pair', 'POST'], ['/v2/quota', 'GET'], ['/v2/explanations', 'POST'], ['/v2/assistance', 'POST'], ['/v2/unpair', 'POST'],
 ]);
 const hash = value => createHash('sha256').update(value).digest('hex');
 // workerd may not support redirect: 'error'. Return any 3xx response to the
@@ -75,7 +75,8 @@ export default {
         const body = await readBody(request, true);
         if (!body || Array.isArray(body) || typeof body !== 'object' || Object.keys(body).length) throw invalid();
       }
-      const input = pathname === '/v2/pair' || pathname === '/v2/explanations' ? await readBody(request) : null;
+      const modelRequest = pathname === '/v2/explanations' || pathname === '/v2/assistance';
+      const input = pathname === '/v2/pair' || modelRequest ? await readBody(request) : null;
       // No client headers, IP addresses or cookies are forwarded to the object.
       const headers = new Headers();
       if (origin) headers.set('origin', origin);
@@ -87,11 +88,11 @@ export default {
       } else {
         headers.set('x-session-hash', hash(request.headers.get('authorization').slice(7)));
       }
-      if (pathname === '/v2/explanations') headers.set('x-request-id', request.headers.get('x-request-id') || '');
+      if (modelRequest) headers.set('x-request-id', request.headers.get('x-request-id') || '');
       // A single object serializes all budget reservations, including across users.
       return await env.GATE.getByName('beta-v1').fetch('https://gate.internal' + pathname, {
         method: request.method, headers, signal: request.signal,
-        body: pathname === '/v2/explanations' ? JSON.stringify(input) : undefined,
+        body: modelRequest ? JSON.stringify(input) : undefined,
       });
     } catch (error) { return failure(origin, error); }
   },
@@ -178,7 +179,8 @@ export class ExplanationGate extends DurableObject {
     const invites = readInvites(this.env.INVITE_HASHES);
     if (path === '/v2/pair') return this.pair(request.headers, invites);
     if (path === '/v2/quota') return { remaining: this.usage.remaining(this.session(id, invites)) };
-    if (path !== '/v2/explanations') throw new ApiError(404, 'not_found');
+    const assistance = path === '/v2/assistance';
+    if (!assistance && path !== '/v2/explanations') throw new ApiError(404, 'not_found');
     const input = await request.json();
     const user = this.session(id, invites);
     const controller = new AbortController();
@@ -190,8 +192,8 @@ export class ExplanationGate extends DurableObject {
       return settle;
     } };
     try {
-      const explanation = await explain({ modelKey: key, fetcher: fetchModel }, usage, { user, controller },
-        request.headers.get('x-request-id'), input, request.signal);
+      const explanation = await explain({ modelKey: key, fetcher: fetchModel, assistanceFeatures:this.env.ASSISTANCE_FEATURES }, usage, { user, controller },
+        request.headers.get('x-request-id'), input, request.signal, assistance);
       this.session(id, invites);
       return { explanation, remaining: this.usage.remaining(user) };
     } finally {
