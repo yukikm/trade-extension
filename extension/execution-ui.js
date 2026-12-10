@@ -1,7 +1,7 @@
 import { tr } from './i18n.js';
 import { mountBookArchive } from './public-book-archive-ui.js';
 import { decimal, numeric } from './decimal.js';
-import { reviewUsd } from './review-money.js';
+import { executionAmount } from './review-money.js';
 import { orderCaseDetails } from './execution-order-ui.js';
 import { defaultScreen, executionEstimate } from './execution-estimate.js';
 import { demoExecutionEvidence, maxExecutionEvidenceBytes, parseExecutionEvidence } from './execution-evidence.js';
@@ -32,11 +32,6 @@ function summaryText(result) {
   ].join(' · ');
 }
 
-function quoteAmount(result, value) {
-  if (!result.automatic || result.quote !== 'USDC') return reviewUsd(value);
-  return numeric(value) ? new Intl.NumberFormat('en-US', { maximumFractionDigits: 8, signDisplay: 'exceptZero' }).format(value) + ' USDC' : '—';
-}
-
 function outcomeText(result) {
   const codes = {
     sample:tr('件数不足', 'small sample'), split:tr('比較期間不足', 'missing period'),
@@ -47,7 +42,7 @@ function outcomeText(result) {
     result.reasons.map(k => codes[k]).join(' / ');
   return (result.synthetic ? tr('合成例 · ', 'Synthetic example · ') : '') +
     tr('条件付き期待値（1回平均）　今回 ', 'Conditional mean per trade · Current ') +
-    quoteAmount(result, result.estimates[0].mean) + tr(' ／ 比較 ', ' / Comparison ') + quoteAmount(result, result.estimates[1].mean);
+    executionAmount(result, result.estimates[0].mean) + tr(' ／ 比較 ', ' / Comparison ') + executionAmount(result, result.estimates[1].mean);
 }
 
 export function savedExecution(result) {
@@ -67,8 +62,8 @@ function periodTable(result) {
   for (const title of [tr('費用控除後','After costs'),tr('今回','Current'),tr('比較','Comparison')])
     head.append(node('th',title));
   const body = table.createTBody();
-  for (const [id,title,format] of [['early',tr('前半の平均','Early mean'),value => quoteAmount(result,value)],
-      ['late',tr('後半の平均','Late mean'),value => quoteAmount(result,value)],['gapBps',tr('平均差 (bp)','Gap (bp)'),v => numeric(v) ? Number(v).toFixed(2) : '—'],
+  for (const [id,title,format] of [['early',tr('前半の平均','Early mean'),value => executionAmount(result,value)],
+      ['late',tr('後半の平均','Late mean'),value => executionAmount(result,value)],['gapBps',tr('平均差 (bp)','Gap (bp)'),v => numeric(v) ? Number(v).toFixed(2) : '—'],
       ['liquidations',tr('清算仮定に該当','Liquidations'),String]]) {
     if (id === 'liquidations' && result.orderCases) continue;
     const row = body.insertRow();
@@ -172,7 +167,10 @@ export function mountExecution(panel, recalculate) {
     archive.select(data);
     output.replaceChildren();
     panel.hidden = !data;
-    if (calc) delete calc.execution;
+    if (calc) {
+      delete calc.execution;
+      delete calc.nativeBookExecution;
+    }
     if (!data || !panel.open) return;
     const demo = data.mode === 'demo';
     const supported = demo || ['bulk','pacifica','phoenix'].includes(data.exchange);
@@ -214,7 +212,8 @@ export function mountExecution(panel, recalculate) {
         'Check the notionals (up to 30 decimal places), liquidation threshold and sample criteria.'));
     }
     // A native USDC result does not verify the USD notionals in the order plan.
-    if (!native) calc.execution = result;
+    if (native) calc.nativeBookExecution = result;
+    else calc.execution = result;
     output.append(node('strong',outcomeText(result)),node('p',summaryText(result)));
     if (result.orderCases) output.append(orderCaseDetails(result));
     if (result.count) output.append(periodTable(result));

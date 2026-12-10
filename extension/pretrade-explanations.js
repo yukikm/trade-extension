@@ -2,7 +2,7 @@
 // vocabulary in "input" may leave this page. All amounts and links stay local.
 import { decimal, numeric, textAmount } from './decimal.js';
 import { currentLanguage, tr } from './i18n.js';
-import { reviewUsd as money } from './review-money.js';
+import { executionAmount, reviewUsd as money } from './review-money.js';
 import { formatVolumeRatio, matchesSpotRegime } from './spot-regime.js';
 
 const request = (task, scope, basis, facts, limit) =>
@@ -38,7 +38,8 @@ export function sizeExplanation({ sim, execution, book, replay, oracle = false }
     return held(question, tr('共通の評価例がありません。評価期間と除外件数を確認してください。',
       'No shared sample. Check the evaluation period and exclusions.'), replay);
   const [a, b] = rows;
-  if (money(a.notional, false) === money(b.notional, false))
+  const format = (value, signed) => executionAmount(book ? execution : null, value, signed);
+  if (format(a.notional, false) === format(b.notional, false))
     return held(question, tr('表示上の元本が同額です。異なる元本を指定してください。',
       'The displayed notionals match. Enter distinct sizes to compare.'), replay);
   const [larger, smaller] = decimal(a.notional) > decimal(b.notional) ? [a, b] : [b, a];
@@ -46,7 +47,7 @@ export function sizeExplanation({ sim, execution, book, replay, oracle = false }
   const same = rates[0] === rates[1];
   const overlaps = book ? execution.overlaps : sim.cases.some((row, i, cases) => i > 0 && row.entryTime < cases[i - 1].exitTime);
   const sample = tr('同じ' + count(n) + 'の局面で、', 'Across ' + count(n) + ' matched setups, ');
-  const means = rows.map(row => money(row.notional, false) + tr('で', ' → ') + money(row.amount)).join(tr('、', ' / '));
+  const means = rows.map(row => format(row.notional, false) + tr('で', ' → ') + format(row.amount)).join(tr('、', ' / '));
   const ratesText = same
     ? tr('表示上の平均損益率はどちらも' + rates[0], 'both displayed mean returns are ' + rates[0])
     : tr('平均損益率は順に' + rates.join('、'), 'mean returns are ' + rates.join(' and ') + ', respectively');

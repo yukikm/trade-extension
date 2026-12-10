@@ -65,6 +65,18 @@ test('a held order-book comparison cannot silently become a fixed-slippage expla
   assert.match(renders(result)[0], /\+<\$0\.01.*-<\$0\.01/);
 });
 
+test('recorded USDC books explain both native sizes while order evidence keeps settled USD', () => {
+  const execution = { status:'conditional', count:2, earlier:1, later:1, notional:'100', compareNotional:'200',
+    quote:'USDC', automatic:true, estimates:[{mean:'0.8'},{mean:'-0.000000001'}] };
+  const result = sizeExplanation({ sim, execution, book:true });
+  assert.match(result.local, /100 USDC.*200 USDC/);
+  assert.match(result.local, /-<0.00000001 USDC/);
+  assert.doesNotMatch(result.local, /\$/);
+  const order = sizeExplanation({ sim, execution:{...execution, automatic:false, version:2}, book:true });
+  assert.match(order.local, /\$100.00/);
+  assert.doesNotMatch(order.local, /USDC/);
+});
+
 test('tiny signed returns remain distinct from zero and each other at displayed bp precision', () => {
   const compare = (a, b) => sizeExplanation({ sim, book: true, execution: {
     status: 'conditional', count: 30, estimates: [{ mean: a }, { mean: b }],

@@ -159,7 +159,8 @@ function showExplanations() {
   add(marketBox, { ...marketExplanation({ selectedTime, context, replay, oracle }), oracle },
     next => revealEvidence($(next === 'open_volume' ? 'volume' : 'spot-change').parentElement));
   if (!calc) return;
-  const { sim, execution } = calc, book = $('execution-model').open;
+  const { sim } = calc, book = $('execution-model').open;
+  const execution = calc.nativeBookExecution ?? calc.execution;
   const sample = () => revealEvidence($('evidence').children[1] ?? $('evidence'));
   add(sizeBox, sizeExplanation({ sim, execution, book, replay, oracle }), next => {
     if (book) revealEvidence(next === 'open_costs' ? $('execution-result').nextElementSibling : $('execution-result'));
