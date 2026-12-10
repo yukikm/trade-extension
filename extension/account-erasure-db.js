@@ -55,22 +55,48 @@ async function staged(scope, positions, rpcOwner) {
   });
 }
 
+function derivedRange({ venue, account }) {
+  return IDBKeyRange.bound(['scope', [venue, account]], ['scope', [venue, account, [[]]]]);
+}
+
+async function archivedData(scope) {
+  const db = await database();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(['journalVersions', 'journalDerived']);
+    const versions = tx.objectStore('journalVersions').index('account');
+    const req = versions.openKeyCursor(IDBKeyRange.only(['live', scope.venue, scope.account]));
+    const indexes = tx.objectStore('journalDerived').count(derivedRange(scope));
+    const subaccounts = new Set();
+    let count = 0;
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) return;
+      count++;
+      const subaccount = cursor.primaryKey[0][3];
+      if (!Array.isArray(subaccount)) subaccounts.add(String(subaccount));
+      cursor.continue();
+    };
+    tx.oncomplete = () => resolve({ versions: count, indexes: indexes.result, subaccounts: [...subaccounts] });
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
 async function inspect(scope) {
   const [file, plans, generation] = await Promise.all([loadStoredHistory(), allPlans(), accountGeneration(scope)]);
   const data = affected(file, scope);
   const { owned, legacy } = selectPlans(plans, scope, data.plans);
   const positions = new Set(data.native.map(p => p.position).filter(Boolean));
   const rpcOwner = scope.venue === 'gmtrade' ? await rpcOwnerTag(scope.account) : null;
-  const scans = await staged(scope, positions, rpcOwner);
+  const [scans, archived] = await Promise.all([staged(scope, positions, rpcOwner), archivedData(scope)]);
   const counts = {
     history: data.events.length + data.native.reduce((n, p) => n + p.events.length, 0) +
       data.books.reduce((n, b) => n + b.orders.length, 0),
     plans: owned.length, links: data.links.length + data.books.reduce((n, b) => n + (b.links?.length ?? 0), 0),
-    indexes: new Set([...data.events, ...data.native].map(e => e.symbol)).size,
+    indexes: archived.indexes, versions: archived.versions,
     scans: scans.length,
   };
-  const subaccounts = [...new Set([...data.events, ...data.native, ...data.links, ...owned, ...data.points]
-    .map(row => row.subaccount).filter(value => value != null).map(String))].sort();
+  const subaccounts = [...new Set([...archived.subaccounts, ...[...data.events, ...data.native, ...data.links, ...owned, ...data.points]
+    .map(row => row.subaccount).filter(value => value != null).map(String)])].sort();
   const ids = records => records.map(p => p.id).sort();
   const revision = await revisionDigest([file.revision, generation, counts, ids(owned), ids(legacy), scans]);
   const legacyPlans = legacy.map(({ id, time, symbol }) => ({ id, time, symbol }));
@@ -97,7 +123,19 @@ export async function eraseAccountData(scope, { revision, legacyPlanIds = [], to
       syncPoints: file.syncPoints.filter(point => !data.matches(point)),
       bulkOrders: file.bulkOrders.filter(book => !data.books.includes(book)),
     };
-    const erase = (tx, accountRevisions) => {
+    const remove = (tx, accountRevisions, ledgerGroups) => {
+      const versions = tx.objectStore('journalVersions').index('account');
+      const reqVersions = versions.openCursor(IDBKeyRange.only(['live', scope.venue, scope.account]));
+      reqVersions.onsuccess = () => {
+        const cursor = reqVersions.result;
+        if (!cursor) return;
+        cursor.delete();
+        cursor.continue();
+      };
+      tx.objectStore('journalDerived').delete(derivedRange(scope));
+      for (const [id, owner] of Object.entries(ledgerGroups)) {
+        if (owner.venue === scope.venue && owner.account === scope.account) delete ledgerGroups[id];
+      }
       delete accountRevisions[JSON.stringify([scope.venue, scope.account])];
       const store = tx.objectStore('plans'), req = store.getAll();
       req.onsuccess = () => {
@@ -112,7 +150,7 @@ export async function eraseAccountData(scope, { revision, legacyPlanIds = [], to
       deleteHistoryPages(tx, { ...scope, positions, rpcOwner });
       tx.objectStore('journalMeta').put(token, key);
     };
-    const saved = await writeReviewHistory(next, undefined, undefined, file, { erase });
+    const saved = await writeReviewHistory(next, undefined, undefined, file, { erase: { scope, remove } });
     localHistoryChanges.dispatchEvent(new CustomEvent('change', { detail: { history: saved, fromJournal: true } }));
     return { revision: saved.revision };
   });

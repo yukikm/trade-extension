@@ -1,5 +1,5 @@
 import { tr } from './i18n.js';
-import { parseHistory } from './review.js';
+import { parseHistory, sourceEventKey } from './review.js';
 
 // A checkpoint belongs to one complete, direct import. Never infer provenance
 // from a matching public address, order ID or a user-supplied JSON file.
@@ -82,13 +82,13 @@ export async function prepareSync(file, venue, account) {
 
 // A late row is allowed if replay and venue totals agree. A missing or
 // changed row needs a fresh full lookup, never silent deletion or correction.
-const eventKey = e => JSON.stringify([e.venue, e.account, e.subaccount, e.symbol, e.type, e.id]);
+const eventKey = sourceEventKey;
 export function verifyRetained(previous, input) {
   const next = new Map(normalized(input).map(e => [eventKey(e), JSON.stringify(e)]));
   for (const event of normalized(previous)) if (next.get(eventKey(event)) !== JSON.stringify(event)) syncFailed();
 }
 
-export function nextSyncPoints(old, combined, imported, source) {
+export function nextSyncPoints(old, combined, imported, source, mode) {
   // Source metadata is provided by the account form only. A normal JSON
   // replacement invalidates every checkpoint it touches, including ISO lanes.
   const touched = new Set(imported.events.filter(e => e.importSource !== 'file').map(e => JSON.stringify([e.venue, e.account])));
@@ -101,7 +101,22 @@ export function nextSyncPoints(old, combined, imported, source) {
         'The Pacifica response is missing previously saved records. Saved history is unchanged.'));
   }
   const points = (old.syncPoints ?? []).filter(p => p && !touched.has(JSON.stringify([p.venue, p.account])));
-  if (source && combined.events.filter(e => sameSource(e, source)).length === source.count)
-    points.push(source);
+  if (source && combined.events.filter(e => sameSource(e, source)).length === source.count) {
+    const previous = mode && syncPoint(old, source.venue, source.account);
+    if (!previous) points.push(mode ? { ...source, mode } : source);
+    else {
+      const saved = new Map(normalized(old.events.filter(e => sameSource(e, source)))
+        .map(e => [eventKey(e), JSON.stringify(e)]));
+      let corrected = 0, late = 0;
+      for (const event of normalized(imported.events.filter(e => sameSource(e, source)))) {
+        const prior = saved.get(eventKey(event));
+        if (prior != null && prior !== JSON.stringify(event)) corrected++;
+        const at = source.venue === 'bulk' ? slotOf(event) : event.time;
+        if (prior == null && at >= previous.from && at <= previous.through) late++;
+      }
+      points.push({ ...source, mode, reconciliation: { previousMode: previous.mode ?? null,
+        previousCheckedAt: previous.checkedAt, corrected, late } });
+    }
+  }
   return points;
 }

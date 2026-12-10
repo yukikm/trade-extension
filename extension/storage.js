@@ -4,7 +4,7 @@ let connection;
 export function database() {
   if (!connection)
     connection = new Promise((resolve, reject) => {
-      const req = indexedDB.open('perp-atlas', 3);
+      const req = indexedDB.open('perp-atlas', 4);
       req.onupgradeneeded = ({ oldVersion }) => {
         const db = req.result;
         if (oldVersion < 1) db.createObjectStore('plans', { keyPath: 'id' });
@@ -14,6 +14,12 @@ export function database() {
         }
         if (oldVersion < 3) {
           for (const name of ['scans', 'streams', 'pages']) db.createObjectStore(name);
+        }
+        if (oldVersion < 4) {
+          const versions = db.createObjectStore('journalVersions');
+          versions.createIndex('account', ['mode', 'venue', 'account']);
+          versions.createIndex('accountVersion', ['mode', 'venue', 'account', 'version']);
+          db.createObjectStore('journalDerived');
         }
       };
       req.onsuccess = () => {

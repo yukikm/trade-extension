@@ -133,9 +133,9 @@ async function run() {
   const server = http.createServer(async (req, res) => {
     if (req.url === '/') return res.writeHead(200, { 'Content-Type': 'text/html' }).end('<!doctype html><html lang="en"></html>');
     if (req.url === '/test-worker.js') return res.writeHead(200, { 'Content-Type': 'text/javascript' }).end(workerSource);
-    if (['/history-pages.js', '/i18n.js', '/i18n-core.js', '/storage.js', '/journal-db.js'].includes(req.url)) {
-      const body = await readFile(path.join(__dirname, '../extension', req.url.slice(1)));
-      return res.writeHead(200, { 'Content-Type': 'text/javascript' }).end(body);
+    if (/^\/[a-z0-9-]+\.js$/.test(req.url)) {
+      const body = await readFile(path.join(__dirname, '../extension', req.url.slice(1))).catch(() => null);
+      if (body) return res.writeHead(200, { 'Content-Type': 'text/javascript' }).end(body);
     }
     res.writeHead(404).end();
   });

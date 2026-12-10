@@ -4,6 +4,7 @@ import {
   demoHistory,
   demoOrderPlan,
   parseHistory,
+  sourceEventKey,
   reconstructPositions,
   previousOutcomes,
   summarizePositions,
@@ -31,6 +32,9 @@ import { reviewAmounts, reviewUsd } from './review-money.js';
 import { formatVolumeRatio } from './spot-regime.js';
 import { savedSimilar } from './similar-preview.js';
 import { historyKey as STORE, localHistoryChanges, loadStoredHistory, reviewHistory, storedHistory, reviewPositions, reviewAccountName as accountName } from './review-history.js';
+import { assertCorrectionOrder } from './journal-versions.js';
+import { revisionPanel } from './journal-revision-ui.js';
+import { withGuardHistoryUpdate } from './guard-history-update.js';
 import { mergeNativePositions } from './native-history.js';
 import { nativeNote, nativeEvents, gmtradeSummary } from './native-review-ui.js';
 import { writeReviewHistory } from './click-history.js';
@@ -83,7 +87,7 @@ export async function saveBulkLink(planId, orderId, remove, revision, current) {
   }, { planId });
 }
 
-async function editStore(change, { planId, stillCurrent, source, scan, deletePages } = {}) {
+async function editStore(change, { planId, stillCurrent, source, scan, deletePages, updateScopes, purgeGroup } = {}) {
   const perform = async () => {
     // Another tab may have removed the selected plan while we waited for the lock.
     const plan = planId ? await getPlan(planId) : null;
@@ -91,16 +95,19 @@ async function editStore(change, { planId, stillCurrent, source, scan, deletePag
     const previous = await loadStoredHistory();
     const revision = previous.revision;
     let discardReceipts;
-    const history = await change(previous, plan, (account, planId) => {
-      discardReceipts = { account, planId };
-    });
-    history.revision = crypto.randomUUID();
-    const saved = await writeReviewHistory(history, stillCurrent, discardReceipts, { revision }, { scan, deletePages });
-    // The initiating view handles its own result. If it has been replaced
-    // while waiting for the lock or the index, notify the newly mounted view.
-    if (!source || source.signal.aborted)
-      localHistoryChanges.dispatchEvent(new CustomEvent('change', { detail: { history: saved, fromJournal: !!source } }));
-    return saved;
+    const publish = async () => {
+      const history = await change(previous, plan, (account, planId) => {
+        discardReceipts = { account, planId };
+      });
+      history.revision = crypto.randomUUID();
+      const saved = await writeReviewHistory(history, stillCurrent, discardReceipts, { revision, purgeGroup }, { scan, deletePages });
+      // The initiating view handles its own result. If it has been replaced
+      // while waiting for the lock or the index, notify the newly mounted view.
+      if (!source || source.signal.aborted)
+        localHistoryChanges.dispatchEvent(new CustomEvent('change', { detail: { history: saved, fromJournal: !!source } }));
+      return saved;
+    };
+    return updateScopes?.length ? withGuardHistoryUpdate(updateScopes, publish) : publish();
   };
   return navigator.locks ? navigator.locks.request(STORE, perform) : perform();
 }
@@ -420,6 +427,10 @@ function importHelp() {
       'p',
       tr('同じ取引所・口座・サブ口座・銘柄のファイル取込分を置き換えます。サブ口座があれば subaccount を指定してください。USD金額・数量は小数18桁までの文字列でも入力できます。', 'The file replaces previously imported file records for each matching exchange, account, subaccount and market. Set subaccount when applicable. USD amounts and quantities can be strings with up to 18 decimal places.')
     ),
+    el('p', tr('再取込で変わった明細とファイルから取り下げた明細は「履歴の版」で確認できます。取引所が識別子を再利用する場合はその有効範囲を idScope に、同時刻に追加・順序変更した明細は元の執行順を sourceOrder（0以上の整数）に指定してください。',
+      'Review corrected and withdrawn file records under History revisions. For reused IDs, supply their source-defined idScope. For added or reordered simultaneous events, supply the original sourceOrder (a nonnegative integer).')),
+    el('p', tr('個別のファイル明細を取り消すには cancelledEvents に venue、account、symbol、type、id と該当する subaccount・idScope を指定します。取消だけなら events は空配列です。',
+      'To withdraw individual file events, include their venue, account, symbol, type, id and applicable subaccount and idScope in cancelledEvents. Use an empty events array for withdrawals alone.')),
     el('p', tr('取引所から取得した履歴と正規化済みJSONは別の取込元として扱います。口座欄で選んだ履歴だけを集計・消去します。',
       'Exchange imports and normalized JSON have separate histories. Totals and deletion apply only to the source selected under Account.')),
     el(
@@ -611,8 +622,9 @@ export function renderReview(
   async function accept(input, version = importVersion, { keepExisting, allowSettlements = false, bulk, source } = {}) {
     const imported = parseHistory(input, { allowSettlements });
     for (const event of imported.events) event.importSource = source ? 'exchange' : 'file';
-    if (!imported.events.length && !bulk?.plans?.length && !bulk?.partial) throw new Error(tr('取込ファイルに明細がありません。', 'The file contains no events.'));
-    reconstructPositions(imported);
+    const withdrawals = (imported.cancelledEvents ?? []).map(row => ({ ...row, importSource: 'file' }));
+    const removed = new Set(withdrawals.map(sourceEventKey));
+    if (!imported.events.length && !removed.size && !bulk?.plans?.length && !bulk?.partial) throw new Error(tr('取込ファイルに明細がありません。', 'The file contains no events.'));
     const touched = new Set(imported.events.map(market));
     const expectedRevision = source ? source.revision : file?.revision ?? null;
     const valid = () => current() && version === importVersion &&
@@ -621,10 +633,12 @@ export function renderReview(
       if (!valid() || expectedRevision !== old.revision)
         throw new Error(tr('表示または保存対象が切り替わりました。', 'The view or save destination changed.'));
       if (bulk?.partial) return { ...old, bulkOrders: updateBulkOrders(old.bulkOrders, bulk.account, null, null) };
+      reconstructPositions(imported);
+      if (!source) assertCorrectionOrder(old.events, imported.events);
       const kept = keepExisting
         ? [...old.events.filter(e => e.importSource === 'file'),
           ...keepExisting({ ...old, events: old.events.filter(e => e.importSource !== 'file') }, imported)]
-        : old.events.filter(e => !touched.has(market(e)));
+        : old.events.filter(e => !touched.has(market(e)) && !removed.has(sourceEventKey(e)));
       const combined = parseHistory({ ...old, events: [...kept, ...imported.events] }, { allowSettlements: true, stored: true });
       const orderLinks = retainOrderLinks(old.orderLinks,
         orderIndex(withNativeReferences(reviewPositions({ ...combined, nativePositions: old.nativePositions }))));
@@ -632,9 +646,9 @@ export function renderReview(
       if (bulk) {
         bulkOrders = updateBulkOrders(bulkOrders, bulk.account, bulk.orders, bulk.plans, imported, bulk.orderFills, orderLinks);
       }
-      const syncPoints = nextSyncPoints(old, combined, imported, source?.point);
+      const syncPoints = nextSyncPoints(old, combined, imported, source?.point, source?.scan?.kind);
       return { ...combined, nativePositions: old.nativePositions, orderLinks, bulkOrders, syncPoints };
-    }, { source: token, stillCurrent: source && valid, scan: source?.scan });
+    }, { source: token, stillCurrent: source && valid, scan: source?.scan, updateScopes: [...imported.events, ...withdrawals, ...(bulk?.account ? [{ venue: 'bulk', account: bulk.account }] : [])] });
     if (current()) {
       const target = bulk?.plans?.length ? { venue:'bulk', account:bulk.account } :
         imported.events.find((e) => !venue || e.venue === venue);
@@ -642,7 +656,9 @@ export function renderReview(
       page = 0;
       selected = '';
       apply(next);
-      status.textContent = !imported.events.length ? '' : target
+      status.textContent = !imported.events.length && withdrawals.length
+        ? tr(`ファイル取込分の取下げを反映しました（${withdrawals.length}件）。`, `Applied ${withdrawals.length} file withdrawal(s).`)
+        : !imported.events.length ? '' : target
         ? tr(`${imported.events.length}件の明細を保存しました。`, `Saved ${imported.events.length} ${imported.events.length === 1 ? "event" : "events"}.`)
         : tr(`${imported.events.length}件の明細を保存しました。該当する取引所に切り替えてください。`, `Saved ${imported.events.length} ${imported.events.length === 1 ? "event" : "events"}. Switch to the corresponding exchange.`);
     }
@@ -659,7 +675,7 @@ export function renderReview(
       const orderLinks = retainOrderLinks(old.orderLinks,
         orderIndex(withNativeReferences(reviewPositions({ ...old, nativePositions }))));
       return { ...old, nativePositions, orderLinks };
-    }, { source: token, stillCurrent: valid, scan });
+    }, { source: token, stillCurrent: valid, scan, updateScopes: incoming });
     if (current()) {
       if (valid()) {
         group = identity(incoming[0]);
@@ -791,6 +807,9 @@ export function renderReview(
     const groups = new Map(
       [...file.events, ...(file.nativePositions ?? [])].filter((e) => !venue || e.venue === venue).map((e) => [identity(e), e])
     );
+    for (const record of Object.values(file.ledgerGroups ?? {})) {
+      if ((!venue || record.venue === venue) && !groups.has(identity(record))) groups.set(identity(record), record);
+    }
     if (venue === 'bulk') for (const book of file.bulkOrders ?? []) {
       const account = { venue, account: book.account };
       groups.set(identity(account), account);
@@ -815,6 +834,7 @@ export function renderReview(
       return;
     }
     const sourceAccount = groups.get(group);
+    if (!demo) controls.append(revisionPanel(sourceAccount, group, file));
     const native = sourceAccount.native === true;
     const gmtradeNative = native && sourceAccount.venue === 'gmtrade';
     if (native) listing.append(nativeNote(sourceAccount.venue));
@@ -1176,7 +1196,7 @@ export function renderReview(
               nativePositions: (old.nativePositions ?? []).filter(p => identity(p) !== target),
               bulkOrders: (old.bulkOrders ?? []).filter(book => identity({ venue:'bulk', account:book.account }) !== target),
               orderLinks: (old.orderLinks ?? []).filter((link) => identity(link) !== target) };
-          }, { source: token, deletePages });
+          }, { source: token, deletePages, purgeGroup: target, updateScopes: [{ venue: selectedVenue, account }] });
           if (current()) {
             apply(next);
             status.textContent = tr('口座の取込履歴を削除しました。', 'Deleted the imported account history.');
