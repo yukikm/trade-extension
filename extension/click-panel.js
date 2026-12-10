@@ -302,26 +302,9 @@
       return section;
     }
 
-    async function marketDetails(block, pick, valid) {
-      const reply = await send('live-click-market', { symbol: pick.symbol }).catch(() => null);
-      if (!valid()) return;
-      const m = reply?.market;
-      if (!m) {
-        block.replaceChildren(note(tr('直近の確定5分足を確認できません。出来高ゼロの約定足は対象外です。',
-          'No verified close for the latest 5-minute candle. Trade candles with zero volume are excluded.')));
-        return;
-      }
-      block.replaceChildren(el('div', 'topline', el('h2', '', '$' + number(m.close)),
-        note(m.oracle ? tr('オラクル参照値', 'Oracle reference') : tr('先物終値', 'Perp close'))),
-        stats(metric(tr('15分騰落', '15 min'), pct(m.change15), m.change15), metric(tr('1時間騰落', '1 hour'), pct(m.change60), m.change60)));
-      if (positive(m.low) && m.high > m.low) {
-        const range = el('div', 'range', el('i'));
-        range.firstChild.style.left = Math.max(0, Math.min(100, (m.close - m.low) * 100 / (m.high - m.low))) + '%';
-        block.append(note(tr('直近1時間の値幅', '1-hour range')), range,
-          el('div', 'topline', note('$' + number(m.low)), note('$' + number(m.high))));
-      }
-      block.append(note(tr('確定5分足 · ', 'Closed 5-minute candle · ') + date(m.time)));
-    }
+    const marketDetails = globalThis.PerpAtlasMarket.create({
+      el, note, pair, stats, metric, button, number, pct, send, name, venue: context.venue,
+    });
 
     function compareButton(block, query, trade, valid) {
       const compare = button(tr('15・30・60分後の決済を比較', 'Compare 15, 30 and 60 min exits'), async () => {

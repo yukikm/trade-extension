@@ -22,6 +22,10 @@ export async function clickMarket(venue, symbol, { now = Date.now(), fetcher = g
   } catch {
     return null;
   }
+  return summarizeMarket(perp, time, oracle);
+}
+
+export function summarizeMarket(perp, time, oracle) {
   if (!Array.isArray(perp)) return null;
   const index = priceIndex(perp.filter(bar => bar?.time >= time - 13 * BAR), time);
   const bars = Array.from({ length: 13 }, (_, i) => {
