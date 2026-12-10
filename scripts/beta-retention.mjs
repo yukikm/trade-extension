@@ -29,12 +29,16 @@ export function retentionReport(study, asOf, now = Date.now()) {
   let noConfirmedFirstUse = 0, withoutFollowupConsent = 0;
   for (const person of study.participants) {
     if (!person.venues.some(row => instant(row.invitedAt) <= cutoff)) continue;
-    if (!person.firstUse || instant(person.firstUse.at) > cutoff) {
-      noConfirmedFirstUse++;
-      continue;
-    }
+    if (!person.participationAt || !person.dataUseAt ||
+        instant(person.participationAt)>cutoff || instant(person.dataUseAt)>cutoff) continue;
     if (!person.followupConsentAt || instant(person.followupConsentAt) > cutoff) {
       withoutFollowupConsent++;
+      continue;
+    }
+    // The earlier event time starts the seven-day window only after the
+    // separate permission and the first-use statement were actually observed.
+    if (!person.firstUse || instant(person.firstUse.reportedAt)>cutoff) {
+      noConfirmedFirstUse++;
       continue;
     }
     const first = instant(person.firstUse.at);

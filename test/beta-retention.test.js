@@ -8,7 +8,7 @@ const at = (days,offset=0) => new Date(start + day * days + offset).toISOString(
 const person = (n, venue = 'BULK', first = 0) => ({
   code:`208fe410-73ce-4ab2-9976-${String(n).padStart(12,'0')}`,
   participationAt:at(0),dataUseAt:at(0),followupConsentAt:at(0),
-  venues:[{venue,invitedAt:at(0),installedAt:at(0)}],firstUse:{at:at(first),venue},
+  venues:[{venue,invitedAt:at(0),installedAt:at(0)}],firstUse:{at:at(first),reportedAt:at(first),venue},
 });
 const study = (...people) => ({
   schema:'perp-atlas-consented-beta-v1',deleteBy:at(30), participants:people, withdrawals:[],
@@ -23,6 +23,8 @@ test('exact seven-day boundary, consent, withdrawals, missing reports, unique pe
   people[3].followups = [{reportedAt:at(8),voluntaryAt:at(2)}];
   const declined = person(6), notStarted = person(7);
   delete declined.followupConsentAt;
+  delete declined.firstUse;
+  Object.assign(declined.venues[0], {importedAt:at(2),comparedAt:at(3)});
   delete notStarted.firstUse;
   const data = study(...people,declined,notStarted);
   data.withdrawals.push({at:at(5),count:1});
@@ -81,4 +83,31 @@ test('invalid evidence, unavailable consent, unknown fields, and expired roster 
     assert.throws(() => result(study(a)));
   }
   assert.throws(() => retentionReport(study(person(1)),at(7),start+day*30));
+});
+
+test('optional first-use statements require extra permission and never backdate knowledge of use',()=>{
+  const p=person(1);
+  p.followupConsentAt=at(11);
+  p.firstUse.reportedAt=at(13);
+  const data=study(p);
+  assert.equal(result(data,at(8)).withoutFollowupConsent,1);
+  assert.equal(result(data,at(8)).overall.eligible,0);
+  assert.equal(result(data,at(12)).noConfirmedFirstUse,1);
+  assert.equal(result(data,at(12)).overall.eligible,0);
+  assert.equal(result(data,at(13)).overall.eligible,1);
+  assert.equal(result(data,at(13)).overall.missingWeekOutcome,1);
+  for(const edit of [
+    x=>{delete x.followupConsentAt;},x=>{delete x.firstUse.reportedAt;},x=>{x.firstUse.reportedAt=at(10);},
+    x=>{x.firstUse.at=at(14);},x=>{x.followupConsentAt=at(21);},x=>{x.firstUse.reportedAt=at(21);},
+    x=>{x.followups=[{reportedAt:at(12),warning:'none'}];},
+    x=>{x.followups=[{reportedAt:at(21),voluntaryAt:at(20)}];}
+  ]) {
+    const copy=structuredClone(p);edit(copy);assert.throws(()=>result(study(copy),at(13)));
+  }
+  const baseline=person(2);
+  delete baseline.firstUse;delete baseline.followupConsentAt;
+  Object.assign(baseline.venues[0],{importedAt:at(1),comparedAt:at(2)});
+  assert.equal(onboardingReport(study(baseline),at(8),start+20*day).uniquePeople.comparedAt,1);
+  assert.equal(result(study(baseline)).overall.firstUses,0);
+  assert.equal(result(study(baseline)).withoutFollowupConsent,1);
 });

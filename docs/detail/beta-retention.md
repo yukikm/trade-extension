@@ -12,13 +12,15 @@
 
 | 項目 | 内容 |
 | --- | --- |
-| `firstUse` | `{"venue":"BULK","at":"2030-01-01T12:00:00.000Z"}` の形の本人申告。すでに導入した取引所のうち最初に使ったもの |
+| `firstUse` | `{"venue":"BULK","at":"2030-01-01T12:00:00.000Z","reportedAt":"2030-01-14T10:00:00.000Z"}` の形の本人申告。追加同意後に受付時刻とともに記録し、受付以前の集計に遡って反映しません。すでに導入した取引所のうち最初に使ったもの |
 | `followupConsentAt` | 追跡質問と、初回以降に実際に起きたことの任意申告への追加同意日時 |
 | `followups` | 任意回答の配列。各回答に実際の受付時刻 `reportedAt` を記録。撤回時は参加者の行とともに全件消去 |
 | `voluntaryAt` | 誘導されずに開き直した日時。最初の再訪を尋ね、その後の再訪についても別行で受け付けます |
 | `noReturnThrough` | 「初回から、この時刻まで一度も自発的に開いていない」と本人が確認した時刻。無回答の場合は省略 |
 | `action` と `reason` | `changed`（サイズ変更）、`kept`（維持）、`skipped`（見送り）。理由は `downside`（下振れ）、`fees`（費用）、`similar-history`（類似履歴）、`uncertain-data`（情報不足）、`own-plan`（自分の計画）、`other`、`undisclosed`（理由の回答なし） |
 | `warning` | 不要だった警告の分類。`daily-loss`、`cooldown`、`quantity`、`data-gap`、`other`。不要な警告なしとの回答は `none`、無回答は項目ごと省略 |
+
+以前の初回利用を後日申告する場合、実際の利用日時と追加同意後の受付日時を分けます。旧入力で受付日時が不明なときは、原票の受付日時を確認できるまで任意申告を集計から外します。初回比較完了の到達記録は基本調査で引き続き数えます。
 
 同じ回答に判断や警告だけを記録しても再利用回数には入りません。集計は受付時刻以降に反映します。入力例の日時は架空です。
 
@@ -28,7 +30,7 @@ node scripts/beta-retention.mjs /private/study.json 2030-01-20T00:00:00.000Z
 
 ## 人数と比率の読み方
 
-- `asOf` はUTCの集計時点です。`eligible` は初回利用から正確に168時間以上経過し、追加同意があり、撤回していない実人数です。7日未満の `observing`、初回未確認の `noConfirmedFirstUse`、初回確認済みで追加同意のない `withoutFollowupConsent`、匿名件数のみ残した `withdrawnPeople` を区別します。
+- `asOf` はUTCの集計時点です。`eligible` は初回利用から正確に168時間以上経過し、追加同意があり、撤回していない実人数です。7日未満の `observing`、追加同意済みで初回申告未受領の `noConfirmedFirstUse`、基本の参加・データ利用に同意済みで追加同意未確認の `withoutFollowupConsent`、匿名件数のみ残した `withdrawnPeople` を区別します。
 - `returnedWithinWeek` は対象者のうち初回の後から168時間ちょうどまでに自発的再訪を報告した人数、`withinWeekRate` はその人数を `eligible` で割った比率です。`confirmedNoReturnWithinWeek` は本人の明示回答、`missingWeekOutcome` はこの期間について回答が足りない人数です。3つの人数の合計は分母と一致します。
 - `returnedAsOf` と `asOfRate` は対象者の集計時点までの再利用です。`returnedOnOrAfterDaySeven` は168時間経過以降にも自発的に開いたことが確認できた対象者数です。168時間ちょうどの訪問は週内と7日経過以降の両方で数えます。初回から報告された最初の再訪までの満日数は `elapsedDaysToFirstReportedReturn` に日数別の人数で示します。
 - どちらの率も欠測を含む全対象者に対する**確認済みの割合**です。分母ゼロは `null` です。無回答者を全員未利用と断定できません。折り返しの遅い参加者ほど観察が短く、人数が少ないため、取引所ごとの優劣や普及率を推定できません。`byFirstVenue` の5社それぞれの分母、観察途中と欠測を併記してください。

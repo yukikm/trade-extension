@@ -79,14 +79,16 @@ export const actions = ['changed','kept','skipped'];
 export const reasons = ['downside','fees','similar-history','uncertain-data','own-plan','other','undisclosed'];
 export const warnings = ['none','daily-loss','cooldown','quantity','data-gap','other'];
 
-function validateFollowups(person, expires) {
-  const consent = person.followupConsentAt === undefined ? Infinity : instant(person.followupConsentAt);
+function validateFollowups(person, expires, now) {
+  const consent = person.followupConsentAt === undefined ? Infinity : observedInstant(person.followupConsentAt,now);
   if (consent !== Infinity) {
     requireStudy(person.participationAt && person.dataUseAt && consent >= Math.max(instant(person.participationAt),instant(person.dataUseAt)) && consent < expires, 'Follow-up consent requires prior study consent');
   }
   if (person.firstUse === undefined && person.followups === undefined) return;
-  fields(person.firstUse, ['venue','at']);
-  const first = instant(person.firstUse.at);
+  requireStudy(consent !== Infinity, 'Optional first use and follow-ups require separate consent');
+  fields(person.firstUse, ['venue','at','reportedAt']);
+  const first = observedInstant(person.firstUse.at,now), received = observedInstant(person.firstUse.reportedAt,now);
+  requireStudy(received >= Math.max(first,consent) && received < expires, 'First-use report outside consent or observation period');
   const row = person.venues.find(item => item.venue === person.firstUse.venue);
   requireStudy(row?.installedAt && first >= instant(row.installedAt) && first < expires, 'First use requires installation with consent at the stated venue');
   requireStudy(person.venues.every(item => !item.importedAt || first <= instant(item.importedAt)), 'First use is later than confirmed history use');
@@ -95,15 +97,15 @@ function validateFollowups(person, expires) {
   let firstReturn = Infinity, negativeThrough = -Infinity;
   for (const followup of person.followups) {
     fields(followup, ['reportedAt','voluntaryAt','noReturnThrough','action','reason','warning']);
-    const reported = instant(followup.reportedAt);
-    requireStudy(reported >= Math.max(first,consent) && reported < expires, 'Follow-up outside consent period');
+    const reported = observedInstant(followup.reportedAt,now);
+    requireStudy(reported >= received && reported < expires, 'Follow-up outside consent period');
     if (followup.voluntaryAt !== undefined) {
-      const time = instant(followup.voluntaryAt);
+      const time = observedInstant(followup.voluntaryAt,now);
       requireStudy(time > first && time <= reported, 'Voluntary reopening must follow first use and precede the report');
       firstReturn = Math.min(firstReturn,time);
     }
     if (followup.noReturnThrough !== undefined) {
-      const time = instant(followup.noReturnThrough);
+      const time = observedInstant(followup.noReturnThrough,now);
       requireStudy(time >= first && time <= reported, 'Invalid end of confirmed non-use');
       negativeThrough = Math.max(negativeThrough,time);
     }
@@ -134,7 +136,7 @@ export function validateStudy(study, asOf, now = Date.now()) {
     const consent = Math.max(...consentTimes);
     for (const row of person.venues) validateVenue(row, consent, expires, now);
     requireStudy(new Set(person.venues.map(row => row.venue)).size === person.venues.length, 'Duplicate venue for participant');
-    validateFollowups(person, expires);
+    validateFollowups(person, expires, now);
     const firstInvite = Math.min(...person.venues.map(row => instant(row.invitedAt)));
     requireStudy(consentTimes.every(time => time === Infinity || (time >= firstInvite && time < expires)), 'Consent outside invitation period');
   }
