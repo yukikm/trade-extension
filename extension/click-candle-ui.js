@@ -87,7 +87,7 @@
             const link = item.matchKey ? reviewButton({symbol, matchKey: item.matchKey}, valid)
               : note(tr('純損益', 'Net P&L'));
             line.append(el('div', 'topline', link, figure(item.netLabel, item.net)));
-          }
+          } else if (item.matchKey) line.append(reviewButton({symbol, matchKey:item.matchKey},valid));
           result.append(line);
         }
         if (activity.count > activity.items.length)

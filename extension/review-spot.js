@@ -126,7 +126,7 @@ export function reviewSpotCache(sourceAsset = 'SOL') {
         if (asset !== sourceAsset) lookups.set(asset, spotContext([...bars.values()], asset));
       }
       indexed = spot;
-      context = p => lookups.get(spotReferenceAsset(p))?.(p) ?? null;
+      context = (p, field) => lookups.get(spotReferenceAsset(p))?.(p, field) ?? null;
       const empty = spotContext([]);
       context.missingTimes = p => (lookups.get(spotReferenceAsset(p)) ?? empty).missingTimes(p);
       return context;
