@@ -1,5 +1,5 @@
 import { fundingReceipt } from './gmtrade-funding.js';
-import { needsPayment } from './gmtrade-funding-paid.js';
+import { needsPayment, paidFunding } from './gmtrade-funding-paid.js';
 import { decimal, numeric, textAmount } from './decimal.js';
 import { checkPhoenixOverlap } from './phoenix-overlap.js';
 import { compareGmtradeEvents } from './gmtrade-order.js';
@@ -127,7 +127,7 @@ export function mergeNativePositions(saved, incoming, venue) {
           const old = extra.events[i];
           if (!old.fundingReceipts && !old.fundingPayment) return e;
           return { ...e, claimOracles:e.claimOracles ?? old.claimOracles,
-            ...(old.fundingPayment && {fundingPayment:old.fundingPayment}),
+            ...(old.fundingPayment && paidFunding(old).verified && {fundingPayment:old.fundingPayment}),
             ...(old.fundingReceipts && {transferOut:old.transferOut,fundingReceipts:{...old.fundingReceipts,...e.fundingReceipts}}) };
         });
         const verified = gmtradeSettlement(events,base.historySource);
@@ -146,16 +146,20 @@ export function mergeNativePositions(saved, incoming, venue) {
   return checkOverlap([...merged.values()]);
 }
 
+// Versions predating funding receipts, and versions that stored a bare
+// transaction coordinate, treated a nominal reduction fee as paid. Preserve
+// the events and nominal amounts while withdrawing only the unsupported net.
+export function recheckHistoricalFunding(row) {
+  if (row?.venue !== 'gmtrade' || row.tradeNetExact == null || !Array.isArray(row.events) ||
+      !row.events.some(e => needsPayment(e) && e.fundingPayment?.instruction == null)) return row;
+  const settlement = gmtradeSettlement(row.events,row.historySource);
+  if (settlement.reason !== 'payment') return row;
+  return {...row,tradeCostExact:null,tradeNetExact:null,tradeHoldReason:settlement.reason};
+}
+
 export function checkedNativePositions(rows = []) {
   if (!Array.isArray(rows)) invalid();
-  rows = rows.map(row => {
-    if (row?.venue !== 'gmtrade' || row.tradeNetExact == null || !Array.isArray(row.events) ||
-        !row.events.some(e => needsPayment(e) && !e.fundingPayment)) return row;
-    // Old versions finalized the nominal funding debit on reductions. Retain
-    // the raw events and charges but require rechecking that affected result.
-    if (gmtradeSettlement(row.events,row.historySource).reason !== 'payment') return row;
-    return {...row,tradeCostExact:null,tradeNetExact:null,tradeHoldReason:'payment'};
-  });
+  rows = rows.map(recheckHistoricalFunding);
   const ids = new Set();
   for (const p of rows) {
     checkPosition(p);

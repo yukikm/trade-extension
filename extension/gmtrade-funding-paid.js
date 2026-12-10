@@ -25,8 +25,11 @@ export function observePayment(events, group, keys, message) {
         bytes[144] !== Number(e.fees.funding.token === 'long') || String(u128(v,96)) !== e.fees.funding.atoms) return;
     records.push({instruction:index+'.'+i,collateral:String(u128(v,112)),secondary:String(u128(v,128))});
   }
-  if (records.length > 1) return;
-  e.fundingPayment = {signature:e.signature,trade:e.instruction,...records[0]};
+  // Older Store deployments had the same TradeEvent layout and charged a
+  // potentially smaller amount without emitting SHORTFALL. A finalized
+  // instruction list alone does not identify which binary ran at this slot.
+  if (records.length === 1)
+    e.fundingPayment = {signature:e.signature,trade:e.instruction,...records[0]};
 }
 
 export function paidFunding(e) {
@@ -35,7 +38,8 @@ export function paidFunding(e) {
   if (!evidence || typeof evidence.signature !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(evidence.signature) ||
       (e.signature && e.signature !== evidence.signature) || !/^\d+\.\d+$/.test(evidence.trade) ||
       (e.instruction && e.instruction !== evidence.trade)) return {legs:[],verified:false};
-  if (evidence.instruction == null) return {legs:[fee],verified:true};
+  if (typeof evidence.instruction !== 'string' || !/^\d+\.\d+$/.test(evidence.instruction))
+    return {legs:[],verified:false};
   const [top,ix] = evidence.instruction.split('.').map(Number), [tradeTop,tradeIx] = evidence.trade.split('.').map(Number);
   if (top !== tradeTop || !Number.isSafeInteger(ix) || ix < 0 || ix >= tradeIx ||
       !uint(evidence.collateral) || !uint(evidence.secondary) || !uint(fee.atoms) || BigInt(evidence.collateral) >= BigInt(fee.atoms))

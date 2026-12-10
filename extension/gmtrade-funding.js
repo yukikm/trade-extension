@@ -1,4 +1,4 @@
-import { needsPayment } from './gmtrade-funding-paid.js';
+import { needsPayment, paidFunding } from './gmtrade-funding-paid.js';
 import { PROGRAM, AUTHORITY, base58, base58Bytes, validKey } from './gmtrade-wire.js';
 import { GMTRADE_POOLS, collateralTokens } from './gmtrade-tokens.js';
 import { UNIT, textAmount } from './decimal.js';
@@ -172,7 +172,7 @@ export async function verifyFunding(events, rpc, decode, same, signal) {
   for (const e of events) {
     signal?.throwIfAborted();
     if ((!hasFundingClaim(e) || (e.transferOut && e.transferOut.executed !== 255)) &&
-        (!needsPayment(e) || e.signature || e.fundingPayment)) { checked.push(e); continue; }
+        (!needsPayment(e) || e.signature || paidFunding(e).verified)) { checked.push(e); continue; }
     try { checked.push(await inspectOrder(e,rpc,decode,same)); }
     catch { signal?.throwIfAborted(); checked.push(e); }
   }

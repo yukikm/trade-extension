@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { capture, paymentFixture } from './fixtures/gmtrade-funding.js';
+import { reviewPositions } from '../extension/review-history.js';
+import { keyedClickHistory } from '../extension/click-history.js';
 import { base58 } from '../extension/gmtrade-wire.js';
 import { gmtradeImport, gmtradePositions, gmtradePage, gmtradeOwnerPage, importGmtrade } from '../extension/gmtrade.js';
 import { fundingReceipt } from '../extension/gmtrade-funding.js';
@@ -78,8 +80,16 @@ test('a funding shortfall uses actual collateral and secondary atoms exactly onc
     assert.deepEqual(checkedNativePositions([p]),[p]);
     const rows = gmtradeCashPostings(p).filter(r => ['paidInCollateralAmount','paidInSecondaryOutputAmount'].includes(r.field));
     assert.deepEqual(rows.map(r => r.usdAmount),['-0.000011','-0.000002']);
-    const [full] = await positions(paymentFixture(false),source);
-    assert.equal(full.tradeCostExact,'0.03002');
+    const [unproven] = await positions(paymentFixture(false),source);
+    assert.equal(unproven.tradeCostExact,null);
+    assert.equal(unproven.tradeNetExact,null);
+    assert.equal(unproven.tradeHoldReason,'payment');
+    assert.equal(unproven.feeEstimates.funding,'0.00002');
+    assert.equal(unproven.events[1].fees.funding.atoms,'20');
+    assert.equal(unproven.events[1].fundingPayment,undefined);
+    assert.deepEqual(unproven.events[1].feeOracle,p.events[1].feeOracle);
+    assert.ok(gmtradeCashPostings(unproven).some(r => r.reason === 'funding_payment_unverified'));
+    assert.equal(fundingReceipt(unproven.events[1],'short').atoms,'7');
   }
   const f = paymentFixture(true);
   const page = await gmtradeOwnerPage(f.event.user,{fetcher:f.fetcher});
@@ -103,4 +113,29 @@ test('reopening an older journal retains its nominal reduction fee and withholds
   assert.equal(held.tradeHoldReason,'payment');
   assert.equal(held.tradeNetExact,null);
   assert.equal(held.events[1].fees.funding.atoms,'20');
+});
+
+test('bare finalized coordinates from an older import cannot confirm a debit or replace a positive payment', async () => {
+  for (const source of ['rpc','indexer']) {
+    const [proven] = await positions(paymentFixture(true),source);
+    const legacy = structuredClone(proven);
+    legacy.feeEstimates.funding = '0.00002';
+    legacy.afterCosts = '5.96998';
+    const {signature,trade} = proven.events[1].fundingPayment;
+    legacy.events[1].fundingPayment = {signature,trade};
+    Object.assign(legacy,{tradeNetExact:'5.969987',tradeCostExact:'0.03002',tradeHoldReason:null});
+    const [reopened] = checkedNativePositions([legacy]);
+    assert.equal(reopened.tradeHoldReason,'payment');
+    assert.equal(reopened.tradeNetExact,null);
+    assert.equal(reopened.events[1].fees.funding.valueUsd,'0.00002');
+    assert.ok(gmtradeCashPostings(reopened).some(r => r.reason === 'funding_payment_unverified'));
+    const file = {nativePositions:[legacy],events:[]};
+    assert.equal(reviewPositions(file).closed[0].tradeNetExact,null);
+    assert.equal((await keyedClickHistory(file)).get('gmtrade/SOL')[0].tradeNet,null);
+    for (const [saved,incoming] of [[reopened,proven],[proven,reopened]]) {
+      const [merged] = mergeNativePositions([saved],[incoming],'gmtrade');
+      assert.equal(merged.tradeNetExact,proven.tradeNetExact);
+      assert.equal(merged.events[1].fundingPayment.instruction,proven.events[1].fundingPayment.instruction);
+    }
+  }
 });

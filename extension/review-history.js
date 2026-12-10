@@ -1,5 +1,5 @@
 import { demoHistory, parseHistory, reconstructPositions } from './review.js';
-import { checkedNativePositions } from './native-history.js';
+import { checkedNativePositions, recheckHistoricalFunding } from './native-history.js';
 import { gmtradeDisplayOrder } from './gmtrade-order.js';
 import { comparePhoenixEvents } from './phoenix-overlap.js';
 import { readJournal, saveJournal } from './journal-db.js';
@@ -102,7 +102,7 @@ export function reviewPositions(file) {
   // The native records are closed snapshots. Never feed USD deltas or
   // GMTrade settlement estimates through the linear base-quantity ledger.
   if (file.nativePositions?.length) {
-    ledger.closed.push(...file.nativePositions);
+    ledger.closed.push(...file.nativePositions.map(recheckHistoricalFunding));
     ledger.closed.sort(newestFirst);
   }
   return ledger;

@@ -24,7 +24,9 @@ export function sameGmtradeEconomics(a, b) {
     if (a.fundingReceipts?.[role] && b.fundingReceipts?.[role] &&
         JSON.stringify(a.fundingReceipts[role]) !== JSON.stringify(b.fundingReceipts[role])) return false;
   }
-  if (a.fundingPayment && b.fundingPayment && JSON.stringify(a.fundingPayment) !== JSON.stringify(b.fundingPayment)) return false;
+  const left = a.fundingPayment, right = b.fundingPayment;
+  if (left && right && (left.signature !== right.signature || left.trade !== right.trade ||
+      (left.instruction != null && right.instruction != null && JSON.stringify(left) !== JSON.stringify(right)))) return false;
   const values = ({ fundingPayment, fundingIncrease, type, id, signature, instruction, recordId, continuous, feeOracle, transferOut, claimOracles, fundingReceipts, ...event }) => JSON.stringify(event);
   return values(a) === values(b);
 }
@@ -120,15 +122,13 @@ export function gmtradeSettlement(events, source) {
       if (name === 'funding' && needsPayment(event)) {
         const payment = paidFunding(event);
         if (!payment.verified) { pending ??= 'payment'; continue; }
-        if (event.fundingPayment.instruction) {
-          for (const leg of payment.legs) {
-            if (leg.valueUsd == null) { pending ??= 'oracle'; continue; }
-            const value = decimal(leg.valueUsd);
-            cost += value;
-            totals.set(name,totals.get(name) + value);
-          }
-          continue;
+        for (const leg of payment.legs) {
+          if (leg.valueUsd == null) { pending ??= 'oracle'; continue; }
+          const value = decimal(leg.valueUsd);
+          cost += value;
+          totals.set(name,totals.get(name) + value);
         }
+        continue;
       }
       if (fee?.token !== quote.token || !unsigned(fee.atoms)) { pending ??= 'oracle'; continue; }
       const amount = BigInt(fee.atoms) * BigInt(quote.min) * oracleScale;
@@ -152,7 +152,7 @@ export function gmtradeScopeNote() {
 export function gmtradeHoldReason(reason) {
   switch (reason) {
     case 'source': return tr('取引JSONはネットワークと未照合です。', 'Local transaction JSON has not been verified on-chain.');
-    case 'payment': return tr('記録上の資金調達費用について、担保不足時の実支払を確定済み取引と照合できません。','The recorded funding fee has not been checked against finalized payments for a possible collateral shortfall.');
+    case 'payment': return tr('記録済み資金調達料の実支払額を確定できません。', 'The actual funding debit could not be verified from the finalized payment evidence.');
     case 'receipt_oracle': return tr('資金調達の受領額は確認できましたが、受領時点のオラクル価格を照合できません。','Funding receipt confirmed in tokens. Its USD price at receipt time is unavailable.');
     case 'claim': return tr('請求可能な資金調達額の受領を確認できません。', 'Receipt of claimable funding is unverified.');
     case 'market': return tr('市場のトークン構成を確認できません。', 'The market’s token pair is unverified.');
