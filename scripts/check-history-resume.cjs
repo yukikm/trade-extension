@@ -74,9 +74,23 @@ async function seedLegacy(page, origin) {
     })) });
     const positions = reconstructPositions(history);
     history.orderLinks = [confirmPlanOrder(plan, positions.closed[0], 'legacy-0', orderIndex(positions), history, [])];
+    const { withNativeReferences } = await import('./native-plan-link.js');
+    const nativePlan = { ...plan, id: 'legacy-native-plan', venue: 'jupiter', symbol: 'SOL' };
+    const positionId = 'jupiter-position', nativeId = JSON.stringify([positionId, time]);
+    const native = { native: true, venue: 'jupiter', account: plan.account, subaccount: null, symbol: 'SOL', side: 'long',
+      positionId, nativeId, id: JSON.stringify(['native', 'jupiter', plan.account, null, nativeId]),
+      openedAt: time, closedAt: time + 1, gross: 2, grossExact: '2', cost: 0.5, costExact: '0.5', net: 1.5, netExact: '1.5',
+      feesExact: '0.5', fundingExact: '0', borrowExact: '0', events: ['新規', '決済'].map((action, i) => ({
+        type: 'usdFill', id: 'jupiter-tx-' + i, time: time + i, action, sizeUsd: '100', price: '50', fee: '0.25', borrow: '0',
+      })) };
+    history.nativePositions = [native];
+    const refs = withNativeReferences({ closed: [native], open: [] }), position = refs.closed[0];
+    history.orderLinks.push(confirmPlanOrder(nativePlan, position, position.events[0].id, orderIndex(refs), history, history.orderLinks));
+    const { addPlan } = await import('./storage.js');
+    await addPlan(nativePlan);
     history.revision = 'legacy-revision';
     localStorage.setItem('perp-review.history.v1', JSON.stringify(history));
-    return { plan, events: history.events, links: history.orderLinks };
+    return { plan, events: history.events, links: JSON.parse(localStorage.getItem('perp-review.history.v1')).orderLinks };
   }, baseTime);
 }
 

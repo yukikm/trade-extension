@@ -1,7 +1,10 @@
 // Installed MV3 extension, synthetic exchange responses and no external traffic.
 const { readJournal } = require('./history-fixture.cjs');
 const assert = require('node:assert/strict');
-const { launchInstalled, workerInfo } = require('./extension-browser.cjs');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const { chromium } = require('playwright');
+const { launchInstalled, launchOptions, workerInfo } = require('./extension-browser.cjs');
 
 const owner = '11111111111111111111111111111111';
 const mint = 'So11111111111111111111111111111111111111112';
@@ -45,6 +48,7 @@ function phoenixFills(i) {
 async function fixtures(context, state) {
   await context.route(/^https?:/, async route => {
     const url = new URL(route.request().url());
+    if (url.hostname === '127.0.0.1') return route.continue();
     const list = dataList => route.fulfill({ json: { dataList, count: dataList.length } });
     const rows = data => route.fulfill({ json: { data, hasMore: false, nextCursor: null } });
     if (url.hostname === 'perps-api.jup.ag' && url.pathname.startsWith('/v1/pyth/') &&
@@ -55,6 +59,7 @@ async function fixtures(context, state) {
       return route.fulfill({ json: { s: 'ok', t, o: prices, h: prices, l: prices, c: prices } });
     }
     if (url.hostname === 'perps-api.jup.ag' && url.searchParams.get('walletAddress') === owner) {
+      if (state.empty) return list([]);
       const n = state.minute;
       if (url.pathname === '/v2/positions') return list([{
         positionPubkey: 'reused', assetMint: mint, asset: 'SOL', side: 'long', sizeUsd: '0',
@@ -68,6 +73,7 @@ async function fixtures(context, state) {
     }
     if (url.hostname === 'perp-api.phoenix.trade' && url.searchParams.get('traderPdaIndex') === '0') {
       const base = '/v1/users/' + owner + '/positions';
+      if (url.pathname === base && state.empty) return rows([]);
       if (url.pathname === base) return rows(Array.from({ length: state.phoenixCount ?? 2 },
         (_, i) => ({ ...phoenixPosition(i), subaccountIndex: i ? 1 : 0 })).filter((_, i) => i !== state.omitPhoenix));
       if (url.pathname.startsWith(base + '/')) {
@@ -333,22 +339,102 @@ async function checkPhoenix(page, state) {
   assert.equal(await update.count(), 0, 'An old preview cannot run a second incremental update');
 }
 
+async function emptyLookup(page, state, venue) {
+  state.empty = true;
+  const summary = page.locator('#review-body summary').filter({ hasText: /Look up history by public address/ });
+  if (!await summary.evaluate(node => node.parentElement.open)) await summary.click();
+  await page.getByLabel('Public Solana address').fill(owner);
+  await page.getByRole('button', { name: 'Load history', exact: true }).click();
+  await page.getByText('History loaded.', { exact: true }).waitFor();
+  assert.ok(await page.locator('[data-history-resume]').isHidden());
+  const checkpoint = await page.evaluate(async ([venue, account]) =>
+    (await import('./history-pages.js')).scanProgress(['live', venue, account, venue === 'phoenix' ? '0' : '', 'account-api']),
+    [venue, owner]);
+  assert.equal(checkpoint.complete, true, venue + ' exhausted with zero records');
+  state.empty = false;
+}
+
+async function expandRange(page, state) {
+  state.phoenixCount = 101;
+  const button = await lookup(page, 'phoenix');
+  const select = page.getByLabel('Import range');
+  await select.selectOption('100');
+  await save(page, button);
+  await page.getByText(/Saved closed positions · 100/).waitFor();
+  await select.selectOption('all');
+  await save(page, button);
+  await page.getByText(/Saved closed positions · 101/).waitFor();
+  assert.equal((await nativeRows(page, 'phoenix')).length, 101);
+}
+
+async function deleteStagedHistory(page) {
+  const group = page.getByRole('combobox', { name: 'Account', exact: true });
+  await group.selectOption({ label: 'Exchange history · ' + owner + ' / PDA 0 / 0' });
+  await page.evaluate(async account => {
+    const { openHistoryScan } = await import('./history-pages.js');
+    for (const index of ['0', '1']) {
+      const scan = await openHistoryScan(['live', 'phoenix', account, index, 'account-api']);
+      await scan.read('fees', null, async () => ['pending'], () => ({ next: 'cursor', count: 1 }));
+    }
+  }, owner);
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Delete this account’s history' }).click();
+  await page.getByText('Deleted the imported account history.').waitFor();
+  const counts = await page.evaluate(async account => {
+    const db = await (await import('./storage.js')).database();
+    const counts = [];
+    for (const index of ['0', '1']) {
+      const scope = ['live', 'phoenix', account, index, 'account-api'];
+      const tx = db.transaction(['scans', 'pages', 'streams']);
+      const requests = ['scans', 'pages', 'streams'].map(name =>
+        tx.objectStore(name).count(name === 'scans' ? scope : IDBKeyRange.bound([scope], [scope, []])));
+      await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onabort = () => reject(tx.error); });
+      counts.push(requests.map(req => req.result));
+    }
+    return counts;
+  }, owner);
+  assert.deepEqual(counts, [[0, 0, 0], [1, 1, 1]]);
+}
+
 (async () => {
-  const context = await launchInstalled('en-US', ['--host-resolver-rules=MAP * ~NOTFOUND']);
+  let server, browser, context, origin;
+  const web = process.argv.includes('--web');
   try {
+    if (web) {
+      server = spawn(process.execPath, [require.resolve('./demo.js')], {
+        env: { ...process.env, PORT: '0' }, stdio: ['ignore', 'pipe', 'inherit'],
+      });
+      const [line] = await once(server.stdout, 'data');
+      origin = new URL(String(line).trim().split(' ').at(-1)).origin;
+      browser = await chromium.launch(launchOptions(false, true, 'en-US'));
+      context = await browser.newContext({ locale: 'en-US' });
+    } else {
+      context = await launchInstalled('en-US', ['--host-resolver-rules=MAP * ~NOTFOUND']);
+      const { manifest } = await workerInfo(context);
+      origin = 'chrome-extension://' + manifest.id;
+    }
     const errors = [], state = { minute: 10 };
-    context.setDefaultTimeout(8000);
+    context.setDefaultTimeout(12000);
     context.on('weberror', event => errors.push(event.error().message));
     await fixtures(context, state);
-    const { manifest } = await workerInfo(context);
     const page = await context.newPage();
     for (const [venue, test] of [['jupiter', checkJupiter], ['phoenix', checkPhoenix]]) {
-      await page.goto('chrome-extension://' + manifest.id + '/dashboard.html?venue=' + venue + '&symbol=SOL#journal');
-      await test(page, state);
+      await page.goto(origin + '/dashboard.html?venue=' + venue + '&symbol=SOL#journal');
+      if (!web) await test(page, state);
+      if (venue === 'phoenix') {
+        await expandRange(page, state);
+        await deleteStagedHistory(page);
+      }
+      await page.goto(origin + '/dashboard.html?venue=' + venue + '&symbol=SOL&lang=en#journal');
+      if (await page.locator('html').getAttribute('lang') !== 'en') await changeLanguage(page, 'en');
+      await emptyLookup(page, state, venue);
       assert.deepEqual(errors, []);
-      console.log('PASS ' + venue + ' installed direct import, reimport, account isolation and language switch');
+      console.log('PASS ' + venue + ' ' + (web ? 'localhost' : 'installed') +
+        ' dashboard empty lookup' + (venue === 'phoenix' ? ', range expansion and staged-page deletion' : ''));
     }
   } finally {
-    await context.close();
+    await context?.close();
+    await browser?.close();
+    server?.kill();
   }
 })().catch(error => { console.error(error); process.exitCode = 1; });

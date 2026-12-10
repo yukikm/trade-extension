@@ -260,7 +260,8 @@ function prependVerified(refresh, fills, payments) {
 
 export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = false, clock = Date.now, dailyStart, refresh, scan } = {}) {
   const owner = publicKey(input);
-  const started = scan?.resumed ? scan.started : clock();
+  // Live balances are freshly sampled on every attempt, including a resume.
+  const started = clock();
   const daily = Number.isSafeInteger(dailyStart);
   if (refresh && (daily || !includeOpen || refresh.point.venue !== 'bulk' || refresh.point.account !== owner)) syncFailed();
   const coverage = watchCoverage(scan ? completeBulkPages(fetcher) : fetcher);

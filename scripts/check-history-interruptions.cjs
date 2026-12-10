@@ -106,13 +106,34 @@ async function checkQuotaAndRace(page, peer, devtools, origin) {
   assert.deepEqual(winner, { id: 'winner', next: 'next', time: 42 });
   await page.evaluate(() => window.fixtureScan.read('fees', 'next', async () => ({ id: 'end', next: null, time: 43 }), window.inspectPage));
   assert.equal((await progress()).pages, 2);
+
+  // The older tab already checked its generation before the other tab starts.
+  // The journal transaction itself must still reject the superseded result.
+  await page.evaluate(() => window.fixtureScan.assertCurrent());
+  await initialize(peer, false);
+  const stale = await page.evaluate(async () => {
+    const { saveJournal, readJournal } = await import('./journal-db.js');
+    try {
+      await saveJournal({ events: [], revision: 'obsolete' }, { scan: window.fixtureScan });
+      return 'published';
+    } catch {
+      return await readJournal();
+    }
+  });
+  assert.equal(stale, null);
+  await peer.evaluate(async () => {
+    const { saveJournal } = await import('./journal-db.js');
+    await saveJournal({ events: [], revision: 'winner' }, { scan: window.fixtureScan });
+  });
+  const activeRevision = await page.evaluate(async () => (await (await import('./journal-db.js')).readJournal()).revision);
+  assert.equal(activeRevision, 'winner');
 }
 
 async function run() {
   const server = http.createServer(async (req, res) => {
     if (req.url === '/') return res.writeHead(200, { 'Content-Type': 'text/html' }).end('<!doctype html><html lang="en"></html>');
     if (req.url === '/test-worker.js') return res.writeHead(200, { 'Content-Type': 'text/javascript' }).end(workerSource);
-    if (['/history-pages.js', '/i18n.js', '/i18n-core.js'].includes(req.url)) {
+    if (['/history-pages.js', '/i18n.js', '/i18n-core.js', '/storage.js', '/journal-db.js'].includes(req.url)) {
       const body = await readFile(path.join(__dirname, '../extension', req.url.slice(1)));
       return res.writeHead(200, { 'Content-Type': 'text/javascript' }).end(body);
     }
