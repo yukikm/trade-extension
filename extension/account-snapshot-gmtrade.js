@@ -17,7 +17,7 @@ const usdScale = UNIT / 10n ** 20n;
 const position = { tag: [170,188,143,228,122,64,247,208], length: 680, store: 10, owner: 56, market: 88 };
 const order = { tag: [134,173,223,185,77,86,28,51], length: 2472, store: 24, owner: 88, market: 528 };
 
-function base58(bytes) {
+export function base58(bytes) {
   let n = 0n, text = '', leading = 0;
   while (leading < bytes.length && bytes[leading] === 0) leading++;
   for (const byte of bytes) n = n * 256n + BigInt(byte);

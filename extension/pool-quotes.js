@@ -1,4 +1,4 @@
-import { decimal, textAmount, UNIT } from './decimal.js';
+import { decimal, numeric, textAmount, UNIT } from './decimal.js';
 import { gmtradeSymbol, GMTRADE_POOLS } from './gmtrade-settlement.js';
 import { isOrderAsset, jupiterMints } from './markets.js';
 import { tr } from './i18n.js';
@@ -102,7 +102,9 @@ export function poolPair(archive, at, draft) {
   if (!snapshot || archive.side !== draft.side) return { reason: 'state' };
   const inputs = [draft.notional, draft.compareNotional];
   if (inputs.some(v => typeof v !== 'string' || !/^\d{1,38}(?:\.\d{1,30})?$/.test(v) || !decimal(v))) return { reason: 'size' };
-  const quotes = inputs.map(v => snapshot.quotes.get(textAmount(decimal(v))));
+  const sizes = inputs.map(v => textAmount(decimal(v)));
+  if (sizes[0] === sizes[1]) return { reason: 'same_size' };
+  const quotes = sizes.map(v => snapshot.quotes.get(v));
   if (quotes.some(q => !q)) return { reason: 'size' };
   if (quotes.some(q => q.size > snapshot.liquidity)) return { reason: 'liquidity' };
   return { snapshot, quotes };
@@ -111,27 +113,31 @@ export function poolPair(archive, at, draft) {
 // Explicit receipt identifiers only. Never assign a receipt by approximate
 // time, size or price. Unknown collateral or legacy journal data stays pending.
 export function poolFill(archive, snapshot, quote, positions) {
-  if (!quote.receipt) return null;
-  const matches = [];
-  for (const p of positions) {
-    if (!p.native || p.venue !== archive.venue || p.importSource === 'file' || p.symbol !== archive.symbol ||
-        p.side !== archive.side || p.openedAt < snapshot.at || !Array.isArray(p.events)) continue;
-    const ev = p.events[0];
-    if (!ev || ev.id !== quote.receipt.event || p.account !== quote.receipt.account ||
-        (p.positionId ?? p.position) !== quote.receipt.position || ev.time !== p.openedAt) continue;
-    if (archive.venue === 'jupiter') {
-      if (ev.type !== 'usdFill' || p.collateralMint !== archive.collateral || ev.sizeUsd == null ||
-          p.marketMint !== jupiterMints[archive.symbol] || decimal(ev.sizeUsd) !== quote.size || !ev.price) continue;
-      matches.push({ price: String(ev.price), fee: ev.reportedFee, at: ev.time });
-    } else {
-      if (!['indexer','rpc'].includes(p.historySource) || p.market !== archive.pool || ev.market !== p.market ||
-          ev.slot < snapshot.slot || ev.action !== '新規' || ev.beforeAtoms !== '0' || ev.beforeUsd !== '0' ||
-          decimal(ev.afterUsd) !== quote.size || !ev.executionPerAtom || !ev.feeOracle) continue;
-      const tokens = /\[([^\]]+)\]/.exec(GMTRADE_POOLS.get(p.market))[1].split('-');
-      const collateral = { long: tokens[0], short: tokens[1] }[ev.feeOracle.token];
-      if (collateral !== archive.collateral) continue;
-      matches.push({ price: ev.executionPerAtom, fee: ev.fees?.order?.valueUsd, at: ev.time });
-    }
+  if (!quote.receipt) return { reason:'no_reference' };
+  if (!Array.isArray(positions) || !positions.length) return { reason:'no_history' };
+  const matches = positions.filter(p => p?.account === quote.receipt.account &&
+    (p.positionId ?? p.position) === quote.receipt.position && p.events?.[0]?.id === quote.receipt.event &&
+    p.native && p.venue === archive.venue && p.symbol === archive.symbol && p.side === archive.side);
+  if (!matches.length) return { reason:'receipt_missing' };
+  if (matches.length > 1) return { reason:'ambiguous' };
+  const [p] = matches, ev = p.events[0];
+  if (p.importSource === 'file' || (archive.venue === 'gmtrade' && !['indexer','rpc'].includes(p.historySource)))
+    return { reason:'source' };
+  if (!Number.isSafeInteger(ev.time) || ev.time !== p.openedAt || ev.time < snapshot.at) return { reason:'chronology' };
+  if (archive.venue === 'jupiter') {
+    if (p.collateralMint !== archive.collateral) return { reason:'collateral' };
+    if (p.marketMint !== jupiterMints[archive.symbol] || ev.type !== 'usdFill') return { reason:'market' };
+    if (!numeric(ev.sizeUsd) || decimal(ev.sizeUsd, { exact:true }) !== quote.size) return { reason:'receipt_size' };
+    if (!Number.isFinite(Number(ev.price)) || !(Number(ev.price) > 0)) return { reason:'price' };
+    return { price:String(ev.price), fee:ev.reportedFee, at:ev.time };
   }
-  return matches.length === 1 ? matches[0] : null;
+  if (p.market !== archive.pool || ev.market !== p.market || ev.action !== '新規' ||
+      ev.beforeAtoms !== '0' || ev.beforeUsd !== '0') return { reason:'market' };
+  if (!Number.isSafeInteger(ev.slot) || ev.slot < snapshot.slot) return { reason:'chronology' };
+  const tokens = /\[([^\]]+)\]/.exec(GMTRADE_POOLS.get(p.market))[1].split('-');
+  const collateral = { long:tokens[0], short:tokens[1] }[ev.feeOracle?.token];
+  if (collateral !== archive.collateral) return { reason:'collateral' };
+  if (!numeric(ev.afterUsd) || decimal(ev.afterUsd, { exact:true }) !== quote.size) return { reason:'receipt_size' };
+  if (!Number.isFinite(Number(ev.executionPerAtom)) || !(Number(ev.executionPerAtom) > 0)) return { reason:'price' };
+  return { price:ev.executionPerAtom, fee:ev.fees?.order?.valueUsd, at:ev.time };
 }

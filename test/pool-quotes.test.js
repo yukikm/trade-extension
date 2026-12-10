@@ -34,6 +34,7 @@ test('compares two Jupiter USD sizes from the identical bank, preserving the ori
   const archive = parse(jupArchive()), pair = poolPair(archive, at, inputs);
   assert.deepEqual(pair.quotes.map(q => [q.quantity,textAmount(q.size),textAmount(q.price),textAmount(q.fee),textAmount(q.impact)]),
     [[undefined,'100','101','0.06','0.01'],[undefined,'200','201','0.06','0.01']]);
+  assert.equal(poolPair(archive, at, {...inputs, compareNotional:'100.000'}).reason, 'same_size');
   assert.equal(poolPair(archive, at-1, inputs).reason, 'state');
   assert.equal(poolPair(archive, at+1, inputs).reason, 'state');
   assert.equal(poolPair(archive, at, {...inputs, side:'short'}).reason, 'state');
@@ -68,13 +69,16 @@ test('matches only the explicit scoped local opening receipt and withholds old, 
     events:[{ type:'usdFill',id:'fill-1',time:at+1000,sizeUsd:'100',price:'102',reportedFee:'0.1' }] };
   const match = ps => poolFill(archive, snapshot, quotes[0], ps);
   assert.equal(match([position]).price,'102');
-  for(const patch of [{ account:'user-2' }, { positionId:'another-pos' }, { collateralMint:undefined }, {side:'short'}, {importSource:'file'}])
-    assert.equal(match([{...position,...patch}]),null);
-  assert.equal(match([position,position]),null);
+  for(const [patch, reason] of [[{account:'user-2'},'receipt_missing'], [{positionId:'another-pos'},'receipt_missing'],
+    [{collateralMint:undefined},'collateral'], [{side:'short'},'receipt_missing'], [{importSource:'file'},'source']])
+    assert.equal(match([{...position,...patch}]).reason,reason);
+  assert.equal(match([position,position]).reason,'ambiguous');
+  assert.equal(match([]).reason,'no_history');
+  assert.equal(poolFill(archive,snapshot,quotes[1],[]).reason,'no_reference');
   const gm = parse(gmArchive()), pair = poolPair(gm,at,inputs), quote = pair.quotes[0];
   const p = { native:true, venue:'gmtrade', historySource:'rpc', account:'user-1', position:'pos-1',symbol:'SOL', side:'long',
     market:gmPool, openedAt:at, events:[{ id:'fill-1', time:at, market:gmPool, slot, action:'新規', beforeAtoms:'0', beforeUsd:'0',
       afterUsd:'100', executionPerAtom:textAmount(quote.price), feeOracle:{token:'short'}, fees:{order:{valueUsd:'0.00089'}} }] };
   const actual = poolFill(gm,pair.snapshot,quote,[p]); assert.equal(decimal(actual.price),quote.price);
-  assert.equal(poolFill(gm,pair.snapshot,quote,[{...p,historySource:'file'}]),null);
+  assert.equal(poolFill(gm,pair.snapshot,quote,[{...p,historySource:'file'}]).reason,'source');
 });
