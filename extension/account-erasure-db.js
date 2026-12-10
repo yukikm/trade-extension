@@ -69,19 +69,28 @@ async function archivedData(scope) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(['journalVersions', 'journalDerived']);
     const versions = tx.objectStore('journalVersions').index('account');
-    const req = versions.openKeyCursor(IDBKeyRange.only(['live', scope.venue, scope.account]));
+    const req = versions.openCursor(IDBKeyRange.only(['live', scope.venue, scope.account]));
     const indexes = tx.objectStore('journalDerived').count(derivedRange(scope));
-    const subaccounts = new Set();
+    const subaccounts = new Set(), markets = new Set(), archivedMarketIds = new Set(), resolvedIds = new Set();
     let count = 0;
     req.onsuccess = () => {
       const cursor = req.result;
       if (!cursor) return;
       count++;
-      const subaccount = cursor.primaryKey[0][3];
+      const rowKey = cursor.primaryKey[0], subaccount = rowKey[3];
+      // Click projections use each position's displayed symbol. A GMTrade
+      // market key can be a pool address; the parent version still has its symbol.
+      if ((rowKey[6] === 'events' || rowKey[6] === 'nativePositions') && rowKey.length === 8) {
+        const marketId = JSON.stringify(rowKey[4]);
+        archivedMarketIds.add(marketId);
+        const key = marketKey(scope.venue,cursor.value.value?.symbol ?? rowKey[4]);
+        if (key) { markets.add(key); resolvedIds.add(marketId); }
+      }
       if (!Array.isArray(subaccount)) subaccounts.add(String(subaccount));
       cursor.continue();
     };
-    tx.oncomplete = () => resolve({ versions: count, indexes: indexes.result, subaccounts: [...subaccounts] });
+    tx.oncomplete = () => resolve({ versions: count, indexes: indexes.result, subaccounts: [...subaccounts],
+      markets:archivedMarketIds.size === resolvedIds.size ? [...markets] : null });
     tx.onabort = () => reject(tx.error);
   });
 }
@@ -100,7 +109,8 @@ async function inspect(scope) {
     indexes: archived.indexes, versions: archived.versions,
     scans: scans.length,
   };
-  const markets = [...new Set([...data.events, ...data.native].map(row => marketKey(scope.venue, row.symbol)).filter(Boolean))];
+  const markets = archived.markets && [...new Set([...archived.markets,
+    ...[...data.events, ...data.native].map(row => marketKey(scope.venue, row.symbol)).filter(Boolean)])];
   const subaccounts = [...new Set([...archived.subaccounts, ...[...data.events, ...data.native, ...data.links, ...owned, ...data.points]
     .map(row => row.subaccount).filter(value => value != null).map(String)])].sort();
   const ids = records => records.map(p => p.id).sort();

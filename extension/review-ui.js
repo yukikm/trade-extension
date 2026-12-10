@@ -1,3 +1,4 @@
+import { fileImportFences, checkFileImport } from './account-erasure.js';
 import { tr } from './i18n.js';
 import {
   closedBy,
@@ -635,7 +636,7 @@ export function renderReview(
     }
     draw();
   }
-  async function accept(input, version = importVersion, { keepExisting, allowSettlements = false, bulk, source } = {}) {
+  async function accept(input, version = importVersion, { keepExisting, allowSettlements = false, bulk, source, fileFences } = {}) {
     const imported = parseHistory(input, { allowSettlements });
     for (const event of imported.events) event.importSource = source ? 'exchange' : 'file';
     const withdrawals = (imported.cancelledEvents ?? []).map(row => ({ ...row, importSource: 'file' }));
@@ -648,6 +649,7 @@ export function renderReview(
     const valid = () => current() && version === importVersion && (!source || (source.current() && sameSource(file)));
     let appliedWithdrawals = 0;
     const next = await editStore(async (old) => {
+      if (fileFences) await checkFileImport(fileFences,[...imported.events,...withdrawals]);
       if (!valid() || !sameSource(old))
         throw new Error(tr('表示または保存対象が切り替わりました。', 'The view or save destination changed.'));
       if (bulk?.partial) return { ...old, bulkOrders: updateBulkOrders(old.bulkOrders, bulk.account, null, null) };
@@ -690,12 +692,16 @@ export function renderReview(
     }
   }
 
-  async function acceptNative({ positions: incoming, excluded }, isCurrent, version, scan) {
-    const revision = file?.revision;
-    const valid = () => current() && version === importVersion && isCurrent() && file?.revision === revision;
+  async function acceptNative({ positions: incoming, excluded }, isCurrent, version, scan, fileFences) {
+    const initial = file;
+    const accounts = new Set(incoming.map(p => p.account));
+    const sameTargets = target => target?.revision === initial?.revision || (target?.revision?.startsWith('erased/') &&
+      [...accounts].every(account => journalBaseline(target, venue, account) === journalBaseline(initial, venue, account)));
+    const valid = () => current() && version === importVersion && isCurrent() && sameTargets(file);
     if (!incoming.length || !valid()) throw Error(tr('取込対象が変わりました。再取得してください。', 'Import selection changed. Reload the history.'));
-    const next = await editStore(old => {
-      if (!valid() || old.revision !== revision)
+    const next = await editStore(async old => {
+      if (fileFences) await checkFileImport(fileFences, incoming);
+      if (!valid() || !sameTargets(old))
         throw Error(tr('口座または履歴が変わりました。再取得してください。', 'The account or history changed. Reload the history.'));
       const nativePositions = mergeNativePositions(old.nativePositions ?? [], incoming, venue);
       const orderLinks = retainOrderLinks(old.orderLinks,
@@ -1189,7 +1195,8 @@ export function renderReview(
         const chosen = input.files[0];
         if (!chosen) return;
         if (chosen.size > 5_000_000) throw new Error(tr('5 MB以下のJSONファイルを選択してください。', 'Choose a JSON file no larger than 5 MB.'));
-        await accept(await chosen.text(), version);
+        const [fences, contents] = await Promise.all([fileImportFences(),chosen.text()]);
+        await accept(contents, version, {fileFences:fences});
       } catch (err) {
         status.textContent = tr(`取込を完了できませんでした。 ${err.message}`, `Import failed. ${err.message}`);
       }
@@ -1248,7 +1255,7 @@ export function renderReview(
         import('./gmtrade.js').then(({ renderGmtrade }) => {
           if (current() && panel.isConnected)
             updateGmtradeSpot = renderGmtrade(panel, { spot, selection, spotCache, onSpotChange, signal, getHistory: () => file,
-              onNativeImport: (batch, valid, scan) => acceptNative(batch, valid, accountVersion, scan) });
+              onNativeImport: (batch, valid, scan, fences) => acceptNative(batch, valid, accountVersion, scan, fences) });
         }).catch(error => {
           panel.textContent = tr(`GMTrade履歴を読み込めません。 ${error.message}`, `Cannot load GMTrade history. ${error.message}`);
         });

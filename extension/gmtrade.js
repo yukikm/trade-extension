@@ -1,4 +1,5 @@
 import { tr } from './i18n.js';
+import { checkFileImport, fileImportFences } from './account-erasure.js';
 import { baselineForScan, describeScan, openHistoryScan, pageBounds, rpcOwnerTag, scanProgress } from './history-pages.js';
 // GMTrade Store IDL and SDK revision 15bedeb8be949184e248bd502a2d46b154176e0b.
 // See docs/gmtrade-history.md for the wire format and conversion sources.
@@ -882,7 +883,8 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
     positions = [],
     originLabel = '',
     run,
-    changeRevision,
+    changeBaseline,
+    selectedFileFences,
     activeScan,
     scanBaseline,
     queriedCursors = new Set(),
@@ -891,6 +893,8 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
     unavailable = 0;
   const scanScope = () => ['live', 'gmtrade', address.value.trim(), '', source.value === 'owner' ? 'indexer' : 'rpc-position'];
   const baseline = file => baselineForScan(scanScope(), file);
+  // Older journals without per-account revisions retain their full-file fence.
+  const incrementalBaseline = file => baseline(file) ?? file?.revision;
   let progressRequest = 0;
   async function showCheckpoint() {
     const generation = ++progressRequest;
@@ -913,13 +917,13 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
     save.disabled = true;
     saveStatus.textContent = tr('決済履歴を保存中…', 'Saving closed positions…');
     try {
-      const valid = () => current() && (changeRevision === undefined || getHistory()?.revision === changeRevision);
+      const valid = () => current() && (changeBaseline === undefined || incrementalBaseline(getHistory?.()) === changeBaseline);
       if (activeScan) await activeScan.assertCurrent();
       if (!valid() || (scanBaseline !== undefined && scanBaseline !== baseline(getHistory?.()))) refreshConflict();
       const result = gmtradeImport(snapshot, originLabel === 'Solana RPC' ? 'rpc' : 'file');
       if (!result.positions.length)
         throw Error(tr('取り込める決済履歴がありません。', 'No closed positions are available to import.'));
-      const jump = await onNativeImport(result, valid, activeScan);
+      const jump = await onNativeImport(result, valid, activeScan, selectedFileFences);
       if (!current()) return;
       const savedBaseline = scanBaseline === undefined ? undefined : baseline(getHistory?.());
       if (activeScan) {
@@ -932,7 +936,7 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
         if (!current()) return;
       }
       scanBaseline = savedBaseline;
-      if (changeRevision !== undefined) save.hidden = true;
+      if (changeBaseline !== undefined) save.hidden = true;
       refreshChanges();
       const count = result.positions.length;
       saveStatus.textContent = tr(
@@ -954,7 +958,8 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
     queriedCursors = new Set();
     checkpoint.textContent = '';
     resume.hidden = true;
-    changeRevision = undefined;
+    changeBaseline = undefined;
+    selectedFileFences = undefined;
     changes.disabled = false;
     refreshChanges();
     spotController?.abort();
@@ -1112,7 +1117,7 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
       const key = address.value.trim();
       const byOwner = source.value === 'owner';
       const snapshot = getHistory?.();
-      const revision = snapshot?.revision;
+      const ownerBaseline = baseline(snapshot);
       if (!validKey(key)) throw new Error(byOwner
         ? tr('32バイトの口座アドレスを入力してください。', 'Enter a 32-byte account address.')
         : tr('32バイトの建玉アドレスを入力してください。', 'Enter a 32-byte position address.'));
@@ -1126,7 +1131,7 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
       }
       if (!current()) return;
       if (globalThis.indexedDB && !append) {
-        scanBaseline = baseline(snapshot);
+        scanBaseline = ownerBaseline;
         const lookupKind = byOwner && view.value === 'recent' ? 'recent' : 'page';
         const scan = await openHistoryScan(scanScope(), {
           baseline: scanBaseline, resume: resumeSaved,
@@ -1143,11 +1148,11 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
       }
       resume.hidden = true;
       if (incremental) {
-        if (!byOwner || !revision) refreshConflict();
+        if (!byOwner || !snapshot?.revision) refreshConflict();
         const delta = await gmtradeOwnerChanges(key, snapshot, { signal: controller.signal, scan: activeScan });
         if (!current()) return;
-        if (getHistory()?.revision !== revision) refreshConflict();
-        changeRevision = revision;
+        if (incrementalBaseline(getHistory?.()) !== incrementalBaseline(snapshot)) refreshConflict();
+        changeBaseline = incrementalBaseline(snapshot);
         events = delta.events;
         examined = delta.examined;
         show(events.length ? tr('前回の決済以降に完了した建玉のみ。取り込むと保存されます。',
@@ -1245,9 +1250,15 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
     run = controller;
     try {
       if (choice.size > 16 * 1024 * 1024) throw new Error(tr('ファイルの上限は16 MiBです。', 'Maximum file size is 16 MiB.'));
-      const text = await choice.text();
+      const [fences, text] = await Promise.all([globalThis.indexedDB && fileImportFences(), choice.text()]);
       if (run !== controller || controller.signal.aborted || !container.isConnected) return;
       const result = importGmtrade(JSON.parse(text));
+      if (fences) {
+        const owners = [...new Set(result.events.map(e => e.user))];
+        await checkFileImport(fences, owners.map(account => ({ venue: 'gmtrade', account })));
+      }
+      if (run !== controller || controller.signal.aborted || !container.isConnected) return;
+      selectedFileFences = fences;
       events = result.events;
       examined = result.examined;
       failed = result.failed;

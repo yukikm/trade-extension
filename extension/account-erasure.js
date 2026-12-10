@@ -23,6 +23,38 @@ export async function readAccountFence(scope) {
   return accountGeneration(scope);
 }
 
+// A selected JSON file has no trustworthy wallet list until its asynchronous
+// read and parse finish. Capture only deletion markers, then validate the
+// actual imported wallets under the journal writer lock.
+export async function fileImportFences() {
+  const db = await database();
+  return new Promise((resolve,reject) => {
+    const tx = db.transaction('journalMeta'), meta = tx.objectStore('journalMeta');
+    const generations = new Map(), pending = new Set();
+    const rows = meta.openCursor(IDBKeyRange.bound(['erasure'],['erasure',[]]));
+    rows.onsuccess = () => {
+      const cursor = rows.result;
+      if (cursor) { generations.set(cursor.key[1],cursor.value); cursor.continue(); }
+    };
+    const active = meta.openKeyCursor(IDBKeyRange.bound(prefix,prefix+'\uffff'));
+    active.onsuccess = () => {
+      const cursor = active.result;
+      if (cursor) { pending.add(cursor.key.slice(prefix.length)); cursor.continue(); }
+    };
+    tx.oncomplete = () => resolve({generations,pending});
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
+export async function checkFileImport(fences, records) {
+  const scopes = new Map(records.map(({venue,account}) => [JSON.stringify([venue,account]),{venue,account}]));
+  const current = await fileImportFences();
+  for (const scope of scopes.values()) {
+    const [,hash] = await journalErasureKey(scope);
+    if (fences.pending.has(hash) || current.pending.has(hash) ||
+        fences.generations.get(hash) !== current.generations.get(hash)) throw changed();
+  }
+}
 export async function accountWrite(scope, generation, action) {
   const key = await erasureKey(scope);
   return navigator.locks.request(key, { mode: 'shared' }, async () => {
@@ -99,7 +131,7 @@ export async function confirmErasure(scope, preview, legacyPlanIds, storage = gl
       pending = { token: crypto.randomUUID(), generation: preview.generation, markets:check.markets };
       await marker(key, 'readwrite', pending);
     }
-    const notice = {...scope, markets:pending.markets ?? preview.markets};
+    const notice = {...scope, markets:Object.hasOwn(pending,'markets') ? pending.markets : preview.markets};
     await invalidate(notice);
     // Account-dependent writes use the same lock. A failed step leaves the
     // durable marker present and the user can preview and complete the deletion.

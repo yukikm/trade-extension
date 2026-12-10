@@ -8,11 +8,68 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 const { launchOptions, pauseUntil } = require('./extension-browser.cjs');
 const { replaceJournal, readJournal } = require('./history-fixture.cjs');
+const { program, tx, encode, indexedEvents } = require('./gmtrade-rpc-fixture.cjs');
 
 const a = '11111111111111111111111111111112', b = '11111111111111111111111111111113';
 const scope = { venue: 'bulk', account: a };
 const stage = ['live', 'bulk', a, '', 'account-api'];
 
+
+async function checkGmtradeScope(context, origin) {
+  const [lookup, erase, uploader] = await Promise.all([context.newPage(), context.newPage(), context.newPage()]);
+  const url = origin + '/dashboard.html?venue=gmtrade&symbol=SOL#journal';
+  await Promise.all([lookup.goto(url), erase.goto(url), uploader.goto(url)]);
+  const ownerA = encode(Buffer.alloc(32, 3));
+  await erase.evaluate(async account => {
+    await (await import('./storage.js')).addPlan({ id:'gmtrade-A', venue:'gmtrade', account, mode:'live' });
+  }, ownerA);
+  await lookup.evaluate(({ program, initial, updated }) => {
+    const real = window.fetch;
+    let reads = 0;
+    window.fetch = async (url, init) => {
+      if (!String(url).startsWith('https://gmx-solana-sqd.squids.live/')) return real(url, init);
+      if (JSON.parse(init.body).variables.owner !== program) throw Error('Wrong GMTrade owner');
+      if (++reads === 2) await new Promise(resolve => { window.releaseNewCloses = resolve; });
+      return Response.json({ data:{ tradeEvents:[...(reads === 1 ? initial : updated)].reverse() } });
+    };
+  }, { program, initial:indexedEvents(2), updated:indexedEvents(4) });
+  await uploader.evaluate(() => {
+    const read = File.prototype.text;
+    File.prototype.text = async function() {
+      await new Promise(resolve => { window.releaseRaw = resolve; });
+      return read.call(this);
+    };
+  });
+  const body = lookup.locator('#review-body'), save = body.locator('[data-native-import="gmtrade"]');
+  await body.getByLabel('Public account address', {exact:true}).fill(program);
+  await body.getByRole('button', {name:'Load history', exact:true}).click();
+  await save.click();
+  const changes = body.getByRole('button', {name:'Load newer closes', exact:true});
+  await changes.click();
+  await lookup.waitForFunction(() => !!window.releaseNewCloses);
+  const before = await readJournal(lookup);
+  assert.equal(before.nativePositions.filter(p => p.account === program).length, 1);
+  await uploader.getByLabel('Import transaction JSON').setInputFiles({ name:'old.json', mimeType:'application/json',
+    buffer:Buffer.from(JSON.stringify([tx(1,0,1,100),tx(2,1,0,101)])) });
+  await uploader.waitForFunction(() => !!window.releaseRaw);
+  const ui = erase.locator('#account-erasure');
+  await ui.locator('summary').click();
+  await ui.locator('input').first().fill(ownerA);
+  await ui.getByRole('button', {name:'Review data to delete'}).click();
+  await ui.getByText('Plans or plan aggregates · 1', {exact:true}).waitFor();
+  await ui.getByRole('button', {name:'Delete this account’s data'}).click();
+  await ui.getByText('Account data deleted.', {exact:true}).waitFor();
+  assert.notEqual((await readJournal(lookup)).revision,before.revision);
+  await lookup.evaluate(() => window.releaseNewCloses());
+  await uploader.evaluate(() => window.releaseRaw());
+  await uploader.getByText(/Account data changed/).waitFor();
+  assert.equal(await uploader.locator('[data-native-import="gmtrade"]').isVisible(), false);
+  await body.getByText(/Only positions closed since the last saved close/).waitFor();
+  await save.click();
+  await body.getByText(/Imported 1 closed position/).waitFor();
+  assert.equal((await readJournal(lookup)).nativePositions.filter(p => p.account === program).length, 2);
+  await Promise.all([lookup.close(), erase.close(), uploader.close()]);
+}
 
 async function main() {
   const server = http.createServer(async (req, res) => {
@@ -50,7 +107,7 @@ async function main() {
     const fill = (account, id) => ({ venue:'bulk', account, id, type:'fill', symbol:'SOL', time:1740000000000,
       side:'buy', quantity:'1', price:'100', fee:'0' });
     const current = [{...fill(a, 'fill-A'),planId:'b'}, fill(b, 'fill-B')];
-    const withdrawn = { ...fill(a, 'cancelled-A'), time:1739900000000 };
+    const withdrawn = { ...fill(a, 'cancelled-A'), symbol:'BTC-USD', time:1739900000000 };
     await replaceJournal(peer, { version:1, startsFlat:true, events:[withdrawn, ...current] });
     await replaceJournal(peer, { version:1, startsFlat:true, events:current });
     await peer.evaluate(async ({a,b,stage}) => {
@@ -118,13 +175,28 @@ async function main() {
       window.fetch = (url,init) => {
         if (!String(url).startsWith('https://mainnet-api1.bulk.trade')) return realFetch(url,init);
         window.bReading = true;
-        init?.signal?.addEventListener('abort',()=>window.bAborted=true);
+        init?.signal?.addEventListener('abort',()=>{window.bAbortReason=init.signal.reason?.name;});
         return new Promise(()=>{});
       };
     });
     await form.getByRole('button',{name:'Load history',exact:true}).click();
     await other.waitForFunction(()=>window.bReading);
+    const uploader = await context.newPage();
+    await uploader.goto(origin+'/dashboard.html?venue=bulk&symbol=SOL#journal');
+    await uploader.evaluate(() => {
+      const read = File.prototype.text;
+      File.prototype.text = async function() {
+        await new Promise(resolve=>{window.releaseFile=resolve;});
+        return read.call(this);
+      };
+    });
+    await uploader.locator('#review-body input[type=file]').setInputFiles({
+      name:'delayed.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({version:1,startsFlat:true,events:[fill(a,'stale-upload')]})),
+    });
+    await uploader.waitForFunction(()=>!!window.releaseFile);
     const ui = page.locator('#account-erasure');
+    const markets = await page.evaluate(async scope=>(await (await import('./account-erasure.js')).previewErasure(scope)).markets,scope);
+    assert.deepEqual(markets.sort(),['bulk/BTC','bulk/SOL'],'withdrawn BTC-only history must invalidate old trade insights');
     const versionsBefore = await peer.evaluate(async ({a,b}) => {
       const {journalRevisions} = await import('./journal-versions.js');
       return Promise.all([a,b].map(async account => (await journalRevisions({venue:'bulk',account})).length));
@@ -149,9 +221,13 @@ async function main() {
     await ui.getByText(/Deletion is incomplete/).waitFor();
     await remove.click();
     await ui.getByText('Account data deleted.', {exact:true}).waitFor();
+    await uploader.evaluate(()=>window.releaseFile());
+    await uploader.getByText(/Import failed/).waitFor();
+    assert.equal((await readJournal(peer)).events.some(row=>row.account===a),false,'a delayed File.text cannot re-register a deleted account');
     assert.equal(await peer.evaluate(()=>localStorage.getItem('perp-review.history.v1')),null);
     assert.equal(await addressField.inputValue(),b);
-    assert.equal(await addressField.evaluate(n=>n===window.checkBField && !window.bAborted),true);
+    assert.equal(await addressField.evaluate(n=>n===window.checkBField),true,'unrelated lookup form remained mounted');
+    assert.notEqual(await other.evaluate(()=>window.bAbortReason),'AbortError','unrelated query was not cancelled');
     assert.equal(await peer.locator('#lookup-a input').first().inputValue(), '');
     assert.equal(await peer.locator('#lookup-b input').first().inputValue(), b);
     const survivors = await peer.evaluate(async ({a,b,scope,stage}) => {
@@ -201,7 +277,8 @@ async function main() {
     await remove.click(); await ui.getByText('Account data deleted.',{exact:true}).waitFor();
     const retained = await peer.evaluate(async()=> (await (await import('./storage.js')).allPlans()).map(p=>p.id));
     assert.ok(!retained.includes('literal-demo') && retained.includes('actual-demo'));
-    console.log('PASS preview, cancellation, interrupted cleanup and retry, concurrent page, re-registration, worker restart, unaffected account and demo');
+    await checkGmtradeScope(context, origin);
+    console.log('PASS delayed file reads, archived markets, GMTrade incremental lookup, preview, cancellation, interrupted cleanup and retry, concurrent page, re-registration, worker restart, unaffected account and demo');
   } finally { await browser.close(); server.close(); }
 }
 main().catch(e => {console.error(e); process.exitCode=1;});
