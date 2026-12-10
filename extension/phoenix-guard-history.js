@@ -77,18 +77,19 @@ function missingEvents(account,index,p,trades,now) {
 // fee. Its interval funding is a cross-check, never an additional receipt.
 async function positionCash(account, index, p, fetcher, now, eventIds) {
   const path = '/' + encodeURIComponent(p.positionId) + '/events';
+  const unavailable = error => {
+    if (!(error instanceof ExchangeRequestError) || error.phoenixUserMissing) throw error;
+    return null;
+  };
   const [events, trades] = await Promise.all([
-    phoenixPages(account, index, path, {}, fetcher, undefined, guardPages).catch(error => {
-      if (!(error instanceof ExchangeRequestError) || error.phoenixUserMissing) throw error;
-      return null;
-    }),
-    phoenixTrades(account, index, p.positionId, { fetcher, scan: guardPages, position: {symbol:p.marketSymbol, subaccount:p.subaccountIndex} }),
+    phoenixPages(account, index, path, {}, fetcher, undefined, guardPages).catch(unavailable),
+    phoenixTrades(account, index, p.positionId, { fetcher, scan: guardPages, position: {symbol:p.marketSymbol, subaccount:p.subaccountIndex} }).catch(unavailable),
   ]);
-  if (!trades.length || p.complete !== true || !['long','short'].includes(p.side)) invalid();
+  if ((!trades && !events) || trades?.length === 0 || p.complete !== true || !['long','short'].includes(p.side)) invalid();
   if (!events) return missingEvents(account,index,p,trades,now);
   if (!events.length) invalid();
   let previous, held = 0n, entry = 0n, exit = 0n, peak = 0n, fees = 0n, gross = 0n, funding = 0n, intervalFunding = 0n, i = 0;
-  const sign = p.side === 'long' ? 1n : -1n, receipts = [];
+  const sign = p.side === 'long' ? 1n : -1n, receipts = [], boundaries = [];
   for (const e of events) {
     if (!symbolOK(e.eventId) || eventIds.has(e.eventId) || !uint(e.slot) ||
         (e.userPubkey != null && e.userPubkey !== account) || (e.positionId != null && e.positionId !== p.positionId) ||
@@ -106,21 +107,33 @@ async function positionCash(account, index, p, fetcher, now, eventIds) {
     if (e.kind === 'funding') {
       if (!held || before !== after || size || pnl) invalid();
     } else {
-      const t = trades[i++], opening = e.kind === 'open' || e.kind === 'increase';
-      if (!t || !size || size < 0n || after !== before + (opening ? sign : -sign) * size ||
+      const opening = e.kind === 'open' || e.kind === 'increase';
+      const t = trades?.[i++];
+      if (!size || size < 0n || after !== before + (opening ? sign : -sign) * size ||
           e.kind !== (opening ? before ? 'increase' : 'open' : after ? 'reduce' : 'close') ||
-          (opening && !before && i !== 1) || (e.kind === 'close' && e !== events.at(-1)) ||
-          (opening && pnl !== 0n) || e.kind !== t.action || e.slot !== t.slot ||
-          byStamp(when, { time:t.time, subMs:t.subMs ?? '' }) || amount(t.quantity) !== size ||
-          amount(e.price) !== amount(t.price) || amount(t.price) <= 0n || after !== amount(t.sizeAfter) ||
-          (t.realizedPnl != null && amount(t.realizedPnl) !== pnl)) invalid();
-      key = t;
-      sourceId = coordinate(t);
-      sourceType = 'phoenix-trade';
-      if (i > 1 && byCoordinate(trades[i-2],t) >= 0) invalid();
-      intervalFunding += amount(t.funding);
-      paid = amount(t.fee);
-      fees += paid;
+          (e.kind === 'open' && e !== events[0]) || (e.kind === 'close' && e !== events.at(-1)) ||
+          (opening && pnl !== 0n) || amount(e.price) <= 0n) invalid();
+      if (trades) {
+        if (!t || e.kind !== t.action || e.slot !== t.slot ||
+            byStamp(when, { time:t.time, subMs:t.subMs ?? '' }) || amount(t.quantity) !== size ||
+            amount(e.price) !== amount(t.price) || after !== amount(t.sizeAfter) ||
+            (t.realizedPnl != null && amount(t.realizedPnl) !== pnl)) invalid();
+        key = t;
+        sourceId = coordinate(t);
+        sourceType = 'phoenix-trade';
+        if (i > 1 && byCoordinate(trades[i-2],t) >= 0) invalid();
+        intervalFunding += amount(t.funding);
+        paid = amount(t.fee);
+        fees += paid;
+      } else if (e.kind === 'open' || e.kind === 'close') {
+        // The inventory names the boundary coordinates even without the
+        // individual fills. Verify their timestamps, slots and prices here.
+        const opening = e.kind === 'open';
+        key = opening ? p.openKey : p.closeKey;
+        coordinate(key);
+        if (e.slot !== key.slot || byStamp(when,stamp(opening ? p.openedAt : p.closedAt))) invalid();
+        boundaries.push({...key,...when,action:e.kind,price:e.price});
+      }
       if (opening) entry += size;
       else exit += size;
       if (after * sign > peak) peak = after * sign;
@@ -131,7 +144,21 @@ async function positionCash(account, index, p, fetcher, now, eventIds) {
     receipts.push({ sourceId, sourceType, symbol:p.marketSymbol, postedAt:when.time, subMs:when.subMs,
       usdAmount:textAmount(pnl + payment - paid), slot:e.slot, coordinate:key });
   }
-  const last = trades.at(-1), first = trades[0], closed = p.status === 'closed';
+  const closed = p.status === 'closed';
+  if (!trades) {
+    if (!boundaries.length || boundaries[0].action !== 'open' ||
+        closed !== (boundaries.at(-1).action === 'close') || closed !== !held ||
+        (!closed && (p.closeKey != null || p.closedAt != null)) ||
+        entry !== amount(p.entrySize) || exit !== amount(p.exitSize) ||
+        (p.peakSize != null && peak !== amount(p.peakSize)) || gross !== amount(p.realizedPnl) ||
+        funding !== amount(p.fundingPayment) || gross + funding - amount(p.fees) !== amount(p.netPnl)) invalid();
+    const first = boundaries[0], final = receipts.at(-1);
+    return { held, overlap:tradeOverlap(account,index,p,boundaries),
+      lastTrade:final.coordinate ?? {slot:final.slot},
+      gap:{sourceId:p.positionId,sourceType:'phoenix-missing-trades',symbol:p.marketSymbol,usdAmount:null,
+        postedAt:first.time,subMs:first.subMs,reason:'unavailable'} };
+  }
+  const last = trades.at(-1), first = trades[0];
   if (i !== trades.length || coordinate(first) !== coordinate(p.openKey) ||
       byStamp({time:first.time,subMs:first.subMs ?? ''}, stamp(p.openedAt)) ||
       (closed ? held !== 0n || coordinate(last) !== coordinate(p.closeKey) ||

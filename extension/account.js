@@ -1170,20 +1170,23 @@ export async function loadJupiterPositionReview(input, { fetcher = globalThis.fe
     const p = nativeByPda.get(row.positionId);
     return p && p.mint === row.mint && p.side === row.side && row.time <= p.updatedAt;
   });
-  const grouped = groupJupiterPositions(rows, before ?? []);
+  const {cashAnchors, cashFrom, ...grouped} = groupJupiterPositions(rows, before ?? []);
   // An opening and update timestamp alone do not prove the USD balance.
   // Only the latest lifecycle per PDA has an authoritative micro-USD anchor.
-  const reconciled = new Set([...grouped.open, ...grouped.positions.filter(p => p.verified)].map(p => p.id));
-  const scopeComplete = Boolean(before) && consistent && before.every(p => reconciled.has(p.id));
-  // Position timestamps date hedge increases. Pending orders have a separate clock.
+  const cashReconciled = Boolean(before) && consistent && before.every(p => cashAnchors.has(p.id));
+  // The latest verified PDA coordinates date hedge increases, including when
+  // a gap before reopening limits only the earlier cash interval.
   let stateSource = null;
   for (const position of before ?? []) if (!stateSource || position.updatedAt > stateSource.sourceAt)
-    stateSource = { sourceAt: position.updatedAt, sequence: null, verified: scopeComplete, kind: 'position_update' };
-  const result = { account, rows, warning, scopeComplete, stateSource, ...grouped };
+    stateSource = { sourceAt:position.updatedAt,sequence:null,verified:cashReconciled,kind:'position_update' };
+  const result = { account, rows, warning, scopeComplete:cashReconciled && cashFrom == null, stateSource,
+    cashFrom:cashReconciled ? cashFrom : null, ...grouped };
   if (!saved) return result;
-  const batch = verifyJupiterUpdate(result, saved, before, from);
+  const reconciled = new Set([...grouped.open, ...grouped.positions.filter(p => p.verified)].map(p => p.id));
+  const batch = verifyJupiterUpdate({...result, scopeComplete: Boolean(before) && consistent &&
+    before.every(p => reconciled.has(p.id))}, saved, before, from);
   // A bounded update must never be accepted for a full daily guard calculation.
-  return { ...result, scopeComplete: false, updates: batch, from };
+  return { ...result, scopeComplete: false, cashFrom: null, updates: batch, from };
 }
 
 function showJupiterReview(output, { rows, positions, open, unmatched, warning }, options) {

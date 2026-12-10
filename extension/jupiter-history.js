@@ -16,6 +16,28 @@ function unverifiedPostings(rows) {
   return invalid;
 }
 
+// A cash receipt needs a reconciled USD interval, but not an inferred order
+// of separate trades in one second. Check the extremes of each timestamp:
+// every permutation must fit the incoming balance and native lifecycle.
+function cashSizesMatch(records, anchor) {
+  if (anchor && (records[0]?.time !== anchor.openedAt || records.at(-1)?.time !== anchor.updatedAt)) return false;
+  let held = 0n;
+  for (let i = 0; i < records.length;) {
+    const time = records[i].time;
+    let increases = 0n, decreases = 0n, zero = false;
+    while (records[i]?.time === time) {
+      const row = records[i++], size = decimal(row.size);
+      if (!size) zero = true;
+      else if (row.action === 'Increase') increases += size;
+      else decreases += size;
+    }
+    if (decreases > held || (!held && zero)) return false;
+    if (held && decreases === held && (zero || (anchor && (increases || i < records.length)))) return false;
+    held += increases - decreases;
+  }
+  return held === (anchor ? decimal(anchor.sizeMicros) / 1000000n : 0n);
+}
+
 // Trade sizes in /trades are USD deltas rounded by Jupiter. A position PDA
 // can be reused. Only the period named in /positions has native opening,
 // update and residual-size evidence; older zero crossings use displayed USD.
@@ -29,7 +51,8 @@ export function groupJupiterPositions(rows, snapshots) {
   }
   const closed = [],
     open = [];
-  let unmatched = 0;
+  let unmatched = 0, cashFrom = null;
+  const cashAnchors = new Set();
   const native = new Map(snapshots.map((snapshot) => [snapshot.id, snapshot]));
   for (const [id, history] of histories) {
     const snapshot = native.get(id);
@@ -48,6 +71,15 @@ export function groupJupiterPositions(rows, snapshots) {
           ]
         : [[ordered, null]];
     for (const [records, anchor] of segments) {
+      if (snapshot) {
+        if (cashSizesMatch(records, anchor)) {
+          if (anchor) cashAnchors.add(id);
+        } else if (!anchor) {
+          // An earlier use of this PDA must finish flat before its verified
+          // reopening. A missing receipt there cannot affect subsequent days.
+          cashFrom = Math.max(cashFrom ?? 0, snapshot.openedAt);
+        }
+      }
       // These records belong to the latest native lifecycle. A missing
       // boundary proves the segment cannot describe that complete position.
       if (anchor && (records[0]?.time !== anchor.openedAt || records.at(-1)?.time !== anchor.updatedAt)) {
@@ -132,15 +164,15 @@ export function groupJupiterPositions(rows, snapshots) {
       }
     }
   }
-  return { positions: closed.sort((a, b) => b.closedAt - a.closedAt), open, unmatched };
+  return { positions: closed.sort((a, b) => b.closedAt - a.closedAt), open, unmatched, cashAnchors, cashFrom };
 }
 
 // Cash is booked on each trade event, including open and collateral-move fees.
 // A position need not be closed during that same local day. evaluateRules
 // separately handles same-second ordering, local day boundaries and unknowns.
-export function jupiterDailyEvidence(review) {
+export function jupiterDailyEvidence(review, start) {
   const { rows, warning, scopeComplete } = review;
-  if (warning || scopeComplete !== true || !Array.isArray(rows))
+  if (warning || (!scopeComplete && review.cashFrom == null) || !Array.isArray(rows))
     return { cashflows: [], dailyComplete: false };
   const invalid = unverifiedPostings(rows);
   const cashflows = rows.map((row) => {
@@ -153,5 +185,7 @@ export function jupiterDailyEvidence(review) {
     }
     return { time: row.time, amount };
   });
-  return { cashflows, dailyComplete: true };
+  // An omitted close can share the reopening second. Only a strictly later
+  // local midnight excludes that unresolved transaction from the selected day.
+  return { cashflows, dailyComplete: scopeComplete === true || (start != null && start > review.cashFrom) };
 }

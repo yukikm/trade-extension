@@ -42,7 +42,8 @@ function evidence(check, rule) {
   for (const key of rule === 'either' ? ['daily', 'cooldown'] : [rule]) {
     const state = check?.[key] ?? { status: 'missing' };
     const line = el('span', labels[key] + ' · ');
-    if (state.status === 'hit') line.append(utc(state) + ' ', pnl(state.amount));
+    if (state.status === 'hit') line.append(utc(state) + ' ', state.amount == null
+      ? tr('上限到達（同時刻内の到達額は未確定）','Limit reached (crossing amount within timestamp unknown)') : pnl(state.amount));
     else line.append(reasons[state.status]);
     box.append(line);
   }

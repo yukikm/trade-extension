@@ -101,4 +101,14 @@ test('Pacifica verifies same-market simultaneous fills by exact history ID and n
   const other = {...close,history_id:'9007199254740995',symbol:'BTC'};
   const mixed = await evaluate([other,close,open,{...open,history_id:'9007199254740994',symbol:'BTC',created_at:day-1,fee:'0'}]);
   assert.equal(mixed.rules[0].status,'unknown');
+  for (const pnl of ['-1','0','10']) {
+    const btc = {...other,pnl,price:String(100+Number(pnl))};
+    const first = {...open,history_id:'9007199254740994',symbol:'BTC',created_at:day-1,fee:'0'};
+    for (const rows of [[close,btc,open,first], [first,open,btc,close]]) {
+      const result = await evaluate(rows);
+      assert.equal(result.daily.net,String(6+Number(pnl)));
+      assert.equal(result.rules[0].status,pnl === '10' ? 'unknown' : 'active');
+      if (pnl !== '10') assert.equal(result.rules[0].time,when);
+    }
+  }
 });
