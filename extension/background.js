@@ -13,6 +13,7 @@ import { clickCandleActivity } from './click-history.js';
 import { clickAnalysis, marketSymbol } from './click-service.js';
 
 import { listPresets, savePreset } from './presets.js';
+import { guardOrderLot } from './order-lots.js';
 import { createGuardService, guardObservationMs } from './guard-evidence.js';
 import { isGuardScope, withGuardHistoryRead } from './guard-history-update.js';
 import { createSnapshotService, consistentGuardPosition } from './account-snapshot.js';
@@ -29,7 +30,10 @@ const live = createLiveService();
 // Short-lived one-use authorizations. Worker suspension falls back to the
 // regular manual order picker; never recover a receipt from a different tab.
 const pendingBulk = new Map();
-const guard = createGuardService();
+const guard = createGuardService({
+  session: chrome.storage?.session ?? null,
+  withPhoenixWrite: (account, generation, write) => accountWrite({venue:'phoenix',account}, generation, write),
+});
 const snapshots = createSnapshotService();
 const snapshotRequests = new Map();
 const guardSettings = createGuardSettings();
@@ -102,13 +106,17 @@ function contentUrl(message, sender) {
 async function notifyGuardTabs(origin, venue, scope, exceptTab) {
   const {account, pdaIndex = 0, subaccount = 0, positionsChanged = false} = scope;
   const tabs = await chrome.tabs.query({url:origin + '/*'});
-  const notice = {type:'guard-invalidated', venue, account, pdaIndex, subaccount, positionsChanged};
+  const clock = venue === 'phoenix' && scope.pdaCoordinate;
+  const notice = {type:clock && !positionsChanged ? 'phoenix-position-version' : 'guard-invalidated',
+    venue,account,pdaIndex,subaccount,positionsChanged,
+    ...(clock && {pdaCoordinate:clock,symbol:scope.symbol,witness:scope.positionVersion?.witness,
+      pdaConflicted:scope.pdaConflicted === true, conflicted:scope.positionVersion?.conflicted === true})};
   await Promise.allSettled(tabs.filter(tab => tab.id !== exceptTab).map(tab =>
     chrome.tabs.sendMessage(tab.id, notice, {frameId:0})));
 }
 
 async function eraseNotice(scope) {
-  guard.invalidateAccount(scope.venue, scope.account);
+  await guard.invalidateAccount(scope.venue, scope.account);
   invalidateExplanations(scope);
   for (const [id, p] of pendingBulk) if (scope.venue === 'bulk' && p.account === scope.account) pendingBulk.delete(id);
   for (const [id, pending] of snapshotRequests)
@@ -303,16 +311,23 @@ async function handle(message, sender, snapshotRequest, clickedDraft) {
     if (!initial.matches) return {ok:false, settingsChanged:true, record:initial.record};
     if (context.venue === 'gmtrade' && !(await chrome.permissions.contains(gmtradeIndexer)))
       throw Error(tr('GMTradeの履歴照会を許可してください。', 'Allow access to GMTrade history first.'));
+    // An unavailable sizing rule must not delay safeguards for same-side entries.
+    let observedLot = null;
+    if (context.venue === 'bulk') {
+      void guardOrderLot({ venue:'bulk', symbol:context.symbol, marketId:context.symbol + '-USD' })
+        .then(lot => { observedLot = lot; }, () => {});
+    }
     const evidence = await guard(context.venue, {...message, symbol:context.symbol});
     // The poller may have changed settings or switched to tracking while the
     // snapshot was in flight. Invalidate every matching tab before checking revisions.
-    if (evidence.positionsChanged) await notifyGuardTabs(url.origin, context.venue, evidence);
+    if (evidence.positionsChanged || evidence.pdaAdvanced) await notifyGuardTabs(url.origin, context.venue, evidence);
     const latest = await guardSettings.current(context.venue, message);
     if (!latest.matches) return {ok:false, settingsChanged:true, record:latest.record};
     const accountSnapshot = snapshots.current(sender.tab.id, sender.documentId, context.venue, context.symbol, message.account);
     if (accountSnapshot && evidence.mode === 'net' &&
         !consistentGuardPosition(accountSnapshot, evidence.position)) evidence.position = null;
     evidence.ruleRevision = latest.record?.revision ?? null;
+    if (observedLot && observedLot.validUntil > Date.now()) evidence.orderLot = observedLot;
     if (sender.documentId && ['jupiter', 'bulk', 'phoenix', 'gmtrade'].includes(context.venue) && evidence.validUntil > Date.now()) {
       const channel = crypto.randomUUID();
       try {
@@ -322,6 +337,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft) {
         if (bulk) args.push(evidence.position);
         if (extended) args.push(context.venue, evidence.pdaIndex, evidence.subaccount);
         args.push(context.symbol);
+        if (bulk) args.push(null, evidence.orderLot?.validUntil ?? null);
         const [{ result } = {}] = await chrome.scripting.executeScript({
           target: { tabId: sender.tab.id, documentIds: [sender.documentId] },
           world: 'MAIN',
@@ -332,6 +348,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft) {
       } catch { /* A moved or closed document cannot verify the active account. */ }
     }
     await assertGeneration();
+    if (!guard.positionIsCurrent(evidence)) evidence.position = null;
     return evidence;
   }
   if (message.type === 'live-rules') return {ok:true, records:await listPresets(context.venue,'live')};
@@ -406,7 +423,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft) {
 
 async function invalidateJournalGuards(scopes) {
   if (!Array.isArray(scopes) || !scopes.every(isGuardScope)) return { ok: false };
-  for (const { venue, account } of scopes) guard.invalidateAccount(venue, account);
+  for (const { venue, account } of scopes) guard.invalidateAccount(venue, account, {forgetPosition:false});
   const expires = Date.now() + guardObservationMs;
   const tabs = await chrome.tabs.query({});
   const results = await Promise.allSettled(tabs.filter(tab => tab.url && Number.isInteger(tab.id)).map(async tab => {
