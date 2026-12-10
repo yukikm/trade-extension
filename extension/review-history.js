@@ -15,6 +15,8 @@ function decodeHistory(data) {
     ...parseHistory(data, { allowSettlements: true, stored: true }),
     nativePositions: checkedNativePositions(data.nativePositions),
     revision: data.revision ?? null,
+    ledgerVersion: data.ledgerVersion ?? 0,
+    derivedRevision: data.derivedRevision,
     accountRevisions: data.accountRevisions ?? {},
     orderLinks: data.orderLinks ?? [],
     bulkOrders: data.bulkOrders ?? [],
