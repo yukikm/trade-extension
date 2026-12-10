@@ -9,7 +9,7 @@ RULES = {
     'configured_secret': r'(?im)^[ \t]*(?:export[ \t]+)?[A-Z][A-Z0-9_]*(?:API_KEY|PRIVATE_KEY|SECRET|PASSWORD|TOKEN|INVITE_CODE|PAIRING_CODE)[ \t]*=[ \t]*[A-Za-z0-9_+/=-]{12,}[ \t]*$',
     'possible_hex_private_key': r'(?i)\b0x[0-9a-f]{64}\b',
     'url_credential': r'(?i)(?:[?&](?:api[_-]?key|auth|invite[_-]?code|x-amz-signature)=[A-Za-z0-9%_.+/=-]{8,}|https?://[^/\s:@]+:[^/\s@]+@)',
-    'possible_invite_43': r'(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])',
+    'possible_invite_43': r'(?<![A-Za-z0-9_-])(?:news_)?[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])',
     'possible_evm_address': r'(?i)\b0x[0-9a-f]{40}\b',
     'named_account_or_order': r'''(?i)\b(?:account|wallet|owner|address|order[_-]?id|client[_-]?order[_-]?id|txid|signature|transaction[_-]?id)["']?\s*[:=]\s*["'][A-Za-z0-9._:/-]{3,}["']''',
     'private_key_array': r'\[\s*(?:\d{1,3}\s*,\s*){63}\d{1,3}\s*\]',

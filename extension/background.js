@@ -1,4 +1,6 @@
 import { installPublicReads, publicMarketFetch, scopedMarketFetch } from './public-market-reads.js';
+import { readCandleNews, newsPermission, newsSessionKey } from './candle-news.js';
+import { explanationOrigin as newsOrigin } from './explanation-endpoint.js';
 import { readAccountFence, accountWrite } from './account-erasure.js';
 import { tr, ready, currentLanguage } from './i18n.js';
 import { isOrderAsset } from './markets.js';
@@ -62,7 +64,7 @@ chrome.tabs.onRemoved?.addListener((tabId) => {
   snapshotRequests.delete(tabId);
   void live.closeTab(tabId);
 });
-const requests = new Set(['live-public-stop', 'read-venue', 'open-analysis', 'live-chart', 'live-chart-close', 'live-candle', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-entry-save', 'live-bulk-receipt', 'live-guard', 'live-account-snapshot', 'live-account-permission', 'live-account-stop', 'live-account-changed', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
+const requests = new Set(['live-public-stop', 'read-venue', 'open-analysis', 'live-chart', 'live-chart-close', 'live-candle', 'live-candle-news', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-entry-save', 'live-bulk-receipt', 'live-guard', 'live-account-snapshot', 'live-account-permission', 'live-account-stop', 'live-account-changed', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
 const clickRequests = new Set(['live-click-market', 'live-click-commentary', 'live-click-history', 'live-click-exits']);
 
 function openDashboard(context, section, bar) {
@@ -266,6 +268,11 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
     editor.hash = sender.tab.id + '/' + message.token;
     await chrome.windows.create({ url: editor.href, type: 'popup', width: 430, height: 405 });
     return { opened: true };
+  }
+  if (message.type === 'live-candle-news') {
+    const bar = chartBar(context.venue, message.bar, Date.now(), context.symbol);
+    if (!bar) return { status: 'unavailable' };
+    return readCandleNews(context.symbol, bar);
   }
   if (message.type === 'live-candle') {
     const candle = await clickCandle(context.venue, message.bar, { readCache: live.cachedBars, symbol:context.symbol, fetcher });
@@ -575,4 +582,8 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     respond({ ok: false, error: error.message || tr('照会に失敗しました。', 'Request failed.') })
   );
   return true;
+});
+
+chrome.permissions?.onRemoved?.addListener(({ origins }) => {
+  if (origins?.includes(newsPermission(newsOrigin))) void chrome.storage.session.remove(newsSessionKey);
 });

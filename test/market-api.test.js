@@ -208,6 +208,7 @@ test('snapshot distinguishes coin aggregate from a specific perp; news filters s
     related_coin_ids: ['solana'],
     type: 'news',
     posted_at: new Date(when).toISOString(),
+    updated_at: new Date(when).toISOString(),
     source_name: 'Publisher',
     title,
     url: 'https://example.org/' + title,
@@ -321,7 +322,7 @@ test('BTC and ETH local markets isolate pool bars, aggregate prices, news and co
         ({ id, current_price: price, total_volume: 7, last_updated: new Date(from).toISOString() })));
       if (url.pathname.endsWith('/news')) return response(Object.values(ids).map(([, id]) => ({
         type: 'news', related_coin_ids: [id], title: id, source_name: 'sample', url: 'https://example.org/' + id,
-        posted_at: new Date(from + 1).toISOString(),
+        posted_at: new Date(from + 1).toISOString(), updated_at: new Date(from + 1).toISOString(),
       })));
       const symbol = ['BTC', 'ETH'].find(s => url.pathname.includes(spotSeries[s].pool));
       const spec = spotSeries[symbol];

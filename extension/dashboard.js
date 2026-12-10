@@ -1,4 +1,5 @@
 import { publicMarketFetch, scopedMarketFetch } from './public-market-reads.js';
+import { initCandleNewsSettings } from './candle-news-settings.js';
 import { accountWrite, listenForAccountErasure, readAccountFence } from './account-erasure.js';
 import { mountAccountErasure } from './account-erasure-ui.js';
 import { mountExecution, savedExecution } from './execution-ui.js';
@@ -74,6 +75,7 @@ try {
 const reviewLink = (query.has('review') || query.has('openedTrade')) && location.hash === '#journal';
 $('mode').value = requestedDemo ? 'demo' : 'live';
 initExplanationSettings();
+initCandleNewsSettings();
 async function prepareLiveHistory() {
   try { return await refreshStoredHistory(); }
   catch { return null; } // The journal reports unreadable or unavailable storage.
