@@ -127,3 +127,7 @@ node --input-type=module -e '
 運営者は `npm run worker -- news-invite LABEL` で記事専用の招待を作成します。ローカルの `~/.perp-atlas/news-invites/LABEL.json` は本人への提供用です。承認済みの配布先へのコード更新後、`npm run worker -- deploy-news-access` で有効な記事専用コードのハッシュ一覧を反映します。契約に応じて `NEWS_COINGECKO_PRO_API_KEY` または `NEWS_COINGECKO_DEMO_API_KEY` をこの操作の環境に設定します。市場データ用のキーはWorkerのシークレットに保持します。記事照会だけを運用する場合もこの設定を使用できます。
 
 招待を失効させるには対象ファイルの拡張子を `.json.disabled` に変更して一覧を再反映します。`news-rotate LABEL` は有効なコードを更新し、`news-reissue LABEL` は失効済みの招待を再発行します。端末では分析画面の「記事コードを削除」から保存した記事用コードを取り除けます。
+
+### 追加機能ごとの許可
+
+ローカルサーバーおよび招待Workerの設定 `ASSISTANCE_FEATURES` は、追加機能のうち許可する名前をカンマで区切って指定する。候補は `direction,size,behavior,news,chat,pause`。未設定では全機能を無効にする。追加機能の `POST /v2/assistance` は個別の送信仕様を検証し、従来の比較解説は `POST /v2/explanations` を使う。配布済み環境で機能を有効にするには端末側でも機能別の許可と今回の送信確認が必要になる。[各機能の送信項目と費用上限](../docs/detail/ai-explanations.md)

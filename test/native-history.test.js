@@ -144,3 +144,23 @@ test('overlapping fills are sorted before the 12-leg candle cap and all settled 
   assert.equal(activity.net, 20);
   assert.equal(activity.closes, 10);
 });
+
+test('native history row checks exact source denominations and agrees with the candle position key', async () => {
+  const { reviewRowEvidence } = await import('../extension/click-history.js');
+  const rows = (await keyedClickHistory(file)).get('jupiter/SOL');
+  const entry = b.events[0];
+  const match = async evidence => clickSummary(rows, await reviewRowEvidence(evidence), end)?.matchKey;
+  const amounts = {size:[entry.sizeUsd,'USD'],price:[entry.price,null]};
+  const evidence = {id:entry.id,idKind:'fill',time:entry.time,side:'long',price:50,nativeAmounts:amounts};
+  const candle = candleActivity(rows,start,end,end).items.find(row=>row.time===b.closedAt);
+  assert.equal(await match(evidence),candle.matchKey);
+  assert.equal(await match({...evidence,id:undefined,idKind:undefined}),candle.matchKey);
+  for (const patch of [{id:'unrelated'}, {idKind:'order'}, {side:'short'}, {time:entry.time+1},
+    {nativeAmounts:{...amounts,size:['100','USD']}}, {nativeAmounts:{...amounts,size:[entry.sizeUsd,'SOL']}},
+    {nativeAmounts:{...amounts,size:[entry.sizeUsd,'USDC']}}, {nativeAmounts:{...amounts,price:['49.999999999999999999','USD']}},
+    {nativeAmounts:{...amounts,fee:null}}, {nativeAmounts:{...amounts,pnl:['1','USD']}},
+    {nativeAmounts:null}, {id:undefined,idKind:undefined,nativeAmounts:{size:[entry.sizeUsd,'USD']}}])
+    assert.equal(await match({...evidence,...patch}),undefined);
+  assert.equal(await match({...evidence,id:'unknown',idHash:(await reviewRowEvidence(evidence)).idHash}),undefined);
+  assert.doesNotMatch(JSON.stringify(rows), /private/);
+});

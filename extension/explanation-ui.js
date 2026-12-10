@@ -61,8 +61,9 @@ const labels = {
   open_losses: ['回避する損失を見る', 'See losses avoided'], open_median: ['中央値で見る', 'Compare medians'],
   open_periods: ['期間別に見る', 'Compare periods'], open_size_band: ['同じ元本帯で見る', 'Compare similar sizes'],
 };
-function errorText(code) {
+export function errorText(code) {
   const reasons = {
+    feature_disabled: ['この機能は無効です。', 'This feature is disabled.'],
     unauthorized: ['未接続または認証の期限切れです。接続コードを確認してください。', 'Check the pairing code or reconnect.'],
     explanations_disabled: ['サーバーのAI解説が無効です。', 'AI explanations are disabled on the server.'],
     invalid_explanation: ['応答と根拠が一致しないため表示しません。', 'The response did not match the evidence.'],

@@ -1,5 +1,5 @@
 import { reviewUsd } from './review-money.js';
-import { decimal, displayValue, textAmount } from './decimal.js';
+import { decimal, displayValue, numeric, textAmount } from './decimal.js';
 import { historyKey, historyRevisionKey, loadStoredHistory, useCommittedHistory, reviewPositions } from './review-history.js';
 import { readJournal, saveJournal } from './journal-db.js';
 import { initializeDerived, readClickProjection } from './derived-history.js';
@@ -67,31 +67,42 @@ export function indexClickHistory(history, closedRows) {
 
 // Jupiter reports USD deltas. GMTrade distinguishes trade results from
 // settled wallet P&L. Neither should be matched against a linear order row.
+const nativeSources = new WeakMap();
 function candleLegs(p, gmOrder) {
   return p.events.flatMap(e => {
-    const leg = { time: e.time, positionSide: p.side, action: e.action };
-    if (e.type === 'usdFill') return [{ ...leg, price: e.price, sizeUsd: e.sizeUsd }];
+    const leg = { time: e.time, positionSide: p.side, action: e.action, symbol: p.symbol,
+      gross: e.gross ?? e.pnl, reportedFee: e.reportedFee };
+    function filled(fields) {
+      const fill = { ...leg, ...fields };
+      nativeSources.set(fill, e);
+      return [fill];
+    }
+    if (e.type === 'usdFill') return filled({ price: e.price, sizeUsd: e.sizeUsd });
     if (e.type !== 'gmtrade' || e.action === '担保等の変更') return [];
     if (!e.quantitySol) {
       if (!['BTC','ETH'].includes(p.symbol) || e.afterUsd == null || e.beforeUsd == null) return [];
       const delta = decimal(e.afterUsd) - decimal(e.beforeUsd);
       if (!delta) return [];
-      return [{ ...leg, action: e.action === '最終決済' ? '決済' : e.action,
-        rank: gmOrder.get(e), sizeUsd:textAmount(delta < 0n ? -delta : delta) }];
+      return filled({ action: e.action === '最終決済' ? '決済' : e.action,
+        rank: gmOrder.get(e), sizeUsd:textAmount(delta < 0n ? -delta : delta) });
     }
-    return [{ ...leg, action: e.action === '最終決済' ? '決済' : e.action,
-      rank: gmOrder.get(e), quantity: e.quantitySol, price: e.executionUsd }];
+    const usd = numeric(e.afterUsd) && numeric(e.beforeUsd) ? decimal(e.afterUsd) - decimal(e.beforeUsd) : null;
+    return filled({ action: e.action === '最終決済' ? '決済' : e.action, rank: gmOrder.get(e),
+      nativeSizeUsd: usd == null ? null : textAmount(usd < 0n ? -usd : usd), quantity: e.quantitySol, price: e.executionUsd });
   });
 }
 
 // Use canonical events, including exact decimals, fractional times and costs.
 // A replacement account can have identical public fills and order IDs.
+async function digest(text) {
+  const bytes = new TextEncoder().encode(text);
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return Array.from(hash, n => n.toString(16).padStart(2, '0')).join('');
+}
 async function positionKey(position) {
-  const bytes = new TextEncoder().encode(JSON.stringify([position.id, position.events,
+  return digest(JSON.stringify([position.id, position.events,
     ...(position.native ? [position.netExact, position.costExact] : []),
     ...(position.tradeNetExact != null ? [position.tradeNetExact, position.tradeCostExact] : [])]));
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-  return Array.from(digest, n => n.toString(16).padStart(2, '0')).join('');
 }
 
 export async function keyedClickHistory(history) {
@@ -104,6 +115,16 @@ export async function keyedClickHistory(history) {
         if (closedRows.has(row)) row.matchKey = await positionKey(closedRows.get(row));
       }));
     }
+  }
+  const nativeLegs = Array.from(index.values()).flatMap(rows => rows.flatMap(r => r.fills.filter(leg => nativeSources.has(leg))));
+  for (let i = 0; i < nativeLegs.length; i += 128) {
+    await Promise.all(nativeLegs.slice(i, i + 128).map(async leg => {
+      const e = nativeSources.get(leg);
+      // Native transaction and order references stay out of the projection.
+      for (const [key, id] of [['idHash', e.id], ['orderHash', e.order], ['positionHash', e.position],
+        ['scopedTradeHash', e.position && e.tradeId && JSON.stringify([e.position,e.tradeId])]])
+        if (id) leg[key] = await digest(id);
+    }));
   }
   return index;
 }
@@ -137,7 +158,31 @@ function matchesTotal(fills, quantity, price) {
   return (quantity == null || size === decimal(quantity)) && (price == null || value === size * decimal(price));
 }
 
-function matchPosition(rows, { id, idKind, time, side, entry, exit, price, quantity, pnl }, now) {
+// Use the denomination and original digits printed in the clicked native
+// history row. A USD notional is never evidence of a token quantity.
+function nativeMatch(row, evidence, fills) {
+  const { nativeAmounts, side, entry, exit, id, time } = evidence;
+  if (!nativeAmounts || typeof nativeAmounts !== 'object' || Array.isArray(nativeAmounts) ||
+      (side != null && side !== row.side) || entry != null || exit != null) return;
+  const fields = Object.entries(nativeAmounts);
+  if (!fields.length || fields.some(([key, val]) => !['size','filled','notional','price','realized','fee'].includes(key) ||
+      !Array.isArray(val) || typeof val[0] !== 'string' || !/^[+-]?\d{1,40}(?:\.\d{1,30})?$/.test(val[0]))) return;
+  if (id == null && (side == null || time == null || !Object.hasOwn(nativeAmounts, 'price') ||
+      !['size','filled','notional'].some(k => Object.hasOwn(nativeAmounts, k)))) return;
+  const matching = fills.filter(f => (time == null || time === f.time) && fields.every(([key, [value, unit]]) => {
+    let expected;
+    if (key === 'size' || key === 'filled') expected = unit === 'USD' ? f.sizeUsd ?? f.nativeSizeUsd : unit === f.symbol ? f.quantity : null;
+    if (key === 'notional' && unit === 'USD') expected = f.sizeUsd ?? f.nativeSizeUsd;
+    if (key === 'price' && (unit === 'USD' || unit == null)) expected = f.price;
+    if (key === 'realized' && unit === 'USD') expected = f.gross;
+    if (key === 'fee' && unit === 'USD') expected = f.reportedFee;
+    return numeric(expected) && decimal(value) === decimal(expected);
+  }));
+  return matching.length === 1 ? row : undefined;
+}
+
+function matchPosition(rows, evidence, now) {
+  const { id, idKind, time, side, entry, exit, price, quantity, pnl } = evidence;
   // Order and fill sequences can overlap. Never reinterpret an identifier
   // from an unknown column, or fall back to the time if it contradicts the ID.
   if (id != null || idKind != null) {
@@ -150,16 +195,24 @@ function matchPosition(rows, { id, idKind, time, side, entry, exit, price, quant
   // and at least two agreeing economic fields including an execution price.
   const corroborated = Number.isFinite(entry) && Number.isFinite(exit) ||
     Number.isFinite(quantity) && [price, entry, exit].some(Number.isFinite);
-  if (id == null && (time == null || side == null || !corroborated)) return;
-  const identifier = e => id === (idKind === 'order' ? e.orderId : e.id);
+  if (id == null && (time == null || side == null || (!corroborated && !evidence.nativeAmounts))) return;
+  const identifier = e => {
+    if (e.idHash) return idKind === 'order' ? e.orderHash != null && evidence.idHash === e.orderHash :
+      evidence.idHash === e.idHash || (e.scopedTradeHash != null && evidence.scopedTradeHash === e.scopedTradeHash);
+    return id === (idKind === 'order' ? e.orderId : e.id);
+  };
   let candidate;
   for (const row of rows) {
-    const matches = id != null ? row.fills.some(identifier) : row.fills.some(e => e.time === time);
+    const matches = row.fills.some(e => (evidence.positionAddress == null ||
+      (evidence.positionHash != null && evidence.positionHash === e.positionHash)) &&
+      (id != null ? identifier(e) : e.time === time));
     if (!matches) continue;
     if (candidate) return;
     candidate = row;
   }
-  if (!candidate || candidate.candleOnly || candidate.net == null || !closedBy(candidate, now)) return;
+  if (!candidate || !closedBy(candidate, now)) return;
+  if (candidate.candleOnly) return nativeMatch(candidate, evidence, id == null ? candidate.fills : candidate.fills.filter(identifier));
+  if (id == null && !corroborated) return;
   const p = candidate;
   // Check the same execution, not an ID on one fill and a price on another.
   // A fill ID still identifies a single leg when the venue omits its price.
@@ -172,7 +225,7 @@ function matchPosition(rows, { id, idKind, time, side, entry, exit, price, quant
   if (idKind === 'order' && (!execution || (price == null && quantity != null))) {
     if (!matchesTotal(fills, quantity, price)) return;
   } else if (!execution) return;
-  if ((side != null && side !== p.side) || (pnl != null && decimal(pnl) !== decimal(p.net))) return;
+  if ((side != null && side !== p.side) || (pnl != null && (!numeric(p.net) || decimal(pnl) !== decimal(p.net)))) return;
   if (p.fills[0].action) {
     if ((entry != null || positionSize != null) && !matchesTotal(p.fills.filter(opening), positionSize, entry)) return;
     if (exit != null && !matchesTotal(p.fills.filter(e => !opening(e)), null, exit)) return;
@@ -188,8 +241,9 @@ function matchPosition(rows, { id, idKind, time, side, entry, exit, price, quant
 // Allowlist the only fields the isolated panel and the exit replay need.
 function publicTrade(p) {
   return {
-    side: p.side, entry: p.entry, exit: p.exit, quantity: p.quantity, net: Number(p.net),
-    openedAt: p.openedAt, closedAt: p.closedAt, simple: p.fills.length === 2,
+    side: p.side, entry: p.entry, exit: p.exit, quantity: p.quantity, net: p.net == null ? null : Number(p.net),
+    ...(Object.hasOwn(p, 'tradeNet') && { tradeNet: p.tradeNet == null ? null : Number(p.tradeNet) }),
+    openedAt: p.openedAt, closedAt: p.closedAt, simple: !p.candleOnly && p.fills.length === 2,
     ...(p.openedAfterMs && { openedAfterMs: true }), ...(p.closedAfterMs && { closedAfterMs: true }),
   };
 }
@@ -206,10 +260,10 @@ export function clickSummary(rows, evidence = {}, now = Date.now()) {
     net += amount;
     if (++count === 100) break;
   }
-  if (!count) return null;
   const row = matchPosition(rows, evidence ?? {}, now);
+  if (!count && !row) return null;
   return { count, wins, net: displayValue(net), netLabel: reviewUsd(textAmount(net)), ...(row && { matched: publicTrade(row) }),
-    ...(row?.matchKey && { matchKey: row.matchKey, matchedNetLabel: reviewUsd(row.net) }) };
+    ...(row?.matchKey && { matchKey: row.matchKey, matchedNetLabel: reviewUsd(row.tradeNet ?? row.net) }) };
 }
 
 const installed = () => globalThis.location?.protocol === 'chrome-extension:' && globalThis.chrome?.runtime?.id;
@@ -261,19 +315,29 @@ async function withMarketRows(venue, symbol, read) {
   }
 }
 
-export function clickHistory(venue, symbol, evidence = {}) {
-  return withMarketRows(venue, symbol, rows => clickSummary(rows, evidence));
+export async function reviewRowEvidence(evidence) {
+  const idHash = typeof evidence?.id === 'string' && evidence.id.length <= 160 ? await digest(evidence.id) : null;
+  const address = evidence?.positionAddress;
+  const positionHash = typeof address === 'string' && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address) ? await digest(address) : null;
+  const scopedTradeHash = positionHash && /^\d{1,20}$/.test(evidence.id) ? await digest(JSON.stringify([address,evidence.id])) : null;
+  return { ...evidence, idHash, positionHash, scopedTradeHash };
 }
 
-export function clickReviewTarget(venue, { symbol, matchKey, evidence }) {
+export async function clickHistory(venue, symbol, evidence = {}) {
+  const verified = await reviewRowEvidence(evidence);
+  return withMarketRows(venue, symbol, rows => clickSummary(rows, verified));
+}
+
+export async function clickReviewTarget(venue, { symbol, matchKey, evidence }) {
   if (typeof matchKey !== 'string' || !/^[a-f0-9]{64}$/.test(matchKey) ||
       typeof symbol !== 'string' || !/^[A-Z0-9]{1,16}$/.test(symbol)) return null;
+  const verified = evidence === undefined ? undefined : await reviewRowEvidence(evidence);
   return withMarketRows(venue, symbol, rows => {
     if (!rows?.length) return null;
     const now = Date.now();
     // A candle supplies an exact key. A native history row must also still
     // match the independent evidence from the exchange's selected row.
-    const row = evidence === undefined ? rows.find(r => r.matchKey === matchKey) : matchPosition(rows, evidence, now);
+    const row = evidence === undefined ? rows.find(r => r.matchKey === matchKey) : matchPosition(rows, verified, now);
     if (row?.matchKey !== matchKey || !closedBy(row, now)) return null;
     return { venue, symbol, matchKey, openedAt: row.openedAt, closedAt: row.closedAt };
   });
@@ -317,6 +381,7 @@ export function candleActivity(rows, start, end, now = Date.now()) {
   const items = legs.slice(0, 12).map(({ fill, row, close }) => ({
     time: fill.time, action: fill.action, side: fill.positionSide, price: Number(fill.price) > 0 ? Number(fill.price) : null,
     ...(fill.sizeUsd != null ? { sizeUsd: Number(fill.sizeUsd) } : { quantity: Number(fill.quantity) }),
+    ...(row.matchKey && closedBy(row, now) && {matchKey:row.matchKey}),
     ...(close && (row.tradeNet != null ? {
       tradeNet: Number(row.tradeNet), tradeNetLabel: reviewUsd(row.tradeNet), matchKey: row.matchKey,
     } : row.net == null ? { unverifiedNet: true, matchKey: row.matchKey }

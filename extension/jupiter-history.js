@@ -1,3 +1,4 @@
+import { receiptValuations } from './guard-postings.js';
 import { decimal, textAmount } from './decimal.js';
 import { jupiterCashBounds } from './jupiter-cash-order.js';
 
@@ -180,7 +181,7 @@ export function groupJupiterPositions(rows, snapshots) {
 // Cash is booked on each trade event, including open and collateral-move fees.
 // A position need not be closed during that same local day. evaluateRules
 // separately handles same-second ordering, local day boundaries and unknowns.
-export function jupiterDailyEvidence(review, start, posted = false) {
+export function jupiterDailyEvidence(review, start, posted = false, asOf = Infinity) {
   const { rows, warning, scopeComplete } = review;
   if (warning || (!scopeComplete && review.cashFrom == null) || !Array.isArray(rows))
     return { cashflows: [], dailyComplete: false };
@@ -217,5 +218,9 @@ export function jupiterDailyEvidence(review, start, posted = false) {
   }
   // An omitted close can share the reopening second. Only a strictly later
   // local midnight excludes that unresolved transaction from the selected day.
-  return { cashflows, dailyComplete: scopeComplete === true || (start != null && start > review.cashFrom) };
+  const receipts = posted ? rows.filter(row => !invalid.has(row) && row.fee != null && row.borrowFee != null)
+    .flatMap(row => [['realized',decimal(row.pnl ?? 0)],['tradeFee',decimal(row.borrowFee)-decimal(row.fee)],['borrow',-decimal(row.borrowFee)]]
+      .map(([kind,value]) => ({postedAt:row.time,currency:'USD',kind,originalAmount:textAmount(value),usdAmount:textAmount(value),
+        conversion:{kind:'reported',rate:'1',source:'Jupiter JLP USD receipts'}}))) : [];
+  return { cashflows, ...(posted && {valuations:receiptValuations(receipts,start,asOf)}), dailyComplete: scopeComplete === true || (start != null && start > review.cashFrom) };
 }

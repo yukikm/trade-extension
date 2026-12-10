@@ -64,6 +64,7 @@
       </div>
       <details id="candle-news-settings" hidden></details>
       <details id="ai-settings" hidden></details>
+      <details id="assistance-settings" class="ai-comparison"></details>
       <div id="native-entry" class="native-entry" hidden>
         <a
           id="trade-tab"
@@ -170,6 +171,8 @@
                 <summary>評価期間・費用・対象局面</summary>
                 <div id="evidence"></div>
               </details>
+              <div id="holdout-assessment" hidden></div>
+              <div id="historical-costs"></div>
               <details id="execution-model" hidden></details>
               <details id="venue-margin-model" hidden></details>
             </section>
@@ -324,7 +327,7 @@
                   <input id="dailyPnl" type="number" step="any" min="-1000000000" max="1000000000"
                     disabled autocomplete="off" aria-describedby="dailyAt dailyHelp" placeholder="未入力" />
                 </label>
-                <small id="dailyHelp">他の建玉を固定し、自己申告額に過去の下位10%の平均を加えます。足や日付の基準を変えると入力を消去します。</small>
+                <small id="dailyHelp">他の建玉を固定し、当日中の決済・費用を照合できた独立評価の下位10%平均を加えます。足や日付の基準を変えると入力を消去します。</small>
               </details>
               <div id="presets"></div>
               <button id="save" class="primary" type="submit" disabled>＋ 計画を保存</button>

@@ -167,3 +167,14 @@ test('independently selected signals with no candle exit can still prove termina
   spot.splice(3,1);
   assert.equal(verify(getSignals()).orderCases.length,0);
 });
+
+
+test('order receipts remain the only fee basis even with a historical schedule selected', () => {
+  const evidence = fixture();
+  const before = run(evidence);
+  const after = run(evidence,{costSchedule:{source:'A different estimate',scope:'rates'}});
+  assert.deepEqual(after,before);
+  assert.equal(after.costBasis,'order');
+  assert.equal(after.orderCases[0].orders[1].net,'18');
+  assert.equal(after.orderCases[2].orders[1].reason,'order_fees');
+});
