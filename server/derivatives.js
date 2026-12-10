@@ -9,8 +9,10 @@ const domains = {
   pacifica: ['pacifica.fi', 'app.pacifica.fi'],
   phoenix: ['phoenix.trade', 'www.phoenix.trade', 'perp.phoenix.trade'],
 };
-const within = (contract, t) => Number.isSafeInteger(t) && contract.validFrom <= t &&
-  (contract.validTo === null || t < contract.validTo);
+export function contractCoversPeriod(contract, period) {
+  return Number.isSafeInteger(period.from) && Number.isSafeInteger(period.to) && period.from < period.to &&
+    contract.validFrom <= period.from && (contract.validTo === null || period.to <= contract.validTo);
+}
 function exchangeSite(raw, venue) {
   try {
     const url = new URL(raw);
@@ -26,6 +28,23 @@ function one(rows, predicate, missing) {
     { reason: matches.length ? 'ambiguous_contract' : missing };
 }
 
+// A short page may reflect the provider's cap. Only an empty page confirms
+// the end. Refuse repeated IDs or a walk that exceeds the upstream budget.
+async function exchangeCatalogue(gecko) {
+  const entries = new Map();
+  for (let page = 1; page <= 20; page++) {
+    const rows = await gecko('/derivatives/exchanges', { per_page: '250', page: String(page) });
+    if (!Array.isArray(rows) || rows.length > 250) break;
+    if (!rows.length) return [...entries.values()];
+    for (const row of rows) {
+      if (typeof row?.id !== 'string' || !row.id || typeof row.name !== 'string' || !row.name ||
+          typeof row.url !== 'string' || !row.url || entries.has(row.id)) return null;
+      entries.set(row.id, row);
+    }
+  }
+  return null;
+}
+
 // Never attach cached observations across a revision boundary.
 export async function derivativeSnapshot(venue, spot, { cached, gecko, publicJson, now }) {
   const contract = contractAt(venue, spot.symbol, now());
@@ -37,8 +56,9 @@ export async function derivativeSnapshot(venue, spot, { cached, gecko, publicJso
   if (!quote) return gap('venue_metric_unavailable');
   const [marketId] = contract.marketIds;
   try {
-    const exchanges = await cached('derivative-exchanges', 300_000, () =>
-      gecko('/derivatives/exchanges', { per_page: '250', page: '1' }));
+    const exchanges = await cached('derivative-exchanges', 300_000, () => exchangeCatalogue(gecko));
+    if (exchanges.freshness === 'stale') return gap('derivatives_stale');
+    if (!exchanges.value) return gap('exchange_catalogue_incomplete');
     const listed = one(exchanges.value, r => exchangeSite(r?.url, venue), 'exchange_not_in_catalogue');
     if (listed.reason) return gap(listed.reason);
     const { id, name } = listed.row;
@@ -68,26 +88,32 @@ export async function derivativeSnapshot(venue, spot, { cached, gecko, publicJso
     if (match.reason) return gap(match.reason);
     const row = match.row;
     const observedAt = Number.isSafeInteger(row.last_traded_at) ? row.last_traded_at * 1000 : NaN;
-    if (!within(contract, observedAt) || !within(contract, native.value.observedAt) ||
+    // CoinGecko truncates the last trade time to Unix seconds. The source
+    // timestamp for BULK describes the ticker snapshot rather than the fill.
+    const cgPeriod = { from: observedAt, to: observedAt + 1000 };
+    const nativePeriod = { from: native.value.observedAt, to: native.value.observedAt + 1 };
+    if (!contractCoversPeriod(contract, cgPeriod) || !contractCoversPeriod(contract, nativePeriod) ||
         observedAt > global.fetchedAt || native.value.observedAt > native.fetchedAt ||
-        !within(contract, now())) return gap('outside_contract_period');
+        contractAt(venue, spot.symbol, now()) !== contract) return gap('outside_contract_period');
     if (!numeric(row.price) || decimal(row.price, { exact: true }) == null || decimal(row.price) <= 0n ||
         !Number.isFinite(native.value.price) || native.value.price <= 0) return gap('invalid_price');
-    const stale = [exchanges, detail, global, native].some(r => r.freshness === 'stale');
+    const stale = [detail, global, native].some(r => r.freshness === 'stale');
     if (stale) return gap('derivatives_stale');
     const cgUnit = underlyingAmounts(venue, spot.symbol, marketId, observedAt, row.price, '1');
     const venueUnit = underlyingAmounts(venue, spot.symbol, marketId, native.value.observedAt, native.value.price, '1');
     if (!cgUnit || !venueUnit) return gap('contract_conversion_unverified');
-    const metric = (kind, value, time, record, source, normalized) => ({
+    const metric = (kind, value, period, timeBasis, record, source, normalized) => ({
       seriesId: [venue, marketId, contract.version, kind].join(':'), venue, marketId,
-      kind, value, pricePerUnderlying: normalized.price, underlying: spot.symbol, unit: contract.quote, priceUnit: contract.quantityUnit, source, observedAt: time,
-      period: { from: time, to: time + 1 }, fetchedAt: record.fetchedAt, expiresAt: record.expiresAt,
+      kind, value, pricePerUnderlying: normalized.price, underlying: spot.symbol, unit: contract.quote,
+      priceUnit: contract.quantityUnit, source, observedAt: period.from, timeBasis, period,
+      fetchedAt: record.fetchedAt, expiresAt: record.expiresAt,
     });
     // The CoinGecko specification does not define a funding interval or
     // day-count convention for its generic funding_rate. Never impute one.
     return { contract, exchangeId: id, ticker: ticker.symbol, data: [
-      metric('derivative_last', textAmount(decimal(row.price)), observedAt, global, 'CoinGecko /derivatives', cgUnit),
-      metric('venue_last', textAmount(decimal(native.value.price)), native.value.observedAt, native, native.value.source, venueUnit),
+      metric('derivative_last', textAmount(decimal(row.price)), cgPeriod, 'trade', global, 'CoinGecko /derivatives', cgUnit),
+      metric('venue_last', textAmount(decimal(native.value.price)), nativePeriod,
+        venue === 'bulk' ? 'ticker_snapshot' : 'trade', native, native.value.source, venueUnit),
     ], gaps: [{ kind: 'funding_rate', venue, reason: 'funding_period_unverified' }] };
   } catch (error) {
     return gap(error?.code && typeof error.code === 'string' ? error.code : 'source_unavailable');

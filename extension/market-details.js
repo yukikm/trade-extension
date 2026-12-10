@@ -132,7 +132,9 @@ function snapshotLines(doc, response, symbol, venue) {
         continue;
       lines.push(element(doc, 'p', metric.marketId + ' · ' + (metric.kind === 'derivative_last'
         ? 'CoinGecko /derivatives' : venue) + tr(' 最終約定 ', ' last trade ') +
-        metric.value + ' ' + metric.unit + ' / ' + metric.priceUnit + ' · ' + utc(metric.observedAt) +
+        metric.value + ' ' + metric.unit + ' / ' + metric.priceUnit +
+        (metric.timeBasis === 'ticker_snapshot' ? tr(' · ティッカー観測 ', ' · Ticker snapshot ') : tr(' · 約定時刻 ', ' · Trade time ')) +
+        utc(metric.observedAt) +
         tr(' · 取得 ', ' · Retrieved ') + utc(metric.fetchedAt)));
     }
     const reason = response.gaps?.find(g => g?.kind === 'derivatives' && g.venue === venue)?.reason;

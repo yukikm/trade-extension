@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -117,9 +117,14 @@ test('code-only Worker updates preserve remote secrets and ambiguous local invit
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const dir of ['scripts', 'server', 'extension', 'node_modules/wrangler/bin', 'home'])
     mkdirSync(join(root, dir), { recursive: true });
-  for (const file of ['package.json', 'scripts/worker.mjs', 'scripts/beta-identity.js', 'server/explanation-model.js',
-    'server/market-data.js', 'extension/explanation-contract.js', 'extension/spot-series.js'])
+  for (const file of ['package.json', 'scripts/worker.mjs', 'scripts/beta-identity.js'])
     copyFileSync(new URL('../' + file, import.meta.url), join(root, file));
+  // Use the actual modules imported by the CLI without copying local state or credentials.
+  for (const dir of ['server', 'extension']) {
+    const source = new URL('../' + dir + '/', import.meta.url);
+    for (const name of readdirSync(source).filter(name => name.endsWith('.js')))
+      copyFileSync(new URL(name, source), join(root, dir, name));
+  }
   // Only this stub is installed in the disposable project. No Cloudflare credentials or network.
   writeFileSync(join(root, 'node_modules/wrangler/bin/wrangler.js'), `
     console.log(JSON.stringify({ args: process.argv.slice(2),
