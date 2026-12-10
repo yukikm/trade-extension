@@ -4,9 +4,9 @@ import { archivedGroup, nextScopeOrdinal, isEconomicRow, recordRevision, seedLeg
 import { baselineForScan } from './history-pages.js';
 import { tr } from './i18n.js';
 
-const lists = ['events', 'nativePositions', 'bulkOrders', 'orderLinks', 'syncPoints'];
+const lists = ['events', 'nativePositions', 'bulkOrders', 'orderLinks', 'syncPoints', 'bulkGaps'];
 const children = { nativePositions: ['events'], bulkOrders: ['orders', 'links'] };
-const empty = () => ({ version: 1, startsFlat: true, revision: null, events: [], nativePositions: [], bulkOrders: [], orderLinks: [], syncPoints: [] });
+const empty = () => ({ version: 1, startsFlat: true, revision: null, events: [], nativePositions: [], bulkOrders: [], orderLinks: [], syncPoints: [], bulkGaps: [] });
 
 // Use explicit provenance for new imports. An unmarked old row may have
 // come from a file or a read-only API. Its address cannot distinguish them.
