@@ -130,7 +130,7 @@ export function parseOrderWindows(input, venue, symbol) {
 // Each event supplies *new*, queue-adjusted liquidity available to this order.
 // A terminal receipt independently confirms the remaining quantity; missing
 // levels can therefore never establish an unfilled or partially filled order.
-function walk(events, quantity, {trigger, limit, buy}) {
+function walk(events, quantity, {trigger, limit, buy, onFill, phase}) {
   let active = !trigger, filled = 0n, native = 0n, usd = 0n, quantityTimesRate = 0n, converted = true, lastFillAt = null;
   for (const {at, reference, quoteUsd, levels} of events) {
     if (!active && reference?.basis === trigger.basis)
@@ -140,6 +140,7 @@ function walk(events, quantity, {trigger, limit, buy}) {
       if (limit != null && (buy ? price > limit : price < limit)) break;
       const take = available < quantity-filled ? available : quantity-filled;
       if (!take) break;
+      onFill?.({phase, at, price, quantity:take, quoteUsd});
       const value = take * price;
       filled += take;
       lastFillAt = at;
@@ -155,13 +156,13 @@ function walk(events, quantity, {trigger, limit, buy}) {
   return {filled,native,lastFillAt,quantityTimesRate,usd:converted ? usd : null};
 }
 
-export function orderWindowOutcome(evidence, signal, size, buy, asOf) {
+export function orderWindowOutcome(evidence, signal, size, buy, asOf, onFill) {
   const window = evidence.windows.get(signal.entryTime);
   const order = window?.orders.get(size);
   const unknown = reason => ({error:reason,detail:{state:'unknown',reason}});
   if (evidence.side !== (buy ? 'long' : 'short') || !order || window.exitTime !== signal.exitTime) return unknown('order_missing');
   if (order.knownAt > asOf) return unknown('order_pending');
-  const entry = walk(order.entries,order.quantity,{trigger:order.trigger,limit:order.limit,buy});
+  const entry = walk(order.entries,order.quantity,{trigger:order.trigger,limit:order.limit,buy,onFill,phase:'entry'});
   const {filled} = entry;
   if (order.terminal === null || filled !== order.terminal) return unknown('order_terminal');
   const detail = { state:filled === 0n ? 'unfilled' : filled === order.quantity ? 'full' : 'partial',
@@ -175,7 +176,7 @@ export function orderWindowOutcome(evidence, signal, size, buy, asOf) {
   // Without a verified simulation exit, an independently confirmed zero fill
   // needs only its final fee. Do not infer an exit for any filled quantity.
   if (signal.unresolvedExit && filled) return hold('order_reference');
-  const exit = walk(order.exits,filled,{buy:!buy});
+  const exit = walk(order.exits,filled,{buy:!buy,onFill,phase:'exit'});
   if (exit.filled !== filled) return hold('order_exit');
   const sign = buy ? 1n : -1n;
   detail.grossNative = textAmount(sign * (exit.native - entry.native) / UNIT);
