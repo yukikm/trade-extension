@@ -23,9 +23,9 @@ export async function readAccountFence(scope) {
   return accountGeneration(scope);
 }
 
-// A selected JSON file has no trustworthy wallet list until its asynchronous
-// read and parse finish. Capture only deletion markers, then validate the
-// actual imported wallets under the journal writer lock.
+// A JSON file or position-address RPC lookup reveals its wallets asynchronously.
+// Capture deletion markers at selection and verify the discovered wallets
+// before staging or rendering them and under the journal writer lock at import.
 export async function fileImportFences() {
   const db = await database();
   return new Promise((resolve,reject) => {

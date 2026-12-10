@@ -71,6 +71,73 @@ async function checkGmtradeScope(context, origin) {
   await Promise.all([lookup.close(), erase.close(), uploader.close()]);
 }
 
+async function checkGmtradePermission(context, origin) {
+  const url = origin + '/dashboard.html?venue=gmtrade&symbol=SOL#journal';
+  const erase = await context.newPage();
+  await erase.goto(url);
+  const ownerA = encode(Buffer.alloc(32, 21));
+  await erase.evaluate(async account => {
+    await (await import('./storage.js')).addPlan({id:'rpc-permission-A',venue:'gmtrade',account,mode:'live'});
+  }, ownerA);
+  // Neither position has appeared in the journal. Their pending permission
+  // requests deliberately outlive A's deletion in the other tab.
+  async function pendingPosition(ownerByte, positionByte) {
+    const page = await context.newPage();
+    await page.goto(url);
+    const account = encode(Buffer.alloc(32, ownerByte)), address = encode(Buffer.alloc(32, positionByte));
+    const ids = { ownerByte, positionByte };
+    const transactions = [tx(2,1,0,101,0n,ids), tx(1,0,1,100,0n,ids)];
+    await page.evaluate(() => {
+      chrome.permissions = { request: () => new Promise(resolve => { window.allowRpc = resolve; }) };
+    });
+    await page.route('https://api.mainnet-beta.solana.com/', route => {
+      const { method, params } = route.request().postDataJSON();
+      if (method === 'getSignaturesForAddress') {
+        assert.equal(params[0], address);
+        return route.fulfill({json:{result:transactions.map(t => ({signature:t.transaction.signatures[0],err:null,slot:t.slot}))}});
+      }
+      assert.equal(method, 'getTransaction');
+      return route.fulfill({json:{result:transactions.find(t => t.transaction.signatures[0] === params[0])}});
+    });
+    const box = page.locator('#review-body');
+    await box.locator('select').filter({has:page.locator('option[value=position]')}).selectOption('position');
+    await box.getByLabel('Position address', {exact:true}).fill(address);
+    await box.getByRole('button', {name:'Load history',exact:true}).click();
+    await page.waitForFunction(() => typeof window.allowRpc === 'function');
+    return { page, address, account, save:box.locator('[data-native-import="gmtrade"]') };
+  }
+  const [rpcA, rpcB] = await Promise.all([pendingPosition(21, 30), pendingPosition(7, 31)]);
+  assert.equal((await readJournal(erase)).nativePositions.filter(p => [rpcA.address,rpcB.address].includes(p.position)).length, 0);
+  const ui = erase.locator('#account-erasure');
+  await ui.locator('summary').click();
+  await ui.locator('input').first().fill(ownerA);
+  await ui.getByRole('button', {name:'Review data to delete'}).click();
+  await ui.getByText('Plans or plan aggregates · 1', {exact:true}).waitFor();
+  await ui.getByRole('button', {name:'Delete this account’s data'}).click();
+  await ui.getByText('Account data deleted.', {exact:true}).waitFor();
+  await Promise.all([rpcA.page,rpcB.page].map(page => page.evaluate(() => window.allowRpc(true))));
+  await rpcA.page.getByText(/Account data changed/).waitFor();
+  assert.equal(await rpcA.save.isVisible(), false);
+  assert.equal(await rpcA.page.getByLabel('Position address', {exact:true}).inputValue(), '');
+  assert.equal(await rpcA.page.getByText(/Checked 2 transactions/).count(), 0);
+  const leaked = await rpcA.page.evaluate(async address => {
+    const db = await (await import('./storage.js')).database();
+    const scope = ['live','gmtrade',address,'','rpc-position'];
+    const range = IDBKeyRange.bound([scope],[scope,[]]);
+    const tx = db.transaction(['scans','streams','pages']);
+    const counts = ['scans','streams','pages'].map(store => tx.objectStore(store).count(store === 'scans' ? scope : range));
+    return new Promise(resolve => { tx.oncomplete = () => resolve(counts.map(c => c.result)); });
+  }, rpcA.address);
+  assert.deepEqual(leaked,[0,0,0]);
+  await rpcB.save.click();
+  await rpcB.page.getByText(/Imported 1 closed position/).waitFor();
+  const afterRpc = (await readJournal(erase)).nativePositions;
+  assert.equal(afterRpc.filter(p => p.account === ownerA).length, 0);
+  assert.equal(afterRpc.filter(p => p.account === rpcB.account && p.position === rpcB.address).length, 1);
+  await Promise.all([rpcA.page.close(),rpcB.page.close()]);
+  await erase.close();
+}
+
 async function main() {
   const server = http.createServer(async (req, res) => {
     const name = new URL(req.url, 'http://localhost').pathname.slice(1);
@@ -307,7 +374,8 @@ async function main() {
     const retained = await peer.evaluate(async()=> (await (await import('./storage.js')).allPlans()).map(p=>p.id));
     assert.ok(!retained.includes('literal-demo') && retained.includes('actual-demo'));
     await checkGmtradeScope(context, origin);
-    console.log('PASS delayed file reads, archived markets, GMTrade incremental lookup, preview, cancellation, interrupted cleanup and retry, concurrent page, re-registration, worker restart, unaffected account and demo');
+    await checkGmtradePermission(context, origin);
+    console.log('PASS delayed file reads, archived markets, GMTrade permission-prompt erasure and unrelated RPC import, GMTrade incremental lookup, preview, cancellation, interrupted cleanup and retry, concurrent page, re-registration, worker restart, unaffected account and demo');
   } finally { await browser.close(); server.close(); }
 }
 main().catch(e => {console.error(e); process.exitCode=1;});
