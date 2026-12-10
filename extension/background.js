@@ -29,7 +29,6 @@ import { installExplanationWorker } from './explanation-worker.js';
 const invalidateExplanations = installExplanationWorker(chrome);
 const live = createLiveService();
 const marketOverview = createMarketOverview({
-  ticker: live.marketTicker,
   permitted: () => chrome.permissions.contains({ origins: ['http://127.0.0.1/*'] }),
 });
 // Short-lived one-use authorizations. Worker suspension falls back to the

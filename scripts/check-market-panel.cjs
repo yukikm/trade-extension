@@ -208,8 +208,9 @@ async function check(locale, spotSeries, jupiterMints) {
         await page.locator('#market').click();
         for (const symbol of assets) {
           if (symbol !== 'SOL') await page.locator('#switch-' + symbol).click();
+          const close = ['pacifica', 'phoenix'].includes(venue) ? prices[symbol] + ' USDC' : '$' + prices[symbol];
           const view = await expectPanel(panel, [locale, venue, symbol].join(' '), state => state.symbol === symbol &&
-            state.market.includes('$' + prices[symbol]) && state.spot.includes(String(prices[symbol] + 20)) &&
+            state.market.includes(close) && state.spot.includes(String(prices[symbol] + 20)) &&
             state.venue.length && state.commentary.length);
           assert.match(view.spot, /456/);
           assert.match(view.spot, /USD/);
@@ -222,6 +223,12 @@ async function check(locale, spotSeries, jupiterMints) {
             assert.match(view.quote, new RegExp(prices[symbol] + 4));
           }
           if (['bulk', 'pacifica'].includes(venue)) assert.match(view.venue, new RegExp(prices[symbol] + 7));
+          if (venue === 'bulk') assert.match(view.quote, ja ? /ティッカー更新時刻/ : /Ticker update time/);
+          if (venue === 'pacifica') {
+            assert.ok(view.quote.includes((prices[symbol] + 4) + ' USDC'));
+            assert.ok(view.venue.includes((prices[symbol] + 7) + ' USDC'));
+            assert.ok(view.venue.includes((prices[symbol] - 3) + ' USDC'));
+          }
           if (['gmtrade', 'jupiter'].includes(venue)) assert.match(view.venue, ja ? /借入/ : /borrow/i);
           if (venue === 'jupiter' || (venue === 'gmtrade' && symbol !== 'SOL'))
             assert.match(view.quote, ja ? /取得できません/ : /unavailable/i);
@@ -297,6 +304,19 @@ async function check(locale, spotSeries, jupiterMints) {
       state = await expectPanel(panel, 'local HTTP ' + status, s => message.test(s.result));
       assert.match(state.spot, /390/);
       assert.equal(requests.length, count + 1);
+    }
+    for (const venue of ['jupiter', 'gmtrade']) {
+      commentaryStatus = 200;
+      await page.goto(markets[venue]('SOL'));
+      await page.locator('aside[aria-label="Perp Atlas"]').waitFor();
+      await page.locator('#market').click();
+      const previewState = await preview();
+      assert.match(previewState.market, ja ? /オラクル/ : /oracle/i);
+      assert.doesNotMatch(previewState.commentary, ja ? /先物騰落率/ : /Perp change/);
+      await panel.click('#commentary-send');
+      await expectPanel(panel, 'oracle market spot commentary', s => s.result.includes('Fixture market commentary.'));
+      assert.ok(Object.hasOwn(requests.at(-1).metrics, 'spotReturnPct'));
+      assert.equal(Object.hasOwn(requests.at(-1).metrics, 'perpReturnPct'), false);
     }
     await page.close();
     assert.deepEqual(seenErrors, []);

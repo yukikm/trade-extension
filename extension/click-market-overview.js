@@ -4,6 +4,7 @@ import { loadRecentPerp, loadSpotWindow } from './market.js';
 import { commentaryInput, requestCommentary } from './market-details.js';
 import { poolLabels } from './review-markets.js';
 import { loadVenueMetrics } from './venue-metrics.js';
+import { fetchTicker } from './live-worker.js';
 import { tr } from './i18n.js';
 
 const BAR = 300_000;
@@ -11,25 +12,32 @@ const failure = result => result.status === 'rejected' && result.reason?.status 
 
 // The content script receives only public display values. A short-lived worker
 // receipt binds the explicit commentary request to the numbers the user saw.
-export function createMarketOverview({ ticker, permitted, clock = Date.now, fetcher = globalThis.fetch }) {
+export function createMarketOverview({ permitted, clock = Date.now, fetcher = globalThis.fetch }) {
   const previews = new Map();
   async function read(tabId, documentId, venue, symbol) {
     const receipt = { documentId, venue, symbol };
     previews.set(tabId, receipt);
     const now = clock(), end = now - now % BAR, start = end - BAR;
     const oracle = ['jupiter', 'gmtrade'].includes(venue);
+    // BULK and GMTrade publish the quote and other metrics at the same URL.
+    // Both readers validate independent fields of the same public observation.
+    const requests = new Map();
+    async function snapshotGet(url, options) {
+      if (!requests.has(url)) requests.set(url, fetcher(url, options));
+      return (await requests.get(url)).clone();
+    }
     const [perpRead, spotRead, tick, metrics, permission] = await Promise.allSettled([
       loadRecentPerp(venue, symbol, { now, fetcher }),
       loadSpotWindow(end, { now, fetcher, asset: symbol, count: 13 }),
-      ticker(venue, symbol),
-      loadVenueMetrics(venue, { symbol, fetcher }),
+      fetchTicker(venue, symbol, snapshotGet, clock),
+      loadVenueMetrics(venue, { symbol, fetcher: snapshotGet }),
       permitted(),
     ]);
     const market = summarizeMarket(perpRead.value, end, oracle);
     const perp = market ? priceIndex(perpRead.value, end).get(start, end) : null;
     const spotBars = spotRead.value || [];
     const spot = priceIndex(spotBars, end).get(start, end);
-    const context = candleContext({ spot: spotBars, perp: perp ? [perp] : [], time: start, asOf: end });
+    const context = candleContext({ spot: spotBars, perp: !oracle && perp ? [perp] : [], time: start, asOf: end });
     const input = commentaryInput(start, context, null, BAR, symbol);
     if (input && permission.value && previews.get(tabId) === receipt) {
       Object.assign(receipt, { input, token: crypto.randomUUID(), expires: end + BAR });

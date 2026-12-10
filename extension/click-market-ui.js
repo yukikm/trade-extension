@@ -60,7 +60,7 @@
       const reply = await send('live-click-market', { symbol: pick.symbol }).catch(() => null);
       if (!valid()) return;
       const m = reply?.market, overview = reply?.overview;
-      const unit = venue === 'phoenix' ? 'USDC' : 'USD';
+      const unit = ['pacifica', 'phoenix'].includes(venue) ? 'USDC' : 'USD';
       block.replaceChildren();
       if (overview) {
         const area = section(block, 'market-quote', tr('直近の公表価格', 'Latest quoted price'));
@@ -68,11 +68,12 @@
         if (quote) {
           area.append(pair(quote.priceKind === 'oracle-mid' ? tr('オラクル中間値', 'Oracle midpoint') :
             tr('最終約定値', 'Last trade'), number(quote.price) + ' ' + unit),
-            note(quote.source + ' · ' + date(quote.observedAt)));
+            note(quote.source + ' · ' + (venue === 'bulk' ? tr('ティッカー更新時刻 ', 'Ticker update time ') : '') +
+              date(quote.observedAt)));
         } else area.append(note(status(overview.quoteStatus)));
       }
       if (m) {
-        block.append(el('div', 'topline', el('h2', '', '$' + number(m.close)),
+        block.append(el('div', 'topline', el('h2', '', unit === 'USDC' ? number(m.close) + ' USDC' : '$' + number(m.close)),
           note(m.oracle ? tr('オラクル参照値', 'Oracle reference') : tr('先物終値', 'Perp close'))),
           note(name + ' · ' + tr('確定5分足 · ', 'Closed 5-minute candle · ') + unit + ' · ' + date(m.time)),
           stats(metric(tr('15分騰落', '15 min'), pct(m.change15), m.change15),
