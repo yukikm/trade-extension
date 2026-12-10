@@ -1348,8 +1348,17 @@ $('venue').onchange = load;
 $('mode').onchange = async () => {
   // Never turn a replay link into a live-data link on navigation or reload.
   if ($('mode').value === 'live') {
+    // Drop the replay balance and its pending save before the asynchronous
+    // journal refresh. No live observation exists on this market switch yet.
+    loadLifetime?.abort();
+    const changing = ++revision;
+    data = null;
+    selectedTime = null;
+    $('dailyPnl').value = '';
+    drawMarket();
+    calculate();
     await prepareLiveHistory();
-    if ($('mode').value !== 'live') return;
+    if ($('mode').value !== 'live' || changing !== revision) return;
     void syncClickHistory();
   } else rememberReplayMarket();
   load();

@@ -127,7 +127,7 @@ test('all five account-wide baselines retain source and local dates and only add
     assert.deepEqual([altered.current,altered.comparison],[null,null]);
     assert.match(altered.reason,/借入料・資金調達/);
     assert.equal(changes[0].closing,'10');
-    if (changes[0].quote === 'USDC') assert.match(altered.reason,/USD換算レート/);
+    if (changes[0].quote === 'USDC') assert.match(altered.reason,/USDCからUSD/);
   }
 });
 

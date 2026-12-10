@@ -228,7 +228,7 @@ test('invalidating an in-flight history prevents the old net from returning to t
 test('automatic downside uses exact BULK net, labels saved plans and expires with history', async () => {
   let now = midnight + 60000;
   const bulk = {net:'1.000000000000000001', validUntil:now+30000};
-  const projection = dailyProjection({bulk, baseline:1, timeZone:'UTC', asOf:now, holdMinutes:15, current:-1, comparison:0});
+  const projection = dailyProjection({bulk, baseline:1, timeZone:'UTC', asOf:now, holdMinutes:15, changes:[{cash:'-1',future:true},{cash:'0',future:true}]});
   assert.equal(projection.current, 1e-18);
   const saved = [];
   const service = createLiveService({clock:()=>now, savePlan:async plan=>saved.push(plan)});

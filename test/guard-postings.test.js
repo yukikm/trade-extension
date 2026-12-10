@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { postingDayEvidence } from '../extension/guard-postings.js';
+import { postingDayEvidence, receiptValuations } from '../extension/guard-postings.js';
 import { evaluateRules } from '../extension/order-control.js';
 import { createGuardService } from '../extension/guard-evidence.js';
 import { dayBounds } from '../extension/daily-pnl.js';
@@ -62,6 +62,9 @@ test('Pacifica normal guard pulls all paginated markets and books previous-day p
   const lookup = createGuardService({clock:() => now, fetcher:read});
   const result = await lookup('pacifica', config);
   assert.deepEqual([result.daily.net, result.daily.basis, result.rules[0].status], ['8','posted-cashflows','inactive']);
+  assert.ok(result.daily.valuations.length);
+  assert.ok(result.daily.valuations.every(v => v.currency === 'USDC' && v.kind === 'fixed' && v.min.rate === '1'));
+  assert.equal(result.daily.valuations.find(r => r.component === 'funding').original,'-2');
   const tracked = await lookup('pacifica',{account:owner,timeZone:'UTC',dailyOnly:true});
   assert.deepEqual([tracked.daily.net,tracked.rules,tracked.daily.basis],['8',[],'posted-cashflows']);
   assert.ok(calls.some(path => path.endsWith('trades/history/older')));
@@ -113,4 +116,13 @@ test('Pacifica verifies same-market simultaneous fills by exact history ID and n
       if (pnl !== '10') assert.equal(result.rules[0].time,when);
     }
   }
+});
+
+test('a daily receipt summary preserves signed native amounts and its observed per-receipt oracle range',()=>{
+  const converted=(at,rate,usd) => ({postedAt:at,kind:'borrow',currency:'WSOL',originalAmount:'-0.25',usdAmount:usd,
+    conversion:{kind:'observed',market:'SOL-USD',source:'collateral oracle',time:at,rate}});
+  const rows=[converted(day+1,'80','-20'),converted(day+2,'120','-30'),converted(now+1,'400','-100')];
+  const [audit]=receiptValuations(rows,day,now);
+  assert.deepEqual([audit.currency,audit.original,audit.usd,audit.kind,audit.min,audit.max],
+    ['WSOL','-0.5','-50','observed',{at:day+1,rate:'80'},{at:day+2,rate:'120'}]);
 });

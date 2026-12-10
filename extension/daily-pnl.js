@@ -1,5 +1,5 @@
 import { tr } from './i18n.js';
-import { planNotes } from './plan-labels.js';
+import { dailyLabels, planNotes } from './plan-labels.js';
 import { decimal, numeric, textAmount } from './decimal.js';
 
 const hour = 3600000;
@@ -23,12 +23,6 @@ export function dayBounds(now, timeZone) {
   }
   return [boundary(now - 48 * hour, now, true), boundary(now, now + 48 * hour, false)];
 }
-
-const sampleReason = () => tr('同一局面・両サイズの約定、決済、費用を照合できる独立評価が必要です。',
-  'Independent matched fills, settlements and fees for both sizes are required.');
-const carryReason = () => tr('決済時に新たに計上される借入料・資金調達と既計上分を区別できません。',
-  'Borrowing and funding newly posted at close cannot be distinguished from amounts already booked.');
-const fxReason = currency => tr('決済時のUSD換算レートが不明です（', 'The USD conversion at settlement is unverified (') + currency + ').';
 
 // Only out-of-sample, paired net receipts may supply the fresh-entry tail.
 // A timing bound is needed for every row: otherwise the two sizes could end
@@ -62,12 +56,12 @@ export function dailyOrderChanges(position, tails) {
     const closing = ['close','reduce','reverse'].includes(purpose);
     const quote = position?.quote ?? null;
     const reasons = [];
-    if (closing && quote !== 'USD') reasons.push(fxReason(quote));
-    if (closing) reasons.push(carryReason());
+    if (closing && quote !== 'USD') reasons.push(tr(...dailyLabels.fx));
+    if (closing) reasons.push(tr(...dailyLabels.carry));
     // A fresh-entry assessment cannot price a reduction, a reversal, an
     // increase to an existing position or an order with an unknown purpose.
     const tail = opening ? tails?.[i] : null;
-    if (!tail && (!closing || purpose === 'reverse')) reasons.push(sampleReason());
+    if (!tail && (!closing || purpose === 'reverse')) reasons.push(tr(...dailyLabels.sample));
     return {purpose,quote,closing:leg?.realized ?? null,closingFee:leg?.closingFee ?? null,
       carry:closing ? 'unverified-at-close' : null,conversion:closing && quote === 'USD' ? 'reported-usd' :
         closing ? 'missing-at-settlement' : null,openingTail:tail?.amount ?? null,receipt:tail ?? null,
@@ -109,21 +103,20 @@ export function dailyProjection({ baseline, timeZone, asOf, enteredAt = asOf, ho
       Number(verified.net) !== baseline || !Number.isSafeInteger(verified.validUntil) || verified.validUntil <= asOf ||
       verified.validUntil > Math.min(dayEnd, enteredAt + 30_000)))
     throw Error(tr('当日損益を再取得してください。', 'Refresh the daily P&L.'));
-  const scopeReason = tr('日次額と注文の口座・サブ口座が一致しません。', 'Daily P&L and order account or subaccount differ.');
-  const incomplete = tr('注文で新たに確定する損益・費用または下位平均が不明です。', 'The incremental realized P&L, fees or downside sample is unverified.');
+  const scopeReason = tr(...dailyLabels.scope);
+  const incomplete = tr(...dailyLabels.incomplete);
   const legs = changes ?? dailyOrderChanges(null,null);
   const cutoffs = legs.map(leg => dayEnd - (leg.maxDelay ?? holdMinutes * 60_000));
   const reasons = legs.map((leg,i) => scopeMismatch ? scopeReason : leg.future && asOf >= cutoffs[i] ? tr(...planNotes.midnight) :
     leg.cash == null ? (leg.reason || incomplete) : null);
   const totals = legs.map((leg, i) => reasons[i] ? null : textAmount(decimal(verified?.net ?? baseline) + decimal(leg.cash)));
   const currency = legs.find(l=>l.receipt)?.receipt.nativeCurrency;
-  const projectionNote = currency && currency !== 'USD' ?
-    tr('決済時点ごとのレートでUSD換算した独立評価（','Independent receipts converted to USD at each settlement (') + currency + ').' : null;
+  const projectionNote = currency === 'USDC' ? tr(...dailyLabels.settled) : null;
   return {
     projectionNote, baseline, timeZone, asOf, enteredAt, start, end:dayEnd,
     ...(verified && { source:evidence?.venue ?? 'bulk', baselineExact:verified.net }),
     ...(evidence && { currency:'USD',valuations:evidence.valuations ?? [],valuationNote:evidence.valuations?.some(r => r.kind === 'fixed') ?
-      tr('元通貨の受払を固定レートの仮定でUSD表示。','Original receipts shown in USD using an assumed fixed rate.') : null, account, pdaIndex:evidence.pdaIndex, subaccount:evidence.subaccount, basis:evidence.basis,
+      tr(...dailyLabels.fixed) : null, account, pdaIndex:evidence.pdaIndex, subaccount:evidence.subaccount, basis:evidence.basis,
       coverage:evidence.source, checkedAt:enteredAt }),
     validUntil: Math.min(dayEnd,...cutoffs.filter((cutoff,i) => legs[i].future && asOf < cutoff), verified?.validUntil ?? Infinity),
     ...(changes && {changes}),

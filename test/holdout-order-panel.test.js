@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createLiveService} from '../extension/live-worker.js';
 import {assessBundle, parseAssessmentBundle} from '../extension/holdout-assessment.js';
-import {holdoutFixture,testRegistration} from './fixtures/holdout.js';
+import {dailyOpeningTails} from '../extension/daily-pnl.js';
+import {holdoutFixture,testRegistration,assessmentContext} from './fixtures/holdout.js';
 
 test('an observed new USD order displays and saves the exact independent result and rejects superseded evidence',async()=>{
   const bundle = holdoutFixture();
@@ -49,4 +50,24 @@ test('an observed new USD order displays and saves the exact independent result 
   snapshot.orders=[]; snapshot.positions=[{unit:'SOL',quantity:'1',side:'long'}];
   assert.equal((await estimate()).assessment,null);
   assert.equal(reads,3);
+});
+
+test('daily tail keeps all costs of unfilled and partially filled orders at the original matched signals',()=>{
+  const raw=holdoutFixture();
+  for (const window of raw.orders.windows) {
+    const [small,large]=window.orders;
+    if (small.exits[0].levels[0][0] !== '70') continue;
+    small.terminal.filledQuantity='0'; small.entries=[]; small.exits=[]; small.feeCashUsd='-45';
+    large.terminal.filledQuantity='1'; large.entries[0].levels[0][1]='1'; large.exits[0].levels[0][1]='1'; large.feeCashUsd='-40';
+    for (const receipt of raw.settlements.filter(r=>r.entryTime===window.entryTime)) {
+      if (receipt.notionalUsd==='100') { receipt.fills=[]; continue; }
+      receipt.fills[0].quantity=receipt.fills[0].after=receipt.fills[1].quantity=receipt.fills[1].before='1';
+    }
+  }
+  const parsed=parseAssessmentBundle(JSON.stringify(raw));
+  const a=assessBundle({...parsed,registration:testRegistration(parsed.rule)},assessmentContext(parsed.rule));
+  const tails=dailyOpeningTails(a,[100,200]);
+  assert.deepEqual(tails.map(r => r.amount),['-45','-70']);
+  const worst=a.periods.flatMap(p=>p.rows).find(row=>row.time===tails[0].caseTimes[0]);
+  assert.deepEqual(worst.cash.map(c=>[c.state,c.grossUsd,c.feeUsd]),[['unfilled','0','-45'],['partial','-30','-40']]);
 });
