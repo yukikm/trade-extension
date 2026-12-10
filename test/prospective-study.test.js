@@ -48,3 +48,37 @@ test('invalid commitments, timing, costs, duplicate redemptions and poorly match
   assert.equal(evaluate(live,[],[],config.followupEnd).result,'unverified');
   assert.throws(()=>capture(live,1));
 });
+
+test('JSON identifiers must be strings before deduplicating or disclosing an economic result', () => {
+  const p=freezeProtocol({...config,source:'consented-beta'},start-1);
+  for (const key of ['id','participant','condition']) {
+    const input={id:'T000001',participant:'P001',condition:'C01',consent:true,state:'shown',mean:2,downside:-4,cost:1};
+    input[key]=[input[key]];
+    assert.throws(()=>captureForecast(p,JSON.parse(JSON.stringify(input)),start+1));
+  }
+  assert.throws(()=>freezeProtocol({...config,build:[config.build]},start-1));
+  assert.throws(()=>freezeProtocol({...config,conditions:[{...condition,id:[condition.id]}]},start-1));
+  const records=Array.from({length:5},(_,i)=>capture(p,i+1,{consent:true}));
+  const outcomes=records.map((r,i)=>settled(r,i+1));
+  const group=evaluate(p,records,outcomes,config.followupEnd).groups[0];
+  assert.equal(group.settledParticipants,1);
+  assert.equal(group.metrics,null);
+  for (const key of ['id','orderRef','positionRef','forecastHash']) {
+    const invalid=outcomes.map(r=>({...r,[key]:[r[key]]}));
+    assert.throws(()=>evaluate(p,records,JSON.parse(JSON.stringify(invalid)),config.followupEnd));
+  }
+});
+
+test('withdrawal removes every competing reference belonging to that participant', () => {
+  const p=initialize(), remaining=capture(p,1), a=capture(p,2,{participant:'P002'}), b=capture(p,3,{participant:'P002'});
+  const retained=settled(remaining,1), removed=settled(a,1);
+  const withdrawal={id:b.data.id,forecastHash:b.sha256,state:'withdrawn'};
+  for (const outcomes of [[retained,removed,withdrawal],[withdrawal,removed,retained]]) {
+    const result=evaluate(p,[remaining,a,b],outcomes,config.followupEnd);
+    assert.equal(result.withdrawnParticipants,1);
+    assert.equal(result.registered,1);
+    assert.equal(result.groups[0].settled,1);
+    assert.equal(result.groups[0].metrics.meanNet,6);
+    assert.deepEqual(result.groups[0].excluded,{});
+  }
+});

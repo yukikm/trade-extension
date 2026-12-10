@@ -14,7 +14,8 @@ const time = n => Number.isSafeInteger(n) && n > 0 && n <= 8.64e15;
 const signature = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
 const exact = (r, keys) => check(r && typeof r === 'object' && !Array.isArray(r) &&
   Object.keys(r).every(k => keys.includes(k)), 'Unknown input field');
-const sha = v => /^[a-f0-9]{64}$/.test(v);
+const matches = (v, pattern) => typeof v === 'string' && pattern.test(v);
+const sha = v => matches(v, /^[a-f0-9]{64}$/);
 const seal = data => ({ data, sha256:signature(data) });
 function unseal(record) {
   check(record && sha(record.sha256) && record.sha256 === signature(record.data), 'Study commitment differs');
@@ -26,14 +27,14 @@ const receiptFields = ['fees','funding','borrow','network'];
 
 export function freezeProtocol(request, now=Date.now()) {
   exact(request,['source','start','end','followupEnd','conditions','build']);
-  check(['synthetic','consented-beta'].includes(request.source) && /^[a-f0-9]{40}$/.test(request.build), 'Expected dataset source and extension commit');
+  check(['synthetic','consented-beta'].includes(request.source) && matches(request.build, /^[a-f0-9]{40}$/), 'Expected dataset source and extension commit');
   check(time(now) && time(request.start) && time(request.end) && time(request.followupEnd) &&
     now < request.start && request.start < request.end && request.end < request.followupEnd, 'Freeze before observation starts');
   check(Array.isArray(request.conditions) && request.conditions.length>0 && request.conditions.length<=120,'Specify the condition strata');
   const ids = new Set();
   for (const c of request.conditions) {
     exact(c,['id','venue','symbol','side','type','size','unit','currency','holdMinutes','takeProfitBps','stopLossBps','model']);
-    check(/^C\d{2,3}$/.test(c.id) && !ids.has(c.id) && methods.includes(c.venue) &&
+    check(matches(c.id, /^C\d{2,3}$/) && !ids.has(c.id) && methods.includes(c.venue) &&
       ['SOL','BTC','ETH'].includes(c.symbol) && ['long','short'].includes(c.side) && ['limit','market'].includes(c.type) &&
       finite(c.size) && c.size>0 && [c.symbol,'USD','USDC'].includes(c.unit) && ['USD','USDC'].includes(c.currency) &&
       Number.isSafeInteger(c.holdMinutes) && c.holdMinutes>0 && c.holdMinutes<=43200 &&
@@ -47,8 +48,8 @@ export function freezeProtocol(request, now=Date.now()) {
 export function captureForecast(protocol, input, now=Date.now()) {
   const p=unseal(protocol);
   exact(input,['id','participant','condition','consent','state','mean','downside','cost']);
-  check(time(now) && p.start<=now && now<p.end && /^T\d{6}$/.test(input.id) && /^P\d{3}$/.test(input.participant) &&
-    p.conditions.some(c=>c.id===input.condition) && input.consent===(p.source==='consented-beta') &&
+  check(time(now) && p.start<=now && now<p.end && matches(input.id, /^T\d{6}$/) && matches(input.participant, /^P\d{3}$/) &&
+    matches(input.condition, /^C\d{2,3}$/) && p.conditions.some(c=>c.id===input.condition) && input.consent===(p.source==='consented-beta') &&
     ['shown','held'].includes(input.state), 'Capture requires an enrolled participant, condition and open period');
   const values=[input.mean,input.downside,input.cost];
   check(input.state==='held' ? values.every(v=>v===undefined) : values.every(finite) && input.downside<=input.mean,
@@ -76,12 +77,16 @@ export function evaluate(protocol, records, outcomes, now=Date.now()) {
   for (const out of outcomes) {
     exact(out,['id','forecastHash','state','orderRef','positionRef','submittedAt','closedAt','observed','evidence','gross',...receiptFields]);
     const r=plans.get(out.id);
-    check(r && !results.has(out.id) && out.forecastHash===signature(r) && statuses.includes(out.state),'Duplicate outcome or unknown forecast');
+    check(matches(out.id, /^T\d{6}$/) && r && !results.has(out.id) && out.forecastHash===signature(r) && statuses.includes(out.state),'Duplicate outcome or unknown forecast');
     results.set(out.id,out);
     if(out.state==='withdrawn') participantWithdrawals.add(r.participant);
+  }
+  // One withdrawal covers all records for the participant, regardless of file order.
+  for (const out of results.values()) {
+    if (participantWithdrawals.has(plans.get(out.id).participant)) continue;
     if(out.state==='settled') {
-      check(/^O\d{6}$/.test(out.orderRef) && /^R\d{6}$/.test(out.positionRef),'Use anonymous source references');
-      // Reusing a position or order makes every affected allocation uncertain.
+      check(matches(out.orderRef, /^O\d{6}$/) && matches(out.positionRef, /^R\d{6}$/),'Use anonymous source references');
+      // Reusing a position or order makes every remaining affected allocation uncertain.
       for (const ref of [out.orderRef,out.positionRef]) claims.set(ref,(claims.get(ref)??0)+1);
     } else check(Object.keys(out).every(k=>['id','forecastHash','state'].includes(k)),'Only settled outcomes carry amounts or evidence');
   }
