@@ -620,7 +620,17 @@
       nextRead = Date.now() + 4000;
       lastReason = tr('注文操作後の口座状態を再確認しています。注文操作は通過します。', 'Rechecking the account after an order action. Orders can proceed.');
     }
-    function notice(message) {
+    function notice(message, sender, respond) {
+      if (message?.type === 'guard-journal-invalidated' && message.venue === venue) {
+        if (config && message.accounts?.includes(config.account)) {
+          discardObservation();
+          lastReason = tr('履歴の更新後に口座状態を再確認します。注文操作は通過します。',
+            'Rechecking the account after a history update. Orders can proceed.');
+          paint();
+        }
+        respond?.({ invalidated: true });
+        return;
+      }
       if (message?.venue === venue && config && (message.type === 'snapshot-invalidated' ||
           (message.type === 'guard-invalidated' && ['account','pdaIndex','subaccount'].every(k => config[k] === message[k])))) {
         discardObservation();
