@@ -70,7 +70,7 @@ export function createGuardReplay({ onInspect, demo }) {
   const note = el('p', null, 'review-status'), coverage = el('p'), output = el('div'), basisNote = el('p');
   note.setAttribute('role', 'status');
   coverage.setAttribute('role', 'status');
-  let positions = [], sample = [], linkedPlans, scope, generation = 0, report, selected, page = 0;
+  let positions = [], sample = [], accountPayments = [], linkedPlans, scope, generation = 0, report, selected, page = 0;
   function setForm(c) {
     daily.value = c.dailyLimit;
     loss.value = c.lossThreshold;
@@ -168,7 +168,7 @@ export function createGuardReplay({ onInspect, demo }) {
     try {
       const duration = minutes.value.trim();
       report = replayGuards({
-        positions, sample, linkedPlans, dailyLimit: daily.value.trim(), lossThreshold: loss.value.trim(),
+        positions, sample, linkedPlans, accountPayments, dailyLimit: daily.value.trim(), lossThreshold: loss.value.trim(),
         ...(onClose && {dailyBasis:'closed-positions'}),
         cooldownMs: /^\d+$/.test(duration) ? Number(duration) * 60_000 : NaN, timeZone: zone.value.trim(),
       });
@@ -238,13 +238,14 @@ export function createGuardReplay({ onInspect, demo }) {
   controls.addEventListener('input', () => { generation++; note.textContent = ''; render(); });
   return {
     panel,
-    update(history, rows, links) {
+    update(history, rows, links, payments = []) {
       // Opening fill details redraws the journal with the same ledger.
       // Leave the selected evidence group and its page intact in that case.
-      if (rows.length && linkedPlans === links && rows.length === sample.length && history.length === positions.length &&
+      if (rows.length && payments.length === accountPayments.length && payments.every((e,i) => e === accountPayments[i]) && linkedPlans === links && rows.length === sample.length && history.length === positions.length &&
           rows.every((p, i) => p === sample[i]) && history.every((p, i) => p === positions[i])) return;
       linkedPlans = links;
       positions = history;
+      accountPayments = payments;
       sample = rows;
       // A filter with no matches detaches the panel. Invalidate pending
       // reads, but keep this draft until a different account is displayed.
