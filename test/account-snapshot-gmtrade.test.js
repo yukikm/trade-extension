@@ -81,7 +81,7 @@ test('GMTrade scoped finalized scan binds hedge leg and pending order with indep
   assert.equal(result.mode, 'hedge');
   assert.equal(result.sequence, 900);
   assert.deepEqual(result.positions, [{ id: legId, side: 'long', quantity: '2', unit: 'SOL', basis: '120',
-    basisQuote: 'USD', sequence: 897, updatedAt: ms - 8000 }]);
+    basisQuote: 'USD', entryNotionalUsd: '240', sequence: 897, updatedAt: ms - 8000 }]);
   assert.deepEqual(result.orders, [{ id: orderId, side: 'sell', remaining: '75.00000000000000000001',
     unit: 'USD', reduceOnly: true, targetPositionId: legId, sequence: 898, updatedAt: ms - 1000 }]);
   const shortAdd = await snapshot({ orders: [record('Order', { action: 6, side: 'short' })] });

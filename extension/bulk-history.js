@@ -89,11 +89,11 @@ async function records(type, owner, fetcher, startSlot, scan) {
             quantity: row.amount,
             price: row.price,
             orderId: row.maker === owner || (lane && row.maker === lane) ? row.orderIdMaker : row.orderIdTaker,
-            fee: signedCost(row.fee),
+            fee: signedCost(row.fee), receiptField: 'fills.fee', receiptRaw: String(row.fee),
           });
         } else {
           if (!numeric(row.payment)) invalid(tr('資金調達額', 'funding amount'));
-          Object.assign(event, { type: 'funding', amount: signedCost(row.payment) });
+          Object.assign(event, { type: 'funding', amount: signedCost(row.payment), receiptField: 'fundingHistory.payment', receiptRaw: String(row.payment) });
         }
         const ownFee = row.maker === owner ? row.makerFee : row.takerFee;
         const unsupported = fill && (row.maker === row.taker ||
@@ -132,6 +132,7 @@ const eventKey = (e) => JSON.stringify([marketKey(e), e.type, e.id]);
 export function keepBulkHistory(saved, imported) {
   const windows = new Map();
   for (const event of imported.events) {
+    if (event.allocation === 'account') continue;
     const key = marketKey(event);
     const window = windows.get(key) ?? { first: event.time, last: event.time };
     window.first = Math.min(window.first, event.time);
@@ -230,7 +231,7 @@ function verifiedOpen(p, previous, interval, before, after, started) {
 // A bounded window may start during a position and contain funding before
 // any of its fills. Keep that entire market out of the import, but replay its
 // fills for candidate counts and let unrelated markets reconcile normally.
-function reviewEvents(history, excluded, unassignedFunding) {
+function reviewEvents(history, excluded, unassignedFunding, unassigned) {
   const balances = new Map();
   return history.events.filter(event => {
     const key = scope(event);
@@ -241,6 +242,7 @@ function reviewEvents(history, excluded, unassignedFunding) {
     } else if (!balance) {
       excluded.add(key);
       unassignedFunding.add(event.symbol);
+      unassigned.add(eventKey(event));
       return false;
     }
     return true;
@@ -336,8 +338,8 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
     version: 1, startsFlat: true,
     events: offGrid.size ? source.filter(e => !offGrid.has(scope(e))) : source,
   });
-  const excluded = new Set(offGrid.keys()), unassignedFunding = new Set();
-  const events = includeOpen || daily ? reviewEvents(history, excluded, unassignedFunding) : history.events;
+  const excluded = new Set(offGrid.keys()), unassignedFunding = new Set(), unassigned = new Set();
+  const events = includeOpen || daily ? reviewEvents(history, excluded, unassignedFunding, unassigned) : history.events;
   const { closed, open } = reconstructPositions({ events });
   const nativeByKey = new Map(native.positions.map((p) => [positionKey(p), p]));
   if (nativeByKey.size !== native.positions.length) invalid(tr('決済済み建玉ID', 'closed position ID'));
@@ -440,7 +442,13 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
     });
   }
   for (const event of history.events) {
-    if (!allowed.has(scope(event))) continue;
+    if (!allowed.has(scope(event))) {
+      // An authenticated market receipt can be valid even when the fill
+      // history cannot identify its holding. Never replace the saved fills.
+      if (includeOpen && payments.interval && !coverage.partial && unassigned.has(eventKey(event)))
+        confirmedHistory.events.push({ ...event, allocation: 'account', coverageHold: true });
+      continue;
+    }
     const settlement = event.type === 'fill' && settlements.get(JSON.stringify([scope(event), event.id]));
     confirmedHistory.events.push(settlement ? { ...event, settlement } : event);
   }

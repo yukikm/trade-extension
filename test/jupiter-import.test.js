@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { nativeCashPostings } from '../extension/native-cash-postings.js';
+import { decimal as cashDecimal, textAmount as cashText } from '../extension/decimal.js';
 import assert from 'node:assert/strict';
 import { loadJupiterPositionReview } from '../extension/account.js';
 import { jupiterImport } from '../extension/jupiter-import.js';
@@ -220,4 +222,19 @@ test('Jupiter updates reject late collateral and extra fills inside a saved life
   const update = await check([...earlier, trade(8, 'Increase', '5', null), trade(9, 'Decrease', '5', '1')]);
   assert.deepEqual(update.updates.positions.map(p => p.openedAt), [(start + 13) * 1000]);
   assert.equal(saved[0].costExact, '1.8');
+});
+
+test('Jupiter native cash leaves collateral transfers out of P&L and charges each fee component once', async () => {
+  const {positions:[p]} = jupiterImport(account,await load(cycle));
+  const postings = nativeCashPostings(p);
+  const collateral = postings.filter(r=>r.sourceId === 'tx-5');
+  assert.deepEqual(collateral.map(r=>[r.kind,r.originalAmount,r.conversion.kind,r.postedAt]),
+    [['tradeFee','-0.15','reported',p.events[2].time],['borrow','-0.3','reported',p.events[2].time]]);
+  assert.equal(collateral[0].sourceAmount,'0.45');
+  assert.deepEqual(postings.filter(r=>r.kind === 'realized').map(r=>[r.sourceId,r.usdAmount]),[
+    ['tx-6','3'],['tx-7','5.000000000000000001']]);
+  assert.equal(cashText(postings.reduce((sum,r)=>sum+cashDecimal(r.usdAmount),0n)),p.netExact);
+  const original = structuredClone(p);
+  original.events[2].reportedFee = '1';
+  assert.ok(nativeCashPostings(original).filter(r=>r.sourceId === 'tx-5').every(r=>r.usdAmount === null));
 });

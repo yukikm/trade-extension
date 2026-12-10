@@ -68,6 +68,12 @@
   const orderAction =
     /^(?:buy\s*\/\s*long|long\s*\/\s*buy|sell\s*\/\s*short|short\s*\/\s*sell|買い\s*\/\s*ロング|売り\s*\/\s*ショート|close\s+(?:long|short)|(?:ロング|ショート)(?:を)?決済)$/i;
 
+  function reducingOrder(mode, side, exits) {
+    const result = { status: 'closing', message: tr('決済専用の注文では、新規建玉の損益試算と計画の保存を休止します。', 'New position estimates and plan saving are paused for reduce-only orders.') };
+    if (exits !== 'false') return result;
+    return { ...result, mode, side, operation: 'reduceOnly' };
+  }
+
   function pacificaMarket() {
     const tickets = [...document.querySelectorAll('#placeorder-section')].filter(usable);
     if (tickets.length !== 1) return null;
@@ -123,9 +129,8 @@
       return matches.length === 1 ? matches[0].getAttribute('aria-checked') : null;
     }
     const reduce = switchState('Reduce Only');
-    if (reduce === 'true')
-      return { status: 'closing', message: tr('決済専用の注文では、新規建玉の損益試算と計画の保存を休止します。', 'New position estimates and plan saving are paused for reduce-only orders.') };
     const exits = switchState('TP/SL');
+    if (reduce === 'true') return reducingOrder(mode, market.side, exits);
     if (reduce !== 'false' || !['true', 'false'].includes(exits))
       return { status: 'held', message: tr('PacificaのReduce Only・TP/SLの状態を確認できません。', 'Could not verify Reduce Only and TP/SL on Pacifica.') };
     if (exits === 'true')
@@ -176,7 +181,7 @@
       return matches.length === 1 ? matches[0].getAttribute('aria-checked') : null;
     }
     const reduce = checked('Reduce Only'), exits = checked('Take Profit / Stop Loss');
-    if (reduce === 'true') return { status: 'closing', message: tr('決済専用の注文では、新規建玉の損益試算と計画の保存を休止します。', 'New position estimates and plan saving are paused for reduce-only orders.') };
+    if (reduce === 'true') return reducingOrder(mode, states === 'true/false' ? 'long' : 'short', exits);
     if (exits === 'true') return { status: 'held', message: tr('PhoenixのTP/SLがオンです。取引所の出口条件を含む試算は保留します。', 'Estimates are paused while TP/SL is on in Phoenix.') };
     if (reduce !== 'false' || exits !== 'false')
       return { status: 'held', message: tr('PhoenixのReduce Only・TP/SLの状態を確認できません。', 'Could not verify Reduce Only and TP/SL on Phoenix.') };
@@ -210,6 +215,31 @@
       /^(?:order|trade)(?: (?:purpose|intent|action|mode|type|options|settings|entry|ticket|form|controls))?$/.test(label) ||
       /^(?:position (?:mode|action)|open\s*[/／]\s*close|注文(?:区分|目的|用途|設定|オプション|フォーム)?|新規\s*[/／]\s*決済)$/.test(label)
     );
+  }
+
+  // BULK's audited desktop form exposes a native Reduce Only checkbox and
+  // separate buy/sell actions. Nested dialogs and unrelated position controls
+  // cannot determine the semantics of the picked order.
+  function bulkOperation(input) {
+    const helper = globalThis.PerpAtlasBulkGuard;
+    const form = helper?.ticket(input);
+    if (!form || helper.actions(form).length !== 2) return 'unknown';
+    const controls = Array.from(form.querySelectorAll('input[type="checkbox"],[role="checkbox"],[role="switch"]'))
+      .filter(control => !control.closest('dialog,[role="dialog"],[hidden],[inert],[aria-hidden="true"]') &&
+        !separateLabelledSection(control, input, form, orderPurposeGroup) && shown(control));
+    let reduce;
+    for (const control of controls) {
+      const label = (labelText(control) || Array.from(control.labels ?? [], el => el.innerText).join(' ') ||
+        control.innerText).trim();
+      const checked = control instanceof HTMLInputElement
+        ? (control.indeterminate ? null : control.checked)
+        : ({ true: true, false: false })[control.getAttribute('aria-checked')];
+      if (/^(?:reduce[- ]only|削減のみ)$/i.test(label)) {
+        if (reduce !== undefined || typeof checked !== 'boolean') return 'unknown';
+        reduce = checked;
+      } else if (checked !== false) return 'unknown';
+    }
+    return reduce === true ? 'reduceOnly' : reduce === false ? 'net' : 'unknown';
   }
 
   function isClosing(input) {
@@ -295,5 +325,5 @@
     const selected = options.filter((o) => o.state);
     return selected.length === 1 ? selected[0].side : null;
   }
-  globalThis.PerpAtlasDirection = Object.freeze({ read, isClosing, pacificaOrder, pacificaMarket, phoenixOrder });
+  globalThis.PerpAtlasDirection = Object.freeze({ read, isClosing, bulkOperation, pacificaOrder, pacificaMarket, phoenixOrder });
 })();

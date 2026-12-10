@@ -115,6 +115,13 @@ async function editStore(change, { planId, stillCurrent, source, scan, deletePag
 
 const preciseQuantity = new Intl.NumberFormat(tr('ja-JP', 'en-US'), { maximumFractionDigits: 30 });
 const money = value => reviewUsd(value, false);
+function eventCost(event, usd) {
+  if (usd == null && event.originalCost != null && event.cash?.currency)
+    return event.originalCost + ' ' + event.cash.currency + (event.accountFee
+      ? tr('（建玉へのUSD配分未確定）', ' (USD allocation unavailable)')
+      : tr('（USD換算未確認）', ' (USD conversion unavailable)'));
+  return money(usd);
+}
 const quantity = (value) => value == null || !Number.isFinite(Number(value)) ? '—' : preciseQuantity.format(value);
 const difference = (value, format = money) => (Number(value) > 0 ? '+' : '') + format(value);
 // Keep the original event and filter identifiers stable across languages.
@@ -275,8 +282,8 @@ function detail(p, context, claims, mode, perp, venue, historicalExits, draft) {
           tr(e.action, actionNames[e.action] ?? e.action),
           e.type === 'fill'
             ? `${quantity(e.quantity)} @ ${money(e.price)}`
-            : money(e.amount),
-          e.type === 'fill' ? money(e.fee) : '—',
+            : eventCost(e, e.amount),
+          e.type === 'fill' ? eventCost(e, e.fee) : '—',
           c ? `${c.rangePct.toFixed(2)}%` : '—',
           e.orderId ?? '—',
           e.id,
@@ -285,6 +292,12 @@ function detail(p, context, claims, mode, perp, venue, historicalExits, draft) {
     )
   );
   if (!p.native) section.append(comparePlans(p, claims, mode));
+  if (p.cashHold) section.append(el('p', p.cashHold === 'unallocated'
+    ? tr('口座共通費用の建玉への帰属が未確認です。', 'This position’s share of an account payment is unknown.')
+    : p.cashHold === 'allocation-precision'
+      ? tr('反転約定の手数料は口座に計上済みです。建玉ごとのUSD配分には小数18桁を超える精度が必要です。',
+        'The reversal fee is posted to the account. Its per-position USD allocations require more than 18 decimals.')
+    : tr('費用のUSD換算が未確認です。', 'A cost lacks a verified USD conversion.')));
   if (p.settlementSource === 'BULK closed positions')
     section.append(el('p', tr('建玉の損益・手数料・資金調達にはBULKの決済集計を使用しています。反転約定の手数料は建玉ごとの配分と元明細の金額が異なる場合があります。', 'P&L, fees and funding use BULK settlement totals. Reversal fees are allocated across positions and may differ from the original fill fee.')));
   if (p.closedAt != null) section.append(exitScenario(p, mode, perp, venue, historicalExits, draft));
@@ -400,7 +413,7 @@ function previousResults(rows, all) {
     ['win', tr('利益の後', 'After a win')],
     ['loss', tr('損失の後', 'After a loss')],
     ['flat', tr('損益ゼロの後', 'After break-even')],
-    ['unknown', tr('初回・順序不明', 'First trade or unknown order')],
+    ['unknown', tr('初回・順序または純損益が不明', 'First trade or unknown order or P&L')],
   ];
   details.append(
     table(
@@ -1069,7 +1082,7 @@ export function renderReview(
       listing.append(comparisonPanel.panel);
       // Earlier partial closes and costs on positions still open at the
       // selected cutoff can change a historical day's realized balance.
-      guardPanel.update([...all, ...active], rows, linkedPlans);
+      guardPanel.update([...all, ...active], rows, linkedPlans, file.events.filter(e => e.allocation === 'account' && identity(e) === group));
       listing.append(guardPanel.panel);
     }
     if (!showingOpen && !gmtradeNative) {
