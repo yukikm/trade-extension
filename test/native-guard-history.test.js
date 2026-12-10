@@ -186,7 +186,7 @@ function twoPhoenixLifecycles() {
     return {p,events,trades};
   });
   let reads=0;
-  const scenario = { unavailable:null, slots:[123], indexes:[3], async fetcher(raw) {
+  const scenario = { unavailable:null, endpoint:'events', slots:[123], indexes:[3], async fetcher(raw) {
     const {pathname} = new URL(raw);
     if (pathname.includes('/trader/state/')) {
       const n = reads++;
@@ -195,9 +195,10 @@ function twoPhoenixLifecycles() {
     }
     if (pathname.endsWith('/positions')) return page(records.map(r => r.p).toReversed());
     const item = records.find(r => pathname.includes('/'+r.p.positionId+'/'));
+    if (item && scenario.unavailable === item.p.positionId && pathname.endsWith('/'+scenario.endpoint))
+      return new Response(null,{status:503});
     if (item && pathname.endsWith('/trades')) return page(item.trades);
-    if (item && pathname.endsWith('/events')) return scenario.unavailable === item.p.positionId ?
-      new Response(null,{status:503}) : page(item.events);
+    if (item && pathname.endsWith('/events')) return page(item.events);
     assert.fail('Unexpected Phoenix fixture endpoint');
   } };
   return scenario;
@@ -215,12 +216,13 @@ test('Phoenix requires snapshots in chain order which cover the last receipt eve
   }
 });
 
-test('Phoenix preserves a proved posting-day crossing through a later missing lifecycle and recovery', async () => {
+for (const endpoint of ['events','trades']) test('Phoenix preserves a proved posting-day crossing through a later missing '+endpoint+' page and recovery', async () => {
   const {createGuardService} = await import('../extension/guard-evidence.js');
   const f = twoPhoenixLifecycles();
   let at = now;
   const lookup = createGuardService({fetcher:f.fetcher,clock:() => at});
   const args = {account,timeZone:'UTC',dailyBasis:'posted-cashflows',dailyLimit:'1',ruleRevision:'first'};
+  f.endpoint = endpoint;
   f.unavailable = 'p1'; // The first confirmed lifecycle loses 2.2 at +2s. The next opens at +3s.
   const first = await lookup('phoenix',args);
   assert.deepEqual([first.rules[0].status,first.rules[0].time,first.daily.net],['active',start+2000,null]);

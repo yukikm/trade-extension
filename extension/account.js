@@ -1170,16 +1170,18 @@ export async function loadJupiterPositionReview(input, { fetcher = globalThis.fe
     const p = nativeByPda.get(row.positionId);
     return p && p.mint === row.mint && p.side === row.side && row.time <= p.updatedAt;
   });
-  const grouped = groupJupiterPositions(rows, before ?? []);
+  const {cashAnchors, cashFrom, ...grouped} = groupJupiterPositions(rows, before ?? []);
   // An opening and update timestamp alone do not prove the USD balance.
   // Only the latest lifecycle per PDA has an authoritative micro-USD anchor.
-  const reconciled = new Set([...grouped.open, ...grouped.positions.filter(p => p.verified)].map(p => p.id));
-  const scopeComplete = Boolean(before) && consistent && before.every(p => reconciled.has(p.id));
-  const result = { account, rows, warning, scopeComplete, ...grouped };
+  const cashReconciled = Boolean(before) && consistent && before.every(p => cashAnchors.has(p.id));
+  const result = { account, rows, warning, scopeComplete: cashReconciled && cashFrom == null,
+    cashFrom: cashReconciled ? cashFrom : null, ...grouped };
   if (!saved) return result;
-  const batch = verifyJupiterUpdate(result, saved, before, from);
+  const reconciled = new Set([...grouped.open, ...grouped.positions.filter(p => p.verified)].map(p => p.id));
+  const batch = verifyJupiterUpdate({...result, scopeComplete: Boolean(before) && consistent &&
+    before.every(p => reconciled.has(p.id))}, saved, before, from);
   // A bounded update must never be accepted for a full daily guard calculation.
-  return { ...result, scopeComplete: false, updates: batch, from };
+  return { ...result, scopeComplete: false, cashFrom: null, updates: batch, from };
 }
 
 function showJupiterReview(output, { rows, positions, open, unmatched, warning }, options) {

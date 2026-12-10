@@ -98,3 +98,15 @@ test('the 23-hour spring-forward day ends at the next New York midnight',()=>{
     ...pos('later',t('2026-03-08T23:15:00-04:00')),...pos('tomorrow',t('2026-03-09T00:00:00-04:00'),'BTC')]);
   assert.deepEqual(states(replay(data,data.positions,'5',{timeZone:'America/New_York'}).daily),{later:'hit',tomorrow:'clear'});
 });
+
+test('replay retains verified market order when an independent BTC posting shares the timestamp',()=>{
+  for (const [amount,outcome] of [['1','hit'],['0','hit'],['-10','held']]) {
+    const data = imported([
+      fill('sol-entry',day,'buy','1','100',{sourceOrder:0,fee:'4'}),
+      fill('sol-exit',day,'sell','1','110',{sourceOrder:1}),
+      accountFee('btc-cost',day,amount,{symbol:'BTC'}), ...pos('next',day+1000,'ETH')
+    ]);
+    const sample = data.positions.filter(p=>p.symbol==='ETH');
+    assert.deepEqual(states(replay(data,sample,'3').daily),{next:outcome});
+  }
+});

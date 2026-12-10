@@ -174,3 +174,50 @@ test('Jupiter daily guard requires the reconstructed final USD balance for each 
   assert.deepEqual([mismatch.daily.status,mismatch.daily.net,mismatch.rules[0].status],['unknown',null,'unknown']);
   assert.equal((await daily('50000000')).rules[0].status,'active');
 });
+
+function dailyLookup(rows, latest, at) {
+  const fetcher = async raw => {
+    const dataList = new URL(raw).pathname.endsWith('/positions') ? [latest] : rows;
+    return Response.json({count:dataList.length,dataList});
+  };
+  return createGuardService({fetcher,clock:() => at})('jupiter',{
+    account,timeZone:'UTC',dailyLimit:'4',dailyBasis:'posted-cashflows',
+  });
+}
+test('a reused Jupiter PDA must settle the earlier USD interval before the confirmed reopening', async () => {
+  const rows = [trade(1,'Increase','100',null),trade(2,'Decrease','50','-10'),
+    trade(3,'Increase','100',null),trade(7,'Decrease','100','-5')];
+  let daily = await dailyLookup(rows,snapshot,now);
+  assert.deepEqual([daily.daily.net,daily.rules[0].status],[null,'unknown']);
+  rows[1] = {...rows[1],size:'100'};
+  daily = await dailyLookup(rows,snapshot,now);
+  assert.deepEqual([daily.daily.net,daily.rules[0].status],['-16.6','active']);
+  // The same count and latest native snapshot can conceal a changed older
+  // receipt. A later local day starts after the verified reopening.
+  rows[1] = {...rows[1],size:'50',createdTime:epoch-86_400};
+  rows[0] = {...rows[0],createdTime:epoch-86_401};
+  rows[2] = {...rows[2],createdTime:epoch-13_600};
+  daily = await dailyLookup(rows,{...snapshot,createdTime:rows[2].createdTime},now);
+  assert.equal(daily.daily.net,null); // Earlier interval may extend into this local day.
+  rows[2] = {...rows[2],createdTime:Math.floor(epoch/86_400)*86_400};
+  daily = await dailyLookup(rows,{...snapshot,createdTime:rows[2].createdTime},now);
+  assert.equal(daily.daily.net,null);
+  rows[2] = {...rows[2],createdTime:epoch-86_300};
+  daily = await dailyLookup(rows,{...snapshot,createdTime:rows[2].createdTime},now);
+  assert.deepEqual([daily.daily.net,daily.rules[0].status],['-5.4','active']);
+});
+
+test('separate same-second Jupiter reductions reconcile USD for cash without ordering individual fills', async () => {
+  const entry = trade(3,'Increase','100',null,{fee:'0',borrowFee:'0'});
+  const first = trade(7,'Decrease','50','-3',{fee:'0',borrowFee:'0'});
+  const second = {...first,txHash:'other'};
+  for (const pair of [[first,second],[second,first]]) {
+    const rows = [...pair,entry], daily = await dailyLookup(rows,snapshot,now);
+    assert.deepEqual([daily.daily.net,daily.rules[0].status,daily.rules[0].time],['-6','active',(epoch+7)*1000]);
+    assert.equal((await load(rows)).positions.length,0);
+  }
+  const uncertain = await dailyLookup([entry,{...first,pnl:'-5'},{...second,pnl:'5'}],snapshot,now);
+  assert.deepEqual([uncertain.daily.net,uncertain.rules[0].status],['0','unknown']);
+  const missing = await dailyLookup([entry,first,{...second,size:'49'}],snapshot,now);
+  assert.deepEqual([missing.daily.net,missing.rules[0].status],[null,'unknown']);
+});

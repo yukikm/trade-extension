@@ -3,6 +3,7 @@
 import { cashPostings } from './cash-postings.js';
 import { postingDayEvidence } from './guard-postings.js';
 import { dayBounds } from './daily-pnl.js';
+import { cashStreams, prefixBounds } from './guard-cash-order.js';
 import { decimal, textAmount } from './decimal.js';
 import { compareGmtradeEvents } from './gmtrade-order.js';
 import { comparePhoenixEvents } from './phoenix-overlap.js';
@@ -17,6 +18,9 @@ function sourceSequence(transactions, venue) {
   if (sources.every(s => Number.isSafeInteger(s.accountSequence)) &&
       new Set(sources.map(s=>s.accountSequence)).size === sources.length)
     return transactions.sort((a,b)=>a.source.accountSequence-b.source.accountSequence);
+  if (transactions.every(t => t.stream != null && t.stream === transactions[0].stream && Number.isSafeInteger(t.streamOrder)) &&
+      new Set(transactions.map(t => t.streamOrder)).size === transactions.length)
+    return transactions.sort((a,b) => a.streamOrder - b.streamOrder);
   if (sources.every(s => s.symbol && s.symbol === sources[0].symbol && Number.isSafeInteger(s.sourceOrder)) &&
       new Set(sources.map(s=>s.sourceOrder)).size === sources.length)
     return transactions.sort((a,b)=>a.source.sourceOrder-b.source.sourceOrder);
@@ -49,6 +53,8 @@ function replayDay(day, venue, chains, limit) {
     const key = sourceKey(flow.symbol,flow.sourceType,flow.idScope,flow.sourceId);
     const tx = transaction(flow.time,flow.subMs ?? '',key);
     tx.source = flow;
+    tx.stream = flow.stream;
+    tx.streamOrder = flow.streamOrder;
     tx.amount = flow.amount == null ? null : decimal(flow.amount);
   }
   for (const {check,position} of day.checks) {
@@ -61,6 +67,7 @@ function replayDay(day, venue, chains, limit) {
     tx.checks.push(check);
     tx.source ??= source;
     tx.clicked ||= !!clicked;
+    if (clicked) tx.stream = null;
   }
   let balance = 0n, state = dailyComplete ? clear : missing;
   for (const stamp of [...stamps.values()].sort((a,b)=>a.time-b.time || a.subMs.localeCompare(b.subMs))) {
@@ -79,17 +86,25 @@ function replayDay(day, venue, chains, limit) {
       continue;
     }
     const gaps = rows.filter(r=>r.amount == null).length;
-    const negative = rows.reduce((total,r)=>total+(r.amount < 0n ? r.amount : 0n),0n);
-    for (const tx of rows) {
-      const otherCouldTrigger = gaps > Number(tx.amount == null) || balance + negative - (tx.amount < 0n ? tx.amount : 0n) <= -limit;
-      for (const check of tx.checks) check.daily = state === clear && otherCouldTrigger ? tie : state;
+    if (state === missing || state.status === 'hit' || gaps) {
+      const negative = rows.reduce((sum,tx) => sum + (tx.amount < 0n ? tx.amount : 0n),0n);
+      for (const tx of rows) {
+        const couldHit = gaps > Number(tx.amount == null) || balance + negative - (tx.amount < 0n ? tx.amount : 0n) <= -limit;
+        for (const check of tx.checks) check.daily = state === clear && couldHit ? tie : state;
+      }
+      if (gaps && state.status !== 'hit') state = missing;
+      continue;
     }
-    if (state === missing || state.status === 'hit') continue;
-    if (gaps) { state = missing; continue; }
-    const possibleHit = balance + negative <= -limit;
-    for (const tx of rows) balance += tx.amount;
-    if (balance <= -limit) state = hit();
-    else if (possibleHit) state = tie;
+    const bounds = prefixBounds(cashStreams(rows),balance+limit);
+    // The arrival time is established even if the first crossing amount
+    // depends on the interleaving.
+    const crossing = {status:'hit',time:stamp.time,subMs:stamp.subMs,amount:null};
+    for (const tx of rows) {
+      for (const check of tx.checks) check.daily = tx.mustHitBefore ? crossing : tx.canHitBefore && state === clear ? tie : state;
+    }
+    if (balance + bounds.best <= -limit) state = crossing;
+    else if (balance + bounds.worst <= -limit) state = tie;
+    balance += bounds.total;
   }
 }
 

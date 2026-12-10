@@ -53,18 +53,24 @@ export function postingDayEvidence(postings, start, now, { sources: includeSourc
   const cashflows = [];
   for (const sources of times.values()) {
     const rows = [...sources.values()];
-    const singleMarket = rows.every(r => r.symbol === rows[0].symbol);
-    // Direct Pacifica history IDs order receipts within one market and
-    // endpoint only. Their native values can exceed Number.MAX_SAFE_INTEGER.
-    if (singleMarket && rows.every(r => r.orderByHistoryId && r.sourceType === rows[0].sourceType) &&
-        new Set(rows.map(r => r.sourceId)).size === rows.length) {
-      rows.sort((a,b) => BigInt(a.sourceId) < BigInt(b.sourceId) ? -1 : 1);
-      rows.forEach((row,i) => { row.sourceOrder = i; });
+    const markets = Map.groupBy(rows, r => r.symbol);
+    for (const [symbol,market] of markets) {
+      if (market.every(r => Number.isSafeInteger(r.sourceOrder))) {
+        for (const r of market) { r.stream = JSON.stringify([symbol]); r.streamOrder = r.sourceOrder; }
+        continue;
+      }
+      const native = Map.groupBy(market.filter(r => r.orderByHistoryId), r => JSON.stringify([symbol,r.sourceType,r.idScope]));
+      for (const [stream,items] of native) {
+        if (new Set(items.map(r => r.sourceId)).size !== items.length) continue;
+        items.sort((a,b) => BigInt(a.sourceId) < BigInt(b.sourceId) ? -1 : 1);
+        items.forEach((r,i) => { r.stream = stream; r.streamOrder = i; });
+      }
     }
     const sequenceKey = rows.every(r => Number.isSafeInteger(r.accountSequence)) ? 'accountSequence' :
-      singleMarket && rows.every(r => Number.isSafeInteger(r.sourceOrder)) ? 'sourceOrder' : null;
+      rows.every(r => r.stream != null && r.stream === rows[0].stream) ? 'streamOrder' : null;
     for (const r of rows) cashflows.push({ time: r.time, ...(r.subMs && { subMs: r.subMs }),
       amount: r.amount == null ? null : textAmount(r.amount), ...(sequenceKey && { sequence: r[sequenceKey] }),
+      ...(r.stream != null && {stream:r.stream,streamOrder:r.streamOrder}),
       ...(includeSources && { symbol: r.symbol, sourceId: r.sourceId, sourceType: r.sourceType, idScope: r.idScope,
         accountSequence: r.accountSequence, sourceOrder: r.sourceOrder }) });
   }

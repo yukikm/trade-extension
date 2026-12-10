@@ -150,7 +150,7 @@ async function historyEvidence(venue, account, pdaIndex, subaccount, fetcher, cl
   if (venue === 'jupiter') {
     const r = await loadJupiterPositionReview(account, { fetcher, now: asOf, scan });
     const rows = r.positions.filter((p) => p.verified && !r.warning);
-    let evidence = jupiterDailyEvidence(r);
+    let evidence = jupiterDailyEvidence(r, dailyStart);
     if (posted && evidence.dailyComplete) {
       const receipts = evidence.cashflows.map(({ time, amount }, i) => ({
         postedAt: time, usdAmount: amount, sourceType: 'jupiter', sourceId: r.rows[i].txHash,

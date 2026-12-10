@@ -1,5 +1,6 @@
 import { tr } from './i18n.js';
 import { dayBounds } from './daily-pnl.js';
+import { cashStreams, prefixBounds } from './guard-cash-order.js';
 import { decimal as exactDecimal } from './decimal.js';
 import './order-decision.js';
 const { decimal, validTime, evaluateOrder } = globalThis.PerpAtlasOrderDecision;
@@ -36,13 +37,9 @@ function dailyRule({ now, timeZone, dailyLimit, cashflows, dailyComplete, dailyB
     const amount = precise && typeof row.amount === 'string' && /^-?\d{1,38}(?:\.\d{1,30})?$/.test(row.amount)
       ? exactDecimal(row.amount) : precise ? null : decimal(row.amount);
     const key = JSON.stringify([row.time, subMs]);
-    const group = groups.get(key) ?? { time: row.time, subMs, total: 0n, negative: 0n, incomplete: false, rows: [] };
-    group.rows.push({ amount, sequence: row.sequence });
+    const group = groups.get(key) ?? { time: row.time, subMs, incomplete: false, rows: [] };
+    group.rows.push({amount,sequence:row.sequence,stream:row.stream,streamOrder:row.streamOrder});
     if (amount === null) group.incomplete = true;
-    else {
-      group.total += amount;
-      if (amount < 0n) group.negative += amount;
-    }
     groups.set(key, group);
   }
   let running = 0n;
@@ -60,9 +57,10 @@ function dailyRule({ now, timeZone, dailyLimit, cashflows, dailyComplete, dailyB
       continue;
     }
     if (group.incomplete) return unknown;
-    if (running + group.negative <= -limit) uncertain = true;
-    running += group.total;
-    if (running <= -limit) return { label, status: 'active', until, time };
+    const {worst,best,total} = prefixBounds(cashStreams(group.rows));
+    if (running + best <= -limit) return { label, status: 'active', until, time };
+    if (running + worst <= -limit) uncertain = true;
+    running += total;
   }
   return uncertain ? unknown : { label, status: 'inactive' };
 }
