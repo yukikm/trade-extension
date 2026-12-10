@@ -112,7 +112,7 @@ export function poolPair(archive, at, draft) {
 
 // Explicit receipt identifiers only. Never assign a receipt by approximate
 // time, size or price. Unknown collateral or legacy journal data stays pending.
-export function poolFill(archive, snapshot, quote, positions) {
+function openingReceipt(archive, snapshot, quote, positions) {
   if (!quote.receipt) return { reason:'no_reference' };
   if (!Array.isArray(positions) || !positions.length) return { reason:'no_history' };
   const matches = positions.filter(p => p?.account === quote.receipt.account &&
@@ -128,8 +128,8 @@ export function poolFill(archive, snapshot, quote, positions) {
     if (p.collateralMint !== archive.collateral) return { reason:'collateral' };
     if (p.marketMint !== jupiterMints[archive.symbol] || ev.type !== 'usdFill') return { reason:'market' };
     if (!numeric(ev.sizeUsd) || decimal(ev.sizeUsd, { exact:true }) !== quote.size) return { reason:'receipt_size' };
-    if (!Number.isFinite(Number(ev.price)) || !(Number(ev.price) > 0)) return { reason:'price' };
-    return { price:String(ev.price), fee:ev.reportedFee, at:ev.time };
+    return { price:numeric(ev.price) && Number(ev.price) > 0 ? String(ev.price) : null,
+      fee:ev.reportedFee, openingFee:ev.fee, at:ev.time };
   }
   if (p.market !== archive.pool || ev.market !== p.market || ev.action !== '新規' ||
       ev.beforeAtoms !== '0' || ev.beforeUsd !== '0') return { reason:'market' };
@@ -138,6 +138,32 @@ export function poolFill(archive, snapshot, quote, positions) {
   const collateral = { long:tokens[0], short:tokens[1] }[ev.feeOracle?.token];
   if (collateral !== archive.collateral) return { reason:'collateral' };
   if (!numeric(ev.afterUsd) || decimal(ev.afterUsd, { exact:true }) !== quote.size) return { reason:'receipt_size' };
-  if (!Number.isFinite(Number(ev.executionPerAtom)) || !(Number(ev.executionPerAtom) > 0)) return { reason:'price' };
-  return { price:ev.executionPerAtom, fee:ev.fees?.order?.valueUsd, at:ev.time };
+  return { price:numeric(ev.executionPerAtom) && Number(ev.executionPerAtom) > 0 ? ev.executionPerAtom : null,
+    fee:ev.fees?.order?.valueUsd, feeAtoms:ev.fees?.order?.atoms, impact:ev.impact, quantity:ev.afterAtoms, at:ev.time };
+}
+
+export function poolFill(archive, snapshot, quote, positions) {
+  const fill = openingReceipt(archive,snapshot,quote,positions);
+  return fill.reason || fill.price != null ? fill : { reason:'price' };
+}
+
+// The caller supplies the actual result from the bank calculation, together
+// with the opening receipt the user explicitly selected for this size.
+export function compareBankReceipt(scope, snapshot, quote, receipt, positions) {
+  const fill = openingReceipt(scope,snapshot,{ size:decimal(quote.size),receipt },positions);
+  if (fill.reason) return fill;
+  const jupiter = scope.venue === 'jupiter';
+  const fields = jupiter ? {
+    price:[null,fill.price], openingFee:[quote.fee,fill.openingFee], impactFee:[quote.impact,null],
+  } : {
+    price:[quote.executionPricePerAtom,fill.price], impact:[quote.impactUsd,fill.impact],
+    fee:[quote.feeUsd,fill.fee], feeAtoms:[quote.feeCollateralAtoms,fill.feeAtoms], quantity:[quote.quantityAtoms,fill.quantity],
+  };
+  for (const [key, values] of Object.entries(fields)) {
+    const [estimated, actual] = values.map(value => numeric(value) ? decimal(value,{exact:true}) : null);
+    fields[key] = { estimated:estimated == null ? null : textAmount(estimated),
+      actual:actual == null ? null : textAmount(actual),
+      delta:estimated == null || actual == null ? null : textAmount(actual-estimated) };
+  }
+  return { at:fill.at,fields };
 }

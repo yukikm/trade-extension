@@ -2,7 +2,7 @@ import { textAmount } from './decimal.js';
 import { GMTRADE_POOLS, gmtradeSymbol } from './gmtrade-settlement.js';
 import { captureJupiterBank, jupiterBankFees, readJupiterBank } from './jupiter-pool-bank.js';
 import { observeGmPool, gmBankPair } from './gm-pool-state.js';
-import { poolQuoteBytes } from './pool-quotes.js';
+import { compareBankReceipt, poolQuoteBytes } from './pool-quotes.js';
 import { tr } from './i18n.js';
 
 const el = (tag, text = '') => Object.assign(document.createElement(tag), { textContent:text });
@@ -18,7 +18,7 @@ function bankError(error) {
   })[error?.message] || error?.message || tr('取得できませんでした。', 'Observation unavailable.');
 }
 
-export function mountPoolBank(panel) {
+export function mountPoolBank(panel, journal, reasons) {
   const group = el('section'), heading = el('h3', tr('同じSolana slotで2サイズを再計算', 'Recalculate both sizes at one Solana slot'));
   const pool = el('select'), collateral = el('select'), acquire = el('button', tr('現在の公開プール状態を取得', 'Read current public pool state'));
   const upload = el('input'), save = el('button', tr('この公開状態を保存', 'Save this public state')), output = el('div');
@@ -31,10 +31,65 @@ export function mountPoolBank(panel) {
   let venue, symbol, draft, capture, error, pending = false, generation = 0;
   const sizes = () => [draft?.notional, draft?.compareNotional];
   const gmOptions = () => ({ pool:pool.value, collateral:collateral.value, side:draft.side, sizes:sizes() });
-  const clear = () => { generation++; capture = undefined; error = ''; pending = false; upload.value = ''; };
+  let selectionScope, references = [];
+  const clear = () => { selectionScope = null; references = []; generation++; capture = undefined; error = ''; pending = false; upload.value = ''; };
   function collaterals() {
     const labels = /\[([^\]]+)\]/.exec(GMTRADE_POOLS.get(pool.value) || '');
     collateral.replaceChildren(...[...new Set(labels?.[1].split('-') || [])].map(t => new Option(t, t)));
+  }
+  function compareReceipts(scope, snapshot, quotes) {
+    const key = JSON.stringify([scope, snapshot.slot, ...quotes.map(q => q.size)]);
+    if (selectionScope !== key) { selectionScope = key; references = []; }
+    let positions;
+    try { positions = journal()?.nativePositions; } catch { /* Show unavailable history. */ }
+    if (!Array.isArray(positions)) positions = [];
+    const choices = new Map();
+    for (const p of positions) {
+      if (!p?.native || p.venue !== venue || p.side !== scope.side || p.symbol !== symbol) continue;
+      const ev = p.events?.[0], position = p.positionId ?? p.position;
+      if (!ev?.id || !p.account || !position || !Number.isSafeInteger(ev.time)) continue;
+      const reference = { account:p.account, position, event:ev.id };
+      choices.set(JSON.stringify(reference), new Date(ev.time).toISOString() + ' · ' +
+        (ev.sizeUsd ?? ev.afterUsd ?? '—') + ' USD · ' + p.account + ' · ' + ev.id);
+    }
+    const labels = {
+      price: venue === 'jupiter' ? tr('執行単価 (USD / 原資産)', 'Execution price (USD / asset)') :
+        tr('執行単価 (USD / 指数最小単位)', 'Execution price (USD / index atom)'),
+      openingFee:tr('借入を除く新規手数料 (USD)', 'Opening fee excluding borrow (USD)'),
+      impactFee:tr('価格影響手数料の内数 (USD)', 'Impact component of opening fee (USD)'),
+      impact:tr('執行価格に含む価格影響 (USD)', 'Impact included in execution price (USD)'),
+      fee:tr('注文手数料 (USD、見積りは割引前)', 'Order fee (USD, estimate before discounts)'),
+      feeAtoms:tr('注文手数料（担保最小単位）', 'Order fee (collateral atoms)'),
+      quantity:tr('成立数量（指数最小単位）', 'Filled size (index atoms)'),
+    };
+    let matched = 0;
+    for (const [leg, q] of quotes.entries()) {
+      const label = el('label', q.size + ' USD · ' + tr('照合する入口明細 ', 'Opening receipt to compare '));
+      const select = el('select'), ref = references[leg];
+      select.append(new Option(tr('明細を選択', 'Select a receipt'), ''));
+      for (const [id, title] of choices) select.add(new Option(title,id));
+      if (ref && !choices.has(JSON.stringify(ref)))
+        select.add(new Option(tr('選択した明細は履歴にありません', 'Selected receipt is no longer in history'),JSON.stringify(ref)));
+      select.value = ref ? JSON.stringify(ref) : '';
+      select.onchange = () => { references[leg] = select.value ? JSON.parse(select.value) : null; render(); };
+      label.append(select); output.append(label);
+      const result = compareBankReceipt(scope,snapshot,q,ref,positions);
+      if (result.reason) {
+        output.append(el('p',reasons()[!ref && !choices.size ? 'no_history' : result.reason]));
+        continue;
+      }
+      matched++;
+      const table = el('table'); table.className = 'numbers';
+      const header = table.createTHead().insertRow();
+      for (const t of [tr('項目', 'Field'),tr('同じslotの試算', 'Bank estimate'),tr('実明細', 'Receipt'),
+        tr('差（実明細 − 試算）', 'Difference (receipt − estimate)')]) header.append(el('th',t));
+      const body = table.createTBody(), missing = tr('未確認', 'Unverified');
+      for (const [kind, field] of Object.entries(result.fields)) {
+        body.insertRow().append(el('th',labels[kind]), ...[field.estimated,field.actual,field.delta].map(v => el('td',v ?? missing)));
+      }
+      output.append(el('p',new Date(result.at).toISOString()),table);
+    }
+    output.append(el('p',tr('このバンクの見積りに対応する入口明細 ', 'Opening receipts matched to this bank ') + matched + '/' + quotes.length));
   }
   function render() {
     const jupiter = venue === 'jupiter';
@@ -52,11 +107,13 @@ export function mountPoolBank(panel) {
           ' · ' + new Date(state.asset.oracleTime).toISOString()),
           el('p', tr('担保プールの未ロック資産のオラクル評価 ', 'Oracle value of unlocked collateral-pool assets ') +
           textAmount(state.liquidity) + ' USD'));
-        for (const q of jupiterBankFees(state,draft))
+        const quotes = jupiterBankFees(state,draft);
+        for (const q of quotes)
           output.append(el('p', q.size + ' USD · ' + tr('新規手数料合計 ', 'Opening fee total ') + q.fee + ' USD · ' +
             tr('うちサイズ別価格影響手数料 ', 'including size-dependent impact fee ') + q.impact + ' USD'));
-        output.append(el('p', tr('JupiterのHTTP見積りはbank slotを返しません。この料金試算の執行価格と実約定は未照合です。',
-          'Jupiter’s HTTP quote omits its bank slot. Execution price and fills for this fee calculation are unverified.')));
+        output.append(el('p', tr('JupiterのHTTP見積りはbank slotを返さないため、この料金試算の執行単価は未確認です。',
+          'Jupiter’s HTTP quote omits its bank slot. The model execution price is unverified.')));
+        compareReceipts({ venue,symbol,side:draft.side,pool:'JLP',collateral:state.collateralMint },state,quotes);
       } else {
         const result = gmBankPair(capture,gmOptions());
         output.append(el('p', GMTRADE_POOLS.get(result.pool) + ' · Slot ' + result.slot + ' · ' + new Date(result.at).toISOString()),
@@ -80,6 +137,7 @@ export function mountPoolBank(panel) {
           output.append(el('p', lines.join(' · ')));
           for (const reason of q.reasons) output.append(el('p',reason));
         }
+        compareReceipts({ venue,symbol,side:result.side,pool:result.pool,collateral:result.collateral },result,result.quotes);
       }
     } catch (e) { output.append(el('p', bankError(e))); }
   }

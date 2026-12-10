@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
+import { compareBankReceipt } from '../extension/pool-quotes.js';
 import { base58 } from '../extension/account-snapshot-gmtrade.js';
 import { observeGmPool, gmBankPair } from '../extension/gm-pool-state.js';
 const program = 'Gmso1uvJnLbawvw7yezdfCDcPydwW2s2iqG3w6MDucLo', store = 'CTDLvGGXnoxvqLyTpGzdGLg9pD6JexKxKXSV8tqqo8bN';
@@ -96,9 +97,13 @@ test('refetches discovery results, clock and oracle together with a finalized re
       [{pubkey:candidate.key,account:candidate.account}] : q.params[0].map(k=>Object.values(a.accounts).find(r=>r?.key===k).account)};
     return Response.json({jsonrpc:'2.0',id:q.id,result});
   };
-  const observation=await observeGmPool({pool,fetcher});
+  const observation=await observeGmPool({pool,fetcher,now:() => at+119_999});
   assert.deepEqual(calls.map(c=>c.method),['getProgramAccounts','getProgramAccounts','getMultipleAccounts']);
   assert.ok(calls.every(c=>c.params[1].commitment==='finalized'));
+  for (const receivedAt of [at - 1, at + 120_000, at + 86_400_000]) {
+    calls.length = 0;
+    await assert.rejects(observeGmPool({pool,fetcher,now:() => receivedAt}), /2分|two minutes/);
+  }
   assert.equal(gmBankPair(observation,options).quotes[1].impactUsd,'-44');
 });
 
@@ -123,4 +128,22 @@ test('rebalance fees and positive impact caps follow trade direction and pool in
   q = gmBankPair(frozen,options).quotes[0];
   assert.equal(q.impactUsd,'-28');
   assert.equal(q.quantityAtoms,'72');
+});
+
+test('directly compares a raw GMTrade bank model with the selected local opening receipt field by field', () => {
+  const state = gmBankPair(bank(example()),options), [quote] = state.quotes;
+  const scope = {venue:'gmtrade',symbol:'SOL',pool,side:'long',collateral:'USDC'};
+  const receipt = {account:'A',position:'P',event:'E'}, time = at + 1000;
+  const event = {id:'E',time,slot:slot+1,market:pool,action:'新規',beforeUsd:'0',beforeAtoms:'0',afterUsd:quote.size,
+    afterAtoms:'40',executionPerAtom:'2.5',impact:'-10',feeOracle:{token:'short'},fees:{order:{valueUsd:'0.82',atoms:'1'}}};
+  const p = {native:true,...scope,historySource:'indexer',openedAt:time,account:'A',position:'P',market:pool,events:[event]};
+  const {fields} = compareBankReceipt(scope,state,quote,receipt,[p]);
+  assert.equal(fields.impact.delta,'2');
+  assert.equal(fields.fee.estimated,quote.feeUsd);
+  assert.equal(fields.fee.actual,'0.82');
+  assert.equal(fields.price.actual,'2.5');
+  assert.deepEqual(compareBankReceipt(scope,state,quote,receipt,[{...p,events:[{...event,executionPerAtom:null}]}]).fields.price,
+    {estimated:quote.executionPricePerAtom,actual:null,delta:null});
+  assert.equal(compareBankReceipt(scope,state,state.quotes[1],receipt,[p]).reason,'receipt_size');
+  assert.equal(compareBankReceipt(scope,state,quote,receipt,[{...p,events:[{...event,slot:slot-1}]}]).reason,'chronology');
 });

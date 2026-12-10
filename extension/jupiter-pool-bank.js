@@ -62,7 +62,7 @@ export function readJupiterBank(capture, symbol, side) {
     at >= Date.UTC(2020, 0) && at <= Date.now(), 'bank_clock');
   const asset = custody(accounts[2], accounts[3], symbol, members, bankTime);
   const collateral = side === 'long' ? asset : custody(accounts[4], accounts[5], 'USDC', members, bankTime);
-  return { slot, at, bankTime, asset, liquidity:collateral.liquidity, collateral:side === 'long' ? symbol : 'USDC' };
+  return { slot, at, bankTime, asset, liquidity:collateral.liquidity, collateral:side === 'long' ? symbol : 'USDC', collateralMint:markets[side === 'long' ? symbol : 'USDC'][2] };
 }
 export async function captureJupiterBank(symbol, side, fetcher = fetch) {
   const addresses = keys(symbol, side);

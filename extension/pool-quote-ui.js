@@ -8,7 +8,8 @@ function element(tag, text) {
   if (text != null) node.textContent = text;
   return node;
 }
-const reasons = () => ({ state: tr('同時点・方向の記録なし', 'Missing state at the requested time or side'),
+const reasons = () => ({
+  no_quote: tr('対応する見積りペアなし', 'No matching quote pair'), state: tr('同時点・方向の記録なし', 'Missing state at the requested time or side'),
   same_size: tr('大小の元本が同額', 'Both notionals are equal'),
   no_reference: tr('約定明細の指定なし', 'No receipt reference'),
   no_history: tr('照合する履歴なし', 'No imported history'),
@@ -33,7 +34,7 @@ export function mountPoolQuotes(panel, update, journal) {
   picker.append(pick);
   status.setAttribute('role', 'status');
   panel.append(element('summary', tr('2サイズのプール見積りを照合', 'Compare two pool quotes')), upload, status, picker, output);
-  const renderBank = mountPoolBank(panel);
+  const renderBank = mountPoolBank(panel,journal,reasons);
   let market, archive, error, ticket = 0, cutoff, loading = false;
   panel.addEventListener('toggle', update);
   pick.addEventListener('change', update);
@@ -76,11 +77,15 @@ export function mountPoolQuotes(panel, update, journal) {
     let positions;
     try { positions = journal()?.nativePositions; } catch { /* A missing import is reported per receipt. */ }
     let fillCount = 0;
-    const cases = calc?.sim?.cases || [];
+    const cases = calc?.sim?.orderSignals ?? calc?.sim?.cases ?? [];
     let matched = 0;
     for (const entry of cases) {
       const pair = poolPair(archive, entry.entryTime, draft);
-      if (pair.reason) { historical[pair.reason]++; continue; }
+      if (pair.reason) {
+        historical[pair.reason]++;
+        receiptReasons.set('no_quote', (receiptReasons.get('no_quote') || 0) + 2);
+        continue;
+      }
       matched++;
       for (const quote of pair.quotes) {
         const fill = poolFill(archive, pair.snapshot, quote, positions);
@@ -91,7 +96,7 @@ export function mountPoolQuotes(panel, update, journal) {
     output.append(element('p', tr('過去の入口で2サイズ照合 ', 'Historical entries with both quotes ') + matched + '/' + cases.length + ' · ' +
       Object.entries(historical).map(([code,n]) => why[code] + ' ' + n).join(' · ')));
     output.append(element('p', tr('過去の見積りに対応する実約定 ', 'Historical quote legs with a matched fill ') +
-      fillCount + '/' + (matched * 2) + [...receiptReasons].map(([key, n]) => ' · ' + why[key] + ' ' + n).join('')));
+      fillCount + '/' + (cases.length * 2) + [...receiptReasons].map(([key, n]) => ' · ' + why[key] + ' ' + n).join('')));
     const { quotes, snapshot, reason } = poolPair(archive, Number(pick.value), draft);
     if (reason) { output.append(element('p', why[reason])); return; }
     const jupiter = archive.venue === 'jupiter', priceUnit = jupiter ? 'USD / ' + data.symbol : 'USD / index atom';

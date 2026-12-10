@@ -183,7 +183,7 @@ export function gmBankPair(archive, { pool, side, sizes, collateral }) {
     poolLiquidityUsd:usd(poolUsd),reserveLimitUsd:usd(reserveLimit),oracleMin:usd(index?.low),oracleMax:usd(index?.high),openInterestHeadroomUsd:usd(oiCapacity),quotes };
 }
 
-export async function observeGmPool({pool, fetcher = fetch}) {
+export async function observeGmPool({pool, fetcher = fetch, now = Date.now}) {
   check(GMTRADE_POOLS.has(pool));
   let id = 0;
   const rpc = async (method, params) => {
@@ -216,7 +216,10 @@ export async function observeGmPool({pool, fetcher = fetch}) {
   const rows = result.value.map((account,i) => account && ({key:keys[i],account:{owner:account.owner,executable:account.executable,data:account.data}}));
   const [market,clock] = rows, m = readMarket(market,pool);
   const c = bytes(clock,40,SYSVAR), at = Number(c.i64(32))*1000;
-  check(c.u64(0) === BigInt(slot) && Number.isSafeInteger(at) && at <= Date.now() && at >= Date.UTC(2020,0));
+  check(c.u64(0) === BigInt(slot) && Number.isSafeInteger(at) && at >= Date.UTC(2020,0));
+  const receivedAt = now();
+  if (!Number.isSafeInteger(receivedAt) || at > receivedAt || receivedAt - at >= 120_000)
+    throw Error(tr('取得時点から2分以内の確定済みバンクを確認できません。', 'No finalized bank within two minutes of retrieval.'));
   // Accept a price only when the final read contains a fresh, uncleared Oracle
   // for this Store. Its on-chain set_prices_from_price_feed enforces the
   // Store token map and oracle controller. All market tokens must be open.
