@@ -261,6 +261,21 @@ test('Phoenix can verify the daily guard from settled funding on an open positio
   assert.deepEqual(result.freshness.history,{verified:true,sourceAt:start+1000,sequence:'3/*'});
   assert.equal(result.freshness.state.sequence,'123/0');
   assert.ok(result.validUntil>clock);
+  // The two inventory snapshots both cover settled funding. A third state
+  // fetched for a click must not regress behind either snapshot.
+  let reads = 0;
+  clock = start-4000;
+  const regressed = createGuardService({clock:()=>clock,freshnessPolicies:{
+    phoenix:{ttlMs:5000,calibration:'loopback',route:'phoenix'}},fetcher:url=>{
+    if (new URL(url).pathname.includes('/trader/state/'))
+      return Response.json({...data.state,slot:++reads===3 ? 122 : 123});
+    return fetcher(url);
+  }});
+  clock=start+1001;
+  const stale = await regressed('phoenix',msg);
+  assert.equal(reads,3);
+  assert.equal(stale.rules[0].status,'active');
+  assert.equal(stale.validUntil,0);
   data.state.slot=3;
   assert.equal((await check('phoenix',fetcher)).dailyComplete,false);
 });

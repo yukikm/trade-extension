@@ -292,6 +292,7 @@ async function posted(account, index, subaccount, fetcher, now, start, closed, l
   const evidence = postingDayEvidence([...receipts,...gaps],start,now);
   for (const row of receipts) latest = latestPhoenixReceipt(latest,row.postedAt,row.coordinate ?? {slot:row.slot});
   evidence.historySource = receiptClock(latest);
+  evidence.balanceSnapshot = {slot:after.slot,slotIndex:after.slotIndex};
   if (gaps.length) {
     const firstGap = gaps.map(gap => ({time:gap.postedAt,subMs:gap.subMs})).sort(byStamp)[0];
     if (!evidence.cashflows.some(flow => flow.amount != null && byStamp({time:flow.time,subMs:flow.subMs ?? ''},firstGap) < 0))
@@ -309,6 +310,16 @@ export async function phoenixGuardHistory(account, index, subaccount, fetcher, n
   const today = start == null ? [] : selected.filter(r => r.closed >= start);
   const targets = new Set(losses);
   if (basis !== 'posted-cashflows') for (const p of today) if (p.complete && observed(p)) targets.add(p);
+  // A profitable or break-even close also changes the account. Verify the
+  // newest one even when only the loss cooldown is enabled. An incomplete
+  // summary can require a newer state, but cannot date a fresh observation.
+  let frontier = null, ordered = true;
+  for (const row of selected) {
+    const key = row.closeKey;
+    if (!observed(row) || !uint(key?.slot) || !uint(key.slotIndex) || !uint(key.eventIndex)) ordered = false;
+    else if (!frontier || byCoordinate(key,frontier.closeKey)>0) frontier = row;
+  }
+  if (frontier?.complete) targets.add(frontier);
   const { positions } = await phoenixImport(account,index,[...targets],{ fetcher,liveCooldown:true,scan:guardPages });
   const byId = new Map(positions.map(p => [p.nativeId,p]));
   const coherent = r => r.complete && observed(r) && decimal(r.gross) - decimal(r.totalFees) + decimal(r.funding) === decimal(r.net);
@@ -318,7 +329,8 @@ export async function phoenixGuardHistory(account, index, subaccount, fetcher, n
     if (byId.has(row.id)) lastClose = latestPhoenixReceipt(lastClose,row.closed,row.closeKey);
   }
   const historySource = receiptClock(lastClose);
-  const result = { historySource, closes:positions.map(p => ({ time:p.closedAt + Number(!!p.closedAfterMs),pnl:p.netExact })),
+  const result = { historySource, stateCoverageKnown:ordered, latestCloseKey:frontier?.closeKey,
+    closes:positions.map(p => ({ time:p.closedAt + Number(!!p.closedAfterMs),pnl:p.netExact })),
     closesComplete:!missingPage && losses.every(p => byId.has(p.id)) && selected.every(coherent),
     cashflows:[], dailyComplete:false,
     coverage:tr('Phoenixの指定サブ口座の全市場を照合（1 USDC＝1 USDの仮定）。','Phoenix markets in the selected subaccount, assuming 1 USDC = 1 USD.'),

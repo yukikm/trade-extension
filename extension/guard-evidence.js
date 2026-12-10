@@ -395,7 +395,9 @@ export function createGuardService({
       const coordinate = phoenix.version;
       const [slotText, indexText] = String(historySource?.sequence ?? '').split('/');
       const slot=Number(slotText), index=Number(indexText);
-      const linked = /^\d+$/.test(slotText) && Number.isSafeInteger(slot) && slot>0 &&
+      const coversHistory = history.stateCoverageKnown !== false &&
+        [history.latestCloseKey,history.balanceSnapshot].every(point => !point || chainOrder(coordinate,point)>=0);
+      const linked = coversHistory && /^\d+$/.test(slotText) && Number.isSafeInteger(slot) && slot>0 &&
         (indexText==='*' ? coordinate.slot>slot :
           /^\d+$/.test(indexText) && Number.isSafeInteger(index) &&
           (coordinate.slot>slot || coordinate.slot===slot && coordinate.slotIndex>=index));

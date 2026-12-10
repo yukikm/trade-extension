@@ -244,3 +244,44 @@ test('Phoenix requires the state to cover the final fill when opening and closin
     }
   }
 });
+
+test('a Phoenix cooldown checks later non-loss closes before trusting the current position', async () => {
+  const key = slot => ({slot,slotIndex:2,eventIndex:0});
+  const iso = delta => new Date(closeAt+delta).toISOString();
+  const msg = {account,symbol:'SOL',timeZone:'UTC',lossThreshold:'1',cooldownMs:60_000};
+  for (const [price,gross,net] of [['102','2','1.8'],['100.2','0.2','0']]) {
+    const {summary,fills,state} = guardFixtures(closeAt);
+    const loss = {...summary,openedAt:iso(-1000),closedAt:iso(0)};
+    const next = {...summary,positionId:'next',openedAt:iso(1),closedAt:iso(2),openKey:key(3),closeKey:key(4),
+      avgExitPrice:price,realizedPnl:gross,netPnl:net};
+    let missing = false;
+    const fetcher = async raw => {
+      const path = new URL(raw).pathname;
+      if (path.includes('/trader/state/')) return Response.json(state);
+      if (path.endsWith('/exchange/markets')) return Response.json([{symbol:'SOL',marketStatus:'active',baseLotsDecimals:2}]);
+      const later = path.includes('/next/');
+      if (later && missing) return new Response(null,{status:503});
+      const p = later ? next : loss;
+      const data = path.endsWith('/positions') ? [next,loss] : [
+        {...fills[0],...p.openKey,timestamp:p.openedAt},
+        {...fills[1],...p.closeKey,timestamp:p.closedAt,price:p.avgExitPrice,realizedPnl:p.realizedPnl},
+      ];
+      return Response.json({data,hasMore:false,nextCursor:null});
+    };
+    for (missing of [false,true]) for (const slot of [3,4]) {
+      let now = closeAt-100;
+      const guard = createGuardService({clock:()=>now,fetcher,freshnessPolicies:calibrated('phoenix')});
+      now = closeAt+10;
+      state.slot = slot;
+      state.slotIndex = 2;
+      state.snapshot.subaccounts[0].positions = slot===4 ? [] : [{symbol:'SOL',basePositionLots:'100',basePositionUnits:'1',
+        takeProfitTriggers:[],stopLossTriggers:[],conditionalTakeProfitTriggers:[],conditionalStopLossTriggers:[]}];
+      const result = await guard('phoenix',msg);
+      assert.equal(result.rules[0].time,closeAt);
+      assert.equal(result.freshness.history.sequence,missing ? '2/2/0' : '4/2/0');
+      assert.equal(result.validUntil>now,slot===4);
+      assert.equal(evaluateOrder({now,position:result.position,mode:'net',side:'sell',operation:'order',quantity:'1',
+        routeVerified:true,positionFresh:result.validUntil>now,rules:result.rules}).decision,slot===4 ? 'pause' : 'unknown');
+    }
+  }
+});
