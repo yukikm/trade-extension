@@ -178,12 +178,16 @@
         channel = result.identityChannel;
         if (!ticketMatches()) return halt(tr('注文口座を再確認してください。', 'Recheck the account on the order ticket.'));
         display();
+        let wasMarket = bulkMarketOrder();
         watch = setInterval(() => {
           if (!ticketMatches()) {
             const expired = snapshot && Date.now() >= snapshot.validUntil;
             clearData();
             if (expired) status.textContent = tr('鮮度期限に達しました。再照会中…', 'Snapshot expired. Refreshing…');
             else halt(tr('注文口座または市場が変わりました。', 'The order account or market changed.'));
+          } else if (venue === 'bulk') {
+            const market = bulkMarketOrder();
+            if (market !== wasMarket) { wasMarket = market; onChange(); }
           }
         }, 200);
         timer = setTimeout(refresh, Math.max(0, s.validUntil - Date.now()));
@@ -235,7 +239,11 @@
       if (!ticketMatches() || (preferred === '' && snapshot.positions.length)) return null;
       return {account:consent,generation:accountGeneration,fetchedAt:snapshot.fetchedAt,selectedId:leg.value || null};
     }
-    return { observation, eraseAccount, pause, afterOrder, destroy() { halt(''); lifetime.abort(); chrome.runtime.onMessage.removeListener(invalidate); } };
+    function bulkMarketOrder() {
+      return venue === 'bulk' && ticketMatches() && !window.dispatchEvent(new CustomEvent(
+        'perp-atlas-bulk-wallet-' + channel, { detail:'assessment-market', cancelable:true }));
+    }
+    return { observation, bulkMarketOrder, eraseAccount, pause, afterOrder, destroy() { halt(''); lifetime.abort(); chrome.runtime.onMessage.removeListener(invalidate); } };
 
   }
   globalThis.PerpAtlasAccountSnapshot = Object.freeze({ mount, observeNativeActions, ticketMarketMatches });
