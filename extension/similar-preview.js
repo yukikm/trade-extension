@@ -1,3 +1,4 @@
+import { similarEvidence, replaySimilarEvidence } from './plan-similar.js';
 import { reviewMarkets } from './review-markets.js';
 import { tr } from './i18n.js';
 import { numeric } from './decimal.js';
@@ -94,8 +95,45 @@ export function savedSimilar(snapshot) {
     tr(' ／ 現物5分足が', ' · 5-minute spot candle · ') + regime(reference) + tr('。', '. ') +
     coverageText(coverage, symbol) + tr('保存時に参照した1口座の約定数量で集計しています。', 'Based on fills from the single account selected when the plan was saved.');
   const box = document.createElement('div');
-  showStats(box, stats);
+  showStats(box, stats,snapshot.tradeOnly);
   detail.append(summary, description, box);
+  if (snapshot.tradeOnly) {
+    const basis = document.createElement('p');
+    basis.textContent = tr('費用を確認できた取引純損益。','Trade net P&L on cost-verified closes.');
+    detail.append(basis);
+  }
+  const proof=document.createElement('details'), label=document.createElement('summary');
+  label.textContent=tr('照合に使った現物足','Spot candles used for matching');
+  proof.append(label);
+  proof.ontoggle=()=>{
+    if (!proof.open || proof.children.length>1) return;
+    const result=replaySimilarEvidence(snapshot), status=document.createElement('p');
+    status.textContent=result==='matched' ? tr('保存した足で当初の照合件数・一致した取引を再現しました。','The original candles reproduce the coverage and matched trades.') :
+      result==='legacy' ? tr('旧版の記録には照合に使った足がありません。','This older snapshot did not retain the matching candles.') :
+      tr('保存した足による照合が当初の結果と一致しません。','The saved candles do not reproduce the original matches.');
+    proof.append(status);
+    if (!snapshot.originalSpot) return;
+    const download=document.createElement('button');
+    download.type='button'; download.textContent=tr('当初の照合資料をJSONで取得','Download original matching evidence');
+    download.onclick=()=>{
+      const url=URL.createObjectURL(new Blob([JSON.stringify(snapshot)],{type:'application/json'}));
+      const link=document.createElement('a'); link.href=url; link.download='perp-atlas-similar-'+snapshot.cutoff+'.json';
+      link.click(); setTimeout(()=>URL.revokeObjectURL(url),1000);
+    };
+    proof.append(download);
+  };
+  detail.append(proof);
+  if (snapshot.matchedRows?.length) {
+    const list = document.createElement('details'), title = document.createElement('summary');
+    title.textContent = tr('保存時に一致した取引','Matched trades in the original evidence');
+    list.append(title);
+    for (const row of snapshot.matchedRows) {
+      const item = document.createElement('p');
+      item.textContent = new Date(row.closedAt).toISOString() + ' · ' + row.id + ' · ' + money(row.netExact);
+      list.append(item);
+    }
+    detail.append(list);
+  }
   return detail;
 }
 
@@ -174,9 +212,10 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
     const { cutoff, side } = selection;
     const decision = { symbol, openedAt: cutoff };
     const reference = context(decision);
-    const { coverage: c, stats: results, eligibleRows, rows } = similarTrades({
+    const evidence = similarTrades({
       closed, group, selection: { cutoff, side, reference, symbol }, context, range: range.value,
     });
+    const { coverage: c, stats: results, eligibleRows, rows } = evidence;
     if (!demo && (c.missing || !c.referenceReady)) {
       windows = reviewSpotWindows([decision, ...eligibleRows], context, Date.now(), symbol, null, cache.checked.get(symbol))
         .map(([until, times]) => [until, times, symbol]);
@@ -194,12 +233,12 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
         .map(p => ({ id: p.id, closedAt: p.closedAt, net: Number(p.tradeNetExact),
           netExact: p.tradeNetExact, costExact: p.tradeCostExact }));
       coverage.textContent = coverageText({ ...c, incomplete: rows.length - qualified.length }, symbol) + gmtradeScopeNote();
+      tradeSnapshot = { demo, symbol, cutoff, side, range:range.value, reference, ledgerRevision:historyRevision,
+        ...similarEvidence(evidence,group,closed,cache,data,cutoff) };
       if (qualified.length) {
         stats.hidden = outcomes.hidden = false;
         const scoped = summarizeTrades(qualified);
         showStats(stats, scoped, true);
-        tradeSnapshot = { tradeOnly: true, demo, symbol, cutoff, side, reference, stats: scoped,
-          coverage: { ...c, incomplete: rows.length - scoped.count } };
         outcomes.querySelector('summary').textContent = tr('取引純損益と約定を見る（直近10件まで）',
           'View trade net P&L and fills (latest 10)');
         showTrades(trades, qualified, openTrade);
@@ -220,7 +259,7 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
       (demo ? '' : tr(' 計画には集計と削除に使う参照口座を端末内に保存します。', ' The plan stores the totals and their source account on this device for deletion.'));
     // A reference account is not proof that the user placed this order on it.
     // Keep the reference separate from trade ownership.
-    snapshot = { demo, symbol, cutoff, side, range: range.value, reference, stats: results, coverage: c };
+    snapshot = { demo, symbol, cutoff, side, range:range.value, reference, ledgerRevision:historyRevision, ...similarEvidence(evidence,group,closed,cache,data,cutoff) };
   }
   function changed() {
     if (run) context = cache.context(data.spot);
@@ -244,12 +283,12 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
     let completed = 0;
     status.textContent = tr('CoinGecko（GeckoTerminal）の' + reviewMarkets[symbol].label + 'を照会中です。', 'Loading ' + reviewMarkets[symbol].label + ' from CoinGecko (GeckoTerminal)…');
     const result = await backfillReviewSpot(windows, {
-      signal: controller.signal,
+      signal: controller.signal, shareWindow:!demo,
       onRateLimit: ms => {
         status.textContent = tr('利用制限のため、' + Math.ceil(ms / 1000) + '秒後に再開します。', `Rate limited. Resuming in ${Math.ceil(ms / 1000)} s.`);
       },
-      onWindow(bars, key, times) {
-        cache.add(bars, key, times);
+      onWindow(bars, key, times,windowBars) {
+        cache.add(windowBars, key, times);
         completed++;
         status.textContent = tr('現物足を照会中　' + completed + ' / ' + total + '期間', `Loading spot candles ${completed} / ${total}`);
       },
@@ -266,7 +305,7 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
       changed();
       return true;
     },
-    snapshot: () => snapshot,
+    snapshot: () => tradeSnapshot ?? snapshot,
     keepAfterErasure(file) {
       if (demo || !file?.revision?.startsWith('erased/') || !account.value) return false;
       const [, selected] = JSON.parse(account.value);
@@ -283,7 +322,7 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
       bindExplanationHistory($('preview'), file, () => account.value);
       return true;
     },
-    owner: () => !demo && account.value && snapshot ? { account: JSON.parse(account.value)[1], revision: historyRevision } : null,
+    owner: () => !demo && account.value && (snapshot || tradeSnapshot) ? { account: JSON.parse(account.value)[1], revision: historyRevision } : null,
     explanationSnapshot: () => tradeSnapshot ?? snapshot,
     dispose() {
       stop();

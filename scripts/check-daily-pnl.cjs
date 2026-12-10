@@ -220,12 +220,8 @@ async function main() {
     await applyDaily(50);
     await pauseUntil(async () => !(await values()).hidden);
     const saved = await values();
-    const money = value => Number(value.replace(/[^0-9.-]/g, ''));
-    for (const i of [0, 1]) {
-      assert.notEqual(saved.daily[i], '—');
-      assert.ok(Math.abs(money(saved.daily[i]) - money(saved.worst[i]) - 50) < 0.011);
-      assert.equal(await page.evaluate(value => window.find(value, false, false, true), saved.daily[i]), false);
-    }
+    assert.deepEqual(saved.daily,['—','—']);
+    assert.match(await panel.read(root => root.getElementById('daily-status').textContent),/独立評価/);
     assert.equal(await panel.read(root => [...root.querySelectorAll('.private-amount')].every(node =>
       getComputedStyle(node, '::after').content === JSON.stringify(node.getAttribute('aria-label')))), true);
     await panel.click('#save');
@@ -276,7 +272,7 @@ async function main() {
     const dailyAmounts = () => amounts(projected);
     assert.equal(await daily.inputValue(), '');
     await daily.fill('0');
-    assert.deepEqual(await dailyAmounts(), await amounts(page.locator('#metrics tr').filter({ hasText: /^下位10%の平均/ })));
+    assert.deepEqual(await dailyAmounts(), ['—','—']);
     await page.locator('#save').click();
     await page.locator('#save-msg').filter({ hasText: '保存しました' }).waitFor();
     await slider.press('ArrowLeft');
@@ -301,9 +297,9 @@ async function main() {
     assert.match(await page.locator('#dailyAt').innerText(), /23:50 UTC/);
     await daily.fill('50');
     assert.match(await projected.innerText(), /23:50 UTC/);
-    assert.ok((await dailyAmounts()).every(value => value !== '—'));
+    assert.deepEqual(await dailyAmounts(), ['—','—']);
     await page.locator('#thresholdPct').fill('100');
-    assert.match(await projected.innerText(), /評価できる過去の局面がないため保留/);
+    assert.match(await projected.innerText(), /独立評価/);
     assert.deepEqual(await dailyAmounts(), ['—', '—']);
     await page.locator('#thresholdPct').fill('0.5');
     await page.setViewportSize({ width: 360, height: 760 });

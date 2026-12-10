@@ -16,10 +16,35 @@ const stamp = (time, subMs) => JSON.stringify([time, subMs ?? '']);
 export const uncertainCash = () => tr('全市場の受払の計上時刻・受領・USD換算を確認できない区間があります。',
   'Some account receipts have an unverified posting time, receipt or USD conversion.');
 
+// Compact per-day audit of the actual denominations. Observed FX is applied
+// to individual receipts; keep the rate range and its observation times when
+// different rates contributed to the same displayed total.
+export function receiptValuations(receipts,start,end) {
+  const groups = new Map();
+  for (const r of receipts) {
+    if (!Number.isSafeInteger(r.postedAt) || r.postedAt < start || r.postedAt > end ||
+        r.postedAt === end && r.subMs || !exactUsd(r.originalAmount) || !exactUsd(r.usdAmount) || !r.currency) continue;
+    const c = r.conversion;
+    if (!c) continue;
+    const key = JSON.stringify([r.currency,r.kind,c.kind,c.source,c.market]);
+    const group = groups.get(key) ?? {currency:r.currency,component:r.kind,kind:c.kind,source:c.source,
+      market:c.market ?? null,first:r.postedAt,last:r.postedAt,count:0,original:0n,usd:0n,min:null,max:null};
+    group.original += decimal(r.originalAmount); group.usd += decimal(r.usdAmount);
+    group.first = Math.min(group.first,r.postedAt); group.last = Math.max(group.last,r.postedAt); group.count++;
+    if (exactUsd(c.rate)) {
+      const point = {rate:c.rate,at:c.time ?? r.postedAt};
+      if (!group.min || decimal(c.rate) < decimal(group.min.rate)) group.min = point;
+      if (!group.max || decimal(c.rate) > decimal(group.max.rate)) group.max = point;
+    }
+    groups.set(key,group);
+  }
+  return [...groups.values()].map(g => ({...g,original:textAmount(g.original),usd:textAmount(g.usd)}));
+}
+
 // The caller separately verifies account-wide pagination and continuity. Within
 // that coverage, put an unknown at its earliest possible posting instant; a
 // later gap cannot erase a crossing already proved by the complete prefix.
-export function postingDayEvidence(postings, start, now, { sources: includeSources = false } = {}) {
+export function postingDayEvidence(postings, start, now, { sources: includeSources = false, valuations = false } = {}) {
   const times = new Map();
   let incomplete = false;
   for (const r of postings) {
@@ -78,5 +103,5 @@ export function postingDayEvidence(postings, start, now, { sources: includeSourc
       ...(includeSources && { symbol: r.symbol, sourceId: r.sourceId, sourceType: r.sourceType, idScope: r.idScope,
         accountSequence: r.accountSequence, sourceOrder: r.sourceOrder }) });
   }
-  return { dailyComplete: true, cashflows, ...(incomplete && { dailyReason: uncertainCash() }) };
+  return { dailyComplete: true, cashflows, ...(valuations && {valuations:receiptValuations(postings,start,now)}), ...(incomplete && { dailyReason: uncertainCash() }) };
 }
