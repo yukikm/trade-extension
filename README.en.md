@@ -163,10 +163,10 @@ Link the order field on the exchange, open **Order safeguards** and enter the **
 
 | Exchange | Available rules | Supported order controls |
 | --- | --- | --- |
-| BULK | Daily limit and cooldown | Master account, base-asset market or limit orders opening a position or adding on the same side. Opposite-side orders pass through. |
+| BULK | Daily limit and cooldown | Master account and regular base-asset market or limit orders. An opposite-side order can pause when the quantity is on the confirmed market grid and exceeds the open position. |
 | Pacifica | Daily limit and cooldown | Regular base-asset orders on the selected trading account, including reversals that add exposure. |
 | Jupiter | Daily limit and cooldown | Opening or adding to the identified long or short position. Link the collateral **Amount** field and check the base size on the button. |
-| Phoenix | Cooldown and closed-position daily limit | On the English **Cross** ticket, set **Trader PDA index** and **Subaccount index** to 0. Only base-asset **Place Order** clicks opening or adding on the same side qualify. The check covers up to 20 recent losing closes over 24 hours and assumes 1 USDC = 1 USD. Other account scopes support history review only. |
+| Phoenix | Cooldown and closed-position daily limit | On the English **Cross** ticket, set **Trader PDA index** and **Subaccount index** to 0. Base-asset **Place Order** clicks qualify for entries, additions, and reversals that still exceed the position after rounding down to market lots. The check covers up to 20 recent losing closes over 24 hours and assumes 1 USDC = 1 USD. Other account scopes support history review only. |
 | GMTrade | Cooldown and closed-position daily limit | Choose **Allow access to GMTrade history**. On the English SOL, BTC or ETH market with [USDC-USDC] market or limit ticket, set **Size** to the base asset and leave **Take Profit / Stop Loss** off. Only long or short entries and additions qualify. The cooldown uses [trade net P&L](#gmtrade-fees-and-trade-net-pl) from complete SOL, BTC or ETH closes in the owner’s latest 100 indexer events. |
 
 Phoenix and GMTrade group a position’s entire result on its final close date. This optional limit can differ from account cash flows. It requires verification of every close today, up to 20 for Phoenix and within the latest 100 events for GMTrade. Incomplete history leaves this rule inactive.
