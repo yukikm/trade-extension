@@ -1,3 +1,5 @@
+import { jupiterReceiptConflicts } from './jupiter-match.js';
+import { jupiterSubmissionWindow, retainsJupiterReceipt } from './jupiter-receipt.js';
 import { tr } from './i18n.js';
 // Individual immutable records keep concurrent dashboard tabs from replacing each other's plans.
 let connection;
@@ -168,17 +170,34 @@ export function replaceEntryReference(plan, value, current) {
 // An older read, deletion, unlink or manual reassignment always wins over an in-flight RPC.
 export function replaceJupiterReceipt(plan,receipt,current) {
   return request('readwrite',(store,abort)=>{
-    const req=store.get(plan.id);
+    const req=store.getAll();
     req.onsuccess=()=>{
-      const saved=req.result;
+      const plans=req.result, saved=plans.find(p=>p.id===plan.id);
       if(!saved || !current() || saved.account!==plan.account || saved.venue!=='jupiter' ||
           saved.time!==plan.time || saved.entryReference!==plan.entryReference ||
           saved.jupiterReceipt?.revision!==plan.jupiterReceipt?.revision) {
         abort(Error(tr('計画または照合内容が変わりました。','The plan or receipt changed.')));
         return;
       }
-      if(receipt)saved.jupiterReceipt={...receipt,revision:crypto.randomUUID()};
-      else delete saved.jupiterReceipt;
+      const prior=saved.jupiterReceipt;
+      if (receipt) {
+        const projected={...saved,jupiterReceipt:receipt};
+        const candidates=plans.map(p=>p.id===saved.id?projected:p);
+        if(jupiterReceiptConflicts(candidates).has(saved.id)) {
+          abort(Error(tr('同じ送信に合う別の計画があるため、照合を保留しました。','Another saved plan fits this submission. Matching is on hold.')));
+          return;
+        }
+        if(!prior && receipt.status==='unconfirmed' && (Date.now()<saved.time || Date.now()-saved.time>=jupiterSubmissionWindow)) {
+          abort(Error(tr('クリック時の送信期限内であることを確認できません。','Could not verify submission within the click window.')));
+          return;
+        }
+        if(!retainsJupiterReceipt(prior,receipt)) {
+          abort(Error(tr('以前に確定した送信・成立明細を再確認できません。保存済みの結果を維持しました。',
+            'Could not reconfirm the finalized submission and fills. Preserved the saved result.')));
+          return;
+        }
+        saved.jupiterReceipt={...receipt,revision:crypto.randomUUID()};
+      } else delete saved.jupiterReceipt;
       store.put(saved);
     };
     return req;

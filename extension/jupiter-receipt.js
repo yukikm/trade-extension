@@ -28,6 +28,8 @@ export function jupiterSignature(input) {
     /^(?:https:\/\/(?:solscan\.io|explorer\.solana\.com)\/tx\/)?([1-9A-HJ-NP-Za-km-z]{64,88})$/.exec(input);
   return match && base58Bytes(match[1], 88).length === 64 ? match[1] : null;
 }
+export const jupiterSubmissionWindow = 120_000;
+
 export function eligibleJupiterPlan(p) {
   return (
     p?.venue === 'jupiter' &&
@@ -43,6 +45,18 @@ export function eligibleJupiterPlan(p) {
     ['open', 'increase', 'open-or-increase'].includes(p.capture?.purpose)
   );
 }
+// A pruned node can answer null or show a shorter finalized suffix on a later
+// read. Such a result cannot retract previously verified executions.
+export function retainsJupiterReceipt(prior,next) {
+  if (!prior) return true;
+  if (prior.submit!==next.submit) return false;
+  if (prior.status==='unconfirmed') return true;
+  const progress={accepted:['accepted','partial','filled','canceled','partialCanceled'], partial:['partial','filled','partialCanceled']};
+  if (!(progress[prior.status]??[prior.status]).includes(next.status)) return false;
+  if (['requested','request','position','submittedAt'].some(k=>prior[k]!=null && prior[k]!==next[k])) return false;
+  return (prior.fills??[]).every((f,i)=>next.fills?.[i] && ['id','size','price','time'].every(k=>f[k]===next.fills[i][k]));
+}
+
 function reader(bytes) {
   let i = 0;
   function take(n) {
@@ -264,16 +278,23 @@ export async function jupiterOrderReceipt(plan, input, rpc = publicJupiterRpc) {
   if (tx == null) return { submit, status: 'unconfirmed', fills: [] };
   const t = transaction(tx, submit),
     s = submitted(t, plan);
-  check(tx.blockTime * 1000 >= plan.time);
+  const submittedAt = tx.blockTime * 1000;
+  check(submittedAt >= plan.time && submittedAt - plan.time < jupiterSubmissionWindow);
   const result = {
-    submit,
+    submit, submittedAt,
     position: s.position,
     request: s.request,
     requested: textAmount(s.size * scale),
     fills: [],
   };
-  if (tx.meta.err !== null)
-    return { ...result, status: 'rejected', filled: '0', remaining: result.requested };
+  if (tx.meta.err !== null) {
+    const failed = tx.meta.err?.InstructionError;
+    // Other top-level failures roll the entire transaction back. In
+    // particular a failure before this instruction never reached Jupiter.
+    if (!Array.isArray(failed) || failed.length !== 2 || failed[0] !== s.group)
+      return { submit, status:'unconfirmed', fills:[] };
+    return { ...result, status:'rejected', filled:'0', remaining:result.requested };
+  }
   let total = 0n,
     closed = false;
   function apply(e, id, time) {

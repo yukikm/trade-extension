@@ -13,7 +13,7 @@ import {
   close,
   transaction,
 } from '../scripts/jupiter-receipt-fixture.mjs';
-import { jupiterOrderReceipt, jupiterSignature } from '../extension/jupiter-receipt.js';
+import { jupiterOrderReceipt, jupiterSignature, jupiterSubmissionWindow, retainsJupiterReceipt } from '../extension/jupiter-receipt.js';
 import { applyJupiterReceipts, jupiterReceiptConflicts } from '../extension/jupiter-match.js';
 import { orderIndex, indexPlanFills } from '../extension/plan-link.js';
 import { compareExecution } from '../extension/plan-review.js';
@@ -161,4 +161,30 @@ test('history and result in either order, changed imports, multiple competing pl
   assert.ok(!events.some((e) => e.planId));
   applyJupiterReceipts(positions, [{ ...saved, entryReference: sig(4) }], file);
   assert.ok(!events.some((e) => e.planId));
+});
+
+test('an old plan, a second plan one millisecond apart, and an earlier failed instruction do not certify submission', async () => {
+  const made=transaction(1,[create()]);
+  await assert.rejects(run([made],{...plan,time:plan.time-365*86400000}));
+  await assert.rejects(run([made],{...plan,time:made.blockTime*1000-jupiterSubmissionWindow}));
+  const failed=structuredClone(made);
+  failed.transaction.message.instructions.unshift({programIdIndex:1,accounts:[],data:''});
+  failed.meta.innerInstructions=[];
+  failed.meta.err={InstructionError:[0,'Custom']};
+  assert.equal((await run([failed])).status,'unconfirmed');
+  failed.meta.err={InstructionError:[1,'Custom']};
+  assert.equal((await run([failed])).status,'rejected');
+  failed.meta.err='AccountNotFound';
+  assert.equal((await run([failed])).status,'unconfirmed');
+  const receipt=await run([made,transaction(2,[fill(100000000)])]), assigned={...plan,jupiterReceipt:receipt};
+  const rival={...plan,id:'Q',time:plan.time+1};
+  assert.deepEqual(jupiterReceiptConflicts([assigned,rival]),new Set(['P','Q']));
+  assert.deepEqual(jupiterReceiptConflicts([assigned,{...rival,side:'short'}]),new Set());
+  assert.deepEqual(jupiterReceiptConflicts([assigned,{...rival,capture:{...plan.capture,rawQuantity:'99'}}]),new Set());
+  assert.deepEqual(jupiterReceiptConflicts([assigned,{...rival,time:receipt.submittedAt+1000}]),new Set());
+  assert.deepEqual(jupiterReceiptConflicts([assigned,{...rival,time:receipt.submittedAt+1}]),new Set(['P','Q']));
+  assert.equal(retainsJupiterReceipt(receipt,await run([])),false);
+  assert.equal(retainsJupiterReceipt(receipt,{...receipt,fills:[]}),false);
+  assert.equal(retainsJupiterReceipt(receipt,{...receipt,status:'partial'}),false);
+  assert.equal(retainsJupiterReceipt(receipt,{...receipt}),true);
 });

@@ -5,10 +5,12 @@ const { chromium } = require('playwright');
 const { extension, launchOptions } = require('./extension-browser.cjs');
 (async () => {
   const { plan, sig, create, fill, close, transaction } = await import('./jupiter-receipt-fixture.mjs');
+  let unavailable=false;
   const txs = [transaction(1, [create()]), transaction(2, [fill(40000000)]), transaction(3, [close(false)])];
   const browser = await chromium.launch(launchOptions(false, true));
   try {
     for (const locale of ['ja-JP', 'en-US']) {
+      unavailable=false;
       const page = await browser.newPage({ locale });
       await page.addInitScript(() => {
         window.chrome = {
@@ -24,7 +26,7 @@ const { extension, launchOptions } = require('./extension-browser.cjs');
               ? txs
                   .map((t) => ({ signature: t.transaction.signatures[0], slot: t.slot, err: null }))
                   .reverse()
-              : txs.find((t) => t.transaction.signatures[0] === params[0]);
+              : unavailable ? null : txs.find((t) => t.transaction.signatures[0] === params[0]);
           return route.fulfill({ json: { jsonrpc: '2.0', id: 1, result } });
         }
         if (u.origin !== 'http://localhost:9264') return route.abort();
@@ -59,6 +61,11 @@ const { extension, launchOptions } = require('./extension-browser.cjs');
       await panel.locator('summary').click();
       assert.match(await panel.innerText(), /100 \/ 40 \/ 60/);
       assert.ok((await panel.innerText()).includes(sig(2)));
+      unavailable=true;
+      await panel.locator('button[type=submit]').click();
+      await panel.getByText(/保存済みの結果を維持|Preserved the saved result/).waitFor();
+      assert.match(await panel.innerText(), /100 \/ 40 \/ 60/);
+      unavailable=false;
       await panel.locator('button[type=button]').click();
       await page.waitForFunction(() =>
         /未確認|Unconfirmed/.test(document.querySelector('summary')?.textContent),
@@ -67,6 +74,14 @@ const { extension, launchOptions } = require('./extension-browser.cjs');
         await page.evaluate(async () => !!(await (await import('./storage.js')).getPlan('P')).jupiterReceipt),
         false,
       );
+      // A second saved click from another tab fits the same on-chain request,
+      // even though it does not have a registered signature of its own.
+      await page.evaluate(async plan=>(await import('./storage.js')).addPlan({...plan,id:'Q',time:plan.time+1}),plan);
+      await panel.locator('summary').click();
+      await panel.locator('input').fill(sig(1));
+      await panel.locator('button[type=submit]').click();
+      await panel.getByText(/別の計画|Another saved plan/).waitFor();
+      assert.equal(await page.evaluate(async()=>!!(await (await import('./storage.js')).getPlan('P')).jupiterReceipt),false);
       await page.close();
     }
     console.log('Jupiter receipt: EN/JA controls, finalized RPC, partial cancellation and unlink');

@@ -1,13 +1,35 @@
 import { decimal, positive } from './decimal.js';
-import { eligibleJupiterPlan, jupiterSignature } from './jupiter-receipt.js';
+import { eligibleJupiterPlan, jupiterSignature, jupiterSubmissionWindow } from './jupiter-receipt.js';
 
 const scoped = (p, id) => JSON.stringify([p.account, p.subaccount ?? null, id]);
+// Solana block time is published in whole seconds. Include a click in that
+// second when ruling out rivals, even if it cannot independently prove an order.
+export function competingJupiterPlan(plan, other, receipt=plan.jupiterReceipt) {
+  if (other.id === plan.id || !eligibleJupiterPlan(other) || other.account !== plan.account ||
+      other.symbol !== plan.symbol || other.side !== plan.side ||
+      (other.capture.orderType && plan.capture.orderType && other.capture.orderType !== plan.capture.orderType)) return false;
+  const sent = receipt?.submittedAt;
+  if (Number.isSafeInteger(sent) ? other.time > sent + 999 || sent - other.time >= jupiterSubmissionWindow :
+      Math.abs(other.time - plan.time) >= jupiterSubmissionWindow) return false;
+  // On-chain size deltas are USD. Different token inputs cannot be excluded
+  // by guessing their USD values from a live quote.
+  if (other.inputUnit !== 'USD') return true;
+  const amount = receipt?.requested ?? (plan.inputUnit === 'USD' ? plan.capture.rawQuantity : null);
+  return !positive(amount) || !positive(other.capture.rawQuantity) ||
+    decimal(amount) === decimal(other.capture.rawQuantity);
+}
+
 export function jupiterReceiptConflicts(plans) {
   const seen = new Map(),
     conflicts = new Set();
   for (const p of plans) {
     if (!eligibleJupiterPlan(p)) continue;
     const r = p.jupiterReceipt;
+    if (r) for (const candidate of plans) {
+      if (!competingJupiterPlan(p,candidate,r)) continue;
+      conflicts.add(p.id);
+      conflicts.add(candidate.id);
+    }
     for (const id of new Set(
       [p.entryReference, r?.submit, r?.request, ...(r?.fills ?? []).map((f) => f.id)].filter(Boolean),
     )) {
@@ -42,6 +64,7 @@ export function applyJupiterReceipts(positions, plans, file) {
       taken.has(plan.id) ||
       bad.has(plan.id) ||
       plan.entryReference ||
+      !Number.isSafeInteger(r?.submittedAt) || r.submittedAt < plan.time || r.submittedAt - plan.time >= jupiterSubmissionWindow ||
       !['partial', 'filled', 'partialCanceled'].includes(r?.status) ||
       !r.fills?.length
     )

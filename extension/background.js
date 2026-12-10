@@ -8,7 +8,8 @@ import { contextFromUrl, dashboardUrl } from './venue-context.js';
 import { chartBar, observedChartBar, pickChartBar } from './live-chart.js';
 import { createLiveService } from './live-worker.js';
 import { bulkReceiptFor } from './bulk-receipt.js';
-import { jupiterOrderReceipt, jupiterRpcOrigin, jupiterSignature } from './jupiter-receipt.js';
+import { competingJupiterPlan } from './jupiter-match.js';
+import { jupiterOrderReceipt, jupiterRpcOrigin, jupiterSignature, jupiterSubmissionWindow } from './jupiter-receipt.js';
 import { attachBulkReceipt, getPlan, replaceJupiterReceipt } from './storage.js';
 import { openClickReview } from './click-review.js';
 import { clickCandle } from './click-candle.js';
@@ -437,16 +438,25 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
       () => live.estimate(context.venue, scope, draft, context.symbol, observed));
   }
   if (message.type === 'live-entry-save') {
-    const pending = await clickedDraft, action = message.action;
-    const result = await withOrderAccounts(context.venue, {account:action.account, generation:action.accountGeneration},
+    const action = message.action;
+    // Register candidates before the first await. Another tab may submit while
+    // either plan's durable write or the matching RPC is still pending.
+    let selection;
+    if(context.venue==='jupiter' && sender.documentId && typeof action?.eventId==='string') {
+      const now=Date.now(), id='native-'+action.eventId;
+      for(const [key,item] of pendingJupiter) if(item.until<=now) pendingJupiter.delete(key);
+      selection={id,scope,account:action.account,until:action.clickedAt+jupiterSubmissionWindow,
+        plan:{id,venue:'jupiter',mode:'live',dataMode:'live-order',account:action.account,symbol:context.symbol,side:action.side,
+          time:action.clickedAt,inputUnit:action.unit,capture:{purpose:action.purpose,rawQuantity:action.rawQuantity,orderType:action.orderType}}};
+      pendingJupiter.set(id,selection);
+    }
+    const pending = await clickedDraft;
+    let result;
+    try { result = await withOrderAccounts(context.venue, {account:action.account, generation:action.accountGeneration},
       {account:pending?.dailyAccount, generation:pending?.dailyGeneration},
       () => live.capture(context.venue, scope, {...action, symbol:context.symbol}, observed, pending));
-    if (result.ok && context.venue==='jupiter' && sender.documentId) {
-      for(const [key,item] of pendingJupiter)if(item.until<=Date.now())pendingJupiter.delete(key);
-      const previous=pendingJupiter.get(scope);
-      // Concurrent indistinguishable button operations require explicit per-plan registration.
-      pendingJupiter.set(scope,{id:result.id,account:action.account,until:action.clickedAt+120000,
-        conflict:!!previous && previous.id!==result.id || !!previous?.conflict});
+    } finally {
+      if(selection && !result?.ok && pendingJupiter.get(selection.id)===selection) pendingJupiter.delete(selection.id);
     }
     if (result.ok && context.venue === 'bulk' && sender.documentId) {
       const now = Date.now();
@@ -458,9 +468,10 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
     return result;
   }
   if(message.type==='live-jupiter-submission') {
-    const item=pendingJupiter.get(scope), submit=jupiterSignature(message.submit);
-    if(!submit || context.venue!=='jupiter' || !sender.documentId || !item || item.conflict ||
-        item.id!==message.id || item.until<Date.now())return {ok:false};
+    const item=pendingJupiter.get(message.id), submit=jupiterSignature(message.submit);
+    const unambiguous=receipt=>item && pendingJupiter.get(item.id)===item && item.scope===scope && item.until>Date.now() &&
+      !Array.from(pendingJupiter.values()).some(other=>other.until>Date.now() && competingJupiterPlan(item.plan,other.plan,receipt));
+    if(!submit || context.venue!=='jupiter' || !sender.documentId || !unambiguous()) return {ok:false};
     const verify=()=>verifySnapshot(sender,url,context,item.account,crypto.randomUUID(),'check');
     if(!await verify())return {ok:false};
     const plan=await getPlan(item.id);
@@ -470,9 +481,9 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
       try{receipt={...await jupiterOrderReceipt(plan,submit),checkedAt:Date.now()};}
       catch { /* No status can be certified from this read. Allow retry from Saved plans. */ }
     }
-    if(pendingJupiter.get(scope)!==item || !await verify())return {ok:false};
-    await replaceJupiterReceipt(plan,receipt,()=>pendingJupiter.get(scope)===item && item.until>=Date.now());
-    pendingJupiter.delete(scope);
+    if(!unambiguous(receipt) || !await verify()) return {ok:false};
+    await replaceJupiterReceipt(plan,receipt,()=>unambiguous(receipt));
+    pendingJupiter.delete(item.id);
     const channel=new BroadcastChannel('perp-atlas/plan-changes');
     channel.postMessage('reference');channel.close();
     return {ok:true};

@@ -95,3 +95,5 @@ worker の読取契約は以下の三つとする。応答に対象口座・epoc
 受付・拒否・未確認・部分成立・未約定取消・部分成立後の取消・全量成立を区別し、USD の要求元本、成立量、未成立量、署名を表示する。約定 ID、建玉、市場、方向、USD 増加額、価格、時刻が取込履歴の入口と一致したときに計画との照合が成立する。再取込のたびに明細を照合し直す。受付後は「確定した送信結果を照会」で最新の確定状態を取得できる。照合解除後は従来の約定 ID 登録・履歴からの選択にも戻れる。
 
 採用イベントは固定 IDL の CreatePositionRequest、InstantCreateLimitOrder、IncreasePosition、InstantIncreasePosition、ClosePositionRequest。RPC の欠損、未知の版・イベント、作成まで遡れない32件を超える要求履歴、同一 slot の別取引で前後を確認できない場合は取得不能になる。ウォレットで署名前に取り消した操作や取引に紐付く公開応答がない操作は未確認として扱う。模擬応答の検査には `node --test test/jupiter-receipt.test.js` と `node scripts/check-jupiter-receipt.cjs` を使う。本人許諾を得た実発注による確認は #27 と合わせて未了。[固定 IDL](https://github.com/julianfssen/jupiter-perps-anchor-idl-parsing/blob/630cfd72cad499f45453a53383d7ac6d3e09e022/src/idl/jupiter-perpetuals-idl-json.json)・[Jupiter の CPI 読み取り例](https://github.com/julianfssen/jupiter-perps-anchor-idl-parsing/blob/630cfd72cad499f45453a53383d7ac6d3e09e022/src/examples/get-perpetuals-events.ts)
+
+送信時刻は計画クリックから2分以内の確定トランザクションで検証する。同じ口座・市場・方向・USD額でこの時刻に合う計画が複数ある場合、別タブや署名未登録の候補も含めて保留する。古い計画を再照会するときも元の送信時刻による期限を使う。クリックと同じ秒で前後を確定できない送信は保留する。確定済みの成立と取消は、その後の RPC の一時欠落や短い履歴で取り消されない。拒否は当該 Jupiter 命令のインデックスで失敗した場合に限る。
