@@ -26,6 +26,27 @@ export function scanProgress(scope) {
   });
 }
 
+// Return only retrievals belonging to the selected journal account. A
+// GMTrade position RPC is keyed by position address, not wallet address.
+export function accountScans(account, positions) {
+  const rpc = new Set(positions.filter(p => p.historySource === 'rpc').map(p => p.position));
+  const pda = /^PDA (\d+) \/ /.exec(account.subaccount ?? '')?.[1];
+  return transaction(['scans'], 'readonly', (tx, done) => {
+    const rows = [];
+    const prefix = ['live', account.venue];
+    const request = tx.objectStore('scans').openCursor(IDBKeyRange.bound(prefix, [...prefix, []]));
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return done(rows);
+      const [, , address, index, source] = cursor.key;
+      const matches = source === 'rpc-position' ? rpc.has(address) :
+        address === account.account && (account.venue !== 'phoenix' || index === pda);
+      if (matches) rows.push({address, source, ...cursor.value});
+      cursor.continue();
+    };
+  });
+}
+
 // An outstanding position query may not reveal its owner until a later RPC
 // response. Keep deletion fences only for the lifetime of that query.
 export async function rpcOwnerTag(owner) {
@@ -156,6 +177,18 @@ export async function openHistoryScan(scope, { resume = false, after, signal, on
             const pending = (current.pending ?? 0) + Number(end != null) - Number(req.result?.next != null);
             const info = { ...current, pages: current.pages + 1, count: current.count + count, updatedAt,
               pending, missing: (current.missing ?? 0) + Number(Boolean(missing)), last: { name: stream, next: end } };
+            // Only the timestamps of rows on an incomplete page are known.
+            // Keep those ranges after the temporary page bodies are discarded.
+            if (missing && Number.isSafeInteger(oldest) && Number.isSafeInteger(newest) && oldest <= newest) {
+              const ranges = [...(current.affectedRanges ?? []), [oldest,newest]].sort((a,b) => a[0]-b[0]);
+              info.affectedRanges = [];
+              for (const [from,to] of ranges) {
+                const last = info.affectedRanges.at(-1);
+                if (last && from <= last[1]) last[1] = Math.max(last[1],to);
+                else info.affectedRanges.push([from,to]);
+              }
+              info.datedMissingPages = (current.datedMissingPages ?? 0) + 1;
+            }
             if (ownerTags?.length) info.ownerTags = [...new Set([...(current.ownerTags ?? []), ...ownerTags])];
             if (oldest != null) info.oldest = Math.min(current.oldest ?? oldest, oldest);
             if (newest != null) info.newest = Math.max(current.newest ?? newest, newest);

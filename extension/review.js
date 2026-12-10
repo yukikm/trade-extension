@@ -1,4 +1,4 @@
-import { UNIT as cashScale } from './decimal.js';
+import { numeric, UNIT as cashScale } from './decimal.js';
 import { realizedFillAmounts } from './fill-gross.js';
 import { cashTerms, convertedCost } from './cash-terms.js';
 import { tr } from './i18n.js';
@@ -416,12 +416,22 @@ export function reconstructPositions(history) {
 // Return a join function. No still-open or stale bars are used as pre-entry data.
 export function spotContext(candles, symbol = 'SOL') {
   const bars = priceIndex(candles, Number.MAX_SAFE_INTEGER);
-  return (p) => {
+  const lookup = (p) => {
     const asset = p.symbol.toUpperCase().replace(/(?:[-/](?:USD|USDC|USDT|PERP))+$/, '');
     if (asset !== symbol.toUpperCase()) return null;
     const start = Math.floor(p.openedAt / FIVE_MINUTES) * FIVE_MINUTES - FIVE_MINUTES;
     return spotFeatures(bars, start, p.openedAt);
   };
+  lookup.missingTimes = p => {
+    const end = Math.floor(p.openedAt / FIVE_MINUTES) * FIVE_MINUTES;
+    const missing = [];
+    for (let at = end - 13 * FIVE_MINUTES; at < end; at += FIVE_MINUTES) {
+      const bar = bars.get(at,p.openedAt);
+      if (!bar || !numeric(bar.volume) || bar.volume < 0) missing.push(at);
+    }
+    return missing;
+  };
+  return lookup;
 }
 
 export function summarizePositions(positions, { exact = false } = {}) {

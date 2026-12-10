@@ -24,6 +24,7 @@ import { button, choice, el, table } from './review-elements.js';
 import { exitBasis } from './exit-reference.js';
 import { createExitMarkets, loadExitDays, missingExitDays } from './exit-markets.js';
 import { createExitComparison } from './exit-comparison-ui.js';
+import { reviewBreakdown } from './review-breakdown-ui.js';
 import { createStreakComparison } from './streaks-ui.js';
 import { createGuardReplay } from './guard-replay-ui.js';
 import { replayExit } from './exit-replay.js';
@@ -495,6 +496,7 @@ export function renderReview(
   const focusDetail = Boolean(selection?.positionId || focusTrade);
   let similar = Number.isFinite(cutoff), range = selection?.range === 'all' ? 'all' : '100', group = selection?.group, asset = '',
     side = selection?.side ?? '', regime = '', planFilter = '', page = 0, selected = selection?.positionId ?? '';
+  const breakdownState = {open:false, dimension:'all'};
   let detailDraft, updateAccountSpot, updateGmtradeSpot;
   activeViews.set(container, { token, venue, demo, selection, refresh, perp, sourceSymbol });
   const groupName = demo ? tr('デモ口座 · 架空の約定', 'Demo account · simulated fills') : tr('端末に保存した口座履歴', 'Account history on this device');
@@ -1062,12 +1064,12 @@ export function renderReview(
       ? similarTrades({ closed: all, group, selection: { cutoff, side, reference, symbol: sourceSymbol }, range, context: p => contexts.get(p) })
       : null;
     const candidates = comparison?.rows ?? scoped;
+    const matchesSelection = p => (!planFilter || linkStatus(linkedPlans.get(p)) === planFilter) &&
+      (!asset || p.symbol === asset) && (!side || p.side === side);
     const rows = candidates.filter((p) => {
       const c = contexts.get(p);
       return (
-        (!planFilter || linkStatus(linkedPlans.get(p)) === planFilter) &&
-        (!asset || p.symbol === asset) &&
-        (!side || p.side === side) &&
+        matchesSelection(p) &&
         (!regime ||
           (regime === 'missing'
             ? !c
@@ -1107,6 +1109,10 @@ export function renderReview(
           ]
         )
       );
+      listing.append(reviewBreakdown({file, account:sourceAccount, stored:[...all,...active], history:historical,
+        candidates:(comparison?.eligibleRows ?? scoped).filter(matchesSelection), matches:rows, contexts,
+        conditions:{similar, regime, reference}, state:breakdownState, gapsFor:context.missingTimes,
+        inspect:p => detail(p,context,linkedPlans.get(p),demo ? 'demo' : 'live',perp,venue,historicalExits,newDetail(p.id))}));
       if (similar && rows.length && !gmtradeNative) {
         listing.append(el('p',
           tr('勝ち ' + stats.wins + '件（平均 ' + difference(stats.winMean) + '） ／ 負け ' + stats.losses +
