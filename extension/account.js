@@ -178,6 +178,56 @@ function pacificaPage(body) {
   return { data: body.data, next: nextCursor(body.has_more, body.next_cursor) };
 }
 
+// orders/history is scoped by account. history_by_id omits the owner.
+export async function pacificaOrderStatus(plan, fetcher = fetch, signal) {
+  const unknown = {state:'unknown'};
+  const account = publicKey(plan.account), orderId = plan.entryReference;
+  if (plan.venue !== 'pacifica' || plan.mode !== 'live' || plan.dataMode !== 'live-order' ||
+      !['SOL','BTC','ETH'].includes(plan.symbol) || !['long','short'].includes(plan.side) ||
+      !['open','increase','open-or-increase'].includes(plan.capture?.purpose) ||
+      !Number.isSafeInteger(plan.time) || (plan.subaccount ?? 0) !== 0 ||
+      typeof orderId !== 'string' || !/^[1-9]\d{0,19}$/.test(orderId)) return unknown;
+  const coverage = watchCoverage(fetcher);
+  const fields = new Set(['initial_amount','filled_amount','cancelled_amount']);
+  const rows = await collectPages(async cursor => {
+    const url = new URL('orders/history', PACIFICA);
+    url.searchParams.set('account',account);
+    url.searchParams.set('limit','100');
+    if (cursor) url.searchParams.set('cursor',cursor);
+    const page = await request(coverage.read,url.href,signal ? {signal} : {},fields);
+    if (coverage.partial || page.error || page.code || (page.account != null && page.account !== account))
+      fail(tr('注文履歴の照会範囲を確認できません。','Could not verify the order history coverage.'));
+    return page;
+  },pacificaPage,row => row && String(row.order_id) === orderId);
+  if (rows.length !== 1) return unknown;
+  const [row] = rows;
+  if ((row.account != null && row.account !== account) || (row.subaccount ?? 0) !== 0 ||
+      row.symbol !== plan.symbol || row.side !== (plan.side === 'long' ? 'bid' : 'ask') ||
+      !['limit','market'].includes(row.order_type) || (plan.capture.orderType && plan.capture.orderType !== row.order_type) ||
+      row.reduce_only !== false || !Number.isSafeInteger(row.created_at) || row.created_at < plan.time ||
+      !Number.isSafeInteger(row.updated_at) || row.updated_at < row.created_at || row.updated_at > Date.now()) return unknown;
+  const amounts = [row.initial_amount,row.filled_amount,row.cancelled_amount];
+  if (!amounts.every(v => typeof v === 'string' && /^\d{1,20}(?:\.\d{1,18})?$/.test(v))) return unknown;
+  const [initial,filled,cancelled] = amounts.map(v => fixedDecimal(v));
+  const remaining = initial - filled - cancelled;
+  if (initial <= 0n || remaining < 0n) return unknown;
+  if (plan.inputUnit === plan.symbol) {
+    const wanted = plan.capture.rawQuantity;
+    if (typeof wanted !== 'string' || !/^\d{1,20}(?:\.\d{1,18})?$/.test(wanted) || fixedDecimal(wanted) !== initial) return unknown;
+  }
+  let state;
+  switch (row.order_status) {
+    case 'open': if (filled === 0n && cancelled === 0n) state = 'accepted'; break;
+    case 'partially_filled': if (filled > 0n && remaining > 0n) state = 'partial'; break;
+    case 'filled': if (filled === initial) state = 'filled'; break;
+    case 'cancelled': if (remaining === 0n && cancelled > 0n) state = filled ? 'partialCancel' : 'cancelled'; break;
+    case 'rejected': if (filled === 0n && (cancelled === 0n || cancelled === initial)) state = 'rejected'; break;
+  }
+  if (!state) return unknown;
+  return {state,orderId,initial:textAmount(initial),filled:textAmount(filled),cancelled:textAmount(cancelled),
+    remaining:state === 'rejected' ? '0' : textAmount(remaining),unit:plan.symbol,updatedAt:row.updated_at};
+}
+
 function pacificaInstrumentTypes(body) {
   if (body?.success !== true || !Array.isArray(body.data)) fail(tr('Pacificaの市場種別を取得できません。', 'Could not load Pacifica market types.'));
   const types = new Map();

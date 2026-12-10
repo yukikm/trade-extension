@@ -302,3 +302,5 @@ BULKの保有中建玉を確認するため、取引レビューで履歴を取�
 BULK・Pacifica・Phoenixは片建て、Jupiter・GMTradeは両建てを区別する。PhoenixはPDA 0の通常クロス口座、GMTradeは現在の銘柄のUSDC-USDCプールを対象とする。JupiterのUSD元本とGMTradeの未確認の指数桁は元の単位で表示する。原資産数量と建値を確認できる建玉だけを試算に使い、手入力の仮定は別に保持する。取得途中の応答・残数量を確認できない注文・選択変更は取得保留となる。取得停止、画面を閉じる、口座変更または鮮度期限で試算から明細を外す。
 
 オフラインの自動試験は `node --test test/account-snapshot*.test.js`。インストール済み拡張と合成口座の接続試験は `node scripts/check-account-snapshot.cjs`、ブラウザページと実アダプターの試験は `node scripts/check-account-snapshot.cjs --page`。
+
+Pacificaの保存済み計画で手動登録した注文IDは、計画画面の「登録IDの注文状態をPacificaに照会」から、登録時の口座の注文履歴と照合できる。通常口座の全ページを確認し、銘柄・方向・注文時刻・注文種別が一致したとき、取引所が報告する注文量・成立量・取消量・残量を表示する。資金調達と分割約定は「取引レビュー」の直接取込で確認する。取引所での最終確定と計画を一対一に結ぶ実画面の証跡は未確認のため、注文IDは自動登録しない。[Pacifica公式の注文履歴仕様](https://github.com/pacifica-fi/pacifica-mcp/blob/fbbea19681b78ebe791fdaed3d1c9389e004736f/src/tools/orders.ts#L119-L127)
