@@ -69,10 +69,11 @@ export function createPublicReads({ fetcher = (...args) => fetch(...args), clock
     return {status:429, headers:{'Retry-After': String(Math.ceil(wait / 1000))}, body:null};
   }
   async function read(url, signal) {
+    const waitUntil = clock() + maxWait;
     for (let attempt = 0; ; attempt++) {
       let wait = (cooldown.get(url.origin) || 0) - clock();
       while (wait > 0) {
-        if (wait > maxWait) return limited(wait);
+        if (clock() + wait > waitUntil) return limited(wait);
         await sleep(wait, signal);
         wait = (cooldown.get(url.origin) || 0) - clock();
       }
@@ -161,7 +162,8 @@ function workerGet(url, signal) {
 }
 
 export async function publicMarketFetch(target, options = {}) {
-  if (options.method && options.method !== 'GET' || options.body || options.headers || !marketURL(target))
+  if ((options.method && options.method !== 'GET') || options.body || options.headers ||
+      (options.credentials && options.credentials !== 'omit') || !marketURL(target))
     return globalThis.fetch(target, options);
   const dashboard = globalThis.location?.protocol === 'chrome-extension:' && globalThis.document &&
     location.pathname === '/dashboard.html' && globalThis.chrome?.runtime?.connect;

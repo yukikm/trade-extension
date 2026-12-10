@@ -1,16 +1,20 @@
 import { tr } from './i18n.js';
 
 // UTC half-open intervals. Multiple revisions of a bar are one covered interval.
-export function missingIntervals(bars, from, until, interval) {
+export function missingTimes(bars, times, interval) {
   const seen = new Set(bars.map(bar => bar.time));
   const gaps = [];
-  for (let time = from; time < until; time += interval) {
+  for (const time of times) {
     if (seen.has(time)) continue;
     const previous = gaps.at(-1);
     if (previous?.to === time) previous.to += interval;
     else gaps.push({from:time, to:time + interval});
   }
   return gaps;
+}
+function missingIntervals(bars, from, until, interval) {
+  const count = (until - from) / interval;
+  return missingTimes(bars, Array.from({length:count}, (_, i) => from + i * interval), interval);
 }
 const utc = time => new Date(time).toISOString().slice(0, 16).replace('T', ' ');
 export function gapLabel(gaps) {

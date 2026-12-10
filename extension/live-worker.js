@@ -538,7 +538,7 @@ export function createLiveService({
       reference:draft.orderDraft.entryExact ?? entryPrice, terms, limitEntry,
     });
     if (draft.orderDraft?.ticket?.operation === 'reduceOnly' && !snapshot) throw stale();
-    const validUntil = Math.min(snapshot?.validUntil ?? Infinity, reference.validUntil, daily?.validUntil ?? Infinity, similar ? cutoff + BAR : Infinity);
+    const validUntil = Math.min(snapshot?.validUntil ?? Infinity, reference.validUntil, daily?.validUntil ?? Infinity, similar || sim ? cutoff + BAR : Infinity);
     const usdAssumption = venue === 'phoenix' ? phoenixAssumption() : null;
     const result = {
       id: uuid(),
