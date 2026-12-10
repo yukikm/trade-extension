@@ -13,6 +13,7 @@
     "start": "node scripts/demo.js",
     "test:explanations": "node scripts/check-explanations.cjs && node scripts/check-explanation-handoff.cjs && node scripts/check-review-explanations.cjs",
     "test:explanations-live": "node --env-file=.env scripts/check-explanations-live.js",
+    "test:beta-load": "node scripts/check-beta-load.mjs",
     "test:beta": "node scripts/check-beta.mjs",
     "test:guard-replay": "node scripts/check-guard-replay.cjs",
     "test:interventions": "node scripts/check-interventions.cjs",
