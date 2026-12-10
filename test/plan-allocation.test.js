@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { decimal, textAmount } from '../extension/decimal.js';
 import { scenario, scenarioSettlement } from '../extension/analysis.js';
 import { parseHistory, reconstructPositions } from '../extension/review.js';
-import { applyOrderLinks, confirmPlanOrder, indexPlanFills, orderIndex, retainOrderLinks } from '../extension/plan-link.js';
+import { applyOrderLinks, confirmPlanOrder, eligiblePlans, indexPlanFills, orderIndex, retainOrderLinks } from '../extension/plan-link.js';
 import { compareExecution } from '../extension/plan-review.js';
 
 const time = Date.UTC(2026,11,1);
@@ -59,6 +59,37 @@ test('unmatched entries stay distinct and a multi-owner exit needs identified fe
     assert.equal(report.quantity.actual,'1');
   }
 });
+test('a zero gross shared across different entries cannot establish zero profit for each plan',()=>{
+  const entries = [fill('1','buy','1','99','0','A','a'),fill('2','buy','1','101','0','B','b')];
+  const close = fill('3','sell','2','100','0',null,'exit',{reportedGross:'0'});
+  for (const p of run([...entries,close]).reports.values()) {
+    assert.equal(p.scenarios.length,0);
+    assert.equal(p.allocation.closed,'1');
+    assert.deepEqual(p.allocation.pending.map(e=>e.id),['3']);
+  }
+  const refs = [ref('1','1',{grossUsd:'1'}),ref('2','1',{grossUsd:'-1'})];
+  const {reports}=run([...entries,{...close,entryAllocations:refs}]);
+  verified(reports.get('A'),'1'); verified(reports.get('B'),'-1');
+});
+
+test('an unidentified partial among one plan’s split entries preserves the plan and later receipt constraints',()=>{
+  const entries = [fill('1','buy','1','99','0','A','a'),fill('2','buy','1','101','0','A','a')];
+  const reduce = fill('3','sell','1','103','0.1',null,'reduce');
+  const add = fill('4','buy','1','104','0','B','b');
+  const exit = fill('5','sell','2','110','0',null,'exit');
+  const {reports} = run([...entries,reduce,add,exit]);
+  verified(reports.get('A'),'12.9'); verified(reports.get('B'),'6');
+  assert.equal(reports.get('A').allocation.closed,'2');
+  assert.equal(reports.get('B').allocation.closed,'1');
+  assert.deepEqual(reports.get('A').allocation.receipts.map(e=>e.id),['1','2','3','5']);
+  for (const surviving of ['1','2']) {
+    const later = {...exit,entryAllocations:[ref(surviving,'1'),ref('4','1')]};
+    verified(run([...entries,reduce,add,later]).reports.get('A'),'12.9');
+  }
+  const impossible = {...exit,entryAllocations:[ref('1','1'),ref('2','1')]};
+  assert.ok(run([...entries,reduce,add,impossible]).reports.get('A').allocation.pending.some(e=>e.id==='5'));
+});
+
 test('a reversal order joins the two portions only for a captured reversal plan',()=>{
   const reverse=plan('R',{side:'short',inputValue:3,notional:390,entryPrice:130,takeProfitPrice:120,stopLossPrice:140,
     capture:{purpose:'reverse',rawQuantity:'3'},observation:{account:'owner'}});
@@ -81,6 +112,28 @@ test('a reversal order joins the two portions only for a captured reversal plan'
   const claim=indexPlanFills(positions,[plans[0],reverse],'live',orders).get(p).get('R');
   verified(compareExecution(p,reverse,claim.fills,claim.reversal),'9.7');
   assert.throws(()=>confirmPlanOrder({...reverse,capture:{purpose:'increase'}},p,'flip',orders,h,[]));
+  const oldSide = fill('4','sell','2','130','0.4','R','flip');
+  const newSide = fill('6','sell','1','130','0.2','R','flip');
+  const split = run([open,oldSide,newSide,cover],[plans[0],reverse]);
+  const report=split.reports.get('R');
+  verified(report,'9.7'); verified(split.reports.get('A'),'59.6');
+  assert.equal(report.reversal.closingNet,'59.6');
+  assert.deepEqual([report.reversal.closed.actual,report.reversal.opened.actual,report.reversal.quantity.actual],['2','1','3']);
+  const linkable = run([open,{...oldSide,planId:null},{...newSide,planId:null},cover]);
+  const position=linkable.positions.closed.find(p=>p.side==='short');
+  const splitLink=confirmPlanOrder(reverse,position,'flip',linkable.orders,linkable.h,[]);
+  const indexed=[...linkable.orders.values()].find(o=>o.reverse).reverse;
+  assert.deepEqual(eligiblePlans([reverse,{...reverse,id:'ordinary',capture:{purpose:'open'}},
+    {...reverse,id:'saved-late',time:oldSide.time+1}],position,indexed.fills,linkable.h,[],indexed.closing).map(x=>x.id),['R']);
+  applyOrderLinks(retainOrderLinks([splitLink],linkable.orders),linkable.orders);
+  const matched=indexPlanFills(linkable.positions,[reverse],'live',linkable.orders).get(position).get('R');
+  verified(compareExecution(position,reverse,matched.fills,matched.reversal),'9.7');
+  const tie = {...newSide,time:oldSide.time};
+  assert.ok(run([open,oldSide,tie,cover],[plans[0],reverse]).reports.get('R').reason);
+  verified(run([open,{...tie,sourceOrder:2},{...oldSide,sourceOrder:1},cover],[plans[0],reverse]).reports.get('R'),'9.7');
+  const intervening = [fill('5','buy','1','130','0',null,'other'),fill('8','sell','1','129','0',null,'other-exit',{time:time+550})];
+  assert.ok(run([open,oldSide,...intervening,newSide,cover],[plans[0],reverse]).reports.get('R').reason);
+
 });
 
 test('an unconverted fee with an exact reference holds only the affected plan',()=>{

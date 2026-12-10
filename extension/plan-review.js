@@ -185,7 +185,7 @@ export function compareExecution(position, plan, fills, reversal) {
   if (recorded) plan = recorded.plan;
   const mixed = position.events.some(e => e.planId !== plan.id && (e.planId != null && e.planId !== e.reversalCloseFor || ['新規','増玉'].includes(e.action)));
   const allocation = !position.native && position.closedAt != null && (mixed || position.events.some(e=>e.entryAllocations))
-    ? planAllocation(position, fills) : null;
+    ? planAllocation(position, fills, plan.id) : null;
   const netActual = allocation ? allocation.net : tradeOnly ? position.tradeNetExact : position.netExact;
   const costActual = allocation ? allocation.cost : tradeOnly ? position.tradeCostExact : position.costExact;
   const raw = plan.capture?.rawQuantity ?? plan.inputValue;

@@ -15,9 +15,11 @@ function conserves(parts, expected) {
 }
 
 // An explicit entry reference belongs to one source fill in this lifecycle.
-// Only a sole remaining lot or a close of *all* remaining lots is otherwise
-// identifiable by quantity. Never choose FIFO or split an unreported fee.
-export function planAllocation(p, fills) {
+// A partial close may identify a single plan without identifying its fill.
+// Preserve both that plan's remaining quantity and the limits on each entry.
+export function planAllocation(p, fills, plan) {
+  if (!plan || fills.some(e => e.planId !== plan))
+    return {receipts:[], pending:fills, closed:'0'};
   const own = new Set(fills);
   const lots = new Map(), held = new Set(), owners = new Map(), receipts = new Set(), pending = new Set();
   let heldQuantity = 0n;
@@ -25,7 +27,6 @@ export function planAllocation(p, fills) {
     if (!owners.has(owner)) owners.set(owner, {entry:0n, exit:0n, added:0n, closed:0n, cost:0n, gross:0n, reported:0, exits:0});
     return owners.get(owner);
   };
-  const plan = fills[0]?.planId;
   let incompleteCost = false, incompleteGross = false;
   function hold(e, affected, dimension) {
     if (!affected || affected.has(plan)) pending.add(e);
@@ -94,18 +95,37 @@ export function planAllocation(p, fills) {
     if (refs) {
       legs = refs.map(ref=>({lot:lots.get(key(ref)),qty:decimal(ref.quantity),ref}));
       if (new Set(refs.map(key)).size !== refs.length || sum(legs.map(leg=>leg.qty)) !== qty ||
-          legs.some(leg=>!leg.lot || leg.qty > leg.lot.held)) { hold(e); continue; }
+          legs.some(leg=>!leg.lot)) { hold(e); continue; }
+    } else if (held.size && qty === heldQuantity) {
+      legs = [...held].map(lot=>({lot,qty:lot.held}));
     } else {
-      if (held.size === 1 && qty <= heldQuantity) legs = [{lot:held.values().next().value,qty}];
-      else if (held.size && qty === heldQuantity) legs = [...held].map(lot=>({lot,qty:lot.held}));
-      else { hold(e,new Set([...held].map(lot=>lot.owner))); continue; }
+      const activeOwners = new Set([...held].map(lot=>lot.owner));
+      if (activeOwners.size !== 1 || qty > heldQuantity) { hold(e,activeOwners); continue; }
+      let group = held.values().next().value;
+      if (held.size > 1) {
+        // The source identifies the owner, but not which of its entries was
+        // reduced. Later receipts must fit both the entry and the group.
+        group = {owner:group.owner, held:heldQuantity};
+        for (const lot of held) lot.parent = group;
+        held.clear();
+        held.add(group);
+      }
+      legs = [{lot:group,qty}];
     }
+    const deductions = new Map();
+    for (const leg of legs) {
+      for (let lot = leg.lot; lot; lot = lot.parent)
+        deductions.set(lot,(deductions.get(lot) ?? 0n) + leg.qty);
+    }
+    if ([...deductions].some(([lot,quantity]) => quantity > lot.held)) { hold(e); continue; }
+    for (const [lot,quantity] of deductions) {
+      lot.held -= quantity;
+      if (!lot.held) held.delete(lot);
+    }
+    heldQuantity -= qty;
     fees(e, legs, e.fee);
     const byOwner = new Map();
     for (const {lot,qty} of legs) {
-      lot.held -= qty;
-      heldQuantity -= qty;
-      if (!lot.held) held.delete(lot);
       byOwner.set(lot.owner,(byOwner.get(lot.owner) ?? 0n) + qty);
     }
     const hasGross = legs.some(leg=>leg.ref?.grossUsd != null);
@@ -114,7 +134,7 @@ export function planAllocation(p, fills) {
     else if (numeric(e.reportedGross)) {
       if (hasGross) for (const {lot,ref} of legs) bucket(lot.owner).gross += decimal(ref.grossUsd);
       else if (byOwner.size === 1) bucket(legs[0].lot.owner).gross += decimal(e.reportedGross);
-      else if (decimal(e.reportedGross)) hold(e,new Set(byOwner.keys()),'gross');
+      else hold(e,new Set(byOwner.keys()),'gross');
     }
     for (const [owner,quantity] of byOwner) {
       const totals = bucket(owner);

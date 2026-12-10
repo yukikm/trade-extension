@@ -96,15 +96,17 @@ export function orderIndex(positions) {
     }
   }
   for (const order of index.values()) {
-    if (order.position || !order.fills.some(e => e.part === 'open')) continue;
+    if (order.position) continue;
     const fills = order.fills.filter(entry), closing = order.fills.filter(e => !entry(e));
     const p = parents.get(fills[0]), old = parents.get(closing[0]);
     const first = fills[0], last = closing.at(-1);
-    if (!old || !p || p === old || p.native || !first || first.part !== 'open' || last.part !== 'close' ||
-        sourceEventKey(first) !== sourceEventKey(last) || p.events[0] !== first || old.events.at(-1) !== last ||
+    if (!old || !p || p === old || p.native || old.side === p.side || !first || first.action !== '新規' ||
+        last.action !== '決済' || p.events[0] !== first || old.events.at(-1) !== last ||
         !fills.every(e=>parents.get(e) === p && e.side === first.side) ||
         !closing.every(e=>parents.get(e) === old && e.type === 'fill' && e.side === first.side)) continue;
-    order.reverse = {position:p, fills, closing, oldPosition:old, oldPositionId:old.id};
+    const sameFill = first.part === 'open' && last.part === 'close' && sourceEventKey(first) === sourceEventKey(last);
+    if (sameFill || p.previousOrderClose === sourceEventKey(last))
+      order.reverse = {position:p, fills, closing, oldPosition:old, oldPositionId:old.id};
   }
   return index;
 }
@@ -141,12 +143,13 @@ export function applyOrderLinks(links, index) {
   }
 }
 
-export function eligiblePlans(plans, position, fills, history, links) {
+export function eligiblePlans(plans, position, fills, history, links, closing) {
   if (!fills.length || fills.some((e) => e.planId)) return [];
+  const reversal = !!closing || fills[0].part === 'open';
   const taken = new Set(links.map((l) => l.planId));
   for (const event of history.events) if (event.planId) taken.add(event.planId);
-  return plans.filter((plan) => !plan.entryReference && (fills[0].part !== 'open' || plan.capture?.purpose === 'reverse') && samePlanScope(plan, position) &&
-    matchesAction(plan, position, fills[0]) && savedBy(plan, fills[0].time) &&
+  return plans.filter((plan) => !plan.entryReference && (!reversal || plan.capture?.purpose === 'reverse') && samePlanScope(plan, position) &&
+    matchesAction(plan, position, fills[0]) && savedBy(plan, (closing ?? fills)[0].time) &&
     !taken.has(plan.id)).sort((a, b) => b.time - a.time);
 }
 
@@ -156,7 +159,7 @@ export function confirmPlanOrder(plan, position, orderId, index, history, links)
   if (order?.closing && (!savedBy(plan,order.closing[0].time) || order.closing.some(e=>e.planId))) throw Error(
     tr('反転の決済側を照合できません。', 'Cannot verify the closing side of the reversal.'));
   if (order?.position !== position || links.some((l) => orderKey(l, referenceId(l)) === orderKey(position, orderId)) ||
-      !eligiblePlans([plan], position, order.fills, history, links).length)
+      !eligiblePlans([plan], position, order.fills, history, links, order.closing).length)
     throw Error(tr('注文と計画の口座・市場・方向・時刻または既存の照合を確認してください。', 'Check the account, market, side, timestamps and existing links for the order and plan.'));
   const first = order.fills[0];
   return { venue: position.venue, account: position.account, subaccount: position.subaccount ?? null,

@@ -324,7 +324,7 @@ export function unallocatedReceipts(p, events) {
 }
 
 export function reconstructPositions(history) {
-  const active = new Map();
+  const active = new Map(), lastFlatFill = new Map();
   const closed = [];
   const accountPayments = new Map();
   const paymentKey = (e, market, bucket) => key(e.venue, e.account, e.subaccount ?? null, market, bucket, ...fileLane(e));
@@ -371,6 +371,10 @@ export function reconstructPositions(history) {
     if (!p || p.side === side) {
       if (!p) {
         p = startPosition(e, side);
+        const prior = lastFlatFill.get(group);
+        if (e.orderId && e.orderId === prior?.orderId && e.side === prior.side && byReceiptTime(prior,e) < 0)
+          p.previousOrderClose = sourceEventKey(prior);
+        lastFlatFill.delete(group);
         active.set(group, p);
       }
       enter(p, e, quantity, price, fee);
@@ -409,7 +413,7 @@ export function reconstructPositions(history) {
         enter(reversed, e, quantity - qty, price, convertedOpen == null ? 0n : decimal(convertedOpen, 'fee'));
         markFee(reversed, originalOpen, 'open', convertedOpen != null, accountFee);
         active.set(group, reversed);
-      }
+      } else if (e.orderId) lastFlatFill.set(group,e);
     }
   }
   for (const times of accountPayments.values()) times.sort(byReceiptTime);

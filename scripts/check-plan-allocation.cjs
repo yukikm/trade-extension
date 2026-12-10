@@ -53,6 +53,9 @@ async function check(locale) {
       window.show=async function(version,side='long') {
         const copy=structuredClone(events);
         if(version==='hold')delete copy[3].entryAllocations;
+        if(version==='split-reversal')copy.splice(4,1,
+          fill(7,'sell','1','130','0.3','flip','plan-reverse'),
+          fill(7.5,'sell','1','130','0.3','flip','plan-reverse'));
         if(version!=='first')copy.push(fee);
         const file=parseHistory({version:1,startsFlat:true,events:copy});
         const order={orderId:'split',type:'limit',side:'buy',time:time+300,quantity:'2',filled:'1',
@@ -83,6 +86,10 @@ async function check(locale) {
     assert.match(text,/Previous position at this close|旧建玉の決済時損益/);assert.match(text,/\$18\.70/);
     assert.match(text,/\$9\.60/); // Newly opened short earns 10 less 0.3 and 0.1.
     assert.equal(await box.locator('.review-attribution').count(),1);
+    await page.evaluate(()=>window.show('split-reversal','short'));
+    const separate = await box.innerText();
+    assert.match(separate,/Previous position at this close|旧建玉の決済時損益/);
+    assert.match(separate,/\$18\.70/); assert.match(separate,/\$9\.60/);
   } finally {await browser.close();}
 }
 (async()=>{for(const locale of ['ja-JP','en-US'])await check(locale);console.log('Plan allocation: partial cancellation, mixed entries, late costs, unresolved receipts and reversal');})()

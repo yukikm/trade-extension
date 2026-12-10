@@ -857,13 +857,14 @@ export function renderReview(
       return section;
     }
     const fields = el('div', null, 'review-tools'), planField = el('div');
-    const orders = new Map(rows.map((o) => [referenceId(o.fills[0]), o.fills]));
+    const orders = new Map(rows.map((o) => [referenceId(o.fills[0]), o]));
     function selectOrder(id) {
       if (draft.orderId !== id) draft.planId = '';
       draft.orderId = id;
       planField.replaceChildren();
       if (!orders.has(id)) return;
-      const candidates = eligiblePlans(reviewPlans, p, orders.get(id), file, [...file.orderLinks, ...tracked]);
+      const order = orders.get(id);
+      const candidates = eligiblePlans(reviewPlans, p, order.fills, file, [...file.orderLinks, ...tracked], order.closing);
       if (!candidates.length) {
         draft.planId = '';
         planField.append(el('p', tr('この入口までに保存した同じ市場・方向の未照合計画はありません。', 'No unlinked plans for this market and side were saved by the entry time.')));
@@ -882,7 +883,7 @@ export function renderReview(
       }), confirmButton);
     }
     const orderInput = choice(p.native ? tr('入口の明細ID', 'Entry event ID') :
-      tr('入口の注文ID', 'Entry order ID'), [['', tr('選択してください', 'Select an option')], ...[...orders].map(([id, fills]) =>
+      tr('入口の注文ID', 'Entry order ID'), [['', tr('選択してください', 'Select an option')], ...[...orders].map(([id, {fills}]) =>
       [id, id + tr(' ／ ', ' / ') + day(fills[0].time) + tr(' UTC ／ ', ' UTC / ') + tr(fills.length + '約定', `${fills.length} ${fills.length === 1 ? 'fill' : 'fills'}`)])], draft.orderId ?? '', selectOrder);
     if (orders.has(draft.orderId)) selectOrder(draft.orderId);
     fields.append(orderInput, planField);
