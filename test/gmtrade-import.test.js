@@ -3,6 +3,7 @@ import { nativeCashPostings } from '../extension/native-cash-postings.js';
 import { decimal as cashDecimal, textAmount as cashText } from '../extension/decimal.js';
 import assert from 'node:assert/strict';
 import { gmtradeImport, gmtradeOwnerPage, gmtradeOwnerChanges, gmtradePositions, gmtradeReviewDetails, renderGmtrade } from '../extension/gmtrade.js';
+import { groupReview, reviewPopulation } from '../extension/review-breakdown.js';
 import { summarizeTrades } from '../extension/similar-trades.js';
 import { mergeNativePositions, checkedNativePositions } from '../extension/native-history.js';
 import { reviewPositions } from '../extension/review-history.js';
@@ -276,6 +277,23 @@ const priced = rows.map(row => ({
   feesClaimableFundingFeeLongTokenAmount: '0', feesClaimableFundingFeeShortTokenAmount: '0',
 }));
 const nativeTrade = async records => gmtradeImport(gmtradePositions(await events(records))).positions[0];
+
+test('overall review counts confirmed GMTrade trade net and the four signed fee categories', async () => {
+  const confirmed = await nativeTrade(priced);
+  const held = await nativeTrade(rows);
+  const context = new Map();
+  const report = reviewPopulation([confirmed,held],[confirmed,held],context);
+  assert.equal(report.confirmed,1);
+  assert.deepEqual(report.rows,[confirmed]);
+  assert.deepEqual(report.exclusions.get('settlement'),[held]);
+  const [result] = groupReview([confirmed],report.rows,context,'all');
+  assert.equal(result.total,'4.99499999999999999999');
+  assert.equal(result.cost,'0.005');
+  assert.equal(result.maxLoss,'0');
+  for (const [kind,field] of [['tradeFee','order'],['liquidation','liquidation'],['borrow','borrowing'],['funding','funding']])
+    assert.equal(result.cash[kind],cashText(-cashDecimal(confirmed.feeEstimates[field])));
+  assert.equal(result.cash.unclassified,'0');
+});
 
 test('GMTrade values the four recorded charges once per fill without converting the result to a wallet settlement', async () => {
   const [preview] = gmtradePositions(await events(priced));

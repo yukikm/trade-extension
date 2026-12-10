@@ -1,3 +1,4 @@
+import { packEvidence } from './plan-evidence.js';
 import { tr } from './i18n.js';
 import { decimal, numeric } from './decimal.js';
 import { reviewUsd } from './review-money.js';
@@ -86,7 +87,7 @@ function criteria(s) {
 }
 
 export function mountExecution(panel, recalculate) {
-  let currentData, evidence, generation = 0, loading = false;
+  let currentData, evidence, savedFile, generation = 0, loading = false;
   const fields = {}, inputs = node('div');
   inputs.className = 'execution-fields';
   for (const [id, label, min, max, step] of [
@@ -130,13 +131,13 @@ export function mountExecution(panel, recalculate) {
     generation++;
     loading = false;
     file.value = '';
-    evidence = null;
+    evidence = null; savedFile = null;
     fileStatus.textContent = '';
     recalculate();
   };
   file.onchange = async () => {
     const item = file.files[0], ticket = ++generation;
-    evidence = null;
+    evidence = null; savedFile = null;
     loading = !!item && !!currentData;
     fileStatus.textContent = '';
     recalculate();
@@ -148,7 +149,11 @@ export function mountExecution(panel, recalculate) {
       let text;
       try { text = new TextDecoder('utf-8', {fatal:true}).decode(bytes); }
       catch { throw Error(tr('UTF-8のJSONファイルを選んでください。', 'Choose a UTF-8 JSON file.')); }
-      evidence = parseExecutionEvidence(text, currentData.exchange, currentData.symbol);
+      const parsed = parseExecutionEvidence(text, currentData.exchange, currentData.symbol);
+      const packed = await packEvidence(text);
+      if (ticket !== generation) return;
+      evidence = parsed;
+      savedFile = packed;
       fileStatus.textContent = tr('取込済み · 出典は利用者の申告です。','Loaded · Source supplied by user.');
     } catch (e) {
       if (ticket === generation) fileStatus.textContent = e.message;
@@ -163,13 +168,13 @@ export function mountExecution(panel, recalculate) {
       currentData = data;
       generation++;
       loading = false;
-      evidence = null;
+      evidence = null; savedFile = null;
       file.value = '';
       fileStatus.textContent = '';
     }
     output.replaceChildren();
     panel.hidden = !data;
-    if (calc) delete calc.execution;
+    if (calc) { delete calc.execution; delete calc.executionFile; }
     if (!data || !panel.open) return;
     const demo = data.mode === 'demo';
     const supported = demo || ['bulk','pacifica','phoenix'].includes(data.exchange);
@@ -206,6 +211,7 @@ export function mountExecution(panel, recalculate) {
         'Check the notionals (up to 30 decimal places), liquidation threshold and sample criteria.'));
     }
     calc.execution = result;
+    if (savedFile) calc.executionFile = savedFile;
     output.append(node('strong',outcomeText(result)),node('p',summaryText(result)));
     if (result.orderCases) output.append(orderCaseDetails(result));
     if (result.costCases?.length) output.append(replayCostDetails(result.costCases, costSchedule));

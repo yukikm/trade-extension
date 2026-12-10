@@ -264,7 +264,7 @@ export function replay(options) {
   const end = Math.floor((lastDecision - offset) / interval) * interval + offset;
   const slots = Math.max(0, (end - start) / interval + 1);
   const holdoutStart = slots ? start + Math.floor(slots * 7 / 10) * interval : null;
-  const cases = [], orderSignals = [], costEvidence = [];
+  const cases = [], orderSignals = [], decisions = [], costEvidence = [];
   let missingSpot = 0;
   let missingPerp = 0;
   let signals = 0;
@@ -277,12 +277,14 @@ export function replay(options) {
     const time = t + BAR;
     if (time % interval !== offset || time < start || time > end) continue;
     observed++;
+    const decision = { time, outcome:'missingSpot' };
+    decisions.push(decision);
     const signal = signalAt(spotIndex, time, reference, model.direction, thresholdPct);
     if (!signal) {
       missingSpot++;
       continue;
     }
-    if (!signal.match) continue;
+    if (!signal.match) { decision.outcome = 'noSignal'; continue; }
     signals++;
     const entryTime = time + BAR;
     // The spot signal exists even if later candles cannot price the trade.
@@ -290,10 +292,12 @@ export function replay(options) {
     orderSignals.push(window);
     const entryBar = executions.get(entryTime);
     if (entryTime + BAR > asOf || (exitRule.exitMode === 'time' && entryTime + hold + BAR > asOf)) {
+      decision.outcome = 'pending';
       pending++;
       continue;
     }
     if (!usableReplayBar(entryBar, referencePrice)) {
+      decision.outcome = 'missingBar';
       missingPerp++;
       exclusions.missingBar++;
       continue;
@@ -310,10 +314,12 @@ export function replay(options) {
       referencePrice
     );
     if (exit.error === 'pending') {
+      decision.outcome = 'pending';
       pending++;
       continue;
     }
     if (exit.error) {
+      decision.outcome = exit.error;
       exclusions[exit.error]++;
       missingPerp++;
       continue;
@@ -330,6 +336,7 @@ export function replay(options) {
       const entering = entryBar.openExact ?? entryPrice, closing = exitBar.openExact ?? exitPrice;
       if (!positivePrice(entering) || !positivePrice(closing) ||
           Number(entering) !== Number(entryPrice) || Number(closing) !== Number(exitPrice)) {
+        decision.outcome = 'missingBar';
         exclusions.missingBar++;
         missingPerp++;
         continue;
@@ -338,7 +345,7 @@ export function replay(options) {
         entryTime, exitTime, referencePrice));
       const [current, compared] = pair.map(({ lines, ...summary }) => summary);
       costEvidence.push({ time, entryTime, exitTime, current, comparison: compared });
-      if (pair.some(x => x.net == null)) { exclusions.cost = (exclusions.cost || 0) + 1; continue; }
+      if (pair.some(x => x.net == null)) { decision.outcome = 'cost'; exclusions.cost = (exclusions.cost || 0) + 1; continue; }
       pair.forEach((details, i) => {
         const cash = i ? comparison : result;
         const sum = kinds => details.lines.filter(l => !l.inPrice && kinds.includes(l.kind))
@@ -350,6 +357,7 @@ export function replay(options) {
     const cashflows = Object.fromEntries(
       Object.entries(result).map(([key, amount]) => [key, textAmount(amount)])
     );
+    decision.outcome = 'evaluated';
     cases.push({
       time,
       entryTime,
@@ -404,6 +412,8 @@ export function replay(options) {
     signalMode,
     reference,
     orderSignals,
+    // Times absent between the endpoints are missing spot observations.
+    decisions: decisions.sort((a,b) => a.time-b.time),
     cases,
     ...(options.costSchedule && { costEvidence }),
     signals,
