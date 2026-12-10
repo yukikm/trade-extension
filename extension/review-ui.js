@@ -408,7 +408,7 @@ function previousResults(rows, all) {
     ['win', tr('利益の後', 'After a win')],
     ['loss', tr('損失の後', 'After a loss')],
     ['flat', tr('損益ゼロの後', 'After break-even')],
-    ['unknown', tr('初回・順序不明', 'First trade or unknown order')],
+    ['unknown', tr('初回・順序または純損益が不明', 'First trade or unknown order or P&L')],
   ];
   details.append(
     table(
