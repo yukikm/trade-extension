@@ -114,6 +114,12 @@ const { launchOptions, pauseUntil } = require('./extension-browser.cjs');
     assert.equal(projection.scopes[0].days.at(-1).amount, String(10-Number(winner.funding)));
     assert.equal(projection.scopes[0].postings.find(r => r.sourceId === 'fund').originalAmount, '-' + winner.funding);
     await legacy.close();
+    const fx = { currency: 'ETH', decimals: 18 };
+    await upload([fill('fx-open', d, 'buy', '1', '100'), { ...fill('fx-close', next, 'sell', '1', '102'), fee: '1', cash: fx }]);
+    await pauseUntil(async () => (await read())[0]?.positions.closed[0]?.feesExact === null);
+    await page.getByRole('row').filter({ hasText: 'SOL' }).getByRole('button', { expanded: false }).first().click();
+    await page.getByText(/Price P&L.*Fees —/).waitFor();
+    await page.getByRole('cell', { name: '1 ETH (USD conversion unavailable)', exact: true }).waitFor();
     console.log('PASS dashboard import, dated account receipts −3/+8, lifecycle +5, FX evidence, reimport unresolved original token display and v4 migration');
   } finally { server.kill(); await browser?.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

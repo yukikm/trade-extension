@@ -115,6 +115,11 @@ async function editStore(change, { planId, stillCurrent, source, scan, deletePag
 
 const preciseQuantity = new Intl.NumberFormat(tr('ja-JP', 'en-US'), { maximumFractionDigits: 30 });
 const money = value => reviewUsd(value, false);
+function eventCost(event, usd) {
+  if (usd == null && event.originalCost != null && event.cash?.currency)
+    return event.originalCost + ' ' + event.cash.currency + tr('（USD換算未確認）', ' (USD conversion unavailable)');
+  return money(usd);
+}
 const quantity = (value) => value == null || !Number.isFinite(Number(value)) ? '—' : preciseQuantity.format(value);
 const difference = (value, format = money) => (Number(value) > 0 ? '+' : '') + format(value);
 // Keep the original event and filter identifiers stable across languages.
@@ -275,8 +280,8 @@ function detail(p, context, claims, mode, perp, venue, historicalExits, draft) {
           tr(e.action, actionNames[e.action] ?? e.action),
           e.type === 'fill'
             ? `${quantity(e.quantity)} @ ${money(e.price)}`
-            : money(e.amount),
-          e.type === 'fill' ? money(e.fee) : '—',
+            : eventCost(e, e.amount),
+          e.type === 'fill' ? eventCost(e, e.fee) : '—',
           c ? `${c.rangePct.toFixed(2)}%` : '—',
           e.orderId ?? '—',
           e.id,

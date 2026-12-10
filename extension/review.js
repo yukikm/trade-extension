@@ -1,3 +1,5 @@
+import { UNIT as cashScale } from './decimal.js';
+import { realizedFillAmounts } from './fill-gross.js';
 import { cashTerms, convertedCost } from './cash-terms.js';
 import { tr } from './i18n.js';
 import { priceIndex, scenario } from './analysis.js';
@@ -261,9 +263,10 @@ function result(p) {
   out.exitValue = Number(decimalString(p.exitValue / SCALE));
   if (p.closedAt != null) {
     let gross = ((p.side === 'long' ? 1n : -1n) * (p.exitValue - p.entryValue)) / SCALE;
-    const exits = p.events.filter(event => event.type === 'fill' && ['決済','部分決済'].includes(event.action));
-    if (exits.length && exits.every(event => event.reportedGross != null))
-      gross = exits.reduce((sum, event) => sum + decimal(event.reportedGross, 'reportedGross'), 0n);
+    if (p.events.some(event => ['決済', '部分決済'].includes(event.action) && event.reportedGross != null)) {
+      gross = 0n;
+      for (const amount of realizedFillAmounts(p).values()) gross += amount / (cashScale / SCALE);
+    }
     let cost = p.fees + p.funding + p.borrow;
     const settled = p.events.at(-1)?.settlement;
     if (settled) {
@@ -284,23 +287,35 @@ function result(p) {
     out.netExact = decimalString(gross - cost);
     out.net = Number(out.netExact);
   }
+  if (p.cashHold === 'unconverted') {
+    for (const e of p.events) {
+      if ((e.type === 'fill' ? e.fee : e.amount) == null) {
+        const bucket = costBucket(e.type);
+        out[bucket] = out[bucket + 'Exact'] = null;
+      }
+    }
+  }
   return out;
 }
+
+const costBucket = type => ['funding', 'borrow'].includes(type) ? type : 'fees';
+const byReceiptTime = (a, b) => a.time - b.time || compareSubMs(a.subMs ?? '', b.subMs ?? '') ||
+  (a.symbol === b.symbol && a.sourceOrder != null && b.sourceOrder != null ? a.sourceOrder - b.sourceOrder : 0);
 
 export function reconstructPositions(history) {
   const active = new Map();
   const closed = [];
   const accountPayments = new Map();
-  const paymentKey = (e, market) => key(e.venue, e.account, e.subaccount ?? null, market, ...fileLane(e));
+  const paymentKey = (e, market, bucket) => key(e.venue, e.account, e.subaccount ?? null, market, bucket, ...fileLane(e));
   for (const e of history.events) {
     const group = key(e.account, e.subaccount ?? null, e.venue, e.symbol, ...fileLane(e));
     let p = active.get(group);
     if (e.type !== 'fill') {
       if (e.allocation === 'account') {
         if (decimal(e.amount, 'amount')) {
-          const k = paymentKey(e, e.symbol);
+          const k = paymentKey(e, e.symbol, costBucket(e.type));
           if (!accountPayments.has(k)) accountPayments.set(k, []);
-          accountPayments.get(k).push(e.time);
+          accountPayments.get(k).push(e);
         }
         continue;
       }
@@ -309,7 +324,7 @@ export function reconstructPositions(history) {
           tr(`${e.id} の費用を建玉に対応付けられません。保有中の発生日時と同時刻の履歴順を確認してください。`, `Cannot match cost ${e.id} to a position. Check the holding period and the order of events with identical timestamps.`)
         );
       const usd = convertedCost(e.amount, e.cash);
-      const bucket = ['funding','borrow'].includes(e.type) ? e.type : 'fees';
+      const bucket = costBucket(e.type);
       if (usd == null) p.cashHold = 'unconverted';
       else p[bucket] += decimal(usd, 'amount');
       p.events.push({ ...e, ...(e.cash && { originalCost: e.amount }), amount: usd,
@@ -341,8 +356,7 @@ export function reconstructPositions(history) {
     const quantum = 10n ** BigInt(18 - (e.cash?.decimals ?? 18));
     const originalExit = originalFee * qty / quantity / quantum * quantum;
     const convertedExit = convertedCost(decimalString(originalExit), e.cash);
-    const allocated = usdFee !== null && convertedExit !== null;
-    const exitFee = allocated ? decimal(convertedExit, 'fee') : 0n;
+    const exitFee = convertedExit == null ? 0n : decimal(convertedExit, 'fee');
     p.fees += exitFee;
     p.exitQty += qty;
     p.exitValue += price * qty;
@@ -353,7 +367,7 @@ export function reconstructPositions(history) {
       fee: decimalString(exitFee),
       action: p.quantity ? '部分決済' : '決済',
     });
-    markFee(p, originalExit, quantity > qty ? 'close' : undefined, allocated);
+    markFee(p, originalExit, quantity > qty ? 'close' : undefined, convertedExit != null);
     if (p.quantity === 0n) {
       p.closedAt = e.time;
       if (e.subMs) p.closedAfterMs = true;
@@ -361,25 +375,30 @@ export function reconstructPositions(history) {
       active.delete(group);
       if (quantity > qty) {
         const reversed = startPosition(e, side);
-        enter(reversed, e, quantity - qty, price, fee - exitFee);
-        markFee(reversed, originalFee - originalExit, 'open', allocated);
+        const originalOpen = originalFee - originalExit;
+        const convertedOpen = convertedCost(decimalString(originalOpen), e.cash);
+        enter(reversed, e, quantity - qty, price, convertedOpen == null ? 0n : decimal(convertedOpen, 'fee'));
+        markFee(reversed, originalOpen, 'open', convertedOpen != null);
         active.set(group, reversed);
       }
     }
   }
-  for (const times of accountPayments.values()) times.sort((a,b) => a-b);
+  for (const times of accountPayments.values()) times.sort(byReceiptTime);
   const open = [...active.values()].map(result);
   for (const p of [...closed, ...open]) {
-    for (const market of [p.symbol, '@ACCOUNT']) {
-      const times = accountPayments.get(paymentKey(p, market));
+    for (const market of [p.symbol, '@ACCOUNT']) for (const bucket of ['fees', 'funding', 'borrow']) {
+      const times = accountPayments.get(paymentKey(p, market, bucket));
       if (!times) continue;
       let lo = 0, hi = times.length;
       while (lo < hi) {
         const mid = Math.floor((lo + hi) / 2);
-        if (times[mid] < p.openedAt) lo = mid + 1;
+        if (byReceiptTime(times[mid], p.events[0]) < 0) lo = mid + 1;
         else hi = mid;
       }
-      if (times[lo] <= (p.closedAt ?? Infinity)) p.cashHold = 'unallocated';
+      if (times[lo] && (p.closedAt == null || byReceiptTime(times[lo], p.events.at(-1)) <= 0)) {
+        p.cashHold = 'unallocated';
+        p[bucket] = p[bucket + 'Exact'] = null;
+      }
     }
     if (p.cashHold) p.cost = p.costExact = p.net = p.netExact = null;
   }
@@ -579,7 +598,7 @@ export function previousClosedPositions(positions) {
 export function previousOutcomes(positions) {
   const groups = new Map();
   for (const [id, previous] of previousClosedPositions(positions)) {
-    groups.set(id, !previous ? 'unknown' : previous.net > 0 ? 'win' : previous.net < 0 ? 'loss' : 'flat');
+    groups.set(id, !Number.isFinite(previous?.net) ? 'unknown' : previous.net > 0 ? 'win' : previous.net < 0 ? 'loss' : 'flat');
   }
   return groups;
 }

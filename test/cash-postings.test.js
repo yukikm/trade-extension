@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseHistory, reconstructPositions } from '../extension/review.js';
+import { parseHistory, previousOutcomes, reconstructPositions } from '../extension/review.js';
 import { prepareDerived } from '../extension/derived-history.js';
 import { cashDays, cashPostings } from '../extension/cash-postings.js';
 
@@ -73,4 +73,57 @@ test('a direct Pacifica fill uses the venue P&L, fixed USDC parity, and a negati
   assert.equal(p.netExact, '9.76');
   assert.deepEqual(records.filter(r => r.sourceId === 'out').map(r => [r.kind, r.usdAmount, r.currency, r.conversion.kind]),
     [['rebate','0.01','USDC','fixed'], ['realized','9.75','USDC','fixed']]);
+});
+
+test('partially reported Pacifica exits use the same remaining basis for the position and dated receipts', async () => {
+  for (const [first, last, gross, daily] of [
+    [undefined, '1.5', '2.5', ['1', '1.5']],
+    ['0.5', undefined, '2.5', ['0.5', '2']],
+    ['0', '0', '0', ['0', '0']],
+  ]) {
+    const events = [fill('entry', start, 'buy', '2', '100'),
+      fill('trim', start + 1, 'sell', '1', '101', { reportedGross: first }),
+      fill('exit', day, 'sell', '1', '102', { reportedGross: last })];
+    const records = await published(events);
+    assert.equal(comp(records, 'position')[0].netExact, gross);
+    assert.deepEqual(comp(records, 'day').map(r => r.amount), daily);
+  }
+  const history = parsed([fill('enter', start, 'buy', '2', '100'), fill('trim', start + 1, 'sell', '1', '111', { reportedGross:'10' }),
+    fill('increase', start + 2, 'buy', '1', '200'), fill('close', day, 'sell', '2', '160')]);
+  const position = reconstructPositions(history).closed[0];
+  assert.equal(position.grossExact, '30');
+  assert.deepEqual(cashPostings([position]).filter(p => p.kind === 'realized').map(p => p.usdAmount), ['10','20']);
+});
+
+test('account payments use fractional timestamps at both ends of a holding period', async () => {
+  for (const [subMs, expected] of [['01','2'], ['1', null], ['5', null], ['8', null], ['9','2']]) {
+    const records = await published([fill('open', day, 'buy', '1', '100', { subMs: '1' }),
+      fill('exit', day, 'sell', '1', '102', { subMs: '8' }),
+      cost('fee', day, '1', { subMs, symbol: undefined, type: 'tradeFee', allocation: 'account' })]);
+    const [p] = comp(records, 'position');
+    assert.equal(p.netExact, expected);
+    assert.equal(p.feesExact, expected === null ? null : '0');
+    assert.deepEqual(comp(records, 'posting').filter(r => r.sourceId === 'fee').map(r => r.usdAmount), ['-1']);
+  }
+});
+
+test('a missing conversion makes only the affected cost bucket and the preceding outcome unknown', async () => {
+  for (const [type, bucket] of [['fill','fees'],['tradeFee','fees'],['borrow','borrow'],['funding','funding']]) {
+    const cash = { currency: 'ETH', decimals: 18 };
+    const events = [fill('entry', start, 'buy', '1', '100', type === 'fill' ? { fee: '1', cash } : {}),
+      ...(type === 'fill' ? [] : [cost('fee', start + 1, '1', { type, cash })]),
+      fill('closed', start + 2, 'sell', '1', '102'), fill('next', day, 'buy', '1', '100'),
+      fill('done', day + 1, 'sell', '1', '100')];
+    const positions = reconstructPositions(parsed(events)).closed;
+    const [next, p] = positions;
+    assert.equal(p.grossExact, '2');
+    assert.equal(p.costExact, null);
+    assert.equal(p.netExact, null);
+    assert.equal(p[bucket], null);
+    assert.equal(p[bucket + 'Exact'], null);
+    assert.equal(previousOutcomes(positions).get(next.id), 'unknown');
+    const rows = await published(events);
+    assert.equal(comp(rows, 'position').find(r => r.id === p.id)[bucket + 'Exact'], null);
+    assert.deepEqual(comp(rows, 'day').map(r => r.amount), [null, '0']);
+  }
 });

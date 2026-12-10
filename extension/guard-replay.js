@@ -1,11 +1,11 @@
+import { realizedFillAmounts } from './fill-gross.js';
 import { convertedCost } from './cash-terms.js';
 import { tr } from './i18n.js';
-import { decimal, numeric, textAmount, UNIT } from './decimal.js';
+import { decimal, numeric, textAmount } from './decimal.js';
 import { accountKey } from './similar-trades.js';
 import { comparePhoenixEvents } from './phoenix-overlap.js';
 import { compareGmtradeEvents } from './gmtrade-order.js';
 
-const usdStep = UNIT / 10n ** 18n;
 const byTime = (a, b) => a.time - b.time ||
   ((a.subMs ?? '') < (b.subMs ?? '') ? -1 : (a.subMs ?? '') > (b.subMs ?? '') ? 1 : 0);
 const clear = { status: 'clear' };
@@ -25,8 +25,8 @@ function limit(value) {
 // across additions. Only the last fill sees the final USD settlement adjustment.
 export function postings(position, plans) {
   const rows = [], orders = new Set();
-  let held = 0n, basis = 0n, realized = 0n, fees = 0n, funding = 0n;
-  const direction = position.side === 'long' ? 1n : -1n;
+  const gains = realizedFillAmounts(position);
+  let fees = 0n, funding = 0n;
   for (const event of position.events) {
     const closing = position.closedAt != null && event === position.events.at(-1);
     let amount = null, grossAmount = null;
@@ -40,22 +40,11 @@ export function postings(position, plans) {
       if (numeric(event.fee) && numeric(event.borrow) && (numeric(event.gross) || (!needsPnl && event.gross == null)))
         amount = decimal(event.gross ?? 0) - decimal(event.fee) - decimal(event.borrow);
     } else if (event.type === 'fill' && numeric(event.price) && numeric(event.quantity)) {
-      const qty = decimal(event.quantity), value = qty * decimal(event.price);
       if (numeric(event.fee)) { amount = -decimal(event.fee); fees -= amount; }
-      if (event.action === '新規' || event.action === '増玉') {
-        held += qty;
-        basis += value;
-      } else if (held > 0n && qty <= held) {
-        const removed = basis * qty / held;
-        const profit = numeric(event.reportedGross) ? decimal(event.reportedGross) : closing && numeric(position.grossExact)
-          ? decimal(position.grossExact) - realized
-          : direction * (value - removed) / UNIT / usdStep * usdStep;
-        grossAmount = profit;
-        if (amount != null) amount += profit;
-        realized += profit;
-        basis -= removed;
-        held -= qty;
-      } else amount = null;
+      if (event.action !== '新規' && event.action !== '増玉') {
+        grossAmount = gains.get(event) ?? null;
+        amount = amount != null && grossAmount != null ? amount + grossAmount : null;
+      }
     }
     // Split fills of one known order are not independent decisions.
     const entry = event.action === '新規' || (event.action === '増玉' && (!event.orderId || !orders.has(event.orderId)));
@@ -63,8 +52,8 @@ export function postings(position, plans) {
     // An unmatched BULK cost adjustment has no known posting date. It can
     // still be used for the settled cooldown, never as a new cash receipt.
     const settled = closing && !position.native && event.settlement;
-    const feeGap = settled ? fees - decimal(position.feesExact) : null;
-    const conflict = settled && funding !== decimal(position.fundingExact);
+    const feeGap = settled && numeric(position.feesExact) ? fees - decimal(position.feesExact) : null;
+    const conflict = settled && (!numeric(position.feesExact) || !numeric(position.fundingExact) || funding !== decimal(position.fundingExact));
     // Only the verified order book can bind an earlier button click to this
     // fill. A manual plan, a JSON planId or proximity is not a timestamp.
     const claim = entry && event.bulkOrder && plans?.get(event.planId);

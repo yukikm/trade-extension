@@ -118,7 +118,7 @@ export function compareExecution(position, plan, fills) {
       const size = decimal(e.quantity);
       quantity += size;
       value += size * decimal(e.price);
-      fees += decimal(e.fee);
+      fees = fees != null && numeric(e.fee) ? fees + decimal(e.fee) : null;
     }
     entryProduct = value;
     priceActual = value / quantity;
