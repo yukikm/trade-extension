@@ -14,7 +14,7 @@ function archive(store, key, row, version, previousVersion, observedAt, revision
   store.add({ mode: key[0], venue: key[1], account: key[2], subaccount: key[3],
     market: key[4], source: key[5], kind: key[8] ?? key[6], sourceId: key[9] ?? key[7],
     parentId: key.length > 8 ? key[7] : null, version, previousVersion, observedAt, occurredAt,
-    revision, action, ordinal, lookup: lookup ?? null, value: action === 'cancel' ? null : value }, [key, version]);
+    revision, action, ordinal, ...(row.scopeOrdinal != null && version > 0 && { scopeOrdinal: row.scopeOrdinal }), lookup: lookup ?? null, value: action === 'cancel' ? null : value }, [key, version]);
 }
 
 export function recordRevision(store, key, old, fresh, version, observedAt, revision, lookup) {
@@ -48,6 +48,14 @@ export function archivedGroup(key) {
   return { id, scope };
 }
 
+// Each scoped top-level list and each parent's children have their own order.
+export function nextScopeOrdinal(counts, key) {
+  const lane = JSON.stringify([archivedGroup(key).id, key[6], ...key.slice(7, -1)]);
+  const index = counts.get(lane) ?? 0;
+  counts.set(lane, index + 1);
+  return index;
+}
+
 function accountGroup(record) {
   const native = record.kind === 'nativePositions' || record.parentId !== null && record.kind === 'events';
   return JSON.stringify([record.venue, record.account, Array.isArray(record.subaccount) ? null : record.subaccount,
@@ -70,6 +78,7 @@ export async function journalRevisions({ venue, account, group, atVersion = Numb
   return new Promise((resolve, reject) => {
     const tx = db.transaction('journalVersions');
     const rows = [], latest = new Map();
+    let scoped = false;
     const range = IDBKeyRange.bound(['live', venue, account, 0], ['live', venue, account, atVersion]);
     const req = tx.objectStore('journalVersions').index('accountVersion').openCursor(range, current ? 'next' : 'prev');
     req.onsuccess = () => {
@@ -77,13 +86,26 @@ export async function journalRevisions({ venue, account, group, atVersion = Numb
       if (!cursor) return;
       const row = cursor.value;
       const id = Array.isArray(row.sourceId) ? row.sourceId[1] : row.sourceId;
-      if ((!sourceId || id === sourceId) && (!group || accountGroup(row) === group)) {
-        if (current) latest.set(JSON.stringify(cursor.primaryKey[0]), row);
-        else rows.push(row);
+      if (!group || accountGroup(row) === group) {
+        if (current) {
+          // Older archives used whole-file indexes. Translate the last legacy
+          // snapshot once before applying the first scope-relative revision.
+          if (!scoped && row.scopeOrdinal != null) {
+            scoped = true;
+            const counts = new Map();
+            for (const [key, prior] of [...latest].sort((a, b) => a[1].ordinal - b[1].ordinal))
+              prior.scopeOrdinal = nextScopeOrdinal(counts, JSON.parse(key));
+          }
+          const key = JSON.stringify(cursor.primaryKey[0]);
+          if (row.action === 'cancel' || row.action === 'removed') latest.delete(key);
+          else latest.set(key, row);
+        } else if (!sourceId || id === sourceId) rows.push(row);
       }
       if (current || rows.length < limit) cursor.continue();
     };
-    tx.oncomplete = () => resolve(current ? [...latest.values()].filter(row => !['cancel', 'removed'].includes(row.action)).sort((a, b) => a.ordinal - b.ordinal)
+    tx.oncomplete = () => resolve(current ? [...latest.values()]
+      .filter(row => !sourceId || (Array.isArray(row.sourceId) ? row.sourceId[1] : row.sourceId) === sourceId)
+      .sort((a, b) => (a.scopeOrdinal ?? a.ordinal) - (b.scopeOrdinal ?? b.ordinal))
       : rows.sort((a, b) => b.version - a.version));
     tx.onabort = () => reject(tx.error);
   });
@@ -127,7 +149,7 @@ export function assertCorrectionOrder(previous, incoming) {
     const retained = old.filter(value => present.has(value));
     if (ids.length === retained.length && ids.every((value, i) => value === retained[i])) continue;
     if (next.every(row => row.sourceOrder != null) && new Set(next.map(row => row.sourceOrder)).size === next.length) continue;
-    throw Error(tr('訂正後の同時刻明細の順序を確認できません。同時刻の全明細に一意な sourceOrder を指定してください。',
-      'Cannot verify simultaneous records after revision. Supply a unique sourceOrder for each record at that time.'));
+    throw Error(tr('同時刻明細の執行順を確認できません。同時刻の全明細に一意な sourceOrder を指定してください。',
+      'Cannot verify simultaneous records in this import. Supply a unique sourceOrder for each record at that time.'));
   }
 }

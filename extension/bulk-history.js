@@ -262,7 +262,7 @@ function prependVerified(refresh, fills, payments) {
   }
 }
 
-export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = false, clock = Date.now, dailyStart, refresh, scan } = {}) {
+export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = false, previousCheckpoint, clock = Date.now, dailyStart, refresh, scan } = {}) {
   const owner = publicKey(input);
   // Live balances are freshly sampled on every attempt, including a resume.
   const started = clock();
@@ -486,7 +486,7 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
     checkedRange = { from, through };
     if (refresh || all.every(row => row.slot >= BigInt(from)))
       checkpoint = await createSyncPoint('bulk', owner, confirmedHistory.events, {
-        from, through, checkedAt: started, blocked: [...orderFills].filter(([, ok]) => !ok).map(([id]) => id),
+        from, through, previous: refresh?.point ?? previousCheckpoint, checkedAt: started, blocked: [...orderFills].filter(([, ok]) => !ok).map(([id]) => id),
       });
   }
   if (refresh) {

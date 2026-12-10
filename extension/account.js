@@ -814,7 +814,7 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
             const fetcher = (url, init) => fetch(url, { ...init, signal: AbortSignal.any([init.signal, signal]) });
             let orderFailure;
             const [r, orders] = await Promise.all([
-              loadBulkHistory(owner, { includeOpen: true, fetcher, refresh: update, scan }),
+              loadBulkHistory(owner, { includeOpen: true, fetcher, refresh: update, scan, previousCheckpoint: syncPoint(getHistory?.(), venue, owner) }),
               plans?.length ? import('./bulk-orders.js').then(m => m.loadBulkOrders(owner, { signal, scan })).catch(error => {
                 orderFailure = error;
                 return null;

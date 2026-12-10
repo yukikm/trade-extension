@@ -108,6 +108,59 @@ async function run() {
     await pauseUntil(() => page.evaluate(async s => !(await (await import('./journal-versions.js')).journalRevisions(s)).length, scope),
       10000, 'deleted revision archive');
     assert.deepEqual((await read()).plan, plan);
+    // Account B's older records move A in the whole file, while A's own
+    // execution order and version stay stable across repeated erasure of B.
+    const accountB = 'revision-fixture-B';
+    const a = [initial[0], { ...initial[2], quantity: '2' }];
+    const b = a.map((e, i) => ({ ...e, account: accountB, time: day - (i ? 500 : 1000) }));
+    await upload([...a, ...b], undefined, 6);
+    assert.equal((await read()).file.events.length, 4);
+    async function eraseB() {
+      const picker = page.locator('select').filter({ has: page.locator('option').filter({ hasText: accountB }) });
+      await picker.selectOption({ label: 'JSON · ' + accountB });
+      page.once('dialog', dialog => dialog.accept());
+      await page.getByRole('button', { name: 'Delete this account’s history' }).click();
+      await pauseUntil(async () => !(await read()).file.events.some(e => e.account === accountB), 10000, 'account B erasure');
+    }
+    // Reproduce pre-fix global indexes and a survivor whose ledgerVersion the
+    // old deletion path lost. Its original, nonzero history is still in IDB.
+    await page.evaluate(async account => {
+      const db = await (await import('./storage.js')).database();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(['journalRows', 'journalVersions'], 'readwrite');
+        for (const name of ['journalRows', 'journalVersions']) {
+          const req = tx.objectStore(name).openCursor();
+          req.onsuccess = () => {
+            const cursor = req.result;
+            if (!cursor) return;
+            const key = name === 'journalRows' ? cursor.key : cursor.key[0];
+            if (key[2] === account) {
+              const row = cursor.value;
+              delete row.scopeOrdinal;
+              if (name === 'journalRows') delete row.ledgerVersion;
+              cursor.update(row);
+            }
+            cursor.continue();
+          };
+        }
+        tx.oncomplete = resolve;
+        tx.onabort = () => reject(tx.error);
+      });
+    }, scope.account);
+    await eraseB();
+    await upload(b, undefined, 7);
+    await eraseB();
+    const surviving = await read();
+    assert.deepEqual(surviving.versions.map(r => [r.version, r.action]), [[6, 'add'], [6, 'add']]);
+    await upload([...a, fee], undefined, 8);
+    const revised = await read();
+    const aOrder = async version => page.evaluate(async ([target, atVersion]) =>
+      (await (await import('./journal-versions.js')).journalRevisions({ ...target, atVersion, current: true }))
+        .map(r => r.value.id), [scope, version]);
+    assert.deepEqual(await aOrder(6), a.map(e => e.id));
+    assert.deepEqual(await aOrder(8), revised.file.events.filter(e => e.account === scope.account).map(e => e.id));
+    assert.equal(revised.versions.find(r => r.action === 'reorder').previousVersion, 6);
+
     // A fully exhausted response can omit a whole, balanced lifecycle. Keep
     // the old ledger and its checkpoint and persist the dispute across reload.
     const owner = '11111111111111111111111111111111';
@@ -143,7 +196,7 @@ async function run() {
     await request.click();
     await page.getByText('Records imported · 4').waitFor();
     await page.getByText('Last recorded mismatch: 4', { exact: false }).waitFor();
-    console.log('PASS revision order, correction, scoped withdrawal and replay, late funding, full API mismatch and recovery');
+    console.log('PASS revisions, scoped order across repeated erasure, withdrawals, late funding, API mismatch and recovery');
   } finally {
     server.kill();
     await browser?.close();
