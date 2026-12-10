@@ -170,6 +170,16 @@ export async function openHistoryScan(scope, { resume = false, after, signal, on
       onProgress?.(updated);
       return page;
     },
+    async discard() {
+      await transaction(stores, 'readwrite', tx => {
+        const scans = tx.objectStore('scans'), req = scans.get(scope);
+        req.onsuccess = () => {
+          if (req.result?.id !== state.id) return;
+          for (const name of ['streams', 'pages']) tx.objectStore(name).delete(range(scope));
+          scans.delete(scope);
+        };
+      });
+    },
     async recordMismatch(details) {
       const info = await transaction(['scans'], 'readwrite', (tx, done) => {
         const scans = tx.objectStore('scans'), req = scans.get(scope);
