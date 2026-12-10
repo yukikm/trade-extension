@@ -208,6 +208,15 @@ export function replay(options) {
   // Freeze executions at each candle's close in both modes. Later corrections
   // must not move a trigger or leak from the holdout into the training sample.
   const executions = { get: (time) => perpIndex.get(time, time + BAR) };
+  // An order receipt can span several candles. Preserve confirmed zero trade
+  // volume at the same cutoff used by the replay for each interval.
+  const zeroTradeBars = new Set();
+  if (options.priceBasis == null || options.priceBasis === 'trade') {
+    for (const time of perpIndex.keys()) {
+      const volume = executions.get(time)?.volume;
+      if (volume === 0 || (typeof volume === 'string' && /^0+(?:\.0+)?$/.test(volume))) zeroTradeBars.add(time);
+    }
+  }
   const latest = similar ? spotFeatures(spotIndex, Math.floor(asOf / BAR) * BAR - BAR, asOf) : null;
   const reference = hasSpotRegime(latest) ? latest : null;
   const spotRange = bounds(spotIndex);
@@ -347,6 +356,7 @@ export function replay(options) {
     signalMode,
     reference,
     cases,
+    zeroTradeBars,
     receiptCases: exitRule.exitMode === 'time' ? receiptCases.sort((a, b) => a.time - b.time) : cases,
     signals,
     evaluated: cases.length,

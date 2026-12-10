@@ -81,7 +81,7 @@ export function executionEstimate(sim, draft, evidence, {venue,symbol,asOf,mode}
   const model = {buy:draft.side === 'long', sign:draft.side === 'long' ? 1n : -1n,
     fee:decimal(draft.feeBps), carry:decimal(draft.carryBpsPerHour), loss:decimal(screen.lossPct)};
   const stats = [0,1].map(() => ({total:0n, early:0n, late:0n, liquidations:0}));
-  let count=0, earlier=0, later=0, depth=0, missing=0, unknownCost=0;
+  let count=0, earlier=0, later=0, depth=0, missing=0, unknownCost=0, volumeConflict=0;
   const states=[0,1].map(()=>({filled:0,partial:0,unfilled:0}));
   let heldUntil = -Infinity, overlaps = false;
   let excluded = 0;
@@ -89,10 +89,11 @@ export function executionEstimate(sim, draft, evidence, {venue,symbol,asOf,mode}
     if (!Number.isSafeInteger(c.entryTime) || !Number.isSafeInteger(c.exitTime) ||
         c.entryTime % BAR || c.exitTime % BAR || c.entryTime <= c.time || c.exitTime <= c.entryTime ||
         c.exitTime + BAR > asOf || c.exitTime - c.entryTime > 86_400_000) { missing++; excluded++; continue; }
-    const pair = sizes.map(size => evidence.orders ? receiptOutcome(evidence.orders,c,model,size,asOf) : outcome(evidence.rows,c,model,size));
+    const pair = sizes.map(size => evidence.orders ? receiptOutcome(evidence.orders,c,model,size,asOf,sim.zeroTradeBars) : outcome(evidence.rows,c,model,size));
     for (const [i,x] of pair.entries()) if (x.state) states[i][x.state]++;
     if (pair.some(x => x.error)) {
       excluded++;
+      if (pair.some(x => x.error === 'volumeConflict')) volumeConflict++;
       if (pair.some(x => x.error === 'unknownCost')) unknownCost++;
       if (pair.some(x => x.error === 'depth')) depth++;
       if (pair.some(x => x.error === 'missing')) missing++;
@@ -134,7 +135,7 @@ export function executionEstimate(sim, draft, evidence, {venue,symbol,asOf,mode}
   // individual price is finite. Don't call an unreadable result an estimate.
   if (estimates.some(s => [s.mean,s.early,s.late,s.gapBps].some(v => v != null && !numeric(v))))
     reasons.push('range');
-  return { version:1, ...(evidence.orders && {basis:'order-receipts',unknownCost,states}), source:evidence.source, synthetic:mode === 'demo', screen:{...screen},
+  return { version:1, ...(evidence.orders && {basis:'order-receipts',unknownCost,volumeConflict,states}), source:evidence.source, synthetic:mode === 'demo', screen:{...screen},
     notional:String(draft.notional), compareNotional:String(draft.compareNotional),
     count, earlier, later, universe, depth, missing, excluded, overlaps, reasons, status:reasons.length ? 'held' : 'conditional', estimates };
 }

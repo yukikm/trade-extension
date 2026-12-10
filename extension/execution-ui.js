@@ -29,6 +29,7 @@ function summaryText(result) {
       tr('未約定（今回／比較） ', 'Unfilled (current / comparison) ') + result.states.map(s=>s.unfilled).join(' / '),
       tr('費用不明 ', 'Unknown cost ') + result.unknownCost,
       tr('注文記録の不足 ', 'Missing order records ') + result.missing,
+      ...(result.volumeConflict ? [tr('出来高ゼロの足と矛盾する約定 ', 'Fills conflicting with zero trade volume ') + result.volumeConflict] : []),
     ] : [
       tr('板不足 ', 'Insufficient depth ') + result.depth,
       tr('時点データ欠損 ', 'Missing snapshots ') + result.missing,

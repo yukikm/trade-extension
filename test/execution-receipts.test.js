@@ -85,25 +85,61 @@ test('a local receipt comparison reports whether its sample criteria were met', 
   assert.equal(explanation.input,null);
   assert.match(sizeExplanation({sim,execution:compare(file),book:true}).source,/保留|on hold/i);
 });
-test('confirmed zero fills stay in the actual receipt sample when candle execution volume is zero', async () => {
+async function replayReceipts(file, quotes, overrides = {}) {
   const {replay} = await import('../extension/analysis.js');
+  const candles = (rows,scale) => rows.map(([t,open,high,low,close,volume]) => ({time:t*scale,open,high,low,close,volume}));
+  const asOf = quotes.perp[851][0];
+  const sim = replay({spot:candles(quotes.spot.data.attributes.ohlcv_list,1000),perp:candles(quotes.perp,1),
+    signalMode:'similar',holdMinutes:5,asOf,...overrides});
+  const result = executionEstimate(sim,draft,parseExecutionEvidence(JSON.stringify(file),'bulk','SOL'),
+    {venue:'bulk',symbol:'SOL',mode:'live',asOf});
+  return {sim,result};
+}
+test('confirmed zero fills stay in the actual receipt sample when candle execution volume is zero', async () => {
   const file = fixtures.threeReceipts(), order = file.orders[2];
   Object.assign(order,{executedQuantity:'0',status:'expired',entryFills:[],exitFills:[],exitOrderId:null});
   Object.assign(order.costs,{exitOrderId:null,through:order.terminalAt});
   const quotes = fixtures.quotes('three');
   quotes.perp[382][5] = 0;
-  const candles = (rows,scale) => rows.map(([t,open,high,low,close,volume]) => ({time:t*scale,open,high,low,close,volume}));
-  const asOf = quotes.perp[851][0];
-  const sim = replay({spot:candles(quotes.spot.data.attributes.ohlcv_list,1000),perp:candles(quotes.perp,1),
-    signalMode:'similar',holdMinutes:5,asOf});
-  const result = executionEstimate(sim,draft,parseExecutionEvidence(JSON.stringify(file),'bulk','SOL'),
-    {venue:'bulk',symbol:'SOL',mode:'live',asOf});
+  const {sim,result} = await replayReceipts(file,quotes);
   assert.equal(sim.signals,3);
   assert.equal(sim.cases.length,2);
   assert.equal(result.count,2);
   assert.equal(result.excluded,1);
   assert.deepEqual(result.states.map(s=>s.unfilled),[1,1]);
   assert.deepEqual(result.estimates.map(s=>s.mean),['5','9']);
+});
+test('a verified zero-volume trade candle conflicts only with fills in its interval', async () => {
+  const file = fixtures.threeReceipts();
+  for (const barIndex of [82,83]) {
+    const quotes = fixtures.quotes('three');
+    quotes.perp[barIndex][5] = 0;
+    const {result} = await replayReceipts(file, quotes);
+    assert.equal(result.count,1);
+    assert.equal(result.volumeConflict,1);
+    assert.deepEqual(result.estimates.map(s => s.mean), ['6','0']);
+
+    assert.equal((await replayReceipts(file, quotes, {priceBasis:'oracle'})).result.count,2);
+    quotes.perp[barIndex][5] = null;
+    assert.equal((await replayReceipts(file, quotes)).result.count,2);
+  }
+  // Orders need not fill in the candle in which they were submitted.
+  const quotes = fixtures.quotes('three');
+  for (const order of file.orders.slice(0,2)) {
+    order.entryFills[0].time += 300_001;
+    order.terminalAt += 300_000;
+    order.deadline += 300_000;
+    order.exitAt += 300_000;
+    order.observedAt += 300_000;
+    order.exitFills[0].time = order.exitAt;
+    order.costs.through = order.exitAt;
+  }
+  quotes.perp[82][5] = 0;
+  assert.equal((await replayReceipts(file,quotes,{holdMinutes:10})).result.count,1);
+  quotes.perp[83][5] = 0;
+  const {result} = await replayReceipts(file,quotes,{holdMinutes:10});
+  assert.equal(result.count,0);
+  assert.equal(result.volumeConflict,1);
 });
 test('receipt imports require an explicit account and public books remain account-independent', () => {
   const file = fixtures.threeReceipts();

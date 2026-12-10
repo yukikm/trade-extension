@@ -3,6 +3,7 @@
 import { decimal, UNIT } from './decimal.js';
 import { tr } from './i18n.js';
 
+const BAR = 300_000;
 const stamp = n => Number.isSafeInteger(n) && n >= 0;
 const bad = () => { throw Error(tr('注文・約定・費用の識別子、時刻、数量または終端記録を照合できません。',
   'Order, fill or cost IDs, dates, quantities or terminal records do not reconcile.')); };
@@ -31,6 +32,7 @@ export function readOrderReceipts(records, now) {
     const requested=amount(r.quantity), executed=amount(r.executedQuantity), reference=amount(r.referencePrice);
     if (!requested || !reference || executed>requested || !['filled','cancelled','expired'].includes(r.status) ||
         (executed===requested)!==(r.status==='filled') || (r.status==='expired' && r.terminalAt!==r.deadline)) bad();
+    const fillIntervals = new Set();
     const fillTotals=(fills,entry) => {
       if (!Array.isArray(fills)) bad();
       let quantity=0n,value=0n;
@@ -41,6 +43,7 @@ export function readOrderReceipts(records, now) {
         unique('fill',f.id);
         const q=amount(f.quantity),price=amount(f.price);
         if (!q || !price) bad();
+        fillIntervals.add(f.time - f.time % BAR);
         quantity+=q; value+=q*price/UNIT;
       }
       return {quantity,value};
@@ -74,15 +77,16 @@ export function readOrderReceipts(records, now) {
     const size=requested*reference/UNIT;
     const key=JSON.stringify([r.signalAt,r.submittedAt,r.exitAt,r.side,String(size)]);
     if (orders.has(key)) bad();
-    orders.set(key,{reference,observedAt:r.observedAt,net,settledAt:executed?r.exitAt:r.terminalAt,
+    orders.set(key,{fillIntervals:[...fillIntervals],reference,observedAt:r.observedAt,net,settledAt:executed?r.exitAt:r.terminalAt,
       state:!executed?'unfilled':executed<requested?'partial':'filled'});
   }
   return orders;
 }
 
-export function receiptOutcome(orders,signal,model,size,asOf) {
+export function receiptOutcome(orders,signal,model,size,asOf,zeroTradeBars) {
   const key=JSON.stringify([signal.time,signal.entryTime,signal.exitTime,model.buy?'buy':'sell',String(size)]);
   const r=orders.get(key);
   if (!r || r.observedAt>asOf || signal.entryPrice==null || r.reference!==decimal(signal.entryPriceExact ?? signal.entryPrice)) return {error:'missing'};
+  if (zeroTradeBars?.size && r.fillIntervals.some(time => zeroTradeBars.has(time))) return {error:'volumeConflict'};
   return r.net==null ? {state:r.state,error:'unknownCost'} : r;
 }
