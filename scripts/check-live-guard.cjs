@@ -188,6 +188,7 @@ async function bulkInvalidation(page,symbol) {
     const help = document.createElement('aside');
     help.setAttribute('role', 'dialog');
     help.setAttribute('aria-modal', 'false');
+    help.id = 'keyboard-help';
     help.textContent = 'Keyboard shortcuts';
     document.body.append(help);
   });
@@ -195,6 +196,11 @@ async function bulkInvalidation(page,symbol) {
   assert.equal(await header.textContent(), '休止ルール · 買いのみ休止', 'unrelated non-modal help does not change the preview');
   await buy.click();
   assert.deepEqual(await counts(), [2,2], 'verified buy remains paused with help open');
+  await page.evaluate(() => document.querySelector('#orderForm').append(document.getElementById('keyboard-help')));
+  await page.clock.fastForward(1050);
+  assert.equal(await header.textContent(), '休止ルール · 買いのみ休止');
+  await buy.click();
+  assert.deepEqual(await counts(), [2,2], 'verified buy also remains paused with help inside its own form');
   await page.evaluate(() => { bulkState.closing = true; });
   await page.clock.fastForward(1050);
   assert.equal(await header.textContent(), '休止ルール · 注文は通過');
@@ -209,6 +215,58 @@ async function bulkInvalidation(page,symbol) {
   await buy.click();
   await page.waitForFunction(() => bulkState.saved.length === 1);
   assert.deepEqual(await counts(), [5,5], 'verified buy passes and is recorded once with help open');
+  // A linked dialog opener and its own button are both native actions. Opening
+  // an unmarked inline confirmation after a permitted click also saves no plan.
+  await page.clock.fastForward(5000);
+  await buy.evaluate(button => {
+    const dialog = document.createElement('div');
+    dialog.id = 'trade-confirmation';
+    dialog.setAttribute('role','dialog');
+    dialog.setAttribute('aria-modal','false');
+    dialog.hidden = true;
+    dialog.innerHTML = '<button type="button">Cancel preview</button>';
+    button.parentElement.append(dialog);
+    dialog.querySelector('button').onclick = () => { dialog.hidden = true; };
+    button.onclick = () => { dialog.hidden = false; };
+    button.setAttribute('aria-controls',dialog.id);
+  });
+  const cancel = page.getByRole('button',{name:'Cancel preview'});
+  await buy.click();
+  await cancel.click();
+  assert.equal(await page.evaluate(() => bulkState.saved.length),1);
+  await buy.evaluate(button => button.removeAttribute('aria-controls'));
+  await buy.click();
+  await page.getByText('確認画面を開きました。最終確定は未確認です。',{exact:true}).waitFor();
+  await cancel.click();
+  assert.equal(await page.evaluate(() => bulkState.saved.length),1);
+
+  await page.clock.fastForward(5000);
+  await buy.evaluate(button => {
+    button.onclick = () => {
+      const old = button.closest('#orderForm');
+      // Ordinary redraw of a permitted order, without any confirmation.
+      const next = old.cloneNode(true);
+      next.querySelector('#keyboard-help').remove();
+      next.querySelector('#trade-confirmation').remove();
+      old.replaceWith(next);
+    };
+  });
+  await buy.click();
+  await page.waitForFunction(() => bulkState.saved.length === 2);
+  await page.clock.fastForward(5000);
+  await buy.evaluate(button => {
+    button.onclick = () => {
+      const next = document.createElement('main');
+      next.id = 'orderForm';
+      next.innerHTML = '<div role="dialog" aria-label="Confirm order"><button>Confirm order</button><button>Cancel</button></div>';
+      button.closest('#orderForm').replaceWith(next);
+    };
+  });
+  await buy.click();
+  await page.getByRole('dialog',{name:'Confirm order'}).waitFor();
+  await page.getByText('確認画面を開きました。最終確定は未確認です。',{exact:true}).waitFor();
+  assert.equal(await page.evaluate(() => bulkState.saved.length),2);
+
 }
 
 async function jupiterIdentity(page, symbol) {

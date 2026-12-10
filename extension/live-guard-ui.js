@@ -67,11 +67,8 @@
   }
 
   const dialogSelector = 'dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"]';
-  // Only a modal can cover a different ticket. Non-modal dialogs also host
-  // help and other independent UI, including portals elsewhere in the page.
-  function ticketDialog(scope) {
-    return scope && [...document.querySelectorAll(dialogSelector)].some(dialog => visible(dialog) &&
-      (scope.contains(dialog) || dialog.matches(':modal,[aria-modal="true"]')));
+  function modalOpen() {
+    return [...document.querySelectorAll(':modal,[aria-modal="true"]')].some(visible);
   }
 
   function dialogAction(button) {
@@ -87,12 +84,20 @@
   // open its own confirmation before persisting that snapshot. A macrotask
   // observes both native default actions and synchronous framework renders.
   function completedActivation(button, scope) {
+    // An existing non-modal help panel can live inside the ticket itself.
+    // Only a newly opened ticket dialog is evidence that this activation
+    // began a confirmation flow without an explicit opener relationship.
+    const openDialogs = new Set([...document.querySelectorAll(dialogSelector)].filter(visible));
     return new Promise(resolve => {
       const channel = new MessageChannel();
       channel.port1.onmessage = () => {
         channel.port1.close();
         channel.port2.close();
-        resolve(!ticketDialog(scope) && !dialogAction(button));
+        // A venue may replace the entire ticket with its confirmation. The
+        // original subtree can no longer show what the user now sees.
+        const root = scope.isConnected ? scope : document;
+        const opened = [...root.querySelectorAll(dialogSelector)].some(dialog => !openDialogs.has(dialog) && visible(dialog));
+        resolve(!opened && !modalOpen() && !dialogAction(button));
       };
       channel.port2.postMessage(null);
     });
@@ -101,7 +106,7 @@
   function entryRoute(venue, data, button, scope) {
     if (!(button instanceof HTMLButtonElement) || !scope.contains(button) || !visible(button) ||
         button.disabled || dialogAction(button) || button.closest('[aria-disabled="true"]') ||
-        ticketDialog(scope)) return false;
+        modalOpen()) return false;
     if (venue === 'bulk') return data.rawValue &&
       globalThis.PerpAtlasBulkGuard?.isEntryAction(data.input, button) === true;
     if (venue === 'jupiter') return globalThis.PerpAtlasJupiter?.isEntryAction(data.input, button) === true;
@@ -816,7 +821,7 @@
       }
       const button = target?.closest?.('button');
       if (!button) return;
-      if (dialogAction(button) || (scope?.contains(button) && ticketDialog(scope))) {
+      if (dialogAction(button) || (scope?.contains(button) && modalOpen())) {
         if (!config.dailyOnly && (scope?.contains(button) || button.closest(dialogSelector)))
           planStatus.textContent = tr('確認画面の経路は未確認のため通過しました。', 'Allowed an unverified confirmation dialog action.');
         return;
