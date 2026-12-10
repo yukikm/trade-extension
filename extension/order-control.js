@@ -7,11 +7,13 @@ export { evaluateOrder };
 const disabled = (value) => value === undefined || value === null || value === '';
 function dailyRule({ now, timeZone, dailyLimit, cashflows, dailyComplete, dailyBasis }) {
   const settled = dailyBasis === 'closed-positions';
-  const label = settled ? tr('当日決済分の損失上限', 'Daily closed-position loss limit') : tr('日次損失上限', 'Daily loss limit');
+  const posted = dailyBasis === 'posted-cashflows';
+  const label = posted ? tr('計上日基準の損失上限', 'Posted-cashflow daily loss limit') : settled ? tr('当日決済分の損失上限', 'Daily closed-position loss limit') : tr('日次損失上限', 'Daily loss limit');
   const unknown = { label, status: 'unknown' };
   if (!(decimal(dailyLimit) > 0n) || !validTime(now) || !dailyComplete || !Array.isArray(cashflows))
     return unknown;
-  const limit = settled ? exactDecimal(dailyLimit) : decimal(dailyLimit);
+  const precise = posted || settled;
+  const limit = precise ? exactDecimal(dailyLimit) : decimal(dailyLimit);
   let bounds;
   try {
     bounds = dayBounds(now, timeZone);
@@ -25,34 +27,39 @@ function dailyRule({ now, timeZone, dailyLimit, cashflows, dailyComplete, dailyB
   const groups = new Map();
   for (const row of cashflows) {
     if (!validTime(row?.time)) return unknown;
-    if (row.time < start || row.time > now) continue;
+    let subMs = posted ? row.subMs ?? '' : '';
+    if (typeof subMs !== 'string' || !/^\d*$/.test(subMs)) return unknown;
+    subMs = subMs.replace(/0+$/, '');
+    if (row.time < start || row.time > now || row.time === now && subMs) continue;
     // GMTrade settles at finer precision than the 18-place user input.
     // Keep sub-threshold fractions through the full day's accumulation.
-    const amount = settled && typeof row.amount === 'string' && /^-?\d{1,38}(?:\.\d{1,30})?$/.test(row.amount)
-      ? exactDecimal(row.amount) : settled ? null : decimal(row.amount);
-    const group = groups.get(row.time) ?? { total: 0n, negative: 0n, incomplete: false, rows: [] };
+    const amount = precise && typeof row.amount === 'string' && /^-?\d{1,38}(?:\.\d{1,30})?$/.test(row.amount)
+      ? exactDecimal(row.amount) : precise ? null : decimal(row.amount);
+    const key = JSON.stringify([row.time, subMs]);
+    const group = groups.get(key) ?? { time: row.time, subMs, total: 0n, negative: 0n, incomplete: false, rows: [] };
+    group.rows.push({ amount, sequence: row.sequence });
     if (amount === null) group.incomplete = true;
     else {
       group.total += amount;
-      group.rows.push({ amount, sequence: row.sequence });
       if (amount < 0n) group.negative += amount;
     }
-    groups.set(row.time, group);
+    groups.set(key, group);
   }
   let running = 0n;
   let uncertain = false;
-  for (const [time, group] of [...groups].sort(([a], [b]) => a - b)) {
-    if (group.incomplete) return unknown;
-    // BULK, Phoenix and GMTrade can supply an exact order within a timestamp.
-    // Keep ties grouped if the complete source sequence is unavailable.
-    if (group.rows.length > 1 && group.rows.every(row => Number.isSafeInteger(row.sequence)) &&
+  const ordered = [...groups.values()].sort((a, b) => a.time - b.time || (a.subMs < b.subMs ? -1 : a.subMs > b.subMs ? 1 : 0));
+  for (const group of ordered) {
+    const time = group.time + Number(Boolean(group.subMs));
+    if (group.rows.every(row => Number.isSafeInteger(row.sequence)) &&
         new Set(group.rows.map(row => row.sequence)).size === group.rows.length) {
       for (const row of group.rows.sort((a, b) => a.sequence - b.sequence)) {
+        if (row.amount == null) return unknown;
         running += row.amount;
         if (running <= -limit) return { label, status: 'active', until, time };
       }
       continue;
     }
+    if (group.incomplete) return unknown;
     if (running + group.negative <= -limit) uncertain = true;
     running += group.total;
     if (running <= -limit) return { label, status: 'active', until, time };

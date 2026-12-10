@@ -189,12 +189,13 @@ function pacificaInstrumentTypes(body) {
   return types;
 }
 
-function positions(envelope) {
-  if (envelope?.success !== true || !Array.isArray(envelope.data)) fail(tr('現在の建玉を照合できません。', 'Could not verify current positions.'));
+function positions(envelope, account) {
+  if (envelope?.success !== true || !Array.isArray(envelope.data) || envelope.next_cursor != null ||
+      (envelope.has_more != null && envelope.has_more !== false)) fail(tr('現在の建玉を照合できません。', 'Could not verify current positions.'));
   const values = new Map();
   for (const row of envelope.data) {
     const symbol = instrument(row);
-    if (values.has(symbol) || !['bid', 'ask'].includes(row.side)) fail(tr('建玉の区分を特定できません。', 'Could not identify the position type.'));
+    if ((row.account != null && row.account !== account) || values.has(symbol) || !['bid', 'ask'].includes(row.side)) fail(tr('建玉の区分を特定できません。', 'Could not identify the position type.'));
     const qty = units(decimal(row.amount, tr('建玉数量', 'Position size'), true));
     values.set(symbol, [row.side === 'bid' ? qty : -qty, timestamp(row.updated_at)]);
   }
@@ -212,6 +213,8 @@ function normalizePacifica(account, fills, funding, balance, prefix = [], staged
     records.push({ event, qty: units(event.quantity) * (event.side === 'buy' ? 1n : -1n) });
   }
   const base = (row, type) => {
+    if (row.account != null && row.account !== account)
+      fail(tr('Pacifica明細の口座が照会した口座と異なります。', 'The Pacifica record belongs to a different account.'));
     const symbol = instrument(row);
     const id = bigint(row.history_id, tr('履歴ID', 'Record ID')).toString();
     const identity = type + '/' + id;
@@ -286,7 +289,7 @@ export async function loadPacificaHistory(input, { fetcher = globalThis.fetch, w
     });
   };
   const [before, types] = await Promise.all([
-    get('positions').then(positions),
+    get('positions').then(body => positions(body, account)),
     request(coverage.read, new URL('info', PACIFICA)).then(pacificaInstrumentTypes),
   ]);
   const isPerpetual = (row) => {
@@ -302,7 +305,7 @@ export async function loadPacificaHistory(input, { fetcher = globalThis.fetch, w
     collectPages((cursor) => get('funding/history', cursor, true), pacificaPage, null,
       { scan, stream: 'funding', getTime: row => timestamp(row.created_at), identity: row => bigint(row.history_id).toString() }),
   ]);
-  const after = positions(await get('positions'));
+  const after = positions(await get('positions'), account);
   if (coverage.partial) fail(tr('Pacificaの応答が一部しか届いていません。再取得してください。', 'Partial Pacifica response. Reload the history.'));
   for (const symbol of new Set([...before.keys(), ...after.keys()])) {
     const a = before.get(symbol),

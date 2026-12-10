@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadJupiterPositionReview } from '../extension/account.js';
 import { jupiterDailyEvidence } from '../extension/jupiter-history.js';
+import { createGuardService } from '../extension/guard-evidence.js';
 import { evaluateRules } from '../extension/order-control.js';
 
 const account = '11111111111111111111111111111111';
@@ -137,4 +138,22 @@ test('Jupiter daily cashflows book exchange-reported fees once at their event ev
   assert.equal(jupiterDailyEvidence(await load(rows, [])).dailyComplete, false);
   assert.equal(jupiterDailyEvidence(await load([], [snapshot])).dailyComplete, false);
   assert.equal(jupiterDailyEvidence(await load([], [])).dailyComplete, true);
+});
+
+test('Jupiter posted daily rules exhaust offset pages and separate the local day from a prior partial close', async () => {
+  const midnight = Date.UTC(2026, 11, 1) / 1000;
+  const rows = [[-2,'Increase','100',null], [-1,'Decrease','50','-3'], [1,'Decrease','50','10']]
+    .map(([delta,action,size,pnl]) => trade(delta, action, size, pnl, { createdTime:midnight+delta,
+      fee:delta === 1 ? '2' : '0', borrowFee:delta === 1 ? '1' : '0' }));
+  const starts = [];
+  const lookup = createGuardService({ clock:() => (midnight+10)*1000, fetcher:async u => {
+    const url = new URL(u);
+    if (url.pathname === '/v2/positions')
+      return Response.json({ count:1, dataList:[{ ...snapshot, createdTime:midnight-2, updatedTime:midnight+1 }] });
+    const offset = Number(url.searchParams.get('start')); starts.push(offset);
+    return Response.json({ count:3, dataList:rows.toReversed().slice(offset,offset+2) });
+  }});
+  const result = await lookup('jupiter', { account, dailyBasis:'posted-cashflows', dailyLimit:'3', timeZone:'UTC' });
+  assert.deepEqual(starts, [0,2]);
+  assert.deepEqual([result.daily.net, result.rules[0].status], ['8','inactive']);
 });
