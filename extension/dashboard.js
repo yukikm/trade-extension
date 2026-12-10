@@ -1,6 +1,8 @@
 import { initCandleNewsSettings } from './candle-news-settings.js';
 import { accountWrite, listenForAccountErasure, readAccountFence } from './account-erasure.js';
 import { mountAccountErasure } from './account-erasure-ui.js';
+import { assessmentPicker, assessmentTitle, assessmentView } from './holdout-assessment-ui.js';
+import { readAssessment } from './holdout-assessment.js';
 import { mountExecution, savedExecution } from './execution-ui.js';
 import { initExplanationSettings, mountExplanation } from './explanation-ui.js';
 import { changePercent as pct, historyExplanation, marketExplanation, matchesOrderView, sizeExplanation, takeOrderView } from './pretrade-explanations.js';
@@ -459,7 +461,7 @@ function renderPlans() {
           number(p.mean) +
           tr(' · 比較 ', ' · Comparison ') +
           number(p.comparisonMean) +
-          (p.execution?.status === 'conditional' ? tr(' · 板の試算あり', ' · Depth model saved') : tr(' · 期待値は推定保留', ' · Expected value unavailable'))
+          (p.assessment?.status === 'eligible' ? ' · '+assessmentTitle(p.assessment) : p.execution?.status === 'conditional' ? tr(' · 板の試算あり', ' · Depth model saved') : tr(' · 期待値は推定保留', ' · Expected value unavailable'))
       ),
       el(
         'p',
@@ -478,6 +480,7 @@ function renderPlans() {
       box.append(details);
     }
     if (!p.evaluated && p.historyReason) box.append(el('p', p.historyReason));
+    if (p.assessment) box.append(assessmentView(p.assessment));
     if (p.execution) box.append(savedExecution(p.execution));
     if (p.similarSnapshot) box.append(savedSimilar(p.similarSnapshot));
     if (destinations) {
@@ -660,6 +663,7 @@ function metric(table, label, a, b) {
   for (const v of [a, b]) tr.append(el('td', number(v), v > 0 ? 'profit' : v < 0 ? 'loss' : undefined));
   table.append(tr);
 }
+const independent = assessmentPicker($('holdout-assessment'), calculate);
 const renderExecution = mountExecution($('execution-model'), calculate);
 let positionChange;
 function calculate() {
@@ -673,6 +677,12 @@ function calculate() {
     if (adjusted?.status === 'conditional')
       text('estimate', tr('下表は固定の滑りを使った参考値です。板と清算条件を使った結果は下の再試算欄に表示しています。',
         'The table uses fixed slippage. See the depth and liquidation section for repriced results.'));
+    const assessment=independent.apply(data,calc && {...calc.draft,...bookDraft()},selectedCutoff());
+    if (calc) {
+      calc.assessment=assessment;
+      if (assessment) text('estimate',assessmentTitle(assessment));
+      if (independent.pending) $('save').disabled=true;
+    }
     refreshImpact?.();
   } finally {
     showReplayResult();
@@ -1055,11 +1065,12 @@ $('draft').onsubmit = async (e) => {
     asOf: selectedCutoff(),
     reference: sim.reference,
     ...($('execution-model').open && calc.execution && {execution:calc.execution}),
+    ...(calc.assessment && {assessment:calc.assessment}),
     historyReason: sim.reason,
     mean: sim.current.mean,
     comparisonMean: sim.comparison.mean,
     evaluated: sim.evaluated,
-    status: sim.status,
+    status: calc.assessment?.status === 'eligible' ? 'eligible' : sim.status,
     exits,
     comparisonExits: other,
     ...(data.usdAssumption ? { usdAssumption: data.usdAssumption } : {}),
@@ -1092,6 +1103,14 @@ $('draft').onsubmit = async (e) => {
   const stillShown = () => submitted === calc && (preview?.snapshot() ?? null) === record.similarSnapshot;
   $('save').disabled = true;
   try {
+    if (record.assessment) {
+      const current=await readAssessment(record.venue,record.symbol);
+      if (!stillShown() || current?.digest!==record.assessment.digest) {
+        calculate();
+        text('save-msg',tr('評価資料が更新されました。現在の結果を確認してください。','Evaluation data changed. Review the current results.'));
+        return;
+      }
+    }
     const owner = preview?.owner?.();
     if (record.similarSnapshot && owner) {
       record.referenceAccount = owner.account;
@@ -1107,8 +1126,9 @@ $('draft').onsubmit = async (e) => {
     if (stillShown()) text('save-msg', skippedExecution
       ? tr('計画を保存しました。板の試算は含まれていません。', 'Plan saved without a depth estimate.')
       : tr('計画を保存しました。', 'Plan saved.'));
-  } catch {
-    if (stillShown()) text('save-msg', tr('端末に保存できませんでした。空き容量を確認してください。', 'Could not save on this device. Check available space.'));
+  } catch (error) {
+    if (stillShown() && error.name==='AssessmentChangedError') text('save-msg',error.message);
+    else if (stillShown()) text('save-msg', tr('端末に保存できませんでした。空き容量を確認してください。', 'Could not save on this device. Check available space.'));
   } finally {
     if (submitted === calc) $('save').disabled = false;
   }
