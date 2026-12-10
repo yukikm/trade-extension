@@ -4,7 +4,6 @@
   if (globalThis.PerpAtlasPositionChange) return;
   const { decimal } = globalThis.PerpAtlasOrderDecision;
   const ONE = 10n ** 18n;
-  const BP = 10000n * ONE;
   const text = (value, places) => {
     const digits = (value < 0n ? -value : value).toString().padStart(places + 1, '0');
     const tail = digits.slice(-places).replace(/0+$/, '');
@@ -28,15 +27,22 @@
     const sign = heldSide === 'long' ? 1n : -1n;
     // Price has 18+22 places, notional 18+18+22, and fees an additional
     // 22. Retain every digit through leg allocation and subtraction.
-    const price = reference * (BP - sign * slip);
-    const gross = sign * (price - basis * BP) * closed;
-    const closingFee = price * closed * fee;
     return {
       type: added ? 'reverse' : held === closed ? 'close' : 'reduce',
       closed: text(closed, 18), remaining: text(held - closed, 18), added: text(added, 18),
-      price: text(price, 40), gross: text(gross, 58), closingFee: text(closingFee, 80),
-      realized: text(gross * BP - closingFee, 80),
-      openingNotional: text(price * added, 58), openingFee: text(price * added * fee, 80),
+      ...closingFill({ reference, basis, sign, slip, closed, added, fee, places: 18 }),
+    };
+  }
+
+  function closingFill({ reference, basis, sign, slip, closed, added, fee, places }) {
+    const bp = 10n ** BigInt(places + 4);
+    const price = reference * (bp - sign * slip);
+    const gross = sign * (price - basis * bp) * closed;
+    const closingFee = price * closed * fee;
+    return {
+      price: text(price, 2 * places + 4), gross: text(gross, 3 * places + 4),
+      closingFee: text(closingFee, 4 * places + 8), realized: text(gross * bp - closingFee, 4 * places + 8),
+      openingNotional: text(price * added, 3 * places + 4), openingFee: text(price * added * fee, 4 * places + 8),
     };
   }
 
@@ -228,5 +234,5 @@
     }
     return { root, sync, setHolding };
   }
-  globalThis.PerpAtlasPositionChange = Object.freeze({ create, calculate });
+  globalThis.PerpAtlasPositionChange = Object.freeze({ create, calculate, closingFill });
 })();

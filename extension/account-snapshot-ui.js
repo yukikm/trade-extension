@@ -1,7 +1,7 @@
 // The consent and selected hedge leg belong to this isolated order document.
 (() => {
   const { tr } = globalThis.PerpAtlasI18n;
-  function mount({ change, venue, symbol, active, send }) {
+  function mount({ change, venue, symbol, active, send, onChange = () => {} }) {
     const el = (tag, text) => {
       const node = document.createElement(tag);
       if (text) node.textContent = text;
@@ -42,6 +42,7 @@
       leg.hidden = true;
       leg.replaceChildren();
       change.setHolding(null);
+      onChange();
     }
     function halt(message, notify = true) {
       generation++;
@@ -60,6 +61,7 @@
       const usable = position?.unit === symbol && ['USD', 'USDC'].includes(position.basisQuote) &&
         globalThis.PerpAtlasOrderDecision.decimal(position.basis) > 0n;
       change.setHolding(usable ? position : null);
+      onChange();
       if (position && !usable) status.textContent = tr(
         '取得済み。原資産数量・建値・建値通貨を確認できる建玉で試算できます。',
         'Retrieved. The estimate requires base quantity and a verified entry price and currency.');
@@ -169,7 +171,11 @@
         halt(tr('別タブで口座が更新されました。再取得してください。', 'The account changed in another tab. Refresh.'));
     };
     chrome.runtime.onMessage.addListener(invalidate);
-    return { destroy() { halt('', false); lifetime.abort(); chrome.runtime.onMessage.removeListener(invalidate); } };
+    function observation() {
+      if (!ticketMatches() || (preferred === '' && snapshot.positions.length)) return null;
+      return {account:consent,fetchedAt:snapshot.fetchedAt,selectedId:leg.value || null};
+    }
+    return { observation, destroy() { halt('', false); lifetime.abort(); chrome.runtime.onMessage.removeListener(invalidate); } };
   }
   globalThis.PerpAtlasAccountSnapshot = Object.freeze({ mount });
 })();

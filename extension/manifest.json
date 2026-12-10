@@ -59,6 +59,7 @@
         "live-binding.js",
         "order-decision.js",
         "position-change.js",
+        "position-estimate-ui.js",
         "bulk-guard-form.js",
         "guard-settings-ui.js",
         "live-guard-ui.js",

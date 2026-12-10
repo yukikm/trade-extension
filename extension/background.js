@@ -199,6 +199,7 @@ async function handle(message, sender, snapshotRequest) {
   }
   const scope =
     sender.tab.id + ':' + JSON.stringify([sender.documentId ?? null, context.venue, url.pathname]);
+  const observed = account => snapshots.current(sender.tab.id,sender.documentId,context.venue,context.symbol,account);
   if (message.type === 'live-account-stop') {
     if (snapshotRequests.get(sender.tab.id) === snapshotRequest) snapshots.cancel(sender.tab.id, sender.documentId);
     return { ok: true };
@@ -275,7 +276,7 @@ async function handle(message, sender, snapshotRequest) {
   }
   if (message.type === 'live-rules') return {ok:true, records:await listPresets(context.venue,'live')};
   if (message.type === 'live-rule-save' || message.type === 'live-analysis') {
-    const draft = await live.pendingDraft(scope, message.id);
+    const draft = await live.pendingDraft(scope, message.id, observed);
     if (message.type === 'live-rule-save') {
       if (typeof message.name !== 'string') throw Error(tr('ルール名を指定してください。', 'Enter a rule name.'));
       const record = await savePreset({venue:context.venue,mode:'live',name:message.name,draft});
@@ -308,9 +309,9 @@ async function handle(message, sender, snapshotRequest) {
     return {opened:true};
   }
   if (message.type === 'live-market') return live.refresh(context.venue, scope, context.symbol);
-  if (message.type === 'live-estimate') return live.estimate(context.venue, scope, message.draft, context.symbol);
+  if (message.type === 'live-estimate') return live.estimate(context.venue, scope, message.draft, context.symbol, observed);
   if (message.type === 'live-entry-save') {
-    const result = await live.capture(context.venue, scope, {...message.action, symbol:context.symbol});
+    const result = await live.capture(context.venue, scope, {...message.action, symbol:context.symbol}, observed);
     if (result.ok && context.venue === 'bulk' && sender.documentId) {
       const now = Date.now();
       for (const [id, item] of pendingBulk) if (item.until <= now) pendingBulk.delete(id);
@@ -329,7 +330,7 @@ async function handle(message, sender, snapshotRequest) {
       plan.time === item.clickedAt && bulkReceiptFor(plan, message.response));
     return { ok };
   }
-  if (message.type === 'live-save') return live.save(scope, message.id);
+  if (message.type === 'live-save') return live.save(scope, message.id, observed);
 }
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
