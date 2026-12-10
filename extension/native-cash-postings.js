@@ -82,8 +82,8 @@ const collateralTokens = {
 const uint128 = raw => typeof raw === 'string' && /^\d{1,39}$/.test(raw) && BigInt(raw) < 2n ** 128n;
 const gmUsdScale = UNIT / (10n ** 20n);
 
-function gmtradeRows(p) {
-  const out = [], reason = gmtradeHistoryReason(p.events, p.historySource);
+export function gmtradeCashPostings(p, options) {
+  const out = [], reason = gmtradeHistoryReason(p.events, p.historySource, options);
   const firstCollateral = p.events[0]?.fees?.order?.token;
   const collateralMatches = ['long','short'].includes(firstCollateral) && p.events.every(e =>
     gmFees.every(([key]) => e.fees?.[key]?.token === firstCollateral) &&
@@ -130,7 +130,7 @@ export function nativeCashPostings(position) {
   switch (position.venue) {
     case 'phoenix': return phoenixRows(position);
     case 'jupiter': return jupiterRows(position);
-    case 'gmtrade': return gmtradeRows(position);
+    case 'gmtrade': return gmtradeCashPostings(position);
     default: return [];
   }
 }

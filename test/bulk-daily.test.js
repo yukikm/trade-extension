@@ -403,3 +403,13 @@ test('polls compare only master receipts and never add lifetime balances to dail
   assert.equal((await api.read()).daily.net, '0');
   assert.equal(api.requests.filter(q=>q.type === 'fills').length, 2);
 });
+
+test('the explicitly selected posted daily limit includes every paginated BULK market and retains a recovered crossing', async () => {
+  const api = fixture({ ...recovered(), paginate: true });
+  const evidence = await api.read({ dailyBasis: 'posted-cashflows' });
+  assert.deepEqual([evidence.daily.basis, evidence.daily.net, evidence.rules[0].status], ['posted-cashflows','-20','active']);
+  assert.ok(api.requests.some(req => req.type === 'fills' && req.cursor));
+  const cutoff = fixture({ ...recovered(), pages: () => ({ coverage:'partial' }) });
+  const held = await cutoff.read({ dailyBasis:'posted-cashflows' });
+  assert.deepEqual([held.daily.status, held.rules[0].status], ['unknown','unknown']);
+});

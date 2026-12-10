@@ -19,8 +19,9 @@ function key(venue, selected) {
 }
 function ruleFields(venue, input) {
   const {dailyLimit, lossThreshold, timeZone} = input;
-  if (input.dailyBasis != null && (input.dailyBasis !== 'closed-positions' ||
-      !['phoenix','gmtrade'].includes(venue) || !dailyLimit))
+  const validBasis = input.dailyBasis === 'posted-cashflows' ||
+    (input.dailyBasis === 'closed-positions' && ['phoenix','gmtrade'].includes(venue));
+  if (input.dailyBasis != null && (!validBasis || !dailyLimit))
     throw Error(tr('日次上限の集計対象を確認してください。', 'Check the basis for the daily limit.'));
   if (![dailyLimit, lossThreshold].every(s => s === '' ||
       (typeof s === 'string' && /^\d{1,32}(\.\d{1,18})?$/.test(s) && Number(s) > 0)))
