@@ -1,6 +1,8 @@
 import { isOrderAsset } from './markets.js';
 import { tr } from './i18n.js';
 import { BPS, decimal, displayValue, numeric, positive, textAmount, UNIT } from './decimal.js';
+import { planAllocation } from './plan-allocation.js';
+import { cashPostings } from './cash-postings.js';
 import { entryNotional, scenarioSettlement } from './analysis.js';
 
 // Keep the saved net estimates authoritative. Only reconstruct their cost
@@ -90,9 +92,63 @@ function attribution(plan, row, quantity, target, entryValue, exitValue) {
   };
 }
 
+// A saved all-new reference scenario cannot price a reversal. Reuse only
+// its recorded new-exposure scenario after reproducing both fixed-point nets.
+function reversalPlan(plan) {
+  const comparison = plan.positionComparison, leg = comparison?.current;
+  if (comparison?.mode !== 'net' || comparison.symbol !== plan.symbol || leg?.purpose !== 'reverse' ||
+      leg.side !== plan.side || leg.unit !== plan.symbol || plan.inputUnit !== plan.symbol ||
+      ![leg.closed, leg.added, leg.quantity, leg.openingNotional, plan.entryPrice].every(positive) ||
+      decimal(leg.closed) + decimal(leg.added) !== decimal(leg.quantity) ||
+      !positive(plan.capture.rawQuantity) || decimal(leg.quantity) > decimal(plan.capture.rawQuantity) ||
+      plan.observation?.account !== plan.account || !plan.account || !positive(plan.inputValue) ||
+      decimal(plan.capture.rawQuantity) !== decimal(plan.inputValue) || !numeric(plan.slippageBps)) return null;
+  const quantity = decimal(leg.quantity), raw = decimal(plan.capture.rawQuantity), lot = comparison.lot;
+  if (quantity !== raw && !(lot?.unit === plan.symbol && lot.rounding === 'floor' && positive(lot.step) &&
+      raw / decimal(lot.step) * decimal(lot.step) === quantity)) return null;
+  const factor = BPS + (plan.limitEntry ? 0n : (plan.side === 'long' ? 1n : -1n) * decimal(plan.slippageBps));
+  if (decimal(plan.entryPrice) * factor * decimal(leg.added) / (BPS * UNIT) !== decimal(leg.openingNotional)) return null;
+  try {
+    const expected = scenarioSettlement({...plan, notional:leg.openingNotional});
+    const costs = {}, exits = {};
+    for (const key of ['takeProfit','stopLoss']) {
+      const row = expected[key], recorded = leg.exits?.[key];
+      if (!row || !numeric(recorded?.net) || decimal(recorded.net) !== row.net ||
+          !numeric(leg.openingFee) || decimal(leg.openingFee) !== -row.entryFee ||
+          !numeric(recorded.exitFee) || decimal(recorded.exitFee) !== -row.exitFee ||
+          !numeric(recorded.carry) || decimal(recorded.carry) !== -row.carry) return null;
+      exits[key] = recorded.net;
+      costs[key] = -(row.entryFee + row.exitFee + row.carry);
+    }
+    return {leg, costs, plan:{...plan, inputValue:leg.added, notional:textAmount(decimal(leg.added)*decimal(plan.entryPrice)/UNIT),
+      capture:{...plan.capture,rawQuantity:leg.added},exits}};
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    return null;
+  }
+}
+
+function reversalReceipt(reversal, position, fillQty, recorded) {
+  const rows = cashPostings([reversal.oldPosition, position]).filter(row=>row.positionId===reversal.oldPositionId);
+  const ids = new Set(reversal.closing.map(e=>JSON.stringify([e.idScope??null,e.id])));
+  const cash = rows.filter(r=>r.sourceType==='fill' && ids.has(JSON.stringify([r.idScope??null,r.sourceId])));
+  const closed = reversal.closing.reduce((n,e)=>n+decimal(e.quantity),0n);
+  const feeRows = cash.filter(r=>r.kind!=='realized');
+  const grossRows = cash.filter(r=>r.kind==='realized');
+  const total = items => items.length===reversal.closing.length && items.every(r=>!r.reason && numeric(r.usdAmount))
+    ? items.reduce((n,r)=>n+decimal(r.usdAmount),0n) : null;
+  const fees = total(feeRows), gross = total(grossRows);
+  return {closed:pair(recorded ? decimal(recorded.closed) : null,closed),
+    opened:pair(recorded ? decimal(recorded.added) : null,fillQty),
+    quantity:pair(recorded ? decimal(recorded.quantity) : null,closed+fillQty),
+    closingNet:gross==null || fees==null ? null : textAmount(gross+fees),
+    plannedClosingNet:recorded?.realized ?? null, fees:fees==null ? null : textAmount(-fees),
+    closing:reversal.closing, oldPositionId:reversal.oldPositionId};
+}
+
 // "fills" contains only the entry legs of this one verified association.
 // An order's filled size never shrinks when the trader later takes profit.
-export function compareExecution(position, plan, fills) {
+export function compareExecution(position, plan, fills, reversal) {
   const tradeOnly = position.native && position.venue === 'gmtrade';
   const usdSize = position.native && (position.venue === 'jupiter' || tradeOnly);
   let quantity = 0n, value = 0n, entryProduct = 0n, priceActual = null, fees = 0n;
@@ -124,11 +180,17 @@ export function compareExecution(position, plan, fills) {
     priceActual = value / quantity;
     value /= UNIT;
   }
-  const netActual = tradeOnly ? position.tradeNetExact : position.netExact;
-  const costActual = tradeOnly ? position.tradeCostExact : position.costExact;
+  const isReverse = plan.capture?.purpose === 'reverse';
+  const recorded = isReverse && reversal && reversalPlan(plan);
+  if (recorded) plan = recorded.plan;
+  const mixed = position.events.some(e => e.planId !== plan.id && (e.planId != null && e.planId !== e.reversalCloseFor || ['新規','増玉'].includes(e.action)));
+  const allocation = !position.native && position.closedAt != null && (mixed || position.events.some(e=>e.entryAllocations))
+    ? planAllocation(position, fills, plan.id) : null;
+  const netActual = allocation ? allocation.net : tradeOnly ? position.tradeNetExact : position.netExact;
+  const costActual = allocation ? allocation.cost : tradeOnly ? position.tradeCostExact : position.costExact;
   const raw = plan.capture?.rawQuantity ?? plan.inputValue;
   const baseQuantity = isOrderAsset(plan.symbol) && plan.inputUnit === plan.symbol && positive(raw);
-  const reverse = plan.capture?.purpose === 'reverse';
+  const reverse = isReverse && !recorded;
   const target = !reverse && baseQuantity ? decimal(raw) : null;
   const price = positive(plan.entryPrice) ? decimal(plan.entryPrice) : null;
   let notional = null;
@@ -143,18 +205,20 @@ export function compareExecution(position, plan, fills) {
     price: pair(price, priceActual),
     fees: fees == null ? null : textAmount(fees),
     scenarios: [],
+    ...(reversal && {reversal:reversalReceipt(reversal,position,quantity,recorded?.leg)}),
+    ...(allocation && {allocation:{receipts:allocation.receipts, pending:allocation.pending, closed:allocation.closed,
+      net:allocation.net, cost:allocation.cost, averageExit:allocation.averageExit}}),
   };
   if (reverse) report.reason = tr('反転注文は決済分と新規分の予定数量を分離できません。', 'The planned size of a reversal cannot be split between the closing and opening trades.');
   else if (plan.status === 'no-estimate') report.reason = tr('操作時点の試算がありません。', 'No estimate was available when the order button was pressed.');
   else if (position.closedAt == null) report.reason = tr('保有中のため、決済後に純損益を比較できます。', 'This position is open. Net P&L can be compared after it closes.');
-  else if (position.events.some((e) =>
-    e.planId !== plan.id && (e.planId != null || ['新規', '増玉'].includes(e.action))))
+  else if (mixed && (!allocation || allocation.pending.length))
     report.reason = tr('別の計画IDまたは未照合の入口を含むため、建玉全体の費用・損益をこの計画に配分できません。', 'This position includes another plan ID or an unmatched entry. Its full costs and P&L cannot be attributed to this plan.');
   else if (!numeric(netActual) || !numeric(costActual))
     report.reason = tr('確定した費用・純損益がありません。', 'Final costs or net P&L are unavailable.');
   else {
-    const costs = plannedCosts(plan);
-    const exitValue = usdSize ? null : closingValue(position, plan, quantity);
+    const costs = recorded ? recorded.costs : plannedCosts(plan);
+    const exitValue = allocation?.exitProduct ?? (usdSize ? null : closingValue(position, plan, quantity));
     for (const key of ['takeProfit', 'stopLoss']) {
       if (!numeric(plan.exits?.[key])) continue;
       const row = {
