@@ -44,6 +44,7 @@
 | 各行の `venue` / `invitedAt` | 上記5社の表記と実際に送付した時刻 |
 | `installedAt` / `importedAt` / `comparedAt` | その取引所で本人が導入・自己履歴取込・初回比較を確認したUTC日時。未確認の段階と後続段階は省略 |
 | `feedbackAt` / `feedback` | 任意回答のUTC日時と分類の配列。下記から選択。原文・金額・アドレス等の自由入力欄はありません |
+| `blockers` | 任意。本人が同意して報告した現在の未達理由。例は `[{"stage":"importedAt","reportedAt":"2030-01-04T12:00:00.000Z","reason":"history-unavailable"}]`。申告を訂正した場合は新しい受付時刻の行を加える |
 
 日時はUTCのISO形式でミリ秒を含めます。詰まりは `install-blocked`、`permission-blocked`、`history-unavailable`、`import-blocked`、`comparison-unavailable`、`comparison-unclear`、`other-blocker`、不要な警告は `warning-unnecessary`、役立った判断は `sizing-helpful`、`skip-helpful` です。任意回答のない場合、感想の項目は両方省略します。
 
@@ -52,6 +53,10 @@ node scripts/beta-onboarding.mjs /private/study.json 2030-01-20T00:00:00.000Z
 ```
 
 集計は締切までに確認できた4段階を、5社ごと・実人数で返します。取引所間の合計と実人数は異なることがあります。感想は全体で1人につき各分類1回、未達理由は確認できた分類と未回答を区別して記録します。再現できる課題は、版・合成履歴・操作・期待・実際・再確認結果を記し、個人がわかる原文、日時や口座の組合せを公開しません。
+
+未達理由を受け付けるのは、前の段階に到達し、当該段階にまだ到達していない期間です。`installedAt` は `install-blocked` / `permission-blocked`、`importedAt` は `history-unavailable` / `import-blocked` / `permission-blocked`、`comparedAt` は `comparison-unavailable` / `comparison-unclear` を選べます。各段階で `not-yet-tried`（本人が未着手と回答）と `other-blocker` も選べます。現在の理由がわからない場合は項目を省略し、過去の回答を取り下げたら新しい行の `reason` を `null` にします。時刻は実際の招待・同意・到達・回答・撤回時刻です。予定を入れると台帳を拒否します。現在までに確認できた締切後の出来事は台帳に残り、過去日の報告からは除かれます。
+
+`unmetByVenue` は締切までに招待した人のうち、各段階に到達していない人数（`notReached`）を5社別に示します。その内訳は、前段階を待つ人数（`awaitingPriorStage`）、その時点の理由が確認できた人数（`withReason`）、理由の回答が確認できない人数（`unanswered`）です。同意がない人には個別の理由を尋ねません。`unmetPeople` はどの会場でもその段階に到達していない人を1人1回数えます。複数会場で別の理由を申告した人は `reasons` の各理由に1回ずつ含まれます。古い形式の感想 `feedback` は引き続き `feedbackPeople` だけに集計し、未達理由の申告がなければ理由未確認とします。
 
 撤回の連絡を確認した担当者は、その人の行全体と個別メモ・対応表を直ちに消去し、`withdrawals` に `{"at":"2030-01-12T00:00:00.000Z","count":1}` の形でコードのない件数のみ加えます。古い出力も再集計し、公開済み集計から個人を逆引きできないことを確認します。保存期限に台帳・対応表・個別回答・私的な作業コピーを削除します。期限以後は過去日の集計も実行できません。
 

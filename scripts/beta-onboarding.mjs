@@ -24,10 +24,22 @@ export function instant(value) {
   return time;
 }
 
-function validateVenue(row, consent, expires) {
-  fields(row, ['venue', ...stages, 'feedbackAt', 'feedback']);
+export function observedInstant(value, now) {
+  const time = instant(value);
+  requireStudy(time <= now, 'Observation is later than the current time');
+  return time;
+}
+
+const stageReasons = {
+  installedAt:['install-blocked','permission-blocked','not-yet-tried','other-blocker'],
+  importedAt:['history-unavailable','import-blocked','permission-blocked','not-yet-tried','other-blocker'],
+  comparedAt:['comparison-unavailable','comparison-unclear','not-yet-tried','other-blocker'],
+};
+
+function validateVenue(row, consent, expires, now) {
+  fields(row, ['venue', ...stages, 'feedbackAt', 'feedback', 'blockers']);
   requireStudy(venues.includes(row.venue), 'Unknown venue');
-  const invited = instant(row.invitedAt);
+  const invited = observedInstant(row.invitedAt, now);
   requireStudy(invited < expires, 'Invitation after retention deadline');
   let previous = Math.max(invited, consent);
   for (const stage of stages.slice(1)) {
@@ -35,16 +47,31 @@ function validateVenue(row, consent, expires) {
       previous = Infinity;
       continue;
     }
-    const time = instant(row[stage]);
+    const time = observedInstant(row[stage], now);
     requireStudy(time >= previous && time < expires, 'Milestone missing consent, prior stage or valid time');
     previous = time;
   }
   if (row.feedbackAt !== undefined || row.feedback !== undefined) {
-    const time = instant(row.feedbackAt);
+    const time = observedInstant(row.feedbackAt, now);
     requireStudy(time >= Math.max(invited, consent) && time < expires, 'Feedback outside consent period');
     requireStudy(Array.isArray(row.feedback) && row.feedback.length > 0
       && row.feedback.every(code => feedbackCodes.includes(code))
       && new Set(row.feedback).size === row.feedback.length, 'Use distinct predefined feedback categories');
+  }
+  if (row.blockers === undefined) return;
+  requireStudy(Array.isArray(row.blockers), 'Expected stage-specific observations');
+  const seen = new Set();
+  for (const item of row.blockers) {
+    fields(item, ['stage','reportedAt','reason']);
+    requireStudy(Object.hasOwn(stageReasons,item.stage) &&
+      (item.reason === null || stageReasons[item.stage].includes(item.reason)), 'Unknown stage or blocking reason');
+    const at = observedInstant(item.reportedAt, now);
+    const previous = row[stages[stages.indexOf(item.stage)-1]];
+    requireStudy(previous && at >= Math.max(instant(previous),consent) && at < expires &&
+      (!row[item.stage] || at < instant(row[item.stage])), 'Blocking reason outside the unresolved stage and consent period');
+    const key = item.stage+'/'+at;
+    requireStudy(!seen.has(key),'Ambiguous stage observations at identical times');
+    seen.add(key);
   }
 }
 
@@ -103,9 +130,9 @@ export function validateStudy(study, asOf, now = Date.now()) {
       && !seen.has(person.code), 'Expected one private random study code per person');
     seen.add(person.code);
     requireStudy(Array.isArray(person.venues) && person.venues.length > 0, 'At least one invitation required');
-    const consentTimes = ['participationAt','dataUseAt'].map(key => person[key] === undefined ? Infinity : instant(person[key]));
+    const consentTimes = ['participationAt','dataUseAt'].map(key => person[key] === undefined ? Infinity : observedInstant(person[key], now));
     const consent = Math.max(...consentTimes);
-    for (const row of person.venues) validateVenue(row, consent, expires);
+    for (const row of person.venues) validateVenue(row, consent, expires, now);
     requireStudy(new Set(person.venues.map(row => row.venue)).size === person.venues.length, 'Duplicate venue for participant');
     validateFollowups(person, expires);
     const firstInvite = Math.min(...person.venues.map(row => instant(row.invitedAt)));
@@ -113,7 +140,7 @@ export function validateStudy(study, asOf, now = Date.now()) {
   }
   for (const withdrawal of study.withdrawals) {
     fields(withdrawal, ['at','count']);
-    requireStudy(instant(withdrawal.at) < expires && Number.isSafeInteger(withdrawal.count) && withdrawal.count > 0, 'Invalid anonymous withdrawal count');
+    requireStudy(observedInstant(withdrawal.at, now) < expires && Number.isSafeInteger(withdrawal.count) && withdrawal.count > 0, 'Invalid anonymous withdrawal count');
   }
   return cutoff;
 }
@@ -122,15 +149,51 @@ export function withdrawalCount(study, cutoff) {
   return study.withdrawals.reduce((count, row) => count + (instant(row.at) <= cutoff ? row.count : 0), 0);
 }
 
+function unmetStages() {
+  return Object.fromEntries(Object.entries(stageReasons).map(([stage,reasons]) => [stage,{
+    notReached:0, awaitingPriorStage:0, withReason:0, unanswered:0,
+    reasons:Object.fromEntries(reasons.map(reason=>[reason,0])),
+  }]));
+}
+
+function countUnmet(result, rows, cutoff) {
+  if (!rows.length) return;
+  const reached = (row,stage) => row[stage] && instant(row[stage]) <= cutoff;
+  for (let i=1; i<stages.length; i++) {
+    const stage=stages[i], total=result[stage];
+    if (rows.some(row=>reached(row,stage))) continue;
+    total.notReached++;
+    const eligible=rows.filter(row=>reached(row,stages[i-1]));
+    if (!eligible.length) { total.awaitingPriorStage++; continue; }
+    const reasons=new Set();
+    for (const row of eligible) {
+      let current;
+      for (const entry of row.blockers ?? []) {
+        if (entry.stage===stage && instant(entry.reportedAt)<=cutoff &&
+            (!current || instant(entry.reportedAt)>instant(current.reportedAt))) current=entry;
+      }
+      if (current?.reason) reasons.add(current.reason);
+    }
+    if (!reasons.size) { total.unanswered++; continue; }
+    total.withReason++;
+    for (const reason of reasons) total.reasons[reason]++;
+  }
+}
+
 export function onboardingReport(study, asOf, now = Date.now()) {
   const cutoff = validateStudy(study, asOf, now);
   const counts = () => Object.fromEntries(stages.map(stage => [stage,0]));
   const uniquePeople = counts();
   const byVenue = Object.fromEntries(venues.map(venue => [venue, counts()]));
+  const unmetByVenue = Object.fromEntries(venues.map(venue=>[venue,unmetStages()]));
+  const unmetPeople = unmetStages();
   const feedbackPeople = Object.fromEntries(feedbackCodes.map(code => [code,0]));
   for (const person of study.participants) {
     const reached = new Set(), feedback = new Set();
-    for (const row of person.venues) {
+    const invited = person.venues.filter(row=>instant(row.invitedAt)<=cutoff);
+    countUnmet(unmetPeople,invited,cutoff);
+    for (const row of invited) {
+      countUnmet(unmetByVenue[row.venue],[row],cutoff);
       for (const stage of stages) {
         if (!row[stage] || instant(row[stage]) > cutoff) continue;
         byVenue[row.venue][stage]++;
@@ -143,7 +206,7 @@ export function onboardingReport(study, asOf, now = Date.now()) {
     for (const stage of reached) uniquePeople[stage]++;
     for (const code of feedback) feedbackPeople[code]++;
   }
-  return { asOf, uniquePeople, byVenue, feedbackPeople, withdrawnPeople: withdrawalCount(study, cutoff) };
+  return { asOf, uniquePeople, byVenue, unmetPeople, unmetByVenue, feedbackPeople, withdrawnPeople: withdrawalCount(study, cutoff) };
 }
 
 export async function reportCli(makeReport) {
