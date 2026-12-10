@@ -84,10 +84,11 @@ export function executionEstimate(sim, draft, evidence, {venue,symbol,asOf,mode}
   let count=0, earlier=0, later=0, depth=0, missing=0;
   const orderCases = [];
   let heldUntil = -Infinity, overlaps = false;
-  for (const c of sim.cases) {
+  const candidates = evidence.windows && sim.orderSignals ? sim.orderSignals : sim.cases;
+  for (const c of candidates) {
     if (!Number.isSafeInteger(c.entryTime) || !Number.isSafeInteger(c.exitTime) ||
         c.entryTime % BAR || c.exitTime % BAR || c.entryTime <= c.time || c.exitTime <= c.entryTime ||
-        c.exitTime + BAR > asOf || c.exitTime - c.entryTime > 86_400_000) {
+        (evidence.windows ? c.entryTime > asOf : c.exitTime + BAR > asOf) || c.exitTime - c.entryTime > 86_400_000) {
       missing++;
       if (evidence.windows) orderCases.push({time:c.time, entryTime:c.entryTime, exitTime:c.exitTime,
         matched:false,orders:sizes.map(() => ({state:'unknown',reason:'order_pending'}))});

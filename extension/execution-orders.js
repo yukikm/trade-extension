@@ -121,7 +121,7 @@ export function parseOrderWindows(input, venue, symbol) {
     if (right) requireValue(left.type === right.type && left.limit === right.limit &&
       left.trigger?.basis === right.trigger?.basis && left.trigger?.direction === right.trigger?.direction &&
       left.trigger?.price === right.trigger?.price && left.lot === right.lot && left.tick === right.tick &&
-      left.deadline === right.deadline);
+      left.sizingPrice === right.sizingPrice && left.deadline === right.deadline);
     windows.set(entryTime,{exitTime,orders});
   }
   return {venue,symbol,side:input.side,source:input.source.trim(),quote:nativeQuote,windows};
@@ -131,7 +131,7 @@ export function parseOrderWindows(input, venue, symbol) {
 // A terminal receipt independently confirms the remaining quantity; missing
 // levels can therefore never establish an unfilled or partially filled order.
 function walk(events, quantity, {trigger, limit, buy}) {
-  let active = !trigger, filled = 0n, native = 0n, usd = 0n, converted = true, lastFillAt = null;
+  let active = !trigger, filled = 0n, native = 0n, usd = 0n, quantityTimesRate = 0n, converted = true, lastFillAt = null;
   for (const {at, reference, quoteUsd, levels} of events) {
     if (!active && reference?.basis === trigger.basis)
       active = trigger.direction === 'above' ? reference.price >= trigger.price : reference.price <= trigger.price;
@@ -145,11 +145,14 @@ function walk(events, quantity, {trigger, limit, buy}) {
       lastFillAt = at;
       native += value;
       if (quoteUsd == null) converted = false;
-      else usd += value * quoteUsd;
+      else {
+        usd += value * quoteUsd;
+        quantityTimesRate += take * quoteUsd;
+      }
     }
     if (filled === quantity) break;
   }
-  return {filled,native,lastFillAt,usd:converted ? usd : null};
+  return {filled,native,lastFillAt,quantityTimesRate,usd:converted ? usd : null};
 }
 
 export function orderWindowOutcome(evidence, signal, size, buy, asOf) {
@@ -169,12 +172,22 @@ export function orderWindowOutcome(evidence, signal, size, buy, asOf) {
     trigger:order.trigger && {...order.trigger,price:textAmount(order.trigger.price)},
     feeCashUsd:order.feeCash == null ? null : textAmount(order.feeCash) };
   const hold = reason => ({error:reason,detail:{...detail,reason}});
+  // Without a verified simulation exit, an independently confirmed zero fill
+  // needs only its final fee. Do not infer an exit for any filled quantity.
+  if (signal.unresolvedExit && filled) return hold('order_reference');
   const exit = walk(order.exits,filled,{buy:!buy});
   if (exit.filled !== filled) return hold('order_exit');
-  if (entry.usd == null || exit.usd == null) return hold('order_fx');
-  if (entry.usd > size*UNIT*UNIT) return hold('order_budget');
-  const gross = (buy ? 1n : -1n) * (exit.usd-entry.usd) / (UNIT*UNIT);
+  const sign = buy ? 1n : -1n;
+  detail.grossNative = textAmount(sign * (exit.native - entry.native) / UNIT);
+  if (exit.usd == null) return hold('order_fx');
+  // Each closing quantity realizes its share of the native weighted entry
+  // cost at its own settlement FX rate. Keep the cost allocation rational
+  // until summing all exits. Entry FX only checks the USD notional budget.
+  const gross = filled ? sign * (exit.usd * filled - entry.native * exit.quantityTimesRate) /
+    (filled * UNIT * UNIT) : 0n;
   detail.grossUsd = textAmount(gross);
+  if (entry.usd == null) return hold('order_fx');
+  if (entry.usd > size*UNIT*UNIT) return hold('order_budget');
   if (order.feeCash == null) return hold('order_fees');
   return {net:gross+order.feeCash, liquidation:false, settledAt:filled ? exit.lastFillAt : order.terminalAt,
     detail:{...detail,net:textAmount(gross+order.feeCash)}};

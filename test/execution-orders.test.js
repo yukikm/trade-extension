@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { replay } from '../extension/analysis.js';
 import { parseExecutionEvidence } from '../extension/execution-evidence.js';
 import { executionEstimate, defaultScreen } from '../extension/execution-estimate.js';
 
@@ -82,13 +83,13 @@ test('short orders consume best bids first and retain nonzero no-fill costs', ()
   assert.equal(result.orderCases[1].orders[1].net,'-1.5');
 });
 
-test('USD conversion uses each event rate and missing conversion withholds P&L; input scope and precision are strict', () => {
+test('linear contracts realize native price differences at exit FX; input scope and precision are strict', () => {
   const file=fixture();
   file.venue='phoenix';file.quote='USDC';
   const o=file.windows[0].orders[0];
   o.entries[0].quoteUsd='0.99';
   o.exits[0].quoteUsd='1.01';
-  assert.equal(run(file).orderCases[0].orders[0].net,'12.1');
+  assert.equal(run(file).orderCases[0].orders[0].net,'10.1');
   o.entries[0].quoteUsd=null;
   assert.equal(run(file).orderCases[0].orders[0].reason,'order_fx');
   o.entries[0].levels[0][1]='0.09';
@@ -98,4 +99,71 @@ test('USD conversion uses each event rate and missing conversion withholds P&L; 
   assert.equal(run(file).orderCases[0].orders[0].reason,'order_pending');
   file.quote='USD';
   assert.throws(()=>run(file));
+});
+
+
+test('entry budget FX never revalues the principal and each partial close realizes its share of average native cost', () => {
+  const file=fixture();
+  file.venue='pacifica';
+  file.quote='USDC';
+  const o=file.windows[0].orders[0];
+  o.entries[0].quoteUsd='0.90';
+  o.exits[0].levels=[['100','1']];
+  assert.equal(run(file).orderCases[0].orders[0].grossUsd,'0');
+  const fill=(at,price,qty,rate,sequence)=>({...event(at,[[price,qty]],sequence),quoteUsd:rate});
+  o.entries=[fill(start,'90','0.4','0.9',0),fill(start+10,'100','0.6','1.01',1)];
+  o.exits=[fill(start+bar,'100','0.5','0.9',0),fill(start+bar+5,'110','0.5','1.1',1)];
+  o.feeCashUsd='-0.5';
+  for (const [side,native,gross,net] of [['long','9','9.5','9'],['short','-9','-9.5','-10']]) {
+    file.side=side;
+    const detail=run(file).orderCases[0].orders[0];
+    assert.deepEqual([detail.average,detail.grossNative,detail.grossUsd,detail.net],['96',native,gross,net]);
+  }
+  o.exits[1].quoteUsd=null;
+  const excluded=run(file).orderCases[0].orders[0];
+  assert.deepEqual([excluded.reason,excluded.grossNative,excluded.grossUsd,excluded.feeCashUsd,excluded.net],
+    ['order_fx','-9',undefined,'-0.5',undefined]);
+});
+
+test('paired notionals require one common sizing price even if both orders otherwise reconcile', () => {
+  const file=fixture();
+  file.windows[0].orders[1]=order(start,200,1,100,110);
+  file.windows[0].orders[1].sizingPriceUsd='200';
+  assert.throws(()=>run(file));
+  file.windows[0].orders[1].sizingPriceUsd='100.000';
+  assert.equal(run(file).orderCases[0].orders[1].net,'10');
+});
+
+test('independently selected signals with no candle exit can still prove terminal no-fill costs', () => {
+  const from=start;
+  const candle=(time,price)=>({time,open:price,high:price,low:price,close:price,volume:10});
+  const spot=Array.from({length:12},(_,i)=>candle(from+i*bar,i===3?101:100));
+  const entryTime=from+5*bar,exitTime=entryTime+bar,asOf=from+12*bar;
+  const perp=spot.filter(c=>c.time!==exitTime).map(c=>candle(c.time,100));
+  const draft={side:'long',notional:100,compareNotional:200,holdMinutes:5,feeBps:0,carryBpsPerHour:0};
+  const getSignals=(rule={})=>replay({...draft,spot,perp,asOf,thresholdPct:0.5,...rule});
+  const sim=getSignals();
+  assert.equal(sim.signals,1);
+  assert.equal(sim.cases.length,0);
+  const raw=fixture();
+  raw.windows=[{entryTime,exitTime,orders:[order(entryTime,100,0,100,110,'-1'),order(entryTime,200,0,100,110)]}];
+  function verify(sim) {
+    return executionEstimate(sim,draft,parseExecutionEvidence(JSON.stringify(raw),'bulk','SOL'),
+      {venue:'bulk',symbol:'SOL',mode:'live',asOf});
+  }
+  let result=verify(sim);
+  assert.deepEqual([result.count,result.universe,...result.estimates.map(x=>x.mean)],[1,1,'-1','0']);
+  raw.windows[0].orders[1].feeCashUsd=null;
+  assert.equal(verify(sim).count,0);
+  raw.windows[0].orders[1]=order(entryTime,200,1,100,110);
+  result=verify(sim);
+  assert.deepEqual([result.count,result.orderCases[0].orders[1].net],[1,'10']);
+  const bracket=getSignals({exitMode:'bracket',targetPct:1,stopPct:1});
+  const ambiguous=verify(bracket);
+  assert.deepEqual([ambiguous.count,ambiguous.orderCases[0].orders[1].reason],[0,'order_reference']);
+  raw.windows[0].orders[1]=order(entryTime,200,0,100,110);
+  raw.windows[0].orders[1].terminal=null;
+  assert.equal(verify(sim).count,0);
+  spot.splice(3,1);
+  assert.equal(verify(getSignals()).orderCases.length,0);
 });

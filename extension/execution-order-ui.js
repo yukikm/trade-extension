@@ -13,6 +13,7 @@ const reasons = {
   order_missing:['該当する注文・サイズの資料なし','No matching order or size'],
   order_pending:['評価時点で未確定','Evidence unavailable at cutoff'],
   order_terminal:['終了明細と成立量を照合できない','Terminal fill quantity unconfirmed'],
+  order_reference:['成立分の出口時点を判定できない','Filled order has no verified replay exit'],
   order_exit:['成立分の出口流動性不足','Missing exit liquidity for the filled amount'],
   order_budget:['成立代金が指定元本を超過','Filled value exceeds the specified notional'],
   order_fx:['時点換算なし','Quote conversion missing'],
@@ -52,6 +53,7 @@ export function orderCaseDetails(result) {
         parts.push(tr('期限 ','Expires ')+date(order.deadline));
         if (order.limit != null) parts.push(tr('指値 ','Limit ')+order.limit+' '+result.quote);
         if (order.trigger) parts.push(order.trigger.basis+' '+(order.trigger.direction==='above'?'≥':'≤')+' '+order.trigger.price+' '+result.quote);
+        if (result.quote !== 'USD' && order.grossNative != null) parts.push(tr('建値通貨の価格差損益 ', 'Gross P&L in quote currency ')+order.grossNative+' '+result.quote);
         if (order.grossUsd != null) parts.push(tr('価格差損益 ','Gross P&L ')+order.grossUsd+' USD');
         if (order.feeCashUsd != null) parts.push(tr('費用の受払 ','Fee cash flow ')+order.feeCashUsd+' USD');
         if (order.net != null) parts.push(tr('純損益 ','Net P&L ')+order.net+' USD');
