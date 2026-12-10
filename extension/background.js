@@ -287,6 +287,12 @@ async function handle(message, sender, snapshotRequest, clickedDraft) {
         if (result === true) evidence.identityChannel = channel;
       } catch { /* A moved or closed document cannot verify the active account. */ }
     }
+    // Recheck after the asynchronous account identity handshake and settings lookup.
+    if (!guard.deliveryIsCurrent(evidence)) {
+      evidence.validUntil = 0;
+      evidence.freshness = {...evidence.freshness, validUntil:0, reason:'invalidated'};
+      if (evidence.daily) evidence.daily = {...evidence.daily, validUntil:0};
+    }
     if (!guard.positionIsCurrent(evidence)) evidence.position = null;
     return evidence;
   }
