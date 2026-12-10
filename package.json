@@ -42,6 +42,7 @@
     "test:history-resume": "node scripts/check-history-interruptions.cjs && node scripts/check-history-resume.cjs",
     "test:bulk-receipt": "node scripts/check-bulk-receipt.cjs",
     "test:bulk-orders": "node scripts/check-bulk-orders.cjs",
+    "test:gmtrade-behavior": "node scripts/check-gmtrade-behavior.cjs",
     "test:streaks": "node scripts/check-streaks.cjs",
     "test:english": "node scripts/check-english.cjs && node scripts/check-english-panel.cjs",
     "test:candle": "node scripts/check-click-candle.cjs",
