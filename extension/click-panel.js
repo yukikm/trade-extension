@@ -117,7 +117,7 @@
     nav.append(order, market, inspect, candle, selected);
     nav.hidden = !chartSymbol;
     const controller = new AbortController();
-    let current = 'order', lastRow, lastCandle, revision = 0;
+    let current = 'order', lastRow, lastCandle, formingWatch, revision = 0;
     const small = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 4 });
     const number = value => positive(value)
       ? (value < 1e-8 ? small.format(value) : priceFormat.format(value)) : '—';
@@ -141,6 +141,7 @@
 
     function reviewButton(query, valid) {
       const open = button(tr('この建玉の詳細 ↗', 'Position details ↗'), async () => {
+        if (!valid()) return;
         open.disabled = true;
         const reply = await send('live-click-review', query).catch(() => null);
         if (!valid()) return;
@@ -160,11 +161,78 @@
     async function inspectCandle() {
       const direct = shadow.getElementById('pick-chart');
       if (!canPickCandle || direct.disabled) return;
+      if (current === 'candle') {
+        ++revision;
+        stopForming();
+        lastCandle = null;
+        candle.hidden = true;
+        inspect.hidden = false;
+        view.replaceChildren();
+      }
       feedback.hidden = false;
       card.scrollTop = 0;
       const own = revision;
       const bar = await selectCandle(feedback);
       if (bar && active() && revision === own) show({ kind: 'candle', bar });
+    }
+
+    function stopForming() {
+      if (!formingWatch) return;
+      formingWatch.abort();
+      formingWatch = null;
+      lastCandle = null;
+      candle.hidden = true;
+      inspect.hidden = !canPickCandle || current === 'market';
+    }
+
+    function formingCandle(bar, again) {
+      const watch = new AbortController();
+      formingWatch = { abort: () => watch.abort(), refresh: close };
+      const eventName = 'perp-atlas:chart-' + bar.token;
+      const end = bar.start + bar.minutes * 60_000;
+      let reading = false;
+      const discard = message => {
+        if (watch.signal.aborted) return;
+        stopForming();
+        if (current === 'candle') view.replaceChildren(note(message || tr('チャートが変わりました。足を選び直してください。',
+          'The chart changed. Select a candle again.')), again);
+      };
+      document.addEventListener(eventName + '-invalid', () => discard(), { signal: watch.signal });
+      renderCandle.forming(view, bar, again);
+      async function close() {
+        if (!active() || current !== 'candle' || watch.signal.aborted || reading || Date.now() < end) return;
+        const own = revision;
+        const currentPick = () => active() && own === revision && !watch.signal.aborted &&
+          !document.dispatchEvent(new Event(eventName + '-check', { cancelable: true }));
+        if (!currentPick()) return;
+        clearTimeout(timer);
+        reading = true;
+        // A retry must re-export the selected chart candle before checking
+        // public OHLC again. Keep any earlier result out of the new view.
+        lastCandle = { kind: 'candle', bar };
+        view.replaceChildren(note(tr('確定足を再取得中…', 'Reading the closed candle…')), again);
+        const result = await send('live-chart-close', { bar, token: bar.token }).catch(() => null);
+        if (!currentPick()) return;
+        if (!result?.bar || result.bar.provisional) return discard(result?.error);
+        view.replaceChildren();
+        const verified = await renderCandle(view, result.bar, currentPick, again);
+        if (!currentPick()) return;
+        // Keep the confirmed view on navigation only after its public OHLC agrees.
+        reading = false;
+        if (verified) {
+          document.dispatchEvent(new Event(eventName + '-verified'));
+          lastCandle = { kind: 'candle', bar: result.bar };
+          candle.hidden = false;
+          inspect.hidden = true;
+        }
+      }
+      const timer = setTimeout(close, Math.max(0, end - Date.now()));
+      watch.signal.addEventListener('abort', () => {
+        clearTimeout(timer);
+        document.dispatchEvent(new Event(eventName + '-stop'));
+      }, { once: true });
+      // The marketplace can move between the MAIN-world export and its reply.
+      if (document.dispatchEvent(new Event(eventName + '-check', { cancelable: true }))) discard();
     }
 
     function scenario(row, reference) {
@@ -303,6 +371,12 @@
 
     function show(pick) {
       if (!pick || !active()) return;
+      const returning = formingWatch && pick === lastCandle;
+      if (returning && current === 'candle') {
+        formingWatch.refresh();
+        return;
+      }
+      if (!returning && (pick.kind === 'candle' || lastCandle?.bar?.provisional)) stopForming();
       const own = ++revision;
       const valid = () => active() && own === revision;
       cancelCandle();
@@ -333,7 +407,9 @@
         const again = button(tr('別の足を選択', 'Pick another candle'), inspectCandle);
         again.id = 'candle-again';
         view.append(el('div', 'topline', el('h3', '', name), note(tr('選択したローソク足', 'Selected candle'))));
-        void renderCandle(view, pick.bar, valid, again);
+        if (returning) formingWatch.refresh();
+        else if (pick.bar.provisional) formingCandle(pick.bar, again);
+        else void renderCandle(view, pick.bar, valid, again);
         if (context.venue === 'phoenix') view.append(note(tr('1 USDC＝1 USDと仮定。', 'Assumes 1 USDC = 1 USD.')));
         return;
       }
@@ -416,15 +492,16 @@
         const showing = (resetRow && ['history','position'].includes(current)) || (resetCandle && current === 'candle') ||
           (current === 'market' && affects(chartSymbol));
         if (resetRow) { lastRow = null; selected.hidden = true; }
-        if (resetCandle) { lastCandle = null; candle.hidden = true; }
+        if (resetCandle) { stopForming(); lastCandle = null; candle.hidden = true; }
         if (showing) show({kind:'order'});
       }
     }
     return {
       eraseMarkets,
+      candle: bar => show({ kind: 'candle', bar }),
       order: () => show({ kind: 'order' }),
       market: () => chartSymbol && show({ kind: 'market', symbol: chartSymbol }),
-      destroy: () => { ++revision; controller.abort(); },
+      destroy: () => { ++revision; stopForming(); controller.abort(); },
     };
   }
   globalThis.PerpAtlasClick = Object.freeze({ mount });

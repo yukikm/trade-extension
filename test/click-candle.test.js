@@ -22,7 +22,7 @@ test('invalid candle sources, clocks, unfinished bars and malformed OHLC cannot 
   for (const [venue, patch, clock = now] of [
     ['pacifica', {}], ['bulk', { symbol: 'BTC-USD' }], ['bulk', { start: start + 1 }],
     ['bulk', { minutes: 2 }], ['bulk', { high: 69 }], ['bulk', {}, start + step - 1],
-    ['bulk', {}, NaN], ['unknown', {}], [['bulk'], {}],
+    ['bulk', {}, NaN], ['bulk', { provisional:true, observedAt:start + step - 1 }, start + step], ['unknown', {}], [['bulk'], {}],
   ]) await assert.rejects(clickCandle(venue, { ...selection, ...patch }, { now: clock, fetcher: () => requests++ }));
   assert.equal(requests, 0);
 });

@@ -2,7 +2,7 @@ import { readAccountFence, accountWrite } from './account-erasure.js';
 import { tr, ready, currentLanguage } from './i18n.js';
 import { isOrderAsset } from './markets.js';
 import { contextFromUrl, dashboardUrl } from './venue-context.js';
-import { chartBar, pickChartBar } from './live-chart.js';
+import { chartBar, observedChartBar, pickChartBar } from './live-chart.js';
 import { createLiveService } from './live-worker.js';
 import { bulkReceiptFor } from './bulk-receipt.js';
 import { attachBulkReceipt } from './storage.js';
@@ -48,7 +48,7 @@ chrome.tabs.onRemoved?.addListener((tabId) => {
   snapshotRequests.delete(tabId);
   void live.closeTab(tabId);
 });
-const requests = new Set(['read-venue', 'open-analysis', 'live-chart', 'live-candle', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-entry-save', 'live-bulk-receipt', 'live-guard', 'live-account-snapshot', 'live-account-permission', 'live-account-stop', 'live-account-changed', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
+const requests = new Set(['read-venue', 'open-analysis', 'live-chart', 'live-chart-close', 'live-candle', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-entry-save', 'live-bulk-receipt', 'live-guard', 'live-account-snapshot', 'live-account-permission', 'live-account-stop', 'live-account-changed', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
 const clickRequests = new Set(['live-click-market', 'live-click-commentary', 'live-click-history', 'live-click-exits']);
 
 function openDashboard(context, section, bar) {
@@ -258,15 +258,21 @@ async function handle(message, sender, snapshotRequest, clickedDraft) {
     const activity = await clickCandleActivity(context.venue, message.bar.start, candle.end, context.symbol);
     return { ok: true, candle: { ...candle, volumeRatioLabel: formatVolumeRatio(candle.volumeRatio) }, activity };
   }
-  if (message.type === 'live-chart') {
+  if (message.type === 'live-chart' || message.type === 'live-chart-close') {
+    const closing = message.type === 'live-chart-close';
+    const expected = closing && observedChartBar(context.venue, message.bar, Date.now(), context.symbol);
+    if (typeof message.token !== 'string' || !/^[a-f0-9-]{36}$/.test(message.token) ||
+        (closing && (!expected?.provisional || Date.now() < expected.start + expected.minutes * 60_000)))
+      throw Error(tr('選択した足を確認できません。', 'Cannot verify the selected candle.'));
     const target = sender.documentId ? { tabId: sender.tab.id, documentIds: [sender.documentId] }
       : { tabId: sender.tab.id, frameIds: [0] };
     const [{ result } = {}] = await chrome.scripting.executeScript({
-      target, world: 'MAIN', func: pickChartBar, args: [url.pathname, currentLanguage(), message.token],
+      target, world: 'MAIN', func: pickChartBar, args: [url.pathname, currentLanguage(), message.token, expected || null],
     });
-    const bar = chartBar(context.venue, result?.bar, Date.now(), context.symbol);
+    const bar = closing ? chartBar(context.venue, result?.bar, Date.now(), context.symbol)
+      : observedChartBar(context.venue, result?.bar, Date.now(), context.symbol);
     if (!bar) throw Error(result?.error || tr('選択した足の市場・時間足・四本値を特定できません。', 'Cannot identify the market, timeframe or OHLC prices of the selected candle.'));
-    return { bar };
+    return { bar: bar.provisional ? { ...bar, token: message.token } : bar };
   }
   const scope = orderScope(sender.tab.id, sender.documentId, context.venue, url.pathname);
   const observed = account => snapshots.current(sender.tab.id,sender.documentId,context.venue,context.symbol,account);
