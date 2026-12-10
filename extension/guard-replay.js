@@ -1,3 +1,4 @@
+import { convertedCost } from './cash-terms.js';
 import { tr } from './i18n.js';
 import { decimal, numeric, textAmount, UNIT } from './decimal.js';
 import { accountKey } from './similar-trades.js';
@@ -28,8 +29,8 @@ export function postings(position, plans) {
   const direction = position.side === 'long' ? 1n : -1n;
   for (const event of position.events) {
     const closing = position.closedAt != null && event === position.events.at(-1);
-    let amount = null;
-    if (event.type === 'funding' || event.type === 'borrow') {
+    let amount = null, grossAmount = null;
+    if (['tradeFee', 'rebate', 'liquidation', 'funding', 'borrow'].includes(event.type)) {
       if (numeric(event.amount)) {
         amount = -decimal(event.amount);
         if (event.type === 'funding') funding -= amount;
@@ -38,19 +39,19 @@ export function postings(position, plans) {
       const needsPnl = ['部分決済', '決済'].includes(event.action);
       if (numeric(event.fee) && numeric(event.borrow) && (numeric(event.gross) || (!needsPnl && event.gross == null)))
         amount = decimal(event.gross ?? 0) - decimal(event.fee) - decimal(event.borrow);
-    } else if (event.type === 'fill' && numeric(event.fee) && numeric(event.price) && numeric(event.quantity)) {
+    } else if (event.type === 'fill' && numeric(event.price) && numeric(event.quantity)) {
       const qty = decimal(event.quantity), value = qty * decimal(event.price);
-      amount = -decimal(event.fee);
-      fees -= amount;
+      if (numeric(event.fee)) { amount = -decimal(event.fee); fees -= amount; }
       if (event.action === '新規' || event.action === '増玉') {
         held += qty;
         basis += value;
       } else if (held > 0n && qty <= held) {
         const removed = basis * qty / held;
-        const profit = closing && numeric(position.grossExact)
+        const profit = numeric(event.reportedGross) ? decimal(event.reportedGross) : closing && numeric(position.grossExact)
           ? decimal(position.grossExact) - realized
           : direction * (value - removed) / UNIT / usdStep * usdStep;
-        amount += profit;
+        grossAmount = profit;
+        if (amount != null) amount += profit;
         realized += profit;
         basis -= removed;
         held -= qty;
@@ -73,7 +74,7 @@ export function postings(position, plans) {
     if (clicked) rows.push({
       position, event: { time: plan.time, action: event.action }, amount: 0n, entry: true, clicked: true,
     });
-    rows.push({ position, event, amount, closing, conflict, feeGap, entry: entry && !clicked });
+    rows.push({ position, event, amount, grossAmount, closing, conflict, feeGap, entry: entry && !clicked });
   }
   return rows;
 }
@@ -113,6 +114,9 @@ export function mergeReversals(rows) {
       if (fee < 0n ? remaining < fee || remaining > 0n : remaining < 0n || remaining > fee) {
         close.conflict = true;
         gap = 0n;
+      } else if (gap) {
+        close.allocatedFee = fee - remaining;
+        close.flip.allocatedFee = remaining;
       }
     }
   }
@@ -132,8 +136,12 @@ function settlementOrder(venue, timeline) {
     (sources.get(a.slot) ? compareGmtradeEvents(a, b) ?? 0 : 0);
 }
 
-function classify(records, { daily, loss, cooldownMs, calendar, linkedPlans, dailyBasis }, results) {
+function classify(records, { daily, loss, cooldownMs, calendar, linkedPlans, dailyBasis, accountPayments }, results) {
   const timeline = records.flatMap(p => postings(p, linkedPlans?.get(p)));
+  for (const event of accountPayments ?? []) {
+    const value = convertedCost(event.amount, event.cash);
+    timeline.push({ position: event, event, amount: value == null || event.coverageHold ? null : -decimal(value) });
+  }
   const phoenix = records[0].native && records[0].venue === 'phoenix';
   const onClose = tradeOnly(records[0]) || (phoenix && dailyBasis === 'closed-positions');
   const compare = onClose ? settlementOrder(records[0].venue, timeline) : byTime;
@@ -272,7 +280,7 @@ function scenario(rows, rule, total) {
 // Replay the imported event stream once per source and account. The visible
 // sample limits which outcomes are compared, never which events set a rule.
 // This fixed-history comparison does not recursively remove later triggers.
-export function replayGuards({ positions, sample = positions, linkedPlans, dailyLimit, lossThreshold, cooldownMs, timeZone = 'UTC', dailyBasis }) {
+export function replayGuards({ positions, sample = positions, linkedPlans, dailyLimit, lossThreshold, cooldownMs, timeZone = 'UTC', dailyBasis, accountPayments = [] }) {
   const daily = limit(dailyLimit), loss = limit(lossThreshold);
   if (!daily && !loss) throw Error(tr('試す損失額を1つ以上入力してください。', 'Enter at least one loss threshold to test.'));
   if (loss && (!Number.isInteger(cooldownMs) || cooldownMs % 60_000 || cooldownMs < 60_000 || cooldownMs > 86_400_000))
@@ -296,7 +304,8 @@ export function replayGuards({ positions, sample = positions, linkedPlans, daily
     if (!accounts.has(key)) accounts.set(key, []);
     accounts.get(key).push(p);
   }
-  for (const records of accounts.values()) classify(records, { daily, loss, cooldownMs, calendar, linkedPlans, dailyBasis }, results);
+  for (const [key, records] of accounts) classify(records, { daily, loss, cooldownMs, calendar, linkedPlans, dailyBasis,
+    accountPayments: accountPayments.filter(e => e.allocation === 'account' && accountKey(e) === key) }, results);
   const rows = [...results].map(([position, checks]) => ({ position, checks }));
   const scenarios = {};
   if (daily) scenarios.daily = scenario(rows, 'daily', total);

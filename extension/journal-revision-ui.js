@@ -1,6 +1,7 @@
 import { tr } from './i18n.js';
 import { el, button, table } from './review-elements.js';
 import { journalRevisions } from './journal-versions.js';
+import { cashDays } from './cash-postings.js';
 import { readDerivedRows } from './derived-history.js';
 
 const names = {
@@ -38,14 +39,39 @@ export function revisionPanel(source, group, file) {
           tr(` · 訂正 ${corrected}件 · 既照合区間への遅着 ${late}件`, ` · Corrected ${corrected} · Late within checked range ${late}`)));
       }
       if (derived) {
-        for (const scope of derived.scopes) {
-          // File, RPC and exchange projections can describe the same trade.
-          const label = scope.key.at(-1);
-          const selectedSource = source.native ? 'native' : source.importSource === 'file' ? 'file' : 'ledger';
-          if (!scope.days.length || label !== selectedSource) continue;
-          days.append(el('p', scope.key[3] + ' · ' + label),
-            table([tr('計上日 UTC', 'Posting day UTC'), tr('確定収支 USD', 'Realized net USD')],
-              scope.days.map(day => [day.day, day.complete ? day.amount : '—'])));
+        // Source lanes remain separate when a file and the exchange report
+        // the same fill. Within the selected lane the account spans markets.
+        const lane = source.native ? 'native' : source.importSource === 'file' ? 'file' : 'ledger';
+        const receipts = derived.scopes.filter(s => s.key.at(-1) === lane).flatMap(s => s.postings);
+        const totals = cashDays(receipts);
+        if (totals.length) days.append(el('p', tr('口座全市場の確定収支', 'Realized cash across account markets')),
+          table([tr('計上日 UTC', 'Posting day UTC'), tr('確定収支 USD', 'Realized net USD'), tr('計上順', 'Posting order')],
+          totals.map(r => [r.day, r.complete ? r.amount : tr('未確定', 'Unresolved'),
+            r.orderUnknown ? tr('同時刻の順序不明', 'Unknown order at a shared timestamp') : '—'])));
+        const filtered = receipts.filter(r => !sourceId || r.sourceId === sourceId)
+          .sort((a,b) => (b.postedAt ?? -1) - (a.postedAt ?? -1));
+        more.hidden = rows.length <= limit && filtered.length <= limit;
+        if (filtered.length) {
+          const kinds = { realized: tr('確定価格損益', 'Realized price P&L'), tradeFee: tr('取引手数料', 'Trading fee'),
+            rebate: tr('還元', 'Rebate'), liquidation: tr('清算料', 'Liquidation fee'), borrow: tr('借入料', 'Borrowing'),
+            funding: tr('資金調達', 'Funding') };
+          const modes = { reported: tr('報告値', 'Reported'), fixed: tr('固定換算の仮定', 'Fixed-rate assumption'),
+            observed: tr('観測値', 'Observed'), missing: tr('換算不明', 'Conversion unavailable') };
+          days.append(table([tr('元明細／項目', 'Source record / field'), tr('市場・計上 UTC', 'Market / posted UTC'),
+            tr('費目・原通貨額（受取が正）', 'Component / original receipt'), 'USD', tr('換算根拠', 'Conversion evidence'),
+            tr('対応建玉', 'Position')],
+          filtered.slice(0, limit).map(r => [
+            r.sourceId + ' / ' + r.field + (r.part != null ? ' / ' + r.part : '') +
+              (r.sourceAmount != null ? ' · ' + tr('元値 ', 'source value ') + r.sourceAmount : ''),
+            r.symbol + ' · ' + (r.postedAt == null ? tr('計上時刻未確認 ', 'Posting time unknown ') +
+              [r.intervalStart, r.intervalEnd].map(utc).join(' – ') : utc(r.postedAt)),
+            (kinds[r.kind] ?? r.kind) + ' · ' + (r.originalAmount ?? '—') + ' ' + r.currency +
+              (r.decimals != null ? ' · ' + r.decimals + tr('桁', ' decimals') : ''),
+            (r.usdAmount ?? '—') + (r.reason ? ' · ' + r.reason : ''),
+            [modes[r.conversion.kind], r.conversion.rate, r.conversion.market, r.conversion.source,
+              r.conversion.time == null ? null : utc(r.conversion.time)].filter(v => v != null).join(' · '),
+            (r.positionId ?? tr('口座共通', 'Account only')) + (r.allocationSource ? ' · ' + r.allocationSource : ''),
+          ])));
         }
       }
       for (const row of rows.slice(0, limit)) {

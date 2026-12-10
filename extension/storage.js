@@ -4,7 +4,7 @@ let connection;
 export function database() {
   if (!connection)
     connection = new Promise((resolve, reject) => {
-      const req = indexedDB.open('perp-atlas', 4);
+      const req = indexedDB.open('perp-atlas', 5);
       req.onupgradeneeded = ({ oldVersion }) => {
         const db = req.result;
         if (oldVersion < 1) db.createObjectStore('plans', { keyPath: 'id' });
@@ -21,6 +21,8 @@ export function database() {
           versions.createIndex('accountVersion', ['mode', 'venue', 'account', 'version']);
           db.createObjectStore('journalDerived');
         }
+        // Rebuild the projections, including receipts on pre-upgrade imports.
+        if (oldVersion >= 4 && oldVersion < 5) req.transaction.objectStore('journalMeta').delete('derivedRevision');
       };
       req.onsuccess = () => {
         const db = req.result;

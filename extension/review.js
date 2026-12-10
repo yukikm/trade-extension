@@ -1,3 +1,4 @@
+import { cashTerms, convertedCost } from './cash-terms.js';
 import { tr } from './i18n.js';
 import { priceIndex, scenario } from './analysis.js';
 import { replayScale } from './markets.js';
@@ -87,12 +88,12 @@ export function closedBy(position, cutoff) {
 }
 
 function eventIdentity(row) {
-  if (!row || typeof row !== 'object' || !['fill', 'funding', 'borrow'].includes(row.type))
-    throw Error(tr('type は fill、funding、borrow のいずれかです。', 'Use fill, funding or borrow for type.'));
+  if (!row || typeof row !== 'object' || !['fill', 'funding', 'borrow', 'tradeFee', 'rebate', 'liquidation'].includes(row.type))
+    throw Error(tr('明細種別を確認してください。', 'Unknown cash or fill record type.'));
   const identity = {
     type: row.type, id: label(row.id, 'id'), venue: label(row.venue, 'venue').toLowerCase(),
     account: label(row.account, 'account'), subaccount: row.subaccount == null ? null : label(row.subaccount, 'subaccount'),
-    symbol: label(row.symbol, 'symbol').toUpperCase(),
+    symbol: row.allocation === 'account' && row.symbol == null ? '@ACCOUNT' : label(row.symbol, 'symbol').toUpperCase(),
     ...(row.idScope != null && { idScope: label(row.idScope, 'idScope') }),
   };
   if (!venues.has(identity.venue))
@@ -158,6 +159,19 @@ export function parseHistory(input, { allowSettlements = false, stored = false }
         if (row.planId != null) event.planId = label(row.planId, 'planId');
       } else {
         event.amount = canonical(row.amount, 'amount');
+      }
+      if (row.allocation != null) {
+        if (row.type === 'fill' || !['account','position'].includes(row.allocation)) throw Error('Invalid payment allocation.');
+        event.allocation = row.allocation;
+      }
+      if (row.coverageHold === true && row.allocation === 'account') event.coverageHold = true;
+      if (row.cash != null) event.cash = cashTerms(row.cash, time, event.type === 'fill' ? event.fee : event.amount);
+      if (row.reportedGross != null && row.type === 'fill') event.reportedGross = canonical(row.reportedGross, 'reportedGross');
+      if (row.receiptField != null) event.receiptField = label(row.receiptField, 'receiptField');
+      if (row.receiptRaw != null) {
+        if (typeof row.receiptRaw !== 'string' || !/^-?\d{1,32}(?:\.\d{1,30})?(?:[eE][+-]?\d{1,2})?$/.test(row.receiptRaw))
+          throw Error('Invalid original receipt.');
+        event.receiptRaw = row.receiptRaw;
       }
       return { event, subMs };
     } catch (error) {
@@ -247,6 +261,9 @@ function result(p) {
   out.exitValue = Number(decimalString(p.exitValue / SCALE));
   if (p.closedAt != null) {
     let gross = ((p.side === 'long' ? 1n : -1n) * (p.exitValue - p.entryValue)) / SCALE;
+    const exits = p.events.filter(event => event.type === 'fill' && ['決済','部分決済'].includes(event.action));
+    if (exits.length && exits.every(event => event.reportedGross != null))
+      gross = exits.reduce((sum, event) => sum + decimal(event.reportedGross, 'reportedGross'), 0n);
     let cost = p.fees + p.funding + p.borrow;
     const settled = p.events.at(-1)?.settlement;
     if (settled) {
@@ -273,32 +290,59 @@ function result(p) {
 export function reconstructPositions(history) {
   const active = new Map();
   const closed = [];
+  const accountPayments = new Map();
+  const paymentKey = (e, market) => key(e.venue, e.account, e.subaccount ?? null, market, ...fileLane(e));
   for (const e of history.events) {
     const group = key(e.account, e.subaccount ?? null, e.venue, e.symbol, ...fileLane(e));
     let p = active.get(group);
     if (e.type !== 'fill') {
+      if (e.allocation === 'account') {
+        if (decimal(e.amount, 'amount')) {
+          const k = paymentKey(e, e.symbol);
+          if (!accountPayments.has(k)) accountPayments.set(k, []);
+          accountPayments.get(k).push(e.time);
+        }
+        continue;
+      }
       if (!p)
         throw new Error(
           tr(`${e.id} の費用を建玉に対応付けられません。保有中の発生日時と同時刻の履歴順を確認してください。`, `Cannot match cost ${e.id} to a position. Check the holding period and the order of events with identical timestamps.`)
         );
-      p[e.type] += decimal(e.amount, 'amount');
-      p.events.push({ ...e, action: e.type === 'funding' ? '資金調達' : '借入料' });
+      const usd = convertedCost(e.amount, e.cash);
+      const bucket = ['funding','borrow'].includes(e.type) ? e.type : 'fees';
+      if (usd == null) p.cashHold = 'unconverted';
+      else p[bucket] += decimal(usd, 'amount');
+      p.events.push({ ...e, ...(e.cash && { originalCost: e.amount }), amount: usd,
+        action: ({ funding: '資金調達', borrow: '借入料', liquidation: '清算料', tradeFee: '手数料', rebate: '還元' })[e.type] });
       continue;
     }
     const side = e.side === 'buy' ? 'long' : 'short';
     const quantity = decimal(e.quantity, 'quantity', true);
     const price = decimal(e.price, 'price', true);
-    const fee = decimal(e.fee, 'fee');
+    const originalFee = decimal(e.fee, 'fee');
+    const usdFee = convertedCost(e.fee, e.cash);
+    const fee = usdFee == null ? 0n : decimal(usdFee, 'fee');
+    const markFee = (position, original, part, usable = usdFee !== null) => {
+      const row = position.events.at(-1);
+      if (e.cash || part) row.originalCost = decimalString(original);
+      if (part) row.part = part;
+      if (!usable) { position.cashHold = 'unconverted'; row.fee = null; }
+    };
     if (!p || p.side === side) {
       if (!p) {
         p = startPosition(e, side);
         active.set(group, p);
       }
       enter(p, e, quantity, price, fee);
+      markFee(p, originalFee);
       continue;
     }
     const qty = quantity < p.quantity ? quantity : p.quantity;
-    const exitFee = (fee * qty) / quantity;
+    const quantum = 10n ** BigInt(18 - (e.cash?.decimals ?? 18));
+    const originalExit = originalFee * qty / quantity / quantum * quantum;
+    const convertedExit = convertedCost(decimalString(originalExit), e.cash);
+    const allocated = usdFee !== null && convertedExit !== null;
+    const exitFee = allocated ? decimal(convertedExit, 'fee') : 0n;
     p.fees += exitFee;
     p.exitQty += qty;
     p.exitValue += price * qty;
@@ -309,6 +353,7 @@ export function reconstructPositions(history) {
       fee: decimalString(exitFee),
       action: p.quantity ? '部分決済' : '決済',
     });
+    markFee(p, originalExit, quantity > qty ? 'close' : undefined, allocated);
     if (p.quantity === 0n) {
       p.closedAt = e.time;
       if (e.subMs) p.closedAfterMs = true;
@@ -317,11 +362,28 @@ export function reconstructPositions(history) {
       if (quantity > qty) {
         const reversed = startPosition(e, side);
         enter(reversed, e, quantity - qty, price, fee - exitFee);
+        markFee(reversed, originalFee - originalExit, 'open', allocated);
         active.set(group, reversed);
       }
     }
   }
-  return { closed: closed.reverse(), open: [...active.values()].map(result) };
+  for (const times of accountPayments.values()) times.sort((a,b) => a-b);
+  const open = [...active.values()].map(result);
+  for (const p of [...closed, ...open]) {
+    for (const market of [p.symbol, '@ACCOUNT']) {
+      const times = accountPayments.get(paymentKey(p, market));
+      if (!times) continue;
+      let lo = 0, hi = times.length;
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (times[mid] < p.openedAt) lo = mid + 1;
+        else hi = mid;
+      }
+      if (times[lo] <= (p.closedAt ?? Infinity)) p.cashHold = 'unallocated';
+    }
+    if (p.cashHold) p.cost = p.costExact = p.net = p.netExact = null;
+  }
+  return { closed: closed.reverse(), open };
 }
 
 // Return a join function. No still-open or stale bars are used as pre-entry data.
@@ -344,7 +406,8 @@ export function summarizePositions(positions, { exact = false } = {}) {
   let total = 0n,
     cost = 0n,
     worst = null;
-  for (const p of positions) {
+  const confirmed = positions.filter(p => p.netExact != null && p.costExact != null);
+  for (const p of confirmed) {
     const net = units(p.netExact);
     total += net;
     cost += units(p.costExact);
@@ -352,10 +415,10 @@ export function summarizePositions(positions, { exact = false } = {}) {
   }
   const display = exact ? decimalString : (amount) => Number(decimalString(amount));
   return {
-    count: positions.length,
-    total: display(total),
-    cost: display(cost),
-    average: positions.length ? display(total / BigInt(positions.length)) : null,
+    count: confirmed.length,
+    total: positions.length && !confirmed.length ? null : display(total),
+    cost: positions.length && !confirmed.length ? null : display(cost),
+    average: confirmed.length ? display(total / BigInt(confirmed.length)) : null,
     worst: worst == null ? null : display(worst),
   };
 }
