@@ -7,18 +7,18 @@ import {loadMarket} from '../extension/market.js';
 import {spotSeries} from '../extension/spot-series.js';
 
 const step = 300_000, count = 13, end = Date.UTC(2026,11,4,12), start = end-count*step;
-const venues = {bulk:'mainnet-api1.bulk.trade',pacifica:'api.pacifica.fi',phoenix:'perp-api.phoenix.trade',
+export const venues = {bulk:'mainnet-api1.bulk.trade',pacifica:'api.pacifica.fi',phoenix:'perp-api.phoenix.trade',
   jupiter:'perps-api.jup.ag',gmtrade:'gmtrade-web-backend.gmtrade.xyz'};
 const times = Array.from({length:count},(_,i)=>start+i*step);
 const pools = Object.values(spotSeries);
 export const p95 = measurements => Math.round([...measurements].sort((a,b)=>a-b)[Math.ceil(measurements.length*0.95)-1]*10)/10;
 
-function venuePayload(venue, url, stamps) {
+export function venuePayload(venue, url, stamps) {
   const query = url.searchParams, symbol = query.get('symbol');
   if (venue === 'jupiter') return {s:'ok',symbol,resolution:'5',t:stamps.map(t=>t/1000),
     ...Object.fromEntries(['o','h','l','c'].map(key=>[key,stamps.map(()=>100)]))};
   if (venue === 'gmtrade') return {period:'5m',tokenSymbol:query.get('tokenSymbol'),candles:stamps.map(t=>[t/1000,100,100,100,100])};
-  if (venue === 'phoenix') return {symbol:url.pathname.split('/').at(-1),timeframe:'5m',from:start,to:end,
+  if (venue === 'phoenix') return {symbol:url.pathname.split('/').at(-1),timeframe:'5m',from:Number(query.get('from')),to:Number(query.get('to')),
     bars:stamps.map(time=>({time,open:100,high:100,low:100,close:100,volume:2,isFinal:true}))};
   const data = stamps.map(t=>({t,T:t+step,o:100,h:100,l:100,c:100,v:2,n:1,s:symbol,i:'5m'}));
   return venue === 'pacifica' ? {success:true,data} : data;
@@ -47,7 +47,7 @@ export async function marketLoad(scenario, shared, faults = false) {
     const stats = row(sourceFor(route));
     stats.calls++;
     await delay(5);
-    if (phase === 'fault' && route === 'bars') {
+    if (phase === 'coldFault' || phase === 'fault' && route === 'bars') {
       stats.upstream429++;
       return new Response(null,{status:429,headers:{'Retry-After':'2'}});
     }
@@ -66,7 +66,7 @@ export async function marketLoad(scenario, shared, faults = false) {
       if (!Object.hasOwn(venues,venue)) {res.writeHead(404).end(); return;}
       const stats = row(venue); stats.calls++;
       await delay(5);
-      if (phase === 'fault' && venue === 'phoenix') {
+      if (phase === 'coldFault' || phase === 'fault' && venue === 'phoenix') {
         stats.upstream429++; res.writeHead(429,{'Retry-After':'2'}).end(); return;
       }
       const stamps = phase === 'fault' ? times.filter((_,i)=>i!==1) : times;
@@ -83,7 +83,7 @@ export async function marketLoad(scenario, shared, faults = false) {
       clients.push(await listen(api));
     }
     const marketKeys = Object.keys(venues).flatMap(v=>pools.map(p=>[v,p]));
-    const phases = faults ? ['cold','fault','recovery'] : ['cold','warm'];
+    const phases = faults === 'cold' ? ['coldFault','recovery'] : faults ? ['cold','fault','recovery'] : ['cold','warm'];
     const report = {};
     for (phase of phases) {
       marks = new Map();
@@ -100,18 +100,29 @@ export async function marketLoad(scenario, shared, faults = false) {
           const source = local ? sourceFor(u.pathname.split('/').at(-1)) : venue;
           const target = (local ? api : venueOrigin+'/'+venue)+u.pathname+u.search;
           const stats = row(source), at = performance.now();
-          const response = await fetch(target, options), bytes = await response.arrayBuffer();
+          const units = local ? (source.endsWith('bars') ? count : source.endsWith('snapshot') ? 2 : 1) : 0;
+          stats.expected += units;
+          let response, bytes;
+          try {
+            response = await fetch(target, options);
+            bytes = await response.arrayBuffer();
+          } catch (error) {
+            stats.missing += units;
+            stats.times.push(performance.now()-at);
+            throw error;
+          }
           stats.times.push(performance.now()-at);
           if (response.status===429) stats.http429++;
+          if (!response.ok) stats.missing += units;
           if (local && response.ok) {
             const data = JSON.parse(new TextDecoder().decode(bytes));
             if (data.freshness==='stale') stats.stale++;
-            if (source.endsWith('bars')) {stats.expected+=count;stats.missing+=count-data.data.length;}
+            if (source.endsWith('bars')) {stats.missing+=count-data.data.length;}
             if (source.endsWith('snapshot')) {
-              stats.expected+=2; stats.missing+=2-data.data.length;
+              stats.missing+=2-data.data.length;
               stats.unmapped+=data.gaps.filter(g=>g.reason==='contract_unmapped').length;
             }
-            if (source.endsWith('materials')) {stats.expected++;stats.missing+=Number(data.coverage!=='complete');}
+            if (source.endsWith('materials')) {stats.missing+=Number(data.coverage!=='complete');}
           }
           return new Response(bytes,{status:response.status,headers:response.headers});
         }
@@ -119,12 +130,13 @@ export async function marketLoad(scenario, shared, faults = false) {
         const at = performance.now();
         const [market,snapshot,materials] = await Promise.allSettled([
           loadMarket(venue,{fetcher:measured,now:clock,endTime:end,symbol:pool.symbol,spotProvider:'local',chartOnly:true,allowPerpOnly:true}),
-          measured(path+'snapshot?quote=USD').then(r=>assert.equal(r.status,200)),
-          measured(path+'materials?'+new URLSearchParams({from:start,to:end,knownThrough:clock})).then(r=>assert.equal(r.status,200)),
+          measured(path+'snapshot?quote=USD'),
+          measured(path+'materials?'+new URLSearchParams({from:start,to:end,knownThrough:clock})),
         ]);
-        assert.equal(snapshot.status,'fulfilled',snapshot.reason?.message);
-        assert.equal(materials.status,'fulfilled',materials.reason?.message);
-        if (phase!=='fault' || venue!=='phoenix') {
+        if (phase==='coldFault') {
+          for (const item of [snapshot,materials]) assert.equal(item.value?.status,429);
+        }
+        if (phase!=='coldFault' && (phase!=='fault' || venue!=='phoenix')) {
           assert.equal(market.status,'fulfilled',market.reason?.message);
           assert.equal(market.value.perp.length,phase==='fault' ? count-1 : count);
           assert.equal(market.value.spot.length,phase==='fault' ? 0 : count);
@@ -144,6 +156,11 @@ export async function marketLoad(scenario, shared, faults = false) {
         const granularity=source.endsWith('/snapshot') ? 'observation/24h volume' : source.endsWith('/materials') ? 'publication time' : '5m';
         assert.equal(times.length,cached ? counts.hit+counts.coalesced+counts.miss : counts.calls);
         if (phase==='warm' && cached) assert.equal(counts.hit,times.length);
+        if (phase==='coldFault') {
+          assert.ok(counts.expected>0);
+          assert.equal(counts.missing,counts.expected);
+          assert.equal(counts.http429,times.length);
+        }
         if (phase==='recovery') assert.equal(counts.stale+counts.missing+counts.upstream429,0);
         return [source,{requests:times.length,p95Ms:p95(times),granularity,cacheHitPct:cached ? 100*counts.hit/times.length : null,
           missingPct:Math.round(10000*counts.missing/counts.expected)/100,...counts}];

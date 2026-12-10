@@ -1,7 +1,7 @@
 // This module only runs on the administrator's machine or in the local load test.
 import { randomBytes, randomUUID } from 'node:crypto';
 
-import { closeSync, constants, fstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, linkSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { parseUniqueJson, uuid } from '../server/explanation-model.js';
 
 export function loadWorkerInvite(path) {
@@ -19,14 +19,17 @@ export function loadWorkerInvite(path) {
   return value;
 }
 
-export function writeWorkerInvite(path, rotate = false) {
-  const user = rotate ? loadWorkerInvite(path).user : randomUUID();
+export function writeWorkerInvite(path, operation = 'invite') {
+  if (!['invite','rotate','reissue'].includes(operation)) throw Error('Unknown invitation operation');
+  const disabled = path + '.disabled';
+  const user = operation === 'invite' ? randomUUID() : loadWorkerInvite(operation === 'reissue' ? disabled : path).user;
   let code;
   do { code = randomBytes(32).toString('base64url'); } while (/^sk-/i.test(code));
-  const temporary = rotate ? path + '.' + randomUUID() + '.tmp' : path;
-  writeFileSync(temporary, JSON.stringify({user,code}, null, 2) + '\n', {mode:0o600, flag:'wx'});
-  if (rotate) {
-    try { renameSync(temporary,path); }
-    finally { rmSync(temporary,{force:true}); }
-  }
+  const temporary = path + '.' + randomUUID() + '.tmp';
+  writeFileSync(temporary, JSON.stringify({user,code}, null, 2) + '\n', {mode:0o600,flag:'wx'});
+  try {
+    if (operation === 'rotate') renameSync(temporary,path);
+    else linkSync(temporary,path); // Atomically publish a finished file only if the active label is free.
+    // The disabled copy stays excluded from deployment, including during an interrupted reissue.
+  } finally { rmSync(temporary,{force:true}); }
 }

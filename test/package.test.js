@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -144,6 +144,22 @@ test('code-only Worker updates preserve remote secrets and ambiguous local invit
   assert.equal(JSON.parse(row).user, original.user);
   assert.notEqual(JSON.parse(row).code, original.code);
   assert.ok(!rotated.stdout.includes(JSON.parse(row).code));
+  renameSync(invite, invite + '.disabled');
+  assert.notEqual(run('rotate', 'test').status, 0);
+  assert.equal(run('deploy').status, 0);
+  // A concurrent operation might have already published a new active invite.
+  assert.equal(run('invite','test').status, 0);
+  const active = readFileSync(invite,'utf8');
+  assert.notEqual(run('reissue','test').status,0);
+  assert.equal(readFileSync(invite,'utf8'),active);
+  rmSync(invite);
+  const replacement = run('reissue','test');
+  assert.equal(replacement.status,0,replacement.stderr);
+  const current = JSON.parse(readFileSync(invite,'utf8'));
+  assert.equal(current.user,original.user);
+  assert.ok(![original.code,JSON.parse(row).code].includes(current.code));
+  assert.ok(!replacement.stdout.includes(current.code));
+  assert.equal(readFileSync(invite + '.disabled','utf8'),row);
   writeFileSync(invite, '{"code":"ambiguous",' + row.slice(1));
   const rejected = run('deploy');
   assert.notEqual(rejected.status, 0);

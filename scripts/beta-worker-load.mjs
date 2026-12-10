@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
-import {mkdtemp, readFile, rm} from 'node:fs/promises';
+import {mkdtemp, readFile, rename, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -12,8 +12,8 @@ import {p95} from './beta-market-load.mjs';
 import {loadWorkerInvite,writeWorkerInvite} from './beta-invite.mjs';
 
 const sha = str=>createHash('sha256').update(str).digest('hex');
-const issue = (path,rotate=false)=>{
-  writeWorkerInvite(path,rotate);
+const issue = (path,operation='invite')=>{
+  writeWorkerInvite(path,operation);
   const invite=loadWorkerInvite(path);
   return {...invite,hash:sha(invite.code)};
 };
@@ -117,11 +117,19 @@ export async function workerLoad() {
     await ledger.exec('UPDATE sessions SET expires=? WHERE id=?',Date.now()-1,sha(tokens[2]));
     await send('quota',401,{token:tokens[2]});
     await send('pair',200,{body:{code:invitations[2].code}});
+    await rename(inviteFile(0),inviteFile(0)+'.disabled');
     await start(invitations.slice(1));
     await send('quota',401,{token:t});
     await send('pair',401,{body:{code:invitations[0].code}});
     await send('quota',200,{token:tokens[1]});
-    const rotated=issue(inviteFile(0),true);
+    await start([]);
+    const beforeDisabled=callCount;
+    for (const result of [await send('quota',503,{token:t}),await send('pair',503,{body:{code:invitations[0].code}}),
+      await gen(t,standard,503)]) assert.equal(result.code,'explanations_disabled');
+    await send('unpair',200,{token:tokens[3]});
+    await send('unpair',401,{token:tokens[3]});
+    assert.equal(callCount,beforeDisabled);
+    const rotated=issue(inviteFile(0),'reissue');
     assert.equal(rotated.user,invitations[0].user);
     const current=[rotated,...invitations.slice(1)];
     await start(current);
@@ -136,7 +144,7 @@ export async function workerLoad() {
     await send('quota',401,{token:t});
     await send('unpair',200,{token:fresh.token});
     await send('quota',401,{token:fresh.token});
-    const controls=['authentication and no-store','session expiry and renewal','selective invite removal','duplicate reservation','concurrent reservation','upstream 429 and recovery','rolling budget and recovery',
+    const controls=['authentication and no-store','session expiry and renewal','selective invite removal','last invite removal disables pair, quota and generation; session holders can still unpair','duplicate reservation','concurrent reservation','upstream 429 and recovery','rolling budget and recovery',
       'revocation and reissue preserve quota','code rollback preserves current invites','unpair invalidates session'];
     return {load,controls,unknownUsageReservedMicroUsd:after.micros-before.micros};
   } finally {try {await mf?.dispose();} finally {await rm(dir,{recursive:true,force:true});}}

@@ -58,8 +58,8 @@ if (command === 'invite') {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   writeWorkerInvite(path);
   console.log('Created a private invitation at ' + path + '. Deploy to activate it.');
-} else if (command === 'rotate') {
-  writeWorkerInvite(file(label), true);
+} else if (command === 'rotate' || command === 'reissue') {
+  writeWorkerInvite(file(label), command);
   console.log('Updated the private invitation. Deploy to revoke the previous code and sessions.');
 } else if (command === 'deploy' && !label) {
   deploy();
@@ -76,4 +76,4 @@ if (command === 'invite') {
       PERP_ATLAS_TEST_ORIGIN: origin, PERP_ATLAS_TEST_EXTENSION: betaExtensionOrigin,
       PERP_ATLAS_TEST_INVITE: loadWorkerInvite(file(label)).code,
     });
-} else throw Error('Usage: node scripts/worker.mjs invite|rotate|check|preview|live|browser LABEL or deploy|deploy-code|package');
+} else throw Error('Usage: node scripts/worker.mjs invite|rotate|reissue|check|preview|live|browser LABEL or deploy|deploy-code|package');

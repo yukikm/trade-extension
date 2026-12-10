@@ -1,29 +1,345 @@
 {
-  "fixture": "beta-load-v1",
+  "fixture": "beta-load-v2",
   "node": "24.22.3",
   "externalRequests": 0,
-  "market": {
+  "publicMarket": {
+    "dashboard/concentrated": {
+      "cold": {
+        "users": 20,
+        "completeViews": 20,
+        "markets": 1,
+        "p95Ms": 293.2,
+        "sources": {
+          "GeckoTerminal/bars": {"granularity": "5m", "calls": 20, "requests": 20, "cacheHits": 0, "failureCacheHits": 0, "expected": 17280, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 281.1, "cacheHitPct": 0, "missingPct": 0},
+          "bulk/bars": {"granularity": "5m", "calls": 20, "requests": 20, "cacheHits": 0, "failureCacheHits": 0, "expected": 17280, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 282.3, "cacheHitPct": 0, "missingPct": 0}
+        }
+      },
+      "warm": {
+        "users": 20,
+        "completeViews": 20,
+        "markets": 1,
+        "p95Ms": 301.3,
+        "sources": {
+          "GeckoTerminal/bars": {"granularity": "5m", "calls": 20, "requests": 20, "cacheHits": 0, "failureCacheHits": 0, "expected": 17280, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 294, "cacheHitPct": 0, "missingPct": 0},
+          "bulk/bars": {"granularity": "5m", "calls": 20, "requests": 20, "cacheHits": 0, "failureCacheHits": 0, "expected": 17280, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 294.6, "cacheHitPct": 0, "missingPct": 0}
+        }
+      }
+    },
+    "dashboard/distributed": {
+      "cold": {
+        "users": 20,
+        "completeViews": 20,
+        "markets": 15,
+        "p95Ms": 181.5,
+        "sources": {
+          "GeckoTerminal/bars": {"granularity": "5m", "calls": 20, "requests": 20, "cacheHits": 0, "failureCacheHits": 0, "expected": 17280, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 173.4, "cacheHitPct": 0, "missingPct": 0},
+          "bulk/bars": {"granularity": "5m", "calls": 6, "requests": 6, "cacheHits": 0, "failureCacheHits": 0, "expected": 5184, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 165.8, "cacheHitPct": 0, "missingPct": 0},
+          "gmtrade/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 2592, "p95Ms": 137, "cacheHitPct": 0, "missingPct": 0},
+          "jupiter/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 2592, "p95Ms": 116, "cacheHitPct": 0, "missingPct": 0},
+          "pacifica/bars": {"granularity": "5m", "calls": 5, "requests": 5, "cacheHits": 0, "failureCacheHits": 0, "expected": 4320, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 182.3, "cacheHitPct": 0, "missingPct": 0},
+          "phoenix/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 88.1, "cacheHitPct": 0, "missingPct": 0}
+        }
+      },
+      "warm": {
+        "users": 20,
+        "completeViews": 20,
+        "markets": 15,
+        "p95Ms": 191,
+        "sources": {
+          "GeckoTerminal/bars": {"granularity": "5m", "calls": 20, "requests": 20, "cacheHits": 0, "failureCacheHits": 0, "expected": 17280, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 183.5, "cacheHitPct": 0, "missingPct": 0},
+          "bulk/bars": {"granularity": "5m", "calls": 6, "requests": 6, "cacheHits": 0, "failureCacheHits": 0, "expected": 5184, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 174.3, "cacheHitPct": 0, "missingPct": 0},
+          "gmtrade/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 2592, "p95Ms": 152, "cacheHitPct": 0, "missingPct": 0},
+          "jupiter/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 2592, "p95Ms": 136.5, "cacheHitPct": 0, "missingPct": 0},
+          "pacifica/bars": {"granularity": "5m", "calls": 5, "requests": 5, "cacheHits": 0, "failureCacheHits": 0, "expected": 4320, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 191.9, "cacheHitPct": 0, "missingPct": 0},
+          "phoenix/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 110.9, "cacheHitPct": 0, "missingPct": 0}
+        }
+      }
+    },
+    "dashboard/faultAndRecovery": {
+      "coldFault": {
+        "users": 20,
+        "completeViews": 0,
+        "markets": 15,
+        "p95Ms": 6,
+        "sources": {
+          "GeckoTerminal/bars": {"granularity": "5m", "calls": 20, "requests": 20, "cacheHits": 0, "failureCacheHits": 0, "expected": 17280, "missing": 17280, "upstream429": 20, "http429": 20, "volumeMissing": 0, "p95Ms": 5.9, "cacheHitPct": 0, "missingPct": 100},
+          "bulk/bars": {"granularity": "5m", "calls": 6, "requests": 6, "cacheHits": 0, "failureCacheHits": 0, "expected": 5184, "missing": 5184, "upstream429": 6, "http429": 6, "volumeMissing": 0, "p95Ms": 5.9, "cacheHitPct": 0, "missingPct": 100},
+          "gmtrade/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 2592, "upstream429": 3, "http429": 3, "volumeMissing": 0, "p95Ms": 5.9, "cacheHitPct": 0, "missingPct": 100},
+          "jupiter/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 2592, "upstream429": 3, "http429": 3, "volumeMissing": 0, "p95Ms": 5.9, "cacheHitPct": 0, "missingPct": 100},
+          "pacifica/bars": {"granularity": "5m", "calls": 5, "requests": 5, "cacheHits": 0, "failureCacheHits": 0, "expected": 4320, "missing": 4320, "upstream429": 5, "http429": 5, "volumeMissing": 0, "p95Ms": 6, "cacheHitPct": 0, "missingPct": 100},
+          "phoenix/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 2592, "upstream429": 3, "http429": 3, "volumeMissing": 0, "p95Ms": 5.9, "cacheHitPct": 0, "missingPct": 100}
+        }
+      },
+      "withinBackoff": {
+        "users": 20,
+        "completeViews": 0,
+        "markets": 15,
+        "p95Ms": 6.1,
+        "sources": {
+          "GeckoTerminal/bars": {"granularity": "5m", "calls": 20, "requests": 20, "cacheHits": 0, "failureCacheHits": 0, "expected": 17280, "missing": 17280, "upstream429": 20, "http429": 20, "volumeMissing": 0, "p95Ms": 6, "cacheHitPct": 0, "missingPct": 100},
+          "bulk/bars": {"granularity": "5m", "calls": 6, "requests": 6, "cacheHits": 0, "failureCacheHits": 0, "expected": 5184, "missing": 5184, "upstream429": 6, "http429": 6, "volumeMissing": 0, "p95Ms": 6, "cacheHitPct": 0, "missingPct": 100},
+          "gmtrade/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 2592, "upstream429": 3, "http429": 3, "volumeMissing": 0, "p95Ms": 6, "cacheHitPct": 0, "missingPct": 100},
+          "jupiter/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 2592, "upstream429": 3, "http429": 3, "volumeMissing": 0, "p95Ms": 4.8, "cacheHitPct": 0, "missingPct": 100},
+          "pacifica/bars": {"granularity": "5m", "calls": 5, "requests": 5, "cacheHits": 0, "failureCacheHits": 0, "expected": 4320, "missing": 4320, "upstream429": 5, "http429": 5, "volumeMissing": 0, "p95Ms": 6.1, "cacheHitPct": 0, "missingPct": 100},
+          "phoenix/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 2592, "upstream429": 3, "http429": 3, "volumeMissing": 0, "p95Ms": 4.8, "cacheHitPct": 0, "missingPct": 100}
+        }
+      },
+      "recovery": {
+        "users": 20,
+        "completeViews": 20,
+        "markets": 15,
+        "p95Ms": 143,
+        "sources": {
+          "GeckoTerminal/bars": {"granularity": "5m", "calls": 20, "requests": 20, "cacheHits": 0, "failureCacheHits": 0, "expected": 17280, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 134.9, "cacheHitPct": 0, "missingPct": 0},
+          "bulk/bars": {"granularity": "5m", "calls": 6, "requests": 6, "cacheHits": 0, "failureCacheHits": 0, "expected": 5184, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 128.2, "cacheHitPct": 0, "missingPct": 0},
+          "gmtrade/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 2592, "p95Ms": 106.8, "cacheHitPct": 0, "missingPct": 0},
+          "jupiter/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 2592, "p95Ms": 89.3, "cacheHitPct": 0, "missingPct": 0},
+          "pacifica/bars": {"granularity": "5m", "calls": 5, "requests": 5, "cacheHits": 0, "failureCacheHits": 0, "expected": 4320, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 144, "cacheHitPct": 0, "missingPct": 0},
+          "phoenix/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 73, "cacheHitPct": 0, "missingPct": 0}
+        }
+      }
+    },
+    "dashboard/spot429AndRecovery": {
+      "coldFault": {
+        "users": 20,
+        "completeViews": 0,
+        "markets": 15,
+        "p95Ms": 73.8,
+        "sources": {
+          "GeckoTerminal/bars": {"granularity": "5m", "calls": 20, "requests": 20, "cacheHits": 0, "failureCacheHits": 0, "expected": 17280, "missing": 17280, "upstream429": 20, "http429": 20, "volumeMissing": 0, "p95Ms": 72.7, "cacheHitPct": 0, "missingPct": 100},
+          "bulk/bars": {"granularity": "5m", "calls": 6, "requests": 6, "cacheHits": 0, "failureCacheHits": 0, "expected": 5184, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 68.9, "cacheHitPct": 0, "missingPct": 0},
+          "gmtrade/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 2592, "p95Ms": 56.5, "cacheHitPct": 0, "missingPct": 0},
+          "jupiter/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 2592, "p95Ms": 50.2, "cacheHitPct": 0, "missingPct": 0},
+          "pacifica/bars": {"granularity": "5m", "calls": 5, "requests": 5, "cacheHits": 0, "failureCacheHits": 0, "expected": 4320, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 79.3, "cacheHitPct": 0, "missingPct": 0},
+          "phoenix/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 43, "cacheHitPct": 0, "missingPct": 0}
+        }
+      },
+      "withinBackoff": {
+        "users": 20,
+        "completeViews": 0,
+        "markets": 15,
+        "p95Ms": 111.2,
+        "sources": {
+          "GeckoTerminal/bars": {"granularity": "5m", "calls": 20, "requests": 20, "cacheHits": 0, "failureCacheHits": 0, "expected": 17280, "missing": 17280, "upstream429": 20, "http429": 20, "volumeMissing": 0, "p95Ms": 109.8, "cacheHitPct": 0, "missingPct": 100},
+          "bulk/bars": {"granularity": "5m", "calls": 6, "requests": 6, "cacheHits": 0, "failureCacheHits": 0, "expected": 5184, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 105.5, "cacheHitPct": 0, "missingPct": 0},
+          "gmtrade/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 2592, "p95Ms": 89.2, "cacheHitPct": 0, "missingPct": 0},
+          "jupiter/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 2592, "p95Ms": 78.9, "cacheHitPct": 0, "missingPct": 0},
+          "pacifica/bars": {"granularity": "5m", "calls": 5, "requests": 5, "cacheHits": 0, "failureCacheHits": 0, "expected": 4320, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 116.2, "cacheHitPct": 0, "missingPct": 0},
+          "phoenix/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 66.7, "cacheHitPct": 0, "missingPct": 0}
+        }
+      },
+      "recovery": {
+        "users": 20,
+        "completeViews": 20,
+        "markets": 15,
+        "p95Ms": 277.8,
+        "sources": {
+          "GeckoTerminal/bars": {"granularity": "5m", "calls": 20, "requests": 20, "cacheHits": 0, "failureCacheHits": 0, "expected": 17280, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 258.1, "cacheHitPct": 0, "missingPct": 0},
+          "bulk/bars": {"granularity": "5m", "calls": 6, "requests": 6, "cacheHits": 0, "failureCacheHits": 0, "expected": 5184, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 249.2, "cacheHitPct": 0, "missingPct": 0},
+          "gmtrade/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 2592, "p95Ms": 228.9, "cacheHitPct": 0, "missingPct": 0},
+          "jupiter/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 2592, "p95Ms": 214.7, "cacheHitPct": 0, "missingPct": 0},
+          "pacifica/bars": {"granularity": "5m", "calls": 5, "requests": 5, "cacheHits": 0, "failureCacheHits": 0, "expected": 4320, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 280, "cacheHitPct": 0, "missingPct": 0},
+          "phoenix/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 188.1, "cacheHitPct": 0, "missingPct": 0}
+        }
+      }
+    },
+    "panel/concentrated": {
+      "cold": {
+        "users": 20,
+        "completeViews": 20,
+        "markets": 1,
+        "p95Ms": 325.9,
+        "sources": {
+          "GeckoTerminal/bars": {"granularity": "5m", "calls": 20, "requests": 20, "cacheHits": 0, "failureCacheHits": 0, "expected": 17280, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 312.8, "cacheHitPct": 0, "missingPct": 0},
+          "bulk/bars": {"granularity": "5m", "calls": 20, "requests": 20, "cacheHits": 0, "failureCacheHits": 0, "expected": 17280, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 314.5, "cacheHitPct": 0, "missingPct": 0},
+          "bulk/ticker": {"granularity": "latest quote", "calls": 20, "requests": 20, "cacheHits": 0, "failureCacheHits": 0, "expected": 20, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 312.5, "cacheHitPct": 0, "missingPct": 0}
+        }
+      },
+      "warm": {
+        "users": 20,
+        "completeViews": 20,
+        "markets": 1,
+        "p95Ms": 0.3,
+        "sources": {
+          "GeckoTerminal/bars": {"granularity": "5m", "calls": 0, "requests": 20, "cacheHits": 20, "failureCacheHits": 0, "expected": 17280, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 100, "missingPct": 0},
+          "bulk/bars": {"granularity": "5m", "calls": 0, "requests": 20, "cacheHits": 20, "failureCacheHits": 0, "expected": 17280, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 100, "missingPct": 0},
+          "bulk/ticker": {"granularity": "latest quote", "calls": 0, "requests": 20, "cacheHits": 20, "failureCacheHits": 0, "expected": 20, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 100, "missingPct": 0}
+        }
+      }
+    },
+    "panel/distributed": {
+      "cold": {
+        "users": 20,
+        "completeViews": 20,
+        "markets": 15,
+        "p95Ms": 211.3,
+        "sources": {
+          "GeckoTerminal/bars": {"granularity": "5m", "calls": 20, "requests": 20, "cacheHits": 0, "failureCacheHits": 0, "expected": 17280, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 202.2, "cacheHitPct": 0, "missingPct": 0},
+          "bulk/bars": {"granularity": "5m", "calls": 6, "requests": 6, "cacheHits": 0, "failureCacheHits": 0, "expected": 5184, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 190.6, "cacheHitPct": 0, "missingPct": 0},
+          "bulk/ticker": {"granularity": "latest quote", "calls": 6, "requests": 6, "cacheHits": 0, "failureCacheHits": 0, "expected": 6, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 189.7, "cacheHitPct": 0, "missingPct": 0},
+          "gmtrade/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 2592, "p95Ms": 160.6, "cacheHitPct": 0, "missingPct": 0},
+          "gmtrade/ticker": {"granularity": "latest quote", "calls": 1, "requests": 1, "cacheHits": 0, "failureCacheHits": 0, "expected": 1, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 146.1, "cacheHitPct": 0, "missingPct": 0},
+          "jupiter/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 2592, "p95Ms": 126.8, "cacheHitPct": 0, "missingPct": 0},
+          "pacifica/bars": {"granularity": "5m", "calls": 5, "requests": 5, "cacheHits": 0, "failureCacheHits": 0, "expected": 4320, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 211.4, "cacheHitPct": 0, "missingPct": 0},
+          "pacifica/ticker": {"granularity": "latest quote", "calls": 5, "requests": 5, "cacheHits": 0, "failureCacheHits": 0, "expected": 5, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 210.7, "cacheHitPct": 0, "missingPct": 0},
+          "phoenix/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 100.1, "cacheHitPct": 0, "missingPct": 0},
+          "phoenix/ticker": {"granularity": "latest quote", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 3, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 99.3, "cacheHitPct": 0, "missingPct": 0}
+        }
+      },
+      "warm": {
+        "users": 20,
+        "completeViews": 20,
+        "markets": 15,
+        "p95Ms": 0.3,
+        "sources": {
+          "GeckoTerminal/bars": {"granularity": "5m", "calls": 0, "requests": 20, "cacheHits": 20, "failureCacheHits": 0, "expected": 17280, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 100, "missingPct": 0},
+          "bulk/bars": {"granularity": "5m", "calls": 0, "requests": 6, "cacheHits": 6, "failureCacheHits": 0, "expected": 5184, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 100, "missingPct": 0},
+          "bulk/ticker": {"granularity": "latest quote", "calls": 0, "requests": 6, "cacheHits": 6, "failureCacheHits": 0, "expected": 6, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 100, "missingPct": 0},
+          "gmtrade/bars": {"granularity": "5m", "calls": 0, "requests": 3, "cacheHits": 3, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 2592, "p95Ms": null, "cacheHitPct": 100, "missingPct": 0},
+          "gmtrade/ticker": {"granularity": "latest quote", "calls": 0, "requests": 1, "cacheHits": 1, "failureCacheHits": 0, "expected": 1, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 100, "missingPct": 0},
+          "jupiter/bars": {"granularity": "5m", "calls": 0, "requests": 3, "cacheHits": 3, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 2592, "p95Ms": null, "cacheHitPct": 100, "missingPct": 0},
+          "pacifica/bars": {"granularity": "5m", "calls": 0, "requests": 5, "cacheHits": 5, "failureCacheHits": 0, "expected": 4320, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 100, "missingPct": 0},
+          "pacifica/ticker": {"granularity": "latest quote", "calls": 0, "requests": 5, "cacheHits": 5, "failureCacheHits": 0, "expected": 5, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 100, "missingPct": 0},
+          "phoenix/bars": {"granularity": "5m", "calls": 0, "requests": 3, "cacheHits": 3, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 100, "missingPct": 0},
+          "phoenix/ticker": {"granularity": "latest quote", "calls": 0, "requests": 3, "cacheHits": 3, "failureCacheHits": 0, "expected": 3, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 100, "missingPct": 0}
+        }
+      }
+    },
+    "panel/faultAndRecovery": {
+      "coldFault": {
+        "users": 20,
+        "completeViews": 0,
+        "markets": 15,
+        "p95Ms": 6.5,
+        "sources": {
+          "GeckoTerminal/bars": {"granularity": "5m", "calls": 20, "requests": 20, "cacheHits": 0, "failureCacheHits": 0, "expected": 17280, "missing": 17280, "upstream429": 20, "http429": 20, "volumeMissing": 0, "p95Ms": 5.8, "cacheHitPct": 0, "missingPct": 100},
+          "bulk/bars": {"granularity": "5m", "calls": 6, "requests": 6, "cacheHits": 0, "failureCacheHits": 0, "expected": 5184, "missing": 5184, "upstream429": 6, "http429": 6, "volumeMissing": 0, "p95Ms": 5.8, "cacheHitPct": 0, "missingPct": 100},
+          "bulk/ticker": {"granularity": "latest quote", "calls": 6, "requests": 6, "cacheHits": 0, "failureCacheHits": 0, "expected": 6, "missing": 6, "upstream429": 6, "http429": 6, "volumeMissing": 0, "p95Ms": 5.8, "cacheHitPct": 0, "missingPct": 100},
+          "gmtrade/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 2592, "upstream429": 3, "http429": 3, "volumeMissing": 0, "p95Ms": 5.7, "cacheHitPct": 0, "missingPct": 100},
+          "gmtrade/ticker": {"granularity": "latest quote", "calls": 1, "requests": 1, "cacheHits": 0, "failureCacheHits": 0, "expected": 1, "missing": 1, "upstream429": 1, "http429": 1, "volumeMissing": 0, "p95Ms": 5.7, "cacheHitPct": 0, "missingPct": 100},
+          "jupiter/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 2592, "upstream429": 3, "http429": 3, "volumeMissing": 0, "p95Ms": 5.7, "cacheHitPct": 0, "missingPct": 100},
+          "pacifica/bars": {"granularity": "5m", "calls": 5, "requests": 5, "cacheHits": 0, "failureCacheHits": 0, "expected": 4320, "missing": 4320, "upstream429": 5, "http429": 5, "volumeMissing": 0, "p95Ms": 5.8, "cacheHitPct": 0, "missingPct": 100},
+          "pacifica/ticker": {"granularity": "latest quote", "calls": 5, "requests": 5, "cacheHits": 0, "failureCacheHits": 0, "expected": 5, "missing": 5, "upstream429": 5, "http429": 5, "volumeMissing": 0, "p95Ms": 5.8, "cacheHitPct": 0, "missingPct": 100},
+          "phoenix/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 2592, "upstream429": 3, "http429": 3, "volumeMissing": 0, "p95Ms": 5.7, "cacheHitPct": 0, "missingPct": 100},
+          "phoenix/ticker": {"granularity": "latest quote", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 3, "missing": 3, "upstream429": 3, "http429": 3, "volumeMissing": 0, "p95Ms": 5.7, "cacheHitPct": 0, "missingPct": 100}
+        }
+      },
+      "withinBackoff": {
+        "users": 20,
+        "completeViews": 0,
+        "markets": 15,
+        "p95Ms": 0.2,
+        "sources": {
+          "GeckoTerminal/bars": {"granularity": "5m", "calls": 0, "requests": 20, "cacheHits": 0, "failureCacheHits": 20, "expected": 17280, "missing": 17280, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 0, "missingPct": 100},
+          "bulk/bars": {"granularity": "5m", "calls": 0, "requests": 6, "cacheHits": 0, "failureCacheHits": 6, "expected": 5184, "missing": 5184, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 0, "missingPct": 100},
+          "bulk/ticker": {"granularity": "latest quote", "calls": 0, "requests": 6, "cacheHits": 0, "failureCacheHits": 6, "expected": 6, "missing": 6, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 0, "missingPct": 100},
+          "gmtrade/bars": {"granularity": "5m", "calls": 0, "requests": 3, "cacheHits": 0, "failureCacheHits": 3, "expected": 2592, "missing": 2592, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 0, "missingPct": 100},
+          "gmtrade/ticker": {"granularity": "latest quote", "calls": 0, "requests": 1, "cacheHits": 0, "failureCacheHits": 1, "expected": 1, "missing": 1, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 0, "missingPct": 100},
+          "jupiter/bars": {"granularity": "5m", "calls": 0, "requests": 3, "cacheHits": 0, "failureCacheHits": 3, "expected": 2592, "missing": 2592, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 0, "missingPct": 100},
+          "pacifica/bars": {"granularity": "5m", "calls": 0, "requests": 5, "cacheHits": 0, "failureCacheHits": 5, "expected": 4320, "missing": 4320, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 0, "missingPct": 100},
+          "pacifica/ticker": {"granularity": "latest quote", "calls": 0, "requests": 5, "cacheHits": 0, "failureCacheHits": 5, "expected": 5, "missing": 5, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 0, "missingPct": 100},
+          "phoenix/bars": {"granularity": "5m", "calls": 0, "requests": 3, "cacheHits": 0, "failureCacheHits": 3, "expected": 2592, "missing": 2592, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 0, "missingPct": 100},
+          "phoenix/ticker": {"granularity": "latest quote", "calls": 0, "requests": 3, "cacheHits": 0, "failureCacheHits": 3, "expected": 3, "missing": 3, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 0, "missingPct": 100}
+        }
+      },
+      "recovery": {
+        "users": 20,
+        "completeViews": 20,
+        "markets": 15,
+        "p95Ms": 157.3,
+        "sources": {
+          "GeckoTerminal/bars": {"granularity": "5m", "calls": 20, "requests": 20, "cacheHits": 0, "failureCacheHits": 0, "expected": 17280, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 148, "cacheHitPct": 0, "missingPct": 0},
+          "bulk/bars": {"granularity": "5m", "calls": 6, "requests": 6, "cacheHits": 0, "failureCacheHits": 0, "expected": 5184, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 140.5, "cacheHitPct": 0, "missingPct": 0},
+          "bulk/ticker": {"granularity": "latest quote", "calls": 6, "requests": 6, "cacheHits": 0, "failureCacheHits": 0, "expected": 6, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 139.5, "cacheHitPct": 0, "missingPct": 0},
+          "gmtrade/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 2592, "p95Ms": 120, "cacheHitPct": 0, "missingPct": 0},
+          "gmtrade/ticker": {"granularity": "latest quote", "calls": 1, "requests": 1, "cacheHits": 0, "failureCacheHits": 0, "expected": 1, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 99.6, "cacheHitPct": 0, "missingPct": 0},
+          "jupiter/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 2592, "p95Ms": 95, "cacheHitPct": 0, "missingPct": 0},
+          "pacifica/bars": {"granularity": "5m", "calls": 5, "requests": 5, "cacheHits": 0, "failureCacheHits": 0, "expected": 4320, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 157.8, "cacheHitPct": 0, "missingPct": 0},
+          "pacifica/ticker": {"granularity": "latest quote", "calls": 5, "requests": 5, "cacheHits": 0, "failureCacheHits": 0, "expected": 5, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 157, "cacheHitPct": 0, "missingPct": 0},
+          "phoenix/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 78.3, "cacheHitPct": 0, "missingPct": 0},
+          "phoenix/ticker": {"granularity": "latest quote", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 3, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 77.7, "cacheHitPct": 0, "missingPct": 0}
+        }
+      }
+    },
+    "panel/spot429AndRecovery": {
+      "coldFault": {
+        "users": 20,
+        "completeViews": 0,
+        "markets": 15,
+        "p95Ms": 166.8,
+        "sources": {
+          "GeckoTerminal/bars": {"granularity": "5m", "calls": 20, "requests": 20, "cacheHits": 0, "failureCacheHits": 0, "expected": 17280, "missing": 17280, "upstream429": 20, "http429": 20, "volumeMissing": 0, "p95Ms": 161.1, "cacheHitPct": 0, "missingPct": 100},
+          "bulk/bars": {"granularity": "5m", "calls": 6, "requests": 6, "cacheHits": 0, "failureCacheHits": 0, "expected": 5184, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 156.2, "cacheHitPct": 0, "missingPct": 0},
+          "bulk/ticker": {"granularity": "latest quote", "calls": 6, "requests": 6, "cacheHits": 0, "failureCacheHits": 0, "expected": 6, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 155.6, "cacheHitPct": 0, "missingPct": 0},
+          "gmtrade/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 2592, "p95Ms": 117.7, "cacheHitPct": 0, "missingPct": 0},
+          "gmtrade/ticker": {"granularity": "latest quote", "calls": 1, "requests": 1, "cacheHits": 0, "failureCacheHits": 0, "expected": 1, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 110.6, "cacheHitPct": 0, "missingPct": 0},
+          "jupiter/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 2592, "p95Ms": 106.1, "cacheHitPct": 0, "missingPct": 0},
+          "pacifica/bars": {"granularity": "5m", "calls": 5, "requests": 5, "cacheHits": 0, "failureCacheHits": 0, "expected": 4320, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 166.9, "cacheHitPct": 0, "missingPct": 0},
+          "pacifica/ticker": {"granularity": "latest quote", "calls": 5, "requests": 5, "cacheHits": 0, "failureCacheHits": 0, "expected": 5, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 166.4, "cacheHitPct": 0, "missingPct": 0},
+          "phoenix/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 88.4, "cacheHitPct": 0, "missingPct": 0},
+          "phoenix/ticker": {"granularity": "latest quote", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 3, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 87.8, "cacheHitPct": 0, "missingPct": 0}
+        }
+      },
+      "withinBackoff": {
+        "users": 20,
+        "completeViews": 0,
+        "markets": 15,
+        "p95Ms": 0.2,
+        "sources": {
+          "GeckoTerminal/bars": {"granularity": "5m", "calls": 0, "requests": 20, "cacheHits": 0, "failureCacheHits": 20, "expected": 17280, "missing": 17280, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 0, "missingPct": 100},
+          "bulk/bars": {"granularity": "5m", "calls": 0, "requests": 6, "cacheHits": 6, "failureCacheHits": 0, "expected": 5184, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 100, "missingPct": 0},
+          "bulk/ticker": {"granularity": "latest quote", "calls": 0, "requests": 6, "cacheHits": 6, "failureCacheHits": 0, "expected": 6, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 100, "missingPct": 0},
+          "gmtrade/bars": {"granularity": "5m", "calls": 0, "requests": 3, "cacheHits": 3, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 2592, "p95Ms": null, "cacheHitPct": 100, "missingPct": 0},
+          "gmtrade/ticker": {"granularity": "latest quote", "calls": 0, "requests": 1, "cacheHits": 1, "failureCacheHits": 0, "expected": 1, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 100, "missingPct": 0},
+          "jupiter/bars": {"granularity": "5m", "calls": 0, "requests": 3, "cacheHits": 3, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 2592, "p95Ms": null, "cacheHitPct": 100, "missingPct": 0},
+          "pacifica/bars": {"granularity": "5m", "calls": 0, "requests": 5, "cacheHits": 5, "failureCacheHits": 0, "expected": 4320, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 100, "missingPct": 0},
+          "pacifica/ticker": {"granularity": "latest quote", "calls": 0, "requests": 5, "cacheHits": 5, "failureCacheHits": 0, "expected": 5, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 100, "missingPct": 0},
+          "phoenix/bars": {"granularity": "5m", "calls": 0, "requests": 3, "cacheHits": 3, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 100, "missingPct": 0},
+          "phoenix/ticker": {"granularity": "latest quote", "calls": 0, "requests": 3, "cacheHits": 3, "failureCacheHits": 0, "expected": 3, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": null, "cacheHitPct": 100, "missingPct": 0}
+        }
+      },
+      "recovery": {
+        "users": 20,
+        "completeViews": 20,
+        "markets": 15,
+        "p95Ms": 213.2,
+        "sources": {
+          "GeckoTerminal/bars": {"granularity": "5m", "calls": 20, "requests": 20, "cacheHits": 0, "failureCacheHits": 0, "expected": 17280, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 195.5, "cacheHitPct": 0, "missingPct": 0},
+          "bulk/bars": {"granularity": "5m", "calls": 6, "requests": 6, "cacheHits": 0, "failureCacheHits": 0, "expected": 5184, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 188.1, "cacheHitPct": 0, "missingPct": 0},
+          "bulk/ticker": {"granularity": "latest quote", "calls": 6, "requests": 6, "cacheHits": 0, "failureCacheHits": 0, "expected": 6, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 187.3, "cacheHitPct": 0, "missingPct": 0},
+          "gmtrade/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 2592, "p95Ms": 134.5, "cacheHitPct": 0, "missingPct": 0},
+          "gmtrade/ticker": {"granularity": "latest quote", "calls": 1, "requests": 1, "cacheHits": 0, "failureCacheHits": 0, "expected": 1, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 122.3, "cacheHitPct": 0, "missingPct": 0},
+          "jupiter/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 2592, "p95Ms": 117.7, "cacheHitPct": 0, "missingPct": 0},
+          "pacifica/bars": {"granularity": "5m", "calls": 5, "requests": 5, "cacheHits": 0, "failureCacheHits": 0, "expected": 4320, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 213.4, "cacheHitPct": 0, "missingPct": 0},
+          "pacifica/ticker": {"granularity": "latest quote", "calls": 5, "requests": 5, "cacheHits": 0, "failureCacheHits": 0, "expected": 5, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 212.7, "cacheHitPct": 0, "missingPct": 0},
+          "phoenix/bars": {"granularity": "5m", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 2592, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 100.3, "cacheHitPct": 0, "missingPct": 0},
+          "phoenix/ticker": {"granularity": "latest quote", "calls": 3, "requests": 3, "cacheHits": 0, "failureCacheHits": 0, "expected": 3, "missing": 0, "upstream429": 0, "http429": 0, "volumeMissing": 0, "p95Ms": 99.2, "cacheHitPct": 0, "missingPct": 0}
+        }
+      }
+    }
+  },
+  "localMarket": {
     "perUser/concentrated": {
       "cold": {
         "users": 20,
         "markets": 1,
-        "p95Ms": 418.3,
+        "p95Ms": 236.6,
         "sources": {
-          "CoinGecko/bars": {"requests": 20, "p95Ms": 246.4, "granularity": "5m", "cacheHitPct": 0, "missingPct": 0, "calls": 20, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 20, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "CoinGecko/materials": {"requests": 20, "p95Ms": 371.7, "granularity": "publication time", "cacheHitPct": 0, "missingPct": 0, "calls": 20, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 20, "expected": 20, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "CoinGecko/snapshot": {"requests": 20, "p95Ms": 310.7, "granularity": "observation/24h volume", "cacheHitPct": 0, "missingPct": 0, "calls": 20, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 20, "expected": 40, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 20, "liveSpotMissing": 0},
-          "bulk": {"requests": 20, "p95Ms": 417.6, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 20, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0}
+          "CoinGecko/bars": {"requests": 20, "p95Ms": 144.4, "granularity": "5m", "cacheHitPct": 0, "missingPct": 0, "calls": 20, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 20, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "CoinGecko/materials": {"requests": 20, "p95Ms": 185.8, "granularity": "publication time", "cacheHitPct": 0, "missingPct": 0, "calls": 20, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 20, "expected": 20, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "CoinGecko/snapshot": {"requests": 20, "p95Ms": 169, "granularity": "observation/24h volume", "cacheHitPct": 0, "missingPct": 0, "calls": 20, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 20, "expected": 40, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 20, "liveSpotMissing": 0},
+          "bulk": {"requests": 20, "p95Ms": 236, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 20, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0}
         }
       },
       "warm": {
         "users": 20,
         "markets": 1,
-        "p95Ms": 196.8,
+        "p95Ms": 106.9,
         "sources": {
-          "CoinGecko/bars": {"requests": 20, "p95Ms": 97.8, "granularity": "5m", "cacheHitPct": 100, "missingPct": 0, "calls": 0, "upstream429": 0, "http429": 0, "hit": 20, "coalesced": 0, "miss": 0, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "CoinGecko/materials": {"requests": 20, "p95Ms": 104.5, "granularity": "publication time", "cacheHitPct": 100, "missingPct": 0, "calls": 0, "upstream429": 0, "http429": 0, "hit": 20, "coalesced": 0, "miss": 0, "expected": 20, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "CoinGecko/snapshot": {"requests": 20, "p95Ms": 97, "granularity": "observation/24h volume", "cacheHitPct": 100, "missingPct": 0, "calls": 0, "upstream429": 0, "http429": 0, "hit": 20, "coalesced": 0, "miss": 0, "expected": 40, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 20, "liveSpotMissing": 0},
-          "bulk": {"requests": 20, "p95Ms": 196.2, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 20, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0}
+          "CoinGecko/bars": {"requests": 20, "p95Ms": 48.7, "granularity": "5m", "cacheHitPct": 100, "missingPct": 0, "calls": 0, "upstream429": 0, "http429": 0, "hit": 20, "coalesced": 0, "miss": 0, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "CoinGecko/materials": {"requests": 20, "p95Ms": 48.8, "granularity": "publication time", "cacheHitPct": 100, "missingPct": 0, "calls": 0, "upstream429": 0, "http429": 0, "hit": 20, "coalesced": 0, "miss": 0, "expected": 20, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "CoinGecko/snapshot": {"requests": 20, "p95Ms": 48.8, "granularity": "observation/24h volume", "cacheHitPct": 100, "missingPct": 0, "calls": 0, "upstream429": 0, "http429": 0, "hit": 20, "coalesced": 0, "miss": 0, "expected": 40, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 20, "liveSpotMissing": 0},
+          "bulk": {"requests": 20, "p95Ms": 106.6, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 20, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0}
         }
       }
     },
@@ -31,31 +347,31 @@
       "cold": {
         "users": 20,
         "markets": 15,
-        "p95Ms": 276.9,
+        "p95Ms": 94.9,
         "sources": {
-          "CoinGecko/bars": {"requests": 20, "p95Ms": 206.1, "granularity": "5m", "cacheHitPct": 0, "missingPct": 0, "calls": 20, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 20, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "CoinGecko/materials": {"requests": 20, "p95Ms": 238.3, "granularity": "publication time", "cacheHitPct": 0, "missingPct": 0, "calls": 20, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 20, "expected": 20, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "CoinGecko/snapshot": {"requests": 20, "p95Ms": 228.5, "granularity": "observation/24h volume", "cacheHitPct": 0, "missingPct": 0, "calls": 20, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 20, "expected": 40, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 20, "liveSpotMissing": 0},
-          "bulk": {"requests": 6, "p95Ms": 252.1, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 6, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 78, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "gmtrade": {"requests": 3, "p95Ms": 252.9, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 39, "unmapped": 0, "liveSpotMissing": 0},
-          "jupiter": {"requests": 3, "p95Ms": 265.5, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 39, "unmapped": 0, "liveSpotMissing": 0},
-          "pacifica": {"requests": 5, "p95Ms": 251.8, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 5, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 65, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "phoenix": {"requests": 3, "p95Ms": 276.9, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0}
+          "CoinGecko/bars": {"requests": 20, "p95Ms": 75.3, "granularity": "5m", "cacheHitPct": 0, "missingPct": 0, "calls": 20, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 20, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "CoinGecko/materials": {"requests": 20, "p95Ms": 83.1, "granularity": "publication time", "cacheHitPct": 0, "missingPct": 0, "calls": 20, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 20, "expected": 20, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "CoinGecko/snapshot": {"requests": 20, "p95Ms": 80.2, "granularity": "observation/24h volume", "cacheHitPct": 0, "missingPct": 0, "calls": 20, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 20, "expected": 40, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 20, "liveSpotMissing": 0},
+          "bulk": {"requests": 6, "p95Ms": 94.5, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 6, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 78, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "gmtrade": {"requests": 3, "p95Ms": 89.2, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 39, "unmapped": 0, "liveSpotMissing": 0},
+          "jupiter": {"requests": 3, "p95Ms": 88.2, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 39, "unmapped": 0, "liveSpotMissing": 0},
+          "pacifica": {"requests": 5, "p95Ms": 94.5, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 5, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 65, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "phoenix": {"requests": 3, "p95Ms": 86.6, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0}
         }
       },
       "warm": {
         "users": 20,
         "markets": 15,
-        "p95Ms": 44.9,
+        "p95Ms": 77.8,
         "sources": {
-          "CoinGecko/bars": {"requests": 20, "p95Ms": 29.3, "granularity": "5m", "cacheHitPct": 100, "missingPct": 0, "calls": 0, "upstream429": 0, "http429": 0, "hit": 20, "coalesced": 0, "miss": 0, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "CoinGecko/materials": {"requests": 20, "p95Ms": 29.3, "granularity": "publication time", "cacheHitPct": 100, "missingPct": 0, "calls": 0, "upstream429": 0, "http429": 0, "hit": 20, "coalesced": 0, "miss": 0, "expected": 20, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "CoinGecko/snapshot": {"requests": 20, "p95Ms": 29.3, "granularity": "observation/24h volume", "cacheHitPct": 100, "missingPct": 0, "calls": 0, "upstream429": 0, "http429": 0, "hit": 20, "coalesced": 0, "miss": 0, "expected": 40, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 20, "liveSpotMissing": 0},
-          "bulk": {"requests": 6, "p95Ms": 44.1, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 6, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 78, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "gmtrade": {"requests": 3, "p95Ms": 44.6, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 39, "unmapped": 0, "liveSpotMissing": 0},
-          "jupiter": {"requests": 3, "p95Ms": 44.8, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 39, "unmapped": 0, "liveSpotMissing": 0},
-          "pacifica": {"requests": 5, "p95Ms": 43.9, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 5, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 65, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "phoenix": {"requests": 3, "p95Ms": 37.8, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0}
+          "CoinGecko/bars": {"requests": 20, "p95Ms": 25, "granularity": "5m", "cacheHitPct": 100, "missingPct": 0, "calls": 0, "upstream429": 0, "http429": 0, "hit": 20, "coalesced": 0, "miss": 0, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "CoinGecko/materials": {"requests": 20, "p95Ms": 25.1, "granularity": "publication time", "cacheHitPct": 100, "missingPct": 0, "calls": 0, "upstream429": 0, "http429": 0, "hit": 20, "coalesced": 0, "miss": 0, "expected": 20, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "CoinGecko/snapshot": {"requests": 20, "p95Ms": 25.1, "granularity": "observation/24h volume", "cacheHitPct": 100, "missingPct": 0, "calls": 0, "upstream429": 0, "http429": 0, "hit": 20, "coalesced": 0, "miss": 0, "expected": 40, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 20, "liveSpotMissing": 0},
+          "bulk": {"requests": 6, "p95Ms": 72.9, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 6, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 78, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "gmtrade": {"requests": 3, "p95Ms": 34.9, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 39, "unmapped": 0, "liveSpotMissing": 0},
+          "jupiter": {"requests": 3, "p95Ms": 31.8, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 39, "unmapped": 0, "liveSpotMissing": 0},
+          "pacifica": {"requests": 5, "p95Ms": 77.9, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 5, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 65, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "phoenix": {"requests": 3, "p95Ms": 31.6, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0}
         }
       }
     },
@@ -63,23 +379,23 @@
       "cold": {
         "users": 20,
         "markets": 1,
-        "p95Ms": 46.1,
+        "p95Ms": 49.2,
         "sources": {
-          "CoinGecko/bars": {"requests": 20, "p95Ms": 36, "granularity": "5m", "cacheHitPct": 0, "missingPct": 0, "calls": 1, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 19, "miss": 1, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "CoinGecko/materials": {"requests": 20, "p95Ms": 43, "granularity": "publication time", "cacheHitPct": 0, "missingPct": 0, "calls": 1, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 19, "miss": 1, "expected": 20, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "CoinGecko/snapshot": {"requests": 20, "p95Ms": 40.3, "granularity": "observation/24h volume", "cacheHitPct": 0, "missingPct": 0, "calls": 1, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 19, "miss": 1, "expected": 40, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 20, "liveSpotMissing": 0},
-          "bulk": {"requests": 20, "p95Ms": 45.7, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 20, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0}
+          "CoinGecko/bars": {"requests": 20, "p95Ms": 48.5, "granularity": "5m", "cacheHitPct": 25, "missingPct": 0, "calls": 1, "upstream429": 0, "http429": 0, "hit": 5, "coalesced": 14, "miss": 1, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "CoinGecko/materials": {"requests": 20, "p95Ms": 49, "granularity": "publication time", "cacheHitPct": 25, "missingPct": 0, "calls": 1, "upstream429": 0, "http429": 0, "hit": 5, "coalesced": 14, "miss": 1, "expected": 20, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "CoinGecko/snapshot": {"requests": 20, "p95Ms": 48.7, "granularity": "observation/24h volume", "cacheHitPct": 25, "missingPct": 0, "calls": 1, "upstream429": 0, "http429": 0, "hit": 5, "coalesced": 14, "miss": 1, "expected": 40, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 20, "liveSpotMissing": 0},
+          "bulk": {"requests": 20, "p95Ms": 47, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 20, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0}
         }
       },
       "warm": {
         "users": 20,
         "markets": 1,
-        "p95Ms": 30.6,
+        "p95Ms": 53.4,
         "sources": {
-          "CoinGecko/bars": {"requests": 20, "p95Ms": 17.9, "granularity": "5m", "cacheHitPct": 100, "missingPct": 0, "calls": 0, "upstream429": 0, "http429": 0, "hit": 20, "coalesced": 0, "miss": 0, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "CoinGecko/materials": {"requests": 20, "p95Ms": 18, "granularity": "publication time", "cacheHitPct": 100, "missingPct": 0, "calls": 0, "upstream429": 0, "http429": 0, "hit": 20, "coalesced": 0, "miss": 0, "expected": 20, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "CoinGecko/snapshot": {"requests": 20, "p95Ms": 17.9, "granularity": "observation/24h volume", "cacheHitPct": 100, "missingPct": 0, "calls": 0, "upstream429": 0, "http429": 0, "hit": 20, "coalesced": 0, "miss": 0, "expected": 40, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 20, "liveSpotMissing": 0},
-          "bulk": {"requests": 20, "p95Ms": 30.3, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 20, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0}
+          "CoinGecko/bars": {"requests": 20, "p95Ms": 42, "granularity": "5m", "cacheHitPct": 100, "missingPct": 0, "calls": 0, "upstream429": 0, "http429": 0, "hit": 20, "coalesced": 0, "miss": 0, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "CoinGecko/materials": {"requests": 20, "p95Ms": 41.9, "granularity": "publication time", "cacheHitPct": 100, "missingPct": 0, "calls": 0, "upstream429": 0, "http429": 0, "hit": 20, "coalesced": 0, "miss": 0, "expected": 20, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "CoinGecko/snapshot": {"requests": 20, "p95Ms": 42.1, "granularity": "observation/24h volume", "cacheHitPct": 100, "missingPct": 0, "calls": 0, "upstream429": 0, "http429": 0, "hit": 20, "coalesced": 0, "miss": 0, "expected": 40, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 20, "liveSpotMissing": 0},
+          "bulk": {"requests": 20, "p95Ms": 53.2, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 20, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0}
         }
       }
     },
@@ -87,31 +403,31 @@
       "cold": {
         "users": 20,
         "markets": 15,
-        "p95Ms": 37.4,
+        "p95Ms": 89,
         "sources": {
-          "CoinGecko/bars": {"requests": 20, "p95Ms": 34.8, "granularity": "5m", "cacheHitPct": 0, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 17, "miss": 3, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "CoinGecko/materials": {"requests": 20, "p95Ms": 37.2, "granularity": "publication time", "cacheHitPct": 0, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 17, "miss": 3, "expected": 20, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "CoinGecko/snapshot": {"requests": 20, "p95Ms": 36.2, "granularity": "observation/24h volume", "cacheHitPct": 0, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 17, "miss": 3, "expected": 40, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 20, "liveSpotMissing": 0},
-          "bulk": {"requests": 6, "p95Ms": 35.3, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 6, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 78, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "gmtrade": {"requests": 3, "p95Ms": 35.5, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 39, "unmapped": 0, "liveSpotMissing": 0},
-          "jupiter": {"requests": 3, "p95Ms": 36.2, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 39, "unmapped": 0, "liveSpotMissing": 0},
-          "pacifica": {"requests": 5, "p95Ms": 35.1, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 5, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 65, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "phoenix": {"requests": 3, "p95Ms": 35.6, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0}
+          "CoinGecko/bars": {"requests": 20, "p95Ms": 86.5, "granularity": "5m", "cacheHitPct": 55, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 11, "coalesced": 6, "miss": 3, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "CoinGecko/materials": {"requests": 20, "p95Ms": 88.4, "granularity": "publication time", "cacheHitPct": 55, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 11, "coalesced": 6, "miss": 3, "expected": 20, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "CoinGecko/snapshot": {"requests": 20, "p95Ms": 87, "granularity": "observation/24h volume", "cacheHitPct": 55, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 11, "coalesced": 6, "miss": 3, "expected": 40, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 20, "liveSpotMissing": 0},
+          "bulk": {"requests": 6, "p95Ms": 67.7, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 6, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 78, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "gmtrade": {"requests": 3, "p95Ms": 67.5, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 39, "unmapped": 0, "liveSpotMissing": 0},
+          "jupiter": {"requests": 3, "p95Ms": 67.6, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 39, "unmapped": 0, "liveSpotMissing": 0},
+          "pacifica": {"requests": 5, "p95Ms": 67.8, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 5, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 65, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "phoenix": {"requests": 3, "p95Ms": 66.8, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0}
         }
       },
       "warm": {
         "users": 20,
         "markets": 15,
-        "p95Ms": 30.2,
+        "p95Ms": 89.8,
         "sources": {
-          "CoinGecko/bars": {"requests": 20, "p95Ms": 24.5, "granularity": "5m", "cacheHitPct": 100, "missingPct": 0, "calls": 0, "upstream429": 0, "http429": 0, "hit": 20, "coalesced": 0, "miss": 0, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "CoinGecko/materials": {"requests": 20, "p95Ms": 25.1, "granularity": "publication time", "cacheHitPct": 100, "missingPct": 0, "calls": 0, "upstream429": 0, "http429": 0, "hit": 20, "coalesced": 0, "miss": 0, "expected": 20, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "CoinGecko/snapshot": {"requests": 20, "p95Ms": 24.8, "granularity": "observation/24h volume", "cacheHitPct": 100, "missingPct": 0, "calls": 0, "upstream429": 0, "http429": 0, "hit": 20, "coalesced": 0, "miss": 0, "expected": 40, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 20, "liveSpotMissing": 0},
-          "bulk": {"requests": 6, "p95Ms": 29.8, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 6, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 78, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "gmtrade": {"requests": 3, "p95Ms": 30.1, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 39, "unmapped": 0, "liveSpotMissing": 0},
-          "jupiter": {"requests": 3, "p95Ms": 29.6, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 39, "unmapped": 0, "liveSpotMissing": 0},
-          "pacifica": {"requests": 5, "p95Ms": 29.7, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 5, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 65, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "phoenix": {"requests": 3, "p95Ms": 29.3, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0}
+          "CoinGecko/bars": {"requests": 20, "p95Ms": 76.9, "granularity": "5m", "cacheHitPct": 100, "missingPct": 0, "calls": 0, "upstream429": 0, "http429": 0, "hit": 20, "coalesced": 0, "miss": 0, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "CoinGecko/materials": {"requests": 20, "p95Ms": 77, "granularity": "publication time", "cacheHitPct": 100, "missingPct": 0, "calls": 0, "upstream429": 0, "http429": 0, "hit": 20, "coalesced": 0, "miss": 0, "expected": 20, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "CoinGecko/snapshot": {"requests": 20, "p95Ms": 76.9, "granularity": "observation/24h volume", "cacheHitPct": 100, "missingPct": 0, "calls": 0, "upstream429": 0, "http429": 0, "hit": 20, "coalesced": 0, "miss": 0, "expected": 40, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 20, "liveSpotMissing": 0},
+          "bulk": {"requests": 6, "p95Ms": 89.5, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 6, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 78, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "gmtrade": {"requests": 3, "p95Ms": 78.7, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 39, "unmapped": 0, "liveSpotMissing": 0},
+          "jupiter": {"requests": 3, "p95Ms": 84, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 39, "unmapped": 0, "liveSpotMissing": 0},
+          "pacifica": {"requests": 5, "p95Ms": 89.5, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 5, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 65, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "phoenix": {"requests": 3, "p95Ms": 84.3, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0}
         }
       }
     },
@@ -119,46 +435,78 @@
       "cold": {
         "users": 20,
         "markets": 15,
-        "p95Ms": 31.8,
+        "p95Ms": 105.9,
         "sources": {
-          "CoinGecko/bars": {"requests": 20, "p95Ms": 29.1, "granularity": "5m", "cacheHitPct": 0, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 17, "miss": 3, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "CoinGecko/materials": {"requests": 20, "p95Ms": 31, "granularity": "publication time", "cacheHitPct": 0, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 17, "miss": 3, "expected": 20, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "CoinGecko/snapshot": {"requests": 20, "p95Ms": 30.2, "granularity": "observation/24h volume", "cacheHitPct": 0, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 17, "miss": 3, "expected": 40, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 20, "liveSpotMissing": 0},
-          "bulk": {"requests": 6, "p95Ms": 31.5, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 6, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 78, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "gmtrade": {"requests": 3, "p95Ms": 31.6, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 39, "unmapped": 0, "liveSpotMissing": 0},
-          "jupiter": {"requests": 3, "p95Ms": 30.4, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 39, "unmapped": 0, "liveSpotMissing": 0},
-          "pacifica": {"requests": 5, "p95Ms": 31.6, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 5, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 65, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "phoenix": {"requests": 3, "p95Ms": 29.8, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0}
+          "CoinGecko/bars": {"requests": 20, "p95Ms": 83.4, "granularity": "5m", "cacheHitPct": 0, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 17, "miss": 3, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "CoinGecko/materials": {"requests": 20, "p95Ms": 100.7, "granularity": "publication time", "cacheHitPct": 0, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 17, "miss": 3, "expected": 20, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "CoinGecko/snapshot": {"requests": 20, "p95Ms": 94.8, "granularity": "observation/24h volume", "cacheHitPct": 0, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 17, "miss": 3, "expected": 40, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 20, "liveSpotMissing": 0},
+          "bulk": {"requests": 6, "p95Ms": 105.4, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 6, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 78, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "gmtrade": {"requests": 3, "p95Ms": 104.5, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 39, "unmapped": 0, "liveSpotMissing": 0},
+          "jupiter": {"requests": 3, "p95Ms": 102.1, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 39, "unmapped": 0, "liveSpotMissing": 0},
+          "pacifica": {"requests": 5, "p95Ms": 108.2, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 5, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 65, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "phoenix": {"requests": 3, "p95Ms": 98, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0}
         }
       },
       "fault": {
         "users": 20,
         "markets": 15,
-        "p95Ms": 45.8,
+        "p95Ms": 179.5,
         "sources": {
-          "CoinGecko/bars": {"requests": 20, "p95Ms": 34.4, "granularity": "5m", "cacheHitPct": 0, "missingPct": 0, "calls": 3, "upstream429": 3, "http429": 0, "hit": 0, "coalesced": 17, "miss": 3, "expected": 260, "missing": 0, "stale": 20, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 260},
-          "CoinGecko/materials": {"requests": 20, "p95Ms": 43.8, "granularity": "publication time", "cacheHitPct": 0, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 17, "miss": 3, "expected": 20, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "CoinGecko/snapshot": {"requests": 20, "p95Ms": 35.4, "granularity": "observation/24h volume", "cacheHitPct": 0, "missingPct": 50, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 17, "miss": 3, "expected": 40, "missing": 20, "stale": 0, "volumeMissing": 0, "unmapped": 20, "liveSpotMissing": 0},
-          "bulk": {"requests": 6, "p95Ms": 45.6, "granularity": "5m", "cacheHitPct": null, "missingPct": 7.69, "calls": 6, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 78, "missing": 6, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "gmtrade": {"requests": 3, "p95Ms": 45.2, "granularity": "5m", "cacheHitPct": null, "missingPct": 7.69, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 3, "stale": 0, "volumeMissing": 36, "unmapped": 0, "liveSpotMissing": 0},
-          "jupiter": {"requests": 3, "p95Ms": 44.9, "granularity": "5m", "cacheHitPct": null, "missingPct": 7.69, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 3, "stale": 0, "volumeMissing": 36, "unmapped": 0, "liveSpotMissing": 0},
-          "pacifica": {"requests": 5, "p95Ms": 45.7, "granularity": "5m", "cacheHitPct": null, "missingPct": 7.69, "calls": 5, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 65, "missing": 5, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "phoenix": {"requests": 3, "p95Ms": 45.2, "granularity": "5m", "cacheHitPct": null, "missingPct": 100, "calls": 3, "upstream429": 3, "http429": 3, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 39, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0}
+          "CoinGecko/bars": {"requests": 20, "p95Ms": 179.3, "granularity": "5m", "cacheHitPct": 0, "missingPct": 0, "calls": 17, "upstream429": 17, "http429": 0, "hit": 0, "coalesced": 3, "miss": 17, "expected": 260, "missing": 0, "stale": 20, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 260},
+          "CoinGecko/materials": {"requests": 20, "p95Ms": 173.3, "granularity": "publication time", "cacheHitPct": 85, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 17, "coalesced": 0, "miss": 3, "expected": 20, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "CoinGecko/snapshot": {"requests": 20, "p95Ms": 170.6, "granularity": "observation/24h volume", "cacheHitPct": 85, "missingPct": 50, "calls": 3, "upstream429": 0, "http429": 0, "hit": 17, "coalesced": 0, "miss": 3, "expected": 40, "missing": 20, "stale": 0, "volumeMissing": 0, "unmapped": 20, "liveSpotMissing": 0},
+          "bulk": {"requests": 6, "p95Ms": 150.8, "granularity": "5m", "cacheHitPct": null, "missingPct": 7.69, "calls": 6, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 78, "missing": 6, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "gmtrade": {"requests": 3, "p95Ms": 152, "granularity": "5m", "cacheHitPct": null, "missingPct": 7.69, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 3, "stale": 0, "volumeMissing": 36, "unmapped": 0, "liveSpotMissing": 0},
+          "jupiter": {"requests": 3, "p95Ms": 152.6, "granularity": "5m", "cacheHitPct": null, "missingPct": 7.69, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 3, "stale": 0, "volumeMissing": 36, "unmapped": 0, "liveSpotMissing": 0},
+          "pacifica": {"requests": 5, "p95Ms": 150.6, "granularity": "5m", "cacheHitPct": null, "missingPct": 7.69, "calls": 5, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 65, "missing": 5, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "phoenix": {"requests": 3, "p95Ms": 148.1, "granularity": "5m", "cacheHitPct": null, "missingPct": 100, "calls": 3, "upstream429": 3, "http429": 3, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 39, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0}
         }
       },
       "recovery": {
         "users": 20,
         "markets": 15,
-        "p95Ms": 23.8,
+        "p95Ms": 65.4,
         "sources": {
-          "CoinGecko/bars": {"requests": 20, "p95Ms": 18.9, "granularity": "5m", "cacheHitPct": 0, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 17, "miss": 3, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "CoinGecko/materials": {"requests": 20, "p95Ms": 20.1, "granularity": "publication time", "cacheHitPct": 0, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 17, "miss": 3, "expected": 20, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "CoinGecko/snapshot": {"requests": 20, "p95Ms": 19.7, "granularity": "observation/24h volume", "cacheHitPct": 0, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 17, "miss": 3, "expected": 40, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 20, "liveSpotMissing": 0},
-          "bulk": {"requests": 6, "p95Ms": 23.4, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 6, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 78, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "gmtrade": {"requests": 3, "p95Ms": 22.9, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 39, "unmapped": 0, "liveSpotMissing": 0},
-          "jupiter": {"requests": 3, "p95Ms": 22.8, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 39, "unmapped": 0, "liveSpotMissing": 0},
-          "pacifica": {"requests": 5, "p95Ms": 23.7, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 5, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 65, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
-          "phoenix": {"requests": 3, "p95Ms": 21.5, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0}
+          "CoinGecko/bars": {"requests": 20, "p95Ms": 62.1, "granularity": "5m", "cacheHitPct": 0, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 17, "miss": 3, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "CoinGecko/materials": {"requests": 20, "p95Ms": 63.5, "granularity": "publication time", "cacheHitPct": 0, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 17, "miss": 3, "expected": 20, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "CoinGecko/snapshot": {"requests": 20, "p95Ms": 63, "granularity": "observation/24h volume", "cacheHitPct": 0, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 17, "miss": 3, "expected": 40, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 20, "liveSpotMissing": 0},
+          "bulk": {"requests": 6, "p95Ms": 65.1, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 6, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 78, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "gmtrade": {"requests": 3, "p95Ms": 64.8, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 39, "unmapped": 0, "liveSpotMissing": 0},
+          "jupiter": {"requests": 3, "p95Ms": 64.6, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 39, "unmapped": 0, "liveSpotMissing": 0},
+          "pacifica": {"requests": 5, "p95Ms": 65.4, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 5, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 65, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "phoenix": {"requests": 3, "p95Ms": 64.6, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0}
+        }
+      }
+    },
+    "coldFaultAndRecovery": {
+      "coldFault": {
+        "users": 20,
+        "markets": 15,
+        "p95Ms": 100.9,
+        "sources": {
+          "CoinGecko/bars": {"requests": 20, "p95Ms": 99.5, "granularity": "5m", "cacheHitPct": 0, "missingPct": 100, "calls": 3, "upstream429": 3, "http429": 20, "hit": 0, "coalesced": 17, "miss": 3, "expected": 260, "missing": 260, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 260},
+          "CoinGecko/materials": {"requests": 20, "p95Ms": 100.8, "granularity": "publication time", "cacheHitPct": 0, "missingPct": 100, "calls": 3, "upstream429": 3, "http429": 20, "hit": 0, "coalesced": 17, "miss": 3, "expected": 20, "missing": 20, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "CoinGecko/snapshot": {"requests": 20, "p95Ms": 100.2, "granularity": "observation/24h volume", "cacheHitPct": 0, "missingPct": 100, "calls": 3, "upstream429": 3, "http429": 20, "hit": 0, "coalesced": 17, "miss": 3, "expected": 40, "missing": 40, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "bulk": {"requests": 6, "p95Ms": 98.5, "granularity": "5m", "cacheHitPct": null, "missingPct": 100, "calls": 6, "upstream429": 6, "http429": 6, "hit": 0, "coalesced": 0, "miss": 0, "expected": 78, "missing": 78, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "gmtrade": {"requests": 3, "p95Ms": 98.5, "granularity": "5m", "cacheHitPct": null, "missingPct": 100, "calls": 3, "upstream429": 3, "http429": 3, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 39, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "jupiter": {"requests": 3, "p95Ms": 98.7, "granularity": "5m", "cacheHitPct": null, "missingPct": 100, "calls": 3, "upstream429": 3, "http429": 3, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 39, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "pacifica": {"requests": 5, "p95Ms": 98.3, "granularity": "5m", "cacheHitPct": null, "missingPct": 100, "calls": 5, "upstream429": 5, "http429": 5, "hit": 0, "coalesced": 0, "miss": 0, "expected": 65, "missing": 65, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "phoenix": {"requests": 3, "p95Ms": 99.7, "granularity": "5m", "cacheHitPct": null, "missingPct": 100, "calls": 3, "upstream429": 3, "http429": 3, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 39, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0}
+        }
+      },
+      "recovery": {
+        "users": 20,
+        "markets": 15,
+        "p95Ms": 30.7,
+        "sources": {
+          "CoinGecko/bars": {"requests": 20, "p95Ms": 25.7, "granularity": "5m", "cacheHitPct": 0, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 17, "miss": 3, "expected": 260, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "CoinGecko/materials": {"requests": 20, "p95Ms": 27, "granularity": "publication time", "cacheHitPct": 0, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 17, "miss": 3, "expected": 20, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "CoinGecko/snapshot": {"requests": 20, "p95Ms": 26.2, "granularity": "observation/24h volume", "cacheHitPct": 0, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 17, "miss": 3, "expected": 40, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 20, "liveSpotMissing": 0},
+          "bulk": {"requests": 6, "p95Ms": 30.5, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 6, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 78, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "gmtrade": {"requests": 3, "p95Ms": 30.5, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 39, "unmapped": 0, "liveSpotMissing": 0},
+          "jupiter": {"requests": 3, "p95Ms": 30.6, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 39, "unmapped": 0, "liveSpotMissing": 0},
+          "pacifica": {"requests": 5, "p95Ms": 30.3, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 5, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 65, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0},
+          "phoenix": {"requests": 3, "p95Ms": 30.4, "granularity": "5m", "cacheHitPct": null, "missingPct": 0, "calls": 3, "upstream429": 0, "http429": 0, "hit": 0, "coalesced": 0, "miss": 0, "expected": 39, "missing": 0, "stale": 0, "volumeMissing": 0, "unmapped": 0, "liveSpotMissing": 0}
         }
       }
     }
@@ -166,34 +514,14 @@
   "worker": {
     "load": {
       "routes": {
-        "pair": {
-          "requests": 20,
-          "p95Ms": 40.9
-        },
-        "standard": {
-          "requests": 20,
-          "p95Ms": 67
-        },
-        "detail": {
-          "requests": 20,
-          "p95Ms": 56.1
-        },
-        "quota": {
-          "requests": 20,
-          "p95Ms": 24
-        }
+        "pair": {"requests": 20, "p95Ms": 109},
+        "standard": {"requests": 20, "p95Ms": 156.8},
+        "detail": {"requests": 20, "p95Ms": 128.9},
+        "quota": {"requests": 20, "p95Ms": 53.9}
       },
       "tokens": {
-        "standard": {
-          "calls": 20,
-          "inputTokens": 30000,
-          "outputTokens": 8000
-        },
-        "detail": {
-          "calls": 20,
-          "inputTokens": 60000,
-          "outputTokens": 12000
-        }
+        "standard": {"calls": 20, "inputTokens": 30000, "outputTokens": 8000},
+        "detail": {"calls": 20, "inputTokens": 60000, "outputTokens": 12000}
       },
       "ledgerMicroUsd": 310000,
       "modelCalls": 40
@@ -202,6 +530,7 @@
       "authentication and no-store",
       "session expiry and renewal",
       "selective invite removal",
+      "last invite removal disables pair, quota and generation; session holders can still unpair",
       "duplicate reservation",
       "concurrent reservation",
       "upstream 429 and recovery",
@@ -216,97 +545,93 @@
     "beta": {
       "users": 20,
       "days": 7,
-      "perSource": {
-        "CoinGecko/bars": {
-          "calls": 420,
-          "usdPer1000": null,
-          "modeledUsd": null
+      "marketProfiles": {
+        "publicDashboard": {
+          "perSource": {
+            "GeckoTerminal/bars": {"calls": 420, "usdPer1000": null, "modeledUsd": null},
+            "bulk/bars": {"calls": 126, "usdPer1000": null, "modeledUsd": null},
+            "gmtrade/bars": {"calls": 63, "usdPer1000": null, "modeledUsd": null},
+            "jupiter/bars": {"calls": 63, "usdPer1000": null, "modeledUsd": null},
+            "pacifica/bars": {"calls": 105, "usdPer1000": null, "modeledUsd": null},
+            "phoenix/bars": {"calls": 63, "usdPer1000": null, "modeledUsd": null}
+          },
+          "marketCalls": 840
         },
-        "CoinGecko/materials": {
-          "calls": 420,
-          "usdPer1000": null,
-          "modeledUsd": null
+        "publicPanel": {
+          "perSource": {
+            "GeckoTerminal/bars": {"calls": 420, "usdPer1000": null, "modeledUsd": null},
+            "bulk/bars": {"calls": 126, "usdPer1000": null, "modeledUsd": null},
+            "bulk/ticker": {"calls": 126, "usdPer1000": null, "modeledUsd": null},
+            "gmtrade/bars": {"calls": 63, "usdPer1000": null, "modeledUsd": null},
+            "gmtrade/ticker": {"calls": 21, "usdPer1000": null, "modeledUsd": null},
+            "jupiter/bars": {"calls": 63, "usdPer1000": null, "modeledUsd": null},
+            "pacifica/bars": {"calls": 105, "usdPer1000": null, "modeledUsd": null},
+            "pacifica/ticker": {"calls": 105, "usdPer1000": null, "modeledUsd": null},
+            "phoenix/bars": {"calls": 63, "usdPer1000": null, "modeledUsd": null},
+            "phoenix/ticker": {"calls": 63, "usdPer1000": null, "modeledUsd": null}
+          },
+          "marketCalls": 1155
         },
-        "CoinGecko/snapshot": {
-          "calls": 420,
-          "usdPer1000": null,
-          "modeledUsd": null
-        },
-        "bulk": {
-          "calls": 126,
-          "usdPer1000": null,
-          "modeledUsd": null
-        },
-        "gmtrade": {
-          "calls": 63,
-          "usdPer1000": null,
-          "modeledUsd": null
-        },
-        "jupiter": {
-          "calls": 63,
-          "usdPer1000": null,
-          "modeledUsd": null
-        },
-        "pacifica": {
-          "calls": 105,
-          "usdPer1000": null,
-          "modeledUsd": null
-        },
-        "phoenix": {
-          "calls": 63,
-          "usdPer1000": null,
-          "modeledUsd": null
+        "localPreview": {
+          "perSource": {
+            "CoinGecko/bars": {"calls": 420, "usdPer1000": null, "modeledUsd": null},
+            "CoinGecko/materials": {"calls": 420, "usdPer1000": null, "modeledUsd": null},
+            "CoinGecko/snapshot": {"calls": 420, "usdPer1000": null, "modeledUsd": null},
+            "bulk": {"calls": 126, "usdPer1000": null, "modeledUsd": null},
+            "gmtrade": {"calls": 63, "usdPer1000": null, "modeledUsd": null},
+            "jupiter": {"calls": 63, "usdPer1000": null, "modeledUsd": null},
+            "pacifica": {"calls": 105, "usdPer1000": null, "modeledUsd": null},
+            "phoenix": {"calls": 63, "usdPer1000": null, "modeledUsd": null}
+          },
+          "marketCalls": 1680
         }
       },
-      "marketCalls": 1680,
       "uncappedAiUsd": 4.13
     },
     "postBeta": {
       "users": 100,
       "days": 30,
-      "perSource": {
-        "CoinGecko/bars": {
-          "calls": 9000,
-          "usdPer1000": null,
-          "modeledUsd": null
+      "marketProfiles": {
+        "publicDashboard": {
+          "perSource": {
+            "GeckoTerminal/bars": {"calls": 9000, "usdPer1000": null, "modeledUsd": null},
+            "bulk/bars": {"calls": 2700, "usdPer1000": null, "modeledUsd": null},
+            "gmtrade/bars": {"calls": 1350, "usdPer1000": null, "modeledUsd": null},
+            "jupiter/bars": {"calls": 1350, "usdPer1000": null, "modeledUsd": null},
+            "pacifica/bars": {"calls": 2250, "usdPer1000": null, "modeledUsd": null},
+            "phoenix/bars": {"calls": 1350, "usdPer1000": null, "modeledUsd": null}
+          },
+          "marketCalls": 18000
         },
-        "CoinGecko/materials": {
-          "calls": 9000,
-          "usdPer1000": null,
-          "modeledUsd": null
+        "publicPanel": {
+          "perSource": {
+            "GeckoTerminal/bars": {"calls": 9000, "usdPer1000": null, "modeledUsd": null},
+            "bulk/bars": {"calls": 2700, "usdPer1000": null, "modeledUsd": null},
+            "bulk/ticker": {"calls": 2700, "usdPer1000": null, "modeledUsd": null},
+            "gmtrade/bars": {"calls": 1350, "usdPer1000": null, "modeledUsd": null},
+            "gmtrade/ticker": {"calls": 450, "usdPer1000": null, "modeledUsd": null},
+            "jupiter/bars": {"calls": 1350, "usdPer1000": null, "modeledUsd": null},
+            "pacifica/bars": {"calls": 2250, "usdPer1000": null, "modeledUsd": null},
+            "pacifica/ticker": {"calls": 2250, "usdPer1000": null, "modeledUsd": null},
+            "phoenix/bars": {"calls": 1350, "usdPer1000": null, "modeledUsd": null},
+            "phoenix/ticker": {"calls": 1350, "usdPer1000": null, "modeledUsd": null}
+          },
+          "marketCalls": 24750
         },
-        "CoinGecko/snapshot": {
-          "calls": 9000,
-          "usdPer1000": null,
-          "modeledUsd": null
-        },
-        "bulk": {
-          "calls": 2700,
-          "usdPer1000": null,
-          "modeledUsd": null
-        },
-        "gmtrade": {
-          "calls": 1350,
-          "usdPer1000": null,
-          "modeledUsd": null
-        },
-        "jupiter": {
-          "calls": 1350,
-          "usdPer1000": null,
-          "modeledUsd": null
-        },
-        "pacifica": {
-          "calls": 2250,
-          "usdPer1000": null,
-          "modeledUsd": null
-        },
-        "phoenix": {
-          "calls": 1350,
-          "usdPer1000": null,
-          "modeledUsd": null
+        "localPreview": {
+          "perSource": {
+            "CoinGecko/bars": {"calls": 9000, "usdPer1000": null, "modeledUsd": null},
+            "CoinGecko/materials": {"calls": 9000, "usdPer1000": null, "modeledUsd": null},
+            "CoinGecko/snapshot": {"calls": 9000, "usdPer1000": null, "modeledUsd": null},
+            "bulk": {"calls": 2700, "usdPer1000": null, "modeledUsd": null},
+            "gmtrade": {"calls": 1350, "usdPer1000": null, "modeledUsd": null},
+            "jupiter": {"calls": 1350, "usdPer1000": null, "modeledUsd": null},
+            "pacifica": {"calls": 2250, "usdPer1000": null, "modeledUsd": null},
+            "phoenix": {"calls": 1350, "usdPer1000": null, "modeledUsd": null}
+          },
+          "marketCalls": 36000
         }
       },
-      "marketCalls": 36000,
       "uncappedAiUsd": 88.5
     }
   }
