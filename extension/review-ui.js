@@ -23,9 +23,11 @@ import { applyVerifiedPlans } from './verified-references.js';
 import { orderIndex, orderKey, indexPlanFills, retainOrderLinks, applyOrderLinks, eligiblePlans, confirmPlanOrder } from './plan-link.js';
 import { phoenixAssumption } from './market.js';
 import { button, choice, el, table } from './review-elements.js';
+import { fillTimeline } from './fill-timeline.js';
 import { exitBasis } from './exit-reference.js';
 import { createExitMarkets, loadExitDays, missingExitDays } from './exit-markets.js';
 import { createExitComparison } from './exit-comparison-ui.js';
+import { reviewBreakdown } from './review-breakdown-ui.js';
 import { createStreakComparison } from './streaks-ui.js';
 import { createGuardReplay } from './guard-replay-ui.js';
 import { replayExit } from './exit-replay.js';
@@ -119,17 +121,9 @@ async function editStore(change, { planId, stillCurrent, source, scan, deletePag
 
 const preciseQuantity = new Intl.NumberFormat(tr('ja-JP', 'en-US'), { maximumFractionDigits: 30 });
 const money = value => reviewUsd(value, false);
-function eventCost(event, usd) {
-  if (usd == null && event.originalCost != null && event.cash?.currency)
-    return event.originalCost + ' ' + event.cash.currency + (event.accountFee
-      ? tr('（建玉へのUSD配分未確定）', ' (USD allocation unavailable)')
-      : tr('（USD換算未確認）', ' (USD conversion unavailable)'));
-  return money(usd);
-}
 const quantity = (value) => value == null || !Number.isFinite(Number(value)) ? '—' : preciseQuantity.format(value);
 const difference = (value, format = money) => (Number(value) > 0 ? '+' : '') + format(value);
 // Keep the original event and filter identifiers stable across languages.
-const actionNames = { '新規': 'Open', '増玉': 'Add', '部分決済': 'Reduce', '決済': 'Close', '資金調達': 'Funding', '借入料': 'Borrow fee' };
 const linkNames = { '未照合': 'Unlinked', '照合あり': 'Linked', '要確認': 'Needs review' };
 const linkLabel = key => tr(key, linkNames[key]);
 
@@ -258,13 +252,14 @@ function comparePlans(p, claims, mode) {
   return section;
 }
 
-function detail(p, context, claims, mode, perp, venue, historicalExits, draft) {
+function detail(p, context, claims, mode, perp, venue, historicalExits, draft, peers) {
   const section = el('div', null, 'review-detail');
   section.append(
     el('h4', `${p.symbol} · ${direction(p.side)}`),
     el('p', day(p.openedAt) + ' UTC → ' + (p.closedAt == null ? tr('保有中（取込時点）', 'Open at import') : day(p.closedAt) + ' UTC') +
       tr('　', ' · ') + accountName(p))
   );
+  section.append(fillTimeline(p, { context, perp, venue, demo: mode === 'demo', historicalExits, peers, draft }));
   if (p.native) {
     section.append(nativeEvents(p), comparePlans(p, claims, mode));
     if (p.venue !== 'phoenix') {
@@ -277,24 +272,7 @@ function detail(p, context, claims, mode, perp, venue, historicalExits, draft) {
     p.closedAt == null
       ? el('p', tr('累計成立数量 ' + quantity(p.entryQtyExact) + ' ／ 決済済み数量 ' + quantity(p.exitQtyExact) +
         ' ／ 保有数量 ' + quantity(p.quantityExact) + '。決済済みの集計には含めません。', `Total filled ${quantity(p.entryQtyExact)} · Closed ${quantity(p.exitQtyExact)} · Open ${quantity(p.quantityExact)}. Excluded from closed-position totals.`))
-      : el('p', tr(`純損益 ${difference(p.netExact)} ／ 値動きによる損益 ${money(p.grossExact)} ／ 手数料 ${money(p.feesExact)}・資金調達 ${money(p.fundingExact)}・借入 ${money(p.borrowExact)}`, `Net P&L ${difference(p.netExact)} · Price P&L ${money(p.grossExact)} · Fees ${money(p.feesExact)} · Funding ${money(p.fundingExact)} · Borrow fee ${money(p.borrowExact)}`)),
-    table(
-      [tr('時刻 UTC', 'Time (UTC)'), tr('明細', 'Event'), tr('数量 @ USD / 受払費用', 'Quantity @ USD / cost'), tr('手数料', 'Fee'), tr('直前の現物値幅', 'Prior spot range'), tr('注文ID', 'Order ID'), tr('元明細ID', 'Event ID')],
-      p.events.map((e) => {
-        const c = context({ ...p, openedAt: e.time });
-        return [
-          day(e.time),
-          tr(e.action, actionNames[e.action] ?? e.action),
-          e.type === 'fill'
-            ? `${quantity(e.quantity)} @ ${money(e.price)}`
-            : eventCost(e, e.amount),
-          e.type === 'fill' ? eventCost(e, e.fee) : '—',
-          c ? `${c.rangePct.toFixed(2)}%` : '—',
-          e.orderId ?? '—',
-          e.id,
-        ];
-      })
-    )
+      : el('p', tr(`純損益 ${difference(p.netExact)} ／ 値動きによる損益 ${money(p.grossExact)} ／ 手数料 ${money(p.feesExact)}・資金調達 ${money(p.fundingExact)}・借入 ${money(p.borrowExact)}`, `Net P&L ${difference(p.netExact)} · Price P&L ${money(p.grossExact)} · Fees ${money(p.feesExact)} · Funding ${money(p.fundingExact)} · Borrow fee ${money(p.borrowExact)}`))
   );
   if (!p.native) section.append(comparePlans(p, claims, mode));
   if (p.cashHold) section.append(el('p', p.cashHold === 'unallocated'
@@ -500,6 +478,7 @@ export function renderReview(
   const focusDetail = Boolean(selection?.positionId || focusTrade);
   let similar = Number.isFinite(cutoff), range = selection?.range === 'all' ? 'all' : '100', group = selection?.group, asset = '',
     side = selection?.side ?? '', regime = '', planFilter = '', page = 0, selected = selection?.positionId ?? '';
+  const breakdownState = {open:false, dimension:'all'};
   let detailDraft, updateAccountSpot, updateGmtradeSpot;
   activeViews.set(container, { token, venue, demo, selection, refresh, perp, sourceSymbol });
   const groupName = demo ? tr('デモ口座 · 架空の約定', 'Demo account · simulated fills') : tr('端末に保存した口座履歴', 'Account history on this device');
@@ -564,6 +543,7 @@ export function renderReview(
       nativeExits.get(section)?.(perp);
   }
   historicalExits.onLoad = () => {
+    detailDraft?.refreshTimeline?.();
     comparisonPanel.render();
     detailDraft?.exit?.refresh(perp);
     refreshNativeExits();
@@ -1068,12 +1048,12 @@ export function renderReview(
       ? similarTrades({ closed: all, group, selection: { cutoff, side, reference, symbol: sourceSymbol }, range, context: p => contexts.get(p) })
       : null;
     const candidates = comparison?.rows ?? scoped;
+    const matchesSelection = p => (!planFilter || linkStatus(linkedPlans.get(p)) === planFilter) &&
+      (!asset || p.symbol === asset) && (!side || p.side === side);
     const rows = candidates.filter((p) => {
       const c = contexts.get(p);
       return (
-        (!planFilter || linkStatus(linkedPlans.get(p)) === planFilter) &&
-        (!asset || p.symbol === asset) &&
-        (!side || p.side === side) &&
+        matchesSelection(p) &&
         (!regime ||
           (regime === 'missing'
             ? !c
@@ -1091,13 +1071,14 @@ export function renderReview(
     } else {
       const stats = gmtradeNative ? null : !comparison ? summarizePositions(rows, { exact: true })
         : reviewAmounts(rows.length === candidates.length ? comparison.stats : summarizeTrades(rows));
-      const matched = [...contexts.values()].filter(Boolean).length;
-      const withVolume = [...contexts.values()].filter(c => c?.volumeRatio != null).length;
+      const selectedCandidates=(comparison?.eligibleRows ?? scoped).filter(matchesSelection);
+      const matched=selectedCandidates.filter(p=>contexts.get(p)).length;
+      const withVolume=selectedCandidates.filter(p=>contexts.get(p)?.volumeRatio!=null).length;
       listing.append(
         el(
           'p',
-          tr(`決済済み ${historical.length}件 ／ 対象期間 ${scoped.length}件 ／ 現物足照合 ${matched}件 ／ 出来高比較 ${withVolume}件`,
-            `Closed ${historical.length} · In scope ${scoped.length} · Spot matched ${matched} · Volume compared ${withVolume}`) +
+          tr(`決済済み ${historical.length}件 ／ 対象期間 ${selectedCandidates.length}件 ／ 現物足照合 ${matched}件 ／ 出来高比較 ${withVolume}件`,
+            `Closed ${historical.length} · In scope ${selectedCandidates.length} · Spot matched ${matched} · Volume compared ${withVolume}`) +
             (native ? tr(' ／ 取込済みの決済のみ', ' · Imported closes only') : tr(` ／ 保有中 ${open}件`, ` · Open ${open}`))
         ),
         gmtradeNative ? gmtradeSummary(rows) : table(
@@ -1113,6 +1094,10 @@ export function renderReview(
           ]
         )
       );
+      listing.append(reviewBreakdown({file, account:sourceAccount, stored:[...all,...active], history:historical,asset,
+        candidates:selectedCandidates, matches:rows, contexts,
+        conditions:{similar, regime, reference}, state:breakdownState, gapsFor:context.missingTimes,
+        inspect:p => detail(p,context,linkedPlans.get(p),demo ? 'demo' : 'live',perp,venue,historicalExits,newDetail(p.id),[...all,...active])}));
       if (similar && rows.length && !gmtradeNative) {
         listing.append(el('p',
           tr('勝ち ' + stats.wins + '件（平均 ' + difference(stats.winMean) + '） ／ 負け ' + stats.losses +
@@ -1214,7 +1199,8 @@ export function renderReview(
           perp,
           venue,
           historicalExits,
-          detailDraft
+          detailDraft,
+          [...all, ...active]
         )
       );
     if (pos && !demo) listing.querySelector('.review-detail')?.append(planLinkControls(pos, detailDraft));
