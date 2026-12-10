@@ -87,7 +87,7 @@ const labels = {
   '日付の基準': 'Time zone',
   '選択時点の確定損益（自己申告・USD）': 'Realized P&L at that time (self-reported, USD)',
   '未入力': 'Not entered',
-  '他の建玉を固定し、自己申告額に過去の下位10%の平均を加えます。足や日付の基準を変えると入力を消去します。': 'Adds the average of the worst 10% of outcomes to your P&L, holding other positions fixed. Changing the candle or time zone clears this input.',
+  '他の建玉を固定し、当日中の決済・費用を照合できた独立評価の下位10%平均を加えます。足や日付の基準を変えると入力を消去します。': 'Adds the worst 10% mean of matched same-day independent settlements and costs, holding other positions fixed. Changing the candle or time zone clears this input.',
   '＋ 計画を保存': '+ Save plan',
   '注文前に保存した計画': 'Pre-trade plans',
   '確定損益の入力 · Perp Atlas': 'Realized P&L · Perp Atlas',

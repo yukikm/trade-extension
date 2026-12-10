@@ -60,7 +60,9 @@ async function fixture(page) {
     for (const id of ['buy', 'sell']) {
       document.getElementById(id).onclick = () => state.orders.push(id);
     }
-    chrome.storage = { onChanged: { addListener: fn => { state.storageChange = fn; }, removeListener() {} } };
+    const listeners = new Set();
+    state.storageChange = (...args) => { for (const fn of listeners) fn(...args); };
+    chrome.storage = { onChanged: { addListener: fn => listeners.add(fn), removeListener: fn => listeners.delete(fn) } };
     chrome.runtime = {
       sendMessage: async msg => {
         if (msg.type === 'read-venue') return { available: true, context: { venue: 'bulk', symbol: 'SOL' } };
@@ -148,11 +150,8 @@ async function main() {
     await field('日次損失上限（USD）', '100');
     assert.ok(await panel.read(root => !root.textContent.includes('使用する損失条件を入力してください。')));
     assert.equal(await page.evaluate(() => fixture.calls.length), 1);
-    const money = text => Number(text.replace(/[^0-9.-]/g, ''));
-    for (const [index, projected] of result.totals.entries()) {
-      assert.notEqual(projected, '—');
-      assert.ok(Math.abs(money(projected) - money(result.tails[index]) + 127.45) < 0.011);
-    }
+    assert.deepEqual(result.totals,['—','—']);
+    assert.match(result.projection,/独立評価/);
     assert.equal(await page.evaluate(() => window.find('127.45', false, false, true)), false);
     await panel.click('#save');
     await page.waitForFunction(() => fixture.saved.length === 1);

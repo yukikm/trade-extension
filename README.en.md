@@ -178,14 +178,16 @@ Enabling checks sends the public address to the exchange or its indexer. For rec
 
 Safeguards apply only to recognized buttons in the enabled tab. Reductions, closes, cancellations and clicks with unclear identity, intent or expired evidence pass through. A verified trigger can still pause an order when a different rule lacks evidence. Other tabs, devices and submission routes remain outside this tab’s control. Connected-wallet behavior and live execution matching have been tested with simulated data only.
 
-## Track BULK daily P&L and set a loss limit
+## Track daily P&L and set a loss limit
 
-On [BULK SOL-USD](https://app.bulk.trade/trade/SOL-USD), open **Daily P&L after downside** → **Set up BULK tracking and daily limit**. Enter the public address of your master account and a time zone. Either option below sends that address to BULK.
+On any of the five exchanges, open **Daily P&L after downside** and select the exchange’s tracking settings. Enter the public trading address and the time zone for the local day. Phoenix also takes the trader PDA and subaccount indices. GMTrade requires access to its history indexer. Tracking sums posted cash across all markets of the selected account through the observation time. Saved plans retain the source, account, day boundaries and exact baseline. Missing coverage and unverified GMTrade funding claims withhold the projection.
+
+For a fresh market entry at both sizes, the daily projection uses the worst 10% of each size’s same-day net receipts from the independent evaluation’s matched cases. A +50 USD baseline and downside means of −30 and −60 USD give +20 and −10 USD. Previously posted costs stay in the baseline. Additions, reductions, closes and reversals remain pending when their fills or additional borrowing and funding at close are unverified. Ineligible samples, an unverified account or an uncertain local posting day also withhold the projection.
 
 - **Track daily P&L only** applies the verified total to both downside estimates without pausing or recording order clicks. Saved plans retain the amount, source and observation time.
 - To pause new positions and same-direction increases, enter a positive **Daily loss limit (USD)** and click **Enable in this tab**. A limit of 100 triggers at −100 USD and stays active until the next local midnight, even after a recovery. **Disable** stops tracking and safeguards in this tab. Re-enable them after a restart.
 
-The daily total counts realized changes on reductions and closes, signed fees, rebates and funding when posted across the master account’s USD markets. It excludes open P&L, transfers, isolated accounts and subaccounts. History expires after at most 30 seconds. Incomplete records leave the total unavailable. Manual entries never trigger safeguards.
+BULK counts realized changes on reductions and closes, signed fees, rebates and funding when posted across the master account’s USD markets. It excludes open P&L, transfers, isolated accounts and subaccounts. History expires after at most 30 seconds. Incomplete records leave the total unavailable. Manual entries never trigger safeguards.
 
 The pause applies only to verified base-asset entry actions in this tab. Opposite-side orders, reductions, exits, cancellations and unverified actions pass through. A separate cooldown after a loss can still apply if daily history is unavailable.
 
