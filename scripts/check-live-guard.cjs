@@ -141,7 +141,7 @@ async function bulkInvalidation(page,symbol) {
   await page.evaluate(account => {
     const channel = crypto.randomUUID();
     const symbol = location.pathname.split('/').at(-1).split('-')[0];
-    window.bulkState = {invalidations:0, submissions:0, closing:false, reads:0, ruleStatus:'active', saved:[]};
+    window.bulkState = {invalidations:0, submissions:0, closing:false, reads:0, ruleStatus:'active', saved:[], openedConfirmations:0};
     const state = window.bulkState;
     window.addEventListener('perp-atlas-bulk-wallet-' + channel, event => {
       if (!state.closing) event.preventDefault();
@@ -160,7 +160,7 @@ async function bulkInvalidation(page,symbol) {
       getOrder:() => ({input:document.querySelector('#quantity'), unit:symbol, rawValue:'2', value:2,
         status:state.closing ? 'closing' : 'bound'}),
       onEntry:async (entry,receipt,activation) => {
-        if (!await activation) return {openedConfirmation:true};
+        if (!await activation) { state.openedConfirmations++; return {openedConfirmation:true}; }
         state.saved.push(entry);
         return true;
       }});
@@ -240,6 +240,27 @@ async function bulkInvalidation(page,symbol) {
   await cancel.click();
   assert.equal(await page.evaluate(() => bulkState.saved.length),1);
 
+  // The ticket remains connected while its next confirmation opens in a
+  // portal. A framework may insert that dialog or reveal one already mounted.
+  for (const preMounted of [false,true]) {
+    const before = await page.evaluate(() => bulkState.openedConfirmations);
+    await page.clock.fastForward(5000);
+    await buy.evaluate((button,preMounted) => {
+      const portal = document.createElement('div');
+      portal.setAttribute('role','dialog');
+      portal.setAttribute('aria-label','Confirmation portal');
+      portal.innerHTML = '<button type="button">Cancel preview</button>';
+      portal.querySelector('button').onclick = () => portal.remove();
+      if (preMounted) { portal.hidden = true; document.body.append(portal); }
+      button.onclick = () => { portal.hidden = false; document.body.append(portal); };
+    },preMounted);
+    await buy.click();
+    const portal = page.getByRole('dialog',{name:'Confirmation portal'});
+    await portal.waitFor();
+    await page.waitForFunction(before => bulkState.openedConfirmations === before + 1,before);
+    await portal.getByRole('button',{name:'Cancel preview'}).click();
+    assert.equal(await page.evaluate(() => bulkState.saved.length),1);
+  }
   await page.clock.fastForward(5000);
   await buy.evaluate(button => {
     button.onclick = () => {

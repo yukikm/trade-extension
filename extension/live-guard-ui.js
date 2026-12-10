@@ -83,20 +83,17 @@
   // Read the form synchronously at activation, but allow the native handler to
   // open its own confirmation before persisting that snapshot. A macrotask
   // observes both native default actions and synchronous framework renders.
-  function completedActivation(button, scope) {
-    // An existing non-modal help panel can live inside the ticket itself.
-    // Only a newly opened ticket dialog is evidence that this activation
-    // began a confirmation flow without an explicit opener relationship.
+  function completedActivation(button) {
+    // Existing help can remain open while trading. Venues can mount a new
+    // confirmation anywhere in the document, including a portal outside the
+    // original ticket, so compare the visible dialogs before and after.
     const openDialogs = new Set([...document.querySelectorAll(dialogSelector)].filter(visible));
     return new Promise(resolve => {
       const channel = new MessageChannel();
       channel.port1.onmessage = () => {
         channel.port1.close();
         channel.port2.close();
-        // A venue may replace the entire ticket with its confirmation. The
-        // original subtree can no longer show what the user now sees.
-        const root = scope.isConnected ? scope : document;
-        const opened = [...root.querySelectorAll(dialogSelector)].some(dialog => !openDialogs.has(dialog) && visible(dialog));
+        const opened = [...document.querySelectorAll(dialogSelector)].some(dialog => !openDialogs.has(dialog) && visible(dialog));
         resolve(!opened && !modalOpen() && !dialogAction(button));
       };
       channel.port2.postMessage(null);
@@ -858,7 +855,7 @@
             pending = onEntry({...config, symbol, eventId:crypto.randomUUID(), clickedAt, side:result.side, unit:data.unit,
               value:data.value, rawQuantity:data.rawValue, displayedQuantity:data.displayedSize, purpose:result.purpose, orderType:result.orderType,
               confirmation:{route:venue + '.order-button.v1', activation:keyboard ? 'enter-click' : 'click',
-                decision:result.decision, observedAt:observed?.observedAt ?? null}}, result.receiptChannel, completedActivation(button, scope));
+                decision:result.decision, observedAt:observed?.observedAt ?? null}}, result.receiptChannel, completedActivation(button));
           } catch {
             invalidateAfterAction();
             planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.');
