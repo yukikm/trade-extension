@@ -110,7 +110,18 @@ async function pacifica(page,symbol) {
   await notify(address);
   await expectClick('#entry', 1); // Same account changed in another tab.
   await refreshEvidence();
+  const beforeCancel = await page.evaluate(() => window.invalidations?.length ?? 0);
   await expectClick('#cancel', 1);
+  assert.equal(await page.evaluate(() => window.invalidations.length), beforeCancel + 1);
+  await expectClick('#entry', 1); // Cancellation can change exposure before the next poll.
+  await refreshEvidence();
+  await page.context().setOffline(true);
+  await page.waitForFunction(() => !navigator.onLine);
+  await expectClick('#entry', 1);
+  await page.context().setOffline(false);
+  await page.waitForFunction(() => navigator.onLine);
+  await expectClick('#entry', 1); // A reconnect must acquire fresh evidence.
+  await refreshEvidence();
   await page.locator('#qty').fill('1.999999999999999999');
   await expectPreview(false);
   await expectClick('#entry', 1);

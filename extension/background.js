@@ -1,6 +1,6 @@
 import { tr, ready, currentLanguage } from './i18n.js';
 import { isOrderAsset } from './markets.js';
-import { contextFromUrl, dashboardUrl } from './venue-context.js';
+import { contextFromUrl, dashboardUrl, venueTabPatterns } from './venue-context.js';
 import { chartBar, pickChartBar } from './live-chart.js';
 import { createLiveService } from './live-worker.js';
 import { bulkReceiptFor } from './bulk-receipt.js';
@@ -99,9 +99,9 @@ function contentUrl(message, sender) {
   return origin;
 }
 
-async function notifyGuardTabs(origin, venue, scope, exceptTab) {
+async function notifyGuardTabs(venue, scope, exceptTab) {
   const {account, pdaIndex = 0, subaccount = 0, positionsChanged = false} = scope;
-  const tabs = await chrome.tabs.query({url:origin + '/*'});
+  const tabs = await chrome.tabs.query({url:venueTabPatterns(venue)});
   const clock = venue === 'phoenix' && scope.pdaCoordinate;
   const notice = {type:clock && !positionsChanged ? 'phoenix-position-version' : 'guard-invalidated',
     venue,account,pdaIndex,subaccount,positionsChanged,
@@ -226,7 +226,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft) {
   if (message.type === 'live-guard-invalidate') {
     snapshots.invalidate(context.venue, message.account);
     guard.invalidate(context.venue, message);
-    await notifyGuardTabs(url.origin, context.venue, message, sender.tab.id);
+    await notifyGuardTabs(context.venue, message, sender.tab.id);
     return {ok:true};
   }
   if (message.type === 'live-intervention') {
@@ -237,8 +237,10 @@ async function handle(message, sender, snapshotRequest, clickedDraft) {
   if (message.type === 'live-guard-settings') {
     const {venue} = context;
     if (message.operation === 'list') return {ok:true, records:await guardSettings.list(venue)};
-    const record = message.operation === 'read'
-      ? await guardSettings.read(venue, message) : await guardSettings.write(venue, message);
+    if (message.operation === 'read') return {ok:true, record:await guardSettings.read(venue, message)};
+    const record = await guardSettings.write(venue, message);
+    guard.invalidate(venue, message);
+    await notifyGuardTabs(venue, message);
     return {ok:true, record};
   }
   if (message.type === 'live-guard') {
@@ -258,7 +260,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft) {
     const evidence = await guard(context.venue, {...message, symbol:context.symbol});
     // The poller may have changed settings or switched to tracking while the
     // snapshot was in flight. Invalidate every matching tab before checking revisions.
-    if (evidence.positionsChanged || evidence.pdaAdvanced) await notifyGuardTabs(url.origin, context.venue, evidence);
+    if (evidence.positionsChanged || evidence.pdaAdvanced) await notifyGuardTabs(context.venue, evidence);
     const latest = await guardSettings.current(context.venue, message);
     if (!latest.matches) return {ok:false, settingsChanged:true, record:latest.record};
     const accountSnapshot = snapshots.current(sender.tab.id, sender.documentId, context.venue, context.symbol, message.account);
@@ -342,6 +344,12 @@ async function handle(message, sender, snapshotRequest, clickedDraft) {
     pendingBulk.delete(message.id);
     const ok = await attachBulkReceipt(message.id, item.account, plan =>
       plan.time === item.clickedAt && bulkReceiptFor(plan, message.response));
+    if (ok) {
+      const owner = {account:item.account, pdaIndex:0, subaccount:0};
+      snapshots.invalidate('bulk', item.account);
+      guard.invalidate('bulk', owner);
+      await notifyGuardTabs('bulk', owner);
+    }
     return { ok };
   }
   if (message.type === 'live-save') return live.save(scope, message.id, observed);

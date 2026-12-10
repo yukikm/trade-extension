@@ -11,6 +11,11 @@ const venues = new Map([
   ['app.phoenix.trade', 'phoenix'],
 ]);
 
+// A venue can host several ticket origins. Notify every opted-in tab for that venue.
+export function venueTabPatterns(venue) {
+  return [...venues].filter(([, value]) => value === venue).map(([host]) => 'https://' + host + '/*');
+}
+
 export function contextFromUrl(value) {
   let url;
   try {
