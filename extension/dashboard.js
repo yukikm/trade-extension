@@ -538,7 +538,10 @@ async function refreshPlans() {
     const saved = await allPlans();
     if (
       req !== plansRequest ||
-      (plans.length === saved.length && plans.every((p, i) => p.id === saved[i].id && p.entryReference === saved[i].entryReference && p.bulkReceipt?.orderId === saved[i].bulkReceipt?.orderId))
+      (plans.length === saved.length && plans.every((p, i) => p.id === saved[i].id &&
+        p.entryReference === saved[i].entryReference && p.bulkReceipt?.orderId === saved[i].bulkReceipt?.orderId &&
+        p.referenceAccount === saved[i].referenceAccount && p.dailyAccount === saved[i].dailyAccount &&
+        p.similarEvidenceState === saved[i].similarEvidenceState))
     )
       return;
     plans = saved.map(planForDisplay);

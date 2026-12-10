@@ -10,6 +10,7 @@ const bar=300000, start=Date.UTC(2026,11,1), until=start+104*bar;
 const rows=Array.from({length:104},(_,i)=>({time:start+i*bar,open:100,high:102,low:99,close:101,volume:12,
   availableAt:start+(i+1)*bar,revision:'first',availabilityBasis:'published'}));
 const market={exchange:'bulk',symbol:'SOL',mode:'live',priceBasis:'trade',until,retrievedAt:until,
+  fetchedAt:until+100,spotFetchedAt:until+200,perpFetchedAt:until+100,
   spotSource:'Spot feed',perpSource:'Perp feed',spot:rows.filter((_,i)=>i!==15),perp:rows};
 const settings={side:'long',notional:100,compareNotional:50,signalMode:'threshold',thresholdPct:0,
   exitMode:'time',holdMinutes:5,feeBps:1,slippageBps:1,carryBpsPerHour:1};
@@ -57,6 +58,12 @@ test('manual panel save and actual order capture carry the same immutable eviden
   assert.equal(checked.state,'matched');
   assert.equal(checked.original.evaluated,records[0].evaluated);
   assert.ok(checked.original.cases.length);
+  const next = await resumed.estimate('bulk',scope,{...settings,unit:'USD',value:100,compareRatio:.5,
+    entryPrice:100,targetPct:5,stopPct:2,revision:8});
+  await resumed.save(scope,next.estimate.id);
+  const original = await readOriginalPlan(records.at(-1));
+  for (const key of ['fetchedAt','spotFetchedAt','perpFetchedAt'])
+    assert.equal(original.market[key],market[key]);
 });
 test('embedded file reproduces the actual depth model and mismatched file fingerprints are refused',async()=>{
   const sim=replay({...settings,...market,asOf:until});

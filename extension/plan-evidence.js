@@ -8,7 +8,7 @@ import { executionEstimate } from './execution-estimate.js';
 const engine = 'market-replay/1';
 const barFields = ['time','availableAt','revision','availabilityBasis','isFinal','open','high','low','close','openExact','closeExact','volume','volumeExact'];
 const inputs = ['side','notional','compareNotional','holdMinutes','feeBps','slippageBps','carryBpsPerHour','signalMode','thresholdPct','exitMode','targetPct','stopPct'];
-const marketFields = ['exchange','symbol','mode','intervalMs','priceBasis','spotSource','perpSource','retrievedAt','spotFetchedAt','perpFetchedAt','until','availabilityBasis'];
+const marketFields = ['exchange','symbol','mode','intervalMs','priceBasis','spotSource','perpSource','retrievedAt','fetchedAt','spotFetchedAt','perpFetchedAt','until','availabilityBasis'];
 const pick = (o,keys) => Object.fromEntries(keys.filter(k=>o?.[k] !== undefined).map(k=>[k,o[k]]));
 const enc = new TextEncoder();
 async function hex(bytes) {

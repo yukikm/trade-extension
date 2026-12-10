@@ -59,7 +59,11 @@ async function open(revision) {
     },saved.id);
     assert.deepEqual([verified.hash,verified.oldPrice,verified.count,verified.depth],[saved.fingerprint,100,saved.evaluated,'matched']);
     assert.notEqual(Number(verified.fee),27);
-    await state.page.evaluate(async id=>(await import('./storage.js')).removePlan(id),saved.id);
+    await state.page.evaluate(async id=>{
+      const {getPlan,removePlan}=await import('./storage.js');
+      window.planFixture=await getPlan(id);
+      await removePlan(id);
+    },saved.id);
     await evidence.locator('summary').first().click();
     await evidence.locator('summary').first().click();
     await evidence.getByText(/have been deleted|削除済みです/).waitFor();
@@ -68,19 +72,27 @@ async function open(revision) {
       {id:'open',account,symbol:'SOL-USD',venue:'bulk',type:'fill',quantity:1,fee:0,time:times[35],price:100,side:'buy'},
       {id:'close',account,symbol:'SOL-USD',venue:'bulk',type:'fill',quantity:1,fee:0,time:times[36],price:103,side:'sell'},
     ]});
-    const erased=await state.page.evaluate(async({account,times,end})=>{
-      const {readPlanSimilar}=await import('./plan-similar.js'), {addPlan,getPlan}=await import('./storage.js');
-      const {previewErasure,confirmErasure}=await import('./account-erasure.js');
+    const matchedId=await state.page.evaluate(async({account,times,end})=>{
+      const {readPlanSimilar}=await import('./plan-similar.js'), {addPlan}=await import('./storage.js');
       const spot=times.map(time=>({time,availableAt:time+300000,open:100,high:103,low:99,close:101,volume:12}));
       const privateFields=await readPlanSimilar({venue:'bulk',symbol:'SOL',side:'long',cutoff:end,data:{spot},account});
       const snapshot=privateFields.similarSnapshot;
       if (!snapshot || snapshot.stats.count !== 1 || snapshot.matchedRows.length !== 1) return {snapshot};
+      await addPlan({...window.planFixture,id:'other-owners-plan',account:'other-owner',venue:'bulk',symbol:'SOL',mode:'live',time:end,...privateFields});
+      window.dispatchEvent(new Event('focus'));
+      return snapshot.matchedRows[0].id;
+    },{account,times,end});
+    assert.equal(typeof matchedId,'string');
+    await state.page.waitForFunction(id=>document.querySelector('.plan-similar')?.textContent.includes(id),matchedId);
+    const erased=await state.page.evaluate(async account=>{
+      const {getPlan}=await import('./storage.js'), {previewErasure,confirmErasure}=await import('./account-erasure.js');
       const scope={venue:'bulk',account};
-      await addPlan({id:'other-owners-plan',account:'other-owner',venue:'bulk',symbol:'SOL',mode:'live',time:end,...privateFields});
       await confirmErasure(scope,await previewErasure(scope),[]);
+      window.dispatchEvent(new Event('focus'));
       const remaining=await getPlan('other-owners-plan');
       return {erased:remaining.similarEvidenceState, noOwner:!remaining.referenceAccount, noHistory:!remaining.similarSnapshot};
-    },{account,times,end});
+    },account);
+    await state.page.waitForFunction(id=>!document.querySelector('.plan-item')?.textContent.includes(id),matchedId);
     assert.deepEqual(erased,{erased:'erased',noOwner:true,noHistory:true});
     console.log('PASS · Dashboard save, Chromium restart, API correction, cost change, original depth file and plan deletion');
   } finally {
