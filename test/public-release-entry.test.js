@@ -39,15 +39,15 @@ function sample(t) {
     assert.equal(url,repo);assert.ok(links.includes(downloads+sums));
     assert.ok(links.includes(downloads+prefix+'-demo-en.mp4'));
   }
-  return {dir,pages,publish,check:()=>checkPublicEntry(repository,tag,commit,dir,{fetcher,landing})};
+  return {dir,pages,publish,check:()=>checkPublicEntry(repository,tag,commit,'main',dir,{fetcher,landing})};
 }
 test('checks all ten approved artifacts and the checksum download with a pinned recording source',async t=>{
   const result=await sample(t).check();
   assert.equal(result.commit,commit);assert.equal(result.branch,'main');assert.equal(Object.keys(result.assets).length,11);
-  assert.match(publicReadme(repository,tag,commit),/SHA256SUMS-with-media\.txt/);
+  assert.match(publicReadme(repository,tag,commit,'main'),/SHA256SUMS-with-media\.txt/);
 });
 test('refuses private repositories, moved tags, wrong recording source and replaced downloads',async t=>{
-  for(const [url,text,message] of [[api,'{"private":true}',/Public repository/],[api+'/commits/'+tag,'{"sha":"x"}',/different commit/],
+  for(const [url,text,message] of [[api,'{"private":true}',/Public repository/],[api,JSON.stringify({private:false,full_name:repository,default_branch:'unapproved'}),/owner-approved branch/],[api+'/commits/'+tag,'{"sha":"x"}',/different commit/],
     [downloads+sums,'edited',/Downloaded bytes differ/],[downloads+prefix+'-demo-ja.mp4','edited',/Downloaded bytes differ/]]) {
     const {pages,check}=sample(t);pages.set(url,text);await assert.rejects(check,message);
   }

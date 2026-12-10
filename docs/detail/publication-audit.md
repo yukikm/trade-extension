@@ -75,11 +75,11 @@ GitHubの可視性を変更すると、許可リスト外の過去履歴や本�
 
 ## 承認された提出先の入口とログアウト時の検証（#58）
 
-公開先が決まったら、承認された GitHub のリポジトリ、タグ、対象ソースの40桁SHAを指定して、日英動画・通常版・招待版・体験版の案内を生成できる。`readme` は標準出力に原稿を書き出す。リンク先の公開や認証情報の設定は行わない。
+公開先が決まったら、承認された GitHub のリポジトリ、既定ブランチ、タグ、対象ソースの40桁SHAを指定して、日英動画・通常版・招待版・体験版の案内を生成できる。`readme` は標準出力に原稿を書き出す。リンク先の公開や認証情報の設定は行わない。
 
 ```sh
-node scripts/public-release-entry.mjs readme OWNER/REPO vX.Y.Z COMMIT
-node scripts/public-release-entry.mjs check OWNER/REPO vX.Y.Z COMMIT /private/approved-release/dist
+node scripts/public-release-entry.mjs readme OWNER/REPO BRANCH vX.Y.Z COMMIT
+node scripts/public-release-entry.mjs check OWNER/REPO BRANCH vX.Y.Z COMMIT /private/approved-release/dist
 ```
 
 `check` には、#57の検証で保管した承認済みビルドのディレクトリを渡す。公開先とは独立した動画込みSHA-256一覧と、収録記録の `sourceCommit`・HTML・媒体の指紋が基準になる。各添付ファイルを匿名で読み、ダウンロードしたバイトとGitHub側のダイジェストの両方を基準に照合する。新しいChromiumプロファイルで既定のリポジトリ画面を開き、描画されたREADME内でクリックできる配布リンクと、順番に読める3操作を確認する。動画を含む公開ファイルのSHA-256と確認日時を出力する。動画の内容と新規環境での3操作は #57 の同じ版で実演する。対象の版を更新した場合は、別の版として再度確認する。

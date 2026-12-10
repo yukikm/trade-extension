@@ -4,7 +4,11 @@ import { pathToFileURL } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-function target(repository, tag, commit) {
+function target(repository, tag, commit, branch) {
+  if (typeof branch!=='string' || !/^[\p{L}\p{N}_.-]+(?:\/[\p{L}\p{N}_.-]+)*$/u.test(branch) ||
+      branch.startsWith('-') || branch.includes('..') || branch.endsWith('.') ||
+      branch.split('/').some(part=>part.startsWith('.') || part.endsWith('.lock')))
+    throw Error('Expected an owner-approved default branch name');
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository) || repository.split('/').some(s=>s === '.' || s === '..') ||
       !/^v\d+\.\d+\.\d+$/.test(tag) || !/^[a-f0-9]{40}$/.test(commit)) throw Error('Expected OWNER/REPO vX.Y.Z and a full commit SHA');
   const repo='https://github.com/'+repository, base='perp-atlas-'+tag.slice(1);
@@ -15,13 +19,14 @@ function target(repository, tag, commit) {
   return {repo,base,release,assets,files,all,media,source:repo+'/tree/'+commit,sums:base+'-SHA256SUMS-with-media.txt'};
 }
 
-export function publicReadme(repository,tag,commit) {
-  const {release,assets,files,source,sums}=target(repository,tag,commit);
+export function publicReadme(repository,tag,commit,branch) {
+  const {release,assets,files,source,sums}=target(repository,tag,commit,branch);
   const link=(title,file)=>'['+title+']('+assets+file+')';
   return [
     '# Perp Atlas '+tag,'',
     'BULK・Pacifica・Phoenix・Jupiter・GMTradeの注文前試算と取引レビューを試せます。',
     'オフライン体験版には架空の相場・約定を使用します。ウォレット、APIキー、注文は不要です。','',
+    '承認済みの既定ブランチは `'+branch+'` です。','',
     '[リリース]('+release+') · [対象ソース]('+source+') · '+link('SHA-256',sums),'',
     link('体験版HTML',files[2])+' · '+link('通常版ZIP',files[0])+' · '+link('招待版ZIP',files[1]),'',
     link('操作動画（日本語）',files[3])+' · '+link('Video (English)',files[4]),'',
@@ -98,8 +103,8 @@ async function inspectLanding(repo,urls) {
   } finally {await browser.close();}
 }
 
-export async function checkPublicEntry(repository,tag,commit,approvedDirectory,{fetcher=fetch,landing=inspectLanding}={}) {
-  const t=target(repository,tag,commit),{repo,release,source,assets,files,sums}=t;
+export async function checkPublicEntry(repository,tag,commit,branch,approvedDirectory,{fetcher=fetch,landing=inspectLanding}={}) {
+  const t=target(repository,tag,commit,branch),{repo,release,source,assets,files,sums}=t;
   const expected=await approvedDigests(t,commit,approvedDirectory);
   const api='https://api.github.com/repos/'+repository;
   async function read(url) {
@@ -109,6 +114,7 @@ export async function checkPublicEntry(repository,tag,commit,approvedDirectory,{
   }
   const metadata=await (await read(api)).json();
   if (metadata.private !== false || metadata.full_name !== repository || !metadata.default_branch) throw Error('Public repository or default branch not confirmed');
+  if (metadata.default_branch!==branch) throw Error('Public default branch differs from the owner-approved branch');
   const info=await (await read(api+'/releases/tags/'+tag)).json();
   if (info.draft || info.tag_name!==tag || info.html_url!==release) throw Error('Release mismatch');
   const tagCommit=await (await read(api+'/commits/'+tag)).json();
@@ -125,8 +131,8 @@ export async function checkPublicEntry(repository,tag,commit,approvedDirectory,{
   return {repository,branch:metadata.default_branch,tag,commit,checkedAt:new Date().toISOString(),assets:Object.fromEntries(expected)};
 }
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
-  const [action,repository,tag,commit,approvedDirectory]=process.argv.slice(2);
-  if (action==='readme') process.stdout.write(publicReadme(repository,tag,commit));
-  else if (action==='check') console.log(JSON.stringify(await checkPublicEntry(repository,tag,commit,approvedDirectory),null,2));
-  else throw Error('Use readme or check, followed by OWNER/REPO vX.Y.Z COMMIT');
+  const [action,repository,branch,tag,commit,approvedDirectory]=process.argv.slice(2);
+  if (action==='readme') process.stdout.write(publicReadme(repository,tag,commit,branch));
+  else if (action==='check') console.log(JSON.stringify(await checkPublicEntry(repository,tag,commit,branch,approvedDirectory),null,2));
+  else throw Error('Use readme or check, followed by OWNER/REPO BRANCH vX.Y.Z COMMIT and the approved directory for check');
 }
