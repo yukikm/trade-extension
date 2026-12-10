@@ -6,12 +6,12 @@ import { applyVerifiedPlans,validReference } from '../extension/verified-referen
 
 const account='11111111111111111111111111111111', at=Date.UTC(2026,6,1);
 const plan={venue:'phoenix',account,subaccount:'PDA 0 / 0',symbol:'SOL',side:'long',id:'a',mode:'live',dataMode:'live-order',
-  inputUnit:'SOL',inputValue:3,time:at-1,capture:{purpose:'open',rawQuantity:'3'},entryReference:'order:40/2/0/5'};
+  inputUnit:'SOL',inputValue:3,time:at-1,capture:{purpose:'open',orderType:'limit',rawQuantity:'3'},entryReference:'order:40/2/0/5'};
 const identity={traderPdaIndex:0,userId:1,traderId:1,marketSymbol:'SOL',slot:40,slotIndex:2,instructionIndex:0};
 function model() {
   const order={...identity,traderSubaccountIndex:0,eventIndex:5,createdAt:new Date(at).toISOString(),isReduceOnly:false,isStopLoss:false,
     instructionType:'PlaceLimitOrder',intended:{baseQty:'3',side:'buy',isReduceOnly:false},status:'cancelled',
-    fillBeforePlacement:{totalBaseQtyFilled:'1'},placedOrder:{side:'buy',orderSequenceNumber:'90071992547409930',baseQty:'2'},
+    fillBeforePlacement:{totalBaseQtyFilled:'1'},placedOrder:{side:'buy',eventIndex:5,transactionTimestamp:new Date(at).toISOString(),orderSequenceNumber:'90071992547409930',baseQty:'2'},
     currentOrderState:{side:'buy',orderSequenceNumber:'90071992547409930',baseQty:'2',filledBaseQty:'1',remainingBaseQty:'0',
       releasedBaseQty:'1',orderStatus:'cancelled'}};
   const fill={...identity,baseLotsDelta:'1',subaccountIndex:0,tradeType:'limit',fees:'0.1',price:'10',timestamp:new Date(at).toISOString()};
@@ -81,4 +81,42 @@ test('journal links split entries only when current imported receipts and one pl
   assert.equal(index(p=>p.account='another'),undefined);
   assert.equal(index(null,[p,{...p,id:'b'}]),undefined);
   assert.equal(index(null,[p,{...plan,id:'b',entryReference:result.fills[0].id}]),undefined);
+});
+
+test('the exact native mode survives the click and must agree with the exchange instruction',async()=>{
+  const {nativeEntryPlan}=await import('../extension/native-plan.js');
+  const action={eventId:crypto.randomUUID(),clickedAt:at-1,account,pdaIndex:0,subaccount:0,symbol:'SOL',unit:'SOL',
+    value:3,rawQuantity:'3',side:'long',purpose:'open'};
+  for(const orderType of ['market','limit',undefined]){
+    const saved=nativeEntryPlan('phoenix',{...action,orderType},null,at);
+    assert.equal(saved.capture.orderType,orderType);
+    assert.equal((await run({...saved,entryReference:plan.entryReference})).state,orderType==='limit'?'partialCancel':'unknown');
+  }
+});
+test('maker sequence numbers require a later placement coordinate and exact timestamp',async()=>{
+  const stamp=us=>'2026-07-01T00:00:00.000'+us+'Z';
+  for(const mutate of [
+    d=>d.trades[1].slot--,
+    d=>d.trades[1].slotIndex=1,
+    d=>Object.assign(d.trades[1],{slotIndex:2,eventIndex:4,instructionIndex:1}),
+    d=>Object.assign(d.trades[1],{slotIndex:2,eventIndex:6,instructionIndex:0}),
+    d=>{d.orders[0].placedOrder.transactionTimestamp=stamp('900');d.trades[1].timestamp=stamp('100');},
+    d=>{d.orders[0].createdAt=stamp('500');d.orders[0].placedOrder.transactionTimestamp=stamp('500');d.trades[0].timestamp=stamp('500');d.trades[1].timestamp=stamp('100');},
+    d=>{d.trades[1].signature=d.trades[0].signature='2'.repeat(88);},
+    d=>{delete d.orders[0].placedOrder.eventIndex;},
+    d=>{delete d.trades[1].instructionIndex;},
+    d=>{d.orders[0].placedOrder.transactionTimestamp='2026-02-30T00:00:00.000Z';},
+  ]){const d=model();mutate(d);assert.equal((await run(plan,d)).state,'unknown');}
+  const d=model();d.orders[0].placedOrder.transactionTimestamp=stamp('500');d.trades[1].timestamp=stamp('901');
+  const report=await run(plan,d);assert.equal(report.state,'partialCancel');assert.equal(report.fills[1].subMs,'901');
+  const p={...plan,phoenixOrder:{...report,reference:plan.entryReference}};
+  const check=(order,fraction)=>{
+    const copy={...plan,id:'position',native:true,events:report.fills.map((e,i)=>({...e,nativeEntryId:e.id,action:i?'増玉':'新規',
+      side:'buy',type:'fill',subMs:i?fraction:e.subMs}))};
+    applyVerifiedPlans({open:[],closed:[copy]},[order],{});
+    return copy.events.some(e=>e.planId);
+  };
+  assert.equal(check(p,'901'),true);assert.equal(check(p,'900'),false);
+  assert.equal(check({...p,phoenixOrder:{...p.phoenixOrder,proofVersion:1}},'901'),false);
+  assert.equal(check({...p,capture:{...p.capture,orderType:undefined}},'901'),false);
 });

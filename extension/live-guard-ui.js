@@ -76,6 +76,9 @@
     if (venue === 'gmtrade') return globalThis.PerpAtlasGMTrade?.denomination(data.input) === data.unit &&
       globalThis.PerpAtlasGMTrade.isEntryAction(data.input, button);
     if (venue === 'phoenix') {
+      const ticket = globalThis.PerpAtlasDirection?.phoenixOrder?.(data.input);
+      if (ticket?.status !== 'bound' || ticket.side !== data.side || !['Market','Limit'].includes(ticket.mode)) return false;
+      data.orderType = ticket.mode.toLowerCase();
       const buttons = [...scope.querySelectorAll('button')].filter(el => visible(el) && !el.closest('dialog,[role="dialog"]'));
       const margin = unique(buttons.filter(el => /^(Cross|Isolated)(?:\s|$)/.test(normal(el.innerText))));
       return normal(margin?.innerText) === 'Cross' && !margin.matches('[aria-expanded="true"]') &&

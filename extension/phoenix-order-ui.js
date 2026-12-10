@@ -1,4 +1,5 @@
 import { phoenixOrderHistory } from './phoenix-order-history.js';
+import { currentPhoenixProof } from './phoenix-plan-link.js';
 import { validReference } from './verified-references.js';
 import { storePhoenixOrder } from './storage.js';
 import { button, el } from './review-elements.js';
@@ -16,7 +17,11 @@ export function phoenixOrderControl(plan,plans,refresh) {
     return box;
   }
   const result=plan.phoenixOrder;
-  if (result?.reference===plan.entryReference) {
+  if (!['market','limit'].includes(plan.capture.orderType)) box.append(el('p',tr('操作時の成行・指値が未収録のため、注文の照合を保留します。',
+    'Order verification is on hold because the order type was not recorded at the time of the action.')));
+  else if (result?.packet && !currentPhoenixProof(plan,result)) box.append(el('p',tr('注文の種類と約定順を再照会してください。',
+    'Recheck the order type and execution sequence.')));
+  else if (result?.reference===plan.entryReference) {
     const labels={unknown:['未確認','Unconfirmed'],accepted:['受付済み','Accepted'],partial:['部分成立','Partially filled'],
       filled:['全量成立','Filled'],cancelled:['未約定取消','Cancelled without fills'],partialCancel:['部分成立後の取消','Cancelled after partial fill'],
       rejected:['拒否','Rejected']};

@@ -18,7 +18,7 @@ const time=Date.UTC(2026,6,1), ref='order:40/2/0/5';
         const order={traderPdaIndex:0,traderSubaccountIndex:0,marketSymbol:'SOL',slot:40,slotIndex:2,instructionIndex:0,eventIndex:5,
           userId:1,traderId:1,createdAt:new Date(time).toISOString(),isReduceOnly:false,isStopLoss:false,
           instructionType:'PlaceLimitOrder',intended:{baseQty:'3',side:'buy',isReduceOnly:false},status:'cancelled',
-          fillBeforePlacement:null,placedOrder:{side:'buy',orderSequenceNumber:42,baseQty:'3'},
+          fillBeforePlacement:null,placedOrder:{side:'buy',eventIndex:5,transactionTimestamp:new Date(time).toISOString(),orderSequenceNumber:42,baseQty:'3'},
           currentOrderState:{side:'buy',orderSequenceNumber:42,baseQty:'3',filledBaseQty:'1',remainingBaseQty:'0',
             releasedBaseQty:'2',orderStatus:'cancelled'}};
         const fill={traderPdaIndex:0,subaccountIndex:0,marketSymbol:'SOL',slot:40,slotIndex:3,instructionIndex:0,eventIndex:5,
@@ -35,7 +35,7 @@ const time=Date.UTC(2026,6,1), ref='order:40/2/0/5';
     await page.evaluate(async ({account,time})=>{
       const {addPlan}=await import('/storage.js');
       await addPlan({id:'native-a',mode:'live',venue:'phoenix',dataMode:'live-order',side:'long',symbol:'SOL',
-        subaccount:'PDA 0 / 0',account,time:time-1,status:'no-estimate',inputValue:3,inputUnit:'SOL',capture:{purpose:'open',rawQuantity:'3'}});
+        subaccount:'PDA 0 / 0',account,time:time-1,status:'no-estimate',inputValue:3,inputUnit:'SOL',capture:{purpose:'open',orderType:'limit',rawQuantity:'3'}});
     },{account,time});
     await page.goto(origin+'/dashboard.html?venue=phoenix&mode=live#plans');
     const card=page.locator('#plan-list article');

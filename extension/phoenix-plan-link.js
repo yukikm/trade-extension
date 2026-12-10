@@ -1,6 +1,8 @@
 import { decimal } from './decimal.js';
 
 export const phoenixPacket = value => typeof value === 'string' && /^order:(?:0|[1-9]\d{0,15})(?:\/(?:0|[1-9]\d{0,9})){3}$/.test(value);
+export const currentPhoenixProof = (plan,receipt) => receipt?.proofVersion===2 &&
+  ['market','limit'].includes(plan.capture?.orderType) && receipt.orderType===plan.capture.orderType;
 const groups = new WeakMap();
 export const phoenixGroup = event => groups.get(event);
 const scoped = (p,id) => JSON.stringify([p.account,p.subaccount,p.symbol,id]);
@@ -14,7 +16,7 @@ export function applyPhoenixPackets(positions,plans,file) {
     if (p.venue!=='phoenix' || p.mode!=='live' || p.dataMode!=='live-order' || !p.entryReference) continue;
     const proof = p.phoenixOrder;
     const ids = new Set([p.entryReference]);
-    if (proof?.packet && proof.reference===p.entryReference) {
+    if (currentPhoenixProof(p,proof) && proof.packet && proof.reference===p.entryReference) {
       ids.add(proof.packet);
       for (const fill of proof.fills) ids.add(fill.id);
       if (phoenixPacket(p.entryReference)) candidates.push(p);
@@ -39,7 +41,7 @@ export function applyPhoenixPackets(positions,plans,file) {
     if (!rows.length || rows.some((match,i)=>{
       const f = proof.fills[i], p = match?.pos, e = match?.e;
       return !e?.nativeEntryId || e.planId || p.side!==plan.side || p!==rows[0]?.pos ||
-        e.side!==(p.side==='long'?'buy':'sell') || e.time!==f.time || e.time<plan.time ||
+        e.side!==(p.side==='long'?'buy':'sell') || e.time!==f.time || (e.subMs??'')!==f.subMs || e.time<plan.time ||
         decimal(e.quantity)!==decimal(f.quantity) || decimal(e.price)!==decimal(f.price) || decimal(e.fee)!==decimal(f.fee);
     })) continue;
     const first = [...rows].sort((a,b)=>a.pos.events.indexOf(a.e)-b.pos.events.indexOf(b.e))[0].e;
