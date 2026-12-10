@@ -32,6 +32,8 @@ import { showVenueMetrics } from './venue-metrics.js';
 import { renderControlLab } from './control-lab.js';
 import './position-change.js';
 import './position-estimate-ui.js';
+import { freezePlanEvidence } from './plan-evidence.js';
+import { savedPlanEvidence } from './plan-evidence-ui.js';
 import { addPlan, allPlans, removePlan } from './storage.js';
 
 const $ = (id) => document.getElementById(id);
@@ -480,6 +482,7 @@ function renderPlans() {
       box.append(details);
     }
     if (!p.evaluated && p.historyReason) box.append(el('p', p.historyReason));
+    box.append(savedPlanEvidence(p));
     if (p.execution) box.append(savedExecution(p.execution));
     if (p.similarSnapshot) box.append(savedSimilar(p.similarSnapshot));
     if (destinations) {
@@ -1073,7 +1076,7 @@ $('draft').onsubmit = async (e) => {
     candleTime: selectedTime,
     asOf: selectedCutoff(),
     reference: sim.reference,
-    ...($('execution-model').open && calc.execution && {execution:calc.execution}),
+    ...($('execution-model').open && calc.execution && {execution:calc.execution,...(calc.executionFile && {executionFile:calc.executionFile})}),
     historyReason: sim.reason,
     mean: sim.current.mean,
     comparisonMean: sim.comparison.mean,
@@ -1112,6 +1115,9 @@ $('draft').onsubmit = async (e) => {
   $('save').disabled = true;
   try {
     const owner = preview?.owner?.();
+    record.reproduction = await freezePlanEvidence(data,sim,draft,record.asOf,record.id);
+    if (record.executionFile) record.reproduction.executionFingerprint = record.executionFile.sha256;
+    if (!stillShown()) throw Error('inputs_changed');
     if (record.similarSnapshot && owner) {
       record.referenceAccount = owner.account;
       const scope = { venue: record.venue, account: owner.account };

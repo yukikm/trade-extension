@@ -10,6 +10,7 @@ import {
   previousOutcomes,
   summarizePositions,
 } from './review.js';
+import { savedPlanEvidence } from './plan-evidence-ui.js';
 import { allPlans, getPlan } from './storage.js';
 import { changeBulkLink, orderSummary, reconcileBulkPlans, updateBulkOrders } from './bulk-plan-match.js';
 import { compareExecution } from './plan-review.js';
@@ -212,6 +213,7 @@ function comparePlans(p, claims, mode) {
       )
     );
     if (fills[0].verifiedReference) section.append(el('small', tr('自動照合を解除するには「保存した計画」で登録IDを削除してください。', 'To unlink this match, remove the ID in Saved plans.')));
+    section.append(savedPlanEvidence(plan));
     if (plan.similarSnapshot) section.append(savedSimilar(plan.similarSnapshot));
     const delta = report.quantity.delta;
     let summary = tr('入口の約定手数料 ' + money(report.fees) + '。', `Entry fees ${money(report.fees)}. `);

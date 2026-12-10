@@ -1,3 +1,4 @@
+import { similarEvidence } from './plan-similar.js';
 import { reviewMarkets } from './review-markets.js';
 import { tr } from './i18n.js';
 import { numeric } from './decimal.js';
@@ -94,8 +95,24 @@ export function savedSimilar(snapshot) {
     tr(' ／ 現物5分足が', ' · 5-minute spot candle · ') + regime(reference) + tr('。', '. ') +
     coverageText(coverage, symbol) + tr('保存時に参照した1口座の約定数量で集計しています。', 'Based on fills from the single account selected when the plan was saved.');
   const box = document.createElement('div');
-  showStats(box, stats);
+  showStats(box, stats,snapshot.tradeOnly);
   detail.append(summary, description, box);
+  if (snapshot.tradeOnly) {
+    const basis = document.createElement('p');
+    basis.textContent = tr('費用を確認できた取引純損益。','Trade net P&L on cost-verified closes.');
+    detail.append(basis);
+  }
+  if (snapshot.matchedRows?.length) {
+    const list = document.createElement('details'), title = document.createElement('summary');
+    title.textContent = tr('保存時に一致した取引','Matched trades in the original evidence');
+    list.append(title);
+    for (const row of snapshot.matchedRows) {
+      const item = document.createElement('p');
+      item.textContent = new Date(row.closedAt).toISOString() + ' · ' + row.id + ' · ' + money(row.netExact);
+      list.append(item);
+    }
+    detail.append(list);
+  }
   return detail;
 }
 
@@ -174,9 +191,10 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
     const { cutoff, side } = selection;
     const decision = { symbol, openedAt: cutoff };
     const reference = context(decision);
-    const { coverage: c, stats: results, eligibleRows, rows } = similarTrades({
+    const evidence = similarTrades({
       closed, group, selection: { cutoff, side, reference, symbol }, context, range: range.value,
     });
+    const { coverage: c, stats: results, eligibleRows, rows } = evidence;
     if (!demo && (c.missing || !c.referenceReady)) {
       windows = reviewSpotWindows([decision, ...eligibleRows], context, Date.now(), symbol, null, cache.checked.get(symbol))
         .map(([until, times]) => [until, times, symbol]);
@@ -198,8 +216,8 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
         stats.hidden = outcomes.hidden = false;
         const scoped = summarizeTrades(qualified);
         showStats(stats, scoped, true);
-        tradeSnapshot = { tradeOnly: true, demo, symbol, cutoff, side, reference, stats: scoped,
-          coverage: { ...c, incomplete: rows.length - scoped.count } };
+        tradeSnapshot = { demo, symbol, cutoff, side, range:range.value, reference, ledgerRevision:historyRevision,
+          ...similarEvidence(evidence,group,closed) };
         outcomes.querySelector('summary').textContent = tr('取引純損益と約定を見る（直近10件まで）',
           'View trade net P&L and fills (latest 10)');
         showTrades(trades, qualified, openTrade);
@@ -220,7 +238,7 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
       (demo ? '' : tr(' 計画には集計と削除に使う参照口座を端末内に保存します。', ' The plan stores the totals and their source account on this device for deletion.'));
     // A reference account is not proof that the user placed this order on it.
     // Keep the reference separate from trade ownership.
-    snapshot = { demo, symbol, cutoff, side, range: range.value, reference, stats: results, coverage: c };
+    snapshot = { demo, symbol, cutoff, side, range:range.value, reference, ledgerRevision:historyRevision, ...similarEvidence(evidence,group,closed) };
   }
   function changed() {
     if (run) context = cache.context(data.spot);
@@ -266,7 +284,7 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
       changed();
       return true;
     },
-    snapshot: () => snapshot,
+    snapshot: () => tradeSnapshot ?? snapshot,
     keepAfterErasure(file) {
       if (demo || !file?.revision?.startsWith('erased/') || !account.value) return false;
       const [, selected] = JSON.parse(account.value);
@@ -283,7 +301,7 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
       bindExplanationHistory($('preview'), file, () => account.value);
       return true;
     },
-    owner: () => !demo && account.value && snapshot ? { account: JSON.parse(account.value)[1], revision: historyRevision } : null,
+    owner: () => !demo && account.value && (snapshot || tradeSnapshot) ? { account: JSON.parse(account.value)[1], revision: historyRevision } : null,
     explanationSnapshot: () => tradeSnapshot ?? snapshot,
     dispose() {
       stop();

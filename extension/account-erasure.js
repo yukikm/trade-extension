@@ -94,7 +94,7 @@ async function relatedStorage({ venue, account }, storage) {
       versions.push([key, value]);
     }
     else if (key.startsWith('perp-atlas/live/') && value?.value?.venue === venue &&
-      (value.value.account === account || value.value.dailyAccount === account)) {
+      (value.value.account === account || value.value.dailyAccount === account || value.value.referenceAccount === account)) {
       groups.cache.push(key);
       versions.push([key, value.value.id, value.validUntil]);
     }

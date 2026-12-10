@@ -16,6 +16,9 @@ import { replaySummary } from './replay-summary.js';
 import { gmtradeTicker } from './gmtrade-live-market.js';
 import { positionEstimates } from './position-estimate.js';
 import { loadOrderLot } from './order-lots.js';
+import { accountWrite } from './account-erasure.js';
+import { freezePlanEvidence } from './plan-evidence.js';
+import { readPlanSimilar } from './plan-similar.js';
 import { addPlan, getPlan } from './storage.js';
 
 const BAR = 300_000;
@@ -218,6 +221,7 @@ export function createLiveService({
   clock = Date.now,
   load = loadMarket,
   savePlan = addPlan,
+  readSimilar = readPlanSimilar,
   readLot = loadOrderLot,
   readPreset = readLivePreset,
   readPlan = getPlan,
@@ -238,8 +242,13 @@ export function createLiveService({
   async function write(type, scope, value, validUntil) {
     const key = slot(type, tabOf(scope));
     const receipt = { scope, validUntil, value };
-    if (session) await session.set({ [key]: receipt });
-    else localSession.set(key, receipt);
+    const commit = () => session ? session.set({ [key]: receipt }) : localSession.set(key, receipt);
+    // The caller holds fences for the current and daily accounts. A separate
+    // imported reference account also needs a fence around session writes.
+    if (type === 'pending' && value.referenceAccount &&
+        value.referenceAccount !== value.account && value.referenceAccount !== value.dailyAccount) {
+      await accountWrite({venue:value.venue,account:value.referenceAccount},value.referenceGeneration,commit);
+    } else await commit();
   }
 
   async function read(type, scope, clickedAt) {
@@ -497,9 +506,6 @@ export function createLiveService({
           asOf: data.until,
           priceBasis: data.priceBasis,
         });
-        // Only aggregates are needed for the panel and its saved plans.
-        delete sim.cases;
-        delete sim.orderSignals;
         if (feed.stats.size >= 8) feed.stats.clear();
         feed.stats.set(key, sim);
       }
@@ -565,7 +571,7 @@ export function createLiveService({
     const preset = await appliedPreset(venue, draft.ruleId, input);
     result.preset = preset;
     const record = {
-      ...terms, ...(limitEntry && {limitEntry:true}),
+      ...terms, ...(draft.revision != null && {revision:draft.revision}), ...(limitEntry && {limitEntry:true}),
       ...(positionComparison && {positionComparison, revision:draft.revision, orderInput:draft.orderDraft.size,
         orderTicket:draft.orderDraft.ticket, ratioPercent:draft.orderDraft.ratioPct}),
       ...(snapshot && {account:snapshot.account, observation:{account:snapshot.account, generation:link.generation ?? null, fetchedAt:snapshot.fetchedAt}}),
@@ -609,6 +615,8 @@ export function createLiveService({
       ],
       source: [reference.source, ...(sim ? [data.spotSource, data.perpSource] : [])],
     };
+    record.reproduction = await freezePlanEvidence(data,sim,{...terms,notional,compareNotional},cutoff,draft.revision ?? record.id);
+    if (sim) Object.assign(record,await readSimilar({venue,symbol,side:terms.side,cutoff,data,account:record.account ?? record.dailyAccount}));
     if (draft.revision != null && revisions.get(scope) !== draft.revision) throw Error(tr('注文入力が更新されました。','Order inputs have changed.'));
     if (snapshot && (observed(link.account) !== snapshot || clock() >= validUntil)) throw stale();
     await write('pending', scope, record, validUntil);
@@ -650,6 +658,7 @@ export function createLiveService({
         if (savedAt >= validUntil) throw new Error(tr('試算を更新してから計画を保存してください。', 'Refresh the estimate before saving a plan.'));
         try {
           const generations = record.dailyAccount ? { [JSON.stringify([record.venue, record.dailyAccount])]: record.dailyGeneration } : {};
+          if (record.referenceAccount) generations[JSON.stringify([record.venue,record.referenceAccount])] = record.referenceGeneration;
           if (record.observation) generations[JSON.stringify([record.venue, record.account])] = record.observation.generation;
           await savePlan({ ...record, time: savedAt, savedAt }, generations);
         } catch (error) {
@@ -683,10 +692,13 @@ export function createLiveService({
       let record = nativeEntryPlan(venue, action, !usesLegacyDaily && sameOwner && pending?.symbol === symbol ? pending : null, clock());
       if (!record.capture.estimateId) {
         const terms = action.ruleInputs;
+        record.reproduction = await freezePlanEvidence(null,null,{...terms,side:record.side,signalMode:record.signalMode},action.clickedAt,action.ruleRevision ?? action.eventId);
+        record.reproduction.state = 'no-estimate';
         record.preset = terms && (terms.signalMode ?? 'threshold') === record.signalMode
           ? await appliedPreset(venue, action.ruleId, terms) : null;
       }
       const generations = { [JSON.stringify([venue, record.account])]: action.accountGeneration ?? null };
+      if (record.referenceAccount) generations[JSON.stringify([venue,record.referenceAccount])] = record.referenceGeneration;
       if (record.dailyAccount) generations[JSON.stringify([venue, record.dailyAccount])] = record.dailyGeneration;
       try { await savePlan(record, generations); }
       catch (error) {

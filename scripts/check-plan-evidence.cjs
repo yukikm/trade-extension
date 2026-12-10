@@ -1,0 +1,90 @@
+// Exercise the actual dashboard and its IndexedDB in a persistent Chromium profile.
+const assert=require('node:assert/strict'), fs=require('node:fs'), os=require('node:os'), path=require('node:path');
+const {chromium}=require('playwright');
+const {replaceJournal}=require('./history-fixture.cjs');
+const {extension,launchOptions}=require('./extension-browser.cjs');
+const directory=fs.mkdtempSync(path.join(os.tmpdir(),'perp-saved-evidence-'));
+const root='http://localhost:41672',bar=300000,end=Math.floor(Date.now()/bar)*bar;
+const times=Array.from({length:100},(_,i)=>end-(100-i)*bar);
+async function open(revision) {
+  const context=await chromium.launchPersistentContext(directory,launchOptions(false,true,'en-US'));
+  await context.route('**/*',route=>{
+    const url=new URL(route.request().url()), px=revision===1?100:160;
+    if(url.origin===root && /^\/[\w.-]+$/.test(url.pathname)) return route.fulfill({path:path.join(extension,url.pathname.slice(1))});
+    if(url.host==='api.geckoterminal.com') return route.fulfill({json:{data:{attributes:{
+      ohlcv_list:times.map(t=>[t/1000,px,px+2,px-2,px+1,100])}}}});
+    if(url.host.includes('bulk.trade') && url.pathname.endsWith('/klines')) return route.fulfill({json:
+      times.map(t=>[t,px,px+3,px-3,px+2,30])});
+    return route.abort();
+  });
+  const page=await context.newPage();
+  page.setDefaultTimeout(8000);
+  await page.goto(root+'/dashboard.html?mode=live&venue=bulk&symbol=SOL');
+  await page.locator('#save:enabled').waitFor();
+  return {context,page};
+}
+(async()=>{
+  let state;
+  try {
+    state=await open(1);
+    const {page}=state;
+    await page.locator('#thresholdPct').fill('0');
+    await page.selectOption('#holdMinutes','5');
+    await page.locator('#execution-model summary').click();
+    const file=JSON.stringify({version:1,venue:'bulk',symbol:'SOL',source:'Synthetic persistent depth',rows:times.map(time=>({
+      time,observedAt:time,bids:[['99','100']],asks:[['101','100']],markLow:99,markHigh:103}))});
+    await page.locator('#execution-model input[type=file]').setInputFiles({name:'book.json',mimeType:'application/json',buffer:Buffer.from(file)});
+    await page.locator('#execution-result strong').waitFor();
+    await page.locator('#save').click();
+    await page.locator('#save-msg:not(:empty)').waitFor();
+    const saved=await page.evaluate(async()=>{
+      const [p]=await (await import('./storage.js')).allPlans();
+      return {id:p.id,fingerprint:p.reproduction.market.sha256,evaluated:p.evaluated,depth:p.execution.count};
+    });
+    assert.ok(saved.evaluated>0 && saved.depth>0);
+    await state.context.close();
+    state=await open(2);
+    await state.page.locator('details').filter({has:state.page.locator('#feeBps')}).locator(':scope > summary').last().click();
+    await state.page.locator('#feeBps').fill('27');
+    await state.page.locator('[data-page=plans]').click();
+    const evidence=state.page.locator('.plan-evidence');
+    await evidence.locator('summary').first().click();
+    await evidence.getByText(/Replayed the original|当初の数値と対象局面が一致/).waitFor();
+    assert.match(await evidence.innerText(),/Depth\/order replay · matched|板・注文の再試算 · 一致/);
+    const verified=await state.page.evaluate(async id=>{
+      const {getPlan}=await import('./storage.js'),{reproducePlan}=await import('./plan-evidence.js');
+      const p=await getPlan(id),r=await reproducePlan(p);
+      return {hash:p.reproduction.market.sha256,oldPrice:r.market.perp[0].open,fee:r.inputs.feeBps,
+        count:r.original.evaluated,depth:r.depth};
+    },saved.id);
+    assert.deepEqual([verified.hash,verified.oldPrice,verified.count,verified.depth],[saved.fingerprint,100,saved.evaluated,'matched']);
+    assert.notEqual(Number(verified.fee),27);
+    await state.page.evaluate(async id=>(await import('./storage.js')).removePlan(id),saved.id);
+    await evidence.locator('summary').first().click();
+    await evidence.locator('summary').first().click();
+    await evidence.getByText(/have been deleted|削除済みです/).waitFor();
+    const account='frozen-evidence-owner';
+    await replaceJournal(state.page,{version:1,startsFlat:true,events:[
+      {id:'open',account,symbol:'SOL-USD',venue:'bulk',type:'fill',quantity:1,fee:0,time:times[35],price:100,side:'buy'},
+      {id:'close',account,symbol:'SOL-USD',venue:'bulk',type:'fill',quantity:1,fee:0,time:times[36],price:103,side:'sell'},
+    ]});
+    const erased=await state.page.evaluate(async({account,times,end})=>{
+      const {readPlanSimilar}=await import('./plan-similar.js'), {addPlan,getPlan}=await import('./storage.js');
+      const {previewErasure,confirmErasure}=await import('./account-erasure.js');
+      const spot=times.map(time=>({time,availableAt:time+300000,open:100,high:103,low:99,close:101,volume:12}));
+      const privateFields=await readPlanSimilar({venue:'bulk',symbol:'SOL',side:'long',cutoff:end,data:{spot},account});
+      const snapshot=privateFields.similarSnapshot;
+      if (!snapshot || snapshot.stats.count !== 1 || snapshot.matchedRows.length !== 1) return {snapshot};
+      const scope={venue:'bulk',account};
+      await addPlan({id:'other-owners-plan',account:'other-owner',venue:'bulk',symbol:'SOL',mode:'live',time:end,...privateFields});
+      await confirmErasure(scope,await previewErasure(scope),[]);
+      const remaining=await getPlan('other-owners-plan');
+      return {erased:remaining.similarEvidenceState, noOwner:!remaining.referenceAccount, noHistory:!remaining.similarSnapshot};
+    },{account,times,end});
+    assert.deepEqual(erased,{erased:'erased',noOwner:true,noHistory:true});
+    console.log('PASS · Dashboard save, Chromium restart, API correction, cost change, original depth file and plan deletion');
+  } finally {
+    if(state) await state.context.close();
+    fs.rmSync(directory,{recursive:true,force:true});
+  }
+})().catch(e=>{console.error(e);process.exitCode=1;});
