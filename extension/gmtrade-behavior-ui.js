@@ -23,7 +23,14 @@ function original(row, label, at) {
   details.addEventListener('toggle',()=>{
     if (details.open && details.childElementCount===1) {
       details.append(el('p',(p.marketName ?? p.market)+' · '+p.side+' · '+tr('初回元本 ','Opening size ')+(row.size ?? '—')+' USD · '+
-        tr('取引純損益 ','Trade net ')+(row.net ?? '—')+' USD'),gmtradeReviewDetails(p));
+        tr('取引純損益 ','Trade net ')+(row.net ?? '—')+' USD'));
+      if (row.costEventId) {
+        details.append(el('p',tr('減玉の資金調達の実支払額を確認できません。原本 ','Actual funding paid on the decrease is unverified. Original record ') +
+          row.costEventId + tr(' · 名目額 ',' · Nominal amount ') + row.nominalFunding.atoms + ' atoms (' + row.nominalFunding.token + ')'));
+      }
+      // The raw event drilldown remains available. Suppress an older import's
+      // aggregate when it labelled the nominal debit as paid.
+      details.append(gmtradeReviewDetails(row.costEventId ? {...p,feeEstimates:null} : p));
     }
   });
   return details;

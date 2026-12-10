@@ -22,7 +22,16 @@ function describe(p) {
   if (events.some(e => e.fees?.claimLong?.atoms !== '0' || e.fees?.claimShort?.atoms !== '0'))
     return {...row,reason:'cost'};
   const settlement = gmtradeSettlement(events,p.historySource);
-  if (settlement.reason) return {...row,reason:['oracle','claim'].includes(settlement.reason) ? 'cost' : 'amount'};
+  // A decrease can collect a different quantity or use secondary output.
+  // Legacy settlements only totalled the nominal TradeEvent charges. Require
+  // the reconciled debit total and its same-execution payment instruction.
+  const needsProof = events.filter(e => !['新規','増玉'].includes(e.action) &&
+    !(e.action === '担保等の変更' && e.fundingIncrease === true) &&
+    numeric(e.fees?.funding?.atoms) && decimal(e.fees.funding.atoms) !== 0n);
+  const missing = needsProof.find(e => !e.fundingPayment?.instruction || !numeric(settlement.knownCost) ||
+    settlement.knownCost !== settlement.cost);
+  if (missing) return {...row,reason:'cost',costEventId:missing.id,nominalFunding:missing.fees.funding};
+  if (settlement.reason) return {...row,reason:['oracle','claim','payment','receipt_oracle'].includes(settlement.reason) ? 'cost' : 'amount'};
   if (!numeric(p.tradeCostExact) || decimal(p.tradeCostExact) !== decimal(settlement.cost)) return {...row,reason:'cost'};
   if (!numeric(p.tradeNetExact) || decimal(p.tradeNetExact) !== decimal(settlement.net)) return {...row,reason:'amount'};
   return {...row,net:settlement.net,reason:null};

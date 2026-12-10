@@ -54,6 +54,33 @@ test('scope net uses the four paid event charges, retains missing amounts and ca
   assert.equal(gmtradeBehavior({positions:[{...current,historySource:'file'}]}).behavior.source.rows.length,1);
 });
 
+test('a nominal close funding fee cannot turn a previous win into a loss without a verified debit',()=>{
+  for (const source of [rpc,indexer]) {
+    const [prior,current]=structuredClone(sort(source));
+    const run=()=>gmtradeBehavior({positions:[prior,current],sample:[current]}).behavior;
+    const close=prior.events.at(-1), fee={atoms:'10000000',token:'short',valueUsd:'10'};
+    close.fees.funding=fee;
+    // Gross 10 USD, trade fees 0.02 USD. The old import deducted nominal
+    // funding 10 USD and reported a 0.02 USD loss for this specific close.
+    Object.assign(prior,{tradeCostExact:'10.02',tradeNetExact:'-0.02'});
+    for (const evidence of [undefined,{signature:close.signature,trade:close.instruction}]) {
+      close.fundingPayment=evidence;
+      const held=run();
+      assert.equal(held.quick.rows.length,0);
+      assert.equal(held.raised.rows.length,0);
+      const [decision]=held.cost.rows;
+      assert.equal(decision.prior[0].costEventId,close.id);
+      assert.deepEqual(decision.prior[0].nominalFunding,fee);
+    }
+    // The same reported fee is collected on an increase. Zero-funding
+    // closes continue to use that earlier, already-recorded debit exactly once.
+    delete close.fundingPayment;
+    prior.events[0].fees.funding=fee;
+    close.fees.funding={...fee,atoms:'0',valueUsd:'0'};
+    assert.equal(run().quick.rows[0].prior[0].net,'-0.02');
+  }
+});
+
 test('same timestamp needs proven slot, indexer coordinate or same transaction instruction order',()=>{
   for(const positions of [rpc,indexer]) {
     const [prior,current]=structuredClone(sort(positions));
