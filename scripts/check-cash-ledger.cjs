@@ -120,6 +120,44 @@ const { launchOptions, pauseUntil } = require('./extension-browser.cjs');
     await page.getByRole('row').filter({ hasText: 'SOL' }).getByRole('button', { expanded: false }).first().click();
     await page.getByText(/Price P&L.*Fees —/).waitFor();
     await page.getByRole('cell', { name: '1 ETH (USD conversion unavailable)', exact: true }).waitFor();
-    console.log('PASS dashboard import, dated account receipts −3/+8, lifecycle +5, FX evidence, reimport unresolved original token display and v4 migration');
+    // The receipt as a whole can have 18 USD decimal places even when
+    // neither side of a long-to-short reversal fits in that precision.
+    async function importReversal(rate) {
+      const cash = { currency: 'USDC', decimals: 6 };
+      if (rate != null) cash.conversion = { kind: 'fixed', rate, source: 'Reversal conversion fixture' };
+      const reverse = { ...fill('reverse-fee', d + 10, 'sell', '2', '100'), fee: '0.2', cash };
+      await upload([fill('before-reversal', d, 'buy', '1', '100'), reverse,
+        fill('after-reversal', d + 20, 'buy', '1', '100')]);
+      return pauseUntil(async () => {
+        const [group] = await read();
+        const fees = group?.postings.filter(r => r.sourceId === reverse.id && r.kind === 'tradeFee');
+        if (!fees?.length || fees[0].conversion.rate !== rate) return;
+        assert.equal(group.positions.closed.length, 2);
+        return { fees, positions: group.positions.closed, day: group.days[0] };
+      }, 10000, 'reversal fee imported at rate ' + rate);
+    }
+    const precise = await importReversal('1.000000000000000005');
+    assert.deepEqual(precise.fees.map(r => [r.originalAmount, r.usdAmount, r.positionId, r.part]),
+      [['-0.2', '-0.200000000000000001', null, null]]);
+    assert.deepEqual([precise.day.amount, precise.day.complete], ['-0.200000000000000001', true]);
+    assert.ok(precise.positions.every(p => p.netExact === null && p.cashHold === 'allocation-precision'));
+    await page.getByText('History revisions and daily P&L', { exact: true }).click();
+    const receipt = page.getByRole('row').filter({ hasText: 'reverse-fee / fee' })
+      .filter({ hasText: 'Account only' });
+    await receipt.getByRole('cell', { name: '-0.200000000000000001', exact: true }).waitFor();
+
+    const unknown = await importReversal(null);
+    assert.ok(unknown.fees.every(r => r.usdAmount === null && r.currency === 'USDC'));
+    assert.deepEqual(unknown.fees.map(r => [r.part, r.originalAmount]).sort(), [['close', '-0.1'], ['open', '-0.1']]);
+    assert.deepEqual([unknown.day.amount, unknown.day.complete], [null, false]);
+    assert.ok(unknown.positions.every(p => p.netExact === null && p.cashHold === 'unconverted'));
+
+    const parity = await importReversal('1');
+    const parts = parity.fees.map(r => [r.part, r.originalAmount, r.usdAmount]).sort();
+    assert.deepEqual(parts, [['close', '-0.1', '-0.1'], ['open', '-0.1', '-0.1']]);
+    assert.deepEqual(parity.fees.map(r => r.positionId).sort(), parity.positions.map(p => p.id).sort());
+    assert.deepEqual([parity.day.amount, parity.day.complete], ['-0.2', true]);
+    assert.ok(parity.positions.every(p => p.netExact === '-0.1'));
+    console.log('PASS dashboard import, dated account receipts −3/+8, lifecycle +5, FX evidence, reimport unresolved original token display, v4 migration and reversal fee allocation');
   } finally { server.kill(); await browser?.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
