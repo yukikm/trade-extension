@@ -14,6 +14,7 @@
     "test:explanations-live": "node --env-file=.env scripts/check-explanations-live.js",
     "test:beta-load": "node scripts/check-beta-load.mjs",
     "test:beta": "node scripts/check-beta.mjs",
+    "test:confirmed-replay": "node scripts/check-confirmed-replay.cjs && node scripts/check-bulk-receipt.cjs --bridge-only",
     "test:guard-replay": "node scripts/check-guard-replay.cjs",
     "test:interventions": "node scripts/check-interventions.cjs",
     "test:multi-market": "node scripts/check-multi-market.cjs",
