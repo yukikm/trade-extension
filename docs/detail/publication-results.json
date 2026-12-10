@@ -1,0 +1,126 @@
+{
+  "artifacts": {
+    "perp-atlas-0.24.0-SHA256SUMS.txt": {
+      "flagged_images": {},
+      "flagged_objects": {},
+      "objects": {
+        "text": 1
+      }
+    },
+    "perp-atlas-0.24.0-beta.zip": {
+      "flagged_images": {},
+      "flagged_objects": {
+        "named_account_or_order": 2,
+        "possible_evm_address": 2,
+        "possible_invite_43": 7,
+        "possible_solana_address_or_signature": 9
+      },
+      "objects": {
+        "png": 4,
+        "text": 140
+      }
+    },
+    "perp-atlas-0.24.0-demo.html": {
+      "flagged_images": {},
+      "flagged_objects": {
+        "named_account_or_order": 1,
+        "possible_evm_address": 1,
+        "possible_invite_43": 1,
+        "possible_solana_address_or_signature": 1
+      },
+      "objects": {
+        "text": 1
+      }
+    },
+    "perp-atlas-0.24.0.zip": {
+      "flagged_images": {},
+      "flagged_objects": {
+        "named_account_or_order": 2,
+        "possible_evm_address": 2,
+        "possible_invite_43": 7,
+        "possible_solana_address_or_signature": 9
+      },
+      "objects": {
+        "png": 4,
+        "text": 140
+      }
+    }
+  },
+  "repository": {
+    "blobs": 1379,
+    "candidate": {
+      "flagged_images": {},
+      "flagged_objects": {
+        "possible_evm_address": 2,
+        "possible_invite_43": 2,
+        "possible_solana_address_or_signature": 2
+      },
+      "objects": {
+        "text": 18
+      }
+    },
+    "commit_metadata": {
+      "flagged_images": {},
+      "flagged_objects": {
+        "possible_email": 111,
+        "possible_invite_43": 2
+      },
+      "objects": {
+        "text": 111
+      }
+    },
+    "commits": 111,
+    "flagged_paths": {},
+    "history": {
+      "flagged_images": {},
+      "flagged_objects": {
+        "named_account_or_order": 241,
+        "named_credential": 5,
+        "possible_email": 5,
+        "possible_evm_address": 33,
+        "possible_invite_43": 118,
+        "possible_solana_address_or_signature": 253
+      },
+      "objects": {
+        "png": 20,
+        "text": 1359
+      }
+    },
+    "initial_blobs": 1317,
+    "initial_commits": 90,
+    "initial_history": {
+      "flagged_images": {},
+      "flagged_objects": {
+        "named_account_or_order": 231,
+        "named_credential": 4,
+        "possible_email": 4,
+        "possible_evm_address": 29,
+        "possible_invite_43": 113,
+        "possible_solana_address_or_signature": 237
+      },
+      "objects": {
+        "png": 20,
+        "text": 1297
+      }
+    },
+    "non_regular_paths": 1,
+    "sensitive_paths": 0,
+    "target": {
+      "flagged_images": {},
+      "flagged_objects": {
+        "named_account_or_order": 80,
+        "named_credential": 1,
+        "possible_email": 1,
+        "possible_evm_address": 4,
+        "possible_invite_43": 42,
+        "possible_solana_address_or_signature": 70
+      },
+      "objects": {
+        "png": 16,
+        "text": 357
+      }
+    },
+    "target_paths": 373,
+    "unique_paths": 412
+  }
+}
