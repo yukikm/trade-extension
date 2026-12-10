@@ -37,7 +37,7 @@
       c.dailyBasis === 'closed-positions' ? tr('当日決済分の上限 ', 'Daily closed-position limit ') :
       tr('日次 ', 'Daily limit ')) + (c.dailyLimit ? c.dailyLimit + ' USD' : tr('無効', 'Off')) +
       tr(' / 決済損失 ', ' / Loss on close ') + (c.lossThreshold ? c.lossThreshold + tr(' USD・', ' USD · ') + c.cooldownMs / 60000 + tr(' 分', ' min') : tr('無効', 'Off')) + ' / ' + c.timeZone;
-    let pending = null, choices = [], generation = 0;
+    let pending = null, choices = [], generation = 0, listVersion = 0, readingScope = null;
     function cancelConfirmation() {
       pending = null;
       confirm.hidden = cancel.hidden = true;
@@ -52,6 +52,7 @@
       cancelConfirmation();
       select.hidden = true;
       choices = [];
+      select.replaceChildren();
       note.textContent = result.record
         ? tr('この端末に保存しました（v' + result.record.version + '）。', 'Saved on this device (v' + result.record.version + ').')
         : tr('この口座の保存条件を削除しました。', 'Deleted the saved settings for this account.');
@@ -59,10 +60,12 @@
     async function change(operation) {
       edit();
       const seq = generation, draft = operation === 'save' ? readForm(true) : getScope();
-      const {record} = await api('read', draft);
+      readingScope = draft.account;
+      const {record, accountGeneration} = await api('read', draft);
       if (seq !== generation) return;
+      readingScope = null;
       if (!record && operation === 'delete') throw Error(tr('この口座には保存条件がありません。', 'No settings saved for this account.'));
-      const payload = {operation, ...draft, expectedRevision:record?.revision ?? null};
+      const payload = {operation, ...draft, accountGeneration, expectedRevision:record?.revision ?? null};
       if (!record) return store(payload);
       pending = payload;
       confirm.textContent = operation === 'save' ? tr('変更を確定する', 'Confirm changes') : tr('削除を確定する', 'Confirm deletion');
@@ -72,9 +75,9 @@
     }
     button(tr('保存した口座を選ぶ', 'Choose a saved account'), async () => {
       edit();
-      const seq = generation;
+      const seq = generation, request = ++listVersion;
       const {records} = await api('list');
-      if (generation !== seq) return;
+      if (generation !== seq || request !== listVersion) return;
       choices = records;
       select.replaceChildren(new Option(tr('口座を選択', 'Select an account'), ''));
       choices.forEach((r,i) => select.add(new Option(named(r.config) + ' · v' + r.version, String(i))));
@@ -84,11 +87,23 @@
     select.setAttribute('aria-label',tr('保存した休止ルールの口座', 'Account with saved safeguards'));
     select.hidden = true;
     box.append(select);
-    select.addEventListener('change', () => {
+    select.addEventListener('change', async () => {
       if (!select.value) return;
       const r = choices[Number(select.value)];
       if (!r) return;
       edit();
+      const seq = generation;
+      readingScope = r.config.account;
+      try {
+        const {record} = await api('read', r.config);
+        if (seq !== generation) return;
+        if (!record || record.revision !== r.revision) throw Error(tr('保存条件が変わりました。口座を選び直してください。', 'Saved settings changed. Select the account again.'));
+      } catch (error) {
+        if (seq === generation) note.textContent = error.message;
+        return;
+      } finally {
+        if (seq === generation) readingScope = null;
+      }
       if (getActive() && !sameScope(r.config, getActive())) clear();
       const rules = liveRules(r.config);
       setForm(rules);
@@ -125,7 +140,7 @@
       if (c.dailyOnly || record.revision === c.ruleRevision) return;
       const rules = liveRules(record.config);
       setForm(rules);
-      sync({...rules, ruleRevision:record.revision, ruleVersion:record.version});
+      sync({...rules, accountGeneration:c.accountGeneration, ruleRevision:record.revision, ruleVersion:record.version});
     }
     function changed(changes, area) {
       if (area !== 'local') return;
@@ -138,16 +153,29 @@
     signal.addEventListener('abort', () => chrome.storage.onChanged.removeListener(changed), {once:true});
     return {
       follow,
+      eraseAccount(account) {
+        // A pending list can still contain the deleted wallet. Keep other
+        // visible choices and their indices, including a selected wallet B.
+        listVersion++;
+        if (pending?.account === account || readingScope === account) { edit(); readingScope = null; }
+        for (const option of [...select.options]) {
+          if (!option.value || choices[Number(option.value)]?.config.account !== account) continue;
+          delete choices[Number(option.value)];
+          option.remove();
+        }
+        if (select.options.length < 2) select.hidden = true;
+        if (note.textContent.includes(account)) note.textContent = '';
+      },
       async prepare(draft) {
-        const {record} = await api('read', draft);
+        const {record, accountGeneration} = await api('read', draft);
         const rules = record && liveRules(record.config);
         if (record && !sameRules(rules, draft))
           throw Error(tr(
             'この口座には別の条件が保存されています。「保存した口座を選ぶ」で読み込むか、変更を保存してください。',
             'This account has different settings. Use “Choose a saved account” to load them or save your changes.'
           ));
-        return record ? {...rules, ruleRevision:record.revision, ruleVersion:record.version}
-          : {...draft, ruleRevision:null};
+        return record ? {...rules, accountGeneration, ruleRevision:record.revision, ruleVersion:record.version}
+          : {...draft, accountGeneration, ruleRevision:null};
       },
     };
   }

@@ -25,16 +25,31 @@ async function checkPage() {
   const id = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', updated = Date.now() - 5000;
   // Relay Chrome's documented message/scripting surfaces between actual DOM
   // pages and the production worker; all venue API responses are synthetic.
-  globalThis.chrome = { runtime: { id, onMessage: { addListener: fn => { handle = fn; } } },
+  globalThis.chrome = { runtime: { id, getURL:file => 'chrome-extension://' + id + '/' + file, onMessage: { addListener: fn => { handle = fn; } } },
     action: { onClicked: { addListener() {} } },
     tabs: { get: async id => ({ id, url: pages.get(id).url() }),
       query: async () => [...pages].map(([id, p]) => ({ id, url: p.url() })),
-      sendMessage: (id, message) => pages.get(id).evaluate(m => window.receivers.forEach(fn => fn(m)), message) },
+      sendMessage: (id, message) => pages.get(id).evaluate(m => {
+        window.receivers.forEach(fn => fn(m));
+        if (m.type === 'account-erased') { tracker.eraseAccount(m.account); return {invalidated:true}; }
+      }, message) },
     scripting: { async executeScript({ target, func, args }) {
       const result = await pages.get(target.tabId).evaluate(({ fn, args }) => (0, eval)('(' + fn + ')')(...args),
         { fn: func.toString(), args });
       return [{ documentId: target.documentIds[0], result }];
     } } };
+  // This adapter-only harness starts with an empty deletion journal. The
+  // erasure suite exercises the persistent browser database and worker restart.
+  globalThis.indexedDB = {open() {
+    const req = {result:{transaction(store) {
+      assert.equal(store,'journalMeta');
+      const tx = {objectStore:()=>({get:()=>({result:undefined})})};
+      queueMicrotask(()=>tx.oncomplete());
+      return tx;
+    }}};
+    queueMicrotask(()=>req.onsuccess());
+    return req;
+  }};
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url, options) => {
     const u = new URL(url);
@@ -107,6 +122,21 @@ async function checkPage() {
     const fromB = requests.filter(r => r.tab === 2);
     assert.ok(fromB.length && fromB.every(r => r.msg.type === 'live-account-changed' &&
       Object.keys(r.msg).sort().join(',') === 'path,type'));
+    const erase = address => new Promise(resolve => handle({type:'erase-account-notice',venue:'pacifica',account:address,markets:['pacifica/SOL']},
+      {id,frameId:0,tab:{id:9},url:chrome.runtime.getURL('dashboard.html')},resolve));
+    await track(a); await held(a);
+    await erase('So11111111111111111111111111111111111111112');
+    assert.equal(await a.locator('#change-held').isDisabled(),true);
+    await erase(account);
+    await stopped(a);
+    assert.equal(await a.locator('fieldset > label input').inputValue(),'');
+    holdReads = true;
+    await track(a);
+    await pauseUntil(()=>pending.length,3000,'private lookup in progress before erasure');
+    await erase(account);
+    assert.equal(pending[0].signal.aborted,true);
+    release();
+    await stopped(a);
     await track(a); await held(a);
     await setPacificaMarket(a, 'BTC'); await stopped(a);
     await setPacificaMarket(a, 'SOL');
@@ -200,7 +230,7 @@ async function checkPage() {
     assert.match(await a.locator('[data-change-value="realized"]').getAttribute('aria-label'), /10.00 USDC/);
     await a.evaluate(() => change.setHolding(null)); assert.equal(await a.locator('#change-reference').inputValue(), '');
     console.log('PASS Pacifica and Jupiter ticket markets before/after reads and during use, currency checks, two-tab entry, cancellation, close/modify/replace confirmations and unrelated dismissals, collapse/destroy and worker cancellation');
-  } finally { release(); await browser.close(); globalThis.fetch = originalFetch; delete globalThis.chrome; }
+  } finally { release(); await browser.close(); globalThis.fetch = originalFetch; delete globalThis.chrome; delete globalThis.indexedDB; }
 }
 
 (async () => {

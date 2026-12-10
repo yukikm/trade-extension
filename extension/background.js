@@ -1,3 +1,4 @@
+import { readAccountFence, accountWrite } from './account-erasure.js';
 import { tr, ready, currentLanguage } from './i18n.js';
 import { isOrderAsset } from './markets.js';
 import { contextFromUrl, dashboardUrl, venueTabPatterns } from './venue-context.js';
@@ -24,12 +25,15 @@ import { installJupiterGuardIdentity } from './jupiter-guard-identity.js';
 
 import { installExplanationWorker } from './explanation-worker.js';
 
-installExplanationWorker(chrome);
+const invalidateExplanations = installExplanationWorker(chrome);
 const live = createLiveService();
 // Short-lived one-use authorizations. Worker suspension falls back to the
 // regular manual order picker; never recover a receipt from a different tab.
 const pendingBulk = new Map();
-const guard = createGuardService();
+const guard = createGuardService({
+  session: chrome.storage?.session ?? null,
+  withPhoenixWrite: (account, generation, write) => accountWrite({venue:'phoenix',account}, generation, write),
+});
 const snapshots = createSnapshotService();
 const snapshotRequests = new Map();
 const guardSettings = createGuardSettings();
@@ -106,9 +110,33 @@ async function notifyGuardTabs(venue, scope, exceptTab) {
   const notice = {type:clock && !positionsChanged ? 'phoenix-position-version' : 'guard-invalidated',
     venue,account,pdaIndex,subaccount,positionsChanged,
     ...(clock && {pdaCoordinate:clock,symbol:scope.symbol,witness:scope.positionVersion?.witness,
-      conflicted:scope.positionVersion?.conflicted === true})};
+      pdaConflicted:scope.pdaConflicted === true, conflicted:scope.positionVersion?.conflicted === true})};
   await Promise.allSettled(tabs.filter(tab => tab.id !== exceptTab).map(tab =>
     chrome.tabs.sendMessage(tab.id, notice, {frameId:0})));
+}
+
+async function eraseNotice(scope) {
+  await guard.invalidateAccount(scope.venue, scope.account);
+  invalidateExplanations(scope);
+  for (const [id, p] of pendingBulk) if (scope.venue === 'bulk' && p.account === scope.account) pendingBulk.delete(id);
+  for (const [id, pending] of snapshotRequests)
+    if (pending.venue === scope.venue && pending.account === scope.account) snapshotRequests.delete(id);
+  snapshots.invalidate(scope.venue,scope.account);
+  // After a confirmed journal commit, a frozen tab cannot extend a previously
+  // issued stop beyond its existing lease. A missing response is not an ACK.
+  let expire;
+  const expired = new Promise(resolve => { expire = setTimeout(resolve, guardObservationMs); });
+  try {
+    const tabs = await chrome.tabs.query({});
+    const replies = Promise.all(tabs.filter(tab => contextFromUrl(tab.url)?.venue === scope.venue).map(async tab => {
+      try {
+        const result = await chrome.tabs.sendMessage(tab.id,{type:'account-erased',...scope},{frameId:0});
+        return result?.invalidated === true;
+      } catch { return false; }
+    }));
+    await Promise.race([expired, replies.then(acks => acks.every(Boolean) || expired)]);
+  } finally { clearTimeout(expire); }
+  return { ok: true };
 }
 
 async function verifySnapshot(sender, url, context, account, channel, operation, until = Date.now() + 5000) {
@@ -142,6 +170,19 @@ async function verifySnapshot(sender, url, context, account, channel, operation,
 
 function orderScope(tabId, documentId, venue, pathname) {
   return tabId + ':' + JSON.stringify([documentId ?? null, venue, pathname]);
+}
+
+// Keep the account supplying cost basis and the account supplying daily P&L
+// current through the eventual write. Acquire distinct wallet locks in order.
+function withOrderAccounts(venue, position, daily, action) {
+  const scopes = [position, daily].filter(scope => scope?.account)
+    .sort((a, b) => a.account < b.account ? -1 : a.account > b.account ? 1 : 0);
+  if (scopes.length === 2 && scopes[0].account === scopes[1].account) {
+    if ((scopes[0].generation ?? null) !== (scopes[1].generation ?? null))
+      throw Error(tr('口座の明細が変わりました。再試算してください。','The account observation changed. Refresh the estimate.'));
+    scopes.pop();
+  }
+  return scopes.reduceRight((next, {account, generation}) => () => accountWrite({venue, account}, generation, next), action)();
 }
 
 async function handle(message, sender, snapshotRequest, clickedDraft) {
@@ -217,11 +258,17 @@ async function handle(message, sender, snapshotRequest, clickedDraft) {
   const observed = account => snapshots.current(sender.tab.id,sender.documentId,context.venue,context.symbol,account);
   if (message.type === 'live-account-snapshot') {
     if (snapshotRequests.get(sender.tab.id) !== snapshotRequest) return { ok: false, error: 'account_changed' };
+    const owner = {venue:context.venue,account:message.account};
+    const accountGeneration = await readAccountFence(owner);
+    if ((Object.hasOwn(message,'accountGeneration') && message.accountGeneration !== accountGeneration) ||
+        snapshotRequests.get(sender.tab.id) !== snapshotRequest) return {ok:false,error:'account_changed'};
     const channel = crypto.randomUUID();
     const snapshot = await snapshots.read({ tabId: sender.tab.id, documentId: sender.documentId,
       venue: context.venue, symbol: context.symbol, account: message.account, subaccount: message.subaccount,
       pdaIndex: message.pdaIndex }, (mode, until) => verifySnapshot(sender, url, context, message.account, channel, mode, until));
-    return { ok: true, snapshot, identityChannel: channel };
+    if (snapshotRequests.get(sender.tab.id) !== snapshotRequest || await readAccountFence(owner) !== accountGeneration)
+      return {ok:false,error:'account_changed'};
+    return { ok: true, snapshot, identityChannel: channel, accountGeneration };
   }
   if (message.type === 'live-guard-invalidate') {
     snapshots.invalidate(context.venue, message.account);
@@ -229,24 +276,39 @@ async function handle(message, sender, snapshotRequest, clickedDraft) {
     await notifyGuardTabs(context.venue, message, sender.tab.id);
     return {ok:true};
   }
+  const ownerScope = { venue: context.venue, account: message.account };
   if (message.type === 'live-intervention') {
     if (!['start', 'pause', 'answer'].includes(message.operation))
       throw Error(tr('対象の休止操作を確認できません。', 'Cannot verify this safeguard action.'));
-    return { ok: true, ...await writeIntervention(context.venue, {...message, symbol:context.symbol}) };
+    return { ok: true, ...await accountWrite(ownerScope, message.accountGeneration, () => writeIntervention(context.venue, {...message, symbol:context.symbol})) };
   }
   if (message.type === 'live-guard-settings') {
     const {venue} = context;
-    if (message.operation === 'list') return {ok:true, records:await guardSettings.list(venue)};
-    if (message.operation === 'read') return {ok:true, record:await guardSettings.read(venue, message)};
-    const record = await guardSettings.write(venue, message);
+    if (message.operation === 'list') {
+      const records = await guardSettings.list(venue);
+      const available = await Promise.all(records.map(async record => {
+        try { await readAccountFence({venue,account:record.config.account}); return record; }
+        catch { return null; }
+      }));
+      return {ok:true,records:available.filter(Boolean)};
+    }
+    if (message.operation === 'read') return {ok:true, accountGeneration:await readAccountFence(ownerScope), record:await guardSettings.read(venue, message)};
+    const record = await accountWrite(ownerScope, message.accountGeneration, () => guardSettings.write(venue, message));
     guard.invalidate(venue, message);
     await notifyGuardTabs(venue, message);
     return {ok:true, record};
   }
   if (message.type === 'live-guard') {
+    const assertGeneration = async () => {
+      if ((message.accountGeneration ?? null) !== await readAccountFence(ownerScope)) throw Error(tr('口座をもう一度有効にしてください。','Enable the account again.'));
+    };
+    await assertGeneration();
     // A one-tab read must never inherit saved rules or install a click hook.
-    if (context.venue === 'bulk' && message.dailyOnly === true)
-      return { ...await guard('bulk', {...message, symbol:context.symbol}), ruleRevision: null };
+    if (context.venue === 'bulk' && message.dailyOnly === true) {
+      const result = await guard('bulk', {...message, symbol:context.symbol});
+      await assertGeneration();
+      return { ...result, ruleRevision: null };
+    }
     const initial = await guardSettings.current(context.venue, message);
     if (!initial.matches) return {ok:false, settingsChanged:true, record:initial.record};
     if (context.venue === 'gmtrade' && !(await chrome.permissions.contains(gmtradeIndexer)))
@@ -288,6 +350,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft) {
         if (result === true) evidence.identityChannel = channel;
       } catch { /* A moved or closed document cannot verify the active account. */ }
     }
+    await assertGeneration();
     // Recheck after the asynchronous account identity handshake and settings lookup.
     if (!guard.deliveryIsCurrent(evidence)) {
       evidence.validUntil = 0;
@@ -332,9 +395,16 @@ async function handle(message, sender, snapshotRequest, clickedDraft) {
     return {opened:true};
   }
   if (message.type === 'live-market') return live.refresh(context.venue, scope, context.symbol);
-  if (message.type === 'live-estimate') return live.estimate(context.venue, scope, message.draft, context.symbol, observed);
+  if (message.type === 'live-estimate') {
+    const draft = message.draft, observation = draft.orderDraft?.observation;
+    return withOrderAccounts(context.venue, observation, {account:draft.dailyAccount, generation:draft.dailyGeneration},
+      () => live.estimate(context.venue, scope, draft, context.symbol, observed));
+  }
   if (message.type === 'live-entry-save') {
-    const result = await live.capture(context.venue, scope, {...message.action, symbol:context.symbol}, observed, clickedDraft);
+    const pending = await clickedDraft, action = message.action;
+    const result = await withOrderAccounts(context.venue, {account:action.account, generation:action.accountGeneration},
+      {account:pending?.dailyAccount, generation:pending?.dailyGeneration},
+      () => live.capture(context.venue, scope, {...action, symbol:context.symbol}, observed, pending));
     if (result.ok && context.venue === 'bulk' && sender.documentId) {
       const now = Date.now();
       for (const [id, item] of pendingBulk) if (item.until <= now) pendingBulk.delete(id);
@@ -359,7 +429,11 @@ async function handle(message, sender, snapshotRequest, clickedDraft) {
     }
     return { ok };
   }
-  if (message.type === 'live-save') return live.save(scope, message.id, observed);
+  if (message.type === 'live-save') {
+    const record = await live.pendingDraft(scope, message.id, observed);
+    return withOrderAccounts(context.venue, record.observation, {account:record.dailyAccount, generation:record.dailyGeneration},
+      () => live.save(scope, message.id, observed));
+  }
 }
 
 async function invalidateJournalGuards(scopes) {
@@ -384,6 +458,11 @@ async function invalidateJournalGuards(scopes) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if (message?.type === 'erase-account-notice' && sender.id === chrome.runtime.id && sender.frameId === 0 &&
+      sender.tab && sender.url?.split(/[?#]/)[0] === chrome.runtime.getURL('dashboard.html')) {
+    eraseNotice({ venue: message.venue, account: message.account, markets:message.markets }).then(respond, () => respond({ok:false}));
+    return true;
+  }
   if (message?.type === 'journal-guard-invalidate') {
     if (sender.id !== chrome.runtime.id || sender.frameId !== 0 ||
         sender.url?.split(/[?#]/)[0] !== chrome.runtime.getURL('dashboard.html')) return;
@@ -436,7 +515,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   }
   let snapshotRequest;
   if (message.type === 'live-account-snapshot') {
-    snapshotRequest = { venue: contextFromUrl(url).venue, documentId: sender.documentId };
+    snapshotRequest = { venue: contextFromUrl(url).venue, account:message.account, documentId: sender.documentId };
     snapshotRequests.set(tabId, snapshotRequest);
     snapshots.cancel(tabId, sender.documentId);
   }

@@ -423,7 +423,22 @@
           show({ kind: 'market', symbol: chartSymbol });
       });
     }, { capture: true, passive: true, signal: controller.signal });
+    function eraseMarkets(markets) {
+      // The source is matched by market, not by a wallet supplied by the page.
+      // Rows and candle activity cannot be reused after that projection changes.
+      const affects = symbol => !Array.isArray(markets) || markets.includes(context.venue + '/' + symbol);
+      const resetRow = lastRow && affects(lastRow.tab ? chartSymbol : lastRow.symbol);
+      const resetCandle = lastCandle && affects(chartSymbol);
+      if (resetRow || resetCandle || (current === 'market' && affects(chartSymbol))) {
+        const showing = (resetRow && ['history','position'].includes(current)) || (resetCandle && current === 'candle') ||
+          (current === 'market' && affects(chartSymbol));
+        if (resetRow) { lastRow = null; selected.hidden = true; }
+        if (resetCandle) { lastCandle = null; candle.hidden = true; }
+        if (showing) show({kind:'order'});
+      }
+    }
     return {
+      eraseMarkets,
       order: () => show({ kind: 'order' }),
       market: () => chartSymbol && show({ kind: 'market', symbol: chartSymbol }),
       destroy: () => { ++revision; controller.abort(); },

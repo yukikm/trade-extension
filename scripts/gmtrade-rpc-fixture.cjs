@@ -50,4 +50,26 @@ function tx(id, before, after, price, gross = 0n, { ownerByte = 3, positionByte 
   };
 }
 
-module.exports = { tx, encode, unit, program, authority, market };
+function indexedEvents(count) {
+  return Array.from({ length: count }, (_, i) => {
+    const open = i % 2 === 0, slot = 300 + i;
+    return {
+      id: String(slot).padStart(12, '0') + '-Abcde-000001-000000-000001',
+      user: program, store: authority, position: program, order: authority, marketToken: market,
+      ts: new Date(Date.UTC(2026, 11, 2, 0, i)).toISOString(), slot: String(slot),
+      flags: open ? '5' : '1', tradeId: open ? '1' : '2',
+      beforeTradeId: open ? '0' : '1', afterTradeId: open ? '1' : '2',
+      beforeSizeInTokens: open ? '0' : '1000000000', afterSizeInTokens: open ? '1000000000' : '0',
+      beforeSizeInUsd: open ? '0' : String(10n ** 22n), afterSizeInUsd: open ? String(10n ** 22n) : '0',
+      executionPrice: '10000000000000', priceImpactValue: '0', priceImpactDiff: '0',
+      pnlPnl: '0', pnlUncappedPnl: '0', pricesLongMin: '100000000000000', pricesLongMax: '100000000000000',
+      pricesShortMin: '100000000000000', pricesShortMax: '100000000000000',
+      feesOrderFeeForReceiverAmount: '10000', feesOrderFeeForPoolAmount: '0', feesLiquidationFeeAmount: '0',
+      feesLiquidationFeeForReceiverAmount: '0', feesTotalBorrowingFeeAmount: '0',
+      feesBorrowingFeeForReceiverAmount: '0', feesFundingFeeAmount: '0',
+      feesClaimableFundingFeeLongTokenAmount: '0', feesClaimableFundingFeeShortTokenAmount: '0',
+    };
+  });
+}
+
+module.exports = { tx, encode, unit, program, authority, market, indexedEvents };

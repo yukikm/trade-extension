@@ -254,3 +254,25 @@ test('a newer Phoenix account PDA coordinate fences every market and subaccount 
   slot = 101;index = 0;
   assert.equal((await read('BTC')).position,'3');
 });
+
+
+test('Phoenix PDA witness covers other subaccounts and triggers while ignoring leg order and numeric formatting', async () => {
+  const { phoenixStateDigest } = await import('../extension/phoenix-guard-clock.js');
+  const sol = {symbol:'SOL',basePositionLots:'1',basePositionUnits:'1.0',takeProfitTriggers:[]};
+  const btc = {symbol:'BTC',basePositionLots:'2',basePositionUnits:'0.02',takeProfitTriggers:[]};
+  const sub = {subaccountIndex:1,positions:[sol,btc],orders:[],splines:[],triggers:[]};
+  const state = {capabilities:{state:'active'},subaccounts:[{subaccountIndex:0,positions:[]},sub]};
+  const original = await phoenixStateDigest(state,0);
+  state.subaccounts.reverse();
+  sub.positions.reverse();
+  Object.assign(sol,{traderPdaIndex:0,subaccountIndex:1,basePositionUnits:'1.000'});
+  assert.equal(await phoenixStateDigest(state,0),original);
+  btc.basePositionLots = '3';
+  assert.notEqual(await phoenixStateDigest(state,0),original);
+  btc.basePositionLots = '2';
+  btc.takeProfitTriggers.push({});
+  assert.notEqual(await phoenixStateDigest(state,0),original);
+  btc.takeProfitTriggers = [];
+  sub.orders.push({});
+  assert.notEqual(await phoenixStateDigest(state,0),original);
+});
