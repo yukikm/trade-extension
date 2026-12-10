@@ -11,8 +11,11 @@ async function open(revision) {
   await context.route('**/*',route=>{
     const url=new URL(route.request().url()), px=revision===1?100:160;
     if(url.origin===root && /^\/[\w.-]+$/.test(url.pathname)) return route.fulfill({path:path.join(extension,url.pathname.slice(1))});
-    if(url.host==='api.geckoterminal.com') return route.fulfill({json:{data:{attributes:{
-      ohlcv_list:times.map(t=>[t/1000,px,px+2,px-2,px+1,100])}}}});
+    if(url.host==='api.geckoterminal.com') {
+      const before=(Number(url.searchParams.get('before_timestamp'))+1)*1000;
+      const source=before && before<times[0] ? Array.from({length:876},(_,i)=>before-(876-i)*bar) : times;
+      return route.fulfill({json:{data:{attributes:{ohlcv_list:source.map(t=>[t/1000,px,px+2,px-2,px+1,100])}}}});
+    }
     if(url.host.includes('bulk.trade') && url.pathname.endsWith('/klines')) return route.fulfill({json:
       times.map(t=>[t,px,px+3,px-3,px+2,30])});
     return route.abort();
@@ -69,20 +72,32 @@ async function open(revision) {
     await evidence.getByText(/have been deleted|削除済みです/).waitFor();
     const account='frozen-evidence-owner';
     await replaceJournal(state.page,{version:1,startsFlat:true,events:[
-      {id:'open',account,symbol:'SOL-USD',venue:'bulk',type:'fill',quantity:1,fee:0,time:times[35],price:100,side:'buy'},
-      {id:'close',account,symbol:'SOL-USD',venue:'bulk',type:'fill',quantity:1,fee:0,time:times[36],price:103,side:'sell'},
+      {id:'open',account,symbol:'SOL-USD',venue:'bulk',type:'fill',quantity:1,fee:0,time:times[35]-10*86400000,price:100,side:'buy'},
+      {id:'close',account,symbol:'SOL-USD',venue:'bulk',type:'fill',quantity:1,fee:0,time:times[36]-10*86400000,price:103,side:'sell'},
     ]});
+    await state.page.goto(root+'/dashboard.html?mode=live&venue=bulk&symbol=SOL');
+    await state.page.locator('#similar-stats [data-stat=count]').filter({hasText:'0'}).waitFor();
+    await state.page.locator('#similar-backfill').click();
+    await state.page.locator('#similar-stats [data-stat=count]').filter({hasText:'1'}).waitFor();
+    await state.page.locator('#save').click();
+    await state.page.locator('#save-msg:not(:empty)').waitFor();
     const matchedId=await state.page.evaluate(async({account,times,end})=>{
-      const {readPlanSimilar}=await import('./plan-similar.js'), {addPlan}=await import('./storage.js');
-      const spot=times.map(time=>({time,availableAt:time+300000,open:100,high:103,low:99,close:101,volume:12}));
+      const {readPlanSimilar,replaySimilarEvidence}=await import('./plan-similar.js'), {addPlan,allPlans}=await import('./storage.js');
+      const dashboard=(await allPlans()).find(p=>p.similarSnapshot?.matchedRows?.length)?.similarSnapshot;
+      if (!dashboard || replaySimilarEvidence(dashboard)!=='matched' || dashboard.originalSpot.backfill.length!==13)
+        throw Error('Dashboard did not retain the original matching window');
+      const spot=dashboard.originalSpot.chart;
       const privateFields=await readPlanSimilar({venue:'bulk',symbol:'SOL',side:'long',cutoff:end,data:{spot},account});
       const snapshot=privateFields.similarSnapshot;
-      if (!snapshot || snapshot.stats.count !== 1 || snapshot.matchedRows.length !== 1) return {snapshot};
-      await addPlan({...window.planFixture,id:'other-owners-plan',account:'other-owner',venue:'bulk',symbol:'SOL',mode:'live',time:end,...privateFields});
+      if (!snapshot || replaySimilarEvidence(snapshot)!=='matched' || snapshot.stats.count !== 1 ||
+          JSON.stringify(snapshot.matchedRows)!==JSON.stringify(dashboard.matchedRows) ||
+          JSON.stringify(snapshot.originalSpot.backfill)!==JSON.stringify(dashboard.originalSpot.backfill)) throw Error('Panel history differs from dashboard');
+      await addPlan({...(await allPlans()).find(p=>p.similarSnapshot),id:'other-owners-plan',account:'other-owner',venue:'bulk',symbol:'SOL',mode:'live',time:end,...privateFields});
       window.dispatchEvent(new Event('focus'));
       return snapshot.matchedRows[0].id;
     },{account,times,end});
     assert.equal(typeof matchedId,'string');
+    await state.page.locator('[data-page=plans]').click();
     await state.page.waitForFunction(id=>document.querySelector('.plan-similar')?.textContent.includes(id),matchedId);
     const erased=await state.page.evaluate(async account=>{
       const {getPlan}=await import('./storage.js'), {previewErasure,confirmErasure}=await import('./account-erasure.js');

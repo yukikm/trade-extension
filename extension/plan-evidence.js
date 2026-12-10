@@ -21,7 +21,7 @@ export async function packEvidence(text) {
   for (let offset=0; offset<packed.length; offset+=8192) binary += String.fromCharCode(...packed.subarray(offset,offset+8192));
   return { sha256:await hex(bytes), gzip:btoa(binary) };
 }
-async function unpackEvidence(part) {
+export async function unpackEvidence(part) {
   const packed = Uint8Array.from(atob(part.gzip),c=>c.charCodeAt(0));
   const bytes = await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
   if (await hex(bytes) !== part.sha256) throw Error('fingerprint');

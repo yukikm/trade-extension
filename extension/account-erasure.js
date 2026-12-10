@@ -1,3 +1,4 @@
+import { removePending } from './pending-evidence.js';
 import { phoenixClockKey } from './phoenix-guard-clock.js';
 import { accountGeneration, eraseAccountData, previewAccountErasure } from './account-erasure-db.js';
 import { database, erasureKey as journalErasureKey } from './storage.js';
@@ -147,7 +148,8 @@ export async function confirmErasure(scope, preview, legacyPlanIds, storage = gl
     const alreadyCommitted = await accountGeneration(scope) === pending.token;
     if (!alreadyCommitted) {
       const { groups } = await relatedStorage(scope, storage);
-      if (groups.cache.length || groups.session.length) await storage.session.remove([...groups.cache, ...groups.session]);
+      for (const key of groups.cache) await removePending(storage.session,key);
+      if (groups.session.length) await storage.session.remove(groups.session);
       if (groups.settings.length || groups.interventions.length)
         await storage.local.remove([...groups.settings, ...groups.interventions]);
       await eraseAccountData(scope, { revision: preview.revision, token: pending.token, legacyPlanIds });

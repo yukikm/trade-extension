@@ -17,7 +17,8 @@ import { gmtradeTicker } from './gmtrade-live-market.js';
 import { positionEstimates } from './position-estimate.js';
 import { loadOrderLot } from './order-lots.js';
 import { accountWrite } from './account-erasure.js';
-import { freezePlanEvidence } from './plan-evidence.js';
+import { writePending,readPending,removePending } from './pending-evidence.js';
+import { freezePlanEvidence,packEvidence,unpackEvidence } from './plan-evidence.js';
 import { readPlanSimilar } from './plan-similar.js';
 import { addPlan, getPlan } from './storage.js';
 
@@ -242,7 +243,8 @@ export function createLiveService({
   async function write(type, scope, value, validUntil) {
     const key = slot(type, tabOf(scope));
     const receipt = { scope, validUntil, value };
-    const commit = () => session ? session.set({ [key]: receipt }) : localSession.set(key, receipt);
+    const commit = () => !session ? localSession.set(key,receipt) :
+      type==='pending' ? writePending(session,key,receipt) : session.set({[key]:receipt});
     // The caller holds fences for the current and daily accounts. A separate
     // imported reference account also needs a fence around session writes.
     if (type === 'pending' && value.referenceAccount &&
@@ -253,7 +255,8 @@ export function createLiveService({
 
   async function read(type, scope, clickedAt) {
     const key = slot(type, tabOf(scope));
-    const receipt = session ? (await session.get(key))[key] : localSession.get(key);
+    const receipt = !session ? localSession.get(key) :
+      type==='pending' ? await readPending(session,key) : (await session.get(key))[key];
     if (!receipt || receipt.scope !== scope) return null;
     const now = clock();
     // A native click can arrive after the worker wakes. Its plan describes
@@ -268,7 +271,8 @@ export function createLiveService({
 
   async function erase(type, tabId) {
     const key = slot(type, tabId);
-    if (session) await session.remove(key);
+    if (session && type==='pending') await removePending(session,key);
+    else if (session) await session.remove(key);
     else localSession.delete(key);
   }
 
@@ -294,7 +298,8 @@ export function createLiveService({
       previous.requestedAt = requestedAt;
       return;
     }
-    markets.set(market, { data, historyError, requestedAt, language, stats: new Map() });
+    const entry={ data, historyError, requestedAt, language, stats: new Map() };
+    markets.set(market,entry);
     if (session) {
       // Keep one public three-day window per market, shared across tabs.
       // This lets an awakened worker recalculate with changed fees and direction.
@@ -304,7 +309,7 @@ export function createLiveService({
               exchange: data.exchange,
               symbol: data.symbol,
               mode: data.mode,
-              intervalMs: data.intervalMs ?? BAR,
+              intervalMs: data.intervalMs,
               retrievedAt: data.retrievedAt,
               fetchedAt: data.fetchedAt,
               spotFetchedAt: data.spotFetchedAt,
@@ -319,11 +324,13 @@ export function createLiveService({
             }
           : null;
       // A full set of 15 windows exceeds Chrome's session memory quota as
-      // nested objects. Persist plain JSON, keeping the live arrays in memory.
+      // nested objects. Store compressed JSON and keep the live arrays in memory.
+      const packed=history && await packEvidence(JSON.stringify(history));
+      if (markets.get(market)!==entry) return;
       await session.set({
         [historyKey(market)]: {
           language,
-          data: history && JSON.stringify(history),
+          data: packed,
           historyError: historyError ?? null,
           requestedAt,
           validUntil: history ? history.until + BAR : clock() + 15_000,
@@ -337,15 +344,22 @@ export function createLiveService({
     if (current || !session) return current?.language === currentLanguage() ? current : undefined;
     const key = historyKey(market);
     const saved = (await session.get(key))[key];
+    // An expired public window has no tab owner. Its original saved copies
+    // live separately and remain available even after a failed refresh.
+    if (!markets.has(market) && saved && saved.validUntil<=clock()) {
+      await session.remove?.(key);
+      return markets.get(market);
+    }
     // A refresh in another tab may have completed during the storage read.
     if (!markets.has(market) && saved?.language === currentLanguage() && saved.validUntil > clock()) {
       let data = saved.data; // Previous SOL windows used plain objects.
       try {
         if (typeof data === 'string') data = JSON.parse(data);
+        else if (data?.gzip) data=JSON.parse(await unpackEvidence(data));
       } catch { return; }
       if (data && (!isOrderAsset(data.symbol) || marketKey(data.exchange, data.symbol) !== market ||
           !Array.isArray(data.spot) || !Array.isArray(data.perp))) return;
-      markets.set(market, { ...saved, data, stats: new Map() });
+      if (!markets.has(market)) markets.set(market, { ...saved, data, stats: new Map() });
     }
     const latest = markets.get(market);
     return latest?.language === currentLanguage() ? latest : undefined;

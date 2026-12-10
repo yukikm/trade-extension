@@ -78,3 +78,60 @@ test('embedded file reproduces the actual depth model and mismatched file finger
   original.executionFile={...other,sha256:original.executionFile.sha256};
   assert.equal((await reproducePlan(original)).depth,'damaged');
 });
+
+test('thirty tab receipts share immutable evidence, restore after restart and release final references under the 10-MiB limit',async t=>{
+  const storage=new Map(), saved=[];
+  let bytes=0, peak=0;
+  const size=(k,v)=>Buffer.byteLength(k)+Buffer.byteLength(JSON.stringify(v));
+  const session={
+    getKeys:async()=>[...storage.keys()],
+    get:async k=>({[k]:structuredClone(storage.get(k))}),
+    set:async items=>{
+      const delta=Object.entries(items).reduce((n,[k,v])=>n+size(k,v)-(storage.has(k)?size(k,storage.get(k)):0),0);
+      if (bytes+delta>10*1024*1024) throw Error('session quota exceeded');
+      bytes+=delta; peak=Math.max(peak,bytes);
+      for (const [k,v] of Object.entries(items)) storage.set(k,structuredClone(v));
+    },
+    remove:async k=>{if (storage.has(k)) bytes-=size(k,storage.get(k)); storage.delete(k);},
+  };
+  const now=until+5000;
+  let seed=42;
+  const rand=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/2**32;};
+  const marketBars=()=>Array.from({length:864},(_,i)=>{
+    const time=until-(864-i)*bar, open=100+rand()*20, close=100+rand()*20;
+    return {time,availableAt:time+bar,open,close,low:Math.min(open,close)-rand(),
+      high:Math.max(open,close)+rand(),volume:10+rand()*900,availabilityBasis:'published'};
+  });
+  const load=async(venue,{symbol})=>({...market,exchange:venue,symbol,spot:marketBars(),perp:marketBars()});
+  const options={clock:()=>now,session,load,fetcher:async()=>new Response('',{status:503}),
+    savePlan:async p=>saved.push(p),readSimilar:async()=>({})};
+  const service=createLiveService(options);
+  const draft={...settings,unit:'USD',value:100,compareRatio:.5,entryPrice:100,targetPct:5,stopPct:2};
+  const ids=[];
+  const forMarket=(venue,symbol)=>['phoenix','jupiter'].includes(venue)?{...draft,unit:symbol,value:1}:draft;
+  for (const venue of ['bulk','pacifica','phoenix','jupiter','gmtrade']) for (const symbol of ['SOL','BTC','ETH']) {
+    const tabs=[ids.length+1,ids.length+2];
+    for (const tab of tabs) {
+      const scope=tab+':document';
+      await service.refresh(venue,scope,symbol);
+      const {estimate}=await service.estimate(venue,scope,forMarket(venue,symbol),symbol);
+      ids.push([scope,estimate.id,venue,symbol]);
+    }
+    const records=tabs.map(id=>storage.get('perp-atlas/live/'+id+'/pending').value);
+    assert.deepEqual(records[0].reproduction.sessionParts,records[1].reproduction.sessionParts);
+    assert.equal(records[0].reproduction.market,undefined);
+  }
+  assert.ok(peak<10*1024*1024);
+  t.diagnostic('Peak serialized session bytes: '+peak);
+  const restored=createLiveService({...options,load:()=>{throw Error('Unexpected network fetch');}});
+  for (const [scope,id,venue,symbol] of ids) {
+    await restored.save(scope,id);
+    assert.equal((await reproducePlan(saved.at(-1))).state,'matched');
+    const r=await restored.estimate(venue,scope,forMarket(venue,symbol),symbol);
+    await restored.save(scope,r.estimate.id);
+    assert.equal(saved.at(-1).reproduction.market.sha256,saved.at(-2).reproduction.market.sha256);
+    await restored.closeTab(scope.split(':')[0]);
+  }
+  assert.equal([...storage.keys()].filter(k=>k.startsWith('perp-atlas/public-history/')).length,15);
+  assert.equal([...storage.keys()].filter(k=>k.includes('pending-evidence')).length,0);
+});

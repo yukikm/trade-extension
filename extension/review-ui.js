@@ -993,8 +993,9 @@ export function renderReview(
               progress(tr('公開現物APIの利用制限　' + count + ' / ' + windows.length + '期間を取得しました。' +
                 Math.ceil(ms / 1000) + '秒後に残りの照会を再開します。', `Spot API rate limit reached. Loaded ${count} of ${windows.length} periods. Resuming in ${Math.ceil(ms / 1000)} s.`));
             },
-            onWindow(bars, key, times) {
-              spotCache.add(bars, key, times);
+            shareWindow:!demo,
+            onWindow(bars, key, times,windowBars) {
+              spotCache.add(windowBars, key, times);
               lastSpotRead = Date.now();
               const wanted = new Set();
               for (const time of times) {

@@ -993,6 +993,10 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
         'Comparison expired. Reopen it from the exchange panel.'));
       return;
     }
+    if (mode!=='demo') {
+      await spotCache.restore(symbol);
+      if (req!==revision) return;
+    }
     data = result;
     if (mode === 'live' && !fileMode) {
       const lastBar = result.perp.at(-1);
