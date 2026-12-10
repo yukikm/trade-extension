@@ -82,7 +82,14 @@ async function relatedStorage({ venue, account }, storage) {
     }
   }
   for (const [key, value] of Object.entries(storage?.session ? await storage.session.get(null) : {})) {
-    if (key === rowKey || key === phoenixClock) {
+    if (key === phoenixClock) {
+      groups.session.push(key);
+      // A poll replaces the slot, digests and witness. Consent covers the
+      // stored PDAs and their subaccount/market keys across those refreshes.
+      const scopes = Object.keys(value ?? {}).sort().map(pda =>
+        [pda, Object.keys(value[pda]?.legs ?? {}).sort()]);
+      versions.push([key, scopes]);
+    } else if (key === rowKey) {
       groups.session.push(key);
       versions.push([key, value]);
     }
