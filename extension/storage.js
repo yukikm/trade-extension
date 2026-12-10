@@ -163,3 +163,24 @@ export function replaceEntryReference(plan, value, current) {
     return req;
   });
 }
+
+// Compare the version in the same transaction that writes the public receipt.
+// An older read, deletion, unlink or manual reassignment always wins over an in-flight RPC.
+export function replaceJupiterReceipt(plan,receipt,current) {
+  return request('readwrite',(store,abort)=>{
+    const req=store.get(plan.id);
+    req.onsuccess=()=>{
+      const saved=req.result;
+      if(!saved || !current() || saved.account!==plan.account || saved.venue!=='jupiter' ||
+          saved.time!==plan.time || saved.entryReference!==plan.entryReference ||
+          saved.jupiterReceipt?.revision!==plan.jupiterReceipt?.revision) {
+        abort(Error(tr('計画または照合内容が変わりました。','The plan or receipt changed.')));
+        return;
+      }
+      if(receipt)saved.jupiterReceipt={...receipt,revision:crypto.randomUUID()};
+      else delete saved.jupiterReceipt;
+      store.put(saved);
+    };
+    return req;
+  });
+}

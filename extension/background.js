@@ -8,7 +8,8 @@ import { contextFromUrl, dashboardUrl } from './venue-context.js';
 import { chartBar, observedChartBar, pickChartBar } from './live-chart.js';
 import { createLiveService } from './live-worker.js';
 import { bulkReceiptFor } from './bulk-receipt.js';
-import { attachBulkReceipt } from './storage.js';
+import { jupiterOrderReceipt, jupiterRpcOrigin, jupiterSignature } from './jupiter-receipt.js';
+import { attachBulkReceipt, getPlan, replaceJupiterReceipt } from './storage.js';
 import { openClickReview } from './click-review.js';
 import { clickCandle } from './click-candle.js';
 import { formatVolumeRatio } from './spot-regime.js';
@@ -49,6 +50,7 @@ const marketOverview = createMarketOverview({
 // Short-lived one-use authorizations. Worker suspension falls back to the
 // regular manual order picker; never recover a receipt from a different tab.
 const pendingBulk = new Map();
+const pendingJupiter = new Map();
 const guard = createGuardService({
   session: chrome.storage?.session ?? null,
   withPhoenixWrite: (account, generation, write) => accountWrite({venue:'phoenix',account}, generation, write),
@@ -64,7 +66,7 @@ chrome.tabs.onRemoved?.addListener((tabId) => {
   snapshotRequests.delete(tabId);
   void live.closeTab(tabId);
 });
-const requests = new Set(['live-public-stop', 'read-venue', 'open-analysis', 'live-chart', 'live-chart-close', 'live-candle', 'live-candle-news', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-entry-save', 'live-bulk-receipt', 'live-guard', 'live-account-snapshot', 'live-account-permission', 'live-account-stop', 'live-account-changed', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
+const requests = new Set(['live-public-stop', 'read-venue', 'open-analysis', 'live-chart', 'live-chart-close', 'live-candle', 'live-candle-news', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-entry-save', 'live-bulk-receipt', 'live-jupiter-submission', 'live-guard', 'live-account-snapshot', 'live-account-permission', 'live-account-stop', 'live-account-changed', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
 const clickRequests = new Set(['live-click-market', 'live-click-commentary', 'live-click-history', 'live-click-exits']);
 
 function openDashboard(context, section, bar) {
@@ -439,6 +441,13 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
     const result = await withOrderAccounts(context.venue, {account:action.account, generation:action.accountGeneration},
       {account:pending?.dailyAccount, generation:pending?.dailyGeneration},
       () => live.capture(context.venue, scope, {...action, symbol:context.symbol}, observed, pending));
+    if (result.ok && context.venue==='jupiter' && sender.documentId) {
+      for(const [key,item] of pendingJupiter)if(item.until<=Date.now())pendingJupiter.delete(key);
+      const previous=pendingJupiter.get(scope);
+      // Concurrent indistinguishable button operations require explicit per-plan registration.
+      pendingJupiter.set(scope,{id:result.id,account:action.account,until:action.clickedAt+120000,
+        conflict:!!previous && previous.id!==result.id || !!previous?.conflict});
+    }
     if (result.ok && context.venue === 'bulk' && sender.documentId) {
       const now = Date.now();
       for (const [id, item] of pendingBulk) if (item.until <= now) pendingBulk.delete(id);
@@ -447,6 +456,26 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
       pendingBulk.set(result.id, { scope, account, clickedAt, until: clickedAt + 16000 });
     }
     return result;
+  }
+  if(message.type==='live-jupiter-submission') {
+    const item=pendingJupiter.get(scope), submit=jupiterSignature(message.submit);
+    if(!submit || context.venue!=='jupiter' || !sender.documentId || !item || item.conflict ||
+        item.id!==message.id || item.until<Date.now())return {ok:false};
+    const verify=()=>verifySnapshot(sender,url,context,item.account,crypto.randomUUID(),'check');
+    if(!await verify())return {ok:false};
+    const plan=await getPlan(item.id);
+    if(!plan || plan.account!==item.account || plan.entryReference || plan.jupiterReceipt)return {ok:false};
+    let receipt={submit,status:'unconfirmed',fills:[]};
+    if(await chrome.permissions.contains({origins:[jupiterRpcOrigin]})){
+      try{receipt={...await jupiterOrderReceipt(plan,submit),checkedAt:Date.now()};}
+      catch { /* No status can be certified from this read. Allow retry from Saved plans. */ }
+    }
+    if(pendingJupiter.get(scope)!==item || !await verify())return {ok:false};
+    await replaceJupiterReceipt(plan,receipt,()=>pendingJupiter.get(scope)===item && item.until>=Date.now());
+    pendingJupiter.delete(scope);
+    const channel=new BroadcastChannel('perp-atlas/plan-changes');
+    channel.postMessage('reference');channel.close();
+    return {ok:true};
   }
   if (message.type === 'live-bulk-receipt') {
     const item = pendingBulk.get(message.id);

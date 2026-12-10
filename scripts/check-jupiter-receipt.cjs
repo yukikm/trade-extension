@@ -1,0 +1,79 @@
+// Exercise the saved-plan controls and local receipt storage with finalized public-RPC fixtures.
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { chromium } = require('playwright');
+const { extension, launchOptions } = require('./extension-browser.cjs');
+(async () => {
+  const { plan, sig, create, fill, close, transaction } = await import('./jupiter-receipt-fixture.mjs');
+  const txs = [transaction(1, [create()]), transaction(2, [fill(40000000)]), transaction(3, [close(false)])];
+  const browser = await chromium.launch(launchOptions(false, true));
+  try {
+    for (const locale of ['ja-JP', 'en-US']) {
+      const page = await browser.newPage({ locale });
+      await page.addInitScript(() => {
+        window.chrome = {
+          permissions: { request: async (p) => p.origins[0] === 'https://api.mainnet-beta.solana.com/*' },
+        };
+      });
+      await page.route('**/*', async (route) => {
+        const u = new URL(route.request().url());
+        if (u.origin === 'https://api.mainnet-beta.solana.com') {
+          const { method, params } = route.request().postDataJSON();
+          const result =
+            method === 'getSignaturesForAddress'
+              ? txs
+                  .map((t) => ({ signature: t.transaction.signatures[0], slot: t.slot, err: null }))
+                  .reverse()
+              : txs.find((t) => t.transaction.signatures[0] === params[0]);
+          return route.fulfill({ json: { jsonrpc: '2.0', id: 1, result } });
+        }
+        if (u.origin !== 'http://localhost:9264') return route.abort();
+        if (u.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<main></main>' });
+        if (!/^\/[a-z0-9-]+\.js$/.test(u.pathname)) return route.abort();
+        return route.fulfill({
+          contentType: 'application/javascript',
+          path: path.join(extension, u.pathname.slice(1)),
+        });
+      });
+      await page.goto('http://localhost:9264/');
+      await page.evaluate(async (plan) => {
+        const { addPlan, getPlan } = await import('./storage.js'),
+          { jupiterReceiptControl } = await import('./jupiter-receipt-ui.js');
+        await addPlan(plan);
+        const root = document.querySelector('main');
+        async function show() {
+          root.replaceChildren();
+          jupiterReceiptControl(root, await getPlan(plan.id), false, show);
+        }
+        await show();
+      }, plan);
+      const panel = page.locator('.jupiter-receipt');
+      await panel.locator('summary').click();
+      await panel.locator('input').fill('https://solscan.io/tx/' + sig(1));
+      await panel.locator('button[type=submit]').click();
+      await page.waitForFunction(() =>
+        /部分成立後の取消|Partially filled · remainder canceled/.test(
+          document.querySelector('summary')?.textContent,
+        ),
+      );
+      await panel.locator('summary').click();
+      assert.match(await panel.innerText(), /100 \/ 40 \/ 60/);
+      assert.ok((await panel.innerText()).includes(sig(2)));
+      await panel.locator('button[type=button]').click();
+      await page.waitForFunction(() =>
+        /未確認|Unconfirmed/.test(document.querySelector('summary')?.textContent),
+      );
+      assert.equal(
+        await page.evaluate(async () => !!(await (await import('./storage.js')).getPlan('P')).jupiterReceipt),
+        false,
+      );
+      await page.close();
+    }
+    console.log('Jupiter receipt: EN/JA controls, finalized RPC, partial cancellation and unlink');
+  } finally {
+    await browser.close();
+  }
+})().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});

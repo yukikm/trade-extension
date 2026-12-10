@@ -319,7 +319,8 @@
         button('save', tr('計画を保存', 'Save plan'), { class: 'primary', disabled: '' }),
         button('dashboard', tr('取引レビューを開く ↗', 'Trade review ↗'))
       ),
-      button('saved-plans', tr('保存した計画を見る ↗', 'Saved plans ↗'), { hidden: '' })
+      button('saved-plans', tr('保存した計画を見る ↗', 'Saved plans ↗'), { hidden: '' }),
+      button('jupiter-result', tr('この計画の送信結果リンクを選ぶ', 'Select the submission result link for this plan'), { hidden: '' })
     );
     shadow.append(el('section', { class: 'card', 'aria-label': tr('注文前分析', 'Pre-trade analysis') }, bar, body));
   }
@@ -578,6 +579,30 @@
     const accountTracking = change && globalThis.PerpAtlasAccountSnapshot?.mount({
       change, venue: context.venue, symbol, active, panelOpen: () => open, send, onChange:updateEstimate,
     });
+    let jupiterSelection, jupiterOperation=0;
+    function offerJupiterResult(id,operation) {
+      const pick=byId('jupiter-result');
+      if(operation!==jupiterOperation || !active())return;
+      pick.hidden=false;
+      pick.onclick=event=>{
+        if(!event.isTrusted || !active() || operation!==jupiterOperation)return;
+        jupiterSelection?.abort();
+        const controller=new AbortController();
+        jupiterSelection=controller;
+        fixed(byId('status'),tr('計画 '+id+' の送信後に Jupiter が表示した本番取引リンクを選んでください。',
+          'Select the mainnet transaction link Jupiter showed after submitting plan '+id+'.'));
+        document.addEventListener('click',async e=>{
+          if(!e.isTrusted || !active() || operation!==jupiterOperation || !e.target?.closest)return;
+          const link=e.target.closest('a[href]');
+          if(!link || !/^https:\/\/(?:solscan\.io|explorer\.solana\.com)\/tx\/[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(link.href))return;
+          e.preventDefault();e.stopImmediatePropagation();controller.abort();pick.hidden=true;
+          const reply=await send('live-jupiter-submission',{id,submit:link.href}).catch(()=>null);
+          if(active())fixed(byId('status'), reply?.ok ? tr('送信結果を記録しました。保存した計画で確定状況を確認できます。','Submission recorded. See Saved plans for its status.') :
+            tr('この計画との対応を確認できません。保存した計画で対象の送信結果を指定してください。','Could not identify this plan. Select its submission in Saved plans.'));
+        },{capture:true,signal:controller.signal});
+        setTimeout(()=>controller.abort(),60000);
+      };
+    }
     const guard = editing && globalThis.PerpAtlasGuard?.mount({
       symbol,
       container:guardContainer, venue:context.venue, active,
@@ -588,7 +613,8 @@
       },
       getOrder:() => sizeBinder?.orderSnapshot?.() ?? blank,
       async onEntry(action, receiptChannel) {
-        const own = generation;
+        const own = generation, operation=++jupiterOperation;
+        if(context.venue==='jupiter'){jupiterSelection?.abort();byId('jupiter-result').hidden=true;}
         sizeBinder?.refresh();
         if (byId('source').value === 'field') {
           // The linked limit is evidence about the order even when the
@@ -631,6 +657,7 @@
           result = await send('live-entry-save', payload);
         }
         if (result?.ok && active()) {
+          if(context.venue==='jupiter' && result.id)offerJupiterResult(result.id,operation);
           byId('saved-plans').hidden = false;
           if (receipt) void receipt.then(response => {
             if (response && active()) return send('live-bulk-receipt', { id: result.id, response });

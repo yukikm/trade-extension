@@ -47,7 +47,7 @@ export function indexPlanFills(positions, plans, mode, orders) {
     for (const e of p.events) {
       if (!e.planId) continue;
       const id = e.planId;
-      const order = referenceId(e) && orders.get(orderKey(p, referenceId(e)));
+      const order = !e.jupiterSubmit && referenceId(e) && orders.get(orderKey(p, referenceId(e)));
       const claim = claims.get(id) ?? { plan: saved.get(id), position: p, order, fills: [] };
       claims.set(id, claim);
       if (!entry(e) || claim.position !== p || order !== claim.order || (order && order.position !== p))
@@ -123,7 +123,7 @@ export function eligiblePlans(plans, position, fills, history, links) {
   if (!fills.length || fills.some((e) => e.planId)) return [];
   const taken = new Set(links.map((l) => l.planId));
   for (const event of history.events) if (event.planId) taken.add(event.planId);
-  return plans.filter((plan) => !plan.entryReference && samePlanScope(plan, position) &&
+  return plans.filter((plan) => !plan.entryReference && !plan.jupiterReceipt && samePlanScope(plan, position) &&
     matchesAction(plan, position, fills[0]) && savedBy(plan, fills[0].time) &&
     !taken.has(plan.id)).sort((a, b) => b.time - a.time);
 }
