@@ -17,3 +17,16 @@
 **再現**　Node.js 24.22.3、npm 11.19.1、Chromium、FFmpegを使用。収録コミットから `npm ci`、`npm run package:release`、`npm run record:demo`、`npm run check:release -- --media` の順に実行し、`dist` で `sha256sum -c perp-atlas-0.24.0-SHA256SUMS-with-media.txt` を実行する。録画のフレーム時刻は収録ごとに変わるため、各回の記録に含まれるチェックサムを使う。
 
 [日本語の収録画面](../images/replay-candle-ja.png)・[English recording still](../images/replay-candle-en.png)
+
+### 動画の収録元を固定する
+
+収録・検査するリリースの完全なコミットIDを、承認済みのチェックアウトで選ぶ。通常版・招待版ZIPのパッケージ入力、拡張一式、録画コード、依存のロックファイルを対象に、Gitオブジェクトの内容と実ファイルのバイト・実行属性を突合する。対象コミット、Gitツリー、入力のSHA-256を動画・画像の収録記録に含める。チェックアウトでピンを省略した場合は、そのチェックアウトのHEADを検査対象とする。以前の形式の収録記録は新形式で撮り直す。
+
+承認済みコミットを別環境に渡す場合は、以下のように確認者がソースピンを作成・保管する。受領者はソースや配布物の外にあるこのファイルを指定する。
+
+```sh
+node scripts/release-source.mjs pin <承認済みの完全なコミットID> /private/approved-release-source.json
+git archive --format=tar --output=/private/approved-source.tar <同じコミットID>
+```
+
+展開先で `PERP_ATLAS_RELEASE_SOURCE_PIN=/private/approved-release-source.json` を環境変数に設定して、`npm ci`、`npm run package:release`、`npm run record:demo`、`npm run check:release -- --media` を実行する。アーカイブには Git が書き込んだコミット・ツリーを含む。展開先は独立に受け取ったピンとアーカイブの識別子・ビルド入力を検査する。対象が異なる場合、ピン・アーカイブのメタデータがない場合、収録記録のコミットが空・ゼロ・別のコミットである場合は検査に失敗する。

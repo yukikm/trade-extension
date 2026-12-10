@@ -4,26 +4,30 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
+import { releaseSource } from './release-source.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const mediaNames = base => ['ja','en'].flatMap(lang =>
   ['.mp4','-candle.png','-plan.png'].map(suffix => base+'-'+lang+suffix));
 
-export function writeMediaReceipt(dist, base, html) {
+export function writeMediaReceipt(dist, base, html, recordingSource) {
   const items = {};
   for (const name of mediaNames(base)) items[name] = sha(readFileSync(join(dist,name)));
-  let sourceCommit = null;
-  try {
-    sourceCommit = execFileSync('git',['rev-parse','--verify','HEAD'],{cwd:dist,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
-  } catch { /* An unpacked source archive can still be identified by the verified HTML digest. */ }
-  const receipt = {sourceCommit,html:base+'.html', sha256:sha(html), media:items};
+  const { sourceCommit, sourceTree, sourceInputsSha256 } = releaseSource();
+  if (recordingSource && (recordingSource.sourceCommit!==sourceCommit || recordingSource.sourceTree!==sourceTree ||
+      recordingSource.sourceInputsSha256!==sourceInputsSha256)) throw Error('Release source changed while recording');
+  const receipt = {sourceCommit, sourceTree, sourceInputsSha256, html:base+'.html', sha256:sha(html), media:items};
   const target = join(dist,base+'-media.json');
   writeFileSync(target+'.tmp', JSON.stringify(receipt,null,2)+'\n');
   renameSync(target+'.tmp',target);
 }
 
-export function verifyMedia(dist, base) {
+export function verifyMedia(dist, base, sourceRoot, pinFile) {
   const receipt = JSON.parse(readFileSync(join(dist,base+'-media.json'),'utf8'));
+  const expected = releaseSource(sourceRoot,pinFile);
+  if (receipt.sourceCommit!==expected.sourceCommit || receipt.sourceTree!==expected.sourceTree ||
+      receipt.sourceInputsSha256!==expected.sourceInputsSha256)
+    throw Error('Recording source does not match the approved commit, tree and build inputs.');
   const html = base+'.html';
   if (receipt.html!==html || receipt.sha256!==sha(readFileSync(join(dist,html))))
     throw Error('The walkthrough used a different portable HTML; record this release again.');

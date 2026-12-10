@@ -6,9 +6,11 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { releaseSource } from './release-source.mjs';
 import { writeMediaReceipt } from './release-media.mjs';
 import { launchOptions } from './extension-browser.cjs';
 
+const recordingSource = releaseSource();
 const dist = fileURLToPath(new URL('../dist/', import.meta.url));
 const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url)));
 const base = 'perp-atlas-' + version + '-demo';
@@ -149,7 +151,7 @@ const directory = await mkdtemp(join(dist, '.record-'));
 const browser = await chromium.launch(launchOptions(false));
 try {
   await Promise.all(['en', 'ja'].map(lang => record(browser, lang, directory)));
-  writeMediaReceipt(dist,base,html);
+  writeMediaReceipt(dist,base,html,recordingSource);
 } finally {
   await browser.close();
   await rm(directory, { recursive:true, force:true });
