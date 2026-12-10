@@ -1,6 +1,7 @@
 import { publicMarketFetch, scopedMarketFetch, subscribe } from './public-market-reads.js';
 import { tr, currentLanguage } from './i18n.js';
 import { isOrderAsset } from './markets.js';
+import { millisecondsFromNanoseconds, timestampDigits } from './decimal.js';
 import { quoteLabels, candleLabels, planNotes } from './plan-labels.js';
 // This service is used only by the extension worker. A venue is recovered from
 // the sending tab; the page never supplies a fetch URL, a stored plan, or a price feed.
@@ -33,10 +34,7 @@ function bulkLastTrade(row, symbol) {
   const price = Number(row.lastPrice);
   if (!Number.isFinite(price) || price <= 0) throw new Error(tr('BULKの約定価格を読み取れません。', 'Cannot read the BULK fill price.'));
   // BULK timestamps its ticker snapshots in Unix nanoseconds.
-  const nanoseconds = typeof row.timestamp === 'string' && /^\d{1,20}$/.test(row.timestamp)
-    ? Number(row.timestamp)
-    : row.timestamp;
-  const observedAt = Number.isInteger(nanoseconds) ? Math.floor(nanoseconds / 1_000_000) : NaN;
+  const observedAt = millisecondsFromNanoseconds(row.timestamp);
   return { price, observedAt, source: tr(...quoteLabels.bulk) };
 }
 
@@ -100,7 +98,8 @@ function phoenixLastTrade(payload, symbol) {
   return { price, observedAt: times[0].ms, source: tr(...quoteLabels.phoenix) };
 }
 
-async function fetchTicker(venue, symbol, fetcher, clock) {
+export async function fetchTicker(venue, symbol, fetcher, clock) {
+  if (!Object.hasOwn(TICKER, venue) || (venue === 'gmtrade' && symbol !== 'SOL')) return null;
   const provider = TICKER[venue];
   const response = await fetcher(venue === 'gmtrade' ? provider.url : provider.url(symbol), {
     credentials: 'omit',
@@ -109,8 +108,8 @@ async function fetchTicker(venue, symbol, fetcher, clock) {
     cache: 'no-store',
     signal: AbortSignal.timeout(6000),
   });
-  if (!response.ok) throw new Error(tr('取引所の価格照会に失敗しました。', 'The exchange price request failed.'));
-  const data = await response.json();
+  if (!response.ok) throw Object.assign(new Error(tr('取引所の価格照会に失敗しました。', 'The exchange price request failed.')), { status: response.status });
+  const data = venue === 'bulk' ? JSON.parse(await response.text(), timestampDigits) : await response.json();
   const trade = provider.read(data, symbol);
   const { observedAt } = trade;
   const fetchedAt = clock();
@@ -279,7 +278,7 @@ export function createLiveService({
     // Recover the saved replay window before replacing it with an error.
     const previous = historyError ? await getHistory(market) : markets.get(market);
     if (language !== currentLanguage()) return;
-    if (historyError && previous?.data && !previous.historyError && previous.data.until + 2 * BAR > clock())
+    if (historyError && previous?.data && !previous.historyError && previous.data.until + BAR > clock())
       return;
     if (previous?.requestedAt > requestedAt && (historyError || !previous.historyError)) return;
     if (previous && previous.data === data && previous.historyError === historyError) {
@@ -314,7 +313,7 @@ export function createLiveService({
           data: history && JSON.stringify(history),
           historyError: historyError ?? null,
           requestedAt,
-          validUntil: history ? history.until + 2 * BAR : clock() + 15_000,
+          validUntil: history ? history.until + BAR : clock() + 15_000,
         },
       });
     }
@@ -362,22 +361,20 @@ export function createLiveService({
     );
   }
 
+  function marketTicker(venue, symbol, signal) {
+    if (!Object.hasOwn(TICKER, venue) || (venue === 'gmtrade' && symbol !== 'SOL')) return Promise.resolve(null);
+    return cachedRead(requests, marketKey(venue, symbol) + '-ticker', clock,
+      (quote, at) => Math.min(at + 15_000, quote.validUntil), lifetime =>
+        fetchTicker(venue, symbol, scopedMarketFetch(fetcher, lifetime), clock), Infinity, signal);
+  }
+
   async function refresh(venue, scope, symbol = 'SOL', signal) {
     const key = marketKey(venue, symbol);
     const language = currentLanguage();
     const tabId = tabOf(scope);
     const view = views.get(tabId)?.scope === scope ? views.get(tabId) : { scope };
     views.set(tabId, view);
-    const ticker =
-      Object.hasOwn(TICKER, venue) && (venue !== 'gmtrade' || symbol === 'SOL')
-        ? cachedRead(
-            requests,
-            key + '-ticker',
-            clock,
-            (quote, at) => Math.min(at + 15_000, quote.validUntil),
-            lifetime => fetchTicker(venue, symbol, scopedMarketFetch(fetcher, lifetime), clock), Infinity, signal
-          )
-        : Promise.resolve(null);
+    const ticker = marketTicker(venue, symbol, signal);
     let requestedAt = clock();
     let [tick, bars] = await Promise.allSettled([ticker, readBars(venue, requestedAt, symbol, signal)]);
     // A ticker can still be fresh after the bar window rolls over. Renew the
@@ -481,11 +478,10 @@ export function createLiveService({
     const data = feed?.data;
     let sim = null,
       historyReason = feed?.historyError ?? tr(...planNotes.load);
-    // Threshold history can survive a missed refresh. A similar-market sample
-    // is tied specifically to the latest completed spot bar, never an older one.
+    // Every live estimate requires the current completed window.
     const similar = terms.signalMode === 'similar';
     const cutoff = Math.floor(now / BAR) * BAR;
-    if (data && !feed.historyError && (similar ? data.until === cutoff : data.until > now - 2 * BAR)) {
+    if (data && !feed.historyError && data.until === cutoff) {
       // Settle at the requested sizes. Rescaling a rounded fill from a
       // fixed-size replay can put its period mean on the wrong side of a cent.
       const key = [notional, compareNotional, terms.signalMode, terms.side, terms.feeBps, terms.slippageBps, terms.holdMinutes, terms.thresholdPct,
@@ -721,7 +717,7 @@ export function createLiveService({
     });
   }
   // Share the closed-candle cache without replacing the order quote or draft.
-  const marketBars = venue => readBars(venue, clock());
+  const marketBars = (venue, signal) => readBars(venue, clock(), 'SOL', signal);
   // Peeking at a historical selection must not refresh the current market.
   async function cachedBars(venue, symbol = 'SOL') {
     const history = await getHistory(marketKey(venue, symbol));

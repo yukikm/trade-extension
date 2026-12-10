@@ -12,6 +12,7 @@ import { clickCandle } from './click-candle.js';
 import { formatVolumeRatio } from './spot-regime.js';
 import { clickCandleActivity } from './click-history.js';
 import { clickAnalysis, marketSymbol } from './click-service.js';
+import { createMarketOverview } from './click-market-overview.js';
 
 import { listPresets, savePreset } from './presets.js';
 import { guardOrderLot } from './order-lots.js';
@@ -40,6 +41,9 @@ function cancelTabReads(tabId) {
 chrome.tabs.onUpdated?.addListener((id, change) => {
   if (change.url || change.status === 'loading') cancelTabReads(id);
 });
+const marketOverview = createMarketOverview({
+  permitted: () => chrome.permissions.contains({ origins: ['http://127.0.0.1/*'] }),
+});
 // Short-lived one-use authorizations. Worker suspension falls back to the
 // regular manual order picker; never recover a receipt from a different tab.
 const pendingBulk = new Map();
@@ -53,12 +57,13 @@ const guardSettings = createGuardSettings();
 const gmtradeIndexer = { origins: ['https://gmx-solana-sqd.squids.live/*'] };
 chrome.tabs.onRemoved?.addListener((tabId) => {
   cancelTabReads(tabId);
+  marketOverview.forget(tabId);
   snapshots.cancel(tabId);
   snapshotRequests.delete(tabId);
   void live.closeTab(tabId);
 });
 const requests = new Set(['live-public-stop', 'read-venue', 'open-analysis', 'live-chart', 'live-candle', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-entry-save', 'live-bulk-receipt', 'live-guard', 'live-account-snapshot', 'live-account-permission', 'live-account-stop', 'live-account-changed', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
-const clickRequests = new Set(['live-click-market', 'live-click-history', 'live-click-exits']);
+const clickRequests = new Set(['live-click-market', 'live-click-commentary', 'live-click-history', 'live-click-exits']);
 
 function openDashboard(context, section, bar) {
   const url = new URL(dashboardUrl(chrome.runtime.getURL('/'), context));
@@ -231,8 +236,17 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
   if (!context) throw new Error(tr('この画面は取引所の分析対象外です。', 'This page is not supported for exchange analysis.'));
   if (message.type === 'live-click-review' && Number.isInteger(sender.tab.id))
     return openClickReview(context.venue, message);
+  if (['live-click-market', 'live-click-commentary'].includes(message.type) && Number.isInteger(sender.tab.id)) {
+    if (message.symbol !== marketSymbol(context, url)) return { ok: false };
+    const { venue } = context;
+    if (message.type === 'live-click-commentary')
+      return marketOverview.comment(sender.tab.id, sender.documentId, venue, message.symbol, message.token);
+    if (isOrderAsset(message.symbol))
+      return marketOverview.read(sender.tab.id, sender.documentId, venue, message.symbol, signal);
+    marketOverview.forget(sender.tab.id);
+  }
   if (clickRequests.has(message.type) && Number.isInteger(sender.tab.id))
-    return clickAnalysis(context, url, message, live.marketBars, fetcher);
+    return clickAnalysis(context, url, message, venue => live.marketBars(venue, signal), fetcher);
   if (message.type === 'open-analysis') {
     const bar = message.bar && chartBar(context.venue, message.bar, Date.now(), context.symbol);
     if (message.bar && (!bar || !isOrderAsset(context.symbol))) throw Error(tr('選択足の市場または時刻を確認できません。', 'Cannot verify the selected candle’s market or time.'));
