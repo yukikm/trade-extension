@@ -113,7 +113,7 @@ async function records(type, owner, fetcher, startSlot, scan) {
       ))
         invalid(tr('継続カーソル', 'pagination cursor'));
       if (cursor != null) cursors.add(cursor);
-      return { next: cursor, missing: !complete, ...pageBounds(data, r => Number(u64(r.timestamp) / 1000000n)) };
+      return { next: cursor, missing: !complete, sourceRange:{unit:'slot',from:String(lower),to:String(asOf)}, ...pageBounds(data, r => Number(u64(r.timestamp) / 1000000n)) };
     }
     if (scan) await scan.read(type, mark, load, accept);
     else accept(await load());

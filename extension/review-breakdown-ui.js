@@ -31,7 +31,7 @@ const span = (positions, start, end) => {
   return utc(from) + ' – ' + utc(to);
 };
 
-export function reviewBreakdown({file, account, stored, history, candidates, matches, contexts, conditions, gapsFor, inspect, state}) {
+export function reviewBreakdown({file, account, stored, history, asset, candidates, matches, contexts, conditions, gapsFor, inspect, state}) {
   const panel = el('details', null, 'review-breakdown');
   const report = reviewPopulation(candidates, matches, contexts, conditions);
   let ledger;
@@ -59,14 +59,24 @@ export function reviewBreakdown({file, account, stored, history, candidates, mat
       scans.addEventListener('toggle',async () => {
         if (!scans.open) return;
         try {
-          const records = await accountScans(account,stored);
+          const records = await accountScans(account,file.nativePositions??stored,asset);
           scanRows.replaceChildren();
           for (const record of records) {
-            scanRows.append(el('p', record.source + ' · ' + record.address + ' · ' + describeScan(record)));
-            for (const [from,to] of record.affectedRanges ?? [])
-              scanRows.append(el('p',tr('欠損を含む取得ページの明細範囲 ','Rows on incomplete pages ') + utc(from) + ' – ' + utc(to)));
-            const undated = (record.missing ?? 0) - (record.datedMissingPages ?? 0);
-            if (undated) scanRows.append(el('p',tr('欠損区間を特定できない取得ページ ','Incomplete pages without dated bounds ') + undated));
+            const scope=record.sharedPda?tr('PDA全体（全サブ口座・全市場）の取得。','PDA-wide retrieval across all subaccounts and markets. '):
+              record.positionScope?tr('建玉アドレス単位の取得。元ページの所有者は未確認。','Position-address retrieval; original page ownership unverified. '):'';
+            scanRows.append(el('p',scope+record.source+' · '+record.address+' · '+
+              tr('最新の取得 · ','Latest retrieval · ')+describeScan(record)));
+            for (const gap of record.gaps) {
+              const when=gap.prior?tr('過去の取得で残る未解決の欠損','Unresolved gap from an earlier retrieval'):
+                tr('今回の取得の欠損','Gap in the latest retrieval');
+              const sourceScope=gap.scope==='pda'?tr('PDA全体。選択中のサブ口座・市場への帰属は未確認','PDA-wide; attribution to the selected subaccount and market is unverified'):
+                gap.scope==='position'?account.subaccount+' · '+gap.symbol+' · '+gap.position:'';
+              const bounds=gap.from!=null?tr('欠損を含む取得ページの明細範囲 ','Rows on incomplete pages ')+utc(gap.from)+' – '+utc(gap.to):
+                tr('欠損区間を特定できない取得ページ ','Incomplete pages without dated bounds ')+(gap.count??1);
+              const remaining=(gap.remaining??[]).map(r=>r.unit+' '+r.from+' – '+r.to);
+              scanRows.append(el('p',[when,sourceScope,gap.stream==='positions'?null:gap.scope==='pda'?null:gap.stream,bounds,
+                ...remaining].filter(Boolean).join(' · ')));
+            }
           }
           if (!records.length) scanRows.textContent = tr('取得ページの記録がありません。','No retrieval pages recorded.');
         } catch (error) {
@@ -105,16 +115,27 @@ export function reviewBreakdown({file, account, stored, history, candidates, mat
       state.dimension = dimension;
       if (report.rows.length && !ledger) ledger = cashPostings(stored);
       const groups = groupReview(history,report.rows,contexts,dimension,ledger);
-      const showCosts = costKinds.filter(k=>k !== 'unclassified' || groups.some(g=>g.cash[k] !== '0'));
+      const showCosts = costKinds.filter(k=>k !== 'unclassified' || groups.some(g=>g.positionsWithGaps.length));
       const grid = table([label(dimension),tr('件数','Count'),tr('純損益合計','Total net P&L'),tr('1回平均','Avg. per trade'),
         tr('最大単一損失','Largest single loss'),tr('下位10%平均（件数）','Worst 10% avg. (count)'),...showCosts.map(label)],
         groups.map(g => [dimension === 'symbol' ? g.key : label(g.key),g.count,pnl(g.total),pnl(g.mean),pnl(g.maxLoss),
-          pnl(g.tailMean),...showCosts.map(k=>pnl(g.cash[k]))]));
+          pnl(g.tailMean),...showCosts.map(k=>g.missing[k] ?
+            el('span',tr('未確定 '+g.missing[k]+'件 · 確認済み '+g.knownCash[k]+' USD',
+              g.missing[k]+' unconfirmed · known '+g.knownCash[k]+' USD')) : pnl(g.cash[k]))]));
       for (const [i,row] of [...grid.querySelectorAll('tbody tr')].entries()) {
         row.dataset.group = groups[i].key;
         row.cells[5].append(' (' + groups[i].tailCount + ')');
       }
       results.replaceChildren(grid);
+      for (const g of groups) if (g.positionsWithGaps.length) {
+        const gaps=el('details'), unresolved=g.positionsWithGaps;
+        gaps.append(el('summary',(dimension==='symbol'?g.key:label(g.key))+' · '+
+          tr('費目未確定の建玉 '+unresolved.length+'件','Positions with incomplete itemization: '+unresolved.length)));
+        for (const p of unresolved) gaps.append(el('p',utc(p.closedAt)+' · '+p.id+' · '+
+          tr('確認済み受払 '+p.known+' USD · 未配賦 '+p.residual+' USD',
+             'Known cash '+p.known+' USD · Unitemized '+p.residual+' USD')+' · '+tr('金額未確定の明細 '+p.pendingRows+'件','Receipts with unknown amounts: '+p.pendingRows)+' · '+p.missing.map(label).join(', ')));
+        results.append(gaps);
+      }
       if (!groups.length) results.append(el('p',tr('評価できる建玉はありません。','No evaluable positions.')));
     }
     content.append(choice(tr('集計区分','Group results by'),dimensions.map(k=>[k,label(k)]),state.dimension,stats),results,

@@ -62,25 +62,41 @@ export function groupReview(history, rows, contexts, dimension, postings) {
       }
       default: key = 'all';
     }
-    if (!groups.has(key)) groups.set(key, {positions:[], cash:Object.fromEntries(costKinds.map(k => [k, 0n]))});
-    const g = groups.get(key);
-    g.positions.push(actual);
-    membership.set(p.id,g);
+    if (!groups.has(key)) groups.set(key, []);
+    const item={position:p,actual,hasPosting:false,pendingRows:0,known:Object.fromEntries(costKinds.map(k=>[k,0n])),missing:new Set()};
+    groups.get(key).push(item);
+    membership.set(p.id,item);
   }
   if (!rows.length) return [];
   for (const r of postings ?? cashPostings(history)) {
-    const g = membership.get(r.positionId);
-    if (g && Object.hasOwn(g.cash, r.kind) && numeric(r.usdAmount) && (!r.reason || r.reason === 'posting_time_unknown')) {
-      g.cash[r.kind] += decimal(r.usdAmount);
-    }
+    const item=membership.get(r.positionId);
+    if (!item || !Object.hasOwn(item.known,r.kind)) continue;
+    item.hasPosting=true;
+    if (numeric(r.usdAmount) && (!r.reason || r.reason==='posting_time_unknown')) item.known[r.kind]+=decimal(r.usdAmount);
+    else { item.missing.add(r.kind); item.pendingRows++; }
   }
-  return [...groups].map(([key, {positions,cash}]) => {
-    const stats = summarizeTrades(positions);
-    // A verified settlement total can survive without every component being
-    // attributable. Keep the residual explicit so categories reconcile.
-    cash.unclassified = -decimal(stats.exact.cost) - Object.values(cash).reduce((a,b) => a+b,0n);
-    return {key,count:stats.count,tailCount:stats.tailCount,...stats.exact,
-      maxLoss:stats.losses ? stats.exact.worst : '0',
-      cash:Object.fromEntries(Object.entries(cash).map(([k,v]) => [k,textAmount(v)]))};
+  return [...groups].map(([key,items])=>{
+    const known=Object.fromEntries(costKinds.map(k=>[k,0n])), missing=Object.fromEntries(costKinds.map(k=>[k,0]));
+    const costs=[];
+    for (const {position,actual,hasPosting,pendingRows,known:portions,missing:unknown} of items) {
+      const attributed=Object.values(portions).reduce((a,b)=>a+b,0n);
+      const residual=-decimal(actual.costExact)-attributed;
+      if (!hasPosting || residual || unknown.size) {
+        // A settlement without itemized components cannot establish that any
+        // individual category was zero. Retain the sign of each discrepancy.
+        if (!unknown.size) {
+          for (const kind of costKinds) if (kind!=='unclassified') unknown.add(kind);
+        }
+        costs.push({id:position.id,closedAt:position.closedAt,known:textAmount(attributed),residual:textAmount(residual),
+          pendingRows,knownByKind:Object.fromEntries(costKinds.filter(k=>k!=='unclassified').map(k=>[k,textAmount(portions[k])])),
+          missing:[...unknown]});
+      }
+      portions.unclassified=residual;
+      for (const k of costKinds) { known[k]+=portions[k]; if (unknown.has(k)) missing[k]++; }
+    }
+    const stats=summarizeTrades(items.map(item=>item.actual));
+    const knownCash=Object.fromEntries(Object.entries(known).map(([k,v])=>[k,textAmount(v)]));
+    return {key,count:stats.count,tailCount:stats.tailCount,...stats.exact,maxLoss:stats.losses?stats.exact.worst:'0',
+      cash:Object.fromEntries(costKinds.map(k=>[k,missing[k]?null:knownCash[k]])),knownCash,missing,positionsWithGaps:costs};
   });
 }

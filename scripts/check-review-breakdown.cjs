@@ -132,6 +132,9 @@ async function check(locale) {
     await validate(trades.filter(t=>t.short));
     await selected.getByLabel(english?/^Market/:/^銘柄/).selectOption('BTC');
     await validate(trades.filter(t=>t.short&&t.symbol==='BTC'));
+    const n=trades.filter(t=>t.short&&t.symbol==='BTC').length;
+    await selected.getByText(english?new RegExp('In scope '+n+' · Spot matched 0 · Volume compared 0'):
+      new RegExp('対象期間 '+n+'件 ／ 現物足照合 0件 ／ 出来高比較 0件')).waitFor();
     const accounts = selected.locator('[data-review-accounts]');
     const second = await accounts.locator('option').evaluateAll(options=>
       options.find(o=>JSON.parse(o.value)[1]==='B').value);
@@ -143,6 +146,69 @@ async function check(locale) {
     await retrieval.getByText(english?/Rows on incomplete pages/:/欠損を含む取得ページの明細範囲/).waitFor();
     assert.match(await retrieval.innerText(),/2026-01-01 00:00:00Z.*2026-01-01 00:01:00Z/);
     assert.doesNotMatch(await retrieval.innerText(),/foreign-wallet/);
+    const scopes=await page.evaluate(async start=>{
+      const {openHistoryScan,accountScans,rpcOwnerTag,scanProgress}=await import('./history-pages.js');
+      const {reviewBreakdown}=await import('./review-breakdown-ui.js');
+      const write=(scan,stream,details)=>scan.read(stream,null,async()=>[],()=>({next:null,count:2,oldest:start,newest:start+2000,...details}));
+      const scope=['live','bulk','delta-fixture','','account-api'];
+      const interval=(a,b)=>({unit:'ms',from:String(start+a),to:String(start+b)});
+      const scan=await openHistoryScan(scope);
+      await write(scan,'fills',{missing:true,sourceRange:interval(0,2000)}); await scan.finish();
+      const next=await openHistoryScan(scope,{kind:'incremental'});
+      await write(next,'fills',{oldest:start+3000,newest:start+3000,sourceRange:interval(3000,3000)});
+      await next.finish();
+      const later=await scanProgress(scope);
+      const partial=await openHistoryScan(scope);
+      await write(partial,'funding',{sourceRange:interval(0,2000)});
+      await write(partial,'fills',{sourceRange:interval(0,1000)}); await partial.finish();
+      const piece=await scanProgress(scope);
+      const future=await openHistoryScan(scope);
+      await write(future,'fills',{oldest:start,newest:start+9000}); await future.finish();
+      const unverified=await scanProgress(scope);
+      const last=await openHistoryScan(scope);
+      await write(last,'fills',{sourceRange:interval(1001,2000)}); await last.finish();
+      const completed=await scanProgress(scope);
+      const gm={venue:'gmtrade',account:'gm-fixture',native:true};
+      const position={...gm,historySource:'indexer',position:'rpc-fixture',nativeId:'cycle'};
+      const rpc=await openHistoryScan(['live','gmtrade',position.position,'','rpc-position']);
+      await write(rpc,'events',{missing:true,ownerTags:[await rpcOwnerTag(gm.account)]}); await rpc.finish();
+      const ownerScan=await openHistoryScan(['live','gmtrade',gm.account,'','indexer']);
+      await write(ownerScan,'events',{}); await ownerScan.finish();
+      const retained=(await accountScans(gm,[position])).map(s=>s.source).sort();
+      const phoenix={venue:'phoenix',account:'phoenix-fixture',subaccount:'PDA 0 / 1',native:true};
+      const ps=[{...phoenix,symbol:'BTC',nativeId:'own'}, {...phoenix,symbol:'ETH',nativeId:'other-market'},
+        {...phoenix,subaccount:'PDA 0 / 2',symbol:'BTC',nativeId:'other-subaccount'}];
+      const ph=await openHistoryScan(['live','phoenix',phoenix.account,'0','account-api']);
+      for (const name of ['positions','positions/own/trades','positions/other-market/trades','positions/other-subaccount/trades'])
+        await write(ph,name,{missing:true});
+      await ph.finish();
+      function panel(account,positions,candidates,id,asset='') {
+        const box=reviewBreakdown({file:{nativePositions:positions},account,stored:candidates,history:candidates,asset,
+          matches:candidates,candidates,contexts:new Map(),conditions:{},state:{open:true,dimension:'all'},gapsFor:()=>[],inspect:()=>null});
+        box.id=id;document.body.append(box);
+      }
+      panel(phoenix,ps,[],'phoenix-scope','BTC');
+      panel(gm,[position],[],'gm-scope');
+      const feeRows=[{id:'fee-paid',costExact:'1'},{id:'fee-received',costExact:'-1'}].map(p=>({...p,
+        openedAt:start-60000,closedAt:start,venue:'bulk',symbol:'SOL',side:'long',netExact:'0',events:[]}));
+      panel({venue:'bulk',account:'fees'},[],feeRows,'fee-scope');
+      return {retained,later:[later.missing,later.oldest,later.affectedRanges],piece:piece.gaps[0].remaining,
+        unverified:unverified.missing,resolved:completed.missing};
+    },start);
+    assert.deepEqual(scopes,{retained:['indexer','rpc-position'],later:[1,start+3000,[[start,start+2000]]],
+      piece:[{unit:'ms',from:String(start+1001),to:String(start+2000)}],unverified:1,resolved:0});
+    const detailsFor=id=>page.locator('#'+id).getByText(english?'Source retrieval ranges and gaps':'取得元のページ範囲と欠損',{exact:true});
+    await detailsFor('gm-scope').click();
+    await page.locator('#gm-scope').getByText(/rpc-position/).waitFor();
+    await detailsFor('phoenix-scope').click();
+    await page.locator('#phoenix-scope').getByText(english?/PDA-wide; attribution/:/PDA全体。選択中/).waitFor();
+    const pda=await page.locator('#phoenix-scope').innerText();
+    assert.match(pda,/PDA 0 \/ 1 · BTC · own/); assert.doesNotMatch(pda,/other-market|other-subaccount/);
+    const feeEvidence=page.locator('#fee-scope');
+    await feeEvidence.getByText(english?/Positions with incomplete itemization: 2/:/費目未確定の建玉 2件/).click();
+    const feeText=await feeEvidence.innerText();
+    assert.match(feeText,english?/2 unconfirmed · known 0 USD/:/未確定 2件 · 確認済み 0 USD/);
+    for(const delta of ['-1','1']) assert.ok(feeText.includes((english?'Unitemized ':'未配賦 ')+delta+' USD'));
     assert.deepEqual(errors,[]);
     console.log('PASS '+locale+' review of 104 closes, account scope, exclusions, filters, paging, five groupings and signed cash.');
   } finally {await browser.close();}

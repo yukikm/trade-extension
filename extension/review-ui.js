@@ -1090,13 +1090,14 @@ export function renderReview(
     } else {
       const stats = gmtradeNative ? null : !comparison ? summarizePositions(rows, { exact: true })
         : reviewAmounts(rows.length === candidates.length ? comparison.stats : summarizeTrades(rows));
-      const matched = [...contexts.values()].filter(Boolean).length;
-      const withVolume = [...contexts.values()].filter(c => c?.volumeRatio != null).length;
+      const selectedCandidates=(comparison?.eligibleRows ?? scoped).filter(matchesSelection);
+      const matched=selectedCandidates.filter(p=>contexts.get(p)).length;
+      const withVolume=selectedCandidates.filter(p=>contexts.get(p)?.volumeRatio!=null).length;
       listing.append(
         el(
           'p',
-          tr(`決済済み ${historical.length}件 ／ 対象期間 ${scoped.length}件 ／ 現物足照合 ${matched}件 ／ 出来高比較 ${withVolume}件`,
-            `Closed ${historical.length} · In scope ${scoped.length} · Spot matched ${matched} · Volume compared ${withVolume}`) +
+          tr(`決済済み ${historical.length}件 ／ 対象期間 ${selectedCandidates.length}件 ／ 現物足照合 ${matched}件 ／ 出来高比較 ${withVolume}件`,
+            `Closed ${historical.length} · In scope ${selectedCandidates.length} · Spot matched ${matched} · Volume compared ${withVolume}`) +
             (native ? tr(' ／ 取込済みの決済のみ', ' · Imported closes only') : tr(` ／ 保有中 ${open}件`, ` · Open ${open}`))
         ),
         gmtradeNative ? gmtradeSummary(rows) : table(
@@ -1112,8 +1113,8 @@ export function renderReview(
           ]
         )
       );
-      listing.append(reviewBreakdown({file, account:sourceAccount, stored:[...all,...active], history:historical,
-        candidates:(comparison?.eligibleRows ?? scoped).filter(matchesSelection), matches:rows, contexts,
+      listing.append(reviewBreakdown({file, account:sourceAccount, stored:[...all,...active], history:historical,asset,
+        candidates:selectedCandidates, matches:rows, contexts,
         conditions:{similar, regime, reference}, state:breakdownState, gapsFor:context.missingTimes,
         inspect:p => detail(p,context,linkedPlans.get(p),demo ? 'demo' : 'live',perp,venue,historicalExits,newDetail(p.id))}));
       if (similar && rows.length && !gmtradeNative) {
