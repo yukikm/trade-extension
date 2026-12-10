@@ -1,3 +1,5 @@
+import { publicMarketFetch, scopedMarketFetch } from './public-market-reads.js';
+import { candleCoverage } from './market-coverage.js';
 import { candleContext, priceIndex } from './analysis.js';
 import { summarizeMarket } from './click-market.js';
 import { loadRecentPerp, loadSpotWindow } from './market.js';
@@ -12,9 +14,10 @@ const failure = result => result.status === 'rejected' && result.reason?.status 
 
 // The content script receives only public display values. A short-lived worker
 // receipt binds the explicit commentary request to the numbers the user saw.
-export function createMarketOverview({ permitted, clock = Date.now, fetcher = globalThis.fetch }) {
-  const previews = new Map();
-  async function read(tabId, documentId, venue, symbol) {
+export function createMarketOverview({ permitted, clock = Date.now, fetcher = publicMarketFetch }) {
+  const previews = new Map(), quotes = new Map();
+  async function read(tabId, documentId, venue, symbol, signal) {
+    const selectedFetch = scopedMarketFetch(fetcher, signal);
     const receipt = { documentId, venue, symbol };
     previews.set(tabId, receipt);
     const now = clock(), end = now - now % BAR, start = end - BAR;
@@ -23,16 +26,17 @@ export function createMarketOverview({ permitted, clock = Date.now, fetcher = gl
     // Both readers validate independent fields of the same public observation.
     const requests = new Map();
     async function snapshotGet(url, options) {
-      if (!requests.has(url)) requests.set(url, fetcher(url, options));
+      if (!requests.has(url)) requests.set(url, selectedFetch(url, options));
       return (await requests.get(url)).clone();
     }
     const [perpRead, spotRead, tick, metrics, permission] = await Promise.allSettled([
-      loadRecentPerp(venue, symbol, { now, fetcher }),
-      loadSpotWindow(end, { now, fetcher, asset: symbol, count: 13 }),
+      loadRecentPerp(venue, symbol, { now, fetcher: selectedFetch }),
+      loadSpotWindow(end, { now, fetcher: selectedFetch, asset: symbol, count: 13 }),
       fetchTicker(venue, symbol, snapshotGet, clock),
       loadVenueMetrics(venue, { symbol, fetcher: snapshotGet }),
       permitted(),
     ]);
+    signal?.throwIfAborted();
     const market = summarizeMarket(perpRead.value, end, oracle);
     const perp = market ? priceIndex(perpRead.value, end).get(start, end) : null;
     const spotBars = spotRead.value || [];
@@ -43,7 +47,13 @@ export function createMarketOverview({ permitted, clock = Date.now, fetcher = gl
       Object.assign(receipt, { input, token: crypto.randomUUID(), expires: end + BAR });
     }
     const quote = tick.value?.validUntil > clock() ? tick.value : null;
+    const key = venue + '/' + symbol;
+    const previous = quotes.get(key);
+    if (quote && (!previous || quote.observedAt >= previous.observedAt)) quotes.set(key, quote);
     return { ok: true, market, overview: {
+      previousQuote: !quote ? previous : null,
+      retrievedAt: spot || perp ? clock() : null,
+      gaps: candleCoverage(spotBars, perpRead.value || [], end - 13 * BAR, end, BAR),
       end, spot: spot && { close: spot.close, high: spot.high, low: spot.low, volume: spot.volume },
       spotSource: tr(...poolLabels(symbol)), spotStatus: failure(spotRead),
       perpVolume: perp?.volume ?? null, perpStatus: failure(perpRead),
