@@ -156,8 +156,13 @@ export function replaceEntryReference(plan, value, current) {
         abort(Error(tr('計画が変わりました。再度確認してください。', 'The plan changed. Check it again.')));
         return;
       }
-      if (value) saved.entryReference = value;
-      else delete saved.entryReference;
+      if (value) {
+        saved.entryReference = value;
+        if (saved.venue === 'pacifica') saved.entryReferenceRegisteredAt = Date.now();
+      } else {
+        delete saved.entryReference;
+        delete saved.entryReferenceRegisteredAt;
+      }
       store.put(saved);
     };
     return req;

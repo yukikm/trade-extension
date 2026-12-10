@@ -179,7 +179,7 @@ function pacificaPage(body) {
 }
 
 // orders/history is scoped by account. history_by_id omits the owner.
-export async function pacificaOrderStatus(plan, fetcher = fetch, signal) {
+export async function pacificaOrderStatus(plan, fetcher = fetch, signal, getHistory) {
   const unknown = {state:'unknown'};
   const account = publicKey(plan.account), orderId = plan.entryReference;
   if (plan.venue !== 'pacifica' || plan.mode !== 'live' || plan.dataMode !== 'live-order' ||
@@ -187,6 +187,7 @@ export async function pacificaOrderStatus(plan, fetcher = fetch, signal) {
       !['open','increase','open-or-increase'].includes(plan.capture?.purpose) ||
       !Number.isSafeInteger(plan.time) || (plan.subaccount ?? 0) !== 0 ||
       typeof orderId !== 'string' || !/^[1-9]\d{0,19}$/.test(orderId)) return unknown;
+  if (!['market','limit'].includes(plan.capture.orderType)) return {...unknown, reason:'missingType'};
   const coverage = watchCoverage(fetcher);
   const fields = new Set(['initial_amount','filled_amount','cancelled_amount']);
   const rows = await collectPages(async cursor => {
@@ -201,11 +202,14 @@ export async function pacificaOrderStatus(plan, fetcher = fetch, signal) {
   },pacificaPage,row => row && String(row.order_id) === orderId);
   if (rows.length !== 1) return unknown;
   const [row] = rows;
+  if (row.order_type !== plan.capture.orderType) return {...unknown,reason:'orderType'};
   if ((row.account != null && row.account !== account) || (row.subaccount ?? 0) !== 0 ||
       row.symbol !== plan.symbol || row.side !== (plan.side === 'long' ? 'bid' : 'ask') ||
-      !['limit','market'].includes(row.order_type) || (plan.capture.orderType && plan.capture.orderType !== row.order_type) ||
       row.reduce_only !== false || !Number.isSafeInteger(row.created_at) || row.created_at < plan.time ||
       !Number.isSafeInteger(row.updated_at) || row.updated_at < row.created_at || row.updated_at > Date.now()) return unknown;
+  if (plan.entryReferenceRegisteredAt != null && (!Number.isSafeInteger(plan.entryReferenceRegisteredAt) ||
+      plan.entryReferenceRegisteredAt < plan.time || row.created_at > plan.entryReferenceRegisteredAt))
+    return {...unknown,reason:'registration'};
   const amounts = [row.initial_amount,row.filled_amount,row.cancelled_amount];
   if (!amounts.every(v => typeof v === 'string' && /^\d{1,20}(?:\.\d{1,18})?$/.test(v))) return unknown;
   const [initial,filled,cancelled] = amounts.map(v => fixedDecimal(v));
@@ -224,8 +228,36 @@ export async function pacificaOrderStatus(plan, fetcher = fetch, signal) {
     case 'rejected': if (filled === 0n && (cancelled === 0n || cancelled === initial)) state = 'rejected'; break;
   }
   if (!state) return unknown;
-  return {state,orderId,initial:textAmount(initial),filled:textAmount(filled),cancelled:textAmount(cancelled),
+  const proof = pacificaOrderFills(getHistory?.(), plan, row, filled);
+  if (proof.reason) return {...unknown, ...proof};
+  // The API reports the registered order's state. It does not echo this
+  // extension's plan ID, even when the two creation times are identical.
+  return {state,orderId,association:'registered',createdAt:row.created_at, ...proof,
+    initial:textAmount(initial),filled:textAmount(filled),cancelled:textAmount(cancelled),
     remaining:state === 'rejected' ? '0' : textAmount(remaining),unit:plan.symbol,updatedAt:row.updated_at};
+}
+
+function pacificaOrderFills(file,plan,row,filled) {
+  if (!file) return {journal:'unavailable'};
+  const point = syncPoint(file,'pacifica',plan.account);
+  const direct = file.events.filter(e => e.venue === 'pacifica' && e.account === plan.account &&
+    e.importSource !== 'file' && (e.importSource === 'exchange' || point));
+  const fills = direct.filter(e => e.type === 'fill' && e.orderId === plan.entryReference);
+  const ids = new Set();
+  let total = 0n;
+  for (const fill of fills) {
+    if (ids.has(fill.id) || (fill.subaccount ?? 0) !== 0 || fill.symbol !== row.symbol ||
+        fill.side !== (row.side === 'bid' ? 'buy' : 'sell') || !Number.isSafeInteger(fill.time) ||
+        fill.time < row.created_at || fill.time > row.updated_at ||
+        typeof fill.quantity !== 'string' || !/^\d{1,32}(?:\.\d{1,18})?$/.test(fill.quantity) ||
+        fixedDecimal(fill.quantity) <= 0n) return {reason:'fillDetails'};
+    ids.add(fill.id);
+    total += fixedDecimal(fill.quantity);
+  }
+  const complete = point && point.count === direct.length && point.from <= row.created_at &&
+    point.checkedAt >= row.updated_at && point.through >= row.updated_at;
+  if (total > filled || (complete && total !== filled)) return {reason:'fillAmount'};
+  return {journal:complete ? 'checked' : fills.length ? 'partial' : 'unavailable', journalFilled:textAmount(total)};
 }
 
 function pacificaInstrumentTypes(body) {

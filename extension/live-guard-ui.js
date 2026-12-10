@@ -84,7 +84,8 @@
     if (venue === 'pacifica') {
       if (!data.rawValue) return false;
       const state = globalThis.PerpAtlasDirection?.pacificaOrder?.(data.input);
-      if (state?.status !== 'bound' || state.side !== data.side) return false;
+      if (state?.status !== 'bound' || state.side !== data.side || !['Market','Limit'].includes(state.mode)) return false;
+      data.orderType = state.mode.toLowerCase();
       const label = data.side === 'long' ? 'Long / Buy' : 'Short / Sell';
       return pacificaButton(scope) === button && normal(button.innerText) === label;
     }

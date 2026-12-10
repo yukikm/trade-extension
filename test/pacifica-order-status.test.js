@@ -21,7 +21,7 @@ test('registered order reads all account-scoped pages and preserves exact partia
   });
   assert.equal(urls.length,2);
   assert.deepEqual(actual,{state:'partialCancel',orderId:row.order_id,initial:row.initial_amount,filled:row.filled_amount,
-    cancelled:'2',remaining:'0',unit:'SOL',updatedAt:150});
+    cancelled:'2',remaining:'0',unit:'SOL',updatedAt:150,association:'registered',journal:'unavailable',createdAt:120});
 });
 test('only the exchange status corroborated by nonnegative amounts can identify an outcome',async () => {
   for (const [order_status,filled_amount,cancelled_amount,expected] of [
@@ -38,4 +38,37 @@ test('ambiguous, earlier, wrong scope and incomplete pages cannot establish the 
     assert.equal((await pacificaOrderStatus(plan,async()=>envelope(rows))).state,'unknown');
   await assert.rejects(pacificaOrderStatus(plan,async()=>new Response(JSON.stringify({success:true,data:[row],has_more:false}),{status:206})));
   assert.equal((await pacificaOrderStatus({...plan,subaccount:1},()=>assert.fail('unexpected HTTP call'))).state,'unknown');
+});
+
+test('order creation, eventual fill, and registration are separate clocks; a lookup never certifies the plan',async()=>{
+  const month=30*86400000, lookup=(p,r)=>pacificaOrderStatus(p,async()=>envelope([r]));
+  assert.equal((await lookup({...plan,capture:{...plan.capture,orderType:undefined}},row)).reason,'missingType');
+  assert.equal((await lookup({...plan,entryReferenceRegisteredAt:130},{...row,created_at:120+month,updated_at:150+month})).reason,'registration');
+  const later=await lookup({...plan,entryReferenceRegisteredAt:130},{...row,updated_at:month+150});
+  assert.equal(later.state,'partialCancel');assert.equal(later.createdAt,120);assert.equal(later.association,'registered');
+  const newOrder=await lookup({...plan,entryReferenceRegisteredAt:month+170},{...row,created_at:month+120,updated_at:month+150});
+  assert.equal(newOrder.association,'registered');assert.equal(newOrder.createdAt,month+120);
+});
+test('reconcile the source order with direct fills and the exact extent of the most recent import',async()=>{
+  const fill={venue:'pacifica',account:plan.account,symbol:'SOL',importSource:'exchange',type:'fill',id:'f',
+    orderId:plan.entryReference,time:130,side:'buy',quantity:row.filled_amount};
+  const point={version:1,venue:'pacifica',account:plan.account,from:10,through:160,checkedAt:170,count:1,blocked:[],hash:'a'.repeat(64)};
+  const lookup=(change,events,checkpoint)=>pacificaOrderStatus(plan,async()=>envelope([{...row,...change}]),undefined,
+    ()=>({events,syncPoints:checkpoint?[checkpoint]:[]}));
+  assert.equal((await lookup({},[fill],point)).journal,'checked');
+  assert.equal((await lookup({order_status:'rejected',filled_amount:'0',cancelled_amount:'0'},[fill],point)).reason,'fillAmount');
+  for(const changed of [{time:100},{time:151},{side:'sell'},{symbol:'ETH'}])
+    assert.equal((await lookup({},[{...fill,...changed}],point)).reason,'fillDetails');
+  assert.equal((await lookup({},[{...fill,quantity:'1'}],point)).reason,'fillAmount');
+  assert.equal((await lookup({},[{...fill,quantity:'1'}],{...point,checkedAt:145})).journal,'partial');
+  assert.equal((await lookup({},[{...fill,importSource:'file',quantity:'200'}],null)).journal,'unavailable');
+  assert.equal((await lookup({},[{...fill,account:'other',quantity:'200'}],null)).journal,'unavailable');
+});
+
+test('a Pacifica native click persists the observed market or limit mode even without an estimate', async()=>{
+  const {nativeEntryPlan}=await import('../extension/native-plan.js');
+  const action={eventId:crypto.randomUUID(),clickedAt:Date.now(),account:plan.account,pdaIndex:0,subaccount:0,
+    symbol:'SOL',unit:'SOL',value:2,rawQuantity:'2',purpose:'open',side:'long'};
+  for(const orderType of ['market','limit'])assert.equal(nativeEntryPlan('pacifica',{...action,orderType},null,action.clickedAt).capture.orderType,orderType);
+  assert.equal(nativeEntryPlan('pacifica',action,null,action.clickedAt).capture.orderType,undefined);
 });
