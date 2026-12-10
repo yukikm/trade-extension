@@ -22,7 +22,7 @@ function limit(value) {
 
 // Realized cash, never mark-to-market. Carry the basis of the remaining lots
 // across additions. Only the last fill sees the final USD settlement adjustment.
-function postings(position, plans) {
+export function postings(position, plans) {
   const rows = [], orders = new Set();
   let held = 0n, basis = 0n, realized = 0n, fees = 0n, funding = 0n;
   const direction = position.side === 'long' ? 1n : -1n;
@@ -80,8 +80,8 @@ function postings(position, plans) {
 
 // One fill can end one position and open another. Its close cannot have
 // triggered a cooldown before its own opening, and its cash posts only once.
-function mergeReversals(rows) {
-  const key = row => JSON.stringify([row.position.symbol, row.event.id]);
+export function mergeReversals(rows) {
+  const key = row => JSON.stringify([row.position.symbol, row.event.idScope, row.event.id]);
   const closes = new Map(), settled = new Map(), carried = new Set();
   for (const row of rows) {
     if (row.closing && row.event.type === 'fill') closes.set(key(row), row);

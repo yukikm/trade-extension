@@ -3,7 +3,7 @@ import { jupiterMints } from './markets.js';
 import { tr } from './i18n.js';
 import { journalBaseline } from './review-history.js';
 import { describeScan, distinctPageRows, openHistoryScan, pageBounds, scanProgress } from './history-pages.js';
-import { createSyncPoint, prepareSync, syncPoint, syncFailed, verifyRetained, watchCoverage } from './history-sync.js';
+import { checkFullHistory, createSyncPoint, prepareSync, syncPoint, syncFailed, verifyRetained, watchCoverage } from './history-sync.js';
 // Read-only public schemas from pacifica-fi/pacifica-mcp (account.ts, orders.ts)
 // and Bulk-trade/bulk-client (bulk_api/messages/history.py).
 import { decimal as fixedDecimal, numeric, textAmount } from './decimal.js';
@@ -761,6 +761,7 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
     index.disabled = true;
     output.replaceChildren();
     status.textContent = tr('履歴を照会中…', 'Loading history…');
+    let scan;
     try {
       const owner = publicKey(input.value), atStart = getHistory?.();
       const selectedScope = scanScope();
@@ -773,7 +774,7 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
           }
         },
       };
-      const scan = await openHistoryScan(selectedScope, { ...options, resume: e.submitter === resume,
+      scan = await openHistoryScan(selectedScope, { ...options, resume: e.submitter === resume,
         kind: e.submitter === delta ? 'update' : 'full', baseline: journalBaseline(atStart, venue, owner) });
       const openNext = (after, baseline) => openHistoryScan(selectedScope, { ...options, after, baseline });
       const refresh = scan.kind !== 'update' ? null : venue === 'jupiter'
@@ -812,7 +813,7 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
             const fetcher = (url, init) => fetch(url, { ...init, signal: AbortSignal.any([init.signal, signal]) });
             let orderFailure;
             const [r, orders] = await Promise.all([
-              loadBulkHistory(owner, { includeOpen: true, fetcher, refresh: update, scan }),
+              loadBulkHistory(owner, { includeOpen: true, fetcher, refresh: update, scan, previousCheckpoint: syncPoint(getHistory?.(), venue, owner) }),
               plans?.length ? import('./bulk-orders.js').then(m => m.loadBulkOrders(owner, { signal, scan })).catch(error => {
                 orderFailure = error;
                 return null;
@@ -850,6 +851,8 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
                 ` Skipped accounts and markets with fill sizes outside the quantity increment (${symbols}).`
               );
             }
+            if (!update && r.checkedRange)
+              checkFullHistory(getHistory?.()?.events ?? [], r.confirmedHistory.events, { venue, account: owner }, r.checkedRange);
             const hasEvents = r.confirmedHistory.events.length > 0;
             if (!hasEvents && !plans?.length)
               throw new Error(tr('取り込める照合済みの建玉がありません。', 'No verified positions are available to import.') + summary);
@@ -880,6 +883,7 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
           } catch (error) {
             if (!sync.isConnected) return;
             let message = error.message;
+            if (error.reconciliation && current()) await scan.recordMismatch(error.reconciliation);
             if (error.partialBulk && current()) {
               if (update) {
                 message = tr('差分の連続性を確認できません。履歴を取得し直してください。',
@@ -941,6 +945,7 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
         const fetcher = (url, init) => fetch(url, { ...init, signal: AbortSignal.any([init.signal, active]) });
         const history = await loadPacificaHistory(owner, { refresh, fetcher, scan });
         if (!current()) return;
+        if (!refresh) checkFullHistory(atStart?.events ?? [], history.events, { venue, account: owner });
         if (history.events.length) {
           const point = await createSyncPoint(venue, owner, history.events, { from: refresh?.boundary, checkedAt: scan.started });
           await scan.assertCurrent();
@@ -953,6 +958,7 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
         await scan.finish();
       }
     } catch (error) {
+      if (!active.aborted && error.reconciliation) await scan?.recordMismatch(error.reconciliation);
       if (!active.aborted) status.textContent = error.message;
     } finally {
       delta.disabled = button.disabled = false;

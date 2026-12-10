@@ -250,7 +250,7 @@ export function createLiveService({
     // the estimate at that click; all interactive reads require a current receipt.
     const asOf = Number.isSafeInteger(clickedAt) ? Math.min(clickedAt, now) : now;
     if (receipt.validUntil <= asOf) {
-      await erase(type, tabOf(scope));
+      if (clickedAt == null) await erase(type, tabOf(scope));
       return null;
     }
     return receipt.value;
@@ -466,8 +466,9 @@ export function createLiveService({
     };
     // The model normally fixes USD spent at the slipped entry. A base order
     // instead fixes base units, so keep that exact quantity after entry slippage.
+    const limitEntry = reference.priceKind === 'limit-field';
     const sizeExits = (size) => scenario({
-      ...terms, notional: entryNotional(size, input.unit, input.side, input.slippageBps),
+      ...terms, limitEntry, notional: entryNotional(size, input.unit, input.side, limitEntry ? 0 : input.slippageBps),
     });
     const exits = sizeExits(notional);
     const comparisonExits = sizeExits(compareNotional);
@@ -531,7 +532,7 @@ export function createLiveService({
       snapshot, lot, symbol, size:draft.orderDraft.size, ticket:draft.orderDraft.ticket,
       selectedId:link?.selectedId, ratio:input.compareRatio, ratioPct:draft.orderDraft.ratioPct,
       quote:reference.priceKind !== 'manual' && ['pacifica','phoenix'].includes(venue) ? 'USDC' : 'USD',
-      reference:draft.orderDraft.entryExact ?? entryPrice, terms,
+      reference:draft.orderDraft.entryExact ?? entryPrice, terms, limitEntry,
     });
     if (draft.orderDraft?.ticket?.operation === 'reduceOnly' && !snapshot) throw stale();
     const validUntil = Math.min(snapshot?.validUntil ?? Infinity, reference.validUntil, daily?.validUntil ?? Infinity, similar ? cutoff + BAR : Infinity);
@@ -560,7 +561,7 @@ export function createLiveService({
     const preset = await appliedPreset(venue, draft.ruleId, input);
     result.preset = preset;
     const record = {
-      ...terms,
+      ...terms, ...(limitEntry && {limitEntry:true}),
       ...(positionComparison && {positionComparison, revision:draft.revision, orderInput:draft.orderDraft.size,
         orderTicket:draft.orderDraft.ticket, ratioPercent:draft.orderDraft.ratioPct}),
       ...(snapshot && {account:snapshot.account, observation:{account:snapshot.account,fetchedAt:snapshot.fetchedAt}}),
@@ -652,11 +653,22 @@ export function createLiveService({
       return { ok: true, id };
     });
   }
-  function capture(venue, scope, action, observed) {
+  // Pin the evidence for this activation at receipt. The native action itself
+  // immediately invalidates the shared position, even while tabs.get is pending.
+  function clickDraft(scope, action, observed) {
+    if (!action?.estimateId) return null;
+    const revision = revisions.get(scope);
+    const position = observed?.(action.account);
+    return read('pending', scope, action.clickedAt).then(record =>
+      record?.id === action.estimateId && (revision == null || record.revision === revision) &&
+      (!record.observation || (record.observation.account === action.account &&
+        position?.fetchedAt === record.observation.fetchedAt)) ? record : null).catch(() => null);
+  }
+  function capture(venue, scope, action, observed, clickedDraft = clickDraft(scope, action, observed)) {
     return ordered(tabOf(scope), async () => {
-      const pending = action.estimateId ? await read('pending', scope, action.clickedAt) : null;
+      const pending = await clickedDraft;
       const symbol = action.symbol ?? 'SOL';
-      let record = nativeEntryPlan(venue, action, pending?.symbol === symbol && currentDraft(scope, pending, observed) && (!pending.account || pending.account === action.account) ? pending : null, clock());
+      let record = nativeEntryPlan(venue, action, pending?.symbol === symbol && (!pending.account || pending.account === action.account) ? pending : null, clock());
       if (!record.capture.estimateId) {
         const terms = action.ruleInputs;
         record.preset = terms && (terms.signalMode ?? 'threshold') === record.signalMode
@@ -698,5 +710,5 @@ export function createLiveService({
     const history = await getHistory(marketKey(venue, symbol));
     return !history?.historyError && currentCandleWindow(history?.data, venue, clock(), symbol) ? history.data : null;
   }
-  return { refresh, estimate, save, capture, closeTab, pendingDraft, marketBars, cachedBars };
+  return { refresh, estimate, save, capture, clickDraft, closeTab, pendingDraft, marketBars, cachedBars };
 }

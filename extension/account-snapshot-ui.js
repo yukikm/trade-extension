@@ -52,7 +52,9 @@
         venue === 'pacifica' ? button.matches('div.flex > button.flex-1') && /^(?:Long \/ Buy|Short \/ Sell)$/.test(label) :
         /^(?:Buy \/ Long|Sell \/ Short|買い \/ ロング|売り \/ ショート)$/.test(label)) changed();
     }
-    for (const type of ['click', 'submit']) window.addEventListener(type, capture, true);
+    // The guard at window capture records the verified pre-action draft first.
+    // Invalidate at document capture before the native button receives the event.
+    for (const type of ['click', 'submit']) document.addEventListener(type, capture, true);
   }
   function ticketMarketMatches(venue, symbol) {
     if (venue === 'pacifica') return globalThis.PerpAtlasDirection?.pacificaMarket()?.symbol === symbol;

@@ -10,6 +10,8 @@
       snapshot:['口座・建玉の照合待ち','Verify the order account and positions'],
       ticket:['注文用途の照合待ち','Order intent is unverified'],target:['対象建玉の照合待ち','Target position is unverified'],
       lot:['取引所のロット仕様が不明','Market lot rules unavailable'],offLot:['端数ロットの受付数量が不明','Accepted size for the fractional lot is unknown'],
+      belowMinimum:['取引所の最低注文額未満','Below the minimum order notional'],
+      aboveMaximum:['取引所の最大注文額超過','Above the maximum order notional'],
       belowLot:['最小ロット未満','Below one lot'],size:['注文数量の単位が不明','Order quantity units are unverified'],
       sizeQuote:['注文元本と価格の通貨換算が不明','Order notional and price use different currencies'],
       displayed:['担保からの正確な建玉数量が不明','Exact position size from collateral is unavailable'],
@@ -32,7 +34,7 @@
       return element;
     }
     append(container,'strong',tr('現在の建玉からの試算','Estimate against current positions'));
-    const fmt = new Intl.NumberFormat(tr('ja-JP','en-US'), {maximumFractionDigits:18});
+    const fmt = new Intl.NumberFormat(tr('ja-JP','en-US'), {maximumFractionDigits:30});
     for (const [key,label] of [['current',tr('今回','Current')],['comparison',tr('比較','Comparison')]]) {
       const item = report[key];
       if (!item) continue;

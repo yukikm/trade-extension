@@ -10,17 +10,17 @@ const endpoints = {
   pacifica: 'https://api.pacifica.fi/api/v1/info',
   phoenix: 'https://perp-api.phoenix.trade/v1/view/exchange/markets',
 };
-const exactFields = new Set(['lotSize', 'sizeIncrement', 'lot_size']);
+const exactFields = new Set(['lotSize', 'sizeIncrement', 'lot_size', 'min_order_size', 'max_order_size']);
 const caches = new WeakMap();
 const lifetime = 5000;
 
-function stepValue(raw) {
+function stepValue(raw, allowZero = false) {
   // readJson preserves JSON number tokens. Without that capability, only exact
   // integer Numbers or decimal strings can substantiate a fractional increment.
   if (typeof raw !== 'string' && !Number.isSafeInteger(raw)) return null;
   if (!/^\d{1,30}(?:\.\d{1,30})?(?:e[+-]?\d{1,2})?$/i.test(String(raw))) return null;
   const value = decimal(raw, { exact: true });
-  return value > 0n ? value : null;
+  return value > 0n || (allowZero && value === 0n) ? value : null;
 }
 
 function selected(rows, id) {
@@ -56,7 +56,7 @@ function bulkStep(body, id, base) {
 
 function marketLot(body, venue, symbol, marketId) {
   if (!completePage(body)) return null;
-  let step, rounding = 'exact';
+  let step, rounding = 'exact', limits;
   if (venue === 'bulk') step = bulkStep(body, marketId, symbol);
   else if (venue === 'pacifica') {
     // pacifica-fi/pacifica-mcp fbbea196, src/tools/markets.ts: lot_size is
@@ -66,6 +66,12 @@ function marketLot(body, venue, symbol, marketId) {
     if (!row || (row.instrument_type != null && row.instrument_type !== 'perpetual')) return null;
     const increment = stepValue(row.lot_size);
     if (increment) step = textAmount(increment);
+    const lower = stepValue(row.min_order_size, true), upper = stepValue(row.max_order_size);
+    if ((row.min_order_size != null && lower == null) || (row.max_order_size != null && upper == null) ||
+        (lower != null && upper != null && lower > upper)) return null;
+    if (lower != null || upper != null) limits = Object.freeze({
+      ...(lower != null && {min:textAmount(lower)}), ...(upper != null && {max:textAmount(upper)}),
+    });
   } else {
     // Ellipsis-Labs/rise-public bf267875, ts/src/orderPackets.ts and units.ts:
     // baseUnitsToBaseLotsWithMarketParams divides the exact decimal, rounding down.
@@ -74,7 +80,7 @@ function marketLot(body, venue, symbol, marketId) {
     step = textAmount(places >= 0 ? UNIT / 10n ** BigInt(places) : UNIT * 10n ** BigInt(-places));
     rounding = 'floor';
   }
-  return step ? Object.freeze({ step, unit: symbol, rounding, source: endpoints[venue] }) : null;
+  return step ? Object.freeze({ step, unit: symbol, rounding, ...(limits && {notionalLimitsUsd:limits}), source: endpoints[venue] }) : null;
 }
 
 export async function loadOrderLot({ venue, symbol, marketId, fetcher = fetch, now = Date.now() }) {

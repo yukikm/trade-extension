@@ -13,7 +13,8 @@ const ticket = `<main style="margin:80px 0 0 50vw">
 <div><input id="price" placeholder="Price" value="110"><span></span><div><div><a>Mid</a><span>USD</span></div></div></div>
 <div><input id="sol" placeholder="Amount" value="3"><div><span>SOL</span></div></div>
 <div><button id="reduce" role="switch" aria-label="Reduce Only" aria-checked="false"></button></div>
-<button role="switch" aria-label="TP/SL" aria-checked="false"></button></div></main>`;
+<button role="switch" aria-label="TP/SL" aria-checked="false"></button>
+<div class="flex"><button type="button" class="flex-1" id="entry">Short / Sell</button></div></div></main>`;
 
 (async () => {
   const browser = await chromium.launch(launchOptions(false));
@@ -32,12 +33,24 @@ const ticket = `<main style="margin:80px 0 0 50vw">
     await page.evaluate(async address => {
       chrome.i18n = {getUILanguage:()=>'en'};
       let observation;
+      window.messages = [];
       const callbacks = new Set();
       const {createLiveService} = await import('/live-worker.js');
       const live = createLiveService({readLot:async()=>({unit:'SOL',step:'1',rounding:'floor',source:'test instrument'})});
       chrome.runtime = {id:'fixture',getURL:p=>location.origin + '/' + p,
         onMessage:{addListener:f=>callbacks.add(f),removeListener:f=>callbacks.delete(f)},
-        sendMessage: async ({type,draft,id}) => {
+        sendMessage: async ({type,draft,id,action}) => {
+          window.messages.push(type);
+          if (type === 'live-guard') return {ok:true,account:address,symbol:'SOL',observedAt:Date.now(),validUntil:Date.now()+8000,
+            rules:[{label:'pause',status:'inactive'}],position:'2',mode:'net'};
+          if (type === 'live-guard-invalidate' || type === 'live-account-changed') {observation = null; return {ok:true};}
+          if (type === 'live-entry-save') {
+            const pinned = live.clickDraft('1:fixture',action,()=>observation);
+            await new Promise(resolve=>setTimeout(resolve,100));
+            const result = await live.capture('pacifica','1:fixture',action,()=>observation,pinned);
+            (window.nativePlans ??= []).push(result);
+            return result;
+          }
           if (type === 'read-venue') return {available:true,context:{venue:'pacifica',symbol:'SOL'}};
           if (type === 'live-market') return {ok:false};
           if (type === 'live-account-stop') {observation = null; return {ok:true};}
@@ -61,7 +74,7 @@ const ticket = `<main style="margin:80px 0 0 50vw">
     await panel.read(root => {
       root.getElementById('position-change').open = true;
       for (const id of ['fee','slip']) {
-        const control = root.getElementById(id); control.value = '0'; control.dispatchEvent(new Event('input'));
+        const control = root.getElementById(id); control.value = id === 'slip' ? '100' : '0'; control.dispatchEvent(new Event('input'));
       }
     });
     await panel.click('Track in this tab');
@@ -74,14 +87,54 @@ const ticket = `<main style="margin:80px 0 0 50vw">
     assert.match((await view()).text,/Partial close|縮小/);
     await panel.click('#save');
     const saved = await page.evaluate(async()=> (await (await import('/storage.js')).allPlans())[0]);
+    assert.equal(saved.limitEntry,true);
+    assert.equal(saved.positionComparison.current.executionPrice,'110');
+    assert.equal(saved.positionComparison.comparison.executionPrice,'110');
     assert.equal(saved.positionComparison.current.realized,'20');
     assert.equal(saved.positionComparison.current.added,'1');
     assert.equal(saved.positionComparison.current.total,null);
+    await panel.read((root,address) => {
+      const details = [...root.querySelectorAll('details')].find(n=>n.querySelector('summary')?.textContent.includes('Order safeguards'));
+      details.open = true;
+      const fields = details.querySelector('.fields');
+      fields.querySelector('input[type=text]').value = address;
+      fields.querySelector('input[type=number]').value = '10';
+    },address);
+    await panel.click('Enable in this tab');
+    await page.waitForFunction(()=>messages.includes('live-guard'));
+    await pauseUntil(async()=> (await view()).values.includes('20 USDC'),8000,'valid estimate at native order');
+    await page.locator('#entry').click();
+    await page.waitForFunction(()=>window.nativePlans?.length === 1);
+    assert.equal(await page.evaluate(()=>nativePlans[0].estimated),true);
+    const actions = await page.evaluate(()=>messages.slice(messages.indexOf('live-entry-save')));
+    assert.ok(actions.indexOf('live-guard-invalidate') > 0);
+    assert.ok(actions.indexOf('live-account-changed') > 0);
+    const native = await page.evaluate(async()=> (await (await import('/storage.js')).allPlans()).find(p=>p.capture));
+    assert.deepEqual(native.positionComparison,saved.positionComparison);
+    // No fresh consent was given. The next native order may be saved, but cannot
+    // reuse the first order's verified position and estimate.
+    await page.locator('#sol').fill('4');
+    await page.waitForFunction(()=>messages.filter(t=>t==='live-guard').length >= 2);
+    await page.locator('#entry').click();
+    await page.waitForFunction(()=>window.nativePlans?.length === 2);
+    const second = await page.evaluate(async()=> (await (await import('/storage.js')).allPlans()).find(p=>p.id===nativePlans[1].id));
+    assert.notEqual(second.capture.estimateId,native.capture.estimateId);
+    assert.equal(second.positionComparison?.current.purpose,undefined);
+    // The private order panel and its saved-plan renderer share the same precision.
+    const decimalViews = await page.evaluate(() => [true,false].map(privateValues=>{
+      const node = document.createElement('div');
+      PerpAtlasPositionEstimateUI.render(node,{current:{quantity:'1.00000000000000000001',unit:'USD'},
+        comparison:{quantity:'1',unit:'USD'}},{privateValues});
+      return privateValues ? [...node.querySelectorAll('[aria-label]')].map(n=>n.ariaLabel) : node.textContent;
+    }));
+    assert.deepEqual(decimalViews[0],['1.00000000000000000001 USD','1 USD']);
+    assert.ok(decimalViews[1].includes('1.00000000000000000001 USD'));
+    await panel.click('Track in this tab');
     await page.locator('#sol').fill('2');
     await page.locator('#reduce').evaluate(n=>n.setAttribute('aria-checked','true'));
     await pauseUntil(async()=> /Full close|全決済/.test((await view()).text),8000,'reduce-only classification');
     await page.goto(origin + '/dashboard.html?venue=pacifica&mode=live#plans');
-    const plan = page.locator('.plan-item').filter({hasText:/反転|Reversal/});
+    const plan = page.locator('.plan-item').filter({hasText:native.id});
     await plan.waitFor();
     assert.match(await plan.innerText(),/20 USDC/);
     assert.match(await plan.innerText(),/出口が未確定|Exit for new exposure is unconfirmed/);

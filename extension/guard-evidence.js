@@ -247,6 +247,8 @@ async function historyEvidence(venue, account, pdaIndex, subaccount, fetcher, cl
   throw Error(tr('取引所を確認してください。', 'Check the exchange.'));
 }
 
+export const guardObservationMs = 5000;
+
 export function createGuardService({
   fetcher = (url, options) => globalThis.fetch(url, options),
   clock = Date.now,
@@ -296,7 +298,7 @@ export function createGuardService({
     for (const [k, v] of cache) if (v.until <= now) cache.delete(k);
     let item = cache.get(key);
     if (!item || item.asOf > now) {
-      item = { venue, scope, asOf: now, until: Math.min(now + 30000, end),
+      item = { scope, venue, account, asOf: now, until: Math.min(now + 30000, end),
         reading: readHistory(venue, account, pdaIndex, subaccount, read, clock, start) };
       if (cache.size >= 32) cache.delete(cache.keys().next().value);
       cache.set(key, item);
@@ -313,7 +315,7 @@ export function createGuardService({
     if (positionsChanged) guard.invalidate(venue, msg);
     const decisionAt = clock();
     const fresh = cache.get(key) === item && decisionAt >= observedAt && observedAt >= now && decisionAt < item.until;
-    const validUntil = fresh ? Math.min(dailyOnly ? Infinity : observedAt + 5000, item.until) : 0;
+    const validUntil = fresh ? Math.min(dailyOnly ? Infinity : observedAt + guardObservationMs, item.until) : 0;
     const verified = fresh && history.dailyComplete && Array.isArray(history.cashflows);
     const daily = venue === 'bulk' ? {
       status: verified ? 'verified' : 'unknown', timeZone, start, end, asOf: item.asOf,
@@ -355,6 +357,9 @@ export function createGuardService({
   guard.invalidate = (venue, msg) => {
     const scope = scopeKey(venue, msg);
     for (const [key, item] of cache) if (item.scope === scope) cache.delete(key);
+  };
+  guard.invalidateAccount = (venue, account) => {
+    for (const [key, item] of cache) if (item.venue === venue && item.account === account) cache.delete(key);
   };
   return guard;
 }

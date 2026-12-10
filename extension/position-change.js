@@ -146,8 +146,9 @@
     function draw() {
       const input = Object.fromEntries(Object.entries(inputs).map(([key,node]) => [key,node.value]));
       if (holding) Object.assign(input, { heldSide: holding.side, held: holding.quantity, basis: holding.basis });
-      const report = calculate(input);
       const following = !edited.has('reference') && !!input.reference;
+      if (following && latest.limitEntry && input.orderSide === latest.orderSide) input.slip = '0';
+      const report = calculate(input);
       source.textContent = (following ? tr('価格は試算欄に連動。','Price follows the draft. ') : tr('価格は手入力。','Price is manual. ')) +
         (!edited.has('order') && input.order
           ? latest.roundedSize

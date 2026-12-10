@@ -665,7 +665,7 @@
         ? (market?.validUntil > Date.now() ? market.price : null)
         : source === 'field' ? (price.rawValue ?? price.value ?? null) : byId('manual').value;
       change.sync({
-        reference, orderSide: byId('side').value,
+        reference, orderSide: byId('side').value, limitEntry:source === 'field',
         referenceQuote: source !== 'manual' && ['phoenix', 'pacifica'].includes(context.venue) ? 'USDC' : 'USD',
         order: linkedSize(size) && size.unit === symbol ? size.rawValue ?? size.displayedSize : null,
         roundedSize: context.venue === 'jupiter',
