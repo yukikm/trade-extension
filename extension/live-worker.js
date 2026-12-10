@@ -660,6 +660,9 @@ export function createLiveService({
       (!record.observation || observed?.(record.observation.account)?.fetchedAt === record.observation.fetchedAt);
   }
 
+  async function currentAssessment(record) {
+    return !record.assessment || (await assessmentVersion(record.venue,record.symbol))?.digest === record.assessment.digest;
+  }
   function save(scope, id, observed) {
     return ordered(tabOf(scope), async () => {
       const record = await read('pending', scope);
@@ -670,7 +673,7 @@ export function createLiveService({
         const validUntil = record.validUntil ?? Math.min(record.quote.validUntil, record.dailyProjection?.validUntil ?? Infinity);
         // Check the timestamp written to the plan, including a cutoff crossed
         // between reading the session receipt and starting the IndexedDB write.
-        if (record.assessment && (await assessmentVersion(record.venue,record.symbol))?.digest !== record.assessment.digest)
+        if (!await currentAssessment(record))
           throw new Error(tr('固定評価資料が変わりました。試算を更新してください。', 'The evaluation evidence changed. Refresh the estimate.'));
         const savedAt = clock();
         if (savedAt >= validUntil) throw new Error(tr('試算を更新してから計画を保存してください。', 'Refresh the estimate before saving a plan.'));
@@ -694,10 +697,14 @@ export function createLiveService({
     if (!action?.estimateId) return null;
     const revision = revisions.get(scope);
     const position = observed?.(action.account);
-    return read('pending', scope, action.clickedAt).then(record =>
-      record?.id === action.estimateId && (revision == null || record.revision === revision) &&
-      (!record.observation || (record.observation.account === action.account &&
-        position?.fetchedAt === record.observation.fetchedAt)) ? record : null).catch(() => null);
+    return read('pending', scope, action.clickedAt).then(async record => {
+      if (record?.id !== action.estimateId || (revision != null && record.revision !== revision) ||
+          (record.observation && (record.observation.account !== action.account || position?.fetchedAt !== record.observation.fetchedAt)))
+        return null;
+      if (record.assessment?.status === 'eligible' &&
+          (action.purpose !== 'open' || (action.orderType && action.orderType !== 'market'))) return null;
+      return await currentAssessment(record) ? record : null;
+    }).catch(() => null);
   }
   function capture(venue, scope, action, observed, clickedDraft = clickDraft(scope, action, observed)) {
     return ordered(tabOf(scope), async () => {

@@ -20,11 +20,16 @@ test('an observed new USD order displays and saves the exact independent result 
   const estimate = async()=> (await live.estimate('bulk','1:ticket',draft,'SOL',()=>snapshot)).estimate;
   const initial=await estimate();
   assert.deepEqual(initial.assessment.sizes.map(x=>[x.mean,x.bottomMean]),[['4','-30'],['8','-60']]);
+  const action = {account:snapshot.account,estimateId:initial.id,clickedAt:now,purpose:'open',orderType:'market'};
+  assert.equal((await live.clickDraft('1:ticket',action,()=>snapshot)).id,initial.id);
+  assert.equal(await live.clickDraft('1:ticket',{...action,orderType:'limit'},()=>snapshot),null);
+  assert.equal(await live.clickDraft('1:ticket',{...action,purpose:'increase'},()=>snapshot),null);
   await live.save('1:ticket',initial.id,()=>snapshot);
   assert.deepEqual(saved[0].assessment,initial.assessment);
   const earlier=await estimate();
   digest='corrected';
   bundle.orders.windows[2].orders[1].feeCashUsd=null;
+  assert.equal(await live.clickDraft('1:ticket',{...action,estimateId:earlier.id},()=>snapshot),null);
   await assert.rejects(live.save('1:ticket',earlier.id,()=>snapshot));
   const corrected=await estimate();
   assert.equal(corrected.assessment.status,'held');
