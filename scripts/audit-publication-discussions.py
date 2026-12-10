@@ -6,9 +6,9 @@ import json
 import re
 import subprocess
 
+from publication_indicators import RULES, indicators
+
 PATTERNS = {
-    'credential_marker': re.compile(
-        r'(?:-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|\b(?:github_pat_|gh[pousr]_|sk-(?:proj-|svcacct-)?)[A-Za-z0-9_-]{18,}|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b)'),
     'named_credential_value': re.compile(
         r'''(?i)\b(?:api[_-]?key|api[_-]?secret|invite[_-]?code|access[_-]?token|authorization)\s*["']?\s*[:=]\s*["']?(?:Bearer\s+)?[A-Za-z0-9_+/=-]{12,}'''),
     'possible_chain_identifier': re.compile(r'(?<![A-Za-z0-9])[1-9A-HJ-NP-Za-km-z]{32,90}(?![A-Za-z0-9])'),
@@ -19,6 +19,12 @@ PATTERNS = {
         r'!\[[^\]]*\]\(|<(?:img|video|audio)\b|github\.com/(?:user-attachments|[^/ ]+/[^/ ]+/files)/|user-images\.githubusercontent\.com/', re.I),
 }
 REPO_PATTERN = re.compile(r'[\w.-]+/[\w.-]+')
+
+def document_candidates(content):
+    # The same indicators scan Git blobs, commit text, GitHub issue bodies,
+    # PR reviews and comments. Keep additional prose and attachment checks.
+    return indicators(content) | {name for name, pattern in PATTERNS.items() if pattern.search(content)}
+
 
 def github_pages(endpoint):
     result = subprocess.run(['gh', 'api', '--paginate', '--jq', '.[] | @json', endpoint], stdout=subprocess.PIPE,
@@ -39,9 +45,7 @@ def main():
 
     def inspect(kind, content):
         documents[kind] += 1
-        for label, pattern in PATTERNS.items():
-            if pattern.search(content):
-                matches[label] += 1
+        matches.update(document_candidates(content))
 
     for entry in github_pages(repo + '/issues?state=all&per_page=100'):
         kind = 'pull_request' if 'pull_request' in entry else 'issue'
@@ -53,8 +57,9 @@ def main():
         for row in github_pages(repo + '/' + endpoint + '?per_page=100'):
             inspect(kind, row['body'] or '')
 
+    labels = RULES.keys() | PATTERNS.keys() | {'possible_solana_address_or_signature', 'external_lfs_pointer'}
     print(json.dumps({'documents':dict(documents),
-                      'documents_with_candidate':{key:matches[key] for key in PATTERNS}}, indent=2))
+                      'documents_with_candidate':{key:matches[key] for key in sorted(labels)}}, indent=2))
 
 if __name__ == '__main__':
     main()
