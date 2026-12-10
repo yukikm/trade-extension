@@ -26,21 +26,32 @@ export function scanProgress(scope) {
   });
 }
 
+// An outstanding position query may not reveal its owner until a later RPC
+// response. Keep deletion fences only for the lifetime of that query.
+export async function rpcOwnerTag(owner) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(owner));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
 // A staged response can contain multiple subaccounts in a single upstream page.
 // Discard its whole cursor chain when deleting a constituent account's history.
-export function deleteHistoryPages(tx, { venue, account, subaccount, positions }) {
+export function deleteHistoryPages(tx, { venue, account, subaccount, positions, rpcOwner }) {
   const scopes = tx.objectStore('scans');
-  const cursor = scopes.openKeyCursor(IDBKeyRange.bound(['live', venue], ['live', venue, []]));
+  const cursor = scopes.openCursor(IDBKeyRange.bound(['live', venue], ['live', venue, []]));
   cursor.onsuccess = () => {
     const item = cursor.result;
     if (!item) return;
     const key = item.key;
     const [, , address, index, source] = key;
-    const matches = source === 'rpc-position' ? positions.has(address) :
+    const matches = source === 'rpc-position' ? positions.has(address) || item.value.ownerTags?.includes(rpcOwner) :
       address === account && (venue !== 'phoenix' || !subaccount || subaccount.startsWith('PDA ' + index + ' / '));
     if (matches) {
       for (const name of ['pages', 'streams']) tx.objectStore(name).delete(range(key));
       scopes.delete(key);
+    } else if (source === 'rpc-position' && rpcOwner && !item.value.complete) {
+      const excluded = new Set(item.value.excludedOwnerTags);
+      excluded.add(rpcOwner);
+      item.update({ ...item.value, excludedOwnerTags: [...excluded] });
     }
     item.continue();
   };
@@ -113,7 +124,7 @@ export async function openHistoryScan(scope, { resume = false, after, signal, on
           'The exchange history changed. Start a fresh lookup.'));
       const page = cached ?? await fetchPage();
       signal?.throwIfAborted();
-      const { next, count, oldest, newest, missing } = inspect(page);
+      const { next, count, oldest, newest, missing, ownerTags } = await inspect(page);
       if (cached != null) return page;
       const updated = await transaction(stores, 'readwrite', (tx, done, abort) => {
         const scans = tx.objectStore('scans'), streams = tx.objectStore('streams');
@@ -121,6 +132,13 @@ export async function openHistoryScan(scope, { resume = false, after, signal, on
         owner.onsuccess = () => {
           const current = owner.result;
           if (signal?.aborted || current?.id !== state.id || current.complete) return abort(conflict());
+          // Deletion can commit while the first owner-bearing page is in flight.
+          if (ownerTags?.some(tag => current.excludedOwnerTags?.includes(tag))) {
+            for (const name of ['pages', 'streams']) tx.objectStore(name).delete(range(scope));
+            scans.delete(scope);
+            done(null);
+            return;
+          }
           const req = streams.get([scope, stream]);
           req.onsuccess = () => {
             if ((req.result ? req.result.next : '') !== mark || (next != null && String(next) === mark))
@@ -130,6 +148,7 @@ export async function openHistoryScan(scope, { resume = false, after, signal, on
             const pending = (current.pending ?? 0) + Number(end != null) - Number(req.result?.next != null);
             const info = { ...current, pages: current.pages + 1, count: current.count + count, updatedAt,
               pending, missing: (current.missing ?? 0) + Number(Boolean(missing)), last: { name: stream, next: end } };
+            if (ownerTags?.length) info.ownerTags = [...new Set([...(current.ownerTags ?? []), ...ownerTags])];
             if (oldest != null) info.oldest = Math.min(current.oldest ?? oldest, oldest);
             if (newest != null) info.newest = Math.max(current.newest ?? newest, newest);
             streams.put({ next: end, updatedAt }, [scope, stream]);
@@ -139,6 +158,7 @@ export async function openHistoryScan(scope, { resume = false, after, signal, on
           };
         };
       });
+      if (!updated) throw conflict();
       onProgress?.(updated);
       return page;
     },
@@ -149,6 +169,7 @@ export async function openHistoryScan(scope, { resume = false, after, signal, on
           if (req.result?.id !== state.id) return abort(conflict());
           for (const name of ['streams', 'pages']) tx.objectStore(name).delete(range(scope));
           const info = { ...req.result, complete: true };
+          delete info.excludedOwnerTags;
           scans.put(info, scope);
           done(info);
         };

@@ -1,5 +1,5 @@
 import { tr } from './i18n.js';
-import { baselineForScan, describeScan, openHistoryScan, pageBounds, scanProgress } from './history-pages.js';
+import { baselineForScan, describeScan, openHistoryScan, pageBounds, rpcOwnerTag, scanProgress } from './history-pages.js';
 // GMTrade Store IDL and SDK revision 15bedeb8be949184e248bd502a2d46b154176e0b.
 // See docs/gmtrade-history.md for the wire format and conversion sources.
 import { UNIT, decimal, textAmount, displayValue } from './decimal.js';
@@ -476,8 +476,10 @@ async function readGmtradePage(query, key, before, options, scan) {
   const page = await scan.read('events', before, () => {
     fresh = true;
     return fetchPage();
-  }, page => ({
+  }, async page => ({
     ...pageBounds(page.events, event => event.time),
+    ownerTags: query === gmtradePage
+      ? await Promise.all([...new Set(page.events.map(event => event.user))].map(rpcOwnerTag)) : undefined,
     count: page.examined,
     missing: page.unavailable > 0,
     next: page.next,
