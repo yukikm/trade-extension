@@ -560,7 +560,7 @@ function nativeImportControls(output, venue, data, account, index, active, onNat
       tr('表示の絞り込みにかかわらず、同じ建玉は更新し、ほかの保存済み履歴は残します。',
         'View filters do not apply. Matching positions are updated and other saved history is kept.');
     save.disabled = !n;
-    update.hidden = !phoenix || !n || atStart?.revision !== getHistory?.()?.revision ||
+    update.hidden = !phoenix || !n || journalBaseline(atStart,venue,account) !== journalBaseline(getHistory?.(),venue,account) ||
       !selected().some(row => row.complete && previous.has(row.id));
     if (!update.hidden) help.textContent += tr(
       ' 差分取込では、選択範囲の新規・変更分と各サブ口座で保存済みの直近1件の約定を再取得します。他の決済集計が同じ建玉は保存済みの約定を使います。',
@@ -586,7 +586,7 @@ function nativeImportControls(output, venue, data, account, index, active, onNat
     try {
       const batch = selected();
       const checkRevision = () => {
-        if (incremental && (!atStart || getHistory?.()?.revision !== atStart.revision)) syncFailed();
+        if (incremental && (!atStart || journalBaseline(getHistory?.(),venue,account) !== journalBaseline(atStart,venue,account))) syncFailed();
       };
       checkRevision();
       if (savedScan) {
@@ -802,7 +802,7 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
           if (sync.disabled || active.aborted || !sync.isConnected) return;
           const sourceFile = update ?? getHistory?.();
           const revision = sourceFile?.revision;
-          const baseline = journalBaseline(sourceFile,venue,owner);
+          const baseline = journalBaseline(update ? atStart : sourceFile,venue,owner);
           if (owner !== input.value.trim()) {
             status.textContent = tr('アドレスが変わりました。履歴を取得し直してください。', 'The address changed. Reload the history.');
             return;

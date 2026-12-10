@@ -259,7 +259,14 @@ async function handle(message, sender, snapshotRequest) {
   }
   if (message.type === 'live-guard-settings') {
     const {venue} = context;
-    if (message.operation === 'list') return {ok:true, records:await guardSettings.list(venue)};
+    if (message.operation === 'list') {
+      const records = await guardSettings.list(venue);
+      const available = await Promise.all(records.map(async record => {
+        try { await readAccountFence({venue,account:record.config.account}); return record; }
+        catch { return null; }
+      }));
+      return {ok:true,records:available.filter(Boolean)};
+    }
     if (message.operation === 'read') return {ok:true, accountGeneration:await readAccountFence(ownerScope), record:await guardSettings.read(venue, message)};
     const record = await accountWrite(ownerScope, message.accountGeneration, () => guardSettings.write(venue, message));
     return {ok:true, record};

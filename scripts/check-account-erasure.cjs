@@ -19,7 +19,7 @@ async function main() {
     const name = new URL(req.url, 'http://localhost').pathname.slice(1);
     if (!/^[a-z0-9-]+\.(html|css|js)$/.test(name)) return res.writeHead(404).end();
     try {
-      const data = name === 'fixture.html' ? '<!doctype html><title>Test</title>' : name === 'restart-worker.js' ? await readFile(path.join(__dirname,'erasure-worker-fixture.mjs')) : await readFile(path.join(__dirname, '../extension', name));
+      const data = name === 'fixture.html' ? '<!doctype html><title>Test</title>' : name === 'restart-worker.js' ? await readFile(path.join(__dirname,'erasure-worker-fixture.mjs')) : name === 'worker-chrome.js' ? await readFile(path.join(__dirname,'erasure-worker-chrome.mjs')) : await readFile(path.join(__dirname, '../extension', name));
       const type = { '.js': 'text/javascript', '.html': 'text/html', '.css': 'text/css' }[path.extname(name)];
       res.writeHead(200, { 'Content-Type': type, 'Cache-Control':'no-store' }).end(data);
     } catch { res.writeHead(404).end(); }
@@ -194,8 +194,10 @@ async function main() {
       await addPlan({id:'literal-demo',venue:'bulk',account:'demo',mode:'live'});
       await addPlan({id:'actual-demo',venue:'bulk',account:'demo',mode:'demo'});
     });
+    await replaceJournal(peer,{version:1,startsFlat:true,events:[fill(b,'fill-B'),fill('demo','literal-live-fill')]});
     await ui.locator('input').first().fill('demo');
     await preview.click(); await ui.getByText('Plans or plan aggregates · 1',{exact:true}).waitFor();
+    await ui.getByText('History rows · 1',{exact:true}).waitFor();
     await remove.click(); await ui.getByText('Account data deleted.',{exact:true}).waitFor();
     const retained = await peer.evaluate(async()=> (await (await import('./storage.js')).allPlans()).map(p=>p.id));
     assert.ok(!retained.includes('literal-demo') && retained.includes('actual-demo'));
