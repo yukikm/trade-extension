@@ -15,6 +15,9 @@ function decodeHistory(data) {
     ...parseHistory(data, { allowSettlements: true, stored: true }),
     nativePositions: checkedNativePositions(data.nativePositions),
     revision: data.revision ?? null,
+    ledgerVersion: data.ledgerVersion ?? 0,
+    ledgerGroups: data.ledgerGroups ?? {},
+    derivedRevision: data.derivedRevision,
     accountRevisions: data.accountRevisions ?? {},
     orderLinks: data.orderLinks ?? [],
     bulkOrders: data.bulkOrders ?? [],
@@ -48,6 +51,18 @@ export async function loadStoredHistory() {
       return file;
     };
     saved = await navigator.locks.request('perp-atlas/journal-migration', migrate);
+  }
+  if (!saved.ledgerGroups || saved.derivedRevision !== saved.revision) {
+    await navigator.locks.request('perp-atlas/journal-migration', async () => {
+      const prior = await readJournal();
+      if (prior.ledgerGroups && prior.derivedRevision === prior.revision) return;
+      try { await saveJournal(prior, { expected: prior.revision }); }
+      catch (error) {
+        const latest = await readJournal();
+        if (!latest?.ledgerGroups || latest.derivedRevision !== latest.revision) throw error;
+      }
+    });
+    saved = await readJournal();
   }
   return decodeHistory(saved);
 }

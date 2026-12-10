@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadBulkHistory } from '../extension/bulk-history.js';
 import { loadPacificaHistory } from '../extension/account.js';
-import { createSyncPoint, prepareSync, nextSyncPoints, syncPoint } from '../extension/history-sync.js';
+import { checkFullHistory, createSyncPoint, prepareSync, nextSyncPoints, syncPoint } from '../extension/history-sync.js';
 import { parseHistory, reconstructPositions } from '../extension/review.js';
 
 const owner = '11111111111111111111111111111111';
@@ -163,4 +163,52 @@ test('Checkpoints cannot be reused after JSON replacement, on a different accoun
   file.events[0].fee = '3';
   await assert.rejects(prepareSync(file, 'pacifica', owner));
   await assert.rejects(prepareSync({ ...file, syncPoints: [] }, 'pacifica', owner));
+});
+
+test('a fresh Pacifica scan records corrections against the exact range previously checked by a delta', async () => {
+  const file = await pacificaFile();
+  const previous = { ...syncPoint(file, 'pacifica', owner), mode: 'update' };
+  const events = file.events.map(e => e.type === 'fill' ? { ...e, fee: '0.123' } : e);
+  events.push({ ...events.find(e => e.type === 'funding'), id: '3827', time: previous.from });
+  const point = await createSyncPoint('pacifica', owner, events);
+  const [next] = nextSyncPoints({ ...file, syncPoints: [previous] }, {events}, {events}, point, 'full');
+  assert.equal(next.reconciliation.previousMode, 'update');
+  assert.equal(next.reconciliation.previousCheckedAt, previous.checkedAt);
+  assert.equal(next.reconciliation.corrected, events.filter(e => e.type === 'fill').length);
+  assert.equal(next.reconciliation.late, 1);
+});
+
+test('full verification detects empty and partial Pacifica responses with a durable mismatch range', async () => {
+  const file = await pacificaFile(), source = { venue: 'pacifica', account: owner };
+  for (const incoming of [[], file.events.slice(1)]) {
+    const missing = file.events.slice(0, file.events.length - incoming.length);
+    assert.throws(() => checkFullHistory(file.events, incoming, source), error => {
+      assert.deepEqual(error.reconciliation, { count: missing.length, oldest: missing[0].time, newest: missing.at(-1).time });
+      return true;
+    });
+  }
+  checkFullHistory(file.events.map(e => ({ ...e, importSource: 'file' })), [], source);
+  const previous = { ...syncPoint(file, 'pacifica', owner), from: file.events.at(-1).time, mode: 'update' };
+  const events = [...file.events, { ...file.events.find(e => e.type === 'funding'), id: '1234', time: previous.from - 100 }];
+  const point = await createSyncPoint('pacifica', owner, events);
+  const [updated] = nextSyncPoints({ ...file, syncPoints: [previous] }, { events }, { events }, point, 'full');
+  assert.equal(updated.reconciliation.late, 1);
+});
+
+test('BULK distinguishes a newly covered prefix from late records in cumulative verified slots', async () => {
+  const fee = slot => ({ venue: 'bulk', account: owner, symbol: 'SOL', id: slot + ':1', type: 'funding',
+    amount: '0.1', time: base + slot });
+  const originalEvents = [fee(110), fee(190)];
+  const first = await createSyncPoint('bulk', owner, originalEvents, { from: 100, through: 200 });
+  const delta = await createSyncPoint('bulk', owner, originalEvents, { from: 180, through: 220, previous: first });
+  assert.equal(delta.verifiedFrom, 100);
+  const events = [fee(50), ...originalEvents, fee(130), fee(221)];
+  const full = await createSyncPoint('bulk', owner, events, { from: 0, through: 250, previous: delta });
+  const [result] = nextSyncPoints(source(originalEvents, delta), { events }, { events }, full, 'full');
+  assert.equal(result.reconciliation.late, 1);
+  const [withoutLegacyPrefix] = nextSyncPoints(source(originalEvents, { ...delta, verifiedFrom: undefined }),
+    { events }, { events }, full, 'full');
+  assert.equal(withoutLegacyPrefix.reconciliation.late, 0);
+  const separate = await createSyncPoint('bulk', owner, originalEvents, { from: 300, through: 310, previous: delta });
+  assert.equal(separate.verifiedFrom, undefined);
 });

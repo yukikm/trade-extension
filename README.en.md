@@ -87,6 +87,8 @@ On any of the five exchanges, enable [order safeguards](#enable-order-safeguards
 
 For these three exchanges, preview filters do not limit the import. Reimporting updates matching positions on this device and keeps other saved positions. The **Account** menu distinguishes **Exchange history** from **JSON**, even for the same public address. **Delete this account’s history** removes only the selected source, account and subaccount. There is no background sync.
 
+When a normalized JSON file first supplies two or more events for the same exchange, account, subaccount and symbol at exactly the same time (including sub-millisecond precision), give each event its exchange execution order in `sourceOrder`. Supply all those values again when adding or reordering an event at that time. Use unique integers from 0 to 9007199254740991 within that group. For example, if an opening fill preceded a partial close, give the fill `"sourceOrder": 10` and the close `"sourceOrder": 11`.
+
 ### Refresh saved history
 
 If an account lookup is interrupted, select the same account and source and click **Resume from saved page**. The checkpoint shows the last successful page, its retrieval time, the oldest and newest observed records, and the next cursor. The browser keeps downloaded pages in IndexedDB until the exchange records have been reconciled. The first live dashboard visit migrates previously imported records and manual order links.

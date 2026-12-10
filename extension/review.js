@@ -86,6 +86,22 @@ export function closedBy(position, cutoff) {
     (position.closedAt < cutoff || (position.closedAt === cutoff && !position.closedAfterMs));
 }
 
+function eventIdentity(row) {
+  if (!row || typeof row !== 'object' || !['fill', 'funding', 'borrow'].includes(row.type))
+    throw Error(tr('type は fill、funding、borrow のいずれかです。', 'Use fill, funding or borrow for type.'));
+  const identity = {
+    type: row.type, id: label(row.id, 'id'), venue: label(row.venue, 'venue').toLowerCase(),
+    account: label(row.account, 'account'), subaccount: row.subaccount == null ? null : label(row.subaccount, 'subaccount'),
+    symbol: label(row.symbol, 'symbol').toUpperCase(),
+    ...(row.idScope != null && { idScope: label(row.idScope, 'idScope') }),
+  };
+  if (!venues.has(identity.venue))
+    throw Error(tr('venue は bulk / pacifica / jupiter / gmtrade / phoenix のいずれかです。', 'Use bulk, pacifica, jupiter, gmtrade or phoenix for venue.'));
+  return identity;
+}
+
+export const sourceEventKey = row => key(row.venue, row.account, row.subaccount, row.symbol, row.type, row.id, row.idScope, ...fileLane(row));
+
 export function parseHistory(input, { allowSettlements = false, stored = false } = {}) {
   let file = input;
   if (typeof input === 'string') {
@@ -108,28 +124,22 @@ export function parseHistory(input, { allowSettlements = false, stored = false }
   const seen = new Set();
   const rows = file.events.map((row, index) => {
     try {
-      if (!row || typeof row !== 'object' || !['fill', 'funding', 'borrow'].includes(row.type)) {
-        throw new Error(tr('type は fill、funding、borrow のいずれかです。', 'Use fill, funding or borrow for type.'));
-      }
+      const source = eventIdentity(row);
       const { time, subMs: isoTail } = timestamp(row.time);
       // Keep numeric millisecond timestamps compatible with existing order links.
       const subMs = typeof row.time === 'number' ? row.subMs ?? '' : isoTail;
       if (typeof subMs !== 'string' || (subMs && !/^\d*[1-9]$/.test(subMs)))
         throw new Error(tr('subMs はミリ秒未満の末尾のゼロを除いた数字で指定してください。', 'For subMs, use digits after the millisecond with trailing zeros removed.'));
       const event = {
-        type: row.type,
-        id: label(row.id, 'id'),
-        venue: label(row.venue, 'venue').toLowerCase(),
-        account: label(row.account, 'account'),
-        subaccount: row.subaccount == null ? null : label(row.subaccount, 'subaccount'),
-        symbol: label(row.symbol, 'symbol').toUpperCase(),
+        ...source,
+        ...(row.sourceOrder != null && { sourceOrder: row.sourceOrder }),
         time,
         ...(subMs && { subMs }),
         ...(stored && ['exchange', 'file'].includes(row.importSource) ? { importSource: row.importSource } : {}),
       };
-      if (!venues.has(event.venue))
-        throw new Error(tr('venue は bulk / pacifica / jupiter / gmtrade / phoenix のいずれかです。', 'Use bulk, pacifica, jupiter, gmtrade or phoenix for venue.'));
-      const identity = key(event.venue, event.account, event.subaccount, event.symbol, event.type, event.id, ...fileLane(event));
+      if (event.sourceOrder != null && (!Number.isSafeInteger(event.sourceOrder) || event.sourceOrder < 0))
+        throw Error(tr('sourceOrder は0以上の安全な整数で指定してください。', 'sourceOrder must be a nonnegative safe integer.'));
+      const identity = sourceEventKey(event);
       if (seen.has(identity)) throw new Error(tr('同じIDの履歴が重複しています。', 'Duplicate event ID in the same market.'));
       seen.add(identity);
       if (row.type === 'fill') {
@@ -156,12 +166,37 @@ export function parseHistory(input, { allowSettlements = false, stored = false }
   });
   // Stable ties preserve the export's sequence on import and reload.
   rows.sort((a, b) => a.event.time - b.event.time || compareSubMs(a.subMs, b.subMs));
-  return { version: 1, startsFlat: true, events: rows.map(row => row.event) };
+  const result = { version: 1, startsFlat: true };
+  if (!stored && file.cancelledEvents !== undefined) {
+    if (!Array.isArray(file.cancelledEvents) || file.cancelledEvents.length > 30_000) throw Error(tr('cancelledEvents の形式が不正です。', 'Invalid cancelledEvents list.'));
+    result.cancelledEvents = file.cancelledEvents.map(row => {
+      const target = eventIdentity(row), id = sourceEventKey(target);
+      if (seen.has(id)) throw Error(tr('同じ明細を二重に指定できません。', 'An event cannot appear twice or be both present and cancelled.'));
+      seen.add(id);
+      return target;
+    });
+  }
+  if (!rows.some(({ event }) => event.sourceOrder != null)) return { ...result, events: rows.map(row => row.event) };
+  const ties = new Map();
+  for (const [i, { event }] of rows.entries()) {
+    const group = key(event.venue, event.account, event.subaccount, event.symbol, ...fileLane(event), event.time, event.subMs);
+    if (!ties.has(group)) ties.set(group, []);
+    ties.get(group).push(i);
+  }
+  for (const indices of ties.values()) {
+    if (indices.length < 2 || !indices.some(i => rows[i].event.sourceOrder != null)) continue;
+    const sorted = indices.map(i => rows[i]).sort((a, b) => a.event.sourceOrder - b.event.sourceOrder);
+    const orders = sorted.map(({event}) => event.sourceOrder);
+    if (orders.some(order => order == null) || new Set(orders).size !== orders.length)
+      throw Error(tr('同時刻明細の sourceOrder が不足または重複しています。', 'Missing or duplicate sourceOrder among simultaneous records.'));
+    indices.forEach((index, i) => { rows[index] = sorted[i]; });
+  }
+  return { ...result, events: rows.map(row => row.event) };
 }
 
 function startPosition(e, side) {
   return {
-    id: key(e.venue, e.account, e.subaccount, e.symbol, e.id, side, ...fileLane(e)),
+    id: key(e.venue, e.account, e.subaccount, e.symbol, e.id, side, ...(e.idScope != null ? ['idScope', e.idScope] : []), ...fileLane(e)),
     ...(e.importSource && { importSource: e.importSource }),
     account: e.account,
     subaccount: e.subaccount,
