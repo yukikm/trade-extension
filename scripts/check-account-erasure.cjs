@@ -10,6 +10,11 @@ const { launchOptions, pauseUntil } = require('./extension-browser.cjs');
 const { replaceJournal, readJournal } = require('./history-fixture.cjs');
 const { program, tx, encode, indexedEvents } = require('./gmtrade-rpc-fixture.cjs');
 
+const extension = path.resolve(process.env.PERP_ERASURE_EXTENSION || path.join(__dirname,'../extension'));
+const locale = process.env.PERP_ERASURE_LOCALE || 'en';
+if (!['ja','en'].includes(locale)) throw Error('Unsupported test locale');
+const t = (ja,en) => locale === 'ja' ? ja : en;
+
 const a = '11111111111111111111111111111112', b = '11111111111111111111111111111113';
 const scope = { venue: 'bulk', account: a };
 const stage = ['live', 'bulk', a, '', 'account-api'];
@@ -41,32 +46,32 @@ async function checkGmtradeScope(context, origin) {
     };
   });
   const body = lookup.locator('#review-body'), save = body.locator('[data-native-import="gmtrade"]');
-  await body.getByLabel('Public account address', {exact:true}).fill(program);
-  await body.getByRole('button', {name:'Load history', exact:true}).click();
+  await body.getByLabel(t('公開口座アドレス','Public account address'), {exact:true}).fill(program);
+  await body.getByRole('button', {name:t('履歴を照会','Load history'), exact:true}).click();
   await save.click();
-  const changes = body.getByRole('button', {name:'Load newer closes', exact:true});
+  const changes = body.getByRole('button', {name:t('新しい決済を照会','Load newer closes'), exact:true});
   await changes.click();
   await lookup.waitForFunction(() => !!window.releaseNewCloses);
   const before = await readJournal(lookup);
   assert.equal(before.nativePositions.filter(p => p.account === program).length, 1);
-  await uploader.getByLabel('Import transaction JSON').setInputFiles({ name:'old.json', mimeType:'application/json',
+  await uploader.getByLabel(t('取引JSONを読み込む','Import transaction JSON')).setInputFiles({ name:'old.json', mimeType:'application/json',
     buffer:Buffer.from(JSON.stringify([tx(1,0,1,100),tx(2,1,0,101)])) });
   await uploader.waitForFunction(() => !!window.releaseRaw);
   const ui = erase.locator('#account-erasure');
   await ui.locator('summary').click();
   await ui.locator('input').first().fill(ownerA);
-  await ui.getByRole('button', {name:'Review data to delete'}).click();
-  await ui.getByText('Plans or plan aggregates · 1', {exact:true}).waitFor();
-  await ui.getByRole('button', {name:'Delete this account’s data'}).click();
-  await ui.getByText('Account data deleted.', {exact:true}).waitFor();
+  await ui.getByRole('button', {name:t('削除対象を確認','Review data to delete')}).click();
+  await ui.getByText(t('計画・計画内集計 · 1','Plans or plan aggregates · 1'), {exact:true}).waitFor();
+  await ui.getByRole('button', {name:t('この口座のデータを削除','Delete this account’s data')}).click();
+  await ui.getByText(t('口座データを削除しました。','Account data deleted.'), {exact:true}).waitFor();
   assert.notEqual((await readJournal(lookup)).revision,before.revision);
   await lookup.evaluate(() => window.releaseNewCloses());
   await uploader.evaluate(() => window.releaseRaw());
-  await uploader.getByText(/Account data changed/).waitFor();
+  await uploader.getByText(t(/口座.*データが変更/,/Account data changed/)).waitFor();
   assert.equal(await uploader.locator('[data-native-import="gmtrade"]').isVisible(), false);
-  await body.getByText(/Only positions closed since the last saved close/).waitFor();
+  await body.getByText(t(/前回の決済以降に完了した建玉のみ/,/Only positions closed since the last saved close/)).waitFor();
   await save.click();
-  await body.getByText(/Imported 1 closed position/).waitFor();
+  await body.getByText(t(/決済済み建玉を1件取り込みました/,/Imported 1 closed position/)).waitFor();
   assert.equal((await readJournal(lookup)).nativePositions.filter(p => p.account === program).length, 2);
   await Promise.all([lookup.close(), erase.close(), uploader.close()]);
 }
@@ -101,8 +106,8 @@ async function checkGmtradePermission(context, origin) {
     });
     const box = page.locator('#review-body');
     await box.locator('select').filter({has:page.locator('option[value=position]')}).selectOption('position');
-    await box.getByLabel('Position address', {exact:true}).fill(address);
-    await box.getByRole('button', {name:'Load history',exact:true}).click();
+    await box.getByLabel(t('建玉アドレス','Position address'), {exact:true}).fill(address);
+    await box.getByRole('button', {name:t('履歴を照会','Load history'),exact:true}).click();
     await page.waitForFunction(() => typeof window.allowRpc === 'function');
     return { page, address, account, save:box.locator('[data-native-import="gmtrade"]') };
   }
@@ -111,15 +116,15 @@ async function checkGmtradePermission(context, origin) {
   const ui = erase.locator('#account-erasure');
   await ui.locator('summary').click();
   await ui.locator('input').first().fill(ownerA);
-  await ui.getByRole('button', {name:'Review data to delete'}).click();
-  await ui.getByText('Plans or plan aggregates · 1', {exact:true}).waitFor();
-  await ui.getByRole('button', {name:'Delete this account’s data'}).click();
-  await ui.getByText('Account data deleted.', {exact:true}).waitFor();
+  await ui.getByRole('button', {name:t('削除対象を確認','Review data to delete')}).click();
+  await ui.getByText(t('計画・計画内集計 · 1','Plans or plan aggregates · 1'), {exact:true}).waitFor();
+  await ui.getByRole('button', {name:t('この口座のデータを削除','Delete this account’s data')}).click();
+  await ui.getByText(t('口座データを削除しました。','Account data deleted.'), {exact:true}).waitFor();
   await Promise.all([rpcA.page,rpcB.page].map(page => page.evaluate(() => window.allowRpc(true))));
-  await rpcA.page.getByText(/Account data changed/).waitFor();
+  await rpcA.page.getByText(t(/口座.*データが変更/,/Account data changed/)).waitFor();
   assert.equal(await rpcA.save.isVisible(), false);
-  assert.equal(await rpcA.page.getByLabel('Position address', {exact:true}).inputValue(), '');
-  assert.equal(await rpcA.page.getByText(/Checked 2 transactions/).count(), 0);
+  assert.equal(await rpcA.page.getByLabel(t('建玉アドレス','Position address'), {exact:true}).inputValue(), '');
+  assert.equal(await rpcA.page.getByText(t(/照会 2取引/,/Checked 2 transactions/)).count(), 0);
   const leaked = await rpcA.page.evaluate(async address => {
     const db = await (await import('./storage.js')).database();
     const scope = ['live','gmtrade',address,'','rpc-position'];
@@ -130,7 +135,7 @@ async function checkGmtradePermission(context, origin) {
   }, rpcA.address);
   assert.deepEqual(leaked,[0,0,0]);
   await rpcB.save.click();
-  await rpcB.page.getByText(/Imported 1 closed position/).waitFor();
+  await rpcB.page.getByText(t(/決済済み建玉を1件取り込みました/,/Imported 1 closed position/)).waitFor();
   const afterRpc = (await readJournal(erase)).nativePositions;
   assert.equal(afterRpc.filter(p => p.account === ownerA).length, 0);
   assert.equal(afterRpc.filter(p => p.account === rpcB.account && p.position === rpcB.address).length, 1);
@@ -143,7 +148,7 @@ async function main() {
     const name = new URL(req.url, 'http://localhost').pathname.slice(1);
     if (!/^[a-z0-9-]+\.(html|css|js)$/.test(name)) return res.writeHead(404).end();
     try {
-      const data = name === 'fixture.html' ? '<!doctype html><title>Test</title>' : name === 'restart-worker.js' ? await readFile(path.join(__dirname,'erasure-worker-fixture.mjs')) : name === 'worker-chrome.js' ? await readFile(path.join(__dirname,'erasure-worker-chrome.mjs')) : await readFile(path.join(__dirname, '../extension', name));
+      const data = name === 'fixture.html' ? '<!doctype html><title>Test</title>' : name === 'restart-worker.js' ? await readFile(path.join(__dirname,'erasure-worker-fixture.mjs')) : name === 'worker-chrome.js' ? await readFile(path.join(__dirname,'erasure-worker-chrome.mjs')) : await readFile(path.join(extension, name));
       const type = { '.js': 'text/javascript', '.html': 'text/html', '.css': 'text/css' }[path.extname(name)];
       res.writeHead(200, { 'Content-Type': type, 'Cache-Control':'no-store' }).end(data);
     } catch { res.writeHead(404).end(); }
@@ -151,9 +156,11 @@ async function main() {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const origin = 'http://127.0.0.1:' + server.address().port;
-  const browser = await chromium.launch(launchOptions(false));
+  const options = launchOptions(false,true,locale);
+  options.args.push('--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1');
+  const browser = await chromium.launch(options);
   try {
-    const context = await browser.newContext({ locale: 'en-US' });
+    const context = await browser.newContext({ locale });
     await context.route(/https:\/\//, route => route.abort());
     await context.addInitScript(() => {
       const area = (name) => {
@@ -232,7 +239,7 @@ async function main() {
     await page.goto(origin + '/dashboard.html?venue=bulk&symbol=SOL#journal');
     const other = await context.newPage();
     await other.goto(origin + '/dashboard.html?venue=bulk&symbol=SOL#journal');
-    const form = other.locator('#review-body details').filter({has:other.locator('summary').filter({hasText:'Look up history by public address'})}).first();
+    const form = other.locator('#review-body details').filter({has:other.locator('summary').filter({hasText:t('公開アドレスで履歴を読む','Look up history by public address')})}).first();
     await form.locator('summary').first().click();
     const addressField = form.getByRole('textbox').first();
     await addressField.fill(b);
@@ -246,7 +253,7 @@ async function main() {
         return new Promise(()=>{});
       };
     });
-    await form.getByRole('button',{name:'Load history',exact:true}).click();
+    await form.getByRole('button',{name:t('履歴を取得','Load history'),exact:true}).click();
     await other.waitForFunction(()=>window.bReading);
     async function delayedUpload(account, id) {
       const tab = await context.newPage();
@@ -267,6 +274,7 @@ async function main() {
     }
     const [uploader, uploaderB] = await Promise.all([delayedUpload(a,'stale-upload'), delayedUpload(b,'current-B')]);
     const ui = page.locator('#account-erasure');
+    await page.locator('html[lang='+locale+'] #account-erasure summary').waitFor();
     const markets = await page.evaluate(async scope=>(await (await import('./account-erasure.js')).previewErasure(scope)).markets,scope);
     assert.deepEqual(markets.sort(),['bulk/BTC','bulk/SOL'],'withdrawn BTC-only history must invalidate old trade insights');
     async function ledgerSnapshot() {
@@ -294,26 +302,26 @@ async function main() {
     },{a,b});
     await ui.locator('summary').click();
     await ui.locator('input').first().fill(a);
-    const preview = ui.getByRole('button', { name:'Review data to delete' }), remove = ui.getByRole('button', { name:'Delete this account’s data' });
+    const preview = ui.getByRole('button', { name:t('削除対象を確認','Review data to delete') }), remove = ui.getByRole('button', { name:t('この口座のデータを削除','Delete this account’s data') });
     await preview.click();
-    await ui.getByText('History rows · 1',{exact:true}).waitFor();
-    for (const label of ['History rows · 1','History versions · '+versionsBefore[0],'Plans or plan aggregates · 2','Guard settings · 1','Pause records · 1'])
+    await ui.getByText(t('取込明細 · 1','History rows · 1'),{exact:true}).waitFor();
+    for (const label of [t('取込明細 · 1','History rows · 1'),t('履歴の版 · ','History versions · ')+versionsBefore[0],t('計画・計画内集計 · 2','Plans or plan aggregates · 2'),t('休止条件 · 1','Guard settings · 1'),t('休止記録 · 1','Pause records · 1')])
       await ui.getByText(label, {exact:true}).waitFor();
-    await ui.getByRole('button', {name:'Cancel'}).click();
+    await ui.getByRole('button', {name:t('取り消す','Cancel')}).click();
     assert.equal((await readJournal(peer)).events.length, 2);
     await preview.click();
     await page.evaluate(() => { window.failClean = true; });
     await remove.click();
-    await ui.getByText(/Deletion did not complete/).waitFor();
+    await ui.getByText(t(/削除は完了していません/,/Deletion did not complete/)).waitFor();
     assert.equal(await peer.evaluate(async scope => {
       try { await (await import('./account-erasure.js')).readAccountFence(scope); return false; } catch { return true; }
     },scope), true);
     await preview.click();
-    await ui.getByText(/Deletion is incomplete/).waitFor();
+    await ui.getByText(t(/前回の削除は未完了/,/Deletion is incomplete/)).waitFor();
     await remove.click();
-    await ui.getByText('Account data deleted.', {exact:true}).waitFor();
+    await ui.getByText(t('口座データを削除しました。','Account data deleted.'), {exact:true}).waitFor();
     await uploader.evaluate(()=>window.releaseFile());
-    await uploader.getByText(/Import failed/).waitFor();
+    await uploader.getByText(t(/取込を完了できませんでした/,/Import failed/)).waitFor();
     assert.equal((await readJournal(peer)).events.some(row=>row.account===a),false,'a delayed File.text cannot re-register a deleted account');
     assert.equal(await peer.evaluate(()=>localStorage.getItem('perp-review.history.v1')),null);
     assert.equal(await addressField.inputValue(),b);
@@ -353,7 +361,7 @@ async function main() {
     assert.deepEqual((await readJournal(peer)).events.map(e=>e.account),[b]);
     assert.deepEqual(await ledgerSnapshot(),{...cashBefore,walletA:[]});
     await uploaderB.evaluate(()=>window.releaseFile());
-    await uploaderB.getByText('Saved 1 event.',{exact:true}).waitFor();
+    await uploaderB.getByText(t('1件の明細を保存しました。','Saved 1 event.'),{exact:true}).waitFor();
     assert.deepEqual((await readJournal(peer)).events.map(e=>e.id).sort(),['current-B','fill-B']);
     await Promise.all([uploader.close(), uploaderB.close()]);
     const v = await pauseUntil(() => [...versions.values()].find(v => v.scriptURL.endsWith('/restart-worker.js') && v.runningStatus === 'running'));
@@ -368,13 +376,14 @@ async function main() {
     });
     await replaceJournal(peer,{version:1,startsFlat:true,events:[fill(b,'fill-B'),fill('demo','literal-live-fill')]});
     await ui.locator('input').first().fill('demo');
-    await preview.click(); await ui.getByText('Plans or plan aggregates · 1',{exact:true}).waitFor();
-    await ui.getByText('History rows · 1',{exact:true}).waitFor();
-    await remove.click(); await ui.getByText('Account data deleted.',{exact:true}).waitFor();
+    await preview.click(); await ui.getByText(t('計画・計画内集計 · 1','Plans or plan aggregates · 1'),{exact:true}).waitFor();
+    await ui.getByText(t('取込明細 · 1','History rows · 1'),{exact:true}).waitFor();
+    await remove.click(); await ui.getByText(t('口座データを削除しました。','Account data deleted.'),{exact:true}).waitFor();
     const retained = await peer.evaluate(async()=> (await (await import('./storage.js')).allPlans()).map(p=>p.id));
     assert.ok(!retained.includes('literal-demo') && retained.includes('actual-demo'));
     await checkGmtradeScope(context, origin);
     await checkGmtradePermission(context, origin);
+    console.log('PASS '+locale+' '+extension);
     console.log('PASS delayed file reads, archived markets, GMTrade permission-prompt erasure and unrelated RPC import, GMTrade incremental lookup, preview, cancellation, interrupted cleanup and retry, concurrent page, re-registration, worker restart, unaffected account and demo');
   } finally { await browser.close(); server.close(); }
 }
