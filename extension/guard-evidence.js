@@ -351,6 +351,9 @@ export function createGuardService({
         tr(' USD（' + history.cashflows.length + '件）。', ' USD (' + history.cashflows.length + ').') : history.coverage,
     };
   }
+  guard.invalidateVenue = venue => {
+    for (const [key, item] of cache) if (item.venue === venue) cache.delete(key);
+  };
   guard.invalidate = (venue, msg) => {
     const scope = scopeKey(venue, msg);
     for (const [key, item] of cache) if (item.scope === scope) cache.delete(key);

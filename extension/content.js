@@ -548,6 +548,9 @@
       byId('daily-help').hidden = Boolean(automatic);
       updateEstimate();
     }
+    const accountTracking = change && globalThis.PerpAtlasAccountSnapshot?.mount({
+      change, venue: context.venue, symbol, active, panelOpen: () => open, send,
+    });
     const guard = editing && globalThis.PerpAtlasGuard?.mount({
       symbol,
       container:guardContainer, venue:context.venue, active,
@@ -654,6 +657,7 @@
         : source === 'field' ? (price.status === 'bound' ? price.rawValue ?? price.value : null) : byId('manual').value;
       change.sync({
         reference, orderSide: byId('side').value,
+        referenceQuote: source !== 'manual' && ['phoenix', 'pacifica'].includes(context.venue) ? 'USDC' : 'USD',
         order: size.status === 'bound' && size.unit === symbol ? size.rawValue ?? size.displayedSize : null,
         roundedSize: context.venue === 'jupiter',
         fee: byId('fee').value, slip: byId('slip').value,
@@ -888,6 +892,7 @@
     function setOpen(value) {
       if (!value) cancelCandle();
       open = value;
+      if (!value) accountTracking?.pause();
       if (!value) clearTimeout(retryTimer);
       byId('body').hidden = !value;
       shadow.querySelector('.card').classList.toggle('compact', !value);
@@ -1183,6 +1188,7 @@
       reveal: () => { if (!open) setOpen(true); },
     });
     const controller = {
+      afterOrder() { accountTracking?.afterOrder(); },
       dailyMessage(message) {
         const now = Date.now();
         if (!active() || !editor || message.token !== editor.token || editor.date !== localDate(now))
@@ -1222,6 +1228,7 @@
         clearTimeout(retryTimer);
         document.removeEventListener('visibilitychange', visible);
         insights?.destroy();
+        accountTracking?.destroy();
         guard?.destroy?.();
         sizeBinder?.destroy();
         priceBinder?.destroy();
@@ -1333,7 +1340,7 @@
     return controller;
   }
 
-  let lastMarket;
+  let lastMarket, observingNativeActions = false;
   async function update(forceOpen = false) {
     const path = location.pathname;
     const routeUrl = location.href;
@@ -1360,6 +1367,13 @@
       const result = await chrome.runtime.sendMessage({ type: 'read-venue', path, fromPath });
       if (own !== routeGeneration || routeUrl !== location.href || !result?.available || !result.context)
         return;
+      if (!observingNativeActions && globalThis.PerpAtlasAccountSnapshot) {
+        observingNativeActions = true;
+        globalThis.PerpAtlasAccountSnapshot.observeNativeActions(result.context.venue, () => {
+          panel?.afterOrder();
+          void chrome.runtime.sendMessage({ type: 'live-account-changed', path: location.pathname }).catch(() => {});
+        });
+      }
       // A native market selection may navigate synchronously or replace the
       // SPA route after the click. Confirm the new ticker in the worker first.
       const symbol = result.marketSymbol || result.context.symbol;

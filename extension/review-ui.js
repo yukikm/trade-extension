@@ -32,7 +32,7 @@ import { reviewAmounts, reviewUsd } from './review-money.js';
 import { formatVolumeRatio } from './spot-regime.js';
 import { savedSimilar } from './similar-preview.js';
 import { historyKey as STORE, localHistoryChanges, loadStoredHistory, reviewHistory, storedHistory, reviewPositions, reviewAccountName as accountName } from './review-history.js';
-import { assertCorrectionOrder } from './journal-versions.js';
+import { assertCorrectionOrder, verifyPastWithdrawals } from './journal-versions.js';
 import { revisionPanel } from './journal-revision-ui.js';
 import { withGuardHistoryUpdate } from './guard-history-update.js';
 import { mergeNativePositions } from './native-history.js';
@@ -99,6 +99,7 @@ async function editStore(change, { planId, stillCurrent, source, scan, deletePag
       const history = await change(previous, plan, (account, planId) => {
         discardReceipts = { account, planId };
       });
+      if (history == null) return previous;
       history.revision = crypto.randomUUID();
       const saved = await writeReviewHistory(history, stillCurrent, discardReceipts, { revision, purgeGroup }, { scan, deletePages });
       // The initiating view handles its own result. If it has been replaced
@@ -632,12 +633,20 @@ export function renderReview(
     const expectedRevision = source ? source.revision : file?.revision ?? null;
     const valid = () => current() && version === importVersion &&
       (!source || (source.current() && file?.revision === expectedRevision));
-    const next = await editStore((old) => {
+    let appliedWithdrawals = 0;
+    const next = await editStore(async (old) => {
       if (!valid() || expectedRevision !== old.revision)
         throw new Error(tr('表示または保存対象が切り替わりました。', 'The view or save destination changed.'));
       if (bulk?.partial) return { ...old, bulkOrders: updateBulkOrders(old.bulkOrders, bulk.account, null, null) };
       reconstructPositions(imported);
       if (!source) assertCorrectionOrder(old.events, imported.events);
+      if (withdrawals.length) {
+        const present = new Set(old.events.map(sourceEventKey));
+        const absent = withdrawals.filter(row => !present.has(sourceEventKey(row)));
+        await verifyPastWithdrawals(absent, old.ledgerVersion);
+        appliedWithdrawals = withdrawals.length - absent.length;
+        if (!appliedWithdrawals && !imported.events.length) return null;
+      }
       const kept = keepExisting
         ? [...old.events.filter(e => e.importSource === 'file'),
           ...keepExisting({ ...old, events: old.events.filter(e => e.importSource !== 'file') }, imported)]
@@ -660,7 +669,8 @@ export function renderReview(
       selected = '';
       apply(next);
       status.textContent = !imported.events.length && withdrawals.length
-        ? tr(`ファイル取込分の取下げを反映しました（${withdrawals.length}件）。`, `Applied ${withdrawals.length} file withdrawal(s).`)
+        ? appliedWithdrawals ? tr(`ファイル取込分の取下げを反映しました（${appliedWithdrawals}件）。`, `Applied ${appliedWithdrawals} file withdrawal(s).`)
+          : tr('指定した取下げは反映済みです。', 'These withdrawals were already applied.')
         : !imported.events.length ? '' : target
         ? tr(`${imported.events.length}件の明細を保存しました。`, `Saved ${imported.events.length} ${imported.events.length === 1 ? "event" : "events"}.`)
         : tr(`${imported.events.length}件の明細を保存しました。該当する取引所に切り替えてください。`, `Saved ${imported.events.length} ${imported.events.length === 1 ? "event" : "events"}. Switch to the corresponding exchange.`);

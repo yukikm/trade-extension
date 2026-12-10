@@ -293,3 +293,12 @@ PhoenixとGMTradeは最終決済日に建玉全体の損益を計上する日次
 ### v0.22　決済数量と過去の執行条件
 
 手入力した保有建玉の縮小・全決済・反転と、過去の板を使った新規注文のサイズ比較は別の試算である。前者は単一の想定約定価格で決済分と反転分を分ける。後者はBULK・Pacifica・Phoenixで[過去の板とマーク価格](detail/execution-evidence.md)を読み込んだ場合に限り、公開市場で再計算できる。Jupiter・GMTradeの参照足から板は推定しない。5社のリプレイには合成データを用いる。[試算の前提](detail/simulation.md)
+
+
+## 注文欄から建玉・未約定注文を確認する
+
+「縮小・決済・反転を試算」の「建玉と未約定注文」で注文口座の公開アドレスを指定し、「このタブで自動取得」を選ぶ。選択市場・公開アドレス・通常口座を画面で確認できたときに、BULK、Pacifica、Phoenix、Jupiterでは取引所の公開API、GMTradeでは許可したSolana RPCを照会する。取得結果には市場ID、売買方向、残量と単位、建値、元ID、取得時刻、取得元の更新順・更新時刻を表示する。取得元が配信しない項目は未収録と表示する。
+
+BULK・Pacifica・Phoenixは片建て、Jupiter・GMTradeは両建てを区別する。PhoenixはPDA 0の通常クロス口座、GMTradeは現在の銘柄のUSDC-USDCプールを対象とする。JupiterのUSD元本とGMTradeの未確認の指数桁は元の単位で表示する。原資産数量と建値を確認できる建玉だけを試算に使い、手入力の仮定は別に保持する。取得途中の応答・残数量を確認できない注文・選択変更は取得保留となる。取得停止、画面を閉じる、口座変更または鮮度期限で試算から明細を外す。
+
+オフラインの自動試験は `node --test test/account-snapshot*.test.js`。インストール済み拡張と合成口座の接続試験は `node scripts/check-account-snapshot.cjs`、ブラウザページと実アダプターの試験は `node scripts/check-account-snapshot.cjs --page`。

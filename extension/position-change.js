@@ -47,6 +47,10 @@
     const usd = new Intl.NumberFormat('en-US', { style:'currency', currency:'USD' });
     const money = amount => {
       // Round the exact decimal string only once, including near half a cent.
+      if (holding?.basisQuote === 'USDC') {
+        const rounded = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount);
+        return (Number(rounded.replaceAll(',', '')) === 0 && amount !== '0' ? (amount.startsWith('-') ? '−' : '') + '<0.01' : rounded) + ' USDC';
+      }
       const formatted = usd.format(amount);
       const negative = amount.startsWith('-');
       return amount !== '0' && formatted === usd.format(negative ? -0 : 0)
@@ -70,7 +74,7 @@
     alternate.setAttribute('aria-atomic','true');
     const note = text => el('small', text, 'note');
     const inputs = {}, edited = new Set();
-    let latest = {};
+    let latest = {}, holding = null, manual = null;
     function field(key, title, options) {
       const label = el('label', title);
       const control = el(options ? 'select' : 'input');
@@ -105,7 +109,7 @@
     const full = el('button', tr('保有数量を全決済に使う', 'Use full size'));
     full.type = 'button';
     full.onclick = () => {
-      inputs.order.value = inputs.held.value;
+      inputs.order.value = holding?.quantity ?? inputs.held.value;
       edited.add('order');
       draw();
     };
@@ -135,6 +139,7 @@
     };
     function draw() {
       const input = Object.fromEntries(Object.entries(inputs).map(([key,node]) => [key,node.value]));
+      if (holding) Object.assign(input, { heldSide: holding.side, held: holding.quantity, basis: holding.basis });
       const report = calculate(input);
       const following = !edited.has('reference') && !!input.reference;
       source.textContent = (following ? tr('価格は試算欄に連動。','Price follows the draft. ') : tr('価格は手入力。','Price is manual. ')) +
@@ -144,6 +149,7 @@
               'Size is rounded on the exchange. Enter the exact size to distinguish a close from a reversal.')
             : tr('注文数量は取引所の表示値。','Size follows the displayed exchange quantity.')
           : tr('注文数量は原資産単位で入力します。','Enter order size in base units.'));
+      if (holding) source.textContent = tr('保有方向・数量・建値は照合済みの口座明細。', 'Position side, size and entry from the verified account. ') + source.textContent;
       full.disabled = !(read(input.held) > 0n);
       render(result, input, report);
       alternate.hidden = !input.compare.trim() || !!report.reason;
@@ -170,7 +176,8 @@
         container.append(item);
       }
       const qty = key => format.format(report[key]) + ' ' + symbol;
-      line('price',tr('滑り反映後の価格','Price after slippage'), '$' + format.format(report.price));
+      line('price',tr('滑り反映後の価格','Price after slippage'), holding?.basisQuote === 'USDC'
+        ? format.format(report.price) + ' USDC' : '$' + format.format(report.price));
       line('closed',tr('決済数量','Closing size'),qty('closed'));
       line('gross',tr('価格差損益','Gross P&L'),money(report.gross));
       line('closingFee',tr('決済手数料','Closing fee'),money(report.closingFee));
@@ -186,15 +193,45 @@
     }
     // Updates affect only fields the user has not edited. Expired or
     // invalidated quotes clear calculated amounts immediately.
+    function linkedReference(quote, verifiedHolding) {
+      const referenceQuote = latest.referenceQuote ?? (verifiedHolding ? null : 'USD');
+      return referenceQuote === quote ? latest.reference ?? '' : '';
+    }
     function sync(values = {}) {
       latest = values;
       for (const key of ['orderSide','reference','order','fee','slip']) {
-        if (!edited.has(key)) inputs[key].value = values[key] ?? '';
+        if (!edited.has(key)) inputs[key].value = key === 'reference'
+          ? linkedReference(holding?.basisQuote ?? 'USD', holding) : values[key] ?? '';
       }
       draw();
     }
     sync();
-    return { root, sync };
+    function setHolding(position) {
+      const keys = ['heldSide', 'held', 'basis'];
+      const priorQuote = holding?.basisQuote ?? 'USD', quote = position?.basisQuote ?? 'USD';
+      if (!holding && position) manual = { ...Object.fromEntries(keys.map(key => [key, inputs[key].value])),
+        reference: inputs.reference.value, editedReference: edited.has('reference') };
+      if (priorQuote !== quote) {
+        inputs.basis.parentNode.firstChild.textContent = tr('平均建値 · ', 'Avg. entry · ') + quote;
+        inputs.reference.parentNode.firstChild.textContent = tr('決済想定価格 · ', 'Exit quote · ') + quote;
+        edited.delete('reference');
+      }
+      if (!position && manual?.editedReference) {
+        inputs.reference.value = manual.reference;
+        edited.add('reference');
+      } else if (!edited.has('reference')) {
+        inputs.reference.value = linkedReference(quote, position);
+      }
+      const shown = position ? { heldSide: position.side, held: position.quantity, basis: position.basis } : manual;
+      for (const key of keys) {
+        inputs[key].disabled = !!position;
+        if (shown) inputs[key].value = shown[key];
+      }
+      holding = position;
+      if (!position) manual = null;
+      draw();
+    }
+    return { root, sync, setHolding };
   }
   globalThis.PerpAtlasPositionChange = Object.freeze({ create, calculate });
 })();

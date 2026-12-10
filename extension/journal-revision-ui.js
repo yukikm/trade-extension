@@ -6,7 +6,8 @@ import { readDerivedRows } from './derived-history.js';
 
 const names = {
   baseline: ['旧版から移行', 'Migrated'], add: ['追加', 'Added'], correct: ['訂正', 'Corrected'],
-  cancel: ['取下げ', 'Withdrawn'], reinstate: ['再登録', 'Reinstated'],
+  order_cancel: ['取引所の注文取消', 'Exchange order cancellation'], reorder: ['表示順の変更', 'Order changed'],
+  removed: ['照会結果から除外', 'Removed from lookup'], cancel: ['取下げ', 'Withdrawn'], reinstate: ['再登録', 'Reinstated'],
 };
 const utc = time => time == null ? '—' : new Date(time).toISOString();
 export function revisionPanel(source, group, file) {
@@ -36,7 +37,7 @@ export function revisionPanel(source, group, file) {
         const { corrected, late, previousCheckedAt } = point.reconciliation;
         const mode = point.mode === 'update' ? tr('差分照合', 'Incremental check') : tr('全件照合', 'Full check');
         days.append(el('p', mode + ' · ' + tr('前回照合 ', 'Previous check ') + utc(previousCheckedAt) +
-          tr(` · 訂正 ${corrected}件 · 既照合区間への遅着 ${late}件`, ` · Corrected ${corrected} · Late within checked range ${late}`)));
+          tr(` · 訂正 ${corrected}件 · 前回照合時点以前の遅着 ${late}件`, ` · Corrected ${corrected} · Late at or before previous cutoff ${late}`)));
       }
       if (derived) {
         // Source lanes remain separate when a file and the exchange report

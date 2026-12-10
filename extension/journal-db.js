@@ -141,7 +141,7 @@ export async function saveJournal(file, { expected, valid, discardReceipts, scan
             changed(key);
             rows.put(archive(key, old, record.value), key);
           } else if (old.ordinal !== record.value.ordinal) {
-            rows.put({ ...old, ordinal: record.value.ordinal }, key);
+            rows.put(archive(key, old, record.value), key);
           }
           next.delete(id);
         }

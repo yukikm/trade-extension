@@ -52,6 +52,7 @@ async function run() {
           plan: await (await import('./storage.js')).getPlan('frozen') };
       }, scope);
     }
+    await upload([initial[0], { ...initial[0], id: 'new-second', side: 'sell' }], undefined, 0, /Cannot verify simultaneous records/);
     await upload(initial, undefined, 1);
     const first = await read();
     assert.equal(first.derived.scopes[0].positions.closed.length, 2);
@@ -60,6 +61,9 @@ async function run() {
     const fee = { ...scope, type: 'funding', id: 'late-fee', amount: '2', time: day + 500 };
     await upload([initial[0], partial, ...initial.slice(2), fee], undefined, 2);
     let result = await read();
+    const orderedV2 = await page.evaluate(async s => (await (await import('./journal-versions.js'))
+      .journalRevisions({ ...s, atVersion: 2, current: true })).map(row => row.value.id), scope);
+    assert.deepEqual(orderedV2, result.file.events.map(e => e.id));
     const pnl = value => value.derived.scopes[0].positions.closed.map(p => p.netExact).sort();
     assert.deepEqual(pnl(first), ['-1', '30']);
     assert.deepEqual(pnl(result), ['-1', '23']);
@@ -73,11 +77,16 @@ async function run() {
     await page.getByText('History revisions and daily P&L', { exact: true }).click();
     await page.getByText(/v2 · Corrected · fill \/ partial/).waitFor();
 
+    await upload([], [{ ...partial, idScope: 'not-the-same-lifecycle' }], 2, /Could not match 1 withdrawal/);
+    assert.equal((await read()).file.ledgerVersion, 2);
     await upload([], [fee], 3);
     result = await read();
     assert.deepEqual(pnl(result), ['-1', '25']);
     assert.equal(result.versions.find(row => row.action === 'cancel').previousVersion, 2);
     assert.deepEqual(result.plan, plan);
+    const beforeReplay = result.file.revision;
+    await upload([], [fee], 3, /These withdrawals were already applied/);
+    assert.equal((await read()).file.revision, beforeReplay);
     const tied = { ...fee, time: partial.time };
     await upload([initial[0], partial, ...initial.slice(2), tied], undefined, 3, /Cannot verify simultaneous records/);
     assert.equal((await read()).file.ledgerVersion, 3);
@@ -99,7 +108,42 @@ async function run() {
     await pauseUntil(() => page.evaluate(async s => !(await (await import('./journal-versions.js')).journalRevisions(s)).length, scope),
       10000, 'deleted revision archive');
     assert.deepEqual((await read()).plan, plan);
-    console.log('PASS partial close correction, late funding, scoped ID reuse, withdrawal, ambiguous tie, reinstatement and unchanged saved plan after reload');
+    // A fully exhausted response can omit a whole, balanced lifecycle. Keep
+    // the old ledger and its checkpoint and persist the dispute across reload.
+    const owner = '11111111111111111111111111111111';
+    const enabled = [1, 2, 3, 4];
+    await page.route('https://api.pacifica.fi/**', route => {
+      const path = new URL(route.request().url()).pathname;
+      const data = path.endsWith('/info') ? [{ symbol: 'SOL', instrument_type: 'perpetual' }] :
+        path.endsWith('/trades/history') ? enabled.map(id => ({ account: owner, symbol: 'SOL',
+          history_id: id, side: id % 2 ? 'open_long' : 'close_long', amount: '1', price: '10',
+          fee: '0', created_at: day + id })) : [];
+      return route.fulfill({ json: { success: true, data, has_more: false } });
+    });
+    await page.goto(url.replace('venue=bulk', 'venue=pacifica'));
+    const input = page.getByLabel('Public Solana address');
+    await input.evaluate(i => { i.closest('details').open = true; });
+    await input.fill(owner);
+    const request = page.getByRole('button', { name: 'Load history', exact: true });
+    await request.click();
+    await page.getByText('Records imported · 4').waitFor();
+    const verified = await read();
+    for (const count of [2, 4]) {
+      enabled.splice(0, 2);
+      await request.click();
+      await page.getByText('Full reconciliation could not confirm ' + count + ' previously saved records.', { exact: false }).waitFor();
+      assert.deepEqual((await read()).file.events, verified.file.events);
+      assert.equal((await read()).file.revision, verified.file.revision);
+      await page.reload();
+      await input.evaluate(i => { i.closest('details').open = true; });
+      await input.fill(owner);
+      await page.getByText('Unconfirmed saved records: ' + count, { exact: false }).waitFor();
+    }
+    enabled.push(1, 2, 3, 4);
+    await request.click();
+    await page.getByText('Records imported · 4').waitFor();
+    await page.getByText('Last recorded mismatch: 4', { exact: false }).waitFor();
+    console.log('PASS revision order, correction, scoped withdrawal and replay, late funding, full API mismatch and recovery');
   } finally {
     server.kill();
     await browser?.close();

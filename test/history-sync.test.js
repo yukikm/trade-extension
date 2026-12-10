@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadBulkHistory } from '../extension/bulk-history.js';
 import { loadPacificaHistory } from '../extension/account.js';
-import { createSyncPoint, prepareSync, nextSyncPoints, syncPoint } from '../extension/history-sync.js';
+import { checkFullHistory, createSyncPoint, prepareSync, nextSyncPoints, syncPoint } from '../extension/history-sync.js';
 import { parseHistory, reconstructPositions } from '../extension/review.js';
 
 const owner = '11111111111111111111111111111111';
@@ -176,4 +176,21 @@ test('a fresh Pacifica scan records corrections against the exact range previous
   assert.equal(next.reconciliation.previousCheckedAt, previous.checkedAt);
   assert.equal(next.reconciliation.corrected, events.filter(e => e.type === 'fill').length);
   assert.equal(next.reconciliation.late, 1);
+});
+
+test('full verification detects empty and partial Pacifica responses with a durable mismatch range', async () => {
+  const file = await pacificaFile(), source = { venue: 'pacifica', account: owner };
+  for (const incoming of [[], file.events.slice(1)]) {
+    const missing = file.events.slice(0, file.events.length - incoming.length);
+    assert.throws(() => checkFullHistory(file.events, incoming, source), error => {
+      assert.deepEqual(error.reconciliation, { count: missing.length, oldest: missing[0].time, newest: missing.at(-1).time });
+      return true;
+    });
+  }
+  checkFullHistory(file.events.map(e => ({ ...e, importSource: 'file' })), [], source);
+  const previous = { ...syncPoint(file, 'pacifica', owner), from: file.events.at(-1).time, mode: 'update' };
+  const events = [...file.events, { ...file.events.find(e => e.type === 'funding'), id: '1234', time: previous.from - 100 }];
+  const point = await createSyncPoint('pacifica', owner, events);
+  const [updated] = nextSyncPoints({ ...file, syncPoints: [previous] }, { events }, { events }, point, 'full');
+  assert.equal(updated.reconciliation.late, 1);
 });
