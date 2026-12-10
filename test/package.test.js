@@ -117,7 +117,7 @@ test('code-only Worker updates preserve remote secrets and ambiguous local invit
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const dir of ['scripts', 'server', 'extension', 'node_modules/wrangler/bin', 'home'])
     mkdirSync(join(root, dir), { recursive: true });
-  for (const file of ['package.json', 'scripts/worker.mjs', 'scripts/beta-identity.js', 'server/explanation-model.js',
+  for (const file of ['package.json', 'scripts/worker.mjs', 'scripts/beta-invite.mjs', 'scripts/beta-identity.js', 'server/explanation-model.js',
     'server/market-data.js', 'extension/explanation-contract.js', 'extension/spot-series.js'])
     copyFileSync(new URL('../' + file, import.meta.url), join(root, file));
   // Only this stub is installed in the disposable project. No Cloudflare credentials or network.
@@ -137,7 +137,13 @@ test('code-only Worker updates preserve remote secrets and ambiguous local invit
   });
   assert.equal(run('invite', 'test').status, 0);
   const invite = join(home, '.perp-atlas/worker-invites/test.json');
+  const original = JSON.parse(readFileSync(invite, 'utf8'));
+  const rotated = run('rotate', 'test');
+  assert.equal(rotated.status, 0, rotated.stderr);
   const row = readFileSync(invite, 'utf8');
+  assert.equal(JSON.parse(row).user, original.user);
+  assert.notEqual(JSON.parse(row).code, original.code);
+  assert.ok(!rotated.stdout.includes(JSON.parse(row).code));
   writeFileSync(invite, '{"code":"ambiguous",' + row.slice(1));
   const rejected = run('deploy');
   assert.notEqual(rejected.status, 0);

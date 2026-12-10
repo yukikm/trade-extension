@@ -84,6 +84,8 @@ CLIは `~/.perp-atlas/explanations-usage.json` に端末共通の利用枠名、
 
 `npm run test:worker` は実モデルを使わず、Miniflare上のWorker、SQLite、ローカルAPI、ZIPとChromeでの表示を検証する。`npm run worker -- preview beta01` は作成済みの接続版ZIPと公開先で、接続、利用枠、送信前の確認画面、解除までを試す。解説の生成リクエストは遮断する。公開先での有料試験には専用の招待を用意する。`npm run worker -- live beta01` は合成例6件を送信し、`npm run worker -- browser beta01` は作成済みのZIPから合成したサイズ比較を1回送る。Chromeの権限ダイアログは試験で模擬する。
 
+20人の集中・15市場分散と招待の失効・再発行、予算枯渇や障害からの復旧は、外部への接続なしで再試験できる。コマンド、取得元別の測定値、費用と切戻しは[ベータ負荷試験](../docs/detail/beta-load.md)を参照。
+
 ### Node.jsのサーバーを自前で公開する場合
 
 この構成には専用のHTTPSホストとTLS終端用リバースプロキシを別途用意する。サーバー自体の待受は `127.0.0.1` のまま。専用プロセス1つを起動し、次の環境変数をサーバーだけに設定する。
