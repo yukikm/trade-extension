@@ -55,6 +55,7 @@ const { launchInstalled, workerInfo, pauseUntil } = require('./extension-browser
     const consent = box.locator('input');
     const submit = box.getByRole('button', { name: 'Generate this explanation' });
     await ask.click();
+    await box.getByRole('button', {name:'Check remaining allowance'}).click();
     await consent.waitFor();
     assert.ok(await submit.isDisabled());
     await consent.check();
@@ -62,6 +63,7 @@ const { launchInstalled, workerInfo, pauseUntil } = require('./extension-browser
     await ask.press('Escape');
     assert.ok(await ask.evaluate(node => node === document.activeElement));
     await ask.click();
+    await box.getByRole('button', {name:'Check remaining allowance'}).click();
     await consent.check();
     assert.equal(calls.length, 0);
     // A throttled background tab can resume after the UTC allowance reset
@@ -78,6 +80,7 @@ const { launchInstalled, workerInfo, pauseUntil } = require('./extension-browser
     });
     assert.equal(calls.length, 0);
     await ask.click();
+    await box.getByRole('button', {name:'Check remaining allowance'}).click();
     await consent.check();
     const payload = JSON.parse(await box.locator('pre').textContent());
     await submit.click();
@@ -90,6 +93,7 @@ const { launchInstalled, workerInfo, pauseUntil } = require('./extension-browser
     assert.match(await box.innerText(), /Conditions changed/);
     hold = true;
     await ask.click();
+    await box.getByRole('button', {name:'Check remaining allowance'}).click();
     await consent.check();
     await submit.click();
     await pauseUntil(() => calls.length === 2);
@@ -112,6 +116,7 @@ const { launchInstalled, workerInfo, pauseUntil } = require('./extension-browser
     });
     const mixed = page.locator('#mixed-fixture');
     await mixed.locator('.ai-question').click();
+    await mixed.getByRole('button', {name:'Check remaining allowance'}).click();
     await mixed.locator('input').first().check();
     assert.ok(await mixed.locator('.primary').isDisabled());
     await mixed.locator('input').last().check();

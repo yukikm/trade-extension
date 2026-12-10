@@ -17,7 +17,7 @@ async function background(page) {
     const key = 'perp-atlas/explanation-session',
       id = 'test-extension',
       remaining = { standard: 8, detail: 1 };
-    const fixture = (window.fixture = { mode: 'valid', paired: false, requests: [], aborts: 0 });
+    const fixture = (window.fixture = { mode: 'valid', paired: false, requests: [], network: [], aborts: 0 });
     let connecting;
     const api = {
       runtime: {
@@ -31,14 +31,19 @@ async function background(page) {
       },
       storage: {
         session: {
-          get: async () =>
-            fixture.paired
+          get: async () => {
+            if (fixture.delaySession) await new Promise(resolve => { fixture.releaseSession = resolve; });
+            return fixture.paired
               ? { [key]: { token: 'x'.repeat(43), expiresAt: Date.now() + 60000, origin: explanationOrigin } }
-              : {},
+              : {};
+          },
         },
       },
     };
     const erase = installExplanationWorker(api, async (url, init) => {
+      const target = new URL(url);
+      fixture.network.push({origin:target.origin,path:target.pathname, method:init.method, query:[...target.searchParams.keys()],
+        headers:Object.keys(init.headers).sort(), body:init.body !== undefined});
       if (url === explanationOrigin + '/v2/quota') {
         return fixture.mode === 'disabled'
           ? Response.json({ code: 'explanations_disabled' }, { status: 503 })
@@ -109,13 +114,13 @@ async function background(page) {
   });
 }
 
-async function question(host, account, tabId) {
+async function question(host, account, tabId, replay = false) {
   const [page] = await Promise.all([
     host.waitForEvent('popup'),
     host.evaluate(() => window.open('/dashboard.html', '_blank') && true),
   ]);
   await page.evaluate(
-    async ({ account, tabId }) => {
+    async ({ account, tabId, replay }) => {
       const { mountExplanation, bindExplanationHistory, initExplanationSettings } =
         await import('./explanation-ui.js');
       const { listenForAccountErasure } = await import('./account-erasure.js');
@@ -135,11 +140,11 @@ async function question(host, account, tabId) {
       bindExplanationHistory(root, file, () => JSON.stringify(['bulk', account]));
       const evidence = document.querySelector('output');
       evidence.textContent = row.attribution.exit;
-      mountExplanation(root, { ...question, replay: false, open: () => evidence.focus() }, () =>
+      mountExplanation(root, { ...question, replay, open: () => evidence.focus() }, () =>
         opener.fixture.connect(tabId),
       );
     },
-    { account, tabId },
+    { account, tabId, replay },
   );
   return page;
 }
@@ -161,7 +166,7 @@ async function main() {
         if (/^\/[a-z0-9-]+\.(js|html|css)$/.test(url.pathname))
           return route.fulfill({ path: path.join(extension, url.pathname.slice(1)) });
       }
-      unexpected.push(req.url());
+      unexpected.push({origin:url.origin,path:url.pathname,method:req.method(),query:[...url.searchParams.keys()]});
       return route.abort();
     });
     const host = await context.newPage();
@@ -184,6 +189,12 @@ async function main() {
     const a = await question(host, 'synthetic-A', 1),
       b = await question(host, 'synthetic-B', 2);
     const calls = () => host.evaluate(() => fixture.requests);
+    const network = () => host.evaluate(() => fixture.network);
+    const lookup = page => page.getByRole('button',{name:'Check remaining allowance'});
+    const origin = await host.evaluate(async () => (await import('./explanation-endpoint.js')).explanationOrigin);
+    const quotaRequest = {origin,path:'/v2/quota',method:'GET',query:[],headers:['Authorization'],body:false};
+    const generationRequest = {origin,path:'/v2/explanations',method:'POST',query:[],
+      headers:['Authorization','Content-Type','X-Request-Id'],body:true};
     let baseline;
     async function unchangedTradingTab() {
       const [native, dashboard] = await Promise.all([context.newPage(), context.newPage()]);
@@ -204,6 +215,7 @@ async function main() {
     const consent = (page) => page.getByRole('checkbox', { name: /personal trade categories/ });
     async function preview(page) {
       await trigger(page).click();
+      await lookup(page).click();
       await consent(page).waitFor();
       assert.ok(await generate(page).isDisabled());
       const payload = JSON.parse(await page.locator('.ai-body pre').textContent());
@@ -214,12 +226,33 @@ async function main() {
     await a.getByText('Check the pairing code or reconnect.').waitFor();
     assert.deepEqual(await calls(), []);
     await trigger(a).press('Escape');
-    await host.evaluate(() => {
-      fixture.paired = true;
-      fixture.mode = 'disabled';
-    });
+    await host.evaluate(() => { fixture.paired = true; });
     await trigger(a).click();
+    await lookup(a).waitFor();
+    await lookup(a).evaluate(el=>el.click()); // A synthetic click has no user activation.
+    await trigger(a).press('Escape');
+    const demo=await question(host,'synthetic-A',3,true);
+    await trigger(demo).click();
+    await demo.locator('.ai-result').waitFor();
+    assert.equal(await lookup(demo).count(),0);
+    await demo.close();
+    // The user authorizes a quota read, but the displayed view becomes obsolete
+    // before the asynchronous session check returns. No endpoint may be contacted.
+    await trigger(a).click();
+    await lookup(a).waitFor();
+    await host.evaluate(()=>{fixture.delaySession=true;});
+    await lookup(a).click();
+    await host.waitForFunction(()=>typeof fixture.releaseSession==='function');
+    await a.evaluate(()=>{document.querySelector('#mode').value='';});
+    await host.evaluate(()=>{fixture.delaySession=false;fixture.releaseSession();});
+    await a.waitForFunction(()=>document.querySelector('.ai-body').hidden);
+    await a.evaluate(()=>{document.querySelector('#mode').value='live';});
+    assert.deepEqual(await network(),[]);
+    await host.evaluate(() => { fixture.mode = 'disabled'; });
+    await trigger(a).click();
+    await lookup(a).click();
     await a.getByText('AI explanations are disabled on the server.').waitFor();
+    assert.deepEqual(await network(),[quotaRequest]);
     await unchangedTradingTab();
     assert.deepEqual(await calls(), []);
     await trigger(a).press('Escape');
@@ -279,9 +312,13 @@ async function main() {
     await generate(b).click();
     await b.locator('.ai-result').waitFor();
     assert.deepEqual(await calls(), Array(5).fill(payload));
+    const traffic=await network();
+    assert.equal(traffic.filter(r=>r.method==='GET').length,7);
+    assert.equal(traffic.filter(r=>r.method==='POST').length,5);
+    for(const r of traffic) assert.deepEqual(r,r.method==='GET' ? quotaRequest : generationRequest);
     assert.deepEqual(unexpected, []);
     console.log(
-      'PASS synthetic matched plan in two Chromium tabs: no consent/cancel, exact approved payload, evidence, invalid/503 responses, erase while pending, unaffected second account',
+      'PASS synthetic matched plan in two Chromium tabs: all HTTP counted; zero before authorization, in demo and stale view; 7 authorized quota GETs, 5 approved POSTs, exact payload, evidence, invalid/503 responses, erase while pending, unaffected second account',
     );
   } finally {
     await browser.close();

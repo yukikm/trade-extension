@@ -110,7 +110,7 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
         send({ op: 'unpaired' });
         return;
       }
-      if (prior === 'start' && message.op === 'preview' && message.mode === 'live' &&
+      if (prior === 'start' && message.op === 'prepare' && message.mode === 'live' &&
           typeof message.generation === 'string' && /^[a-f0-9-]{36}$/.test(message.generation) &&
           explanationSpec(message.input)) {
         ports.set(port, controller);
@@ -122,8 +122,25 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
         generation = message.generation;
         version = sessionVersion;
         paired = await session();
-        const { remaining } = await request('quota', signal, paired.token);
+        signal.throwIfAborted();
         challenge = crypto.randomUUID();
+        stage = 'prepared';
+        send({ op: 'prepared', generation, challenge });
+        return;
+      }
+      if (prior === 'prepared' && message.op === 'allowance' && message.authorized === true &&
+          message.generation === generation && message.challenge === challenge) {
+        if (version !== sessionVersion || (await session()).token !== paired.token) throw failed('unauthorized');
+        signal.throwIfAborted();
+        stage = 'check-allowance';
+        send({ op: 'verify-allowance', generation, challenge });
+        return;
+      }
+      if (prior === 'check-allowance' && message.op === 'allowance-verified' && message.challenge === challenge &&
+          message.generation === generation && version === sessionVersion && paired.expiresAt > Date.now() && !signal.aborted) {
+        const { remaining } = await request('quota', signal, paired.token);
+        signal.throwIfAborted();
+        if (version !== sessionVersion) throw failed('unauthorized');
         stage = 'preview';
         send({ op: 'preview', challenge, generation, remaining: quota(remaining) });
         return;

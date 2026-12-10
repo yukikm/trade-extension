@@ -69,7 +69,7 @@ async function run() {
     // the exact routes, in order, and at most one explanation request.
     await worker.evaluate(({ origin, live, previewOnly }) => {
       const original = fetch;
-      const routes = previewOnly ? ['pair', 'quota', 'unpair'] : ['pair', 'quota', 'explanations', 'unpair'];
+      const routes = previewOnly ? ['pair', 'unpair'] : ['pair', 'quota', 'explanations', 'unpair'];
       const remaining = { standard: 10, detail: 2 };
       globalThis.checks = [];
       globalThis.fetch = async (url, init) => {
@@ -108,6 +108,9 @@ async function run() {
     await page.locator('#signalMode').selectOption('similar');
     const box = page.locator('#explain-size');
     await box.locator('.ai-question').click();
+    const allowance = box.getByRole('button', { name: 'Check remaining allowance' });
+    await allowance.waitFor();
+    if (!previewOnly) await allowance.click();
     const submit = box.getByRole('button', { name: 'Generate this explanation' });
     await box.locator('pre').waitFor({ state: 'attached' });
     const payload = JSON.parse(await box.locator('pre').textContent());
@@ -132,8 +135,8 @@ async function run() {
     await settings.getByText('Disconnected.', { exact: true }).waitFor();
     disconnect = null;
     const records = await worker.evaluate(() => checks);
-    assert.deepEqual(records, [{ route: 'pair', status: 200 }, { route: 'quota', status: 200 },
-      ...previewOnly ? [] : [{ route: 'explanations', status: 200, preview: payload }], { route: 'unpair', status: 200 }]);
+    assert.deepEqual(records, [{ route: 'pair', status: 200 },
+      ...previewOnly ? [] : [{ route: 'quota', status: 200 }, { route: 'explanations', status: 200, preview: payload }], { route: 'unpair', status: 200 }]);
     assert.equal(errors.length, 0);
     console.log(previewOnly ? 'PASS hosted beta ZIP · stable Chrome ID, pairing, preview and disconnect without generation'
       : 'PASS ' + (live ? 'live' : 'offline') + ' HTTPS beta ZIP · stable Chrome ID, pairing, consent, size comparison and disconnect');

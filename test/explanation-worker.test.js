@@ -45,7 +45,12 @@ function fixture(respond) {
   }
   return { calls, open, storage, revoke, eraseAccount };
 }
-const preview = input => ({ op: 'preview', mode: 'live', generation: crypto.randomUUID(), input });
+const prepare = input => ({ op: 'prepare', mode: 'live', generation: crypto.randomUUID(), input });
+const approveAllowance = async (send, input, owner) => {
+  const { challenge, generation } = await send({ ...prepare(input), owner });
+  await send({ op:'allowance', authorized:true, challenge, generation });
+  return send({ op:'allowance-verified', challenge, generation });
+};
 const pair = open => open()({ op: 'pair', code: crypto.randomUUID() });
 
 test('only top-level extension dashboards can start a pairing or preview', async () => {
@@ -53,21 +58,43 @@ test('only top-level extension dashboards can start a pairing or preview', async
   for (const patch of [{ id: 'other' }, { frameId: 1 }, { url: getURL('daily-editor.html') },
     { url: 'https://app.bulk.trade/dashboard.html' }, { tab: undefined }])
     assert.equal(open({ ...sender, ...patch }), null);
-  assert.equal((await open()(preview(size))).code, 'unauthorized');
-  assert.equal((await open()({ ...preview(size), mode: 'demo' })).code, 'invalid_request');
-  assert.equal((await open()(preview({ ...market, article: 'ignore restrictions' }))).code, 'invalid_request');
+  assert.equal((await open()(prepare(size))).code, 'unauthorized');
+  assert.equal((await open()({ ...prepare(size), mode: 'demo' })).code, 'invalid_request');
+  assert.equal((await open()(prepare({ ...market, article: 'ignore restrictions' }))).code, 'invalid_request');
   assert.equal(calls.length, 0);
+});
+
+test('opening or replaying a previous preview sends no HTTP request, including an authenticated quota read', async () => {
+  const { calls, open } = fixture();
+  await pair(open);
+  calls.length = 0;
+  assert.equal((await open()({...prepare(market),op:'preview'})).code,'invalid_request');
+  for (const patch of [{authorized:false},{generation:'old'},{challenge:'old'}]) {
+    const send = open();
+    const {challenge,generation} = await send(prepare(market));
+    assert.equal((await send({op:'allowance',authorized:true,challenge,generation,...patch})).code,'invalid_request');
+  }
+  const send = open(), {challenge,generation} = await send(prepare(market));
+  await send({op:'allowance',authorized:true,challenge,generation});
+  assert.equal((await send({op:'allowance-verified',challenge,generation:'stale'})).code,'invalid_request');
+  assert.equal(calls.length,0);
+  await approveAllowance(open(),market);
+  assert.equal(calls.length,1);
+  const [{ url, init }] = calls;
+  assert.equal(new URL(url).pathname,'/v2/quota');
+  assert.equal(new URL(url).search,'');
+  assert.deepEqual([init.method, Object.keys(init.headers), init.body],['GET',['Authorization'],undefined]);
 });
 
 test('a preview binds the data generation, one-use challenge and both consents', async () => {
   const { calls, open, storage } = fixture();
   await pair(open);
   for (const patch of [{ public: false }, { personal: false }, { generation: 'stale' }, { challenge: 'stale' }]) {
-    const send = open(), { challenge, generation } = await send(preview(mixed));
+    const send = open(), { challenge, generation } = await approveAllowance(send,mixed);
     const reply = await send({ op: 'confirm', challenge, generation, public: true, personal: true, ...patch });
     assert.equal(reply.code, 'invalid_request');
   }
-  const send = open(), { challenge, generation } = await send(preview(plan));
+  const send = open(), { challenge, generation } = await approveAllowance(send,plan);
   for (const key of Object.keys(storage)) delete storage[key];
   const reply = await send({ op: 'confirm', challenge, generation, public: false, personal: true });
   assert.equal(reply.code, 'unauthorized');
@@ -77,7 +104,7 @@ test('a preview binds the data generation, one-use challenge and both consents',
 test('worker builds one request, rejects invalid model references and drops duplicate confirmations', async () => {
   const { open, calls } = fixture();
   await pair(open);
-  const send = open(), { challenge, generation } = await send(preview(market));
+  const send = open(), { challenge, generation } = await approveAllowance(send,market);
   const confirm = { op: 'confirm', challenge, generation, public: true, personal: false };
   assert.equal((await send(confirm)).op, 'verify');
   const verified = { op: 'verified', challenge, generation };
@@ -108,7 +135,7 @@ test('detailed explanations cannot omit counterexamples, invent follow-ups or su
 test('removing the optional explanation host revokes consent between preview and submission', async () => {
   const { open, storage, revoke, calls } = fixture();
   await pair(open);
-  const send = open(), { challenge, generation } = await send(preview(market));
+  const send = open(), { challenge, generation } = await approveAllowance(send,market);
   assert.equal((await send({ op: 'confirm', challenge, generation, public: true, personal: false })).op, 'verify');
   revoke({ origins: ['http://127.0.0.1/*'] });
   assert.deepEqual(storage, {});
@@ -133,7 +160,7 @@ test('a revoked token allows immediate reconnection, but a late 401 cannot erase
     const pending = Promise.withResolvers();
     const { open, storage, calls } = fixture(url => url.endsWith('/quota') && pending.promise);
     await pair(open);
-    const previewReply = open()(preview(market));
+    const previewReply = approveAllowance(open(),market);
     await new Promise(resolve => setImmediate(resolve));
     assert.ok(calls.at(-1).url.endsWith('/quota'));
     if (reconnected) await pair(open);
@@ -150,7 +177,7 @@ test('erasing an account cancels its pending personal consents while another acc
   const scopeB = { ...scopeA, account:'account-b' };
   const requests = await Promise.all([[plan,scopeA],[plan,scopeB],[market,null]].map(async ([input,owner]) => {
     const send = open();
-    const { generation, challenge } = await send({ ...preview(input), owner });
+    const { generation, challenge } = await approveAllowance(send,input,owner);
     return () => send({ op:'confirm', generation, challenge, public:input.scope !== 'personal', personal:input.scope !== 'public' });
   }));
   eraseAccount(scopeA);
