@@ -1,3 +1,4 @@
+import { publicMarketFetch } from './public-market-reads.js';
 import { tr } from './i18n.js';
 import { decimal, displayValue, numeric } from './decimal.js';
 import { relativeVolume } from './spot-regime.js';
@@ -145,7 +146,7 @@ function aggregate(bars, start, end, interval = step, knownThrough = end) {
 
 // Pacifica omits five-minute intervals with no fills. Its longer kline can
 // still be checked directly without treating the missing five-minute bars as trades.
-export async function pacificaIntervalBar(selection, fetcher = fetch) {
+export async function pacificaIntervalBar(selection, fetcher = publicMarketFetch) {
   const end = selection.start + selection.minutes * 60_000;
   const interval = selection.minutes >= 1440 ? '1d' : selection.minutes >= 60 && !(selection.minutes % 60)
     ? selection.minutes / 60 + 'h' : selection.minutes + 'm';
@@ -173,7 +174,7 @@ export async function pacificaIntervalBar(selection, fetcher = fetch) {
   return { open: Number(r.o), high: Number(r.h), low: Number(r.l), close: Number(r.c) };
 }
 
-export async function matchChartSelection(selection, data, fetcher = fetch) {
+export async function matchChartSelection(selection, data, fetcher = publicMarketFetch) {
   if (data.exchange !== 'pacifica' || selection.minutes <= 5) return matchChartBar(selection, data);
   const end = selection.start + selection.minutes * 60_000;
   const perp = aggregate(data.perp, selection.start, end) ?? await pacificaIntervalBar(selection, fetcher);

@@ -379,7 +379,7 @@
       market = null,
       expiryTimer,
       estimateTimer,
-      retryTimer,
+      lastPublicQuote,
       debounceTimer;
     let fetching = false,
       historyRefreshAt = 0,
@@ -443,12 +443,28 @@
     function active() {
       return !dead && host.isConnected && location.href === routeUrl;
     }
+    const publicTokens = new Map();
+    function stopPublicReads(lane) {
+      for (const [kind, token] of publicTokens) {
+        if (lane && kind !== lane) continue;
+        publicTokens.delete(kind);
+        void chrome.runtime.sendMessage({type:'live-public-stop', path, token}).catch(() => {});
+      }
+    }
     function send(type, more = {}) {
       // A navigation can leave the exchange visible (e.g. a separate popup).
       // Never carry an armed chart shortcut across another panel action.
       if (['open-analysis', 'live-analysis', 'live-daily-editor', 'live-click-review'].includes(type))
         cancelCandle();
-      return chrome.runtime.sendMessage({ type, path, ...more });
+      const lane = type === 'live-market' ? 'order' :
+        ['live-click-market','live-candle','live-click-exits'].includes(type) ? 'inspection' : null;
+      if (!lane) return chrome.runtime.sendMessage({ type, path, ...more });
+      stopPublicReads(lane);
+      const token = crypto.randomUUID();
+      publicTokens.set(lane, token);
+      return chrome.runtime.sendMessage({type, path, ...more, publicToken:token}).finally(() => {
+        if (publicTokens.get(lane) === token) publicTokens.delete(lane);
+      });
     }
     function clearOutputs(text) {
       clearTimeout(estimateTimer);
@@ -843,13 +859,18 @@
       }, 80);
     }
 
+    function previousPublicQuote() {
+      return lastPublicQuote ? tr('　前回取得時の参考値 ', ' · Previous quote (reference only) ') +
+        priceFormat.format(lastPublicQuote.price) + ' ' + priceUnit + tr('　最終取得 ', ' · Last retrieved ') +
+        utc(lastPublicQuote.fetchedAt) : '';
+    }
     function expireMarket(quote) {
       clearTimeout(expiryTimer);
       expiryTimer = setTimeout(
         () => {
           if (!active() || market !== quote) return;
           market = null;
-          fixed(byId('market-info'), tr('参照価格の期限が切れました。', 'The reference price has expired.'));
+          fixed(byId('market-info'), tr('参照価格の期限が切れました。', 'The reference price has expired.') + previousPublicQuote());
           if (byId('source').value === 'market') updateEstimate();
           if (open && !document.hidden && byId('source').value === 'market') refreshMarket();
         },
@@ -862,7 +883,6 @@
     async function refreshMarket() {
       if (!active() || fetching || !editing || !hasPublic) return;
       const own = ++request;
-      clearTimeout(retryTimer);
       fetching = true;
       historyRefreshAt = (Math.floor(Date.now() / 300_000) + 1) * 300_000;
       byId('refresh').disabled = byId('refresh-history').disabled = true;
@@ -878,9 +898,10 @@
           result.market.validUntil <= Date.now()
         ) {
           market = null;
-          fixed(byId('market-info'), result?.error || tr('期限内の公開価格を取得できませんでした。', 'Could not get a recent public price.'));
+          fixed(byId('market-info'), (result?.error || tr('期限内の公開価格を取得できませんでした。', 'Could not get a recent public price.')) + previousPublicQuote());
         } else {
           market = result.market;
+          lastPublicQuote = result.market;
           fixed(
             byId('market-info'),
             priceFormat.format(market.price) +
@@ -888,44 +909,38 @@
               market.source +
               (Number.isFinite(market.observedAt) ? tr(' · 観測 ', ' · Observed ') + utc(market.observedAt) : '') +
               tr(' · 取得 ', ' · Fetched ') +
-              utc(market.fetchedAt)
+              utc(market.fetchedAt) + (result.gaps ? ' · ' + result.gaps : '')
           );
           expireMarket(market);
         }
       } catch {
         if (active() && request === own) {
           market = null;
-          fixed(byId('market-info'), tr('公開価格を取得できませんでした。', 'Could not load the public price.'));
+          fixed(byId('market-info'), tr('公開価格を取得できませんでした。', 'Could not load the public price.') + previousPublicQuote());
         }
       } finally {
         if (active() && request === own) {
           fetching = false;
           byId('refresh').disabled = byId('refresh-history').disabled = false;
           updateEstimate();
-          if (!market && mayRefreshMarket()) {
-            retryTimer = setTimeout(() => {
-              if (mayRefreshMarket()) refreshMarket();
-            }, 15_000);
-          }
         }
       }
     }
     function sourceChanged() {
       const source = byId('source').value;
       showSignalControls();
-      clearTimeout(retryTimer);
       byId('market-ui').hidden = source !== 'market';
       byId('field-ui').hidden = source !== 'field';
       byId('manual-ui').hidden = source !== 'manual';
+      if (source !== 'market') stopPublicReads('order');
       if (source !== 'field') priceBinder?.reset();
       if (!market && mayRefreshMarket()) refreshMarket();
       updateEstimate();
     }
     function setOpen(value) {
-      if (!value) cancelCandle();
+      if (!value) { cancelCandle(); stopPublicReads(); }
       open = value;
       if (!value) accountTracking?.pause();
-      if (!value) clearTimeout(retryTimer);
       byId('body').hidden = !value;
       shadow.querySelector('.card').classList.toggle('compact', !value);
       byId('toggle').textContent = value ? tr('畳む', 'Collapse') : tr('注文前分析', 'Pre-trade analysis');
@@ -1202,10 +1217,9 @@
     byId('refresh').onclick = refreshMarket;
     byId('refresh-history').onclick = refreshMarket;
     const visible = () => {
-      if (document.hidden) cancelCandle();
+      if (document.hidden) { cancelCandle(); stopPublicReads(); }
       if (!document.hidden && open && (!estimate || estimate.validUntil <= Date.now())) updateEstimate();
       if (!mayRefreshMarket()) {
-        clearTimeout(retryTimer);
         return;
       }
       if (!market || market.validUntil <= Date.now()) refreshMarket();
@@ -1213,7 +1227,7 @@
     document.addEventListener('visibilitychange', visible);
     const insights = globalThis.PerpAtlasClick?.mount({
       shadow, context, symbol: marketSymbol, name: names[context.venue], send, active, editing, amount, priceFormat, utc,
-      openCandle, selectCandle, cancelCandle,
+      openCandle, selectCandle, cancelCandle, stopPublicReads,
       linkedOrder: () => estimate && estimate.validUntil > Date.now()
         ? { id: estimate.id, notional: estimate.notional, side: byId('side').value } : null,
       bound: input => sizeBinder?.tracks(input) || priceBinder?.tracks(input),
@@ -1257,6 +1271,7 @@
         setOpen(true);
       },
       destroy() {
+        stopPublicReads();
         cancelCandle();
         dead = true;
         ++generation;
@@ -1265,7 +1280,6 @@
         clearTimeout(expiryTimer);
         clearTimeout(estimateTimer);
         clearTimeout(dailyTimer);
-        clearTimeout(retryTimer);
         document.removeEventListener('visibilitychange', visible);
         insights?.destroy();
         accountTracking?.destroy();

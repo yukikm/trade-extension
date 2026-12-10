@@ -69,7 +69,7 @@ export async function backfillReviewSpot(windows, { signal, onWindow, onRateLimi
         bars = await load(until, { signal, asset });
       } catch (error) {
         const wait = error.retryAfterMs ?? 35000;
-        if (error.status !== 429 || !completed || !onRateLimit || wait > 120000) throw error;
+        if (error.rateHandled || error.status !== 429 || !completed || !onRateLimit || wait > 120000) throw error;
         onRateLimit(wait, completed);
         await waitForRead(wait,signal);
         if (signal?.aborted) break;

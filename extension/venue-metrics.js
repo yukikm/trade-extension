@@ -1,3 +1,4 @@
+import { publicMarketFetch } from './public-market-reads.js';
 import { isOrderAsset, jupiterMints } from './markets.js';
 import { orderBook, priceAtSize } from './book-impact.js';
 import { PRECISION, textAmount } from './decimal.js';
@@ -63,7 +64,7 @@ function impactLines({ levels, quote }, { side, notional, compareNotional }) {
   return rows;
 }
 
-export async function loadVenueMetrics(venue, { fetcher = fetch, signal, symbol = 'SOL' } = {}) {
+export async function loadVenueMetrics(venue, { fetcher = publicMarketFetch, signal, symbol = 'SOL' } = {}) {
   if (!isOrderAsset(symbol)) throw Error(tr('銘柄を確認してください。', 'Check the asset.'));
   if (venue === 'gmtrade') {
     const fetchedAt = Date.now();
@@ -164,7 +165,7 @@ export async function loadVenueMetrics(venue, { fetcher = fetch, signal, symbol 
   return Promise.all(jobs);
 }
 
-export function showVenueMetrics(container, venue, symbol = 'SOL', getDraft) {
+export function showVenueMetrics(container, venue, symbol = 'SOL', getDraft, signal) {
   const section = document.createElement('details'),
     title = document.createElement('summary');
   title.textContent = tr('取引所の市場指標', 'Exchange market metrics');
@@ -181,7 +182,7 @@ export function showVenueMetrics(container, venue, symbol = 'SOL', getDraft) {
     button.disabled = true;
     output.textContent = tr('取得中…', 'Loading…');
     try {
-      const rows = await loadVenueMetrics(venue, { symbol });
+      const rows = await loadVenueMetrics(venue, { symbol, signal });
       if (!section.isConnected) return;
       output.replaceChildren();
       for (const row of rows) {

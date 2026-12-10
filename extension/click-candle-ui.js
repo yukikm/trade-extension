@@ -111,6 +111,9 @@
         return;
       }
       metrics.replaceChildren(prices(reply.candle));
+      if (Number.isFinite(reply.candle.retrievedAt)) metrics.append(note(tr('最終取得 ', 'Last retrieved ') +
+        new Date(reply.candle.retrievedAt).toISOString()));
+      if (reply.candle.gaps) metrics.append(note(reply.candle.gaps));
       // Pin the displayed order. An expired or replaced estimate must never
       // silently open the dashboard with a different notional or side.
       const order = linkedOrder();

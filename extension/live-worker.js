@@ -1,3 +1,4 @@
+import { publicMarketFetch, scopedMarketFetch, subscribe } from './public-market-reads.js';
 import { tr, currentLanguage } from './i18n.js';
 import { isOrderAsset } from './markets.js';
 import { quoteLabels, candleLabels, planNotes } from './plan-labels.js';
@@ -127,15 +128,16 @@ async function fetchTicker(venue, symbol, fetcher, clock) {
 
 // Cache successful reads, coalesce concurrent requests, and briefly back off
 // after upstream errors. Requests never await other tabs' UI or a page port.
-function cachedRead(cache, key, clock, expiresAt, load, deadline = Infinity) {
+function cachedRead(cache, key, clock, expiresAt, load, deadline = Infinity, signal) {
   // Quotes, source names and temporary failures contain localized text.
   key = currentLanguage() + '/' + key;
   const current = cache.get(key);
-  if (current && clock() < current.expires) return current.promise;
+  signal?.throwIfAborted();
+  if (current && !current.controller.signal.aborted && clock() < current.expires) return subscribe(current, signal);
   // Even an in-flight request for the previous window expires at the next close.
-  const record = { expires: deadline };
+  const record = { expires: deadline, controller: new AbortController(), users: 0 };
   record.promise = Promise.resolve()
-    .then(load)
+    .then(() => load(record.controller.signal))
     .then(
       (value) => {
         record.expires = Math.min(deadline, expiresAt(value, clock()));
@@ -147,7 +149,7 @@ function cachedRead(cache, key, clock, expiresAt, load, deadline = Infinity) {
       }
     );
   cache.set(key, record);
-  return record.promise;
+  return subscribe(record, signal);
 }
 
 function marketKey(venue, symbol) {
@@ -213,7 +215,7 @@ function validateDraft(draft, symbol) {
 }
 
 export function createLiveService({
-  fetcher = globalThis.fetch,
+  fetcher = publicMarketFetch,
   clock = Date.now,
   load = loadMarket,
   savePlan = addPlan,
@@ -295,6 +297,7 @@ export function createLiveService({
               symbol: data.symbol,
               mode: data.mode,
               intervalMs: data.intervalMs ?? BAR,
+              retrievedAt: data.retrievedAt,
               until: data.until,
               spot: data.spot,
               perp: data.perp,
@@ -336,7 +339,7 @@ export function createLiveService({
     return latest?.language === currentLanguage() ? latest : undefined;
   }
 
-  function readBars(venue, requestedAt, symbol = 'SOL') {
+  function readBars(venue, requestedAt, symbol = 'SOL', signal) {
     const until = Math.floor(requestedAt / BAR) * BAR;
     return cachedRead(
       requests,
@@ -349,17 +352,17 @@ export function createLiveService({
           !hasSpotRegime(spotFeatures(priceIndex(data.spot, until), until - BAR, until));
         return incomplete ? at + 15_000 : Infinity;
       },
-      async () => {
-        const data = await load(venue, { symbol, now: requestedAt, fetcher, allowPerpOnly: true });
+      async lifetime => {
+        const data = await load(venue, { symbol, now: until, fetcher: scopedMarketFetch(fetcher, lifetime), allowPerpOnly: true });
         if ((data.symbol ?? 'SOL') !== symbol || (data.exchange != null && data.exchange !== venue))
           throw new Error(tr('価格履歴の市場を照合できません。', 'Could not verify the market for the price history.'));
         return data;
       },
-      until + BAR
+      until + BAR, signal
     );
   }
 
-  async function refresh(venue, scope, symbol = 'SOL') {
+  async function refresh(venue, scope, symbol = 'SOL', signal) {
     const key = marketKey(venue, symbol);
     const language = currentLanguage();
     const tabId = tabOf(scope);
@@ -372,18 +375,20 @@ export function createLiveService({
             key + '-ticker',
             clock,
             (quote, at) => Math.min(at + 15_000, quote.validUntil),
-            () => fetchTicker(venue, symbol, fetcher, clock)
+            lifetime => fetchTicker(venue, symbol, scopedMarketFetch(fetcher, lifetime), clock), Infinity, signal
           )
         : Promise.resolve(null);
     let requestedAt = clock();
-    let [tick, bars] = await Promise.allSettled([ticker, readBars(venue, requestedAt, symbol)]);
+    let [tick, bars] = await Promise.allSettled([ticker, readBars(venue, requestedAt, symbol, signal)]);
     // A ticker can still be fresh after the bar window rolls over. Renew the
     // history once so that the panel need not wait for that ticker to expire.
+    signal?.throwIfAborted();
     const receivedAt = clock();
     if (Math.floor(receivedAt / BAR) > Math.floor(requestedAt / BAR)) {
       requestedAt = receivedAt;
-      [bars] = await Promise.allSettled([readBars(venue, requestedAt, symbol)]);
+      [bars] = await Promise.allSettled([readBars(venue, requestedAt, symbol, signal)]);
     }
+    signal?.throwIfAborted();
     const data = bars.status === 'fulfilled' ? bars.value : null;
     const historyError = bars.status === 'rejected' ? bars.reason.message : data.historyError;
     const latest = data?.perp.at(-1);
@@ -413,7 +418,7 @@ export function createLiveService({
       if (views.get(tabId) !== view) throw new Error(tr('取引タブが移動しました。', 'The trading tab has navigated away.'));
       return write('quote', scope, market, market.validUntil);
     });
-    return { ok: true, market, historyError: historyError ?? null };
+    return { ok: true, market, historyError: historyError ?? null, gaps: data?.gaps };
   }
 
   async function appliedPreset(venue, id, conditions) {

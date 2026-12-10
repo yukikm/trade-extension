@@ -64,7 +64,7 @@
     return false;
   }
 
-  function mount({ shadow, context, symbol, name, send, active, reveal, editing, bound, picking, amount, priceFormat, utc, linkedOrder, openCandle, selectCandle, cancelCandle }) {
+  function mount({ shadow, context, symbol, name, send, active, reveal, editing, bound, picking, amount, priceFormat, utc, linkedOrder, openCandle, selectCandle, cancelCandle, stopPublicReads }) {
     const card = shadow.querySelector('.card');
     shadow.adoptedStyleSheets = [...shadow.adoptedStyleSheets, sheet];
     const el = (tag, cls, ...children) => {
@@ -320,6 +320,7 @@
 
     function show(pick) {
       if (!pick || !active()) return;
+      stopPublicReads?.('inspection');
       const own = ++revision;
       const valid = () => active() && own === revision;
       cancelCandle();
