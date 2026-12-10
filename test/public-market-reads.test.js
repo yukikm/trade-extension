@@ -247,3 +247,38 @@ test('servers requiring numeric knownThrough still select against the original l
   assert.equal(JSON.parse((await broker(base + query)).body).knownThrough, start-1);
   assert.deepEqual(requests, ['latest', String(start-1)]);
 });
+
+test('later tabs joining an already serialized local observation share one follow-up only when their cutoff is uncovered', async () => {
+  const { createMarketData } = await import('../server/market-data.js');
+  const from = start - step;
+  let now = start, reads = 0;
+  const produced = deferred(), deliver = deferred();
+  const market = createMarketData({ now: () => now, fetcher: async () =>
+    Response.json({ data: { attributes: { ohlcv_list: [[from/1000, 10, 13, 9, 12, 2]] } } }) });
+  const broker = createPublicReads({ clock: () => now, fetcher: async href => {
+    const params = new URL(href).searchParams;
+    assert.equal(params.get('knownThrough'), 'latest');
+    const index = ++reads;
+    const body = await market('bars', params);
+    if (index === 1) {
+      produced.resolve(); await deliver.promise;
+    }
+    return Response.json(body);
+  } });
+  const url = cutoff => 'http://127.0.0.1:8787/v1/markets/orca-sol-usdc/bars?' +
+    new URLSearchParams({ quote:'USD', intervalMs:step, from, to:start, knownThrough:cutoff });
+  const first = broker(url(now));
+  await produced.promise;
+  const historical = broker(url(now-1));
+  const second = broker(url(++now));
+  const third = broker(url(++now));
+  assert.equal(reads, 1);
+  deliver.resolve();
+  const replies = await Promise.all([first, historical, second, third]);
+  assert.deepEqual(replies.map(r => r.status), [200, 200, 200, 200]);
+  const bodies = replies.map(r => JSON.parse(r.body));
+  assert.deepEqual(bodies.map(r => r.knownThrough), [start, start-1, start+1, start+2]);
+  assert.deepEqual(bodies.map(r => r.data.map(v => v.close)), [['12'], [], ['12'], ['12']]);
+  assert.deepEqual(bodies[1].gaps, [{ from, to:start, reason:'version_unavailable' }]);
+  assert.equal(reads, 2);
+});

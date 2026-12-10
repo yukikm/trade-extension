@@ -82,8 +82,7 @@ function selectLocalBars(record, { from, to, cutoff }) {
   if (!Number.isSafeInteger(snapshot.knownThrough) || !Array.isArray(snapshot.data) ||
       !Array.isArray(snapshot.gaps) || snapshot.intervalMs !== step)
     throw Error('Invalid local bar revision envelope');
-  if (cutoff > snapshot.knownThrough)
-    return { status: 400, headers: record.headers, body: JSON.stringify({ code: 'invalid_request' }) };
+  if (cutoff > snapshot.knownThrough) return null;
   const data = snapshot.data.filter(row => Number.isSafeInteger(row.availableAt) && row.availableAt <= cutoff);
   const covered = new Set(data.map(row => row.startAt));
   const reasons = new Map();
@@ -179,16 +178,24 @@ export function createPublicReads({ fetcher = (...args) => fetch(...args), clock
     if (!window) return shared(url, signal);
     const versions = new URL(url);
     versions.searchParams.set('knownThrough', 'latest');
-    const result = await shared(versions, signal);
-    // Older local servers require a numeric cutoff and select on the server.
-    if (result.status === 400) {
-      let error;
-      try { error = JSON.parse(result.body); } catch { return result; }
-      if (error?.code !== 'invalid_request') return result;
+    // A later tab can join after the server serialized the first envelope.
+    // Only readers outside that envelope share a second observation.
+    for (let attempt = 0; attempt < 2; attempt++) {
       signal?.throwIfAborted();
-      return shared(url, signal);
+      const result = await shared(versions, signal);
+      if (result.status === 400) {
+        let error;
+        try { error = JSON.parse(result.body); } catch { return result; }
+        if (error?.code !== 'invalid_request') return result;
+        break;
+      }
+      const selected = selectLocalBars(result, window);
+      if (selected) return selected;
     }
-    return selectLocalBars(result, window);
+    // A legacy server or a server whose clock is behind must evaluate the
+    // original numeric cutoff itself. Never advance the envelope's timestamp.
+    signal?.throwIfAborted();
+    return shared(url, signal);
   };
 }
 
