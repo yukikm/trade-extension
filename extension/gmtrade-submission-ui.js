@@ -10,8 +10,12 @@ const labels={
 };
 export function gmSubmissionControl(box,plan,state,refresh) {
   if(!gmPlan(plan) || plan.entryReference || (state && !plan.gmSubmission)) return;
-  const receipt=plan.gmSubmission, panel=element('details',''), summary=element('summary',
-    tr('GMTrade の送信結果','GMTrade submission result')+' · '+tr(...labels[receipt?.status??'unconfirmed']));
+  const receipt=plan.gmSubmission;
+  const expectedKind = {market:3,limit:6}[plan.capture.orderType];
+  const verified = receipt && expectedKind && expectedKind===receipt.kind &&
+    Array.isArray(receipt.fills) && receipt.fills.every(f=>f.economics?.feeOracle && f.economics?.fees);
+  const panel=element('details',''), summary=element('summary',
+    tr('GMTrade の送信結果','GMTrade submission result')+' · '+tr(...labels[verified ? receipt.status : 'unconfirmed']));
   const form=element('form',''), label=element('label',tr('送信取引の公開IDまたはリンク','Public submission transaction ID or link'));
   const input=element('input','');input.required=true;input.maxLength=155;input.readOnly=!!receipt;input.value=receipt?.submit??'';
   input.autocomplete='off';input.spellcheck=false;label.append(input);form.append(label);
@@ -24,8 +28,9 @@ export function gmSubmissionControl(box,plan,state,refresh) {
     const unknown=tr('取得不能','Unavailable');
     panel.append(element('p',tr('注文アドレス ','Order address ')+receipt.order),
       element('p',tr('予定 / 成立 / 残量（USD）','Requested / filled / remaining (USD)')+' · '+
-        [receipt.requested,receipt.filled,receipt.remaining].map(v=>v??unknown).join(' / ')));
-    if(receipt.incomplete) panel.append(element('p',tr('受付を確認しました。確定した全履歴を取得できません。','Submission accepted. The complete finalized order history is unavailable.')));
+        (verified ? [receipt.requested,receipt.filled,receipt.remaining] : [null,null,null]).map(v=>v??unknown).join(' / ')));
+    if(!verified) panel.append(element('p',tr('保存当時の注文種別または約定の経済値を確認できません。','The saved order type or fill economics could not be verified.')));
+    if(verified && receipt.incomplete) panel.append(element('p',tr('受付を確認しました。確定した全履歴を取得できません。','Submission accepted. The complete finalized order history is unavailable.')));
     const unlink=element('button',tr('送信結果の照合を解除','Remove submission link'));unlink.type='button';
     unlink.onclick=async()=>{try {await replaceGmSubmission(plan,null,()=>box.isConnected);await refresh();}catch(e){status.textContent=e.message;}};
     panel.append(unlink);

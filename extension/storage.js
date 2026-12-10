@@ -188,9 +188,16 @@ export function replaceGmSubmission(plan, receipt, current) {
           abort(Error(tr('先に現在の送信結果の照合を解除してください。','Remove the current submission link first.')));return;
         }
         const prior=saved.gmSubmission;
+        // Old receipts predate the independently decoded fee and oracle proof.
+        // A successful refresh may add it if every previously recorded field agrees.
+        const preservesFill = (old, fresh) => {
+          if (!Object.hasOwn(old,'economics') && !fresh.economics) return false;
+          return Object.entries(old).every(([key,value]) =>
+            Object.hasOwn(fresh,key) && JSON.stringify(fresh[key])===JSON.stringify(value));
+        };
         if (prior && (prior.terminal && JSON.stringify(prior.terminal)!==JSON.stringify(receipt.terminal) ||
             prior.filled!=null && receipt.incomplete ||
-            prior.fills.some(f=>!receipt.fills.some(row=>JSON.stringify(row)===JSON.stringify(f))))) {
+            prior.fills.some(f=>!receipt.fills.some(row=>preservesFill(f,row))))) {
           abort(Error(tr('以前の確定明細を再確認できません。保存済みの照合を保持します。',
             'The previous finalized evidence could not be reverified. The saved link was retained.')));return;
         }
