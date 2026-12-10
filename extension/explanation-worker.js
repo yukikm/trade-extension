@@ -144,14 +144,15 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
         stage = 'sent';
         const owner = owners.get(port);
         if (owner) {
-          await readAccountFence(owner);
+          const scoped = owner.venue && owner.account;
+          if (scoped) await readAccountFence(owner);
           const db = await database();
           const revision = await new Promise((resolve, reject) => {
-            const req = db.transaction('journalMeta').objectStore('journalMeta').get('revision');
-            req.onsuccess = () => resolve(req.result ?? null);
+            const req = db.transaction('journalMeta').objectStore('journalMeta').get(scoped ? 'accounts' : 'revision');
+            req.onsuccess = () => resolve(scoped ? req.result?.[JSON.stringify([owner.venue,owner.account])] : req.result);
             req.onerror = () => reject(req.error);
           });
-          if (revision !== owner.revision) throw failed('invalid_request');
+          if (!revision || revision !== owner.revision) throw failed('invalid_request');
           signal.throwIfAborted();
         }
         const data = await request('explanations', signal, paired.token, input, crypto.randomUUID());
@@ -178,7 +179,7 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
   });
   return ({ venue, account }) => {
     for (const [port, owner] of owners) {
-      if (owner && (owner.venue !== venue || owner.account !== account)) continue;
+      if (owner?.venue && owner.account && (owner.venue !== venue || owner.account !== account)) continue;
       ports.get(port)?.abort();
       port.disconnect();
       owners.delete(port);

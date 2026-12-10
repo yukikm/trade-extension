@@ -1117,9 +1117,10 @@ window.addEventListener('hashchange', () => {
   // A completed read may already have rendered the new hash before this event.
   if (location.hash.slice(1) !== page) renderPage();
 });
-function refreshHistoryViews() {
+function refreshHistoryViews(history) {
   if ($('mode').value !== 'live') return;
   if (page === 'analysis') {
+    if (preview?.keepAfterErasure(history)) return;
     text('save-msg', '');
     clearPreview();
     showPreview();
@@ -1130,7 +1131,7 @@ function refreshHistoryViews() {
   }
 }
 localHistoryChanges.addEventListener('change', ({ detail }) => {
-  if (detail.fromJournal) refreshHistoryViews();
+  if (detail.fromJournal) refreshHistoryViews(detail.history);
 });
 window.addEventListener('storage', async event => {
   if (event.key === null || event.key === historyRevisionKey) {

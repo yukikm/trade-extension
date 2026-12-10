@@ -220,7 +220,7 @@ export async function writeReviewHistory(history, stillCurrent, discardReceipts,
   if (stillCurrent && !stillCurrent()) throw Error(tr('取込対象が変わりました。再取得してください。', 'Import selection changed. Reload the history.'));
   const old = previous ?? await loadStoredHistory();
   history = { ...history, revision: history.revision && history.revision !== old.revision ? history.revision : crypto.randomUUID() };
-  const pending = 'pending/' + crypto.randomUUID();
+  const pending = (erase ? 'pending/erasure/' : 'pending/') + crypto.randomUUID();
   // The marker is tiny even for histories larger than the localStorage quota.
   localStorage.setItem(historyRevisionKey, pending);
   try {

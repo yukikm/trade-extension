@@ -36,7 +36,7 @@
     const describe = c => (c.dailyBasis === 'closed-positions' ? tr('当日決済分の上限 ', 'Daily closed-position limit ') :
       tr('日次 ', 'Daily limit ')) + (c.dailyLimit ? c.dailyLimit + ' USD' : tr('無効', 'Off')) +
       tr(' / 決済損失 ', ' / Loss on close ') + (c.lossThreshold ? c.lossThreshold + tr(' USD・', ' USD · ') + c.cooldownMs / 60000 + tr(' 分', ' min') : tr('無効', 'Off')) + ' / ' + c.timeZone;
-    let pending = null, choices = [], generation = 0;
+    let pending = null, choices = [], generation = 0, listVersion = 0, readingScope = null;
     function cancelConfirmation() {
       pending = null;
       confirm.hidden = cancel.hidden = true;
@@ -51,6 +51,7 @@
       cancelConfirmation();
       select.hidden = true;
       choices = [];
+      select.replaceChildren();
       note.textContent = result.record
         ? tr('この端末に保存しました（v' + result.record.version + '）。', 'Saved on this device (v' + result.record.version + ').')
         : tr('この口座の保存条件を削除しました。', 'Deleted the saved settings for this account.');
@@ -58,8 +59,10 @@
     async function change(operation) {
       edit();
       const seq = generation, draft = operation === 'save' ? readForm(true) : getScope();
+      readingScope = draft.account;
       const {record, accountGeneration} = await api('read', draft);
       if (seq !== generation) return;
+      readingScope = null;
       if (!record && operation === 'delete') throw Error(tr('この口座には保存条件がありません。', 'No settings saved for this account.'));
       const payload = {operation, ...draft, accountGeneration, expectedRevision:record?.revision ?? null};
       if (!record) return store(payload);
@@ -71,9 +74,9 @@
     }
     button(tr('保存した口座を選ぶ', 'Choose a saved account'), async () => {
       edit();
-      const seq = generation;
+      const seq = generation, request = ++listVersion;
       const {records} = await api('list');
-      if (generation !== seq) return;
+      if (generation !== seq || request !== listVersion) return;
       choices = records;
       select.replaceChildren(new Option(tr('口座を選択', 'Select an account'), ''));
       choices.forEach((r,i) => select.add(new Option(named(r.config) + ' · v' + r.version, String(i))));
@@ -83,11 +86,23 @@
     select.setAttribute('aria-label',tr('保存した休止ルールの口座', 'Account with saved safeguards'));
     select.hidden = true;
     box.append(select);
-    select.addEventListener('change', () => {
+    select.addEventListener('change', async () => {
       if (!select.value) return;
       const r = choices[Number(select.value)];
       if (!r) return;
       edit();
+      const seq = generation;
+      readingScope = r.config.account;
+      try {
+        const {record} = await api('read', r.config);
+        if (seq !== generation) return;
+        if (!record || record.revision !== r.revision) throw Error(tr('保存条件が変わりました。口座を選び直してください。', 'Saved settings changed. Select the account again.'));
+      } catch (error) {
+        if (seq === generation) note.textContent = error.message;
+        return;
+      } finally {
+        if (seq === generation) readingScope = null;
+      }
       if (getActive() && !sameScope(r.config, getActive())) clear();
       const rules = liveRules(r.config);
       setForm(rules);
@@ -137,6 +152,19 @@
     signal.addEventListener('abort', () => chrome.storage.onChanged.removeListener(changed), {once:true});
     return {
       follow,
+      eraseAccount(account) {
+        // A pending list can still contain the deleted wallet. Keep other
+        // visible choices and their indices, including a selected wallet B.
+        listVersion++;
+        if (pending?.account === account || readingScope === account) { edit(); readingScope = null; }
+        for (const option of [...select.options]) {
+          if (!option.value || choices[Number(option.value)]?.config.account !== account) continue;
+          delete choices[Number(option.value)];
+          option.remove();
+        }
+        if (select.options.length < 2) select.hidden = true;
+        if (note.textContent.includes(account)) note.textContent = '';
+      },
       async prepare(draft) {
         const {record, accountGeneration} = await api('read', draft);
         const rules = record && liveRules(record.config);

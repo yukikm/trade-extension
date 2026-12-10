@@ -1,7 +1,7 @@
 import { reviewMarkets } from './review-markets.js';
 import { tr } from './i18n.js';
 import { numeric } from './decimal.js';
-import { reviewHistory, reviewPositions, reviewAccountName } from './review-history.js';
+import { journalBaseline, reviewHistory, reviewPositions, reviewAccountName } from './review-history.js';
 import { accountKey, similarTrades, summarizeTrades } from './similar-trades.js';
 import { gmtradeScopeNote } from './gmtrade-settlement.js';
 import { backfillReviewSpot, reviewSpotWindows } from './review-spot.js';
@@ -107,7 +107,7 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
   const demo = data.mode === 'demo';
   const account = $('account'), range = $('range'), backfill = $('backfill');
   const stats = $('stats'), status = $('status'), coverage = $('coverage');
-  let closed, context, selection, snapshot, tradeSnapshot, run, windows, historyRevision;
+  let closed, context, selection, snapshot, tradeSnapshot, run, windows, historyRevision, accountRevisions;
   const outcomes = $('outcomes'), trades = $('trades');
   outcomes.open = false;
   outcomes.hidden = true;
@@ -124,6 +124,7 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
     const file = reviewHistory({ venue, demo, spot: data.spot, perp: data.perp, sourceSymbol: symbol });
     if (!demo) {
       historyRevision = file.revision ?? null;
+      accountRevisions = file.accountRevisions;
       bindExplanationHistory($('preview'), file, () => account.value);
     }
     const events = file.events.filter(e => e.venue === venue);
@@ -266,6 +267,22 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
       return true;
     },
     snapshot: () => snapshot,
+    keepAfterErasure(file) {
+      if (demo || !file?.revision?.startsWith('erased/') || !account.value) return false;
+      const [, selected] = JSON.parse(account.value);
+      const previous = journalBaseline({accountRevisions}, venue, selected);
+      if (!previous || previous !== journalBaseline(file, venue, selected)) return false;
+      const events = file.events.filter(row => row.venue === venue);
+      const nativePositions = (file.nativePositions ?? []).filter(row => row.venue === venue);
+      const keys = new Set([...events,...nativePositions].map(accountKey));
+      if (!keys.has(account.value)) return false;
+      for (const option of [...account.options]) if (option.value && !keys.has(option.value)) option.remove();
+      closed = reviewPositions({events,nativePositions}).closed;
+      historyRevision = file.revision;
+      accountRevisions = file.accountRevisions;
+      bindExplanationHistory($('preview'), file, () => account.value);
+      return true;
+    },
     owner: () => !demo && account.value && snapshot ? { account: JSON.parse(account.value)[1], revision: historyRevision } : null,
     explanationSnapshot: () => tradeSnapshot ?? snapshot,
     dispose() {
