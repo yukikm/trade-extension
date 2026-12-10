@@ -162,6 +162,7 @@
       const direct = shadow.getElementById('pick-chart');
       if (!canPickCandle || direct.disabled) return;
       if (current === 'candle') {
+        stopPublicReads?.('inspection');
         ++revision;
         stopForming();
         lastCandle = null;
@@ -193,6 +194,7 @@
       let reading = false;
       const discard = message => {
         if (watch.signal.aborted) return;
+        stopPublicReads?.('inspection');
         stopForming();
         if (current === 'candle') view.replaceChildren(note(message || tr('チャートが変わりました。足を選び直してください。',
           'The chart changed. Select a candle again.')), again);
