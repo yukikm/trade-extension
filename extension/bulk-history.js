@@ -1,6 +1,6 @@
 import { tr } from './i18n.js';
 import { distinctPageRows, pageBounds } from './history-pages.js';
-import { createSyncPoint, syncFailed, verifyRetained, watchCoverage } from './history-sync.js';
+import { reconciliationMismatch, createSyncPoint, syncFailed, verifyRetained, watchCoverage } from './history-sync.js';
 // BULK's paginated account endpoint reports quantities in base units and fees as signed receipts.
 import { bulkReceipt, bulkSubaccount, completeBulkPages, loadBulkPositions, publicKey, request } from './account.js';
 import { UNIT, decimal, numeric, textAmount } from './decimal.js';
@@ -150,13 +150,11 @@ export function keepBulkHistory(saved, imported) {
         (position.closedAt != null && position.closedAt < window.first)) continue;
     for (const event of position.events) overlapping.add(eventKey(event));
   }
-  return saved.events.filter((event) => {
-    const key = eventKey(event);
-    if (incoming.has(key)) return false;
-    if (overlapping.has(key))
-      throw Error(tr('取得した期間に既存の建玉の一部しか含まれないため、保存済みの履歴を維持しました。', 'The requested period covers only part of an existing position. Saved history is unchanged.'));
-    return true;
-  });
+  const missing = saved.events.filter(event => overlapping.has(eventKey(event)) && !incoming.has(eventKey(event)));
+  if (missing.length) throw reconciliationMismatch(missing, tr(
+    '取得した期間に既存の建玉の一部しか含まれないため、保存済みの履歴を維持しました。',
+    'The requested period covers only part of an existing position. Saved history is unchanged.'));
+  return saved.events.filter(event => !incoming.has(eventKey(event)));
 }
 // The venue publishes USD PnL and fees to a limited precision.
 const agrees = (a, b, tolerance) => a != null && b != null && Math.abs(Number(a) - Number(b)) <= tolerance;
@@ -177,6 +175,10 @@ export async function bulkMasterState(owner, fetcher, masterOnly = true) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ type: 'fullAccount', user: owner }),
   }, undefined, receiptFields);
+  return parseBulkMasterState(payload, owner, masterOnly);
+}
+
+export function parseBulkMasterState(payload, owner, masterOnly = true) {
   const state = Array.isArray(payload) && payload.length === 1 && payload[0]?.fullAccount;
   if (state?.kind !== 'MasterEOA' || state.parent != null || (state.owner != null && state.owner !== owner) ||
       !Array.isArray(state.positions) || bulkSubaccount(state, owner) != null) return null;
@@ -468,11 +470,12 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
     intervals: [fills.interval, payments.interval, native.interval],
     events, closed, matched, settlements, scope,
   });
-  let checkpoint;
+  let checkpoint, checkedRange;
   if (includeOpen && !daily && !coverage.partial && covered && before && after && !excluded.size &&
       all.length === confirmedHistory.events.length && importedCount === native.positions.length) {
     const through = Math.min(...ranges.map(r => r[1]));
     const from = Math.max(ranges[0][0], ranges[1][0]);
+    checkedRange = { from, through };
     if (refresh || all.every(row => row.slot >= BigInt(from)))
       checkpoint = await createSyncPoint('bulk', owner, confirmedHistory.events, {
         from, through, checkedAt: started, blocked: [...orderFills].filter(([, ok]) => !ok).map(([id]) => id),
@@ -489,7 +492,7 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
     orderFills.clear();
   }
   return { history, sourceEventCount: all.length, closed, open, matched, native, confirmedHistory,
-    ...(checkpoint && { checkpoint }), ...(coverage.partial && { partial: true }),
+    ...(checkedRange && { checkedRange }), ...(checkpoint && { checkpoint }), ...(coverage.partial && { partial: true }),
     ...(daily && { dailyEvidence, cooldownCloses, closesCoveredFrom }),
     importedCount, importedOpenCount, openReview, ...(includeOpen && { orderFills }),
     unassignedFundingSymbols: [...unassignedFunding], offGridSymbols: [...new Set(offGrid.values())] };

@@ -69,7 +69,13 @@ export function baselineForScan(scope, file) {
 }
 
 export function describeScan(info) {
-  if (!info?.pages) return '';
+  const check = info?.reconciliation ?? info?.lastMismatch;
+  const mismatch = check ? (info.reconciliation
+    ? tr(` 未照合の既存明細 ${check.count}件　`, ` Unconfirmed saved records: ${check.count} · `)
+    : tr(` 前回の照合不一致 ${check.count}件　`, ` Last recorded mismatch: ${check.count} · `)) +
+    new Date(check.oldest).toISOString() + ' – ' + new Date(check.newest).toISOString() +
+    tr(' · 確認日時 ', ' · Checked ') + new Date(check.checkedAt).toISOString() : '';
+  if (!info?.pages) return mismatch.trim();
   const period = [info.oldest, info.newest].filter(t => t != null).map(t => new Date(t).toISOString()).join(' – ');
   const { name, next } = info.last;
   const cursor = next == null ? tr('取得元の末尾', 'source exhausted')
@@ -79,7 +85,7 @@ export function describeScan(info) {
   return tr(`最終成功ページ ${info.pages}（${info.count}明細） ${updated}。観測範囲 ${period || '不明'}。`,
     `Last successful page ${info.pages} (${info.count} records) at ${updated}. Observed range ${period || 'unknown'}. `) +
     (info.complete ? tr('取込済み。', 'Imported. ') : tr('照合未完了。', 'Reconciliation is incomplete. ')) +
-    (info.missing ? tr('欠損または範囲不明の取得ページ ' + info.missing + '件。', 'Pages with gaps or unknown coverage: ' + info.missing + '. ') : '') + gaps + name + ' · ' + cursor;
+    (info.missing ? tr('欠損または範囲不明の取得ページ ' + info.missing + '件。', 'Pages with gaps or unknown coverage: ' + info.missing + '. ') : '') + gaps + name + ' · ' + cursor + mismatch;
 }
 
 export async function openHistoryScan(scope, { resume = false, after, signal, onProgress, baseline = null, kind = 'full' } = {}) {
@@ -94,6 +100,8 @@ export async function openHistoryScan(scope, { resume = false, after, signal, on
       } else {
         for (const name of ['streams', 'pages']) tx.objectStore(name).delete(range(scope));
         const state = { id: crypto.randomUUID(), started: Date.now(), pages: 0, count: 0, baseline, kind };
+        const lastMismatch = req.result?.reconciliation ?? req.result?.lastMismatch;
+        if (lastMismatch) state.lastMismatch = lastMismatch;
         scans.put(state, scope);
         done(state);
       }
@@ -162,6 +170,19 @@ export async function openHistoryScan(scope, { resume = false, after, signal, on
       onProgress?.(updated);
       return page;
     },
+    async recordMismatch(details) {
+      const info = await transaction(['scans'], 'readwrite', (tx, done) => {
+        const scans = tx.objectStore('scans'), req = scans.get(scope);
+        req.onsuccess = () => {
+          if (signal?.aborted || req.result?.id !== state.id || req.result.complete) return;
+
+          const next = { ...req.result, reconciliation: { ...details, checkedAt: Date.now() } };
+          scans.put(next, scope);
+          done(next);
+        };
+      });
+      if (info) onProgress?.(info);
+    },
     async finish() {
       const info = await transaction(stores, 'readwrite', (tx, done, abort) => {
         const scans = tx.objectStore('scans'), req = scans.get(scope);
@@ -170,6 +191,8 @@ export async function openHistoryScan(scope, { resume = false, after, signal, on
           for (const name of ['streams', 'pages']) tx.objectStore(name).delete(range(scope));
           const info = { ...req.result, complete: true };
           delete info.excludedOwnerTags;
+          if (info.reconciliation) info.lastMismatch = info.reconciliation;
+          delete info.reconciliation;
           scans.put(info, scope);
           done(info);
         };

@@ -62,6 +62,7 @@
         "bulk-guard-form.js",
         "guard-settings-ui.js",
         "live-guard-ui.js",
+        "account-snapshot-ui.js",
         "click-rows.js",
         "click-candle-ui.js",
         "click-panel.js",

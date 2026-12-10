@@ -1,6 +1,6 @@
 // Serialized into the venue's MAIN world. Inspect only public order/risk render
 // fields and compare callbacks by identity; never invoke a venue callback.
-export function installBulkGuardIdentity(expectedAccount, channel, path, until, position, symbol = 'SOL') {
+export function installBulkGuardIdentity(expectedAccount, channel, path, until, position, symbol = 'SOL', accountProbe) {
   const instrument = symbol + '-USD';
   if (location.origin !== 'https://app.bulk.trade' || !['SOL','BTC','ETH'].includes(symbol) ||
       path.replace(/\/$/, '') !== '/trade/' + instrument || location.pathname !== path ||
@@ -187,6 +187,15 @@ export function installBulkGuardIdentity(expectedAccount, channel, path, until, 
     return binding.tab;
   }
   const name = 'perp-atlas-bulk-wallet-' + channel;
+  if (accountProbe) {
+    if (!matches(null)) return false;
+    if (accountProbe === 'watch') {
+      const verify = event => { if (event.target === window && matches(null)) event.preventDefault(); };
+      window.addEventListener(name, verify);
+      setTimeout(() => window.removeEventListener(name, verify), Math.max(0, until - Date.now()));
+    }
+    return true;
+  }
   const listener = (event) => {
     try {
       if (!event.cancelable) return;

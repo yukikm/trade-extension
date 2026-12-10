@@ -83,9 +83,29 @@ export async function prepareSync(file, venue, account) {
 // A late row is allowed if replay and venue totals agree. A missing or
 // changed row needs a fresh full lookup, never silent deletion or correction.
 const eventKey = sourceEventKey;
+export function reconciliationMismatch(events, message) {
+  let oldest = Infinity, newest = -Infinity;
+  for (const row of events) { oldest = Math.min(oldest, row.time); newest = Math.max(newest, row.time); }
+  const error = Error(message);
+  error.reconciliation = { count: events.length, oldest, newest };
+  return error;
+}
+
+export function checkFullHistory(previous, incoming, source, range) {
+  const ids = new Set(incoming.map(eventKey));
+  const missing = previous.filter(row => sameSource(row, source) && !ids.has(eventKey(row)) &&
+    (!range || (range.from <= slotOf(row) && slotOf(row) <= range.through)));
+  if (missing.length) throw reconciliationMismatch(missing,
+    tr(`全件照合で保存済みの明細${missing.length}件を再確認できません。元の履歴を維持しました。`,
+      `Full reconciliation could not confirm ${missing.length} previously saved records. Saved history is unchanged.`));
+}
+
 export function verifyRetained(previous, input) {
   const next = new Map(normalized(input).map(e => [eventKey(e), JSON.stringify(e)]));
-  for (const event of normalized(previous)) if (next.get(eventKey(event)) !== JSON.stringify(event)) syncFailed();
+  const changed = normalized(previous).filter(event => next.get(eventKey(event)) !== JSON.stringify(event));
+  if (changed.length) throw reconciliationMismatch(changed, tr(
+    '差分の連続性を確認できません。保存済みの履歴を維持しました。全件を再照合してください。',
+    'Could not verify continuity. Saved history is unchanged. Recheck all records.'));
 }
 
 export function nextSyncPoints(old, combined, imported, source, mode) {
@@ -95,10 +115,7 @@ export function nextSyncPoints(old, combined, imported, source, mode) {
   if (source?.venue === 'pacifica' && syncPoint(old, source.venue, source.account)) {
     // Even a full manual load can return a truncated but balanced ledger. A
     // full check may update an amount, but cannot erase a known event ID.
-    const ids = new Set(imported.events.map(eventKey));
-    if (old.events.some(e => sameSource(e, source) && !ids.has(eventKey(e))))
-      throw Error(tr('Pacificaの取得結果に以前の明細がありません。保存済みの履歴を維持しました。',
-        'The Pacifica response is missing previously saved records. Saved history is unchanged.'));
+    checkFullHistory(old.events, imported.events, source);
   }
   const points = (old.syncPoints ?? []).filter(p => p && !touched.has(JSON.stringify([p.venue, p.account])));
   if (source && combined.events.filter(e => sameSource(e, source)).length === source.count) {
@@ -112,7 +129,7 @@ export function nextSyncPoints(old, combined, imported, source, mode) {
         const prior = saved.get(eventKey(event));
         if (prior != null && prior !== JSON.stringify(event)) corrected++;
         const at = source.venue === 'bulk' ? slotOf(event) : event.time;
-        if (prior == null && at >= previous.from && at <= previous.through) late++;
+        if (prior == null && at <= previous.through) late++;
       }
       points.push({ ...source, mode, reconciliation: { previousMode: previous.mode ?? null,
         previousCheckedAt: previous.checkedAt, corrected, late } });
