@@ -79,7 +79,7 @@ GitHubの可視性を変更すると、許可リスト外の過去履歴や本�
 
 ```sh
 node scripts/public-release-entry.mjs readme OWNER/REPO vX.Y.Z COMMIT
-node scripts/public-release-entry.mjs check OWNER/REPO vX.Y.Z COMMIT
+node scripts/public-release-entry.mjs check OWNER/REPO vX.Y.Z COMMIT /private/approved-release/dist
 ```
 
-`check` は認証情報を使わず、既定ブランチのREADME、リリース、タグの実コミット、対象ソース、各添付ファイル、公開チェックサムを照合する。動画を含む公開ファイルのSHA-256と確認日時を出力する。動画の内容と新規環境での3操作は #57 の同じ版で実演する。対象の版を更新した場合は、別の版として再度確認する。
+`check` には、#57の検証で保管した承認済みビルドのディレクトリを渡す。公開先とは独立した動画込みSHA-256一覧と、収録記録の `sourceCommit`・HTML・媒体の指紋が基準になる。各添付ファイルを匿名で読み、ダウンロードしたバイトとGitHub側のダイジェストの両方を基準に照合する。新しいChromiumプロファイルで既定のリポジトリ画面を開き、描画されたREADME内でクリックできる配布リンクと、順番に読める3操作を確認する。動画を含む公開ファイルのSHA-256と確認日時を出力する。動画の内容と新規環境での3操作は #57 の同じ版で実演する。対象の版を更新した場合は、別の版として再度確認する。

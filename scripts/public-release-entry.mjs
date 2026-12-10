@@ -1,6 +1,8 @@
 // Prepare a public README or verify an existing GitHub release without signing in.
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 
 function target(repository, tag, commit) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository) || repository.split('/').some(s=>s === '.' || s === '..') ||
@@ -8,7 +10,9 @@ function target(repository, tag, commit) {
   const repo='https://github.com/'+repository, base='perp-atlas-'+tag.slice(1);
   const release=repo+'/releases/tag/'+tag, assets=repo+'/releases/download/'+tag+'/';
   const files=[base+'.zip',base+'-beta.zip',base+'-demo.html',base+'-demo-ja.mp4',base+'-demo-en.mp4'];
-  return {repo,base,release,assets,files,source:repo+'/tree/'+commit,sums:base+'-SHA256SUMS.txt'};
+  const media=base+'-demo-media.json';
+  const all=[...files,...['ja','en'].flatMap(lang=>['candle','plan'].map(view=>base+'-demo-'+lang+'-'+view+'.png')),media];
+  return {repo,base,release,assets,files,all,media,source:repo+'/tree/'+commit,sums:base+'-SHA256SUMS-with-media.txt'};
 }
 
 export function publicReadme(repository,tag,commit) {
@@ -28,8 +32,75 @@ export function publicReadme(repository,tag,commit) {
     '取引所の画面で使う場合はZIPを展開し、Chromeの拡張機能ページでデベロッパーモードを有効にして「パッケージ化されていない拡張機能を読み込む」から選択します。招待版の接続コードは個別の案内で受け取ります。','',
   ].join('\n');
 }
-export async function checkPublicEntry(repository,tag,commit,fetcher=fetch) {
-  const {repo,release,source,assets,files,sums}=target(repository,tag,commit);
+const hash = bytes=>createHash('sha256').update(bytes).digest('hex');
+
+// The approved directory is obtained independently of the publication being
+// checked. Its checksum file and recording receipt are never fetched from GitHub.
+async function approvedDigests(target,commit,dir) {
+  if (!dir) throw Error('Supply the independently approved #57 distribution directory');
+  const bytes=await readFile(join(dir,target.sums)), expected=new Map();
+  for(const line of bytes.toString('utf8').trimEnd().split(/\r?\n/)) {
+    const m=/^([a-f0-9]{64})  ([a-zA-Z0-9._-]+)$/.exec(line);
+    if (!m || !target.all.includes(m[2]) || expected.has(m[2])) throw Error('Invalid approved checksum inventory');
+    expected.set(m[2],m[1]);
+  }
+  if(expected.size!==target.all.length) throw Error('Incomplete approved checksum inventory');
+  const receiptBytes=await readFile(join(dir,target.media));
+  if(hash(receiptBytes)!==expected.get(target.media)) throw Error('Local #57 media receipt differs from approved checksum');
+  const receipt=JSON.parse(receiptBytes);
+  if(receipt.sourceCommit!==commit || receipt.html!==target.files[2] || receipt.sha256!==expected.get(receipt.html))
+    throw Error('Approved recording does not match the requested source commit and HTML');
+  const media=target.all.filter(n=>/\.(mp4|png)$/.test(n));
+  if(Object.keys(receipt.media??{}).length!==media.length || media.some(n=>receipt.media[n]!==expected.get(n)))
+    throw Error('Approved recording inventory mismatch');
+  expected.set(target.sums,hash(bytes));
+  return expected;
+}
+
+// Inspect the logged-out default repository page as Chromium renders it.
+// Markdown-looking text in comments, source listings and closed panels does
+// not establish that an anonymous visitor can follow these links.
+export async function renderedReadme(page,urls) {
+  const candidates=page.locator('#repo-content-pjax-container article.markdown-body[itemprop=text], #readme article.markdown-body');
+  const visible=candidates.filter({visible:true});
+  if(await visible.count()!==1) throw Error('Visible GitHub repository README not found');
+  const seen=await visible.evaluate(article=>{
+    const showing=node=>node.checkVisibility({opacityProperty:true,visibilityProperty:true}) &&
+      !node.closest('[hidden],[inert],[aria-hidden=true]') && !node.closest('details:not([open])') &&
+      node.getClientRects().length>0;
+    const text=node=>{
+      const walk=document.createTreeWalker(node,NodeFilter.SHOW_TEXT);
+      const values=[];
+      while(walk.nextNode()) if(showing(walk.currentNode.parentElement)) values.push(walk.currentNode.textContent);
+      return values.join(' ').replace(/\s+/g,' ').trim();
+    };
+    const links=[...article.querySelectorAll('a[href]')].filter(a=>showing(a) && text(a)).map(a=>a.href);
+    const lists=[...article.querySelectorAll('ol')].filter(showing).map(list=>
+      [...list.children].filter(x=>x.tagName==='LI' && showing(x)).map(text));
+    return {links,lists};
+  });
+  for(const url of urls) if(!seen.links.includes(url)) throw Error('Visible public README link missing: '+url);
+  const matches=(text,re)=>typeof text==='string' && re.test(text);
+  if(!seen.lists.some(([one,two,three])=>matches(one,/ローソク足|candle/i) && matches(one,/5分|5.minute/i) &&
+      matches(two,/類似取引|similar trades/i) && matches(three,/400\s*USD|\$400/i) &&
+      matches(three,/元本|notional|position size/i))) throw Error('Visible three-step replay walkthrough missing');
+}
+
+async function inspectLanding(repo,urls) {
+  const {chromium}=await import('playwright');
+  const {launchOptions}=await import('./extension-browser.cjs');
+  const browser=await chromium.launch(launchOptions(false));
+  try {
+    const context=await browser.newContext({serviceWorkers:'block'});
+    const page=await context.newPage(), landing=await page.goto(repo,{waitUntil:'domcontentloaded'});
+    if(!landing?.ok() || page.url().replace(/\/$/,'')!==repo) throw Error('Anonymous default repository page unavailable');
+    await renderedReadme(page,urls);
+  } finally {await browser.close();}
+}
+
+export async function checkPublicEntry(repository,tag,commit,approvedDirectory,{fetcher=fetch,landing=inspectLanding}={}) {
+  const t=target(repository,tag,commit),{repo,release,source,assets,files,sums}=t;
+  const expected=await approvedDigests(t,commit,approvedDirectory);
   const api='https://api.github.com/repos/'+repository;
   async function read(url) {
     const r=await fetcher(url,{credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(60000)});
@@ -42,31 +113,20 @@ export async function checkPublicEntry(repository,tag,commit,fetcher=fetch) {
   if (info.draft || info.tag_name!==tag || info.html_url!==release) throw Error('Release mismatch');
   const tagCommit=await (await read(api+'/commits/'+tag)).json();
   if (tagCommit.sha!==commit) throw Error('Tag resolves to a different commit');
-  const landing=await read(repo), releasePage=await read(release), sourcePage=await read(source);
-  for (const response of [landing,releasePage,sourcePage]) await response.body?.cancel();
-  const readme=await (await read('https://raw.githubusercontent.com/'+repository+'/'+encodeURIComponent(metadata.default_branch)+'/README.md')).text();
-  for (const url of [release,source,...[...files,sums].map(name=>assets+name)])
-    if (!readme.includes(']('+url+')')) throw Error('Public README link missing: '+url);
-  const expected=new Map();
-  for (const name of [...files,sums]) {
+  for(const url of [release,source]) await (await read(url)).body?.cancel();
+  await landing(repo,[release,source,...[...files,sums].map(n=>assets+n)]);
+  for (const [name,digest] of expected) {
     const entries=info.assets.filter(a=>a.name===name && a.state==='uploaded' && a.browser_download_url===assets+name);
-    if (entries.length!==1 || !/^sha256:[0-9a-f]{64}$/.test(entries[0].digest)) throw Error('Published asset or digest missing: '+name);
-    expected.set(name,entries[0].digest.slice(7));
-  }
-  const sumText=await (await read(assets+sums)).text();
-  if (createHash('sha256').update(sumText).digest('hex')!==expected.get(sums)) throw Error('Checksum file differs from published digest');
-  const lines=sumText.trimEnd().split(/\r?\n/);
-  for (const name of files) {
-    if (!name.endsWith('.mp4') && !lines.includes(expected.get(name)+'  '+name)) throw Error('Release checksum missing: '+name);
-    const hash=createHash('sha256');
-    for await (const bytes of (await read(assets+name)).body) hash.update(bytes);
-    if (hash.digest('hex')!==expected.get(name)) throw Error('Downloaded bytes differ: '+name);
+    if(entries.length!==1 || entries[0].digest!=='sha256:'+digest) throw Error('Published asset differs from approved build: '+name);
+    const actual=createHash('sha256');
+    for await(const bytes of (await read(assets+name)).body) actual.update(bytes);
+    if(actual.digest('hex')!==digest) throw Error('Downloaded bytes differ from approved build: '+name);
   }
   return {repository,branch:metadata.default_branch,tag,commit,checkedAt:new Date().toISOString(),assets:Object.fromEntries(expected)};
 }
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
-  const [action,repository,tag,commit]=process.argv.slice(2);
+  const [action,repository,tag,commit,approvedDirectory]=process.argv.slice(2);
   if (action==='readme') process.stdout.write(publicReadme(repository,tag,commit));
-  else if (action==='check') console.log(JSON.stringify(await checkPublicEntry(repository,tag,commit),null,2));
+  else if (action==='check') console.log(JSON.stringify(await checkPublicEntry(repository,tag,commit,approvedDirectory),null,2));
   else throw Error('Use readme or check, followed by OWNER/REPO vX.Y.Z COMMIT');
 }
