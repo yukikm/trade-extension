@@ -27,6 +27,7 @@
     "test:jupiter-live": "node scripts/check-jupiter-live.cjs",
     "test:gmtrade-live": "node scripts/check-gmtrade-live.cjs",
     "test:chart-live": "node scripts/check-live-chart.cjs",
+    "test:bulk-openings": "node scripts/check-bulk-openings.cjs",
     "test:bulk-review": "node scripts/check-bulk-review.cjs",
     "test:guard": "node scripts/check-live-guard.cjs && node scripts/check-reversal-guard.cjs && node scripts/check-guard-settings.cjs && node scripts/check-venue-guards.cjs",
     "test:exit-comparison": "node scripts/check-exit-comparison.cjs",
