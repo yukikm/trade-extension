@@ -1,6 +1,6 @@
 import { database, forgetBulkReceipts } from './storage.js';
 import { prepareDerived, publishDerived } from './derived-history.js';
-import { archivedGroup, isEconomicRow, recordRevision, seedLegacyVersion, purgeRevisions } from './journal-versions.js';
+import { archivedGroup, nextScopeOrdinal, isEconomicRow, recordRevision, seedLegacyVersion, purgeRevisions } from './journal-versions.js';
 import { baselineForScan } from './history-pages.js';
 import { tr } from './i18n.js';
 
@@ -11,6 +11,12 @@ const empty = () => ({ version: 1, startsFlat: true, revision: null, events: [],
 // Use explicit provenance for new imports. An unmarked old row may have
 // come from a file or a read-only API. Its address cannot distinguish them.
 function* records(file) {
+  const counts = new Map();
+  function record(key, ordinal, value) {
+    const item = { ordinal, value };
+    if (isEconomicRow(key)) item.scopeOrdinal = nextScopeOrdinal(counts, key);
+    return { key, value: item };
+  }
   for (const kind of lists) {
     for (const [ordinal, row] of (file[kind] ?? []).entries()) {
       const venue = row.venue ?? (kind === 'bulkOrders' ? 'bulk' : '');
@@ -25,10 +31,10 @@ function* records(file) {
         delete value[name];
         for (const [index, item] of (items ?? []).entries()) {
           const itemId = item.id ?? item.orderId ?? item.planId;
-          yield { key: [...key, name, itemId], value: { ordinal: index, value: item } };
+          yield record([...key, name, itemId], index, item);
         }
       }
-      yield { key, value: { ordinal, value } };
+      yield record(key, ordinal, value);
     }
   }
 }
@@ -105,6 +111,37 @@ export async function saveJournal(file, { expected, valid, discardReceipts, scan
     const keys = rows.getAllKeys(), values = rows.getAll();
     let failure, revisions;
     values.onsuccess = () => {
+      // Older rows have a global index only. A missing version may also be
+      // recoverable from the archive after an older single-account erasure.
+      if (keys.result.some((key, i) => isEconomicRow(key) && values.result[i].scopeOrdinal == null)) {
+        const counts = new Map();
+        const ordered = keys.result.map((key, i) => ({ key, row: values.result[i] }))
+          .filter(({ key }) => isEconomicRow(key)).sort((a, b) => a.row.ordinal - b.row.ordinal);
+        for (const { key, row } of ordered) {
+          const ordinal = nextScopeOrdinal(counts, key);
+          if (row.scopeOrdinal == null) {
+            row.scopeOrdinal = ordinal;
+            rows.put(row, key);
+          }
+        }
+      }
+      let pending = 0;
+      for (const [i, key] of keys.result.entries()) {
+        const row = values.result[i];
+        if (!isEconomicRow(key) || row.ledgerVersion != null || archivedGroup(key).id === purgeGroup) continue;
+        pending++;
+        const req = versions.openKeyCursor(IDBKeyRange.bound([key, 0], [key, Number.MAX_SAFE_INTEGER]), 'prev');
+        req.onsuccess = () => {
+          if (req.result) {
+            row.ledgerVersion = req.result.key[1];
+            rows.put(row, key);
+          }
+          if (!--pending) write();
+        };
+      }
+      if (!pending) write();
+    };
+    function write() {
       try {
         if (rev.result !== expected || (valid && !valid()) ||
             (scan && (stage.result?.id !== scan.id || stage.result.complete))) {
@@ -115,8 +152,9 @@ export async function saveJournal(file, { expected, valid, discardReceipts, scan
         let economicChanges = false;
         const erasing = key => erase && key[0] === 'live' && key[1] === erase.scope.venue && key[2] === erase.scope.account;
         function archive(key, old, fresh) {
-          if (!isEconomicRow(key) || purgeGroup || erasing(key)) return fresh;
+          if (!isEconomicRow(key) || erasing(key)) return fresh;
           const { id, scope } = archivedGroup(key);
+          if (id === purgeGroup) return fresh;
           ledgerGroups[id] = scope;
           recordRevision(versions, key, old, fresh, version, observedAt, file.revision, scan?.kind);
           economicChanges = true;
@@ -128,7 +166,7 @@ export async function saveJournal(file, { expected, valid, discardReceipts, scan
           const key = keys.result[i], id = JSON.stringify(key);
           const record = next.get(id);
           let old = values.result[i];
-          if (isEconomicRow(key) && old.ledgerVersion == null && !purgeGroup && !erasing(key)) {
+          if (isEconomicRow(key) && old.ledgerVersion == null && !erasing(key) && archivedGroup(key).id !== purgeGroup) {
             const { id, scope } = archivedGroup(key);
             ledgerGroups[id] = scope;
             old = seedLegacyVersion(versions, key, old, expected);
@@ -141,8 +179,11 @@ export async function saveJournal(file, { expected, valid, discardReceipts, scan
           } else if (JSON.stringify(old.value) !== JSON.stringify(record.value.value)) {
             changed(key);
             rows.put(archive(key, old, record.value), key);
-          } else if (old.ordinal !== record.value.ordinal) {
+          } else if (old.scopeOrdinal !== record.value.scopeOrdinal) {
+            changed(key);
             rows.put(archive(key, old, record.value), key);
+          } else if (old.ordinal !== record.value.ordinal) {
+            rows.put({ ...old, ordinal: record.value.ordinal }, key);
           }
           next.delete(id);
         }
@@ -175,7 +216,7 @@ export async function saveJournal(file, { expected, valid, discardReceipts, scan
         failure = error;
         tx.abort();
       }
-    };
+    }
     tx.oncomplete = () => resolve(revisions);
     tx.onabort = () => reject(failure || tx.error || Error(tr('保存を中断しました。', 'Save interrupted.')));
   });

@@ -40,18 +40,19 @@ export function syncPoint(file, venue, account) {
   if (!['bulk', 'pacifica'].includes(venue) || !Number.isSafeInteger(p.checkedAt) || p.checkedAt <= 0 ||
       p.checkedAt > 8.64e15 || !validSlot(p.from) || !validSlot(p.through) || p.from > p.through ||
       (venue === 'pacifica' && p.through > 8.64e15) ||
+      (p.verifiedFrom != null && (venue !== 'bulk' || !validSlot(p.verifiedFrom) || p.verifiedFrom > p.from)) ||
       !Number.isSafeInteger(p.count) || p.count <= 0 || !/^[a-f0-9]{64}$/.test(p.hash) ||
       !Array.isArray(p.blocked) || !p.blocked.every(id => typeof id === 'string')) return null;
   return p;
 }
 
-function checkpointDigest({ version, venue, account, from, through, checkedAt, blocked }, events) {
+function checkpointDigest({ version, venue, account, from, through, checkedAt, blocked, verifiedFrom }, events) {
   // Include negative order evidence. A corrupted checkpoint must never restore
   // eligibility to an order that the exchange had disqualified.
-  return historyDigest([version, venue, account, from, through, checkedAt, blocked, events]);
+  return historyDigest([version, venue, account, from, through, checkedAt, blocked, events, ...(verifiedFrom != null ? [verifiedFrom] : [])]);
 }
 
-export async function createSyncPoint(venue, account, input, { through, from, blocked = [], checkedAt = Date.now() } = {}) {
+export async function createSyncPoint(venue, account, input, { through, from, blocked = [], checkedAt = Date.now(), previous } = {}) {
   const events = normalized(input);
   if (!events.length || events.some(e => !sameSource(e, { venue, account }) || e.planId)) return null;
   if (venue === 'bulk') {
@@ -63,6 +64,13 @@ export async function createSyncPoint(venue, account, input, { through, from, bl
     from ??= events[0].time;
   } else return null;
   const point = { version: 1, venue, account, from, through, checkedAt, count: events.length, blocked };
+  // Retain earlier verified slots when the new window touches the verified
+  // prefix. Legacy checkpoints can only attest to their stored lower bound.
+  const prior = venue === 'bulk' && syncPoint({ syncPoints: [previous] }, venue, account);
+  if (prior && from <= prior.through + 1 && through >= (prior.verifiedFrom ?? prior.from) - 1) {
+    const earliest = Math.min(from, prior.verifiedFrom ?? prior.from);
+    if (earliest < from) point.verifiedFrom = earliest;
+  }
   return { ...point, hash: await checkpointDigest(point, events) };
 }
 
@@ -129,7 +137,8 @@ export function nextSyncPoints(old, combined, imported, source, mode) {
         const prior = saved.get(eventKey(event));
         if (prior != null && prior !== JSON.stringify(event)) corrected++;
         const at = source.venue === 'bulk' ? slotOf(event) : event.time;
-        if (prior == null && at <= previous.through) late++;
+        const inPriorRange = at <= previous.through && (source.venue !== 'bulk' || at >= (previous.verifiedFrom ?? previous.from));
+        if (prior == null && inPriorRange) late++;
       }
       points.push({ ...source, mode, reconciliation: { previousMode: previous.mode ?? null,
         previousCheckedAt: previous.checkedAt, corrected, late } });

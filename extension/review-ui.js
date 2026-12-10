@@ -422,14 +422,16 @@ function importHelp() {
     el('summary', tr('取込ファイルの形式', 'Import file format')),
     el(
       'p',
-      tr('現物を裏付けとする数量単位とUSD建てに正規化した片建ての履歴を使います。各市場の建玉ゼロから全約定と費用を含め、同時刻は執行順に並べてください。費用は支払が正、受取が負です。', 'Use one-way position history with base-asset quantities and USD amounts. Include all fills and costs starting from zero in each market. List simultaneous events in execution order. Costs paid are positive and amounts received are negative.')
+      tr('現物を裏付けとする数量単位とUSD建てに正規化した片建ての履歴を使います。各市場の建玉ゼロから全約定と費用を含めます。費用は支払が正、受取が負です。', 'Use one-way position history with base-asset quantities and USD amounts. Include all fills and costs starting from zero in each market. Costs paid are positive and amounts received are negative.')
     ),
     el(
       'p',
       tr('同じ取引所・口座・サブ口座・銘柄のファイル取込分を置き換えます。サブ口座があれば subaccount を指定してください。USD金額・数量は小数18桁までの文字列でも入力できます。', 'The file replaces previously imported file records for each matching exchange, account, subaccount and market. Set subaccount when applicable. USD amounts and quantities can be strings with up to 18 decimal places.')
     ),
-    el('p', tr('再取込で変わった明細とファイルから取り下げた明細は「履歴の版」で確認できます。取引所が識別子を再利用する場合はその有効範囲を idScope に、同時刻に追加・順序変更した明細は元の執行順を sourceOrder（0以上の整数）に指定してください。',
-      'Review corrected and withdrawn file records under History revisions. For reused IDs, supply their source-defined idScope. For added or reordered simultaneous events, supply the original sourceOrder (a nonnegative integer).')),
+    el('p', tr('再取込で変わった明細とファイルから取り下げた明細は「履歴の版」で確認できます。取引所が識別子を再利用する場合はその有効範囲を idScope に指定してください。',
+      'Review corrected and withdrawn file records under History revisions. For reused IDs, supply their source-defined idScope.')),
+    el('p', tr('初回取込で同じ取引所・口座・サブ口座・銘柄にミリ秒未満まで同時刻の明細が複数ある場合、全行に出典の執行順を示す sourceOrder が必要です。同じ時刻に明細を追加・並べ替えするときも、その組内で重複しない0〜9007199254740991の整数を指定します。例：新規約定が先なら sourceOrder は10、その直後の部分決済は11。',
+      'On first import, if records for one exchange, account, subaccount and symbol share the exact time (including sub-millisecond digits), give every record its sourceOrder from the exchange. Do the same when adding or reordering records at that time. Use unique integers from 0 to 9007199254740991 within the group. For example, use 10 for an opening fill and 11 for a subsequent partial close.')),
     el('p', tr('個別のファイル明細を取り消すには cancelledEvents に venue、account、symbol、type、id と該当する subaccount・idScope を指定します。取消だけなら events は空配列です。',
       'To withdraw individual file events, include their venue, account, symbol, type, id and applicable subaccount and idScope in cancelledEvents. Use an empty events array for withdrawals alone.')),
     el('p', tr('取引所から取得した履歴と正規化済みJSONは別の取込元として扱います。口座欄で選んだ履歴だけを集計・消去します。',
