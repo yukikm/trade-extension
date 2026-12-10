@@ -25,12 +25,13 @@ function format(value) {
 // A JSON number just below a depth boundary may round up in binary64.
 // Keep the source digits for level fields, preserving numeric slots and times.
 function levelDigits(key, value, context) {
-  return typeof value === 'number' && ['px', 'sz', 'p', 'a', '0', '1'].includes(key)
+  return typeof value === 'number' && ['px', 'sz', 'p', 'a', '0', '1', 'markPrice', 'mark', 'timestamp'].includes(key)
     ? context?.source ?? value : value;
 }
 const bookFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 * Number(PRECISION) });
 function unix(value, unit) {
-  const ms = unit === 'ns' ? Math.floor(num(value) / 1e6) : unit === 's' ? num(value) * 1000 : num(value);
+  const ms = unit === 'ns' && /^\d{16,20}$/.test(String(value)) ? Number(BigInt(value) / 1_000_000n) :
+    unit === 'ns' ? NaN : unit === 's' ? num(value) * 1000 : num(value);
   if (!Number.isSafeInteger(ms) || ms < Date.UTC(2020, 0) || ms > Date.now() + 30000)
     throw Error(tr('市場データの観測時刻が不正です。', 'Invalid observation time.'));
   return ms;
@@ -39,7 +40,7 @@ function book(sides, quote, unpack, symbol) {
   const levels = orderBook(sides, unpack);
   if (!levels) throw Error(tr('板の価格・数量を照合できません。', 'Cannot verify order book prices and quantities.'));
   if (levels[0][0][0] > levels[1][0][0])
-    throw Error(tr('買い板と売り板の順序を確認できません。', 'Cannot verify the bid and ask order.'));
+    throw Object.assign(Error(tr('買い板と売り板の順序を確認できません。', 'Cannot verify the bid and ask order.')), { code: 'crossed' });
   const lines = levels.map(([[price, size]], i) =>
     (i ? tr('最良売り', 'Best ask') : tr('最良買い', 'Best bid')) + ' ' + bookFormat.format(textAmount(price)) +
     ' ' + quote + ' × ' + bookFormat.format(textAmount(size)) + ' ' + symbol);
@@ -88,7 +89,7 @@ export async function loadVenueMetrics(venue, { fetcher = fetch, signal, symbol 
           if (!response.ok) throw Error('HTTP ' + response.status);
           return { title, source: url, ...read(JSON.parse(await response.text(), levelDigits)), fetchedAt: Date.now() };
         } catch (err) {
-          return { title, source: url, error: err.message };
+          return { title, source: url, error: err.message, ...(err.code === 'crossed' && { errorCode: 'crossed' }) };
         }
       })()
     );
@@ -106,7 +107,7 @@ export async function loadVenueMetrics(venue, { fetcher = fetch, signal, symbol 
     add(tr('BULK SOL-USD 市場指標', 'BULK SOL-USD metrics'), bulk + 'ticker/' + symbol + '-USD', (p) => {
       if (p.symbol !== symbol + '-USD') throw Error(tr('対象市場を確認できません。', 'Cannot verify this market.'));
       return {
-        observedAt: unix(p.timestamp, 'ns'),
+        observedAt: unix(p.timestamp, 'ns'), markPrice: p.markPrice,
         lines: [
           tr('マーク価格　', 'Mark price ') + format(p.markPrice) + ' USD',
           tr('資金調達率（1時間）　', 'Hourly funding rate ') + format(num(p.fundingRate) * 100) + '%',
@@ -117,16 +118,16 @@ export async function loadVenueMetrics(venue, { fetcher = fetch, signal, symbol 
   } else if (venue === 'pacifica') {
     add(tr('Pacifica SOL 板', 'Pacifica SOL order book'), pacifica + 'book?symbol=' + symbol, (p) => {
       if (!p.success || p.data?.s !== symbol) throw Error(tr('対象市場の板を確認できません。', 'Cannot verify this market’s order book.'));
-      return { ...book(p.data.l, 'USD', (r) => [r.p, r.a], symbol), observedAt: unix(p.data.t, 'ms') };
+      return { ...book(p.data.l, 'USDC', (r) => [r.p, r.a], symbol), observedAt: unix(p.data.t, 'ms') };
     });
     add(tr('Pacifica SOL 市場指標', 'Pacifica SOL metrics'), pacifica + 'info/prices', (p) => {
       const rows = p.success && p.data.filter((row) => row.symbol === symbol);
       if (rows.length !== 1) throw Error(tr('対象の契約を特定できません。', 'Cannot identify the selected contract.'));
       const [r] = rows;
       return {
-        observedAt: unix(r.timestamp, 'ms'),
+        observedAt: unix(r.timestamp, 'ms'), markPrice: r.mark,
         lines: [
-          tr('マーク価格　', 'Mark price ') + format(r.mark) + ' USD',
+          tr('マーク価格　', 'Mark price ') + format(r.mark) + ' USDC',
           tr('前時間の資金調達率　', 'Last hour’s funding rate ') + format(num(r.funding) * 100) + '%',
           tr('次時間の予想資金調達率　', 'Estimated next hourly funding rate ') + format(num(r.next_funding) * 100) + '%',
         ],

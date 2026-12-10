@@ -31,7 +31,7 @@ function close(levels, {num, den}) {
 function outcome(rows, signal, model, size) {
   const {entryTime, exitTime} = signal;
   const entry = rows.get(entryTime);
-  if (!entry) return {error:'missing'};
+  if (!entry?.bids || !entry.asks) return {error:'missing'};
   const base = enter(model.buy ? entry.asks : entry.bids, size);
   if (!base) return {error:'depth'};
   let liquidation = false, settledAt = exitTime;
@@ -40,7 +40,7 @@ function outcome(rows, signal, model, size) {
   const threshold = size * UNIT * base.den * (PERCENT - model.sign * model.loss);
   for (let at = entryTime; at < exitTime; at += BAR) {
     const tick = rows.get(at);
-    if (!tick) return {error:'missing'};
+    if (!tick || tick.markLow == null || tick.markHigh == null) return {error:'missing'};
     const mark = decimal(model.buy ? tick.markLow : tick.markHigh);
     if (model.sign * (mark * base.num * PERCENT - threshold) <= 0n) {
       liquidation = true;
@@ -52,7 +52,7 @@ function outcome(rows, signal, model, size) {
   if (liquidation) proceeds = size * (PERCENT - model.sign * model.loss) / PERCENT;
   else {
     const exit = rows.get(exitTime);
-    if (!exit) return {error:'missing'};
+    if (!exit?.bids || !exit.asks) return {error:'missing'};
     proceeds = close(model.buy ? exit.bids : exit.asks, base);
     if (proceeds == null) return {error:'depth'};
   }
@@ -127,7 +127,7 @@ export function executionEstimate(sim, draft, evidence, {venue,symbol,asOf,mode}
   // individual price is finite. Don't call an unreadable result an estimate.
   if (estimates.some(s => [s.mean,s.early,s.late,s.gapBps].some(v => v != null && !numeric(v))))
     reasons.push('range');
-  return { version:1, source:evidence.source, synthetic:mode === 'demo', screen:{...screen},
+  return { version:1, source:evidence.source, ...(evidence.automatic && {automatic:true, quote:evidence.quote}), synthetic:mode === 'demo', screen:{...screen},
     notional:String(draft.notional), compareNotional:String(draft.compareNotional),
     count, earlier, later, universe, depth, missing, overlaps, reasons, status:reasons.length ? 'held' : 'conditional', estimates };
 }
