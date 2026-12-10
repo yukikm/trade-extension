@@ -67,6 +67,20 @@
     return false;
   }
 
+  const dialogSelector = 'dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"]';
+  function modalOpen() {
+    return [...document.querySelectorAll(':modal,[aria-modal="true"]')].some(visible);
+  }
+
+  function dialogAction(button) {
+    if (!button) return false;
+    if (button.closest(dialogSelector) || button.hasAttribute('popovertarget') ||
+        button.getAttribute('command') === 'show-modal' || button.getAttribute('aria-haspopup') === 'dialog') return true;
+    return ['aria-controls', 'aria-owns', 'commandfor'].some(attribute =>
+      (button.getAttribute(attribute) || '').split(/\s+/).some(id =>
+        id && button.getRootNode().getElementById(id)?.matches(dialogSelector)));
+  }
+
   function entryRoute(venue, data, button, scope) {
     if (!(button instanceof HTMLButtonElement) || !scope.contains(button) || !visible(button) ||
         button.disabled || button.closest('[aria-disabled="true"],dialog,[role="dialog"]')) return false;
@@ -764,10 +778,15 @@
         // wallet. Preserve the action separately from its optional estimate.
         if (result && onEntry && event.type === 'click' && event.isTrusted &&
             ['open', 'increase', 'reverse', 'open-or-increase'].includes(result.purpose)) {
+          // A visible button is evidence of a click only. BULK can later
+          // corroborate this candidate with the response to the same post ID.
+          const observeReceipt = venue === 'bulk' && result.receiptChannel && !event.defaultPrevented &&
+            !dialogAction(button) && !modalOpen();
           let pending;
           try {
             pending = onEntry({...config, symbol, eventId:crypto.randomUUID(), clickedAt, side:result.side, unit:data.unit,
-              value:data.value, rawQuantity:data.rawValue, purpose:result.purpose, orderType:result.orderType}, result.receiptChannel);
+              value:data.value, rawQuantity:data.rawValue, purpose:result.purpose, orderType:result.orderType,
+              clickLedger:observeReceipt ? evidence.guardLedger : null}, result.receiptChannel);
           } catch {
             invalidateAfterAction();
             planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.');

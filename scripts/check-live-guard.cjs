@@ -220,12 +220,19 @@ async function bulkInvalidation(page,symbol) {
       if (msg.type !== 'live-guard') throw Error('unexpected guard request');
       if (++state.reads === 1) await new Promise(resolve => { window.releaseFirstRead = resolve; });
       return {ok:true, account, symbol, identityChannel:channel, observedAt:Date.now(), validUntil:Date.now()+5000,
-        mode:'net', position:'0', rules:[{label:'待機',status:'active',until:Date.now()+60000}]};
+        guardLedger:{revision:'fixture'},mode:'net', position:'0', rules:[{label:'待機',status:state.testRoute?'inactive':'active',until:Date.now()+60000}]};
     }};
     document.querySelector('#orderForm').addEventListener('click', e => {
-      if (e.target.matches('button')) state.submissions++;
+      if (e.target.matches('button')) {
+        state.submissions++;
+        if (state.openDialog) setTimeout(() => {
+          const dialog=document.createElement('dialog');
+          document.body.append(dialog);dialog.showModal();
+        }, 400);
+      }
     });
     PerpAtlasGuard.mount({container:document.querySelector('#mount'), venue:'bulk', symbol, active:() => true,
+      onEntry:async action=>{state.routeResult=action.guardRoute ?? null;return true;},
       getOrder:() => ({input:document.querySelector('#quantity'), unit:symbol, rawValue:'2', value:2,
         status:state.closing ? 'closing' : 'bound'})});
   }, address);
@@ -258,6 +265,22 @@ async function bulkInvalidation(page,symbol) {
   await page.evaluate(() => { bulkState.closing = false; });
   await buy.click();
   assert.deepEqual(await counts(), [4,4]);
+  await page.evaluate(()=>{bulkState.testRoute=true;});
+  for (const scenario of ['plain','stopped','delayed-modal']) {
+    await page.evaluate(scenario=>{
+      bulkState.openDialog=scenario==='delayed-modal';
+      delete bulkState.routeResult;
+      if (scenario==='stopped') [...document.querySelectorAll('#orderForm button')].find(b=>b.textContent.trim()==='Buy / Long').addEventListener('click',e=>e.stopImmediatePropagation(),{once:true});
+    },scenario);
+    await page.clock.fastForward(4500);
+    await buy.click();
+    await page.waitForFunction(()=>'routeResult' in bulkState);
+    if (scenario==='delayed-modal') {
+      await page.clock.fastForward(500);
+      await page.locator('dialog[open]').waitFor();
+    }
+    assert.equal(await page.evaluate(()=>bulkState.routeResult),null);
+  }
 }
 
 async function jupiterIdentity(page, symbol) {

@@ -1,3 +1,4 @@
+import { updateBulkGaps, bulkGapPanel } from './bulk-gaps.js';
 import { costDetails } from './historical-cost-ui.js';
 import { fileImportFences, checkFileImport } from './account-erasure.js';
 import { tr } from './i18n.js';
@@ -32,6 +33,8 @@ import { createExitComparison } from './exit-comparison-ui.js';
 import { createGmtradeBehavior } from './gmtrade-behavior-ui.js';
 import { reviewBreakdown } from './review-breakdown-ui.js';
 import { createStreakComparison } from './streaks-ui.js';
+import { confirmationPlans } from './confirmed-replay.js';
+import { createConfirmedReplay } from './confirmed-replay-ui.js';
 import { createGuardReplay } from './guard-replay-ui.js';
 import { replayExit } from './exit-replay.js';
 import { gapLabel, missingTimes } from './market-coverage.js';
@@ -602,6 +605,7 @@ export function renderReview(
   }
   let gmtradeBehaviorPanel;
   const streakPanel = createStreakComparison({ onInspect, demo });
+  const confirmedPanel = createConfirmedReplay(p => {group=identity(p);onInspect(p);});
   const guardPanel = createGuardReplay({ onInspect, demo });
   const lossPanel = createLossReview({ demo });
   const comparisonPanel = createExitComparison({
@@ -718,7 +722,7 @@ export function renderReview(
     for (const event of imported.events) event.importSource = source ? 'exchange' : 'file';
     const withdrawals = (imported.cancelledEvents ?? []).map(row => ({ ...row, importSource: 'file' }));
     const removed = new Set(withdrawals.map(sourceEventKey));
-    if (!imported.events.length && !removed.size && !bulk?.plans?.length && !bulk?.partial) throw new Error(tr('取込ファイルに明細がありません。', 'The file contains no events.'));
+    if (!imported.events.length && !removed.size && !bulk?.plans?.length && !bulk?.partial && !bulk?.gaps?.length) throw new Error(tr('取込ファイルに明細がありません。', 'The file contains no events.'));
     const touched = new Set(imported.events.map(market));
     const before = file;
     const fileRecords = [...imported.events, ...withdrawals];
@@ -754,10 +758,11 @@ export function renderReview(
         bulkOrders = updateBulkOrders(bulkOrders, bulk.account, bulk.orders, bulk.plans, imported, bulk.orderFills, orderLinks);
       }
       const syncPoints = nextSyncPoints(old, combined, imported, source?.point, source?.scan?.kind);
-      return { ...combined, nativePositions: old.nativePositions, orderLinks, bulkOrders, syncPoints };
+      const bulkGaps = updateBulkGaps(old.bulkGaps, bulk?.account, bulk?.gaps, imported.events);
+      return { ...combined, nativePositions: old.nativePositions, orderLinks, bulkOrders, syncPoints, bulkGaps };
     }, { source: token, stillCurrent: source && valid, scan: source?.scan, updateScopes: [...imported.events, ...withdrawals, ...(bulk?.account ? [{ venue: 'bulk', account: bulk.account }] : [])] });
     if (current()) {
-      const target = bulk?.plans?.length ? { venue:'bulk', account:bulk.account } :
+      const target = bulk?.plans?.length || bulk?.gaps?.length ? { venue:'bulk', account:bulk.account } :
         imported.events.find((e) => !venue || e.venue === venue);
       if (target) group = identity(target);
       page = 0;
@@ -923,9 +928,15 @@ export function renderReview(
     for (const record of Object.values(file.ledgerGroups ?? {})) {
       if ((!venue || record.venue === venue) && !groups.has(identity(record))) groups.set(identity(record), record);
     }
-    if (venue === 'bulk') for (const book of file.bulkOrders ?? []) {
-      const account = { venue, account: book.account };
-      groups.set(identity(account), account);
+    if (venue === 'bulk') for (const book of [...file.bulkOrders ?? [], ...file.bulkGaps ?? []]) {
+      const account = { venue, account: book.account, subaccount:book.subaccount ?? null };
+      if (!groups.has(identity(account))) groups.set(identity(account), account);
+    }
+    if (!demo) for (const plan of reviewPlans) {
+      if (plan.mode !== 'live' || plan.dataMode !== 'live-order' || !plan.capture || (venue && plan.venue !== venue)) continue;
+      const scope = {venue:plan.venue,account:plan.account,subaccount:plan.subaccount,
+        ...(['phoenix','jupiter','gmtrade'].includes(plan.venue) && {native:true})};
+      if (!groups.has(identity(scope))) groups.set(identity(scope),scope);
     }
     // Only a first visit may choose the default. If a prior account was
     // removed, never show or delete another account's trades in its place.
@@ -949,7 +960,18 @@ export function renderReview(
       return;
     }
     const sourceAccount = groups.get(group);
-    if (!demo) controls.append(revisionPanel(sourceAccount, group, file));
+    if (!demo) {
+      controls.append(revisionPanel(sourceAccount, group, file));
+      const timeLimit=similar ? cutoff : Infinity;
+      const confirmed=confirmationPlans(reviewPlans,sourceAccount,timeLimit).sort((a,b)=>b.time-a.time);
+      const sourcePositions=[...positions.open,...positions.closed].filter(p=>identity(p)===group);
+      if (confirmed.length || sourcePositions.length) {
+        confirmedPanel.update(confirmed,linkedPlans,timeLimit,sourcePositions);
+        listing.append(confirmedPanel.panel);
+      }
+    }
+    const gaps = file.bulkGaps?.filter(g => identity(g) === group);
+    if (gaps?.length) listing.append(bulkGapPanel(gaps));
     const native = sourceAccount.native === true;
     const gmtradeNative = native && sourceAccount.venue === 'gmtrade';
     if (native) listing.append(nativeNote(sourceAccount.venue));
@@ -1334,6 +1356,7 @@ export function renderReview(
             return { ...old, events: old.events.filter((e) => identity(e) !== target),
               syncPoints: (old.syncPoints ?? []).filter(point => !removed || !sameSource(point, removed)),
               nativePositions: (old.nativePositions ?? []).filter(p => identity(p) !== target),
+              bulkGaps: (old.bulkGaps ?? []).filter(gap => identity(gap) !== target),
               bulkOrders: (old.bulkOrders ?? []).filter(book => identity({ venue:'bulk', account:book.account }) !== target),
               orderLinks: (old.orderLinks ?? []).filter((link) => identity(link) !== target) };
           }, { source: token, deletePages, purgeGroup: target, updateScopes: [{ venue: selectedVenue, account }] });
