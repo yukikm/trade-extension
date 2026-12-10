@@ -42,9 +42,13 @@ export function mountBookArchive(node, recalculate) {
       tr(' · 確定マーク足 ', ' · Closed mark candles ') + counts.marks + '/' + intervals,
       tr('期限外 ', 'Outside freshness window ') + counts.stale + tr(' · 板の交差 ', ' · Locked/crossed ') + counts.crossed +
       tr(' · 時刻不明 ', ' · Unknown exchange time ') + counts.clock + tr(' · 内容の矛盾 ', ' · Conflicts ') + counts.conflict];
+    function observedTime(book) {
+      if (book.observedAtNs) return utc(book.observedAt).replace('Z', book.observedAtNs.slice(-6) + 'Z');
+      return book.observedAt ? utc(book.observedAt) : 'slot ' + book.slot;
+    }
     if (last?.book?.bids) lines.push(tr('観測板（最良買／売） ', 'Observed book (best bid/ask) ') +
       textAmount(last.book.bids[0][0]) + ' / ' + textAmount(last.book.asks[0][0]) + ' ' + currency + ' · ' +
-      (last.book.observedAt ? utc(last.book.observedAt) : 'slot ' + last.book.slot) +
+      observedTime(last.book) +
       tr(' · 取得 ', ' · Retrieved ') + utc(last.book.fetchedAt) + ' · ' + last.book.source);
     if (mark) lines.push(tr('マーク安／高 ', 'Mark low/high ') + mark.mark.low + ' / ' + mark.mark.high + ' ' + currency +
       ' · ' + utc(mark.time) + ' – ' + utc(mark.time + bar) + ' · ' + mark.mark.source);

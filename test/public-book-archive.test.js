@@ -8,7 +8,8 @@ import { loadVenueMetrics } from '../extension/venue-metrics.js';
 const bar = 300_000, at = Date.UTC(2026, 0, 4, 12);
 const levels = [[[decimal('99'), decimal('8')]], [[decimal('101'), decimal('9')]]];
 const book = (venue, time, patch) => captureBook(venue, 'SOL', time - 4000, [
-  { levels, observedAt: time - 4000, fetchedAt: time - 1000, source: 'book', ...patch },
+  { levels, observedAt: time - 4000, fetchedAt: time - 1000, source: 'book',
+    ...(venue === 'bulk' && { observedAtNs: String(BigInt(patch?.observedAt ?? time - 4000) * 1_000_000n) }), ...patch },
   { markPrice: '101.01', observedAt: time - 2000, fetchedAt: time, source: 'ticker' },
 ]);
 const mark = (time, high = '102') => ({ venue: 'pacifica', symbol: 'SOL', time,
@@ -80,6 +81,52 @@ test('later locked, crossed or malformed exchange snapshots disqualify earlier v
       assert.equal(evidence(venue, mergeCapture(rejected, tied)).bids, undefined);
       assert.equal(evidence(venue, mergeCapture(tied, rejected)).bids, undefined);
     }
+  }
+});
+
+test('native BULK nanoseconds preserve the cutoff and the ordering of updates in a single millisecond', async t => {
+  const ms = 1_000_000n, boundary = BigInt(at) * ms;
+  t.mock.method(Date, 'now', () => at);
+  const observe = async (timestamp, bid = '99') => {
+    const raw = `{"symbol":"SOL-USD","updateType":"snapshot","timestamp":${timestamp},` +
+      `"levels":[[{"px":"${bid}","sz":"8"}],[{"px":"101","sz":"8"}]]}`;
+    const metrics = await loadVenueMetrics('bulk', { fetcher: url => url.includes('l2book')
+      ? new Response(raw) : new Response('', { status: 503 }) });
+    return captureBook('bulk', 'SOL', at, metrics);
+  };
+  const bid = row => recordedEvidence('bulk','SOL',[row],at).rows.get(at).bids?.[0][0];
+  const early = await observe(boundary - 900_000n), late = await observe(boundary - 100_000n, '98');
+  assert.equal(early.book.observedAt, late.book.observedAt);
+  assert.equal(early.book.observedAtNs, String(boundary - 900_000n));
+  assert.equal(late.book.observedAtNs, String(boundary - 100_000n));
+  assert.equal(bid(mergeCapture(early, late)), decimal('98'));
+  assert.equal(bid(mergeCapture(late, early)), decimal('98'));
+  const after = await observe(boundary + 900_000n, '97');
+  assert.equal(bid(after), undefined);
+  assert.equal(bid(mergeCapture(early, after)), decimal('99'));
+  assert.equal(bid(mergeCapture(after, late)), decimal('98'));
+  assert.equal(bid(await observe(boundary)), decimal('99'));
+  assert.equal(bid(await observe(boundary - 5000n*ms)), decimal('99'));
+  assert.equal(bid(await observe(boundary - 5000n*ms - 1n)), undefined);
+  const conflict = await observe(boundary - 100_000n, '96');
+  assert.equal(bid(mergeCapture(late, conflict)), undefined);
+
+  // Old native millisecond responses remain usable. Already persisted BULK
+  // records lacking the input digits could have been truncated nanoseconds.
+  const millis = await observe(at);
+  assert.equal(bid(millis), decimal('99'));
+  const withoutPrecision = row => {
+    const legacy = structuredClone(row);
+    delete legacy.book.observedAtNs;
+    return legacy;
+  };
+  assert.equal(bid(withoutPrecision(millis)), undefined);
+  const legacy = withoutPrecision(early);
+  assert.equal(bid(legacy), decimal('99'));
+  for (const merged of [mergeCapture(late,legacy), mergeCapture(legacy,late)]) {
+    assert.equal(merged.bookGap, 'conflict');
+    assert.equal(bid(mergeCapture(merged, await observe(boundary - 1n))), undefined);
+    assert.equal(bid(mergeCapture(merged, millis)), decimal('99'));
   }
 });
 

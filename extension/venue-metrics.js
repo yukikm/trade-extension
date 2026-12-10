@@ -101,9 +101,11 @@ export async function loadVenueMetrics(venue, { fetcher = fetch, signal, symbol 
       if (p.symbol !== symbol + '-USD' || p.updateType !== 'snapshot')
         throw Error(tr('対象市場の板を確認できません。', 'Cannot verify this market’s order book.'));
       // The current server uses nanoseconds. Previous snapshots used milliseconds.
+      const nativeNs = num(p.timestamp) > 1e15;
+      const observedAt = unix(p.timestamp, nativeNs ? 'ns' : 'ms');
       return {
         ...book(p.levels, 'USD', (r) => [r.px, r.sz], symbol),
-        observedAt: unix(p.timestamp, num(p.timestamp) > 1e15 ? 'ns' : 'ms'),
+        observedAt, observedAtNs: nativeNs ? String(p.timestamp) : String(BigInt(observedAt) * 1_000_000n),
       };
     });
     add(tr('BULK SOL-USD 市場指標', 'BULK SOL-USD metrics'), bulk + 'ticker/' + symbol + '-USD', (p) => {

@@ -9,6 +9,29 @@ const price = value => positive(value) && decimal(value, { exact: true }) > 0n;
 const closedMarkUrl = 'https://api.pacifica.fi/api/v1/kline/mark';
 const nextOpen = time => Math.ceil(time / bookInterval) * bookInterval;
 
+const nsPerMs = 1_000_000n;
+
+// Older BULK records kept only the floored millisecond. Unless the source
+// instant was retained, any nanosecond in that millisecond may be the update.
+function timelyObservation(venue, book, time) {
+  if (!book || !Number.isSafeInteger(book.observedAt) || !Number.isSafeInteger(book.fetchedAt) ||
+      book.fetchedAt > time || book.observedAt < time - 5000 || book.observedAt > book.fetchedAt) return null;
+  const start = BigInt(book.observedAt) * nsPerMs;
+  if (book.observedAtNs != null) {
+    if (typeof book.observedAtNs !== 'string' || !/^\d{1,20}$/.test(book.observedAtNs)) return null;
+    const exact = BigInt(book.observedAtNs);
+    return exact >= start && exact < start + nsPerMs && exact <= BigInt(book.fetchedAt) * nsPerMs
+      ? { first: exact, last: exact } : null;
+  }
+  const last = venue === 'bulk' ? start + nsPerMs - 1n : start;
+  return last <= BigInt(book.fetchedAt) * nsPerMs ? { first: start, last } : null;
+}
+
+function checkStoredBook(row) {
+  return row?.book && !row.bookGap && !timelyObservation(row.venue, row.book, row.time)
+    ? { ...row, bookGap: 'stale' } : row;
+}
+
 // The slot of a Phoenix book is useful evidence even without an exchange UTC
 // timestamp. The browser's retrieval time cannot establish when the book changed.
 export function captureBook(venue, symbol, startedAt, metrics) {
@@ -22,14 +45,15 @@ export function captureBook(venue, symbol, startedAt, metrics) {
       fetchedAt: ticker.fetchedAt, source: ticker.source };
   }
   if (!Number.isSafeInteger(depth?.fetchedAt)) return { ...update, bookGap: 'missing' };
-  const { observedAt, slot, fetchedAt, source } = depth;
-  const book = { fetchedAt, source, ...(slot != null && { slot }), ...(observedAt != null && { observedAt }) };
+  const { observedAt, observedAtNs, slot, fetchedAt, source } = depth;
+  const book = { fetchedAt, source, ...(slot != null && { slot }), ...(observedAt != null && { observedAt }),
+    ...(observedAtNs != null && { observedAtNs }) };
   if (!depth.levels) return { ...update, book, bookGap: depth.errorCode ?? 'missing' };
   [book.bids, book.asks] = depth.levels;
   let bookGap;
   if (book.bids[0][0] >= book.asks[0][0]) bookGap = 'crossed';
   else if (!Number.isSafeInteger(observedAt)) bookGap = 'clock';
-  else if (observedAt > fetchedAt || fetchedAt > time || observedAt < time - 5000) bookGap = 'stale';
+  else if (!timelyObservation(venue, book, time)) bookGap = 'stale';
   return { ...update, book, bookGap };
 }
 
@@ -75,18 +99,17 @@ export function mergeCapture(previous, update) {
     const old = result.book, fresh = update.book;
     // A timed rejection is an observation too. A newer crossed or malformed
     // snapshot invalidates an earlier book regardless of response arrival order.
-    const rank = book => book && Number.isSafeInteger(book.observedAt) &&
-      book.observedAt >= update.time - 5000 && book.observedAt <= book.fetchedAt && book.fetchedAt <= update.time
-      ? book.observedAt : -1;
-    const oldRank = rank(old), freshRank = rank(fresh);
-    if (old && fresh && freshRank >= 0 && freshRank === oldRank) {
-      if (!result.bookGap && update.bookGap) {
-        result.book = fresh;
-        result.bookGap = update.bookGap;
-      } else if (!result.bookGap && !update.bookGap &&
-          (!sameLevels(old.bids, fresh.bids) || !sameLevels(old.asks, fresh.asks))) result.bookGap = 'conflict';
-    } else if (!old || (fresh && (freshRank > oldRank ||
-        (oldRank < 0 && freshRank < 0 && fresh.fetchedAt >= old.fetchedAt)))) {
+    const oldTime = timelyObservation(update.venue, old, update.time);
+    const freshTime = timelyObservation(update.venue, fresh, update.time);
+    if (oldTime && freshTime && freshTime.first <= oldTime.last && oldTime.first <= freshTime.last) {
+      // A legacy millisecond can overlap several distinct newer-format
+      // observations. Preserve its full uncertainty for subsequent merges.
+      const oldWidth = oldTime.last - oldTime.first, freshWidth = freshTime.last - freshTime.first;
+      if (freshWidth > oldWidth || (freshWidth === oldWidth && !result.bookGap && update.bookGap)) result.book = fresh;
+      if (result.bookGap || update.bookGap) result.bookGap = result.bookGap || update.bookGap;
+      else if (!sameLevels(old.bids, fresh.bids) || !sameLevels(old.asks, fresh.asks)) result.bookGap = 'conflict';
+    } else if (!old || (fresh && (freshTime && (!oldTime || freshTime.first > oldTime.last) ||
+        !oldTime && !freshTime && fresh.fetchedAt >= old.fetchedAt))) {
       result.book = fresh;
       result.bookSource = update.bookSource ?? result.bookSource;
       result.bookGap = update.bookGap;
@@ -97,7 +120,7 @@ export function mergeCapture(previous, update) {
   if (update.markConflict || (result.mark && update.mark &&
       (result.mark.low !== update.mark.low || result.mark.high !== update.mark.high))) result.markConflict = true;
   if (update.mark && !result.mark) result.mark = update.mark;
-  return result;
+  return checkStoredBook(result);
 }
 
 let connection;
@@ -136,7 +159,7 @@ export async function readCaptures(venue, symbol, from, to) {
   return new Promise((resolve, reject) => {
     const range = IDBKeyRange.bound([venue, symbol, from], [venue, symbol, to]);
     const req = db.transaction('observations').objectStore('observations').getAll(range);
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => resolve(req.result.map(checkStoredBook));
     req.onerror = () => reject(req.error);
   });
 }
@@ -155,7 +178,7 @@ export function recordedEvidence(venue, symbol, records, asOf) {
   for (const row of records) {
     if (row.venue !== venue || row.symbol !== symbol || row.time > asOf) continue;
     const values = { time: row.time };
-    if (row.book && !row.bookGap) Object.assign(values, { bids: row.book.bids, asks: row.book.asks });
+    if (row.book && !checkStoredBook(row).bookGap) Object.assign(values, { bids: row.book.bids, asks: row.book.asks });
     if (row.mark && !row.markConflict && row.time + bookInterval <= asOf)
       Object.assign(values, { markLow: row.mark.low, markHigh: row.mark.high });
     rows.set(row.time, values);
