@@ -64,6 +64,10 @@ export function mountPoolBank(panel) {
             result.longOpenUsd + ' / ' + result.shortOpenUsd),
           el('p', tr('同方向の建玉上限までの余額 (USD) ', 'Remaining open-interest capacity for this side (USD) ') +
             result.openInterestHeadroomUsd));
+        for (const [label, value] of [[tr('同方向プールの資産時価 (USD)', 'Pool asset value for this side (USD)'),result.poolLiquidityUsd],
+          [tr('準備金上限 (USD)', 'Reserve limit (USD)'),result.reserveLimitUsd]]) {
+          output.append(el('p', label + ' ' + (value ?? '—')));
+        }
         if (result.oracleMin != null && result.oracleMax != null)
           output.append(el('p', tr('オラクル USD / 指数トークン最小単位 ', 'Oracle USD / index atom ') + result.oracleMin + ' – ' + result.oracleMax));
         for (const q of result.quotes) {
