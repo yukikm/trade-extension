@@ -110,8 +110,8 @@ async function run() {
       assert.match(await compare.innerText(), /損失の後/);
     }
     assert.ok(totalClosed > 0 && totalClosed <= native.size, 'Expected one or more independently verified closed positions');
-    const recordCounts = await page.evaluate(() => {
-      const saved = JSON.parse(localStorage.getItem('perp-review.history.v1'));
+    const recordCounts = await page.evaluate(async () => {
+      const saved = await (await import('./review-history.js')).loadStoredHistory();
       return { fills: saved.events.filter((e) => e.type === 'fill').length,
         funding: saved.events.filter((e) => e.type === 'funding').length };
     });

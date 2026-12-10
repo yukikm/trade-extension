@@ -1,5 +1,6 @@
 // Exercise native-account adapters through the installed extension, using fake
 // public API responses because a wallet with no history has no entries to join.
+const { readJournal } = require('./history-fixture.cjs');
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 const { launchOptions, workerInfo } = require('./extension-browser.cjs');
@@ -75,7 +76,7 @@ async function check(page, id, venue, market, similar = false) {
     assert.match(await summary.innerText(), /類似 1件のうち集計 1件/);
     assert.match(await summary.innerText(), /1回平均 \+\$9\.70.*下位10%平均 \+\$9\.70.*費用合計 \$0\.30/);
     assert.equal(historyCalls.length, venue === 'jupiter' ? 1 : 0);
-    assert.equal(await page.evaluate(() => localStorage.getItem('perp-review.history.v1')), null);
+    assert.equal((await readJournal(page)).revision, null);
     if (venue === 'phoenix') {
       await panel.getByLabel('表示対象').selectOption('all');
       await panel.locator('details > summary').filter({hasText:'SOL ロング'}).first().click();

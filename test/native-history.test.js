@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkedNativePositions, checkHistorySize, mergeNativePositions } from '../extension/native-history.js';
-import { storedHistory, reviewHistory, reviewPositions } from '../extension/review-history.js';
-import { parseHistory, previousClosedPositions } from '../extension/review.js';
+import { checkedNativePositions, mergeNativePositions } from '../extension/native-history.js';
+import { reviewHistory, reviewPositions } from '../extension/review-history.js';
+import { parseHistory, previousClosedPositions, reconstructPositions } from '../extension/review.js';
 import { accountKey, similarTrades } from '../extension/similar-trades.js';
 import { analyzeBehavior } from '../extension/behavior.js';
 import { candleActivity, clickSummary, keyedClickHistory, resolveClickPosition, writeReviewHistory } from '../extension/click-history.js';
@@ -27,14 +27,27 @@ const a = jupiter('private-pda', 1, 4), b = jupiter('private-pda', 5, 8, '100.00
 const other = jupiter('private-other', 2, 3, '150', 'short');
 const file = { ...ledger, nativePositions: [a, b, other] };
 
-test('only the local store restores direct settlements, which share the existing event budget', t => {
-  globalThis.localStorage = { getItem: () => JSON.stringify(file) };
-  t.after(() => { delete globalThis.localStorage; });
-  assert.deepEqual(reviewPositions(storedHistory()).closed.map(p => p.closedAt), [8,4,3].map(n => start + n));
+test('direct settlements stay distinct from JSON and demo history', () => {
+  assert.deepEqual(reviewPositions(file).closed.map(p => p.closedAt), [8,4,3].map(n => start + n));
   assert.deepEqual(parseHistory(JSON.stringify(file), { allowSettlements: true }), ledger);
   assert.equal(reviewHistory({demo: true, venue, perp: [], spot: []}).nativePositions, undefined);
-  assert.doesNotThrow(() => checkHistorySize({ ...file, events: new Array(29994) }));
-  assert.throws(() => checkHistorySize({ ...file, events: new Array(29995) }), /30,000/);
+});
+
+test('matching IDs from a file and the exchange remain separate across a reload', () => {
+  const fill = (id, time, side) => ({ type: 'fill', id, time, side, account, venue: 'pacifica', symbol,
+    price: side === 'buy' ? '100' : '110', quantity: '1', fee: '1' });
+  const events = ['exchange', 'file'].flatMap(importSource =>
+    [fill('1', start, 'buy'), fill('2', end, 'sell')].map(row => ({ ...row, importSource })));
+  const file = parseHistory({ ...ledger, events }, { stored: true });
+  const { closed } = reconstructPositions(file);
+  assert.equal(new Set(closed.map(accountKey)).size, 2);
+  assert.equal(new Set(closed.map(p => p.id)).size, 2);
+  assert.deepEqual(closed.map(p => p.netExact), ['8', '8']);
+  assert.equal(parseHistory({ ...ledger, events: [events[0]] }).events[0].importSource, undefined);
+});
+
+test('a replay cannot populate the live journal', async () => {
+  await assert.rejects(writeReviewHistory({ ...ledger, mode: 'demo' }), /デモ履歴/);
 });
 
 test('a cancelled commit leaves the prior journal intact even if cancellation follows verification', async t => {

@@ -8,6 +8,9 @@ const FIVE_MINUTES = 300_000;
 const venues = new Set(['bulk', 'pacifica', 'jupiter', 'gmtrade', 'phoenix']);
 const amountFields = new Set(['quantity', 'price', 'fee', 'amount', 'gross', 'fees', 'funding']);
 const key = (...parts) => JSON.stringify(parts);
+// Preserve the identity of historic and directly verified positions. A file
+// may contain the same event IDs, but never supplies exchange provenance.
+export const fileLane = row => row.importSource === 'file' ? ['file'] : [];
 
 function label(value, field) {
   if (typeof value !== 'string' || !value.trim() || value.trim().length > 160) {
@@ -83,7 +86,7 @@ export function closedBy(position, cutoff) {
     (position.closedAt < cutoff || (position.closedAt === cutoff && !position.closedAfterMs));
 }
 
-export function parseHistory(input, { allowSettlements = false } = {}) {
+export function parseHistory(input, { allowSettlements = false, stored = false } = {}) {
   let file = input;
   if (typeof input === 'string') {
     try {
@@ -101,7 +104,7 @@ export function parseHistory(input, { allowSettlements = false } = {}) {
       tr('version: 1、startsFlat: true、events 配列が必要です。各銘柄の建玉がゼロの時点から取り込んでください。', 'The file requires version: 1, startsFlat: true and an events array. Start with a zero position in each market.')
     );
   }
-  if (file.events.length > 30_000) throw new Error(tr('1ファイルの上限は30,000件です。', 'Each file can contain up to 30,000 events.'));
+  if (!stored && typeof input === 'string' && file.events.length > 30_000) throw new Error(tr('1ファイルの上限は30,000件です。', 'Each file can contain up to 30,000 events.'));
   const seen = new Set();
   const rows = file.events.map((row, index) => {
     try {
@@ -122,10 +125,11 @@ export function parseHistory(input, { allowSettlements = false } = {}) {
         symbol: label(row.symbol, 'symbol').toUpperCase(),
         time,
         ...(subMs && { subMs }),
+        ...(stored && ['exchange', 'file'].includes(row.importSource) ? { importSource: row.importSource } : {}),
       };
       if (!venues.has(event.venue))
         throw new Error(tr('venue は bulk / pacifica / jupiter / gmtrade / phoenix のいずれかです。', 'Use bulk, pacifica, jupiter, gmtrade or phoenix for venue.'));
-      const identity = key(event.venue, event.account, event.subaccount, event.symbol, event.type, event.id);
+      const identity = key(event.venue, event.account, event.subaccount, event.symbol, event.type, event.id, ...fileLane(event));
       if (seen.has(identity)) throw new Error(tr('同じIDの履歴が重複しています。', 'Duplicate event ID in the same market.'));
       seen.add(identity);
       if (row.type === 'fill') {
@@ -157,7 +161,8 @@ export function parseHistory(input, { allowSettlements = false } = {}) {
 
 function startPosition(e, side) {
   return {
-    id: key(e.venue, e.account, e.subaccount, e.symbol, e.id, side),
+    id: key(e.venue, e.account, e.subaccount, e.symbol, e.id, side, ...fileLane(e)),
+    ...(e.importSource && { importSource: e.importSource }),
     account: e.account,
     subaccount: e.subaccount,
     venue: e.venue,
@@ -234,7 +239,7 @@ export function reconstructPositions(history) {
   const active = new Map();
   const closed = [];
   for (const e of history.events) {
-    const group = key(e.account, e.subaccount ?? null, e.venue, e.symbol);
+    const group = key(e.account, e.subaccount ?? null, e.venue, e.symbol, ...fileLane(e));
     let p = active.get(group);
     if (e.type !== 'fill') {
       if (!p)
@@ -440,7 +445,7 @@ export function previousSettlements(positions, depth = 1) {
   if (!Number.isSafeInteger(depth) || depth < 1) throw new RangeError(tr('決済件数は正の整数で指定してください。', 'The number of closed positions must be a positive integer.'));
   const groups = new Map();
   for (const p of positions) {
-    const account = key(p.venue, p.account, p.subaccount ?? null, Boolean(p.native));
+    const account = key(p.venue, p.account, p.subaccount ?? null, Boolean(p.native), ...fileLane(p));
     if (!groups.has(account)) groups.set(account, []);
     groups.get(account).push(p);
   }

@@ -99,13 +99,13 @@ const { launchInstalled, workerInfo, pauseUntil } = require('./extension-browser
     // A mixed comparison has two distinct, non-persistent consents.
     await page.evaluate(async () => {
       const { bindExplanationHistory, mountExplanation } = await import('./explanation-ui.js');
-      const { historyKey } = await import('./review-history.js');
+      const { writeReviewHistory } = await import('./click-history.js');
       const { exampleRequests } = await import('./explanation-contract.js');
       const host = document.createElement('div');
       host.id = 'mixed-fixture';
       document.querySelector('main').append(host);
       const history = { revision: crypto.randomUUID(), version: 1, startsFlat: true, events: [] };
-      localStorage.setItem(historyKey, JSON.stringify(history));
+      await writeReviewHistory(history);
       bindExplanationHistory(host, history);
       mountExplanation(host, { question: 'Compare both', input: { ...exampleRequests()[3], locale: 'en' }, local: 'Local results',
         source: 'Fixture', caveat: 'Different populations', replay: false, render: () => 'Verified' });

@@ -182,8 +182,3 @@ function checkOverlap(rows) {
   }
   return rows;
 }
-
-export function checkHistorySize(file) {
-  const count = (file.nativePositions ?? []).reduce((n, p) => n + p.events.length, file.events.length);
-  if (count > 30_000) throw Error(tr('保存済み履歴が30,000件を超えます。', 'This would exceed the limit of 30,000 saved events.'));
-}
