@@ -45,7 +45,7 @@ export function compareExits({
     const market = marketFor(position);
     const settlement = exitSettlement(position);
     const missingSettlement = !numeric(settlement.netExact) || !numeric(settlement.costExact);
-    const actualNetExact = costSchedule && !market ? null : actualExitUsd(position, costSchedule, market?.symbol) ?? null;
+    const actualNetExact = actualExitUsd(position, costSchedule, market?.symbol) ?? null;
     if (!market || (missingSettlement && !costSchedule)) {
       const reason = missingSettlement ? tr('実際の純損益・費用を確認できません。', 'Actual net P&L or costs are unavailable.') : tr('建玉に対応する取引所・銘柄の先物足がありません。', 'No perp trade candles are available for this exchange and market.');
       return { position, actualNetExact, eligible: false, results: minutes.map(() => heldExit(reason)) };

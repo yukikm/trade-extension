@@ -77,7 +77,6 @@ export function bulkReversalFees(positions) {
 export function actualExitUsd(position, schedule, symbol) {
   const actual = exitSettlement(position);
   if (!schedule) return actual.netExact ?? actual.net;
-  if (!matchesCostSchedule(schedule, position.venue, symbol, position.side, position.market)) return null;
   const currency = quoteCurrency(position.venue);
   const complete = numeric(actual.netExact) && numeric(actual.costExact);
   if (!complete && position.cashHold !== 'unconverted') return null;
@@ -87,6 +86,9 @@ export function actualExitUsd(position, schedule, symbol) {
     e.cash && e.cash.currency !== 'USD' && e.cash.conversion?.kind !== 'observed');
   if (complete && !needsFx) return actual.netExact;
   if (position.events.some(e => e.accountFee || e.coverageHold)) return null;
+  // Posted USD totals and the receipt's own observed rate are independent of
+  // hypothetical exit settings. Use external rates only for their own market.
+  const matched = matchesCostSchedule(schedule, position.venue, symbol, position.side, position.market);
   const receipts = cashPostings([position]);
   if (!receipts.some(r => r.kind === 'realized')) return null;
   let value = 0n;
@@ -94,7 +96,7 @@ export function actualExitUsd(position, schedule, symbol) {
     if ((r.reason && r.reason !== 'unconverted') || !numeric(r.originalAmount)) return null;
     const denomination = r.kind === 'realized' ? currency : r.currency;
     const fx = r.conversion?.kind === 'observed' && denomination === r.currency
-      ? { usdPerUnit: r.conversion.rate } : observedFx(schedule, denomination, r.postedAt);
+      ? { usdPerUnit: r.conversion.rate } : observedFx(matched ? schedule : null, denomination, r.postedAt);
     const amount = convertQuote(decimal(r.originalAmount), fx);
     if (amount == null) return null;
     value += amount;
@@ -208,11 +210,15 @@ export function replayExit({
       const terms = fromLedger ? receipt : receiptTerms(event, event.originalCost ?? entry.fee);
       let signedUsd = fromLedger ? receipt?.usdAmount : fee == null ? null : textAmount(-fee);
       let conversion = terms?.conversion;
-      if (terms && terms.currency !== 'USD' && conversion?.kind !== 'observed') {
-        const fx = observedFx(matched ? costSchedule : null, terms.currency, entry.time);
-        signedUsd = original === '0' ? '0' : fx && numeric(original)
-          ? textAmount(decimal(original) * decimal(fx.usdPerUnit) / UNIT) : null;
-        conversion = fx ? { kind: 'observed', time: entry.time, rate: fx.usdPerUnit, source: fx.source } : null;
+      if (terms && terms.currency !== 'USD') {
+        if (conversion?.kind !== 'observed') {
+          const fx = observedFx(matched ? costSchedule : null, terms.currency, entry.time);
+          conversion = fx ? { kind: 'observed', time: entry.time, rate: fx.usdPerUnit, source: fx.source } : null;
+        }
+        // The normalized ledger only represents 18 decimal places. Value the
+        // original signed receipt directly at the posting rate, like actual P&L.
+        const valueUsd = numeric(original) ? convertQuote(decimal(original), conversion && { usdPerUnit:conversion.rate }) : null;
+        signedUsd = valueUsd == null ? null : textAmount(valueUsd);
       }
       const entryFx = observedFx(matched ? costSchedule : null, currency, entry.time);
       costEntries.push({ time: entry.time, subMs: entry.subMs ?? event.subMs, usd: convertQuote(value / UNIT, entryFx),

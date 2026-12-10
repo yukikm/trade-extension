@@ -240,6 +240,45 @@ test('actual and simulated exits value original fees at the posting, including p
   }
 });
 
+test('fixed entries use the observed native receipt beyond the normalized USD ledger precision', () => {
+  const base = Date.UTC(2026, 0, 1), exit = base+15*m;
+  const fill = {venue:'bulk',symbol:'SOL',account:'a',type:'fill',quantity:'1'};
+  const conversion = {kind:'observed',market:'SOL/USD',time:base,rate:'125.1234567891',source:'Observed at fill'};
+  for (const [fee,expected] of [['0.000000001','9.9999998748765432109'],['-0.000000001','10.0000001251234567891']]) {
+    const {closed} = reconstructPositions(parseHistory({version:1,startsFlat:true,events:[
+      {...fill,id:'a',time:base,side:'buy',price:'100',fee,cash:{currency:'SOL',decimals:9,conversion}},
+      {...fill,id:'z',time:exit,side:'sell',price:'110',fee:'0'}]}));
+    assert.equal(closed[0].events[0].fee,null);
+    const terms = {...schedule(),from:base,to:base+h,funding:[],rates:zeroRates().map(r=>({...r,from:base,to:base+h})),
+      fx:[{currency:'SOL',at:base,usdPerUnit:'999',source:'Other quote'}]};
+    const result = compareExits({positions:closed,venue:'bulk',asOf:base+h,minutes:[15],slippageBps:0,
+      marketFor:()=>({symbol:'SOL',priceBasis:'trade',perp:[candle(exit,110)]}),costSchedule:parse(terms)});
+    assert.equal(result.common,1);
+    assert.equal(result.actual.total,expected);
+    assert.equal(result.scenarios[0].total,expected);
+    assert.equal(result.scenarios[0].difference,'0');
+    assert.deepEqual(result.rows[0].results[0].costs.lines[0].terms.conversion,conversion);
+  }
+});
+
+test('actual USD settlement remains available when the hypothetical market or schedule is unavailable', () => {
+  const base = Date.UTC(2026, 0, 1), exit = base+15*m;
+  const fill = {venue:'bulk',symbol:'SOL',account:'a',type:'fill',quantity:'1'};
+  const {closed} = reconstructPositions(parseHistory({version:1,startsFlat:true,events:[
+    {...fill,id:'a',time:base,side:'buy',price:'100',fee:'1'},
+    {...fill,id:'z',time:exit,side:'sell',price:'110',fee:'0'}]}));
+  const terms = {...schedule(),from:base,to:base+h,funding:[],rates:zeroRates().map(r=>({...r,from:base,to:base+h}))};
+  const market = {symbol:'SOL',priceBasis:'trade',perp:[candle(exit,110)]};
+  for (const [available,side] of [[market,'short'],[null,'long'],[{...market,perp:[]},'long']]) {
+    const result = compareExits({positions:closed,venue:'bulk',asOf:base+h,minutes:[15],slippageBps:0,
+      marketFor:()=>available,costSchedule:parse({...terms,side})});
+    assert.equal(result.rows[0].actualNetExact,'9');
+    assert.equal(result.rows[0].results[0].netExact,null);
+    assert.equal(result.rows[0].eligible,false);
+    assert.equal(result.common,0);
+  }
+});
+
 test('unknown base quantity only holds funding which actually changes the USD result', () => {
   const terms = {...schedule(),venue:'jupiter',market:jupiterMints.SOL,rates:zeroRates()};
   const spec = {...inputs,venue:'jupiter',gross:decimal('10'),entries:[{...inputs.entries[0],quantity:null}]};

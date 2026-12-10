@@ -49,6 +49,10 @@ async function check(page, venue, included=false) {
     assert.match(evidence,/Original -0.009 USD/);
     assert.ok(evidence.includes('Net ' + (included ? '1' : '0.991') + ' USD'));
     if (included) assert.match(evidence,/Already included in the execution price · Included on fill/);
+    spec.side = 'long';
+    const withheld = await view();
+    assert.match(withheld,/Net — USD/);
+    assert.match(await panel.locator('.exit-breakdown tbody tr').first().locator('td').nth(2).innerText(),/\$0\.97/);
   } else if (venue === 'gmtrade') {
     assert.match(evidence,/Net — USD/);
     assert.match(evidence,/exchange, market or side/);
