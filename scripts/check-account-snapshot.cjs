@@ -13,7 +13,8 @@ const jupiterTicket = `<div id="app-root"><div><header><button><div class="ml-2 
   <aside id="perps-market-sidebar"><button aria-current="true" aria-label="Select SOL market">SOL</button></aside>
   <section><div role="radiogroup" aria-label="Trade side"><button role="radio" aria-label="Long">Long</button></div>
   <input inputmode="decimal" aria-label="Collateral amount" value="1">
-  <button type="button"><span aria-live="polite" aria-atomic="true">Long/Buy 1 SOL</span></button></section>`;
+  <button type="button"><span aria-live="polite" aria-atomic="true">Long/Buy 1 SOL</span></button>
+  <button type="button">Close position</button></section>`;
 
 async function checkPage() {
   const { chromium } = require('playwright');
@@ -142,6 +143,50 @@ async function checkPage() {
     await ticker.evaluate(n => n.textContent = 'Long/Buy 1 SOL'); await track(j);
     await j.waitForFunction(() => document.querySelector('fieldset [role="status"]').textContent.includes('Jupiter'));
     await ticker.evaluate(n => n.textContent = 'Long/Buy 1 BTC'); await stopped(j);
+    await ticker.evaluate(n => n.textContent = 'Long/Buy 1 SOL');
+    const j2 = await pageFor(4, 'jupiter', 'https://jup.ag/perps/short/SOL', jupiterTicket);
+    const changedByJ2 = () => requests.filter(r => r.tab === 4 && r.msg.type === 'live-account-changed').length;
+    const published = () => j.waitForFunction(() => document.querySelector('fieldset [role="status"]').textContent.includes('Jupiter'));
+    const nativeDialog = (heading, action) => j2.evaluate(({heading, action}) => {
+      document.querySelector('dialog')?.remove();
+      const dialog = document.createElement('dialog');
+      dialog.setAttribute('aria-labelledby', 'dialog-title');
+      dialog.innerHTML = '<h2 id="dialog-title"></h2><form><button type="button"><span></span></button></form>' +
+        '<button type="button">Close</button><button type="button">Cancel</button><button type="button">Dismiss</button>';
+      dialog.querySelector('h2').textContent = heading;
+      dialog.querySelector('span').textContent = action;
+      if (action === 'Replace Order') dialog.querySelector('form button').type = 'submit';
+      dialog.querySelector('form').onsubmit = event => event.preventDefault();
+      document.body.append(dialog);
+      dialog.showModal();
+    }, { heading, action });
+    const actionButton = name => j2.getByRole('dialog').getByRole('button', { name, exact: true });
+
+    await track(j); await published();
+    await j2.getByRole('button', { name: 'Close position', exact: true }).click(); await stopped(j);
+    await track(j); await published();
+    await nativeDialog('Close Position', 'Close Long');
+    const before = changedByJ2();
+    for (const label of ['Close', 'Cancel', 'Dismiss']) await actionButton(label).click();
+    await actionButton('Close Long').evaluate(button => button.click());
+    await nativeDialog('Display settings', 'Confirm'); await actionButton('Confirm').click();
+    assert.equal(changedByJ2(), before);
+    assert.equal(await j.locator('fieldset .private-amount').count(), 1);
+    await nativeDialog('Close Position', 'Close Long'); await actionButton('Close Long').click(); await stopped(j);
+    assert.equal(await j.locator('fieldset .private-amount').count(), 0);
+    for (const [heading, name] of [['Close Position', 'Close Position'], ['Close Position', 'Close Short'],
+      ['Edit limit order', 'Modify Order'], ['Modify order', 'Save Changes'], ['Replace order', 'Confirm'],
+      ['Replace order', 'Replace Order']]) {
+      const count = snapshotReplies().length;
+      holdReads = true; await track(j); await pauseUntil(() => pending.length);
+      await nativeDialog(heading, name); await actionButton(name).press('Enter');
+      await pauseUntil(() => pending[0].signal.aborted, 3000, 'in-flight lookup invalidated by ' + name);
+      release(); await pauseUntil(() => snapshotReplies().length > count);
+      assert.equal(snapshotReplies().at(-1).res.ok, false, name);
+      await stopped(j);
+    }
+    assert.ok(requests.filter(r => r.tab === 4).every(r => r.msg.type === 'live-account-changed' &&
+      Object.keys(r.msg).sort().join(',') === 'path,type'));
     assert.ok(addresses.every(value => value === account));
     await a.evaluate(() => {
       const position = { side: 'long', quantity: '1', basis: '90', basisQuote: 'USD' };
@@ -154,7 +199,7 @@ async function checkPage() {
     await a.evaluate(() => change.setHolding({ side: 'long', quantity: '1', basis: '90', basisQuote: 'USDC' }));
     assert.match(await a.locator('[data-change-value="realized"]').getAttribute('aria-label'), /10.00 USDC/);
     await a.evaluate(() => change.setHolding(null)); assert.equal(await a.locator('#change-reference').inputValue(), '');
-    console.log('PASS Pacifica and Jupiter ticket markets before/after reads and during use, currency checks, two-tab order actions, collapse/destroy and worker cancellation');
+    console.log('PASS Pacifica and Jupiter ticket markets before/after reads and during use, currency checks, two-tab entry, cancellation, close/modify/replace confirmations and unrelated dismissals, collapse/destroy and worker cancellation');
   } finally { release(); await browser.close(); globalThis.fetch = originalFetch; delete globalThis.chrome; }
 }
 

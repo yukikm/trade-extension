@@ -12,13 +12,24 @@
           button.closest('[role="radio"],[role="tab"],[role="tablist"],[role="switch"],[data-segmented-control]')) return;
       const label = (button.getAttribute('aria-label') || button.innerText || button.value || '').trim().replace(/\s+/g, ' ');
       const dialog = button.closest('dialog,[role="dialog"],[role="alertdialog"]');
-      const headed = dialog?.querySelector('h1,h2,h3,[role="heading"]')?.innerText.trim() ?? '';
-      // A generic Cancel in a dialog dismisses an edit. Only an order-specific
-      // cancellation, or a confirmation in an identified order dialog, counts.
-      if (/^(?:Cancel (?:all(?: orders)?|order)|Confirm (?:order|cancellation)|注文(?:を|の)?(?:取消|キャンセル|確定)|全注文取消)$/i.test(label) ||
-          (dialog && /^(?:Confirm|Yes|確定|確認)$/i.test(label) &&
-           /(?:place|cancel|close|confirm).*(?:order|position)|注文|建玉/i.test(headed))) return changed();
-      if (/^Cancel$/i.test(label) && !dialog) {
+      const dialogName = dialog && (dialog.getAttribute('aria-label') ||
+        (dialog.getAttribute('aria-labelledby') || '').split(/\s+/).map(id =>
+          document.getElementById(id)?.textContent).filter(Boolean).join(' ') ||
+        dialog.querySelector('h1,h2,h3,[role="heading"]')?.textContent || '');
+      // The final controls can live in a portal outside the entry ticket.
+      // A bare Close, Cancel or Dismiss inside that portal can simply close it.
+      const closePosition = /^(?:Close (?:Position|(?:Long|Short)(?: Position)?)|(?:建玉|ポジション|ロング|ショート)(?:を)?決済)$/i;
+      const changeOrder = /^(?:(?:Modify|Replace|Update) (?:Limit |Stop )?Order|注文(?:を|の)?(?:変更|訂正|置換))$/i;
+      if (closePosition.test(label) || changeOrder.test(label) ||
+          /^(?:Cancel (?:all(?: orders)?|order)|Confirm (?:order|cancellation)|注文(?:を|の)?(?:取消|キャンセル|確定)|全注文取消)$/i.test(label))
+        return changed();
+      if (dialogName) {
+        const edit = /(?:modify|replace|edit|amend|update).*order|注文.*(?:変更|訂正|置換)/i.test(dialogName);
+        if ((edit && /^(?:Save(?: changes)?|Modify|Replace|Update|変更|保存)$/i.test(label)) ||
+            (/^(?:Confirm|Yes|確定|確認)$/i.test(label) && (edit ||
+             /(?:place|cancel|close|confirm).*(?:order|position|long|short)|注文|建玉|決済/i.test(dialogName)))) return changed();
+      }
+      if (/^(?:Cancel|Modify|Replace)$/i.test(label) && !dialog) {
         const row = button.closest('tr,[role="row"]');
         const table = row?.closest('table,[role="table"],[role="grid"]');
         if (table && [...table.querySelectorAll('th,[role="columnheader"]')].some(
