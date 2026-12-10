@@ -1,6 +1,6 @@
 import { isOrderAsset, jupiterMints } from './markets.js';
 import { orderBook, priceAtSize } from './book-impact.js';
-import { PRECISION, textAmount } from './decimal.js';
+import { PRECISION, textAmount, millisecondsFromNanoseconds, timestampDigits } from './decimal.js';
 import { tr } from './i18n.js';
 import { gmtradeMetrics } from './gmtrade-live-market.js';
 // Each response is a public market observation. Past candle selections never
@@ -25,13 +25,12 @@ function format(value) {
 // A JSON number just below a depth boundary may round up in binary64.
 // Keep the source digits for level fields, preserving numeric slots and times.
 function levelDigits(key, value, context) {
-  return typeof value === 'number' && ['px', 'sz', 'p', 'a', '0', '1', 'markPrice', 'mark', 'timestamp'].includes(key)
-    ? context?.source ?? value : value;
+  return typeof value === 'number' && ['px', 'sz', 'p', 'a', '0', '1', 'markPrice', 'mark'].includes(key)
+    ? context?.source ?? value : timestampDigits(key, value, context);
 }
 const bookFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 * Number(PRECISION) });
 function unix(value, unit) {
-  const ms = unit === 'ns' && /^\d{16,20}$/.test(String(value)) ? Number(BigInt(value) / 1_000_000n) :
-    unit === 'ns' ? NaN : unit === 's' ? num(value) * 1000 : num(value);
+  const ms = unit === 'ns' ? millisecondsFromNanoseconds(value) : unit === 's' ? num(value) * 1000 : num(value);
   if (!Number.isSafeInteger(ms) || ms < Date.UTC(2020, 0) || ms > Date.now() + 30000)
     throw Error(tr('市場データの観測時刻が不正です。', 'Invalid observation time.'));
   return ms;
