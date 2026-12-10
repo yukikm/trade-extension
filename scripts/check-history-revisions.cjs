@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { chromium } = require('playwright');
-const { launchOptions } = require('./extension-browser.cjs');
+const { launchOptions, pauseUntil } = require('./extension-browser.cjs');
 
 async function run() {
   const server = spawn(process.execPath, [require.resolve('./demo.js')], {
@@ -37,8 +37,9 @@ async function run() {
       await file.setInputFiles({ name: 'revised.json', mimeType: 'application/json',
         buffer: Buffer.from(JSON.stringify({ version: 1, startsFlat: true, events, cancelledEvents })) });
       if (error) return page.getByText(error).waitFor();
-      await page.waitForFunction(async expected =>
-        (await (await import('./journal-db.js')).readJournal()).ledgerVersion === expected, expectedVersion);
+      await pauseUntil(() => page.evaluate(async expected =>
+        (await (await import('./journal-db.js')).readJournal()).ledgerVersion === expected, expectedVersion),
+        10000, 'committed ledger version ' + expectedVersion);
     }
     async function read() {
       return page.evaluate(async s => {
@@ -95,7 +96,8 @@ async function run() {
     await page.getByText(/v5 · Withdrawn/).first().waitFor();
     page.once('dialog', dialog => dialog.accept());
     await page.getByRole('button', { name: 'Delete this account’s history' }).click();
-    await page.waitForFunction(async s => !(await (await import('./journal-versions.js')).journalRevisions(s)).length, scope);
+    await pauseUntil(() => page.evaluate(async s => !(await (await import('./journal-versions.js')).journalRevisions(s)).length, scope),
+      10000, 'deleted revision archive');
     assert.deepEqual((await read()).plan, plan);
     console.log('PASS partial close correction, late funding, scoped ID reuse, withdrawal, ambiguous tie, reinstatement and unchanged saved plan after reload');
   } finally {
