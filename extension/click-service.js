@@ -14,7 +14,7 @@ export function marketSymbol(context, url) {
   return typeof symbol === 'string' && /^[A-Z0-9]{1,16}$/.test(symbol) ? symbol : null;
 }
 
-export async function clickAnalysis(context, url, message, readSol) {
+export async function clickAnalysis(context, url, message, readSol, fetcher) {
   const { venue } = context;
   const { symbol, type } = message;
   if (typeof symbol !== 'string' || !/^[A-Z0-9]{1,16}$/.test(symbol)) return { ok: false };
@@ -22,7 +22,7 @@ export async function clickAnalysis(context, url, message, readSol) {
     // A native market menu can show unrelated assets. Do not send a row's
     // contents to a price provider. Wait for the actual market route.
     if (symbol !== marketSymbol(context, url)) return { ok: false };
-    return { ok: true, market: await clickMarket(venue, symbol, { readSol }) };
+    return { ok: true, market: await clickMarket(venue, symbol, { readSol, fetcher }) };
   }
   const summary = await clickHistory(venue, symbol, message.evidence ?? {});
   const trade = summary?.matched;
@@ -34,7 +34,7 @@ export async function clickAnalysis(context, url, message, readSol) {
     if (!canCompare || summary.matchKey !== message.matchKey ||
         trade.openedAt !== message.openedAt || trade.closedAt !== message.closedAt)
       return { ok: false };
-    const rows = await clickExits(venue, contract, trade);
+    const rows = await clickExits(venue, contract, trade, { fetcher });
     // The public request may outlive an import or deletion in another tab.
     const latest = await clickHistory(venue, symbol, message.evidence);
     return latest?.matchKey === message.matchKey ? { ok: true, rows } : { ok: false };

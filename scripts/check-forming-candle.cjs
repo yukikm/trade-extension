@@ -89,9 +89,13 @@ async function check(language, scenario) {
   const browser = await chromium.launchPersistentContext('', launchOptions(false, true, language === 'ja' ? 'ja-JP' : 'en-US'));
   try {
     await browser.addInitScript(chromeFixture, { language, clock: end - 2500 });
-    let failPublicClose = scenario === 'retry';
+    let failPublicClose = scenario === 'retry', limitedReads = 0;
     await browser.route(/^https?:/, route => {
       const url = new URL(route.request().url());
+      if (scenario === 'scroll-during-retry' && url.pathname.endsWith('/klines') && url.searchParams.get('interval') === '1m') {
+        limitedReads++;
+        return route.fulfill({ status: 429, headers: { 'Access-Control-Allow-Origin': '*', 'Retry-After': '1' }, json: {} });
+      }
       if (failPublicClose && url.pathname.endsWith('/klines') && url.searchParams.get('interval') === '1m')
         return route.fulfill({ status: 503, headers: { 'Access-Control-Allow-Origin': '*' }, json: {} });
       return routeFeed(route);
@@ -168,6 +172,16 @@ async function check(language, scenario) {
       assert.equal(await count('live-chart-close'), 2);
       assert.equal(await count('live-candle'), 2);
       assert.match((await status()).metrics, /114/);
+    } else if (scenario === 'scroll-during-retry') {
+      await pauseUntil(() => limitedReads === 1, 6000, 'rate-limited close verification');
+      const before = await count('live-public-stop');
+      await frame.evaluate(() => { window.visibleStart += 86400; });
+      await page.mouse.wheel(0, 80);
+      await pauseUntil(async () => await count('live-public-stop') > before, 1500, 'cancel the discarded close verification');
+      await page.waitForFunction(() => window.replies.includes('live-candle'));
+      assert.equal(limitedReads, 1);
+      assert.equal((await status()).analysis, false);
+      assert.equal((await status()).selected, false);
     } else if (scenario === 'range-before') {
       await frame.waitForFunction(() => window.exportsSeen.length === 2);
       // The chart API can change the visible range without a DOM scroll or wheel.
@@ -200,5 +214,5 @@ async function check(language, scenario) {
 }
 (async () => {
   for (const language of ['ja', 'en']) await check(language, 'closed');
-  for (const scenario of ['scroll', 'late', 'wrong-time', 'switch-market', 'range-before', 'range-after', 'retry']) await check('en', scenario);
+  for (const scenario of ['scroll', 'late', 'wrong-time', 'switch-market', 'range-before', 'range-after', 'retry', 'scroll-during-retry']) await check('en', scenario);
 })().catch(error => { console.error(error); process.exitCode = 1; });

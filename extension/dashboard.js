@@ -1,3 +1,4 @@
+import { publicMarketFetch, scopedMarketFetch } from './public-market-reads.js';
 import { initCandleNewsSettings } from './candle-news-settings.js';
 import { accountWrite, listenForAccountErasure, readAccountFence } from './account-erasure.js';
 import { mountAccountErasure } from './account-erasure-ui.js';
@@ -111,6 +112,7 @@ function showDetails() {
     sim: calc?.sim,
   });
 }
+let loadLifetime, lastPublicRead;
 let data,
   selectedTime,
   page,
@@ -794,6 +796,10 @@ function compute() {
 }
 
 async function load({ refreshMarket = false, keepPosition = false } = {}) {
+  loadLifetime?.abort();
+  loadLifetime = new AbortController();
+  const { signal } = loadLifetime;
+  const fetcher = scopedMarketFetch(publicMarketFetch, signal);
   const req = ++revision,
     venue = $('venue').value,
     mode = $('mode').value;
@@ -831,6 +837,8 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
     linked.append(latest);
   }
   const historical = symbol === 'SOL' && venue === 'bulk' && mode === 'live' && $('window').value !== 'latest';
+  const windowKey = JSON.stringify([venue, symbol, $('provider').value, $('window').value, chartEnd, mode]);
+  if (lastPublicRead?.windowKey !== windowKey) lastPublicRead = null;
   const fileMode = historical && $('window').value === 'archive';
   $('window-label').hidden = mode !== 'live' || venue !== 'bulk' || symbol !== 'SOL';
   $('archive-import').hidden = !fileMode;
@@ -867,7 +875,7 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
   refreshImpact = null;
   venueMetrics.replaceChildren();
   if (mode === 'live' && !unsupported)
-    refreshImpact = showVenueMetrics(venueMetrics, venue, symbol, bookDraft);
+    refreshImpact = showVenueMetrics(venueMetrics, venue, symbol, bookDraft, signal);
   data = null;
   selectedTime = null;
   defaults();
@@ -927,7 +935,7 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
     }
     let minuteMatch;
     if (selectedBar?.minutes === 1) {
-      const minuteData = await loadChartMinute(venue, selectedBar.start, {symbol});
+      const minuteData = await loadChartMinute(venue, selectedBar.start, {symbol, fetcher});
       if (req !== revision) return;
       minuteMatch = matchChartBar(selectedBar, minuteData);
       showMatch(minuteMatch);
@@ -945,14 +953,14 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
         : fileMode
           ? archive
           : await loadMarket(venue, {
-              symbol, spotProvider: $('provider').value,
+              symbol, fetcher, spotProvider: $('provider').value,
               ...(historical ? { endTime: Date.UTC(2026, 11, 7) } : {}),
               ...(selectedBar ? { endTime: chartEnd, allowPerpOnly: true, chartMinutes: selectedBar.minutes } : {}),
             });
     if (req !== revision) return;
     if (!result.perp.length) throw new Error(tr('対象期間の先物足は0件です。', 'No perp candles for the selected period.'));
     if (selectedBar) {
-      const matched = minuteMatch ?? await matchChartSelection(selectedBar, result);
+      const matched = minuteMatch ?? await matchChartSelection(selectedBar, result, fetcher);
       if (req !== revision) return;
       const simulationTime = simulationBar(selectedBar, result.perp);
       nativeContext = { ...matched, start: selectedBar.start, simulationTime };
@@ -980,6 +988,11 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
       return;
     }
     data = result;
+    if (mode === 'live' && !fileMode) {
+      const lastBar = result.perp.at(-1);
+      lastPublicRead = {windowKey, close:lastBar.close, candleEnd:lastBar.time + 300_000,
+        at:result.retrievedAt};
+    }
     spotCache.setSource(data.spot);
     const proposalCandle = Date.UTC(2026, 11, 6, 0, 25);
     selectedTime = selectedBar ? nativeContext.simulationTime :
@@ -1003,6 +1016,7 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
             routeNote +
             (result.usdAssumption ? tr('　', ' ') + result.usdAssumption : '')
     );
+    if (result.gaps) $('status').append(' · ' + result.gaps);
     if (requestedSimilar && location.hash === '#journal') reviewSelection = historySelection();
     defaults();
     drawMarket();
@@ -1016,8 +1030,13 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
       sizeBox.querySelector('button')?.focus();
     }
   } catch (err) {
-    if (req === revision)
-      text('status', tr('取得できませんでした。', 'Could not load market data. ') + err.message + tr('　リプレイはオフラインで利用できます。', ' Replay is available offline.'));
+    if (req !== revision) return;
+    text('status', tr('取得できませんでした。', 'Could not load market data. ') + err.message);
+    if (lastPublicRead?.windowKey === windowKey) {
+      const {at, close, candleEnd} = lastPublicRead;
+      $('status').append(tr('　前回取得時の参考終値 ', ' · Previous close (reference only) ') + close +
+        ' · ' + utc(candleEnd) + tr('　最終取得 ', ' · Last retrieved ') + utc(at));
+    }
   }
 }
 $('draft').oninput = (e) => {
