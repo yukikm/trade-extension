@@ -194,3 +194,21 @@ test('full verification detects empty and partial Pacifica responses with a dura
   const [updated] = nextSyncPoints({ ...file, syncPoints: [previous] }, { events }, { events }, point, 'full');
   assert.equal(updated.reconciliation.late, 1);
 });
+
+test('BULK distinguishes a newly covered prefix from late records in cumulative verified slots', async () => {
+  const fee = slot => ({ venue: 'bulk', account: owner, symbol: 'SOL', id: slot + ':1', type: 'funding',
+    amount: '0.1', time: base + slot });
+  const originalEvents = [fee(110), fee(190)];
+  const first = await createSyncPoint('bulk', owner, originalEvents, { from: 100, through: 200 });
+  const delta = await createSyncPoint('bulk', owner, originalEvents, { from: 180, through: 220, previous: first });
+  assert.equal(delta.verifiedFrom, 100);
+  const events = [fee(50), ...originalEvents, fee(130), fee(221)];
+  const full = await createSyncPoint('bulk', owner, events, { from: 0, through: 250, previous: delta });
+  const [result] = nextSyncPoints(source(originalEvents, delta), { events }, { events }, full, 'full');
+  assert.equal(result.reconciliation.late, 1);
+  const [withoutLegacyPrefix] = nextSyncPoints(source(originalEvents, { ...delta, verifiedFrom: undefined }),
+    { events }, { events }, full, 'full');
+  assert.equal(withoutLegacyPrefix.reconciliation.late, 0);
+  const separate = await createSyncPoint('bulk', owner, originalEvents, { from: 300, through: 310, previous: delta });
+  assert.equal(separate.verifiedFrom, undefined);
+});
