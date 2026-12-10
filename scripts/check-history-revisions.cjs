@@ -1,0 +1,106 @@
+// Exercise the normal file-import UI and IndexedDB with synthetic records on localhost.
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const { chromium } = require('playwright');
+const { launchOptions } = require('./extension-browser.cjs');
+
+async function run() {
+  const server = spawn(process.execPath, [require.resolve('./demo.js')], {
+    env: { ...process.env, PORT: '0' }, stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  let browser;
+  try {
+    const [line] = await once(server.stdout, 'data');
+    const url = new URL('/dashboard.html?venue=bulk&symbol=SOL#journal', String(line).trim().split(' ').at(-1)).href;
+    browser = await chromium.launch(launchOptions(false));
+    const page = await browser.newPage({ locale: 'en-US' });
+    await page.route(/^https:/, route => route.abort());
+    await page.goto(url);
+    const file = page.getByLabel('Normalized history JSON');
+    await file.waitFor();
+    const scope = { venue: 'bulk', account: 'revision-fixture', symbol: 'SOL' };
+    const day = Date.UTC(2026, 11, 1), nextDay = day + 86400000;
+    const fill = (id, idScope, side, quantity, price, time) => ({
+      ...scope, id, idScope, type: 'fill', side, quantity, price, time, fee: '0',
+    });
+    const initial = [
+      fill('open', 'first', 'buy', '2', '100', day),
+      fill('partial', 'first', 'sell', '1', '110', day + 1000),
+      fill('close', 'first', 'sell', '1', '120', nextDay),
+      fill('open', 'second', 'buy', '1', '50', nextDay + 1000),
+      fill('close', 'second', 'sell', '1', '49', nextDay + 2000),
+    ];
+    const plan = { id: 'frozen', venue: 'bulk', account: scope.account, time: day, review: { referenceNet: '30' } };
+    await page.evaluate(async p => (await import('./storage.js')).addPlan(p), plan);
+    async function upload(events, cancelledEvents, expectedVersion, error) {
+      await file.setInputFiles({ name: 'revised.json', mimeType: 'application/json',
+        buffer: Buffer.from(JSON.stringify({ version: 1, startsFlat: true, events, cancelledEvents })) });
+      if (error) return page.getByText(error).waitFor();
+      await page.waitForFunction(async expected =>
+        (await (await import('./journal-db.js')).readJournal()).ledgerVersion === expected, expectedVersion);
+    }
+    async function read() {
+      return page.evaluate(async s => {
+        const { readJournal } = await import('./journal-db.js');
+        const { readDerivedRows } = await import('./derived-history.js');
+        const { journalRevisions } = await import('./journal-versions.js');
+        const file = await readJournal(), derived = await readDerivedRows({ ...s, revision: file.revision });
+        return { file, derived, versions: await journalRevisions(s),
+          original: await journalRevisions({ ...s, atVersion: 1, current: true }),
+          plan: await (await import('./storage.js')).getPlan('frozen') };
+      }, scope);
+    }
+    await upload(initial, undefined, 1);
+    const first = await read();
+    assert.equal(first.derived.scopes[0].positions.closed.length, 2);
+    assert.equal(first.versions.length, 5);
+    const partial = { ...initial[1], price: '105' };
+    const fee = { ...scope, type: 'funding', id: 'late-fee', amount: '2', time: day + 500 };
+    await upload([initial[0], partial, ...initial.slice(2), fee], undefined, 2);
+    let result = await read();
+    const pnl = value => value.derived.scopes[0].positions.closed.map(p => p.netExact).sort();
+    assert.deepEqual(pnl(first), ['-1', '30']);
+    assert.deepEqual(pnl(result), ['-1', '23']);
+    assert.deepEqual(result.derived.scopes[0].days.map(d => d.amount), ['3', '19']);
+    const correction = result.versions.find(row => row.action === 'correct');
+    assert.equal(correction.value.price, '105');
+    assert.equal(correction.previousVersion, 1);
+    assert.equal(correction.occurredAt, day + 1000);
+    assert.ok(Number.isSafeInteger(correction.observedAt));
+    assert.equal(result.original.find(r => r.value.id === 'partial').value.price, '110');
+    await page.getByText('History revisions and daily P&L', { exact: true }).click();
+    await page.getByText(/v2 · Corrected · fill \/ partial/).waitFor();
+
+    await upload([], [fee], 3);
+    result = await read();
+    assert.deepEqual(pnl(result), ['-1', '25']);
+    assert.equal(result.versions.find(row => row.action === 'cancel').previousVersion, 2);
+    assert.deepEqual(result.plan, plan);
+    const tied = { ...fee, time: partial.time };
+    await upload([initial[0], partial, ...initial.slice(2), tied], undefined, 3, /Cannot verify simultaneous records/);
+    assert.equal((await read()).file.ledgerVersion, 3);
+    await upload([initial[0], { ...partial, sourceOrder: 1 }, ...initial.slice(2), { ...tied, sourceOrder: 2 }], undefined, 4);
+    assert.equal((await read()).versions.find(row => row.action === 'reinstate').previousVersion, 3);
+    await page.reload();
+    await file.waitFor();
+    result = await read();
+    assert.deepEqual(pnl(result), ['-1', '23']);
+    assert.deepEqual(result.plan, plan);
+    await upload([], [...initial, fee], 5);
+    result = await read();
+    assert.equal(result.file.events.length, 0);
+    assert.equal(result.original.length, 5);
+    await page.getByText('History revisions and daily P&L', { exact: true }).click();
+    await page.getByText(/v5 · Withdrawn/).first().waitFor();
+    page.once('dialog', dialog => dialog.accept());
+    await page.getByRole('button', { name: 'Delete this account’s history' }).click();
+    await page.waitForFunction(async s => !(await (await import('./journal-versions.js')).journalRevisions(s)).length, scope);
+    assert.deepEqual((await read()).plan, plan);
+    console.log('PASS partial close correction, late funding, scoped ID reuse, withdrawal, ambiguous tie, reinstatement and unchanged saved plan after reload');
+  } finally {
+    server.kill();
+    await browser?.close();
+  }
+}
+run().catch(error => { console.error(error); process.exitCode = 1; });

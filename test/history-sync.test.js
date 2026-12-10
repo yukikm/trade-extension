@@ -164,3 +164,16 @@ test('Checkpoints cannot be reused after JSON replacement, on a different accoun
   await assert.rejects(prepareSync(file, 'pacifica', owner));
   await assert.rejects(prepareSync({ ...file, syncPoints: [] }, 'pacifica', owner));
 });
+
+test('a fresh Pacifica scan records corrections against the exact range previously checked by a delta', async () => {
+  const file = await pacificaFile();
+  const previous = { ...syncPoint(file, 'pacifica', owner), mode: 'update' };
+  const events = file.events.map(e => e.type === 'fill' ? { ...e, fee: '0.123' } : e);
+  events.push({ ...events.find(e => e.type === 'funding'), id: '3827', time: previous.from });
+  const point = await createSyncPoint('pacifica', owner, events);
+  const [next] = nextSyncPoints({ ...file, syncPoints: [previous] }, {events}, {events}, point, 'full');
+  assert.equal(next.reconciliation.previousMode, 'update');
+  assert.equal(next.reconciliation.previousCheckedAt, previous.checkedAt);
+  assert.equal(next.reconciliation.corrected, events.filter(e => e.type === 'fill').length);
+  assert.equal(next.reconciliation.late, 1);
+});

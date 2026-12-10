@@ -1,6 +1,6 @@
 import { database, forgetBulkReceipts } from './storage.js';
 import { prepareDerived, publishDerived } from './derived-history.js';
-import { isEconomicRow, recordRevision, seedLegacyVersion, purgeRevisions } from './journal-versions.js';
+import { archivedGroup, isEconomicRow, recordRevision, seedLegacyVersion, purgeRevisions } from './journal-versions.js';
 import { baselineForScan } from './history-pages.js';
 import { tr } from './i18n.js';
 
@@ -33,11 +33,12 @@ function* records(file) {
   }
 }
 
-function assemble(keys, rows, revision, accountRevisions, derivedRevision, ledgerVersion) {
+function assemble(keys, rows, revision, accountRevisions, derivedRevision, ledgerVersion, groups) {
   const file = empty();
   file.revision = revision;
   file.derivedRevision = derivedRevision;
   file.ledgerVersion = ledgerVersion ?? 0;
+  file.ledgerGroups = groups;
   file.accountRevisions = accountRevisions ?? {};
   const parents = new Map();
   // IndexedDB sorts an array before its longer extensions.
@@ -67,9 +68,10 @@ export async function readJournal() {
     const accounts = tx.objectStore('journalMeta').get('accounts');
     const derived = tx.objectStore('journalMeta').get('derivedRevision');
     const version = tx.objectStore('journalMeta').get('ledgerVersion');
+    const groups = tx.objectStore('journalMeta').get('ledgerGroups');
     const keys = store.getAllKeys(), rows = store.getAll();
     tx.oncomplete = () => {
-      try { resolve(meta.result === undefined ? null : assemble(keys.result, rows.result, meta.result, accounts.result, derived.result, version.result)); }
+      try { resolve(meta.result === undefined ? null : assemble(keys.result, rows.result, meta.result, accounts.result, derived.result, version.result, groups.result)); }
       catch (error) { reject(error); }
     };
     tx.onabort = () => reject(tx.error);
@@ -109,10 +111,13 @@ export async function saveJournal(file, { expected, valid, discardReceipts, scan
           throw Error(tr('履歴または取込対象が変わりました。再取得してください。', 'The history or selection changed. Reload the history.'));
         }
         const version = (sequence.result ?? 0) + 1;
+        const ledgerGroups = { ...prior?.ledgerGroups };
         let economicChanges = false;
         function archive(key, old, fresh) {
           if (!isEconomicRow(key) || purgeGroup) return fresh;
-          recordRevision(versions, key, old, fresh, version, observedAt, file.revision);
+          const { id, scope } = archivedGroup(key);
+          ledgerGroups[id] = scope;
+          recordRevision(versions, key, old, fresh, version, observedAt, file.revision, scan?.kind);
           economicChanges = true;
           return fresh && { ...fresh, ledgerVersion: version };
         }
@@ -123,6 +128,8 @@ export async function saveJournal(file, { expected, valid, discardReceipts, scan
           const record = next.get(id);
           let old = values.result[i];
           if (isEconomicRow(key) && old.ledgerVersion == null && !purgeGroup) {
+            const { id, scope } = archivedGroup(key);
+            ledgerGroups[id] = scope;
             old = seedLegacyVersion(versions, key, old, expected);
             rows.put(old, key);
           }
@@ -143,7 +150,12 @@ export async function saveJournal(file, { expected, valid, discardReceipts, scan
           rows.put(archive(key, null, value), key);
         }
         if (discardReceipts) forgetBulkReceipts(tx.objectStore('plans'), discardReceipts.account, discardReceipts.planId);
-        if (purgeGroup) purgeRevisions(versions, purgeGroup);
+        if (purgeGroup) {
+          purgeRevisions(versions, purgeGroup);
+          delete ledgerGroups[purgeGroup];
+        }
+        file.ledgerGroups = ledgerGroups;
+        meta.put(ledgerGroups, 'ledgerGroups');
         file.ledgerVersion = economicChanges ? version : (sequence.result ?? 0);
         meta.put(file.ledgerVersion, 'ledgerVersion');
         publishDerived(tx, derived, file.revision);

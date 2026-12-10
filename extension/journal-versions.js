@@ -8,18 +8,19 @@ export function isEconomicRow(key) {
     (key[6] === 'bulkOrders' && key[8] === 'orders');
 }
 
-function archive(store, key, value, version, previousVersion, observedAt, revision, action) {
+function archive(store, key, row, version, previousVersion, observedAt, revision, action, lookup) {
+  const { value, ordinal } = row;
   const occurredAt = value?.time ?? value?.openedAt ?? value?.placedAt ?? null;
   store.add({ mode: key[0], venue: key[1], account: key[2], subaccount: key[3],
     market: key[4], source: key[5], kind: key[8] ?? key[6], sourceId: key[9] ?? key[7],
     parentId: key.length > 8 ? key[7] : null, version, previousVersion, observedAt, occurredAt,
-    revision, action, value: action === 'cancel' ? null : value }, [key, version]);
+    revision, action, ordinal, lookup: lookup ?? null, value: action === 'cancel' ? null : value }, [key, version]);
 }
 
-export function recordRevision(store, key, old, fresh, version, observedAt, revision) {
+export function recordRevision(store, key, old, fresh, version, observedAt, revision, lookup) {
   const action = !fresh ? 'cancel' : old ? 'correct' : 'add';
-  const save = previous => archive(store, key, (fresh ?? old).value, version, previous, observedAt,
-    revision, previous != null && action === 'add' ? 'reinstate' : action);
+  const save = previous => archive(store, key, fresh ?? old, version, previous, observedAt,
+    revision, previous != null && action === 'add' ? 'reinstate' : action, lookup);
   if (old || version === 1) save(old?.ledgerVersion ?? null);
   else {
     const prior = store.openKeyCursor(IDBKeyRange.bound([key, 0], [key, version - 1]), 'prev');
@@ -30,8 +31,17 @@ export function recordRevision(store, key, old, fresh, version, observedAt, revi
 export function seedLegacyVersion(store, key, row, revision) {
   // Version 0 means already present when auditing was introduced; the
   // receipt time was never recorded by the previous schema.
-  archive(store, key, row.value, 0, null, null, revision, 'baseline');
+  archive(store, key, row, 0, null, null, revision, 'baseline');
   return { ...row, ledgerVersion: 0 };
+}
+
+export function archivedGroup(key) {
+  const [,venue,account,subaccount,,source,kind] = key;
+  const native = kind === 'nativePositions';
+  const scope = { venue, account, subaccount: Array.isArray(subaccount) ? null : subaccount,
+    ...(native ? { native: true } : source === 'file' ? { importSource: 'file' } : {}) };
+  const id = JSON.stringify([venue, account, scope.subaccount, ...(native ? ['native'] : source === 'file' ? ['file'] : [])]);
+  return { id, scope };
 }
 
 function accountGroup(record) {
@@ -69,7 +79,7 @@ export async function journalRevisions({ venue, account, group, atVersion = Numb
       }
       if (current || rows.length < limit) cursor.continue();
     };
-    tx.oncomplete = () => resolve(current ? [...latest.values()].filter(row => row.action !== 'cancel')
+    tx.oncomplete = () => resolve(current ? [...latest.values()].filter(row => row.action !== 'cancel').sort((a, b) => a.ordinal - b.ordinal)
       : rows.sort((a, b) => b.version - a.version));
     tx.onabort = () => reject(tx.error);
   });

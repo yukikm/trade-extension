@@ -30,11 +30,19 @@ export function revisionPanel(source, group, file) {
       more.hidden = rows.length <= limit;
       results.replaceChildren();
       days.replaceChildren();
+      const point = source.importSource !== 'file' && file.syncPoints?.find(p => p.venue === source.venue && p.account === source.account);
+      if (point?.reconciliation) {
+        const { corrected, late, previousCheckedAt } = point.reconciliation;
+        const mode = point.mode === 'update' ? tr('差分照合', 'Incremental check') : tr('全件照合', 'Full check');
+        days.append(el('p', mode + ' · ' + tr('前回照合 ', 'Previous check ') + utc(previousCheckedAt) +
+          tr(` · 訂正 ${corrected}件 · 既照合区間への遅着 ${late}件`, ` · Corrected ${corrected} · Late within checked range ${late}`)));
+      }
       if (derived) {
         for (const scope of derived.scopes) {
           // File, RPC and exchange projections can describe the same trade.
           const label = scope.key.at(-1);
-          if (!scope.days.length || (source.importSource === 'file') !== (label === 'file') && !source.native) continue;
+          const selectedSource = source.native ? 'native' : source.importSource === 'file' ? 'file' : 'ledger';
+          if (!scope.days.length || label !== selectedSource) continue;
           days.append(el('p', scope.key[3] + ' · ' + label),
             table([tr('計上日 UTC', 'Posting day UTC'), tr('確定収支 USD', 'Realized net USD')],
               scope.days.map(day => [day.day, day.complete ? day.amount : '—'])));
@@ -47,6 +55,7 @@ export function revisionPanel(source, group, file) {
           el('p', row.market + ' · ' + row.source + ' · ' + tr('発生 ', 'Occurred ') + utc(row.occurredAt) +
             tr(' · 観測 ', ' · Observed ') + utc(row.observedAt) +
             (row.previousVersion == null ? '' : tr(' · 旧版 v', ' · Previous v') + row.previousVersion)));
+        if (row.lookup) entry.append(el('p', tr('照合方法 ', 'Reconciliation ') + row.lookup));
         if (row.value) entry.append(el('pre', JSON.stringify(row.value, null, 2)));
         results.append(entry);
       }
