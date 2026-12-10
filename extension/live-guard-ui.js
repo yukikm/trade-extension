@@ -67,9 +67,19 @@
     return false;
   }
 
+  const dialogSelector = 'dialog,[role="dialog"],[role="alertdialog"]';
+  function dialogAction(button) {
+    if (!button) return false;
+    if (button.closest(dialogSelector) || button.hasAttribute('popovertarget') ||
+        button.getAttribute('command') === 'show-modal' || button.getAttribute('aria-haspopup') === 'dialog') return true;
+    return (button.getAttribute('aria-controls') || '').split(/\s+/).some(id =>
+      id && button.getRootNode().getElementById(id)?.matches(dialogSelector));
+  }
+
   function entryRoute(venue, data, button, scope) {
     if (!(button instanceof HTMLButtonElement) || !scope.contains(button) || !visible(button) ||
-        button.disabled || button.closest('[aria-disabled="true"],dialog,[role="dialog"]')) return false;
+        button.disabled || dialogAction(button) || button.closest('[aria-disabled="true"]') ||
+        [...document.querySelectorAll(dialogSelector)].some(visible)) return false;
     if (venue === 'bulk') return data.rawValue &&
       globalThis.PerpAtlasBulkGuard?.isEntryAction(data.input, button) === true;
     if (venue === 'jupiter') return globalThis.PerpAtlasJupiter?.isEntryAction(data.input, button) === true;
@@ -359,8 +369,8 @@
       details.append(help);
     }
     const consent = make('p', tr(
-      '「このタブで有効にする」を押すと取引所の公開APIにアドレスを送信します。新規建玉を含む注文ボタンを認識すると、口座・操作時刻・数量と、その時点で照合できた試算をこの端末に保存します。',
-      'Enabling safeguards sends your address to the exchange’s public API. When we detect an order click that adds exposure, we save the account, time, size and any matching estimate on this device.'
+      '「このタブで有効にする」を押すと取引所の公開APIにアドレスを送信します。対象の注文ボタン操作を認識すると、口座・操作時刻・数量と、その時点で照合できた試算をこの端末に保存します。',
+      'Enabling safeguards sends your address to the exchange’s public API. When we detect a supported order button action, we save the account, time, size and any matching estimate on this device.'
     ));
     if (venue === 'bulk') consent.append(tr(
       'BULKでは注文種別と連携した指値も保存します。送信結果を特定できたときは注文IDと成立状況を保存し、履歴の取込時に照合します。',
@@ -389,7 +399,12 @@
     }
     scene.setAttribute('aria-label',tr('夕陽と山並みの風景', 'Sunset over mountains'));
     scene.hidden = true;
-    details.append(consent,apply,disable,formError,status,scene,planStatus);
+    const routes = make('p', tr(
+      '対象は通常注文ボタンの操作です。Enterが同じボタンを作動させた場合も1回です。単独のsubmit、確認ダイアログ、取消・再発注の経路は未確認のため通過します。',
+      'Standard order button activations are evaluated once, including Enter on the same button. Standalone submits, confirmation dialogs, cancellations and replacements can proceed because their final routes are unverified.'
+    ));
+    routes.className = 'note';
+    details.append(consent,apply,disable,formError,status,routes,scene,planStatus);
     container.append(details);
     let config = null, evidence = null, timer, busy = false, version = 0, lastReason = '', nextRead = 0;
     let editingRules = false, editVersion = 0;
@@ -651,41 +666,90 @@
       // daily amount. The actual guard evidence has already been invalidated.
       queueMicrotask(paint);
     }
+    let pendingActivation, enterTarget, lastSave = 0;
+    const trackedEvents = {capture:true, signal:signal.signal};
+    window.addEventListener('keydown', event => {
+      enterTarget = event.isTrusted && event.key === 'Enter' && !event.isComposing
+        ? event.composedPath()[0] : null;
+      if (enterTarget) setTimeout(() => { enterTarget = null; }, 0);
+    }, trackedEvents);
+
     function capture(event) {
-      if (!(config?.dailyOnly || config?.dailyLimit || config?.lossThreshold) || !event.cancelable || !active() ||
+      if (!(config?.dailyOnly || config?.dailyLimit || config?.lossThreshold) || !active() ||
           location.pathname !== configPath) return;
-      const button = event.type === 'submit' ? event.submitter : event.composedPath()[0]?.closest?.('button');
+      const data = getOrder(), scope = ticket(venue, data?.input);
+      const target = event.composedPath()[0];
+      if (event.type === 'submit') {
+        // All five supported routes dispatch their button handler on click.
+        // A following native submit is the same activation. A standalone
+        // submit has no established final handler or account mapping.
+        if (!config.dailyOnly && scope && target instanceof HTMLFormElement &&
+            (target === data.input.form || scope.contains(target)) &&
+            !(pendingActivation && pendingActivation.button === event.submitter && pendingActivation.form === target)) {
+          planStatus.textContent = tr('submit単独の確定経路は未確認のため通過しました。', 'Allowed a standalone submit with an unverified confirmation route.');
+          if (event.isTrusted) invalidateAfterAction();
+        }
+        return;
+      }
+      const button = target?.closest?.('button');
       if (!button) return;
-      const data = getOrder();
+      if (dialogAction(button) || (scope?.contains(button) && [...document.querySelectorAll(dialogSelector)].some(visible))) {
+        if (!config.dailyOnly && (scope?.contains(button) || button.closest(dialogSelector)))
+          planStatus.textContent = tr('確認画面の経路は未確認のため通過しました。', 'Allowed an unverified confirmation dialog action.');
+        return;
+      }
+      if (!event.cancelable || event.defaultPrevented) {
+        if (!config.dailyOnly && scope?.contains(button) && mayChangeAccount(venue, config, data, button))
+          planStatus.textContent = tr('このボタンの確定操作を判定できないため通過しました。', 'Allowed an order button action that could not be evaluated.');
+        return;
+      }
       if (config.dailyOnly) {
         if (event.isTrusted && mayChangeAccount(venue, config, data, button)) invalidateAfterAction();
         return;
       }
+      const keyboard = event.isTrusted && event.detail === 0 &&
+        (enterTarget === button || (enterTarget === data?.input && button.form && button.form === data.input.form));
+      enterTarget = null;
+      if (event.isTrusted && scope?.contains(button) && button.form) {
+        const token = pendingActivation = {button, form:button.form};
+        setTimeout(() => { if (pendingActivation === token) pendingActivation = null; }, 0);
+      }
       const clickedAt = Date.now();
-      const result = decision(venue, config, evidence, data, button, clickedAt);
+      const observed = evidence;
+      let result = decision(venue, config, evidence, data, button, clickedAt);
+      // Pacifica identifies its active account independently of the expiring
+      // position observation, including between two physical activations.
+      if (!result && venue === 'pacifica' && event.isTrusted && data?.status === 'bound' &&
+          data.unit === symbol && data.value > 0 && scope && entryRoute(venue,data,button,scope) &&
+          pacificaAccount() === config.account) result = {side:data.side, purpose:'unknown', decision:'unknown'};
+
       if (result?.decision !== 'pause') {
         if (event.isTrusted && (result || mayChangeAccount(venue, config, data, button)))
           invalidateAfterAction();
         // A native button activation can still be cancelled by the venue or
         // wallet. Preserve the action separately from its optional estimate.
-        if (result && onEntry && event.type === 'click' && event.isTrusted &&
-            ['open', 'increase', 'reverse', 'open-or-increase'].includes(result.purpose)) {
-          const seq = version;
+        if (result && onEntry && event.isTrusted) {
+          const seq = ++lastSave, owner = config;
+          const current = () => seq === lastSave && config === owner && !signal.signal.aborted;
           let pending;
           try {
             pending = onEntry({...config, symbol, eventId:crypto.randomUUID(), clickedAt, side:result.side, unit:data.unit,
-              value:data.value, rawQuantity:data.rawValue, purpose:result.purpose, orderType:result.orderType}, result.receiptChannel);
+              value:data.value, rawQuantity:data.rawValue, purpose:result.purpose, orderType:result.orderType,
+              confirmation:{route:venue + '.order-button.v1', activation:keyboard ? 'enter-click' : 'click',
+                decision:result.decision, observedAt:observed?.observedAt ?? null}}, result.receiptChannel);
           } catch {
             planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.');
             return;
           }
           void Promise.resolve(pending).then((saved) => {
-            if (seq === version) planStatus.textContent = saved
+            if (current()) planStatus.textContent = saved
               ? (saved.estimated === false ? tr('注文ボタン操作を試算なしで保存しました。実約定は未照合です。', 'Saved the order click without an estimate. Fills have not been verified.')
                 : tr('注文ボタン操作時の試算を保存しました。実約定は未照合です。', 'Saved the estimate at the time of the order click. Fills have not been verified.'))
               : tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.');
-          }).catch(() => { if (seq === version) planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.'); });
+          }).catch(() => { if (current()) planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.'); });
         }
+        if (!result && event.isTrusted && mayChangeAccount(venue, config, data, button))
+          planStatus.textContent = tr('口座・注文・経路を照合できないため通過しました。', 'Allowed an order with an unverified account, ticket or route.');
         return;
       }
       const recordPause = event.isTrusted && event.type === 'click' && !event.defaultPrevented;
@@ -698,7 +762,7 @@
       if (recordPause && event.defaultPrevented) void journal?.pause(config, data, result, evidence, clickedAt);
     }
     const configPath = location.pathname;
-    for (const type of ['click','submit']) window.addEventListener(type,capture,{ capture:true, signal:signal.signal });
+    for (const type of ['click','submit']) window.addEventListener(type,capture,trackedEvents);
     return {
       show() {
         details.open = true;

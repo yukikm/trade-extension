@@ -306,8 +306,8 @@ async function handle(message, sender, snapshotRequest) {
   if (message.type === 'live-market') return live.refresh(context.venue, scope, context.symbol);
   if (message.type === 'live-estimate') return live.estimate(context.venue, scope, message.draft, context.symbol);
   if (message.type === 'live-entry-save') {
-    const result = await live.capture(context.venue, scope, {...message.action, symbol:context.symbol});
-    if (result.ok && context.venue === 'bulk' && sender.documentId) {
+    const result = await live.capture(context.venue, scope, {...message.action, symbol:context.symbol, documentId:sender.documentId});
+    if (result.ok && context.venue === 'bulk' && sender.documentId && ['open','increase'].includes(message.action.purpose)) {
       const now = Date.now();
       for (const [id, item] of pendingBulk) if (item.until <= now) pendingBulk.delete(id);
       if (pendingBulk.size >= 100) pendingBulk.delete(pendingBulk.keys().next().value);

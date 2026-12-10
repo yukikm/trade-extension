@@ -522,6 +522,7 @@ export function createLiveService({
     const usdAssumption = venue === 'phoenix' ? phoenixAssumption() : null;
     const result = {
       id: uuid(),
+      ...(Number.isSafeInteger(draft.inputRevision) && {inputRevision:draft.inputRevision}),
       validUntil,
       dailyProjection: daily,
       entryPrice,
@@ -555,6 +556,7 @@ export function createLiveService({
       dataMode: 'live-order',
       inputUnit: input.unit,
       inputValue: input.value,
+      ...(Number.isSafeInteger(draft.inputRevision) && {inputRevision:draft.inputRevision}),
       targetPct: input.targetPct,
       stopPct: input.stopPct,
       compareRatio: input.compareRatio,
@@ -640,7 +642,9 @@ export function createLiveService({
             original.inputUnit !== record.inputUnit || original.capture.purpose !== record.capture.purpose ||
             original.capture.orderType !== record.capture.orderType ||
             original.capture.limitPrice !== record.capture.limitPrice ||
-            original.capture.rawQuantity !== record.capture.rawQuantity)
+            original.capture.rawQuantity !== record.capture.rawQuantity ||
+            original.capture.ruleRevision !== record.capture.ruleRevision || original.capture.ruleVersion !== record.capture.ruleVersion ||
+            JSON.stringify(original.capture.confirmation) !== JSON.stringify(record.capture.confirmation))
           throw Error(tr('操作IDと保存済み計画の内容が一致しません。', 'The action ID does not match the saved plan.'));
         record = original;
       }

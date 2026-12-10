@@ -13,12 +13,24 @@ export function nativeEntryPlan(venue, input, draft, now) {
   const symbol = input.symbol ?? 'SOL';
   const {eventId, clickedAt, side, value, unit, purpose, ruleRevision, ruleVersion} = input;
   const signalMode = input.signalMode ?? input.ruleInputs?.signalMode ?? draft?.signalMode ?? 'threshold';
+  let confirmation;
+  if (input.confirmation) {
+    const {route, activation, decision, observedAt} = input.confirmation;
+    if (route !== venue + '.order-button.v1' || !['click','enter-click'].includes(activation) ||
+        !['pass','unknown'].includes(decision) || typeof input.documentId !== 'string' ||
+        !/^[a-zA-Z0-9-]{1,100}$/.test(input.documentId) || !Number.isSafeInteger(input.inputRevision) ||
+        input.inputRevision < 0 || (observedAt !== null && (!Number.isSafeInteger(observedAt) || observedAt > clickedAt)))
+      throw Error(tr('確定操作の経路・入力版を確認できません。', 'Could not verify the confirmation route or input revision.'));
+    confirmation = {route, activation, decision, observedAt, documentId:input.documentId,
+      inputRevision:input.inputRevision, pdaIndex:input.pdaIndex, subaccount:input.subaccount};
+  }
   if (!isOrderAsset(symbol) || !['bulk','pacifica','jupiter','phoenix','gmtrade'].includes(venue) ||
       (venue === 'phoenix' && (unit !== symbol || !['open', 'increase'].includes(purpose))) ||
       (venue === 'gmtrade' && (unit !== symbol || purpose !== 'open-or-increase')) ||
       typeof eventId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(eventId) ||
       !Number.isSafeInteger(clickedAt) || clickedAt > now || now - clickedAt > 60_000 ||
-      !['long','short'].includes(side) || !['open','increase','reverse','open-or-increase'].includes(purpose) ||
+      !['long','short'].includes(side) || !(['open','increase','reverse','open-or-increase'].includes(purpose) ||
+        (confirmation && ['bulk','pacifica'].includes(venue) && ['reduce','close','unknown'].includes(purpose))) ||
       !['USD',symbol].includes(unit) || !Number.isFinite(value) || value <= 0 ||
       !['threshold', 'similar'].includes(signalMode) ||
       input.pdaIndex !== 0 || input.subaccount !== 0)
@@ -29,7 +41,8 @@ export function nativeEntryPlan(venue, input, draft, now) {
   const rawQuantity = fieldAmount(input.rawQuantity);
   const limitPrice = venue === 'bulk' && input.orderType === 'limit' && fieldAmount(input.limitPrice);
   const sameQuantity = input.rawQuantity == null || (rawQuantity && decimal(rawQuantity) === decimal(value));
-  const matched = sameQuantity && draft && (draft.symbol ?? 'SOL') === symbol && draft.id === input.estimateId && draft.venue === venue &&
+  const matched = sameQuantity && draft && (!confirmation ||
+    (draft.inputRevision === confirmation.inputRevision && !['unknown','close','reduce'].includes(purpose))) && (draft.symbol ?? 'SOL') === symbol && draft.id === input.estimateId && draft.venue === venue &&
     draft.time <= clickedAt && draft.quote?.validUntil > clickedAt && (draft.validUntil ?? Infinity) > clickedAt &&
     (!limitPrice || draft.quote.priceKind !== 'limit-field' || decimal(draft.quote.price) === decimal(limitPrice)) &&
     (draft.signalMode ?? 'threshold') === signalMode &&
@@ -40,7 +53,7 @@ export function nativeEntryPlan(venue, input, draft, now) {
     venue, account, subaccount:venue === 'phoenix' ? 'PDA 0 / 0' : null, symbol, side, signalMode, inputUnit:unit, inputValue:value,
     mode:'live', dataMode:'live-order', version:1, status:matched ? draft.status : 'no-estimate',
     capture:{purpose, estimateId:matched ? draft.id : null, ruleRevision:ruleRevision ?? null,
-      ruleVersion:ruleVersion ?? null, rawQuantity,
+      ruleVersion:ruleVersion ?? null, rawQuantity, ...(confirmation && {confirmation}),
       ...(venue === 'bulk' && ['market','limit'].includes(input.orderType) ? { orderType:input.orderType } : {}),
       ...(limitPrice ? { limitPrice } : {}),
       rules:{dailyLimit:input.dailyLimit,

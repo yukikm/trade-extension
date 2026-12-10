@@ -573,15 +573,16 @@
           } else priceBinder?.refresh();
         }
         if (!active()) return false;
-        const matches = estimate && own === generation && size.status === 'bound' &&
+        const matches = estimate && own === generation && estimate.inputRevision === generation &&
+          !['unknown','reduce','close'].includes(action.purpose) && size.status === 'bound' &&
           size.unit === action.unit && size.value === action.value && byId('side').value === action.side &&
           (byId('source').value !== 'market' || market?.validUntil > action.clickedAt);
-        const payload = {action:{...action, estimateId:matches ? estimate.id : null, signalMode:byId('signal-mode').value,
+        const payload = {action:{...action, inputRevision:generation, estimateId:matches ? estimate.id : null, signalMode:byId('signal-mode').value,
           ...(appliedRuleId ? {ruleId:appliedRuleId, ruleInputs:ruleInputs()} : {})}};
         // Arm only for a verified, permitted BULK entry, before returning the
         // native click to the exchange. Neither save waits on the other side.
         let receipt;
-        if (context.venue === 'bulk' && /^[a-f0-9-]{36}$/.test(receiptChannel)) {
+        if (context.venue === 'bulk' && ['open','increase'].includes(action.purpose) && /^[a-f0-9-]{36}$/.test(receiptChannel)) {
           const name = 'perp-atlas-bulk-wallet-' + receiptChannel;
           receipt = new Promise(resolve => {
             const done = event => {
@@ -682,7 +683,7 @@
             'Check the side on the ' + names[context.venue] + ' ' + symbol + ' order form.')
           : tr('試算する方向を選んでください。', 'Select a side for the estimate.'));
       const source = byId('source').value;
-      const draft = {unit:size.unit, value:size.value, side:byId('side').value, ...ruleInputs()};
+      const draft = {unit:size.unit, value:size.value, side:byId('side').value, inputRevision:own, ...ruleInputs()};
       if (Object.values(draft).includes(null) || draft.compareRatio <= 0)
         return status(tr('出口幅、比較サイズ、費用の値を確認してください。', 'Check your exit levels, comparison size and costs.'));
       const now = Date.now();

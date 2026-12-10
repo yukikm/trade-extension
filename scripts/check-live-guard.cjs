@@ -66,6 +66,10 @@ async function pacifica(page,symbol) {
       active: () => true,
       getOrder: () => binding.orderSnapshot(),
       onEntry: (entry) => {
+        if (window.failNextSave) {
+          window.failNextSave = false;
+          throw new Error('Simulated storage quota');
+        }
         window.saved.push(entry);
         return true;
       },
@@ -124,16 +128,16 @@ async function pacifica(page,symbol) {
   await refreshEvidence();
   await page.locator('#qty').fill('2.000000000000000001');
   await expectClick('#entry', 0);
-  assert.deepEqual(await page.evaluate(() => window.saved), []);
+  assert.deepEqual(await page.evaluate(() => saved.map(row => row.purpose)), ['unknown','reduce','unknown','close']);
   await page.evaluate(() => {
     window.ruleStatus = evidence.rules[0].status = 'inactive';
   });
   await expectClick('#entry', 1);
   assert.deepEqual(await page.evaluate(() => saved.map((row) => [row.purpose, row.side])), [
-    ['reverse', 'short'],
+    ['unknown','short'], ['reduce','short'], ['unknown','short'], ['close','short'], ['reverse', 'short'],
   ]);
   const captured = await page.evaluate(() => {
-    const e = saved[0];
+    const e = saved.at(-1);
     return {account:e.account, symbol:e.symbol, eventId:e.eventId, clickedAt:e.clickedAt, quantity:e.rawQuantity, timeZone:e.timeZone};
   });
   assert.equal(captured.account, address);
@@ -144,10 +148,10 @@ async function pacifica(page,symbol) {
   assert.ok(captured.timeZone);
   await refreshEvidence();
   await page.locator('#entry').evaluate((el) => el.click());
-  assert.equal(await page.evaluate(() => saved.length), 1); // Scripted click cannot save a plan.
+  assert.equal(await page.evaluate(() => saved.length), 5); // Scripted click cannot save a plan.
   await page.locator('#qty').fill('2');
   await expectClick('#entry', 1);
-  assert.equal(await page.evaluate(() => saved.length), 1);
+  assert.equal(await page.evaluate(() => saved.length), 6);
   await page.evaluate(() => {
     window.ruleStatus = 'active';
   });
@@ -196,6 +200,50 @@ async function pacifica(page,symbol) {
   await refreshEvidence();
   await page.clock.fastForward(2500);
   await expectClick('#entry', 0);
+  await page.evaluate(() => {
+    window.ruleStatus = evidence.rules[0].status = 'inactive';
+    const button = document.getElementById('entry');
+    const form = document.createElement('form');
+    button.parentNode.before(form);
+    form.append(button.parentNode);
+    button.type = 'submit';
+    window.submits = 0;
+    form.onsubmit = e => { e.preventDefault(); window.submits++; };
+  });
+  const before = await page.evaluate(() => saved.length);
+  await page.locator('#entry').press('Enter');
+  assert.deepEqual(await page.evaluate(() => [submits,saved.at(-1).confirmation.activation,saved.length]),
+    [1,'enter-click',before+1]);
+  await page.locator('#entry').click({clickCount:2});
+  const counts = await page.evaluate(() => [submits, new Set(saved.map(x => x.eventId)).size, saved.length]);
+  assert.deepEqual(counts, [3,before+3,before+3]);
+  await page.locator('#entry').click();
+  assert.equal(await page.evaluate(() => saved.length), before+4, 'a separate rapid activation receives its own ID');
+  // A later submit with no activating click has no proven handler mapping.
+  await page.locator('#entry').evaluate(button => button.form.requestSubmit(button));
+  assert.equal(await page.evaluate(() => saved.length), before+4);
+  await page.locator('#entry').evaluate(button => {
+    button.type = 'button';
+    button.setAttribute('aria-haspopup', 'dialog');
+    const modal = document.createElement('dialog');
+    modal.innerHTML = '<form method="dialog"><button>Dismiss</button></form>';
+    document.body.append(modal);
+    button.onclick = () => modal.showModal();
+  });
+  await page.locator('#entry').press('Enter');
+  await page.getByRole('button', {name:'Dismiss'}).click();
+  assert.equal(await page.evaluate(() => saved.length), before+4);
+  await page.locator('#entry').evaluate(button => {
+    const replacement = button.cloneNode(true);
+    button.replaceWith(replacement);
+    replacement.removeAttribute('aria-haspopup');
+    replacement.onclick = () => { window.count++; };
+    window.failNextSave = true;
+  });
+  await refreshEvidence();
+  await expectClick('#entry', 1);
+  assert.equal(await page.evaluate(() => saved.length), before+4);
+  assert.match(await page.locator('#mount').innerText(), /注文ボタン操作を保存できませんでした/);
   await page.getByRole('button', { name: '解除', exact: true }).click();
   await expectClick('#entry', 1);
   await page.evaluate(() => guard.destroy());
