@@ -215,7 +215,7 @@ export function createGuardService({
   const {validCoordinate,chainOrder} = globalThis.PerpAtlasOrderDecision;
   const phoenixKey = (account,pda,sub,symbol) => JSON.stringify([account,pda,sub,symbol]);
   function differentBalance(a,b) { return a.position !== b.position || a.step !== b.step; }
-  function observePhoenix(account,pda,sub,symbol,observation,msg,clocksByPda,legDigest) {
+  function observePhoenix(account,pda,sub,symbol,observation,msg,clocksByPda,legDigest,historyState) {
     const scope = phoenixKey(account,pda,sub,symbol), pdaKey = JSON.stringify([account,pda]);
     const previous = msg.previousPosition;
     let floor = clocksByPda[pda];
@@ -239,7 +239,25 @@ export function createGuardService({
       }
       phoenixVersions.set(scope,prior);
     }
-    if (!validCoordinate(observation) || (floor && chainOrder(observation,floor) < 0)) return {position:null,floor:publish()};
+    // History and the order-side read use the same native PDA snapshot.
+    // Bind both to the shared clock so another tab cannot reuse a conflict.
+    let historyAdvanced = false, historyConflict = false;
+    if (validCoordinate(historyState)) {
+      const order = floor ? chainOrder(historyState,floor) : 1;
+      if (order > 0) {
+        floor = {...historyState};
+        historyAdvanced = true;
+        historyConflict = Boolean(floor.conflicted);
+      } else if (!order) {
+        if (historyState.conflicted || (floor.stateDigest && floor.stateDigest !== historyState.stateDigest)) {
+          historyConflict = !floor.conflicted;
+          floor.conflicted = true;
+        }
+        floor.stateDigest ??= historyState.stateDigest;
+      }
+    }
+    if (!validCoordinate(observation) || (floor && chainOrder(observation,floor) < 0))
+      return {position:null,floor:publish(),advanced:historyAdvanced,changed:historyConflict,pdaConflicted:floor?.conflicted};
     const advanced = !floor || chainOrder(observation,floor) > 0;
     if (advanced) {
       floor = {slot:observation.slot,slotIndex:observation.slotIndex};
@@ -248,9 +266,9 @@ export function createGuardService({
     const storedLeg = floor.legs?.[legKey];
     if (floor.conflicted || (floor.stateDigest && observation.stateDigest && floor.stateDigest !== observation.stateDigest) ||
         (storedLeg && legDigest && storedLeg.digest !== legDigest)) {
-      const changed = !floor.conflicted;
+      const changed = historyConflict || !floor.conflicted;
       floor.conflicted = true;
-      return {position:null,changed,pdaConflicted:true,floor:publish()};
+      return {position:null,changed,pdaConflicted:true,floor:publish(),advanced:historyAdvanced};
     }
     if (observation.stateDigest) floor.stateDigest = observation.stateDigest;
     const version = {slot:observation.slot,slotIndex:observation.slotIndex,position:observation.position,
@@ -270,7 +288,7 @@ export function createGuardService({
       if (legDigest) (floor.legs ??= {})[legKey] = {digest:legDigest,witness:version.witness};
     }
     phoenixVersions.set(scope,version);
-    return {position:observation.position == null ? null : version.position,version,changed,floor:publish(),advanced};
+    return {position:observation.position == null ? null : version.position,version,changed,floor:publish(),advanced:advanced || historyAdvanced};
   }
   // A partial state response can omit the selected market even though it still parses as a
   // valid snapshot. Never infer a flat position from that response.
@@ -339,7 +357,7 @@ export function createGuardService({
     if (venue === 'phoenix' && typeof observation === 'object') {
       const legDigest = observation?.position == null ? null : await digest([observation.position, observation.orderLot?.step ?? null]);
       phoenix = await withPhoenixWrite(account, msg.accountGeneration, () => clocks.change(account, saved =>
-        cache.get(key) === item ? observePhoenix(account,pdaIndex,subaccount,symbol,observation,msg,saved,legDigest) : {position:null}));
+        cache.get(key) === item ? observePhoenix(account,pdaIndex,subaccount,symbol,observation,msg,saved,legDigest,history.balanceSnapshot) : {position:null}));
     }
     const position = phoenix ? phoenix.position : observation && typeof observation === 'object' ? observation.position : observation;
     // A fill on another tab or device can change any market while history

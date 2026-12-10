@@ -336,3 +336,42 @@ test('Phoenix locates an empty detail history only when the other endpoint verif
   }
   assert.deepEqual(await outcome(1,['events','trades']),['unknown',undefined,null]);
 });
+
+test('Phoenix quarantines conflicting account snapshots at one coordinate across market tabs', async () => {
+  for (const variant of ['order leg','other subaccount','inventory snapshots']) {
+    const data = phoenixLifecycle('sol',true);
+    Object.assign(data.state.snapshot.subaccounts[0].positions[0],{takeProfitTriggers:[],stopLossTriggers:[],
+      conditionalTakeProfitTriggers:[],conditionalStopLossTriggers:[]});
+    const query = phoenix(data);
+    let reads = 0, now = start-4000, conflict = true;
+    const fetcher = url => {
+      const path = new URL(url).pathname;
+      if (path.includes('/trader/state/')) {
+        const value = structuredClone(data.state);
+        reads++;
+        if (conflict && reads === (variant === 'inventory snapshots' ? 2 : 3)) {
+          if (variant === 'order leg') value.snapshot.subaccounts[0].positions=[];
+          else value.snapshot.subaccounts.push({subaccountIndex:1,orders:[],positions:[],triggers:[],splines:[]});
+        }
+        return Response.json(value);
+      }
+      if (path.endsWith('/exchange/markets')) return Response.json([{marketStatus:'active',symbol:'SOL',baseLotsDecimals:3}]);
+      return query(url);
+    };
+    const guard = createGuardService({clock:()=>now,fetcher,
+      freshnessPolicies:{phoenix:{ttlMs:5000,calibration:'loopback',route:'phoenix'}}});
+    const args = {account,timeZone:'UTC',dailyBasis:'posted-cashflows',dailyLimit:'1',symbol:'SOL'};
+    now = start+1001;
+    const result = await guard('phoenix',args);
+    assert.deepEqual([result.validUntil,result.position,result.pdaConflicted],[0,null,true],variant);
+    conflict = false;
+    const otherTab = await guard('phoenix',{...args,symbol:'ETH'});
+    assert.deepEqual([otherTab.validUntil,otherTab.position,otherTab.pdaConflicted],[0,null,true],variant);
+    // A genuinely newer source and PDA state can establish a clean version.
+    data.state.slot++;
+    data.events.at(-1).timestamp = iso(start+8000);
+    now = start+8001;
+    const restored = await guard('phoenix',args);
+    assert.deepEqual([restored.position,restored.validUntil>now,restored.rules[0].status],['1',true,'active'],variant);
+  }
+});

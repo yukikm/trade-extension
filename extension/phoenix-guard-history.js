@@ -1,5 +1,6 @@
 import { ExchangeRequestError, loadPhoenixPositions, phoenixPages, phoenixState, phoenixTrades, request } from './account.js';
 import { phoenixImport } from './phoenix-import.js';
+import { phoenixStateDigest } from './phoenix-guard-clock.js';
 import { checkPhoenixOverlap } from './phoenix-overlap.js';
 import { guardPages, postingDayEvidence } from './guard-postings.js';
 import { decimal, textAmount } from './decimal.js';
@@ -208,9 +209,11 @@ async function inventory(account, index, subaccount, fetcher, start) {
   return relevant.sort((a,b) => byCoordinate(a.openKey,b.openKey) || a.positionId.localeCompare(b.positionId));
 }
 
-async function openBalances(account, index, subaccount, fetcher) {
+async function openBalances(account, index, subaccount, fetcher, witnessed) {
   const state = await phoenixState(account, index, fetcher);
-  const snapshot = {slot:state.slot,slotIndex:state.slotIndex,balances:new Map()};
+  const point = {slot:state.slot,slotIndex:state.slotIndex,stateDigest:await phoenixStateDigest(state,index)};
+  witnessed.push(point);
+  const snapshot = {...point,balances:new Map()};
   if (state.capabilities?.state === 'uninitialized' && state.subaccounts.length === 0) return snapshot;
   const matches = state.subaccounts.filter(s => s.subaccountIndex === subaccount);
   if (state.capabilities?.state !== 'active' || matches.length !== 1 || !Array.isArray(matches[0].positions) ||
@@ -237,13 +240,13 @@ function sameBalances(a,b) {
   return true;
 }
 
-async function posted(account, index, subaccount, fetcher, now, start, closed, latest) {
+async function posted(account, index, subaccount, fetcher, now, start, closed, latest, witnessed) {
   const read = async (url, options) => {
     const response = await fetcher(url, options);
     if (response.status === 206 || response.headers?.has('content-range')) invalid();
     return response;
   };
-  const [first, balances] = await Promise.all([inventory(account,index,subaccount,read,start),openBalances(account,index,subaccount,read)]);
+  const [first, balances] = await Promise.all([inventory(account,index,subaccount,read,start),openBalances(account,index,subaccount,read,witnessed)]);
   const closedIds = new Set(first.filter(p => p.status === 'closed').map(p => p.positionId));
   if (closedIds.size !== closed.length || closed.some(p => !closedIds.has(p.id))) invalid();
   const receipts = [], gaps = [], overlaps = [], expected = new Map(), eventIds = new Set();
@@ -265,10 +268,11 @@ async function posted(account, index, subaccount, fetcher, now, start, closed, l
     }
   }
   checkPhoenixOverlap(overlaps);
-  const [last, after] = await Promise.all([inventory(account,index,subaccount,read,start),openBalances(account,index,subaccount,read)]);
+  const [last, after] = await Promise.all([inventory(account,index,subaccount,read,start),openBalances(account,index,subaccount,read,witnessed)]);
   if (JSON.stringify(first) !== JSON.stringify(last) || !sameBalances(expected,balances.balances) ||
       !sameBalances(expected,after.balances) || after.slot < balances.slot ||
-      (after.slot === balances.slot && after.slotIndex < balances.slotIndex)) invalid();
+      (after.slot === balances.slot && (after.slotIndex < balances.slotIndex ||
+       (after.slotIndex === balances.slotIndex && after.stateDigest !== balances.stateDigest)))) invalid();
   // A zero balance at an older slot says nothing about the intervening fills.
   // Funding-only events without an in-slot index require a later snapshot slot.
   if ([balances,after].some(s => observed.some(e => s.slot < e.slot ||
@@ -286,7 +290,6 @@ async function posted(account, index, subaccount, fetcher, now, start, closed, l
   const evidence = postingDayEvidence(postings,start,now);
   for (const row of receipts) latest = latestPhoenixReceipt(latest,row.postedAt,row.coordinate ?? {slot:row.slot});
   evidence.historySource = receiptClock(latest);
-  evidence.balanceSnapshot = {slot:after.slot,slotIndex:after.slotIndex};
   if (gaps.length) {
     const compare = (a,b) => byStamp(a,b) || a.slot - b.slot || a.sequence - b.sequence;
     const firstGap = gaps.map(gap => ({
@@ -338,11 +341,20 @@ export async function phoenixGuardHistory(account, index, subaccount, fetcher, n
     dailyReason:tr('Phoenixの全市場の建玉・約定・受払の連続性を確認できません。','Phoenix position, fill or cash history is incomplete.') };
   if (start == null || missingPage) return result;
   if (basis === 'posted-cashflows') {
+    const witnessed = [];
+    let day;
     try {
-      const day = await posted(account,index,subaccount,fetcher,now,start,today,lastClose);
-      return {...result,dailyReason:undefined,...day};
+      day = {dailyReason:undefined,...await posted(account,index,subaccount,fetcher,now,start,today,lastClose,witnessed)};
+    } catch (error) {
+      day = {dailyReason:error.message};
     }
-    catch (error) { return {...result,dailyReason:error.message}; }
+    // Even an incomplete cash reconciliation can observe a newer state or two
+    // conflicting versions of one state. Keep that bound for the order read.
+    witnessed.sort((a,b) => b.slot-a.slot || b.slotIndex-a.slotIndex);
+    const latest = witnessed[0];
+    if (latest && witnessed.some(p => p.slot === latest.slot && p.slotIndex === latest.slotIndex && p.stateDigest !== latest.stateDigest))
+      latest.conflicted = true;
+    return {...result,...day,balanceSnapshot:latest};
   }
   if (!today.every(r => coherent(r) && byId.has(r.id))) return result;
   const cashflows = today.toReversed().map((r,i,ordered) => {
