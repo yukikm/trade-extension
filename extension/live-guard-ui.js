@@ -351,8 +351,15 @@
     const account = field(tr('取引口座の公開アドレス', 'Public trading account address'),'text','');
     account.maxLength = 44;
     const closedDaily = venue === 'phoenix' || venue === 'gmtrade';
-    const daily = field(closedDaily ? tr('当日決済分の損失上限（USD）', 'Daily closed-position loss limit (USD)') :
-      tr('日次損失上限（USD）', 'Daily loss limit (USD)'),'number','');
+    const basisLabel = make('label', tr('日次上限の集計方法', 'Daily limit calculation'));
+    const basisSelect = make('select');
+    const priorBasis = closedDaily ? 'closed-positions' : '';
+    basisSelect.add(new Option(closedDaily ? tr('建玉の最終決済日', 'Position closing day') :
+      tr('従来の取引所別集計', 'Exchange-specific calculation'), priorBasis));
+    basisSelect.add(new Option(tr('受払の計上日', 'Cashflow posting day'), 'posted-cashflows'));
+    basisLabel.append(basisSelect);
+    fields.append(basisLabel);
+    const daily = field(' ', 'number','');
     const loss = field(tr('待機を始める決済損失（USD）', 'Loss on close that triggers a pause (USD)'),'number','');
     const minutes = field(tr('待機時間（分）', 'Pause duration (min)'),'number','30');
     const zone = field(tr('日付を区切るタイムゾーン', 'Time zone for daily limits'),'text',Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
@@ -373,19 +380,32 @@
       help.className = 'note';
       details.append(header, fields, help, track);
     } else details.append(header, fields);
+    const basisNote = make('p');
+    basisNote.className = 'note';
+    daily.parentElement.after(basisNote);
+    function showBasis() {
+      const posted = basisSelect.value === 'posted-cashflows';
+      daily.parentElement.firstChild.nodeValue = posted ? tr('計上日基準の損失上限（USD）', 'Posting-day loss limit (USD)') :
+        closedDaily ? tr('当日決済分の損失上限（USD）', 'Daily closed-position loss limit (USD)') :
+        tr('日次損失上限（USD）', 'Daily loss limit (USD)');
+      basisNote.hidden = !posted && !closedDaily;
+      basisNote.textContent = posted ? tr(
+        '指定したタイムゾーンの0時から、部分決済や手数料・資金調達を実際の計上時刻で集計します。確認できた累計損失が上限に達すると、その後に回復しても翌日0時まで休止します。履歴不足の理由は判定欄に表示します。',
+        'Partial closes, fees and funding count at posting time from midnight in the selected time zone. Once verified losses reach the limit, the pause lasts until the next midnight even after recovery. The status shows any gaps in the evidence.'
+      ) : tr(
+        '建玉全体の損益を最終決済日に合算します。保有中の建玉やその部分決済は対象外です。一度でも上限に達すると翌日0時まで休止します。',
+        'Each position’s full result counts on its final closing day. Open positions and their partial closes are excluded. Reaching the limit pauses entries until the next local midnight.'
+      );
+    }
+    basisSelect.addEventListener('change', showBasis);
+    showBasis();
     if (closedDaily) {
-      const basis = make('p', tr(
-        '上限は任意です。建玉全体の損益を最終決済日に合算し、一度でも上限に達すると翌日0時まで休止します。口座全体の当日損益とは異なり、保有中の建玉やその部分決済は含みません。履歴不足時はこの上限による休止を保留します。',
-        'Optional limit. The full result of each position counts on its final closing day. Reaching the limit pauses entries until local midnight. This differs from account P&L and excludes open positions and their partial closes. Incomplete records cannot trigger this limit.'
-      ));
-      basis.className = 'note';
-      daily.parentElement.after(basis);
       const help = make('p', venue === 'phoenix' ? tr(
         '英語画面のCross（PDA 0・サブ口座0）で' + symbol + '数量の新規・同方向の増玉が対象です。ほかの口座は履歴の確認のみです。',
         'On the English Cross form, only new or same-side ' + symbol + ' orders on PDA 0, subaccount 0 can pause. Other scopes show history only.'
       ) : tr(
-        '有効にすると公開アドレスをGMTradeインデクサーに送り、直近100イベントで確認できるSOL・BTC・ETHの取引損益を使います。ビルダー料・スワップ・ネットワーク費用は対象外です。英語の' + symbol + '/USD［USDC-USDC］でSizeを' + symbol + 'にしてください。',
-        'Enabling sends your public address to the GMTrade indexer and uses SOL, BTC and ETH trade P&L from its latest 100 events. Excludes builder, swap and network fees. On the English ' + symbol + '/USD [USDC-USDC] form, set Size to ' + symbol + '.'
+        '有効にすると公開アドレスをGMTradeインデクサーに送り、SOL・BTC・ETHの取引履歴を照会します。ビルダー料・スワップ・ネットワーク費用は対象外です。英語の' + symbol + '/USD［USDC-USDC］でSizeを' + symbol + 'にしてください。',
+        'Enabling sends your public address to the GMTrade indexer and reads the SOL, BTC and ETH trading history. Excludes builder, swap and network fees. On the English ' + symbol + '/USD [USDC-USDC] form, set Size to ' + symbol + '.'
       ));
       help.className = 'note';
       details.append(help);
@@ -618,7 +638,7 @@
           (loss.value && (!Number.isInteger(minutes.valueAsNumber) || minutes.valueAsNumber < 1 || minutes.valueAsNumber > 1440)))
         throw Error(tr('正の損失額と1〜1440分の待機時間を指定してください。', 'Enter a positive loss amount and a pause of 1–1,440 minutes.'));
       return {...selected, dailyLimit:daily.value, lossThreshold:loss.value,
-        ...(closedDaily && daily.value && {dailyBasis:'closed-positions'}),
+        ...(basisSelect.value && daily.value && {dailyBasis:basisSelect.value}),
         cooldownMs:loss.value ? Number(minutes.value) * 60000 : 0, timeZone:timeZone()};
     }
     function setForm(c) {
@@ -628,6 +648,8 @@
       account.value = c.account;
       if (pda) pda.value = c.pdaIndex;
       if (sub) sub.value = c.subaccount;
+      basisSelect.value = c.dailyBasis ?? priorBasis;
+      showBasis();
       daily.value = c.dailyLimit;
       loss.value = c.lossThreshold;
       minutes.value = c.cooldownMs ? c.cooldownMs / 60000 : 30;

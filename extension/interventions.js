@@ -32,7 +32,7 @@ function record(input, now) {
   return {
     id: crypto.randomUUID(), at, side, quantity, dailyUntil, cooldownUntil, ruleVersion,
     ...(input.symbol && { symbol:input.symbol }),
-    ...(dailyUntil && input.dailyBasis === 'closed-positions' && { dailyBasis:input.dailyBasis }),
+    ...(dailyUntil && input.dailyBasis && { dailyBasis:input.dailyBasis }),
     outcome: 'unanswered', revision: crypto.randomUUID(),
   };
 }
@@ -75,8 +75,11 @@ export async function writeIntervention(venue, input, {
     let records = saved?.records ?? [], row;
     if (operation === 'pause') {
       current(input.token && input.token === (await session.get(key))[key]);
-      if (['phoenix', 'gmtrade'].includes(venue)) check(input.dailyUntil === null || input.dailyBasis === 'closed-positions');
-      else check(input.dailyBasis == null);
+      if (input.dailyBasis !== 'posted-cashflows') {
+        if (['phoenix', 'gmtrade'].includes(venue)) check(input.dailyBasis === 'closed-positions' ||
+          (input.dailyUntil === null && input.dailyBasis == null));
+        else check(input.dailyBasis == null);
+      }
       row = record(input, clock());
       records = [row, ...records].sort((a, b) => b.at - a.at).slice(0, maxRows);
       current(records.includes(row));
