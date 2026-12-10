@@ -293,6 +293,7 @@ export function replay(options) {
       entryTime,
       exitTime,
       entryPrice,
+      ...(entryBar.openExact != null && {entryPriceExact:entryBar.openExact}),
       exitPrice,
       changePct: signal.changePct,
       ...(similar ? { volumeRatio: signal.volumeRatio } : {}),

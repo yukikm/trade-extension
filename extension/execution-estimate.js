@@ -1,6 +1,7 @@
 // Reprice the same historical signals at their recorded times. Work in
 // quote USD at entry and close exactly that much base, not the original USD.
 import { BPS, UNIT, decimal, textAmount, positive, numeric } from './decimal.js';
+import { receiptOutcome } from './execution-receipts.js';
 import { isOrderAsset } from './markets.js';
 
 const BAR = 300_000;
@@ -80,15 +81,19 @@ export function executionEstimate(sim, draft, evidence, {venue,symbol,asOf,mode}
   const model = {buy:draft.side === 'long', sign:draft.side === 'long' ? 1n : -1n,
     fee:decimal(draft.feeBps), carry:decimal(draft.carryBpsPerHour), loss:decimal(screen.lossPct)};
   const stats = [0,1].map(() => ({total:0n, early:0n, late:0n, liquidations:0}));
-  let count=0, earlier=0, later=0, depth=0, missing=0;
+  let count=0, earlier=0, later=0, depth=0, missing=0, unknownCost=0;
+  const states=[0,1].map(()=>({filled:0,partial:0,unfilled:0}));
   let heldUntil = -Infinity, overlaps = false;
   for (const c of sim.cases) {
     if (!Number.isSafeInteger(c.entryTime) || !Number.isSafeInteger(c.exitTime) ||
         c.entryTime % BAR || c.exitTime % BAR || c.entryTime <= c.time || c.exitTime <= c.entryTime ||
         c.exitTime + BAR > asOf || c.exitTime - c.entryTime > 86_400_000) { missing++; continue; }
-    const pair = sizes.map(size => outcome(evidence.rows, c, model, size));
+    const pair = sizes.map(size => evidence.orders ? receiptOutcome(evidence.orders,c,model,size,asOf) : outcome(evidence.rows,c,model,size));
+    for (const [i,x] of pair.entries()) if (x.state) states[i][x.state]++;
     if (pair.some(x => x.error)) {
-      if (pair.some(x => x.error === 'depth')) depth++; else missing++;
+      if (pair.some(x => x.error === 'unknownCost')) unknownCost++;
+      else if (pair.some(x => x.error === 'depth')) depth++;
+      else missing++;
       continue;
     }
     // Replay emits entries in chronological order. Only matched positions
@@ -127,7 +132,7 @@ export function executionEstimate(sim, draft, evidence, {venue,symbol,asOf,mode}
   // individual price is finite. Don't call an unreadable result an estimate.
   if (estimates.some(s => [s.mean,s.early,s.late,s.gapBps].some(v => v != null && !numeric(v))))
     reasons.push('range');
-  return { version:1, source:evidence.source, synthetic:mode === 'demo', screen:{...screen},
+  return { version:1, ...(evidence.orders && {basis:'order-receipts',unknownCost,states}), source:evidence.source, synthetic:mode === 'demo', screen:{...screen},
     notional:String(draft.notional), compareNotional:String(draft.compareNotional),
     count, earlier, later, universe, depth, missing, overlaps, reasons, status:reasons.length ? 'held' : 'conditional', estimates };
 }

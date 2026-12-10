@@ -1,6 +1,7 @@
 import { orderBook } from './book-impact.js';
 import { decimal, positive, UNIT } from './decimal.js';
 import { tr } from './i18n.js';
+import { readOrderReceipts } from './execution-receipts.js';
 import { isOrderAsset } from './markets.js';
 
 const interval = 300_000;
@@ -27,7 +28,7 @@ function readNumber(key, value, context) {
   // Preserve JSON number tokens before a tiny shortfall in depth can round
   // up to a complete fill. Where the original token is unavailable, require
   // quoted decimal amounts instead of silently accepting rounded input.
-  if (key === 'time' || key === 'observedAt' || key === 'version')
+  if (['time','observedAt','version','signalAt','submittedAt','deadline','terminalAt','exitAt','through'].includes(key))
     return context?.source != null && !/^\d+$/.test(context.source) ? null : value;
   if (Array.isArray(this) || key === 'markLow' || key === 'markHigh') return context?.source ?? null;
   return value;
@@ -51,15 +52,17 @@ export function parseExecutionEvidence(text, venue, symbol) {
   let input;
   try { input = JSON.parse(text, readNumber); }
   catch { throw new Error(tr('板とマーク価格のJSONを読み取れません。', 'Cannot read the book and mark price JSON.')); }
-  if (!record(input, ['version', 'venue', 'symbol', 'source', 'rows']) || input.version !== 1 ||
+  const receipts = input?.version === 2;
+  if (!record(input, ['version', 'venue', 'symbol', 'source', receipts ? 'orders' : 'rows']) || ![1,2].includes(input.version) ||
       typeof input.source !== 'string' || !input.source.trim() || input.source.length > 100 ||
       /[<>\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/u.test(input.source) ||
-      !Array.isArray(input.rows) || !input.rows.length)
+      (!receipts && (!Array.isArray(input.rows) || !input.rows.length)))
     throw new Error(tr('板データの形式・版・取得元・件数を確認してください。',
       'Check the format, version, source and row count of the book data.'));
   if (!bookVenues.includes(venue) || !isOrderAsset(symbol) || input.venue !== venue || input.symbol !== symbol)
     throw new Error(tr('BULK・Pacifica・Phoenixの選択中の市場と一致する資料を選んでください。',
       'Choose a file matching the selected BULK, Pacifica or Phoenix market.'));
+  if (receipts) return {venue,symbol,source:input.source.trim(),orders:readOrderReceipts(input.orders,Date.now())};
   if (input.rows.length > 10_000) throw limitError();
   const rows = new Map(), now = Date.now();
   let levels = 0;

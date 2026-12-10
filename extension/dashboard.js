@@ -457,7 +457,7 @@ function renderPlans() {
           number(p.mean) +
           tr(' · 比較 ', ' · Comparison ') +
           number(p.comparisonMean) +
-          (p.execution?.status === 'conditional' ? tr(' · 板の試算あり', ' · Depth model saved') : tr(' · 期待値は推定保留', ' · Expected value unavailable'))
+          (p.execution?.basis === 'order-receipts' ? tr(' · 注文記録の比較あり',' · Order receipt comparison saved') : p.execution?.status === 'conditional' ? tr(' · 板の試算あり', ' · Depth model saved') : tr(' · 期待値は推定保留', ' · Expected value unavailable'))
       ),
       el(
         'p',
@@ -668,7 +668,10 @@ function calculate() {
     });
     compute();
     const adjusted = renderExecution(data, calc, selectedCutoff(), bookDraft());
-    if (adjusted?.status === 'conditional')
+    if (adjusted?.basis==='order-receipts' && adjusted.status==='conditional')
+      text('estimate',tr('足の参考値と、下の注文・決済記録による共通局面の平均を確認できます。',
+        'See the candle reference values and the matched means from the imported orders and settlements below.'));
+    else if (adjusted?.status === 'conditional')
       text('estimate', tr('下表は固定の滑りを使った参考値です。板と清算条件を使った結果は下の再試算欄に表示しています。',
         'The table uses fixed slippage. See the depth and liquidation section for repriced results.'));
     refreshImpact?.();

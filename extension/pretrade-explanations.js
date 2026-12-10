@@ -26,6 +26,9 @@ function rate(amount, notional) {
 
 export function sizeExplanation({ sim, execution, book, replay, oracle = false }) {
   const question = tr('サイズで何が変わる？', 'What changes with size?');
+  if (book && execution?.basis==='order-receipts')
+    return held(question,tr('持込の注文・決済記録を照合しました。再試算欄で共通局面の平均と費用が不明な件数を確認できます。',
+      'See the repricing section for matched means and missing costs from the imported order and settlement records.'),replay);
   if (book && execution?.status !== 'conditional')
     return held(question, tr('板と清算の試算を保留しています。再試算欄で資料、共通件数、欠損率、期間差を確認してください。',
       'The depth estimate is on hold. Check the data, matched count, missing rate and period gap in the repricing section.'), replay);
