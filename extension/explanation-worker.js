@@ -26,7 +26,7 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
     ports.clear();
     owners.clear();
   };
-  api.storage.onChanged?.addListener((changes,area) => {
+  api.storage?.onChanged?.addListener((changes,area) => {
     if (area !== 'local') return;
     for (const [port,feature] of features) {
       const change = changes[assistancePermission(feature)];
@@ -85,7 +85,7 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
       if (signal.aborted) return;
       try { port.postMessage(msg); } catch { controller.abort(); ports.delete(port); }
     };
-    let stage = 'start', input, challenge, paired, generation, version;
+    let stage = 'start', input, challenge, paired, generation, version, dayEnd;
     async function requireFeature(feature) {
       const key = assistancePermission(feature);
       if ((await api.storage.local.get(key))[key] !== true) throw failed('feature_disabled');
@@ -128,6 +128,7 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
       if (prior === 'start' && message.op === 'preview' && message.mode === 'live' &&
           typeof message.generation === 'string' && /^[a-f0-9-]{36}$/.test(message.generation) &&
           (assistance ? assistanceSpec(message.input) : explanationSpec(message.input))) {
+        dayEnd=(Math.floor(Date.now()/86400000)+1)*86400000;
         ports.set(port, controller);
         if (assistance) {
           if (message.input.scope !== 'public' && !(message.owner?.account && message.owner?.venue && message.owner?.revision))
@@ -177,7 +178,13 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
           if (!revision || revision !== owner.revision) throw failed('invalid_request');
           signal.throwIfAborted();
         }
+        if ((await session()).token!==paired.token) throw failed('unauthorized');
         if (assistance) await requireFeature(input.task);
+        // IndexedDB and permission reads above can finish after expiry or midnight.
+        // Keep this final boundary synchronous with dispatching the request.
+        signal.throwIfAborted();
+        if (version!==sessionVersion || paired.expiresAt<=Date.now()) throw failed('unauthorized');
+        if (Date.now()>=dayEnd) throw failed('invalid_request');
         const data = await request(assistance ? 'assistance' : 'explanations', signal, paired.token, input, crypto.randomUUID());
         if (assistance) await requireFeature(input.task);
         if (!(assistance ? validAssistance(input,data.explanation) : validExplanation(input, data.explanation))) throw failed('invalid_explanation');

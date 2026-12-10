@@ -393,6 +393,11 @@ test('local assistance enables individual features, validates only enum evidence
   const app=await start(t,{assistanceFeatures:'news'}), user=await app.pair();
   await error(await user.ask(input),400,'invalid_request');
   await error(await ask(app,{...input,article:'untrusted article text'},user.headers),400,'invalid_request');
+  for (const n of [-1,0.5,'1.5','-0']) {
+    assert.equal(assistanceInput('news',{publication_lead:1,price_change:-4,counterexamples:n},'ja'),null);
+  }
+  await error(await ask(app,{...input,facts:[...input.facts.slice(0,2),'counterexamples_negative']},user.headers),400,'invalid_request');
+  assert.equal(app.calls.length,0);
   const result=await ask(app,input,user.headers);
   assert.equal(result.status,200);
   assert.ok(validAssistance(input,(await result.json()).explanation));

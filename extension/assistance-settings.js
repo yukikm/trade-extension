@@ -1,7 +1,7 @@
 // Feature permissions and each one-time confirmation are independent of the
 // existing comparison explanations. Values and journal identity remain local.
 import { currentLanguage, tr } from './i18n.js';
-import { assistanceFeatures, assistanceInput, assistancePermission, assistanceSpec, validAssistance } from './assistance-contract.js';
+import { assistanceFeatures, assistanceFieldScope, assistanceInput, assistancePermission, assistanceSpec, validAssistance } from './assistance-contract.js';
 import { explanationOrigin } from './explanation-endpoint.js';
 import { errorText } from './explanation-ui.js';
 import { localHistoryChanges } from './review-history.js';
@@ -118,7 +118,12 @@ export function initAssistanceSettings({readEvidence = () => null,
   }
   function outgoing(r) {
     const box=el('details'); box.open=true;
-    box.append(el('summary',tr('モデルへ送信する全項目','All fields sent to the model')),el('pre',JSON.stringify(r.input,null,2)));
+    const fields=el('ul');
+    for (const [i,key] of assistanceFeatures[r.feature].slots.entries()) {
+      const scope=assistanceFieldScope(r.feature,key);
+      fields.append(el('li',tr(...scopes[scope])+' · '+tr(...slots[key])+' · '+r.input.facts[i]));
+    }
+    box.append(el('summary',tr('モデルへ送信する全項目','All fields sent to the model')),fields,el('pre',JSON.stringify(r.input,null,2)));
     return box;
   }
   function preview(offline,connectionTest=false) {
@@ -147,7 +152,7 @@ export function initAssistanceSettings({readEvidence = () => null,
     state.replaceChildren(outgoing(r),local);
     if (connectionTest) state.prepend(el('strong',tr('公開の合成例 · 接続テスト（通常枠を1回使用）','Synthetic public example · connection test (one standard request)')));
     status.textContent=tr('利用枠を照会中…','Checking allowance…');
-    let consent, challenge, stage='preview';
+    let consented, challenge, stage='preview';
     port.onDisconnect.addListener(()=>{if(channel===port)stop(errorText('offline'));});
     port.onMessage.addListener(reply=>{
       if (channel!==port) return;
@@ -160,20 +165,34 @@ export function initAssistanceSettings({readEvidence = () => null,
         challenge=reply.challenge; stage='consent';
         const title=tr(...names[feature]);
         status.textContent=tr('本日の通常枠の残り '+remaining+'回（UTC）','Standard requests left today (UTC) · '+remaining);
-        consent=el('input'); consent.type='checkbox'; consent.autocomplete='off';
-        const label=wrap('',consent); label.append(tr('今回「'+title+'」に上記の項目を送る','Share the fields above once for '+title));
+        const controls=el('div'); controls.className='ai-consent';
+        const checks={};
+        for (const scope of ['public','personal']) {
+          if (r.input.scope!==scope && r.input.scope!=='mixed') continue;
+          const check=el('input'); check.type='checkbox'; check.autocomplete='off';
+          const label=wrap('',check);
+          label.append(tr('今回「'+title+'」に'+tr(...scopes[scope])+'の分類を送る',
+            'Share '+tr(...scopes[scope])+' classifications once for '+title));
+          controls.append(label);
+          checks[scope]=check;
+        }
+        consented=()=>Object.values(checks).every(check=>check.checked);
         const submit=button(tr('同意して送信','Confirm and send'),event=>{
-          if (!event.isTrusted || stage!=='consent' || !consent.checked) return;
+          if (!event.isTrusted || stage!=='consent' || !consented()) return;
           if (!valid(r)) return invalidate();
           stage='confirm'; submit.disabled=true;
-          port.postMessage({op:'confirm',challenge,generation:id,feature,public:r.input.scope!=='personal',personal:r.input.scope!=='public'});
+          port.postMessage({op:'confirm',challenge,generation:id,feature,
+            public:checks.public?.checked===true,personal:checks.personal?.checked===true});
         });
         submit.disabled=true;
-        consent.onchange=()=>{if (stage!=='consent') return invalidate(); submit.disabled=!consent.checked;};
-        const controls=el('div'); controls.className='ai-consent'; controls.append(label,submit); state.append(controls);
-      } else if (stage==='confirm' && reply.op==='verify' && reply.challenge===challenge && consent.checked) {
+        for (const check of Object.values(checks)) check.onchange=()=>{
+          if (stage!=='consent') return invalidate();
+          submit.disabled=!consented();
+        };
+        controls.append(submit); state.append(controls);
+      } else if (stage==='confirm' && reply.op==='verify' && reply.challenge===challenge && consented()) {
         stage='result'; port.postMessage({op:'verified',challenge,generation:id});
-      } else if (stage==='result' && reply.op==='result' && consent.checked) showResult(r,reply.explanation,false);
+      } else if (stage==='result' && reply.op==='result' && consented()) showResult(r,reply.explanation,false);
       else stop(errorText('invalid_explanation'));
     });
     port.postMessage({op:'preview',generation:id,mode:'live',input:r.input,...(r.owner && {owner:r.owner})});
@@ -220,7 +239,7 @@ export function initAssistanceSettings({readEvidence = () => null,
   panel.addEventListener('toggle',()=>{if(panel.open)void refresh();else stop();});
   for (const name of ['pagehide','hashchange','storage','perp-account-erasing','perp-plans-changed']) window.addEventListener(name,invalidate);
   for (const name of ['input','change']) document.addEventListener(name,event=>{if(!panel.contains(event.target))invalidate();},true);
-  if (api?.storage) api.storage.onChanged.addListener((changes,area)=>{
+  api?.storage?.onChanged?.addListener((changes,area)=>{
     if (area==='local' && (changes[assistancePermission(select.value)] || changes['perp-atlas/language']) ||
         area==='session' && changes[sessionKey]) void refresh();
   });

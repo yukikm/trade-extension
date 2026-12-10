@@ -15,6 +15,15 @@ export const assistancePermission = feature => 'perp-atlas/assistance/v1/' + fea
 const exact = (value, keys) => value && typeof value === 'object' && !Array.isArray(value) &&
   Object.keys(value).length === keys.length && keys.every(k=>Object.hasOwn(value,k));
 const states = ['positive','zero','negative'];
+const countSlots = new Set(['holdout_count','closed_count','counterexamples','sample_count','eligible_count']);
+
+// Mixed features declare the source of each classification. The chat sample
+// count is the size of the selected public comparison, not a journal row count.
+export function assistanceFieldScope(feature, slot) {
+  if (feature==='size') return slot==='budget_remaining' ? 'personal' : 'public';
+  if (feature==='chat') return slot==='sample_count' ? 'public' : 'personal';
+  return assistanceFeatures[feature].scope;
+}
 function classify(value) {
   if (!numeric(value) || !/^-?\d{1,30}(?:\.\d{1,30})?$/.test(String(value))) return null;
   const n = decimal(value);
@@ -26,7 +35,10 @@ export function assistanceInput(feature, local, locale) {
   const {slots,scope} = assistanceFeatures[feature];
   const facts = [];
   for (const key of slots) {
-    const sign = classify(local?.[key]);
+    const value = local?.[key];
+    if (countSlots.has(key) && (!/^\d{1,30}$/.test(String(value)) ||
+        (typeof value==='number' && !Number.isSafeInteger(value)))) return null;
+    const sign = classify(value);
     if (!sign) return null;
     facts.push(key+'_'+sign);
   }
@@ -38,7 +50,7 @@ export function assistanceSpec(input) {
       !Object.hasOwn(assistanceFeatures,input.task) || !['en','ja'].includes(input.locale)) return null;
   const feature = assistanceFeatures[input.task];
   if (input.scope !== feature.scope || !Array.isArray(input.facts) || input.facts.length !== feature.slots.length ||
-      !feature.slots.every((slot,i)=>states.some(state=>input.facts[i]===slot+'_'+state))) return null;
+      !feature.slots.every((slot,i)=>states.some(state=>(state!=='negative' || !countSlots.has(slot)) && input.facts[i]===slot+'_'+state))) return null;
   return {focus:feature.focus,evidence:[...input.facts],required:[...input.facts],next:['view_local_evidence'],
     caveat:[feature.caveat],detail:false};
 }

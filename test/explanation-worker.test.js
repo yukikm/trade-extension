@@ -44,7 +44,7 @@ function fixture(respond) {
       return new Promise(done => { resolve = done; receive(message); });
     };
   }
-  return { calls, open, storage, revoke, eraseAccount, local, localChange };
+  return { calls, open, storage, revoke, eraseAccount, local, localChange, api };
 }
 const preview = input => ({ op: 'preview', mode: 'live', generation: crypto.randomUUID(), input });
 const pair = open => open()({ op: 'pair', code: crypto.randomUUID() });
@@ -192,4 +192,32 @@ test('additional assistance needs its own port, feature grant and matching one-s
   assert.deepEqual((await send({op:'verified',...pick(last)})).explanation,result);
   assert.equal(app.calls.filter(r=>r.url.endsWith('/assistance')).length,1);
   function pick({challenge,generation}) {return {challenge,generation};}
+});
+
+test('assistance stops if pairing expires or the UTC day changes during the last grant read', async t=>{
+  let now;
+  t.mock.method(Date,'now',()=>now);
+  for (const [start,delay,expected] of [
+    [Date.UTC(2026,0,1,12),60000,'unauthorized'],
+    [Date.UTC(2026,0,1,23,59,59),1000,'invalid_request'],
+  ]) {
+    now=start;
+    const app=fixture();
+    await pair(app.open);
+    const input=assistanceInput('news',{publication_lead:1,price_change:-1,counterexamples:0},'en');
+    app.local[assistancePermission('news')]=true;
+    const send=app.open(sender,'perp-assistance-v1'), data=preview(input);
+    const {challenge}=await send(data);
+    const token={challenge,generation:data.generation};
+    assert.equal((await send({op:'confirm',...token,feature:'news',public:true,personal:false})).op,'verify');
+    let release, enter;
+    const started=new Promise(resolve=>{enter=resolve;});
+    app.api.storage.local.get=()=>new Promise(resolve=>{release=()=>resolve(app.local);enter();});
+    const pending=send({op:'verified',...token});
+    await started;
+    now=start+delay;
+    release();
+    assert.equal((await pending).code,expected);
+    assert.equal(app.calls.filter(c=>c.url.endsWith('/assistance')).length,0);
+  }
 });
