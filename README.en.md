@@ -113,7 +113,7 @@ For 11 identified SOL, BTC and ETH pools, Perp Atlas deducts order, liquidation,
 
 The review shows how many closes have verified costs. Only those closes contribute to the trade net total, average, win/loss counts and similar-trade results. Missing or contradictory prices, unresolved funding claims, unidentified pools and unverified local transaction files leave the result unavailable. Reimport older records from the indexer or finalized Solana RPC to check the price range.
 
-Similar-trade statistics from direct GMTrade imports are not saved with a plan. The market panel’s general net P&L, win rate and streaks exclude direct GMTrade imports. Verified trade net P&L is available in safeguard replays and timed exit comparisons. The detailed review of losses after a losing streak uses verified trade net P&L for the same account, pool and side. [GMTrade calculation details and sources (Japanese)](docs/gmtrade-history.md)
+Similar-trade statistics from direct GMTrade imports are not saved with a plan. The GMTrade journal compares streaks, initial USD size after wins and waiting time after losses for the same account, market pool and side. It uses the four charges known from trade events at close. Each group opens its current position and prior closing receipts. First trades, break-even outcomes and missing fees or execution order appear separately. Verified trade net P&L is available in safeguard replays and timed exit comparisons. The detailed review of losses after a losing streak uses verified trade net P&L for the same account, pool and side. [GMTrade calculation details and sources (Japanese)](docs/gmtrade-history.md)
 
 ## Explore a market, a trade or an open position
 

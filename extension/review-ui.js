@@ -27,6 +27,7 @@ import { fillTimeline } from './fill-timeline.js';
 import { exitBasis } from './exit-reference.js';
 import { createExitMarkets, loadExitDays, missingExitDays } from './exit-markets.js';
 import { createExitComparison } from './exit-comparison-ui.js';
+import { createGmtradeBehavior } from './gmtrade-behavior-ui.js';
 import { reviewBreakdown } from './review-breakdown-ui.js';
 import { createStreakComparison } from './streaks-ui.js';
 import { createGuardReplay } from './guard-replay-ui.js';
@@ -528,6 +529,7 @@ export function renderReview(
     draw();
     focusSection(listing.querySelector('.review-detail'), 'start');
   }
+  let gmtradeBehaviorPanel;
   const streakPanel = createStreakComparison({ onInspect, demo });
   const guardPanel = createGuardReplay({ onInspect, demo });
   const lossPanel = createLossReview({ demo });
@@ -829,6 +831,7 @@ export function renderReview(
     // Empty and open-position views must also stop pending comparisons.
     drawListing();
     if (!listing.contains(comparisonPanel.panel)) comparisonPanel.update([], []);
+    if (gmtradeBehaviorPanel && !listing.contains(gmtradeBehaviorPanel.panel)) gmtradeBehaviorPanel.update([],[]);
     if (!listing.contains(streakPanel.panel)) streakPanel.update([], []);
     if (!listing.contains(guardPanel.panel)) guardPanel.update([], []);
     if (!listing.contains(lossPanel.panel)) lossPanel.update([], []);
@@ -1117,7 +1120,11 @@ export function renderReview(
       guardPanel.update([...all, ...active], rows, linkedPlans, file.events.filter(e => e.allocation === 'account' && identity(e) === group));
       listing.append(guardPanel.panel);
     }
-    if (!showingOpen && !gmtradeNative) {
+    if (!showingOpen && gmtradeNative) {
+      gmtradeBehaviorPanel ??= createGmtradeBehavior();
+      gmtradeBehaviorPanel.update(historical,rows);
+      listing.append(gmtradeBehaviorPanel.panel);
+    } else if (!showingOpen) {
       streakPanel.update(historical, rows);
       listing.append(streakPanel.panel, previousResults(rows, historical));
     }
