@@ -102,11 +102,17 @@ test('snapshot binds CoinGecko global and exchange tickers to native market and 
 });
 
 test('BULK dates its reported last price by the ticker snapshot and preserves the native millisecond boundary', async () => {
-  const { result } = await snapshot({}, 'bulk');
-  const native = result.data.find(row => row.kind === 'venue_last');
-  assert.equal(native.timeBasis, 'ticker_snapshot');
-  assert.deepEqual(native.period, { from: at - 1, to: at });
-  assert.equal(native.fetchedAt, at);
+  // A provider can serialize the nanosecond timestamp as a string or a JSON
+  // integer. Feeding the latter through a Number first rounds into the next ms.
+  const bareInteger = row => new Response(JSON.stringify(row).replace(
+    '"timestamp":"' + row.timestamp + '"', '"timestamp":' + row.timestamp));
+  for (const overrides of [{}, { '/api/v1/ticker/SOL-USD': bareInteger }]) {
+    const { result } = await snapshot(overrides, 'bulk');
+    const native = result.data.find(row => row.kind === 'venue_last');
+    assert.equal(native.timeBasis, 'ticker_snapshot');
+    assert.deepEqual(native.period, { from: at - 1, to: at });
+    assert.equal(native.fetchedAt, at);
+  }
 });
 
 test('a reported second must fit completely within one contract revision', () => {
