@@ -5,6 +5,7 @@ import { initCandleNewsSettings } from './candle-news-settings.js';
 import { accountWrite, listenForAccountErasure, readAccountFence } from './account-erasure.js';
 import { mountAccountErasure } from './account-erasure-ui.js';
 import { mountPoolQuotes } from './pool-quote-ui.js';
+import { mountVenueMargin } from './venue-margin-ui.js';
 import { assessmentPicker, assessmentTitle, assessmentView } from './holdout-assessment-ui.js';
 import { readAssessment } from './holdout-assessment.js';
 import { mountExecution, savedExecution } from './execution-ui.js';
@@ -723,6 +724,7 @@ const renderPoolQuotes = mountPoolQuotes($('pool-quote-model'), calculate, store
 const independent = assessmentPicker($('holdout-assessment'), calculate);
 const replayCosts = costPicker($('historical-costs'), calculate);
 const renderExecution = mountExecution($('execution-model'), calculate);
+const renderMargin = mountVenueMargin($('venue-margin-model'), calculate);
 sizeView = mountSizeView({container:$('holdout-assessment'), context() {
   if (!calc || !data || page !== 'analysis' || data.mode !== $('mode').value) return null;
   const selected=preview?.owner?.();
@@ -753,6 +755,7 @@ function calculate() {
     });
     compute();
     renderPoolQuotes(data, calc, selectedCutoff(), bookDraft());
+    renderMargin(data, calc, selectedCutoff(), bookDraft());
     const adjusted = renderExecution(data, calc, selectedCutoff(), bookDraft(), replayCosts.get());
     if (adjusted?.status === 'conditional')
       text('estimate', tr('下表は固定の滑りを使った参考値です。板と清算条件を使った結果は下の再試算欄に表示しています。',

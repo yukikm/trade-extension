@@ -82,13 +82,18 @@ const collateralTokens = {
 const uint128 = raw => typeof raw === 'string' && /^\d{1,39}$/.test(raw) && BigInt(raw) < 2n ** 128n;
 const gmUsdScale = UNIT / (10n ** 20n);
 
+const poolCollateral = market => GMTRADE_POOLS.get(market)?.match(/\[([A-Z]+)-([A-Z]+)\]$/);
+export function gmtradeCollateralMints(market) {
+  return (poolCollateral(market)?.slice(1) ?? []).map(symbol => collateralTokens[symbol].mint);
+}
+
 export function gmtradeCashPostings(p, options) {
   const out = [], reason = gmtradeHistoryReason(p.events, p.historySource, options);
   const firstCollateral = p.events[0]?.fees?.order?.token;
   const collateralMatches = ['long','short'].includes(firstCollateral) && p.events.every(e =>
     gmFees.every(([key]) => e.fees?.[key]?.token === firstCollateral) &&
     (!e.feeOracle || e.feeOracle.token === firstCollateral));
-  const collateral = GMTRADE_POOLS.get(p.market)?.match(/\[([A-Z]+)-([A-Z]+)\]$/);
+  const collateral = poolCollateral(p.market);
   for (const e of p.events) {
     if (e.action === '部分決済' || e.action === '最終決済')
       out.push(nativeRow(p,e,'realized','pnlPnl',reason ? null : e.pnl,'USD',
