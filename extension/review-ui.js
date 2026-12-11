@@ -32,6 +32,7 @@ import { createExitMarkets, loadExitDays, missingExitDays } from './exit-markets
 import { createExitComparison } from './exit-comparison-ui.js';
 import { createGmtradeBehavior } from './gmtrade-behavior-ui.js';
 import { reviewBreakdown } from './review-breakdown-ui.js';
+import { behaviorReview } from './behavior-review.js';
 import { createStreakComparison } from './streaks-ui.js';
 import { confirmationPlans } from './confirmed-replay.js';
 import { createConfirmedReplay } from './confirmed-replay-ui.js';
@@ -1215,6 +1216,9 @@ export function renderReview(
       guardPanel.update([...all, ...active], rows, linkedPlans, file.events.filter(e => e.allocation === 'account' && identity(e) === group));
       listing.append(guardPanel.panel);
     }
+    if (!showingOpen) listing.append(behaviorReview({positions:historical,sample:rows,selected,demo,
+      revision:demo ? null : journalBaseline(file,sourceAccount.venue,sourceAccount.account),
+      planned:p=>!!linkedPlans.get(p)?.size,missing:!!gaps?.length}));
     if (!showingOpen && gmtradeNative) {
       gmtradeBehaviorPanel ??= createGmtradeBehavior();
       gmtradeBehaviorPanel.update(historical,rows);
