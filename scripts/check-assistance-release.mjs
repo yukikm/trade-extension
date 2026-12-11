@@ -10,6 +10,7 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gitSourcePin, releaseSource } from './release-source.mjs';
 import { checkRollbackSchema } from './check-rollback-schema.mjs';
+import { prepareOfflineRollback, checkRollbackManifest, checkRollbackNetwork } from './prepare-rollback-offline.mjs';
 
 const features=['direction','size','behavior','news','chat','pause'];
 const prefix='perp-atlas/assistance/v1/';
@@ -17,6 +18,11 @@ const keys=features.map(feature=>prefix+feature);
 const baseline='6310942bdf0bd42b3f060c0bc521be61f23a9d31'; // pre-assistance source using journal schema v6
 const revision=ref=>execFileSync('git',['rev-parse','--verify','--end-of-options',ref+'^{commit}'],{encoding:'utf8'}).trim();
 const current=revision('HEAD'), previous=revision(baseline);
+// Pin the transformation and acceptance code as well as the old source tree.
+for(const file of ['check-assistance-release.mjs','check-rollback-schema.mjs','prepare-rollback-offline.mjs','release-source.mjs']) {
+  assert.deepEqual(readFileSync(new URL(file,import.meta.url)),execFileSync('git',['show',current+':scripts/'+file]),
+    'Commit rollback build and verification changes before running: '+file);
+}
 const dir=mkdtempSync(join(tmpdir(),'atlas-release-'));
 const cache=join(dir,'cache');
 const env={PATH:process.env.PATH,HOME:dir,TMPDIR:dir,TMP:dir,TEMP:dir,
@@ -68,6 +74,7 @@ function adaptRollback(root) {
   // Resolve the adapter from the exact candidate Git tree, even when launched
   // from a checkout containing unrelated working files.
   writeFileSync(join(root,'extension/rollback-database.js'),execFileSync('git',['show',current+':scripts/rollback-database.js']));
+  prepareOfflineRollback(root);
   return original;
 }
 
@@ -103,6 +110,13 @@ function build(name,commit) {
     hashes[suffix]=digest;
   }
   console.log(name,version,JSON.stringify(hashes));
+  if(name==='rollback') {
+    for(const suffix of ['.zip','-beta.zip']) {
+      const manifest=JSON.parse(execFileSync('unzip',['-p',artifact(suffix),'manifest.json'],{encoding:'utf8'}));
+      checkRollbackManifest(manifest);
+      assert.equal(!!manifest.key,suffix==='-beta.zip');
+    }
+  }
   return {root,version,artifact,hashes,originalStorage};
 }
 
@@ -205,8 +219,17 @@ async function checkRelease(candidate,rollback) {
         // The explicit unsupported market keeps public price reads off. Only
         // the permission UI needs live mode. Plans use the synthetic replay.
         await page.goto(url+'?venue=bulk&symbol=FIXTURE');
-        await page.locator('#status').filter({hasText:'FIXTURE'}).waitFor();
-        assert.equal(await page.locator('#mode').inputValue(),'live');
+        if(build===rollback) {
+          await page.locator('#save:enabled').waitFor();
+          assert.equal(await page.locator('#mode').inputValue(),'demo');
+          assert.equal(await page.locator('#mode option[value=live]').count(),0);
+          const active=await page.evaluate(()=>chrome.runtime.getManifest());
+          checkRollbackManifest(active);
+          assert.deepEqual(await page.evaluate(()=>chrome.permissions.getAll()),{permissions:['storage'],origins:[]});
+        } else {
+          await page.locator('#status').filter({hasText:'FIXTURE'}).waitFor();
+          assert.equal(await page.locator('#mode').inputValue(),'live');
+        }
         const actual=await page.evaluate(async()=>{
           const res=await fetch(chrome.runtime.getURL('dashboard.js'),{cache:'no-store'});
           const hash=await crypto.subtle.digest('SHA-256',await res.arrayBuffer());
@@ -217,7 +240,7 @@ async function checkRelease(candidate,rollback) {
         assert.deepEqual(await page.evaluate(()=>chrome.storage.session.get('perp-atlas/explanation-session')),{});
         const optional=await page.evaluate(async()=>{
           const granted=await chrome.permissions.getAll();
-          return chrome.runtime.getManifest().optional_host_permissions.filter(pattern=>granted.origins.includes(pattern));
+          return (chrome.runtime.getManifest().optional_host_permissions??[]).filter(pattern=>granted.origins.includes(pattern));
         });
         assert.deepEqual(optional,[]);
         analyses.push({build,step,snapshot:await replaySnapshot(page,url)});
@@ -251,6 +274,13 @@ async function checkRelease(candidate,rollback) {
         }),{receipt:'synthetic-v8',sourceVersion:8});
         assert.deepEqual(errors,[]);
         assert.deepEqual(attempts,[]);
+        if(build===rollback) {
+          // CSP rejects before network, while the five fixture pages below are deliberate navigations.
+          await checkRollbackNetwork(context,page);
+          assert.deepEqual(attempts,[
+            'https://app.bulk.trade','https://app.pacifica.fi','https://www.phoenix.trade','https://jup.ag','https://gmtrade.xyz',
+          ]);
+        }
         console.log('PASS',flavor,step,page.context().browser()?.version()||await page.evaluate(()=>navigator.userAgent));
       } finally {await context.close();}
     }
