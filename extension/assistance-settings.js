@@ -20,7 +20,7 @@ const slots = {
   budget_remaining:['予算残額','Budget remaining'],candidate_net:['候補の純損益','Candidate net P&L'],candidate_loss:['候補の損失','Candidate loss'],
   waiting_delta:['待機時間差','Waiting time difference'],size_delta:['数量差','Size difference'],closed_count:['決済件数','Closed count'],
   publication_lead:['変化足の開始時刻 − 最初の確認版の利用可能時刻（ミリ秒）','Move candle start minus earliest version availability (ms)'],price_change:['価格変化','Price change'],counterexamples:['反例件数','Counterexamples'],
-  plan_delta:['計画との差','Plan difference'],history_net:['履歴の純損益','Historical net P&L'],sample_count:['対象件数','Sample count'],
+  plan_delta:['計画との差','Plan difference'],history_net:['履歴の純損益','Historical net P&L'],sample_count:['公開の比較件数','Public comparison count'],
   daily_remaining:['当日残額','Daily balance remaining'],waiting_remaining:['残り待機時間','Remaining wait'],eligible_count:['対象件数','Eligible count'],
 };
 const scopes = {public:['公開指標','Public indicators'],personal:['個人履歴','Personal history'],mixed:['公開指標と個人履歴','Public indicators and personal history']};
@@ -107,6 +107,7 @@ export function initAssistanceSettings({readEvidence = () => null,
       const {scope}=assistanceFeatures[feature];
       const input=assistanceInput(feature,source.values,currentLanguage());
       if (!input) return null;
+      if (feature==='chat' && !offline && typeof source.openEvidence!=='function') return null;
       if (feature==='news' && !offline) {
         const relation=source.report?.articles?.[0]?.relation;
         const lead=Number(source.values.publication_lead);
@@ -126,7 +127,8 @@ export function initAssistanceSettings({readEvidence = () => null,
         owner={venue:o.venue,account:o.account,revision:o.revision};
       }
       const fingerprint=JSON.stringify([feature,input.locale,input.facts,values,source.revision ?? null,owner,source.comparison]);
-      return {input,values,owner,fingerprint, comparison:source.comparison,newsReport:feature==='news' ? source.report : null,behavior:source.behavior,sizeReport:feature==='size' ? source.report : null};
+      return {input,values,owner,fingerprint,openEvidence:feature==='chat' ? source.openEvidence : null,
+        comparison:source.comparison,newsReport:feature==='news' ? source.report : null,behavior:source.behavior,sizeReport:feature==='size' ? source.report : null};
     } catch { return null; }
   }
   function valid(r) {
@@ -140,7 +142,16 @@ export function initAssistanceSettings({readEvidence = () => null,
     const list=el('ul');
     for (const id of data.evidence) {
       const i=r.input.facts.indexOf(id), key=assistanceSlots(r.input)[i];
-      if (key) list.append(el('li',tr(...slots[key])+' · '+r.values[i]));
+      if (!key) continue;
+      const item=el('li',tr(...slots[key])+' · ');
+      if (r.openEvidence) {
+        const unit=key==='sample_count' ? tr('件',' cases') : ' USD';
+        item.append(button(r.values[i]+unit+' · '+tr('根拠を見る','See evidence'),event=>{
+          if (!event.isTrusted) return;
+          if (!valid(r) || !r.openEvidence(key)) invalidate();
+        }));
+      } else item.append(r.values[i]);
+      list.append(item);
     }
     state.replaceChildren(el('strong',tr(...wording[data.focus])));
     if (r.behavior) {
@@ -283,6 +294,9 @@ export function initAssistanceSettings({readEvidence = () => null,
     if (feature==='news') details.append(el('p',tr(
       '分析画面のニュースと値動きの時間比較で照会してください。最初の確認版と変化が同じ5分足なら前後関係が不明なためAI比較を保留します。送るのは変化足の開始と最初の確認版の時間差（ミリ秒）、価格変化率（%）、反例数の符号のみです。リンク・見出し・本文は送りません。',
       'Open the news timeline in analysis. If the earliest verified version and the move share a five-minute candle, their order is unknown and the AI comparison is withheld. Only signs of the lead to the candle start (ms), price change (%) and counterexample count are sent. Links, headlines and bodies stay local.')));
+    if (feature==='chat') details.append(el('p',tr(
+      '取引の振り返りで計画と出口を選び、計画差、決済の純損益、公開の比較件数について端末内で質問してください。質問文と回答履歴は送信しません。',
+      'Choose a matched plan and exit in Trade review, then ask on device about the plan difference, settled net P&L or public sample count. Questions and replies stay on this device.')));
     if (feature==='size' && panel.open) {
       const r=read('size',false);
       if (r?.sizeReport) {
@@ -333,5 +347,15 @@ export function initAssistanceSettings({readEvidence = () => null,
         area==='session' && changes[sessionKey]) void refresh();
   });
   void refresh();
-  return {refresh,invalidate};
+  function previewChat() {
+    if (!live() || !read('chat',false)) throw Error('offline');
+    stop();
+    select.value='chat';
+    panel.open=true;
+    void refresh();
+    panel.scrollIntoView({block:'center'});
+    select.focus({preventScroll:true});
+    return () => { if (select.value==='chat') stop(); };
+  }
+  return {refresh,invalidate,previewChat};
 }
