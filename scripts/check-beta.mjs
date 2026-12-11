@@ -16,6 +16,14 @@ function run(command, args, cwd = root) {
   if (result.status !== 0) throw Error(`${args[0]} failed (${result.signal || result.status})`);
 }
 
+const [option, slice, ...extra] = process.argv.slice(2);
+const shard = option === '--shard' && /^(\d+)\/(\d+)$/.exec(slice);
+if (option && (!shard || extra.length || Number(shard[1]) < 1 || Number(shard[1]) > Number(shard[2]))) {
+  throw Error('Use --shard INDEX/TOTAL, e.g. --shard 1/4');
+}
+const index = shard ? Number(shard[1]) : 1;
+const total = shard ? Number(shard[2]) : 1;
+
 run(process.execPath, ['scripts/package.js']);
 const hash = digest();
 const temp = mkdtempSync(join(root, 'dist', '.beta-'));
@@ -39,7 +47,7 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
   for (const path of ['package.json', 'package-lock.json', '.gitattributes', 'test', 'server', 'scripts'])
     cpSync(join(root, path), join(temp, path), { recursive: true });
   const tests = readdirSync(join(temp, 'test')).filter(name => name.endsWith('.test.js'));
-  run(process.execPath, ['--test', ...tests.map(name => join('test', name))], temp);
+  if (index === 1) run(process.execPath, ['--test', ...tests.map(name => join('test', name))], temp);
 
   // Explicit allowlist. Never pick up production checks through a glob.
   const checks = [
@@ -53,13 +61,23 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     'direction-comparison', 'size-candidates', 'reentry', 'news-timeline', 'evidence-chat',
     'review-chat', 'pause-advice', 'bulk-pause-advice', 'pause-port', 'assistance-settings', 'assistance-matrix',
   ];
-  for (const check of checks) {
+  if (total > checks.length) throw Error('More shards than browser checks');
+  const selected = checks.filter((_, i) => i % total === index - 1);
+  const failures = [];
+  for (const check of selected) {
     const [name, ...args] = check.split(' ');
     console.log(`\nBrowser check: ${check}`);
-    run(process.execPath, [`scripts/${name === 'smoke' ? name : 'check-' + name}.cjs`, ...args], temp);
+    try {
+      run(process.execPath, [`scripts/${name === 'smoke' ? name : 'check-' + name}.cjs`, ...args], temp);
+    } catch (error) {
+      if (!shard) throw error;
+      console.error(check, error.message);
+      failures.push(check);
+    }
   }
   if (digest() !== hash) throw Error('ZIP changed during verification');
-  console.log(`PASS Perp Atlas ${version} · Node tests and ${checks.length} offline browser checks\nSHA-256 ${hash}`);
+  if (failures.length) throw Error('Failed packaged browser checks: '+failures.join(', '));
+  console.log(`PASS Perp Atlas ${version} · ${selected.length} offline browser checks (shard ${index}/${total})\nSHA-256 ${hash}`);
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }

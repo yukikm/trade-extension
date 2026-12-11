@@ -70,11 +70,16 @@ jobs:
       - run: node scripts/check-assistance-release.mjs
 
   packaged-regression:
-    name: Packaged regressions (${{ matrix.suite }})
+    name: Packaged regressions (${{ matrix.suite }} ${{ matrix.shard }})
     strategy:
       fail-fast: false
       matrix:
-        suite: [distribution, beta]
+        include:
+          - {suite: distribution, shard: all}
+          - {suite: beta, shard: '1/4'}
+          - {suite: beta, shard: '2/4'}
+          - {suite: beta, shard: '3/4'}
+          - {suite: beta, shard: '4/4'}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -87,4 +92,7 @@ jobs:
           node-version: '24'
       - run: npm ci
       - run: npx --no-install playwright install --with-deps --no-shell chromium
-      - run: npm run test:${{ matrix.suite }}
+      - if: matrix.suite == 'distribution'
+        run: npm run test:distribution
+      - if: matrix.suite == 'beta'
+        run: npm run test:beta -- --shard "${{ matrix.shard }}"
