@@ -36,7 +36,7 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
 `, archive, join(temp, 'extension')]);
 
   // Preserve relative imports and Chromium extension paths, resolving Playwright from the repo.
-  for (const path of ['package.json', 'test', 'server', 'scripts'])
+  for (const path of ['package.json', 'package-lock.json', '.gitattributes', 'test', 'server', 'scripts'])
     cpSync(join(root, path), join(temp, path), { recursive: true });
   const tests = readdirSync(join(temp, 'test')).filter(name => name.endsWith('.test.js'));
   run(process.execPath, ['--test', ...tests.map(name => join('test', name))], temp);
