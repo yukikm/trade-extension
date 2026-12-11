@@ -14,23 +14,28 @@ async function open(profile, language) {
   const options = launchOptions(true, true, language === 'ja' ? 'ja-JP' : 'en-US');
   options.args.push('--host-resolver-rules=MAP * ~NOTFOUND');
   const browser = await chromium.launchPersistentContext(profile, options);
-  await browser.route('https://**/*', route =>
-    route.request().url() === venue ? route.fulfill({contentType:'text/html',body:'<main>Fixture</main>'}) : route.abort());
-  const {worker} = await workerInfo(browser);
-  await worker.evaluate(async language => {
-    await chrome.storage.local.set({'perp-atlas/language':language});
-    globalThis.observedGuardScopes = [];
-    // Use an empty, authorized indexer fixture. No requests leave this profile.
-    chrome.permissions.contains = async ({ origins }) => origins[0] === 'https://gmx-solana-sqd.squids.live/*';
-    globalThis.fetch = async url => {
-      if (new URL(url).hostname !== 'gmx-solana-sqd.squids.live') throw Error('Network disabled');
-      return Response.json({data:{tradeEvents:[]}});
-    };
-    chrome.runtime.onMessage.addListener((m,sender) => {
-      if (m.type === 'live-guard') observedGuardScopes.push([sender.tab.id, m.account, m.ruleVersion]);
-    });
-  }, language);
-  return {browser, worker};
+  try {
+    await browser.route('https://**/*', route =>
+      route.request().url() === venue ? route.fulfill({contentType:'text/html',body:'<main>Fixture</main>'}) : route.abort());
+    const {worker} = await workerInfo(browser);
+    await worker.evaluate(async language => {
+      await chrome.storage.local.set({'perp-atlas/language':language});
+      globalThis.observedGuardScopes = [];
+      // Use an empty, authorized indexer fixture. No requests leave this profile.
+      chrome.permissions.contains = async ({ origins }) => origins[0] === 'https://gmx-solana-sqd.squids.live/*';
+      globalThis.fetch = async url => {
+        if (new URL(url).hostname !== 'gmx-solana-sqd.squids.live') throw Error('Network disabled');
+        return Response.json({data:{tradeEvents:[]}});
+      };
+      chrome.runtime.onMessage.addListener((m,sender) => {
+        if (m.type === 'live-guard') observedGuardScopes.push([sender.tab.id, m.account, m.ruleVersion]);
+      });
+    }, language);
+    return {browser, worker};
+  } catch (error) {
+    await browser.close();
+    throw error;
+  }
 }
 async function tab(browser, language = 'ja') {
   const tr = (ja, en) => language === 'ja' ? ja : en;
