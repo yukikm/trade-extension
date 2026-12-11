@@ -4,6 +4,8 @@ Perp Atlas adds a pre-trade P&L panel to supported SOL, BTC and ETH perpetual ma
 
 [日本語の使い方](README.md)
 
+The current portable demo uses synthetic trades. A separate offline HTML can be prepared from actual executions after participant consent, market redistribution rights, a re-identification review and independent checks have been verified for that dataset. [Approved replay preparation](docs/detail/approved-replay.md)
+
 ## On the exchange
 
 This is the [BULK SOL-USD trading page](https://app.bulk.trade/trade/SOL-USD) on December 10, 2026, with no wallet connected. BULK supplies the chart, order book and order form. Perp Atlas adds the green panel on the left. Select a five-minute candle to compare the perp and spot moves over the same interval.
