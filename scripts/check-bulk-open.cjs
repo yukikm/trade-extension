@@ -49,13 +49,16 @@ async function showOpen(page) {
   await body.getByText(/取込時点で保有中 1件/).waitFor();
   await body.locator('.review-table button').first().click();
   const detail = body.locator('.review-detail');
-  assert.equal(await detail.getByRole('cell', { name: 'split', exact: true }).count(), 2);
+  const fills = detail.locator('table').first().locator('tbody tr');
+  await fills.nth(1).waitFor();
+  assert.deepEqual(await fills.evaluateAll(rows => rows.map(row => row.cells[1].textContent)), ['0.25 SOL', '0.75 SOL']);
   return detail;
 }
 
 async function verifyOpenLink(detail) {
   const comparison = detail.locator('.review-comparison');
   await comparison.getByText(/本人が照合した注文 split ／ 計画 bulk-split-plan/).waitFor();
+  assert.match(await comparison.innerText(), /入口 · 2約定/);
   assert.match(await comparison.innerText(), /未確認 1 SOL/);
   assert.match(await comparison.innerText(), /保有中のため/);
   assert.equal(await comparison.getByText('純損益差').count(), 0);
@@ -68,7 +71,7 @@ async function verifyOpenLink(detail) {
 (async () => {
   const context = await chromium.launchPersistentContext('', launchOptions(true));
   try {
-    const { manifest } = await workerInfo(context);
+    const { manifest } = await workerInfo(context, 'ja');
     const url = 'chrome-extension://' + manifest.id + '/dashboard.html?venue=bulk&symbol=SOL#journal';
     let closed = false, reads = 0, snapshotMode = 'complete';
     const errors = [];
@@ -92,7 +95,7 @@ async function verifyOpenLink(detail) {
       const data = {
         fills: closed ? fills : fills.slice(0, -1),
         positions: closed ? positions : positions.slice(0, 1),
-        fundingHistory: closed ? [funding] : snapshotMode === 'missing-fills'
+        fundingHistory: closed ? [{ ...funding, slot: 5, timestamp: nano(5), symbol: 'HYPE-USD' }, funding] : snapshotMode === 'missing-fills'
           ? [{ ...funding, slot: 5, timestamp: nano(5), symbol: 'HYPE-USD' }] : [],
       }[type];
       if (type === 'fills' && snapshotMode === 'off-grid')
@@ -129,19 +132,35 @@ async function verifyOpenLink(detail) {
     await page.getByText(/保有中 1 \/ 1件を照合/).waitFor();
     assert.equal(reads, 2);
     snapshotMode = 'missing-fills';
+    // A completed scan can only be committed once. Start a fresh scan
+    // for each source change before verifying the new account snapshot.
+    await page.getByRole('button', { name: '履歴を取得', exact: true }).click();
+    await sync.waitFor();
     await sync.click();
     await page.getByText(/保有中 1 \/ 2件を照合。.*残り1件（HYPE-USD）.*保留/).waitFor();
-    await page.getByText(/資金調達を建玉に対応付けられない市場.*HYPE-USD/).waitFor();
+    await page.getByText(/建玉への帰属が未確認の資金調達は口座明細に記録.*保留.*HYPE-USD/).waitFor();
     snapshotMode = 'off-grid';
+    // A completed scan can only be committed once. Start a fresh scan
+    // for each source change before verifying the new account snapshot.
+    await page.getByRole('button', { name: '履歴を取得', exact: true }).click();
+    await sync.waitFor();
     await sync.click();
-    await page.getByText(/取り込める照合済みの建玉がありません。.*約定数量.*最小単位.*SOL-USD/).waitFor();
+    await page.getByText(/今回取り込める照合済みの建玉はありません。.*約定数量.*最小単位.*SOL-USD/).waitFor();
     snapshotMode = 'unavailable';
+    // A completed scan can only be committed once. Start a fresh scan
+    // for each source change before verifying the new account snapshot.
+    await page.getByRole('button', { name: '履歴を取得', exact: true }).click();
+    await sync.waitFor();
     await sync.click();
     const unknown = page.getByText(/保有中の総件数は不明.*SOL-USD.*保留/);
     await unknown.waitFor();
     assert.doesNotMatch(await unknown.innerText(), /保有中 \d+ \/ \d+/);
     snapshotMode = 'complete';
+    await page.getByRole('button', { name: '履歴を取得', exact: true }).click();
+    await sync.click();
+    await page.getByText(/全件照合で保存済みの明細1件を再確認できません。元の履歴を維持しました/).waitFor();
     const detail = await showOpen(page);
+    assert.match(await detail.getByLabel('入口の注文ID').locator('option[value="split"]').innerText(), /split .* 2約定/);
     await detail.getByLabel('入口の注文ID').selectOption('split');
     await detail.getByLabel('保存済みの計画').selectOption(plan.id);
     await detail.getByRole('button', { name: 'この注文と計画を照合して保存' }).click();

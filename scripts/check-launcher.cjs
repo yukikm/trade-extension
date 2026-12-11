@@ -46,7 +46,7 @@ async function main() {
     context.setDefaultTimeout(12000);
     const launched = [],
       unexpected = [];
-    let installedId;
+    const installedId = installed ? (await workerInfo(context, 'ja')).manifest.id : null;
     let totalMarketReads = 0;
     await context.route('**/*', async (route) => {
       const url = new URL(route.request().url());
@@ -148,11 +148,15 @@ async function main() {
       });
       await context.addInitScript(
         ({ id }) => {
+          const listeners = new Set();
           Object.assign(globalThis.chrome, {
             runtime: {
               id,
               sendMessage: (message) => window.fixtureSend(message),
-              onMessage: { addListener: (fn) => (window.receiveFromWorker = fn) },
+              onMessage: {
+                addListener: fn => listeners.add(fn),
+                removeListener: fn => listeners.delete(fn),
+              },
             },
           });
         },
@@ -160,6 +164,8 @@ async function main() {
       );
     }
     venue = await context.newPage();
+    const errors = [];
+    venue.on('pageerror', error => errors.push(error.message));
     const host = venue.locator('aside[aria-label="Perp Atlas"]');
     const panel = await panelDriver(venue);
     async function navigate(url) {
@@ -176,7 +182,6 @@ async function main() {
           await venue.addScriptTag({ path: path.join(extension, script) });
     }
     await navigate('https://app.bulk.trade/trade/SOL-USD?wallet=private');
-    if (installed) installedId = (await workerInfo(context)).manifest.id;
     await host.waitFor();
 
     await panel.setUnit('SOL');
@@ -444,6 +449,7 @@ async function main() {
       await review(expected);
     }
     assert.deepEqual(unexpected, []);
+    assert.deepEqual(errors, []);
     console.log(
       installed
         ? 'PASS installed MV3 (offline venue fixture)'

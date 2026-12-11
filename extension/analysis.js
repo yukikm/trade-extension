@@ -246,6 +246,15 @@ export function replay(options) {
   // Freeze executions at each candle's close in both modes. Later corrections
   // must not move a trigger or leak from the holdout into the training sample.
   const executions = { get: (time) => perpIndex.get(time, time + BAR) };
+  // An order receipt can span several candles. Preserve confirmed zero trade
+  // volume at the same cutoff used by the replay for each interval.
+  const zeroTradeBars = new Set();
+  if (options.priceBasis == null || options.priceBasis === 'trade') {
+    for (const time of perpIndex.keys()) {
+      const volume = executions.get(time)?.volume;
+      if (volume === 0 || (typeof volume === 'string' && /^0+(?:\.0+)?$/.test(volume))) zeroTradeBars.add(time);
+    }
+  }
   const latest = similar ? spotFeatures(spotIndex, Math.floor(asOf / BAR) * BAR - BAR, asOf) : null;
   const fixed = similar && options.frozenReference;
   if (fixed && (!hasSpotRegime(fixed) || !validTime(fixed.time) || fixed.time + BAR > asOf))
@@ -268,7 +277,7 @@ export function replay(options) {
   const end = Math.floor((lastDecision - offset) / interval) * interval + offset;
   const slots = Math.max(0, (end - start) / interval + 1);
   const holdoutStart = slots ? start + Math.floor(slots * 7 / 10) * interval : null;
-  const cases = [], orderSignals = [], decisions = [], costEvidence = [];
+  const cases = [], receiptCases = [], orderSignals = [], decisions = [], costEvidence = [];
   let missingSpot = 0;
   let missingPerp = 0;
   let signals = 0;
@@ -300,6 +309,12 @@ export function replay(options) {
       pending++;
       continue;
     }
+    // A time exit is known at the signal. The user's terminal order records can
+    // establish the actual outcome even if the candle has no executed volume.
+    if (exitRule.exitMode === 'time' && entryBar) receiptCases.push({
+      time, entryTime, exitTime: entryTime + hold, entryPrice: entryBar.open,
+      ...(entryBar.openExact != null && { entryPriceExact: entryBar.openExact }),
+    });
     if (!usableReplayBar(entryBar, referencePrice)) {
       decision.outcome = 'missingBar';
       missingPerp++;
@@ -332,6 +347,8 @@ export function replay(options) {
       exitTime = exit.time;
     window.exitTime = exitTime;
     window.unresolvedExit = false;
+    if (exitRule.exitMode !== 'time') receiptCases.push({ time, entryTime, exitTime, entryPrice,
+      ...(entryBar.openExact != null && { entryPriceExact: entryBar.openExact }) });
     const holdMinutes = (exitTime - entryTime) / MINUTE;
     const result = settlement(entryPrice, exitPrice, { ...model, holdMinutes });
     const comparison = settlement(entryPrice, exitPrice, { ...compare, holdMinutes });
@@ -419,6 +436,8 @@ export function replay(options) {
     // Times absent between the endpoints are missing spot observations.
     decisions: decisions.sort((a,b) => a.time-b.time),
     cases,
+    zeroTradeBars,
+    receiptCases: receiptCases.sort((a, b) => a.time - b.time),
     ...(options.costSchedule && { costEvidence }),
     signals,
     evaluated: cases.length,

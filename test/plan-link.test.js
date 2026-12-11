@@ -92,6 +92,8 @@ test('manual candidates and imported IDs require the same evidence of saving bef
     [{ ...legacy, savedAt: t + 1, quote: { validUntil: t } }, false],
     [{ ...legacy, savedAt: t - 1, quote: { validUntil: t + 1 } }, true],
     [{ ...legacy, capture: { purpose: 'open' } }, true],
+    [{ ...legacy, capture: { purpose: 'open-or-increase' } }, true],
+    ...['close', 'reduce', 'unknown'].map(purpose => [{ ...legacy, capture: { purpose } }, false]),
     [{ ...plan, dataMode: 'live' }, true],
   ]) {
     const candidates = eligiblePlans([item], original.position, fills, original.history, []);

@@ -319,7 +319,9 @@
         button('save', tr('計画を保存', 'Save plan'), { class: 'primary', disabled: '' }),
         button('dashboard', tr('取引レビューを開く ↗', 'Trade review ↗'))
       ),
-      button('saved-plans', tr('保存した計画を見る ↗', 'Saved plans ↗'), { hidden: '' })
+      button('saved-plans', tr('保存した計画を見る ↗', 'Saved plans ↗'), { hidden: '' }),
+      button('jupiter-result', tr('この計画の送信結果リンクを選ぶ', 'Select the submission result link for this plan'), { hidden: '' }),
+      button('gm-result', tr('この計画の送信結果リンクを選ぶ','Select submission link for this plan'), {hidden:''})
     );
     shadow.append(el('section', { class: 'card', 'aria-label': tr('注文前分析', 'Pre-trade analysis') }, bar, body));
   }
@@ -581,17 +583,52 @@
     accountTracking = change && globalThis.PerpAtlasAccountSnapshot?.mount({
       change, venue: context.venue, symbol, active, panelOpen: () => open, send, onChange:updateEstimate, getOrder: () => sizeBinder?.orderSnapshot(),
     });
+    let submissionSelection, submissionOperation = 0;
+    function offerSubmissionResult(id, operation) {
+      const gm = context.venue === 'gmtrade';
+      const pick = byId(gm ? 'gm-result' : 'jupiter-result');
+      const venueName = gm ? 'GMTrade' : 'Jupiter';
+      if (operation !== submissionOperation || !active()) return;
+      pick.hidden = false;
+      pick.onclick = event => {
+        if (!event.isTrusted || !active() || operation !== submissionOperation) return;
+        submissionSelection?.abort();
+        const controller = new AbortController();
+        submissionSelection = controller;
+        fixed(byId('status'), tr('計画 '+id+' の送信後に '+venueName+' が表示した本番取引リンクを選んでください。',
+          'Select the mainnet transaction link '+venueName+' showed after submitting plan '+id+'.'));
+        document.addEventListener('click', async click => {
+          if (!click.isTrusted || !active() || operation !== submissionOperation) return;
+          const link = click.target?.closest?.('a[href]');
+          if (!link || !/^https:\/\/(?:solscan\.io|explorer\.solana\.com)\/tx\/[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(link.href)) return;
+          click.preventDefault();
+          click.stopImmediatePropagation();
+          controller.abort();
+          pick.hidden = true;
+          const reply = await send(gm ? 'live-gmtrade-submission' : 'live-jupiter-submission', {id, submit:link.href}).catch(() => null);
+          if (active() && operation === submissionOperation) fixed(byId('status'), reply?.ok
+            ? tr('送信結果を記録しました。保存した計画で確定状況を確認できます。','Submission recorded. See Saved plans for its status.')
+            : tr('保存した計画で対象の送信リンクとRPCの読み取り許可を確認してください。','Check the submission link and RPC read permission in Saved plans.'));
+        },{capture:true,signal:controller.signal});
+        setTimeout(()=>controller.abort(),60000);
+      };
+    }
     const guard = editing && globalThis.PerpAtlasGuard?.mount({
       symbol,
-      container:guardContainer, venue:context.venue, active,
+      container:guardContainer, venue:context.venue, active, nativeActionsObserved:observingNativeActions,
       onDaily:displayBulkDaily,
       onPause(details) {
         insights?.order();
         details.scrollIntoView({ block: 'nearest' });
       },
       getOrder:() => sizeBinder?.orderSnapshot?.() ?? blank,
-      async onEntry(action, receiptChannel) {
-        const own = generation;
+      getEstimateSide:() => byId('side').value,
+      async onEntry(action, receiptChannel, activation) {
+        const own = generation, operation = ++submissionOperation;
+        if (context.venue === 'jupiter' || context.venue === 'gmtrade') {
+          submissionSelection?.abort();
+          byId(context.venue === 'gmtrade' ? 'gm-result' : 'jupiter-result').hidden = true;
+        }
         sizeBinder?.refresh();
         if (byId('source').value === 'field') {
           // The linked limit is evidence about the order even when the
@@ -603,15 +640,17 @@
           } else priceBinder?.refresh();
         }
         if (!active()) return false;
-        const matches = estimate && orderIdentity() === estimate.orderIdentity && own === generation && size.status === 'bound' &&
+        const matches = estimate && orderIdentity() === estimate.orderIdentity &&
+          own === generation && estimate.inputRevision === generation &&
+          !['unknown','reduce','close'].includes(action.purpose) && size.status === 'bound' &&
           size.unit === action.unit && size.value === action.value && byId('side').value === action.side &&
           (byId('source').value !== 'market' || market?.validUntil > action.clickedAt);
-        const payload = {action:{...action, estimateId:matches ? estimate.id : null, signalMode:byId('signal-mode').value,
+        const payload = {action:{...action, inputRevision:generation, estimateId:matches ? estimate.id : null, signalMode:byId('signal-mode').value,
           ...(appliedRuleId ? {ruleId:appliedRuleId, ruleInputs:ruleInputs()} : {})}};
         // Arm only for a verified, permitted BULK entry, before returning the
         // native click to the exchange. Neither save waits on the other side.
         let receipt;
-        if (context.venue === 'bulk' && /^[a-f0-9-]{36}$/.test(receiptChannel)) {
+        if (context.venue === 'bulk' && ['open','increase'].includes(action.purpose) && /^[a-f0-9-]{36}$/.test(receiptChannel)) {
           const name = 'perp-atlas-bulk-wallet-' + receiptChannel;
           receipt = new Promise(resolve => {
             const done = event => {
@@ -627,6 +666,12 @@
             window.dispatchEvent(new Event(name + '-watch'));
           });
         }
+        if (matches) void send('live-entry-prepare', {action:{
+          account:action.account, clickedAt:action.clickedAt, eventId:action.eventId, estimateId:estimate.id,
+          purpose:action.purpose, orderType:action.orderType,
+        }}).catch(() => {});
+        if (!await activation) return {openedConfirmation:true};
+        if (!active()) return false;
         let result;
         try { result = await send('live-entry-save', payload); }
         catch {
@@ -634,6 +679,7 @@
           result = await send('live-entry-save', payload);
         }
         if (result?.ok && active()) {
+          if (['jupiter', 'gmtrade'].includes(context.venue) && result.id) offerSubmissionResult(result.id, operation);
           byId('saved-plans').hidden = false;
           if (receipt) void receipt.then(response => {
             if (response && active()) return send('live-bulk-receipt', { id: result.id, response });
@@ -771,7 +817,7 @@
             'Check the side on the ' + names[context.venue] + ' ' + symbol + ' order form.')
           : tr('試算する方向を選んでください。', 'Select a side for the estimate.'));
       const source = byId('source').value;
-      const draft = {unit:size.unit, value:sizeValue(size), side:byId('side').value, ...ruleInputs()};
+      const draft = {unit:size.unit, value:sizeValue(size), side:byId('side').value, inputRevision:own, ...ruleInputs()};
       if (Object.values(draft).includes(null) || draft.compareRatio <= 0)
         return status(tr('出口幅、比較サイズ、費用の値を確認してください。', 'Check your exit levels, comparison size and costs.'));
       draft.orderDraft = orderDraft();

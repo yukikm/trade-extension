@@ -71,6 +71,14 @@ for (const venue of ['phoenix','gmtrade']) {
     assert.equal(save().subaccount, venue === 'phoenix' ? 'PDA 0 / 0' : null);
     for (const patch of [{unit:'USD'}, {purpose:'reverse'}, {subaccount:1}, {pdaIndex:1}])
       assert.throws(() => save(patch));
+    if (venue === 'phoenix') {
+      const confirmation = {route:'phoenix.order-button.v1',activation:'click',decision:'pass',observedAt:now};
+      for (const purpose of ['reverse','reduce','close']) {
+        const record = save({purpose,confirmation,inputRevision:0,documentId:'doc-a'});
+        assert.equal(record.capture.purpose,purpose);
+        assert.equal(record.subaccount,'PDA 0 / 0');
+      }
+    }
   });
 }
 test('Phoenix holds a loss if the exchange summary cannot be verified against individual fills', async () => {

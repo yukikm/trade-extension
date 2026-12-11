@@ -24,6 +24,7 @@ export { readReviewChat } from './review-chat.js';
 import { bindExplanationHistory, mountExplanation } from './explanation-ui.js';
 import { createLossReview } from './loss-comparison-ui.js';
 import { referenceId, withNativeReferences } from './native-plan-link.js';
+import { applyJupiterReceipts, jupiterReceiptConflicts } from './jupiter-match.js';
 import { applyVerifiedPlans } from './verified-references.js';
 import { orderIndex, orderKey, indexPlanFills, retainOrderLinks, applyOrderLinks, eligiblePlans, confirmPlanOrder } from './plan-link.js';
 import { phoenixAssumption } from './market.js';
@@ -69,7 +70,11 @@ function reviewIndex(file, plans, mode) {
   const indexedOrders = orderIndex(positions);
   file.orderLinks = retainOrderLinks(file.orderLinks, indexedOrders);
   applyOrderLinks(file.orderLinks, indexedOrders);
-  if (mode === 'live') applyVerifiedPlans(positions, plans, file, indexedOrders);
+  if (mode === 'live') {
+    const conflicts = jupiterReceiptConflicts(plans);
+    applyVerifiedPlans(positions, plans.filter(p=>!conflicts.has(p.id)), file, indexedOrders);
+    applyJupiterReceipts(positions, plans, file);
+  }
   const tracking = mode === 'live' ? reconcileBulkPlans(file, plans, indexedOrders) : new Map();
   return { positions, indexedOrders, tracking, linkedPlans: indexPlanFills(positions, plans, mode, indexedOrders) };
 }
@@ -262,7 +267,7 @@ function comparePlans(p, claims, mode, accountReceipts = []) {
     if (plan.example)
       section.append(el('p', tr('デモ用の注文計画。入口前に固定したシナリオと架空の約定を比較します。', 'Demo plan. Compares scenarios fixed before entry with simulated fills.')));
     const tracked = fills[0].bulkOrder;
-    const label = fills[0].verifiedReference ? tr('登録IDと取引所の明細が一致 ', 'Registered ID matched exchange history ') + plan.entryReference + tr(' ／ 計画 ', ' / Plan ') :
+    const label = fills[0].jupiterSubmit ? tr('確定した Jupiter 送信取引 ', 'Finalized Jupiter submission ') + fills[0].jupiterSubmit + tr(' ／ 計画 ', ' / Plan ') : fills[0].verifiedReference ? tr('登録IDと取引所の明細が一致 ', 'Registered ID matched exchange history ') + plan.entryReference + tr(' ／ 計画 ', ' / Plan ') :
       p.native ? tr('本人が照合した入口明細 ', 'Manually linked entry ') + referenceId(fills[0]) + tr(' ／ 計画 ', ' / Plan ') :
       tracked ? tr('確認済みの注文IDで自動照合 ', 'Matched by confirmed order ID ') + tracked.orderId + tr(' ／ 計画 ', ' / Plan ') :
       fills.some((e) => e.confirmedOrder) ? tr('本人が照合した注文 ', 'Manually linked order ') + fills[0].orderId + tr(' ／ 計画 ', ' / Plan ') :

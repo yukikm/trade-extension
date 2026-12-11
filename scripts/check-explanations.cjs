@@ -35,7 +35,7 @@ const { launchInstalled, workerInfo, pauseUntil } = require('./extension-browser
   let browser;
   try {
     browser = await launchInstalled('en-US', ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']);
-    const { worker, manifest } = await workerInfo(browser);
+    const { worker, manifest } = await workerInfo(browser, 'en');
     await worker.evaluate(port => {
       const original = fetch;
       globalThis.fetch = (url, init) => {

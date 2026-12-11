@@ -2,7 +2,7 @@
 // vocabulary in "input" may leave this page. All amounts and links stay local.
 import { decimal, numeric, textAmount } from './decimal.js';
 import { currentLanguage, tr } from './i18n.js';
-import { reviewUsd as money } from './review-money.js';
+import { executionAmount, reviewUsd as money } from './review-money.js';
 import { formatVolumeRatio, matchesSpotRegime } from './spot-regime.js';
 
 const request = (task, scope, basis, facts, limit) =>
@@ -26,6 +26,16 @@ function rate(amount, notional) {
 
 export function sizeExplanation({ sim, execution, book, replay, oracle = false }) {
   const question = tr('サイズで何が変わる？', 'What changes with size?');
+  if (book && execution?.basis === 'order-receipts') {
+    if (execution.status !== 'conditional')
+      return held(question, tr('注文記録の比較は表示基準を満たしていません。再試算欄で共通件数、費用不明、期間差を確認してください。',
+        'The order receipt comparison is on hold. Check the matched count, missing costs and period gap in the repricing section.'), replay);
+    const [current, comparison] = execution.estimates.map(row => money(row.mean));
+    return { question, replay, input: null, source: tr('注文・決済記録', 'Order and settlement receipts'),
+      local: tr('共通' + count(execution.count) + 'の費用控除後の平均は、今回 ' + current + '、比較 ' + comparison + ' です。',
+        'Across ' + count(execution.count) + ' matched setups, the means after recorded costs are ' + current + ' (current) and ' + comparison + ' (comparison).'),
+      caveat: tr('利用者が持ち込んだ記録と選択中の表示基準に基づいています。', 'Based on user-supplied records and the selected sample criteria.') };
+  }
   if (book && execution?.status !== 'conditional')
     return held(question, tr('板と清算の試算を保留しています。再試算欄で資料、共通件数、欠損率、期間差を確認してください。',
       'The depth estimate is on hold. Check the data, matched count, missing rate and period gap in the repricing section.'), replay);
@@ -38,7 +48,8 @@ export function sizeExplanation({ sim, execution, book, replay, oracle = false }
     return held(question, tr('共通の評価例がありません。評価期間と除外件数を確認してください。',
       'No shared sample. Check the evaluation period and exclusions.'), replay);
   const [a, b] = rows;
-  if (money(a.notional, false) === money(b.notional, false))
+  const format = (value, signed) => executionAmount(book ? execution : null, value, signed);
+  if (format(a.notional, false) === format(b.notional, false))
     return held(question, tr('表示上の元本が同額です。異なる元本を指定してください。',
       'The displayed notionals match. Enter distinct sizes to compare.'), replay);
   const [larger, smaller] = decimal(a.notional) > decimal(b.notional) ? [a, b] : [b, a];
@@ -46,7 +57,7 @@ export function sizeExplanation({ sim, execution, book, replay, oracle = false }
   const same = rates[0] === rates[1];
   const overlaps = book ? execution.overlaps : sim.cases.some((row, i, cases) => i > 0 && row.entryTime < cases[i - 1].exitTime);
   const sample = tr('同じ' + count(n) + 'の局面で、', 'Across ' + count(n) + ' matched setups, ');
-  const means = rows.map(row => money(row.notional, false) + tr('で', ' → ') + money(row.amount)).join(tr('、', ' / '));
+  const means = rows.map(row => format(row.notional, false) + tr('で', ' → ') + format(row.amount)).join(tr('、', ' / '));
   const ratesText = same
     ? tr('表示上の平均損益率はどちらも' + rates[0], 'both displayed mean returns are ' + rates[0])
     : tr('平均損益率は順に' + rates.join('、'), 'mean returns are ' + rates.join(' and ') + ', respectively');

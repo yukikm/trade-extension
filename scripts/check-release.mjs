@@ -5,6 +5,7 @@ import { cpSync, lstatSync, mkdtempSync, readFileSync, renameSync, rmSync, write
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { verifyMedia } from './release-media.mjs';
+import { releaseBuildFiles } from './release-source.mjs';
 import { betaManifestKey } from './beta-identity.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -19,8 +20,7 @@ const temp = mkdtempSync(join(dist, '.release-'));
 try {
   // The isolated build can resolve esbuild from the repo. It has no .env,
   // deployment config or invitation files. Only run the packaging commands.
-  for (const path of ['extension', 'package.json', 'scripts/package.js', 'scripts/package-demo.mjs',
-    'scripts/beta-identity.js', 'scripts/worker.mjs', 'scripts/beta-invite.mjs', 'server/explanation-model.js', 'server/market-data.js'])
+  for (const path of ['extension', ...releaseBuildFiles])
     cpSync(join(root, path), join(temp, path), { recursive: true });
   const run = (command, args) => execFileSync(command, args, { cwd: temp, encoding: 'utf8' });
   run(process.execPath, ['scripts/package.js']);

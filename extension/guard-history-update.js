@@ -1,3 +1,4 @@
+import { guardObservationMs } from './guard-freshness.js';
 import { tr } from './i18n.js';
 import './order-decision.js';
 
@@ -30,9 +31,72 @@ export async function withGuardHistoryUpdate(scopes, operation, {
   return hold(0);
 }
 
-export function withGuardHistoryRead(venue, account, operation, locks = globalThis.navigator.locks) {
+export function withGuardHistoryRead(venue, account, operation, locks = globalThis.navigator.locks, signal) {
   return locks.request(key(venue, account), { mode: 'shared', ifAvailable: true }, lock => {
     if (!lock) throw Error(tr('対象口座の履歴を再計算しています。', 'This account’s trade history is being recalculated.'));
-    return operation();
+    return whileObserving(signal, operation);
   });
+}
+
+// Each document must finish its own identity check before a competing tab's
+// poll replaces the position observation. Concurrent polls from the same
+// document keep their existing generation ordering (the newest read wins).
+const pendingDeliveries = new Map();
+// A Chrome message or injected script can stay pending in a frozen document.
+// Releasing its slot and browser lock must not depend on that document waking.
+function whileObserving(signal, operation) {
+  if (!signal) return operation();
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    signal.addEventListener('abort', stop, { once: true });
+    Promise.resolve().then(() => {
+      signal.throwIfAborted();
+      return operation();
+    }).then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
+}
+
+export function retireGuardObservations(venue, account, pdaIndex, subaccount) {
+  for (const queue of pendingDeliveries.values()) {
+    const scope = queue.scope;
+    if (scope.venue !== venue || account != null && scope.account !== account ||
+        pdaIndex != null && scope.pdaIndex !== pdaIndex || subaccount != null && scope.subaccount !== subaccount) continue;
+    for (const group of queue.groups) for (const reader of group.readers) reader.abort();
+  }
+}
+
+export async function withGuardObservation({ venue, account, pdaIndex = 0, subaccount = 0, symbol, dailyOnly = false }, sender, operation,
+    timeout = AbortSignal.timeout) {
+  const scope = { venue, account, pdaIndex, subaccount, symbol };
+  const owner = JSON.stringify([sender.tab.id, sender.documentId ?? null]);
+  // Tracking reads only the account ledger and never replaces a position.
+  const leg = JSON.stringify([venue, account, pdaIndex, subaccount, symbol, dailyOnly ? owner : null]);
+  let queue = pendingDeliveries.get(leg);
+  if (!queue) pendingDeliveries.set(leg, queue = { scope, groups: [] });
+  let group = queue.groups.at(-1);
+  if (!group || group.owner !== owner) {
+    group = { owner, ready: Promise.withResolvers(), readers: new Set() };
+    queue.groups.push(group);
+  }
+  const reader = new AbortController();
+  group.readers.add(reader);
+  try {
+    if (queue.groups[0] !== group) {
+      // A long backlog must not replay old polls after their originating tabs
+      // have moved on. Allow a single stalled owner its full observation window.
+      const waiting = AbortSignal.any([reader.signal, timeout(2 * guardObservationMs)]);
+      await whileObserving(waiting, () => group.ready.promise);
+    }
+    const signal = AbortSignal.any([reader.signal, timeout(dailyOnly ? 30_000 : guardObservationMs)]);
+    return await whileObserving(signal, () => operation(signal));
+  } finally {
+    group.readers.delete(reader);
+    if (!group.readers.size) {
+      const index = queue.groups.indexOf(group);
+      queue.groups.splice(index, 1);
+      if (index === 0) queue.groups[0]?.ready.resolve();
+      if (!queue.groups.length) pendingDeliveries.delete(leg);
+    }
+  }
 }

@@ -100,7 +100,7 @@ function element(doc, tag, text) {
   return node;
 }
 
-function snapshotLines(doc, response, symbol) {
+function snapshotLines(doc, response, symbol, venue) {
   if (
     response?.market !== spotSeries[symbol].market ||
     response.priceKind !== 'coin_aggregate' ||
@@ -133,6 +133,26 @@ function snapshotLines(doc, response, symbol) {
         (response.freshness === 'stale' ? tr(' · 期限切れの値', ' · Stale data') : '')
     )
   );
+  if (venue && response.venue === venue) {
+    const contract = response.contract;
+    for (const metric of response.data) {
+      if (!['derivative_last', 'venue_last'].includes(metric?.kind) || metric.venue !== venue ||
+          contract?.spot?.symbol !== symbol || !contract.marketIds?.includes(metric.marketId) ||
+          metric.unit !== contract.quote || metric.priceUnit !== contract.quantityUnit ||
+          typeof metric.value !== 'string' || !Number.isFinite(Number(metric.value)) || Number(metric.value) <= 0)
+        continue;
+      lines.push(element(doc, 'p', metric.marketId + ' · ' + (metric.kind === 'derivative_last'
+        ? 'CoinGecko /derivatives' : venue) + tr(' 最終約定 ', ' last trade ') +
+        metric.value + ' ' + metric.unit + ' / ' + metric.priceUnit +
+        (metric.timeBasis === 'ticker_snapshot' ? tr(' · ティッカー観測 ', ' · Ticker snapshot ') : tr(' · 約定時刻 ', ' · Trade time ')) +
+        utc(metric.observedAt) +
+        tr(' · 取得 ', ' · Retrieved ') + utc(metric.fetchedAt)));
+    }
+    const reason = response.gaps?.find(g => g?.kind === 'derivatives' && g.venue === venue)?.reason;
+    if (reason) lines.push(element(doc, 'small', venue + tr(' の先物指標は保留 · ', ' derivative metrics unavailable · ') + reason));
+    if (response.gaps?.some(g => g?.kind === 'funding_rate' && g.venue === venue))
+      lines.push(element(doc, 'small', tr('資金調達率の対象期間は未確認です。', 'Funding interval unverified.')));
+  }
   return lines;
 }
 
@@ -224,8 +244,12 @@ export function renderMarketDetails(
       }
     };
   }
-  action(tr('現在の現物市場を照会', 'Get current spot data'), async () =>
-    snapshotLines(doc, await localRequest(fetcher, base + 'snapshot?quote=USD', {}, controller.signal), data.symbol)
+  const venue = data.exchange;
+  const snapshotQuery = new URLSearchParams({ quote: 'USD' });
+  if (venue) snapshotQuery.set('venue', venue);
+  action(venue ? tr('現在の現物・先物指標を照会', 'Get current spot and perp data') :
+    tr('現在の現物市場を照会', 'Get current spot data'), async () =>
+    snapshotLines(doc, await localRequest(fetcher, base + 'snapshot?' + snapshotQuery, {}, controller.signal), data.symbol, venue)
   );
   action(tr('選択した', 'Find news for the selected ') + minutes + tr('分間の公開記事を照会', '-minute candle'), async () => {
     const query = new URLSearchParams({ from: intervalStart, to: cutoff + 1, knownThrough: cutoff });

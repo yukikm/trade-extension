@@ -1,7 +1,7 @@
 import { publicMarketFetch, scopedMarketFetch, subscribe } from './public-market-reads.js';
 import { tr, currentLanguage } from './i18n.js';
 import { isOrderAsset } from './markets.js';
-import { decimal, numeric, UNIT, millisecondsFromNanoseconds, timestampDigits } from './decimal.js';
+import { decimal, numeric, UNIT, timestampDigits } from './decimal.js';
 import { quoteLabels, candleLabels, planNotes } from './plan-labels.js';
 // This service is used only by the extension worker. A venue is recovered from
 // the sending tab; the page never supplies a fetch URL, a stored plan, or a price feed.
@@ -13,6 +13,7 @@ import { currentCandleWindow } from './click-candle.js';
 import { entryNotional, priceIndex, replay, scenario } from './analysis.js';
 import { hasSpotRegime, spotFeatures } from './spot-regime.js';
 import { replaySummary } from './replay-summary.js';
+import { publicTradeQuotes } from './public-trade-quotes.js';
 import { gmtradeTicker } from './gmtrade-live-market.js';
 import { positionEstimates } from './position-estimate.js';
 import { activeAssessment, assessmentReason, readAssessment } from './holdout-assessment.js';
@@ -25,83 +26,8 @@ import { addPlan, getPlan } from './storage.js';
 
 const BAR = 300_000;
 const MINUTE = 60_000;
-const TICKER = {
-  gmtrade: gmtradeTicker,
-  bulk: { url: symbol => 'https://mainnet-api1.bulk.trade/api/v1/ticker/' + symbol + '-USD', read: bulkLastTrade },
-  pacifica: { url: symbol => 'https://api.pacifica.fi/api/v1/trades?symbol=' + symbol, read: pacificaLastTrade },
-  phoenix: { url: symbol => 'https://perp-api.phoenix.trade/v1/trades/' + symbol + '/fills?limit=20', read: phoenixLastTrade },
-};
+const TICKER = { ...publicTradeQuotes, gmtrade: gmtradeTicker };
 const finite = (value) => typeof value === 'number' && Number.isFinite(value);
-
-function bulkLastTrade(row, symbol) {
-  if (!row || row.symbol !== symbol + '-USD' || !['number', 'string'].includes(typeof row.lastPrice))
-    throw new Error(tr('BULKの市場・価格を照合できません。', 'Cannot verify the BULK market and price.'));
-  const price = Number(row.lastPrice);
-  if (!Number.isFinite(price) || price <= 0) throw new Error(tr('BULKの約定価格を読み取れません。', 'Cannot read the BULK fill price.'));
-  // BULK timestamps its ticker snapshots in Unix nanoseconds.
-  const observedAt = millisecondsFromNanoseconds(row.timestamp);
-  return { price, observedAt, source: tr(...quoteLabels.bulk) };
-}
-
-// When the newest fills share an exchange timestamp, their order within that
-// timestamp is unspecified. They only identify a last price if they agree.
-function uniqueFillPrice(fills, venue) {
-  const prices = new Set(fills.map((row) =>
-    typeof row.price === 'string' && /^\d+(?:\.\d+)?$/.test(row.price) ? Number(row.price) : NaN
-  ));
-  const [price] = prices;
-  if (prices.size !== 1 || !finite(price) || price <= 0)
-    throw new Error(venue + tr('の最終約定価格を特定できません。', ' last trade price is unavailable.'));
-  return price;
-}
-
-function pacificaLastTrade(payload, symbol) {
-  if (payload?.success !== true || !Array.isArray(payload.data))
-    throw new Error(tr('Pacificaの約定履歴を読み取れません。', 'Cannot read Pacifica trades.'));
-  // The API scopes rows to the symbol in the URL. Its last_order_id belongs
-  // to the whole response; individual fills are timestamped in milliseconds.
-  const fills = payload.data.filter(
-    (row) => row && ['fulfill_maker', 'fulfill_taker'].includes(row.event_type)
-  );
-  if (!fills.length || fills.some((row) =>
-    !Number.isSafeInteger(row.created_at) || (row.symbol != null && row.symbol !== symbol)
-  )) throw new Error(tr('Pacificaの市場・約定時刻を照合できません。', 'Cannot verify the Pacifica market or trade time.'));
-  const observedAt = fills.reduce((latest, row) => Math.max(latest, row.created_at), 0);
-  const price = uniqueFillPrice(fills.filter((row) => row.created_at === observedAt), 'Pacifica');
-  return { price, observedAt, source: tr(...quoteLabels.pacifica) };
-}
-
-function phoenixFillTime(fill, symbol) {
-  if (fill?.marketSymbol !== symbol || typeof fill.timestamp !== 'string') return null;
-  const parts = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(?:Z|[+-]\d\d:\d\d)$/.exec(fill.timestamp);
-  if (!parts) return null;
-  // Date.parse normalizes February 30 and 24:00. Round-trip the local calendar
-  // and clock fields before applying the exchange's explicit UTC offset.
-  const calendar = new Date(parts[1] + 'Z');
-  if (!Number.isFinite(calendar.getTime()) || !calendar.toISOString().startsWith(parts[1] + '.')) return null;
-  const ms = Date.parse(fill.timestamp);
-  if (!Number.isSafeInteger(ms)) return null;
-  // Keep fractional digits discarded by Date.parse when ordering exchange fills.
-  const subMs = (parts[2] ?? '').slice(3).replace(/0+$/, '');
-  return { ms, subMs };
-}
-
-function phoenixLastTrade(payload, symbol) {
-  const fills = payload?.data;
-  if (!Array.isArray(fills) || !fills.length || typeof payload.hasMore !== 'boolean')
-    throw new Error(tr('Phoenixの約定履歴を読み取れません。', 'Cannot read Phoenix trades.'));
-  const times = fills.map(fill => phoenixFillTime(fill, symbol));
-  const compare = (a, b) => a.ms - b.ms || a.subMs.localeCompare(b.subMs, 'en');
-  if (times.some((time, i) => !time || (i > 0 && compare(time, times[i - 1]) > 0)))
-    throw new Error(tr('Phoenixの市場・約定時刻を照合できません。', 'Cannot verify the Phoenix market or trade time.'));
-  const isLatest = (time) => compare(time, times[0]) === 0;
-  // The API orders by time descending. A page ending in the same timestamp
-  // may omit another price in that group, even if the visible fills agree.
-  if (payload.hasMore && isLatest(times.at(-1)))
-    throw new Error(tr('Phoenixの最新時刻の約定をすべて確認できません。', 'Cannot verify all Phoenix trades at the latest timestamp.'));
-  const price = uniqueFillPrice(fills.filter((_, i) => isLatest(times[i])), 'Phoenix');
-  return { price, observedAt: times[0].ms, source: tr(...quoteLabels.phoenix) };
-}
 
 export async function fetchTicker(venue, symbol, fetcher, clock) {
   if (!Object.hasOwn(TICKER, venue) || (venue === 'gmtrade' && symbol !== 'SOL')) return null;
@@ -237,7 +163,8 @@ export function createLiveService({
     localSession = new Map(),
     queues = new Map(),
     views = new Map(),
-    revisions = new Map();
+    revisions = new Map(),
+    confirmations = new Map();
   const tabOf = (scope) => scope.split(':', 1)[0];
   const slot = (type, tabId) => 'perp-atlas/live/' + tabId + '/' + type;
   const historyKey = market => 'perp-atlas/public-history/' + market;
@@ -600,6 +527,7 @@ export function createLiveService({
     const usdAssumption = venue === 'phoenix' ? phoenixAssumption() : null;
     const result = {
       id: uuid(),
+      ...(Number.isSafeInteger(draft.inputRevision) && {inputRevision:draft.inputRevision}),
       assessment, assessmentNote,
       assessmentExclusions: assessment && Object.entries(assessment.exclusions)
         .map(([code,count]) => assessmentReason(code) + ' ' + count).join(' · '),
@@ -641,6 +569,7 @@ export function createLiveService({
       dataMode: 'live-order',
       inputUnit: input.unit,
       inputValue: input.value,
+      ...(Number.isSafeInteger(draft.inputRevision) && {inputRevision:draft.inputRevision}),
       targetPct: input.targetPct,
       stopPct: input.stopPct,
       compareRatio: input.compareRatio,
@@ -755,6 +684,36 @@ export function createLiveService({
       return pinAssessment(record);
     }).catch(() => null);
   }
+  // Checking whether the host opened a confirmation takes a task. The click
+  // invalidates its account immediately, so hold the matching draft in memory
+  // for that activation only. An opener never writes a plan.
+  function expireConfirmation(key, token) {
+    if (confirmations.get(key)?.token === token) confirmations.delete(key);
+  }
+  function prepareConfirmation(venue, scope, action, observed) {
+    if (!action?.estimateId || typeof action.eventId !== 'string') return;
+    const key = JSON.stringify([scope, action.eventId]);
+    if (confirmations.size >= 100) confirmations.delete(confirmations.keys().next().value);
+    const pin = {scope, venue, account:action.account, id:action.estimateId,
+      purpose:action.purpose, orderType:action.orderType, token:Symbol(), until:clock()+5000,
+      draft:clickDraft(scope,action,observed)};
+    confirmations.set(key,pin);
+    setTimeout(expireConfirmation,5000,key,pin.token);
+  }
+  function confirmationDraft(scope, action, observed) {
+    const key = JSON.stringify([scope, action?.eventId]);
+    const pin = confirmations.get(key);
+    confirmations.delete(key);
+    return pin && clock() < pin.until && action.account === pin.account && action.estimateId === pin.id &&
+      action.purpose === pin.purpose && action.orderType === pin.orderType
+      ? pin.draft : clickDraft(scope,action,observed);
+  }
+  async function forgetConfirmations(venue,account) {
+    for (const [key, pin] of confirmations) {
+      if (pin.venue === venue && (pin.account === account || (await pin.draft)?.dailyAccount === account) &&
+          confirmations.get(key) === pin) confirmations.delete(key);
+    }
+  }
   function capture(venue, scope, action, observed, clickedDraft = clickDraft(scope, action, observed)) {
     return ordered(tabOf(scope), async () => {
       const pending = await clickedDraft;
@@ -783,7 +742,10 @@ export function createLiveService({
             original.inputUnit !== record.inputUnit || original.capture.purpose !== record.capture.purpose ||
             original.capture.orderType !== record.capture.orderType ||
             original.capture.limitPrice !== record.capture.limitPrice ||
-            original.capture.rawQuantity !== record.capture.rawQuantity)
+            original.capture.rawQuantity !== record.capture.rawQuantity || original.capture.displayedQuantity !== record.capture.displayedQuantity ||
+            original.capture.ruleRevision !== record.capture.ruleRevision || original.capture.ruleVersion !== record.capture.ruleVersion ||
+            JSON.stringify(original.capture.rules) !== JSON.stringify(record.capture.rules) ||
+            JSON.stringify(original.capture.confirmation) !== JSON.stringify(record.capture.confirmation))
           throw Error(tr('操作IDと保存済み計画の内容が一致しません。', 'The action ID does not match the saved plan.'));
         record = original;
       }
@@ -791,6 +753,7 @@ export function createLiveService({
     });
   }
   function closeTab(tabId) {
+    for (const [key, pin] of confirmations) if (tabOf(pin.scope) === String(tabId)) confirmations.delete(key);
     views.delete(String(tabId));
     for (const scope of revisions.keys()) if (tabOf(scope) === String(tabId)) revisions.delete(scope);
     return ordered(String(tabId), () => Promise.all([erase('pending', tabId), erase('quote', tabId)]));
@@ -809,5 +772,5 @@ export function createLiveService({
     const history = await getHistory(marketKey(venue, symbol));
     return !history?.historyError && currentCandleWindow(history?.data, venue, clock(), symbol) ? history.data : null;
   }
-  return { refresh, estimate, save, capture, clickDraft, closeTab, pendingDraft, marketBars, cachedBars };
+  return { refresh, estimate, save, capture, clickDraft, prepareConfirmation, confirmationDraft, forgetConfirmations, closeTab, pendingDraft, marketBars, cachedBars };
 }

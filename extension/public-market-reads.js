@@ -3,7 +3,7 @@
 const routes = new Map([
   ['https://api.geckoterminal.com', /^\/api\/v2\/networks\/[^/]+\/pools\/[^/]+\/ohlcv\/minute$/],
   ['https://mainnet-api1.bulk.trade', /^\/api\/v1\/(?:klines|l2book|ticker\/[A-Z0-9-]+)$/],
-  ['https://api.pacifica.fi', /^\/api\/v1\/(?:kline|book|trades|info\/prices)$/],
+  ['https://api.pacifica.fi', /^\/api\/v1\/(?:kline(?:\/mark)?|book|trades|info\/prices)$/],
   ['https://perp-api.phoenix.trade', /^\/v1\/(?:candles_v2\/[A-Z0-9-]+|trades\/[A-Z0-9-]+\/fills|view\/orderbook\/[A-Z0-9-]+|funding\/[A-Z0-9-]+\/rates)$/],
   ['https://perps-api.jup.ag', /^\/(?:v1\/pyth\/fixed_rate%40200ms\/history|v2\/pool-info)$/],
   ['https://gmtrade-web-backend.gmtrade.xyz', /^\/(?:v2\/cache\/prices\/candles|cache\/prices\/tickers)$/],

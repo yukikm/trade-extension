@@ -94,7 +94,7 @@ async function handoff(context, worker) {
 (async () => {
   const context = await launchInstalled('ja-JP', ['--host-resolver-rules=MAP * ~NOTFOUND']);
   try {
-    const { manifest, worker } = await workerInfo(context);
+    const { manifest, worker } = await workerInfo(context, 'ja');
     const errors = [], external = [];
     context.setDefaultTimeout(10000);
     context.on('page', page => page.on('pageerror', e => errors.push(e.message)));

@@ -29,7 +29,13 @@ const {extension,launchOptions}=require('./extension-browser.cjs');
         timeZone:'Asia/Tokyo',ruleRevision:'saved-JST',ruleVersion:2};
       const source={cashflows:[{time:at-5000,amount:'-55'},{time:at+1000,amount:'-1000'}],closes:[{time:at-5000,pnl:'-35'}],
         dailyComplete:true,closesComplete:true,coverage:'All account markets'};
-      const guard=createGuardService({clock:()=>at,readHistory:async()=>source,readPosition:async()=>'0'});
+      let now=at-1;
+      const marker={sourceAt:at,sequence:'1',verified:true};
+      const guard=createGuardService({clock:()=>now,
+        freshnessPolicies:{bulk:{ttlMs:5000,calibration:'confirmed-replay-fixture'}},
+        readHistory:async()=>({...source,historySource:marker}),
+        readPosition:async()=>({position:'0',stateSource:marker})});
+      now=at;
       const {guardLedger}=await guard('bulk',params);
       const {timedBulkReceipt}=await import('./bulk-receipt.js');
       const ids=['2','3','4','5','6','7'].map(digit=>'1'.repeat(31)+digit);
@@ -40,6 +46,13 @@ const {extension,launchOptions}=require('./extension-browser.cjs');
         plans.push(plan);
         await addPlan(plan);
       }
+      // All three button actions remain in storage alongside the six eligible entries.
+      for (const purpose of ['close','reduce','unknown']) {
+        await addPlan(nativeEntryPlan('bulk',{...params,eventId:crypto.randomUUID(),clickedAt:at+20,side:'long',
+          unit:'SOL',value:1,rawQuantity:'1',purpose,documentId:'page-1',inputRevision:1,
+          confirmation:{route:'bulk.order-button.v1',activation:'click',decision:'pass',observedAt:at}},null,at+100));
+      }
+      if ((await allPlans()).length !== 9) throw Error('Missing saved button actions');
       const fill=(id,index,side,price,quantity)=>({venue:'bulk',account,symbol:'SOL-USD',orderId:ids['ABCD'.indexOf(id)] ?? id,id,type:'fill',
         time:at+index*60000,side,price:String(price),quantity:String(quantity),fee:'0'});
       const events=[fill('A',1,'buy',100,1),fill('outA',2,'sell',88,1),fill('B',3,'buy',100,1),fill('outB',4,'sell',107,1),

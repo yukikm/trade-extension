@@ -4,7 +4,7 @@ const {launchInstalled,workerInfo}=require('./extension-browser.cjs');
 async function check(locale) {
   const browser=await launchInstalled(locale,['--host-resolver-rules=MAP * ~NOTFOUND']);
   try {
-    const {manifest}=await workerInfo(browser), page=await browser.newPage();
+    const {manifest}=await workerInfo(browser, locale), page=await browser.newPage();
     const errors=[], external=[];
     page.setDefaultTimeout(6000);
     page.on('pageerror',e=>errors.push(e.message));

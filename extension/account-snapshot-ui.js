@@ -21,7 +21,7 @@
       const closePosition = /^(?:Close (?:Position|(?:Long|Short)(?: Position)?)|(?:建玉|ポジション|ロング|ショート)(?:を)?決済)$/i;
       const changeOrder = /^(?:(?:Modify|Replace|Update) (?:Limit |Stop )?Order|注文(?:を|の)?(?:変更|訂正|置換))$/i;
       if (closePosition.test(label) || changeOrder.test(label) ||
-          /^(?:Cancel (?:all(?: orders)?|order)|Confirm (?:order|cancellation)|注文(?:を|の)?(?:取消|キャンセル|確定)|全注文取消)$/i.test(label))
+          /^(?:Cancel (?:all(?: orders)?|(?:this )?order)|Confirm (?:order|cancellation)|注文(?:を|の)?(?:取消|キャンセル|確定)|全注文取消|すべての注文をキャンセル)$/i.test(label))
         return changed();
       if (dialogName) {
         const edit = /(?:modify|replace|edit|amend|update).*order|注文.*(?:変更|訂正|置換)/i.test(dialogName);

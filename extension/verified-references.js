@@ -1,14 +1,15 @@
 // A user can register a venue receipt before the fills arrive. On every read
 // recheck the reference against the independent journal. Never infer identity
 // from proximity, a displayed price or the absence of competing clicks.
+import { applyPhoenixPackets, phoenixPacket } from './phoenix-plan-link.js';
 import { syncPoint } from './history-sync.js';
-import { GMTRADE_POOLS } from './gmtrade-settlement.js';
+import { GMTRADE_POOLS, gmtradeRecordKey, gmtradeReceiptEconomics } from './gmtrade-settlement.js';
 import { decimal } from './decimal.js';
 import { tr } from './i18n.js';
 
 const kinds = {
   pacifica: [/^[1-9]\d{0,19}$/, '注文ID', 'Order ID'],
-  phoenix: [/^\d{1,20}\/\d{1,10}\/\d{1,10}$/, '約定ID（slot/slotIndex/eventIndex）', 'Fill ID (slot/slotIndex/eventIndex)'],
+  phoenix: [/^\d{1,20}\/\d{1,10}\/\d{1,10}$/, '約定IDまたは注文座標', 'Fill ID or order coordinates'],
   jupiter: [/^[1-9A-HJ-NP-Za-km-z]{64,88}$/, '約定のトランザクションID', 'Fill transaction ID'],
   gmtrade: [/^[1-9A-HJ-NP-Za-km-z]{32,44}$/, '注文アドレス', 'Order address'],
 };
@@ -20,15 +21,18 @@ export function referenceLabel(p) {
   return tr(ja, en);
 }
 export function validReference(p, value) {
-  return !!referenceLabel(p) && typeof value === 'string' && kinds[p.venue][0].test(value);
+  return !!referenceLabel(p) && typeof value === 'string' && (kinds[p.venue][0].test(value) || (p.venue === 'phoenix' && phoenixPacket(value)));
 }
 
 const key = (p, id) => JSON.stringify([p.venue, p.account, p.subaccount ?? null, id]);
 export function applyVerifiedPlans(positions, plans, file) {
+  const blocked = applyPhoenixPackets(positions,plans,file);
   const refs = new Map(), taken = new Set((file.orderLinks ?? []).map(l => l.planId));
   for (const plan of plans) {
-    if (!validReference(plan, plan.entryReference)) continue;
-    const k = key(plan, plan.entryReference);
+    const auto = plan.venue==='gmtrade' && plan.gmSubmission;
+    const reference = plan.entryReference ?? (auto && auto.order);
+    if (blocked.has(plan.id) || !validReference(plan,reference)) continue;
+    const k = key(plan,reference);
     refs.set(k, refs.has(k) ? null : {plan, fills:[]});
   }
   if (!refs.size) return;
@@ -64,6 +68,19 @@ export function applyVerifiedPlans(positions, plans, file) {
       if (p.native || !point || point.count !== counts.get(p.account) || point.checkedAt < plan.time ||
           fills.some(e => e.type !== 'fill' || e.time > point.through ||
           e.time > point.checkedAt || e.side !== (plan.side === 'long' ? 'buy' : 'sell'))) continue;
+    } else if (p.venue==='gmtrade' && plan.gmSubmission && !plan.entryReference) {
+      const r=plan.gmSubmission;
+      if (!['indexer','rpc'].includes(p.historySource) || GMTRADE_POOLS.get(p.market)!==plan.symbol+'/USD [USDC-USDC]' ||
+          !['market','limit'].includes(plan.capture.orderType) || r.kind!==({market:3,limit:6}[plan.capture.orderType]) ||
+          r.owner!==p.account || r.pool!==p.market || r.side!==p.side || r.incomplete || !r.fills?.length ||
+          !['partial','partialCanceled','filled'].includes(r.status) || fills.length!==r.fills.length ||
+          new Set(fills.map(e=>e.tradeId)).size!==fills.length || fills.some(e=>!e.nativeEntryId || e.position!==r.position ||
+          e.order!==r.order || e.store!==r.store || !r.fills.some(f=>f.tradeId===e.tradeId && f.previousId===e.previousId &&
+            f.economics && JSON.stringify(f.economics)===JSON.stringify(gmtradeReceiptEconomics(e)) &&
+            f.slot===e.slot && f.time===e.time && f.before===e.beforeUsd && f.after===e.afterUsd && f.atoms===e.deltaAtoms &&
+            f.beforeAtoms===e.beforeAtoms && f.afterAtoms===e.afterAtoms && f.price===e.executionPerAtom &&
+            (p.historySource==='rpc' ? f.signature===e.signature && f.instruction===e.instruction :
+              gmtradeRecordKey.test(e.recordId) && Number(e.recordId.slice(0,12))===e.slot)))) continue;
     } else if (fills.length !== 1 || !fills[0].nativeEntryId ||
         (p.venue === 'gmtrade' && (!['indexer','rpc'].includes(p.historySource) ||
           GMTRADE_POOLS.get(p.market) !== plan.symbol + '/USD [USDC-USDC]'))) continue;

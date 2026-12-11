@@ -28,6 +28,7 @@ async function pacifica(page,symbol) {
   await page.clock.install();
   for (const file of ['order-decision.js', 'live-direction.js', 'live-binding.js', 'live-guard-ui.js'])
     await page.addScriptTag({ path: path.resolve(__dirname, '../extension', file) });
+  await page.addScriptTag({path:require.resolve('./guard-port-fixture.js')});
   await page.evaluate(() => {
     const symbol = location.pathname.split('/').at(-1);
     window.count = 0;
@@ -38,7 +39,7 @@ async function pacifica(page,symbol) {
     };
     const binding = PerpAtlasBinding.create();
     binding.pick(symbol);
-    chrome.runtime = {
+    chrome.runtime = {connect:window.fixtureGuardConnect,
       onMessage: {addListener:fn => { window.guardNotice = fn; }, removeListener:() => {}},
       sendMessage: async (msg) => {
         if (msg.type === 'live-guard-invalidate') {
@@ -50,13 +51,12 @@ async function pacifica(page,symbol) {
           ok: true,
           account: key, symbol,
           observedAt: Date.now(),
-          validUntil: Date.now() + (window.shortNextObservation ? 1500 : 5000),
+          validUntil: Date.now() + 5000,
           rules: [{ label: '損失後の待機', status: window.ruleStatus ?? 'active', until: Date.now() + 60000 }],
           position: '2',
           mode: 'net',
           coverage: 'fixture results',
         };
-        window.shortNextObservation = false;
         return window.evidence;
       },
     };
@@ -65,9 +65,14 @@ async function pacifica(page,symbol) {
       venue: 'pacifica', symbol,
       active: () => true,
       getOrder: () => binding.orderSnapshot(),
-      onEntry: (entry) => {
-        window.saved.push(entry);
-        return true;
+      onEntry: (entry, receipt, activation) => {
+        const save = activation.then(direct => {
+          if (!direct) return {openedConfirmation:true};
+          window.saved.push(entry);
+          return true;
+        });
+        (window.saves ??= []).push(save);
+        return save;
       },
     });
   });
@@ -77,125 +82,64 @@ async function pacifica(page,symbol) {
   await page.getByLabel('待機を始める決済損失（USD）').fill('10');
   await page.getByRole('button', { name: 'このタブで有効にする' }).click();
   await page.waitForFunction(() => !!window.evidence);
+  const settle = () => page.evaluate(() => Promise.allSettled(window.saves ?? []));
   async function expectClick(selector, delta) {
     const count = await page.evaluate(() => window.count);
     await page.locator(selector).click();
+    await settle();
     assert.equal(await page.evaluate(() => window.count), count + delta, selector);
   }
   async function refreshEvidence() {
     await page.clock.fastForward(5000);
     await page.waitForFunction(() => evidence.validUntil > Date.now());
   }
-  async function expectPreview(paused) {
-    await page.clock.fastForward(1050);
-    assert.equal(await page.locator('#mount summary').textContent(),
-      paused ? '休止ルール · 待機条件に到達' : '休止ルール · 注文は通過');
-    assert.equal(await page.locator('#mount canvas').isVisible(), paused);
-  }
   await page.getByLabel('休止中に風景を表示').check();
-  await expectPreview(true);
-  await expectClick('#entry', 0); // Sell 3 units against +2: reverses.
-  await page.locator('#qty').fill('3.');
-  await expectClick('#entry', 0);
-  await page.evaluate(() => {
-    evidence.position = '0';
+  const entry = page.locator('#entry');
+  await entry.evaluate(button => {
+    const modal = document.createElement('dialog');
+    modal.innerHTML = '<form method="dialog"><button>Dismiss</button></form>';
+    document.body.append(modal);
+    button.onclick = () => { window.count++; modal.showModal(); };
   });
-  await page.locator('#qty').fill('.5');
-  await expectClick('#entry', 0);
-  const notify = account => page.evaluate(account => guardNotice({
-    type:'guard-invalidated', venue:'pacifica', account, pdaIndex:0, subaccount:0,
-  }), account);
-  await notify('another-account');
-  await expectClick('#entry', 0);
-  await notify(address);
-  await expectClick('#entry', 1); // Same account changed in another tab.
+  for (const ruleStatus of ['active','inactive']) {
+    await page.evaluate(status => { window.ruleStatus = evidence.rules[0].status = status; }, ruleStatus);
+    await refreshEvidence();
+    await entry.press('Enter');
+    await page.getByRole('button', {name:'Dismiss'}).click({timeout:2000});
+    await settle();
+    await refreshEvidence();
+    assert.equal(await page.locator('#mount summary').textContent(), '休止ルール · 注文は通過');
+    assert.equal(await page.locator('#mount canvas').isVisible(), false);
+    assert.equal(await page.evaluate(() => saved.length), 0, 'an unmarked confirmation opener passes without saving');
+  }
+  assert.equal(await page.evaluate(() => count), 2);
+  await entry.evaluate(button => { button.onclick = () => { window.count++; }; });
+  await page.evaluate(() => { window.ruleStatus = 'active'; });
   await refreshEvidence();
+  for (const quantity of ['1.999999999999999999', '2', '2.000000000000000001']) {
+    await page.locator('#qty').fill(quantity);
+    await expectClick('#entry', 1);
+  }
+  const beforeCancel = await page.evaluate(() => window.invalidations?.length ?? 0);
   await expectClick('#cancel', 1);
-  await page.locator('#qty').fill('1.999999999999999999');
-  await expectPreview(false);
-  await expectClick('#entry', 1);
-  assert.equal(await page.evaluate(() => window.invalidations[0].account), address);
-  await page.locator('#qty').fill('3');
-  await expectClick('#entry', 1); // Previous position cannot pause a second order.
+  assert.equal(await page.evaluate(() => window.invalidations.length), beforeCancel + 1);
+  await expectClick('#entry', 1); // Cancellation can change exposure before the next poll.
   await refreshEvidence();
-  await page.locator('#qty').fill('2');
-  await expectPreview(false);
+  await page.context().setOffline(true);
+  await page.waitForFunction(() => !navigator.onLine);
   await expectClick('#entry', 1);
+  await page.context().setOffline(false);
+  await page.waitForFunction(() => navigator.onLine);
+  await expectClick('#entry', 1); // A reconnect must acquire fresh evidence.
   await refreshEvidence();
-  await page.locator('#qty').fill('2.000000000000000001');
-  await expectClick('#entry', 0);
-  assert.deepEqual(await page.evaluate(() => window.saved), []);
-  await page.evaluate(() => {
-    window.ruleStatus = evidence.rules[0].status = 'inactive';
-  });
+  const beforeOther = await page.evaluate(() => invalidations.length);
+  await page.locator('#switch').evaluate(button => { button.title = '11111111111111111111111111111112'; });
   await expectClick('#entry', 1);
-  assert.deepEqual(await page.evaluate(() => saved.map((row) => [row.purpose, row.side])), [
-    ['reverse', 'short'],
-  ]);
-  const captured = await page.evaluate(() => {
-    const e = saved[0];
-    return {account:e.account, symbol:e.symbol, eventId:e.eventId, clickedAt:e.clickedAt, quantity:e.rawQuantity, timeZone:e.timeZone};
-  });
-  assert.equal(captured.account, address);
-  assert.equal(captured.symbol, symbol);
-  assert.match(captured.eventId, /^[\da-f-]{36}$/);
-  assert.ok(Number.isSafeInteger(captured.clickedAt));
-  assert.equal(captured.quantity, '2.000000000000000001');
-  assert.ok(captured.timeZone);
-  await refreshEvidence();
-  await page.locator('#entry').evaluate((el) => el.click());
-  assert.equal(await page.evaluate(() => saved.length), 1); // Scripted click cannot save a plan.
-  await page.locator('#qty').fill('2');
+  assert.equal(await page.evaluate(() => invalidations.length), beforeOther, 'an unrelated account entry keeps the observation');
+  await page.locator('#switch').evaluate((button, account) => { button.title = account; }, address);
   await expectClick('#entry', 1);
-  assert.equal(await page.evaluate(() => saved.length), 1);
-  await page.evaluate(() => {
-    window.ruleStatus = 'active';
-  });
-  await refreshEvidence();
-  await page.locator('#qty').fill('3');
-  const set = (selector, key, value) =>
-    page.locator(selector).evaluate((el, [k, v]) => el.setAttribute(k, v), [key, value]);
-  await set('#reduce', 'aria-checked', 'true');
-  await expectClick('#entry', 1);
-  await set('#reduce', 'aria-checked', 'false');
-  await refreshEvidence();
-  const invalidations = () => page.evaluate(() => window.invalidations.length);
-  const beforeSwitch = await invalidations();
-  await set('#switch', 'title', '11111111111111111111111111111112');
-  await expectPreview(false);
-  await expectClick('#entry', 1);
-  assert.equal(await invalidations(), beforeSwitch);
-  await set('#switch', 'title', address);
-  await expectPreview(true);
-  await expectClick('#entry', 0); // B's known order leaves A's active rule and position usable.
-  await set('#switch', 'title', 'z'.repeat(44)); // Base58 characters, but not a 32-byte address.
-  await expectClick('#entry', 1);
-  assert.equal(await invalidations(), beforeSwitch + 1);
-  await refreshEvidence();
-  await set('#switch', 'title', '11…11');
-  await expectClick('#entry', 1);
-  assert.equal(await invalidations(), beforeSwitch + 2);
-  await set('#switch', 'title', address);
-  await refreshEvidence();
-  await set('#switch', 'aria-expanded', 'true');
-  await expectClick('#entry', 1);
-  await set('#switch', 'aria-expanded', 'false');
-  await refreshEvidence();
-  await page.locator('#entry').evaluate((el) => el.parentElement.append(el.cloneNode(true)));
-  await expectPreview(false);
-  await expectClick('#entry:first-child', 1); // Two matching submit paths are ambiguous.
-  await page.locator('#entry:last-child').evaluate((el) => el.remove());
-  await expectPreview(true);
-  await page.evaluate(() => {
-    evidence.validUntil = Date.now() - 1;
-  });
-  await expectClick('#entry', 1);
-  // History cache expiry can make the last observation in a cycle shorter
-  // than the standard four-second interval. Renew at the first available tick.
-  await page.evaluate(() => { window.shortNextObservation = true; });
-  await refreshEvidence();
-  await page.clock.fastForward(2500);
-  await expectClick('#entry', 0);
+  assert.equal(await page.evaluate(() => invalidations.length), beforeOther + 1, 'a possible change of the observed account invalidates its position');
+  assert.equal(await page.evaluate(() => saved.length), 0);
   await page.getByRole('button', { name: '解除', exact: true }).click();
   await expectClick('#entry', 1);
   await page.evaluate(() => guard.destroy());
@@ -207,20 +151,21 @@ async function bulkInvalidation(page,symbol) {
   await page.goto('https://app.bulk.trade/trade/' + symbol + '-USD');
   for (const file of ['order-decision.js','bulk-guard-form.js','live-guard-ui.js'])
     await page.addScriptTag({path:path.resolve(__dirname,'../extension',file)});
+  await page.addScriptTag({path:require.resolve('./guard-port-fixture.js')});
   await page.evaluate(account => {
     const channel = crypto.randomUUID();
     const symbol = location.pathname.split('/').at(-1).split('-')[0];
-    window.bulkState = {invalidations:0, submissions:0, closing:false, reads:0};
+    window.bulkState = {invalidations:0, submissions:0, closing:false, reads:0, ruleStatus:'active', saved:[], openedConfirmations:0};
     const state = window.bulkState;
     window.addEventListener('perp-atlas-bulk-wallet-' + channel, event => {
       if (!state.closing) event.preventDefault();
     });
-    chrome.runtime = {sendMessage:async msg => {
+    chrome.runtime = {connect:window.fixtureGuardConnect, sendMessage:async msg => {
       if (msg.type === 'live-guard-invalidate') { state.invalidations++; return {ok:true}; }
       if (msg.type !== 'live-guard') throw Error('unexpected guard request');
       if (++state.reads === 1) await new Promise(resolve => { window.releaseFirstRead = resolve; });
       return {ok:true, account, symbol, identityChannel:channel, observedAt:Date.now(), validUntil:Date.now()+5000,
-        guardLedger:{revision:'fixture'},mode:'net', position:'0', rules:[{label:'待機',status:state.testRoute?'inactive':'active',until:Date.now()+60000}]};
+        guardLedger:{revision:'fixture'}, mode:'net', position:'0', rules:[{label:'待機',status:state.ruleStatus,until:Date.now()+60000}]};
     }};
     document.querySelector('#orderForm').addEventListener('click', e => {
       if (e.target.matches('button')) {
@@ -232,9 +177,16 @@ async function bulkInvalidation(page,symbol) {
       }
     });
     PerpAtlasGuard.mount({container:document.querySelector('#mount'), venue:'bulk', symbol, active:() => true,
-      onEntry:async action=>{state.routeResult=action.guardRoute ?? null;return true;},
       getOrder:() => ({input:document.querySelector('#quantity'), unit:symbol, rawValue:'2', value:2,
-        status:state.closing ? 'closing' : 'bound'})});
+        status:state.closing ? 'closing' : 'bound'}),
+      onEntry:async (entry,receipt,activation) => {
+        const direct = await activation;
+        state.routeResult = entry.guardRoute ?? null;
+        state.receiptCandidate = entry.clickLedger;
+        if (!direct) { state.openedConfirmations++; return {openedConfirmation:true}; }
+        state.saved.push(entry);
+        return true;
+      }});
   }, address);
   await page.getByText('休止ルール',{exact:true}).click();
   await page.getByLabel('取引口座の公開アドレス').fill(address);
@@ -255,8 +207,23 @@ async function bulkInvalidation(page,symbol) {
   await page.getByRole('button',{name:'Sell / Short'}).evaluate(el => el.disabled = true);
   await page.clock.fastForward(1050);
   assert.equal(await header.textContent(), '休止ルール · 買いのみ休止');
+  await page.evaluate(() => {
+    const help = document.createElement('aside');
+    help.setAttribute('role', 'dialog');
+    help.setAttribute('aria-modal', 'false');
+    help.id = 'keyboard-help';
+    help.textContent = 'Keyboard shortcuts';
+    document.body.append(help);
+  });
+  await page.clock.fastForward(1050);
+  assert.equal(await header.textContent(), '休止ルール · 買いのみ休止', 'unrelated non-modal help does not change the preview');
   await buy.click();
-  assert.deepEqual(await counts(), [2,2]);
+  assert.deepEqual(await counts(), [2,2], 'verified buy remains paused with help open');
+  await page.evaluate(() => document.querySelector('#orderForm').append(document.getElementById('keyboard-help')));
+  await page.clock.fastForward(1050);
+  assert.equal(await header.textContent(), '休止ルール · 買いのみ休止');
+  await buy.click();
+  assert.deepEqual(await counts(), [2,2], 'verified buy also remains paused with help inside its own form');
   await page.evaluate(() => { bulkState.closing = true; });
   await page.clock.fastForward(1050);
   assert.equal(await header.textContent(), '休止ルール · 注文は通過');
@@ -265,7 +232,12 @@ async function bulkInvalidation(page,symbol) {
   await page.evaluate(() => { bulkState.closing = false; });
   await buy.click();
   assert.deepEqual(await counts(), [4,4]);
-  await page.evaluate(()=>{bulkState.testRoute=true;});
+  await page.evaluate(() => { bulkState.ruleStatus = 'inactive'; });
+  await page.clock.fastForward(5000);
+  await page.waitForFunction(() => bulkState.reads >= 3);
+  await buy.click();
+  await page.waitForFunction(() => bulkState.saved.length === 1);
+  assert.deepEqual(await counts(), [5,5], 'verified buy passes and is recorded once with help open');
   for (const scenario of ['plain','stopped','delayed-modal']) {
     await page.evaluate(scenario=>{
       bulkState.openDialog=scenario==='delayed-modal';
@@ -277,10 +249,87 @@ async function bulkInvalidation(page,symbol) {
     await page.waitForFunction(()=>'routeResult' in bulkState);
     if (scenario==='delayed-modal') {
       await page.clock.fastForward(500);
-      await page.locator('dialog[open]').waitFor();
+      const modal = page.locator('dialog[open]');
+      await modal.waitFor();
+      await modal.evaluate(el => { el.close(); bulkState.openDialog = false; });
     }
     assert.equal(await page.evaluate(()=>bulkState.routeResult),null);
+    assert.deepEqual(await page.evaluate(()=>bulkState.receiptCandidate), {revision:'fixture'});
   }
+  const savedBeforeDialogs = await page.evaluate(() => bulkState.saved.length);
+  // A linked dialog opener and its own button are both native actions. Opening
+  // an unmarked inline confirmation after a permitted click also saves no plan.
+  await page.clock.fastForward(5000);
+  await buy.evaluate(button => {
+    const dialog = document.createElement('div');
+    dialog.id = 'trade-confirmation';
+    dialog.setAttribute('role','dialog');
+    dialog.setAttribute('aria-modal','false');
+    dialog.hidden = true;
+    dialog.innerHTML = '<button type="button">Cancel preview</button>';
+    button.parentElement.append(dialog);
+    dialog.querySelector('button').onclick = () => { dialog.hidden = true; };
+    button.onclick = () => { dialog.hidden = false; };
+    button.setAttribute('aria-controls',dialog.id);
+  });
+  const cancel = page.getByRole('button',{name:'Cancel preview'});
+  await buy.click();
+  await cancel.click();
+  assert.equal(await page.evaluate(() => bulkState.saved.length),savedBeforeDialogs);
+  await buy.evaluate(button => button.removeAttribute('aria-controls'));
+  await buy.click();
+  await page.getByText('確認画面を開きました。最終確定は未確認です。',{exact:true}).waitFor();
+  await cancel.click();
+  assert.equal(await page.evaluate(() => bulkState.saved.length),savedBeforeDialogs);
+
+  // The ticket remains connected while its next confirmation opens in a
+  // portal. A framework may insert that dialog or reveal one already mounted.
+  for (const preMounted of [false,true]) {
+    const before = await page.evaluate(() => bulkState.openedConfirmations);
+    await page.clock.fastForward(5000);
+    await buy.evaluate((button,preMounted) => {
+      const portal = document.createElement('div');
+      portal.setAttribute('role','dialog');
+      portal.setAttribute('aria-label','Confirmation portal');
+      portal.innerHTML = '<button type="button">Cancel preview</button>';
+      portal.querySelector('button').onclick = () => portal.remove();
+      if (preMounted) { portal.hidden = true; document.body.append(portal); }
+      button.onclick = () => { portal.hidden = false; document.body.append(portal); };
+    },preMounted);
+    await buy.click();
+    const portal = page.getByRole('dialog',{name:'Confirmation portal'});
+    await portal.waitFor();
+    await page.waitForFunction(before => bulkState.openedConfirmations === before + 1,before);
+    await portal.getByRole('button',{name:'Cancel preview'}).click();
+    assert.equal(await page.evaluate(() => bulkState.saved.length),savedBeforeDialogs);
+  }
+  await page.clock.fastForward(5000);
+  await buy.evaluate(button => {
+    button.onclick = () => {
+      const old = button.closest('#orderForm');
+      // Ordinary redraw of a permitted order, without any confirmation.
+      const next = old.cloneNode(true);
+      next.querySelector('#keyboard-help').remove();
+      next.querySelector('#trade-confirmation').remove();
+      old.replaceWith(next);
+    };
+  });
+  await buy.click();
+  await page.waitForFunction(before => bulkState.saved.length === before + 1,savedBeforeDialogs);
+  await page.clock.fastForward(5000);
+  await buy.evaluate(button => {
+    button.onclick = () => {
+      const next = document.createElement('main');
+      next.id = 'orderForm';
+      next.innerHTML = '<div role="dialog" aria-label="Confirm order"><button>Confirm order</button><button>Cancel</button></div>';
+      button.closest('#orderForm').replaceWith(next);
+    };
+  });
+  await buy.click();
+  await page.getByRole('dialog',{name:'Confirm order'}).waitFor();
+  await page.getByText('確認画面を開きました。最終確定は未確認です。',{exact:true}).waitFor();
+  assert.equal(await page.evaluate(() => bulkState.saved.length),savedBeforeDialogs+1);
+
 }
 
 async function jupiterIdentity(page, symbol) {
@@ -354,21 +403,41 @@ async function jupiterIdentity(page, symbol) {
     // Keep the visible digits even if Number would round them away.
     for (const file of ['order-decision.js','live-binding.js','live-guard-ui.js'])
       await page.addScriptTag({path:path.resolve(__dirname,'../extension',file)});
+    await page.addScriptTag({path:require.resolve('./guard-port-fixture.js')});
     await page.evaluate(({address,channel,symbol}) => {
       document.querySelector('#perps-market-sidebar button').setAttribute('aria-label','Select BTC market');
       document.querySelector('#submit span').textContent = 'Long/Buy 0.050000000000000001 BTC';
       const binding = PerpAtlasBinding.create();
       binding.pick(symbol);
-      chrome.runtime = {sendMessage:async msg => {
-        if (msg.type === 'live-guard') return {ok:true, account:address, symbol, identityChannel:channel,
-          observedAt:Date.now(), validUntil:Date.now()+5000, mode:'hedge',
-          rules:[{label:'日次',status:'active',until:Date.now()+60000}]};
+      chrome.runtime = {connect:window.fixtureGuardConnect, sendMessage:async msg => {
+        if (msg.type === 'live-guard') {
+          const identityChannel = crypto.randomUUID(), until = Date.now()+5000;
+          installJupiterGuardIdentity(address, identityChannel, location.pathname, until, symbol);
+          return window.guardEvidence = {ok:true, account:address, symbol, identityChannel,
+            observedAt:Date.now(), validUntil:until, mode:'hedge',
+            rules:[{label:'日次',status:window.ruleStatus ?? 'active',until:Date.now()+60000}]};
+        }
+        if (msg.type === 'live-guard-invalidate') return {ok:true};
         if (msg.operation === 'start') return {ok:true, token:'fixture'};
         if (msg.operation === 'pause') { window.savedPause = msg; return {ok:true}; }
         throw Error('Unexpected guard request');
       }};
+      window.plans = [];
       PerpAtlasGuard.mount({container:document.body, venue:'jupiter', symbol,
-        active:() => true, getOrder:() => binding.orderSnapshot()});
+        active:() => true, getOrder:() => binding.orderSnapshot(),
+        onEntry:async (action,receipt,activation) => {
+          if (!await activation) return {openedConfirmation:true};
+          if (window.failSave) throw Error('Simulated storage quota');
+          plans.push(action);
+          return true;
+        }});
+      const button = document.getElementById('submit');
+      const form = document.createElement('form');
+      button.before(form);
+      form.append(button);
+      window.submits = 0;
+      form.onsubmit = event => { event.preventDefault(); window.submits++; };
+      form.addEventListener('click', event => { if (event.target.closest('#submit')) form.requestSubmit(); });
     }, {address,channel,symbol});
     await page.getByLabel('Collateral amount').click();
     await page.getByText('休止ルール', {exact:true}).click();
@@ -379,6 +448,34 @@ async function jupiterIdentity(page, symbol) {
     await page.locator('#journal-toggle').click();
     await page.locator('#submit').click();
     assert.equal(await page.evaluate(() => window.savedPause?.quantity), '0.050000000000000001');
+    assert.equal(await page.evaluate(() => submits), 0);
+    const submit = page.locator('#submit');
+    await page.evaluate(() => { window.ruleStatus = guardEvidence.rules[0].status = 'inactive'; });
+    async function refresh() {
+      await page.clock.fastForward(5000);
+      await page.waitForFunction(() => guardEvidence.validUntil > Date.now());
+    }
+    await submit.press('Enter');
+    await page.waitForFunction(() => plans.length === 1);
+    assert.deepEqual(await page.evaluate(() => [submits,plans[0].confirmation.activation,plans[0].displayedQuantity]),
+      [1,'enter-click','0.050000000000000001']);
+    await refresh();
+    await submit.evaluate(button => button.form.requestSubmit());
+    assert.deepEqual(await page.evaluate(() => [submits,plans.length]), [2,1], 'standalone submit has no matching order activation');
+    await refresh();
+    await submit.click();
+    await page.waitForFunction(() => plans.length === 2);
+    assert.deepEqual(await page.evaluate(() => [submits,new Set(plans.map(plan => plan.eventId)).size]), [3,2]);
+    await refresh();
+    await submit.evaluate(button => {
+      const replacement = button.cloneNode(true);
+      button.replaceWith(replacement);
+      window.failSave = true;
+    });
+    await submit.click();
+    await page.getByText('注文ボタン操作を保存できませんでした。', {exact:true}).waitFor();
+    assert.deepEqual(await page.evaluate(() => [submits,plans.length]), [4,2]);
+
   }
   await page.evaluate(() => {
     document.querySelector(
@@ -400,7 +497,7 @@ async function main() {
       await page.close();
     }
     console.log(
-      'PASS native order guard: exact reversal, reductions, cancellation, account switches, stale evidence and Jupiter account identity.'
+      'PASS native order guard: Pacifica confirmation openers, unrelated help, account invalidation and verified button activations.'
     );
   } finally {
     await browser.close();

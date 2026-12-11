@@ -14,7 +14,8 @@ test('media provenance verifies the selected Git commit, tree and bytes in a che
   const repo=join(temp,'repo'), archive=join(temp,'unpacked'), pinFile=join(temp,'approved.json');
   mkdirSync(repo);mkdirSync(archive);
   const source=fileURLToPath(new URL('../',import.meta.url));
-  for(const name of ['extension','scripts','package.json','package-lock.json','.gitattributes','server/explanation-model.js','server/market-data.js'])
+  for(const name of ['extension','scripts','package.json','package-lock.json','.gitattributes',
+    'server/explanation-model.js','server/market-data.js','server/derivatives.js'])
     cpSync(join(source,name),join(repo,name),{recursive:true});
   const git=(...args)=>execFileSync('git',['-C',repo,...args],{encoding:'utf8'});
   git('init','-q');git('add','.');
@@ -35,8 +36,10 @@ test('media provenance verifies the selected Git commit, tree and bytes in a che
     for(const dir of [repo,archive])assert.throws(()=>verifyMedia(dist,'demo',dir,pinFile),/approved commit/);
   }
   for(const dir of [repo,archive]){
-    const file=join(dir,'scripts/record-demo.mjs'),original=readFileSync(file);
-    writeFileSync(file,'different recording');assert.throws(()=>releaseSource(dir,pinFile),/working input/);writeFileSync(file,original);
+    for(const name of ['scripts/record-demo.mjs','server/derivatives.js']){
+      const file=join(dir,name),original=readFileSync(file);
+      writeFileSync(file,'different source');assert.throws(()=>releaseSource(dir,pinFile),/working input/);writeFileSync(file,original);
+    }
     const extra=join(dir,'extension/extra.js');
     writeFileSync(extra,'different packaged input');assert.throws(()=>releaseSource(dir,pinFile),/working input/);rmSync(extra);
   }

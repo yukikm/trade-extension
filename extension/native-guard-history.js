@@ -1,3 +1,4 @@
+import { latestReceipt } from './guard-freshness.js';
 import { gmtradeOwnerPage, gmtradePositions } from './gmtrade.js';
 import { gmtradeCashPostings } from './native-cash-postings.js';
 import { gmtradeScopeNote } from './gmtrade-settlement.js';
@@ -8,10 +9,12 @@ import { phoenixGuardHistory } from './phoenix-guard-history.js';
 
 async function gmtradeGuardHistory(account, fetcher, now, start, basis) {
   const pages = [];
+  const checkFunding = globalThis.chrome?.permissions?.contains ?
+    await chrome.permissions.contains({origins:['https://api.mainnet-beta.solana.com/*']}) : false;
   let before = null, pageError;
   do {
     try {
-      const page = await gmtradeOwnerPage(account, { before, fetcher });
+      const page = await gmtradeOwnerPage(account, { before, fetcher, checkFunding });
       pages.push(page.events);
       before = page.next;
     } catch (error) {
@@ -43,7 +46,9 @@ async function gmtradeGuardHistory(account, fetcher, now, start, basis) {
   const coverage = tr('GMTradeの全市場の取引イベントを照合。', 'Checked GMTrade trade events across all markets. ') + gmtradeScopeNote();
   const dailyReason = tr('GMTradeの履歴に未取得ページ、未確認の建玉、または順序不整合があります。',
     'GMTrade history contains a missing page, an unverified lifecycle or inconsistent execution order.');
-  const result = { closes, closesComplete: !pageError && closed.every(verified) && positions.every(p => p.complete) &&
+  const historySource = continuous ? latestReceipt(events, e => e.time, e => e.recordId) : null;
+  const stateSource = historySource && { ...historySource, verified: positions.every(p => p.complete), kind: 'indexed_trade_update' };
+  const result = { closes, historySource, stateSource, closesComplete: !pageError && closed.every(verified) && positions.every(p => p.complete) &&
     events.every(e => e.time <= now && (e.afterAtoms === '0') === (e.afterUsd === '0')),
     cashflows: [], dailyComplete: false, coverage, dailyReason };
   if (start == null || !continuous || positions.some(p => p.lastAt >= start && !p.complete)) return result;

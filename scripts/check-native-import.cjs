@@ -107,12 +107,15 @@ async function save(page, button) {
     const file = await (await import('./review-history.js')).loadStoredHistory();
     return file && file.revision !== previous;
   }, revision);
+  await page.getByRole('button',{name:/View saved history|保存した履歴を見る/}).waitFor();
   await page.locator('#review-body .review-streaks').waitFor();
 }
 
 async function changeLanguage(page, lang) {
-  page.once('dialog', dialog => dialog.accept());
-  await Promise.all([page.waitForEvent('load'), page.locator('#language').click()]);
+  if (await page.locator('html').getAttribute('lang') !== lang) {
+    page.once('dialog', dialog => dialog.accept());
+    await Promise.all([page.waitForEvent('load'), page.locator('#language').click()]);
+  }
   await page.locator('html[lang="' + lang + '"] #review-body .review-streaks').waitFor();
 }
 
@@ -323,6 +326,7 @@ async function checkPhoenix(page, state) {
   state.phoenixCount = 5;
   state.phoenixReads = [];
   const before = await readJournal(page);
+  assert.equal(before.nativePositions.filter(p=>p.venue==='phoenix').length,4);
   state.omitPhoenix = 3;
   await lookup(page, 'phoenix');
   const update = body.getByRole('button', { name: 'Verify and import updates' });
@@ -410,7 +414,7 @@ async function deleteStagedHistory(page) {
       context = await browser.newContext({ locale: 'en-US' });
     } else {
       context = await launchInstalled('en-US', ['--host-resolver-rules=MAP * ~NOTFOUND']);
-      const { manifest } = await workerInfo(context);
+      const { manifest } = await workerInfo(context, 'en');
       origin = 'chrome-extension://' + manifest.id;
     }
     const errors = [], state = { minute: 10 };

@@ -1,3 +1,6 @@
+import { needsPayment, paidFunding } from './gmtrade-funding-paid.js';
+import { collateralTokens } from './gmtrade-pools.js';
+import { fundingReceipt } from './gmtrade-funding.js';
 import { decimal, textAmount, UNIT } from './decimal.js';
 import { GMTRADE_POOLS, gmtradeHistoryReason } from './gmtrade-settlement.js';
 
@@ -46,7 +49,7 @@ function phoenixRows(p) {
   const realized = agrees(fills.map(e => e.reportedRealizedPnl), p.grossExact);
   const funding = agrees(fills.map(e => e.intervalFunding), amount(p.fundingExact, -1n));
   for (const [i,e] of fills.entries()) {
-    const fee = feesAgree ? e.fee : null, coordinate = { chainOrder:e.id, part:p.nativeId };
+    const fee = feesAgree ? e.fee : null, coordinate = { slot:e.slot, chainOrder:e.id, part:p.nativeId };
     out.push(nativeRow(p,e,exact(fee) && decimal(fee) < 0n ? 'rebate' : 'tradeFee','fees',fee,'USDC',
       { sign:-1n, fields:coordinate }));
     if (realized && ['部分決済','決済'].includes(e.action))
@@ -71,16 +74,13 @@ const gmFees = [
   ['borrowing','borrow','feesTotalBorrowingFeeAmount'],
   ['funding','funding','feesFundingFeeAmount'],
 ];
-// Pool mints and SPL token precision from gmx-io/gmx-interface at
-// aec4960c1ddb802cd5895054eed394d5c2953c2a, src/config/gmsol/{markets,tokens}.ts.
-const collateralTokens = {
-  USDC: { mint:'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', decimals:6 },
-  WSOL: { mint:'So11111111111111111111111111111111111111112', decimals:9 },
-  WBTC: { mint:'3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh', decimals:8 },
-  WETH: { mint:'7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs', decimals:8 },
-};
 const uint128 = raw => typeof raw === 'string' && /^\d{1,39}$/.test(raw) && BigInt(raw) < 2n ** 128n;
 const gmUsdScale = UNIT / (10n ** 20n);
+
+const poolCollateral = market => GMTRADE_POOLS.get(market)?.match(/\[([A-Z]+)-([A-Z]+)\]$/);
+export function gmtradeCollateralMints(market) {
+  return (poolCollateral(market)?.slice(1) ?? []).map(symbol => collateralTokens[symbol].mint);
+}
 
 export function gmtradeCashPostings(p, options) {
   const out = [], reason = gmtradeHistoryReason(p.events, p.historySource, options);
@@ -88,17 +88,24 @@ export function gmtradeCashPostings(p, options) {
   const collateralMatches = ['long','short'].includes(firstCollateral) && p.events.every(e =>
     gmFees.every(([key]) => e.fees?.[key]?.token === firstCollateral) &&
     (!e.feeOracle || e.feeOracle.token === firstCollateral));
-  const collateral = GMTRADE_POOLS.get(p.market)?.match(/\[([A-Z]+)-([A-Z]+)\]$/);
+  const collateral = poolCollateral(p.market);
   for (const e of p.events) {
     if (e.action === '部分決済' || e.action === '最終決済')
       out.push(nativeRow(p,e,'realized','pnlPnl',reason ? null : e.pnl,'USD',
-        {fields:{ decimals:20, ...(reason && {reason}), chainOrder:e.id }}));
-    for (const [key,kind,field] of gmFees) {
-      const fee = e.fees?.[key], oracle = e.feeOracle;
+        {fields:{ decimals:20, ...(reason && {reason}), slot:e.slot, chainOrder:e.id }}));
+    const payment = paidFunding(e);
+    const legs = gmFees.flatMap(([key,kind,field]) => {
+      if (key !== 'funding' || !needsPayment(e) || !e.fundingPayment?.instruction || !payment.verified)
+        return [[key,kind,field,e.fees?.[key],e.feeOracle]];
+      return payment.legs.map((fee,i) => [key,kind,i ? 'paidInSecondaryOutputAmount' : 'paidInCollateralAmount',
+        fee,{...e.claimOracles?.[fee.token],token:fee.token}]);
+    });
+    for (const [key,kind,field,fee,oracle] of legs) {
       const token = fee?.token;
       const currency = token === 'long' ? collateral?.[1] : token === 'short' ? collateral?.[2] : null;
       const tokenInfo = collateralTokens[currency], precision = tokenInfo?.decimals, raw = fee?.atoms;
-      const verifiedAmount = !reason && collateralMatches && uint128(raw) && precision != null;
+      const paymentPending = key === 'funding' && !payment.verified;
+      const verifiedAmount = !paymentPending && !reason && collateralMatches && uint128(raw) && precision != null;
       const originalAmount = verifiedAmount ? textAmount(-BigInt(raw) * UNIT / 10n ** BigInt(precision)) : null;
       const hasOracle = verifiedAmount && oracle?.token === token && uint128(oracle.min) && uint128(oracle.max) &&
         BigInt(oracle.min) > 0n && BigInt(oracle.min) <= BigInt(oracle.max);
@@ -107,15 +114,28 @@ export function gmtradeCashPostings(p, options) {
       const conversion = valued ? { kind:'observed', rate:textAmount(BigInt(oracle.min) * gmUsdScale * 10n ** BigInt(precision)),
         source:'GMTrade TradeEvent collateral minimum oracle · USD per atom × 10^mint decimals', market:p.market, time:e.time }
         : missing('GMTrade collateral oracle');
-      out.push({kind,sourceType:'gmtrade',sourceId:e.id,field,postedAt:postedTime(e.time),chainOrder:e.id,
+      out.push({kind,sourceType:'gmtrade',sourceId:e.id,field,postedAt:postedTime(e.time),slot:e.slot, chainOrder:e.id,
         currency:currency || 'unknown', mint:tokenInfo?.mint ?? null, decimals:precision ?? null, sourceAmount:raw, sourceUnit:'atoms',
         originalAmount, usdAmount:valued ? amount(fee.valueUsd,-1n) : zero ? '0' : null, conversion,
-        ...(!valued && !zero && {reason:reason || (!collateralMatches ? 'collateral' : 'unconverted')})});
+        ...(!valued && !zero && {reason:reason || (paymentPending ? 'funding_payment_unverified' : !collateralMatches ? 'collateral' : 'unconverted')})});
     }
     for (const [key,branch,index] of [['claimLong','Long',1],['claimShort','Short',2]]) {
       const raw = e.fees?.[key]?.atoms;
       if (raw === '0') continue;
       const currency = collateral?.[index], tokenInfo = collateralTokens[currency];
+      const receipt = !reason && fundingReceipt(e,index === 1 ? 'long' : 'short');
+      if (receipt) {
+        const factor = 10n ** BigInt(receipt.decimals);
+        out.push({kind:'funding',sourceType:'gmtrade',sourceId:receipt.id,field:'CloseOrderV2.TransferChecked',
+          postedAt:receipt.time, observedAt:e.time, slot:receipt.slot, chainOrder:receipt.id, currency, mint:receipt.mint,
+          decimals:receipt.decimals, sourceAmount:raw, sourceUnit:'atoms',
+          originalAmount:textAmount(BigInt(raw) * UNIT / factor), usdAmount:receipt.usd,
+          conversion:receipt.usd == null ? missing('GMTrade receipt-time oracle') : {
+            kind:'observed', rate:textAmount(BigInt(receipt.oracleMin) * gmUsdScale * factor),
+            source:'GMTrade same-transaction TradeEvent minimum oracle', market:p.market, time:receipt.time },
+          ...(receipt.usd == null && {reason:'unconverted'})});
+        continue;
+      }
       out.push({kind:'funding',sourceType:'gmtrade',sourceId:e.id,field:'feesClaimableFundingFee' + branch + 'TokenAmount',
         postedAt:null, observedAt:postedTime(e.time), currency:currency || 'unknown', mint:tokenInfo?.mint ?? null, decimals:tokenInfo?.decimals ?? null,
         sourceAmount:raw ?? null, sourceUnit:'claimable atoms', originalAmount:null, usdAmount:null,

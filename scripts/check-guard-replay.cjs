@@ -28,7 +28,7 @@ function fixture() {
 (async () => {
   const context = await launchInstalled('ja-JP');
   try {
-    const { manifest, worker } = await workerInfo(context);
+    const { manifest, worker } = await workerInfo(context, 'ja');
     const dashboard = 'chrome-extension://' + manifest.id + '/dashboard.html';
     const page = await context.newPage(), errors = [];
     page.setDefaultTimeout(8000);
@@ -104,7 +104,7 @@ function fixture() {
     assert.equal(await field('dailyLimit').inputValue(), '25');
     assert.equal(await field('lossThreshold').inputValue(), '10');
     const select = body.locator('label').filter({ hasText: /^口座/ }).locator('select');
-    await select.selectOption(JSON.stringify(['bulk', 'another', null]));
+    await select.selectOption(JSON.stringify(['bulk', 'another', null, 'file']));
     assert.equal(await field('dailyLimit').inputValue(), '100');
     assert.equal(await load.count(), 0);
     assert.equal((await values())[2][1], '0');

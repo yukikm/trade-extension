@@ -5,7 +5,7 @@ const { launchInstalled, workerInfo } = require('./extension-browser.cjs');
   for (const locale of ['en-US','ja-JP']) {
     const browser = await launchInstalled(locale, ['--host-resolver-rules=MAP * ~NOTFOUND']);
     try {
-      const {manifest} = await workerInfo(browser);
+      const {manifest} = await workerInfo(browser, locale);
       const page = await browser.newPage();
       page.setDefaultTimeout(11000);
       const errors=[];
@@ -14,7 +14,7 @@ const { launchInstalled, workerInfo } = require('./extension-browser.cjs');
       await page.goto(url+'?mode=demo');
       await page.locator('#save:enabled').waitFor();
       const baseline = await page.locator('#top-mean').textContent();
-      await page.locator('#execution-model summary').click();
+      await page.locator('#execution-model > summary').click();
       const summary = page.locator('#execution-result strong');
       await summary.waitFor();
       assert.match(await summary.textContent(),/Synthetic example|合成例/);
@@ -62,7 +62,7 @@ const { launchInstalled, workerInfo } = require('./extension-browser.cjs');
       await page.waitForFunction(async () => (await (await import('./storage.js')).allPlans()).length === 3);
       assert.equal(await page.evaluate(async () =>
         (await (await import('./storage.js')).allPlans()).filter(p => p.execution).length), 1);
-      await page.locator('#execution-model summary').click();
+      await page.locator('#execution-model > summary').click();
       await summary.waitFor();
       await page.locator('#position-change summary').click();
       await page.locator('#change-heldSide').selectOption('long');

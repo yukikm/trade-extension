@@ -192,6 +192,12 @@ async function live(page, dashboard) {
   assert.equal(await page.locator('#save-msg').innerText(), '');
   await preview(page, { count: 1, mean: 1 });
   await group.selectOption(account('isolated'));
+  // A changed account cancels the pending write. Save the verified snapshot
+  // explicitly once the original account is selected again.
+  assert.equal(await page.evaluate(async () => (await (await import('./storage.js')).allPlans())
+    .filter(plan => plan.mode === 'live').length), 0);
+  await page.locator('#save:enabled').click();
+  await page.locator('#save-msg').filter({ hasText: '保存しました' }).waitFor();
   await journal(page, { ...enriched, side: 'long', range: 'all', account: account('isolated') });
   await page.locator('nav [data-page="analysis"]').click();
   await preview(page, enriched);
@@ -219,16 +225,46 @@ async function live(page, dashboard) {
     const { allPlans } = await import('./storage.js');
     return (await allPlans()).find(plan => plan.mode === 'live');
   });
-  assert.doesNotMatch(JSON.stringify(saved), /test-owner|isolated/);
-  // The selected candle itself can lack a baseline. Acquiring those bars
-  // should restore the comparison without changing the replay inputs.
+  const {referenceAccount, similarSnapshot:{matchedRows,candidates,...summary}, ...visible} = saved;
+  assert.equal(referenceAccount, 'test-owner');
+  assert.equal(matchedRows.length,2);
+  assert.ok(matchedRows.every(row=>JSON.parse(row.id)[1]===referenceAccount && JSON.parse(row.id)[2]==='isolated'));
+  // Preserve the account only in the local erasure key and the IDs
+  // required to reproduce the selected ledger rows.
+  assert.ok(candidates.length>=matchedRows.length);
+  assert.ok(candidates.every(row=>JSON.parse(row.id)[1]===referenceAccount && JSON.parse(row.id)[2]==='isolated'));
+  assert.doesNotMatch(JSON.stringify([visible,summary]), /test-owner|isolated/);
+  assert.doesNotMatch(await page.locator('.plan-similar > summary').innerText(), /test-owner|isolated/);
+  // The public window from the first backfill survives a dashboard reload
+  // independently of the account history. No repeat lookup is necessary.
   await replaceJournal(other, history());
   await page.locator('nav [data-page="analysis"]').click();
-  await group.selectOption(account('isolated'));
+  await selectEarlyCandle(page);
+  await preview(page, { count: 1, mean: 300 });
+  assert.ok(await page.locator('#similar-backfill').isHidden());
+  await other.close();
+}
+
+async function selectEarlyCandle(page) {
+  await page.locator('#similar-account').selectOption(account('isolated'));
+  const slider = page.getByRole('slider', { name: /先物5分足/ });
   await slider.press('Home');
   for (let i = 0; i < 6; i++) await slider.press('ArrowRight');
+}
+
+async function missingBaseline(page, dashboard) {
+  // Use a fresh profile so the reference candle really lacks its baseline.
+  await page.goto(dashboard + '?mode=demo');
+  await replaceJournal(page, history());
+  await page.goto(dashboard + '?venue=bulk');
+  await page.locator('#save:enabled').waitFor();
+  await selectEarlyCandle(page);
+  assert.match(await page.locator('#similar-coverage').innerText(), /不足/);
+  assert.ok(await page.locator('#similar-stats').isHidden());
+  const simulated = await page.locator('#metrics').textContent();
   await page.locator('#similar-backfill').click();
   await preview(page, { count: 1, mean: 300 });
+  assert.equal(await page.locator('#metrics').textContent(), simulated);
   await journal(page, { count: 1, mean: 300, cost: 1, tailMean: 300, side: 'long', range: '100' });
   // The trade has settled, but none of its hypothetical exits has closed
   // yet at the chosen candle. The tab already has all of those future bars.
@@ -254,15 +290,15 @@ async function live(page, dashboard) {
   assert.match(await streaks.innerText(), /判定 0件 ／ 対象 1件/);
   assert.doesNotMatch(await streaks.innerText(), /\$400\.00/);
   assert.equal(await comparison.locator('[data-exit-stats]').count(), 0);
-  await other.close();
 }
 
-async function main() {
+async function withDashboard(check) {
   const context = await chromium.launchPersistentContext('', launchOptions(true));
   try {
-    const { manifest } = await workerInfo(context);
+    const { manifest } = await workerInfo(context, 'ja');
     const dashboard = 'chrome-extension://' + manifest.id + '/dashboard.html';
     const errors = [];
+    let backfills = 0;
     context.setDefaultTimeout(8000);
     context.on('page', page => page.on('pageerror', error => errors.push(error.message)));
     await context.route(/^https?:/, route => {
@@ -270,7 +306,9 @@ async function main() {
       const url = new URL(request.url());
       if (request.method() !== 'GET' || /test-owner|isolated/i.test(url.href)) errors.push(url.href);
       if (url.hostname === 'api.geckoterminal.com') {
-        const series = url.searchParams.get('limit') === '876' ? prior.concat(bars) : bars;
+        const backfill = url.searchParams.get('limit') === '876';
+        if (backfill) backfills++;
+        const series = backfill ? prior.concat(bars) : bars;
         return route.fulfill({ json: { data: { attributes: {
           ohlcv_list: series.map(([time, ...rest]) => [time / 1000, ...rest]),
         } } } });
@@ -281,13 +319,21 @@ async function main() {
     });
     const page = await context.newPage();
     await page.clock.setFixedTime(new Date(until));
-    await replay(page, dashboard);
-    await live(page, dashboard);
+    await check(page, dashboard);
+    assert.equal(backfills, 1, 'only one explicit backfill per profile');
     assert.deepEqual(errors, []);
-    console.log('PASS installed similarity preview, plan snapshot, attribution, journal filters and cross-tab removal');
   } finally {
     await context.close();
   }
+}
+
+async function main() {
+  await withDashboard(async (page, dashboard) => {
+    await replay(page, dashboard);
+    await live(page, dashboard);
+  });
+  await withDashboard(missingBaseline);
+  console.log('PASS installed similarity preview, plan snapshot, attribution, journal filters and cross-tab removal');
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });

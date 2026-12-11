@@ -108,7 +108,7 @@ async function run() {
       const [line] = await once(server.stdout, 'data');
       origin = new URL(String(line).trim().split(' ').at(-1)).origin;
     } else {
-      origin = 'chrome-extension://' + (await workerInfo(context)).manifest.id;
+      origin = 'chrome-extension://' + (await workerInfo(context, 'en')).manifest.id;
     }
     const url = origin + '/dashboard.html?venue=bulk&symbol=SOL#journal';
     await context.route(/^https?:/, route => {
@@ -221,14 +221,19 @@ async function run() {
     assert.deepEqual(await detail.locator('tbody tr').nth(2).locator('td').allTextContents(),
       ['Entry price / weighted avg.', '$13.00', '$13.50', '+$0.50']);
 
-    // These still reconstruct exactly the same round trip. They must not
-    // certify a normal entry on behalf of the saved order click.
+    // A liquidation or self-trade may reconstruct a round trip but must not
+    // certify an entry. Contradictory fee receipts must hold the entire market
+    // and leave previously verified events unchanged, just like a partial feed.
     for (badFill of [{ reasonCode: 1, reason: 'liquidation' },
       { maker: owner, orderIdMaker: id(2) }, { takerFee: '-0.04' }, { partial: true, fee: '-1' }]) {
       const events = async () => (await readJournal(page)).events;
       const before = await events();
-      await verifyAndImport(page, 1, badFill.partial);
-      if (badFill.partial) assert.deepEqual(await events(), before);
+      await verifyAndImport(page, badFill.takerFee ? 0 : 1, badFill.partial);
+      if (badFill.partial || badFill.takerFee) assert.deepEqual(await events(), before);
+      if (badFill.takerFee) {
+        const { bulkGaps } = await readJournal(page);
+        assert.deepEqual(bulkGaps.map(g => [g.account, g.symbol, g.reason]), [[owner, symbol, 'receipts']]);
+      }
       await unlink(split).waitFor();
       assert.equal(await compare.count(), 0, JSON.stringify(badFill));
       await page.locator('nav [data-page="journal"]').click();
@@ -237,6 +242,7 @@ async function run() {
     executed = true;
     await page.clock.setFixedTime(new Date(at(500)));
     await verifyAndImport(page, 2);
+    assert.deepEqual((await readJournal(page)).bulkGaps, [], 'matching fee receipts resolve the held market');
     await plan(open).getByRole('button', { name: 'Compare with realized P&L' }).click();
     await detail.getByText(/Realized net P&L \$2\.96/).waitFor();
     assert.ok((await detail.innerText()).includes(open));

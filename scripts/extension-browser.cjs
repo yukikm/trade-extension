@@ -5,7 +5,7 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 const extension = path.resolve(__dirname, '../extension');
 
-function launchOptions(installed, headless = true, locale = 'ja-JP') {
+function launchOptions(installed, headless = true, locale = 'ja-JP', extensionPath = extension) {
   const configured = process.env.CHROMIUM_PATH;
   const executablePath = configured || [chromium.executablePath(), '/usr/bin/chromium'].find(fs.existsSync);
   if (!executablePath) throw Error('Chromiumが必要です。npx playwright install chromium で用意できます。');
@@ -16,7 +16,7 @@ function launchOptions(installed, headless = true, locale = 'ja-JP') {
     viewport: { width: 1440, height: 980 },
     // The original fixture assertions exercise Japanese captions.
     args: ['--lang=' + locale, ...(installed
-      ? ['--load-extension=' + extension, '--disable-extensions-except=' + extension] : [])],
+      ? ['--load-extension=' + extensionPath, '--disable-extensions-except=' + extensionPath] : [])],
     ...(installed ? { ignoreDefaultArgs: ['--disable-extensions'] } : {}),
   };
 }
@@ -24,8 +24,8 @@ function launchOptions(installed, headless = true, locale = 'ja-JP') {
 // Launch an installed extension with a specific Chrome UI language. On macOS
 // --lang alone does not reliably localize the manifest. Pass AppleLanguages to
 // just this process. Playwright treats its separate argument as a second URL.
-async function launchInstalled(locale, extraArgs = [], { offline = false } = {}) {
-  const options = launchOptions(true, true, locale);
+async function launchInstalled(locale, extraArgs = [], { offline = false, extensionPath = extension } = {}) {
+  const options = launchOptions(true, true, locale, extensionPath);
   options.args.push(...extraArgs);
   if (offline) {
     options.offline = true;
@@ -58,7 +58,9 @@ async function pauseUntil(read, timeout = 10000, label = 'state change') {
   throw Error('Timed out waiting for ' + label);
 }
 
-async function workerInfo(context) {
+// Set a saved language only for scenarios whose controls expect that language.
+// Tests of Chrome's default locale call this without a preference.
+async function workerInfo(context, locale) {
   const worker = await pauseUntil(
     () =>
       context
@@ -72,6 +74,11 @@ async function workerInfo(context) {
     return { id: chrome.runtime.id, manifest_version, name, version };
   });
   if (manifest.manifest_version !== 3 || manifest.name !== 'Perp Atlas') throw Error('Unexpected extension');
+  if (locale !== undefined) {
+    const language = new Intl.Locale(locale).language;
+    if (!['ja', 'en'].includes(language)) throw Error('Unsupported test locale: ' + locale);
+    await worker.evaluate(language => chrome.storage.local.set({ 'perp-atlas/language': language }), language);
+  }
   return { worker, manifest };
 }
 
@@ -115,12 +122,13 @@ async function panelDriver(page) {
           );
           if (!node || node.disabled || !node.checkVisibility()) return null;
           node.scrollIntoView({ block: 'nearest' });
-          const rect = node.getBoundingClientRect();
-          const x = rect.x + rect.width / 2,
-            y = rect.y + rect.height / 2;
-          if (document.elementFromPoint(x, y) !== root.host || !node.contains(root.elementFromPoint(x, y)))
-            return null;
-          return [x, y];
+          // Inline links can wrap. Their bounding box can have empty space between lines.
+          for (const rect of node.getClientRects()) {
+            const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+            if (document.elementFromPoint(x, y) === root.host && node.contains(root.elementFromPoint(x, y)))
+              return [x, y];
+          }
+          return null;
         }, label),
       10000,
       label

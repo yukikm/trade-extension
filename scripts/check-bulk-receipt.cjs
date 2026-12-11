@@ -2,8 +2,9 @@
 // has no transaction sender or wallet, and the browser has no network access.
 const { readJournal } = require('./history-fixture.cjs');
 const assert = require('node:assert/strict');
-const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./extension-browser.cjs');
+const { workerInfo, panelDriver, pauseUntil } = require('./extension-browser.cjs');
 
+const launchGuardBrowser = require('./installed-guard-fixture.cjs');
 const owner = '1'.repeat(32), oid = '1'.repeat(31) + '2';
 const venue = 'https://app.bulk.trade/trade/SOL-USD';
 
@@ -68,13 +69,13 @@ async function ticket(page, scenario) {
   }, { owner, oid, scenario });
 }
 
-async function run() {
-  const context = await launchInstalled('en-US', ['--host-resolver-rules=MAP * ~NOTFOUND']);
+async function run(calibrated) {
+  const context = await launchGuardBrowser('en-US', calibrated ? 'bulk' : null);
   try {
     const errors = [];
     context.on('weberror', event => errors.push(event.error().message));
     context.setDefaultTimeout(7000);
-    const { manifest } = await workerInfo(context);
+    const { manifest } = await workerInfo(context, 'en');
     let placedAt, captured;
     await context.route(/^https?:/, async route => {
       const req = route.request(), url = new URL(req.url());
@@ -99,8 +100,8 @@ async function run() {
     const review = await context.newPage();
     await review.goto('chrome-extension://' + manifest.id + '/dashboard.html?venue=bulk&symbol=SOL#journal');
     const plans = () => review.evaluate(async () => (await import('./storage.js')).allPlans());
-    for (const scenario of ['wrong', 'concurrent', 'switch', 'batch', 'rounded', 'changed-price', 'invalid-frame',
-      'rounded-id', 'resolver-replaced', 'detached', 'direct']) {
+    for (const scenario of calibrated ? ['wrong', 'concurrent', 'switch', 'batch', 'rounded', 'changed-price', 'invalid-frame',
+      'rounded-id', 'resolver-replaced', 'detached', 'direct'] : ['direct']) {
       const page = await context.newPage();
       await page.goto(venue);
       await page.locator('aside[aria-label="Perp Atlas"]').waitFor();
@@ -119,12 +120,16 @@ async function run() {
         }
       }, owner);
       await panel.click('Enable in this tab');
-      await pauseUntil(() => panel.read(root => root.textContent.includes('Order safeguards · Enabled')),
-        5000, 'the BULK evidence');
+      const expected = calibrated ? 'Order safeguards · Enabled' : 'This route has no measured freshness limit.';
+      await pauseUntil(() => panel.read((root, text) => root.textContent.includes(text), expected), 5000, expected);
       const count = (await plans()).length;
       await page.locator('#buy').click();
       await page.waitForFunction(() => window.delivered);
       assert.equal(await page.evaluate(() => window.activations), 1);
+      if (!calibrated) {
+        assert.deepEqual(await plans(), [], 'uncalibrated release must pass the native click without saving a plan or receipt');
+        return;
+      }
       await pauseUntil(async () => (await plans()).length === count + 1, 3000, 'the saved click');
       if (scenario === 'direct') {
         await pauseUntil(async () => (await plans()).some(p => p.bulkReceipt), 3000, 'response ID storage');
@@ -261,4 +266,4 @@ async function checkBridge() {
     console.log('PASS BULK submission time from the matching activation and exchange response in Chromium');
   } finally { await browser.close(); }
 }
-(process.argv.includes('--bridge-only') ? checkBridge() : run()).catch(error => { console.error(error); process.exitCode = 1; });
+(process.argv.includes('--bridge-only') ? checkBridge() : run(false).then(() => run(true))).catch(error => { console.error(error); process.exitCode = 1; });

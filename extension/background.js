@@ -4,11 +4,14 @@ import { explanationOrigin as newsOrigin } from './explanation-endpoint.js';
 import { readAccountFence, accountWrite } from './account-erasure.js';
 import { tr, ready, currentLanguage } from './i18n.js';
 import { isOrderAsset } from './markets.js';
-import { contextFromUrl, dashboardUrl } from './venue-context.js';
+import { contextFromUrl, dashboardUrl, venueTabPatterns } from './venue-context.js';
 import { chartBar, observedChartBar, pickChartBar } from './live-chart.js';
 import { createLiveService } from './live-worker.js';
 import { timedBulkReceipt } from './bulk-receipt.js';
-import { attachBulkReceipt } from './storage.js';
+import { competingJupiterPlan } from './jupiter-match.js';
+import { jupiterOrderReceipt, jupiterRpcOrigin, jupiterSignature, jupiterSubmissionWindow, jupiterReceiptRevision } from './jupiter-receipt.js';
+import { attachBulkReceipt, getPlan, replaceGmSubmission, replaceJupiterReceipt } from './storage.js';
+import { gmPlan, gmRpc, gmSignature, gmSubmission } from './gmtrade-submission.js';
 import { openClickReview } from './click-review.js';
 import { clickCandle } from './click-candle.js';
 import { formatVolumeRatio } from './spot-regime.js';
@@ -19,7 +22,7 @@ import { createMarketOverview } from './click-market-overview.js';
 import { listPresets, savePreset } from './presets.js';
 import { guardOrderLot } from './order-lots.js';
 import { createGuardService, guardObservationMs } from './guard-evidence.js';
-import { isGuardScope, withGuardHistoryRead } from './guard-history-update.js';
+import { isGuardScope, retireGuardObservations, withGuardHistoryRead, withGuardObservation } from './guard-history-update.js';
 import { createSnapshotService, consistentGuardPosition } from './account-snapshot.js';
 import { installBulkGuardIdentity } from './bulk-guard.js';
 import { createGuardSettings } from './guard-settings.js';
@@ -49,6 +52,8 @@ const marketOverview = createMarketOverview({
 // Short-lived one-use authorizations. Worker suspension falls back to the
 // regular manual order picker; never recover a receipt from a different tab.
 const pendingBulk = new Map();
+const pendingJupiter = new Map();
+const pendingGmTrade = new Map();
 const guard = createGuardService({
   session: chrome.storage?.session ?? null,
   withPhoenixWrite: (account, generation, write) => accountWrite({venue:'phoenix',account}, generation, write),
@@ -58,13 +63,14 @@ const snapshotRequests = new Map();
 const guardSettings = createGuardSettings();
 const gmtradeIndexer = { origins: ['https://gmx-solana-sqd.squids.live/*'] };
 chrome.tabs.onRemoved?.addListener((tabId) => {
+  for (const key of pendingGmTrade.keys()) if (key.startsWith(tabId+':')) pendingGmTrade.delete(key);
   cancelTabReads(tabId);
   marketOverview.forget(tabId);
   snapshots.cancel(tabId);
   snapshotRequests.delete(tabId);
   void live.closeTab(tabId);
 });
-const requests = new Set(['live-public-stop', 'read-venue', 'open-analysis', 'live-chart', 'live-chart-close', 'live-candle', 'live-candle-news', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-entry-save', 'live-bulk-receipt', 'live-guard', 'live-account-snapshot', 'live-account-permission', 'live-account-stop', 'live-account-changed', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
+const requests = new Set(['live-public-stop', 'read-venue', 'open-analysis', 'live-chart', 'live-chart-close', 'live-candle', 'live-candle-news', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-entry-prepare', 'live-entry-save', 'live-bulk-receipt', 'live-jupiter-submission', 'live-gmtrade-submission', 'live-guard', 'live-account-snapshot', 'live-account-permission', 'live-account-stop', 'live-account-changed', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
 const clickRequests = new Set(['live-click-market', 'live-click-commentary', 'live-click-history', 'live-click-exits']);
 
 function openDashboard(context, section, bar) {
@@ -124,9 +130,33 @@ function contentUrl(message, sender) {
   return origin;
 }
 
-async function notifyGuardTabs(origin, venue, scope, exceptTab) {
+// Only explicitly enabled guards open a port. The sending tab never has to
+// read an account, order, or quantity to retire old observations in its venue.
+const guardPorts = new Map();
+chrome.runtime.onConnect?.addListener(port => {
+  if (port.name !== 'perp-atlas-guard') return;
+  const sender = port.sender;
+  const venue = contextFromUrl(sender?.url)?.venue;
+  if (!venue || sender.id !== chrome.runtime.id || sender.frameId !== 0 || !Number.isInteger(sender.tab?.id)) {
+    port.disconnect();
+    return;
+  }
+  guardPorts.set(port, {venue, tabId:sender.tab.id});
+  port.onDisconnect.addListener(() => guardPorts.delete(port));
+});
+
+function notifyGuardAction(venue, fromTab) {
+  for (const [port, scope] of guardPorts) {
+    if (scope.venue !== venue || scope.tabId === fromTab) continue;
+    try { port.postMessage({type:'guard-peer-action'}); }
+    catch { guardPorts.delete(port); }
+  }
+}
+
+async function notifyGuardTabs(venue, scope, exceptTab, signal) {
   const {account, pdaIndex = 0, subaccount = 0, positionsChanged = false} = scope;
-  const tabs = await chrome.tabs.query({url:origin + '/*'});
+  const tabs = await chrome.tabs.query({url:venueTabPatterns(venue)});
+  signal?.throwIfAborted();
   const clock = venue === 'phoenix' && scope.pdaCoordinate;
   const notice = {type:clock && !positionsChanged ? 'phoenix-position-version' : 'guard-invalidated',
     venue,account,pdaIndex,subaccount,positionsChanged,
@@ -137,11 +167,13 @@ async function notifyGuardTabs(origin, venue, scope, exceptTab) {
 }
 
 async function eraseNotice(scope) {
+  retireGuardObservations(scope.venue, scope.account);
   await guard.invalidateAccount(scope.venue, scope.account);
   invalidateExplanations(scope);
   for (const [id, p] of pendingBulk) if (scope.venue === 'bulk' && p.account === scope.account) pendingBulk.delete(id);
   for (const [id, pending] of snapshotRequests)
     if (pending.venue === scope.venue && pending.account === scope.account) snapshotRequests.delete(id);
+  await live.forgetConfirmations(scope.venue,scope.account);
   snapshots.invalidate(scope.venue,scope.account);
   // After a confirmed journal commit, a frozen tab cannot extend a previously
   // issued stop beyond its existing lease. A missing response is not an ACK.
@@ -315,8 +347,9 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
   }
   if (message.type === 'live-guard-invalidate') {
     snapshots.invalidate(context.venue, message.account);
+    retireGuardObservations(context.venue, message.account, message.pdaIndex ?? 0, message.subaccount ?? 0);
     guard.invalidate(context.venue, message);
-    await notifyGuardTabs(url.origin, context.venue, message, sender.tab.id);
+    await notifyGuardTabs(context.venue, message, sender.tab.id);
     return {ok:true};
   }
   const ownerScope = { venue: context.venue, account: message.account };
@@ -337,22 +370,28 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
     }
     if (message.operation === 'read') return {ok:true, accountGeneration:await readAccountFence(ownerScope), record:await guardSettings.read(venue, message)};
     const record = await accountWrite(ownerScope, message.accountGeneration, () => guardSettings.write(venue, message));
+    retireGuardObservations(venue, message.account, message.pdaIndex ?? 0, message.subaccount ?? 0);
+    guard.invalidate(venue, message);
+    await notifyGuardTabs(venue, message);
     return {ok:true, record};
   }
   if (message.type === 'live-guard') {
     const assertGeneration = async () => {
-      if ((message.accountGeneration ?? null) !== await readAccountFence(ownerScope)) throw Error(tr('口座をもう一度有効にしてください。','Enable the account again.'));
+      const generation = await readAccountFence(ownerScope);
+      signal?.throwIfAborted();
+      if ((message.accountGeneration ?? null) !== generation) throw Error(tr('口座をもう一度有効にしてください。','Enable the account again.'));
     };
     await assertGeneration();
     if (context.venue === 'gmtrade' && !(await chrome.permissions.contains(gmtradeIndexer)))
       throw Error(tr('GMTradeの履歴照会を許可してください。', 'Allow access to GMTrade history first.'));
     // A one-tab ledger read has no rule revision or order hook.
     if (message.dailyOnly === true) {
-      const result = await guard(context.venue, {...message, symbol:context.symbol});
+      const result = await guard(context.venue, {...message, symbol:context.symbol}, signal);
       await assertGeneration();
       return { ...result, ruleRevision: null };
     }
     const initial = await guardSettings.current(context.venue, message);
+    signal?.throwIfAborted();
     if (!initial.matches) return {ok:false, settingsChanged:true, record:initial.record};
     // An unavailable sizing rule must not delay safeguards for same-side entries.
     let observedLot = null;
@@ -360,23 +399,27 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
       void guardOrderLot({ venue:'bulk', symbol:context.symbol, marketId:context.symbol + '-USD' })
         .then(lot => { observedLot = lot; }, () => {});
     }
-    const evidence = await guard(context.venue, {...message, symbol:context.symbol});
+    const evidence = await guard(context.venue, {...message, symbol:context.symbol,
+      ruleVersion:initial.record?.version ?? null, ruleRevision:initial.record?.revision ?? null}, signal);
+    signal?.throwIfAborted();
     // The poller may have changed settings or switched to tracking while the
     // snapshot was in flight. Invalidate every matching tab before checking revisions.
-    if (evidence.positionsChanged || evidence.pdaAdvanced) await notifyGuardTabs(url.origin, context.venue, evidence);
+    if (evidence.positionsChanged || evidence.pdaAdvanced) await notifyGuardTabs(context.venue, evidence, undefined, signal);
     const latest = await guardSettings.current(context.venue, message);
+    signal?.throwIfAborted();
     if (!latest.matches) return {ok:false, settingsChanged:true, record:latest.record};
     const accountSnapshot = snapshots.current(sender.tab.id, sender.documentId, context.venue, context.symbol, message.account);
     if (accountSnapshot && evidence.mode === 'net' &&
         !consistentGuardPosition(accountSnapshot, evidence.position)) evidence.position = null;
     evidence.ruleRevision = latest.record?.revision ?? null;
     if (observedLot && observedLot.validUntil > Date.now()) evidence.orderLot = observedLot;
-    if (sender.documentId && ['jupiter', 'bulk', 'phoenix', 'gmtrade'].includes(context.venue) && evidence.validUntil > Date.now()) {
+    const identityUntil = message.observeAdvice === true ? Math.max(evidence.validUntil, evidence.observationValidUntil || 0) : evidence.validUntil;
+    if (sender.documentId && ['jupiter', 'bulk', 'phoenix', 'gmtrade'].includes(context.venue) && identityUntil > Date.now()) {
       const channel = crypto.randomUUID();
       try {
         const bulk = context.venue === 'bulk';
         const extended = ['phoenix', 'gmtrade'].includes(context.venue);
-        const args = [evidence.account, channel, url.pathname, evidence.validUntil];
+        const args = [evidence.account, channel, url.pathname, identityUntil];
         if (bulk) args.push(evidence.position);
         if (extended) args.push(context.venue, evidence.pdaIndex, evidence.subaccount);
         args.push(context.symbol);
@@ -387,10 +430,17 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
           func: extended ? installVenueGuardIdentity : bulk ? installBulkGuardIdentity : installJupiterGuardIdentity,
           args,
         });
-        if (result === true) evidence.identityChannel = channel;
+        if (result === true && !signal?.aborted) evidence.identityChannel = channel;
       } catch { /* A moved or closed document cannot verify the active account. */ }
     }
     await assertGeneration();
+    // Recheck after the asynchronous account identity handshake and settings lookup.
+    if (!guard.deliveryIsCurrent(evidence)) {
+      evidence.validUntil = 0;
+      evidence.observationValidUntil = 0;
+      evidence.freshness = {...evidence.freshness, validUntil:0, reason:'invalidated'};
+      if (evidence.daily) evidence.daily = {...evidence.daily, validUntil:0};
+    }
     if (!guard.positionIsCurrent(evidence)) evidence.position = null;
     return evidence;
   }
@@ -435,11 +485,33 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
       () => live.estimate(context.venue, scope, draft, context.symbol, observed));
   }
   if (message.type === 'live-entry-save') {
-    const pending = await clickedDraft, action = message.action;
-    const result = await withOrderAccounts(context.venue, {account:action.account, generation:action.accountGeneration},
+    const action = message.action;
+    // Register candidates before the first await. Another tab may submit while
+    // either plan's durable write or the matching RPC is still pending.
+    let selection;
+    if(context.venue==='jupiter' && sender.documentId && typeof action?.eventId==='string') {
+      const now=Date.now(), id='native-'+action.eventId;
+      for(const [key,item] of pendingJupiter) if(item.until<=now) pendingJupiter.delete(key);
+      selection={id,scope,account:action.account,until:action.clickedAt+jupiterSubmissionWindow,
+        plan:{id,venue:'jupiter',mode:'live',dataMode:'live-order',account:action.account,symbol:context.symbol,side:action.side,
+          time:action.clickedAt,inputUnit:action.unit,capture:{purpose:action.purpose,rawQuantity:action.rawQuantity,orderType:action.orderType}}};
+      pendingJupiter.set(id,selection);
+    }
+    const pending = await clickedDraft;
+    let result;
+    try { result = await withOrderAccounts(context.venue, {account:action.account, generation:action.accountGeneration},
       {account:pending?.dailyAccount, generation:pending?.dailyGeneration},
-      () => live.capture(context.venue, scope, {...action, symbol:context.symbol}, observed, pending));
-    if (result.ok && context.venue === 'bulk' && sender.documentId) {
+      () => live.capture(context.venue, scope, {...action, symbol:context.symbol, documentId:sender.documentId}, observed, pending));
+    } finally {
+      if(selection && !result?.ok && pendingJupiter.get(selection.id)===selection) pendingJupiter.delete(selection.id);
+    }
+    if (result.ok && context.venue === 'gmtrade' && sender.documentId) {
+      for (const [key,item] of pendingGmTrade) if (item.until<=Date.now()) pendingGmTrade.delete(key);
+      const previous=pendingGmTrade.get(scope);
+      pendingGmTrade.set(scope,{id:result.id,account:action.account,generation:action.accountGeneration,
+        until:action.clickedAt+120000,conflict:previous && (previous.id!==result.id || previous.conflict)});
+    }
+    if (result.ok && context.venue === 'bulk' && sender.documentId && ['open','increase'].includes(action.purpose)) {
       const now = Date.now();
       for (const [id, item] of pendingBulk) if (item.until <= now) pendingBulk.delete(id);
       if (pendingBulk.size >= 100) pendingBulk.delete(pendingBulk.keys().next().value);
@@ -448,6 +520,42 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
     }
     return result;
   }
+  if(message.type==='live-jupiter-submission') {
+    const item=pendingJupiter.get(message.id), submit=jupiterSignature(message.submit);
+    const unambiguous=receipt=>item && pendingJupiter.get(item.id)===item && item.scope===scope && item.until>Date.now() &&
+      !Array.from(pendingJupiter.values()).some(other=>other.until>Date.now() && competingJupiterPlan(item.plan,other.plan,receipt));
+    if(!submit || context.venue!=='jupiter' || !sender.documentId || !unambiguous()) return {ok:false};
+    const verify=()=>verifySnapshot(sender,url,context,item.account,crypto.randomUUID(),'check');
+    if(!await verify())return {ok:false};
+    const plan=await getPlan(item.id);
+    if(!plan || plan.account!==item.account || plan.entryReference || plan.jupiterReceipt || jupiterReceiptRevision(plan)!==null)return {ok:false};
+    let receipt={submit,status:'unconfirmed',fills:[]};
+    if(await chrome.permissions.contains({origins:[jupiterRpcOrigin]})){
+      try{receipt={...await jupiterOrderReceipt(plan,submit),checkedAt:Date.now()};}
+      catch { /* No status can be certified from this read. Allow retry from Saved plans. */ }
+    }
+    if(!unambiguous(receipt) || !await verify()) return {ok:false};
+    await replaceJupiterReceipt(plan,receipt,()=>unambiguous(receipt));
+    pendingJupiter.delete(item.id);
+    const channel=new BroadcastChannel('perp-atlas/plan-changes');
+    channel.postMessage('reference');channel.close();
+    return {ok:true};
+  }
+  if (message.type === 'live-gmtrade-submission') {
+    const item=pendingGmTrade.get(scope), submit=gmSignature(message.submit);
+    const current=()=>item && item===pendingGmTrade.get(scope) && !item.conflict && item.until>Date.now();
+    if (!submit || context.venue!=='gmtrade' || !sender.documentId || !current() || item.id!==message.id) return {ok:false};
+    const verify=()=>verifySnapshot(sender,url,context,item.account,crypto.randomUUID(),'check');
+    if (!await chrome.permissions.contains({origins:[gmRpc+'/*']}) || !await verify()) return {ok:false};
+    const plan=await getPlan(item.id);
+    if (!gmPlan(plan) || plan.account!==item.account || plan.entryReference || plan.gmSubmission) return {ok:false};
+    const receipt=await gmSubmission(plan,submit);
+    if (!current() || !await verify()) return {ok:false};
+    await accountWrite({venue:'gmtrade',account:item.account},item.generation,()=>replaceGmSubmission(plan,receipt,current));
+    pendingGmTrade.delete(scope);
+    const channel=new BroadcastChannel('perp-atlas/plan-changes'); channel.postMessage('reference'); channel.close();
+    return {ok:true};
+  }
   if (message.type === 'live-bulk-receipt') {
     const item = pendingBulk.get(message.id);
     if (context.venue !== 'bulk' || !item || item.scope !== scope || Date.now() < item.clickedAt ||
@@ -455,6 +563,13 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
     pendingBulk.delete(message.id);
     const ok = await attachBulkReceipt(message.id, item.account, plan =>
       plan.time === item.clickedAt && timedBulkReceipt(plan, message.response, Date.now()));
+    if (ok) {
+      const owner = {account:item.account, pdaIndex:0, subaccount:0};
+      snapshots.invalidate('bulk', item.account);
+      retireGuardObservations('bulk', item.account);
+      guard.invalidate('bulk', owner);
+      await notifyGuardTabs('bulk', owner);
+    }
     return { ok };
   }
   if (message.type === 'live-save') {
@@ -466,7 +581,10 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
 
 async function invalidateJournalGuards(scopes) {
   if (!Array.isArray(scopes) || !scopes.every(isGuardScope)) return { ok: false };
-  for (const { venue, account } of scopes) guard.invalidateAccount(venue, account, {forgetPosition:false});
+  for (const { venue, account } of scopes) {
+    retireGuardObservations(venue, account);
+    guard.invalidateAccount(venue, account, {forgetPosition:false});
+  }
   const expires = Date.now() + guardObservationMs;
   const tabs = await chrome.tabs.query({});
   const results = await Promise.allSettled(tabs.filter(tab => tab.url && Number.isInteger(tab.id)).map(async tab => {
@@ -523,6 +641,14 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   // Establish order at receipt, before tab lookups can reorder a read with
   // a dismissal or an order action from another, possibly navigating document.
   const tabId = sender.tab.id;
+  if (message.type === 'live-guard-invalidate' && message.account == null && isOrderAsset(contextFromUrl(url)?.symbol)) {
+    const { venue } = contextFromUrl(url);
+    retireGuardObservations(venue);
+    guard.invalidateVenue(venue);
+    notifyGuardAction(venue, tabId);
+    respond({ok:true});
+    return;
+  }
   if (message.type === 'live-public-stop') {
     const entry = publicRequests.get(tabId)?.get(message.token);
     if (entry?.documentId === sender.documentId) entry?.controller.abort();
@@ -539,8 +665,11 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message.type === 'live-account-changed') {
     const { venue } = contextFromUrl(url);
     for (const [id, pending] of snapshotRequests) if (pending.venue === venue) snapshotRequests.delete(id);
+    if (venue==='gmtrade') pendingGmTrade.clear();
     snapshots.invalidate(venue);
+    retireGuardObservations(venue);
     guard.invalidateVenue(venue);
+    notifyGuardAction(venue);
     chrome.tabs.query({}).then(tabs => Promise.allSettled(tabs
       .filter(tab => contextFromUrl(tab.url)?.venue === venue)
       .map(tab => chrome.tabs.sendMessage(tab.id, { type: 'snapshot-invalidated', venue }, { frameId: 0 }))))
@@ -561,15 +690,28 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     snapshots.cancel(tabId, sender.documentId);
   }
   let clickedDraft;
-  if (message.type === 'live-entry-save') {
-    const { venue, symbol } = contextFromUrl(url);
-    clickedDraft = live.clickDraft(orderScope(tabId, sender.documentId, venue, url.pathname), message.action,
-      account => snapshots.current(tabId, sender.documentId, venue, symbol, account));
+  if (message.type === 'live-entry-prepare' || message.type === 'live-entry-save') {
+    const { venue, symbol } = contextFromUrl(url), action = message.action;
+    const scope = orderScope(tabId, sender.documentId, venue, url.pathname);
+    const observed = account => snapshots.current(tabId, sender.documentId, venue, symbol, account);
+    if (message.type === 'live-entry-prepare') {
+      if (!isOrderAsset(symbol) || !sender.documentId) { respond({ok:false}); return; }
+      live.prepareConfirmation(venue,scope,action,observed);
+      respond({ok:true});
+      return;
+    }
+    clickedDraft = live.confirmationDraft(scope,action,observed);
   }
-  const operation = () => handle(message, sender, snapshotRequest, clickedDraft, read?.controller.signal);
-  const venue = contextFromUrl(url)?.venue;
-  const result = message.type === 'live-guard' && isGuardScope({ venue, account: message.account })
-    ? withGuardHistoryRead(venue, message.account, operation) : operation();
+  const operation = (signal = read?.controller.signal) => handle(message, sender, snapshotRequest, clickedDraft, signal);
+  const context = contextFromUrl(url);
+  const scope = { venue: context?.venue, symbol: context?.symbol, account: message.account, dailyOnly:message.dailyOnly === true,
+    pdaIndex: message.pdaIndex, subaccount: message.subaccount };
+  // Wait before taking the shared history lock. Erasure and native action
+  // invalidations must proceed while another tab is waiting to check this leg.
+  const result = message.type === 'live-guard' && isGuardScope(scope)
+    ? withGuardObservation(scope, sender, signal =>
+      withGuardHistoryRead(scope.venue, scope.account, () => operation(signal), navigator.locks, signal))
+    : operation();
   if (read) {
     const release = () => {
       const reads = publicRequests.get(tabId);

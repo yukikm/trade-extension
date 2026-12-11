@@ -2,6 +2,7 @@ import { assistanceInput, assistancePermission, assistanceSpec } from '../extens
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { exampleRequests, explanationSpec, validExplanation } from '../extension/explanation-contract.js';
+import { explanationOrigin } from '../extension/explanation-endpoint.js';
 import { installExplanationWorker } from '../extension/explanation-worker.js';
 
 const id = 'a'.repeat(32);
@@ -227,7 +228,14 @@ test('additional assistance needs its own port, feature grant and matching one-s
   assert.equal((await open()({...preview(input),mode:'demo'})).code,'invalid_request');
   const key = assistancePermission('news');
   app.local[key]=true;
+  app.calls.length=0;
   const attempted = open(), first = await attempted(preview(input));
+  assert.equal(app.calls.length,1);
+  const [{ url, init }] = app.calls;
+  assert.equal(url,explanationOrigin+'/v2/quota');
+  assert.equal(init.method,'GET');
+  assert.deepEqual(init.headers,{Authorization:'Bearer '+'x'.repeat(43)});
+  assert.equal(init.body,undefined);
   assert.equal((await attempted({op:'confirm',...pick(first),public:true,personal:false})).code,'invalid_request');
   const revoked = open(), second = await revoked(preview(input));
   delete app.local[key];

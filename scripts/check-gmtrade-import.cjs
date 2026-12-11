@@ -12,7 +12,7 @@ const { tx, unit, program, indexedEvents } = require('./gmtrade-rpc-fixture.cjs'
     const errors = [];
     context.on('weberror', e => errors.push(e.error().message));
     await context.route(/^https?:/, route => route.abort());
-    const { manifest } = await workerInfo(context);
+    const { manifest } = await workerInfo(context, 'ja');
     const page = await context.newPage();
     await page.goto('chrome-extension://' + manifest.id + '/dashboard.html?venue=gmtrade&symbol=SOL#journal');
     const body = page.locator('#review-body');
@@ -146,6 +146,41 @@ const { tx, unit, program, indexedEvents } = require('./gmtrade-rpc-fixture.cjs'
     await body.getByText(/新しい決済はありません/).waitFor();
     assert.equal(await save.isVisible(), false);
     assert.equal((await stored()).nativePositions.length, 3);
+    // On an indexer-only grant the partial close retains its claim. The
+    // explicit RPC button upgrades the same loaded page and persisted journal.
+    const { capture } = await import('../test/fixtures/gmtrade-funding.js');
+    const funding = capture();
+    await page.evaluate(({owner,order,txs,indexed}) => {
+      const rpc = 'https://api.mainnet-beta.solana.com';
+      chrome.permissions.contains = async () => false;
+      chrome.permissions.request = async () => true;
+      window.fetch = async (url,init) => {
+        const body = JSON.parse(init.body);
+        if (url !== rpc && body.variables?.owner === owner)
+          return Response.json({data:{tradeEvents:indexed.toReversed()}});
+        if (url === rpc && body.params[1].commitment === 'finalized') {
+          const trade = txs[1];
+          if (body.method === 'getSignaturesForAddress' && body.params[0] === order)
+            return Response.json({result:[{slot:trade.slot,signature:trade.transaction.signatures[0],err:null}]});
+          if (body.method === 'getTransaction' && body.params[0] === trade.transaction.signatures[0])
+            return Response.json({result:trade});
+        }
+        throw Error('Unexpected funding history request');
+      };
+    }, {owner:funding.event.user,order:funding.event.order,txs:funding.txs,indexed:funding.indexed});
+    await panel.getByLabel('公開口座アドレス').fill(funding.event.user);
+    await panel.getByRole('button', {name:'履歴を照会',exact:true}).click();
+    const receipts = panel.getByRole('button',{name:'注文の資金調達の受払をSolana RPCで照合'});
+    await receipts.waitFor();
+    await receipts.click();
+    await body.getByText(/取得できた確定済み送金を照合/).waitFor();
+    const result = body.locator('details').filter({hasText:'資金調達の受領 short'});
+    assert.match(await result.first().textContent(),/0\.000007 USD/);
+    await save.click();
+    await page.waitForFunction(async owner => {
+      const history = await (await import('./review-history.js')).loadStoredHistory();
+      return history.nativePositions.some(p => p.account === owner && p.tradeNetExact === '5.970007');
+    },funding.event.user);
     assert.deepEqual(errors, []);
     console.log('PASS GMTrade file, verified RPC trade costs, offline bilingual review and incremental indexer import');
   } finally {
