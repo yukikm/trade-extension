@@ -1,4 +1,4 @@
-import { bookInterval as bar, recordsBooks, readCaptures, recordBoundary, readClosedMarks, saveCaptures, recordedEvidence } from './public-book-archive.js';
+import { bookInterval as bar, recordsBooks, hasClosedMarks, readCaptures, recordBoundary, readClosedMarks, saveCaptures, recordedEvidence } from './public-book-archive.js';
 import { textAmount } from './decimal.js';
 import { tr } from './i18n.js';
 
@@ -54,10 +54,10 @@ export function mountBookArchive(node, recalculate) {
       ' · ' + utc(mark.time) + ' – ' + utc(mark.time + bar) + ' · ' + mark.mark.source);
     const point = latestCapture?.markPoint ?? records.findLast(row => row.markPoint)?.markPoint;
     if (point) lines.push(tr('単発のマーク観測 ', 'Point mark observation ') + point.value + ' ' + currency +
-      ' · ' + utc(point.observedAt) + ' · ' + point.source);
-    if (current?.exchange !== 'pacifica') lines.push(tr('この取得経路では保有区間のマーク高安を検証できません。',
+      ' · ' + observedTime(point) + ' · ' + point.source);
+    if (!hasClosedMarks(current?.exchange)) lines.push(tr('この取得経路では保有区間のマーク高安を検証できません。',
       'This feed cannot verify the mark range during a holding interval.'));
-    if (current?.exchange === 'phoenix') lines.push(tr('板のスロットだけではUTCの足との照合を保留します。',
+    if (current?.exchange === 'phoenix' && counts.clock) lines.push(tr('板のスロットだけではUTCの足との照合を保留します。',
       'A book slot alone cannot verify the UTC candle.'));
     observations.textContent = lines.join(' · ');
     gapRows.replaceChildren();
@@ -94,13 +94,13 @@ export function mountBookArchive(node, recalculate) {
       loaded = true;
       // The visible replay may be historical. Retrieve its interval marks only
       // when requested and only for a market with at least one captured book.
-      if (backfill && data.exchange === 'pacifica' && records.some(row => row.book)) {
+      if (backfill && hasClosedMarks(data.exchange) && records.some(row => row.book)) {
         const firstBook = records.find(row => row.book).time;
         const lastBook = records.findLast(row => row.book).time;
         const end = Math.min(market.end + bar, Math.floor(Date.now() / bar) * bar, lastBook + bar);
         const updates = [];
         for (let from = Math.max(firstBook, market.from); from < end; from += 300 * bar) {
-          const page = await readClosedMarks(data.symbol, from, Math.min(end, from + 300 * bar), { signal });
+          const page = await readClosedMarks(data.symbol, from, Math.min(end, from + 300 * bar), { venue: data.exchange, signal });
           if (signal.aborted || request !== refreshTicket) return;
           updates.push(...page);
         }
@@ -130,11 +130,11 @@ export function mountBookArchive(node, recalculate) {
       if (signal.aborted) return;
       latestCapture = row;
       render();
-      if (exchange === 'pacifica') {
+      if (hasClosedMarks(exchange)) {
         // At each observation the interval before the current partial candle
         // has already closed. Never substitute a single mark for the range.
         const end = Math.floor(row.attemptedAt / bar) * bar;
-        const marks = await readClosedMarks(symbol, end - bar, end, { signal });
+        const marks = await readClosedMarks(symbol, end - bar, end, { venue: exchange, signal });
         signal.throwIfAborted();
         await saveCaptures(marks);
       }
