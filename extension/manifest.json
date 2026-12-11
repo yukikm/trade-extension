@@ -64,6 +64,7 @@
         "guard-settings-ui.js",
         "live-guard-ui.js",
         "position-cap.js",
+        "position-proof.js",
         "position-cap-ui.js",
         "account-snapshot-ui.js",
         "click-rows.js",

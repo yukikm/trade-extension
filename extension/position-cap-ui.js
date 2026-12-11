@@ -53,6 +53,12 @@
         orders:['1','2'].map(id => ({id, side:'buy', remaining:'2'})) }, 'SOL')));
     fields.append(el('small', tr('Pacifica · 片建ての通常指値。原資産の数量欄を連携してください。注文は止めません。',
       'Pacifica · Net limit orders. Link the base size field. This check never blocks an order.')), controls, save, result, demo);
+    const proof = globalThis.PerpAtlasPositionProof;
+    if (proof) {
+      const note = el('details');
+      note.append(el('summary', tr('上限の証明と対象外', 'Proof and limitations')), el('p', proof.summary()));
+      fields.append(note);
+    }
     box.append(el('summary', tr('未約定を含む建玉上限', 'Position cap with open orders')), fields);
     root.append(box);
     let saved = null, last = '';

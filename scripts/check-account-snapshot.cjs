@@ -310,6 +310,8 @@ async function checkPage() {
       limit.value = '4';
       increment.value = '1';
     });
+    assert.match(await panel.read(root => root.querySelector('#position-cap').textContent),
+      /Proved under model assumptions.*PositionCap v1.*position-cap.js/);
     await panel.click('Save and check while tracking');
     // Read before yielding to a timer. The bound size change must invalidate
     // the old verdict even if the next action immediately submits the ticket.
