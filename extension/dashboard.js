@@ -42,7 +42,8 @@ import { showVenueMetrics } from './venue-metrics.js';
 import { renderControlLab } from './control-lab.js';
 import './position-change.js';
 import './position-estimate-ui.js';
-import { freezeAssessment, freezePlanEvidence } from './plan-evidence.js';
+import { freezeAssessment, freezePlanEvidence, packEvidence } from './plan-evidence.js';
+import { encodeRecordedBooks } from './public-book-archive.js';
 import { savedPlanEvidence } from './plan-evidence-ui.js';
 import { addPlan, allPlans, removePlan } from './storage.js';
 
@@ -193,7 +194,8 @@ function showExplanations() {
   add(marketBox, { ...marketExplanation({ selectedTime, context, replay, oracle }), oracle },
     next => revealEvidence($(next === 'open_volume' ? 'volume' : 'spot-change').parentElement));
   if (!calc) return;
-  const { sim, execution } = calc, book = $('execution-model').open;
+  const { sim } = calc, book = $('execution-model').open;
+  const execution = calc.nativeBookExecution ?? calc.execution;
   const sample = () => revealEvidence($('evidence').children[1] ?? $('evidence'));
   add(sizeBox, sizeExplanation({ sim, execution, book, replay, oracle }), next => {
     if (book) revealEvidence(next === 'open_costs' ? $('execution-result').nextElementSibling : $('execution-result'));
@@ -1222,6 +1224,8 @@ $('draft').onsubmit = async (e) => {
     }
     const owner = preview?.owner?.();
     record.reproduction = await freezePlanEvidence(data,sim,draft,record.asOf,record.id,schedule);
+    if (record.execution?.automatic)
+      record.executionFile = await packEvidence(encodeRecordedBooks(record.venue,record.symbol,record.asOf,submitted.recordedBookSource));
     if (record.executionFile) record.reproduction.executionFingerprint = record.executionFile.sha256;
     if (!stillShown()) throw Error('inputs_changed');
     if (record.similarSnapshot && owner) {

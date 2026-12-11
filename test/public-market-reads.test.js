@@ -16,6 +16,7 @@ function deferred() {
 
 test('two tabs share one GET for each of the five venues; leaving one tab preserves the other', async () => {
   for (const url of [bulk, 'https://api.pacifica.fi/api/v1/kline?symbol=BTC',
+    'https://api.pacifica.fi/api/v1/kline/mark?symbol=SOL',
     'https://perp-api.phoenix.trade/v1/candles_v2/ETH',
     'https://perps-api.jup.ag/v1/pyth/fixed_rate%40200ms/history?symbol=SOLUSD',
     'https://gmtrade-web-backend.gmtrade.xyz/v2/cache/prices/candles?tokenSymbol=BTC']) {

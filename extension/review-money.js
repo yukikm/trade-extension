@@ -18,3 +18,13 @@ export function reviewUsd(raw, signed = true) {
   const amount = usd.format(raw);
   return sign + (value && amount === zero ? '<$0.01' : amount);
 }
+
+const nativeQuote = new Intl.NumberFormat('en-US', { maximumFractionDigits: 8, signDisplay: 'never' });
+
+export function executionAmount(result, raw, signed = true) {
+  if (!result?.automatic || result.quote !== 'USDC') return reviewUsd(raw, signed);
+  if (!numeric(raw)) return '—';
+  const value = Number(raw), amount = nativeQuote.format(raw);
+  const sign = value < 0 ? '-' : signed && value > 0 ? '+' : '';
+  return sign + (value && amount === '0' ? '<0.00000001' : amount) + ' USDC';
+}

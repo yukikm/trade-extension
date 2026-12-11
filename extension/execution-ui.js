@@ -1,7 +1,8 @@
 import { packEvidence } from './plan-evidence.js';
 import { tr } from './i18n.js';
+import { mountBookArchive } from './public-book-archive-ui.js';
 import { decimal, numeric } from './decimal.js';
-import { reviewUsd } from './review-money.js';
+import { executionAmount } from './review-money.js';
 import { replayCostDetails } from './historical-cost-ui.js';
 import { orderCaseDetails } from './execution-order-ui.js';
 import { defaultScreen, executionEstimate } from './execution-estimate.js';
@@ -18,12 +19,13 @@ function summaryText(result) {
   const missing = universe - count;
   const rate = universe ? (100 * missing / universe).toFixed(2) + '%' : '—';
   return [
-    synthetic ? tr('合成データ', 'Synthetic data') : tr('持込資料 · ', 'Imported source · ') + source,
+    synthetic ? tr('合成データ', 'Synthetic data') :
+      (result.automatic ? tr('公開APIの記録 · ', 'Recorded public API · ') : tr('持込資料 · ', 'Imported source · ')) + source,
     result.costBasis === 'schedule' ? tr('時点別費用資料 ', 'Historical cost schedule ') + result.costSource + ' · ' + result.costScope :
       result.orderCases ? tr('注文資料の費用受払（入口・保有・出口の合計）', 'Order evidence cash flow (entry, holding and exit combined)') :
         tr('手入力の固定手数料・保有費用', 'Manually specified fees and carry'),
     ...(result.notional ? [tr('元本（今回／比較）', 'Notionals (current / comparison) ') +
-      result.notional + ' / ' + result.compareNotional + ' USD'] : []),
+      result.notional + ' / ' + result.compareNotional + ' ' + (result.automatic ? result.quote : 'USD')] : []),
     tr('共通 ', 'Matched ') + count + '/' + universe,
     tr('前半 ', 'Earlier ') + earlier + tr('件、後半 ', ' · Later ') + later + tr('件', ''),
     tr('欠損率 ', 'Missing rate ') + rate + ' (' + missing + '/' + universe + ')',
@@ -46,7 +48,7 @@ function outcomeText(result) {
     result.reasons.map(k => codes[k]).join(' / ');
   return (result.synthetic ? tr('合成例 · ', 'Synthetic example · ') : '') +
     tr('板モデルの参考成績（1回平均）　今回 ', 'Book model reference mean per trade · Current ') +
-    reviewUsd(result.estimates[0].mean) + tr(' ／ 比較 ', ' / Comparison ') + reviewUsd(result.estimates[1].mean);
+    executionAmount(result, result.estimates[0].mean) + tr(' ／ 比較 ', ' / Comparison ') + executionAmount(result, result.estimates[1].mean);
 }
 
 export function savedExecution(result, schedule) {
@@ -67,8 +69,8 @@ function periodTable(result) {
   for (const title of [tr('費用控除後','After costs'),tr('今回','Current'),tr('比較','Comparison')])
     head.append(node('th',title));
   const body = table.createTBody();
-  for (const [id,title,format] of [['early',tr('前半の平均','Early mean'),reviewUsd],
-      ['late',tr('後半の平均','Late mean'),reviewUsd],['gapBps',tr('平均差 (bp)','Gap (bp)'),v => numeric(v) ? Number(v).toFixed(2) : '—'],
+  for (const [id,title,format] of [['early',tr('前半の平均','Early mean'),value => executionAmount(result,value)],
+      ['late',tr('後半の平均','Late mean'),value => executionAmount(result,value)],['gapBps',tr('平均差 (bp)','Gap (bp)'),v => numeric(v) ? Number(v).toFixed(2) : '—'],
       ['liquidations',tr('清算仮定に該当','Liquidations'),String]]) {
     if (id === 'liquidations' && result.orderCases) continue;
     const row = body.insertRow();
@@ -124,7 +126,8 @@ export function mountExecution(panel, recalculate) {
   const limits = node('small',tr(
     '初期値は検証用の例です。後半30%と前半の1回平均の差を、それぞれの元本に対するbpで判定します。未確定・除外・判定不能も欠損に含めます。将来の利益を予測するものではありません。',
     'Defaults are illustrative. Compares the first 70% with the last 30% in bp of each notional. Pending, excluded and unknown setups count as missing. These are historical scenarios, not forecasts.'));
-  panel.append(summary, uploader, clear, fileStatus, inputs, output, note, limits);
+  const archive = mountBookArchive(node, recalculate);
+  panel.append(summary, uploader, clear, fileStatus, archive.box, inputs, output, note, limits);
   panel.addEventListener('toggle',recalculate);
   inputs.addEventListener('input',recalculate);
   clear.onclick = () => {
@@ -172,9 +175,15 @@ export function mountExecution(panel, recalculate) {
       file.value = '';
       fileStatus.textContent = '';
     }
+    archive.select(data);
     output.replaceChildren();
     panel.hidden = !data;
-    if (calc) { delete calc.execution; delete calc.executionFile; }
+    if (calc) {
+      delete calc.execution;
+      delete calc.nativeBookExecution;
+      delete calc.executionFile;
+      delete calc.recordedBookSource;
+    }
     if (!data || !panel.open) return;
     const demo = data.mode === 'demo';
     const supported = demo || ['bulk','pacifica','phoenix'].includes(data.exchange);
@@ -192,26 +201,38 @@ export function mountExecution(panel, recalculate) {
       return;
     }
     if (demo && !evidence) evidence = demoExecutionEvidence(data);
-    if (!evidence) {
+    const chosen = evidence ?? (!file.value && archive.evidence(asOf));
+    if (!chosen) {
       return unavailable(tr('同じ取引所・銘柄の過去の板とマーク価格を読み込んでください。リプレイでは合成例を試せます。',
         'Load historical order books and marks for this market. Switch to Replay for a synthetic example.'));
     }
     // The saved thresholds are numbers. Never silently round an entered
     // threshold onto the other side of a liquidation or quality boundary.
-    const activeFields = Object.entries(fields).filter(([key]) => key !== 'lossPct' || !evidence.windows);
+    const activeFields = Object.entries(fields).filter(([key]) => key !== 'lossPct' || !chosen.windows);
     if (!activeFields.every(([,f]) => f.validity.valid && numeric(f.value) &&
         decimal(f.value,{exact:true}) === decimal(f.valueAsNumber)))
       return unavailable(tr('清算条件と表示基準の範囲・桁数を確認してください。',
         'Check the range and precision of the liquidation threshold and sample criteria.'));
     const screen = {...defaultScreen,...Object.fromEntries(activeFields.map(([id,field]) => [id,field.valueAsNumber]))};
-    const result = executionEstimate(calc.sim,{...calc.draft,...bookDraft},evidence,
+    const native = chosen.automatic && chosen.quote === 'USDC';
+    const nativeAmounts = native ? archive.notionals() : {};
+    if (native && costSchedule)
+      return unavailable(tr('USDC建ての自動記録とUSD基準の時点別費用資料を照合できないため、純損益を保留します。',
+        'Net P&L is withheld because the native USDC book cannot be reconciled with the USD historical cost schedule.'));
+    if (native && ![nativeAmounts.notional,nativeAmounts.compareNotional].every(v => numeric(v) && Number(v) > 0))
+      return unavailable(tr('記録はUSDC建てです。両方のUSDC元本を入力してください。', 'The recorded market is quoted in USDC. Enter both USDC notionals.'));
+    const result = executionEstimate(calc.sim,{...calc.draft,...bookDraft,...nativeAmounts},chosen,
       {venue:data.exchange,symbol:data.symbol,asOf,mode:data.mode,costSchedule},screen);
     if (!result) {
       return unavailable(tr('元本（小数点以下30桁まで）、清算条件、表示基準を確認してください。',
         'Check the notionals (up to 30 decimal places), liquidation threshold and sample criteria.'));
     }
-    calc.execution = result;
-    if (savedFile) calc.executionFile = savedFile;
+    if (native) calc.nativeBookExecution = result;
+    else {
+      calc.execution = result;
+      if (savedFile) calc.executionFile = savedFile;
+      if (chosen.automatic) calc.recordedBookSource = archive.snapshot();
+    }
     output.append(node('strong',outcomeText(result)),node('p',summaryText(result)));
     if (result.orderCases) output.append(orderCaseDetails(result));
     if (result.costCases?.length) output.append(replayCostDetails(result.costCases, costSchedule));

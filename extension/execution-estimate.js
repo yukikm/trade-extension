@@ -33,7 +33,7 @@ function close(levels, {num, den}) {
 function outcome(rows, signal, model, size) {
   const {entryTime, exitTime} = signal;
   const entry = rows.get(entryTime);
-  if (!entry) return {error:'missing'};
+  if (!entry?.bids || !entry.asks) return {error:'missing'};
   const base = enter(model.buy ? entry.asks : entry.bids, size);
   if (!base) return {error:'depth'};
   let liquidation = false, settledAt = exitTime;
@@ -42,7 +42,7 @@ function outcome(rows, signal, model, size) {
   const threshold = size * UNIT * base.den * (PERCENT - model.sign * model.loss);
   for (let at = entryTime; at < exitTime; at += BAR) {
     const tick = rows.get(at);
-    if (!tick) return {error:'missing'};
+    if (!tick || tick.markLow == null || tick.markHigh == null) return {error:'missing'};
     const mark = decimal(model.buy ? tick.markLow : tick.markHigh);
     if (model.sign * (mark * base.num * PERCENT - threshold) <= 0n) {
       liquidation = true;
@@ -54,7 +54,7 @@ function outcome(rows, signal, model, size) {
   if (liquidation) proceeds = size * (PERCENT - model.sign * model.loss) / PERCENT;
   else {
     const exit = rows.get(exitTime);
-    if (!exit) return {error:'missing'};
+    if (!exit?.bids || !exit.asks) return {error:'missing'};
     proceeds = close(model.buy ? exit.bids : exit.asks, base);
     if (proceeds == null) return {error:'depth'};
   }
@@ -92,6 +92,8 @@ export function executionEstimate(sim, draft, evidence, {venue,symbol,asOf,mode,
       !Number.isFinite(screen.maxGapBps) || screen.maxGapBps < 0 || screen.maxGapBps > 10000 ||
       !Number.isFinite(screen.lossPct) || screen.lossPct < 0.01 || screen.lossPct >= 100) return null;
   const schedule = !evidence.windows && mode !== 'demo' ? costSchedule : null;
+  // Historical costs accept USD notionals and gross cash flows.
+  if (schedule && evidence.automatic && evidence.quote !== 'USD') return null;
   const model = {venue, symbol, side:draft.side, costSchedule:schedule, buy:draft.side === 'long', sign:draft.side === 'long' ? 1n : -1n,
     fee:decimal(draft.feeBps), carry:decimal(draft.carryBpsPerHour), loss:decimal(screen.lossPct)};
   const stats = [0,1].map(() => ({total:0n, early:0n, late:0n, liquidations:0}));
@@ -164,6 +166,7 @@ export function executionEstimate(sim, draft, evidence, {venue,symbol,asOf,mode,
     costBasis:evidence.windows ? 'order' : schedule ? 'schedule' : 'manual',
     ...(schedule && {costSource:schedule.source, costScope:schedule.scope, costCases, missingCosts}),
     ...(evidence.windows && {orderCases,quote:evidence.quote,symbol,signals:sim.signals}),
+    ...(evidence.automatic && {automatic:true,quote:evidence.quote}),
     source:evidence.source, synthetic:mode === 'demo', screen:{...screen},
     notional:String(draft.notional), compareNotional:String(draft.compareNotional),
     count, earlier, later, universe, depth, missing, overlaps, reasons, status:reasons.length ? 'held' : 'conditional', estimates };

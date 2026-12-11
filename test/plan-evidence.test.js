@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { replay } from '../extension/analysis.js';
 import { freezePlanEvidence, packEvidence, readOriginalPlan, reproducePlan } from '../extension/plan-evidence.js';
+import { captureBook, encodeRecordedBooks, recordedEvidence, restoreRecordedBooks } from '../extension/public-book-archive.js';
+import { decimal } from '../extension/decimal.js';
 import { createLiveService } from '../extension/live-worker.js';
 import { archiveCostSchedule,parseCostSchedule } from '../extension/historical-costs.js';
 import { executionEstimate } from '../extension/execution-estimate.js';
@@ -94,6 +96,30 @@ test('a saved v2 order source replays its two original sizes and windows after t
   fixture.orders.windows[0].orders[0].feeCashUsd='2';
   assert.equal((await reproducePlan(plan)).depth,'matched');
   plan.executionFile=await packEvidence(JSON.stringify(fixture.orders));
+  assert.equal((await reproducePlan(plan)).depth,'damaged');
+});
+
+test('automatic USD plans reproduce original book observations and missing intervals after the archive changes',async()=>{
+  const options={venue:'bulk',symbol:'SOL',asOf:until,mode:'live'};
+  const sim=replay({...settings,...market,...options});
+  const observations=rows.map(({time})=>captureBook('bulk','SOL',time-1000,[{
+    observedAt:time-1100,observedAtNs:String(BigInt(time-1100)*1000000n),fetchedAt:time-500,source:'public book fixture',
+    levels:[[[decimal('99.00000000000000000012'),decimal(100)]],[[decimal(101),decimal(100)]]]
+  }]));
+  const evidence=recordedEvidence('bulk','SOL',observations,until);
+  const result=executionEstimate(sim,settings,evidence,options);
+  assert.equal(result.automatic,true);
+  assert.equal(result.count,0); // No verified interval marks on this source.
+  const source=encodeRecordedBooks('bulk','SOL',until,observations);
+  const copy=restoreRecordedBooks(source,'bulk','SOL',until);
+  assert.equal(copy.rows.get(start).bids[0][0],decimal('99.00000000000000000012'));
+  assert.throws(()=>restoreRecordedBooks(source,'bulk','BTC',until));
+  const plan={...options,execution:result,executionFile:await packEvidence(source),
+    reproduction:await freezePlanEvidence(market,sim,settings,until,'recorded')};
+  plan.reproduction.executionFingerprint=plan.executionFile.sha256;
+  observations[0].bookGap='stale';
+  assert.equal((await reproducePlan(plan)).depth,'matched');
+  plan.executionFile=await packEvidence(encodeRecordedBooks('bulk','SOL',until,observations));
   assert.equal((await reproducePlan(plan)).depth,'damaged');
 });
 
