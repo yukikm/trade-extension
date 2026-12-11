@@ -13,6 +13,8 @@ export function referenceControl(box, p, state, refresh) {
   const hint = document.createElement('p');
   hint.textContent = tr('取引所に表示された公開IDだけを入力してください。取込のたびに口座・銘柄・方向・時刻とIDを照合します。秘密鍵や署名用データは入力しないでください。',
     'Use only the public ID shown by the exchange. Each import checks the account, market, side, time and ID. Never enter private keys or signing data.');
+  if (p.venue === 'phoenix') hint.append(tr(' 約定IDは slot/slotIndex/eventIndex、注文は order:slot/slotIndex/instructionIndex/eventIndex です。',
+    ' Enter a fill as slot/slotIndex/eventIndex, or an order as order:slot/slotIndex/instructionIndex/eventIndex.'));
   const form = document.createElement('form');
   const label = document.createElement('label');
   label.textContent = name;

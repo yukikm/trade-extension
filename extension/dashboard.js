@@ -16,6 +16,7 @@ import { initAssistanceSettings } from './assistance-settings.js';
 import { initExplanationSettings, mountExplanation } from './explanation-ui.js';
 import { changePercent as pct, historyExplanation, marketExplanation, matchesOrderView, sizeExplanation, takeOrderView } from './pretrade-explanations.js';
 import { pacificaOrderControl } from './pacifica-order-ui.js';
+import { phoenixOrderControl } from './phoenix-order-ui.js';
 import { referenceControl } from './reference-ui.js';
 import { isOrderAsset } from './markets.js';
 import { showInterventions } from './interventions-ui.js';
@@ -543,6 +544,10 @@ function renderPlans() {
         if (page === 'plans') list.children[index]?.querySelector('.entry-reference summary')?.focus({ preventScroll:true });
       });
       if (p.venue === 'pacifica' && p.entryReference) box.append(pacificaOrderControl(p,plans));
+      if (p.venue === 'phoenix') box.append(phoenixOrderControl(p,plans,async () => {
+        planChanges.postMessage('reference');
+        await refreshPlans();
+      }));
       if (p.bulkReceipt && !tracking?.orderId) box.append(el('p',
         tr('BULK応答の注文IDを取得済み。取引レビューで履歴を取り込むと照合します。',
           'BULK returned an order ID. Import history in Trade review to verify it.')));
@@ -588,7 +593,7 @@ async function refreshPlans() {
     if (
       req !== plansRequest ||
       (plans.length === saved.length && plans.every((p, i) => p.id === saved[i].id &&
-        p.entryReference === saved[i].entryReference && p.bulkReceipt?.orderId === saved[i].bulkReceipt?.orderId &&
+        p.phoenixOrderRevision === saved[i].phoenixOrderRevision && p.entryReference === saved[i].entryReference && p.bulkReceipt?.orderId === saved[i].bulkReceipt?.orderId &&
         p.referenceAccount === saved[i].referenceAccount && p.dailyAccount === saved[i].dailyAccount &&
         p.similarEvidenceState === saved[i].similarEvidenceState))
     )

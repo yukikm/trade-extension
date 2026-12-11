@@ -1,6 +1,7 @@
 // A user can register a venue receipt before the fills arrive. On every read
 // recheck the reference against the independent journal. Never infer identity
 // from proximity, a displayed price or the absence of competing clicks.
+import { applyPhoenixPackets, phoenixPacket } from './phoenix-plan-link.js';
 import { syncPoint } from './history-sync.js';
 import { GMTRADE_POOLS } from './gmtrade-settlement.js';
 import { decimal } from './decimal.js';
@@ -8,7 +9,7 @@ import { tr } from './i18n.js';
 
 const kinds = {
   pacifica: [/^[1-9]\d{0,19}$/, '注文ID', 'Order ID'],
-  phoenix: [/^\d{1,20}\/\d{1,10}\/\d{1,10}$/, '約定ID（slot/slotIndex/eventIndex）', 'Fill ID (slot/slotIndex/eventIndex)'],
+  phoenix: [/^\d{1,20}\/\d{1,10}\/\d{1,10}$/, '約定IDまたは注文座標', 'Fill ID or order coordinates'],
   jupiter: [/^[1-9A-HJ-NP-Za-km-z]{64,88}$/, '約定のトランザクションID', 'Fill transaction ID'],
   gmtrade: [/^[1-9A-HJ-NP-Za-km-z]{32,44}$/, '注文アドレス', 'Order address'],
 };
@@ -20,14 +21,15 @@ export function referenceLabel(p) {
   return tr(ja, en);
 }
 export function validReference(p, value) {
-  return !!referenceLabel(p) && typeof value === 'string' && kinds[p.venue][0].test(value);
+  return !!referenceLabel(p) && typeof value === 'string' && (kinds[p.venue][0].test(value) || (p.venue === 'phoenix' && phoenixPacket(value)));
 }
 
 const key = (p, id) => JSON.stringify([p.venue, p.account, p.subaccount ?? null, id]);
 export function applyVerifiedPlans(positions, plans, file) {
+  const blocked = applyPhoenixPackets(positions,plans,file);
   const refs = new Map(), taken = new Set((file.orderLinks ?? []).map(l => l.planId));
   for (const plan of plans) {
-    if (!validReference(plan, plan.entryReference)) continue;
+    if (blocked.has(plan.id) || !validReference(plan, plan.entryReference)) continue;
     const k = key(plan, plan.entryReference);
     refs.set(k, refs.has(k) ? null : {plan, fills:[]});
   }
