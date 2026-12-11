@@ -59,10 +59,11 @@ function phoenixFillTime(fill, symbol) {
   if (!Number.isSafeInteger(ms)) return null;
   // Keep fractional digits discarded by Date.parse when ordering exchange fills.
   const subMs = (parts[2] ?? '').slice(3).replace(/0+$/, '');
-  return { ms, subMs };
+  const precisionMs = 10 ** Math.max(0, 3 - (parts[2]?.length ?? 0));
+  return { ms, subMs, fraction: parts[2] ?? '', precisionMs };
 }
 
-function phoenixLastTrade(payload, symbol) {
+function phoenixLastTrade(payload, symbol, { contractPeriod = false } = {}) {
   const fills = payload?.data;
   if (!Array.isArray(fills) || !fills.length || typeof payload.hasMore !== 'boolean')
     throw new Error(tr('Phoenixの約定履歴を読み取れません。', 'Cannot read Phoenix trades.'));
@@ -70,11 +71,23 @@ function phoenixLastTrade(payload, symbol) {
   const compare = (a, b) => a.ms - b.ms || a.subMs.localeCompare(b.subMs, 'en');
   if (times.some((time, i) => !time || (i > 0 && compare(time, times[i - 1]) > 0)))
     throw new Error(tr('Phoenixの市場・約定時刻を照合できません。', 'Cannot verify the Phoenix market or trade time.'));
-  const isLatest = (time) => compare(time, times[0]) === 0;
-  // The API orders by time descending. A page ending in the same timestamp
-  // may omit another price in that group, even if the visible fills agree.
-  if (payload.hasMore && isLatest(times.at(-1)))
+  const latest = times[0];
+  const sameSecond = time => Math.floor(time.ms / 1000) === Math.floor(latest.ms / 1000);
+  // For a period join, any coarser observation whose interval covers the
+  // largest lower bound could be the last fill. Compare the native fraction
+  // digits even when Date.parse discarded their sub-millisecond part.
+  const isLatest = contractPeriod
+    ? time => sameSecond(time) && latest.fraction.padEnd(time.fraction.length, '0').startsWith(time.fraction)
+    : time => compare(time, latest) === 0;
+  // A later page could contain an earlier, seconds-only timestamp covering
+  // the latest fill. Require this second to be complete for a period join.
+  if (payload.hasMore && (contractPeriod ? sameSecond(times.at(-1)) : isLatest(times.at(-1))))
     throw new Error(tr('Phoenixの最新時刻の約定をすべて確認できません。', 'Cannot verify all Phoenix trades at the latest timestamp.'));
   const price = uniqueFillPrice(fills.filter((_, i) => isLatest(times[i])), 'Phoenix');
-  return { price, observedAt: times[0].ms, source: tr(...quoteLabels.phoenix) };
+  const result = { price, observedAt: latest.ms, source: tr(...quoteLabels.phoenix) };
+  if (contractPeriod) {
+    const end = times.reduce((max, t) => isLatest(t) ? Math.max(max, t.ms + t.precisionMs) : max, latest.ms + 1);
+    result.precisionMs = end - latest.ms;
+  }
+  return result;
 }

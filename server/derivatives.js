@@ -2,8 +2,7 @@ import { contractAt, underlyingAmounts } from '../extension/contract-registry.js
 import { publicTradeQuotes } from '../extension/public-trade-quotes.js';
 import { numeric, decimal, textAmount } from '../extension/decimal.js';
 
-// Resolve the exchange ID from its registered HTTPS site. The global ticker
-// feed supplies only a display name, which is insufficient to establish venue.
+// Bind the catalogue's registered HTTPS site to the exchange ID in the ticker feed.
 const domains = {
   bulk: ['bulk.trade', 'app.bulk.trade'],
   pacifica: ['pacifica.fi', 'app.pacifica.fi'],
@@ -19,6 +18,14 @@ function exchangeSite(raw, venue) {
     return url.protocol === 'https:' && !url.port && !url.username && !url.password &&
       domains[venue]?.includes(url.hostname);
   } catch { return false; }
+}
+function matchesTickerUrl(raw, venue, marketId) {
+  // BULK still publishes early.bulk.trade on its market links. It is not an
+  // alternative catalogue identity, and the path must name the native market.
+  if (venue === 'bulk' && raw === 'https://early.bulk.trade/trade/' + marketId) return true;
+  if (!exchangeSite(raw, venue)) return false;
+  const prefix = venue === 'phoenix' ? '/markets/' : '/trade/';
+  return new URL(raw).pathname === prefix + marketId;
 }
 const perpetual = row => row?.contract_type === 'perpetual' && row.expired_at === null;
 function one(rows, predicate, missing) {
@@ -41,6 +48,21 @@ async function exchangeCatalogue(gecko) {
           typeof row.url !== 'string' || !row.url || entries.has(row.id)) return null;
       entries.set(row.id, row);
     }
+  }
+  return null;
+}
+
+// CoinGecko defaults to the first 100 global tickers. Scope each page by
+// exchange and underlying, then verify the IDs in the rows independently.
+async function contractTickers(gecko, id, coinId) {
+  const tickers = [];
+  for (let page = 1; page <= 20; page++) {
+    const rows = await gecko('/derivatives', {
+      exchange_ids: id, coin_ids: coinId, contract_type: 'perpetual', per_page: '250', page: String(page),
+    });
+    if (!Array.isArray(rows) || rows.length > 250) return null;
+    tickers.push(...rows);
+    if (rows.length < 250) return tickers;
   }
   return null;
 }
@@ -69,29 +91,34 @@ export async function derivativeSnapshot(venue, spot, { cached, gecko, publicJso
       gecko('/derivatives/exchanges/' + id, { include_tickers: 'all' }));
     if (detail.value?.name !== name || !exchangeSite(detail.value.url, venue)) return gap('contract_mismatch');
     const nativeBase = venue === 'bulk' ? spot.symbol : marketId;
-    const candidate = one(detail.value.tickers, r => perpetual(r) && r.base === nativeBase &&
+    // Pacifica spells this one contract kBONK. CoinGecko uses KBONK for its
+    // index while keeping the exchange spelling in the actual market URL.
+    const kBonk = venue === 'pacifica' && marketId === 'kBONK';
+    const indexId = kBonk ? 'KBONK' : nativeBase;
+    const candidate = one(detail.value.tickers, r => perpetual(r) && r.base === indexId &&
       r.coin_id === spot.aggregateCoin && r.target === contract.quote &&
       (r.target !== 'USDC' || r.target_coin_id === 'usd-coin'), 'contract_not_listed');
     if (candidate.reason) return gap(candidate.reason);
     const ticker = candidate.row;
-    if (typeof ticker.symbol !== 'string' || !ticker.symbol || !exchangeSite(ticker.trade_url, venue))
+    if (typeof ticker.symbol !== 'string' || !ticker.symbol || !matchesTickerUrl(ticker.trade_url, venue, marketId))
       return gap('contract_mismatch');
     const [global, native] = await Promise.all([
-      cached('derivatives', 30_000, () => gecko('/derivatives', {})),
+      cached('derivatives:' + id + ':' + spot.aggregateCoin, 30_000, () => contractTickers(gecko, id, spot.aggregateCoin)),
       cached('venue-quote:' + venue + ':' + marketId, 30_000, async () => {
         const source = quote.url(nativeBase);
-        return { ...quote.read(await publicJson(source), nativeBase), source };
+        return { ...quote.read(await publicJson(source), nativeBase, { contractPeriod: true }), source };
       }),
     ]);
-    const match = one(global.value, r => perpetual(r) && r.market === name && r.symbol === ticker.symbol &&
-      r.index_id === nativeBase, 'contract_mismatch');
+    if (!global.value) return gap('derivative_page_incomplete');
+    const match = one(global.value, r => perpetual(r) && r.exchange_id === id && r.market === name &&
+      r.coin_id === spot.aggregateCoin && r.symbol === ticker.symbol && r.index_id === indexId, 'contract_mismatch');
     if (match.reason) return gap(match.reason);
     const row = match.row;
     const observedAt = Number.isSafeInteger(row.last_traded_at) ? row.last_traded_at * 1000 : NaN;
     // CoinGecko truncates the last trade time to Unix seconds. The source
     // timestamp for BULK describes the ticker snapshot rather than the fill.
     const cgPeriod = { from: observedAt, to: observedAt + 1000 };
-    const nativePeriod = { from: native.value.observedAt, to: native.value.observedAt + 1 };
+    const nativePeriod = { from: native.value.observedAt, to: native.value.observedAt + (native.value.precisionMs ?? 1) };
     if (!contractCoversPeriod(contract, cgPeriod) || !contractCoversPeriod(contract, nativePeriod) ||
         observedAt > global.fetchedAt || native.value.observedAt > native.fetchedAt ||
         contractAt(venue, spot.symbol, now()) !== contract) return gap('outside_contract_period');
