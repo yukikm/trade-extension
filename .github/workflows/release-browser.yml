@@ -70,7 +70,11 @@ jobs:
       - run: node scripts/check-assistance-release.mjs
 
   packaged-regression:
-    name: Packaged dashboard and beta regressions
+    name: Packaged regressions (${{ matrix.suite }})
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [distribution, beta]
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -83,5 +87,4 @@ jobs:
           node-version: '24'
       - run: npm ci
       - run: npx --no-install playwright install --with-deps --no-shell chromium
-      - run: npm run test:distribution
-      - run: npm run test:beta
+      - run: npm run test:${{ matrix.suite }}
