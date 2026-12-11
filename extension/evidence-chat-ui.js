@@ -132,6 +132,8 @@ export function mountEvidenceChat(container,{read,open,preview,setEligible=()=>{
   const actions=el('div');
   actions.className='ai-actions';
   actions.append(ask,review,erase);
+  // A user can focus and type before the opening details toggle delivers the new evidence.
+  field.onfocus=sync;
   field.oninput=()=>{cancel();allowPreview(false);};
   field.onkeydown=event=>{
     if(event.isTrusted && event.key==='Enter' && !event.isComposing) {event.preventDefault();askLocal();}

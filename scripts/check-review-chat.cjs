@@ -67,7 +67,19 @@ const {extension,launchOptions}=require('./extension-browser.cjs');
       assert.equal(await chat.count(),1,await page.locator('#review-body').innerText());
       await chat.locator('select').selectOption('0');
       await chat.getByText(/公開標本と決済実績を照合|Saved public sample and settlement verified/).waitFor();
-      await chat.locator('summary').click();
+      if (locale==='ja-JP') {
+        // Type in the same task as opening the newly verified comparison, before its queued toggle.
+        const draft=await chat.locator('details.evidence-chat').evaluate(box=>{
+          const field=box.querySelector('input');
+          const toggled=new Promise(resolve=>box.addEventListener('toggle',()=>resolve(field.value),{once:true}));
+          box.open=true;
+          field.focus();
+          field.value='BTCの損益は？';
+          field.dispatchEvent(new Event('input',{bubbles:true}));
+          return toggled;
+        });
+        assert.equal(draft,'BTCの損益は？','Opening the verified comparison must preserve the first draft');
+      } else await chat.locator('summary').click();
       const input=chat.locator('input');
       const log=chat.getByRole('log');
       const review=chat.getByRole('button',{name:/Preview AI comparison|AI比較の送信内容/});
