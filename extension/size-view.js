@@ -1,4 +1,5 @@
-import { sizeCandidates, resolveSizeCandidate } from './size-candidates.js';
+import { decimal, textAmount } from './decimal.js';
+import { sizeCandidates, resolveSizeCandidate, sizeEvidence } from './size-candidates.js';
 import { tr } from './i18n.js';
 
 const labels = {
@@ -12,7 +13,7 @@ const reasons = {
   noBudget:['見送り · 残枠がありません。','Skip · No budget remains.'], noLiquidity:['見送り · 最小刻みを満たす板がありません。','Skip · Depth below one lot.'],
   heldRisk:['見送り · 既存の建玉で枠に達します。','Skip · Existing exposure uses the budget.'],
   belowStep:['見送り · 1刻みでも枠を超えます。','Skip · One lot exceeds the budget.'],
-  input:['判定保留 · 数量、費用、損失枠を確認してください。','Pending · Check size, costs and budget.'],
+  input:['判定保留 · 価格、数量、保有時間、費用、損失枠を確認してください。','Pending · Check price, size, holding period, costs and budget.'],
   positionStep:['判定保留 · 保有量と数量刻みが一致しません。','Pending · Position is off the lot grid.'],
   reversal:['判定保留 · 反対方向の建玉があります。','Pending · There is an opposite position.'],
   stop:['判定保留 · 損切条件を確認してください。','Pending · Check the stop.'],
@@ -32,13 +33,23 @@ export function sizeResult(report, choice) {
     result.append(el('p',(c.id === picked?.id ? tr('AIの選択 · ','AI selection · ') : '') +
       (c.id === 'small' ? tr('小さい候補 ','Smaller size ') : tr('上限候補 ','Upper size ')) +
       c.quantity + tr(' · 元本 ',' · Notional ') + c.notional + tr(' · 手数料 ',' · Fees ') + c.fees +
-      tr(' · 保有分込みの損失 ',' · Loss including holding ') + c.loss + ' USD'));
+      tr(' · 保有費用 ',' · Carry ') + c.carry + tr(' · 保有分込みの損失 ',' · Loss including holding ') + c.loss +
+      tr(' · 損切り後の残枠 ',' · Budget after stop ') + c.remaining + ' USD'));
   }
-  if (picked?.quantity) result.append(el('p',picked.id === 'large' ?
-    tr('上限まで使うため、小さい候補より損切り時の損失が増えます。','Using the upper size increases stop loss versus the smaller candidate.') :
-    tr('許容範囲で最小の候補を選び、下振れを抑えます。','The smaller listed size limits downside.')));
-  result.append(el('small',tr('手数料と滑りは片道の入力を使用。板の変化、価格の飛び、保有費用により損失が増える場合があります。',
-    'Uses one-way fees and slippage. Changing depth, gaps and carry can increase losses.')));
+  const [small, large] = report.candidates;
+  if (large) {
+    const difference = textAmount(decimal(large.loss) - decimal(small.loss));
+    result.append(el('p',tr('上限候補で増える損失（小さい候補との差） ', 'Extra loss at the upper size vs. the smaller size ') + difference + ' USD'));
+  }
+  if (picked?.quantity) {
+    const reason = !large ? tr('刻みを満たす候補はこの1件です。','Only one size meets the lot constraint.') :
+      picked.id === 'small' ? tr('小さい候補は損切り時に残せる枠が大きくなります。','The smaller size preserves more of the budget at the stop.') :
+      report.reason === 'liquidity' ? tr('往復可能な板の範囲で追加数量を最大にする候補です。','This maximizes added size within the stated two-way depth.') :
+      tr('保有費用と手数料を含む損失枠で追加数量を最大にする候補です。','This maximizes added size within the loss budget after carry and fees.');
+    result.append(el('p',reason + tr(' 損切り後の残枠 ', ' Budget after stop ') + picked.remaining + ' USD'));
+  }
+  result.append(el('small',tr('手数料と滑りは片道、保有費用は指定時間分を計上。板の変化、価格の飛び、費用の変動で損失が増える場合があります。',
+    'Includes one-way fees and slippage and carry for the selected duration. Depth changes, gaps and variable costs can increase losses.')));
   return result;
 }
 export function mountSizeView({container, context, changed}) {
@@ -64,8 +75,9 @@ export function mountSizeView({container, context, changed}) {
     }
     if (snapshot && snapshot.key !== JSON.stringify(c)) reset();
     submit.disabled=!c;
-    info.textContent=c ? c.market+' · '+c.side+tr(' · 基準 ', ' · Reference ')+c.entry+tr(' · 損切 ', ' · Stop ')+c.stop+
+    info.textContent=c ? c.market+' · '+c.side+tr(' · 基準 ', ' · Reference ')+(c.entry ?? '—')+tr(' · 損切 ', ' · Stop ')+c.stop+
       tr(' · 手数料 / 滑り ', ' · Fee / slippage ')+c.feeBps+' / '+c.slippageBps+' bps · '+
+      tr('保有費用 ', 'Carry ')+c.carryBpsPerHour+tr(' bp/時 × ', ' bps/hour × ')+c.holdMinutes+tr(' 分 · ', ' min · ')+
       tr('現在の入力を使う線形USDの仮定です。AIを使う場合は類似取引の口座を選択し、追加AI設定でサイズを確認してください。',
         'Linear USD scenario using your assumptions. For AI, select a similar-trades account and review Size in the additional AI settings.') :
       tr('先に有効な試算を選んでください。','Choose a valid estimate first.');
@@ -85,10 +97,8 @@ export function mountSizeView({container, context, changed}) {
   return {sync, clear() { for (const field of Object.values(controls)) field.value=''; reset(); }, evidence() {
     const c=context();
     if (!box.open || !snapshot || !c?.owner || JSON.stringify(c)!==snapshot.key || JSON.stringify(inputs())!==snapshot.data) return null;
-    const report=snapshot.report, small=report.candidates[0];
-    if (!small) return null;
-    return { owner:c.owner, revision:JSON.stringify([snapshot.key,snapshot.data]), report,
-      values:{budget_remaining:report.budget,fee_input:c.feeBps,small_loss:small.loss,
-        candidateCount:report.candidates.length} };
+    const report=snapshot.report, values=sizeEvidence(report,c.feeBps);
+    if (!values) return null;
+    return { owner:c.owner, revision:JSON.stringify([snapshot.key,snapshot.data]), report, values };
   }};
 }

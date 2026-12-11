@@ -1,17 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sizeCandidates, resolveSizeCandidate } from '../extension/size-candidates.js';
+import { sizeCandidates, resolveSizeCandidate, sizeEntry, sizeEvidence } from '../extension/size-candidates.js';
 import { decimal } from '../extension/decimal.js';
 
 const input = {side:'long',entry:'100',stop:'90',liquidation:'75',position:'0',lossBudget:'100',
-  dailyRemaining:'80',feeBps:'0',slippageBps:'0',liquidity:'20',step:'0.1'};
+  dailyRemaining:'80',holdMinutes:15,carryBpsPerHour:'0',feeBps:'0',slippageBps:'0',liquidity:'20',step:'0.1'};
 const scenario = changes => sizeCandidates({...input, ...changes});
 
 test('reserve the held position before selecting distinct smaller and maximum sizes', () => {
   const fresh = scenario({});
   assert.deepEqual(fresh.candidates, [
-    {id:'small',quantity:'4',notional:'400',loss:'40',fees:'0'},
-    {id:'large',quantity:'8',notional:'800',loss:'80',fees:'0'},
+    {id:'small',quantity:'4',notional:'400',loss:'40',fees:'0',carry:'0',remaining:'40'},
+    {id:'large',quantity:'8',notional:'800',loss:'80',fees:'0',carry:'0',remaining:'0'},
   ]);
   assert.equal(fresh.budget, '80');
   const addition = scenario({position:'2'});
@@ -22,6 +22,34 @@ test('reserve the held position before selecting distinct smaller and maximum si
   assert.deepEqual(short, addition);
   assert.equal(scenario({position:'-1'}).reason,'reversal');
   assert.equal(scenario({position:'0.01'}).reason,'positionStep');
+});
+
+test('reserve carry on the held and proposed quantities for the whole holding period', () => {
+  const extra = {carryBpsPerHour:'100',holdMinutes:60,step:'1'};
+  const fresh = scenario(extra);
+  assert.equal(fresh.limit, '7');
+  assert.equal(fresh.candidates.at(-1).loss, '77');
+  assert.equal(fresh.candidates.at(-1).remaining, '3');
+  const held = scenario({...extra,position:'2'});
+  assert.equal(held.limit,'5');
+  assert.equal(held.candidates.at(-1).carry,'7');
+  assert.equal(held.candidates.at(-1).loss,'77');
+  assert.equal(scenario({...extra,position:'7',dailyRemaining:'76'}).reason,'heldRisk');
+  assert.equal(scenario({...extra,holdMinutes:15,step:'0.1'}).limit,'7.8');
+  assert.equal(scenario({...extra,carryBpsPerHour:'0.000000000000000000000000000001',holdMinutes:5}).limit,'7');
+  assert.equal(scenario({...extra,carryBpsPerHour:'-100'}).status,'pending');
+  assert.equal(scenario({...extra,holdMinutes:0.1}).status,'pending');
+});
+
+test('the selected candle retains its exact digits and rejects contradictory prices', () => {
+  const exact='100.00000000000000001';
+  const size = (candle,displayed=100) => scenario({entry:sizeEntry(candle,displayed),step:'1'});
+  assert.equal(size({close:100}).limit,'8');
+  assert.equal(size({close:100,closeExact:exact}).limit,'7');
+  assert.equal(size({close:100,closeExact:exact}).candidates.at(-1).notional,'700.00000000000000007');
+  for (const closeExact of ['101','invalid',null,0,'100.0000000000000000000000000000001'])
+    assert.equal(size({close:100,closeExact}).status,'pending');
+  assert.equal(size({close:99,closeExact:'100'}).status,'pending');
 });
 
 test('never round a small or one-ulp shortfall up to the next lot', () => {
@@ -40,7 +68,7 @@ test('never round a small or one-ulp shortfall up to the next lot', () => {
 test('deduct adverse slippage and actual execution fees on both new legs, existing exit once', () => {
   const r = scenario({feeBps:'100',slippageBps:'100',liquidity:'1',position:'1'});
   // Buy 101, sell 89.1. Incremental loss 11.9 + 1.901, held 10.9 + 0.891.
-  assert.deepEqual(r.candidates.at(-1),{id:'large',quantity:'1',notional:'100',fees:'2.792',loss:'25.592'});
+  assert.deepEqual(r.candidates.at(-1),{id:'large',quantity:'1',notional:'100',fees:'2.792',loss:'25.592',carry:'0',remaining:'54.408'});
   const short = scenario({side:'short',stop:'110',liquidation:'120',feeBps:'100',slippageBps:'100',liquidity:'1'});
   assert.equal(short.candidates.at(-1).loss,'14.201');
   assert.equal(scenario({feeBps:'0.000000000000000000000000000001',lossBudget:'1'}).status,'wait');
@@ -103,10 +131,20 @@ test('every returned size obeys the lot, book and both USD bounds on a generated
 
 import { assistanceInput, assistanceSpec, validAssistance } from '../extension/assistance-contract.js';
 test('the AI can choose only a listed candidate or withhold its choice, never change the amounts', () => {
+  assert.equal(sizeEvidence(scenario({liquidity:'7.2'}),'0').upperBuffer,'at_least_10pct');
+  assert.equal(sizeEvidence(scenario({liquidity:'7.3'}),'0').upperBuffer,'below_10pct');
+  assert.equal(sizeEvidence(scenario({dailyRemaining:'0'}),'0'),null);
+  assert.equal(sizeEvidence({...scenario({})},'0'),null);
   for (const count of [1,2]) {
-    const request=assistanceInput('size',{budget_remaining:'80',fee_input:'0',small_loss:'30',candidateCount:count},'ja');
+    const values=sizeEvidence(scenario({liquidity:count===1?'0.1':'20'}),'0');
+    const request=assistanceInput('size',values,'ja');
     assert.equal(request.scope,'mixed');
     assert.doesNotMatch(JSON.stringify(request), /80|30/);
+    assert.deepEqual(request.facts.slice(4), count===1 ? ['limit_liquidity','upper_buffer_at_least_10pct'] :
+      ['limit_budget','upper_buffer_none']);
+    assert.equal(assistanceInput('size',{...values,limitReason:'unverified'},'ja'),null);
+    assert.equal(assistanceSpec({...request,facts:request.facts.slice(0,4)}),null);
+    assert.equal(assistanceSpec({...request,facts:request.facts.with(5,'money_100')}),null);
     const spec=assistanceSpec(request);
     const response={focus:'size_small',evidence:spec.required,caveat:spec.caveat[0],next:spec.next[0]};
     for (const focus of ['size_small','size_wait','size_pending']) assert.ok(validAssistance(request,{...response,focus}));

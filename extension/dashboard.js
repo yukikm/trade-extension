@@ -8,6 +8,7 @@ import { assessmentPicker, assessmentTitle, assessmentView } from './holdout-ass
 import { readAssessment } from './holdout-assessment.js';
 import { mountExecution, savedExecution } from './execution-ui.js';
 import { mountSizeView } from './size-view.js';
+import { sizeEntry } from './size-candidates.js';
 import { compareDirections } from './direction-comparison.js';
 import { initAssistanceSettings } from './assistance-settings.js';
 import { initExplanationSettings, mountExplanation } from './explanation-ui.js';
@@ -719,7 +720,9 @@ sizeView = mountSizeView({container:$('holdout-assessment'), context() {
     } catch { /* Without a verified owner, keep the inputs on this device. */ }
   }
   return {market:data.exchange+' / '+data.symbol, mode:data.mode, asOf:selectedCutoff(), side:calc.draft.side,
-    entry:String(calc.entryPrice), stop:$('stopLossPrice').value, feeBps:$('feeBps').value, slippageBps:$('slippageBps').value, owner};
+    entry:sizeEntry(data.perp.find(c => c.time === selectedTime),calc.entryPrice),
+    holdMinutes:calc.draft.holdMinutes, carryBpsPerHour:$('carryBpsPerHour').value,
+    stop:$('stopLossPrice').value, feeBps:$('feeBps').value, slippageBps:$('slippageBps').value, owner};
 },changed:()=>{if ($('assistance-settings').open) void assistance.refresh();}});
 window.addEventListener('perp-account-erasing',()=>sizeView.clear());
 localHistoryChanges.addEventListener('change',()=>sizeView.clear());

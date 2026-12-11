@@ -26,9 +26,11 @@ for (const [verdict,reasons] of Object.entries(directionReasons)) {
   directionFacts.set(prefix,prefix);
   for (const reason of reasons) directionFacts.set(prefix+'_'+reason,prefix);
 }
+const sizeLimits = ['limit_budget','limit_liquidity'];
+const sizeBuffers = ['upper_buffer_none','upper_buffer_below_10pct','upper_buffer_at_least_10pct'];
 const sizeSlots = ['budget_remaining','fee_input','small_loss'];
 export function assistanceSlots(input) {
-  return input.task === 'size' && input.facts.length === 4 ? sizeSlots : assistanceFeatures[input.task].slots;
+  return input.task === 'size' && input.facts.length === 6 ? sizeSlots : assistanceFeatures[input.task].slots;
 }
 const states = ['positive','zero','negative'];
 const countSlots = new Set(['holdout_count','closed_count','counterexamples','sample_count','eligible_count']);
@@ -36,7 +38,7 @@ const countSlots = new Set(['holdout_count','closed_count','counterexamples','sa
 // Mixed features declare the source of each classification. The chat sample
 // count is the size of the selected public comparison, not a journal row count.
 export function assistanceFieldScope(feature, slot) {
-  if (feature==='size') return ['budget_remaining','small_loss','size_choices'].includes(slot) ? 'personal' : 'public';
+  if (feature==='size') return ['budget_remaining','small_loss','size_choices','size_limit','upper_buffer'].includes(slot) ? 'personal' : 'public';
   if (feature==='chat') return slot==='sample_count' ? 'public' : 'personal';
   return assistanceFeatures[feature].scope;
 }
@@ -67,8 +69,11 @@ export function assistanceInput(feature, local, locale) {
     facts.push('direction_'+verdict+(reason===undefined ? '' : '_'+reason));
   }
   if (candidates) {
-    if (![1,2].includes(local.candidateCount)) return null;
-    facts.push(local.candidateCount === 2 ? 'size_small_large' : 'size_small_only');
+    if (![1,2].includes(local.candidateCount) || typeof local.limitReason !== 'string' ||
+        typeof local.upperBuffer !== 'string' || !sizeLimits.includes('limit_'+local.limitReason) ||
+        !sizeBuffers.includes('upper_buffer_'+local.upperBuffer)) return null;
+    facts.push(local.candidateCount === 2 ? 'size_small_large' : 'size_small_only',
+      'limit_'+local.limitReason,'upper_buffer_'+local.upperBuffer);
   }
   return {version:3,task:feature,locale,scope,facts};
 }
@@ -77,11 +82,12 @@ export function assistanceSpec(input) {
   if (!exact(input,['version','task','locale','scope','facts']) || input.version !== 3 ||
       !Object.hasOwn(assistanceFeatures,input.task) || !['en','ja'].includes(input.locale)) return null;
   const feature = assistanceFeatures[input.task];
-  if (input.task === 'size' && Array.isArray(input.facts) && input.facts.length === 4) {
-    const [budget, fee, loss, options] = input.facts;
+  if (input.task === 'size' && Array.isArray(input.facts) && input.facts.length === 6) {
+    const [budget, fee, loss, options, limit, buffer] = input.facts;
     if (input.scope !== 'mixed' || budget !== 'budget_remaining_positive' ||
         !['fee_input_zero','fee_input_positive'].includes(fee) || loss !== 'small_loss_positive' ||
-        !['size_small_only','size_small_large'].includes(options)) return null;
+        !['size_small_only','size_small_large'].includes(options) ||
+        !sizeLimits.includes(limit) || !sizeBuffers.includes(buffer)) return null;
     return {focus:['size_small',...(options==='size_small_large'?['size_large']:[]),'size_wait','size_pending'],
       required:[...input.facts],evidence:[...input.facts],next:['view_local_evidence'],caveat:['user_budget'],detail:false};
   }

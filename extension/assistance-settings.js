@@ -1,5 +1,6 @@
 // Feature permissions and each one-time confirmation are independent of the
 // existing comparison explanations. Values and journal identity remain local.
+import { sizeEvidence } from './size-candidates.js';
 import { sizeResult } from './size-view.js';
 import { directionView } from './direction-view.js';
 import { currentLanguage, tr } from './i18n.js';
@@ -11,6 +12,8 @@ import { localHistoryChanges } from './review-history.js';
 const names = {direction:['方向','Direction'],size:['サイズ','Size'],behavior:['行動','Behavior'],
   news:['ニュース','News'],chat:['対話','Conversation'],pause:['休止','Pause']};
 const slots = {
+  size_choices:['選択可能な候補','Eligible candidates'],size_limit:['上限の要因','Binding constraint'],
+  upper_buffer:['上限時の損切り後の残枠の区分','Budget buffer after a stop at the upper size'],
   fee_input:['片道手数料率','One-way fee rate'],small_loss:['小さい候補の想定損失','Estimated loss at the smaller size'],
   long_net:['ロング純損益','Long net P&L'],short_net:['ショート純損益','Short net P&L'],holdout_count:['独立評価件数','Holdout count'],
   budget_remaining:['予算残額','Budget remaining'],candidate_net:['候補の純損益','Candidate net P&L'],candidate_loss:['候補の損失','Candidate loss'],
@@ -105,6 +108,10 @@ export function initAssistanceSettings({readEvidence = () => null,
       if (!input) return null;
       if (feature==='direction' && source.comparison &&
           (source.comparison.verdict!==source.values.verdict || source.comparison.reason!==source.values.reason)) return null;
+      if (feature==='size' && input.facts.length===6) {
+        const verified=sizeEvidence(source.report,source.values.fee_input);
+        if (!verified || Object.keys(verified).some(k=>verified[k]!==source.values[k])) return null;
+      }
       const values=assistanceSlots(input).map(k=>String(source.values[k]));
       let owner;
       if (!offline && scope!=='public') {
@@ -143,7 +150,12 @@ export function initAssistanceSettings({readEvidence = () => null,
       const scope=assistanceFieldScope(r.feature,key);
       fields.append(el('li',tr(...scopes[scope])+' · '+tr(...slots[key])+' · '+r.input.facts[i]));
     }
-    if (r.sizeReport) fields.append(el('li',tr('個人履歴 · 選択可能な候補','Personal history · Eligible candidates')+' · '+r.input.facts[3]));
+    if (r.sizeReport) {
+      for (const [i,key] of ['size_choices','size_limit','upper_buffer'].entries()) {
+        const scope=assistanceFieldScope('size',key);
+        fields.append(el('li',tr(...scopes[scope])+' · '+tr(...slots[key])+' · '+r.input.facts[i+3]));
+      }
+    }
     if (r.comparison) fields.append(el('li',tr('端末の方向判定と理由','Local direction verdict and reason')+' · '+r.input.facts[3]));
     box.append(el('summary',tr('モデルへ送信する全項目','All fields sent to the model')),fields,el('pre',JSON.stringify(r.input,null,2)));
     return box;
@@ -236,8 +248,8 @@ export function initAssistanceSettings({readEvidence = () => null,
       const r=read('size',false);
       if (r?.sizeReport) {
         details.firstElementChild.textContent=tr(...scopes.mixed);
-        details.append(el('p',tr('予算・片道手数料・損失の符号と候補の区分のみを送ります。',
-          'Only budget, fee and loss signs and the candidate set are shared.')),sizeResult(r.sizeReport));
+        details.append(el('p',tr('予算・片道手数料・損失の符号、候補の種類、上限の要因（予算または流動性）、上限時の損切り後の残枠（0、10%未満、10%以上）の区分だけを送ります。',
+          'Shares only budget, fee and loss signs, candidate types, the budget or depth constraint, and the budget left after a stop at the upper size (none, below 10%, or at least 10%).')),sizeResult(r.sizeReport));
       }
     }
     if (feature === 'direction' && panel.open) {

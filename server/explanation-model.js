@@ -37,7 +37,7 @@ function modelRequest(input, spec, tier) {
     type: 'object',
     properties: {
       focus: choice(spec.focus),
-      evidence: choices(spec.evidence, Math.max(1, spec.required.length), 4),
+      evidence: choices(spec.evidence, Math.max(1, spec.required.length), Math.max(4, spec.required.length)),
       caveat: choice(spec.caveat),
       next: spec.detail ? choices(spec.next, 1, 2) : choice(spec.next),
     },
@@ -53,6 +53,9 @@ function modelRequest(input, spec, tier) {
       'Plan a factual explanation for the selected comparison. Use only the provided classifications.',
       'Choose the most informative focus, rank distinct evidence by relevance, and preserve counterexamples.',
       'Choose a caveat and a matching local follow-up. Never infer motives, causes, or recommend a trade.',
+      ...(spec.focus.includes('size_small') ? [
+        'For a size scenario, compare only the listed options. Use the binding constraint and the budget buffer after a stop at the upper size. Preserve budget when the buffer is tight. Waiting or deferring is allowed.',
+      ] : []),
       'Do not repeat IDs in an array. The evidence array MUST include every one of these IDs:',
       JSON.stringify(spec.required),
     ].join(' '),
