@@ -163,9 +163,18 @@ jobs:
           }
           check_target
           inspect_assets
-          if (( ${#missing[@]} )); then
-            gh release upload "$TAG" "${missing[@]}" --repo "$GITHUB_REPOSITORY"
-          fi
+          for name in "${missing[@]}"; do
+            case "$name" in
+              *.zip) type=application/zip ;;
+              *.html) type=text/html ;;
+              *.mp4) type=video/mp4 ;;
+              *.txt) type=text/plain ;;
+            esac
+            status=$(curl --silent --show-error --fail --output /dev/null --write-out '%{http_code}' \
+              --header "Authorization: Bearer $GH_TOKEN" --header "Content-Type: $type" \
+              --data-binary "@$name" "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$name")
+            test "$status" = 201
+          done
           check_target
           inspect_assets
           (( ${#missing[@]} == 0 ))
