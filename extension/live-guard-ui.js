@@ -211,9 +211,10 @@
       const activeRules = evidence.rules.filter((rule) => rule?.status === 'active' &&
         Number.isSafeInteger(rule.until) && rule.until > now);
       const uncertain = evidence.rules.some((rule) => rule?.status !== 'inactive');
+      const binding = venue === 'gmtrade' ? globalThis.PerpAtlasGMTrade : globalThis.PerpAtlasJupiter;
       return { decision:activeRules.length ? 'pause' : uncertain ? 'unknown' : 'pass',
         purpose:'open-or-increase', activeRules, side:data.side,
-        ...(venue === 'gmtrade' && {orderType:globalThis.PerpAtlasGMTrade?.order(data.input)?.mode?.toLowerCase()}) };
+        orderType:binding?.order?.(data.input)?.mode?.toLowerCase() };
     }
     return { ...globalThis.PerpAtlasOrderDecision.evaluateOrder({
       routeVerified: true, positionFresh: true, operation: 'order', mode: 'net',

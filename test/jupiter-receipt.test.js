@@ -17,6 +17,7 @@ import { jupiterOrderReceipt, jupiterSignature, jupiterSubmissionWindow, retains
 import { applyJupiterReceipts, jupiterReceiptConflicts } from '../extension/jupiter-match.js';
 import { orderIndex, indexPlanFills } from '../extension/plan-link.js';
 import { compareExecution } from '../extension/plan-review.js';
+import { nativeEntryPlan } from '../extension/native-plan.js';
 import { jupiterMints } from '../extension/markets.js';
 
 function run(
@@ -37,6 +38,19 @@ function run(
     return txs.find((t) => t.transaction.signatures[0] === args[0]) ?? null;
   });
 }
+test('a captured Jupiter limit ticket cannot be matched to a signed market order', async () => {
+  const click = {
+    eventId:crypto.randomUUID(), account:plan.account, clickedAt:plan.time,
+    symbol:plan.symbol, side:plan.side, unit:plan.inputUnit, value:plan.inputValue,
+    rawQuantity:'100', purpose:'open-or-increase', pdaIndex:0, subaccount:0,
+  };
+  const transactions = [transaction(1, [create()]), transaction(2, [fill(40000000)])];
+  const entry = orderType => nativeEntryPlan('jupiter', {...click, orderType}, null, plan.time);
+  const limit = entry('limit');
+  assert.equal(limit.capture.orderType, 'limit');
+  await assert.rejects(run(transactions, limit));
+  assert.equal((await run(transactions, entry('market'))).status, 'partial');
+});
 test('signed creation, keeper fills and cancellations distinguish all finalized lifecycle states', async () => {
   assert.equal((await run([])).status, 'unconfirmed');
   const made = transaction(1, [create()]),
