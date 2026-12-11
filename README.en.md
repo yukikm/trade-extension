@@ -4,6 +4,8 @@ Perp Atlas adds a pre-trade P&L panel to supported SOL, BTC and ETH perpetual ma
 
 [日本語の使い方](README.md)
 
+**[Download the Chrome extension ZIP (v0.24.0)](https://github.com/yukikm/trade-extension/blob/224b6075ac9b39e9627f313643b93eee66059790/perp-atlas-0.24.0.zip?raw=true)** · [Installation instructions](#install-the-extension) · [Release notes and SHA-256](https://github.com/yukikm/trade-extension/releases/tag/v0.24.0)
+
 The current portable demo uses synthetic trades. A separate offline HTML can be prepared from actual executions after participant consent, market redistribution rights, a re-identification review and independent checks have been verified for that dataset. [Approved replay preparation](docs/detail/approved-replay.md)
 
 ## On the exchange

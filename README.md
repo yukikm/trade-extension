@@ -4,6 +4,8 @@
 
 Chrome拡張を入れると、BULK・Pacifica・Phoenix Perp・Jupiter Perps・GMTradeのSOL・BTC・ETH注文画面に損益の試算が表示されます。注文数量を変えると、その数量と比較サイズの利確・損切時の金額が同じタブで更新されます。
 
+**[Chrome拡張の通常版ZIPをダウンロード（v0.24.0）](https://github.com/yukikm/trade-extension/blob/224b6075ac9b39e9627f313643b93eee66059790/perp-atlas-0.24.0.zip?raw=true)** · [Chromeへの導入手順](#chromeで実際の注文欄と連携する) · [リリース情報・SHA-256](https://github.com/yukikm/trade-extension/releases/tag/v0.24.0)
+
 ## 取引所での表示
 
 [実際のBULKのSOL-USD画面](https://app.bulk.trade/trade/SOL-USD)で5分足を選んだ例です。黒いチャート・板・注文欄はBULKの画面です。拡張が左側に緑のパネルを追加し、選んだ5分間の先物と現物の値動きを並べます。2026年12月10日にウォレット未接続で撮影しました。
