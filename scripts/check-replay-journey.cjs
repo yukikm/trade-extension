@@ -65,29 +65,24 @@ async function journey(page, venue, english) {
 }
 
 (async () => {
-  const browser = await launchInstalled('en-US', ['--host-resolver-rules=MAP * ~NOTFOUND']);
+  const edition = process.argv[2], errors = [];
+  const browser = await launchInstalled('en-US', ['--host-resolver-rules=MAP * ~NOTFOUND'], { offline:!!edition });
+  if (edition) browser.on('request', request => {
+    if (/^https?:/.test(request.url())) errors.push('Unexpected ' + edition + ' request to ' + new URL(request.url()).origin);
+  });
   try {
     const { worker, manifest } = await workerInfo(browser);
-    const edition = process.argv[2];
     if (edition) {
       assert.ok(['standard', 'beta'].includes(edition));
       const { betaExtensionId } = await import('./beta-identity.js');
       assert.equal(manifest.version, process.argv[3]);
       assert.equal(manifest.id === betaExtensionId, edition === 'beta');
-      const optionalGrants = await worker.evaluate(async () => {
-        const granted = await chrome.permissions.getAll();
-        return chrome.runtime.getManifest().optional_host_permissions.filter(host => granted.origins.includes(host));
-      });
-      assert.deepEqual(optionalGrants, []);
-      await browser.setOffline(true);
+      const { checkInstalledPermissions } = require('./release-permissions.cjs');
+      await checkInstalledPermissions(worker, edition);
     }
     const page = await browser.newPage();
-    const errors = [];
     page.setDefaultTimeout(8000);
     page.on('pageerror', e => errors.push(e.message));
-    if (edition) browser.on('request', request => {
-      if (/^https?:/.test(request.url())) errors.push('Unexpected ' + edition + ' request to ' + new URL(request.url()).origin);
-    });
     await page.route(/^https?:/, route => {
       errors.push('Unexpected request to ' + new URL(route.request().url()).hostname);
       return route.abort();

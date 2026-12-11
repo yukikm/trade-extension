@@ -72,7 +72,7 @@ with zipfile.ZipFile(standard) as local, zipfile.ZipFile(hosted) as beta:
       const install = join(temp, edition);
       // Use the inspected rebuild whose complete bytes matched the release ZIP.
       run('python3', ['-m', 'zipfile', '-e', join(temp, 'dist', files[index]), join(install, 'extension')]);
-      for (const name of ['extension-browser.cjs', 'check-replay-journey.cjs', 'beta-identity.js'])
+      for (const name of ['extension-browser.cjs', 'check-replay-journey.cjs', 'release-permissions.cjs', 'beta-identity.js'])
         cpSync(join(root, 'scripts', name), join(install, 'scripts', name));
       execFileSync(process.execPath, ['scripts/check-replay-journey.cjs', edition, version],
         { cwd: install, stdio: 'inherit' });
