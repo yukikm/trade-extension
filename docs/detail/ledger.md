@@ -102,3 +102,21 @@ worker の読取契約は以下の三つとする。応答に対象口座・epoc
 | 同じ日の日次累計が +10 → −100 → −80 USD、閾値100、明細は完全 | −100 USD の計上時刻を日次到達時刻として再起動後にも返す。 |
 | A と B を同期中に A を削除し、A を再登録した後に旧応答を配送 | 両 epoch の不一致で破棄する。再登録時点に存在しない旧計画・費用は復活せず、B の件数・金額は一致する。 |
 | 過去の確定操作より後で当時の手数料に訂正が届く | 現在の当日・建玉損益は訂正額で再集計する。保存済み計画と確定時の休止条件再生は当時観測できた版を参照する。 |
+
+### Phoenixの注文・約定履歴の照合
+
+「保存計画」でPhoenixの確定時に記録した計画を開き、公開履歴の約定座標 `slot/slotIndex/eventIndex` または注文の座標 `order:slot/slotIndex/instructionIndex/eventIndex` を登録する。「Phoenixで登録IDの注文と約定を照会」で、指定したウォレット権限の `/v1/users/{authority}/orders_v2` と `trades_v2` を最終ページまで取得し、Trader PDA、サブ口座、市場、方向、数量を照合する。注文の座標を登録した場合は、受理した数量、成立、取消、残量、各約定の座標を保存する。建玉の履歴を後から取り込んだ場合も、照合済みの全約定が同じ建玉に揃うと計画を表示する。登録解除で保存した照合結果も消える。[公式SDKの注文取得](https://github.com/Ellipsis-Labs/rise-public/blob/010a31f18ad37ae45dae39bbdd721e5dc66c0c48/rust/api/src/routes/orders.rs)・[公式SDKの約定取得](https://github.com/Ellipsis-Labs/rise-public/blob/010a31f18ad37ae45dae39bbdd721e5dc66c0c48/rust/api/src/routes/trades.rs)
+
+対象は原資産数量を指定した単一の通常注文。テイカー約定は注文と同じ命令、メイカー約定は板に載った注文のシーケンス番号で追跡する。売買、注文量の内訳、費用を含む建玉の明細が一致した部分を使う。同じ識別子を複数の計画が参照する場合は照合を保留する。注文状態は照会時点の記録で、明示的な拒否情報がなく履歴も得られない送信は「未確認」と表示する。PhoenixのWeb注文画面で、ボタン操作ごとの計画IDに対応する送信結果を取得する経路は未確認。自動で新しい注文を登録するにはこの対応関係が必要となる。[注文データの定義](https://github.com/Ellipsis-Labs/rise-public/blob/010a31f18ad37ae45dae39bbdd721e5dc66c0c48/rust/types/src/order_history_v2.rs)・[約定データの定義](https://github.com/Ellipsis-Labs/rise-public/blob/010a31f18ad37ae45dae39bbdd721e5dc66c0c48/rust/types/src/trades.rs)
+
+Phoenix の通常注文では、確定時に選択された Market / Limit と公開注文の命令種別を突合する。旧版で種別が未収録のときは注文の認定を保留する。成行側の即時約定と板に残った注文の maker 約定を分け、後者には配置済み注文の連番に加え、配置イベントより後の slot・トランザクション位置・イベント位置と、矛盾しない時刻を求める。取引所が返したミリ秒未満の時刻も取込済み約定との突合に使う。以前の注文照合結果は、新しい基準で再照会できる。
+
+### Jupiter の送信取引と約定の照合
+
+注文ボタンから保存された計画では、注文画面の「この計画の送信結果リンクを選ぶ」から、本人が送信結果として確認した本番 Solscan / Solana Explorer のリンクを指定できる。競合は別タブの計画も照合し、公開署名を指定しても帰属を特定できない候補は保留する。「確定した送信結果を照会」は既存のオプション権限で Solana メインネットの公開 RPC を読み取る。計画の口座・市場・方向、口座の署名、命令で指定された建玉・要求・USD 元本、Jupiter の認証済み CPI イベントを照合する。本人が送信した公開取引の選択と、別署名で実行した keeper の約定確認は別に表示する。
+
+受付・拒否・未確認・部分成立・未約定取消・部分成立後の取消・全量成立を区別し、USD の要求元本、成立量、未成立量、署名を表示する。約定 ID、建玉、市場、方向、USD 増加額、価格、時刻が取込履歴の入口と一致したときに計画との照合が成立する。再取込のたびに明細を照合し直す。受付後は「確定した送信結果を照会」で最新の確定状態を取得できる。照合解除後は従来の約定 ID 登録・履歴からの選択にも戻れる。
+
+採用イベントは固定 IDL の CreatePositionRequest、InstantCreateLimitOrder、IncreasePosition、InstantIncreasePosition、ClosePositionRequest。RPC の欠損、未知の版・イベント、作成まで遡れない32件を超える要求履歴、同一 slot の別取引で前後を確認できない場合は取得不能になる。ウォレットで署名前に取り消した操作や取引に紐付く公開応答がない操作は未確認として扱う。模擬応答の検査には `node --test test/jupiter-receipt.test.js` と `node scripts/check-jupiter-receipt.cjs` を使う。本人許諾を得た実発注による確認は #27 と合わせて未了。[固定 IDL](https://github.com/julianfssen/jupiter-perps-anchor-idl-parsing/blob/630cfd72cad499f45453a53383d7ac6d3e09e022/src/idl/jupiter-perpetuals-idl-json.json)・[Jupiter の CPI 読み取り例](https://github.com/julianfssen/jupiter-perps-anchor-idl-parsing/blob/630cfd72cad499f45453a53383d7ac6d3e09e022/src/examples/get-perpetuals-events.ts)
+
+送信時刻は計画クリックから2分以内の確定トランザクションで検証する。同じ口座・市場・方向・USD額でこの時刻に合う計画が複数ある場合、別タブや署名未登録の候補も含めて保留する。古い計画を再照会するときも元の送信時刻による期限を使う。クリックと同じ秒で前後を確定できない送信は保留する。確定済みの成立と取消は、その後の RPC の一時欠落や短い履歴で取り消されない。拒否は当該 Jupiter 命令のインデックスで失敗した場合に限る。

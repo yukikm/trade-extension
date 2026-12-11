@@ -8,7 +8,10 @@ import { contextFromUrl, dashboardUrl } from './venue-context.js';
 import { chartBar, observedChartBar, pickChartBar } from './live-chart.js';
 import { createLiveService } from './live-worker.js';
 import { timedBulkReceipt } from './bulk-receipt.js';
-import { attachBulkReceipt } from './storage.js';
+import { competingJupiterPlan } from './jupiter-match.js';
+import { jupiterOrderReceipt, jupiterRpcOrigin, jupiterSignature, jupiterSubmissionWindow, jupiterReceiptRevision } from './jupiter-receipt.js';
+import { attachBulkReceipt, getPlan, replaceGmSubmission, replaceJupiterReceipt } from './storage.js';
+import { gmPlan, gmRpc, gmSignature, gmSubmission } from './gmtrade-submission.js';
 import { openClickReview } from './click-review.js';
 import { clickCandle } from './click-candle.js';
 import { formatVolumeRatio } from './spot-regime.js';
@@ -49,6 +52,8 @@ const marketOverview = createMarketOverview({
 // Short-lived one-use authorizations. Worker suspension falls back to the
 // regular manual order picker; never recover a receipt from a different tab.
 const pendingBulk = new Map();
+const pendingJupiter = new Map();
+const pendingGmTrade = new Map();
 const guard = createGuardService({
   session: chrome.storage?.session ?? null,
   withPhoenixWrite: (account, generation, write) => accountWrite({venue:'phoenix',account}, generation, write),
@@ -58,13 +63,14 @@ const snapshotRequests = new Map();
 const guardSettings = createGuardSettings();
 const gmtradeIndexer = { origins: ['https://gmx-solana-sqd.squids.live/*'] };
 chrome.tabs.onRemoved?.addListener((tabId) => {
+  for (const key of pendingGmTrade.keys()) if (key.startsWith(tabId+':')) pendingGmTrade.delete(key);
   cancelTabReads(tabId);
   marketOverview.forget(tabId);
   snapshots.cancel(tabId);
   snapshotRequests.delete(tabId);
   void live.closeTab(tabId);
 });
-const requests = new Set(['live-public-stop', 'read-venue', 'open-analysis', 'live-chart', 'live-chart-close', 'live-candle', 'live-candle-news', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-entry-save', 'live-bulk-receipt', 'live-guard', 'live-account-snapshot', 'live-account-permission', 'live-account-stop', 'live-account-changed', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
+const requests = new Set(['live-public-stop', 'read-venue', 'open-analysis', 'live-chart', 'live-chart-close', 'live-candle', 'live-candle-news', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-entry-save', 'live-bulk-receipt', 'live-jupiter-submission', 'live-gmtrade-submission', 'live-guard', 'live-account-snapshot', 'live-account-permission', 'live-account-stop', 'live-account-changed', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
 const clickRequests = new Set(['live-click-market', 'live-click-commentary', 'live-click-history', 'live-click-exits']);
 
 function openDashboard(context, section, bar) {
@@ -435,10 +441,32 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
       () => live.estimate(context.venue, scope, draft, context.symbol, observed));
   }
   if (message.type === 'live-entry-save') {
-    const pending = await clickedDraft, action = message.action;
-    const result = await withOrderAccounts(context.venue, {account:action.account, generation:action.accountGeneration},
+    const action = message.action;
+    // Register candidates before the first await. Another tab may submit while
+    // either plan's durable write or the matching RPC is still pending.
+    let selection;
+    if(context.venue==='jupiter' && sender.documentId && typeof action?.eventId==='string') {
+      const now=Date.now(), id='native-'+action.eventId;
+      for(const [key,item] of pendingJupiter) if(item.until<=now) pendingJupiter.delete(key);
+      selection={id,scope,account:action.account,until:action.clickedAt+jupiterSubmissionWindow,
+        plan:{id,venue:'jupiter',mode:'live',dataMode:'live-order',account:action.account,symbol:context.symbol,side:action.side,
+          time:action.clickedAt,inputUnit:action.unit,capture:{purpose:action.purpose,rawQuantity:action.rawQuantity,orderType:action.orderType}}};
+      pendingJupiter.set(id,selection);
+    }
+    const pending = await clickedDraft;
+    let result;
+    try { result = await withOrderAccounts(context.venue, {account:action.account, generation:action.accountGeneration},
       {account:pending?.dailyAccount, generation:pending?.dailyGeneration},
       () => live.capture(context.venue, scope, {...action, symbol:context.symbol}, observed, pending));
+    } finally {
+      if(selection && !result?.ok && pendingJupiter.get(selection.id)===selection) pendingJupiter.delete(selection.id);
+    }
+    if (result.ok && context.venue === 'gmtrade' && sender.documentId) {
+      for (const [key,item] of pendingGmTrade) if (item.until<=Date.now()) pendingGmTrade.delete(key);
+      const previous=pendingGmTrade.get(scope);
+      pendingGmTrade.set(scope,{id:result.id,account:action.account,generation:action.accountGeneration,
+        until:action.clickedAt+120000,conflict:previous && (previous.id!==result.id || previous.conflict)});
+    }
     if (result.ok && context.venue === 'bulk' && sender.documentId) {
       const now = Date.now();
       for (const [id, item] of pendingBulk) if (item.until <= now) pendingBulk.delete(id);
@@ -447,6 +475,42 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
       pendingBulk.set(result.id, { scope, account, clickedAt, until: clickedAt + 16000 });
     }
     return result;
+  }
+  if(message.type==='live-jupiter-submission') {
+    const item=pendingJupiter.get(message.id), submit=jupiterSignature(message.submit);
+    const unambiguous=receipt=>item && pendingJupiter.get(item.id)===item && item.scope===scope && item.until>Date.now() &&
+      !Array.from(pendingJupiter.values()).some(other=>other.until>Date.now() && competingJupiterPlan(item.plan,other.plan,receipt));
+    if(!submit || context.venue!=='jupiter' || !sender.documentId || !unambiguous()) return {ok:false};
+    const verify=()=>verifySnapshot(sender,url,context,item.account,crypto.randomUUID(),'check');
+    if(!await verify())return {ok:false};
+    const plan=await getPlan(item.id);
+    if(!plan || plan.account!==item.account || plan.entryReference || plan.jupiterReceipt || jupiterReceiptRevision(plan)!==null)return {ok:false};
+    let receipt={submit,status:'unconfirmed',fills:[]};
+    if(await chrome.permissions.contains({origins:[jupiterRpcOrigin]})){
+      try{receipt={...await jupiterOrderReceipt(plan,submit),checkedAt:Date.now()};}
+      catch { /* No status can be certified from this read. Allow retry from Saved plans. */ }
+    }
+    if(!unambiguous(receipt) || !await verify()) return {ok:false};
+    await replaceJupiterReceipt(plan,receipt,()=>unambiguous(receipt));
+    pendingJupiter.delete(item.id);
+    const channel=new BroadcastChannel('perp-atlas/plan-changes');
+    channel.postMessage('reference');channel.close();
+    return {ok:true};
+  }
+  if (message.type === 'live-gmtrade-submission') {
+    const item=pendingGmTrade.get(scope), submit=gmSignature(message.submit);
+    const current=()=>item && item===pendingGmTrade.get(scope) && !item.conflict && item.until>Date.now();
+    if (!submit || context.venue!=='gmtrade' || !sender.documentId || !current() || item.id!==message.id) return {ok:false};
+    const verify=()=>verifySnapshot(sender,url,context,item.account,crypto.randomUUID(),'check');
+    if (!await chrome.permissions.contains({origins:[gmRpc+'/*']}) || !await verify()) return {ok:false};
+    const plan=await getPlan(item.id);
+    if (!gmPlan(plan) || plan.account!==item.account || plan.entryReference || plan.gmSubmission) return {ok:false};
+    const receipt=await gmSubmission(plan,submit);
+    if (!current() || !await verify()) return {ok:false};
+    await accountWrite({venue:'gmtrade',account:item.account},item.generation,()=>replaceGmSubmission(plan,receipt,current));
+    pendingGmTrade.delete(scope);
+    const channel=new BroadcastChannel('perp-atlas/plan-changes'); channel.postMessage('reference'); channel.close();
+    return {ok:true};
   }
   if (message.type === 'live-bulk-receipt') {
     const item = pendingBulk.get(message.id);
@@ -539,6 +603,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message.type === 'live-account-changed') {
     const { venue } = contextFromUrl(url);
     for (const [id, pending] of snapshotRequests) if (pending.venue === venue) snapshotRequests.delete(id);
+    if (venue==='gmtrade') pendingGmTrade.clear();
     snapshots.invalidate(venue);
     guard.invalidateVenue(venue);
     chrome.tabs.query({}).then(tabs => Promise.allSettled(tabs

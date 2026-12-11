@@ -1,3 +1,4 @@
+import { phoenixGroup } from './phoenix-plan-link.js';
 import { fileLane, sourceEventKey } from './review.js';
 import { tr } from './i18n.js';
 import { entryProof, referenceId } from './native-plan-link.js';
@@ -41,15 +42,22 @@ function savedBy(plan, firstFillTime) {
 // both legs of a reversal, several positions or conflicting orders is unsafe.
 export function indexPlanFills(positions, plans, mode, orders) {
   const saved = new Map(plans.map((plan) => [plan.id, plan]));
-  const claims = new Map();
+  const claims = new Map(), submittedOrders = new Map();
   const byPosition = new Map();
   for (const p of [...positions.closed, ...positions.open]) {
     for (const e of p.events) {
       if (!e.planId) continue;
       const id = e.planId;
-      const indexed = referenceId(e) && orders.get(orderKey(p, referenceId(e)));
-      const order = saved.get(id)?.capture?.purpose === 'reverse' && indexed?.reverse ? indexed.reverse : indexed;
+      const indexed = phoenixGroup(e) ?? (!e.jupiterSubmit && referenceId(e) && orders.get(orderKey(p, referenceId(e))));
+      let order = saved.get(id)?.capture?.purpose === 'reverse' && indexed?.reverse ? indexed.reverse : indexed;
       if (order?.closing?.includes(e)) continue;
+      // Manual links use original fill IDs. Only a verified submission can
+      // group several GMTrade entry IDs into the same actual order.
+      if (e.verifiedReference && p.venue==='gmtrade' && saved.get(id)?.gmSubmission?.order===e.order) {
+        if (!submittedOrders.has(id)) submittedOrders.set(id,{position:p,fills:[]});
+        order=submittedOrders.get(id);
+        order.fills.push(e);
+      }
       const claim = claims.get(id) ?? { plan: saved.get(id), position: p, order, fills: [] };
       claims.set(id, claim);
       if (!entry(e) || claim.position !== p || order !== claim.order || (order && order.position !== p))
@@ -66,7 +74,7 @@ export function indexPlanFills(positions, plans, mode, orders) {
     else if (conflict || order?.closing?.some(e=>e.planId && e.planId !== id) || (order && order.fills.some((e) => e.planId && e.planId !== id)))
       claim.reason = tr('複数の注文・建玉または決済に同じ計画や注文のIDが含まれています。', 'A plan or order ID appears on multiple orders, positions or exits.');
     else if (!samePlanScope(plan, position, mode) || !matchesAction(plan, position, fills[0]) ||
-        (plan.entryReference && fills.some(e => !e.verifiedReference)))
+        ((plan.entryReference || plan.gmSubmission) && fills.some(e => !e.verifiedReference)))
       claim.reason = tr('保存計画がないか、口座・市場・方向・注文用途・登録IDが一致しません。', 'No saved plan matches the account, market, side, order purpose and registered ID.');
     else if (!savedBy(plan, (order?.closing ?? order?.fills ?? fills)[0].time))
       claim.reason = tr('最初の約定以前に保存された計画を確認できません。', 'No matching plan was saved by the first fill.');
@@ -148,7 +156,7 @@ export function eligiblePlans(plans, position, fills, history, links, closing) {
   const reversal = !!closing || fills[0].part === 'open';
   const taken = new Set(links.map((l) => l.planId));
   for (const event of history.events) if (event.planId) taken.add(event.planId);
-  return plans.filter((plan) => !plan.entryReference && (!reversal || plan.capture?.purpose === 'reverse') && samePlanScope(plan, position) &&
+  return plans.filter((plan) => !plan.entryReference && !plan.jupiterReceipt && !plan.gmSubmission && (!reversal || plan.capture?.purpose === 'reverse') && samePlanScope(plan, position) &&
     matchesAction(plan, position, fills[0]) && savedBy(plan, (closing ?? fills)[0].time) &&
     !taken.has(plan.id)).sort((a, b) => b.time - a.time);
 }

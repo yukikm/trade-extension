@@ -90,6 +90,9 @@
     if (venue === 'gmtrade') return globalThis.PerpAtlasGMTrade?.denomination(data.input) === data.unit &&
       globalThis.PerpAtlasGMTrade.isEntryAction(data.input, button);
     if (venue === 'phoenix') {
+      const ticket = globalThis.PerpAtlasDirection?.phoenixOrder?.(data.input);
+      if (ticket?.status !== 'bound' || ticket.side !== data.side || !['Market','Limit'].includes(ticket.mode)) return false;
+      data.orderType = ticket.mode.toLowerCase();
       const buttons = [...scope.querySelectorAll('button')].filter(el => visible(el) && !el.closest('dialog,[role="dialog"]'));
       const margin = unique(buttons.filter(el => /^(Cross|Isolated)(?:\s|$)/.test(normal(el.innerText))));
       return normal(margin?.innerText) === 'Cross' && !margin.matches('[aria-expanded="true"]') &&
@@ -98,7 +101,8 @@
     if (venue === 'pacifica') {
       if (!data.rawValue) return false;
       const state = globalThis.PerpAtlasDirection?.pacificaOrder?.(data.input);
-      if (state?.status !== 'bound' || state.side !== data.side) return false;
+      if (state?.status !== 'bound' || state.side !== data.side || !['Market','Limit'].includes(state.mode)) return false;
+      data.orderType = state.mode.toLowerCase();
       const label = data.side === 'long' ? 'Long / Buy' : 'Short / Sell';
       return pacificaButton(scope) === button && normal(button.innerText) === label;
     }
@@ -177,7 +181,8 @@
         Number.isSafeInteger(rule.until) && rule.until > now);
       const uncertain = evidence.rules.some((rule) => rule?.status !== 'inactive');
       return { decision:activeRules.length ? 'pause' : uncertain ? 'unknown' : 'pass',
-        purpose:'open-or-increase', activeRules, side:data.side };
+        purpose:'open-or-increase', activeRules, side:data.side,
+        ...(venue === 'gmtrade' && {orderType:globalThis.PerpAtlasGMTrade?.order(data.input)?.mode?.toLowerCase()}) };
     }
     return { ...globalThis.PerpAtlasOrderDecision.evaluateOrder({
       routeVerified: true, positionFresh: true, operation: 'order', mode: 'net',

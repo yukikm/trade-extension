@@ -1,3 +1,5 @@
+import { jupiterReceiptConflicts } from './jupiter-match.js';
+import { jupiterSubmissionWindow, retainsJupiterReceipt, jupiterReceiptRevision } from './jupiter-receipt.js';
 import { tr } from './i18n.js';
 // Individual immutable records keep concurrent dashboard tabs from replacing each other's plans.
 let connection;
@@ -152,14 +154,132 @@ export function replaceEntryReference(plan, value, current) {
     req.onsuccess = () => {
       const saved = req.result;
       if (!saved || !current() || saved.account !== plan.account || saved.venue !== plan.venue ||
-          saved.time !== plan.time || saved.entryReference !== plan.entryReference) {
+          saved.time !== plan.time || saved.gmSubmission || saved.entryReference !== plan.entryReference ||
+          (saved.venue === 'jupiter' && jupiterReceiptRevision(saved) !== jupiterReceiptRevision(plan))) {
         abort(Error(tr('計画が変わりました。再度確認してください。', 'The plan changed. Check it again.')));
         return;
       }
-      if (value) saved.entryReference = value;
-      else delete saved.entryReference;
+      if (saved.venue === 'jupiter') saved.jupiterReceiptRevision = crypto.randomUUID();
+      if (saved.venue === 'phoenix') {
+        delete saved.phoenixOrder;
+        saved.phoenixOrderRevision = crypto.randomUUID();
+      }
+      if (value) {
+        saved.entryReference = value;
+        if (saved.venue === 'pacifica') saved.entryReferenceRegisteredAt = Date.now();
+      } else {
+        delete saved.entryReference;
+        delete saved.entryReferenceRegisteredAt;
+      }
       store.put(saved);
     };
     return req;
+  });
+}
+
+// In-flight reads cannot restore evidence after unlink/relink or supersede a
+// newer retrieval in another tab.
+export function storePhoenixOrder(plan, result, current) {
+  return request('readwrite', (store, abort) => {
+    const req = store.get(plan.id);
+    req.onsuccess = () => {
+      const saved = req.result;
+      if (!current() || !saved || saved.venue !== 'phoenix' || saved.account !== plan.account ||
+          saved.subaccount !== plan.subaccount || saved.symbol !== plan.symbol || saved.side !== plan.side ||
+          saved.time !== plan.time || saved.entryReference !== plan.entryReference ||
+          saved.phoenixOrderRevision !== plan.phoenixOrderRevision) {
+        abort(Error(tr('計画が更新されました。開き直してください。', 'The plan changed. Reopen it.')));
+        return;
+      }
+      saved.phoenixOrder = {...result,reference:saved.entryReference,checkedAt:Date.now()};
+      saved.phoenixOrderRevision = crypto.randomUUID();
+      store.put(saved);
+    };
+    return req;
+  });
+}
+
+// Compare the version in the same transaction that writes the public receipt.
+// An older read, deletion, unlink or manual reassignment always wins over an in-flight RPC.
+export function replaceJupiterReceipt(plan,receipt,current) {
+  return request('readwrite',(store,abort)=>{
+    const req=store.getAll();
+    req.onsuccess=()=>{
+      const plans=req.result, saved=plans.find(p=>p.id===plan.id);
+      if(!saved || !current() || saved.account!==plan.account || saved.venue!=='jupiter' ||
+          saved.time!==plan.time || saved.entryReference!==plan.entryReference ||
+          jupiterReceiptRevision(saved)!==jupiterReceiptRevision(plan)) {
+        abort(Error(tr('計画または照合内容が変わりました。','The plan or receipt changed.')));
+        return;
+      }
+      const prior=saved.jupiterReceipt, revision=crypto.randomUUID();
+      if (receipt) {
+        const projected={...saved,jupiterReceipt:receipt};
+        const candidates=plans.map(p=>p.id===saved.id?projected:p);
+        if(jupiterReceiptConflicts(candidates).has(saved.id)) {
+          abort(Error(tr('同じ送信に合う別の計画があるため、照合を保留しました。','Another saved plan fits this submission. Matching is on hold.')));
+          return;
+        }
+        if(!prior && receipt.status==='unconfirmed' && (Date.now()<saved.time || Date.now()-saved.time>=jupiterSubmissionWindow)) {
+          abort(Error(tr('クリック時の送信期限内であることを確認できません。','Could not verify submission within the click window.')));
+          return;
+        }
+        if(!retainsJupiterReceipt(prior,receipt)) {
+          abort(Error(tr('以前に確定した送信・成立明細を再確認できません。保存済みの結果を維持しました。',
+            'Could not reconfirm the finalized submission and fills. Preserved the saved result.')));
+          return;
+        }
+        saved.jupiterReceipt={...receipt,revision};
+      } else delete saved.jupiterReceipt;
+      saved.jupiterReceiptRevision=revision;
+      store.put(saved);
+    };
+    return req;
+  });
+}
+
+// A public submission is associated only after the user selects its plan and
+// the finalized Store instruction has been verified. Serialize competing tabs.
+export function replaceGmSubmission(plan, receipt, current) {
+  return request('readwrite',(store,abort) => {
+    const rows=store.getAll();
+    rows.onsuccess=()=>{
+      const saved=rows.result.find(p=>p.id===plan.id);
+      if (!saved || !current() || saved.venue!=='gmtrade' || saved.account!==plan.account || saved.symbol!==plan.symbol ||
+          saved.side!==plan.side || saved.time!==plan.time || saved.entryReference ||
+          saved.gmSubmissionRevision!==plan.gmSubmissionRevision) {
+        abort(Error(tr('計画が変更されました。再度確認してください。','The plan changed. Check it again.')));return;
+      }
+      if(receipt) {
+        const conflict=rows.result.some(p=>p.id!==plan.id && p.venue==='gmtrade' && (
+          p.gmSubmission?.submit===receipt.submit || p.gmSubmission?.order===receipt.order ||
+          p.account===plan.account && (p.entryReference===receipt.order ||
+          !p.entryReference && !p.gmSubmission && p.capture?.purpose==='open-or-increase' &&
+          p.symbol===plan.symbol && p.side===plan.side && p.time<=receipt.time && receipt.time-p.time<=15*60000)));
+        if(conflict) { abort(Error(tr('同じ送信結果または該当し得る計画が複数あります。自動照合は保留します。',
+          'The submission is already used or multiple plans could match. Linking is withheld.')));return; }
+        if(saved.gmSubmission && (receipt.submit!==saved.gmSubmission.submit || receipt.order!==saved.gmSubmission.order)) {
+          abort(Error(tr('先に現在の送信結果の照合を解除してください。','Remove the current submission link first.')));return;
+        }
+        const prior=saved.gmSubmission;
+        // Old receipts predate the independently decoded fee and oracle proof.
+        // A successful refresh may add it if every previously recorded field agrees.
+        const preservesFill = (old, fresh) => {
+          if (!Object.hasOwn(old,'economics') && !fresh.economics) return false;
+          return Object.entries(old).every(([key,value]) =>
+            Object.hasOwn(fresh,key) && JSON.stringify(fresh[key])===JSON.stringify(value));
+        };
+        if (prior && (prior.terminal && JSON.stringify(prior.terminal)!==JSON.stringify(receipt.terminal) ||
+            prior.filled!=null && receipt.incomplete ||
+            prior.fills.some(f=>!receipt.fills.some(row=>preservesFill(f,row))))) {
+          abort(Error(tr('以前の確定明細を再確認できません。保存済みの照合を保持します。',
+            'The previous finalized evidence could not be reverified. The saved link was retained.')));return;
+        }
+        saved.gmSubmission=receipt;
+      } else delete saved.gmSubmission;
+      saved.gmSubmissionRevision=crypto.randomUUID();
+      store.put(saved);
+    };
+    return rows;
   });
 }

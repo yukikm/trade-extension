@@ -1,3 +1,4 @@
+import { jupiterReceiptRevision } from './jupiter-receipt.js';
 import { archiveCostSchedule, parseCostSchedule } from './historical-costs.js';
 import { costPicker, replayCostDetails } from './historical-cost-ui.js';
 import { publicMarketFetch, scopedMarketFetch } from './public-market-reads.js';
@@ -15,6 +16,10 @@ import { compareDirections } from './direction-comparison.js';
 import { initAssistanceSettings } from './assistance-settings.js';
 import { initExplanationSettings, mountExplanation } from './explanation-ui.js';
 import { changePercent as pct, historyExplanation, marketExplanation, matchesOrderView, sizeExplanation, takeOrderView } from './pretrade-explanations.js';
+import { pacificaOrderControl } from './pacifica-order-ui.js';
+import { phoenixOrderControl } from './phoenix-order-ui.js';
+import { jupiterReceiptControl } from './jupiter-receipt-ui.js';
+import { jupiterReceiptConflicts } from './jupiter-match.js';
 import { referenceControl } from './reference-ui.js';
 import { isOrderAsset } from './markets.js';
 import { showInterventions } from './interventions-ui.js';
@@ -411,6 +416,7 @@ function renderPlans() {
       list.append(el('p', tr('取込履歴を読み込めないため、約定の照合状態を表示できません。', 'Could not load the imported history to match fills.')));
     }
   }
+  const jupiterConflicts = jupiterReceiptConflicts(plans);
   for (const p of shown) {
     const box = el('article', undefined, 'plan-item');
     if (p.positionComparison) {
@@ -540,12 +546,21 @@ function renderPlans() {
     if (destinations) {
       const state = destinations.matches.get(p.id);
       const tracking = destinations.tracking.get(p.id);
+      jupiterReceiptControl(box, p, jupiterConflicts.has(p.id), async () => {
+        planChanges.postMessage('reference');
+        await refreshPlans();
+      },state);
       referenceControl(box, p, state, async () => {
         planChanges.postMessage('reference');
         const index = [...list.children].indexOf(box);
         await refreshPlans();
         if (page === 'plans') list.children[index]?.querySelector('.entry-reference summary')?.focus({ preventScroll:true });
       });
+      if (p.venue === 'pacifica' && p.entryReference) box.append(pacificaOrderControl(p,plans));
+      if (p.venue === 'phoenix') box.append(phoenixOrderControl(p,plans,async () => {
+        planChanges.postMessage('reference');
+        await refreshPlans();
+      }));
       if (p.bulkReceipt && !tracking?.orderId) box.append(el('p',
         tr('BULK応答の注文IDを取得済み。取引レビューで履歴を取り込むと照合します。',
           'BULK returned an order ID. Import history in Trade review to verify it.')));
@@ -591,7 +606,8 @@ async function refreshPlans() {
     if (
       req !== plansRequest ||
       (plans.length === saved.length && plans.every((p, i) => p.id === saved[i].id &&
-        p.entryReference === saved[i].entryReference && p.bulkReceipt?.orderId === saved[i].bulkReceipt?.orderId &&
+        p.phoenixOrderRevision === saved[i].phoenixOrderRevision && p.gmSubmissionRevision === saved[i].gmSubmissionRevision && p.entryReference === saved[i].entryReference && p.bulkReceipt?.orderId === saved[i].bulkReceipt?.orderId &&
+        jupiterReceiptRevision(p) === jupiterReceiptRevision(saved[i]) &&
         p.referenceAccount === saved[i].referenceAccount && p.dailyAccount === saved[i].dailyAccount &&
         p.similarEvidenceState === saved[i].similarEvidenceState))
     )

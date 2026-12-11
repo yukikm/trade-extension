@@ -156,18 +156,29 @@ export function compareExecution(position, plan, fills, reversal) {
     // Jupiter reports a USD change, not a base fill. GMTrade SOL has a
     // verified token scale. Never infer BTC/ETH units from index prices.
     const [e] = fills;
-    if (fills.length !== 1 || !e.nativeEntryId) throw new RangeError('Unverified native entry');
+    const grouped = tradeOnly
+      ? plan.gmSubmission?.fills?.length === fills.length && fills.every(row =>
+          row.verifiedReference && row.nativeEntryId && row.order === plan.gmSubmission.order)
+      : fills.every(row => row.jupiterSubmit && row.jupiterSubmit === plan.jupiterReceipt?.submit);
+    if (!e.nativeEntryId || (fills.length !== 1 && !grouped)) throw new RangeError('Unverified native entry');
     if (tradeOnly) {
-      value = decimal(e.afterUsd) - decimal(e.beforeUsd);
-      quantity = positive(e.quantitySol) ? decimal(e.quantitySol) : null;
-      priceActual = positive(e.executionUsd) ? decimal(e.executionUsd) : null;
-      fees = position.tradeCostExact != null && numeric(e.fees?.order?.valueUsd)
-        ? decimal(e.fees.order.valueUsd) : null;
+      const sized=fills.every(row=>positive(row.quantitySol) && positive(row.executionUsd));
+      quantity=sized ? 0n : null;
+      fees=position.tradeCostExact!=null ? 0n : null;
+      for (const row of fills) {
+        value+=decimal(row.afterUsd)-decimal(row.beforeUsd);
+        if (sized) {
+          quantity+=decimal(row.quantitySol);
+          entryProduct+=decimal(row.quantitySol)*decimal(row.executionUsd);
+        }
+        fees=fees!==null && numeric(row.fees?.order?.valueUsd) ? fees+decimal(row.fees.order.valueUsd) : null;
+      }
+      priceActual=sized ? entryProduct/quantity : null;
     } else {
       quantity = null;
-      value = decimal(e.sizeUsd);
-      priceActual = decimal(e.price);
-      fees = decimal(e.fee) + decimal(e.borrow);
+      value = fills.reduce((n,f)=>n+decimal(f.sizeUsd),0n);
+      priceActual = fills.length===1 ? decimal(e.price) : null;
+      fees = fills.reduce((n,f)=>n+decimal(f.fee)+decimal(f.borrow),0n);
     }
   } else {
     for (const e of fills) {
