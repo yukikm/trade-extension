@@ -204,7 +204,7 @@ function previewDetails(input) {
 
 // The model can only order a local explanation and choose fixed destinations.
 // Do not put model text, HTML or a model-provided URL in the document.
-export function mountExplanation(container, options) {
+export function mountExplanation(container, options, openPort = installed() ? connect : null) {
   const { question, source, local, caveat, open, replay, render } = options;
   const input = options.input && structuredClone(options.input);
   const spec = explanationSpec(input);
@@ -279,7 +279,7 @@ export function mountExplanation(container, options) {
       showResult(data, true);
       return;
     }
-    if (!installed() || !liveMode()) return;
+    if (!openPort || !liveMode()) return;
     let generation;
     // Quota and consent belong to the UTC day shown in the preview. Also
     // check the clock synchronously in case a background tab's timer slept.
@@ -302,17 +302,34 @@ export function mountExplanation(container, options) {
     function preview() {
       if (!valid()) return close(true);
       stop();
-      const channel = port = connect();
+      const channel = port = openPort();
       generation = crypto.randomUUID();
-      state.replaceChildren(el('p', tr('利用枠を確認中…', 'Checking allowance…')));
+      state.replaceChildren(previewDetails(input));
       channel.onDisconnect.addListener(() => { if (channel === port) fail('offline'); });
-      let confirm, consented;
+      let confirm, consented, allowanceChallenge;
       channel.onMessage.addListener(reply => {
         if (channel !== port) return;
         if (!valid()) return close(true);
         if (reply.op === 'error') return fail(reply.code);
         if (reply.generation !== generation) return fail('invalid_explanation');
-        if (reply.op === 'preview') {
+        if (reply.op === 'prepared') {
+          const lookup = button(tr('利用枠を照会する', 'Check remaining allowance'), event => {
+            if (!event.isTrusted || lookup.disabled) return;
+            if (!valid()) return close(true);
+            lookup.disabled = true;
+            allowanceChallenge = reply.challenge;
+            lookup.textContent = tr('利用枠を確認中…', 'Checking allowance…');
+            channel.postMessage({ op: 'allowance', authorized: true, generation, challenge: reply.challenge });
+          });
+          state.replaceChildren(el('p', tr(
+            explanationOrigin + ' にこの接続の認証情報を送って残り回数を確認します。説明の分類は、内容を確認して生成を選んだときに送ります。',
+            'Check your remaining allowance by sending this connection’s authorization to ' + explanationOrigin +
+              '. The categories are sent when you approve generating the explanation.')),
+            previewDetails(input), lookup);
+        } else if (reply.op === 'verify-allowance' && allowanceChallenge && reply.challenge === allowanceChallenge) {
+          allowanceChallenge = null;
+          channel.postMessage({ op: 'allowance-verified', generation, challenge: reply.challenge });
+        } else if (reply.op === 'preview') {
           const { remaining, challenge } = reply;
           const checks = el('div', '', 'ai-consent');
           const allow = (ja, en) => {
@@ -358,7 +375,7 @@ export function mountExplanation(container, options) {
             cancel.focus({ preventScroll: true });
         } else fail('invalid_explanation');
       });
-      channel.postMessage({ op: 'preview', generation, input, mode: 'live', ...(currentHistory.owner && { owner: currentHistory.owner }) });
+      channel.postMessage({ op: 'prepare', generation, input, mode: 'live', ...(currentHistory.owner && { owner: currentHistory.owner }) });
     }
     preview();
   }

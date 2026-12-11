@@ -71,6 +71,8 @@ async function handoff(context, worker) {
   await pauseUntil(() => panel.read(root => root.getElementById('signal-status').textContent.includes('31件')));
   const [dashboard] = await Promise.all([context.waitForEvent('page'), panel.click('#order-explain')]);
   const question = dashboard.locator('#explain-size .ai-question');
+  // Wait for the local assessment lookup and its final render.
+  await dashboard.locator('#save:enabled').waitFor();
   await question.waitFor();
   assert.ok(await question.evaluate(node => node === document.activeElement));
   assert.equal(await question.getAttribute('aria-expanded'), 'false');

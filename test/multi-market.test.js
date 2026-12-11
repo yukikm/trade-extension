@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadMarket, loadExitDay } from '../extension/market.js';
+import { candleContext } from '../extension/analysis.js';
+import { marketExplanation } from '../extension/pretrade-explanations.js';
 import { orderBook, priceAtSize } from '../extension/book-impact.js';
 import { loadVenueMetrics } from '../extension/venue-metrics.js';
 import { reviewMarkets } from '../extension/review-markets.js';
@@ -22,8 +24,8 @@ function spot(symbol) {
   };
 }
 
-for (const symbol of ['BTC', 'ETH']) {
-  test(symbol + ' identifies the wrapped spot token, quote and distinct contracts on all five exchanges', async () => {
+for (const symbol of ['SOL', 'BTC', 'ETH']) {
+  test(symbol + ' identifies the spot pair, venue price basis and signed candle evidence on five native formats', async () => {
     const payloads = {
       bulk: url => {
         assert.equal(url.searchParams.get('symbol'), symbol + '-USD');
@@ -31,16 +33,16 @@ for (const symbol of ['BTC', 'ETH']) {
       },
       pacifica: url => {
         assert.equal(url.searchParams.get('symbol'), symbol);
-        return { success: true, data: [{ ...row, s: symbol }] };
+        return { success: true, data: [{ ...row, s: symbol, c: '995' }] };
       },
       phoenix: url => {
         assert.ok(url.pathname.endsWith('/' + symbol));
         return { symbol, timeframe: '5m', from: Number(url.searchParams.get('from')), to: now,
-          bars: [{ time, open: 1000, close: 1050, high: 1100, low: 990, volume: 3, isFinal: true }] };
+          bars: [{ time, open: 1000, close: 1000, high: 1100, low: 990, volume: 3, isFinal: true }] };
       },
       jupiter: url => {
         assert.equal(url.searchParams.get('symbol'), symbol + 'USD');
-        return { s: 'ok', t: [time / 1000], o: [1000], h: [1100], l: [990], c: [1050] };
+        return { s: 'ok', t: [time / 1000], o: [1000], h: [1100], l: [990], c: [991] };
       },
       gmtrade: url => {
         assert.equal(url.searchParams.get('tokenSymbol'), symbol);
@@ -52,17 +54,35 @@ for (const symbol of ['BTC', 'ETH']) {
         const url = new URL(href);
         assert.equal(opts.credentials, 'omit');
         if (url.host !== 'api.geckoterminal.com') return Response.json(payload(url));
-        const network = symbol === 'BTC' ? 'solana' : 'eth';
+        const network = reviewMarkets[symbol].network;
         assert.ok(url.pathname.includes('/' + network + '/pools/' + reviewMarkets[symbol].pool + '/'));
         assert.equal(url.searchParams.get('token'), reviewMarkets[symbol].token);
-        return Response.json(spot(symbol));
+        const response = spot(symbol);
+        const last = response.data.attributes.ohlcv_list[0];
+        last[4] = { SOL: 1000, BTC: 1070, ETH: 997 }[symbol];
+        last[5] = { SOL: 10, BTC: 6, ETH: 20 }[symbol];
+        const prior = Array.from({length:12}, (_, i) => [(time-(i+1)*step)/1000,1000,1010,990,1000,10]);
+        response.data.attributes.ohlcv_list.push(...prior);
+        return Response.json(response);
       } });
       assert.equal(market.symbol, symbol);
-      assert.equal(market.spot[0].close, 1070);
-      assert.equal(market.perp[0].close, 1050);
-      assert.ok(market.spotSource.includes(symbol === 'BTC' ? 'Orca cbBTC/USDC' : 'Uniswap v3 WETH/USDC'));
-      assert.ok(market.perpSource.includes(symbol) && !market.perpSource.includes('SOL'));
-      assert.equal(market.priceBasis, ['jupiter', 'gmtrade'].includes(venue) ? 'oracle' : 'trade');
+      assert.equal(market.spot.at(-1).close, { SOL: 1000, BTC: 1070, ETH: 997 }[symbol]);
+      assert.equal(market.perp[0].close, { bulk: 1050, pacifica: 995, phoenix: 1000, jupiter: 991, gmtrade: 1050 }[venue]);
+      assert.ok(market.spotSource.includes(reviewMarkets[symbol].label.split(' · ')[0]));
+      assert.ok(market.perpSource.includes(symbol));
+      if (symbol !== 'SOL') assert.ok(!market.perpSource.includes('SOL'));
+      const oracle = ['jupiter', 'gmtrade'].includes(venue);
+      assert.equal(market.priceBasis, oracle ? 'oracle' : 'trade');
+      const question = (bars) => marketExplanation({ now, selectedTime:time, oracle,
+        context:candleContext({ spot:bars, perp:market.perp, time, asOf:now }) });
+      const result = question(market.spot);
+      assert.deepEqual(result.input.facts, [
+        { SOL:'spot_flat', BTC:'spot_up', ETH:'spot_down' }[symbol],
+        { bulk:'perp_up', pacifica:'perp_down', phoenix:'perp_flat', jupiter:'perp_down', gmtrade:'perp_up' }[venue],
+        { SOL:'volume_equal', BTC:'volume_below', ETH:'volume_above' }[symbol],
+      ]);
+      assert.equal(/オラクル|oracle/i.test(result.local), oracle);
+      assert.equal(question(market.spot.slice(1)).input, null, 'twelve previous spot bars are required');
     }
   });
 }

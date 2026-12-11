@@ -91,6 +91,19 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
       if ((await api.storage.local.get(key))[key] !== true) throw failed('feature_disabled');
       signal.throwIfAborted();
     }
+    function requireCurrentPreview() {
+      signal.throwIfAborted();
+      const now = Date.now();
+      if (version !== sessionVersion || paired.expiresAt <= now) throw failed('unauthorized');
+      if (now >= dayEnd) throw failed('invalid_request');
+    }
+    async function sendPreview() {
+      requireCurrentPreview();
+      const { remaining } = await request('quota', signal, paired.token);
+      requireCurrentPreview();
+      stage = 'preview';
+      send({ op: 'preview', challenge, generation, remaining: quota(remaining) });
+    }
     async function handle(message) {
       const prior = stage;
       stage = 'busy';
@@ -125,7 +138,7 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
         send({ op: 'unpaired' });
         return;
       }
-      if (prior === 'start' && message.op === 'preview' && message.mode === 'live' &&
+      if (prior === 'start' && message.op === (assistance ? 'preview' : 'prepare') && message.mode === 'live' &&
           typeof message.generation === 'string' && /^[a-f0-9-]{36}$/.test(message.generation) &&
           (assistance ? assistanceSpec(message.input) : explanationSpec(message.input))) {
         dayEnd=(Math.floor(Date.now()/86400000)+1)*86400000;
@@ -145,11 +158,25 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
         generation = message.generation;
         version = sessionVersion;
         paired = await session();
-        const { remaining } = await request('quota', signal, paired.token);
+        signal.throwIfAborted();
         challenge = crypto.randomUUID();
-        stage = 'preview';
-        send({ op: 'preview', challenge, generation, remaining: quota(remaining) });
+        // The assistance panel opens this port only after its own explicit review action.
+        if (assistance) return sendPreview();
+        stage = 'prepared';
+        send({ op: 'prepared', generation, challenge });
         return;
+      }
+      if (prior === 'prepared' && message.op === 'allowance' && message.authorized === true &&
+          message.generation === generation && message.challenge === challenge) {
+        if (version !== sessionVersion || (await session()).token !== paired.token) throw failed('unauthorized');
+        signal.throwIfAborted();
+        stage = 'check-allowance';
+        send({ op: 'verify-allowance', generation, challenge });
+        return;
+      }
+      if (prior === 'check-allowance' && message.op === 'allowance-verified' && message.challenge === challenge &&
+          message.generation === generation && version === sessionVersion && paired.expiresAt > Date.now() && !signal.aborted) {
+        return sendPreview();
       }
       if (prior === 'preview' && message.op === 'confirm' && message.challenge === challenge &&
           message.generation === generation && (!assistance || message.feature === input.task) && message.public === (input.scope !== 'personal') &&
@@ -182,9 +209,7 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
         if (assistance) await requireFeature(input.task);
         // IndexedDB and permission reads above can finish after expiry or midnight.
         // Keep this final boundary synchronous with dispatching the request.
-        signal.throwIfAborted();
-        if (version!==sessionVersion || paired.expiresAt<=Date.now()) throw failed('unauthorized');
-        if (Date.now()>=dayEnd) throw failed('invalid_request');
+        requireCurrentPreview();
         const data = await request(assistance ? 'assistance' : 'explanations', signal, paired.token, input, crypto.randomUUID());
         if (assistance) await requireFeature(input.task);
         if (!(assistance ? validAssistance(input,data.explanation) : validExplanation(input, data.explanation))) throw failed('invalid_explanation');
