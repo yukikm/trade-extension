@@ -1,4 +1,5 @@
 import { decimal, numeric, positive, textAmount } from './decimal.js';
+import { readPhoenixBook } from './phoenix-book.js';
 import { orderBook } from './book-impact.js';
 import { isOrderAsset } from './markets.js';
 import { loadVenueMetrics } from './venue-metrics.js';
@@ -8,7 +9,7 @@ export const bookInterval = 300_000;
 const quoteUnits = { bulk: 'USD', pacifica: 'USDC', phoenix: 'USDC' };
 export const recordsBooks = venue => Object.hasOwn(quoteUnits, venue);
 const price = value => positive(value) && decimal(value, { exact: true }) > 0n;
-const closedMarkUrl = 'https://api.pacifica.fi/api/v1/kline/mark';
+export const hasClosedMarks = venue => venue === 'pacifica' || venue === 'phoenix';
 const nextOpen = time => Math.ceil(time / bookInterval) * bookInterval;
 
 const nsPerMs = 1_000_000n;
@@ -19,6 +20,13 @@ function timelyObservation(venue, book, time) {
   if (!book || !Number.isSafeInteger(book.observedAt) || !Number.isSafeInteger(book.fetchedAt) ||
       book.fetchedAt > time || book.observedAt < time - 5000 || book.observedAt > book.fetchedAt) return null;
   const start = BigInt(book.observedAt) * nsPerMs;
+  if (venue === 'phoenix') {
+    // The venue rounds its source clock to seconds. The entire reported second
+    // must precede the boundary; receipt also has to complete by the boundary.
+    if (book.timeUnit !== 's' || book.observedAt % 1000 || book.observedAt + 1000 > time ||
+        !Number.isSafeInteger(book.slot) || book.slot <= 0) return null;
+    return { first: start, last: start + 1000n * nsPerMs - 1n };
+  }
   if (book.observedAtNs != null) {
     if (typeof book.observedAtNs !== 'string' || !/^\d{1,20}$/.test(book.observedAtNs)) return null;
     const exact = BigInt(book.observedAtNs);
@@ -42,14 +50,18 @@ export function captureBook(venue, symbol, startedAt, metrics) {
   const [depth, ticker] = metrics;
   const update = { venue, symbol, time, attemptedAt: startedAt, bookSource: depth?.source };
   if (ticker?.markPrice != null && price(ticker.markPrice) && Number.isSafeInteger(ticker.observedAt) &&
-      ticker.observedAt <= ticker.fetchedAt) {
+      Number.isSafeInteger(ticker.fetchedAt) && ticker.observedAt <= ticker.fetchedAt &&
+      (ticker.observedAtNs == null || (/^\d{1,20}$/.test(ticker.observedAtNs) &&
+        BigInt(ticker.observedAtNs) / nsPerMs === BigInt(ticker.observedAt) &&
+        BigInt(ticker.observedAtNs) <= BigInt(ticker.fetchedAt) * nsPerMs))) {
     update.markPoint = { value: textAmount(decimal(ticker.markPrice)), observedAt: ticker.observedAt,
-      fetchedAt: ticker.fetchedAt, source: ticker.source };
+      fetchedAt: ticker.fetchedAt, source: ticker.source, ...(ticker.observedAtNs && { observedAtNs: ticker.observedAtNs }) };
   }
   if (!Number.isSafeInteger(depth?.fetchedAt)) return { ...update, bookGap: 'missing' };
   const { observedAt, observedAtNs, slot, fetchedAt, source } = depth;
   const book = { fetchedAt, source, ...(slot != null && { slot }), ...(observedAt != null && { observedAt }),
-    ...(observedAtNs != null && { observedAtNs }) };
+    ...(observedAtNs != null && { observedAtNs }), ...(depth.timeUnit && { timeUnit: depth.timeUnit }),
+    ...(depth.slotIndex != null && { slotIndex: depth.slotIndex }) };
   if (!depth.levels) return { ...update, book, bookGap: depth.errorCode ?? 'missing' };
   [book.bids, book.asks] = depth.levels;
   let bookGap;
@@ -59,30 +71,37 @@ export function captureBook(venue, symbol, startedAt, metrics) {
   return { ...update, book, bookGap };
 }
 
-// Mark klines have their own endpoint. Zero volume is expected for this feed.
-// Keep exact decimal high/low bounds on the way to the fixed-point replay.
-export async function readClosedMarks(symbol, from, to, { fetcher = publicMarketFetch, signal } = {}) {
-  if (!isOrderAsset(symbol) || !Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from % bookInterval ||
-      to % bookInterval || from >= to || to > Date.now() || (to - from) / bookInterval > 300)
+// Both endpoints identify the mark series independently of trade prices.
+export async function readClosedMarks(symbol, from, to, { venue = 'pacifica', fetcher = publicMarketFetch, signal } = {}) {
+  if (!hasClosedMarks(venue) || !isOrderAsset(symbol) || !Number.isSafeInteger(from) || !Number.isSafeInteger(to) ||
+      from % bookInterval || to % bookInterval || from >= to || to > Date.now() || (to - from) / bookInterval > 300)
     throw Error('Invalid closed mark window');
-  const url = new URL(closedMarkUrl);
-  url.search = new URLSearchParams({ symbol, interval: '5m', start_time: from, end_time: to - 1, limit: 300 });
+  const phoenix = venue === 'phoenix';
+  const url = new URL(phoenix ? 'https://perp-api.phoenix.trade/v1/candles_v2/' + symbol :
+    'https://api.pacifica.fi/api/v1/kline/mark');
+  url.search = new URLSearchParams(phoenix ? { timeframe: '5m', from, to, limit: 300, includePartial: false } :
+    { symbol, interval: '5m', start_time: from, end_time: to - 1, limit: 300 });
   const response = await fetcher(url.href, { credentials: 'omit', redirect: 'error', cache: 'no-store',
     referrerPolicy: 'no-referrer', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000) });
   if (!response.ok) throw Error('Mark history HTTP ' + response.status);
+  const fields = phoenix ? ['markOpen', 'markLow', 'markHigh', 'markClose'] : ['o', 'l', 'h', 'c', 'v'];
   const payload = JSON.parse(await response.text(), (key, value, context) =>
-    ['o', 'c', 'l', 'h', 'v'].includes(key) && typeof value === 'number' ? context?.source ?? null : value);
-  if (payload?.success !== true || !Array.isArray(payload.data)) throw Error('Invalid mark history');
+    fields.includes(key) && typeof value === 'number' ? context?.source ?? null : value);
+  const data = phoenix ? payload?.bars : payload?.data;
+  if (!Array.isArray(data) || (phoenix ? payload.symbol !== symbol || payload.timeframe !== '5m' ||
+      payload.from !== from || payload.to !== to || payload.page?.hasMore !== false : payload.success !== true))
+    throw Error('Invalid mark history');
   const fetchedAt = Date.now(), byTime = new Map();
-  for (const row of payload.data) {
-    const time = row?.t;
+  for (const row of data) {
+    const time = phoenix ? row?.time : row?.t;
     if (!Number.isSafeInteger(time) || time % bookInterval || time < from || time >= to) continue;
-    const result = { venue: 'pacifica', symbol, time };
-    if (row.s !== symbol || row.i !== '5m' || row.T !== time + bookInterval ||
-        ![row.o, row.l, row.c, row.h].every(price) || (!numeric(row.v) || decimal(row.v, { exact: true }) !== 0n) ||
-        decimal(row.l) > decimal(row.o) || decimal(row.l) > decimal(row.c) ||
-        decimal(row.h) < decimal(row.o) || decimal(row.h) < decimal(row.c)) continue;
-    result.mark = { low: textAmount(decimal(row.l)), high: textAmount(decimal(row.h)), source: url.href, fetchedAt };
+    if (phoenix ? row.isFinal !== true || row.externalSource != null :
+        row.s !== symbol || row.i !== '5m' || row.T !== time + bookInterval || !numeric(row.v) || Number(row.v) < 0)
+      continue;
+    const [open, low, high, close] = fields.slice(0, 4).map(field => row[field]);
+    if (![open, low, high, close].every(price) || decimal(low) > decimal(open) || decimal(low) > decimal(close) ||
+        decimal(high) < decimal(open) || decimal(high) < decimal(close)) continue;
+    const result = { venue, symbol, time, mark: { low: textAmount(decimal(low)), high: textAmount(decimal(high)), source: url.href, fetchedAt } };
     byTime.set(time, mergeCapture(byTime.get(time), result));
   }
   return [...byTime.values()];
@@ -90,6 +109,39 @@ export async function readClosedMarks(symbol, from, to, { fetcher = publicMarket
 
 function sameLevels(a, b) {
   return a.length === b.length && a.every(([p, q], i) => p === b[i][0] && q === b[i][1]);
+}
+
+// The freshness window contains at most five source seconds. Retain their
+// min/max native coordinates so an out-of-order response cannot hide a clock
+// contradiction by first replacing the older book. An omitted index spans
+// the entire slot.
+function mergePhoenixClocks(previous, update, result) {
+  const ranges = new Map();
+  const compare = (a, b, aDefault, bDefault) => a[0] - b[0] ||
+    (a[1] ?? aDefault) - (b[1] ?? bDefault);
+  for (const entry of [previous, update]) {
+    if (!entry) continue;
+    const { book } = entry;
+    const grouped = [...(entry.phoenixClockRanges || [])];
+    if (timelyObservation('phoenix', book, result.time)) {
+      const coordinate = [book.slot, book.slotIndex ?? null];
+      grouped.push({ time: book.observedAt, first: coordinate, last: coordinate });
+    }
+    for (const range of grouped) {
+      const old = ranges.get(range.time);
+      if (!old) ranges.set(range.time, { ...range });
+      else {
+        if (compare(range.first, old.first, -1, -1) < 0) old.first = range.first;
+        if (compare(range.last, old.last, Infinity, Infinity) > 0) old.last = range.last;
+      }
+    }
+  }
+  if (!ranges.size) return;
+  result.phoenixClockRanges = [...ranges.values()].sort((a, b) => a.time - b.time);
+  // An identical coordinate stamped with different seconds also has no unique
+  // exchange observation time. The uncertainty applies to this boundary.
+  if (result.phoenixClockRanges.some((range, i, all) => i &&
+      compare(all[i - 1].last, range.first, Infinity, -1) >= 0)) result.bookGap = 'conflict';
 }
 
 // Keep the nearest usable observation before the boundary. A repeated source
@@ -103,25 +155,57 @@ export function mergeCapture(previous, update) {
     // snapshot invalidates an earlier book regardless of response arrival order.
     const oldTime = timelyObservation(update.venue, old, update.time);
     const freshTime = timelyObservation(update.venue, fresh, update.time);
-    if (oldTime && freshTime && freshTime.first <= oldTime.last && oldTime.first <= freshTime.last) {
+    // Phoenix may emit several complete books in the same UTC second. Compare
+    // the native slot/index only inside that second, retaining ambiguity if a
+    // source omitted the index within a shared slot.
+    let phoenixOrder = 0;
+    if (update.venue === 'phoenix' && oldTime && freshTime && old.observedAt === fresh.observedAt) {
+      phoenixOrder = fresh.slot - old.slot;
+      if (!phoenixOrder && old.slotIndex != null && fresh.slotIndex != null)
+        phoenixOrder = fresh.slotIndex - old.slotIndex;
+    }
+    if (!phoenixOrder && oldTime && freshTime && freshTime.first <= oldTime.last && oldTime.first <= freshTime.last) {
       // A legacy millisecond can overlap several distinct newer-format
       // observations. Preserve its full uncertainty for subsequent merges.
       const oldWidth = oldTime.last - oldTime.first, freshWidth = freshTime.last - freshTime.first;
-      if (freshWidth > oldWidth || (freshWidth === oldWidth && !result.bookGap && update.bookGap)) result.book = fresh;
+      const samePhoenixSlot = update.venue === 'phoenix' && old.slot === fresh.slot;
+      const oldUnindexed = samePhoenixSlot && old.slotIndex == null;
+      const freshUnindexed = samePhoenixSlot && fresh.slotIndex == null;
+      if (freshWidth > oldWidth || (freshUnindexed && !oldUnindexed) ||
+          (freshWidth === oldWidth && oldUnindexed === freshUnindexed && !result.bookGap && update.bookGap))
+        result.book = fresh;
       if (result.bookGap || update.bookGap) result.bookGap = result.bookGap || update.bookGap;
       else if (!sameLevels(old.bids, fresh.bids) || !sameLevels(old.asks, fresh.asks)) result.bookGap = 'conflict';
-    } else if (!old || (fresh && (freshTime && (!oldTime || freshTime.first > oldTime.last) ||
+    } else if (!old || (fresh && (freshTime && (!oldTime || freshTime.first > oldTime.last || phoenixOrder > 0) ||
         !oldTime && !freshTime && fresh.fetchedAt >= old.fetchedAt))) {
       result.book = fresh;
       result.bookSource = update.bookSource ?? result.bookSource;
       result.bookGap = update.bookGap;
     }
   }
-  if (update.markPoint && (!result.markPoint || result.markPoint.observedAt < update.markPoint.observedAt))
+  if (update.markPoint && (!result.markPoint || result.markPoint.observedAt < update.markPoint.observedAt ||
+      (update.markPoint.observedAt === result.markPoint.observedAt && update.markPoint.observedAtNs &&
+        (!result.markPoint.observedAtNs || BigInt(result.markPoint.observedAtNs) < BigInt(update.markPoint.observedAtNs)))))
     result.markPoint = update.markPoint;
   if (update.markConflict || (result.mark && update.mark &&
       (result.mark.low !== update.mark.low || result.mark.high !== update.mark.high))) result.markConflict = true;
   if (update.mark && !result.mark) result.mark = update.mark;
+  if (update.venue === 'phoenix') {
+    // When an unindexed frame arrives last, indexed updates within the same
+    // slot may have already replaced one another. Remember whether their
+    // contents differed, so every arrival order retains the same uncertainty.
+    const sameSlot = [previous, update].filter(entry => entry?.book && result.book &&
+      entry.book.slot === result.book.slot && entry.book.observedAt === result.book.observedAt &&
+      timelyObservation('phoenix', entry.book, result.time));
+    const [first, second] = sameSlot.map(entry => entry.book);
+    const mixed = sameSlot.some(entry => entry.phoenixSlotMixed) || (first && second &&
+      (!first.bids || !second.bids || !sameLevels(first.bids, second.bids) || !sameLevels(first.asks, second.asks)));
+    if (mixed) {
+      result.phoenixSlotMixed = true;
+      if (result.book.slotIndex == null) result.bookGap = 'conflict';
+    } else delete result.phoenixSlotMixed;
+    mergePhoenixClocks(previous, update, result);
+  }
   return checkStoredBook(result);
 }
 
@@ -168,7 +252,8 @@ export async function readCaptures(venue, symbol, from, to) {
 
 export async function recordBoundary(venue, symbol, signal) {
   const startedAt = Date.now();
-  const rows = await loadVenueMetrics(venue, { symbol, signal });
+  const rows = venue === 'phoenix' ? [await readPhoenixBook(symbol, nextOpen(startedAt), signal)] :
+    await loadVenueMetrics(venue, { symbol, signal });
   signal?.throwIfAborted();
   const update = captureBook(venue, symbol, startedAt, rows);
   await saveCaptures([update]);

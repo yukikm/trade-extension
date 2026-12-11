@@ -112,7 +112,7 @@ export async function loadVenueMetrics(venue, { fetcher = publicMarketFetch, sig
     add(tr('BULK SOL-USD 市場指標', 'BULK SOL-USD metrics'), bulk + 'ticker/' + symbol + '-USD', (p) => {
       if (p.symbol !== symbol + '-USD') throw Error(tr('対象市場を確認できません。', 'Cannot verify this market.'));
       return {
-        observedAt: unix(p.timestamp, 'ns'), markPrice: p.markPrice,
+        observedAt: unix(p.timestamp, 'ns'), observedAtNs: String(p.timestamp), markPrice: p.markPrice,
         lines: [
           tr('マーク価格　', 'Mark price ') + format(p.markPrice) + ' USD',
           tr('資金調達率（1時間）　', 'Hourly funding rate ') + format(num(p.fundingRate) * 100) + '%',

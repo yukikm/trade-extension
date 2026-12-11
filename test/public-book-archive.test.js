@@ -3,6 +3,7 @@ import test from 'node:test';
 import { decimal } from '../extension/decimal.js';
 import { captureBook, mergeCapture, readClosedMarks, recordedEvidence } from '../extension/public-book-archive.js';
 import { executionEstimate } from '../extension/execution-estimate.js';
+import { phoenixBookFrame } from '../extension/phoenix-book.js';
 import { loadVenueMetrics } from '../extension/venue-metrics.js';
 
 const bar = 300_000, at = Date.UTC(2026, 0, 4, 12);
@@ -133,7 +134,7 @@ test('native BULK nanoseconds preserve the cutoff and the ordering of updates in
 test('only the correct closed mark series and period qualifies; conflicting revisions are withheld', async () => {
   const candle = {s:'SOL',i:'5m',t:at,T:at+bar,o:'99',l:'97',h:'102',c:'100',v:'0.000'};
   const other = { ...candle, t: at + bar, T: at + 2*bar };
-  const rows = [candle, candle, {...other,i:'1m'}, {...other,s:'ETH'}, {...other, v:'2'},
+  const rows = [candle, {...candle, v:'2'}, {...other,i:'1m'}, {...other,s:'ETH'}, {...other, v:'-2'},
     {...other, T:at+2*bar+1}, {...other,h:'98'}, {...other,t:at+2*bar,T:at+3*bar}];
   const results = await readClosedMarks('SOL',at,at+2*bar,{ fetcher: async (url, init) => {
     const u = new URL(url);
@@ -165,4 +166,72 @@ test('replay requires books at entry and exit and verified marks throughout the 
   }
   assert.equal(run([book('pacifica',at),...records.slice(1)]).missing,1);
   assert.equal(run([records[0],records[1],book('phoenix',at+2*bar)]).missing,1);
+});
+
+test('Phoenix L2 source seconds and native slot order survive duplicate or reordered capture', () => {
+  const make = (slot, slotIndex, bid, patch = {}) => {
+    const frame = { channel: 'l2Book', coin: 'SOL', timestamp: (at - 1000) / 1000, slot, slotIndex,
+      bids: [[bid, '42']], asks: [['101', '13']], ...patch };
+    const row = phoenixBookFrame(JSON.stringify(frame), 'SOL', at - 100);
+    return row && captureBook('phoenix', 'SOL', at - 1500, [row]);
+  };
+  const early = make(42, 3, '99'), late = make(42, 4, '100');
+  for (const ordered of [[early, late], [late, early]]) {
+    const row = mergeCapture(...ordered);
+    assert.equal(row.book.bids[0][0], decimal('100'));
+    assert.equal(row.bookGap, undefined);
+    assert.deepEqual(mergeCapture(row, row).book, row.book);
+  }
+  assert.equal(mergeCapture(early, make(42, 3, '98')).bookGap, 'conflict');
+  for (const unknown of [make(42, undefined, '99'), make(42, undefined, '98')]) {
+    for (const pair of [[unknown, early], [early, unknown]]) {
+      const merged = mergeCapture(...pair);
+      assert.equal(merged.book.slotIndex, undefined);
+      assert.equal(mergeCapture(merged, late).bookGap, 'conflict');
+      assert.equal(mergeCapture(merged, make(43, 0, '100')).bookGap, undefined);
+    }
+  }
+  // The unindexed observation can arrive before or after two differently
+  // priced indexed updates, including when it matches the highest index.
+  const unindexedLatestPrice = make(42, undefined, '100');
+  for (const [a,b,c] of [[early,late,unindexedLatestPrice], [late,early,unindexedLatestPrice],
+    [unindexedLatestPrice,early,late], [late,unindexedLatestPrice,early],
+    [early,unindexedLatestPrice,late], [unindexedLatestPrice,late,early]]) {
+    assert.equal(mergeCapture(mergeCapture(a,b),c).bookGap, 'conflict');
+  }
+  const nextSecond = make(45, 0, '100');
+  for (const earlier of [make(46, 0, '99', { timestamp: at / 1000 - 2 }),
+    make(45, 0, '98', { timestamp: at / 1000 - 2 })]) {
+    for (const pair of [[earlier, nextSecond], [nextSecond, earlier]]) {
+      const conflict = mergeCapture(...pair);
+      assert.equal(conflict.bookGap, 'conflict');
+      assert.equal(mergeCapture(conflict, make(46, 4, '100')).bookGap, 'conflict');
+    }
+    const firstSeen = mergeCapture(nextSecond, make(47, 0, '100'));
+    assert.equal(mergeCapture(firstSeen, earlier).bookGap, 'conflict');
+  }
+  assert.equal(make(45, 0, '99', { timestamp: at / 1000 }).bookGap, 'stale');
+  assert.equal(make(45, 0, '99', { timestamp: at / 1000 - 6 }).bookGap, 'stale');
+  assert.equal(make(45, 0, '99', { timestamp: at / 1000 - 5 }).bookGap, undefined);
+  assert.equal(make(42, 0, '99', { coin: 'BTC' }), null);
+  assert.equal(make(42, 0, '99', { bypassExecutionBand: true }), null);
+});
+
+test('Phoenix accepts only the native final mark OHLC for the requested period', async () => {
+  const first = { time: at, isFinal: true, markOpen: 99, markLow: 97, markHigh: 101, markClose: 100,
+    open: 150, low: 145, high: 158, close: 155 };
+  const read = (bars, patch = {}) => readClosedMarks('SOL', at, at + bar, { venue: 'phoenix',
+    fetcher: async url => {
+      const parsed = new URL(url);
+      assert.equal(parsed.pathname, '/v1/candles_v2/SOL');
+      assert.equal(parsed.searchParams.get('to'), String(at + bar));
+      assert.equal(parsed.searchParams.get('includePartial'), 'false');
+      return Response.json({ symbol:'SOL', timeframe:'5m', from: at, to: at + bar,
+        page: { hasMore: false }, bars, ...patch });
+    } });
+  assert.equal((await read([first]))[0].mark.low, '97');
+  assert.equal((await read([{ ...first, markLow: null }, { ...first, externalSource: 'another exchange' },
+    { ...first, isFinal: false }, { ...first, markHigh: 98 }])).length, 0);
+  await assert.rejects(read([first], { symbol: 'BTC' }), /Invalid mark/);
+  await assert.rejects(read([first], { page: { hasMore: true } }), /Invalid mark/);
 });
