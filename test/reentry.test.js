@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { reentryObservations, feedbackStats, changeFeedback, feedbackKey, streakChanges } from '../extension/reentry.js';
+import { parseHistory, reconstructPositions } from '../extension/review.js';
 
 const minute=60000;
 function history(win=false) {
@@ -48,6 +49,41 @@ test('skip planned trades, split fills, scale-ins and fixed amounts',()=>{
     const list=history();
     edit(list.at(-1),list);
     assert.equal(run(list).observations.some(r=>r.flag),false);
+  }
+});
+test('a reversal order split across the close and a later opening fill is not a re-entry',()=>{
+  const events=history().flatMap((p,i)=>{
+    const fill={venue:p.venue,account:p.account,symbol:p.symbol,type:'fill',fee:'0',quantity:p.events[0].quantity};
+    const time=Date.UTC(2025,0,1)+p.openedAt;
+    return [
+      {...fill,time,id:'open'+i,side:i===6?'sell':'buy',price:'100',orderId:'entry'+i},
+      {...fill,time:time+minute,id:'close'+i,side:i===6?'buy':'sell',price:'99',orderId:'exit'+i},
+    ];
+  });
+  const closed=()=>reconstructPositions(parseHistory({version:1,startsFlat:true,events})).closed.reverse();
+  assert.equal(run(closed()).observations[0].flag,true);
+  events.at(-2).orderId=events.at(-3).orderId;
+  const rows=closed();
+  assert.ok(rows.at(-1).previousOrderClose);
+  assert.equal(rows.at(-1).openedAt-rows.at(-2).closedAt,minute);
+  assert.deepEqual(run(rows),{observations:[],excluded:{split:1}});
+});
+test('consecutive outcomes use all ordered results independently of the 20-entry median',()=>{
+  for (const win of [true,false]) {
+    const initial=history(win);
+    const rows=Array.from({length:31},(_,i)=>{
+      const p=initial[i===30?6:0], openedAt=(i===30?583:20*i+1)*minute;
+      return {...p,id:'entry'+i,openedAt,closedAt:openedAt+minute,events:[{...p.events[0],time:openedAt}]};
+    });
+    const r=run(rows).observations[0];
+    assert.equal(r.streak,30);
+    assert.equal(r.count,20);
+    assert.equal(r.win,win);
+    assert.equal(r.flag,true);
+    for (const net of [null,'0',win?'-1':'1']) {
+      rows[4].netExact=net;
+      assert.equal(run(rows).observations[0].streak,25);
+    }
   }
 });
 test('sparse, ambiguous, overlapping, incomplete and unpriced histories are withheld',()=>{

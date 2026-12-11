@@ -1,7 +1,7 @@
 import { tr } from './i18n.js';
 import { el, table, button, choice } from './review-elements.js';
 import { accountWrite, readAccountFence } from './account-erasure.js';
-import { changeFeedback, feedbackKey, feedbackStats, reentryObservations, streakChanges } from './reentry.js';
+import { changeFeedback, entryKey, feedbackKey, feedbackStats, reentryObservations, streakChanges } from './reentry.js';
 
 const sources = new WeakMap();
 const notify = () => window.dispatchEvent(new Event('perp-behavior-changed'));
@@ -81,9 +81,13 @@ export function behaviorReview({positions,sample,selected,demo,revision,planned,
         tr('仮説 · 損失を取り戻そうと再注文を急ぎましたか？','Hypothesis · Did you re-enter early to recover a loss?')),
         el('p',tr('動機は推定できません。回答は端末内にのみ、取引所・口座ごとに最新100件まで保持します。',
           'Only you can confirm your motive. The latest 100 answers per exchange account stay on this device.')));
-      const id=await digest(JSON.stringify([p.id,p.openedAt,r.start,r.end,r.count,r.wait,r.usualWait,r.size,r.usualSize,r.win,r.streak]));
+      const entry=entryKey(p);
+      const [id,evidenceRevision]=await Promise.all([
+        digest(entry),
+        digest(JSON.stringify([entry,p.openedAt,r.start,r.end,r.count,r.wait,r.usualWait,r.size,r.usualSize,r.win,r.streak])),
+      ]);
       if (own!==version || !root.isConnected) return;
-      if (!demo && revision) sources.set(root,{values:r.values,revision:id,behavior:{win:r.win,ratio:r.ratio,wait:r.wait,usualWait:r.usualWait},owner:{...scope,revision}});
+      if (!demo && revision) sources.set(root,{values:r.values,revision:evidenceRevision,behavior:{win:r.win,ratio:r.ratio,wait:r.wait,usualWait:r.usualWait},owner:{...scope,revision}});
       notify();
       if (!local) {
         status.textContent=tr('体験版または保存機能なし · 回答は保存しません。','Demo or unavailable storage · answers are not saved.');

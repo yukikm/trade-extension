@@ -7,10 +7,12 @@ import { gmtradeBehavior, gmtradeBehaviorScope } from './gmtrade-behavior.js';
 const nativeGM = p => p.native && p.venue === 'gmtrade';
 const scope = p => JSON.stringify([accountKey(p), p.symbol, p.market ?? null,
   nativeGM(p) ? gmtradeBehaviorScope(p) : null]);
+// The opening receipt identifies the entry even if the ledger later corrects its amounts.
+export const entryKey = p => JSON.stringify([scope(p),p.id]);
 const instant = t => Number.isSafeInteger(t) && t >= 0 && t <= 8.64e15;
 function value(p, gm) {
   const first = p.events?.[0];
-  if (first?.time !== p.openedAt || first.action !== '新規' || p.reversedFrom != null ||
+  if (first?.time !== p.openedAt || first.action !== '新規' || p.reversedFrom != null || p.previousOrderClose != null ||
       p.events.some(e => e.action === '増玉') || first.planId) return null;
   if (nativeGM(p)) return gm?.size && !gm.reason ? decimal(gm.size) * UNIT : null;
   if (p.native && p.venue === 'jupiter' && first.type === 'usdFill' && positive(first.sizeUsd))
@@ -37,18 +39,12 @@ function observe(history,i) {
   const ratio = 2n*current.size*UNIT / usual;
   const wait = current.wait;
   const win = prior.net > 0n;
-  let streak = 0;
-  for (let j=block.length-2; j>=0; j--) {
-    const net=block[j].net;
-    if (net == null || net===0n || (net>0n)!==win) break;
-    streak++;
-  }
   // Fixed amounts, planned splits and routine quick entries alone do not
   // trigger a prompt. Thresholds are descriptive, never a diagnosis.
   const larger = current.size > prior.size && current.size*4n >= usual*3n;
   const fast = BigInt(wait)*4n <= usualWait;
   const flag = larger && (win || fast);
-  return {reason:null, flag, win, streak, wait, ratio:textAmount(ratio),
+  return {reason:null, flag, win, streak:prior.streak, wait, ratio:textAmount(ratio),
     usualWait:Number(usualWait)/2, count:base.length,
     start:base[0].p.openedAt, end:prior.p.closedAt,
     size:textAmount(current.size,60), usualSize:textAmount(usual*5n,61),
@@ -57,10 +53,10 @@ function observe(history,i) {
 }
 
 export function reentryObservations({positions,sample=positions,missing=false,planned=()=>false}) {
-  const wanted = new Set(sample.map(p=>JSON.stringify([scope(p),p.id])));
+  const wanted = new Set(sample.map(entryKey));
   const observations = [], excluded={};
   for (const list of Map.groupBy(positions,scope).values()) {
-    if (!list.some(p=>wanted.has(JSON.stringify([scope(p),p.id])))) continue;
+    if (!list.some(p=>wanted.has(entryKey(p)))) continue;
     const gm = new Map();
     if (nativeGM(list[0])) {
       const groups = gmtradeBehavior({positions:list}).behavior;
@@ -78,12 +74,18 @@ export function reentryObservations({positions,sample=positions,missing=false,pl
       if (key) orders.set(key,(orders.get(key)??0)+1);
     }
     for (const [i,r] of history.entries()) {
-      const {p}=r, previous=history[i-1]?.p;
+      const {p}=r, previous=history[i-1];
       r.ambiguous=!instant(p.openedAt) || !instant(p.closedAt) || p.closedAt<=p.openedAt ||
         counts.get(p.closedAt)>1 || !p.account || !p.venue || !p.symbol;
       if (orders.get(p.events?.[0]?.orderId)>1) r.size=null;
-      r.wait=previous ? p.openedAt-previous.closedAt : null;
-      if (!wanted.has(JSON.stringify([scope(p),p.id]))) continue;
+      r.wait=previous ? p.openedAt-previous.p.closedAt : null;
+      // Streaks extend beyond the median window, stopping at unknown or unordered results.
+      r.streak=0;
+      if (!r.ambiguous && r.net != null && r.net!==0n) {
+        const continues=previous?.streak && r.wait>0 && (previous.net>0n)===(r.net>0n);
+        r.streak=continues ? previous.streak+1 : 1;
+      }
+      if (!wanted.has(entryKey(p))) continue;
       const review=missing ? {reason:'gap'} : observe(history,i);
       if (review.reason) excluded[review.reason]=(excluded[review.reason]??0)+1;
       else observations.push({...review,position:p});

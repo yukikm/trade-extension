@@ -15,9 +15,9 @@ const { replaceJournal } = require('./history-fixture.cjs');
     const base='chrome-extension://'+manifest.id+'/dashboard.html?venue=bulk&symbol=SOL';
     await page.goto(base+'&mode=demo');
     const events=[];
-    for (const account of ['Alice','Bob']) for(let i=0;i<7;i++) {
-      const time=Date.UTC(2025,0,1)+(i===6?103:20*i+1)*60000;
-      const fill={venue:'bulk',symbol:'SOL-USD',account,type:'fill',quantity:i===6?'2':'1',fee:'0'};
+    for (const account of ['Alice','Bob']) for(let i=0;i<31;i++) {
+      const time=Date.UTC(2025,0,1)+(i===30?583:20*i+1)*60000;
+      const fill={venue:'bulk',symbol:'SOL-USD',account,type:'fill',quantity:i===30?'2':'1',fee:'0'};
       events.push({...fill,time,id:'open'+i,price:100,side:'buy'},
         {...fill,time:time+60000,id:'close'+i,price:99,side:'sell'});
     }
@@ -29,9 +29,23 @@ const { replaceJournal } = require('./history-fixture.cjs');
     const evidence=()=>page.evaluate(async()=>(await import('./behavior-review.js')).readBehaviorEvidence());
     await open();
     await panel.getByText(/Hypothesis/).waitFor();
+    await panel.getByText(/Prior consecutive results on this market losses 30/).waitFor();
     await answer('Applies');
     await panel.getByText(/0\/1 · 0.0%/).waitFor();
-    assert.equal((await evidence()).owner.account,'Alice');
+    const before=await evidence();
+    assert.equal(before.owner.account,'Alice');
+    for (const fill of events) {
+      if (fill.account==='Alice' && ['open30','close30'].includes(fill.id)) fill.quantity='3';
+    }
+    await replaceJournal(page,{version:1,startsFlat:true,events});
+    await page.reload();
+    await open();
+    await panel.getByText(/0\/1 · 0.0%/).waitFor();
+    assert.equal(await panel.getByRole('button',{name:'Applies',exact:true}).getAttribute('aria-pressed'),'true');
+    assert.equal(await panel.getByRole('button',{name:'Delete this answer'}).count(),1);
+    const corrected=await evidence();
+    assert.equal(corrected.behavior.ratio,'3');
+    assert.notEqual(corrected.revision,before.revision);
     await answer('Does not apply');
     await panel.getByText(/1\/1 · 100.0%/).waitFor();
     await answer('Prefer not to answer');
