@@ -68,3 +68,20 @@ jobs:
       - run: node scripts/check-market-migration.cjs
       - run: node scripts/check-gmtrade-submission.cjs
       - run: node scripts/check-assistance-release.mjs
+
+  packaged-regression:
+    name: Packaged dashboard and beta regressions
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npx --no-install playwright install --with-deps --no-shell chromium
+      - run: npm run test:distribution
+      - run: npm run test:beta
