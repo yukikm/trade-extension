@@ -74,7 +74,14 @@ async function fixture(page) {
           guard.invalidate('bulk', msg);
           return { ok: true };
         }
-        if (msg.type === 'live-entry-save') return live.capture('bulk', 'tab', msg.action);
+        if (msg.type === 'live-entry-prepare') {
+          live.prepareConfirmation('bulk','tab',msg.action);
+          return {ok:true};
+        }
+        if (msg.type === 'live-entry-save') {
+          const action = {...msg.action,documentId:'fixture-document'};
+          return live.capture('bulk','tab',action,undefined,live.confirmationDraft('tab',action));
+        }
         if (msg.type !== 'live-guard' || msg.account !== account) throw Error('Unexpected request ' + msg.type);
         state.calls.push(msg);
         return { ...await guard('bulk', msg), ruleRevision: msg.ruleRevision, identityChannel: channel };
@@ -196,9 +203,10 @@ async function main() {
     await panel.click('#pick-price');
     await page.locator('#price').click();
     await page.locator('#price').evaluate(input => { input.value = '98.75'; });
+    const beforeBuy = await page.evaluate(() => fixture.saved.length);
     await page.locator('#buy').click();
     assert.deepEqual(await orders(), ['sell', 'buy'], 'incomplete history must allow the order');
-    await page.waitForFunction(() => fixture.saved.at(-1)?.capture);
+    await page.waitForFunction(n => fixture.saved.length === n + 1 && fixture.saved.at(-1)?.side === 'long', beforeBuy);
     const click = await page.evaluate(() => fixture.saved.at(-1));
     assert.equal(click.status, 'no-estimate');
     assert.equal(click.capture.orderType, 'limit');
@@ -333,12 +341,14 @@ async function installed() {
     const panel = await openPanel();
     assert.deepEqual(calls, []);
     await track(panel);
+    assert.equal(calls.filter(t=>t==='fills').length, 1);
     assert.equal(calls.filter(t=>t==='fullAccount').length, 2);
     await panel.click('Enable in this tab');
     await pauseUntil(() => panel.read(root => root.textContent.includes('Order safeguards · Orders can proceed') &&
       root.textContent.includes('Daily loss limit · Until') && !root.textContent.includes('Pause triggered')),
       8000, 'daily limit with unverified native identity');
-    assert.equal(calls.filter(t=>t==='fills').length, 1);
+    // Tracking and the saved guard use separate accounting bases.
+    assert.equal(calls.filter(t=>t==='fills').length, 2);
 
     // The poller can switch to tracking before its position request finishes.
     // Both tracking tabs must discard the shared total immediately, even though
@@ -356,7 +366,7 @@ async function installed() {
       await pauseUntil(() => tab.read(root => root.textContent.includes('Tracking only') &&
         !root.querySelector('#bulk-daily-status .private-amount')), 3000, 'cross-tab BULK invalidation');
     }
-    assert.equal(calls.filter(t=>t==='fills').length, 1);
+    assert.equal(calls.filter(t=>t==='fills').length, 2);
     console.log('PASS installed BULK daily P&L, English panel and cross-tab snapshot invalidation.');
   } finally {
     await context.close();
