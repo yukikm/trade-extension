@@ -8,7 +8,7 @@
 
 | メソッドとパス | 引数・取得元 | 成功時の `data` |
 | --- | --- | --- |
-| `GET /v1/markets/{market}/snapshot` | `quote`。登録した銘柄の `/coins/markets`、契約を特定できる場合は `/derivatives` | 指標ごとの `seriesId, kind, value, unit, source, observedAt, fetchedAt, expiresAt`。例は現物集計価格、24時間の出来高、契約ごとの資金調達率と適用期間。欠けた指標は理由を付ける。 |
+| `GET /v1/markets/{market}/snapshot` | `quote`。登録した銘柄の `/coins/markets`。任意の `venue` を指定し契約を特定できる場合は `/derivatives` と会場ティッカー | 指標ごとの `seriesId, kind, value, unit, source, observedAt, fetchedAt, expiresAt`。例は現物集計価格、24時間の出来高、CoinGeckoと会場の別々の最終価格。欠けた指標は理由を付ける。 |
 | `GET /v1/markets/{market}/bars` | `quote, intervalMs, from, to, knownThrough`。台帳から対象プールを解決し OHLCV を取得 | 下記の価格足。時刻と版で昇順、同一区間に訂正版があれば版ごとに返す。 |
 | `GET /v1/markets/{market}/materials` | `from, to, knownThrough`。対象銘柄・対象期間の公開ニュース | `source, url, title, publishedAt` と、訂正がある場合は当時の版の公開時刻。`from <= publishedAt < to` かつ `publishedAt <= knownThrough` の項目を表示する。過去の足では `knownThrough` を足終了時刻に置き、終了時刻ちょうどの公開を含めるには `to = knownThrough + 1` とする。履歴の取得範囲も返す。 |
 | `POST /v1/commentaries` | 拡張が組み立てた市場名、時刻、許可した集計値 | 短評と参照した指標名。送信・破棄条件は後述。 |
@@ -16,6 +16,33 @@
 `quote` は台帳で変換元と取得経路を確認した通貨に限る。金額、数量、率、倍率は指数表記を使わない10進文字列、件数と UTC Unix ミリ秒は JSON の安全な整数とする。上流の秒表記は取得元別に変換する。`bars` の `[from,to)` は UTC の足の開始境界に整列し、区間幅は `intervalMs` の整数倍とする。`knownThrough` は照会対象の情報の締切時刻で、現在時刻を上限とする。形成中の足を含む照会では `to` が現在の足の終了時刻でもよい。履歴試算を一括で取得するときは抽出時点を `knownThrough` に置き、個々の判定時刻 `t` の制約は端末でも適用する。
 
 サーバーは引数名、列挙値、台帳の組み合わせ、時刻、区間幅を検査する。1回の足照会は最大1,000区間。長期履歴は worker が重ならない区間に分けて結合する。上流の取得上限が小さい場合はサーバー側でページを進め、進捗停止時は取得済み区間と欠損区間を返す。取得先のホストとパスはサーバーの設定から構成する。口座、注文サイズ、入力版、利用者が入力したURLや任意の検索文は引数に持たせない。[CoinGeckoのプール別OHLCV](https://docs.coingecko.com/reference/pool-ohlcv-contract-address)・[先物指標](https://docs.coingecko.com/reference/derivatives-tickers)・[ニュース](https://docs.coingecko.com/reference/news)
+
+## 契約照合の実測（2026年12月12日 JST）
+
+対象は台帳版 `2026-12-10.1` の5社×3銘柄と、単位換算用のPacifica kBONK。公開APIの観測を2回採取した。表の時刻はすべて12月11日 UTC。CoinGeckoと取引所がそれぞれ公表した最終価格で、BULKの右欄はティッカーの観測時刻、PacificaとPhoenixは約定時刻。両系列の観測時刻は独立している。[契約・倍率・有効期間の台帳](../../extension/contract-registry.js)・[CoinGeckoの対象指定・更新条件](https://docs.coingecko.com/demo/reference/derivatives-tickers)
+
+- 1回目のCoinGeckoは 18:51:11.752 に取得し、`last_traded_at` は 18:45:37〜18:45:38（秒精度）。取引所応答の取得は 18:50:53.411〜18:50:53.423。
+- 2回目のCoinGeckoは 18:53:28.534 に取得し、`last_traded_at` は 18:50:37〜18:50:38（秒精度）。取引所応答の取得は 18:53:16.199〜18:53:16.633。
+
+| 会場・建値 | 銘柄 | 1回目 CoinGecko | 1回目 会場価格・観測時刻 | 2回目 CoinGecko | 2回目 会場価格・観測時刻 |
+| --- | --- | ---: | --- | ---: | --- |
+| BULK · USD | SOL | 56.74 | 56.723 · 18:50:53.203 | 56.77 | 56.673 · 18:53:16.003 |
+| Pacifica · USDC | SOL | 56.69 | 56.76 · 18:50:34.405 | 56.73 | 56.68 · 18:53:08.838 |
+| Phoenix · USDC | SOL | 56.75 | 56.82 · 18:50:01 | 56.78 | 56.71 · 18:52:32 |
+| BULK · USD | BTC | 46791.81 | 46770.18 · 18:50:53.203 | 46806.12 | 46770.18 · 18:53:16.003 |
+| Pacifica · USDC | BTC | 46780.58 | 46792 · 18:50:51.610 | 46760.74 | 46739 · 18:52:49.995 |
+| Phoenix · USDC | BTC | 46803.99 | 46820 · 18:50:46 | 46787.05 | 46764 · 18:52:53 |
+| BULK · USD | ETH | 1445.45 | 1444.334 · 18:50:53.203 | 1445.44 | 1444.334 · 18:53:16.203 |
+| Pacifica · USDC | ETH | 1445.52 | 1446.8 · 18:50:15.574 | 1445.4 | 1445.5 · 18:52:50.745 |
+| Phoenix · USDC | ETH | 1445.59 | 1447.2 · 18:50:14 | 1446.09 | 1445.6000000000001 · 18:52:50 |
+| Pacifica · USDC | kBONK | 0.0 | 0.00188 · 18:50:47.794 | 0.0 | 0.001878 · 18:53:03.011 |
+
+SOL・BTC・ETHは各回9/15組でCoinGeckoと取引所の両系列を照合できた。倍率は各1。資金調達率に適用期間が提示されない場合は `funding_period_unverified` を返す。照会先の例は[3社・4原資産のCoinGecko一覧](https://api.coingecko.com/api/v3/derivatives?exchange_ids=bulk%2Cpacifica%2Cphoenix&coin_ids=solana%2Cbitcoin%2Cethereum%2Cbonk&contract_type=perpetual&per_page=250)・[BULKのSOLティッカー](https://mainnet-api1.bulk.trade/api/v1/ticker/SOL-USD)・[PacificaのSOL約定](https://api.pacifica.fi/api/v1/trades?symbol=SOL)・[PhoenixのSOL約定](https://perp-api.phoenix.trade/v1/trades/SOL/fills?limit=20)。受入では取引所別・原資産別に同じ公式APIを再照会し、通常ルート `/v1/markets/{market}/snapshot` の上流へ、URLが一致する29件の実応答を再生した。16件のHTTP応答で9件が2系列、6件がプール・倍率の保留、追加のkBONKが無効価格による保留になった。途中の429は指定待機時間後に再取得した。CoinGecko一覧の受信本文のSHA-256は1回目 `fa2584a4e8511c5c4cf1d8dc4c17b6300f3fb4dd9414f04276eb62a8c718f48b`、2回目 `771cba5db52a780a0b3c7bb78acb3ff6a0c302ff4120b3797194f86c0ae17345`。
+
+- Jupiterの3市場はSOL・WBTC・WETHのmint別にプール応答を取得した。建玉サイズはUSD元本で、契約枚数から原資産への固定倍率を裏付けない。3組とも `contract_multiplier_unverified`。[プール取得例](https://perps-api.jup.ag/v2/pool-info?mint=3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh)・[Jupiterのサイズ仕様](https://github.com/jup-ag/cli/blob/d8d7386691535469f7d17705ebfc5f432b96feba/src/clients/PerpsClient.ts#L130-L144)
+- GMTradeはCoinGecko一覧に `gmx-perpetuals-v2-solana`（公式サイト `gmtrade.xyz`）として掲載。SOLには3つの担保プールがあり `contract_pool_unspecified`。BTC・ETHは各4プールで指数トークン最小単位の倍率を裏付ける資料が不足し `contract_multiplier_unverified`。市場別のオラクル応答を取得し、他プールの約定価格を流用しないことを確かめた。[指数価格の取得元](https://gmtrade-web-backend.gmtrade.xyz/cache/prices/tickers)・[市場IDとプール](../../extension/gmtrade-pools.js)・[取得仕様](../gmtrade-history.md)
+- 現物はプール応答のチェーン・base token・quote tokenを台帳と照合した。SOL・cbBTC・BONKはSolana上の対USDCプール、WETHはEthereum上の対USDCプール。BTC・ETHのCoinGecko集計IDは `bitcoin`・`ethereum` で、参照プールのラップ資産と区別する。[Solanaの3プール](https://api.geckoterminal.com/api/v2/networks/solana/pools/multi/Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE,HxA6SKW5qA4o12fjVgTpXdq2YnZ5Zv1s7SB4FFomsyLM,8QaXeHBrShJTdtN1rWCccBxpSVvKksQ2PCu5nufb2zbk?include=base_token,quote_token,dex)・[EthereumのWETHプール](https://api.geckoterminal.com/api/v2/networks/eth/pools/0x88e6a0c2ddd26feeb64f039a2c41296fcb3f5640?include=base_token,quote_token,dex)
+- Pacificaの公式仕様はkBONKがBONKの1,000倍であることを明記する。2回目の公開約定は1 kBONK × 0.001878 USDC/kBONK = 1,000 BONK × 0.000001878 USDC/BONK = 0.001878 USDC。CoinGeckoの `KBONK` は原資産ID `bonk`、取引URLは会場表記の `kBONK`。2回とも `/derivatives` の `price` は `"0.0"` で、照合結果は `invalid_price`。市場仕様、換算試験と公開約定を使い、ゼロを取引可能な価格として扱わないことを検証した。[Pacificaの契約仕様](https://docs.pacifica.fi/trading-on-pacifica/contract-specifications/market-specifications.md)・[kBONKの公開約定](https://api.pacifica.fi/api/v1/trades?symbol=kBONK)・[台帳版と誤マッチの回帰試験](../../test/contract-registry.test.js)
 
 ## 足の応答と時点整合
 
