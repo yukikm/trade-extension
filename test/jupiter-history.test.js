@@ -174,6 +174,8 @@ test('Jupiter daily guard requires the reconstructed final USD balance for each 
   }
   const mismatch = await daily('80000000');
   assert.deepEqual([mismatch.daily.status,mismatch.daily.net,mismatch.rules[0].status],['unknown',null,'unknown']);
+  assert.equal(mismatch.freshness.state.verified,false);
+  assert.equal(mismatch.freshness.history,null);
   assert.equal((await daily('50000000')).rules[0].status,'active');
 });
 
@@ -207,6 +209,9 @@ test('a reused Jupiter PDA must settle the earlier USD interval before the confi
   rows[2] = {...rows[2],createdTime:epoch-86_300};
   daily = await dailyLookup(rows,{...snapshot,createdTime:rows[2].createdTime},now);
   assert.deepEqual([daily.daily.net,daily.rules[0].status],['-5.4','active']);
+  assert.equal(daily.freshness.state.verified,true);
+  assert.equal(daily.freshness.state.sourceAt,(epoch+7)*1000);
+  assert.equal(daily.freshness.history.sourceAt,(epoch+7)*1000);
 });
 
 test('separate same-second Jupiter reductions reconcile USD for cash without ordering individual fills', async () => {

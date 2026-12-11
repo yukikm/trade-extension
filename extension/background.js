@@ -4,7 +4,7 @@ import { explanationOrigin as newsOrigin } from './explanation-endpoint.js';
 import { readAccountFence, accountWrite } from './account-erasure.js';
 import { tr, ready, currentLanguage } from './i18n.js';
 import { isOrderAsset } from './markets.js';
-import { contextFromUrl, dashboardUrl } from './venue-context.js';
+import { contextFromUrl, dashboardUrl, venueTabPatterns } from './venue-context.js';
 import { chartBar, observedChartBar, pickChartBar } from './live-chart.js';
 import { createLiveService } from './live-worker.js';
 import { timedBulkReceipt } from './bulk-receipt.js';
@@ -19,7 +19,7 @@ import { createMarketOverview } from './click-market-overview.js';
 import { listPresets, savePreset } from './presets.js';
 import { guardOrderLot } from './order-lots.js';
 import { createGuardService, guardObservationMs } from './guard-evidence.js';
-import { isGuardScope, withGuardHistoryRead } from './guard-history-update.js';
+import { isGuardScope, retireGuardObservations, withGuardHistoryRead, withGuardObservation } from './guard-history-update.js';
 import { createSnapshotService, consistentGuardPosition } from './account-snapshot.js';
 import { installBulkGuardIdentity } from './bulk-guard.js';
 import { createGuardSettings } from './guard-settings.js';
@@ -124,9 +124,33 @@ function contentUrl(message, sender) {
   return origin;
 }
 
-async function notifyGuardTabs(origin, venue, scope, exceptTab) {
+// Only explicitly enabled guards open a port. The sending tab never has to
+// read an account, order, or quantity to retire old observations in its venue.
+const guardPorts = new Map();
+chrome.runtime.onConnect?.addListener(port => {
+  if (port.name !== 'perp-atlas-guard') return;
+  const sender = port.sender;
+  const venue = contextFromUrl(sender?.url)?.venue;
+  if (!venue || sender.id !== chrome.runtime.id || sender.frameId !== 0 || !Number.isInteger(sender.tab?.id)) {
+    port.disconnect();
+    return;
+  }
+  guardPorts.set(port, {venue, tabId:sender.tab.id});
+  port.onDisconnect.addListener(() => guardPorts.delete(port));
+});
+
+function notifyGuardAction(venue, fromTab) {
+  for (const [port, scope] of guardPorts) {
+    if (scope.venue !== venue || scope.tabId === fromTab) continue;
+    try { port.postMessage({type:'guard-peer-action'}); }
+    catch { guardPorts.delete(port); }
+  }
+}
+
+async function notifyGuardTabs(venue, scope, exceptTab, signal) {
   const {account, pdaIndex = 0, subaccount = 0, positionsChanged = false} = scope;
-  const tabs = await chrome.tabs.query({url:origin + '/*'});
+  const tabs = await chrome.tabs.query({url:venueTabPatterns(venue)});
+  signal?.throwIfAborted();
   const clock = venue === 'phoenix' && scope.pdaCoordinate;
   const notice = {type:clock && !positionsChanged ? 'phoenix-position-version' : 'guard-invalidated',
     venue,account,pdaIndex,subaccount,positionsChanged,
@@ -137,6 +161,7 @@ async function notifyGuardTabs(origin, venue, scope, exceptTab) {
 }
 
 async function eraseNotice(scope) {
+  retireGuardObservations(scope.venue, scope.account);
   await guard.invalidateAccount(scope.venue, scope.account);
   invalidateExplanations(scope);
   for (const [id, p] of pendingBulk) if (scope.venue === 'bulk' && p.account === scope.account) pendingBulk.delete(id);
@@ -316,8 +341,9 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
   }
   if (message.type === 'live-guard-invalidate') {
     snapshots.invalidate(context.venue, message.account);
+    retireGuardObservations(context.venue, message.account, message.pdaIndex ?? 0, message.subaccount ?? 0);
     guard.invalidate(context.venue, message);
-    await notifyGuardTabs(url.origin, context.venue, message, sender.tab.id);
+    await notifyGuardTabs(context.venue, message, sender.tab.id);
     return {ok:true};
   }
   const ownerScope = { venue: context.venue, account: message.account };
@@ -338,22 +364,28 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
     }
     if (message.operation === 'read') return {ok:true, accountGeneration:await readAccountFence(ownerScope), record:await guardSettings.read(venue, message)};
     const record = await accountWrite(ownerScope, message.accountGeneration, () => guardSettings.write(venue, message));
+    retireGuardObservations(venue, message.account, message.pdaIndex ?? 0, message.subaccount ?? 0);
+    guard.invalidate(venue, message);
+    await notifyGuardTabs(venue, message);
     return {ok:true, record};
   }
   if (message.type === 'live-guard') {
     const assertGeneration = async () => {
-      if ((message.accountGeneration ?? null) !== await readAccountFence(ownerScope)) throw Error(tr('口座をもう一度有効にしてください。','Enable the account again.'));
+      const generation = await readAccountFence(ownerScope);
+      signal?.throwIfAborted();
+      if ((message.accountGeneration ?? null) !== generation) throw Error(tr('口座をもう一度有効にしてください。','Enable the account again.'));
     };
     await assertGeneration();
     if (context.venue === 'gmtrade' && !(await chrome.permissions.contains(gmtradeIndexer)))
       throw Error(tr('GMTradeの履歴照会を許可してください。', 'Allow access to GMTrade history first.'));
     // A one-tab ledger read has no rule revision or order hook.
     if (message.dailyOnly === true) {
-      const result = await guard(context.venue, {...message, symbol:context.symbol});
+      const result = await guard(context.venue, {...message, symbol:context.symbol}, signal);
       await assertGeneration();
       return { ...result, ruleRevision: null };
     }
     const initial = await guardSettings.current(context.venue, message);
+    signal?.throwIfAborted();
     if (!initial.matches) return {ok:false, settingsChanged:true, record:initial.record};
     // An unavailable sizing rule must not delay safeguards for same-side entries.
     let observedLot = null;
@@ -361,11 +393,14 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
       void guardOrderLot({ venue:'bulk', symbol:context.symbol, marketId:context.symbol + '-USD' })
         .then(lot => { observedLot = lot; }, () => {});
     }
-    const evidence = await guard(context.venue, {...message, symbol:context.symbol});
+    const evidence = await guard(context.venue, {...message, symbol:context.symbol,
+      ruleVersion:initial.record?.version ?? null, ruleRevision:initial.record?.revision ?? null}, signal);
+    signal?.throwIfAborted();
     // The poller may have changed settings or switched to tracking while the
     // snapshot was in flight. Invalidate every matching tab before checking revisions.
-    if (evidence.positionsChanged || evidence.pdaAdvanced) await notifyGuardTabs(url.origin, context.venue, evidence);
+    if (evidence.positionsChanged || evidence.pdaAdvanced) await notifyGuardTabs(context.venue, evidence, undefined, signal);
     const latest = await guardSettings.current(context.venue, message);
+    signal?.throwIfAborted();
     if (!latest.matches) return {ok:false, settingsChanged:true, record:latest.record};
     const accountSnapshot = snapshots.current(sender.tab.id, sender.documentId, context.venue, context.symbol, message.account);
     if (accountSnapshot && evidence.mode === 'net' &&
@@ -388,10 +423,16 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
           func: extended ? installVenueGuardIdentity : bulk ? installBulkGuardIdentity : installJupiterGuardIdentity,
           args,
         });
-        if (result === true) evidence.identityChannel = channel;
+        if (result === true && !signal?.aborted) evidence.identityChannel = channel;
       } catch { /* A moved or closed document cannot verify the active account. */ }
     }
     await assertGeneration();
+    // Recheck after the asynchronous account identity handshake and settings lookup.
+    if (!guard.deliveryIsCurrent(evidence)) {
+      evidence.validUntil = 0;
+      evidence.freshness = {...evidence.freshness, validUntil:0, reason:'invalidated'};
+      if (evidence.daily) evidence.daily = {...evidence.daily, validUntil:0};
+    }
     if (!guard.positionIsCurrent(evidence)) evidence.position = null;
     return evidence;
   }
@@ -456,6 +497,13 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
     pendingBulk.delete(message.id);
     const ok = await attachBulkReceipt(message.id, item.account, plan =>
       plan.time === item.clickedAt && timedBulkReceipt(plan, message.response, Date.now()));
+    if (ok) {
+      const owner = {account:item.account, pdaIndex:0, subaccount:0};
+      snapshots.invalidate('bulk', item.account);
+      retireGuardObservations('bulk', item.account);
+      guard.invalidate('bulk', owner);
+      await notifyGuardTabs('bulk', owner);
+    }
     return { ok };
   }
   if (message.type === 'live-save') {
@@ -467,7 +515,10 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
 
 async function invalidateJournalGuards(scopes) {
   if (!Array.isArray(scopes) || !scopes.every(isGuardScope)) return { ok: false };
-  for (const { venue, account } of scopes) guard.invalidateAccount(venue, account, {forgetPosition:false});
+  for (const { venue, account } of scopes) {
+    retireGuardObservations(venue, account);
+    guard.invalidateAccount(venue, account, {forgetPosition:false});
+  }
   const expires = Date.now() + guardObservationMs;
   const tabs = await chrome.tabs.query({});
   const results = await Promise.allSettled(tabs.filter(tab => tab.url && Number.isInteger(tab.id)).map(async tab => {
@@ -524,6 +575,14 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   // Establish order at receipt, before tab lookups can reorder a read with
   // a dismissal or an order action from another, possibly navigating document.
   const tabId = sender.tab.id;
+  if (message.type === 'live-guard-invalidate' && message.account == null && isOrderAsset(contextFromUrl(url)?.symbol)) {
+    const { venue } = contextFromUrl(url);
+    retireGuardObservations(venue);
+    guard.invalidateVenue(venue);
+    notifyGuardAction(venue, tabId);
+    respond({ok:true});
+    return;
+  }
   if (message.type === 'live-public-stop') {
     const entry = publicRequests.get(tabId)?.get(message.token);
     if (entry?.documentId === sender.documentId) entry?.controller.abort();
@@ -541,7 +600,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     const { venue } = contextFromUrl(url);
     for (const [id, pending] of snapshotRequests) if (pending.venue === venue) snapshotRequests.delete(id);
     snapshots.invalidate(venue);
+    retireGuardObservations(venue);
     guard.invalidateVenue(venue);
+    notifyGuardAction(venue);
     chrome.tabs.query({}).then(tabs => Promise.allSettled(tabs
       .filter(tab => contextFromUrl(tab.url)?.venue === venue)
       .map(tab => chrome.tabs.sendMessage(tab.id, { type: 'snapshot-invalidated', venue }, { frameId: 0 }))))
@@ -574,10 +635,16 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     }
     clickedDraft = live.confirmationDraft(scope,action,observed);
   }
-  const operation = () => handle(message, sender, snapshotRequest, clickedDraft, read?.controller.signal);
-  const venue = contextFromUrl(url)?.venue;
-  const result = message.type === 'live-guard' && isGuardScope({ venue, account: message.account })
-    ? withGuardHistoryRead(venue, message.account, operation) : operation();
+  const operation = (signal = read?.controller.signal) => handle(message, sender, snapshotRequest, clickedDraft, signal);
+  const context = contextFromUrl(url);
+  const scope = { venue: context?.venue, symbol: context?.symbol, account: message.account, dailyOnly:message.dailyOnly === true,
+    pdaIndex: message.pdaIndex, subaccount: message.subaccount };
+  // Wait before taking the shared history lock. Erasure and native action
+  // invalidations must proceed while another tab is waiting to check this leg.
+  const result = message.type === 'live-guard' && isGuardScope(scope)
+    ? withGuardObservation(scope, sender, signal =>
+      withGuardHistoryRead(scope.venue, scope.account, () => operation(signal), navigator.locks, signal))
+    : operation();
   if (read) {
     const release = () => {
       const reads = publicRequests.get(tabId);

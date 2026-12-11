@@ -24,6 +24,7 @@ async function fixture(page) {
   });
   await page.clock.install({ time: new Date('2026-12-07T12:02:00Z') });
   await page.goto(venue);
+  await page.addScriptTag({path:require.resolve('./guard-port-fixture.js')});
   await page.evaluate(async account => {
     const { createLiveService } = await import('/live-worker.js');
     const { demoMarket } = await import('/market.js');
@@ -39,16 +40,19 @@ async function fixture(page) {
         return { ...data, until, spot: data.spot.filter(past), perp: data.perp.filter(past) };
       },
     });
+    // Only the synthetic source in this page has a measured freshness budget.
+    const source = () => ({sourceAt:Date.now(),sequence:String(Date.now()),verified:true});
     const guard = createGuardService({
-      readPosition: async () => '2',
+      freshnessPolicies:{bulk:{route:'fixture',calibration:'loopback-bulk-daily',ttlMs:30_000}},
+      readPosition: async () => ({position:'2',stateSource:source()}),
       readHistory: async () => {
         const now = Date.now();
         if (state.mode === 'unknown')
-          return { dailyComplete: false, dailyReason: '取得範囲が不完全です。', cashflows: [] };
+          return { historySource:source(), dailyComplete: false, dailyReason: '取得範囲が不完全です。', cashflows: [] };
         const cashflows = [{ time: now - 2000, amount: '-127.450000000000000001' }];
         if (state.mode === 'recovered') cashflows.push({ time: now - 1000, amount: '100' });
         if (state.mode === 'delayed') await new Promise(resolve => { state.release = resolve; });
-        return { dailyComplete: true, cashflows };
+        return { dailyComplete: true, cashflows, historySource:source() };
       },
     });
     const channel = crypto.randomUUID();
@@ -63,7 +67,7 @@ async function fixture(page) {
     const listeners = new Set();
     state.storageChange = (...args) => { for (const fn of listeners) fn(...args); };
     chrome.storage = { onChanged: { addListener: fn => listeners.add(fn), removeListener: fn => listeners.delete(fn) } };
-    chrome.runtime = {
+    chrome.runtime = {connect:window.fixtureGuardConnect,
       sendMessage: async msg => {
         if (msg.type === 'read-venue') return { available: true, context: { venue: 'bulk', symbol: 'SOL' } };
         if (msg.type === 'live-market') return live.refresh('bulk', 'tab');
@@ -344,10 +348,10 @@ async function installed() {
     assert.equal(calls.filter(t=>t==='fills').length, 1);
     assert.equal(calls.filter(t=>t==='fullAccount').length, 2);
     await panel.click('Enable in this tab');
-    await pauseUntil(() => panel.read(root => root.textContent.includes('Order safeguards · Orders can proceed') &&
-      root.textContent.includes('Daily loss limit · Until') && !root.textContent.includes('Pause triggered')),
+    await pauseUntil(() => panel.read(root => root.textContent.includes('This route has no measured freshness limit.') &&
+      root.textContent.includes('Orders can proceed.') && !root.textContent.includes('Pause triggered')),
       8000, 'daily limit with unverified native identity');
-    // Tracking and the saved guard use separate accounting bases.
+    // The default rule and tracking-only view read different accounting bases.
     assert.equal(calls.filter(t=>t==='fills').length, 2);
 
     // The poller can switch to tracking before its position request finishes.

@@ -164,6 +164,8 @@ Estimates depend on the price reference and cost assumptions. They cannot guaran
 
 ## Enable order safeguards
 
+**The production freshness limits for the five exchanges are awaiting measurement.** You can activate tracking and view the rule calculation, source clock and request duration. Orders pass through when the freshness limit for the route is unset. The five-second local expiry is an additional ceiling for a calibrated route. [Exchange-specific clock evidence](docs/detail/order-control.md#鮮度再起動と同時操作)
+
 Link the order field on the exchange, open **Order safeguards** and enter the **Public trading account address** for the account you are using. For a cooldown, set **Loss on close that triggers a pause (USD)** and **Pause duration (min)**. Where supported, you can also set a **Daily loss limit (USD)** and its time zone. Choose **Enable in this tab**. Use **Disable** to stop. Saving settings does not enable checks in a new tab.
 
 | Exchange | Available rules | Supported order controls |

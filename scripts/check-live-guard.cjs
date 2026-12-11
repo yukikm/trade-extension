@@ -28,6 +28,7 @@ async function pacifica(page,symbol) {
   await page.clock.install();
   for (const file of ['order-decision.js', 'live-direction.js', 'live-binding.js', 'live-guard-ui.js'])
     await page.addScriptTag({ path: path.resolve(__dirname, '../extension', file) });
+  await page.addScriptTag({path:require.resolve('./guard-port-fixture.js')});
   await page.evaluate(() => {
     const symbol = location.pathname.split('/').at(-1);
     window.count = 0;
@@ -38,7 +39,8 @@ async function pacifica(page,symbol) {
     };
     const binding = PerpAtlasBinding.create();
     binding.pick(symbol);
-    chrome.runtime = {
+    chrome.runtime = {connect:window.fixtureGuardConnect,
+      onMessage: {addListener:fn => { window.guardNotice = fn; }, removeListener:() => {}},
       sendMessage: async (msg) => {
         if (msg.type === 'live-guard-invalidate') {
           (window.invalidations ??= []).push(msg);
@@ -118,11 +120,22 @@ async function pacifica(page,symbol) {
     await page.locator('#qty').fill(quantity);
     await expectClick('#entry', 1);
   }
-  const beforeOther = await page.evaluate(() => invalidations.length);
+  const beforeCancel = await page.evaluate(() => window.invalidations?.length ?? 0);
   await expectClick('#cancel', 1);
+  assert.equal(await page.evaluate(() => window.invalidations.length), beforeCancel + 1);
+  await expectClick('#entry', 1); // Cancellation can change exposure before the next poll.
+  await refreshEvidence();
+  await page.context().setOffline(true);
+  await page.waitForFunction(() => !navigator.onLine);
+  await expectClick('#entry', 1);
+  await page.context().setOffline(false);
+  await page.waitForFunction(() => navigator.onLine);
+  await expectClick('#entry', 1); // A reconnect must acquire fresh evidence.
+  await refreshEvidence();
+  const beforeOther = await page.evaluate(() => invalidations.length);
   await page.locator('#switch').evaluate(button => { button.title = '11111111111111111111111111111112'; });
   await expectClick('#entry', 1);
-  assert.equal(await page.evaluate(() => invalidations.length), beforeOther, 'an unrelated account or cancellation keeps the observation');
+  assert.equal(await page.evaluate(() => invalidations.length), beforeOther, 'an unrelated account entry keeps the observation');
   await page.locator('#switch').evaluate((button, account) => { button.title = account; }, address);
   await expectClick('#entry', 1);
   assert.equal(await page.evaluate(() => invalidations.length), beforeOther + 1, 'a possible change of the observed account invalidates its position');
@@ -138,6 +151,7 @@ async function bulkInvalidation(page,symbol) {
   await page.goto('https://app.bulk.trade/trade/' + symbol + '-USD');
   for (const file of ['order-decision.js','bulk-guard-form.js','live-guard-ui.js'])
     await page.addScriptTag({path:path.resolve(__dirname,'../extension',file)});
+  await page.addScriptTag({path:require.resolve('./guard-port-fixture.js')});
   await page.evaluate(account => {
     const channel = crypto.randomUUID();
     const symbol = location.pathname.split('/').at(-1).split('-')[0];
@@ -146,7 +160,7 @@ async function bulkInvalidation(page,symbol) {
     window.addEventListener('perp-atlas-bulk-wallet-' + channel, event => {
       if (!state.closing) event.preventDefault();
     });
-    chrome.runtime = {sendMessage:async msg => {
+    chrome.runtime = {connect:window.fixtureGuardConnect, sendMessage:async msg => {
       if (msg.type === 'live-guard-invalidate') { state.invalidations++; return {ok:true}; }
       if (msg.type !== 'live-guard') throw Error('unexpected guard request');
       if (++state.reads === 1) await new Promise(resolve => { window.releaseFirstRead = resolve; });
@@ -389,12 +403,13 @@ async function jupiterIdentity(page, symbol) {
     // Keep the visible digits even if Number would round them away.
     for (const file of ['order-decision.js','live-binding.js','live-guard-ui.js'])
       await page.addScriptTag({path:path.resolve(__dirname,'../extension',file)});
+    await page.addScriptTag({path:require.resolve('./guard-port-fixture.js')});
     await page.evaluate(({address,channel,symbol}) => {
       document.querySelector('#perps-market-sidebar button').setAttribute('aria-label','Select BTC market');
       document.querySelector('#submit span').textContent = 'Long/Buy 0.050000000000000001 BTC';
       const binding = PerpAtlasBinding.create();
       binding.pick(symbol);
-      chrome.runtime = {sendMessage:async msg => {
+      chrome.runtime = {connect:window.fixtureGuardConnect, sendMessage:async msg => {
         if (msg.type === 'live-guard') {
           const identityChannel = crypto.randomUUID(), until = Date.now()+5000;
           installJupiterGuardIdentity(address, identityChannel, location.pathname, until, symbol);

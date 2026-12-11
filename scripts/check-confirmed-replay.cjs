@@ -29,7 +29,13 @@ const {extension,launchOptions}=require('./extension-browser.cjs');
         timeZone:'Asia/Tokyo',ruleRevision:'saved-JST',ruleVersion:2};
       const source={cashflows:[{time:at-5000,amount:'-55'},{time:at+1000,amount:'-1000'}],closes:[{time:at-5000,pnl:'-35'}],
         dailyComplete:true,closesComplete:true,coverage:'All account markets'};
-      const guard=createGuardService({clock:()=>at,readHistory:async()=>source,readPosition:async()=>'0'});
+      let now=at-1;
+      const marker={sourceAt:at,sequence:'1',verified:true};
+      const guard=createGuardService({clock:()=>now,
+        freshnessPolicies:{bulk:{ttlMs:5000,calibration:'confirmed-replay-fixture'}},
+        readHistory:async()=>({...source,historySource:marker}),
+        readPosition:async()=>({position:'0',stateSource:marker})});
+      now=at;
       const {guardLedger}=await guard('bulk',params);
       const {timedBulkReceipt}=await import('./bulk-receipt.js');
       const ids=['2','3','4','5','6','7'].map(digit=>'1'.repeat(31)+digit);

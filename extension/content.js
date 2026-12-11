@@ -583,7 +583,7 @@
     });
     const guard = editing && globalThis.PerpAtlasGuard?.mount({
       symbol,
-      container:guardContainer, venue:context.venue, active,
+      container:guardContainer, venue:context.venue, active, nativeActionsObserved:observingNativeActions,
       onDaily:displayBulkDaily,
       onPause(details) {
         insights?.order();

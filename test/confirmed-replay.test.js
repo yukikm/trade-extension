@@ -13,7 +13,13 @@ async function fixture(history={}, config=settings) {
   const source={coverage:'verified all-market read',dailyComplete:true,closesComplete:true,
     cashflows:[{time:time-5000,amount:'-55'},{time:time+500,amount:'-1000'}],
     closes:[{time:time-5000,pnl:'-35'},{time:time+500,pnl:'-1000'}],...history};
-  const lookup=createGuardService({clock:()=>time,readHistory:async()=>source,readPosition:async()=>'0'});
+  let now=time-2;
+  const marker=()=>({sourceAt:now,sequence:String(now),verified:true});
+  const lookup=createGuardService({clock:()=>now,
+    freshnessPolicies:{bulk:{ttlMs:5000,calibration:'confirmed-replay-fixture'}},
+    readHistory:async()=>({...source,historySource:marker()}),
+    readPosition:async()=>({position:'0',stateSource:marker()})});
+  now=time;
   const evidence=await lookup('bulk',config);
   const capture=({receipt=true, ...patch}={}) => {
     const plan=nativeEntryPlan('bulk',{...config,eventId:crypto.randomUUID(),side:'long',value:1,rawQuantity:'1',unit:'SOL',
@@ -21,14 +27,14 @@ async function fixture(history={}, config=settings) {
     if (receipt) plan.bulkReceipt=timedBulkReceipt(plan,{orderId:account,status:'resting',limitPrice:'100',submittedAt:plan.time+1},plan.time+2);
     return plan;
   };
-  return {capture,source,evidence,lookup};
+  return {capture,source,evidence,lookup,advance:()=>{now++;}};
 }
 const fill=(p,time,action='新規')=>({type:'fill',planId:p.id,orderId:account,time,action,price:'100',fee:'0',quantity:'1',confirmedOrder:true});
 const claim=(plan,fills)=>({plan,fills});
 const position=(fills,net='-12')=>({venue:'bulk',account,symbol:'SOL-USD',closedAt:time+180000,events:fills,netExact:net,costExact:'0'});
 
 test('source revision and rule settings survive later corrections, fee revision, delayed fills and midnight',async()=>{
-  const {capture,source,lookup}=await fixture();
+  const {capture,source,lookup,advance}=await fixture();
   const a=capture(), b=capture(), l=a.capture.clickLedger;
   assert.ok(l.revision);
   assert.deepEqual(l.closes,[{time:time-5000,pnl:'-35'}]);
@@ -36,6 +42,7 @@ test('source revision and rule settings survive later corrections, fee revision,
   assert.deepEqual([confirmedRules(a).daily.status,confirmedRules(a).cooldown.status],['inactive','inactive']);
   source.cashflows[0].amount='100'; source.closes[0].pnl='100';
   lookup.invalidate('bulk',settings);
+  advance();
   const corrected=await lookup('bulk',settings);
   assert.notEqual(corrected.guardLedger.revision,l.revision);
   assert.equal(l.cashflows[0].amount,'-55');
