@@ -190,7 +190,22 @@ export function mergeCapture(previous, update) {
   if (update.markConflict || (result.mark && update.mark &&
       (result.mark.low !== update.mark.low || result.mark.high !== update.mark.high))) result.markConflict = true;
   if (update.mark && !result.mark) result.mark = update.mark;
-  if (update.venue === 'phoenix') mergePhoenixClocks(previous, update, result);
+  if (update.venue === 'phoenix') {
+    // When an unindexed frame arrives last, indexed updates within the same
+    // slot may have already replaced one another. Remember whether their
+    // contents differed, so every arrival order retains the same uncertainty.
+    const sameSlot = [previous, update].filter(entry => entry?.book && result.book &&
+      entry.book.slot === result.book.slot && entry.book.observedAt === result.book.observedAt &&
+      timelyObservation('phoenix', entry.book, result.time));
+    const [first, second] = sameSlot.map(entry => entry.book);
+    const mixed = sameSlot.some(entry => entry.phoenixSlotMixed) || (first && second &&
+      (!first.bids || !second.bids || !sameLevels(first.bids, second.bids) || !sameLevels(first.asks, second.asks)));
+    if (mixed) {
+      result.phoenixSlotMixed = true;
+      if (result.book.slotIndex == null) result.bookGap = 'conflict';
+    } else delete result.phoenixSlotMixed;
+    mergePhoenixClocks(previous, update, result);
+  }
   return checkStoredBook(result);
 }
 

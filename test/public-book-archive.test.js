@@ -191,6 +191,14 @@ test('Phoenix L2 source seconds and native slot order survive duplicate or reord
       assert.equal(mergeCapture(merged, make(43, 0, '100')).bookGap, undefined);
     }
   }
+  // The unindexed observation can arrive before or after two differently
+  // priced indexed updates, including when it matches the highest index.
+  const unindexedLatestPrice = make(42, undefined, '100');
+  for (const [a,b,c] of [[early,late,unindexedLatestPrice], [late,early,unindexedLatestPrice],
+    [unindexedLatestPrice,early,late], [late,unindexedLatestPrice,early],
+    [early,unindexedLatestPrice,late], [unindexedLatestPrice,late,early]]) {
+    assert.equal(mergeCapture(mergeCapture(a,b),c).bookGap, 'conflict');
+  }
   const nextSecond = make(45, 0, '100');
   for (const earlier of [make(46, 0, '99', { timestamp: at / 1000 - 2 }),
     make(45, 0, '98', { timestamp: at / 1000 - 2 })]) {

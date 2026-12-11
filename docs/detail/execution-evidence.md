@@ -41,6 +41,18 @@ BULK・Pacifica・PhoenixのSOL・BTC・ETHについて、1取引所・1銘柄�
 
 Pacificaはマーク価格専用エンドポイントを使います。公式の応答例と実際の応答には正の出来高もあり、出来高をマーク足の判定根拠にはしません。Phoenixでは `candles_v2` の `markOpen / markLow / markHigh / markClose` と `isFinal` を確認し、外部市場の補完足を除外します。L2配信の時刻は秒単位なので、その秒全体が境界の直前5秒に収まる場合に使います。同じ秒の複数更新はslotとslotIndexを比較し、同一slotで順序が不明かつ板が相違する場合は保留します。記録した秒の前後とslot・slotIndexの順序が矛盾する境界も保留します。[Pacificaマーク足](https://docs.pacifica.fi/api-documentation/api/rest-api/markets/get-mark-price-candle-data)・[Phoenix L2](https://docs.phoenix.trade/api/websocket#l2-orderbook)・[Phoenix確定足](https://docs.phoenix.trade/api/exchange/get-candles-v2)
 
+### 公開SOL板の実記録を再生する
+
+2026年12月11日 18:50・18:55・19:00 UTCの5分境界で取得した原文、送信開始・受信完了時刻、配信元を保存しています。BULKは各側5段、PacificaとPhoenixは各応答で配信された全段が対象です。未収録の18:45を入口とする1局面と、18:50・18:55を入口とする連続2局面を比較します。各局面を5分後の境界で手仕舞いする、費用ゼロのロングの比較条件です。2社の確定マーク足を19:00と19:05 UTCに再取得し、出口の足も終了した19:05:05.145 UTC時点を評価時刻としました。[固定した公開応答](../../test/fixtures/public-books-sol.json)・[再生試験](../../test/public-book-source.test.js)
+
+| SOL市場 | 時刻を検証できた入口・出口の板 | 保有中の確定マーク足 | 100 / 200で再試算できた局面 |
+| --- | --- | --- | --- |
+| BULK（USD） | 3 / 3 | 0 / 2 | 0 / 3。各境界のtickerのマーク価格は取得済み。 |
+| Pacifica（USDC） | 3 / 3 | 2 / 2 | 2 / 3。18:50と18:55の入口を再生。 |
+| Phoenix（USDC） | 2 / 3 | 2 / 2 | 1 / 3。18:50のREST板はslotのみで時刻不明。18:55の入口を再生。 |
+
+`node --test test/public-book-source.test.js` は、実際に受信したJSONを使って公開API用のパーサー、重複保存、シリアライズと復元、両元本の試算を再実行します。損益の期待値は板の段を独立に歩いて計算した値です。BULKのティッカーにある24時間の高安と個々のマーク観測には、5分内の全マーク更新を表す保証がありません。該当する保有区間は試算対象から外します。[BULKティッカーの仕様](https://docs.bulk.trade/api-reference/ws-market-data/ticker)
+
 ## 注文期限と成立数量の資料（version 2）
 
 ダッシュボードの板の再試算欄に、対象市場・方向・元本に一致する匿名の注文資料を読み込めます。元の5分足形式は version 1 のままです。BULK は USD、Pacifica・Phoenix は USDC 建てです。Jupiter と GMTrade のオラクル足から注文の成立量を推定する機能はありません。
