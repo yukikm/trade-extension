@@ -110,15 +110,18 @@ export function streakChanges(observations,position) {
   });
 }
 
-export function feedbackStats(records) {
-  const yes = records.filter(r=>r.answer==='yes').length;
-  const no = records.filter(r=>r.answer==='no').length;
-  return {yes,no,skip:records.filter(r=>r.answer==='skip').length,rate:yes+no ? no/(yes+no) : null};
+export const hypothesisFor = r => r.win ? 'afterWin' : 'afterLoss';
+export function feedbackStats(records, hypotheses) {
+  const valid = records.filter(r=>hypotheses.has(r.id) && hypotheses.get(r.id)===r.hypothesis);
+  const yes = valid.filter(r=>r.answer==='yes').length;
+  const no = valid.filter(r=>r.answer==='no').length;
+  return {yes,no,skip:valid.filter(r=>r.answer==='skip').length,rate:yes+no ? no/(yes+no) : null};
 }
 
 export const feedbackKey = ({venue,account}) => 'perp-atlas/reentry/' + JSON.stringify([venue,account]);
-export function changeFeedback(records, id, answer) {
-  if (!['yes','no','skip',null].includes(answer) || !/^[0-9a-f]{64}$/.test(id)) throw Error('invalid_feedback');
+export function changeFeedback(records, id, answer, hypothesis) {
+  if (!['yes','no','skip',null].includes(answer) || !/^[0-9a-f]{64}$/.test(id) ||
+      (answer!==null && !['afterWin','afterLoss'].includes(hypothesis))) throw Error('invalid_feedback');
   const other = records.filter(r=>r.id!==id);
-  return answer===null ? other : [{id,answer},...other].slice(0,100);
+  return answer===null ? other : [{id,answer,hypothesis},...other].slice(0,100);
 }

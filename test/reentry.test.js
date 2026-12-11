@@ -108,16 +108,31 @@ test('Jupiter native USD size and local feedback survive exact, isolated edits',
   assert.equal(run(rows).observations[0].flag,true);
   assert.notEqual(feedbackKey(rows[0]),feedbackKey({...rows[0],account:'B'}));
   const [a,b,c]=['a','b','c'].map(letter=>letter.repeat(64));
-  let state=changeFeedback([],a,'yes');
-  state=changeFeedback(state,b,'no');
-  state=changeFeedback(state,c,'skip');
-  assert.deepEqual(feedbackStats(state),{yes:1,no:1,skip:1,rate:0.5});
-  state=changeFeedback(state,a,'no');
-  assert.equal(feedbackStats(state).rate,1);
+  const hypotheses=new Map([[a,'afterLoss'],[b,'afterWin'],[c,'afterLoss']]);
+  let state=changeFeedback([],a,'yes','afterLoss');
+  state=changeFeedback(state,b,'no','afterWin');
+  state=changeFeedback(state,c,'skip','afterLoss');
+  assert.deepEqual(feedbackStats(state,hypotheses),{yes:1,no:1,skip:1,rate:0.5});
+  state=changeFeedback(state,a,'no','afterLoss');
+  assert.equal(feedbackStats(state,hypotheses).rate,1);
   assert.equal(state.length,3);
   state=changeFeedback(changeFeedback(state,a,null),b,null);
-  assert.equal(feedbackStats(state).rate,null);
-  assert.throws(()=>changeFeedback(state,c,'invalid'));
+  assert.equal(feedbackStats(state,hypotheses).rate,null);
+  assert.throws(()=>changeFeedback(state,c,'invalid','afterLoss'));
+});
+
+test('a corrected prior outcome retires the old hypothesis from all account totals',()=>{
+  const a='a'.repeat(64),b='b'.repeat(64),c='c'.repeat(64);
+  const hypotheses=new Map([[a,'afterWin'],[b,'afterLoss'],[c,'afterWin']]);
+  const saved=[{id:c,answer:'yes'}]; // No evidence of which question was answered.
+  const records=changeFeedback(changeFeedback(saved,b,'no','afterLoss'),a,'yes','afterLoss');
+  assert.deepEqual(feedbackStats(records,hypotheses),{yes:0,no:1,skip:0,rate:1});
+  assert.deepEqual(changeFeedback(records,a,null),records.slice(1));
+  const replaced=changeFeedback(records,a,'skip','afterWin');
+  assert.equal(replaced.length,records.length);
+  assert.deepEqual(feedbackStats(replaced,hypotheses),{yes:0,no:1,skip:1,rate:1});
+  assert.throws(()=>changeFeedback(records,a,'yes','unknown'));
+  assert.throws(()=>changeFeedback(records,a,'yes'));
 });
 
 test('streak averages exclude other markets, other accounts and single outcomes',()=>{

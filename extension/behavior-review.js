@@ -1,7 +1,7 @@
 import { tr } from './i18n.js';
 import { el, table, button, choice } from './review-elements.js';
 import { accountWrite, readAccountFence } from './account-erasure.js';
-import { changeFeedback, entryKey, feedbackKey, feedbackStats, reentryObservations, streakChanges } from './reentry.js';
+import { changeFeedback, entryKey, feedbackKey, feedbackStats, hypothesisFor, reentryObservations, streakChanges } from './reentry.js';
 
 const sources = new WeakMap();
 const notify = () => window.dispatchEvent(new Event('perp-behavior-changed'));
@@ -18,7 +18,7 @@ async function digest(value) {
   return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
 }
 
-export function behaviorReview({positions,sample,selected,demo,revision,planned,missing=false}) {
+export function behaviorReview({positions,sample,selected,demo,revision,planned,missing=false,feedbackPositions=()=>positions}) {
   const root=el('details',null,'review-help');
   root.dataset.reentry='';
   root.append(el('summary',tr('再注文の間隔と増額を振り返る','Review re-entry timing and larger trades')));
@@ -46,7 +46,13 @@ export function behaviorReview({positions,sample,selected,demo,revision,planned,
     const local=!demo && globalThis.chrome?.storage?.local;
     const body=el('div'), controls=el('div',null,'review-tools'), status=el('p','','review-status');
     status.setAttribute('role','status');
-    let current=initial, version=0, group, generation;
+    let current=initial, version=0, group, generation, hypotheses;
+    // The account rate must not change when selecting another prompt or filtering the table.
+    async function accountHypotheses() {
+      const {observations}=reentryObservations({positions:feedbackPositions(),planned});
+      return new Map(await Promise.all(observations.filter(r=>r.flag).map(async r=>
+        [await digest(entryKey(r.position)),hypothesisFor(r)])));
+    }
     root.append(el('small',tr('通常値は直前最大20件の中央値。直前を上回り通常の1.5倍以上の元本で、損失後は間隔も通常の半分以下の場合のみ確認します。取引の休止には使いません。',
       'Typical values are medians of up to 20 previous entries. Prompts require a larger amount than the last entry and at least 1.5× typical size. After a loss, the interval must also be at most half the usual wait. This never pauses orders.')));
     controls.append(choice(tr('比較する入口（UTC）','Entry to review (UTC)'),
@@ -99,15 +105,22 @@ export function behaviorReview({positions,sample,selected,demo,revision,planned,
         if (!snapshot) throw Error();
         generation=snapshot.value;
         group=saved[key] ?? {records:[],revision:null};
-        drawAnswers(id);
+        const prompts=group.records.length ? await (hypotheses ??= accountHypotheses()) : new Map();
+        if (own!==version || !root.isConnected) return;
+        drawAnswers(id,hypothesisFor(r),prompts);
       } catch { if (own===version) fail(); }
     }
     function fail() {
       status.textContent=tr('回答を読み書きできません。レビューを開き直してください。','Could not access answers. Reopen Trade review.');
     }
-    function drawAnswers(id) {
-      const {records}=group, answer=records.find(r=>r.id===id)?.answer;
-      const stats=feedbackStats(records);
+    function drawAnswers(id,hypothesis,prompts) {
+      const {records}=group, saved=records.find(r=>r.id===id);
+      const changed=saved && saved.hypothesis!==hypothesis;
+      const answer=changed ? null : saved?.answer;
+      const stats=feedbackStats(records,prompts);
+      if (changed) body.append(el('p',tr(
+        '以前の回答は別の仮説に対するため、集計から除いています。回答すると以前の回答を置き換えます。',
+        'The earlier answer was for a different hypothesis. It is excluded from the totals. Answering replaces it.')));
       const tools=el('div',null,'review-tools');
       const own=version, expected=group.revision;
       async function save(value) {
@@ -117,7 +130,7 @@ export function behaviorReview({positions,sample,selected,demo,revision,planned,
           await accountWrite(scope,generation,()=>navigator.locks.request(key,async()=>{
             const actual=(await local.get(key))[key]?.revision ?? null;
             if (actual!==expected || own!==version || !root.isConnected) throw Error();
-            const next=value==='clear' ? [] : changeFeedback(records,id,value);
+            const next=value==='clear' ? [] : changeFeedback(records,id,value,hypothesis);
             if (next.length) await local.set({[key]:{records:next,revision:crypto.randomUUID()}});
             else await local.remove(key);
           }));
@@ -129,7 +142,8 @@ export function behaviorReview({positions,sample,selected,demo,revision,planned,
         b.setAttribute('aria-pressed',String(value===answer));
         tools.append(b);
       }
-      if (answer) tools.append(button(tr('この回答を削除','Delete this answer'),e=>{if(e.isTrusted) void save(null);}));
+      if (saved) tools.append(button(changed ? tr('以前の回答を削除','Delete previous answer') :
+        tr('この回答を削除','Delete this answer'),e=>{if(e.isTrusted) void save(null);}));
       if (records.length) tools.append(button(tr('この口座の回答を全削除','Clear this account’s answers'),e=>{
         if(e.isTrusted && confirm(tr('この取引所・口座の全回答を削除しますか？','Delete all answers for this exchange account?'))) void save('clear');
       }));

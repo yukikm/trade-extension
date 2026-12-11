@@ -1218,6 +1218,11 @@ export function renderReview(
     }
     if (!showingOpen) listing.append(behaviorReview({positions:historical,sample:rows,selected,demo,
       revision:demo ? null : journalBaseline(file,sourceAccount.venue,sourceAccount.account),
+      feedbackPositions:()=>{
+        const incomplete=new Set((file.bulkGaps ?? []).map(identity));
+        return positions.closed.filter(p=>p.venue===sourceAccount.venue && p.account===sourceAccount.account &&
+          (!similar || closedBy(p,cutoff)) && !incomplete.has(identity(p)));
+      },
       planned:p=>!!linkedPlans.get(p)?.size,missing:!!gaps?.length}));
     if (!showingOpen && gmtradeNative) {
       gmtradeBehaviorPanel ??= createGmtradeBehavior();
