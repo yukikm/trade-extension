@@ -129,6 +129,22 @@ test('the held-out similarity reference is frozen before the last 30%, even when
   }
 });
 
+test('old spot history first received in the holdout cannot extend the training window', () => {
+  const options = sample(fill(1,11));
+  options.spot = options.spot.filter(row => row.time >= H);
+  const original = compareDirections(options);
+  assert.equal(original.periods[2].start,8*H + 20*M);
+  assert.equal(original.evaluation.forecast,'long');
+  assert.equal(original.evaluation.abstentionRate,0);
+  // The first newly observed bar, then a backfill of all twelve, and a
+  // correction to the original first candle arrive well after the split.
+  const backfill = sample([1]).spot.map(row => ({...row,availableAt:10*H}));
+  const revision = {...bar(H,99),availableAt:10*H};
+  for (const extra of [[backfill[0]],backfill,[revision,...backfill]]) {
+    assert.deepEqual(compareDirections({...options,spot:[...extra,...options.spot]}),original);
+  }
+});
+
 test('missing or delayed threshold observations at the edge do not shorten training', () => {
   const options = sample([1,1,1,-1,-1,-1,4,2,2,2]);
   const original = compareDirections(options);

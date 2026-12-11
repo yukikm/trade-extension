@@ -55,14 +55,14 @@ function pair(options, frozenReference) {
 // cutoff. A missing outcome in the future cannot retroactively veto a forecast.
 function evaluate(data, start, split, middle, horizon, interval) {
   const {left, right, rows} = data;
-  const train = rows.filter(r => r.knownAt <= split);
+  const train = rows.filter(r => r.time >= start && r.knownAt <= split);
   const test = rows.filter(r => r.time >= split);
   const early = train.filter(r => r.time < middle);
   const late = train.filter(r => r.time >= middle);
   const completeBy = split - horizon;
   const slots = Math.max(0, Math.floor((completeBy - start) / interval) + 1);
   const missing = [left, right].some(sim =>
-    sim.decisions.filter(d => d.time <= completeBy && ['evaluated', 'noSignal'].includes(d.outcome)).length !== slots);
+    sim.decisions.filter(d => d.time >= start && d.time <= completeBy && ['evaluated', 'noSignal'].includes(d.outcome)).length !== slots);
   const total = summary(train);
   const baseline = !total.count || !decimal(total.gap) ? 'uncertain' : decimal(total.gap) > 0n ? 'long' : 'short';
   const forecast = classify(total, [summary(early),summary(late)], missing).verdict;
@@ -87,27 +87,40 @@ export function compareDirections(options = {}) {
   if (historical.some(Boolean) && !historical.every((s,i) => s?.side === ['long','short'][i])) return empty('missing');
   const input = {...options, ...context};
   const data = pair(input);
-  const {left, right, rows} = data;
+  const {left} = data;
   // The end of the experiment is a clock boundary. Using the last received
   // candle (or requiring a live reference) lets a holdout gap move the split.
   const similar = options.signalMode === 'similar';
   const interval = similar ? BAR : 12 * BAR;
   const offset = similar ? 0 : 4 * BAR;
-  let first = Infinity;
-  for (const time of priceIndex(input.spot,asOf).keys()) first = Math.min(first, time);
-  const earliest = first + (similar ? 13 : 4) * BAR;
+  // A backfill received during evaluation cannot move training backwards.
+  // Check each version at its own availability boundary, so that a later
+  // revision also cannot displace an earlier, already available observation.
+  const index = priceIndex(input.spot,asOf);
+  const lookback = (similar ? 13 : 4) * BAR;
+  let earliest = Infinity;
+  for (const bar of input.spot ?? []) {
+    if (!Number.isSafeInteger(bar?.time) || bar.time < 0 || bar.time % BAR) continue;
+    const available = bar.availableAt ?? bar.time + BAR;
+    if (!Number.isSafeInteger(available) || available < 0 || available > asOf) continue;
+    const at = Math.max(bar.time + lookback, available);
+    if (at < earliest && index.get(bar.time, Math.max(bar.time + BAR, available))) earliest = at;
+  }
   const start = Math.ceil((earliest - offset) / interval) * interval + offset;
   const end = similar ? Math.floor(asOf / BAR) * BAR - BAR : asOf;
   const slots = Math.floor((end - start) / interval) + 1;
   if (slots < 1) return empty('insufficient');
   const split = start + Math.floor(slots * 7 / 10) * interval;
   const middle = start + Math.floor((split - start) / (2 * interval)) * interval;
+  const rows = data.rows.filter(r => r.time >= start);
   const bounds = [start, middle, split, asOf];
   const periods = bounds.slice(0,3).map((from,i) => ({start:from, end:bounds[i+1],
     ...summary(rows.filter(r => r.time >= from && r.time < bounds[i+1]))}));
-  // Include a missing tail even when replay's observed window ends early.
-  const missing = slots - left.slots + Math.max(left.missingSpot,right.missingSpot) +
-    Math.max(left.signals - left.pending,right.signals - right.pending) - rows.length;
+  // Non-matches and still-open horizons are shared by both directions.
+  // Every other in-window slot must contribute a verified pair or a gap.
+  const excluded = left.decisions.filter(d => d.time >= start &&
+    (d.outcome === 'noSignal' || d.outcome === 'pending')).length;
+  const missing = slots - excluded - rows.length;
   const total = summary(rows);
   // Similar replay normally references the most recent bar. The held-out
   // experiment must instead keep the regime known before the holdout began.
