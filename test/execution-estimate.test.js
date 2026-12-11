@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { parseCostSchedule, archiveCostSchedule, expandReplayCosts } from '../extension/historical-costs.js';
 import { decimal } from '../extension/decimal.js';
 import { executionEstimate, defaultScreen } from '../extension/execution-estimate.js';
 import { sizeExplanation } from '../extension/pretrade-explanations.js';
@@ -105,4 +106,52 @@ test('scopes, holdout boundary, quality checks and unavailable future evidence f
   const drift=run((entry,exit,i)=>{if(i>1)exit.bids[0][0]=decimal(111);});
   assert.equal(drift.estimates[0].gapBps,'100');
   assert.equal(drift.status,'conditional');
+});
+
+
+test('book replay applies the historical schedule to the walked quantities and each actual settlement', () => {
+  const terms = {from:base,to:base+10*step,source:'Synthetic tier',basis:'published',currency:'USD',inPrice:false};
+  const raw = {version:1,venue:'bulk',symbol:'BTC',market:'BTC-USD',side:'long',scope:'Maker',source:'Tier sheet',
+    from:terms.from,to:terms.to,fundingAtBoundary:'before-trades',
+    rates:[{...terms,kind:'entry',perUsd:'-0.02',inPrice:true},{...terms,kind:'exit',perUsd:'-0.01'},
+      {...terms,kind:'borrowing',perUsd:'0'}],
+    funding:[{...terms,at:base+step*2,id:'fund',base:'marked-notional',markUsd:'100',perUsd:'0.1'}],fx:[]};
+  const costSchedule = parseCostSchedule(JSON.stringify(raw));
+  const [sim,book] = sample(entry=>{
+    entry.asks=[[decimal(100),decimal(1)],[decimal(125),decimal(10)]];
+    entry.markLow=95;
+  });
+  const first = sim.cases[0];
+  first.exitTime += step;
+  // Only the larger order reaches its liquidation threshold. The smaller
+  // position closes one interval later at its actual exit bid.
+  book.rows.set(first.exitTime,snapshot(first.exitTime,110,111));
+  sim.costEvidence=sim.cases.map(c=>({...c})); sim.cases=[];
+  const r=executionEstimate(sim,{...draft,feeBps:90,carryBpsPerHour:99},book,{...context,costSchedule},
+    {...defaultScreen,minCount:2});
+  assert.equal(r.count,2);
+  const {current,comparison}=r.costCases[0];
+  const restored = parseCostSchedule(JSON.stringify(archiveCostSchedule(costSchedule)));
+  const expand = cost => expandReplayCosts(cost,restored,first.entryTime,cost.exitTime);
+  assert.deepEqual([current.inputs.quantity,current.inputs.exitValue,current.exitTime,current.gross,current.net],
+    ['1.8','180',first.exitTime-step,'-20','-3.8']);
+  assert.deepEqual([comparison.inputs.quantity,comparison.inputs.exitValue,comparison.exitTime,comparison.gross,comparison.net],
+    ['1','110',first.exitTime,'10','18.9']);
+  assert.equal(expand(current).lines.find(x=>x.kind==='funding').usd,'18');
+  assert.equal(expand(comparison).lines.find(x=>x.kind==='exit').at,first.exitTime);
+  assert.equal(expand(comparison).net,comparison.net);
+  assert.equal(r.costBasis,'schedule');
+  const archived = executionEstimate(sim,{...draft,feeBps:90,carryBpsPerHour:99},book,
+    {...context,costSchedule,mode:'archive'},{...defaultScreen,minCount:2});
+  assert.deepEqual(archived,r);
+  const missing = parseCostSchedule(JSON.stringify({...raw,fx:[],rates:raw.rates.map(row=>
+    row.kind==='exit' ? {...row,currency:'BTC'} : row)}));
+  const held=executionEstimate(sim,draft,book,{...context,costSchedule:missing});
+  assert.equal(held.count,0);
+  assert.equal(held.missingCosts,2);
+  assert.equal(held.costCases[0].comparison.net,null);
+  assert.equal(held.costCases[0].comparison.gross,'10');
+  assert.equal(held.costCases[0].comparison.knownCash,'10');
+  assert.ok(held.costCases[0].comparison.gaps.includes('fx'));
+  assert.equal(run().costBasis,'manual');
 });

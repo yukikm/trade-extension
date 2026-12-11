@@ -1,3 +1,4 @@
+import { convertQuote, historicalCosts, matchesCostSchedule, observedFx, quoteCurrency } from './historical-costs.js';
 import { isOrderAsset } from './markets.js';
 import { tr } from './i18n.js';
 import { replayNotes } from './plan-labels.js';
@@ -30,6 +31,9 @@ export function priceIndex(candles, asOf) {
   return {
     keys: () => versions.keys(),
     get(time, knownBy = asOf) {
+      // A historical lookup can be earlier than the replay horizon. Even
+      // an early provider stamp must never reveal the final, still-open bar.
+      if (!(time + BAR <= knownBy)) return null;
       let newest = -Infinity;
       let selected = null;
       for (const [available, bar] of versions.get(time) ?? []) {
@@ -97,6 +101,40 @@ function settlement(entry, exit, model, limitEntry = false) {
   const exitFee = -((proceeds * decimal(model.feeBps)) / BPS);
   const carry = -((size * decimal(model.carryBpsPerHour) * BigInt(model.holdMinutes)) / (60n * BPS));
   return { gross, entryFee, exitFee, carry, net: gross + entryFee + exitFee + carry };
+}
+
+// A USD order fixes its USD entry budget. Linear futures settle the native
+// price difference at the exit FX, independently of changes to the principal.
+function replayCosts(model, options, entryPrice, exitPrice, entryTime, exitTime, referencePrice) {
+  const { venue, symbol, market, costSchedule } = options;
+  const { side, direction } = model;
+  const matched = matchesCostSchedule(costSchedule, venue, symbol, side, market) ? costSchedule : null;
+  const currency = quoteCurrency(venue);
+  const entryFx = observedFx(matched, currency, entryTime);
+  const exitFx = observedFx(matched, currency, exitTime);
+  const usd = decimal(model.notional);
+  const sign = BigInt(direction), slip = sign * decimal(model.slippageBps);
+  const enter = decimal(entryPrice) * (BPS + slip);
+  const close = decimal(exitPrice) * (BPS - slip);
+  let quantity = null, nativeEntry = null, nativeExit = null;
+  if (entryFx) {
+    const fx = decimal(entryFx.usdPerUnit);
+    nativeEntry = usd * UNIT / fx;
+    nativeExit = usd * UNIT * close / (fx * enter);
+    if (!referencePrice) quantity = usd * UNIT * UNIT * BPS / (fx * enter);
+  }
+  const gross = close === enter ? 0n : nativeExit == null ? null : sign * (nativeExit - nativeEntry);
+  const exitValue = convertQuote(nativeExit, exitFx);
+  const missingQuoteFx = !entryFx || !exitFx;
+  const detail = historicalCosts(costSchedule, { venue, symbol, side, market,
+    entries: [{ time: entryTime, usd, quantity }], exitTime, exitValue, gross,
+    grossCurrency: currency, missingQuoteFx });
+  const asText = value => value == null ? null : textAmount(value);
+  detail.inputs = { venue, symbol, side, ...(market && { market }), usd: textAmount(usd),
+    entryPrice: String(entryPrice), exitPrice: String(exitPrice), entryQuote: asText(nativeEntry),
+    exitQuote: asText(nativeExit), entryFx,
+    quantity: asText(quantity), exitValue: asText(exitValue), missingQuoteFx };
+  return detail;
 }
 
 // The live form fixes base units even at a slipped entry. USD-sized simulations
@@ -168,7 +206,7 @@ function bounds(index) {
 
 // A missing signal is different from a known non-match. In both modes the
 // signal uses only revisions available when that historical decision was made.
-function signalAt(index, time, reference, direction, thresholdPct) {
+export function signalAt(index, time, reference, direction, thresholdPct) {
   const t = time - BAR;
   if (reference) {
     const features = spotFeatures(index, t, time);
@@ -218,27 +256,28 @@ export function replay(options) {
     }
   }
   const latest = similar ? spotFeatures(spotIndex, Math.floor(asOf / BAR) * BAR - BAR, asOf) : null;
-  const reference = hasSpotRegime(latest) ? latest : null;
+  const fixed = similar && options.frozenReference;
+  if (fixed && (!hasSpotRegime(fixed) || !validTime(fixed.time) || fixed.time + BAR > asOf))
+    throw new RangeError('Invalid frozen reference');
+  const reference = fixed || (hasSpotRegime(latest) ? latest : null);
+  const signalDirection = options.signalSide === 'long' ? 1 : options.signalSide === 'short' ? -1 : model.direction;
   const spotRange = bounds(spotIndex);
-  const perpRange = bounds(perpIndex);
   const hold = model.holdMinutes * MINUTE;
-  // For similar replay, the spot window alone defines the candidates. Missing
-  // execution bars at either edge must count as missing, not shrink the window.
-  const firstDecision = similar
-    ? spotRange.first + 13 * BAR
-    : Math.max(spotRange.first + 4 * BAR, Number.isFinite(perpRange.first) ? perpRange.first - BAR : -Infinity);
+  // Both strategies pick candidates from spot observations alone. Missing
+  // future execution bars affect settlement, never the decision or its split.
+  const firstDecision = spotRange.first + (similar ? 13 : 4) * BAR;
   // The latest closed spot candle is the reference, never a historical
   // candidate. Do not fall back to the threshold rule if that candle is missing.
   const lastDecision = similar
-    ? reference?.time ?? -Infinity
-    : Math.min(spotRange.last + BAR, Number.isFinite(perpRange.last) ? perpRange.last + BAR : Infinity, asOf);
+    ? (fixed ? Math.floor(asOf / BAR)*BAR - BAR : reference?.time ?? -Infinity)
+    : Math.min(spotRange.last + BAR, asOf);
   const offset = similar ? 0 : 20 * MINUTE;
   const interval = similar ? BAR : HOUR;
   const start = Math.ceil((firstDecision - offset) / interval) * interval + offset;
   const end = Math.floor((lastDecision - offset) / interval) * interval + offset;
   const slots = Math.max(0, (end - start) / interval + 1);
   const holdoutStart = slots ? start + Math.floor(slots * 7 / 10) * interval : null;
-  const cases = [], receiptCases = [];
+  const cases = [], receiptCases = [], orderSignals = [], decisions = [], costEvidence = [];
   let missingSpot = 0;
   let missingPerp = 0;
   let signals = 0;
@@ -251,16 +290,22 @@ export function replay(options) {
     const time = t + BAR;
     if (time % interval !== offset || time < start || time > end) continue;
     observed++;
-    const signal = signalAt(spotIndex, time, reference, model.direction, thresholdPct);
+    const decision = { time, outcome:'missingSpot' };
+    decisions.push(decision);
+    const signal = signalAt(spotIndex, time, reference, signalDirection, thresholdPct);
     if (!signal) {
       missingSpot++;
       continue;
     }
-    if (!signal.match) continue;
+    if (!signal.match) { decision.outcome = 'noSignal'; continue; }
     signals++;
     const entryTime = time + BAR;
+    // The spot signal exists even if later candles cannot price the trade.
+    const window = {time, entryTime, exitTime:entryTime + hold, unresolvedExit:exitRule.exitMode !== 'time'};
+    orderSignals.push(window);
     const entryBar = executions.get(entryTime);
     if (entryTime + BAR > asOf || (exitRule.exitMode === 'time' && entryTime + hold + BAR > asOf)) {
+      decision.outcome = 'pending';
       pending++;
       continue;
     }
@@ -271,6 +316,7 @@ export function replay(options) {
       ...(entryBar.openExact != null && { entryPriceExact: entryBar.openExact }),
     });
     if (!usableReplayBar(entryBar, referencePrice)) {
+      decision.outcome = 'missingBar';
       missingPerp++;
       exclusions.missingBar++;
       continue;
@@ -287,28 +333,57 @@ export function replay(options) {
       referencePrice
     );
     if (exit.error === 'pending') {
+      decision.outcome = 'pending';
       pending++;
       continue;
     }
     if (exit.error) {
+      decision.outcome = exit.error;
       exclusions[exit.error]++;
       missingPerp++;
       continue;
     }
     const exitPrice = exit.price,
       exitTime = exit.time;
+    window.exitTime = exitTime;
+    window.unresolvedExit = false;
     const holdMinutes = (exitTime - entryTime) / MINUTE;
     const result = settlement(entryPrice, exitPrice, { ...model, holdMinutes });
     const comparison = settlement(entryPrice, exitPrice, { ...compare, holdMinutes });
+    if (options.costSchedule) {
+      const exitBar = executions.get(exitTime);
+      const entering = entryBar.openExact ?? entryPrice, closing = exitBar.openExact ?? exitPrice;
+      if (!positivePrice(entering) || !positivePrice(closing) ||
+          Number(entering) !== Number(entryPrice) || Number(closing) !== Number(exitPrice)) {
+        decision.outcome = 'missingBar';
+        exclusions.missingBar++;
+        missingPerp++;
+        continue;
+      }
+      const pair = [model, compare].map(size => replayCosts(size, options, entering, closing,
+        entryTime, exitTime, referencePrice));
+      const [current, compared] = pair.map(({ lines, ...summary }) => summary);
+      costEvidence.push({ time, entryTime, exitTime, current, comparison: compared });
+      if (pair.some(x => x.net == null)) { decision.outcome = 'cost'; exclusions.cost = (exclusions.cost || 0) + 1; continue; }
+      pair.forEach((details, i) => {
+        const cash = i ? comparison : result;
+        const sum = kinds => details.lines.filter(l => !l.inPrice && kinds.includes(l.kind))
+          .reduce((v, l) => v + decimal(l.usd), 0n);
+        Object.assign(cash, { gross: decimal(details.gross), entryFee: sum(['entry']), exitFee: sum(['exit']),
+          carry: sum(['funding','borrowing']), net: decimal(details.net) });
+      });
+    }
     const cashflows = Object.fromEntries(
       Object.entries(result).map(([key, amount]) => [key, textAmount(amount)])
     );
+    decision.outcome = 'evaluated';
+    if (exitRule.exitMode !== 'time') receiptCases.push({ time, entryTime, exitTime, entryPrice,
+      ...(entryBar.openExact != null && { entryPriceExact: entryBar.openExact }) });
     cases.push({
       time,
       entryTime,
       exitTime,
       entryPrice,
-      ...(entryBar.openExact != null && {entryPriceExact:entryBar.openExact}),
       exitPrice,
       changePct: signal.changePct,
       ...(similar ? { volumeRatio: signal.volumeRatio } : {}),
@@ -321,6 +396,7 @@ export function replay(options) {
   }
   missingSpot += slots - observed;
   cases.sort((a, b) => a.time - b.time);
+  orderSignals.sort((a, b) => a.time - b.time);
   function summarizeBoth(rows) {
     return [
       summarize(rows.map((row) => decimal(row.cashflows.net)), model.notional),
@@ -344,6 +420,7 @@ export function replay(options) {
   }
   if (referencePrice) reasons.push(tr(...replayNotes.oracle));
   if (training.count === 0 || holdout.count === 0) reasons.push(tr(...replayNotes.split));
+  if (exclusions.cost) reasons.push(tr('時点別費用が不足する局面 ', 'Setups with incomplete historical costs · ') + exclusions.cost);
   if (exclusions.missingBar) reasons.push(tr(...replayNotes.price));
   const reason = reasons.join(' ');
   return {
@@ -355,12 +432,16 @@ export function replay(options) {
     holdoutComparison,
     signalMode,
     reference,
+    orderSignals,
+    // Times absent between the endpoints are missing spot observations.
+    decisions: decisions.sort((a,b) => a.time-b.time),
     cases,
     zeroTradeBars,
-    receiptCases: exitRule.exitMode === 'time' ? receiptCases.sort((a, b) => a.time - b.time) : cases,
+    receiptCases: receiptCases.sort((a, b) => a.time - b.time),
+    ...(options.costSchedule && { costEvidence }),
     signals,
     evaluated: cases.length,
-    missing: missingSpot + missingPerp,
+    missing: missingSpot + missingPerp + (exclusions.cost || 0),
     missingSpot,
     missingPerp,
     missingRate,
@@ -378,6 +459,10 @@ export function replay(options) {
         tr('保有期間が重なる局面も別々に試算。連続して売買した成績ではありません。', 'Overlapping positions count separately. These results do not represent sequential trades.'),
       ] : [tr('UTC毎時20分に確定済みの現物終値を15分前と比較し、25分の先物始値で入る。', 'At 20 minutes past each UTC hour, compare the latest closed spot price with its value 15 minutes earlier. Enter at the perp open 5 minutes later.')]),
       tr('先物は各足の終了までに公表された値を使用。', 'Perp prices must be available by candle close.'),
+      ...([spot, perp].some(rows => rows?.some(bar => bar && bar.time + BAR <= asOf &&
+        (bar.availableAt == null || bar.availabilityBasis === 'assumed')))
+        ? [tr('参考試算 · 配信時刻が不明な足は終了時に利用できたと仮定。実際の配信時刻は証明対象外です。',
+          'Reference estimate · Bars without publication times are assumed available at close. Actual delivery is outside the proof.')] : []),
       exitRule.exitMode === 'time'
         ? tr(model.holdMinutes + '分後の始値で決済。', 'Exit at the candle open after ' + model.holdMinutes + ' minutes.')
         : tr('入口始値を基準に利確幅 ', 'Take profit at ') +
@@ -387,11 +472,14 @@ export function replay(options) {
           tr('%。5分足で到達を確認した次の足の始値で決済。未到達なら', '% from the entry open. Exit at the next candle’s open after a 5-minute candle confirms a hit. Otherwise exit after ') +
           model.holdMinutes +
           tr('分で決済。両方に達した足・価格が水準を飛び越えた足・欠損は除外。', ' minutes. Excludes missing candles, gaps across a level and candles that hit both levels.'),
+      options.costSchedule ? tr('時点別費用資料 · ', 'Historical cost schedule · ') + options.costSchedule.source :
       tr('片道手数料 ', 'Fee per side ') +
         model.feeBps +
         tr(' bps・片道スリッページ ', ' bps · Slippage per side ') +
         model.slippageBps +
         tr(' bps。両サイズとも同じ価格インパクトを仮定。', ' bps. Assumes the same price impact for both sizes.'),
+      options.costSchedule ? tr('適用条件 · ', 'Applied terms · ') + options.costSchedule.scope +
+        tr(' ／ 手入力の滑り ', ' / Manual slippage ') + model.slippageBps + ' bp' :
       tr('資金調達・借入の純費用を元本の ', 'Net funding and borrowing cost on notional is ') +
         model.carryBpsPerHour +
         tr(' bps/時と仮定。板の厚み、実際の約定可能性、清算は未反映。', ' bps/hour. Excludes market depth, fill certainty and liquidation.'),

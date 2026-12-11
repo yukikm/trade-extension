@@ -2,6 +2,8 @@
 // quote USD at entry and close exactly that much base, not the original USD.
 import { BPS, UNIT, decimal, textAmount, positive, numeric } from './decimal.js';
 import { receiptOutcome } from './execution-receipts.js';
+import { historicalCosts } from './historical-costs.js';
+import { orderWindowOutcome } from './execution-orders.js';
 import { isOrderAsset } from './markets.js';
 
 const BAR = 300_000;
@@ -58,6 +60,18 @@ function outcome(rows, signal, model, size) {
     if (proceeds == null) return {error:'depth'};
   }
   const gross = model.sign * (proceeds - size);
+  if (model.costSchedule) {
+    const quantity = base.num / base.den;
+    const { venue, symbol, side } = model;
+    const { lines, ...cost } = historicalCosts(model.costSchedule, { venue, symbol, side,
+      entries: [{ time: entryTime, usd: size, quantity }], exitTime: settledAt, exitValue: proceeds, gross });
+    // Keep the exact valuation inputs for both the current view and the saved
+    // plan. Sizes can close at different times under the liquidation model.
+    cost.inputs = { venue, symbol, side, usd: textAmount(size), quantity: textAmount(quantity),
+      exitValue: textAmount(proceeds) };
+    cost.exitTime = settledAt;
+    return cost.net == null ? { error:'cost', cost } : { net:decimal(cost.net), liquidation, settledAt, cost };
+  }
   const fees = (size * model.fee / BPS) + (proceeds * model.fee / BPS);
   const carry = size * model.carry * BigInt(settledAt - entryTime) / (3_600_000n * BPS);
   return {net:gross - fees - carry, liquidation, settledAt};
@@ -65,7 +79,7 @@ function outcome(rows, signal, model, size) {
 
 export const defaultScreen = Object.freeze({minCount:30, maxMissingPct:10, maxGapBps:100, lossPct:10});
 
-export function executionEstimate(sim, draft, evidence, {venue,symbol,asOf,mode}, screen = defaultScreen) {
+export function executionEstimate(sim, draft, evidence, {venue,symbol,asOf,mode,costSchedule}, screen = defaultScreen) {
   // A single rounded digit can incorrectly make the final level fillable.
   const sizes = [draft.notional, draft.compareNotional].map(
     value => positive(value) ? decimal(value, {exact:true}) : null
@@ -78,25 +92,48 @@ export function executionEstimate(sim, draft, evidence, {venue,symbol,asOf,mode}
       !Number.isFinite(screen.maxMissingPct) || screen.maxMissingPct < 0 || screen.maxMissingPct > 100 ||
       !Number.isFinite(screen.maxGapBps) || screen.maxGapBps < 0 || screen.maxGapBps > 10000 ||
       !Number.isFinite(screen.lossPct) || screen.lossPct < 0.01 || screen.lossPct >= 100) return null;
-  const model = {buy:draft.side === 'long', sign:draft.side === 'long' ? 1n : -1n,
+  const schedule = !evidence.windows && !evidence.orders && mode !== 'demo' ? costSchedule : null;
+  const model = {venue, symbol, side:draft.side, costSchedule:schedule, buy:draft.side === 'long', sign:draft.side === 'long' ? 1n : -1n,
     fee:decimal(draft.feeBps), carry:decimal(draft.carryBpsPerHour), loss:decimal(screen.lossPct)};
   const stats = [0,1].map(() => ({total:0n, early:0n, late:0n, liquidations:0}));
-  let count=0, earlier=0, later=0, depth=0, missing=0, unknownCost=0, volumeConflict=0;
+  let count=0, earlier=0, later=0, depth=0, missing=0;
+  let excluded=0, unknownCost=0, volumeConflict=0;
   const states=[0,1].map(()=>({filled:0,partial:0,unfilled:0}));
+  const orderCases = [], costCases = [];
+  let missingCosts = 0;
   let heldUntil = -Infinity, overlaps = false;
-  let excluded = 0;
-  for (const c of (evidence.orders ? sim.receiptCases ?? sim.cases : sim.cases)) {
+  // A reference candle's unavailable fee or FX does not by itself exclude the
+  // book calculation: its traded quantity and settlement time can differ.
+  const bookCandidates = schedule ? sim.costEvidence ?? sim.cases : sim.cases;
+  const candidates = evidence.windows ? sim.orderSignals ?? sim.cases :
+    evidence.orders ? sim.receiptCases ?? sim.cases : bookCandidates;
+  for (const c of candidates) {
     if (!Number.isSafeInteger(c.entryTime) || !Number.isSafeInteger(c.exitTime) ||
         c.entryTime % BAR || c.exitTime % BAR || c.entryTime <= c.time || c.exitTime <= c.entryTime ||
-        c.exitTime + BAR > asOf || c.exitTime - c.entryTime > 86_400_000) { missing++; excluded++; continue; }
-    const pair = sizes.map(size => evidence.orders ? receiptOutcome(evidence.orders,c,model,size,asOf,sim.zeroTradeBars) : outcome(evidence.rows,c,model,size));
+        (evidence.windows ? c.entryTime > asOf : c.exitTime + BAR > asOf) || c.exitTime - c.entryTime > 86_400_000) {
+      missing++;
+      excluded++;
+      if (evidence.windows) orderCases.push({time:c.time, entryTime:c.entryTime, exitTime:c.exitTime,
+        matched:false,orders:sizes.map(() => ({state:'unknown',reason:'order_pending'}))});
+      continue;
+    }
+    const pair = sizes.map(size => evidence.windows ? orderWindowOutcome(evidence,c,size,model.buy,asOf) :
+      evidence.orders ? receiptOutcome(evidence.orders,c,model,size,asOf,sim.zeroTradeBars) :
+      outcome(evidence.rows,c,model,size));
     for (const [i,x] of pair.entries()) if (x.state) states[i][x.state]++;
+    if (evidence.windows) orderCases.push({time:c.time,entryTime:c.entryTime,exitTime:c.exitTime,
+      matched:pair.every(value => !value.error),orders:pair.map(value => value.detail)});
+    if (schedule && pair.some(x => x.cost)) costCases.push({time:c.time, entryTime:c.entryTime, exitTime:c.exitTime,
+      current:pair[0].cost ?? null, comparison:pair[1].cost ?? null});
     if (pair.some(x => x.error)) {
       excluded++;
-      if (pair.some(x => x.error === 'volumeConflict')) volumeConflict++;
-      if (pair.some(x => x.error === 'unknownCost')) unknownCost++;
-      if (pair.some(x => x.error === 'depth')) depth++;
-      if (pair.some(x => x.error === 'missing')) missing++;
+      if (evidence.orders) {
+        if (pair.some(x => x.error === 'volumeConflict')) volumeConflict++;
+        if (pair.some(x => x.error === 'unknownCost')) unknownCost++;
+        if (pair.some(x => x.error === 'missing')) missing++;
+      } else if (pair.some(x => x.error === 'depth')) depth++;
+      else if (pair.some(x => x.error === 'cost')) missingCosts++;
+      else missing++;
       continue;
     }
     // Replay emits entries in chronological order. Only matched positions
@@ -135,7 +172,12 @@ export function executionEstimate(sim, draft, evidence, {venue,symbol,asOf,mode}
   // individual price is finite. Don't call an unreadable result an estimate.
   if (estimates.some(s => [s.mean,s.early,s.late,s.gapBps].some(v => v != null && !numeric(v))))
     reasons.push('range');
-  return { version:1, ...(evidence.orders && {basis:'order-receipts',unknownCost,volumeConflict,states}), source:evidence.source, synthetic:mode === 'demo', screen:{...screen},
+  return { version:evidence.windows ? 2 : 1,
+    ...(evidence.orders && {basis:'order-receipts',unknownCost,volumeConflict,states,excluded}),
+    costBasis:evidence.windows || evidence.orders ? 'order' : schedule ? 'schedule' : 'manual',
+    ...(schedule && {costSource:schedule.source, costScope:schedule.scope, costCases, missingCosts}),
+    ...(evidence.windows && {orderCases,quote:evidence.quote,symbol,signals:sim.signals}),
+    source:evidence.source, synthetic:mode === 'demo', screen:{...screen},
     notional:String(draft.notional), compareNotional:String(draft.compareNotional),
-    count, earlier, later, universe, depth, missing, excluded, overlaps, reasons, status:reasons.length ? 'held' : 'conditional', estimates };
+    count, earlier, later, universe, depth, missing, overlaps, reasons, status:reasons.length ? 'held' : 'conditional', estimates };
 }

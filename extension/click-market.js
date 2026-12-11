@@ -1,9 +1,10 @@
+import { publicMarketFetch } from './public-market-reads.js';
 import { priceIndex } from './analysis.js';
 import { loadRecentPerp } from './market.js';
 
 const BAR = 300_000;
 
-export async function clickMarket(venue, symbol, { now = Date.now(), fetcher = globalThis.fetch, readSol } = {}) {
+export async function clickMarket(venue, symbol, { now = Date.now(), fetcher = publicMarketFetch, readSol } = {}) {
   if (!Number.isSafeInteger(now) || now < 13 * BAR ||
       !['bulk', 'pacifica', 'phoenix', 'jupiter', 'gmtrade'].includes(venue)) return null;
   const time = now - now % BAR;
@@ -22,6 +23,10 @@ export async function clickMarket(venue, symbol, { now = Date.now(), fetcher = g
   } catch {
     return null;
   }
+  return summarizeMarket(perp, time, oracle);
+}
+
+export function summarizeMarket(perp, time, oracle) {
   if (!Array.isArray(perp)) return null;
   const index = priceIndex(perp.filter(bar => bar?.time >= time - 13 * BAR), time);
   const bars = Array.from({ length: 13 }, (_, i) => {

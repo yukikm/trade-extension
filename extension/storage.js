@@ -4,7 +4,7 @@ let connection;
 export function database() {
   if (!connection)
     connection = new Promise((resolve, reject) => {
-      const req = indexedDB.open('perp-atlas', 6);
+      const req = indexedDB.open('perp-atlas', 7);
       req.onupgradeneeded = ({ oldVersion }) => {
         const db = req.result;
         if (oldVersion < 1) db.createObjectStore('plans', { keyPath: 'id' });
@@ -23,7 +23,7 @@ export function database() {
         }
         // Earlier dashboard receipt comparisons put the imported wallet in the
         // order-account field. Captured exchange plans have their own real account.
-        if (oldVersion > 0 && oldVersion < 6) {
+        if (oldVersion > 0 && oldVersion < 7) {
           const rows = req.transaction.objectStore('plans').openCursor();
           rows.onsuccess = () => {
             const cursor = rows.result;
@@ -38,8 +38,8 @@ export function database() {
             cursor.continue();
           };
         }
-        // Rebuild the projections, including receipts on pre-upgrade imports.
-        if (oldVersion >= 4 && oldVersion < 5) req.transaction.objectStore('journalMeta').delete('derivedRevision');
+        // Rebuild earlier receipt and native fill projections from their stored source events.
+        if (oldVersion >= 4 && oldVersion < 7) req.transaction.objectStore('journalMeta').delete('derivedRevision');
       };
       req.onsuccess = () => {
         const db = req.result;
@@ -92,20 +92,27 @@ export async function accountGeneration(scope) {
 export async function addPlan(plan, generations = {}) {
   const accounts = plan.mode === 'demo' || plan.dataMode === 'demo' ? [] :
     [...new Set([plan.account, plan.dailyAccount, plan.referenceAccount, plan.receiptAccount].filter(Boolean))];
-  if (!accounts.length) return request('readwrite', store => store.add(plan));
+  // A native click records what was displayed at the moment of activation.
+  // An explicit save must still refer to the active evidence at commit time.
+  const assessment = !plan.capture && plan.assessment?.digest;
+  if (!accounts.length && !assessment) return request('readwrite', store => store.add(plan));
   const records = await Promise.all(accounts.map(async account => ({
     key: await erasureKey({ venue: plan.venue, account }),
     expected: generations[JSON.stringify([plan.venue, account])] ?? null,
   })));
+  if (assessment) records.push({key:['activeAssessment',plan.venue,plan.symbol],expected:assessment,assessment:true});
   const db = await database();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(['plans', 'journalMeta'], 'readwrite');
     let failure, pending = records.length;
-    for (const { key, expected } of records) {
+    for (const { key, expected, assessment } of records) {
       const req = tx.objectStore('journalMeta').get(key);
       req.onsuccess = () => {
-        if ((req.result ?? null) !== expected) {
-          failure = Error(tr('口座データが変更されました。再取得してください。', 'Account data changed. Reload it.'));
+        const current = assessment ? req.result?.digest : req.result ?? null;
+        if (current !== expected) {
+          failure = Error(assessment ? tr('固定評価資料が変わりました。試算を更新してください。','Evaluation data changed. Refresh the estimate.') :
+            tr('口座データが変更されました。再取得してください。', 'Account data changed. Reload it.'));
+          if (assessment) failure.name='AssessmentChangedError';
           tx.abort();
         } else if (--pending === 0) tx.objectStore('plans').add(plan);
       };

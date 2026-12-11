@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import { installBulkGuardIdentity } from '../extension/bulk-guard.js';
 
 const expected = '11111111111111111111111111111111';
-function fixture(position = '1', symbol = 'SOL', oppositeUntil = null) {
+function fixture(position = '1', symbol = 'SOL', oppositeUntil = null, accountProbe = null) {
   const buy = { isConnected: true, checkVisibility: () => true, form: null, innerText: 'Buy / Long', disabled: false };
   const sell = { ...buy, innerText: 'Sell / Short' };
   const onBuy = () => assert.fail('An observer must never execute a trading callback.');
@@ -27,9 +27,9 @@ function fixture(position = '1', symbol = 'SOL', oppositeUntil = null) {
   buy.__reactFiber$test = { return: { memoizedProps: order, return: { memoizedProps: tabs, return: riskFiber } } };
   const target = new EventTarget(), channel = 'synthetic-channel';
   const location = { origin: 'https://app.bulk.trade', pathname: '/trade/' + instrument, search: '', hash: '' };
-  vm.runInNewContext('(' + installBulkGuardIdentity.toString() + ')(owner,channel,location.pathname,Date.now()+5000,net,symbol,null,oppositeUntil)', {
+  vm.runInNewContext('(' + installBulkGuardIdentity.toString() + ')(owner,channel,location.pathname,Date.now()+5000,net,symbol,accountProbe,oppositeUntil)', {
     document: { querySelectorAll: () => [scope] }, location, window: target, setTimeout: () => {},
-    owner: expected, channel, net: position, symbol, oppositeUntil, CustomEvent,
+    owner: expected, channel, net: position, symbol, accountProbe, oppositeUntil, CustomEvent,
   });
   const types = [];
   target.addEventListener('perp-atlas-bulk-wallet-' + channel + '-type', event => types.push(event.detail));
@@ -38,7 +38,10 @@ function fixture(position = '1', symbol = 'SOL', oppositeUntil = null) {
       cancelable: true, detail: JSON.stringify({ quantity, side, preview }),
     }));
   }
-  return { ask, order, publicRisk, risk, modal, location, buy, sell, root, tabs, types };
+  const market = () => !target.dispatchEvent(new CustomEvent('perp-atlas-bulk-wallet-' + channel, {
+    detail:'assessment-market',cancelable:true,
+  }));
+  return { ask, market, order, publicRisk, risk, modal, location, buy, sell, root, tabs, types };
 }
 
 test('BULK requires the current ticket, modal and position all to match the selected market', () => {
@@ -109,4 +112,15 @@ test('opposite BULK actions require both an active market rule and exact native 
   const rounded = fixture('2.000000000000000001','SOL',Date.now()+5000);
   rounded.order.size = '3';
   assert.equal(rounded.ask('short','3'),false);
+});
+
+test('the opted-in BULK account observation scopes its read-only market type to the verified ticket',()=>{
+  const s=fixture('0','SOL',null,'watch');
+  assert.equal(s.market(),true);
+  s.tabs.activeTab='limit';
+  assert.equal(s.market(),false);
+  s.tabs.activeTab='market';
+  s.modal.instrumentId='BTC-USD';
+  assert.equal(s.market(),false);
+  assert.deepEqual(s.types,[]);
 });

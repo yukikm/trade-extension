@@ -130,7 +130,9 @@ async function run() {
         await pauseUntil(async () => (await plans()).some(p => p.bulkReceipt), 3000, 'response ID storage');
         const linked = (await plans()).filter(p => p.bulkReceipt);
         assert.equal(linked.length, 1);
-        assert.deepEqual(linked[0].bulkReceipt, { orderId: oid, status: 'resting', limitPrice: '100' });
+        const {submittedAt, ...receipt} = linked[0].bulkReceipt;
+        assert.ok(submittedAt >= linked[0].time);
+        assert.deepEqual(receipt, { orderId: oid, status: 'resting', limitPrice: '100', source:'bulk.post.v1' });
         captured = linked[0];
         placedAt = linked[0].time + 1;
       } else {
@@ -216,4 +218,47 @@ async function run() {
     console.log('PASS BULK response, concurrent posts, account switch, ambiguous results, import and persistent unlink.');
   } finally { await context.close(); }
 }
-run().catch(error => { console.error(error); process.exitCode = 1; });
+// Exercise the serialized native observer directly in Chromium, including
+// profiles where enterprise policy disables installation of an unpacked MV3.
+async function checkBridge() {
+  const {chromium} = require('playwright');
+  const {launchOptions} = require('./extension-browser.cjs');
+  const {installBulkGuardIdentity} = await import('../extension/bulk-guard.js');
+  const {timedBulkReceipt} = await import('../extension/bulk-receipt.js');
+  const browser = await chromium.launch(launchOptions(false));
+  try {
+    for (const scenario of ['direct','wrong','concurrent','resolver-replaced']) {
+      const page = await browser.newPage();
+      await page.route('**/*',route => route.request().url()===venue ? route.fulfill({contentType:'text/html',body:
+        '<main id="orderForm"><input id="size" value="2"><button id="buy">Buy / Long</button><button id="sell">Sell / Short</button></main>'}) : route.abort());
+      await page.goto(venue);
+      await ticket(page,scenario);
+      await page.addScriptTag({content:'window.installBulkGuardIdentity='+installBulkGuardIdentity.toString()});
+      await page.evaluate(owner=>{
+        const channel=crypto.randomUUID(), name='perp-atlas-bulk-wallet-'+channel;
+        if (!installBulkGuardIdentity(owner,channel,location.pathname,Date.now()+30000,'0','SOL')) throw Error('No fixture binding');
+        window.addEventListener('click',()=>{
+          window.clickedAt=Date.now();
+          const check=new CustomEvent(name,{cancelable:true,detail:JSON.stringify({side:'long',quantity:'2'})});
+          if(window.dispatchEvent(check)) throw Error('Unverified ticket');
+          window.addEventListener(name+'-receipt',e=>{window.receipt=JSON.parse(e.detail);},{once:true});
+          window.dispatchEvent(new Event(name+'-watch'));
+        },{capture:true,once:true});
+      },owner);
+      await page.locator('#buy').click();
+      await page.waitForFunction(()=>window.delivered);
+      const {response,clickedAt}=await page.evaluate(()=>({response:window.receipt,clickedAt:window.clickedAt}));
+      if (scenario==='direct') {
+        const plan={time:clickedAt,venue:'bulk',mode:'live',dataMode:'live-order',symbol:'SOL',inputUnit:'SOL',inputValue:2,side:'long',
+          capture:{orderType:'limit',purpose:'open',rawQuantity:'2',limitPrice:'100'}};
+        const receipt=timedBulkReceipt(plan,response,Date.now());
+        assert.equal(receipt?.source,'bulk.post.v1');
+        assert.equal(receipt.orderId,oid);
+        assert.ok(receipt.submittedAt>=clickedAt);
+      } else assert.equal(response,undefined,scenario);
+      await page.close();
+    }
+    console.log('PASS BULK submission time from the matching activation and exchange response in Chromium');
+  } finally { await browser.close(); }
+}
+(process.argv.includes('--bridge-only') ? checkBridge() : run()).catch(error => { console.error(error); process.exitCode = 1; });

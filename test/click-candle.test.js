@@ -22,7 +22,7 @@ test('invalid candle sources, clocks, unfinished bars and malformed OHLC cannot 
   for (const [venue, patch, clock = now] of [
     ['pacifica', {}], ['bulk', { symbol: 'BTC-USD' }], ['bulk', { start: start + 1 }],
     ['bulk', { minutes: 2 }], ['bulk', { high: 69 }], ['bulk', {}, start + step - 1],
-    ['bulk', {}, NaN], ['unknown', {}], [['bulk'], {}],
+    ['bulk', {}, NaN], ['bulk', { provisional:true, observedAt:start + step - 1 }, start + step], ['unknown', {}], [['bulk'], {}],
   ]) await assert.rejects(clickCandle(venue, { ...selection, ...patch }, { now: clock, fetcher: () => requests++ }));
   assert.equal(requests, 0);
 });
@@ -49,7 +49,10 @@ test('1m, 5m, 15m and daily previews bound historical reads at the selected clos
       return Response.json({ data: { attributes: { ohlcv_list: [[end / 1000, 70, 92, 69, 72, 1000], ...rows] } } });
     };
     const match = await clickCandle('bulk', { ...selection, minutes, account: 'never-send' }, { now, fetcher });
-    assert.deepEqual(match, { end, perp: { ...prices, volume: 20 * parts },
+    const { retrievedAt, gaps, ...figures } = match;
+    assert.ok(Number.isSafeInteger(retrievedAt));
+    assert.equal(typeof gaps, 'string');
+    assert.deepEqual(figures, { end, perp: { ...prices, volume: 20 * parts },
       spot: { open: 69, high: 71, low: 68, close: 70, volume: 8 * parts },
       previousClose: null, volumeRatio: 2, oracle: false });
     for (const { url, init } of requests) {
@@ -139,7 +142,9 @@ test('Jupiter and GMTrade keep the oracle distinction and exclude newer referenc
   assert.equal(limit, '1000');
   assert.equal(jupiter.oracle, true);
   assert.deepEqual(jupiter.perp, { ...prices, volume: null });
-  assert.deepEqual(gm, jupiter);
+  assert.ok(Number.isSafeInteger(gm.retrievedAt));
+  assert.ok(Number.isSafeInteger(jupiter.retrievedAt));
+  assert.deepEqual({ ...gm, retrievedAt: 0 }, { ...jupiter, retrievedAt: 0 });
 });
 
 test('Phoenix uses the prior close only to verify a continuous display and Pacifica can confirm a sparse interval', async () => {

@@ -93,8 +93,38 @@ async function numbers(page,locale) {
   await select(page,'dailyZone','UTC');
   await daily.fill('50');
   assert.deepEqual(await page.locator('#metrics tr').filter({hasText:label(locale,'下振れ後の当日損益','Daily P&L after downside')})
-    .locator('td:not(:first-child)').allTextContents(),[money(20),money(-10)]);
+    .locator('td:not(:first-child)').allTextContents(),['—','—']);
   return Promise.all(['selected','spot-change','volume','entry','evidence','metrics'].map(id=>page.locator('#'+id).textContent()));
+}
+// A candle backtest alone cannot supply the daily loss tail. Register the
+// independent order/settlement fixture before its evaluation period and use
+// the released dashboard to save the eligible assessment and daily numbers.
+async function saveDailyAssessment(page,locale) {
+  const {holdoutFixture,hour} = await import('../test/fixtures/holdout.js');
+  const bundle = holdoutFixture(fixture.now - 103*hour);
+  await select(page,'signalMode','threshold');
+  await select(page,'holdMinutes','15');
+  await page.locator('#thresholdPct').fill('0.5');
+  await page.locator('#holdout-assessment > details > summary').click();
+  await page.clock.setFixedTime(bundle.rule.evaluationFrom-1000);
+  const upload = (id,input) => page.locator('#'+id).setInputFiles({
+    name:'synthetic-assessment.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(input)),
+  });
+  await upload('assessment-rule-file',{version:2,rule:bundle.rule});
+  await page.locator('#holdout-assessment [role=status]').filter({hasText:/Rule registered|ルールを登録/}).waitFor();
+  await page.clock.setFixedTime(fixture.now);
+  await upload('assessment-evidence-file',bundle);
+  await page.locator('#estimate').getByText(label(locale,
+    '独立評価期間の期待損益　今回 +$4.00 ／ 比較 +$8.00',
+    'Independent evaluation mean · Current +$4.00 / Comparison +$8.00'),{exact:true}).waitFor();
+  const daily = page.locator('#dailyPnl');
+  if (!(await daily.isVisible())) await daily.locator('xpath=ancestor::details[1]/summary').click();
+  await select(page,'dailyZone','UTC');
+  await daily.fill('50');
+  assert.deepEqual(await page.locator('#metrics tr').filter({hasText:label(locale,
+    '下振れ後の当日損益','Daily P&L after downside')}).locator('td:not(:first-child)').allTextContents(),[money(20),money(-10)]);
+  await page.locator('#save').click();
+  await page.locator('#save-msg').getByText(label(locale,'計画を保存しました。','Plan saved.'),{exact:true}).waitFor();
 }
 async function hundred(origin,profile,locale) {
   let session = await browserProfile(profile,origin,locale,'hundred');
@@ -107,11 +137,11 @@ async function hundred(origin,profile,locale) {
       name:'hundred-synthetic-books.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(fixture.hundredBooks())),
     });
     await page.locator('#execution-maxGapBps').fill('10000');
-    const estimate = page.locator('#execution-result').getByText(/Conditional mean per trade|条件付き期待値/);
+    const estimate = page.locator('#execution-result').getByText(/Book model reference mean per trade|板モデルの参考成績/);
     await estimate.waitFor();
     assert.equal(await estimate.textContent(),label(locale,
-      '条件付き期待値（1回平均）　今回 +$3.00 ／ 比較 +$6.00',
-      'Conditional mean per trade · Current +$3.00 / Comparison +$6.00'));
+      '板モデルの参考成績（1回平均）　今回 +$3.00 ／ 比較 +$6.00',
+      'Book model reference mean per trade · Current +$3.00 / Comparison +$6.00'));
     assert.deepEqual(await row(page,locale,'全局面の平均','Average across all setups'),[money(4),money(8)]);
     await page.locator('#save').click();
     await page.locator('#save-msg:not(:empty)').waitFor();
@@ -127,21 +157,23 @@ async function hundred(origin,profile,locale) {
     assert.deepEqual(await row(page,locale,'全局面の平均','Average across all setups'),['—','—']);
     assert.notEqual(await page.locator('#top-profit').textContent(),'—');
     assert.match(await page.locator('#estimate').textContent(),locale==='ja' ? /推定保留/ : /Expected value unavailable/);
+    await saveDailyAssessment(page,locale);
     assert.deepEqual(session.unexpected,[]);
   } finally { await session.context.close(); }
   session = await browserProfile(profile,origin,locale,'future');
   try {
     const {page} = session;
     await page.goto(origin+'/dashboard.html?venue=bulk&symbol=SOL#plans');
-    const saved = page.locator('.plan-item').first();
+    const saved = page.locator('.plan-item').filter({hasText:/板の試算あり|Depth model saved/});
     await saved.waitFor();
     await saved.getByText(label(locale,
       '保存時の参考試算 100件 · 平均 $4.00 · 比較 $8.00 · 板の試算あり',
       'Estimate at save time · 100 · Average $4.00 · Comparison $8.00 · Depth model saved'),{exact:true}).waitFor();
     await saved.getByText(label(locale,
-      '条件付き期待値（1回平均）　今回 +$3.00 ／ 比較 +$6.00',
-      'Conditional mean per trade · Current +$3.00 / Comparison +$6.00'),{exact:true}).waitFor({state:'attached'});
-    assert.deepEqual(await saved.locator('tr').filter({has:page.getByText(
+      '板モデルの参考成績（1回平均）　今回 +$3.00 ／ 比較 +$6.00',
+      'Book model reference mean per trade · Current +$3.00 / Comparison +$6.00'),{exact:true}).waitFor({state:'attached'});
+    const assessed = page.locator('.plan-item').filter({hasText:/独立評価期間の期待損益|Independent evaluation mean/});
+    assert.deepEqual(await assessed.locator('tr').filter({has:page.getByText(
       label(locale,'下振れ後の当日損益','Daily P&L after downside'),{exact:true})})
       .locator('td:not(:first-child)').allTextContents(),[money(20),money(-10)]);
     assert.deepEqual(session.unexpected,[]);
@@ -183,7 +215,7 @@ async function unfilled(origin,profile,locale) {
     });
     await page.locator('#execution-minCount').fill('2');
     await page.locator('#execution-maxGapBps').fill('10000');
-    await result.getByText(/Conditional mean per trade|条件付き期待値/).waitFor();
+    await result.getByText(/Order receipt mean after costs|注文記録の平均純損益/).waitFor();
     const question = page.locator('#explain-size');
     await question.locator('.ai-question').click();
     await question.getByText(/Order and settlement receipts|注文・決済記録/).first().waitFor();
@@ -240,7 +272,7 @@ async function checkReceiptErasure(page,context,origin,locale) {
   const savedA = article(baseId).filter({hasText:'Personal statement for wallet-A'});
   const removeSimilar = article('mixed-delete-similar'), removeReceipt = article('mixed-delete-receipt');
   for (const item of [removeSimilar,removeReceipt])
-    await item.locator('.plan-similar summary').filter({hasText:'+$73.00'}).waitFor();
+    await item.locator('.plan-similar > summary').filter({hasText:'+$73.00'}).waitFor();
   await savedA.waitFor();
   assert.match(await savedA.textContent(),/\+\$8\.00/);
   assert.match(await savedA.textContent(),/\+\$9\.00/);
@@ -255,7 +287,7 @@ async function checkReceiptErasure(page,context,origin,locale) {
   await removeSimilar.locator('.plan-similar').waitFor({state:'detached'});
   assert.match(await removeSimilar.textContent(),/Personal statement for wallet-B/);
   await removeReceipt.getByText(/Personal statement for wallet-A/).waitFor({state:'detached'});
-  assert.match(await removeReceipt.locator('.plan-similar summary').textContent(),/\+\$73\.00/);
+  assert.match(await removeReceipt.locator('.plan-similar > summary').textContent(),/\+\$73\.00/);
   assert.deepEqual(await plans.evaluate(async () => {
     const {getPlan} = await import('./storage.js');
     const a = await getPlan('mixed-delete-similar'), b = await getPlan('mixed-delete-receipt');

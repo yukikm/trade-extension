@@ -1,7 +1,10 @@
 import { checkFileImport, fileImportFences } from './account-erasure.js';
+import { packEvidence } from './plan-evidence.js';
 import { tr } from './i18n.js';
 import { decimal, numeric } from './decimal.js';
 import { reviewUsd } from './review-money.js';
+import { replayCostDetails } from './historical-cost-ui.js';
+import { orderCaseDetails } from './execution-order-ui.js';
 import { defaultScreen, executionEstimate } from './execution-estimate.js';
 import { demoExecutionEvidence, maxExecutionEvidenceBytes, parseExecutionEvidence } from './execution-evidence.js';
 
@@ -17,12 +20,15 @@ function summaryText(result) {
   const rate = universe ? (100 * missing / universe).toFixed(2) + '%' : '—';
   return [
     synthetic ? tr('合成データ', 'Synthetic data') : tr('持込資料 · ', 'Imported source · ') + source,
+    result.costBasis === 'schedule' ? tr('時点別費用資料 ', 'Historical cost schedule ') + result.costSource + ' · ' + result.costScope :
+      (result.orderCases || result.basis==='order-receipts') ? tr('注文資料の費用受払（入口・保有・出口の合計）', 'Order evidence cash flow (entry, holding and exit combined)') :
+        tr('手入力の固定手数料・保有費用', 'Manually specified fees and carry'),
     ...(result.notional ? [tr('元本（今回／比較）', 'Notionals (current / comparison) ') +
       result.notional + ' / ' + result.compareNotional + ' USD'] : []),
     tr('共通 ', 'Matched ') + count + '/' + universe,
     tr('前半 ', 'Earlier ') + earlier + tr('件、後半 ', ' · Later ') + later + tr('件', ''),
     tr('欠損率 ', 'Missing rate ') + rate + ' (' + missing + '/' + universe + ')',
-    tr('未確定・除外・判定不能 ', 'Pending, excluded or unknown ') + (missing - (result.excluded ?? (result.depth + result.missing + (result.unknownCost ?? 0)))),
+    tr('未確定・除外・判定不能 ', 'Pending, excluded or unknown ') + (missing - (result.excluded ?? (result.depth + result.missing + (result.unknownCost ?? 0) + (result.missingCosts ?? 0)))),
     ...(result.basis==='order-receipts' ? [
       tr('成立（今回／比較） ', 'Filled (current / comparison) ') + result.states.map(s=>s.filled).join(' / '),
       tr('一部成立（今回／比較） ', 'Partial (current / comparison) ') + result.states.map(s=>s.partial).join(' / '),
@@ -30,11 +36,11 @@ function summaryText(result) {
       tr('費用不明 ', 'Unknown cost ') + result.unknownCost,
       tr('注文記録の不足 ', 'Missing order records ') + result.missing,
       ...(result.volumeConflict ? [tr('出来高ゼロの足と矛盾する約定 ', 'Fills conflicting with zero trade volume ') + result.volumeConflict] : []),
-    ] : [
-      tr('板不足 ', 'Insufficient depth ') + result.depth,
-      tr('時点データ欠損 ', 'Missing snapshots ') + result.missing,
-      tr('清算仮定 ', 'Liquidation threshold ') + screen.lossPct + '%',
-    ]),
+    ] : result.orderCases ? [tr('注文資料で評価できなかった局面 ', 'Setups withheld from order evidence ') + result.missing] : [
+    ...(result.costBasis === 'schedule' ? [tr('費用未確認 ', 'Costs unverified ') + result.missingCosts] : []),
+    tr('板不足 ', 'Insufficient depth ') + result.depth,
+    tr('時点データ欠損 ', 'Missing snapshots ') + result.missing,
+    tr('清算仮定 ', 'Liquidation threshold ') + screen.lossPct + '%']),
   ].join(' · ');
 }
 
@@ -47,14 +53,18 @@ function outcomeText(result) {
   if (result.status === 'held') return (result.basis==='order-receipts' ? tr('注文記録に基づく推定を保留 · ','Order receipt estimate withheld · ') : tr('板を使った推定を保留 · ', 'Book estimate withheld · ')) +
     result.reasons.map(k => codes[k]).join(' / ');
   return (result.synthetic ? tr('合成例 · ', 'Synthetic example · ') : '') +
-    tr('条件付き期待値（1回平均）　今回 ', 'Conditional mean per trade · Current ') +
+    (result.basis==='order-receipts' ? tr('注文記録の平均純損益　今回 ', 'Order receipt mean after costs · Current ') :
+      tr('板モデルの参考成績（1回平均）　今回 ', 'Book model reference mean per trade · Current ')) +
     reviewUsd(result.estimates[0].mean) + tr(' ／ 比較 ', ' / Comparison ') + reviewUsd(result.estimates[1].mean);
 }
 
-export function savedExecution(result) {
+export function savedExecution(result, schedule) {
   const box = node('details');
-  box.append(node('summary',result.basis==='order-receipts' ? tr('保存した注文記録の比較','Saved order receipt comparison') : tr('保存した板・清算の試算', 'Saved depth and liquidation model')),
+  box.append(node('summary',result.basis==='order-receipts' ? tr('保存した注文記録の比較','Saved order receipt comparison') : result.orderCases ? tr('保存した注文の再生','Saved order replay') :
+    tr('保存した板・清算の試算', 'Saved depth and liquidation model')),
     node('p',outcomeText(result)),node('p',summaryText(result)),node('p',criteria(result.screen)));
+  if (result.orderCases) box.append(orderCaseDetails(result));
+  if (result.costCases?.length) box.append(replayCostDetails(result.costCases, schedule));
   if (result.count) box.append(periodTable(result));
   return box;
 }
@@ -68,7 +78,8 @@ function periodTable(result) {
   const body = table.createTBody();
   for (const [id,title,format] of [...(result.basis==='order-receipts' ? [['mean',tr('共通局面の平均','Matched mean'),reviewUsd]] : []),['early',tr('前半の平均','Early mean'),reviewUsd],
       ['late',tr('後半の平均','Late mean'),reviewUsd],['gapBps',tr('平均差 (bp)','Gap (bp)'),v => numeric(v) ? Number(v).toFixed(2) : '—'],
-      ...(result.basis==='order-receipts' ? [] : [['liquidations',tr('清算仮定に該当','Liquidations'),String]])]) {
+      ['liquidations',tr('清算仮定に該当','Liquidations'),String]]) {
+    if (id === 'liquidations' && (result.orderCases || result.basis==='order-receipts')) continue;
     const row = body.insertRow();
     row.append(node('th',title));
     for (const stat of result.estimates) row.append(node('td',format(stat[id])));
@@ -85,7 +96,7 @@ function criteria(s) {
 }
 
 export function mountExecution(panel, recalculate) {
-  let currentData, evidence, owner, erasedDuringRead, generation = 0, loading = false;
+  let currentData, evidence, savedFile, owner, erasedDuringRead, generation = 0, loading = false;
   const fields = {}, inputs = node('div');
   inputs.className = 'execution-fields';
   for (const [id, label, min, max, step] of [
@@ -100,7 +111,7 @@ export function mountExecution(panel, recalculate) {
     wrapper.append(input);
     inputs.append(wrapper);
   }
-  const uploader = node('label',tr('板・マーク価格または注文・決済記録（JSON、端末内のみ）', 'Books and marks or order and settlement receipts (local JSON only)'));
+  const uploader = node('label',tr('板・マーク価格、期間別注文資料または注文・決済記録（端末内のJSON）', 'Books and marks, order replay evidence or settlement receipts (local JSON)'));
   const file = node('input');
   file.type = 'file';
   file.accept = '.json,application/json';
@@ -130,7 +141,7 @@ export function mountExecution(panel, recalculate) {
     owner = erasedDuringRead = null;
     loading = false;
     file.value = '';
-    evidence = null;
+    evidence = null; savedFile = null;
     fileStatus.textContent = '';
     recalculate();
   };
@@ -140,7 +151,7 @@ export function mountExecution(panel, recalculate) {
   });
   file.onchange = async () => {
     const item = file.files[0], ticket = ++generation;
-    evidence = owner = null;
+    evidence = owner = savedFile = null;
     loading = !!item && !!currentData;
     erasedDuringRead = loading ? new Set() : null;
     fileStatus.textContent = '';
@@ -165,6 +176,10 @@ export function mountExecution(panel, recalculate) {
         if (erasedDuringRead.has(id)) throw Error(tr('口座のデータが変更されました。資料を再選択してください。',
           'Account data changed. Select the file again.'));
         owner = { venue, account, generation:generations[id] };
+      } else {
+        const packed = await packEvidence(text);
+        if (ticket !== generation) return;
+        savedFile = packed;
       }
       evidence = parsed;
       fileStatus.textContent = tr('取込済み · 出典は利用者の申告です。','Loaded · Source supplied by user.');
@@ -180,13 +195,13 @@ export function mountExecution(panel, recalculate) {
       recalculate();
     }
   };
-  return (data,calc,asOf,bookDraft) => {
+  return (data,calc,asOf,bookDraft,costSchedule) => {
     if (currentData !== data) {
       currentData = data;
       owner = erasedDuringRead = null;
       generation++;
       loading = false;
-      evidence = null;
+      evidence = null; savedFile = null;
       file.value = '';
       fileStatus.textContent = '';
     }
@@ -194,6 +209,7 @@ export function mountExecution(panel, recalculate) {
     panel.hidden = !data;
     if (calc) {
       delete calc.execution;
+      delete calc.executionFile;
       delete calc.executionOwner;
     }
     fields.lossPct.parentElement.hidden = false;
@@ -206,6 +222,7 @@ export function mountExecution(panel, recalculate) {
     if (!supported) {
       return unavailable(tr('オラクル参照足では当時の板を確認できないため推定を保留します。', 'Oracle candles do not provide historical order books. Estimate withheld.'));
     }
+    fields.lossPct.parentElement.hidden = note.hidden = !!(evidence?.windows || evidence?.orders);
     if (loading) return unavailable(tr('板とマーク価格を読み込み中です。', 'Reading books and mark prices.'));
     if (!calc) {
       output.textContent = tr('注文の試算欄の入力と市場データを確認してください。', 'Check the order inputs and market data.');
@@ -218,26 +235,27 @@ export function mountExecution(panel, recalculate) {
     }
     // The saved thresholds are numbers. Never silently round an entered
     // threshold onto the other side of a liquidation or quality boundary.
-    const validated=Object.entries(fields).filter(([id])=>!evidence.orders || id!=='lossPct');
-    if (!validated.every(([,f]) => f.validity.valid && numeric(f.value) &&
+    const activeFields = Object.entries(fields).filter(([key]) => key !== 'lossPct' || (!evidence.windows && !evidence.orders));
+    if (!activeFields.every(([,f]) => f.validity.valid && numeric(f.value) &&
         decimal(f.value,{exact:true}) === decimal(f.valueAsNumber)))
       return unavailable(tr('清算条件と表示基準の範囲・桁数を確認してください。',
         'Check the range and precision of the liquidation threshold and sample criteria.'));
-    const screen = {...defaultScreen,...Object.fromEntries(validated.map(([id,field]) => [id,field.valueAsNumber]))};
+    const screen = {...defaultScreen,...Object.fromEntries(activeFields.map(([id,field]) => [id,field.valueAsNumber]))};
     const result = executionEstimate(calc.sim,{...calc.draft,...bookDraft},evidence,
-      {venue:data.exchange,symbol:data.symbol,asOf,mode:data.mode},screen);
+      {venue:data.exchange,symbol:data.symbol,asOf,mode:data.mode,costSchedule},screen);
     if (!result) {
       return unavailable(tr('元本（小数点以下30桁まで）、清算条件、表示基準を確認してください。',
         'Check the notionals (up to 30 decimal places), liquidation threshold and sample criteria.'));
     }
     const receipts = result.basis==='order-receipts';
-    fields.lossPct.parentElement.hidden = receipts;
-    note.hidden = receipts;
     if (receipts) output.append(node('p',tr('持込の成行注文と出口約定を記録の成立量・USD費用で照合しました。出典は利用者の申告です。',
       'Matches imported market orders and exit fills using executed quantities and recorded USD costs. Source supplied by the user.')));
     calc.execution = result;
     if (receipts) calc.executionOwner = owner;
+    if (savedFile) calc.executionFile = savedFile;
     output.append(node('strong',outcomeText(result)),node('p',summaryText(result)));
+    if (result.orderCases) output.append(orderCaseDetails(result));
+    if (result.costCases?.length) output.append(replayCostDetails(result.costCases, costSchedule));
     if (result.count) output.append(periodTable(result));
     return result;
   };

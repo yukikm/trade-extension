@@ -1,3 +1,4 @@
+import { parseOrderWindows } from './execution-orders.js';
 import { orderBook } from './book-impact.js';
 import { decimal, positive, UNIT } from './decimal.js';
 import { tr } from './i18n.js';
@@ -52,6 +53,7 @@ export function parseExecutionEvidence(text, venue, symbol) {
   let input;
   try { input = JSON.parse(text, readNumber); }
   catch { throw new Error(tr('板とマーク価格のJSONを読み取れません。', 'Cannot read the book and mark price JSON.')); }
+  if (input?.version === 2 && Object.hasOwn(input, 'windows')) return parseOrderWindows(input, venue, symbol);
   const receipts = input?.version === 2;
   if (receipts && (typeof input.account !== 'string' || !input.account.trim() ||
       input.account !== input.account.trim() || input.account.length > 200 || /[<>\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/u.test(input.account)))

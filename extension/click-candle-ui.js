@@ -87,7 +87,7 @@
             const link = item.matchKey ? reviewButton({symbol, matchKey: item.matchKey}, valid)
               : note(tr('純損益', 'Net P&L'));
             line.append(el('div', 'topline', link, figure(item.netLabel, item.net)));
-          }
+          } else if (item.matchKey) line.append(reviewButton({symbol, matchKey:item.matchKey},valid));
           result.append(line);
         }
         if (activity.count > activity.items.length)
@@ -98,12 +98,63 @@
       return result;
     }
 
+    function publications(bar, valid) {
+      const area = el('div', 'block');
+      const output = el('div', 'block');
+      output.setAttribute('aria-live', 'polite');
+      const instant = t => new Date(t).toISOString().replace('T', ' ').replace('Z', ' UTC');
+      const action = button(tr('この足の公開記事を照会', 'Find news for this candle'), async () => {
+        if (!valid() || action.disabled) return;
+        action.disabled = true;
+        output.replaceChildren(note(tr('記事を照会中…', 'Looking up news…')));
+        const reply = await send('live-candle-news', { bar }).catch(() => null);
+        if (!valid()) return;
+        action.disabled = false;
+        const limited = tr('記事APIの利用上限に達しました。', 'News API rate limit reached.');
+        if (reply?.status !== 'ok') {
+          const errors = { limited, settings: tr('分析画面の「選択足の公開記事」で接続を許可してください。',
+            'Grant access under News for selected candles on the dashboard.'),
+            unauthorized: tr('分析画面で記事専用の招待コードを確認してください。', 'Check the news invitation code on the dashboard.') };
+          output.replaceChildren(note(errors[reply?.status] || tr('この時間帯の記事を照会できませんでした。', 'Could not retrieve news for this interval.')));
+          return;
+        }
+        output.replaceChildren();
+        for (const item of reply.articles) {
+          const link = el('a', '', item.title);
+          link.href = item.url;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          output.append(el('div', 'block', note(instant(item.publishedAt) + ' · ' + item.source), link));
+          if (item.versionAvailableAt > item.publishedAt)
+            output.append(note(tr('見出しの版を確認 ', 'Headline version available ') + instant(item.versionAvailableAt)));
+        }
+        if (!reply.articles.length) output.append(note(reply.coverage === 'complete' && !reply.stale
+          ? tr('対象時間内の関連記事は0件です。', 'No relevant articles in this interval.')
+          : tr('取得できた範囲に該当記事はありません。', 'No matching articles in the retrieved coverage.')));
+        if (reply.limited) output.append(note(limited));
+        if (reply.stale) output.append(note(tr('前回取得した記事を表示しています。', 'Showing the last retrieved articles.')));
+        for (const gap of reply.gaps) {
+          const label = gap.reason === 'headline_version_unavailable'
+            ? tr('当時の見出しを確認できない記事の公開時刻 ', 'Publication time with an unverified headline version ')
+            : tr('記事の収録を確認できない範囲 ', 'Unverified archive interval ');
+          output.append(note(label + instant(gap.from) + ' – ' + instant(gap.to - 1)));
+        }
+        if (reply.articles.length) output.append(note(tr('見出しの版は配信元が示す更新日時か、このサービスがその版を観測した時刻に基づきます。',
+          'Headline versions use the publisher’s revision time or the time this service observed that version.')));
+        output.append(note(tr('出典 CoinGecko · 記事の公表時刻は値動きの原因を示しません。',
+          'Source: CoinGecko. Publication times alone do not establish what caused a price move.')));
+      });
+      action.id = 'candle-news';
+      area.append(action, output);
+      return area;
+    }
+
     async function render(view, bar, valid, again) {
       const duration = bar.minutes === 1440 ? tr('日足', '1 day') : bar.minutes + tr('分足', ' min');
       const metrics = el('div', 'block', note(tr('公開価格と照合中…', 'Checking public candles…')));
       metrics.id = 'candle-metrics';
       metrics.setAttribute('role', 'status');
-      view.append(el('div', 'block', el('h2', '', symbol + ' · ' + duration), note(range(bar.start, bar.start + bar.minutes * 60_000))), metrics, again);
+      view.append(el('div', 'block', el('h2', '', symbol + ' · ' + duration), note(range(bar.start, bar.start + bar.minutes * 60_000))), metrics, publications(bar, valid), again);
       const reply = await send('live-candle', { bar }).catch(() => null);
       if (!valid()) return;
       if (!reply?.ok) {
@@ -111,6 +162,9 @@
         return;
       }
       metrics.replaceChildren(prices(reply.candle));
+      if (Number.isFinite(reply.candle.retrievedAt)) metrics.append(note(tr('最終取得 ', 'Last retrieved ') +
+        new Date(reply.candle.retrievedAt).toISOString()));
+      if (reply.candle.gaps) metrics.append(note(reply.candle.gaps));
       // Pin the displayed order. An expired or replaced estimate must never
       // silently open the dashboard with a different notional or side.
       const order = linkedOrder();
@@ -120,6 +174,7 @@
       status.setAttribute('role', 'status');
       status.hidden = true;
       const dashboard = button(label, async () => {
+        if (!valid()) return;
         dashboard.disabled = true;
         status.hidden = true;
         try { await openCandle(bar, order?.id); }
@@ -136,7 +191,25 @@
         figure(sideText(order.side) + ' · ' + amount(order.notional))));
       else again.before(note(tr('注文条件を引き継がずに開きます。', 'Opens without linked order settings.')));
       again.before(dashboard, status);
+      return true;
     }
+    render.forming = function(view, bar, again) {
+      const observed = new Date(bar.observedAt).toISOString().replace('T', ' ').replace('Z', ' UTC');
+      const end = bar.start + bar.minutes * 60_000;
+      const block = el('div', 'block', el('h2', '', tr('形成中の足', 'Forming candle') + ' · ' + bar.exchange + ' ' + bar.symbol),
+        note(tr('開始・終了予定 ', 'Start and scheduled close ') + range(bar.start, end)),
+        note(tr('観測時刻 ', 'Observed at ') + observed),
+        note(tr('チャートの暫定値。終了時に公開価格足と照合します。', 'Provisional chart values. The close will be checked against public candles.')));
+      block.id = 'forming-candle';
+      block.append(note(['GMX','Jupiter Perps'].includes(bar.exchange)
+        ? tr('照合元　取引所のオラクル価格足', 'Reference series · exchange oracle candles')
+        : tr('照合元　取引所の約定価格足', 'Reference series · exchange trade candles')));
+      for (const [key, label] of [['open', tr('始値', 'Open')], ['high', tr('高値', 'High')],
+        ['low', tr('安値', 'Low')], ['close', tr('暫定終値', 'Provisional close')]]) {
+        block.append(row(label, price(bar[key])));
+      }
+      view.append(block, again);
+    };
     return render;
   }
   globalThis.PerpAtlasCandle = Object.freeze({ create });

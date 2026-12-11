@@ -127,6 +127,17 @@ export function renderControlLab(container, mode, symbol = 'SOL') {
     grid,
     result
   );
+  const proof = node('details');
+  proof.className = 'guard-proof';
+  proof.append(node('summary', tr('休止判定の証明と対象外', 'Pause proof and limitations')),
+    node('p', tr('前提下で証明済み · 確認済みの決済専用注文（決済用TP/SLを含む）、縮小、全決済、取消は通過。判定不能でも止めません。新規・増玉・反転だけが休止の対象です。',
+      'Proved under assumptions · Verified reduce-only orders (including exit TP/SL), reductions, closes and cancellations pass. Unknown intent never blocks. Only opens, adds and reversals can pause.')),
+    node('p', tr('反例 · 反対売買をすべて通すと、ロング2に対して通常の売り3でショート1が新規に残ります。売り1と2は通過し、休止中の売り3は反転として止まります。',
+      'Counterexample · Allowing all opposite orders would open a short of 1 when selling 3 against a long of 2. Sells of 1 and 2 pass. A regular sell of 3 pauses during an active rule.')),
+    node('p', tr('未検証 · 画面の読取、口座と時刻の鮮度、取引所の丸め処理、非対応の確定経路。相殺は符号付き、両建ては脚を特定し、同じ刻みに変換済みと仮定します。',
+      'Unverified · UI extraction, identity and clock freshness, venue rounding and unsupported confirmations. Assumes a signed net position or an identified hedge leg, normalized to the same lot size.')),
+    node('small', 'Guard v1 · 65292ade9866 · order-decision.js fb217c16c142'));
+  details.append(proof);
   container.append(details);
   update();
 }
