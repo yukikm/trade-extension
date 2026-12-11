@@ -22,6 +22,9 @@ async function check(browser,origin,locale) {
     await page.goto('http://localhost:9311/');
     await page.evaluate(async origin=>{
       const {initAssistanceSettings}=await import('./assistance-settings.js');
+      const {sizeCandidates}=await import('./size-candidates.js');
+      const report=sizeCandidates({entry:'50',stop:'45',liquidation:'20',side:'long',position:'0',
+        lossBudget:'100',dailyRemaining:'80',liquidity:'15',step:'1',feeBps:'3',slippageBps:'2'});
       const {assistanceSpec}=await import('./assistance-contract.js');
       const session='perp-atlas/explanation-session';
       const changed=[], store={};
@@ -59,6 +62,8 @@ async function check(browser,origin,locale) {
         if(feature==='direction' && m.direction) return {values:{long_net:2,short_net:-3,holdout_count:10,verdict:'long',reason:'consistent'},
           revision:'fixture-v1',comparison:{asOf:0,verdict:'long',reason:'consistent',count:20,holdMinutes:15,
             market:'BTC',notional:'100',missing:0,periods:[{start:0,end:5,count:10,gap:'3'},{start:5,end:10,count:10,gap:'7'}],long:{mean:'2',worstDecileMean:'-4'},short:{mean:'-3',worstDecileMean:'-7'}}};
+        if(feature==='size' && m.candidates)return {report,owner,
+          values:{budget_remaining:report.budget,fee_input:3,small_loss:report.candidates[0].loss,candidateCount:report.candidates.length}};
         if(feature==='size')return {values:{budget_remaining:10,candidate_net:8,candidate_loss:-4},owner};
         if(feature==='chat')return {values:{plan_delta:3,history_net:-2,sample_count:12},owner};
         if(feature!=='behavior')return null;
@@ -130,7 +135,16 @@ async function check(browser,origin,locale) {
       const flags=await page.evaluate(()=>mock.ports.at(-1).messages.find(m=>m.op==='confirm'));
       assert.equal(flags.public,true); assert.equal(flags.personal,true);
     }
-    await page.evaluate(()=>mock.direction=true);
+    await page.evaluate(()=>{ mock.candidates=true; mock.flow='counterpoint'; });
+    await features.selectOption('size'); await preview.click();
+    await consent.first().waitFor();
+    assert.deepEqual(JSON.parse(await box.locator('pre').innerText()).facts,
+      ['budget_remaining_positive','fee_input_positive','small_loss_positive','size_small_large']);
+    await consent.first().check(); assert.equal(await confirm.isDisabled(),true);
+    await consent.last().check(); await confirm.click();
+    await box.getByText(/Verified local comparison|照合済みの端末集計/).waitFor();
+    assert.match(await box.locator('.ai-body').innerText(), /AI selection · Upper size 15|AIの選択 · 上限候補 15/);
+    await page.evaluate(()=>{mock.direction=true;mock.flow='ok';});
     await features.selectOption('direction');
     await preview.click(); await consent.waitFor();
     const facts=JSON.parse(await box.locator('pre').innerText()).facts;
