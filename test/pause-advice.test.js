@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../extension/order-decision.js';
 import '../extension/pause-advice.js';
+import { createGuardService } from '../extension/guard-evidence.js';
 import { assistanceInput } from '../extension/assistance-contract.js';
 import { watchPauseSources } from '../extension/pause-dashboard.js';
 import { useCommittedHistory } from '../extension/review-history.js';
@@ -55,6 +56,79 @@ test('no additional pause without current source timestamps, even after a fresh 
     assert.equal(compare(s,recommendation(s),'enforce',now).pause,false);
   }
 });
+test('worker evidence on an uncalibrated route allows observation and never authorizes an extra pause', async () => {
+  const input = fixture();
+  let clock = now - 1;
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+  let holdPosition = false;
+  const marker = () => ({ verified:true, sequence:'1', sourceAt:clock });
+  const guard = createGuardService({
+    clock: () => clock,
+    readHistory: async () => ({ historySource:marker(), dailyComplete:true, cashflows:[{ time:clock-100, amount:'-20' }],
+      closesComplete:true, closes:[] }),
+    readPosition: async () => {
+      const stateSource = marker();
+      if (holdPosition) { entered.resolve(); await resume.promise; }
+      return { position:'0', stateSource };
+    },
+  });
+  // The background handler attaches the saved rule revision after rechecking settings.
+  const read = async () => ({ ...await guard('bulk', input.config), ruleRevision:input.config.ruleRevision });
+  clock = now;
+  input.evidence = await read();
+  assert.equal(input.evidence.daily.net, '-20');
+  assert.equal(input.evidence.freshness.reason, 'unmeasured_policy');
+  assert.equal(input.evidence.validUntil, 0);
+  const candidate = snapshot(input, now);
+  assert.ok(candidate);
+  assert.equal(candidate.stopUntil, 0);
+  assert.ok(candidate.until > now && candidate.until <= Math.min(now + 5000, input.evidence.observationValidUntil));
+  const advice = recommendation(candidate);
+  assert.equal(compare(candidate, advice, 'off', now), null);
+  const observed = compare(candidate, advice, 'observe', now);
+  assert.equal(observed.predicted, true);
+  assert.equal(observed.pause, false);
+  assert.equal(compare(candidate, advice, 'enforce', now).pause, false);
+  assert.equal(snapshot({ ...input, result:{ ...input.result, purpose:'close' } }, now), null);
+  assert.equal(compare(candidate, advice, 'observe', candidate.until), null);
+  assert.equal(snapshot(input, candidate.until), null);
+
+  holdPosition = true;
+  const pending = read();
+  await entered.promise;
+  guard.invalidate('bulk', input.config);
+  resume.resolve();
+  input.evidence = await pending;
+  assert.equal(input.evidence.freshness.reason, 'invalidated');
+  assert.equal(snapshot(input, now), null);
+});
+
+test('a calibrated worker clock bounds extra pauses and withholds an expired source', async () => {
+  const input = fixture();
+  let clock = now - 1;
+  const mark = { verified:true, sequence:'100', sourceAt:now };
+  const guard = createGuardService({
+    clock: () => clock,
+    freshnessPolicies: { bulk:{ route:'synthetic BULK', calibration:'test-only', ttlMs:1500 } },
+    readHistory: async () => ({ historySource:mark, dailyComplete:true, cashflows:[], closesComplete:true, closes:[] }),
+    readPosition: async () => ({ position:'0', stateSource:mark }),
+  });
+  const read = async () => ({ ...await guard('bulk', input.config), ruleRevision:input.config.ruleRevision });
+  clock = now;
+  input.evidence = await read();
+  assert.equal(input.evidence.freshness.reason, null);
+  const candidate = snapshot(input, now);
+  assert.ok(candidate);
+  const advice = recommendation(candidate);
+  assert.equal(candidate.stopUntil, now + 1500);
+  assert.equal(compare(candidate, advice, 'enforce', now + 1499).pause, true);
+  assert.equal(compare(candidate, advice, 'enforce', now + 1500), null);
+  clock += 1500;
+  input.evidence = await read();
+  assert.equal(input.evidence.freshness.reason, 'expired');
+  assert.equal(snapshot(input, clock), null);
+});
+
 test('only BULK supplies posting-day cash flows on the default daily calculation',()=>{
   for (const venue of venues) {
     const f=fixture(venue);

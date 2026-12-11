@@ -14,6 +14,7 @@ const {launchOptions}=require('./extension-browser.cjs');
       '<main id="placeorder-section"><input id="quantity" value="1"><div class="flex"><button class="flex-1" id="entry">Long / Buy</button></div>'+
       '<button id="exit">Close</button><button id="cancel">Cancel</button></main><div id="mount"></div>'}):route.abort());
     await page.goto('https://app.pacifica.fi/trade/SOL');
+    await page.addScriptTag({path:require.resolve('./guard-port-fixture.js')});
     await page.clock.setFixedTime(new Date('2026-01-01T12:00:00Z'));
     for(const file of ['order-decision.js','pause-advice.js','live-guard-ui.js'])
       await page.addScriptTag({path:path.join(__dirname,'../extension',file)});
@@ -31,7 +32,7 @@ const {launchOptions}=require('./extension-browser.cjs');
       };
       window.authorize=on=>chrome.storage.onChanged.emit({[permission]:{newValue:on}},'local');
       chrome.storage={onChanged:event(),local:{get:async key=>({[key]:true})}};
-      chrome.runtime={id:runtimeId,onConnect:event(),onMessage:event(),getURL:path=>'chrome-extension://fixture/'+path,
+      chrome.runtime={connect:window.fixtureGuardConnect,id:runtimeId,onConnect:event(),onMessage:event(),getURL:path=>'chrome-extension://fixture/'+path,
         getManifest:()=>({content_security_policy:{extension_pages:"script-src 'self'; object-src 'self'; frame-ancestors 'none'"}}),
         sendMessage:async m=>{
         if(m.type==='live-guard-invalidate') return {ok:true};
@@ -109,7 +110,9 @@ const {launchOptions}=require('./extension-browser.cjs');
       classify('review_rule',offer.id);
       return [offer.until-now,log.at(-1).id!==offer.id,log.at(-1).until-now];
     });
-    assert.deepEqual(initial,[5000,true,2000]);
+    // This Pacifica button may open a confirmation. Fresh source clocks can
+    // replace the observation but cannot turn this ticket into a final route.
+    assert.deepEqual(initial,[5000,true,5000]);
     await click('entry',1);
     await activate();
     await page.evaluate(()=>{
@@ -137,10 +140,10 @@ const {launchOptions}=require('./extension-browser.cjs');
       other.onMessage.emit({op:'cancel',id:second});
       other.onMessage.emit({op:'result',id:second,focus:'ask_user',expiresAt:Date.now()+5000});
     });
-    await click('entry',0);
+    await click('entry',1);
     await page.evaluate(()=>port.onMessage.emit({op:'cancel',id:log.at(-1).id}));
     await click('entry',1);
-    await activate();await page.evaluate(()=>classify());await click('entry',0);
+    await activate();await page.evaluate(()=>classify());await click('entry',1);
     await click('exit',1);await click('cancel',1);
     await activate();await page.evaluate(()=>{classify();document.getElementById('quantity').value='2';});
     await click('entry',1);
@@ -149,8 +152,8 @@ const {launchOptions}=require('./extension-browser.cjs');
       q.value='2';classify('review_rule',id);});
     await click('entry',1);
     await activate(false,false);await page.evaluate(()=>classify());await click('entry',1);
-    await activate(true);await page.evaluate(()=>classify('ask_user'));await click('entry',0);
-    await page.evaluate(()=>authorize(false));await click('entry',0);
+    await activate(true);await page.evaluate(()=>classify('ask_user'));await click('entry',1);
+    await page.evaluate(()=>authorize(false));await click('entry',1);
     await page.evaluate(()=>authorize(true));await activate();await page.evaluate(()=>classify());
     await page.locator('#pause-off').click();await click('entry',1);
     await activate();await page.evaluate(()=>{classify();port.disconnect();});await click('entry',1);

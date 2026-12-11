@@ -451,6 +451,9 @@ export function createGuardService({
       else sourceFloors.set(legScope,state);
     }
     const validUntil = dailyOnly ? (fresh ? item.until : 0) : freshness.validUntil;
+    // A current local observation describes the ticket without authorizing a stop.
+    const observationValidUntil = !dailyOnly && freshness.reason === 'unmeasured_policy' && !positionsChanged
+      ? Math.min(now + guardObservationMs, item.until) : 0;
     const verified = fresh && history.dailyComplete && Array.isArray(history.cashflows);
     const currentFlows = (history.cashflows ?? []).filter(r => r.time >= start && r.time <= item.asOf &&
       (r.time !== item.asOf || !r.subMs));
@@ -485,6 +488,7 @@ export function createGuardService({
       ...(phoenix?.version && {positionVersion:phoenix.version}),
       ...(phoenix?.position != null && observation?.orderLot && {orderLot:observation.orderLot}),
       observedAt,
+      observationValidUntil,
       freshness,
       validUntil,
       ...(fresh && !dailyOnly && {guardLedger:confirmationLedger({
