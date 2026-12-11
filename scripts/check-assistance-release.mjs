@@ -193,7 +193,7 @@ async function checkRelease(candidate,rollback) {
   for (const flavor of ['standard','beta']) {
     const suffix=flavor==='standard'?'.zip':'-beta.zip';
     const folder=join(dir,flavor+'-extension'),profile=join(dir,flavor+'-profile');
-    let id,plan,rollbackPlan;
+    let id,plan,rollbackPlan,livePlan;
     const analyses=[];
     async function open(build,step,fn) {
       const digest=install(build,suffix,folder);
@@ -252,12 +252,30 @@ async function checkRelease(candidate,rollback) {
         await page.locator('#plan-list').filter({hasText:'620.00'}).waitFor();
         const saved=await page.evaluate(async()=>(await import('./storage.js')).allPlans());
         if(!plan) plan=saved[0];
-        if(build===rollback) rollbackPlan=saved.find(row=>row.id!==plan.id);
+        if(build===rollback) rollbackPlan=saved.find(row=>row.mode==='demo' && row.id!==plan.id);
         assert.ok(build!==rollback || rollbackPlan, 'the pre-assistance UI must save a second plan');
-        assert.equal(saved.length,rollbackPlan?2:1);
+        assert.equal(saved.length,1+Number(!!rollbackPlan)+Number(!!livePlan));
         assert.deepEqual(saved.find(row=>row.id===plan.id),plan);
         if(rollbackPlan) assert.deepEqual(saved.find(row=>row.id===rollbackPlan.id),rollbackPlan);
-        if(step==='restart with permissions removed') await page.evaluate(async()=>{
+        if(livePlan) assert.deepEqual(saved.find(row=>row.id===livePlan.id),livePlan);
+        if(build===rollback) {
+          const labels=page.locator('#plan-list [data-saved-mode]');
+          assert.equal(await labels.count(),2);
+          await page.locator('#saved-plan-mode').selectOption('live');
+          await page.locator('#plan-list [data-saved-mode="live"]').filter({hasText:'712.00'}).waitFor();
+          assert.equal(await labels.count(),1);
+          assert.match(await labels.first().innerText(),/Saved in live mode · BULK|実市場で保存 · BULK/);
+          assert.equal(await page.locator('#mode').inputValue(),'demo');
+          assert.equal(await labels.getByRole('button',{name:/Delete plan|この計画を削除/}).count(),0);
+          await page.locator('#saved-plan-mode').selectOption('demo');
+        }
+        if(step==='restart with permissions removed') {
+          livePlan=await page.evaluate(async plan=>{
+            const live={...plan,id:'retained-live-plan',mode:'live',dataMode:'live',notional:712,compareNotional:712};
+            await (await import('./storage.js')).addPlan(live);
+            return live;
+          },plan);
+          await page.evaluate(async()=>{
           const db=await (await import('./storage.js')).database();
           await new Promise((resolve,reject)=>{
             const tx=db.transaction('journalDerived','readwrite');
@@ -265,6 +283,7 @@ async function checkRelease(candidate,rollback) {
             tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
           });
         });
+        }
         if(rollbackPlan) assert.deepEqual(await page.evaluate(async()=>{
           const db=await (await import('./storage.js')).database();
           return new Promise((resolve,reject)=>{

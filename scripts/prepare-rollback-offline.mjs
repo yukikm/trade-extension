@@ -29,6 +29,21 @@ export function prepareOfflineRollback(root) {
   });\n`);
   replace('extension/dashboard.js',[
     ["const replayOnly = document.documentElement.hasAttribute('data-replay-only');","const replayOnly = true;"],
+    ["function renderPlans() {",`const savedMode = el('select');
+savedMode.id = 'saved-plan-mode';
+for (const [id,label] of [['demo',tr('リプレイ','Replay')],['live',tr('実市場で保存','Saved in live mode')]]) {
+  const option = el('option',label); option.value = id; savedMode.append(option);
+}
+const savedLabel = el('label',tr('保存時のモード','Mode when saved'));
+savedLabel.append(savedMode);
+$('plan-list').before(savedLabel);
+savedMode.onchange = () => renderPlans();
+function renderPlans() {`],
+    ["const shown = contextPlans().sort((a, b) => b.time - a.time);","const shown = plans.filter(p => p.mode === savedMode.value && p.venue === $('venue').value).sort((a, b) => b.time - a.time);"],
+    ["const box = el('article', undefined, 'plan-item');",`const box = el('article', undefined, 'plan-item');
+    box.dataset.savedMode = p.mode;
+    box.append(el('p', (p.mode === 'demo' ? tr('リプレイ','Replay') : tr('実市場で保存','Saved in live mode')) + ' · ' + venueNames[p.venue]));`],
+    ["    box.append(button);\n    list.append(box);","    list.append(box);"],
   ]);
   write('extension/explanation-ui.js',`export function initExplanationSettings() {}
 export function bindExplanationHistory() {}
