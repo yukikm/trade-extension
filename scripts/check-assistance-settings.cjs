@@ -57,6 +57,20 @@ async function check(browser,origin,locale) {
       }},storage:{local:{get:async k=>({[k]:store[k]}),set:async o=>{Object.assign(store,o);for(const f of changed)f(o,'local');},
         remove:async k=>{delete store[k];for(const f of changed)f({[k]:{}},'local');}},
         session:{get:async()=>({[session]:{origin,expiresAt:Date.now()+120000}})},onChanged:{addListener:f=>changed.push(f)}}};
+      const {useCommittedHistory}=await import('./review-history.js');
+      const key=JSON.stringify(['pacifica',m.owner]);
+      m.setRevision=revision=>useCommittedHistory({revision:'global',accountRevisions:{[key]:revision}});
+      m.setRevision('local-r1');
+      m.local=[];
+      api.tabs={query:async()=>[{id:11,url:'https://app.pacifica.fi/trade/SOL'}],connect:(id,options)=>{
+        if(id!==11 || options.name!=='perp-pause-source-v1' || options.frameId!==0) throw Error('Unexpected ticket');
+        let receive;
+        const p={onMessage:{addListener:f=>{receive=f;}},onDisconnect:{addListener:()=>{}},disconnect(){this.closed=true;},
+          postMessage(message){m.local.push(message);},
+          send(){receive({op:'source',id:'ticket-id',side:'long',venue:'pacifica',symbol:'SOL',account:m.owner,mode:'observe',
+            values:{daily_remaining:'1',waiting_remaining:'0',eligible_count:'1'},until:Date.now()+60000});}};
+        m.ticket=p;queueMicrotask(()=>{if(!p.closed)p.send();});return p;
+      }};
       initAssistanceSettings({api,readEvidence:feature=>{
         const owner={venue:'bulk',account:m.owner,revision:m.revision};
         if(feature==='direction' && m.direction) return {values:{long_net:2,short_net:-3,holdout_count:10,verdict:'long',reason:'consistent'},
@@ -211,6 +225,29 @@ async function check(browser,origin,locale) {
     assert.equal(await box.locator('.ai-body a').getAttribute('href'),'https://example.org/news');
     assert.match(await box.locator('.ai-body').innerText(), /shared market factor|市場共通の要因/);
     assert.doesNotMatch(JSON.stringify(await page.evaluate(()=>mock.sent.at(-1))),/ignore|example[.]org|Wire|60000/);
+    await page.evaluate(()=>mock.owner='private-account');
+    await features.selectOption('pause');
+    assert.equal(await permission.isChecked(),false);
+    assert.equal(await page.evaluate(()=>mock.ticket),undefined);
+    await permission.check();await preview.click();await consent.waitFor();
+    const pauseFields=JSON.parse(await box.locator('pre').innerText());
+    assert.deepEqual(pauseFields.facts,['daily_remaining_positive','waiting_remaining_zero','eligible_count_positive']);
+    assert.doesNotMatch(JSON.stringify(pauseFields),/private-account|ticket-id|pacifica|local-r1|SOL/);
+    assert.equal(await page.evaluate(()=>mock.ports.at(-1).messages[0].owner.revision),'local-r1');
+    assert.equal(await page.evaluate(()=>mock.local.length),0);
+    await consent.check();await page.evaluate(()=>mock.setRevision('local-r2'));
+    await confirm.click({timeout:1500}).catch(()=>{});
+    await box.getByText(/Conditions changed|条件が変わり/).waitFor();
+    assert.equal(await page.evaluate(()=>mock.local.some(m=>m.op==='result')),false);
+    await send();
+    await box.getByText(/Verified local comparison|照合済みの端末集計/).waitFor();
+    const result=await page.evaluate(()=>mock.local.at(-1));
+    assert.equal(result.op,'result');assert.equal(result.focus,'review_rule');assert.equal(result.id,'ticket-id');
+    assert.deepEqual(Object.keys(result).sort(),['expiresAt','focus','id','op']);
+    await permission.uncheck();
+    assert.equal(await page.evaluate(()=>mock.local.at(-1).op),'cancel');
+    assert.equal(await page.evaluate(()=>mock.ticket.closed),true);
+    await features.selectOption('news');
     const n=await page.evaluate(()=>mock.ports.length);
     await page.evaluate(()=>mock.overlap=true);
     await preview.click();

@@ -1,0 +1,114 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import '../extension/order-decision.js';
+import '../extension/pause-advice.js';
+import { assistanceInput } from '../extension/assistance-contract.js';
+import { watchPauseSources } from '../extension/pause-dashboard.js';
+import { useCommittedHistory } from '../extension/review-history.js';
+
+const {snapshot,compare,totals}=globalThis.PerpAtlasPauseAdvice;
+const account='1'.repeat(32), now=1700000000000;
+const venues=['bulk','pacifica','phoenix','jupiter','gmtrade'];
+function fixture(venue='bulk',purpose='open') {
+  const identity={account,pdaIndex:0,subaccount:0};
+  const config={...identity,dailyLimit:'100',ruleRevision:'rev',timeZone:'UTC',dailyBasis:'posted-cashflows'};
+  const daily={...identity,venue,status:'verified',net:'-20',currency:'USD',start:now-10000,end:now+10000,
+    asOf:now-100,validUntil:now+5000};
+  const evidence={...identity,symbol:'SOL',daily,ruleRevision:'rev',ok:true,observedAt:now,validUntil:now+5000,
+    position:'0',rules:[{status:'inactive'}],
+    sourceFreshness:{verified:true,ledgerAt:now-100,positionAt:now,validUntil:now+2000}};
+  const data={status:'bound',unit:'SOL',fingerprint:'original',rawValue:'1',value:1,side:'long'};
+  const result={decision:'pass',purpose,side:'long'};
+  return {venue,symbol:'SOL',config,evidence,data,result};
+}
+function recommendation(source,focus='review_rule') {
+  return {key:source.key,at:now,until:source.until,stopUntil:source.stopUntil,focus};
+}
+for(const venue of venues) test(venue+' · only certified entries and increases qualify',()=>{
+  for(const purpose of ['open','increase','open-or-increase','reduce','close','reduceOnly','takeProfit',
+      'stopLoss','tp/sl','cancel','reverse','unknown',null]) {
+    const f=fixture(venue,purpose);
+    const s=snapshot(f,now);
+    if(['open','increase'].includes(purpose) || purpose==='open-or-increase' && ['jupiter','gmtrade'].includes(venue)) {
+      const a=recommendation(s);
+      assert.equal(compare(s,a,'observe',now).pause,false);
+      assert.equal(compare(s,a,'enforce',now).pause,true);
+      assert.equal(compare(s,a,'off',now),null);
+      assert.equal(compare(s,a,'enforce',now+1999).pause,true);
+      assert.equal(compare(s,a,'enforce',now+2000).pause,false);
+      assert.equal(compare(s,a,'enforce',now+5000),null);
+      assert.equal(compare(s,a,'enforce',now-1),null);
+      assert.equal(compare(s,recommendation(s,'ask_user'),'enforce',now).pause,false);
+      f.result.decision='unknown';
+      assert.equal(snapshot(f,now),null);
+    } else assert.equal(s,null,purpose);
+  }
+});
+test('no additional pause without current source timestamps, even after a fresh local read',()=>{
+  for(const sourceFreshness of [undefined,{}, {verified:true,positionAt:now,ledgerAt:now,validUntil:now+5000},
+    {verified:true,positionAt:now-5000,ledgerAt:now-100,validUntil:now+5000},
+    {verified:true,positionAt:now,ledgerAt:now-100,validUntil:now}]) {
+    const f=fixture();
+    f.evidence.sourceFreshness=sourceFreshness;
+    const s=snapshot(f,now);
+    assert.equal(s.stopUntil,0);
+    assert.equal(compare(s,recommendation(s),'enforce',now).pause,false);
+  }
+});
+test('time, owner, rule, side, input and position are pinned to the reviewed evidence',()=>{
+  const a=recommendation(snapshot(fixture(),now));
+  for(const change of [
+    f=>f.config.account='other',f=>f.config.ruleRevision='new',f=>f.config.pdaIndex=1,
+    f=>f.evidence.daily.account='other',f=>f.evidence.daily.net='1',f=>f.evidence.daily.asOf++,
+    f=>f.evidence.daily.validUntil=now,f=>f.evidence.daily.end=now,f=>f.evidence.daily.status='unknown',
+    f=>f.evidence.observedAt=now+1,f=>f.evidence.validUntil=now,f=>f.evidence.position='1',
+    f=>f.evidence.rules[0].status='unknown',f=>f.data.fingerprint='changed',f=>f.data.rawValue='1.000000000000000001',
+    f=>f.data.side='short',f=>f.data.unit='BTC',f=>f.result.decision='unknown',f=>f.config.accountGeneration='new',
+    f=>f.config.dailyOnly=true,f=>f.evidence.pdaConflicted=true,f=>f.evidence.positionsChanged=true]) {
+    const f=fixture(); change(f);
+    assert.equal(compare(snapshot(f,now),a,'enforce',now),null,String(change));
+  }
+});
+test('exact residual signs and no raw ledger or order fields in the model input',()=>{
+  const f=fixture();
+  f.config.lossThreshold='100'; f.evidence.rules.push({status:'active',until:now+1800});
+  f.result.decision='pause';
+  for (const [net,state] of [['-99.999999999999999999999999999999','positive'],['-100','zero'],
+    ['-100.000000000000000000000000000001','negative']]) {
+    f.evidence.daily.net=net;
+    const s=snapshot(f,now);
+    assert.deepEqual(assistanceInput('pause',s.values,'ja'),{version:3,scope:'personal',task:'pause',locale:'ja',
+      facts:['daily_remaining_'+state,'waiting_remaining_positive','eligible_count_positive']});
+    assert.equal(compare(s,recommendation(s,'ask_user'),'enforce',now).baseline,true);
+    assert.equal(compare(s,recommendation(s,'invalid'),'enforce',now),null);
+    assert.equal(compare(s,recommendation(s),'enforce',now+1800),null);
+  }
+});
+test('agreement denominator excludes missing comparisons',()=>{
+  assert.deepEqual(totals([]),{n:0,excess:0,missed:0,agreement:null});
+  const rows=[{predicted:true,baseline:true},{predicted:false,baseline:true},
+    {predicted:true,baseline:false},{predicted:false,baseline:false}];
+  assert.deepEqual(totals(rows),{n:4,excess:1,missed:1,agreement:50});
+});
+test('dashboard accepts a single matching top-frame source only, scoped to its journal revision',async()=>{
+  const ports=[],api={tabs:{query:async()=>[1,2].map(id=>({id,url:'https://app.pacifica.fi/trade/SOL'})),
+    connect(id,options){
+      assert.equal(options.frameId,0);
+      const p={onDisconnect:{addListener(fn){p.drop=fn;}},onMessage:{addListener(fn){p.receive=fn;}},disconnect(){p.closed=true;}};
+      ports.push(p);return p;
+    }}};
+  const sources=watchPauseSources(api,()=>{});
+  await Promise.resolve();
+  const value={op:'source',venue:'pacifica',account,side:'long',mode:'observe',values:{},symbol:'SOL',id:'n',until:Date.now()+60000};
+  useCommittedHistory({revision:'global',accountRevisions:{}});
+  ports[0].receive(value);
+  assert.equal(sources.read(),null);
+  useCommittedHistory({revision:'global',accountRevisions:{[JSON.stringify(['pacifica',account])]:'scoped'}});
+  assert.equal(sources.read().owner.revision,'scoped');
+  ports[1].receive({...value,symbol:'ETH'});
+  assert.equal(sources.read().revision,'n');
+  ports[1].receive(value);assert.equal(sources.read(),null);
+  ports[1].drop(); assert.equal(sources.read().revision,'n');
+  ports[0].receive({op:'withdraw',id:'n'});assert.equal(sources.read(),null);
+  sources.close();assert.equal(ports[0].closed,true);
+});

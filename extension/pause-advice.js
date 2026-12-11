@@ -1,0 +1,201 @@
+// Isolated world. The dashboard is the only document allowed to ask the
+// explanation worker for a classification. Order capture only reads memory.
+(() => {
+  const tr = globalThis.PerpAtlasI18n?.tr ?? (ja => ja);
+  const {validPublicKey} = globalThis.PerpAtlasOrderDecision;
+  const permission = 'perp-atlas/assistance/v1/pause';
+  const venues = ['bulk','pacifica','phoenix','jupiter','gmtrade'];
+  const valid = n => Number.isSafeInteger(n) && n > 0 && n < 8640000000000000;
+  const scale = 10n ** 30n;
+  function amount(value) {
+    const m = typeof value === 'string' && /^(-?)(\d{1,38})(?:\.(\d{1,30}))?$/.exec(value);
+    if (!m) return null;
+    return (BigInt(m[2]) * scale + BigInt((m[3] || '').padEnd(30,'0'))) * (m[1] ? -1n : 1n);
+  }
+  const sign = n => n < 0n ? '-1' : n > 0n ? '1' : '0';
+  function snapshot({venue,symbol,config:c,evidence:e,data:d,result:r}, now) {
+    const day = e?.daily;
+    if (!valid(now) || !venues.includes(venue) || !['SOL','BTC','ETH'].includes(symbol) ||
+        !c || c.dailyOnly || !validPublicKey(c.account) || !c.ruleRevision || c.ruleRevision !== e?.ruleRevision ||
+        e.ok !== true || e.account !== c.account || e.symbol !== symbol || e.positionsChanged || e.pdaConflicted ||
+        !valid(e.observedAt) || e.observedAt > now || !valid(e.validUntil) || now >= Math.min(e.validUntil,e.observedAt+5000) ||
+        day?.status !== 'verified' || day.currency !== 'USD' || day.venue !== venue || day.account !== c.account ||
+        !valid(day.start) || !valid(day.end) || !valid(day.asOf) || day.start > day.asOf || day.asOf > now ||
+        !valid(day.validUntil) || now >= Math.min(day.end,day.validUntil) ||
+        !['pdaIndex','subaccount'].every(k=>Number.isInteger(c[k]) && c[k]>=0 && c[k]<=(venue==='phoenix'?255:0) &&
+          c[k]===e[k] && c[k]===day[k]) ||
+        d?.status !== 'bound' || d.unit !== symbol || !d.fingerprint || d.side !== r?.side ||
+        !['long','short'].includes(r?.side) || !['pause','pass'].includes(r.decision) ||
+        !(['open','increase'].includes(r.purpose) ||
+          r.purpose === 'open-or-increase' && ['jupiter','gmtrade'].includes(venue)) ||
+        !Array.isArray(e.rules) || e.rules.length !== (c.lossThreshold ? 2 : 1) ||
+        !e.rules.every(rule=>rule?.status === 'inactive' || rule?.status === 'active' && valid(rule.until) && rule.until > now) ||
+        (r.decision === 'pause') !== e.rules.some(rule=>rule.status === 'active')) return null;
+    const limit = amount(c.dailyLimit), net = amount(day.net);
+    if (!(limit > 0n) || net === null) return null;
+    const values = { daily_remaining:sign(limit+net), waiting_remaining:e.rules[1]?.status === 'active' ? '1' : '0', eligible_count:'1' };
+    const key = JSON.stringify([venue,symbol,c.account,c.accountGeneration,c.pdaIndex,c.subaccount,c.ruleRevision,
+      c.dailyLimit,c.dailyBasis,c.timeZone,c.lossThreshold,c.cooldownMs,day.start,day.end,day.asOf,day.net,
+      e.position,e.positionVersion,e.rules,d.fingerprint,d.rawValue,d.displayedSize,d.value,d.side,r.purpose,r.decision]);
+    const until = Math.min(e.validUntil,e.observedAt+5000,day.validUntil,day.end,...e.rules.filter(rule=>rule.status==='active').map(rule=>rule.until));
+    // A local read time is not proof of the exchange's source time. None of
+    // the current adapters certifies both positions and ledger (#30).
+    const source = e.sourceFreshness;
+    const certified = source?.verified === true && valid(source.positionAt) && valid(source.ledgerAt) &&
+      source.positionAt <= e.observedAt && source.ledgerAt <= day.asOf && valid(source.validUntil) &&
+      now < Math.min(source.validUntil,source.positionAt+5000,source.ledgerAt+5000);
+    const stopUntil = certified ? Math.min(until,source.validUntil,source.positionAt+5000,source.ledgerAt+5000) : 0;
+    return {key,values,until,stopUntil,baseline:r.decision==='pause',side:d.side,venue,symbol,account:c.account};
+  }
+
+  function compare(current,advice,mode,now) {
+    if (!current || !valid(current.until) || !advice || !['observe','enforce'].includes(mode) ||
+        current.key !== advice.key || !valid(now) || !valid(advice.at) || advice.at > now ||
+        !valid(advice.until) || now >= Math.min(current.until,advice.until,advice.at+5000) ||
+        !['review_rule','ask_user'].includes(advice.focus)) return null;
+    const predicted = advice.focus === 'review_rule';
+    const pause=mode === 'enforce' && predicted && now < current.stopUntil && now < advice.stopUntil;
+    const expires=Math.min(current.until,advice.until,advice.at+5000);
+    return {baseline:current.baseline,predicted,at:now,focus:advice.focus,values:{...current.values},
+      market:current.venue+' / '+current.symbol,side:current.side,pause,
+      until:pause ? Math.min(expires,current.stopUntil,advice.stopUntil) : expires};
+  }
+  function totals(log) {
+    const n = log.length;
+    const excess = log.filter(row=>row.predicted && !row.baseline).length;
+    const missed = log.filter(row=>!row.predicted && row.baseline).length;
+    return {n,excess,missed,agreement:n ? Math.round(100*(n-excess-missed)/n) : null};
+  }
+
+  function mount({make,details,signal,read,api=globalThis.chrome}) {
+    if (!api?.runtime?.onConnect || !api.storage?.local) return;
+    const wrap = make('div'), status = make('p'), metrics = make('p'), history = make('ol');
+    const controls = make('div'), actions = {};
+    const help = make('p',tr(
+      'このタブの新規・増玉だけが対象です。観察は既存ルールとAIの提案を比べます。追加休止を選ぶと、AIがルール確認を提案した場合に最長5秒休止します。取引所の情報時刻を検証できない場合は観察のみです。現在の5社は観察のみです。',
+      'Only verified new entries and increases in this tab qualify. Observe compares AI suggestions with existing rules. Extra pause holds a rule-review suggestion for up to five seconds when exchange timestamps are verified. All five current venues are observation-only.'));
+    const disclosure = make('p',tr(
+      '保存した日次上限と照合済みの当日受払が必要です。ダッシュボードの「追加AI機能の設定」→「休止」で毎回送信を確認します。照合記録はこのタブに最新100件だけ保持し、解除・口座切替で消去します。',
+      'Requires a saved daily limit and verified daily cash flows. Confirm each request under Additional AI feature settings → Pause on the dashboard. The last 100 comparisons stay in this tab until disabled or the account changes.'));
+    wrap.className='fields'; wrap.hidden=true;
+    status.setAttribute('role','status');
+    const rows = make('details'); rows.append(make('summary',tr('既存ルールとの照合記録','Comparisons with existing rules')),history);
+    for (const [id,label] of Object.entries({observe:tr('観察を開始','Observe'),enforce:tr('追加休止を許可','Allow extra pause'),off:tr('解除・記録を削除','Disable and clear')})) {
+      const b=actions[id]=make('button',label); b.type='button'; b.id='pause-'+id;
+      b.addEventListener('click',event=>{
+        if (!event.isTrusted || !allowed || wrap.hidden || !scope || mode===id) return;
+        revoke(); mode=id; if(id==='off') log.length=0; update();
+      },{signal});
+      controls.append(b);
+    }
+    wrap.append(help,disclosure,controls,status,metrics,rows); details.append(wrap);
+    let allowed=false,scope=false,mode='off',pending,advice,serial=0;
+    const clients=new Set(),log=[];
+    function send(port,message) { try {port.postMessage(message);} catch {clients.delete(port);} }
+    function revoke() {
+      if (pending) for (const port of clients) send(port,{op:'withdraw',id:pending.id});
+      pending=advice=null;
+    }
+    const get = now => { try {return snapshot(read(),now);} catch {return null;} };
+    function update() {
+      wrap.hidden=!scope || !allowed;
+      if (wrap.hidden) return;
+      for (const [id,b] of Object.entries(actions)) b.disabled=id===mode;
+      const now=Date.now(), current=mode==='off' ? null : get(now);
+      if(pending && (!current || current.key!==pending.key || now < pending.at || now >= pending.until)) revoke();
+      if(current && !pending) {
+        pending={key:current.key,id:crypto.randomUUID(),at:now,until:now+60000};
+        for (const port of clients) publish(port,current);
+      }
+      const row=compare(current,advice,mode,now);
+      if (advice && !row) revoke();
+      const prefix = mode==='off' ? tr('無効','Off') : mode==='enforce' && current?.stopUntil>now ?
+        tr('追加休止を許可','Extra pause allowed') : tr('観察のみ','Observation only');
+      const note=mode==='off' ? '' : !current ? tr('対象注文と当日の根拠を確認してください。','Check the eligible order and daily evidence.') :
+        !row ? tr('ダッシュボードで送信内容を確認してください。','Review the request on the dashboard.') :
+        (row.predicted ? tr('AIは休止ルールの確認を提案','AI suggests reviewing your pause rule') : tr('AIは振り返りを提案','AI suggests reflection')) +
+          tr(' · 期限 ', ' · Expires ') + new Date(row.until).toLocaleTimeString();
+      status.textContent=[prefix,note].filter(Boolean).join(' · ');
+      const {n,agreement,excess,missed}=totals(log);
+      metrics.textContent=tr('比較 '+n+'件 · 一致率 ','Compared '+n+' · Agreement ')+(n ? agreement+'%' : '—')+
+        tr(' · 過剰停止候補 '+excess+'件 · 見逃し '+missed+'件',' · Extra pause candidates '+excess+' · Missed '+missed);
+      rows.hidden=!n;
+      if(!n) history.replaceChildren();
+    }
+    function publish(port,current) {
+      if(!pending || pending.key!==current?.key) return;
+      const {venue,account,symbol,values,side}=current;
+      send(port,{op:'source',id:pending.id,venue,account,symbol,values,side,until:pending.until,mode});
+    }
+    function connect(port) {
+      if(port.name!=='perp-pause-source-v1') return;
+      const sender=port.sender;
+      // Chrome's tabs.connect omits tab and frameId even on the top-level
+      // dashboard. Never infer top-level status from missing fields alone.
+      // A framed dashboard must be impossible in the installed extension.
+      const policy=api.runtime.getManifest?.()?.content_security_policy?.extension_pages;
+      const ancestors=policy?.split(';').find(rule=>/^\s*frame-ancestors\b/i.test(rule));
+      if(sender?.id!==api.runtime.id || sender.origin!==api.runtime.getURL('').slice(0,-1) ||
+          sender.url?.split(/[?#]/)[0]!==api.runtime.getURL('dashboard.html') ||
+          !/^\s*frame-ancestors\s+'none'\s*$/i.test(ancestors) ||
+          sender.frameId!==undefined && sender.frameId!==0 ||
+          sender.tab!==undefined && !Number.isInteger(sender.tab?.id)) { port.disconnect(); return; }
+      clients.add(port);
+      port.onDisconnect.addListener(()=>{clients.delete(port);if(advice?.port===port){revoke();update();}});
+      port.onMessage.addListener(msg=>{
+        if(!clients.has(port) || !pending || msg?.id!==pending.id) return;
+        if(msg.op==='cancel') {revoke();update();return;}
+        const now=Date.now(),current=get(now);
+        if(msg.op!=='result' || !allowed || !scope || mode==='off' || !current || current.key!==pending.key ||
+          now<pending.at || now>=pending.until || !valid(msg.expiresAt) || msg.expiresAt<=now || msg.expiresAt>now+5000 ||
+          !['review_rule','ask_user'].includes(msg.focus)) {revoke();update();return;}
+        advice={key:current.key,focus:msg.focus,at:now,until:Math.min(current.until,msg.expiresAt,pending.until),
+          stopUntil:current.stopUntil,port};
+        update();
+      });
+      if(pending) publish(port,get(Date.now()));
+    }
+    function evaluate(context,now) {
+      if(!allowed || !scope || mode==='off' || !advice || !clients.has(advice.port)) return false;
+      const current=snapshot(context,now);
+      const row=compare(current,advice,mode,now);
+      if(!row) {revoke();return false;}
+      if(mode==='observe' || now>=Math.min(current.stopUntil,advice.stopUntil)) {
+        log.unshift(row); if(log.length>100) log.pop();
+        const label=v=>v?tr('休止','pause'):tr('通過','pass');
+        const signLabel=v=>v==='1'?tr('正','positive'):v==='-1'?tr('負','negative'):tr('ゼロ','zero');
+        const reason=row.predicted ? tr('休止条件の確認','review the pause rule') : tr('本人に確認','ask the user');
+        history.prepend(make('li',new Date(now).toLocaleTimeString()+' · '+row.market+' / '+row.side+' · '+
+          tr('既存 ','Rules ')+label(row.baseline)+' · AI '+label(row.predicted)+' ('+reason+')'+
+          tr(' · 日次残枠 ',' · Daily remaining ')+signLabel(row.values.daily_remaining)+
+          tr(' · 待機残り ',' · Wait remaining ')+signLabel(row.values.waiting_remaining)+
+          tr(' · 対象件数 ',' · Eligible count ')+signLabel(row.values.eligible_count)+
+          tr(' · 期限 ',' · Expires ')+new Date(row.until).toLocaleTimeString()));
+        if(history.children.length>100) history.lastElementChild.remove();
+      }
+      return row.pause;
+    }
+    function setScope(next) {
+      revoke(); mode='off'; log.length=0; history.replaceChildren();
+      scope=!!next?.dailyLimit && !next.dailyOnly && !!next.ruleRevision; update();
+    }
+    function grant(value) {
+      allowed=value===true;
+      if(!allowed) {revoke(); mode='off'; log.length=0; history.replaceChildren();status.textContent=metrics.textContent='';}
+      update();
+    }
+    function changed(changes,area) {
+      if(area==='local' && changes[permission]) {serial++;grant(changes[permission].newValue);}
+    }
+    api.runtime.onConnect.addListener(connect);
+    api.storage.onChanged?.addListener(changed);
+    const seq=serial;
+    void api.storage.local.get(permission).then(v=>{if(seq===serial && !signal.aborted) grant(v[permission]);}).catch(()=>{});
+    signal.addEventListener('abort',()=>{
+      serial++; revoke(); api.runtime.onConnect.removeListener(connect); api.storage.onChanged?.removeListener(changed);
+      for(const port of clients) port.disconnect();
+    },{once:true});
+    return {setScope,revoke,update,evaluate};
+  }
+  globalThis.PerpAtlasPauseAdvice=Object.freeze({snapshot,compare,totals,mount});
+})();

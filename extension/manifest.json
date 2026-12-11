@@ -1,5 +1,8 @@
 {
   "manifest_version": 3,
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'; frame-ancestors 'none'"
+  },
   "name": "Perp Atlas",
   "default_locale": "en",
   "description": "__MSG_description__",
@@ -62,6 +65,7 @@
         "position-estimate-ui.js",
         "bulk-guard-form.js",
         "guard-settings-ui.js",
+        "pause-advice.js",
         "live-guard-ui.js",
         "position-cap.js",
         "position-proof.js",
