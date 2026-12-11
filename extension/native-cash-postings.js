@@ -1,5 +1,5 @@
 import { needsPayment, paidFunding } from './gmtrade-funding-paid.js';
-import { collateralTokens } from './gmtrade-tokens.js';
+import { collateralTokens } from './gmtrade-pools.js';
 import { fundingReceipt } from './gmtrade-funding.js';
 import { decimal, textAmount, UNIT } from './decimal.js';
 import { GMTRADE_POOLS, gmtradeHistoryReason } from './gmtrade-settlement.js';
