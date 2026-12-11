@@ -8,10 +8,12 @@ import { phoenixGuardHistory } from './phoenix-guard-history.js';
 
 async function gmtradeGuardHistory(account, fetcher, now, start, basis) {
   const pages = [];
+  const checkFunding = globalThis.chrome?.permissions?.contains ?
+    await chrome.permissions.contains({origins:['https://api.mainnet-beta.solana.com/*']}) : false;
   let before = null, pageError;
   do {
     try {
-      const page = await gmtradeOwnerPage(account, { before, fetcher });
+      const page = await gmtradeOwnerPage(account, { before, fetcher, checkFunding });
       pages.push(page.events);
       before = page.next;
     } catch (error) {

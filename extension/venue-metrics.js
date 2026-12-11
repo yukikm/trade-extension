@@ -26,7 +26,7 @@ function format(value) {
 // A JSON number just below a depth boundary may round up in binary64.
 // Keep the source digits for level fields, preserving numeric slots and times.
 function levelDigits(key, value, context) {
-  return typeof value === 'number' && ['px', 'sz', 'p', 'a', '0', '1'].includes(key)
+  return typeof value === 'number' && ['px', 'sz', 'p', 'a', '0', '1', 'markPrice', 'mark'].includes(key)
     ? context?.source ?? value : timestampDigits(key, value, context);
 }
 const bookFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 * Number(PRECISION) });
@@ -38,9 +38,9 @@ function unix(value, unit) {
 }
 function book(sides, quote, unpack, symbol) {
   const levels = orderBook(sides, unpack);
-  if (!levels) throw Error(tr('板の価格・数量を照合できません。', 'Cannot verify order book prices and quantities.'));
-  if (levels[0][0][0] > levels[1][0][0])
-    throw Error(tr('買い板と売り板の順序を確認できません。', 'Cannot verify the bid and ask order.'));
+  if (!levels) return { errorCode: 'invalid', error: tr('板の価格・数量を照合できません。', 'Cannot verify order book prices and quantities.') };
+  if (levels[0][0][0] >= levels[1][0][0])
+    return { errorCode: 'crossed', error: tr('買い板と売り板の順序を確認できません。', 'Cannot verify the bid and ask order.') };
   const lines = levels.map(([[price, size]], i) =>
     (i ? tr('最良売り', 'Best ask') : tr('最良買い', 'Best bid')) + ' ' + bookFormat.format(textAmount(price)) +
     ' ' + quote + ' × ' + bookFormat.format(textAmount(size)) + ' ' + symbol);
@@ -48,6 +48,9 @@ function book(sides, quote, unpack, symbol) {
 }
 
 function impactLines({ levels, quote }, { side, notional, compareNotional }) {
+  // The dashboard inputs are USD. This view has no verified USD/USDC rate.
+  if (quote !== 'USD') return [tr('USD元本をUSDCへ換算するレートを確認できないため、板でのサイズ別試算を保留します。',
+    'Size estimates require a verified USD to USDC exchange rate.')];
   const direction = side === 'long' ? tr('買い', 'Buy') : tr('売り', 'Sell');
   const rows = [notional, compareNotional].map(amount => {
     const estimate = priceAtSize(levels[side === 'long' ? 1 : 0], side, amount);
@@ -99,15 +102,17 @@ export async function loadVenueMetrics(venue, { fetcher = publicMarketFetch, sig
       if (p.symbol !== symbol + '-USD' || p.updateType !== 'snapshot')
         throw Error(tr('対象市場の板を確認できません。', 'Cannot verify this market’s order book.'));
       // The current server uses nanoseconds. Previous snapshots used milliseconds.
+      const nativeNs = num(p.timestamp) > 1e15;
+      const observedAt = unix(p.timestamp, nativeNs ? 'ns' : 'ms');
       return {
         ...book(p.levels, 'USD', (r) => [r.px, r.sz], symbol),
-        observedAt: unix(p.timestamp, num(p.timestamp) > 1e15 ? 'ns' : 'ms'),
+        observedAt, observedAtNs: nativeNs ? String(p.timestamp) : String(BigInt(observedAt) * 1_000_000n),
       };
     });
     add(tr('BULK SOL-USD 市場指標', 'BULK SOL-USD metrics'), bulk + 'ticker/' + symbol + '-USD', (p) => {
       if (p.symbol !== symbol + '-USD') throw Error(tr('対象市場を確認できません。', 'Cannot verify this market.'));
       return {
-        observedAt: unix(p.timestamp, 'ns'),
+        observedAt: unix(p.timestamp, 'ns'), markPrice: p.markPrice,
         lines: [
           tr('マーク価格　', 'Mark price ') + format(p.markPrice) + ' USD',
           tr('資金調達率（1時間）　', 'Hourly funding rate ') + format(num(p.fundingRate) * 100) + '%',
@@ -125,7 +130,7 @@ export async function loadVenueMetrics(venue, { fetcher = publicMarketFetch, sig
       if (rows.length !== 1) throw Error(tr('対象の契約を特定できません。', 'Cannot identify the selected contract.'));
       const [r] = rows;
       return {
-        observedAt: unix(r.timestamp, 'ms'),
+        observedAt: unix(r.timestamp, 'ms'), markPrice: r.mark,
         lines: [
           tr('マーク価格　', 'Mark price ') + format(r.mark) + ' USDC',
           tr('前時間の資金調達率　', 'Last hour’s funding rate ') + format(num(r.funding) * 100) + '%',

@@ -6,6 +6,7 @@ import { replaySummary } from './replay-summary.js';
 import { demoExecutionEvidence, parseExecutionEvidence } from './execution-evidence.js';
 import { assessBundle, parseAssessmentBundle } from './holdout-assessment.js';
 import { archiveCostSchedule, parseCostSchedule } from './historical-costs.js';
+import { restoreRecordedBooks } from './public-book-archive.js';
 import { executionEstimate } from './execution-estimate.js';
 
 const engine = 'market-replay/2';
@@ -150,10 +151,14 @@ export async function reproducePlan(plan) {
   if (same && plan.execution && (plan.executionFile || plan.execution.synthetic)) {
     try {
       if (plan.executionFile && e.executionFingerprint && e.executionFingerprint !== plan.executionFile.sha256) throw Error('fingerprint');
-      const evidence = plan.executionFile
-        ? parseExecutionEvidence(await unpackEvidence(plan.executionFile),plan.venue,plan.symbol)
-        : demoExecutionEvidence(market);
       const saved = plan.execution;
+      let evidence;
+      if (plan.executionFile) {
+        const text = await unpackEvidence(plan.executionFile);
+        if (saved.automatic && !e.executionFingerprint) throw Error('missing recording fingerprint');
+        evidence = saved.automatic ? restoreRecordedBooks(text,plan.venue,plan.symbol,e.asOf) :
+          parseExecutionEvidence(text,plan.venue,plan.symbol);
+      } else evidence = demoExecutionEvidence(market);
       const value = executionEstimate(sim,{...e.inputs,notional:saved.notional,compareNotional:saved.compareNotional},evidence,
         {venue:plan.venue,symbol:plan.symbol,mode:market.mode,asOf:e.asOf,costSchedule},saved.screen);
       // Earlier manual/order estimates predate the explicit cost-basis field.

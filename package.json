@@ -9,6 +9,7 @@
     "package": "node scripts/package.js",
     "package:approved-replay": "node scripts/approved-replay/package.mjs",
     "package:demo": "node scripts/package-demo.mjs",
+    "test:distribution": "npm run package && node scripts/package.js --explanation-origin=https://perp-atlas-explanations.perp-atlas.workers.dev && node scripts/check-distribution-numbers.cjs",
     "test:demo": "node scripts/package-demo.mjs && node scripts/check-portable-demo.mjs",
     "test:replay-journey": "node scripts/check-replay-journey.cjs",
     "start": "node scripts/demo.js",

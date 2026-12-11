@@ -1,8 +1,11 @@
+import { timestampDigits } from '../extension/decimal.js';
+import { bonkSpot, contractVenues } from '../extension/contract-registry.js';
+import { derivativeSnapshot } from './derivatives.js';
 import { matchesSpotPair, spotSeries } from '../extension/spot-series.js';
 
 // Each registered pool gets its own bounded cache and revision history.
 // Coin-level snapshots and news refer to the underlying asset.
-export const registries = new Map(Object.values(spotSeries).map(spec =>
+export const registries = new Map([...Object.values(spotSeries), bonkSpot].map(spec =>
   [spec.market, Object.freeze({ ...spec, version: '1', quote: 'USD', volumeUnit: 'USD', intervalMs: 300_000 })]
 ));
 const step = 300_000;
@@ -25,6 +28,22 @@ function failure(error) {
   return ['AbortError', 'TimeoutError'].includes(error?.name)
     ? new ApiError(504, 'source_timeout')
     : new ApiError(503, 'source_unavailable');
+}
+
+// A caller can reach its deadline while waiting on a shared request, or on
+// a transport that has not yet responded to cancellation.
+async function beforeDeadline(deadline, read) {
+  if (!deadline) return read();
+  const timeout = () => new ApiError(504, 'source_timeout');
+  if (deadline.aborted) throw timeout();
+  let expire;
+  const limit = new Promise((_, reject) => { expire = () => reject(timeout()); });
+  deadline.addEventListener('abort', expire, { once: true });
+  try {
+    return await Promise.race([read(), limit]);
+  } finally {
+    deadline.removeEventListener('abort', expire);
+  }
 }
 
 function assertSource(ok) {
@@ -87,6 +106,12 @@ function validateInput(route, query, now) {
   }[route];
   const params = {};
   for (const [key, value] of query) {
+    if (route === 'snapshot' && key === 'venue') {
+      if (Object.hasOwn(params, key)) throw new ApiError(400, 'invalid_request');
+      if (!contractVenues.includes(value)) throw new ApiError(422, 'unsupported_series');
+      params.venue = value;
+      continue;
+    }
     if (!keys.includes(key) || Object.hasOwn(params, key)) throw new ApiError(400, 'invalid_request');
     params[key] = value;
   }
@@ -168,29 +193,44 @@ export function createMarketData({
   const inflightRequests = new Map();
   const upstream = proKey ? 'https://pro-api.coingecko.com/api/v3' : 'https://api.coingecko.com/api/v3';
   const headers = proKey ? { 'x-cg-pro-api-key': proKey } : demoKey ? { 'x-cg-demo-api-key': demoKey } : {};
-  async function get(path, params) {
+  async function get(path, params, deadline) {
+    deadline?.throwIfAborted();
     const url = new URL(upstream + path);
     url.search = new URLSearchParams(params);
     if (inflightRequests.has(url.href)) return inflightRequests.get(url.href);
-    const request = (async () => {
+    const request = beforeDeadline(deadline, async () => {
       const response = await fetcher(url, {
         headers,
         redirect: 'error',
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: deadline ?? AbortSignal.timeout(timeoutMs),
       });
       if (response.status === 429)
         throw new ApiError(429, 'rate_limited', response.headers.get('retry-after'));
       if (response.status === 504 || response.status === 408) throw new ApiError(504, 'source_timeout');
       assertSource(response.ok);
       return response.json();
-    })().finally(() => inflightRequests.delete(url.href));
+    }).finally(() => inflightRequests.delete(url.href));
     inflightRequests.set(url.href, request);
     return request;
   }
 
-  async function snapshot() {
-    const res = await cache.read('snapshot', 'coins:' + registry.aggregateCoin + ':usd', 30_000, async () => {
-      const rows = await get('/coins/markets', { vs_currency: 'usd', ids: registry.aggregateCoin });
+  async function publicJson(url, deadline) {
+    deadline.throwIfAborted();
+    // CoinGecko credentials only belong to the CoinGecko origin.
+    const response = await fetcher(new URL(url), { credentials: 'omit', redirect: 'error',
+      signal: deadline });
+    if (response.status === 429) throw new ApiError(429, 'rate_limited', response.headers.get('retry-after'));
+    assertSource(response.ok);
+    return JSON.parse(await response.text(), timestampDigits);
+  }
+
+  async function snapshot({ venue }) {
+    // Budget the entire lookup, including the spot fetch and shared cache
+    // waits, below the dashboard's 18-second request limit.
+    const deadline = venue && AbortSignal.timeout(Math.min(timeoutMs, 15_000));
+    const cached = (key, ttl, read) => beforeDeadline(deadline, () => cache.read('snapshot', key, ttl, read));
+    const res = await cached('coins:' + registry.aggregateCoin + ':usd', 30_000, async () => {
+      const rows = await get('/coins/markets', { vs_currency: 'usd', ids: registry.aggregateCoin }, deadline);
       const row = Array.isArray(rows) && rows.find((r) => r?.id === registry.aggregateCoin);
       assertSource(row && saneTime(timeOf(row.last_updated)) && timeOf(row.last_updated) <= now());
       return row;
@@ -219,9 +259,18 @@ export function createMarketData({
         });
       }
     }
-    gaps.push({ kind: 'derivatives', reason: 'contract_unmapped' });
+    let derivative;
+    if (venue) {
+      derivative = await derivativeSnapshot(venue, registry, {
+        now, cached, gecko: (path, params) => get(path, params, deadline), publicJson: url => beforeDeadline(deadline, () => publicJson(url, deadline)),
+      });
+      data.push(...derivative.data);
+      gaps.push(...derivative.gaps);
+    } else gaps.push({ kind: 'derivatives', reason: 'contract_unmapped' });
     return {
       ...metadata(res, registry),
+      ...(venue ? { venue, contract: derivative.contract, exchangeId: derivative.exchangeId,
+        ticker: derivative.ticker } : {}),
       priceKind: 'coin_aggregate',
       quote: 'USD',
       coverage: data.length ? 'partial' : 'none',
@@ -474,7 +523,7 @@ export function createMarketData({
   return async (route, query) => {
     const args = validateInput(route, query, now());
     try {
-      if (route === 'snapshot') return await snapshot();
+      if (route === 'snapshot') return await snapshot(args);
       if (route === 'bars') return await bars(args);
       return await materials(args);
     } catch (error) {

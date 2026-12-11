@@ -111,7 +111,7 @@ test('GMTrade checks the entire owner history and keeps verified closes if an ol
   assert.equal(missing.closesComplete,false);
   assert.equal(missing.closes.length,50);
 });
-test('GMTrade books an opening cost and partial exit before final settlement and dates paid funding separately from a claim', async () => {
+test('GMTrade books a partial exit and holds its nominal funding payment until finalized shortfalls can be checked', async () => {
   const [close,open] = guardFixtures(now).tradeEvents;
   const entry = {...open,ts:iso(start-1000),afterSizeInTokens:'2000000000',afterSizeInUsd:'20000000000000000000000'};
   const partial = {...close,ts:iso(start+1000),beforeSizeInTokens:entry.afterSizeInTokens,beforeSizeInUsd:entry.afterSizeInUsd,
@@ -119,10 +119,15 @@ test('GMTrade books an opening cost and partial exit before final settlement and
     pnlUncappedPnl:'1000000000000000000000',feesFundingFeeAmount:'2000000',feesOrderFeeForReceiverAmount:'0'};
   const result = await check('gmtrade',gmtrade([partial,entry]));
   assert.equal(result.dailyComplete,true,result.dailyReason);
-  assert.deepEqual(result.cashflows.map(r => [r.time,r.amount]),[[start+1000,'8']]);
+  assert.deepEqual(result.cashflows.map(r => [r.time,r.amount]),[[start+1000,null]]);
+  const zeroPaid = [{...partial,feesFundingFeeAmount:'0'},entry];
+  const zero = await check('gmtrade',gmtrade(zeroPaid));
+  assert.deepEqual(zero.cashflows.map(r => [r.time,r.amount]),[[start+1000,'10']]);
   const {createGuardService} = await import('../extension/guard-evidence.js');
-  const trackedReady = await createGuardService({clock:()=>now,fetcher:gmtrade([partial,entry])})('gmtrade',{account,timeZone:'UTC',dailyOnly:true});
-  assert.deepEqual([trackedReady.daily.net,trackedReady.rules],['8',[]]);
+  const trackedReady = await createGuardService({clock:()=>now,fetcher:gmtrade(zeroPaid)})('gmtrade',{account,timeZone:'UTC',dailyOnly:true});
+  assert.deepEqual([trackedReady.daily.net,trackedReady.rules],['10',[]]);
+  const held = await createGuardService({clock:()=>now,fetcher:gmtrade([partial,entry])})('gmtrade',{account,timeZone:'UTC',dailyOnly:true});
+  assert.deepEqual([held.daily.net,held.rules],[null,[]]);
   partial.feesClaimableFundingFeeShortTokenAmount = '1000000';
   const claim = await check('gmtrade',gmtrade([partial,entry]));
   assert.ok(claim.cashflows.some(r => r.amount == null));

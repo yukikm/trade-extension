@@ -41,13 +41,33 @@ async function open(revision) {
     await page.locator('#historical-costs input[type=file]').setInputFiles({
       name:'rates.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(costs))});
     await page.locator('#historical-costs [role=status]').filter({hasText:'Original fee version'}).waitFor();
-    await page.locator('#execution-model summary').click();
+    await page.locator('#execution-model > summary').click();
+    await page.evaluate(async time=>{
+      const {saveCaptures,captureBook}=await import('./public-book-archive.js');
+      const {decimal}=await import('./decimal.js');
+      const row=captureBook('bulk','SOL',time-1000,[{observedAt:time-1100,fetchedAt:time-500,source:'Fixture native source',
+        levels:[[[decimal('99'),decimal(500)]],[[decimal('101'),decimal(500)]]]}]);
+      await saveCaptures([row]);
+    },times[33]);
+    await page.getByRole('button',{name:/Reload archive|記録を再読込/}).click();
+    await page.getByText(/Fixture native source/).waitFor();
+    await page.locator('#execution-result').getByText(/Recorded public API|公開APIの記録/).waitFor();
+    await page.locator('#save').click();
+    await page.waitForFunction(async()=> (await (await import('./storage.js')).allPlans()).length===1);
+    const held=await page.evaluate(async()=>{
+      const {allPlans,removePlan}=await import('./storage.js'), {reproducePlan,unpackEvidence}=await import('./plan-evidence.js');
+      const [p]=await allPlans(), src=JSON.parse(await unpackEvidence(p.executionFile));
+      const {depth}=await reproducePlan(p);
+      await removePlan(p.id);
+      return {replay:depth,source:src.rows[0].book.source,status:p.execution.status,basis:p.execution.costBasis};
+    });
+    assert.deepEqual(held,{replay:'matched',source:'Fixture native source',status:'held',basis:'schedule'});
     const file=JSON.stringify({version:1,venue:'bulk',symbol:'SOL',source:'Synthetic persistent depth',rows:times.map(time=>({
       time,observedAt:time,bids:[['99','100']],asks:[['101','100']],markLow:99,markHigh:103}))});
     await page.locator('#execution-model input[type=file]').setInputFiles({name:'book.json',mimeType:'application/json',buffer:Buffer.from(file)});
     await page.locator('#execution-result strong').waitFor();
     await page.locator('#save').click();
-    await page.locator('#save-msg:not(:empty)').waitFor();
+    await page.waitForFunction(async()=> (await (await import('./storage.js')).allPlans()).length===1);
     const saved=await page.evaluate(async()=>{
       const [p]=await (await import('./storage.js')).allPlans();
       return {id:p.id,fingerprint:p.reproduction.market.sha256,evaluated:p.evaluated,depth:p.execution.count};
