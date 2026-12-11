@@ -13,13 +13,18 @@
     return (BigInt(m[2]) * scale + BigInt((m[3] || '').padEnd(30,'0'))) * (m[1] ? -1n : 1n);
   }
   const sign = n => n < 0n ? '-1' : n > 0n ? '1' : '0';
+  function observationDeadline(evidence) {
+    if (evidence?.validUntil === 0 && evidence.freshness?.reason === 'unmeasured_policy')
+      return evidence.observationValidUntil;
+    return evidence?.validUntil;
+  }
   function snapshot({venue,symbol,config:c,evidence:e,data:d,result:r}, now) {
-    const day = e?.daily;
+    const day = e?.daily, observationUntil = observationDeadline(e);
     if (!valid(now) || !venues.includes(venue) || !['SOL','BTC','ETH'].includes(symbol) ||
         !c || c.dailyOnly || !validPublicKey(c.account) || !c.ruleRevision || c.ruleRevision !== e?.ruleRevision ||
         (venue!=='bulk' && c.dailyBasis!=='posted-cashflows') ||
         e.ok !== true || e.account !== c.account || e.symbol !== symbol || e.positionsChanged || e.pdaConflicted ||
-        !valid(e.observedAt) || e.observedAt > now || !valid(e.validUntil) || now >= Math.min(e.validUntil,e.observedAt+5000) ||
+        !valid(e.observedAt) || e.observedAt > now || !valid(observationUntil) || now >= Math.min(observationUntil,e.observedAt+5000) ||
         day?.status !== 'verified' || day.currency !== 'USD' || day.venue !== venue || day.account !== c.account ||
         day.basis !== 'posted-cashflows' || day.timeZone !== c.timeZone ||
         !valid(day.start) || !valid(day.end) || !valid(day.asOf) || day.start > day.asOf || day.asOf > now ||
@@ -36,18 +41,25 @@
     const limit = amount(c.dailyLimit), net = amount(day.net);
     if (!(limit > 0n) || net === null) return null;
     const values = { daily_remaining:sign(limit+net), waiting_remaining:e.rules[1]?.status === 'active' ? '1' : '0', eligible_count:'1' };
-    const until = Math.min(e.validUntil,e.observedAt+5000,day.validUntil,day.end,...e.rules.filter(rule=>rule.status==='active').map(rule=>rule.until));
+    const until = Math.min(observationUntil,e.observedAt+5000,day.validUntil,day.end,...e.rules.filter(rule=>rule.status==='active').map(rule=>rule.until));
     // A local read time is not proof of the exchange's source time. None of
     // the current adapters certifies both positions and ledger (#30).
-    const source = e.sourceFreshness;
-    const certified = source?.verified === true && valid(source.positionAt) && valid(source.ledgerAt) &&
-      source.positionAt <= e.observedAt && source.ledgerAt <= day.asOf && valid(source.validUntil) &&
+    const f = e.freshness;
+    const source = f ? {
+      verified:f.reason === null && !!f.calibration && valid(f.ttlMs) && f.ruleRevision === c.ruleRevision &&
+        f.validUntil === e.validUntil && f.state?.verified === true && f.history?.verified === true,
+      positionAt:f.state?.sourceAt, ledgerAt:f.history?.sourceAt, validUntil:f.validUntil,
+      stateSequence:f.state?.sequence, historySequence:f.history?.sequence, calibration:f.calibration,
+    } : e.sourceFreshness;
+    const certified = !r.observationOnly && valid(e.validUntil) && source?.verified === true &&
+      valid(source.positionAt) && valid(source.ledgerAt) && source.positionAt <= (f?.stateReceivedAt ?? e.observedAt) &&
+      source.ledgerAt <= (f?.historyReceivedAt ?? day.asOf) && valid(source.validUntil) &&
       now < Math.min(source.validUntil,source.positionAt+5000,source.ledgerAt+5000);
     const stopUntil = certified ? Math.min(until,source.validUntil,source.positionAt+5000,source.ledgerAt+5000) : 0;
     // Identical prices and balances do not make a later read or a new clock proof interchangeable.
     const key = JSON.stringify([venue,symbol,c.account,c.accountGeneration,c.pdaIndex,c.subaccount,c.ruleRevision,
       c.dailyLimit,c.dailyBasis,c.timeZone,c.lossThreshold,c.cooldownMs,day.start,day.end,day.asOf,day.net,day.validUntil,
-      e.observedAt,e.validUntil,e.guardLedger?.revision,source,stopUntil,e.position,e.positionVersion,e.rules,
+      e.observedAt,e.validUntil,observationUntil,e.guardLedger?.revision,source,stopUntil,e.position,e.positionVersion,e.rules,
       d.fingerprint,d.rawValue,d.displayedSize,d.value,d.side,r.purpose,r.decision]);
     return {key,values,until,stopUntil,baseline:r.decision==='pause',side:d.side,venue,symbol,account:c.account};
   }
@@ -71,7 +83,7 @@
     return {n,excess,missed,agreement:n ? Math.round(100*(n-excess-missed)/n) : null};
   }
 
-  function mount({make,details,signal,read,venue,selectedAccount,api=globalThis.chrome}) {
+  function mount({make,details,signal,read,venue,selectedAccount,onObserve,api=globalThis.chrome}) {
     if (!api?.runtime?.onConnect || !api.storage?.local) return;
     const wrap = make('div'), status = make('p'), metrics = make('p'), history = make('ol');
     const controls = make('div'), actions = {};
@@ -89,6 +101,7 @@
       b.addEventListener('click',event=>{
         if (!event.isTrusted || !allowed || wrap.hidden || !scope || mode===id || accountMismatch() || scope.needsBasis) return;
         revoke(); mode=id; if(id==='off') log.length=0; update();
+        if (id!=='off') onObserve?.();
       },{signal});
       controls.append(b);
     }
@@ -245,7 +258,7 @@
       serial++; revoke(); api.runtime.onConnect.removeListener(connect); api.storage.onChanged?.removeListener(changed);
       for(const port of clients) port.disconnect();
     },{once:true});
-    return {setScope,revoke,update,evaluate};
+    return {setScope,revoke,update,evaluate, observing:()=>allowed && !!scope && mode!=='off', hasReview:()=>!!advice};
   }
-  globalThis.PerpAtlasPauseAdvice=Object.freeze({snapshot,compare,totals,mount});
+  globalThis.PerpAtlasPauseAdvice=Object.freeze({observationDeadline,snapshot,compare,totals,mount});
 })();

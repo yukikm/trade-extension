@@ -100,7 +100,7 @@
     });
   }
 
-  function entryRoute(venue, data, button, scope) {
+  function entryRoute(venue, data, button, scope, adviceOnly) {
     if (!(button instanceof HTMLButtonElement) || !scope.contains(button) || !visible(button) ||
         button.disabled || dialogAction(button) || button.closest('[aria-disabled="true"]') ||
         modalOpen()) return false;
@@ -115,8 +115,13 @@
       return normal(margin?.innerText) === 'Cross' && !margin.matches('[aria-expanded="true"]') &&
         unique(buttons.filter(el => normal(el.innerText) === 'Place Order')) === button;
     }
-    // Pacifica exposes the selected account and order, but the same host
-    // button can open confirmation or send. Neither path is certified here.
+    // Its labeled ticket identifies an intended direction, but can open a
+    // confirmation. Use it only for opt-in observation, never finality or stops.
+    if (venue === 'pacifica' && adviceOnly && data.rawValue) {
+      const order = globalThis.PerpAtlasDirection?.pacificaOrder?.(data.input);
+      return order?.status === 'bound' && order.side === data.side && pacificaButton(scope) === button &&
+        normal(button.innerText) === (data.side === 'long' ? 'Long / Buy' : 'Short / Sell');
+    }
     return false;
   }
 
@@ -131,10 +136,10 @@
 
   // Reuse click-time checks for the status display. BULK offers two
   // independent directions, only one of which may be eligible for a pause.
-  function ticketButtons(venue, scope) {
+  function ticketButtons(venue, scope, adviceOnly = false) {
     if (!scope) return [];
     if (venue === 'bulk') return globalThis.PerpAtlasBulkGuard.actions(scope);
-    if (venue === 'pacifica') return [];
+    if (venue === 'pacifica') return adviceOnly ? [pacificaButton(scope)] : [];
     if (venue === 'jupiter') {
       const summary = unique([...scope.querySelectorAll('button > [aria-live="polite"][aria-atomic="true"]')].filter(visible));
       return [summary?.parentElement];
@@ -171,19 +176,21 @@
     return venue === 'jupiter' && globalThis.PerpAtlasJupiter?.isTicketAction(data.input, button) === true;
   }
 
-  function decision(venue, config, evidence, data, button, now, preview) {
+  function decision(venue, config, evidence, data, button, now, preview, adviceOnly = false) {
+    const until = adviceOnly ? globalThis.PerpAtlasPauseAdvice?.observationDeadline(evidence) : evidence?.validUntil;
     if (navigator.onLine === false || !config || !evidence?.ok || evidence.account !== config.account || evidence.ruleRevision !== config.ruleRevision ||
         data?.status !== 'bound' || data.unit !== (evidence.symbol ?? 'SOL') ||
         !Number.isFinite(data.value) || data.value <= 0 ||
         !Number.isSafeInteger(evidence.observedAt) || evidence.observedAt > now ||
-        !Number.isSafeInteger(evidence.validUntil) || evidence.validUntil <= now ||
+        !Number.isSafeInteger(until) || until <= now ||
         !Array.isArray(evidence.rules)) return null;
     // BULK has two simultaneously visible buttons. The clicked CTA chooses
     // the trading side independently of the preview dropdown.
     if (venue === 'bulk') data = { ...data, side:globalThis.PerpAtlasBulkGuard?.side(data.input, button) };
     if (!['long','short'].includes(data.side)) return null;
     const scope = ticket(venue, data.input);
-    if (!scope || !entryRoute(venue, data, button, scope) || !accountMatches(config, venue, evidence, data, preview)) return null;
+    if (!scope || !entryRoute(venue, data, button, scope, adviceOnly)) return null;
+    if (adviceOnly && venue === 'pacifica' ? pacificaAccount() !== config.account : !accountMatches(config, venue, evidence, data, preview)) return null;
     let quantity = data.rawValue;
     if (venue === 'bulk' || venue === 'phoenix') {
       const net = globalThis.PerpAtlasOrderDecision.decimal(evidence.position);
@@ -208,7 +215,7 @@
       routeVerified: true, positionFresh: true, operation: 'order', mode: 'net',
       quantity, position: evidence.position, side: data.side === 'long' ? 'buy' : 'sell',
       now, rules: evidence.rules,
-    }), side:data.side, orderType: data.orderType, receiptChannel: venue === 'bulk' ? evidence.identityChannel : null };
+    }), ...(adviceOnly && venue === 'pacifica' && {observationOnly:true}), side:data.side, orderType: data.orderType, receiptChannel: venue === 'bulk' ? evidence.identityChannel : null };
   }
 
   // This opt-in lives only in the active tab. Changing accounts, disabling
@@ -527,12 +534,18 @@
     }
     const journal = pauseJournal({ venue, symbol, make, details, active, signal:signal.signal });
     const advice = globalThis.PerpAtlasPauseAdvice?.mount({make,details,venue,signal:signal.signal,
-      selectedAccount:venue==='pacifica' ? pacificaAccount : undefined,read() {
+      selectedAccount:venue==='pacifica' ? pacificaAccount : undefined,
+      onObserve() {
+        if (venue !== 'pacifica' && evidence?.validUntil === 0 && !evidence.identityChannel) {
+          nextRead = 0;
+          void refresh();
+        }
+      }, read() {
       if (!active() || editingRules || !config || location.pathname !== configPath) return null;
       const data=adviceOrder(getOrder());
       if (!data) return null;
       const scope=data.input && ticket(venue,data.input);
-      const results=ticketButtons(venue,scope).map(button=>decision(venue,config,evidence,data,button,Date.now(),true))
+      const results=ticketButtons(venue,scope,true).map(button=>decision(venue,config,evidence,data,button,Date.now(),true,true))
         .filter(result=>result && result.side===data.side);
       return {venue,symbol,config,evidence,data,result:unique(results)};
     }});
@@ -670,7 +683,7 @@
       try {
         observeWorker();
         const result = await chrome.runtime.sendMessage({ type:'live-guard', path:location.pathname, ...config, symbol,
-          ...(previousPda && {previousPda}), ...(previousPosition && {previousPosition}) });
+          ...(advice?.observing() && {observeAdvice:true}), ...(previousPda && {previousPda}), ...(previousPosition && {previousPosition}) });
         if (seq !== version) return;
         if (settings && !config.dailyOnly && result?.settingsChanged) { settings.follow(result.record); return; }
         if (!result?.ok || result.account !== config.account || (result.symbol ?? 'SOL') !== symbol || !Array.isArray(result.rules) ||
@@ -959,11 +972,14 @@
       const result = decision(venue, config, evidence, data, button, clickedAt);
       const observed = result && evidence;
       let extraPause=false;
-      if (result && event.isTrusted && !event.defaultPrevented && !editingRules) {
+      if (advice?.hasReview() && event.isTrusted && !event.defaultPrevented && !editingRules) {
         try {
           const observed = adviceOrder(data);
-          if (observed?.side === result.side)
-            extraPause = advice?.evaluate({venue,symbol,config,evidence,data:observed,result},clickedAt) === true;
+          const candidate = result ?? (observed && decision(venue,config,evidence,observed,button,clickedAt,true,true));
+          if (candidate && observed?.side === candidate.side) {
+            const stop = advice.evaluate({venue,symbol,config,evidence,data:observed,result:candidate},clickedAt);
+            extraPause = !!result && stop === true;
+          }
           else advice?.revoke();
         }
         catch { /* An unavailable suggestion cannot override an existing rule. */ }

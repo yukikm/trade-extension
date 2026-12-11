@@ -19,11 +19,14 @@ const start=Date.now();
 const identity={account:'1'.repeat(32),pdaIndex:0,subaccount:0};
 const daily={...identity,venue:'pacifica',basis:'posted-cashflows',timeZone:'UTC',status:'verified',currency:'USD',net:'-2',start:start-10000,end:start+600000,
   asOf:start,validUntil:start+600000};
+chrome.runtime.onConnect.addListener(port=>{
+  if (port.name === 'perp-atlas-guard') port.onMessage.addListener(()=>{});
+});
 chrome.runtime.onMessage.addListener((message,sender,reply)=>{
   if(message.type==='live-guard-invalidate') return reply({ok:true});
   if(message.type!=='live-guard') return;
   const now=Date.now();
-  reply({...identity,daily,ruleRevision:'fixture-rule',symbol:'SOL',ok:true,observedAt:now,validUntil:now+5000,
+  reply({...identity,daily,ruleRevision:'fixture-rule',symbol:'SOL',ok:true,observedAt:now,validUntil:0,observationValidUntil:now+5000,freshness:{reason:'unmeasured_policy'},
     position:'0',mode:'net',rules:[{status:'inactive',label:'Fixture rule'}]});
 });
 globalThis.requests=[];

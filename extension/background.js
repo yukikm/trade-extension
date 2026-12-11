@@ -407,12 +407,13 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
         !consistentGuardPosition(accountSnapshot, evidence.position)) evidence.position = null;
     evidence.ruleRevision = latest.record?.revision ?? null;
     if (observedLot && observedLot.validUntil > Date.now()) evidence.orderLot = observedLot;
-    if (sender.documentId && ['jupiter', 'bulk', 'phoenix', 'gmtrade'].includes(context.venue) && evidence.validUntil > Date.now()) {
+    const identityUntil = message.observeAdvice === true ? Math.max(evidence.validUntil, evidence.observationValidUntil || 0) : evidence.validUntil;
+    if (sender.documentId && ['jupiter', 'bulk', 'phoenix', 'gmtrade'].includes(context.venue) && identityUntil > Date.now()) {
       const channel = crypto.randomUUID();
       try {
         const bulk = context.venue === 'bulk';
         const extended = ['phoenix', 'gmtrade'].includes(context.venue);
-        const args = [evidence.account, channel, url.pathname, evidence.validUntil];
+        const args = [evidence.account, channel, url.pathname, identityUntil];
         if (bulk) args.push(evidence.position);
         if (extended) args.push(context.venue, evidence.pdaIndex, evidence.subaccount);
         args.push(context.symbol);
@@ -430,6 +431,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
     // Recheck after the asynchronous account identity handshake and settings lookup.
     if (!guard.deliveryIsCurrent(evidence)) {
       evidence.validUntil = 0;
+      evidence.observationValidUntil = 0;
       evidence.freshness = {...evidence.freshness, validUntil:0, reason:'invalidated'};
       if (evidence.daily) evidence.daily = {...evidence.daily, validUntil:0};
     }
