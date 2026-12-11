@@ -119,7 +119,7 @@ const { launchOptions, pauseUntil } = require('./extension-browser.cjs');
     await pauseUntil(async () => (await read())[0]?.positions.closed[0]?.feesExact === null);
     await page.getByRole('row').filter({ hasText: 'SOL' }).getByRole('button', { expanded: false }).first().click();
     await page.getByText(/Price P&L.*Fees —/).waitFor();
-    await page.getByRole('cell', { name: '1 ETH (USD conversion unavailable)', exact: true }).waitFor();
+    await page.getByText(/^Trading fee · -1 ETH · Unknown · fee · USD conversion unavailable · Unverified$/).waitFor();
     // The receipt as a whole can have 18 USD decimal places even when
     // neither side of a long-to-short reversal fits in that precision.
     async function importReversal(rate) {

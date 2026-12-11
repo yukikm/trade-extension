@@ -8,6 +8,11 @@ import { mountPoolQuotes } from './pool-quote-ui.js';
 import { assessmentPicker, assessmentTitle, assessmentView } from './holdout-assessment-ui.js';
 import { readAssessment } from './holdout-assessment.js';
 import { mountExecution, savedExecution } from './execution-ui.js';
+import { readBehaviorEvidence } from './behavior-review.js';
+import { initNewsTimeline } from './news-timeline-ui.js';
+import { mountSizeView } from './size-view.js';
+import { sizeEntry } from './size-candidates.js';
+import { compareDirections } from './direction-comparison.js';
 import { initAssistanceSettings } from './assistance-settings.js';
 import { initExplanationSettings, mountExplanation } from './explanation-ui.js';
 import { changePercent as pct, historyExplanation, marketExplanation, matchesOrderView, sizeExplanation, takeOrderView } from './pretrade-explanations.js';
@@ -20,7 +25,7 @@ import { demoMarket, loadMarket, loadChartMinute } from './market.js';
 import { dailyOpeningTails, dailyOrderChanges, dailyProjection } from './daily-pnl.js';
 import { candleContext, replay, scenario } from './analysis.js';
 import { chartBar, matchChartBar, matchChartSelection, simulationBar } from './live-chart.js';
-import { historyRevisionKey, localHistoryChanges, refreshStoredHistory, storedHistory } from './review-history.js';
+import { journalBaseline, storedHistory, historyRevisionKey, localHistoryChanges, refreshStoredHistory } from './review-history.js';
 import { syncClickHistory } from './click-history.js';
 import { takeClickReview } from './click-review.js';
 import { reviewSpotCache } from './review-spot.js';
@@ -29,7 +34,7 @@ import { replaySummary, periodGap } from './replay-summary.js';
 import { formatVolumeRatio } from './spot-regime.js';
 import { reviewUsd } from './review-money.js';
 import { renderChart } from './chart.js';
-import { disposeReview, planDestinations, renderReview, saveBulkLink } from './review-ui.js';
+import { readReviewChat, disposeReview, planDestinations, renderReview, saveBulkLink } from './review-ui.js';
 import { bulkClickLabel, bulkOrderPanel } from './bulk-order-ui.js';
 import { parseArchive, maxArchiveBytes } from './archive.js';
 import { renderMarketDetails } from './market-details.js';
@@ -83,7 +88,28 @@ try {
 const reviewLink = (query.has('review') || query.has('openedTrade')) && location.hash === '#journal';
 $('mode').value = requestedDemo ? 'demo' : 'live';
 initExplanationSettings();
-initAssistanceSettings();
+let comparisonCache, sizeView;
+const newsTimeline=initNewsTimeline($('news-timeline'), {changed() {
+  if ($('assistance-settings').open) void assistance.refresh();
+}});
+const assistance = initAssistanceSettings({readEvidence(feature) {
+  if (feature === 'news') return page === 'analysis' ? newsTimeline.evidence() : null;
+  if (feature === 'behavior') return page === 'journal' ? readBehaviorEvidence() : null;
+  if (feature === 'chat') return page === 'journal' ? readReviewChat($('review-body')) : null;
+  if (feature === 'size') return sizeView?.evidence();
+  if (feature !== 'direction' || !calc || !data || page !== 'analysis') return null;
+  if (comparisonCache?.source === calc) return comparisonCache.value;
+  const context = { ...calc.draft, venue:data.exchange, symbol:data.symbol,
+    costSchedule:data.mode === 'demo' ? null : replayCosts.get(), priceBasis:data.priceBasis,
+    spot:data.spot, perp:data.perp, asOf:selectedCutoff() };
+  const comparison = compareDirections(context);
+  comparison.market = data.exchange + ' / ' + data.symbol;
+  const value = { comparison, revision: JSON.stringify(comparison), values:{
+    long_net:comparison.long.mean, short_net:comparison.short.mean, holdout_count:comparison.evaluation.count,
+    verdict:comparison.verdict, reason:comparison.reason } };
+  comparisonCache = {source:calc, value};
+  return value;
+}});
 initCandleNewsSettings();
 async function prepareLiveHistory() {
   try { return await refreshStoredHistory(); }
@@ -194,6 +220,7 @@ function showPreview() {
     preview = mountSimilarPreview({
       data, venue: $('venue').value, cache: spotCache, preferences: previewPreferences,
       onChange: () => {
+        sizeView?.sync();
         text('save-msg', '');
         showExplanations();
       }, openTrade: openSimilar,
@@ -302,6 +329,8 @@ function renderPage({ preserveReview = false } = {}) {
   if (page && page !== requested && (requested === 'plans' || requested === 'journal')) void refreshPlans();
   if (page === 'journal' && requested !== 'journal') disposeReview($('review-body'));
   page = Object.hasOwn(pages, requested) ? requested : 'analysis';
+  sizeView?.sync();
+  if ($('assistance-settings').open) void assistance.refresh();
   showReplayGuide();
   const symbol = selectedAsset();
   $('asset-label').hidden = page !== 'analysis' && !(page === 'journal' && $('mode').value === 'demo');
@@ -329,6 +358,7 @@ function renderPage({ preserveReview = false } = {}) {
     $('review-body').append(el('p', tr('類似取引の表示には基準となる確定足が必要です。', 'Select a closed reference candle to see similar trades.')), all);
   } else if (page === 'journal') {
     renderReview($('review-body'), {
+      previewChat:()=>assistance.previewChat(),
       plans: contextPlans(),
       venue: $('venue').value,
       spot: data?.spot || [],
@@ -589,6 +619,7 @@ function selectTime(time) {
   calculate();
 }
 function drawMarket() {
+  newsTimeline.update(data,selectedCutoff());
   const candle = data?.perp.find((c) => c.time === selectedTime);
   const linkedPeriod = $('chart-simulation');
   if (linkedPeriod && nativeContext && candle) {
@@ -690,6 +721,27 @@ const renderPoolQuotes = mountPoolQuotes($('pool-quote-model'), calculate, store
 const independent = assessmentPicker($('holdout-assessment'), calculate);
 const replayCosts = costPicker($('historical-costs'), calculate);
 const renderExecution = mountExecution($('execution-model'), calculate);
+sizeView = mountSizeView({container:$('holdout-assessment'), context() {
+  if (!calc || !data || page !== 'analysis' || data.mode !== $('mode').value) return null;
+  const selected=preview?.owner?.();
+  let owner=null;
+  if (data.mode==='live' && selected) {
+    try {
+      const file=storedHistory(), revision=journalBaseline(file,data.exchange,selected.account);
+      if (revision && selected.revision === file.revision) owner={venue:data.exchange,account:selected.account,revision};
+    } catch { /* Without a verified owner, keep the inputs on this device. */ }
+  }
+  return {market:data.exchange+' / '+data.symbol, mode:data.mode, asOf:selectedCutoff(), side:calc.draft.side,
+    entry:sizeEntry(data.perp.find(c => c.time === selectedTime),calc.entryPrice),
+    holdMinutes:calc.draft.holdMinutes, carryBpsPerHour:$('carryBpsPerHour').value,
+    stop:$('stopLossPrice').value, feeBps:$('feeBps').value, slippageBps:$('slippageBps').value, owner};
+},changed:()=>{if ($('assistance-settings').open) void assistance.refresh();}});
+window.addEventListener('perp-behavior-changed',()=>{
+  if ($('assistance-settings').open) void assistance.refresh();
+  else assistance.invalidate();
+});
+window.addEventListener('perp-account-erasing',()=>sizeView.clear());
+localHistoryChanges.addEventListener('change',()=>sizeView.clear());
 let positionChange;
 function calculate() {
   try {
@@ -711,6 +763,9 @@ function calculate() {
     }
     refreshImpact?.();
   } finally {
+    sizeView?.sync();
+    comparisonCache = null;
+    if ($('assistance-settings').open) void assistance.refresh();
     showReplayResult();
     showDetails();
     showPreview();

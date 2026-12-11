@@ -497,11 +497,13 @@
     const linkedSize = state => state.status === 'bound' || closingSize(state);
     const sizeValue = state => closingSize(state) ? Number(state.positionOrder.size.raw) : state.value;
     const priceValue = state => state.status === 'closing' && state.rawValue != null ? Number(state.rawValue) : state.value;
+    let accountTracking;
     const whenBound = (state, type) => {
       if (dead) return;
       if (type === 'size') {
         const previous = size;
         size = state;
+        accountTracking?.orderChanged?.();
         if (linkedSize(state)) byId('unit').value = state.unit;
         const detected =
           linkedSize(state) && (state.side === 'long' || state.side === 'short') ? state.side : null;
@@ -576,8 +578,8 @@
       byId('daily-help').hidden = Boolean(automatic);
       updateEstimate();
     }
-    const accountTracking = change && globalThis.PerpAtlasAccountSnapshot?.mount({
-      change, venue: context.venue, symbol, active, panelOpen: () => open, send, onChange:updateEstimate,
+    accountTracking = change && globalThis.PerpAtlasAccountSnapshot?.mount({
+      change, venue: context.venue, symbol, active, panelOpen: () => open, send, onChange:updateEstimate, getOrder: () => sizeBinder?.orderSnapshot(),
     });
     const guard = editing && globalThis.PerpAtlasGuard?.mount({
       symbol,
