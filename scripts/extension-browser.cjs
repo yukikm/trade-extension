@@ -24,9 +24,16 @@ function launchOptions(installed, headless = true, locale = 'ja-JP') {
 // Launch an installed extension with a specific Chrome UI language. On macOS
 // --lang alone does not reliably localize the manifest. Pass AppleLanguages to
 // just this process. Playwright treats its separate argument as a second URL.
-async function launchInstalled(locale, extraArgs = []) {
+async function launchInstalled(locale, extraArgs = [], { offline = false } = {}) {
   const options = launchOptions(true, true, locale);
   options.args.push(...extraArgs);
+  if (offline) {
+    options.offline = true;
+    // The extension worker can start before Playwright returns the context.
+    // Cover IP literals and implicit loopback bypasses from process launch.
+    options.args.push('--disable-background-networking', '--proxy-server=http://127.0.0.1:9',
+      '--proxy-bypass-list=<-loopback>');
+  }
   if (process.platform !== 'darwin') return chromium.launchPersistentContext('', options);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'perp-atlas-locale-'));
   try {

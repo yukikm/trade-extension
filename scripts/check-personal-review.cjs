@@ -21,6 +21,7 @@ module.exports = async function checkPersonalReview(page, calls) {
   const panel = page.locator('#review-body .loss-comparison');
   await panel.locator(':scope > summary').press('Enter');
   await panel.locator('.ai-question').click();
+  await panel.getByRole('button', {name:'Check remaining allowance'}).click();
   const generate = panel.getByRole('button', { name: 'Generate this explanation' });
   await generate.waitFor();
   assert.ok(await generate.isDisabled());
@@ -49,6 +50,7 @@ module.exports = async function checkPersonalReview(page, calls) {
     localStorage.setItem(historyRevisionKey, raw);
   }, saved);
   await panel.locator('.ai-question').click();
+  await panel.getByRole('button', {name:'Check remaining allowance'}).click();
   await panel.getByRole('checkbox', { name: /personal trade categories/ }).check();
   await generate.click();
   const result = panel.locator('.ai-result');

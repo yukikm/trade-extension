@@ -1,0 +1,50 @@
+name: Release browser acceptance
+on:
+  pull_request:
+    paths:
+      - 'extension/**'
+      - 'scripts/**'
+      - 'server/**'
+      - 'package*.json'
+      - '.github/workflows/release-browser.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npx --no-install playwright install --with-deps --no-shell chromium
+      - run: npm run package:release
+      - run: npm run check:release -- --browser
+      - name: Check recording tools and Japanese fonts
+        shell: bash
+        run: |
+          packages=()
+          if ! command -v ffmpeg || ! command -v ffprobe; then packages+=(ffmpeg); fi
+          if ! command -v fc-list || [[ -z "$(fc-list :lang=ja family)" ]]; then
+            packages+=(fontconfig fonts-noto-cjk)
+          fi
+          if (( ${#packages[@]} )); then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "${packages[@]}"
+          fi
+          ffmpeg -version
+          ffprobe -version
+          test -n "$(fc-list :lang=ja family)"
+      - run: npm run record:demo
+      - run: npm run check:release -- --media
+      - name: Verify and print ZIP, HTML, recording and screenshot checksums
+        working-directory: dist
+        run: |
+          sha256sum --check *-SHA256SUMS-with-media.txt
+          cat *-SHA256SUMS-with-media.txt

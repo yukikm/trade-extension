@@ -4,6 +4,8 @@ Perp Atlas adds a pre-trade P&L panel to supported SOL, BTC and ETH perpetual ma
 
 [日本語の使い方](README.md)
 
+The current portable demo uses synthetic trades. A separate offline HTML can be prepared from actual executions after participant consent, market redistribution rights, a re-identification review and independent checks have been verified for that dataset. [Approved replay preparation](docs/detail/approved-replay.md)
+
 ## On the exchange
 
 This is the [BULK SOL-USD trading page](https://app.bulk.trade/trade/SOL-USD) on December 10, 2026, with no wallet connected. BULK supplies the chart, order book and order form. Perp Atlas adds the green panel on the left. Select a five-minute candle to compare the perp and spot moves over the same interval.
@@ -24,6 +26,8 @@ Open `perp-atlas-0.24.0-demo.html` in desktop Chrome. It works offline without a
 The nine trades come from a sample ledger. The 2,150 hypothetical entries come from a market replay with overlapping holding periods and fixed slippage. The five exchanges share synthetic prices for each asset. These examples cannot measure venue performance. The portable file blocks network connections, uses local explanation examples and saves plans separately from the extension.
 
 In the extension’s public mode, CoinGecko’s GeckoTerminal supplies spot candles, including SOL and wrapped BTC pools on Solana. Perp Atlas matches those candles to exchange prices and the time of each trade. Signing and placing orders stay on the exchange.
+
+[Recorded screens and pre-release verification](docs/detail/release-rehearsal.md)
 
 ## Install the extension
 
@@ -48,7 +52,7 @@ For the Cloudflare beta, open **Public market → AI explanations**, enter your 
 
 For the local edition, set `OPENAI_API_KEY` in the server's `.env` and run `EXPLANATIONS_ENABLED=1 node --env-file=.env server/market-api.js`. Under **Public market**, open **AI explanations**, enter the pairing code from the terminal and grant host access. Keep the API key on the server. The spot source can stay on GeckoTerminal.
 
-Review the outgoing classifications and the daily allowance. Check each applicable consent box and choose **Generate this explanation** to send once. OpenAI selects a comparison and evidence. The extension inserts amounts locally. Account identifiers, orders, raw fills and notes stay out of the request. Changes cancel pending requests. Orders, safeguards and saved plans work independently of AI.
+Open the question to review the classifications on your device. Choose **Check remaining allowance** to send this connection’s authorization to the explanation server and see how many requests you have left. Check each applicable consent box and choose **Generate this explanation** to send once. OpenAI selects a comparison and evidence. The extension inserts amounts locally. Account identifiers, orders, raw fills and notes stay out of the request. Changes cancel pending requests. Orders, safeguards and saved plans work independently of AI.
 
 ### Estimates in v0.22
 
@@ -226,4 +230,12 @@ npm run test:demo
 npm run package:release
 ```
 
-The release command builds both ZIPs and the portable HTML under `dist/`, compares them with a separate rebuild and writes `perp-atlas-0.24.0-SHA256SUMS.txt`. Use `npm run check:release` to verify existing files. Run `npm run package:demo` for the portable file alone or `npm run record:demo` with FFmpeg installed to record silent English and Japanese walkthroughs.
+The release command builds both ZIPs and the portable HTML under `dist/`, compares them with a separate rebuild and writes `perp-atlas-0.24.0-SHA256SUMS.txt`. Use `npm run check:release` to verify existing files. Run `npm run package:demo` for the portable file alone. To prepare both language walkthroughs, install Playwright’s FFmpeg recorder and the system `ffmpeg` and `ffprobe` commands, then run:
+
+```sh
+npm run package:release
+npm run record:demo
+npm run check:release -- --media
+```
+
+The `dist/` folder contains silent English and Japanese MP4s, screenshots of the closed candle and plan comparison, a `*-media.json` file identifying the recorded HTML by SHA-256, and `*-SHA256SUMS-with-media.txt` covering the distribution files and recordings. The recordings use simulated markets and fills and an offline explanation. Verification checks each video’s three-minute limit, image dimensions and file digests.

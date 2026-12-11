@@ -24,6 +24,8 @@ Chrome拡張を入れると、BULK・Pacifica・Phoenix Perp・Jupiter Perps・G
 
 **実際の注文欄で使う場合**は[Chromeへの導入手順](#chromeで実際の注文欄と連携する)へ進んでください。通常版・招待版ともに、拡張から発注や署名はしません。公開市場ではCoinGeckoのGeckoTerminalからSOLとBTCの参照先であるSolana上のプールなどの現物足を取得し、同時刻の取引所の価格と比較します。[データ取得と費用の範囲](#公開市場と取引履歴)
 
+[収録画面と提出前の検証範囲](docs/detail/release-rehearsal.md)
+
 ## ベータ版の機能
 
 ベータ参加者の同意、既存履歴での初回比較、問い合わせ・撤回の手順は[ベータ参加案内](docs/detail/beta-participants.md)を参照してください。
@@ -34,9 +36,11 @@ Chrome拡張を入れると、BULK・Pacifica・Phoenix Perp・Jupiter Perps・G
 
 **ローカル接続版**　通常版ではサーバーの `.env` に `OPENAI_API_KEY` を設定し、ターミナルで `EXPLANATIONS_ENABLED=1 node --env-file=.env server/market-api.js` を実行します。「公開市場」→「AI解説」で起動時の接続コードを入力し、接続を許可します。現物ソースはGeckoTerminalのままでも使えます。APIキーは拡張に入力しません。[サーバー設定と招待制ベータ](server/README.md#比較のai解説v2)
 
-質問を開くと端末の集計、送信する分類、残り回数が表示されます。公開データと個人の取引に由来する分類を分けて確認し、「この内容で説明を作る」で1回だけ送ります。金額・口座・注文ID・原文は送信しません。説明の構成をOpenAIが選び、拡張が元の数値と確認先を表示します。連敗後の詳細比較は両群に各10件以上の損失取引が必要です。費用や照合に不足があれば端末内の表示に留めます。AIは計画保存・発注・注文休止に関与しません。
+質問を開くと端末の集計と送信候補の分類が表示されます。「利用枠を照会する」を押すと、この接続の認証情報を解説サーバーに送って残り回数を確認できます。公開データと個人の取引に由来する分類を分けて確認し、「この内容で説明を作る」で1回だけ送ります。金額・口座・注文ID・原文は送信しません。説明の構成をOpenAIが選び、拡張が元の数値と確認先を表示します。連敗後の詳細比較は両群に各10件以上の損失取引が必要です。費用や照合に不足があれば端末内の表示に留めます。AIは計画保存・発注・注文休止に関与しません。
 
 v0.20〜v0.22で、5社の計画と約定の照合、保有時間別の決済比較、BTC・ETHのチャートと注文休止、保有建玉の決済試算を追加しました。実績、参照価格による試算、合成データは別々に表示します。
+
+公開許諾を確認できた実約定は、匿名化した別の単体HTMLにできます。現在配布中の体験版は合成例です。[実約定の匿名化・許諾確認と検算](docs/detail/approved-replay.md)
 
 **まず試す操作**
 
@@ -336,7 +340,15 @@ npm run package:release
 
 `test:beta` は通常版ZIPを展開して検証し、`test:worker` は模擬APIで招待版の接続を確認します。`test:demo` はHTMLだけを別フォルダーに移して、オフラインで5社×3銘柄、日英切替と計画保存を試します。`package:release` は通常版・招待版・単体HTMLを `dist/` に作成し、隔離した再ビルドと照合して `perp-atlas-0.24.0-SHA256SUMS.txt` を出力します。配布物を作り直さず検査するには `npm run check:release` を使います。いずれもデプロイや招待の変更は行いません。
 
-単体HTMLだけを作る場合は `npm run package:demo` です。FFmpegが使える環境では `npm run record:demo` でリプレイを操作し、日英の無音MP4を生成できます。
+単体HTMLは `npm run package:demo` で生成します。日英の紹介動画と代表画面を用意する場合は、Playwrightの動画録画用FFmpeg、システムの `ffmpeg` と `ffprobe` を用意し、次の順に実行してください。
+
+```sh
+npm run package:release
+npm run record:demo
+npm run check:release -- --media
+```
+
+`dist/` に日英の無音MP4、確定足と計画照合の画像、収録に使ったHTMLのSHA-256を記載した `*-media.json`、全ファイルの `*-SHA256SUMS-with-media.txt` ができます。録画は合成相場・模擬約定を使い、AI解説は端末内の固定例を表示します。検査では動画が各3分以内であること、画像サイズ、全ファイルの照合値を確認します。
 
 解説のブラウザ試験は `npm run test:explanations` で実行できます。`npm run test:explanations-live` は別の有料試験で、合成した分類6件だけをOpenAIに送ります。個別に再確認する場合は `npm run test:explanations-live -- common_sample` のように比較基準を指定します。
 

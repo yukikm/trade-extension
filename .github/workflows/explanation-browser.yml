@@ -1,0 +1,48 @@
+name: Installed explanation checks
+on:
+  pull_request:
+    paths:
+      - 'extension/**'
+      - 'scripts/**'
+      - 'server/**'
+      - 'package*.json'
+      - '.github/workflows/explanation-browser.yml'
+permissions:
+  contents: read
+jobs:
+  explanations:
+    name: Installed explanations (${{ matrix.edition }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [standard, beta]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - name: Install the lockfile's Chrome for Testing
+        run: |
+          npx --no-install playwright install --with-deps --no-shell chromium
+          browser_path=$(node -p "require('playwright').chromium.executablePath()")
+          "$browser_path" --version
+          echo "CHROMIUM_PATH=$browser_path" >> "$GITHUB_ENV"
+      - name: Check the standard ZIP with the loopback fixture
+        if: matrix.edition == 'standard'
+        run: |
+          npm run package
+          version=$(node -p "require('./package.json').version")
+          mkdir dist/standard-check
+          unzip -q "dist/perp-atlas-$version.zip" -d dist/standard-check/extension
+          diff -qr extension dist/standard-check/extension
+          cp -R scripts server package.json dist/standard-check/
+          node dist/standard-check/scripts/check-explanations.cjs
+      - name: Check the beta ZIP with the simulated HTTPS service
+        if: matrix.edition == 'beta'
+        run: node scripts/check-beta-explanations.mjs
