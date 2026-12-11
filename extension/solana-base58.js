@@ -34,4 +34,3 @@ export function base58(bytes) {
   }
   return result;
 }
-

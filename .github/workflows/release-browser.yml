@@ -48,3 +48,23 @@ jobs:
         run: |
           sha256sum --check *-SHA256SUMS-with-media.txt
           cat *-SHA256SUMS-with-media.txt
+
+  rollback:
+    name: Journal upgrade and compatible rollback
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npx --no-install playwright install --with-deps --no-shell chromium
+      - run: npm test
+      - run: node scripts/check-market-migration.cjs
+      - run: node scripts/check-gmtrade-submission.cjs
+      - run: node scripts/check-assistance-release.mjs
