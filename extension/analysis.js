@@ -247,7 +247,11 @@ export function replay(options) {
   // must not move a trigger or leak from the holdout into the training sample.
   const executions = { get: (time) => perpIndex.get(time, time + BAR) };
   const latest = similar ? spotFeatures(spotIndex, Math.floor(asOf / BAR) * BAR - BAR, asOf) : null;
-  const reference = hasSpotRegime(latest) ? latest : null;
+  const fixed = similar && options.frozenReference;
+  if (fixed && (!hasSpotRegime(fixed) || !validTime(fixed.time) || fixed.time + BAR > asOf))
+    throw new RangeError('Invalid frozen reference');
+  const reference = fixed || (hasSpotRegime(latest) ? latest : null);
+  const signalDirection = options.signalSide === 'long' ? 1 : options.signalSide === 'short' ? -1 : model.direction;
   const spotRange = bounds(spotIndex);
   const hold = model.holdMinutes * MINUTE;
   // Both strategies pick candidates from spot observations alone. Missing
@@ -256,7 +260,7 @@ export function replay(options) {
   // The latest closed spot candle is the reference, never a historical
   // candidate. Do not fall back to the threshold rule if that candle is missing.
   const lastDecision = similar
-    ? reference?.time ?? -Infinity
+    ? (fixed ? Math.floor(asOf / BAR)*BAR - BAR : reference?.time ?? -Infinity)
     : Math.min(spotRange.last + BAR, asOf);
   const offset = similar ? 0 : 20 * MINUTE;
   const interval = similar ? BAR : HOUR;
@@ -279,7 +283,7 @@ export function replay(options) {
     observed++;
     const decision = { time, outcome:'missingSpot' };
     decisions.push(decision);
-    const signal = signalAt(spotIndex, time, reference, model.direction, thresholdPct);
+    const signal = signalAt(spotIndex, time, reference, signalDirection, thresholdPct);
     if (!signal) {
       missingSpot++;
       continue;

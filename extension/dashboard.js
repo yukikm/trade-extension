@@ -7,6 +7,7 @@ import { mountAccountErasure } from './account-erasure-ui.js';
 import { assessmentPicker, assessmentTitle, assessmentView } from './holdout-assessment-ui.js';
 import { readAssessment } from './holdout-assessment.js';
 import { mountExecution, savedExecution } from './execution-ui.js';
+import { compareDirections } from './direction-comparison.js';
 import { initAssistanceSettings } from './assistance-settings.js';
 import { initExplanationSettings, mountExplanation } from './explanation-ui.js';
 import { changePercent as pct, historyExplanation, marketExplanation, matchesOrderView, sizeExplanation, takeOrderView } from './pretrade-explanations.js';
@@ -82,7 +83,21 @@ try {
 const reviewLink = (query.has('review') || query.has('openedTrade')) && location.hash === '#journal';
 $('mode').value = requestedDemo ? 'demo' : 'live';
 initExplanationSettings();
-initAssistanceSettings();
+let comparisonCache;
+const assistance = initAssistanceSettings({readEvidence(feature) {
+  if (feature !== 'direction' || !calc || !data || page !== 'analysis') return null;
+  if (comparisonCache?.source === calc) return comparisonCache.value;
+  const context = { ...calc.draft, venue:data.exchange, symbol:data.symbol,
+    costSchedule:data.mode === 'demo' ? null : replayCosts.get(), priceBasis:data.priceBasis,
+    spot:data.spot, perp:data.perp, asOf:selectedCutoff() };
+  const comparison = compareDirections(context);
+  comparison.market = data.exchange + ' / ' + data.symbol;
+  const value = { comparison, revision: JSON.stringify(comparison), values:{
+    long_net:comparison.long.mean, short_net:comparison.short.mean, holdout_count:comparison.evaluation.count,
+    verdict:comparison.verdict, reason:comparison.reason } };
+  comparisonCache = {source:calc, value};
+  return value;
+}});
 initCandleNewsSettings();
 async function prepareLiveHistory() {
   try { return await refreshStoredHistory(); }
@@ -301,6 +316,7 @@ function renderPage({ preserveReview = false } = {}) {
   if (page && page !== requested && (requested === 'plans' || requested === 'journal')) void refreshPlans();
   if (page === 'journal' && requested !== 'journal') disposeReview($('review-body'));
   page = Object.hasOwn(pages, requested) ? requested : 'analysis';
+  if ($('assistance-settings').open) void assistance.refresh();
   showReplayGuide();
   const symbol = selectedAsset();
   $('asset-label').hidden = page !== 'analysis' && !(page === 'journal' && $('mode').value === 'demo');
@@ -708,6 +724,8 @@ function calculate() {
     }
     refreshImpact?.();
   } finally {
+    comparisonCache = null;
+    if ($('assistance-settings').open) void assistance.refresh();
     showReplayResult();
     showDetails();
     showPreview();
