@@ -48,7 +48,7 @@ For the Cloudflare beta, open **Public market → AI explanations**, enter your 
 
 For the local edition, set `OPENAI_API_KEY` in the server's `.env` and run `EXPLANATIONS_ENABLED=1 node --env-file=.env server/market-api.js`. Under **Public market**, open **AI explanations**, enter the pairing code from the terminal and grant host access. Keep the API key on the server. The spot source can stay on GeckoTerminal.
 
-Review the outgoing classifications and the daily allowance. Check each applicable consent box and choose **Generate this explanation** to send once. OpenAI selects a comparison and evidence. The extension inserts amounts locally. Account identifiers, orders, raw fills and notes stay out of the request. Changes cancel pending requests. Orders, safeguards and saved plans work independently of AI.
+Open the question to review the classifications on your device. Choose **Check remaining allowance** to send this connection’s authorization to the explanation server and see how many requests you have left. Check each applicable consent box and choose **Generate this explanation** to send once. OpenAI selects a comparison and evidence. The extension inserts amounts locally. Account identifiers, orders, raw fills and notes stay out of the request. Changes cancel pending requests. Orders, safeguards and saved plans work independently of AI.
 
 ### Estimates in v0.22
 

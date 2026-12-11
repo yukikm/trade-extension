@@ -54,7 +54,9 @@ async function main() {
         const send = msg => disconnected ? Promise.resolve({op:'disconnected'}) :
           new Promise(ok=>{next=ok;receive(msg);});
         const generation = crypto.randomUUID();
-        const {challenge} = await send({op:'preview',mode:'live',generation,input,owner});
+        const {challenge} = await send({op:'prepare',mode:'live',generation,input,owner});
+        await send({op:'allowance',generation,challenge,authorized:true});
+        await send({op:'allowance-verified',generation,challenge});
         await send({op:'confirm',generation,challenge,personal:input.scope!=='public',public:input.scope!=='personal'});
         return () => send({op:'verified',generation,challenge});
       }
