@@ -109,11 +109,16 @@ async function imported(page, dashboard) {
   await body.getByLabel(/^期間/).selectOption('open');
   assert.equal(await panel(page).count(), 0);
   await body.getByLabel(/^期間/).selectOption('100');
-  await body.locator('label').filter({ hasText: /^口座/ }).locator('select')
-    .selectOption(JSON.stringify(['bulk', 'fixture', 'other']));
+  // The same wallet/subaccount can also have an exchange-import lane.
+  // Select the exact JSON label and verify the stored scope after redraw.
+  const accounts = body.locator('[data-review-accounts]');
+  async function chooseFile(subaccount) {
+    await accounts.selectOption({label:'JSON · fixture / ' + subaccount});
+    assert.deepEqual(JSON.parse(await accounts.inputValue()), ['bulk','fixture',subaccount,'file']);
+  }
+  await chooseFile('other');
   assert.deepEqual((await stats(page)).map(row => row[1]), ['0', '0', '0', '2']);
-  await body.locator('label').filter({ hasText: /^口座/ }).locator('select')
-    .selectOption(JSON.stringify(['bulk', 'fixture', 'scale']));
+  await chooseFile('scale');
   const centers = await panel(page).locator('[data-streak-stats] .review-scale').evaluateAll(items =>
     items.map(item => {
       const rect = item.getBoundingClientRect();

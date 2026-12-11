@@ -19,6 +19,8 @@ import { changeBulkLink, orderSummary, reconcileBulkPlans, updateBulkOrders } fr
 import { receiptTerms } from './cash-terms.js';
 import { compareExecution } from './plan-review.js';
 import { planGap } from './review-explanations.js';
+import { closeReviewChat, mountReviewChat, registerReviewChat } from './review-chat.js';
+export { readReviewChat } from './review-chat.js';
 import { bindExplanationHistory, mountExplanation } from './explanation-ui.js';
 import { createLossReview } from './loss-comparison-ui.js';
 import { referenceId, withNativeReferences } from './native-plan-link.js';
@@ -32,6 +34,7 @@ import { createExitMarkets, loadExitDays, missingExitDays } from './exit-markets
 import { createExitComparison } from './exit-comparison-ui.js';
 import { createGmtradeBehavior } from './gmtrade-behavior-ui.js';
 import { reviewBreakdown } from './review-breakdown-ui.js';
+import { behaviorReview } from './behavior-review.js';
 import { createStreakComparison } from './streaks-ui.js';
 import { confirmationPlans } from './confirmed-replay.js';
 import { createConfirmedReplay } from './confirmed-replay-ui.js';
@@ -279,7 +282,8 @@ function comparePlans(p, claims, mode, accountReceipts = []) {
       )
     );
     if (fills[0].verifiedReference) section.append(el('small', tr('自動照合を解除するには「保存した計画」で登録IDを削除してください。', 'To unlink this match, remove the ID in Saved plans.')));
-    section.append(savedPlanEvidence(plan));
+    const archive=savedPlanEvidence(plan);
+    section.append(archive);
     if (plan.similarSnapshot) section.append(savedSimilar(plan.similarSnapshot));
     const delta = report.quantity.delta;
     let summary = tr('入口の約定手数料 ' + money(report.fees) + '。', `Entry fees ${money(report.fees)}. `);
@@ -298,8 +302,7 @@ function comparePlans(p, claims, mode, accountReceipts = []) {
       section.append(el('small', report.reason));
       continue;
     }
-    section.append(
-      report.allocation ? el('p', tr('この計画への配分 ', 'Allocated to this plan ') +
+    const actualSummary=report.allocation ? el('p', tr('この計画への配分 ', 'Allocated to this plan ') +
         tr('平均出口 ', 'Average exit ') + money(report.allocation.averageExit) + ' · ' +
         tr('費用 ', 'Costs ') + money(report.allocation.cost) + ' · ' +
         tr('実現純損益 ', 'Realized net P&L ') + money(report.allocation.net)) :
@@ -307,15 +310,17 @@ function comparePlans(p, claims, mode, accountReceipts = []) {
         '取引純損益 ' + money(p.tradeNetExact) + ' ／ 取引の4費目 ' + money(p.tradeCostExact) + '。口座全体の損益は含みません。',
         `Trade net P&L ${money(p.tradeNetExact)} · Four verified trade costs ${money(p.tradeCostExact)}. Account-wide P&L is excluded.`)) :
       el('p', tr('実際の平均出口 ' + money(p.avgExit) + ' ／ 費用合計 ' + money(p.costExact) +
-        ' ／ 実現純損益 ' + money(p.netExact) + '。保存時の過去局面の平均 ' + money(plan.mean) + '。', `Avg. exit ${money(p.avgExit)} · Total costs ${money(p.costExact)} · Realized net P&L ${money(p.netExact)}. Historical average when saved ${money(plan.mean)}.`)),
-      table(
+        ' ／ 実現純損益 ' + money(p.netExact) + '。保存時の過去局面の平均 ' + money(plan.mean) + '。', `Avg. exit ${money(p.avgExit)} · Total costs ${money(p.costExact)} · Realized net P&L ${money(p.netExact)}. Historical average when saved ${money(plan.mean)}.`));
+    const scenarioTable=table(
         [tr('出口シナリオ', 'Exit scenario'), tr('計画価格', 'Planned price'), tr('予定費用', 'Planned costs'), tr('費用差', 'Cost difference'), tr('予定純損益', 'Planned net P&L'), tr('純損益差', 'Net P&L difference')],
         report.scenarios.map((row) => [
           row.key === 'takeProfit' ? tr('利確', 'Take profit') : tr('損切', 'Stop loss'), money(row.price),
           money(row.cost.planned), difference(row.cost.delta), money(row.net.planned),
           el('span', difference(row.net.delta), sign(row.net.delta)),
         ])
-      ),
+      );
+    registerReviewChat(section,plan,report,actualSummary,scenarioTable,archive);
+    section.append(actualSummary,scenarioTable,
       el('small', tr('差は実績から保存時の計画全額を引いた値です。数量差も含みます。費用は支払が正、受取が負で、滑りは価格に反映します。', 'Differences equal actual results minus the full saved plan, including changes in quantity. Costs paid are positive and amounts received are negative. Prices include slippage.'))
     );
     section.append(renderAttribution(report.scenarios, mode === 'demo' || !!plan.example));
@@ -526,6 +531,7 @@ function importHelp() {
 }
 
 export function disposeReview(container) {
+  closeReviewChat(container);
   activeViews.get(container)?.token.abort();
   activeViews.delete(container);
   container.replaceChildren();
@@ -534,7 +540,7 @@ export function disposeReview(container) {
 export function renderReview(
   container,
   { plans = [], spot = [], perp = [], venue = '', demo = false, selection = null, focusPlan = null, focusTrade = null,
-    sourceSymbol = 'SOL', spotCache = reviewSpotCache(sourceSymbol), preserveView = false } = {}
+    sourceSymbol = 'SOL', spotCache = reviewSpotCache(sourceSymbol), preserveView = false, previewChat } = {}
 ) {
   // A delayed market or plan read should preserve what is open now, including
   // a manual close or a switch to a different account after following a plan.
@@ -916,6 +922,7 @@ export function renderReview(
   }
 
   function drawListing() {
+    closeReviewChat(container);
     source.textContent = groupName;
     if (similar) source.append(tr(' ／ 選択足 ' + day(selection.start) + ' UTC開始、決済締切 ' + day(cutoff) +
       ' UTC。' + (side ? direction(side) : '両方向') + 'の取引を、入口直前の確定' + sourceSymbol + '現物5分足で照合します。', ` · Selected candle opened at ${day(selection.start)} UTC · Close cutoff ${day(cutoff)} UTC. Matching ${side ? direction(side).toLowerCase() : 'long and short'} trades using the last closed 5-minute ${sourceSymbol} spot candle before entry.`));
@@ -1215,6 +1222,14 @@ export function renderReview(
       guardPanel.update([...all, ...active], rows, linkedPlans, file.events.filter(e => e.allocation === 'account' && identity(e) === group));
       listing.append(guardPanel.panel);
     }
+    if (!showingOpen) listing.append(behaviorReview({positions:historical,sample:rows,selected,demo,
+      revision:demo ? null : journalBaseline(file,sourceAccount.venue,sourceAccount.account),
+      feedbackPositions:()=>{
+        const incomplete=new Set((file.bulkGaps ?? []).map(identity));
+        return positions.closed.filter(p=>p.venue===sourceAccount.venue && p.account===sourceAccount.account &&
+          (!similar || closedBy(p,cutoff)) && !incomplete.has(identity(p)));
+      },
+      planned:p=>!!linkedPlans.get(p)?.size,missing:!!gaps?.length}));
     if (!showingOpen && gmtradeNative) {
       gmtradeBehaviorPanel ??= createGmtradeBehavior();
       gmtradeBehaviorPanel.update(historical,rows);
@@ -1306,7 +1321,13 @@ export function renderReview(
           unallocatedReceipts(pos,file.events)
         )
       );
-    if (pos && !demo) listing.querySelector('.review-detail')?.append(planLinkControls(pos, detailDraft));
+    if (pos && !demo) {
+      const detail=listing.querySelector('.review-detail');
+      detail?.append(planLinkControls(pos, detailDraft));
+      const scope=group;
+      mountReviewChat(container,{detail,position:pos,file,asOf:exitTime(),preview:previewChat,
+        current:()=>current() && group===scope && identity(pos)===group && selected===pos.id});
+    }
   }
 
   container.append(source, toolbar, status, account, controls, listing);
