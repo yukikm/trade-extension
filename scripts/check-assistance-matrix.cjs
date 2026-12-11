@@ -18,6 +18,18 @@ const fixtures = {
   pause:['personal','daily_remaining','waiting_remaining','eligible_count'],
 };
 const features = Object.keys(fixtures);
+// Expected captions are independent of the UI's slot lookup. An identical
+// mix-up in the preview and the result must also fail this check.
+const captions = {
+  long_net:['ロング純損益','Long net P&L'], short_net:['ショート純損益','Short net P&L'], holdout_count:['独立評価件数','Holdout count'],
+  budget_remaining:['予算残額','Budget remaining'], fee_input:['片道手数料率','One-way fee rate'],
+  small_loss:['小さい候補の想定損失','Estimated loss at the smaller size'],
+  waiting_delta:['待機時間差','Waiting time difference'], size_delta:['数量差','Size difference'], closed_count:['決済件数','Closed count'],
+  publication_lead:['変化足の開始時刻 − 最初の確認版の利用可能時刻（ミリ秒）','Move candle start minus earliest version availability (ms)'],
+  price_change:['価格変化','Price change'], counterexamples:['反例件数','Counterexamples'],
+  plan_delta:['計画との差','Plan difference'], history_net:['履歴の純損益','Historical net P&L'], sample_count:['公開の比較件数','Public comparison count'],
+  daily_remaining:['当日残額','Daily balance remaining'], waiting_remaining:['残り待機時間','Remaining wait'], eligible_count:['対象件数','Eligible count'],
+};
 const marketUrl = (venue,symbol) => ({
   bulk:'https://app.bulk.trade/trade/'+symbol+'-USD',
   pacifica:'https://app.pacifica.fi/trade/'+symbol,
@@ -42,13 +54,13 @@ async function check(browser, locale) {
     if (!/^\/[a-z0-9-]+\.js$/.test(url.pathname)) return route.abort();
     return route.fulfill({contentType:'application/javascript',path:path.join(extension,url.pathname.slice(1))});
   });
-  const stats={cases:0,valid:0,invalid:0,stale:0,offline:0,timeout:0,disabled:0};
+  const stats={cases:0,valid:0,invalid:0,stale:0,late:0,offline:0,timeout:0,disabled:0};
   let label='';
   try {
     await page.goto('http://localhost:9311/');
     await page.evaluate(async()=>{
       const {initAssistanceSettings}=await import('./assistance-settings.js');
-      const {assistanceSpec}=await import('./assistance-contract.js');
+      const {assistanceSpec,validAssistance}=await import('./assistance-contract.js');
       const {sizeCandidates,sizeEvidence}=await import('./size-candidates.js');
       const {useCommittedHistory}=await import('./review-history.js');
       const panel=document.getElementById('assistance-settings');
@@ -56,6 +68,16 @@ async function check(browser, locale) {
       const m=window.mock={grants:{},paired:false,ports:[],tickets:[],committed:[],source:null};
       function setHistory({venue,account,revision}) {
         useCommittedHistory({revision:'global',accountRevisions:{[JSON.stringify([venue,account])]:revision}});
+      }
+      function changeSelection() {
+        if (m.tab) setHistory({...m.tab.owner,account:'different-account'});
+        else if (m.source.owner) m.source.owner.account='different-account';
+        else {
+          const other=symbol=>symbol==='BTC'?'ETH':'BTC';
+          if (m.source.comparison) m.source.comparison.market=other(m.source.comparison.market);
+          else m.source.report.symbol=other(m.source.report.symbol);
+          m.source.revision+='-other-market';
+        }
       }
       const api={
         tabs:{
@@ -92,11 +114,7 @@ async function check(browser, locale) {
               if(msg.op==='preview') this.reply(m.flow==='timeout' ? {op:'error',code:'source_timeout'} :
                 {op:'preview',generation,challenge,remaining:{standard:5}});
               if(msg.op==='confirm') {
-                if(m.flow==='stale') {
-                  if(m.tab) setHistory({...m.tab.owner,account:'different-account'});
-                  else if(m.source.owner) m.source.owner.account='different-account';
-                  else m.source.revision+='-other-market';
-                }
+                if(m.flow==='stale') changeSelection();
                 this.reply({op:'verify',generation,challenge});
               }
               if(msg.op==='verified') {
@@ -105,7 +123,15 @@ async function check(browser, locale) {
                 const explanation={focus:spec.focus[m.all?1:0],evidence:[...spec.required],
                   caveat:spec.caveat[0],next:spec.next[0]};
                 if (m.flow==='bad') explanation.evidence[1]='unverified_987654';
-                this.reply({op:'result',generation,explanation});
+                const result={op:'result',generation,explanation};
+                if(m.flow==='late') {
+                  if(!validAssistance(input,explanation)) throw Error('Delayed answer must be valid for the original request');
+                  this.deliver=()=>{
+                    if(this.closed) throw Error('Worker disconnected before the selection changed');
+                    changeSelection();
+                    this.reply(result);
+                  };
+                } else this.reply(result);
               }
             },
           };
@@ -121,7 +147,8 @@ async function check(browser, locale) {
       m.load=async ({key,source,tab,grants,paired,all,flow})=>{
         m.grants=grants; m.source=source; m.tab=tab; m.paired=paired; m.all=all; m.flow=flow;
         if(tab) setHistory(tab.owner);
-        if(key==='chat') m.source.openEvidence=slot=>{m.opened=slot;};
+        m.opened=[];
+        if(key==='chat') m.source.openEvidence=slot=>{m.opened.push(slot);return true;};
         if(key==='size') {
           const report=sizeCandidates({entry:'50',stop:'45',liquidation:'20',side:'long',position:'0',
             holdMinutes:15,carryBpsPerHour:'0',lossBudget:'100',dailyRemaining:'80',liquidity:all?'15':'1',
@@ -151,7 +178,11 @@ async function check(browser, locale) {
           order:document.getElementById('order').value,grants:m.grants,
           ticketCount:m.tickets.length,local:m.tickets.at(-1)?.messages,ticketClosed:m.tickets.at(-1)?.closed,
           firstFocus:state.querySelector('[data-direction-focus]')?.dataset.directionFocus,
-          evidenceButtons:state.querySelectorAll('li button').length,
+          localRows:[...state.querySelectorAll(':scope > details:nth-of-type(2) > ul > li')].map(row=>row.textContent),
+          evidenceLists:[...state.querySelectorAll(':scope > ul')].map(list=>[...list.children].map(row=>({
+            tag:row.tagName,text:row.textContent,visible:row.checkVisibility(),
+            buttons:[...row.querySelectorAll('button')].map(b=>({text:b.textContent,enabled:!b.disabled && b.checkVisibility()})),
+          }))),
           sizeResult:state.querySelector('.size-report')?.textContent};
       };
     });
@@ -172,6 +203,8 @@ async function check(browser, locale) {
           key==='pause' ? (all ? ['-1','1','1'] : ['1','0','1']) :
           all ? [-seed,0,0] : [seed,-seed,seed+1];
         const values=Object.fromEntries(slots.map((k,i)=>[k,raw[i]]));
+        const ja=locale==='ja-JP';
+        const expectedRows=slots.map((slot,i)=>captions[slot][ja?0:1]+' · '+raw[i]);
         const owner=scope==='public' ? undefined : {venue,account:'private-'+venue,revision:'journal-'+symbol};
         const tab=key==='pause' ? {url:marketUrl(venue,symbol),symbol,owner,values} : null;
         // No injected fallback for pause. The dashboard must use tabs.connect.
@@ -215,7 +248,7 @@ async function check(browser, locale) {
         assert.deepEqual(failed.messages.map(o=>o.op),['preview']);
         if(tab) assert.deepEqual(failed.local,[{op:'cancel',id:'local-ticket'}]);
         assert.match(failed.status,locale==='ja-JP'?/時間内に届きません/:/timed out/);stats.timeout++;
-        for (const flow of ['ok','bad','stale']) {
+        for (const flow of ['ok','bad','stale','late']) {
           const [,enabled,disabled,hidden,ports,committed]=await load(true,flow);
           assert.deepEqual([enabled,disabled,hidden],[true,false,false]);
           await press('review');
@@ -224,6 +257,7 @@ async function check(browser, locale) {
           assert.equal(preview.committed,committed);assert.equal(preview.blocked,true);
           assert.deepEqual(preview.consent,Array(checks).fill(false));
           assert.deepEqual(JSON.parse(preview.preview),expected);
+          assert.deepEqual(preview.localRows,expectedRows);
           assert.deepEqual(preview.messages[0].input,expected);
           assert.deepEqual(preview.messages[0].owner,owner);
           if(tab) assert.deepEqual(preview.local,[]);
@@ -234,6 +268,16 @@ async function check(browser, locale) {
             await press(1);
           }
           await press('submit');
+          if(flow==='late') {
+            // Release the held, well-formed result only after observing the committed request.
+            const waiting=await state();
+            assert.deepEqual(waiting.messages.map(o=>o.op),['preview','confirm','verified']);
+            assert.equal(waiting.committed,committed+1);
+            assert.equal(waiting.closed,false);
+            assert.deepEqual(waiting.evidenceLists,[]);
+            if(tab) assert.deepEqual(waiting.local,[]);
+            await page.evaluate(()=>mock.ports.at(-1).deliver());
+          }
           const result=await state();
           // A settled pause stays connected until permission is withdrawn.
           assert.equal(result.closed,!(tab && flow==='ok'));assert.equal(result.order,'immutable');
@@ -252,14 +296,29 @@ async function check(browser, locale) {
             assert.deepEqual(result.messages.map(o=>o.op),['preview','confirm','verified']);
             assert.equal(result.committed,committed+1);
             assert.deepEqual(await page.evaluate(()=>mock.committed.at(-1)),expected);
-            if(flow==='bad') {
+            if(flow==='late') {
+              assert.equal(result.count,ports+1);
+              assert.equal(result.hidden,true);assert.equal(result.body,'');
+              assert.deepEqual(result.evidenceLists,[]);
+              assert.match(result.status,locale==='ja-JP'?/条件が変わり/:/Conditions changed/);stats.late++;
+            } else if(flow==='bad') {
               assert.equal(result.hidden,true);assert.equal(result.body,'');
               assert.match(result.status,locale==='ja-JP'?/応答と根拠が一致/:/response did not match/);stats.invalid++;
             } else {
               assert.equal(result.hidden,false);
               assert.match(result.status,locale==='ja-JP'?/照合済みの端末集計/:/Verified local comparison/);
-              for(const n of raw) assert.ok(result.body.includes(' · '+n));
-              if(key==='chat') assert.equal(result.evidenceButtons,3);
+              const evidence=preview.localRows.map((row,i)=>{
+                if(key!=='chat') return {tag:'LI',text:row,visible:true,buttons:[]};
+                const unit=slots[i]==='sample_count' ? (ja?'件':' cases') : ' USD';
+                const suffix=unit+' · '+(ja?'根拠を見る':'See evidence');
+                return {tag:'LI',text:row+suffix,visible:true,buttons:[{text:raw[i]+suffix,enabled:true}]};
+              });
+              assert.deepEqual(result.evidenceLists,[evidence]);
+              if(key==='chat') {
+                const buttons=page.locator('#assistance-settings > .ai-body > ul > li > button');
+                for (let i=0;i<slots.length;i++) await buttons.nth(i).press('Space');
+                assert.deepEqual(await page.evaluate(()=>mock.opened),slots);
+              }
               if(key==='direction') assert.equal(result.firstFocus,all?'counterpoint':'evidence');
               if(key==='size') assert.match(result.sizeResult,all ?
                 /AI selection · Upper size 15|AIの選択 · 上限候補 15/ : /AI selection · Smaller size 1|AIの選択 · 小さい候補 1/);

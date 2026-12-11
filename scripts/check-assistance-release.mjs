@@ -89,6 +89,42 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   return sha(join(folder,'dashboard.js'));
 }
 
+// Compare the existing order ticket and replay, excluding the new AI panels.
+// The demo has complete, deterministic spot and perp bars available at close.
+// The stricter incomplete-bar and missing-execution handling introduced since
+// the baseline therefore needs no exceptions to these result comparisons.
+async function replaySnapshot(page,url) {
+  await page.goto(url+'?mode=demo&venue=bulk&symbol=SOL');
+  const capture=async()=>{
+    await page.locator('#save:enabled').waitFor();
+    const snapshot=await page.locator('#draft').evaluate(form=>{
+      const get=id=>document.getElementById(id);
+      // Only the side radios have a name. FormData would miss the amounts,
+      // price levels, fees and exit controls, including inactive fields.
+      const fields=[...form.querySelectorAll('input[id],select[id]')];
+      const draft=Object.fromEntries(fields.map(f=>[f.id,{value:f.value,disabled:f.disabled}]));
+      draft.side=form.elements.side.value;
+      const output=Object.fromEntries(['selected','entry','last','size-a','size-b','top-profit','top-loss',
+        'top-mean','sample','estimate','evidence'].map(id=>[id,get(id).textContent.trim()]));
+      const metrics=[...get('metrics').rows].map(row=>[...row.cells].map(cell=>cell.textContent.trim()));
+      return {market:['mode','venue','asset'].map(id=>get(id).value),draft,output,metrics};
+    });
+    assert.deepEqual(snapshot.market,['demo','bulk','SOL']);
+    assert.ok(snapshot.metrics.length>=6 && snapshot.metrics.every(row=>row.length===3));
+    assert.ok(snapshot.metrics.slice(0,2).every(row=>row.slice(1).every(value=>/\d/.test(value))));
+    assert.ok(Object.values(snapshot.output).every(Boolean));
+    return snapshot;
+  };
+  const initial=await capture();
+  assert.equal(initial.draft.side,'long');
+  await page.locator('#compareNotional').fill('620');
+  const edited=await capture();
+  assert.equal(edited.draft.compareNotional.value,'620');
+  assert.notEqual(edited.metrics[0][2],initial.metrics[0][2],'comparison must recalculate after editing');
+  assert.equal(edited.metrics[0][1],initial.metrics[0][1],'editing comparison changed current P&L');
+  return {initial,edited};
+}
+
 async function checkRelease(candidate,rollback) {
   const require=createRequire(join(candidate.root,'package.json'));
   const {chromium}=require('playwright');
@@ -103,9 +139,10 @@ async function checkRelease(candidate,rollback) {
     const suffix=flavor==='standard'?'.zip':'-beta.zip';
     const folder=join(dir,flavor+'-extension'),profile=join(dir,flavor+'-profile');
     let id,plan;
+    const analyses=[];
     async function open(build,step,fn) {
       const digest=install(build,suffix,folder);
-      const context=await chromium.launchPersistentContext(profile,{...options,offline:true,
+      const context=await chromium.launchPersistentContext(profile,{...options,offline:true,timezoneId:'UTC',
         ignoreDefaultArgs:['--disable-extensions'],args:[...options.args,'--load-extension='+folder,'--disable-extensions-except='+folder]});
       try {
         const attempts=[],errors=[];
@@ -120,6 +157,10 @@ async function checkRelease(candidate,rollback) {
         page.setDefaultTimeout(8000);
         page.on('pageerror',error=>errors.push(error.message));
         const url='chrome-extension://'+id+'/dashboard.html';
+        if(!plan) {
+          analyses.push({build,step:'fresh install before enabling any feature',snapshot:await replaySnapshot(page,url)});
+          await stored(page,[]);
+        }
         // The explicit unsupported market keeps public price reads off. Only
         // the permission UI needs live mode. Plans use the synthetic replay.
         await page.goto(url+'?venue=bulk&symbol=FIXTURE');
@@ -138,10 +179,8 @@ async function checkRelease(candidate,rollback) {
           return chrome.runtime.getManifest().optional_host_permissions.filter(pattern=>granted.origins.includes(pattern));
         });
         assert.deepEqual(optional,[]);
-        await page.goto(url+'?mode=demo');
-        await page.locator('#save:enabled').waitFor();
+        analyses.push({build,step,snapshot:await replaySnapshot(page,url)});
         if(!plan) {
-          await page.locator('#compareNotional').fill('620');
           await page.locator('#save').click();
           await page.getByText(/Plan saved\.|計画を保存しました。/,{exact:true}).waitFor();
         }
@@ -201,6 +240,11 @@ async function checkRelease(candidate,rollback) {
       await stored(page,[]);
     });
     await open(candidate,'reinstall keeps six features off and plan intact',page=>controls(page,[]));
+    const reference=analyses.find(row=>row.build===rollback).snapshot;
+    assert.equal(analyses.length,6);
+    for(const {step,snapshot} of analyses)
+      assert.deepEqual(snapshot,reference,flavor+' replay differs from pre-assistance release at '+step);
+    console.log('PASS',flavor,'draft inputs and replay results match rollback before enablement, with all enabled, after revocation, restart and reinstall');
   }
   const browser=await chromium.launch(options);
   try {
