@@ -184,13 +184,15 @@ async function imported(page, dashboard, errors) {
   await editCost(page, 'fee', '0');
   await checkbox(page, 15).check();
   const account = body.locator('label').filter({ hasText: /^口座/ }).locator('select');
-  const key = sub => JSON.stringify(['bulk', 'fixture-owner', sub]);
+  const key = sub => JSON.stringify(['bulk', 'fixture-owner', sub, 'file']);
   await account.selectOption(key('second'));
   await coverage(page, 0, 1);
   const forSecond = req => new URL(req.url()).searchParams.get('startTime') === String(start + day);
-  const pending = page.waitForRequest(forSecond);
+  // Public price reads run in the service worker, outside page events.
+  const network = page.context();
+  const pending = network.waitForEvent('request', forSecond);
   // Switching accounts may abort the request or just discard its result.
-  const settled = Promise.race(['requestfinished', 'requestfailed'].map(event => page.waitForEvent(event, forSecond)));
+  const settled = Promise.race(['requestfinished', 'requestfailed'].map(event => network.waitForEvent(event, forSecond)));
   try {
     await fetch.click();
     await pending;
@@ -219,15 +221,25 @@ async function imported(page, dashboard, errors) {
   await fetch.waitFor();
   // The detail request fails after the comparison has filled its cache.
   // Neither the stale error nor its retry button should displace the price.
-  const requested = page.waitForRequest(req => new URL(req.url()).searchParams.get('startTime') === String(now));
+  const isDetail = req => {
+    const q = new URL(req.url()).searchParams;
+    return q.get('startTime') === String(now) && q.get('endTime') === String(now + 20 * minute - 1);
+  };
+  const requested = network.waitForEvent('request', isDetail);
+  const failed = network.waitForEvent('requestfinished', isDetail);
   try {
     await detail.getByRole('button', { name: 'BULKの出口日の5分足を取得' }).click();
     await requested;
+    // The worker coalesces identical requests. Wait until a second closed bar
+    // changes the requested range, keeping the same +15 minute exit.
+    await page.clock.setFixedTime(new Date(now + 26 * minute));
     await fetch.click();
     await coverage(page, 1, 1);
   } finally {
     lateFailure.resolve();
   }
+  assert.equal((await (await failed).response()).status(), 503);
+  assert.deepEqual(reads.slice(2), [[now, now + 20 * minute - 1, 'SOL-USD'], [now, now + 25 * minute - 1, 'SOL-USD']]);
   assert.equal((await totals(page))[1][1], '+$1.50');
   assert.equal(await cells.first().innerText(), '$1.50');
   assert.doesNotMatch(await detail.innerText(), /503|出口日の5分足を取得/);

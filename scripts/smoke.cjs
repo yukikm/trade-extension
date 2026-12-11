@@ -140,11 +140,9 @@ async function live(page) {
   });
   let fail = false;
   const unexpected = [];
-  const bulkSeen = page.waitForRequest((req) => new URL(req.url()).hostname === 'mainnet-api1.bulk.trade');
-  const bulkFinished = page.waitForEvent(
-    'requestfinished',
-    (req) => new URL(req.url()).hostname === 'mainnet-api1.bulk.trade'
-  );
+  const bulkCandles = req => req.url().startsWith('https://mainnet-api1.bulk.trade/api/v1/klines?');
+  const bulkSeen = page.waitForRequest(bulkCandles);
+  const bulkFinished = page.waitForEvent('requestfinished', bulkCandles);
   await page.route('https://**/*', async (route) => {
     const url = new URL(route.request().url());
     const endParam = (name) => Number(url.searchParams.get(name)) + 1 - BAR;
@@ -190,14 +188,21 @@ async function live(page) {
     await route.fulfill({ json: payload });
   });
   await page.locator('#mode').selectOption('live');
-  await bulkSeen;
+  const firstRequest = await bulkSeen;
+  // The dashboard cancels a superseded read when its last subscriber leaves.
+  // A second reader keeps this exact request alive for the late-response test.
+  await page.evaluate(async url => {
+    const { publicMarketFetch } = await import('/public-market-reads.js');
+    window.delayedBulk = publicMarketFetch(url).then(response => response.json());
+  }, firstRequest.url());
   assert.equal(await page.locator('#save').isDisabled(), true);
   assert.equal(await text(page, '#last'), '—');
   await page.locator('#venue').selectOption('pacifica');
   await has(page, '#status', '公開市場 · Pacifica');
   assert.equal(amount(await text(page, '#last')), 163);
   releaseBulk();
-  await bulkFinished;
+  assert.equal(await bulkFinished, firstRequest);
+  assert.equal(await page.evaluate(async () => (await window.delayedBulk)[0][4]), 99);
   // Allow the original fetch and its rendering continuation to complete.
   await page.evaluate(
     () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
@@ -265,7 +270,7 @@ async function live(page) {
 async function delayedPlanComparison(page) {
   const plans = new URL('/dashboard.html?venue=pacifica#plans', page.url()).href;
   const review = page.locator('#review-body');
-  const account = review.locator('select').first();
+  const account = review.locator('[data-review-accounts]');
   await page.evaluate(async () => {
     const { addPlan, getPlan } = await import('./storage.js');
     await addPlan({ ...await getPlan('fixture-saved-plan'), id: 'pending-choice' });
@@ -308,7 +313,7 @@ async function delayedPlanComparison(page) {
     } finally { release(); }
     await has(page, '#status', '公開市場 · Pacifica');
     const expectedAccount = action === 'navigate' ? 'first-account' : 'test-account';
-    assert.equal(await account.locator('option:checked').textContent(), expectedAccount);
+    assert.equal(await account.locator('option:checked').textContent(), 'JSON · ' + expectedAccount);
     if (action !== 'navigate') await has(page, '#review-body', action === 'choose' ? '1 / 2' : '2 / 2');
     assert.equal(await review.locator('.review-comparison').count(), ['keep', 'choose'].includes(action) ? 1 : 0);
     if (action === 'choose') {
@@ -326,13 +331,17 @@ async function delayedPlanComparison(page) {
 
 async function importReview(page) {
   const session = await page.context().newCDPSession(page);
-  const storageListeners = async () => {
+  const journalListeners = async () => {
+    await page.evaluate(async () => {
+      window.historyEvents = (await import('./review-history.js')).localHistoryChanges;
+    });
     const { result } = await session.send('Runtime.evaluate', {
-      expression: '(getEventListeners(window).storage || []).length', includeCommandLineAPI: true,
+      expression: '[(getEventListeners(window).storage || []).length, (getEventListeners(window.historyEvents).change || []).length]',
+      includeCommandLineAPI: true, returnByValue: true,
     });
     return result.value;
   };
-  const initialListeners = await storageListeners();
+  const [storage, history] = await journalListeners();
   await page.evaluate(async () => {
     const { addPlan } = await import('./storage.js');
     const time = Date.UTC(2026, 10, 30);
@@ -350,10 +359,16 @@ async function importReview(page) {
   await clickNav(page, 'plans');
   await has(page, '#plan-list', 'fixture-saved-plan');
   await has(page, '#plan-list', '操作時点の試算なし');
-  assert.ok(!(await page.locator('.plan-item').filter({hasText:'操作時点の試算なし'}).innerText()).includes('undefined'));
+  const captured = page.locator('.plan-item').filter({hasText:'操作時点の試算なし'});
+  assert.ok(!(await captured.innerText()).includes('undefined'));
+  // Captured orders now create a journal account even without imported fills.
+  // Remove only this fixture before checking a completely empty journal.
+  page.once('dialog', dialog => dialog.accept());
+  await captured.getByRole('button', { name: 'この計画を削除' }).click();
+  await captured.waitFor({ state: 'detached' });
   await clickNav(page, 'journal');
   await has(page, '#review-body', 'この取引所の履歴はまだありません');
-  assert.equal(await storageListeners(), initialListeners + 1);
+  assert.deepEqual(await journalListeners(), [storage, history + 1]);
   const file = page.getByLabel('正規化済みの履歴JSON');
   const trade = {
     venue: 'pacifica',
@@ -376,7 +391,10 @@ async function importReview(page) {
   await page.getByRole('combobox', { name: '注文計画' }).selectOption('要確認');
   await page.locator('.review-table button').first().click();
   await has(page, '.review-comparison', '計画IDが決済だけ');
-  assert.equal(await page.locator('.review-comparison table').count(), 0);
+  // A disputed plan may show the original exit receipt, never a comparison.
+  await has(page, '.review-comparison .plan-fill-receipt table', 'exit');
+  assert.equal(await page.locator('.review-comparison table').count(), 1);
+  assert.doesNotMatch(await text(page, '.review-comparison'), /実績 − 計画|純損益差/);
   await page.getByRole('combobox', { name: '注文計画' }).selectOption('');
   await upload(JSON.stringify({ version: 1, startsFlat: true, events: rows }));
   await has(page, '.review-status', '2件の明細を保存');
@@ -390,7 +408,8 @@ async function importReview(page) {
     const url = new URL(route.request().url());
     assert.equal(url.searchParams.get('limit'), '876');
     assert.equal(url.href.includes(trade.account), false);
-    if (reads === 1) return route.fulfill({ status: 429, body: 'rate limited' });
+    // Exhaust the public reader's single automatic retry before manual retry.
+    if (reads <= 2) return route.fulfill({ status: 429, headers: { 'Retry-After': '0' }, body: 'rate limited' });
     const entry = Date.parse(rows[0].time);
     const bars = Array.from({ length: 13 }, (_, i) => [(entry - (13 - i) * BAR) / 1000, 98, 101, 95, 100, 100]);
     await route.fulfill({ json: { data: { attributes: { ohlcv_list: bars } } } });
@@ -398,9 +417,10 @@ async function importReview(page) {
   await page.route(historyRoute, oldData);
   await historical.click();
   await has(page, '#review-body', 'HTTP 429');
+  assert.equal(reads, 2);
   await historical.click();
   await has(page, '#review-body', '現物足照合 1件');
-  assert.equal(reads, 2);
+  assert.equal(reads, 3);
   assert.equal(await historical.count(), 0);
   await page.unroute(historyRoute, oldData);
   const openPosition = () => page.locator('.review-table button').first().click();
@@ -483,7 +503,7 @@ async function importReview(page) {
   assert.equal(exitReads, 1);
   await page.unroute(exitRoute, historicalExit);
   await clickNav(page, 'analysis');
-  assert.equal(await storageListeners(), initialListeners);
+  assert.deepEqual(await journalListeners(), [storage, history]);
   await session.detach();
 }
 
@@ -527,7 +547,10 @@ async function main() {
   let browser;
   try {
     const url = await dashboard(server);
-    browser = await chromium.launch({ executablePath: binary, headless: true });
+    browser = await chromium.launch({
+      executablePath: binary, headless: true,
+      args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
+    });
     const page = await browser.newPage({ locale: 'ja-JP', viewport: { width: 1250, height: 900 } });
     page.setDefaultTimeout(6_000);
     const errors = [];

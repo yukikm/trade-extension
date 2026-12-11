@@ -184,11 +184,16 @@ function clearExplanations() {
 }
 
 function showExplanations() {
+  // Asynchronous assessment reads can rebuild the questions just after an
+  // order handoff. Preserve focus only while the same trigger still owns it.
+  const focused = [marketBox, sizeBox, historyBox].find(box =>
+    box.querySelector('.ai-question') === document.activeElement);
   clearExplanations();
   if (page !== 'analysis' || !data || !Number.isFinite(selectedTime)) return;
   const replay = data.mode === 'demo', oracle = data.priceBasis === 'oracle';
   const add = (box, options, open) => {
     if (options) explanationMounts.push(mountExplanation(box, { ...options, open }));
+    if (focused === box) box.querySelector('.ai-question')?.focus({ preventScroll: true });
   };
   add(marketBox, { ...marketExplanation({ selectedTime, context, replay, oracle }), oracle },
     next => revealEvidence($(next === 'open_volume' ? 'volume' : 'spot-change').parentElement));

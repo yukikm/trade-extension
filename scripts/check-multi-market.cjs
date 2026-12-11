@@ -154,7 +154,8 @@ async function check(browser, venue, symbol) {
     if (!live) {
       assert.equal(state.entryPrice, prices[symbol]);
       assert.equal(state.quantity, unit === 'USD' ? 120 : 0.05);
-      const change = await panel.read((root, price, unit) => {
+      const usdc = venue === 'phoenix' || venue === 'pacifica';
+      const change = await panel.read((root, price, unit, usdc) => {
         const detail = root.getElementById('position-change');
         detail.open = true;
         const input = key => root.getElementById('change-' + key);
@@ -163,6 +164,8 @@ async function check(browser, venue, symbol) {
           input(key).dispatchEvent(new Event('input', {bubbles:true}));
         };
         const seeded = { reference:input('reference').value, side:input('orderSide').value, order:input('order').value };
+        // An exchange USDC quote must not prefill the manual USD calculator.
+        if (usdc) set('reference',String(price));
         set('heldSide','short');
         set('held','0.03');
         set('basis',String(price + 100));
@@ -173,9 +176,9 @@ async function check(browser, venue, symbol) {
         detail.open = false;
         return { seeded, type:detail.querySelector('[data-change-type]')?.dataset.changeType,
           realized:result('realized'), added:result('added') };
-      },prices[symbol],unit);
+      },prices[symbol],unit,usdc);
       assert.deepEqual(change, {
-        seeded:{ reference:String(prices[symbol]), side:'long', order:unit === 'USD' ? '' : '0.05' },
+        seeded:{ reference:usdc ? '' : String(prices[symbol]), side:'long', order:unit === 'USD' ? '' : '0.05' },
         type:'reverse', realized:'$3.00', added:'0.02 ' + symbol,
       });
       assert.equal(await field.inputValue(), quantity);

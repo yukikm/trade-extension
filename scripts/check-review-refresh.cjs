@@ -110,7 +110,7 @@ async function main() {
         }
         const hold = page.getByLabel('出口を試す保有時間');
         if (action === 'exit') await hold.selectOption('30');
-        const request = page.waitForRequest(req => new URL(req.url()).searchParams.get('startTime') === String(start));
+        const request = context.waitForEvent('request', {predicate:req=>new URL(req.url()).searchParams.get('startTime')===String(start),timeout:8000});
         await page.getByRole('button', { name: 'BULKの出口日の5分足を取得' }).click();
         await request;
         // One day response can also supply a different horizon selected in flight.

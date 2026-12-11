@@ -351,7 +351,8 @@ async function installed() {
     await pauseUntil(() => panel.read(root => root.textContent.includes('This route has no measured freshness limit.') &&
       root.textContent.includes('Orders can proceed.') && !root.textContent.includes('Pause triggered')),
       8000, 'daily limit with unverified native identity');
-    // The default rule and tracking-only view read different accounting bases.
+    // Tracking reads posted cash flows. The default safeguard has a separate
+    // accounting basis, so it must read and cache its own ledger once.
     assert.equal(calls.filter(t=>t==='fills').length, 2);
 
     // The poller can switch to tracking before its position request finishes.

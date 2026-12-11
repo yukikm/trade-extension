@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "test:assistance": "node scripts/check-direction-comparison.cjs && node scripts/check-size-candidates.cjs && node scripts/check-reentry.cjs && node scripts/check-news-timeline.cjs && node scripts/check-evidence-chat.cjs && node scripts/check-review-chat.cjs && node scripts/check-pause-advice.cjs && node scripts/check-bulk-pause-advice.cjs && node scripts/check-pause-port.cjs && node scripts/check-assistance-settings.cjs && node scripts/check-assistance-matrix.cjs",
+    "test:assistance-release": "node scripts/check-assistance-release.mjs",
     "test:proofs": "node scripts/check-proofs.mjs && node --test test/position-cap.test.js test/analysis.test.js test/similar-replay.test.js test/order-control.test.js test/order-lots.test.js",
     "test": "node --test test/*.test.js",
     "package": "node scripts/package.js",
