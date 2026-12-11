@@ -249,18 +249,15 @@ export function replay(options) {
   const latest = similar ? spotFeatures(spotIndex, Math.floor(asOf / BAR) * BAR - BAR, asOf) : null;
   const reference = hasSpotRegime(latest) ? latest : null;
   const spotRange = bounds(spotIndex);
-  const perpRange = bounds(perpIndex);
   const hold = model.holdMinutes * MINUTE;
-  // For similar replay, the spot window alone defines the candidates. Missing
-  // execution bars at either edge must count as missing, not shrink the window.
-  const firstDecision = similar
-    ? spotRange.first + 13 * BAR
-    : Math.max(spotRange.first + 4 * BAR, Number.isFinite(perpRange.first) ? perpRange.first - BAR : -Infinity);
+  // Both strategies pick candidates from spot observations alone. Missing
+  // future execution bars affect settlement, never the decision or its split.
+  const firstDecision = spotRange.first + (similar ? 13 : 4) * BAR;
   // The latest closed spot candle is the reference, never a historical
   // candidate. Do not fall back to the threshold rule if that candle is missing.
   const lastDecision = similar
     ? reference?.time ?? -Infinity
-    : Math.min(spotRange.last + BAR, Number.isFinite(perpRange.last) ? perpRange.last + BAR : Infinity, asOf);
+    : Math.min(spotRange.last + BAR, asOf);
   const offset = similar ? 0 : 20 * MINUTE;
   const interval = similar ? BAR : HOUR;
   const start = Math.ceil((firstDecision - offset) / interval) * interval + offset;
@@ -439,7 +436,8 @@ export function replay(options) {
         tr('保有期間が重なる局面も別々に試算。連続して売買した成績ではありません。', 'Overlapping positions count separately. These results do not represent sequential trades.'),
       ] : [tr('UTC毎時20分に確定済みの現物終値を15分前と比較し、25分の先物始値で入る。', 'At 20 minutes past each UTC hour, compare the latest closed spot price with its value 15 minutes earlier. Enter at the perp open 5 minutes later.')]),
       tr('先物は各足の終了までに公表された値を使用。', 'Perp prices must be available by candle close.'),
-      ...([spot, perp].some(rows => rows?.some(bar => bar && bar.time + BAR <= asOf && bar.availableAt == null))
+      ...([spot, perp].some(rows => rows?.some(bar => bar && bar.time + BAR <= asOf &&
+        (bar.availableAt == null || bar.availabilityBasis === 'assumed')))
         ? [tr('参考試算 · 配信時刻が不明な足は終了時に利用できたと仮定。実際の配信時刻は証明対象外です。',
           'Reference estimate · Bars without publication times are assumed available at close. Actual delivery is outside the proof.')] : []),
       exitRule.exitMode === 'time'

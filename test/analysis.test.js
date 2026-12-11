@@ -98,6 +98,40 @@ test('判定後に公表された訂正と形成中の足は採否に使わな�
   assert.equal(delayed.missingSpot, 1);
 });
 
+test('missing execution data at either edge cannot remove a threshold signal or move the split', () => {
+  const start = 10 * HOUR;
+  const at = (minute, price = 100) => bar(start + minute * MINUTE, price);
+  const spot = [at(0), at(5), at(10), at(15, 102)];
+  const simulate = perp => replay({ spot, perp, thresholdPct:1, asOf:start + 50 * MINUTE });
+  const complete = simulate([at(25), at(30), at(35), at(40)]);
+  assert.equal(complete.evaluated, 1);
+  assert.equal(complete.orderSignals[0].time, start + 20 * MINUTE);
+  for (const perp of [[at(25), at(30)], [at(30)], [at(0)], []]) {
+    const result = simulate(perp);
+    assert.deepEqual(result.orderSignals, complete.orderSignals);
+    assert.deepEqual(result.period, complete.period);
+    assert.equal(result.missingPerp, 1);
+    assert.equal(result.exclusions.missingBar, 1);
+    assert.equal(result.decisions[0].outcome, 'missingBar');
+  }
+});
+
+test('backfilled timestamps tagged as assumed are outside the delivery-time proof', () => {
+  const input = series([1]);
+  const stamped = rows => rows.map(row => ({ ...row, availableAt:row.time + 5 * MINUTE, availabilityBasis:'published' }));
+  input.spot = stamped(input.spot);
+  input.perp = stamped(input.perp);
+  const warning = () => replay(input).assumptions.some(s => /証明対象外|outside the proof/.test(s));
+  assert.equal(warning(), false);
+  for (const row of [input.spot[3], input.perp[5]]) {
+    row.availabilityBasis = 'assumed';
+    assert.equal(warning(), true);
+    row.availabilityBasis = 'published';
+  }
+  delete input.spot[3].availableAt;
+  assert.equal(warning(), true);
+});
+
 test('履歴時刻までに出口の出来高が確定しない局面は未決済として分離する', () => {
   const options = series([5]);
   const result = replay({ ...options, asOf: 44 * MINUTE });

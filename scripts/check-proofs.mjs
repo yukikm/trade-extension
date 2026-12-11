@@ -85,16 +85,19 @@ import { signalAt } from '../extension/analysis.js';
     open:100,high:Math.max(close,100),low:Math.min(close,100),close,volume});
   const previous = Array.from({length:12}, (_,i) => bar(555+i*5,560+i*5,100,10));
   const cases = vectors('NoLookahead');
-  assert.equal(cases.length,120);
+  assert.equal(cases.length,360);
+  const enteredBudgets = new Set();
   for (const row of cases) {
-    const [stamp, correction, price, volume, selected, enter, similar, size, entryTime] = row;
+    const [stamp, correction, price, volume, budget, selected, enter, similar, size, entryTime] = row;
     const spot = [...previous, bar(615,+stamp,102,10), bar(615,+correction,+price,+volume)];
     const index = cutoffIndex(spot,630*minute);
     const threshold = signalAt(index,time,null,1,1)?.match ?? false;
     const match = signalAt(index,time,{move:1,volumeRatio:1},1,1)?.match ?? false;
-    const sim = cutoffReplay({spot,perp:[bar(625,630,100,10)],thresholdPct:1,notional:100,asOf:630*minute});
+    const sim = cutoffReplay({spot,perp:[bar(625,630,100,10)],thresholdPct:1,notional:+budget,asOf:630*minute});
+    if (sim.orderSignals.length) enteredBudgets.add(sim.current.notional);
     assert.deepEqual([index.get(615*minute,time)?.close ?? 0, threshold, match,
-      sim.orderSignals.length ? 100 : 0, sim.orderSignals[0]?.entryTime ?? time+5*minute],
+      sim.orderSignals.length ? sim.current.notional : 0, sim.orderSignals[0]?.entryTime ?? time+5*minute],
       [+selected, enter==='true', similar==='true', +size, +entryTime*minute], row.join(','));
   }
+  assert.deepEqual(enteredBudgets, new Set([1,100,317]));
 }

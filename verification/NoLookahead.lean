@@ -82,6 +82,7 @@ def main : IO Unit := do
         for volume in [9,10,11] do
           if stamp ≠ correction then
             let rows := [Bar.mk 600 605 100 10, Bar.mk 615 stamp 102 10, Bar.mk 615 correction price volume]
-            let r := decideAt 620 rows (strategy 620 100)
             let selected := (lookup 620 615 rows).map Bar.price |>.getD 0
-            IO.println s!"{stamp},{correction},{price},{volume},{selected},{r.enter},{r.similar},{r.size},{r.entryTime}"
+            for budget in [1,100,317] do
+              let r := decideAt 620 rows (strategy 620 budget)
+              IO.println s!"{stamp},{correction},{price},{volume},{budget},{selected},{r.enter},{r.similar},{r.size},{r.entryTime}"
