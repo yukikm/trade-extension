@@ -146,12 +146,22 @@ test('upgrading an existing v6 journal invalidates its pre-reconciliation derive
   globalThis.indexedDB = {open(name,version) {
     assert.equal(name,'perp-atlas');
     const request = {result:{},transaction:{objectStore(name) {
+      if (name === 'plans') return {openCursor() {
+        const cursor = {result:null};
+        queueMicrotask(() => cursor.onsuccess());
+        return cursor;
+      }};
       assert.equal(name,'journalMeta');
       return markers;
     }}};
     queueMicrotask(() => {
-      if (version > 6) request.onupgradeneeded({oldVersion:6});
-      request.onsuccess();
+      try {
+        if (version > 6) request.onupgradeneeded({oldVersion:6});
+        request.onsuccess();
+      } catch (error) {
+        request.error = error;
+        request.onerror();
+      }
     });
     return request;
   }};
