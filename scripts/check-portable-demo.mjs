@@ -73,6 +73,15 @@ try {
   assert.equal(await page.locator('#mode').inputValue(), 'demo');
   assert.equal(await page.locator('#mode option[value=live]').count(), 0);
   assert.equal(await page.locator('#ai-settings').isVisible(), false);
+  const assistance = page.locator('#assistance-settings');
+  await assistance.locator(':scope > summary').click();
+  for (const feature of ['direction','size','behavior','news','chat','pause']) {
+    await assistance.locator('select').selectOption(feature);
+    await assistance.getByRole('button',{name:/送信せずに例を見る|Preview an offline example/}).click();
+    assert.equal(JSON.parse(await assistance.locator('pre').innerText()).task,feature);
+    assert.equal(await assistance.locator('input[type="checkbox"]').first().isDisabled(),true);
+    assert.equal(await assistance.getByRole('button',{name:/同意して送信|Confirm and send/}).count(),0);
+  }
   assert.deepEqual(requests, []);
   assert.deepEqual(errors, []);
   console.log('PASS portable HTML ('+(memory?'in-memory document':'file URL')+') · 15 markets · offline review, local plan, EN/JA, no subrequests');

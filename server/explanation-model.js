@@ -1,3 +1,4 @@
+import { assistanceSpec, validAssistance } from '../extension/assistance-contract.js';
 import { explanationSpec, validExplanation } from '../extension/explanation-contract.js';
 import { ApiError } from './market-data.js';
 
@@ -36,7 +37,7 @@ function modelRequest(input, spec, tier) {
     type: 'object',
     properties: {
       focus: choice(spec.focus),
-      evidence: choices(spec.evidence, Math.max(1, spec.required.length), 4),
+      evidence: choices(spec.evidence, Math.max(1, spec.required.length), Math.max(4, spec.required.length)),
       caveat: choice(spec.caveat),
       next: spec.detail ? choices(spec.next, 1, 2) : choice(spec.next),
     },
@@ -52,6 +53,9 @@ function modelRequest(input, spec, tier) {
       'Plan a factual explanation for the selected comparison. Use only the provided classifications.',
       'Choose the most informative focus, rank distinct evidence by relevance, and preserve counterexamples.',
       'Choose a caveat and a matching local follow-up. Never infer motives, causes, or recommend a trade.',
+      ...(spec.focus.includes('size_small') ? [
+        'For a size scenario, compare only the listed options. Use the binding constraint and the budget buffer after a stop at the upper size. Preserve budget when the buffer is tight. Waiting or deferring is allowed.',
+      ] : []),
       'Do not repeat IDs in an array. The evidence array MUST include every one of these IDs:',
       JSON.stringify(spec.required),
     ].join(' '),
@@ -60,7 +64,7 @@ function modelRequest(input, spec, tier) {
   });
 }
 
-function readExplanation(payload, input) {
+function readExplanation(payload, input, validate) {
   const invalid = new ApiError(503, 'invalid_explanation');
   if (payload?.status !== 'completed' || payload.error || payload.incomplete_details || !Array.isArray(payload.output))
     throw invalid;
@@ -71,15 +75,17 @@ function readExplanation(payload, input) {
       message.content[0]?.type !== 'output_text' || typeof message.content[0].text !== 'string') throw invalid;
   try {
     const value = parseUniqueJson(message.content[0].text);
-    if (validExplanation(input, value)) return value;
+    if (validate(input, value)) return value;
   } catch { /* Reject malformed output without exposing it. */ }
   throw invalid;
 }
 
-export async function explain(config, usage, session, requestId, input, signal) {
+export async function explain(config, usage, session, requestId, input, signal, assistance = false) {
   if (typeof requestId !== 'string' || !uuid.test(requestId)) throw new ApiError(400, 'invalid_request');
-  const spec = explanationSpec(input);
+  const spec = assistance ? assistanceSpec(input) : explanationSpec(input);
   if (!spec) throw new ApiError(400, 'invalid_request');
+  if (assistance && !(config.assistanceFeatures ?? '').split(',').map(value=>value.trim()).includes(input.task))
+    throw new ApiError(403,'feature_disabled');
   const name = spec.detail ? 'detail' : 'standard';
   const tier = tiers[name];
   const body = modelRequest(input, spec, tier);
@@ -110,7 +116,7 @@ export async function explain(config, usage, session, requestId, input, signal) 
     if (Number.isSafeInteger(sent) && sent >= 0 && Number.isSafeInteger(received) && received >= 0)
       actual = sent * tier.input + received * tier.output;
     abort.throwIfAborted();
-    return readExplanation(payload, input);
+    return readExplanation(payload, input, assistance ? validAssistance : validExplanation);
   } finally {
     settle(actual);
   }

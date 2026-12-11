@@ -58,7 +58,7 @@ export async function loadSnapshot({ account, subaccount, symbol, marketId, fetc
         check(filled >= 0n && cancelled >= 0n && initial > filled + cancelled);
         const updatedAt = stamp(row.updated_at);
         check(stamp(row.created_at) <= updatedAt);
-        return { id, side: row.side === 'bid' ? 'buy' : 'sell', remaining: textAmount(initial - filled - cancelled),
+        return { id, orderType: row.order_type, side: row.side === 'bid' ? 'buy' : 'sell', remaining: textAmount(initial - filled - cancelled),
           unit: symbol, sequence: book.sequence, updatedAt, reduceOnly: row.reduce_only,
           ...(row.reduce_only && positions.length && { targetPositionId: positions[0].id }) };
       }).sort((a, b) => a.id.localeCompare(b.id));

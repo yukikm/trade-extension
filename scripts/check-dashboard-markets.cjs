@@ -39,6 +39,7 @@ function history() {
       assert.equal(await page.locator('#ticket-symbol').innerText(), symbol + '-PERP');
       assert.match(await page.locator('#similar-regime').innerText(), new RegExp(symbol));
       assert.match(await page.locator('#control-lab').textContent(), new RegExp('Current position in ' + symbol));
+      assert.match(await page.locator('.guard-proof').textContent(), /Proved under assumptions.*Counterexample.*Unverified.*Guard v1/);
       const change = page.locator('#position-change');
       await change.locator('summary').click();
       assert.equal(await change.locator('#change-held').inputValue(), '');
@@ -96,6 +97,7 @@ function history() {
         const price = base[symbol];
         return route.fulfill({ headers: { 'access-control-allow-origin': '*' }, json: {
           market: markets[symbol].market, quote: 'USD', priceKind: 'spot', intervalMs: step, freshness: 'fresh',
+          knownThrough: Date.now(), gaps: [],
           data: Array.from({ length: 40 }, (_, i) => ({
             startAt: at(i), endAt: at(i + 1), availableAt: at(i + 1), closed: true, revision: 'r1',
             open: price, high: price + 1, low: price - 1, close: price + 1, volume: 100,
@@ -192,20 +194,23 @@ function history() {
     assert.match(await page.locator('#review-body .review-source').innerText(), /5-minute BTC spot/);
     await page.locator('[data-page=plans]').click();
     const saved = page.locator('.plan-item');
-    await saved.locator('.plan-similar summary').click();
-    assert.match(await saved.innerText(), /BTC Long/);
+    const similar = saved.locator('.plan-similar');
+    await similar.locator(':scope > summary').click();
+    assert.match(await similar.innerText(), /BTC Long/);
     assert.doesNotMatch(await saved.innerText(), /SOL|ETH/);
     await page.locator('[data-page=analysis]').click();
     delaySol = true;
-    const pending = page.waitForRequest(request => request.url().includes('symbol=SOL-USD'));
+    // The extension worker owns public reads. A superseded request may
+    // finish with a response or be cancelled when the old view disconnects.
+    const pending = browser.waitForEvent('request', request => request.url().includes('symbol=SOL-USD'));
     await page.selectOption('#asset', 'SOL');
-    await pending;
+    const staleRequest = await pending;
     assert.ok(await page.locator('#save').isDisabled());
     await page.selectOption('#asset', 'ETH');
     await ready('ETH');
     assert.equal(await position.locator('#change-held').inputValue(), '');
     assert.equal(await position.locator('#change-basis').inputValue(), '');
-    const response = page.waitForResponse(res => res.url().includes('symbol=SOL-USD'));
+    const response = staleRequest.response();
     release();
     await response;
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));

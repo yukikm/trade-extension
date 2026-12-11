@@ -71,13 +71,14 @@ async function relatedStorage({ venue, account }, storage) {
   const local = storage?.local;
   const phoenixClock = venue === 'phoenix' ? await phoenixClockKey(account) : null;
   const rowKey = 'perp-atlas/interventions/' + venue + '/' + account;
+  const feedback = 'perp-atlas/reentry/' + JSON.stringify([venue,account]);
   const values = local ? await local.get(null) : {};
   for (const [key, value] of Object.entries(values)) {
     if (key.startsWith('perp-atlas/guard-settings/') && value?.venue === venue && value.config?.account === account) {
       groups.settings.push(key);
       versions.push([key, value.revision]);
       if (venue === 'phoenix') subaccounts.add('PDA ' + value.config.pdaIndex + ' / ' + value.config.subaccount);
-    } else if (key === rowKey) {
+    } else if (key === rowKey || key === feedback) {
       groups.interventions.push(key);
       versions.push([key, value.revision]);
     }
@@ -102,7 +103,7 @@ async function relatedStorage({ venue, account }, storage) {
   }
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(versions.sort())));
   return { groups, version: Array.from(new Uint8Array(digest)).join('.'), subaccounts: [...subaccounts], counts: { settings: groups.settings.length,
-    interventions: values[rowKey]?.records?.length ?? 0, caches: groups.session.length + groups.cache.length } };
+    feedback: values[feedback]?.records?.length ?? 0, interventions: values[rowKey]?.records?.length ?? 0, caches: groups.session.length + groups.cache.length } };
 }
 
 export async function previewErasure(scope, storage = globalThis.chrome?.storage) {
