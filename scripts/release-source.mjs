@@ -7,11 +7,15 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const sourceRoot = fileURLToPath(new URL('../', import.meta.url));
+// Files needed alongside the extension directory to rebuild all three artifacts.
+export const releaseBuildFiles = [
+  'package.json', 'scripts/package.js', 'scripts/package-demo.mjs', 'scripts/beta-identity.js',
+  'scripts/worker.mjs', 'scripts/beta-invite.mjs', 'server/explanation-model.js',
+  'server/market-data.js', 'server/derivatives.js',
+];
 const files = [
-  'package.json', 'package-lock.json', 'scripts/package.js', 'scripts/package-demo.mjs',
-  'scripts/beta-identity.js', 'scripts/beta-invite.mjs', 'scripts/worker.mjs', 'scripts/check-release.mjs',
+  ...releaseBuildFiles, 'package-lock.json', 'scripts/check-release.mjs',
   'scripts/extension-browser.cjs', 'scripts/record-demo.mjs', 'scripts/release-media.mjs', 'scripts/release-source.mjs',
-  'server/explanation-model.js', 'server/market-data.js',
 ];
 const archiveId = 'scripts/release-archive-id';
 const sha = data => createHash('sha256').update(data).digest('hex');
