@@ -1,6 +1,7 @@
+import { publicMarketFetch } from './public-market-reads.js';
 import { isOrderAsset, jupiterMints } from './markets.js';
 import { orderBook, priceAtSize } from './book-impact.js';
-import { PRECISION, textAmount } from './decimal.js';
+import { PRECISION, textAmount, millisecondsFromNanoseconds, timestampDigits } from './decimal.js';
 import { tr } from './i18n.js';
 import { gmtradeMetrics } from './gmtrade-live-market.js';
 // Each response is a public market observation. Past candle selections never
@@ -26,11 +27,11 @@ function format(value) {
 // Keep the source digits for level fields, preserving numeric slots and times.
 function levelDigits(key, value, context) {
   return typeof value === 'number' && ['px', 'sz', 'p', 'a', '0', '1'].includes(key)
-    ? context?.source ?? value : value;
+    ? context?.source ?? value : timestampDigits(key, value, context);
 }
 const bookFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 * Number(PRECISION) });
 function unix(value, unit) {
-  const ms = unit === 'ns' ? Math.floor(num(value) / 1e6) : unit === 's' ? num(value) * 1000 : num(value);
+  const ms = unit === 'ns' ? millisecondsFromNanoseconds(value) : unit === 's' ? num(value) * 1000 : num(value);
   if (!Number.isSafeInteger(ms) || ms < Date.UTC(2020, 0) || ms > Date.now() + 30000)
     throw Error(tr('市場データの観測時刻が不正です。', 'Invalid observation time.'));
   return ms;
@@ -63,7 +64,7 @@ function impactLines({ levels, quote }, { side, notional, compareNotional }) {
   return rows;
 }
 
-export async function loadVenueMetrics(venue, { fetcher = fetch, signal, symbol = 'SOL' } = {}) {
+export async function loadVenueMetrics(venue, { fetcher = publicMarketFetch, signal, symbol = 'SOL' } = {}) {
   if (!isOrderAsset(symbol)) throw Error(tr('銘柄を確認してください。', 'Check the asset.'));
   if (venue === 'gmtrade') {
     const fetchedAt = Date.now();
@@ -117,7 +118,7 @@ export async function loadVenueMetrics(venue, { fetcher = fetch, signal, symbol 
   } else if (venue === 'pacifica') {
     add(tr('Pacifica SOL 板', 'Pacifica SOL order book'), pacifica + 'book?symbol=' + symbol, (p) => {
       if (!p.success || p.data?.s !== symbol) throw Error(tr('対象市場の板を確認できません。', 'Cannot verify this market’s order book.'));
-      return { ...book(p.data.l, 'USD', (r) => [r.p, r.a], symbol), observedAt: unix(p.data.t, 'ms') };
+      return { ...book(p.data.l, 'USDC', (r) => [r.p, r.a], symbol), observedAt: unix(p.data.t, 'ms') };
     });
     add(tr('Pacifica SOL 市場指標', 'Pacifica SOL metrics'), pacifica + 'info/prices', (p) => {
       const rows = p.success && p.data.filter((row) => row.symbol === symbol);
@@ -126,7 +127,7 @@ export async function loadVenueMetrics(venue, { fetcher = fetch, signal, symbol 
       return {
         observedAt: unix(r.timestamp, 'ms'),
         lines: [
-          tr('マーク価格　', 'Mark price ') + format(r.mark) + ' USD',
+          tr('マーク価格　', 'Mark price ') + format(r.mark) + ' USDC',
           tr('前時間の資金調達率　', 'Last hour’s funding rate ') + format(num(r.funding) * 100) + '%',
           tr('次時間の予想資金調達率　', 'Estimated next hourly funding rate ') + format(num(r.next_funding) * 100) + '%',
         ],
@@ -164,7 +165,7 @@ export async function loadVenueMetrics(venue, { fetcher = fetch, signal, symbol 
   return Promise.all(jobs);
 }
 
-export function showVenueMetrics(container, venue, symbol = 'SOL', getDraft) {
+export function showVenueMetrics(container, venue, symbol = 'SOL', getDraft, signal) {
   const section = document.createElement('details'),
     title = document.createElement('summary');
   title.textContent = tr('取引所の市場指標', 'Exchange market metrics');
@@ -181,7 +182,7 @@ export function showVenueMetrics(container, venue, symbol = 'SOL', getDraft) {
     button.disabled = true;
     output.textContent = tr('取得中…', 'Loading…');
     try {
-      const rows = await loadVenueMetrics(venue, { symbol });
+      const rows = await loadVenueMetrics(venue, { symbol, signal });
       if (!section.isConnected) return;
       output.replaceChildren();
       for (const row of rows) {

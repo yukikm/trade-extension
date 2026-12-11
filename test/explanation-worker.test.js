@@ -1,3 +1,4 @@
+import { assistanceInput, assistancePermission, assistanceSpec } from '../extension/assistance-contract.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { exampleRequests, explanationSpec, validExplanation } from '../extension/explanation-contract.js';
@@ -9,12 +10,12 @@ const sender = { id, url: getURL('dashboard.html?venue=bulk#journal'), tab: { id
 const [size, plan, market, mixed, pause, detail] = exampleRequests();
 
 function fixture(respond) {
-  let connect, revoke;
-  const calls = [], storage = {};
+  let connect, revoke, localChange;
+  const calls = [], storage = {}, local = {};
   const api = {
     permissions: { onRemoved: { addListener: f => { revoke = f; } } },
     runtime: { id, getURL, onConnect: { addListener: f => { connect = f; } } },
-    storage: { session: {
+    storage: { onChanged:{ addListener:f=>{localChange=f;} }, local:{get:async()=>local}, session: {
       get: async () => storage, set: async obj => Object.assign(storage, obj),
       remove: async key => { delete storage[key]; },
     } },
@@ -30,10 +31,10 @@ function fixture(respond) {
     return Response.json({ remaining, explanation: { focus: 'compare_returns', evidence: market.facts,
       caveat: market.limits[0], next: 'https://example.com' } });
   });
-  function open(origin = sender) {
+  function open(origin = sender,name = 'perp-explanation-v2') {
     let receive, closed = false, resolve, disconnect;
     connect({
-      name: 'perp-explanation-v2', sender: origin,
+      name, sender: origin,
       onMessage: { addListener: f => { receive = f; } }, onDisconnect: { addListener: f => { disconnect = f; } },
       postMessage: msg => resolve(msg), disconnect: () => { closed = true; disconnect?.(); },
     });
@@ -43,7 +44,7 @@ function fixture(respond) {
       return new Promise(done => { resolve = done; receive(message); });
     };
   }
-  return { calls, open, storage, revoke, eraseAccount };
+  return { calls, open, storage, revoke, eraseAccount, local, localChange, api };
 }
 const preview = input => ({ op: 'preview', mode: 'live', generation: crypto.randomUUID(), input });
 const pair = open => open()({ op: 'pair', code: crypto.randomUUID() });
@@ -158,4 +159,65 @@ test('erasing an account cancels its pending personal consents while another acc
   assert.equal((await requests[1]()).op, 'verify');
   assert.equal((await requests[2]()).op, 'verify');
   assert.ok(calls.every(({url}) => !url.endsWith('/explanations')));
+});
+
+test('additional assistance needs its own port, feature grant and matching one-shot consent', async () => {
+  const input = assistanceInput('news',{publication_lead:1,price_change:-2,counterexamples:0,raw:'untrusted text'},'en');
+  const spec = assistanceSpec(input);
+  const result = {focus:spec.focus[0],evidence:input.facts,caveat:spec.caveat[0],next:spec.next[0]};
+  const app = fixture((url,init) => {
+    if (url.endsWith('/assistance')) {
+      assert.deepEqual(JSON.parse(init.body),input);
+      return Response.json({explanation:result,remaining:{standard:9,detail:2}});
+    }
+  });
+  const open = () => app.open(sender,'perp-assistance-v1');
+  await pair(app.open);
+  assert.equal((await app.open()(preview(input))).code,'invalid_request');
+  assert.equal((await open()(preview(input))).code,'feature_disabled');
+  assert.equal((await open()({...preview(input),mode:'demo'})).code,'invalid_request');
+  const key = assistancePermission('news');
+  app.local[key]=true;
+  const attempted = open(), first = await attempted(preview(input));
+  assert.equal((await attempted({op:'confirm',...pick(first),public:true,personal:false})).code,'invalid_request');
+  const revoked = open(), second = await revoked(preview(input));
+  delete app.local[key];
+  app.localChange({[key]:{oldValue:true}},'local');
+  await assert.rejects(revoked({op:'confirm',...pick(second),feature:'news',public:true,personal:false}));
+  assert.ok(!app.calls.some(r=>r.url.endsWith('/assistance')));
+  app.local[key]=true;
+  const send = open(), last=await send(preview(input));
+  const confirmation = await send({op:'confirm',...pick(last),feature:'news',public:true,personal:false});
+  assert.equal(confirmation.op,'verify');
+  assert.deepEqual((await send({op:'verified',...pick(last)})).explanation,result);
+  assert.equal(app.calls.filter(r=>r.url.endsWith('/assistance')).length,1);
+  function pick({challenge,generation}) {return {challenge,generation};}
+});
+
+test('assistance stops if pairing expires or the UTC day changes during the last grant read', async t=>{
+  let now;
+  t.mock.method(Date,'now',()=>now);
+  for (const [start,delay,expected] of [
+    [Date.UTC(2026,0,1,12),60000,'unauthorized'],
+    [Date.UTC(2026,0,1,23,59,59),1000,'invalid_request'],
+  ]) {
+    now=start;
+    const app=fixture();
+    await pair(app.open);
+    const input=assistanceInput('news',{publication_lead:1,price_change:-1,counterexamples:0},'en');
+    app.local[assistancePermission('news')]=true;
+    const send=app.open(sender,'perp-assistance-v1'), data=preview(input);
+    const {challenge}=await send(data);
+    const token={challenge,generation:data.generation};
+    assert.equal((await send({op:'confirm',...token,feature:'news',public:true,personal:false})).op,'verify');
+    let release, enter;
+    const started=new Promise(resolve=>{enter=resolve;});
+    app.api.storage.local.get=()=>new Promise(resolve=>{release=()=>resolve(app.local);enter();});
+    const pending=send({op:'verified',...token});
+    await started;
+    now=start+delay;
+    release();
+    assert.equal((await pending).code,expected);
+    assert.equal(app.calls.filter(c=>c.url.endsWith('/assistance')).length,0);
+  }
 });

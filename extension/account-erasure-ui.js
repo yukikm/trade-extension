@@ -33,6 +33,7 @@ export function mountAccountErasure(root, venue) {
   const scope = () => ({ venue, account: account.value.trim() });
   const names = { history: tr('取込明細', 'History rows'), plans: tr('計画・計画内集計', 'Plans or plan aggregates'),
     links: tr('照合', 'Links'), indexes: tr('索引', 'Index entries'), versions: tr('履歴の版', 'History versions'), scans: tr('同期位置・保存ページ', 'Sync checkpoints and pages'),
+    feedback: tr('再注文の振り返り回答', 'Re-entry answers'),
     settings: tr('休止条件', 'Guard settings'), interventions: tr('休止記録', 'Pause records'), caches: tr('一時データ', 'Cached records') };
   inspect.onclick = async () => {
     reset();

@@ -12,6 +12,7 @@ This is the [BULK SOL-USD trading page](https://app.bulk.trade/trade/SOL-USD) on
 
 The light dashboard is a separate Perp Atlas view. Public market mode fetches public prices. The Replay walkthrough below uses synthetic prices and fills.
 
+
 ## Try v0.24.0 in three minutes
 
 Open `perp-atlas-0.24.0-demo.html` in desktop Chrome. It works offline without a wallet, server or extension. From a source checkout, run `npm start` with Node.js 22.13 or later and [open Replay](http://127.0.0.1:3000/dashboard.html?mode=demo). No API key or dependency installation is needed to run this local server.
@@ -70,6 +71,8 @@ In **Pre-trade analysis**, choose **Public market**, then select SOL, BTC or ETH
 
 BTC uses Orca cbBTC/USDC on Solana as its spot reference. ETH uses Uniswap v3 WETH/USDC on Ethereum. Wrapped assets may diverge from the index. Missing bars stay missing. Jupiter and GMTrade use the latest closed five-minute reference price for BTC and ETH. On Jupiter, use an explicit market such as [BTC with SOL collateral](https://jup.ag/perps/long/SOL-BTC) and check the selected market. Exchange chart picking, live safeguards, synthetic Replay and the local spot API support SOL, BTC and ETH.
 
+**Replay safeguards on the confirmation-time ledger.** Select an account in Trade review to inspect the version of the account-wide receipts and closes, local day and rule settings recorded at the click and still valid when BULK submitted the order. The matching accepted exchange response supplies the order ID and the time of its original post. Test the original settings or different thresholds against the same evidence. Later corrections update the outcome of attributed fills. Unallocated adds, older plans, click-only records and unverified confirmation routes show their hold reason. Simulated losses avoided and gains forgone are displayed separately from self-reported actions.
+
 ### Record what you did after a pause
 
 On any of the five exchanges, enable [order safeguards](#enable-order-safeguards) on a supported ticket and choose **Record pauses in this tab**. Recording is off by default. Your Chrome profile keeps the last 100 paused clicks per exchange and account, including time, direction, displayed size, rule evidence and your answer. In **Public market** → **Trade review** → **Pause journal**, choose **Skipped**, **Reduced size** or **Continued**. Answers do not affect fills or P&L. **Delete this account’s pause journal** stops recording that account across tabs and keeps imported history, plans and rules. Deleting imported history does not clear the journal.
@@ -112,11 +115,13 @@ For 11 identified SOL, BTC and ETH pools, Perp Atlas deducts order, liquidation,
 
 The review shows how many closes have verified costs. Only those closes contribute to the trade net total, average, win/loss counts and similar-trade results. Missing or contradictory prices, unresolved funding claims, unidentified pools and unverified local transaction files leave the result unavailable. Reimport older records from the indexer or finalized Solana RPC to check the price range.
 
-Similar-trade statistics from direct GMTrade imports are not saved with a plan. The market panel’s general net P&L, win rate and streaks exclude direct GMTrade imports. Verified trade net P&L is available in safeguard replays and timed exit comparisons. The detailed review of losses after a losing streak uses verified trade net P&L for the same account, pool and side. [GMTrade calculation details and sources (Japanese)](docs/gmtrade-history.md)
+Similar-trade statistics from direct GMTrade imports are not saved with a plan. The GMTrade journal compares streaks, initial USD size after wins and waiting time after losses for the same account, market pool and side. It uses the four charges known from trade events at close. Each group opens its current position and prior closing receipts. First trades, break-even outcomes and missing fees or execution order appear separately. Verified trade net P&L is available in safeguard replays and timed exit comparisons. The detailed review of losses after a losing streak uses verified trade net P&L for the same account, pool and side. [GMTrade calculation details and sources (Japanese)](docs/gmtrade-history.md)
 
 ## Explore a market, a trade or an open position
 
 Click a market or a row in the exchange’s own interface, or use **Pick candle** to inspect the exchange chart. Perp Atlas changes the analysis in the same panel. If the panel covers a tab, use **Move right**. You can also switch between **Order**, **Market** and your last selected row in the panel.
+
+**News for a selected candle.** In the dashboard, open **News for selected candles** and grant access. The invite edition also requires a separate news code. Select a closed SOL, BTC or ETH candle on the exchange and choose **Find news for this candle** to see headlines, publisher links, UTC publication times and gaps in archive coverage. For the regular edition, start the local market API first.
 
 | On the exchange | What appears in Perp Atlas |
 | --- | --- |
@@ -175,14 +180,16 @@ Enabling checks sends the public address to the exchange or its indexer. For rec
 
 Safeguards apply only to recognized buttons in the enabled tab. Reductions, closes, cancellations and clicks with unclear identity, intent or expired evidence pass through. A verified trigger can still pause an order when a different rule lacks evidence. Other tabs, devices and submission routes remain outside this tab’s control. Connected-wallet behavior and live execution matching have been tested with simulated data only.
 
-## Track BULK daily P&L and set a loss limit
+## Track daily P&L and set a loss limit
 
-On [BULK SOL-USD](https://app.bulk.trade/trade/SOL-USD), open **Daily P&L after downside** → **Set up BULK tracking and daily limit**. Enter the public address of your master account and a time zone. Either option below sends that address to BULK.
+On any of the five exchanges, open **Daily P&L after downside** and select the exchange’s tracking settings. Enter the public trading address and the time zone for the local day. Phoenix also takes the trader PDA and subaccount indices. GMTrade requires access to its history indexer. Tracking sums posted cash across all markets of the selected account through the observation time. Saved plans retain the source, account, day boundaries and exact baseline. Missing coverage and unverified GMTrade funding claims withhold the projection.
+
+For a fresh market entry at both sizes, the daily projection uses the worst 10% of each size’s same-day net receipts from the independent evaluation’s matched cases. A +50 USD baseline and downside means of −30 and −60 USD give +20 and −10 USD. Previously posted costs stay in the baseline. Additions, reductions, closes and reversals remain pending when their fills or additional borrowing and funding at close are unverified. Ineligible samples, an unverified account or an uncertain local posting day also withhold the projection.
 
 - **Track daily P&L only** applies the verified total to both downside estimates without pausing or recording order clicks. Saved plans retain the amount, source and observation time.
 - To pause new positions and same-direction increases, enter a positive **Daily loss limit (USD)** and click **Enable in this tab**. A limit of 100 triggers at −100 USD and stays active until the next local midnight, even after a recovery. **Disable** stops tracking and safeguards in this tab. Re-enable them after a restart.
 
-The daily total counts realized changes on reductions and closes, signed fees, rebates and funding when posted across the master account’s USD markets. It excludes open P&L, transfers, isolated accounts and subaccounts. History expires after at most 30 seconds. Incomplete records leave the total unavailable. Manual entries never trigger safeguards.
+BULK counts realized changes on reductions and closes, signed fees, rebates and funding when posted across the master account’s USD markets. It excludes open P&L, transfers, isolated accounts and subaccounts. History expires after at most 30 seconds. Incomplete records leave the total unavailable. Manual entries never trigger safeguards.
 
 The pause applies only to verified base-asset entry actions in this tab. Opposite-side orders, reductions, exits, cancellations and unverified actions pass through. A separate cooldown after a loss can still apply if daily history is unavailable.
 

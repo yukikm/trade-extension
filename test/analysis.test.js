@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { candleContext, replay, scenario } from '../extension/analysis.js';
+import { candleContext, priceIndex, replay, scenario } from '../extension/analysis.js';
 import { replaySummary, periodGap } from '../extension/replay-summary.js';
 import { reviewUsd } from '../extension/review-money.js';
 
@@ -96,6 +96,40 @@ test('判定後に公表された訂正と形成中の足は採否に使わな�
   const delayed = replay(options);
   assert.equal(delayed.signals, 0);
   assert.equal(delayed.missingSpot, 1);
+});
+
+test('missing execution data at either edge cannot remove a threshold signal or move the split', () => {
+  const start = 10 * HOUR;
+  const at = (minute, price = 100) => bar(start + minute * MINUTE, price);
+  const spot = [at(0), at(5), at(10), at(15, 102)];
+  const simulate = perp => replay({ spot, perp, thresholdPct:1, asOf:start + 50 * MINUTE });
+  const complete = simulate([at(25), at(30), at(35), at(40)]);
+  assert.equal(complete.evaluated, 1);
+  assert.equal(complete.orderSignals[0].time, start + 20 * MINUTE);
+  for (const perp of [[at(25), at(30)], [at(30)], [at(0)], []]) {
+    const result = simulate(perp);
+    assert.deepEqual(result.orderSignals, complete.orderSignals);
+    assert.deepEqual(result.period, complete.period);
+    assert.equal(result.missingPerp, 1);
+    assert.equal(result.exclusions.missingBar, 1);
+    assert.equal(result.decisions[0].outcome, 'missingBar');
+  }
+});
+
+test('backfilled timestamps tagged as assumed are outside the delivery-time proof', () => {
+  const input = series([1]);
+  const stamped = rows => rows.map(row => ({ ...row, availableAt:row.time + 5 * MINUTE, availabilityBasis:'published' }));
+  input.spot = stamped(input.spot);
+  input.perp = stamped(input.perp);
+  const warning = () => replay(input).assumptions.some(s => /証明対象外|outside the proof/.test(s));
+  assert.equal(warning(), false);
+  for (const row of [input.spot[3], input.perp[5]]) {
+    row.availabilityBasis = 'assumed';
+    assert.equal(warning(), true);
+    row.availabilityBasis = 'published';
+  }
+  delete input.spot[3].availableAt;
+  assert.equal(warning(), true);
 });
 
 test('履歴時刻までに出口の出来高が確定しない局面は未決済として分離する', () => {
@@ -217,4 +251,32 @@ test('同一足の利確・損切・窓開け・途中の足欠損を共通集�
   assert.deepEqual(result.exclusions, { missingBar: 1, ambiguous: 1, gap: 1 });
   assert.equal(result.missingRate, 1);
   assert.throws(() => replay({ ...inputs, targetPct: 0 }));
+});
+
+
+test('10:02 cannot read a 10:05 close even when the feed stamps a forming bar early', () => {
+  assert.match(replay(series([1, 2])).assumptions.join(' '), /配信時刻が不明/);
+  const start = 10 * HOUR, end = start + 5 * MINUTE;
+  const rows = [
+    { ...bar(start, 101), availableAt:start + MINUTE },
+    { ...bar(start, 102), availableAt:end + 1 },
+  ];
+  const index = priceIndex(rows, end + 2);
+  assert.equal(index.get(start, start + 2 * MINUTE), null);
+  assert.equal(index.get(start, end - 1), null);
+  assert.equal(index.get(start, end).close, 101);
+  assert.equal(index.get(start, end + 1).close, 102);
+  assert.equal(priceIndex(rows, end).get(start, end + 1).close, 101);
+  assert.equal(priceIndex([rows[1]], end + 1).get(start, end), null);
+  assert.equal(priceIndex([bar(start, 103)], end).get(start, end).close, 103);
+});
+
+test('later revisions, including a conflict, only affect lookups at their publication boundary', () => {
+  const end = 5 * MINUTE;
+  const rows = [bar(0, 100), ...[99, 101].map(price => ({ ...bar(0, price), availableAt:end + 1 }))];
+  for (const input of [rows, rows.toReversed()]) {
+    const index = priceIndex(input, end + 1);
+    assert.equal(index.get(0, end).close, 100);
+    assert.equal(index.get(0, end + 1), null);
+  }
 });

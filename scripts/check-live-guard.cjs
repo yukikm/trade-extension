@@ -151,16 +151,25 @@ async function bulkInvalidation(page,symbol) {
       if (msg.type !== 'live-guard') throw Error('unexpected guard request');
       if (++state.reads === 1) await new Promise(resolve => { window.releaseFirstRead = resolve; });
       return {ok:true, account, symbol, identityChannel:channel, observedAt:Date.now(), validUntil:Date.now()+5000,
-        mode:'net', position:'0', rules:[{label:'待機',status:state.ruleStatus,until:Date.now()+60000}]};
+        guardLedger:{revision:'fixture'}, mode:'net', position:'0', rules:[{label:'待機',status:state.ruleStatus,until:Date.now()+60000}]};
     }};
     document.querySelector('#orderForm').addEventListener('click', e => {
-      if (e.target.matches('button')) state.submissions++;
+      if (e.target.matches('button')) {
+        state.submissions++;
+        if (state.openDialog) setTimeout(() => {
+          const dialog=document.createElement('dialog');
+          document.body.append(dialog);dialog.showModal();
+        }, 400);
+      }
     });
     PerpAtlasGuard.mount({container:document.querySelector('#mount'), venue:'bulk', symbol, active:() => true,
       getOrder:() => ({input:document.querySelector('#quantity'), unit:symbol, rawValue:'2', value:2,
         status:state.closing ? 'closing' : 'bound'}),
       onEntry:async (entry,receipt,activation) => {
-        if (!await activation) { state.openedConfirmations++; return {openedConfirmation:true}; }
+        const direct = await activation;
+        state.routeResult = entry.guardRoute ?? null;
+        state.receiptCandidate = entry.clickLedger;
+        if (!direct) { state.openedConfirmations++; return {openedConfirmation:true}; }
         state.saved.push(entry);
         return true;
       }});
@@ -215,6 +224,25 @@ async function bulkInvalidation(page,symbol) {
   await buy.click();
   await page.waitForFunction(() => bulkState.saved.length === 1);
   assert.deepEqual(await counts(), [5,5], 'verified buy passes and is recorded once with help open');
+  for (const scenario of ['plain','stopped','delayed-modal']) {
+    await page.evaluate(scenario=>{
+      bulkState.openDialog=scenario==='delayed-modal';
+      delete bulkState.routeResult;
+      if (scenario==='stopped') [...document.querySelectorAll('#orderForm button')].find(b=>b.textContent.trim()==='Buy / Long').addEventListener('click',e=>e.stopImmediatePropagation(),{once:true});
+    },scenario);
+    await page.clock.fastForward(4500);
+    await buy.click();
+    await page.waitForFunction(()=>'routeResult' in bulkState);
+    if (scenario==='delayed-modal') {
+      await page.clock.fastForward(500);
+      const modal = page.locator('dialog[open]');
+      await modal.waitFor();
+      await modal.evaluate(el => { el.close(); bulkState.openDialog = false; });
+    }
+    assert.equal(await page.evaluate(()=>bulkState.routeResult),null);
+    assert.deepEqual(await page.evaluate(()=>bulkState.receiptCandidate), {revision:'fixture'});
+  }
+  const savedBeforeDialogs = await page.evaluate(() => bulkState.saved.length);
   // A linked dialog opener and its own button are both native actions. Opening
   // an unmarked inline confirmation after a permitted click also saves no plan.
   await page.clock.fastForward(5000);
@@ -233,12 +261,12 @@ async function bulkInvalidation(page,symbol) {
   const cancel = page.getByRole('button',{name:'Cancel preview'});
   await buy.click();
   await cancel.click();
-  assert.equal(await page.evaluate(() => bulkState.saved.length),1);
+  assert.equal(await page.evaluate(() => bulkState.saved.length),savedBeforeDialogs);
   await buy.evaluate(button => button.removeAttribute('aria-controls'));
   await buy.click();
   await page.getByText('確認画面を開きました。最終確定は未確認です。',{exact:true}).waitFor();
   await cancel.click();
-  assert.equal(await page.evaluate(() => bulkState.saved.length),1);
+  assert.equal(await page.evaluate(() => bulkState.saved.length),savedBeforeDialogs);
 
   // The ticket remains connected while its next confirmation opens in a
   // portal. A framework may insert that dialog or reveal one already mounted.
@@ -259,7 +287,7 @@ async function bulkInvalidation(page,symbol) {
     await portal.waitFor();
     await page.waitForFunction(before => bulkState.openedConfirmations === before + 1,before);
     await portal.getByRole('button',{name:'Cancel preview'}).click();
-    assert.equal(await page.evaluate(() => bulkState.saved.length),1);
+    assert.equal(await page.evaluate(() => bulkState.saved.length),savedBeforeDialogs);
   }
   await page.clock.fastForward(5000);
   await buy.evaluate(button => {
@@ -273,7 +301,7 @@ async function bulkInvalidation(page,symbol) {
     };
   });
   await buy.click();
-  await page.waitForFunction(() => bulkState.saved.length === 2);
+  await page.waitForFunction(before => bulkState.saved.length === before + 1,savedBeforeDialogs);
   await page.clock.fastForward(5000);
   await buy.evaluate(button => {
     button.onclick = () => {
@@ -286,7 +314,7 @@ async function bulkInvalidation(page,symbol) {
   await buy.click();
   await page.getByRole('dialog',{name:'Confirm order'}).waitFor();
   await page.getByText('確認画面を開きました。最終確定は未確認です。',{exact:true}).waitFor();
-  assert.equal(await page.evaluate(() => bulkState.saved.length),2);
+  assert.equal(await page.evaluate(() => bulkState.saved.length),savedBeforeDialogs+1);
 
 }
 
