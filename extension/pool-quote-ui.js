@@ -34,14 +34,38 @@ export function mountPoolQuotes(panel, update, journal) {
   picker.append(pick);
   status.setAttribute('role', 'status');
   panel.append(element('summary', tr('2サイズのプール見積りを照合', 'Compare two pool quotes')), upload, status, picker, output);
-  const renderBank = mountPoolBank(panel,journal,reasons);
-  let market, archive, error, ticket = 0, cutoff, loading = false;
+  // Erasure is announced before the journal transaction commits. Exclude its
+  // old rows from both comparisons until the refreshed journal takes over.
+  const retired = new WeakSet();
+  function readPositions() {
+    try { return (journal()?.nativePositions ?? []).filter(position => !retired.has(position)); }
+    catch { return []; }
+  }
+  const renderBank = mountPoolBank(panel,readPositions,reasons);
+  let market, archive, error, ticket = 0, cutoff, pendingErasures;
+  function forgetArchiveReceipts(account) {
+    for (const snapshot of archive?.snapshots.values() ?? []) {
+      for (const quote of snapshot.quotes.values()) {
+        if (quote.receipt?.account === account) delete quote.receipt;
+      }
+    }
+  }
+  window.addEventListener('perp-account-erasing', ({detail}) => {
+    if (!detail?.account || market?.exchange !== detail.venue || !['jupiter','gmtrade'].includes(detail.venue)) return;
+    for (const position of readPositions()) {
+      if (position?.venue === detail.venue && position.account === detail.account) retired.add(position);
+    }
+    pendingErasures?.add(detail.account);
+    forgetArchiveReceipts(detail.account);
+    update();
+  });
   panel.addEventListener('toggle', update);
   pick.addEventListener('change', update);
   uploader.addEventListener('change', async () => {
     const id = ++ticket, file = uploader.files[0];
+    uploader.value = '';
     error = ''; archive = null; cutoff = null;
-    loading = !!file;
+    pendingErasures = file && market ? new Set() : null;
     update();
     if (!file || !market) return;
     try {
@@ -49,19 +73,20 @@ export function mountPoolQuotes(panel, update, journal) {
       const bytes = await file.arrayBuffer();
       if (id !== ticket) return;
       archive = parsePoolQuotes(new TextDecoder('utf-8', { fatal: true }).decode(bytes), market.exchange, market.symbol);
+      for (const account of pendingErasures) forgetArchiveReceipts(account);
     } catch (err) { if (id === ticket) error = err.message; }
-    if (id === ticket) { loading = false; update(); }
+    if (id === ticket) { pendingErasures = null; update(); }
   });
   return (data, calc, asOf, draft) => {
     if (market !== data) {
-      market = data; ++ticket; archive = null; error = ''; cutoff = null; loading = false; uploader.value = '';
+      market = data; ++ticket; archive = null; error = ''; cutoff = null; pendingErasures = null; uploader.value = '';
     }
     panel.hidden = data?.mode !== 'live' || !['jupiter', 'gmtrade'].includes(data.exchange);
     output.replaceChildren();
     renderBank(data,draft);
     if (panel.hidden || !panel.open) return;
     picker.hidden = !archive;
-    status.textContent = error || (loading ? tr('読込中…', 'Loading…') : archive
+    status.textContent = error || (pendingErasures ? tr('読込中…', 'Loading…') : archive
       ? [archive.source, archive.venue, archive.symbol, archive.pool, archive.side, tr('担保 ', 'Collateral ') + archive.collateral].join(' · ')
       : tr('同じプール状態の記録が必要です。オラクル足だけでは執行価格を判定できません。', 'Supply quotes from one pool state. An oracle candle alone cannot establish an execution price.'));
     if (!archive || !Number.isSafeInteger(asOf)) return;
@@ -74,8 +99,7 @@ export function mountPoolQuotes(panel, update, journal) {
     const why = reasons();
     const historical = { state: 0, size: 0, same_size: 0, liquidity: 0 };
     const receiptReasons = new Map();
-    let positions;
-    try { positions = journal()?.nativePositions; } catch { /* A missing import is reported per receipt. */ }
+    const positions = readPositions();
     let fillCount = 0;
     const cases = calc?.sim?.orderSignals ?? calc?.sim?.cases ?? [];
     let matched = 0;

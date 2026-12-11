@@ -18,7 +18,7 @@ function bankError(error) {
   })[error?.message] || error?.message || tr('取得できませんでした。', 'Observation unavailable.');
 }
 
-export function mountPoolBank(panel, journal, reasons) {
+export function mountPoolBank(panel, readPositions, reasons) {
   const group = el('section'), heading = el('h3', tr('同じSolana slotで2サイズを再計算', 'Recalculate both sizes at one Solana slot'));
   const pool = el('select'), collateral = el('select'), acquire = el('button', tr('現在の公開プール状態を取得', 'Read current public pool state'));
   const upload = el('input'), save = el('button', tr('この公開状態を保存', 'Save this public state')), output = el('div');
@@ -37,21 +37,21 @@ export function mountPoolBank(panel, journal, reasons) {
     const labels = /\[([^\]]+)\]/.exec(GMTRADE_POOLS.get(pool.value) || '');
     collateral.replaceChildren(...[...new Set(labels?.[1].split('-') || [])].map(t => new Option(t, t)));
   }
-  function compareReceipts(scope, snapshot, quotes) {
-    const key = JSON.stringify([scope, snapshot.slot, ...quotes.map(q => q.size)]);
-    if (selectionScope !== key) { selectionScope = key; references = []; }
-    let positions;
-    try { positions = journal()?.nativePositions; } catch { /* Show unavailable history. */ }
-    if (!Array.isArray(positions)) positions = [];
+  function receiptChoices(positions) {
     const choices = new Map();
     for (const p of positions) {
-      if (!p?.native || p.venue !== venue || p.side !== scope.side || p.symbol !== symbol) continue;
+      if (!p?.native || p.venue !== venue || p.side !== draft.side || p.symbol !== symbol) continue;
       const ev = p.events?.[0], position = p.positionId ?? p.position;
       if (!ev?.id || !p.account || !position || !Number.isSafeInteger(ev.time)) continue;
       const reference = { account:p.account, position, event:ev.id };
       choices.set(JSON.stringify(reference), new Date(ev.time).toISOString() + ' · ' +
         (ev.sizeUsd ?? ev.afterUsd ?? '—') + ' USD · ' + p.account + ' · ' + ev.id);
     }
+    return choices;
+  }
+  function compareReceipts(scope, snapshot, quotes, positions, choices) {
+    const key = JSON.stringify([scope, snapshot.slot, ...quotes.map(q => q.size)]);
+    if (selectionScope !== key) { selectionScope = key; references = []; }
     const labels = {
       price: venue === 'jupiter' ? tr('執行単価 (USD / 原資産)', 'Execution price (USD / asset)') :
         tr('執行単価 (USD / 指数最小単位)', 'Execution price (USD / index atom)'),
@@ -65,17 +65,15 @@ export function mountPoolBank(panel, journal, reasons) {
     let matched = 0;
     for (const [leg, q] of quotes.entries()) {
       const label = el('label', q.size + ' USD · ' + tr('照合する入口明細 ', 'Opening receipt to compare '));
-      const select = el('select'), ref = references[leg];
+      const select = el('select'), selected = references[leg] || '';
       select.append(new Option(tr('明細を選択', 'Select a receipt'), ''));
       for (const [id, title] of choices) select.add(new Option(title,id));
-      if (ref && !choices.has(JSON.stringify(ref)))
-        select.add(new Option(tr('選択した明細は履歴にありません', 'Selected receipt is no longer in history'),JSON.stringify(ref)));
-      select.value = ref ? JSON.stringify(ref) : '';
-      select.onchange = () => { references[leg] = select.value ? JSON.parse(select.value) : null; render(); };
+      select.value = selected;
+      select.onchange = () => { references[leg] = select.value; render(); };
       label.append(select); output.append(label);
-      const result = compareBankReceipt(scope,snapshot,q,ref,positions);
+      const result = compareBankReceipt(scope,snapshot,q,selected ? JSON.parse(selected) : null,positions);
       if (result.reason) {
-        output.append(el('p',reasons()[!ref && !choices.size ? 'no_history' : result.reason]));
+        output.append(el('p',reasons()[!selected && !choices.size ? 'no_history' : result.reason]));
         continue;
       }
       matched++;
@@ -97,7 +95,10 @@ export function mountPoolBank(panel, journal, reasons) {
     save.hidden = !capture; acquire.disabled = pending || !draft;
     output.replaceChildren();
     if (pending || error) { output.append(el('p', error || tr('公開口座を読込中…', 'Reading public accounts…'))); return; }
-    if (!capture || !draft) return;
+    if (!capture || !draft || (!panel.open && !references.some(Boolean))) return;
+    const positions = readPositions(), choices = receiptChoices(positions);
+    references = references.map(key => choices.has(key) ? key : '');
+    if (panel.hidden || !panel.open) return;
     try {
       if (jupiter) {
         const state = readJupiterBank(capture, symbol, draft.side);
@@ -113,7 +114,7 @@ export function mountPoolBank(panel, journal, reasons) {
             tr('うちサイズ別価格影響手数料 ', 'including size-dependent impact fee ') + q.impact + ' USD'));
         output.append(el('p', tr('JupiterのHTTP見積りはbank slotを返さないため、この料金試算の執行単価は未確認です。',
           'Jupiter’s HTTP quote omits its bank slot. The model execution price is unverified.')));
-        compareReceipts({ venue,symbol,side:draft.side,pool:'JLP',collateral:state.collateralMint },state,quotes);
+        compareReceipts({ venue,symbol,side:draft.side,pool:'JLP',collateral:state.collateralMint },state,quotes,positions,choices);
       } else {
         const result = gmBankPair(capture,gmOptions());
         output.append(el('p', GMTRADE_POOLS.get(result.pool) + ' · Slot ' + result.slot + ' · ' + new Date(result.at).toISOString()),
@@ -137,7 +138,7 @@ export function mountPoolBank(panel, journal, reasons) {
           output.append(el('p', lines.join(' · ')));
           for (const reason of q.reasons) output.append(el('p',reason));
         }
-        compareReceipts({ venue,symbol,side:result.side,pool:result.pool,collateral:result.collateral },result,result.quotes);
+        compareReceipts({ venue,symbol,side:result.side,pool:result.pool,collateral:result.collateral },result,result.quotes,positions,choices);
       }
     } catch (e) { output.append(el('p', bankError(e))); }
   }
@@ -184,6 +185,6 @@ export function mountPoolBank(panel, journal, reasons) {
       collaterals();
     }
     draft = currentDraft;
-    if (panel.open && !panel.hidden) render();
+    render();
   };
 }

@@ -46,9 +46,13 @@ const { extension, launchOptions } = require('./extension-browser.cjs');
     const { captureJupiterBank, readJupiterBank } = await import('../extension/jupiter-pool-bank.js');
     const bank = await captureJupiterBank('SOL','long',rpcFixture()), state = readJupiterBank(bank,'SOL','long');
     await page.evaluate(({mint,time}) => {
-      window.imported = [{native:true,venue:'jupiter',side:'long',symbol:'SOL',account:'user',positionId:'position',
-        openedAt:time,marketMint:mint,collateralMint:mint,events:[{type:'usdFill',time,id:'fill',
-          sizeUsd:'100',price:'51',fee:'0.07',reportedFee:'0.08',borrow:'0.01'}]}];
+      window.imported = ['A','B'].map((account, i) => ({
+        native:true, venue:'jupiter', side:'long', symbol:'SOL', account, positionId:'P'+account,
+        openedAt:time, marketMint:mint, collateralMint:mint, events:[{
+          type:'usdFill', time, id:'fill'+account, sizeUsd:String(100*(i+1)), price:String(51+i),
+          fee:'0.07', reportedFee:'0.08', borrow:'0.01',
+        }],
+      }));
       window.setSize('200');
     },{mint:state.collateralMint,time:state.at+1000});
     const bankPanel = page.locator('details section').last();
@@ -58,8 +62,73 @@ const { extension, launchOptions } = require('./extension-browser.cjs');
     const compared = await bankPanel.locator('table').innerText();
     assert.match(compared,/-0\.02/); assert.match(compared,/Unverified|未確認/);
     assert.equal(await bankPanel.locator('table').count(),1);
+    const detail = page.locator('details'), bankTables = bankPanel.locator('table');
+    const ref = account => JSON.stringify({account,position:'P'+account,event:'fill'+account});
+    await receipts.nth(1).selectOption(ref('B'));
+    assert.equal(await bankTables.count(),2);
+    // A committed history edit while the user is on another panel must drop
+    // only the removed selection even if the same fills are imported later.
+    await detail.locator('summary').click();
+    await page.evaluate(() => {
+      const both = window.imported;
+      window.imported = both.slice(1); window.setSize('200');
+      window.imported = both; window.setSize('200');
+    });
+    await detail.locator('summary').click();
+    await receipts.first().waitFor();
+    assert.deepEqual(await receipts.evaluateAll(items=>items.map(x=>x.value)),['',ref('B')]);
+    assert.equal(await bankTables.count(),1);
+    await receipts.first().selectOption(ref('A'));
+
+    archive.collateral = state.collateralMint;
+    for (const [i, account] of ['A','B'].entries()) archive.snapshots[0].quotes[i].receipt = JSON.parse(ref(account));
+    const rawFile = {name:'referenced.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(archive))};
+    const upload = detail.locator('input[type=file]').first();
+    await upload.setInputFiles(rawFile);
+    const matched = detail.getByText(/Matched fills for the two quotes at this observation|この時点の見積り2件に対応する実約定/);
+    await matched.filter({hasText:'2/2'}).waitFor();
+    const erase = venue => page.evaluate(venue => window.dispatchEvent(new CustomEvent('perp-account-erasing',
+      {detail:{venue,account:'A'}})),venue);
+    await erase('gmtrade');
+    assert.equal(await bankTables.count(),2);
+    assert.match(await matched.innerText(),/2\/2/);
+    // First notification precedes the deletion transaction. The stale journal
+    // still has A, and the new file's read has not finished at the second one.
+    await erase('jupiter');
+    assert.equal(await bankTables.count(),1);
+    assert.equal(await bankPanel.locator('option').filter({hasText:'fillA'}).count(),0);
+    assert.match(await matched.innerText(),/1\/2/);
+    await detail.locator('summary').click();
+    await page.evaluate(() => {
+      class HeldFile extends File {
+        async arrayBuffer() {
+          await new Promise(resolve => window.releaseFile = resolve);
+          return super.arrayBuffer();
+        }
+      }
+      window.HeldFile = HeldFile;
+    });
+    await upload.evaluate((input, raw) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new window.HeldFile([raw],'paused.json'));
+      input.files = transfer.files;
+      input.dispatchEvent(new Event('change'));
+    }, JSON.stringify(archive));
+    await erase('jupiter');
+    await page.evaluate(() => {
+      window.releaseFile();
+      window.imported = structuredClone(window.imported);
+      window.setSize('200');
+    });
+    await detail.locator('summary').click();
+    await matched.filter({hasText:'1/2'}).waitFor();
+    assert.deepEqual(await receipts.evaluateAll(items=>items.map(x=>x.value)),['',ref('B')]);
+    assert.equal(await bankTables.count(),1);
+    await receipts.first().selectOption(ref('A'));
+    assert.equal(await bankTables.count(),2);
+    assert.match(await matched.innerText(),/1\/2/);
     await page.evaluate(()=>window.setSize('300'));
     assert.equal(await bankPanel.locator('table').count(),0);
-    console.log('Paired quotes, receipt exclusions and identical decimal notionals verified in Chromium.');
+    console.log('Paired quotes, distinct notionals, account erasure and scoped receipt selection verified in Chromium.');
   } finally { await browser.close(); }
 })().catch(err => { console.error(err); process.exitCode = 1; });

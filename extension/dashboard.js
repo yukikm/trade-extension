@@ -1263,7 +1263,6 @@ window.addEventListener('hashchange', () => {
 function refreshHistoryViews(history) {
   if ($('mode').value !== 'live') return;
   if (page === 'analysis') {
-    renderPoolQuotes(data, calc, selectedCutoff(), bookDraft());
     if (preview?.keepAfterErasure(history)) return;
     text('save-msg', '');
     clearPreview();
@@ -1275,6 +1274,7 @@ function refreshHistoryViews(history) {
   }
 }
 localHistoryChanges.addEventListener('change', ({ detail }) => {
+  if ($('mode').value === 'live') renderPoolQuotes(data, calc, selectedCutoff(), bookDraft());
   if (detail.fromJournal) refreshHistoryViews(detail.history);
 });
 window.addEventListener('storage', async event => {
