@@ -56,6 +56,15 @@ function adaptRollback(root) {
       .replace("const db = await database();\n  return new Promise((resolve, reject) => {\n    const tx = db.transaction(['plans', 'journalMeta'], 'readwrite');",
         "const db = await planDatabase();\n  return new Promise((resolve, reject) => {\n    const tx = db.transaction(['plans', 'journalMeta'], 'readwrite');");
   writeFileSync(file,source);
+  // A partially completed old erasure can already have a durable marker.
+  // That recovery path removes extension settings before its database transaction.
+  const erasure=join(root,'extension/account-erasure.js');
+  assert.equal(sha(erasure),'5a14ff360bf583f8fcecda437e281679ad3a1117bbffa370f3909d953296326f','unexpected old account erasure');
+  const oldErasure=readFileSync(erasure,'utf8');
+  const confirm=oldErasure.indexOf('export async function confirmErasure(');
+  assert.ok(confirm>0);
+  writeFileSync(erasure,oldErasure.slice(0,confirm)+
+    'export async function confirmErasure() { throw Error("Use the current release to erase account data."); }\n');
   // Resolve the adapter from the exact candidate Git tree, even when launched
   // from a checkout containing unrelated working files.
   writeFileSync(join(root,'extension/rollback-database.js'),execFileSync('git',['show',current+':scripts/rollback-database.js']));

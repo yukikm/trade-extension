@@ -51,11 +51,14 @@ export async function checkRollbackSchema(browser, candidate, rollback) {
         await current.addPlan(evidence);
         const oldRead=await compat.getPlan('verified');
         const rejected=await compat.removePlan('verified').then(()=>false,()=>true);
+        const eraser=await import('/rollback/account-erasure.js');
+        const erasureBlocked=await eraser.confirmErasure({venue:'bulk',account:'1'.repeat(32)},null,[])
+          .then(()=>false,error=>error.message==='Use the current release to erase account data.');
         const blockedWrite=await compat.database().then(handle=>{
           try {handle.transaction('journalDerived','readwrite');return false;} catch {return true;}
         });
         await compat.addPlan({id:'added-in-rollback',mode:'demo',side:'long'});
-        return {refused,before,after:db.version,marker,receipt,native,owner,oldRead,evidence,rejected,blockedWrite,
+        return {refused,before,after:db.version,marker,receipt,native,owner,oldRead,evidence,rejected,blockedWrite,erasureBlocked,
           saved:await current.getPlan('added-in-rollback'),restored:await current.getPlan('verified')};
       },version);
       assert.equal(result.refused,true);
@@ -67,7 +70,7 @@ export async function checkRollbackSchema(browser, candidate, rollback) {
       assert.equal(result.marker,null);
       assert.deepEqual(result.oldRead,result.evidence);
       assert.deepEqual(result.restored,result.evidence);
-      assert.ok(result.rejected && result.blockedWrite);
+      assert.ok(result.rejected && result.blockedWrite && result.erasureBlocked);
       assert.equal(result.saved.side,'long');
       console.log('PASS IndexedDB',version,'→ 8 migration, compatibility journal protection and old-plan write');
     } finally {await context.close();}
