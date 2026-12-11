@@ -91,10 +91,16 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
       if ((await api.storage.local.get(key))[key] !== true) throw failed('feature_disabled');
       signal.throwIfAborted();
     }
-    async function sendPreview() {
-      const { remaining } = await request('quota', signal, paired.token);
+    function requireCurrentPreview() {
       signal.throwIfAborted();
-      if (version !== sessionVersion) throw failed('unauthorized');
+      const now = Date.now();
+      if (version !== sessionVersion || paired.expiresAt <= now) throw failed('unauthorized');
+      if (now >= dayEnd) throw failed('invalid_request');
+    }
+    async function sendPreview() {
+      requireCurrentPreview();
+      const { remaining } = await request('quota', signal, paired.token);
+      requireCurrentPreview();
       stage = 'preview';
       send({ op: 'preview', challenge, generation, remaining: quota(remaining) });
     }
@@ -203,9 +209,7 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
         if (assistance) await requireFeature(input.task);
         // IndexedDB and permission reads above can finish after expiry or midnight.
         // Keep this final boundary synchronous with dispatching the request.
-        signal.throwIfAborted();
-        if (version!==sessionVersion || paired.expiresAt<=Date.now()) throw failed('unauthorized');
-        if (Date.now()>=dayEnd) throw failed('invalid_request');
+        requireCurrentPreview();
         const data = await request(assistance ? 'assistance' : 'explanations', signal, paired.token, input, crypto.randomUUID());
         if (assistance) await requireFeature(input.task);
         if (!(assistance ? validAssistance(input,data.explanation) : validExplanation(input, data.explanation))) throw failed('invalid_explanation');

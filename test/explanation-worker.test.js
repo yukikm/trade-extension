@@ -88,6 +88,27 @@ test('opening or replaying a previous preview sends no HTTP request, including a
   assert.deepEqual([init.method, Object.keys(init.headers), init.body],['GET',['Authorization'],undefined]);
 });
 
+test('a quota approval and its response expire at the UTC day boundary', async t => {
+  const midnight = Date.UTC(2026, 0, 2);
+  let now;
+  t.mock.method(Date, 'now', () => now);
+  for (const delayedResponse of [false, true]) {
+    now = midnight - 1;
+    const response = Promise.withResolvers();
+    const { open, calls } = fixture(url => url.endsWith('/quota') && response.promise);
+    await pair(open);
+    const send = open();
+    const { challenge, generation } = await send(prepare(market));
+    await send({ op: 'allowance', authorized: true, challenge, generation });
+    if (!delayedResponse) now = midnight;
+    const pending = send({ op: 'allowance-verified', challenge, generation });
+    assert.equal(calls.filter(call => call.url.endsWith('/quota')).length, delayedResponse ? 1 : 0);
+    now = midnight;
+    response.resolve(Response.json({ remaining: { standard: 10, detail: 2 } }));
+    assert.equal((await pending).code, 'invalid_request');
+  }
+});
+
 test('a preview binds the data generation, one-use challenge and both consents', async () => {
   const { calls, open, storage } = fixture();
   await pair(open);
