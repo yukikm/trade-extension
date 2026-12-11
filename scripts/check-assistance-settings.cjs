@@ -97,10 +97,23 @@ async function check(browser,origin,locale) {
     const pub=box.getByRole('button',{name:/Test connection with a public example|合成例で接続/});
     const confirm=box.getByRole('button',{name:/Confirm and send|同意して送信/});
     const consent=box.locator('.ai-body input[type=checkbox]');
+    const notice=box.locator('#assistance-quota-notice');
+    for (const feature of ['direction','size','behavior','news','chat','pause']) {
+      await features.selectOption(feature);
+      await notice.waitFor();
+      const text=await notice.innerText();
+      assert.ok(text.includes(origin));
+      assert.match(text,locale==='ja-JP' ? /認証トークン.*残り利用回数/ : /connection token.*remaining allowance/);
+      assert.match(text,locale==='ja-JP' ? /分類データ.*「同意して送信」を押した後/ : /Classifications.*only after.*“Confirm and send”/);
+    }
+    assert.equal(await box.locator('button[aria-describedby="assistance-quota-notice"]').count(),2);
+    assert.equal(await page.evaluate(()=>mock.ports.length),0);
+    await features.selectOption('direction');
     assert.equal(await permission.isChecked(),false);
     assert.equal(await pub.isDisabled(),true);
     await permission.check(); await pub.click();
     assert.equal(await confirm.isDisabled(),true);
+    assert.equal(await page.evaluate(()=>mock.sent.length),0);
     await consent.check(); await confirm.click();
     await box.getByText(/Connection verified · synthetic public|接続確認済み/).waitFor();
     await features.selectOption('behavior'); assert.equal(await permission.isChecked(),false);

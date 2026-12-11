@@ -82,6 +82,11 @@ export function initAssistanceSettings({readEvidence = () => null,
   const connectionTest=button(tr('公開の合成例で接続を試す','Test connection with a public example'),event=>{
     if (event.isTrusted && live() && assistanceFeatures[select.value].scope==='public') preview(false,true);
   });
+  const quotaNotice=el('p',tr(
+    '「送信内容を確認」や公開例の接続テストを押すと、この接続の認証トークンを '+explanationOrigin+' に送り、本日の残り利用回数を照会します。分類データは、送信項目を確認し「同意して送信」を押した後に送ります。',
+    'Selecting “Review request” or testing the connection with a public example sends your connection token to '+explanationOrigin+' to check today’s remaining allowance. Classifications are sent only after you select what to share and choose “Confirm and send”.'));
+  quotaNotice.id='assistance-quota-notice';
+  for (const control of [review,connectionTest]) control.setAttribute('aria-describedby',quotaNotice.id);
   const pairing=button(tr('接続設定を開く','Open connection settings'),()=>{
     const settings=document.getElementById('ai-settings'); settings.open=true; settings.querySelector('summary')?.focus();
   });
@@ -90,7 +95,7 @@ export function initAssistanceSettings({readEvidence = () => null,
   const actions=el('div'); actions.className='ai-actions'; actions.append(example,review,connectionTest,pairing);
   state.className='ai-body'; state.setAttribute('aria-live','polite'); status.setAttribute('role','status');
   panel.append(el('summary',tr('追加AI機能の設定','Additional AI feature settings')),
-    wrap(tr('機能','Feature'),select),enableLabel,details,actions,status,state,cancel);
+    wrap(tr('機能','Feature'),select),enableLabel,details,quotaNotice,actions,status,state,cancel);
   let pauseSources;
   let request=null, channel=null, timer, watch, expiresAt=0, generation=0, enabledHere=false;
   function stop(message='') {
@@ -303,6 +308,7 @@ export function initAssistanceSettings({readEvidence = () => null,
     const version=generation, feature=select.value, key=assistancePermission(feature), f=assistanceFeatures[feature];
     enableText.textContent=tr('この端末で「'+tr(...names[feature])+'」を有効にする','Enable '+tr(...names[feature])+' on this device');
     enabled.disabled=true; enabled.checked=false; review.hidden=connectionTest.hidden=pairing.hidden=true;
+    quotaNotice.hidden=!live();
     details.replaceChildren(el('p',tr(...scopes[f.scope])+' · '+f.slots.map(k=>tr(...slots[k])).join(' / ')),
       el('p',tr('元の数値は端末に残り、選択した項目の正・負・ゼロを送ります。','The original values stay on this device. Each selected field is sent as positive, negative or zero.')),
       el('p',tr(explanationOrigin+' → OpenAI · 通常枠は1人1日10回まで。同時1件。サーバー予算に達すると受付を終了します。',
