@@ -119,7 +119,7 @@ async function run(locale, calibrated) {
         const paused = tr('待機条件に到達', 'Pause triggered');
         await pauseUntil(() => panel.read((root, paused, after) => {
           if (![...root.querySelectorAll('summary')].some(el => el.textContent.includes(paused))) return false;
-          const point = label => Date.parse(root.textContent.match(new RegExp('(?:' + label + ') (\\d{4}-[^ ]+)'))?.[1]);
+          const point = label => Date.parse(root.textContent.match(new RegExp('(?:' + label + ') (\\d{4}-[0-9T:.\-]+Z)'))?.[1]);
           return point('History|履歴') > after && point('Valid until|有効期限') > Date.now() + 500;
         }, paused, after), 15000, 'a new source snapshot with an unexpired pause');
       }
