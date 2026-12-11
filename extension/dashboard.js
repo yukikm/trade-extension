@@ -94,7 +94,7 @@ const assistance = initAssistanceSettings({readEvidence(feature) {
   comparison.market = data.exchange + ' / ' + data.symbol;
   const value = { comparison, revision: JSON.stringify(comparison), values:{
     long_net:comparison.long.mean, short_net:comparison.short.mean, holdout_count:comparison.evaluation.count,
-    verdict:comparison.verdict } };
+    verdict:comparison.verdict, reason:comparison.reason } };
   comparisonCache = {source:calc, value};
   return value;
 }});

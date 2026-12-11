@@ -43,6 +43,20 @@ test('ties, losses on both sides, unsupported exits and sparse periods', () => {
   assert.equal(compareDirections({...flat,costSchedule:{side:'long'}}).reason,'missing');
 });
 
+test('a tied period and a zero-return leader are distinct from a tied overall mean', () => {
+  assert.equal(compareDirections(sample([...fill(1,5),...fill(-1,5)])).reason,'tie');
+  const partlyTied = compareDirections(sample([...fill(0,3),...fill(2,7)]));
+  assert.equal(partlyTied.reason,'periodTie');
+  assert.equal(partlyTied.verdict,'uncertain');
+  for (const move of [1,-1]) {
+    const even = compareDirections({...sample(fill(move)),carryBpsPerHour:400});
+    assert.equal(even[move > 0 ? 'long' : 'short'].mean,'0');
+    assert.equal(even[move > 0 ? 'short' : 'long'].mean,'-2');
+    assert.equal(even.verdict,'uncertain');
+    assert.equal(even.reason,'breakEven');
+  }
+});
+
 test('one missing price prevents a directional claim and cannot be backfilled by a late correction', () => {
   const options = sample(fill(2));
   const unavailable = options.perp.find(r => r.time === H + 40*M);
@@ -107,6 +121,31 @@ test('the held-out similarity reference is frozen before the last 30%, even when
   const b = compareDirections(options);
   assert.equal(b.verdict,'uncertain');
   assert.deepEqual(b.evaluation,a.evaluation);
+  for (const tail of [[], [{...spot.at(-1), availableAt:options.asOf+1}]]) {
+    const missing = compareDirections({...options,spot:[...spot.slice(0,-1),...tail]});
+    assert.equal(missing.verdict,'uncertain');
+    assert.deepEqual(missing.periods.map(p => p.start),a.periods.map(p => p.start));
+    assert.deepEqual(missing.evaluation,a.evaluation);
+  }
+});
+
+test('missing or delayed threshold observations at the edge do not shorten training', () => {
+  const options = sample([1,1,1,-1,-1,-1,4,2,2,2]);
+  const original = compareDirections(options);
+  assert.equal(original.evaluation.forecast,'long');
+  assert.equal(original.evaluation.count,3);
+  const edge = 9 * H + 15 * M;
+  const early = options.spot.filter(b => b.time < edge);
+  const late = options.spot.filter(b => b.time >= edge).map(b => ({...b,availableAt:options.asOf+1}));
+  for (const spot of [early, [...early,...late]]) {
+    const actual = compareDirections({...options, spot});
+    assert.deepEqual(actual.periods.slice(0,2),original.periods.slice(0,2));
+    assert.equal(actual.evaluation.forecast,original.evaluation.forecast);
+    assert.equal(actual.evaluation.baseline,original.evaluation.baseline);
+    assert.equal(actual.evaluation.count,2);
+    assert.equal(actual.reason,'missing');
+    assert.equal(actual.missing,1);
+  }
 });
 
 import { assistanceInput, assistanceSpec, validAssistance } from '../extension/assistance-contract.js';

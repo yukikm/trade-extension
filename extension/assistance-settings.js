@@ -97,6 +97,8 @@ export function initAssistanceSettings({readEvidence = () => null,
       const {slots,scope}=assistanceFeatures[feature];
       const input=assistanceInput(feature,source.values,currentLanguage());
       if (!input) return null;
+      if (feature==='direction' && source.comparison &&
+          (source.comparison.verdict!==source.values.verdict || source.comparison.reason!==source.values.reason)) return null;
       const values=slots.map(k=>String(source.values[k]));
       let owner;
       if (!offline && scope!=='public') {
@@ -104,7 +106,7 @@ export function initAssistanceSettings({readEvidence = () => null,
         if (!o?.account || !o.venue || !o.revision) return null;
         owner={venue:o.venue,account:o.account,revision:o.revision};
       }
-      const fingerprint=JSON.stringify([feature,input.locale,values,source.revision ?? null,owner]);
+      const fingerprint=JSON.stringify([feature,input.locale,input.facts,values,source.revision ?? null,owner,source.comparison]);
       return {input,values,owner,fingerprint, comparison:source.comparison};
     } catch { return null; }
   }
@@ -121,8 +123,9 @@ export function initAssistanceSettings({readEvidence = () => null,
       const i=r.input.facts.indexOf(id), key=assistanceFeatures[r.feature].slots[i];
       if (key) list.append(el('li',tr(...slots[key])+' · '+r.values[i]));
     }
-    state.replaceChildren(el('strong',tr(...wording[data.focus])),list,el('p',tr(...wording[data.caveat])));
-    if (r.comparison) state.append(directionView(r.comparison));
+    state.replaceChildren(el('strong',tr(...wording[data.focus])));
+    if (r.comparison) state.append(directionView(r.comparison,data.focus));
+    state.append(list,el('p',tr(...wording[data.caveat])));
     status.textContent=offline ? tr('合成例 · 端末内で表示','Synthetic example · shown on device') : r.connectionTest ?
       tr('接続確認済み · 公開の合成例','Connection verified · synthetic public example') : tr('照合済みの端末集計','Verified local comparison');
   }
@@ -133,7 +136,7 @@ export function initAssistanceSettings({readEvidence = () => null,
       const scope=assistanceFieldScope(r.feature,key);
       fields.append(el('li',tr(...scopes[scope])+' · '+tr(...slots[key])+' · '+r.input.facts[i]));
     }
-    if (r.comparison) fields.append(el('li',tr('端末での方向比較','Local direction comparison')+' · '+r.input.facts[3]));
+    if (r.comparison) fields.append(el('li',tr('端末の方向判定と理由','Local direction verdict and reason')+' · '+r.input.facts[3]));
     box.append(el('summary',tr('モデルへ送信する全項目','All fields sent to the model')),fields,el('pre',JSON.stringify(r.input,null,2)));
     return box;
   }
@@ -223,7 +226,8 @@ export function initAssistanceSettings({readEvidence = () => null,
     if (feature === 'direction' && panel.open) {
       let report;
       try { report = readEvidence(feature)?.comparison; } catch { /* No usable market snapshot. */ }
-      if (report) details.append(directionView(report));
+      if (report) details.append(el('p',tr('方向の比較では端末での判定と理由も分類として送ります。',
+        'Direction requests also include the local verdict and reason as a classification.')),directionView(report));
     }
     if (!live()) {status.textContent=tr('端末内の合成例を確認できます。','Explore the synthetic example on this device.');return;}
     try {

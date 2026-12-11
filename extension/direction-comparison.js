@@ -20,10 +20,11 @@ function classify(total, periods, missing) {
   if (decimal(total.long.mean) < 0n && decimal(total.short.mean) < 0n)
     return { verdict:'wait', reason:'bothNegative' };
   const gaps = periods.map(p => decimal(p.gap));
+  if (!decimal(total.gap)) return { verdict:'uncertain', reason:'tie' };
   if (gaps.some(g => g < 0n) && gaps.some(g => g > 0n)) return { verdict:'uncertain', reason:'reversal' };
-  if (gaps.some(g => !g) || !decimal(total.gap)) return { verdict:'uncertain', reason:'tie' };
+  if (gaps.some(g => !g)) return { verdict:'uncertain', reason:'periodTie' };
   const verdict = decimal(total.gap) > 0n ? 'long' : 'short';
-  if (decimal(total[verdict].mean) <= 0n) return { verdict:'uncertain', reason:'tie' };
+  if (decimal(total[verdict].mean) === 0n) return { verdict:'uncertain', reason:'breakEven' };
   return { verdict, reason:'consistent' };
 }
 
@@ -52,14 +53,14 @@ function pair(options, frozenReference) {
 
 // Use only decisions whose entire outcome window closed by the training
 // cutoff. A missing outcome in the future cannot retroactively veto a forecast.
-function evaluate(data, split, middle, horizon, interval) {
+function evaluate(data, start, split, middle, horizon, interval) {
   const {left, right, rows} = data;
   const train = rows.filter(r => r.knownAt <= split);
   const test = rows.filter(r => r.time >= split);
   const early = train.filter(r => r.time < middle);
   const late = train.filter(r => r.time >= middle);
   const completeBy = split - horizon;
-  const slots = Math.max(0, Math.floor((completeBy - left.period.start) / interval) + 1);
+  const slots = Math.max(0, Math.floor((completeBy - start) / interval) + 1);
   const missing = [left, right].some(sim =>
     sim.decisions.filter(d => d.time <= completeBy && ['evaluated', 'noSignal'].includes(d.outcome)).length !== slots);
   const total = summary(train);
@@ -87,22 +88,32 @@ export function compareDirections(options = {}) {
   const input = {...options, ...context};
   const data = pair(input);
   const {left, right, rows} = data;
-  const {start, holdoutStart:split} = left.period;
-  if (split == null) return empty('insufficient');
+  // The end of the experiment is a clock boundary. Using the last received
+  // candle (or requiring a live reference) lets a holdout gap move the split.
   const similar = options.signalMode === 'similar';
   const interval = similar ? BAR : 12 * BAR;
+  const offset = similar ? 0 : 4 * BAR;
+  let first = Infinity;
+  for (const time of priceIndex(input.spot,asOf).keys()) first = Math.min(first, time);
+  const earliest = first + (similar ? 13 : 4) * BAR;
+  const start = Math.ceil((earliest - offset) / interval) * interval + offset;
+  const end = similar ? Math.floor(asOf / BAR) * BAR - BAR : asOf;
+  const slots = Math.floor((end - start) / interval) + 1;
+  if (slots < 1) return empty('insufficient');
+  const split = start + Math.floor(slots * 7 / 10) * interval;
   const middle = start + Math.floor((split - start) / (2 * interval)) * interval;
   const bounds = [start, middle, split, asOf];
   const periods = bounds.slice(0,3).map((from,i) => ({start:from, end:bounds[i+1],
     ...summary(rows.filter(r => r.time >= from && r.time < bounds[i+1]))}));
-  const missing = Math.max(left.missingSpot,right.missingSpot) +
+  // Include a missing tail even when replay's observed window ends early.
+  const missing = slots - left.slots + Math.max(left.missingSpot,right.missingSpot) +
     Math.max(left.signals - left.pending,right.signals - right.pending) - rows.length;
   const total = summary(rows);
   // Similar replay normally references the most recent bar. The held-out
   // experiment must instead keep the regime known before the holdout began.
   const ref = similar && spotFeatures(priceIndex(input.spot,split), split - BAR, split);
   const experiment = !similar ? data : hasSpotRegime(ref) ? pair(input, ref) : null;
-  const evaluation = experiment ? evaluate(experiment, split, middle, holdMinutes * 60_000 + 2 * BAR, interval)
+  const evaluation = experiment ? evaluate(experiment, start, split, middle, holdMinutes * 60_000 + 2 * BAR, interval)
     : empty('insufficient').evaluation;
   return { ...context, ...total, periods, missing, evaluation, ...classify(total, periods, missing) };
 }
