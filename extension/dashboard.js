@@ -4,6 +4,7 @@ import { publicMarketFetch, scopedMarketFetch } from './public-market-reads.js';
 import { initCandleNewsSettings } from './candle-news-settings.js';
 import { accountWrite, listenForAccountErasure, readAccountFence } from './account-erasure.js';
 import { mountAccountErasure } from './account-erasure-ui.js';
+import { mountPoolQuotes } from './pool-quote-ui.js';
 import { assessmentPicker, assessmentTitle, assessmentView } from './holdout-assessment-ui.js';
 import { readAssessment } from './holdout-assessment.js';
 import { mountExecution, savedExecution } from './execution-ui.js';
@@ -718,6 +719,7 @@ function metric(table, label, a, b) {
   for (const v of [a, b]) tr.append(el('td', number(v), v > 0 ? 'profit' : v < 0 ? 'loss' : undefined));
   table.append(tr);
 }
+const renderPoolQuotes = mountPoolQuotes($('pool-quote-model'), calculate, storedHistory);
 const independent = assessmentPicker($('holdout-assessment'), calculate);
 const replayCosts = costPicker($('historical-costs'), calculate);
 const renderExecution = mountExecution($('execution-model'), calculate);
@@ -750,6 +752,7 @@ function calculate() {
       orderSide: $('draft').elements.side.value, fee: $('feeBps').value, slip: $('slippageBps').value,
     });
     compute();
+    renderPoolQuotes(data, calc, selectedCutoff(), bookDraft());
     const adjusted = renderExecution(data, calc, selectedCutoff(), bookDraft(), replayCosts.get());
     if (adjusted?.status === 'conditional')
       text('estimate', tr('下表は固定の滑りを使った参考値です。板と清算条件を使った結果は下の再試算欄に表示しています。',
@@ -1275,6 +1278,7 @@ function refreshHistoryViews(history) {
   }
 }
 localHistoryChanges.addEventListener('change', ({ detail }) => {
+  if ($('mode').value === 'live') renderPoolQuotes(data, calc, selectedCutoff(), bookDraft());
   if (detail.fromJournal) refreshHistoryViews(detail.history);
 });
 window.addEventListener('storage', async event => {

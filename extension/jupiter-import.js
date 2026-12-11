@@ -44,6 +44,7 @@ function normalize(account, p) {
   return {
     native: true, venue: 'jupiter', account, subaccount: null, nativeId, positionId: p.id,
     id: JSON.stringify(['native', 'jupiter', account, null, nativeId]),
+    ...(p.collateralMint && { marketMint: p.mint, collateralMint: p.collateralMint }),
     symbol: p.symbol, side: p.side, openedAt: p.openedAt, closedAt: p.closedAt, events,
     quantity: 0, entryQty: null, exitQty: null, avgEntry: null, avgExit: null,
     entryValue: displayValue(added), exitValue: displayValue(removed),
