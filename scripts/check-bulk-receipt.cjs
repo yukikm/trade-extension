@@ -75,7 +75,7 @@ async function run(calibrated) {
     const errors = [];
     context.on('weberror', event => errors.push(event.error().message));
     context.setDefaultTimeout(7000);
-    const { manifest } = await workerInfo(context);
+    const { manifest } = await workerInfo(context, 'en');
     let placedAt, captured;
     await context.route(/^https?:/, async route => {
       const req = route.request(), url = new URL(req.url());

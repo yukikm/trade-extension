@@ -260,7 +260,7 @@ async function main() {
     const errors = [];
     context.on('page', page => page.on('pageerror', error => errors.push(error.message)));
     await context.route(/^https?:/, fixture);
-    const { manifest } = await workerInfo(context);
+    const { manifest } = await workerInfo(context, 'ja');
     await demo(context, 'chrome-extension://' + manifest.id + '/dashboard.html');
     await order(context);
     assert.deepEqual(errors, []);

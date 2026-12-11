@@ -5,7 +5,7 @@ const { launchInstalled, workerInfo } = require('./extension-browser.cjs');
   for (const locale of ['en-US','ja-JP']) {
     const browser = await launchInstalled(locale, ['--host-resolver-rules=MAP * ~NOTFOUND']);
     try {
-      const {manifest} = await workerInfo(browser);
+      const {manifest} = await workerInfo(browser, locale);
       const page = await browser.newPage();
       page.setDefaultTimeout(11000);
       const errors=[];

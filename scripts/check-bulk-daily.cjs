@@ -316,7 +316,7 @@ async function installed() {
       assert.ok(data);
       return route.fulfill({json:{data,page:{coverage:'complete',startSlot:0,endSlot:3,asOfSlot:3,hasMore:false,nextCursor:null}}});
     });
-    await workerInfo(context);
+    await workerInfo(context, 'en');
     async function openPanel() {
       const page = await context.newPage();
       await page.goto(venue);

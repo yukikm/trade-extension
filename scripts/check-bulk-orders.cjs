@@ -108,7 +108,7 @@ async function run() {
       const [line] = await once(server.stdout, 'data');
       origin = new URL(String(line).trim().split(' ').at(-1)).origin;
     } else {
-      origin = 'chrome-extension://' + (await workerInfo(context)).manifest.id;
+      origin = 'chrome-extension://' + (await workerInfo(context, 'en')).manifest.id;
     }
     const url = origin + '/dashboard.html?venue=bulk&symbol=SOL#journal';
     await context.route(/^https?:/, route => {

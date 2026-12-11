@@ -71,7 +71,7 @@ async function verifyOpenLink(detail) {
 (async () => {
   const context = await chromium.launchPersistentContext('', launchOptions(true));
   try {
-    const { manifest } = await workerInfo(context);
+    const { manifest } = await workerInfo(context, 'ja');
     const url = 'chrome-extension://' + manifest.id + '/dashboard.html?venue=bulk&symbol=SOL#journal';
     let closed = false, reads = 0, snapshotMode = 'complete';
     const errors = [];

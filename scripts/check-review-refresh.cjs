@@ -64,7 +64,7 @@ async function saveWhileLocked(page, action, finishMarket) {
 async function main() {
   const context = await chromium.launchPersistentContext('', launchOptions(true));
   try {
-    const { manifest } = await workerInfo(context);
+    const { manifest } = await workerInfo(context, 'ja');
     const dashboard = 'chrome-extension://' + manifest.id + '/dashboard.html';
     const page = await context.newPage();
     page.setDefaultTimeout(8000);

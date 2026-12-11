@@ -28,7 +28,7 @@ function fixture() {
 (async () => {
   const context = await launchInstalled('ja-JP');
   try {
-    const { manifest, worker } = await workerInfo(context);
+    const { manifest, worker } = await workerInfo(context, 'ja');
     const dashboard = 'chrome-extension://' + manifest.id + '/dashboard.html';
     const page = await context.newPage(), errors = [];
     page.setDefaultTimeout(8000);

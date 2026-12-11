@@ -46,7 +46,7 @@ async function main() {
     context.setDefaultTimeout(12000);
     const launched = [],
       unexpected = [];
-    let installedId;
+    const installedId = installed ? (await workerInfo(context, 'ja')).manifest.id : null;
     let totalMarketReads = 0;
     await context.route('**/*', async (route) => {
       const url = new URL(route.request().url());
@@ -182,7 +182,6 @@ async function main() {
           await venue.addScriptTag({ path: path.join(extension, script) });
     }
     await navigate('https://app.bulk.trade/trade/SOL-USD?wallet=private');
-    if (installed) installedId = (await workerInfo(context)).manifest.id;
     await host.waitFor();
 
     await panel.setUnit('SOL');

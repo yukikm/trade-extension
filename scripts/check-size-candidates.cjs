@@ -3,7 +3,7 @@ const { launchInstalled, workerInfo } = require('./extension-browser.cjs');
 async function run(locale) {
   const b=await launchInstalled(locale,['--host-resolver-rules=MAP * ~NOTFOUND']);
   try {
-    const {manifest}=await workerInfo(b), page=await b.newPage();
+    const {manifest}=await workerInfo(b, locale), page=await b.newPage();
     const errors=[], requests=[];
     page.on('pageerror',e=>errors.push(e.message));
     page.on('request',req=>{ if (/^https?:/.test(req.url())) requests.push(req.url()); });

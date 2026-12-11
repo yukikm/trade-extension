@@ -127,7 +127,7 @@ async function check(page, id, venue, market, similar = false) {
 (async()=>{
   const context=await chromium.launchPersistentContext('',launchOptions(true));
   try {
-    const {manifest}=await workerInfo(context);
+    const {manifest}=await workerInfo(context, 'ja');
     for(const [venue,market,similar] of [
       ['phoenix'], ['jupiter'], ['phoenix',Promise.withResolvers()], ['phoenix',null,true], ['jupiter',null,true],
     ]){

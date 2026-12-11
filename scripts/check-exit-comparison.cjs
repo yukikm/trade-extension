@@ -248,7 +248,7 @@ async function imported(page, dashboard, errors) {
 (async () => {
   const context = await chromium.launchPersistentContext('', launchOptions(true));
   try {
-    const { manifest } = await workerInfo(context);
+    const { manifest } = await workerInfo(context, 'ja');
     const dashboard = 'chrome-extension://' + manifest.id + '/dashboard.html';
     const page = await context.newPage(), errors = [];
     page.setDefaultTimeout(8000);

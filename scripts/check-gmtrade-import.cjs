@@ -12,7 +12,7 @@ const { tx, unit, program, indexedEvents } = require('./gmtrade-rpc-fixture.cjs'
     const errors = [];
     context.on('weberror', e => errors.push(e.error().message));
     await context.route(/^https?:/, route => route.abort());
-    const { manifest } = await workerInfo(context);
+    const { manifest } = await workerInfo(context, 'ja');
     const page = await context.newPage();
     await page.goto('chrome-extension://' + manifest.id + '/dashboard.html?venue=gmtrade&symbol=SOL#journal');
     const body = page.locator('#review-body');

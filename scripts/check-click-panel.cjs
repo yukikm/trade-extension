@@ -55,7 +55,7 @@ async function check(locale) {
       });
       return route.fulfill({ json:spot ? {data:{attributes:{ohlcv_list:rows}}} : rows });
     });
-    const { manifest } = await workerInfo(browser);
+    const { manifest } = await workerInfo(browser, locale);
     const dashboard = await browser.newPage();
     await dashboard.goto('chrome-extension://' + manifest.id + '/dashboard.html?mode=demo');
     await dashboard.locator('#save:enabled').waitFor();

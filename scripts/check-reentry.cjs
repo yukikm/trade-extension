@@ -7,7 +7,7 @@ const { replaceJournal } = require('./history-fixture.cjs');
 (async()=>{
   const browser=await launchInstalled('en-US',['--host-resolver-rules=MAP * ~NOTFOUND']);
   try {
-    const {manifest}=await workerInfo(browser), page=await browser.newPage();
+    const {manifest}=await workerInfo(browser, 'en'), page=await browser.newPage();
     page.setDefaultTimeout(5000);
     const errors=[];
     page.on('pageerror',e=>errors.push(e.message));

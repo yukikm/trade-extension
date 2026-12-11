@@ -22,7 +22,7 @@ function history() {
   const browser = await launchInstalled('en-US', ['--host-resolver-rules=MAP * ~NOTFOUND']);
   try {
     browser.setDefaultTimeout(8000);
-    const { manifest } = await workerInfo(browser);
+    const { manifest } = await workerInfo(browser, 'en');
     const dashboard = 'chrome-extension://' + manifest.id + '/dashboard.html';
     const errors = [], requests = [];
     const page = await browser.newPage();

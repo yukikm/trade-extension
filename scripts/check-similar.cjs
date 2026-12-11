@@ -295,7 +295,7 @@ async function missingBaseline(page, dashboard) {
 async function withDashboard(check) {
   const context = await chromium.launchPersistentContext('', launchOptions(true));
   try {
-    const { manifest } = await workerInfo(context);
+    const { manifest } = await workerInfo(context, 'ja');
     const dashboard = 'chrome-extension://' + manifest.id + '/dashboard.html';
     const errors = [];
     let backfills = 0;

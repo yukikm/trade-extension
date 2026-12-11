@@ -58,7 +58,9 @@ async function pauseUntil(read, timeout = 10000, label = 'state change') {
   throw Error('Timed out waiting for ' + label);
 }
 
-async function workerInfo(context) {
+// Set a saved language only for scenarios whose controls expect that language.
+// Tests of Chrome's default locale call this without a preference.
+async function workerInfo(context, locale) {
   const worker = await pauseUntil(
     () =>
       context
@@ -72,6 +74,11 @@ async function workerInfo(context) {
     return { id: chrome.runtime.id, manifest_version, name, version };
   });
   if (manifest.manifest_version !== 3 || manifest.name !== 'Perp Atlas') throw Error('Unexpected extension');
+  if (locale !== undefined) {
+    const language = new Intl.Locale(locale).language;
+    if (!['ja', 'en'].includes(language)) throw Error('Unsupported test locale: ' + locale);
+    await worker.evaluate(language => chrome.storage.local.set({ 'perp-atlas/language': language }), language);
+  }
   return { worker, manifest };
 }
 

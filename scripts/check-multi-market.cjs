@@ -256,11 +256,12 @@ async function checkWindowStorage(browser) {
   const requested = process.argv.filter(arg => Object.hasOwn(urls,arg));
   const venues = live && requested.length ? requested : Object.keys(urls);
   for (const symbol of markets) {
-    const browser = await launchInstalled(live || symbol === 'BTC' ? 'en-US' : 'ja-JP',
+    const locale = live || symbol === 'BTC' ? 'en-US' : 'ja-JP';
+    const browser = await launchInstalled(locale,
       live ? [] : ['--host-resolver-rules=MAP * ~NOTFOUND']);
     try {
       browser.setDefaultTimeout(live ? 25000 : 8000);
-      await workerInfo(browser);
+      await workerInfo(browser, locale);
       if (!live) await browser.route(/^https?:/, fixture);
       for (const venue of venues) await check(browser, venue, symbol);
       if (!live && symbol === 'ETH') await checkWindowStorage(browser);

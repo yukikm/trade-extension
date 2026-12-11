@@ -414,7 +414,7 @@ async function deleteStagedHistory(page) {
       context = await browser.newContext({ locale: 'en-US' });
     } else {
       context = await launchInstalled('en-US', ['--host-resolver-rules=MAP * ~NOTFOUND']);
-      const { manifest } = await workerInfo(context);
+      const { manifest } = await workerInfo(context, 'en');
       origin = 'chrome-extension://' + manifest.id;
     }
     const errors = [], state = { minute: 10 };

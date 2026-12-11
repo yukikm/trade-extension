@@ -4,7 +4,7 @@ const { launchInstalled, workerInfo } = require('./extension-browser.cjs');
 async function check(locale) {
   const browser = await launchInstalled(locale, ['--host-resolver-rules=MAP * ~NOTFOUND']);
   try {
-    const { manifest } = await workerInfo(browser);
+    const { manifest } = await workerInfo(browser, locale);
     const page = await browser.newPage(), network = [], errors = [];
     page.on('request', r => { if (/^https?:/.test(r.url())) network.push(r.url()); });
     page.on('pageerror', e => errors.push(e.message));

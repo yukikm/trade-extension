@@ -47,7 +47,7 @@ async function check(locale) {
       }
       return route.abort();
     });
-    const { manifest } = await workerInfo(browser);
+    const { manifest } = await workerInfo(browser, locale);
     const base = 'chrome-extension://' + manifest.id + '/dashboard.html';
     const store = await browser.newPage();
     await store.goto(base + '?mode=demo');

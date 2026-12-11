@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { chromium } = require('playwright');
-const { extension, launchOptions, panelDriver, pauseUntil, openDailyEditor } = require('./extension-browser.cjs');
+const { extension, launchOptions, workerInfo, panelDriver, pauseUntil, openDailyEditor } = require('./extension-browser.cjs');
 
 async function checkHistoryReturn(page) {
   await page.goto(new URL('dashboard.html?mode=demo', page.url()).href);
@@ -40,6 +40,7 @@ async function installedEditor() {
   const context = await chromium.launchPersistentContext('', { ...launchOptions(true), timezoneId: 'Asia/Tokyo' });
   try {
     context.setDefaultTimeout(8000);
+    await workerInfo(context, 'ja');
     const venue = 'https://app.bulk.trade/trade/SOL-USD';
     await context.route('https://**/*', route => route.request().url() === venue
       ? route.fulfill({ contentType: 'text/html', body: `<!doctype html>

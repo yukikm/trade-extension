@@ -12,7 +12,7 @@ async function verify(venue) {
   const bulk = venue === 'bulk';
   const context = await launchInstalled(bulk ? 'ja-JP' : 'en-US');
   try {
-    const { manifest } = await workerInfo(context);
+    const { manifest } = await workerInfo(context, bulk ? 'ja' : 'en');
     const errors = [], reads = [];
     let end = 2, partial = false, paused;
     let entered;
