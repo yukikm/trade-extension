@@ -125,7 +125,17 @@ async function check(browser,origin,locale) {
     for(const [feature,personalSlot,publicSlot] of [
       ['size','budget_remaining','candidate_net'],['chat','history_net','sample_count'],
     ]) {
-      await features.selectOption(feature);await permission.check();await preview.click();
+      await features.selectOption(feature);await permission.check();
+      if (feature==='chat') {
+        const sent=await page.evaluate(()=>mock.sent.length);
+        await page.evaluate(()=>mock.flow='empty'); await preview.click();
+        await box.getByText(/Daily allowance used up|本日の利用枠/).waitFor();
+        await page.evaluate(()=>mock.flow='timeout'); await preview.click();
+        await box.getByText(/request timed out|時間内に届き/).waitFor();
+        assert.equal(await page.evaluate(()=>mock.sent.length),sent);
+        await page.evaluate(()=>mock.flow='ok');
+      }
+      await preview.click();
       const checks=box.locator('.ai-body input[type=checkbox]');
       await checks.first().waitFor();
       assert.equal(await checks.count(),2);

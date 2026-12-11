@@ -283,6 +283,9 @@ export function initAssistanceSettings({readEvidence = () => null,
     if (feature==='news') details.append(el('p',tr(
       '分析画面のニュースと値動きの時間比較で照会してください。最初の確認版と変化が同じ5分足なら前後関係が不明なためAI比較を保留します。送るのは変化足の開始と最初の確認版の時間差（ミリ秒）、価格変化率（%）、反例数の符号のみです。リンク・見出し・本文は送りません。',
       'Open the news timeline in analysis. If the earliest verified version and the move share a five-minute candle, their order is unknown and the AI comparison is withheld. Only signs of the lead to the candle start (ms), price change (%) and counterexample count are sent. Links, headlines and bodies stay local.')));
+    if (feature==='chat') details.append(el('p',tr(
+      '取引の振り返りから計画と出口を選び、質問欄を開いてください。質問文と回答履歴は送信しません。',
+      'Choose a matched plan and exit in Trade review and open its question panel. Questions and replies stay on this device.')));
     if (feature==='size' && panel.open) {
       const r=read('size',false);
       if (r?.sizeReport) {
@@ -333,5 +336,15 @@ export function initAssistanceSettings({readEvidence = () => null,
         area==='session' && changes[sessionKey]) void refresh();
   });
   void refresh();
-  return {refresh,invalidate};
+  function previewChat() {
+    if (!live() || !read('chat',false)) throw Error('offline');
+    stop();
+    select.value='chat';
+    panel.open=true;
+    void refresh();
+    panel.scrollIntoView({block:'center'});
+    select.focus({preventScroll:true});
+    return () => { if (select.value==='chat') stop(); };
+  }
+  return {refresh,invalidate,previewChat};
 }

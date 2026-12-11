@@ -33,7 +33,7 @@ import { replaySummary, periodGap } from './replay-summary.js';
 import { formatVolumeRatio } from './spot-regime.js';
 import { reviewUsd } from './review-money.js';
 import { renderChart } from './chart.js';
-import { disposeReview, planDestinations, renderReview, saveBulkLink } from './review-ui.js';
+import { readReviewChat, disposeReview, planDestinations, renderReview, saveBulkLink } from './review-ui.js';
 import { bulkClickLabel, bulkOrderPanel } from './bulk-order-ui.js';
 import { parseArchive, maxArchiveBytes } from './archive.js';
 import { renderMarketDetails } from './market-details.js';
@@ -94,6 +94,7 @@ const newsTimeline=initNewsTimeline($('news-timeline'), {changed() {
 const assistance = initAssistanceSettings({readEvidence(feature) {
   if (feature === 'news') return page === 'analysis' ? newsTimeline.evidence() : null;
   if (feature === 'behavior') return page === 'journal' ? readBehaviorEvidence() : null;
+  if (feature === 'chat') return page === 'journal' ? readReviewChat($('review-body')) : null;
   if (feature === 'size') return sizeView?.evidence();
   if (feature !== 'direction' || !calc || !data || page !== 'analysis') return null;
   if (comparisonCache?.source === calc) return comparisonCache.value;
@@ -356,6 +357,7 @@ function renderPage({ preserveReview = false } = {}) {
     $('review-body').append(el('p', tr('類似取引の表示には基準となる確定足が必要です。', 'Select a closed reference candle to see similar trades.')), all);
   } else if (page === 'journal') {
     renderReview($('review-body'), {
+      previewChat:()=>assistance.previewChat(),
       plans: contextPlans(),
       venue: $('venue').value,
       spot: data?.spot || [],
