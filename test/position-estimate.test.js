@@ -179,3 +179,34 @@ test('one native click keeps its own verified draft across invalidation and dela
   assert.equal((await live.capture('bulk','1:order',click,()=>observed,pinned)).estimated,true);
   assert.deepEqual(saved[1].positionComparison,estimate.positionComparison);
 });
+
+test('confirmation openers cannot persist a plan and only the matching activation can use its pre-click estimate', async () => {
+  const account = '11111111111111111111111111111111';
+  const scope = '1:doc-a', saved = [];
+  let now = 11, id = 0, observed = {...snapshot,account};
+  const live = createLiveService({clock:()=>now,uuid:()=>String(++id),readLot:async()=>lot,savePlan:async p=>saved.push(p)});
+  const draft = {unit:'SOL',value:3,side:'short',entryPrice:110,feeBps:0,slippageBps:0,revision:1,inputRevision:4,
+    orderDraft:{observation:{account,fetchedAt:10},size:options.size,ticket,ratioPct:'50'}};
+  const {estimate} = await live.estimate('bulk',scope,draft,'SOL',()=>observed);
+  const action = {account,pdaIndex:0,subaccount:0,side:'short',unit:'SOL',value:3,rawQuantity:'3',purpose:'reverse',
+    clickedAt:now,estimateId:estimate.id,inputRevision:4,documentId:'doc-a',
+    confirmation:{route:'bulk.order-button.v1',activation:'enter-click',decision:'pass',observedAt:10}};
+  const clicks = Array.from({length:3},()=>({...action,eventId:crypto.randomUUID()}));
+  for (const click of clicks) live.prepareConfirmation('bulk',scope,click,()=>observed);
+  observed = null;
+  await live.estimate('bulk',scope,{...draft,revision:2,orderDraft:{...draft.orderDraft,observation:null}},'SOL',()=>observed);
+  assert.equal(saved.length,0);
+  const pinned = click => live.confirmationDraft(scope,click,()=>observed);
+  assert.equal(await live.confirmationDraft('1:doc-b',clicks[0],()=>observed),null);
+  assert.equal(await pinned({...clicks[0],eventId:crypto.randomUUID()}),null);
+  await live.forgetConfirmations('bulk','different-account');
+  const plan = await live.capture('bulk',scope,clicks[0],()=>observed,pinned(clicks[0]));
+  assert.equal(plan.estimated,true);
+  assert.deepEqual(saved[0].positionComparison,estimate.positionComparison);
+  assert.equal(await pinned(clicks[0]),null);
+  now += 5000;
+  assert.equal(await pinned(clicks[1]),null);
+  now = 12;
+  await live.forgetConfirmations('bulk',account);
+  assert.equal(await pinned(clicks[2]),null);
+});

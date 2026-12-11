@@ -108,7 +108,7 @@ test('zones sharing a start but not an end on a DST transition expire independen
   assert.equal(phoenix.daily.end, end + 3600000);
   assert.equal(denver.daily.end, end);
   assert.equal(denver.daily.validUntil, end);
-  assert.equal(denver.validUntil, end);
+  assert.equal(denver.validUntil, 0); // The displayed amount has a date boundary; fullAccount cannot date the order state.
 });
 
 test('remaining basis survives reductions and increases on a still-open master position', async () => {

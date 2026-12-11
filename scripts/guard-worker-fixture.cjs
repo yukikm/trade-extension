@@ -14,7 +14,7 @@ function installBindings() {
   let fixture, handler, reads, replyPort, release;
   const wallClock = Date.now;
   Date.now = () => fixture?.now ?? wallClock();
-  const pendingNotices = new Map();
+  const pendingNotices = new Map(), connectors = [];
   // Emulate Chrome's session area with per-profile bytes that survive stopping
   // this actual service worker. The profile is discarded when the browser closes.
   const session = {
@@ -32,7 +32,7 @@ function installBindings() {
       await cache.delete('/session/' + encodeURIComponent(key));
     },
   };
-  self.chrome = {runtime:{id,onMessage:{addListener:fn=>{handler=fn;}}},action:{onClicked:{addListener(){}}},
+  self.chrome = {runtime:{id,onConnect:{addListener:fn=>connectors.push(fn)},onMessage:{addListener:fn=>{handler=fn;}}},action:{onClicked:{addListener(){}}},
     tabs:{get:async()=>({url:fixture?.url ?? url}),query:async()=>fixture?.tabs ?? [],
       sendMessage:(tab,notice)=>new Promise(resolve=>{
         const serial = crypto.randomUUID();
@@ -65,6 +65,22 @@ function installBindings() {
     throw Error('Unexpected endpoint '+target.pathname);
   };
   self.addEventListener('message',event=>{
+    if (event.data.testPort) {
+      const input = event.data, port = event.ports[0], disconnect = [];
+      const sender = {id,frameId:0,tab:{id:input.tab},url:input.url,documentId:'document'};
+      const link = {name:'perp-atlas-guard',sender,postMessage:msg=>port.postMessage(msg),
+        onDisconnect:{addListener:fn=>disconnect.push(fn)},disconnect:()=>port.close()};
+      port.onmessage = () => {disconnect.forEach(fn=>fn());port.close();};
+      connectors.forEach(fn=>fn(link));
+      port.postMessage({ready:true});
+      return;
+    }
+    if (event.data.testAction) {
+      const {tab,url,message} = event.data;
+      const sender = {id,frameId:0,tab:{id:tab},url,documentId:'document'};
+      event.waitUntil(new Promise(resolve=>handler(message,sender,result=>{event.ports[0].postMessage(result);resolve();})));
+      return;
+    }
     if (event.data === 'release') {release();return;}
     fixture=event.data; reads=0; replyPort=event.ports[0];
     replyPort.onmessage = ({data})=>{pendingNotices.get(data.serial)?.();pendingNotices.delete(data.serial);};
@@ -87,6 +103,18 @@ module.exports = async function checkWorker(browser) {
     if (url === '/fixture-worker.js') {
       res.end("import './fixture-bindings.js'; import './"+manifest.background.service_worker+"';");return;
     }
+    // Serve an explicit loopback-only measured policy to the real worker.
+    // The shipped registry keeps the production duration unset.
+    if (url === '/guard-freshness.js') {
+      res.end(`export * from './guard-freshness-release.js';
+        import {guardRoutePolicies as release} from './guard-freshness-release.js';
+        export const guardRoutePolicies = {...release, phoenix:{...release.phoenix,
+          ttlMs:60000, calibration:'loopback-Phoenix-guard-v1'}};`);
+      return;
+    }
+    if (url === '/guard-freshness-release.js') {
+      fs.createReadStream(path.join(extension,'guard-freshness.js')).pipe(res);return;
+    }
     if (url === '/fixture-bindings.js') {res.end('('+installBindings.toString()+')();');return;}
     if (!/^\/[a-z0-9-]+\.js$/.test(url) || !fs.existsSync(path.join(extension,url))) {res.writeHead(404);res.end();return;}
     fs.createReadStream(path.join(extension,url)).pipe(res);
@@ -99,6 +127,26 @@ module.exports = async function checkWorker(browser) {
     await page.evaluate(async()=>{
       await navigator.serviceWorker.register('/fixture-worker.js',{type:'module'});
       const {active} = await navigator.serviceWorker.ready;
+      const links = new Map();
+      window.attachFixturePort = ({key,tab,url}) => new Promise(resolve => {
+        const pair = new MessageChannel();
+        links.set(key, {port:pair.port1,tab});
+        pair.port1.onmessage = e => e.data.ready ? resolve() : window.deliverPort(tab,key,e.data);
+        active.postMessage({testPort:true,tab,url},[pair.port2]);
+      });
+      window.detachFixturePort = key => {
+        const item = links.get(key);
+        if (item) {item.port.postMessage('disconnect');item.port.close();links.delete(key);}
+      };
+      // Web MessagePort has no chrome.runtime.onDisconnect. Bridge Chromium's
+      // observed worker termination to the extension-port API in this fixture.
+      window.workerPortsDisconnected = async () => {
+        await Promise.all([...links].map(([key,{port,tab}])=>{
+          port.close();
+          return window.deliverPort(tab,key,null);
+        }));
+        links.clear();
+      };
       window.releaseRead = ()=>active.postMessage('release');
       window.guardRead = fixture=>new Promise((resolve,reject)=>{
         const pair=new MessageChannel();
@@ -127,7 +175,9 @@ module.exports = async function checkWorker(browser) {
     assert.equal(first.result.position,'2');
     assert.equal(first.result.orderLot.step,'1');
     assert.equal(first.result.positionVersion.slot,100);
-    assert.ok(first.result.identityChannel);
+    assert.equal(first.result.validUntil,0);
+    assert.equal(first.result.freshness.reason,'missing_source_clock');
+    assert.equal(first.result.identityChannel,undefined);
     const {acceptedLotQuantity,evaluateOrder}=globalThis.PerpAtlasOrderDecision;
     const settle = (e,raw) => evaluateOrder({mode:'net',side:'sell',operation:'order',routeVerified:true,positionFresh:true,
       position:e.position,quantity:acceptedLotQuantity(raw,e.orderLot,'SOL',Date.now()),
@@ -183,6 +233,7 @@ async function stopWorker(page) {
     const worker = await pauseUntil(()=>[...versions.values()].find(v=>v.runningStatus==='running'));
     await cdp.send('ServiceWorker.stopWorker',{versionId:worker.versionId});
     await pauseUntil(()=>versions.get(worker.versionId)?.runningStatus==='stopped');
+    await page.evaluate(()=>window.workerPortsDisconnected?.());
   } finally {await cdp.detach();}
 }
 
@@ -193,7 +244,7 @@ async function checkTabbedRestart(browser,workerPage) {
   const {guardFixtures,account} = await import('../test/venue-guard-fixtures.js');
   const [url,html] = require('./guard-tickets.cjs').phoenix;
   const another = '11111111111111111111111111111112';
-  const tabs = [], notices = [], reads = [];
+  const tabs = [], notices = [], reads = [], actions = [], portEvents = [];
   const chain = {slot:100,size:'2'};
   const start = Date.now()+60000;
   const history = guardFixtures(start);
@@ -201,18 +252,28 @@ async function checkTabbedRestart(browser,workerPage) {
     notices.push({id,msg});
     await tabs[id-1].evaluate(m=>window.notice?.(m),msg);
   });
-  async function mountTab(id,owner) {
+  await workerPage.exposeFunction('deliverPort', async (id,key,msg) => {
+    portEvents.push({id,msg});
+    await tabs[id-1].evaluate(([key,msg])=>receiveFixturePort(key,msg),[key,msg]);
+  });
+  async function mountTab(id,owner,enable=true,observeNative=false) {
     const tab = await browser.newPage();
     tabs.push(tab);
     await tab.route('**/*',r=>r.request().url()===url
-      ? r.fulfill({contentType:'text/html',body:html+'<div id="mount"></div>'}) : r.abort());
+      ? r.fulfill({contentType:'text/html',body:html+'<button id="cancel-order">Cancel this order</button><div id="mount"></div>'}) : r.abort());
     await tab.goto(url);
     // Keep all guard timers under the test's control, including background tabs.
     const base = new Date(start);
     await tab.clock.install({time:base});
     await tab.clock.pauseAt(new Date(+base+1000));
-    for (const script of ['order-decision','live-direction','live-guard-ui'])
+    for (const script of ['i18n-core','order-decision','live-direction','live-guard-ui','account-snapshot-ui'])
       await tab.addScriptTag({path:path.join(extension,script+'.js')});
+    await tab.exposeFunction('connectFixtureWorker',key=>workerPage.evaluate(data=>attachFixturePort(data),{key,tab:id,url}));
+    await tab.exposeFunction('disconnectFixtureWorker',key=>workerPage.evaluate(key=>detachFixturePort(key),key));
+    await tab.exposeFunction('peerAction',async msg=>{
+      actions.push(msg);
+      return workerPage.evaluate(data=>guardRead(data),{testAction:true,tab:id,url,message:msg});
+    });
     await tab.exposeFunction('lookup',async(msg,now)=>{
       const state = owner === account ? chain : {slot:15,size:'2'};
       const f = {slot:state.slot,index:0,lots:state.size,units:state.size,decimals:[0],tab:id,now,
@@ -222,13 +283,15 @@ async function checkTabbedRestart(browser,workerPage) {
       reads.push({id,result,msg});
       return result;
     });
-    await tab.evaluate(()=>{
+    await tab.addScriptTag({path:require.resolve('./guard-port-fixture.js')});
+    await tab.evaluate(([enabled,observeNative])=>{
       const qty=document.querySelector('#order-size-input');
       qty.value='3';
       [...document.querySelectorAll('[role=radio]')].forEach((button,i)=>button.setAttribute('aria-checked',String(i===1)));
       window.clicks=0;
       document.querySelector('#entry').addEventListener('click',()=>clicks++);
-      chrome.runtime={onMessage:{addListener:fn=>{window.notice=fn;},removeListener(){}},sendMessage:async msg=>{
+      chrome.runtime={connect:window.fixtureGuardConnect, onMessage:{addListener:fn=>{window.notice=fn;},removeListener(){}},sendMessage:async msg=>{
+        if (msg.type === 'live-account-changed' || (msg.type === 'live-guard-invalidate' && !msg.account)) return peerAction(msg);
         if (msg.type !== 'live-guard') return {ok:true};
         const result=await lookup(msg,Date.now());
         if (result.identityChannel) window.addEventListener('perp-atlas-phoenix-wallet-'+result.identityChannel,
@@ -236,9 +299,16 @@ async function checkTabbedRestart(browser,workerPage) {
         return result;
       }};
       globalThis.PerpAtlasGuardSettings={mount:()=>({prepare:async draft=>({...draft,ruleRevision:null})})};
-      PerpAtlasGuard.mount({container:document.querySelector('#mount'),venue:'phoenix',symbol:'SOL',active:()=>true,
-        getOrder:()=>({...PerpAtlasDirection.phoenixOrder(qty),input:qty,unit:'SOL',value:3,rawValue:'3'})});
-    });
+      if (observeNative) PerpAtlasAccountSnapshot.observeNativeActions('phoenix',()=>{
+        void chrome.runtime.sendMessage({type:'live-account-changed',path:location.pathname});
+      });
+      PerpAtlasGuard.mount({container:document.querySelector('#mount'),venue:'phoenix',symbol:'SOL',active:()=>true,nativeActionsObserved:observeNative,
+        getOrder:()=>{
+          if (!enabled) throw Error('A disabled tab must not read the native order');
+          return {...PerpAtlasDirection.phoenixOrder(qty),input:qty,unit:'SOL',value:3,rawValue:'3'};
+        }});
+    },[enable,observeNative]);
+    if (!enable) return tab;
     await tab.locator('#mount summary').first().click();
     await tab.getByLabel('取引口座の公開アドレス').fill(owner);
     await tab.getByLabel('待機を始める決済損失（USD）').fill('1');
@@ -292,5 +362,37 @@ async function checkTabbedRestart(browser,workerPage) {
     const foreign = await poll(3);
     assert.equal(foreign.msg.previousPda.slot,15);
     assert.equal(foreign.result.position,'2');
+    // The lease is still valid and the native browser remains online. Once
+    // Chromium stops the worker, its old observation must not cancel the click.
+    await tabs[2].locator('#entry').click();
+    assert.equal(await tabs[2].evaluate(()=>clicks),0);
+    await stopWorker(workerPage);
+    assert.ok(portEvents.some(e=>e.id===3 && !e.msg));
+    assert.equal(await tabs[2].evaluate(()=>navigator.onLine),true);
+    assert.ok(foreign.result.validUntil > await tabs[2].evaluate(()=>Date.now()));
+    await tabs[2].locator('#entry').click();
+    assert.equal(await tabs[2].evaluate(()=>clicks),1);
+    await poll(3);
+    await tabs[2].locator('#entry').click();
+    assert.equal(await tabs[2].evaluate(()=>clicks),1,'fresh evidence can pause again');
+    const inactive = await mountTab(5,null,false,true), idle = await mountTab(6,null,false);
+    // A connected listener for another exchange must not receive this notice.
+    const foreignPort = {key:'pacifica-peer',tab:6,url:'https://app.pacifica.fi/trade/SOL'};
+    await workerPage.evaluate(data=>attachFixturePort(data),foreignPort);
+    await inactive.evaluate(()=>document.querySelector('#cancel-order').addEventListener('click',()=>clicks++));
+    await inactive.locator('#cancel-order').click();
+    await pauseUntil(()=>portEvents.some(e=>e.id===3 && e.msg?.type==='guard-peer-action'));
+    await tabs[2].waitForFunction(()=>document.querySelector('#mount summary').textContent.includes('根拠を確認中'));
+    assert.deepEqual(actions,[{type:'live-account-changed',path:new URL(url).pathname}]);
+    assert.equal(await inactive.evaluate(()=>clicks),1);
+    assert.ok(!reads.some(r=>r.id>=5) && !portEvents.some(e=>e.id>=5));
+    await tabs[2].locator('#entry').click();
+    assert.equal(await tabs[2].evaluate(()=>clicks),2,'peer cancellation retires the old pause');
+    assert.equal(await idle.evaluate(()=>clicks),0);
+    await idle.locator('#cancel-order').click();
+    await pauseUntil(()=>actions.length===2);
+    assert.deepEqual(actions[1],{type:'live-guard-invalidate',path:new URL(url).pathname});
+    assert.ok(!reads.some(r=>r.id>=5) && !portEvents.some(e=>e.id>=5));
+    await workerPage.evaluate(key=>detachFixturePort(key),foreignPort.key);
   } finally {await Promise.all(tabs.map(tab=>tab.close()));}
 }

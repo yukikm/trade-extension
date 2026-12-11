@@ -30,6 +30,7 @@ const ticket = `<main style="margin:80px 0 0 50vw">
       return route.fulfill({path:path.join(extension,url.pathname.slice(1))});
     });
     await page.goto(origin + '/trade/SOL');
+    await page.addScriptTag({path:require.resolve('./guard-port-fixture.js')});
     await page.evaluate(async address => {
       chrome.i18n = {getUILanguage:()=>'en'};
       const scope = {venue:'pacifica',account:address};
@@ -47,7 +48,7 @@ const ticket = `<main style="margin:80px 0 0 50vw">
       const callbacks = new Set();
       const {createLiveService} = await import('/live-worker.js');
       const live = createLiveService({readLot:async()=>({unit:'SOL',step:'1',rounding:'floor',source:'test instrument'})});
-      chrome.runtime = {id:'fixture',getURL:p=>location.origin + '/' + p,
+      chrome.runtime = {connect:window.fixtureGuardConnect, id:'fixture',getURL:p=>location.origin + '/' + p,
         onMessage:{addListener:f=>callbacks.add(f),removeListener:f=>callbacks.delete(f)},
         sendMessage: async ({type,draft,id,action}) => {
           window.messages.push(type);

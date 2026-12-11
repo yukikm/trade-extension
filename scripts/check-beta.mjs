@@ -50,6 +50,8 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     'guard-replay', 'interventions', 'multi-market', 'dashboard-markets',
     'bulk-receipt', 'history-sync', 'venue-guards', 'execution',
     'explanations', 'explanation-handoff', 'review-explanations', 'replay-journey',
+    'direction-comparison', 'size-candidates', 'reentry', 'news-timeline', 'evidence-chat',
+    'review-chat', 'pause-advice', 'bulk-pause-advice', 'pause-port', 'assistance-settings', 'assistance-matrix',
   ];
   for (const check of checks) {
     const [name, ...args] = check.split(' ');

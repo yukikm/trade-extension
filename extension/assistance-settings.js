@@ -3,6 +3,7 @@
 import { sizeEvidence } from './size-candidates.js';
 import { renderNewsTimeline } from './news-timeline-ui.js';
 import { sizeResult } from './size-view.js';
+import { watchPauseSources } from './pause-dashboard.js';
 import { directionView } from './direction-view.js';
 import { currentLanguage, tr } from './i18n.js';
 import { assistanceSlots, assistanceFeatures, assistanceFieldScope, assistanceInput, assistancePermission, assistanceSpec, validAssistance } from './assistance-contract.js';
@@ -90,9 +91,13 @@ export function initAssistanceSettings({readEvidence = () => null,
   state.className='ai-body'; state.setAttribute('aria-live','polite'); status.setAttribute('role','status');
   panel.append(el('summary',tr('追加AI機能の設定','Additional AI feature settings')),
     wrap(tr('機能','Feature'),select),enableLabel,details,actions,status,state,cancel);
+  let pauseSources;
   let request=null, channel=null, timer, watch, expiresAt=0, generation=0, enabledHere=false;
   function stop(message='') {
     generation++;
+    if (request?.pause) {
+      try { request.pause.port.postMessage({op:'cancel',id:request.pause.id}); } catch { /* Ticket closed. */ }
+    }
     const old=channel; channel=null; old?.disconnect();
     clearTimeout(timer); clearInterval(watch); request=null; state.replaceChildren(); state.hidden=cancel.hidden=true;
     status.textContent=message;
@@ -102,7 +107,7 @@ export function initAssistanceSettings({readEvidence = () => null,
   }
   function read(feature,offline) {
     try {
-      const source=offline ? sample(feature) : readEvidence(feature);
+      const source=offline ? sample(feature) : feature==='pause' ? pauseSources?.read() : readEvidence(feature);
       if (!source) return null;
       const {scope}=assistanceFeatures[feature];
       const input=assistanceInput(feature,source.values,currentLanguage());
@@ -128,7 +133,7 @@ export function initAssistanceSettings({readEvidence = () => null,
       }
       const fingerprint=JSON.stringify([feature,input.locale,input.facts,values,source.revision ?? null,owner,source.comparison]);
       return {input,values,owner,fingerprint,openEvidence:feature==='chat' ? source.openEvidence : null,
-        comparison:source.comparison,newsReport:feature==='news' ? source.report : null,behavior:source.behavior,sizeReport:feature==='size' ? source.report : null};
+        comparison:source.comparison,pause:feature==='pause' ? source.pause : null,newsReport:feature==='news' ? source.report : null,behavior:source.behavior,sizeReport:feature==='size' ? source.report : null};
     } catch { return null; }
   }
   function valid(r) {
@@ -138,7 +143,13 @@ export function initAssistanceSettings({readEvidence = () => null,
   }
   function showResult(r,data,offline) {
     if (!valid(r) || !validAssistance(r.input,data)) return stop(errorText('invalid_explanation'));
-    const closed=channel; channel=null; closed?.disconnect();
+    if (r.pause) {
+      try {
+        r.pause.port.postMessage({op:'result',id:r.pause.id,focus:data.focus,expiresAt:Math.min(r.dayEnd,expiresAt,r.pause.until,Date.now()+5000)});
+      } catch { return stop(errorText('offline')); }
+    } else {
+      const closed=channel; channel=null; closed?.disconnect();
+    }
     const list=el('ul');
     for (const id of data.evidence) {
       const i=r.input.facts.indexOf(id), key=assistanceSlots(r.input)[i];
@@ -230,6 +241,12 @@ export function initAssistanceSettings({readEvidence = () => null,
     if (r.sizeReport) local.append(sizeResult(r.sizeReport));
     if (r.comparison) local.append(directionView(r.comparison));
     state.replaceChildren(outgoing(r),local);
+    if (r.pause) {
+      const p=r.pause;
+      state.prepend(el('p',p.venue+' / '+p.symbol+' / '+p.side+' · '+p.account),
+        el('p',tr('1は正、0はゼロ、−1は負を示します。取引所の元時刻を照合できない場合は観察のみです。',
+          '1 means positive, 0 zero and −1 negative. Missing exchange timestamps allow observation only.')));
+    }
     if (connectionTest) state.prepend(el('strong',tr('公開の合成例 · 接続テスト（通常枠を1回使用）','Synthetic public example · connection test (one standard request)')));
     status.textContent=tr('利用枠を照会中…','Checking allowance…');
     let consented, challenge, stage='preview';
@@ -272,13 +289,17 @@ export function initAssistanceSettings({readEvidence = () => null,
         controls.append(submit); state.append(controls);
       } else if (stage==='confirm' && reply.op==='verify' && reply.challenge===challenge && consented()) {
         stage='result'; port.postMessage({op:'verified',challenge,generation:id});
-      } else if (stage==='result' && reply.op==='result' && consented()) showResult(r,reply.explanation,false);
+      } else if (stage==='result' && reply.op==='result' && consented()) {
+        stage='settled';
+        showResult(r,reply.explanation,false);
+      }
       else stop(errorText('invalid_explanation'));
     });
     port.postMessage({op:'preview',generation:id,mode:'live',input:r.input,...(r.owner && {owner:r.owner})});
   }
+  function closePause() { pauseSources?.close(); pauseSources=null; }
   async function refresh() {
-    stop(); enabledHere=false;
+    stop(); closePause(); enabledHere=false;
     const version=generation, feature=select.value, key=assistancePermission(feature), f=assistanceFeatures[feature];
     enableText.textContent=tr('この端末で「'+tr(...names[feature])+'」を有効にする','Enable '+tr(...names[feature])+' on this device');
     enabled.disabled=true; enabled.checked=false; review.hidden=connectionTest.hidden=pairing.hidden=true;
@@ -319,6 +340,18 @@ export function initAssistanceSettings({readEvidence = () => null,
       enabled.checked=enabledHere=stored[key]===true; enabled.disabled=false;
       expiresAt=paired ? session.expiresAt : 0;
       pairing.hidden=!!paired;
+      if (feature==='pause' && panel.open && enabledHere) {
+        const sources=pauseSources=watchPauseSources(api,()=>{
+          if (pauseSources!==sources) return;
+          if (request?.pause && !valid(request)) invalidate();
+          const ready=!!read('pause',false);
+          review.hidden=!ready; review.disabled=!paired || !ready;
+          if (!request) status.textContent=ready ? '' : tr('観察対象を1タブだけ選び、対応する口座履歴を読み込んでください。',
+            'Enable observation in exactly one tab and load matching account history.');
+        });
+        details.append(el('p',tr('取引所タブの「休止ルール」で観察を開始してください。保存した日次上限と、同じ口座の履歴が必要です。BULK以外は日次上限の集計方法で「受払の計上日」を選んで保存してください。',
+          'Start observing under Order safeguards on the exchange tab. A saved daily limit and matching account history are required. On venues other than BULK, select Cashflow posting day for the daily limit and save the safeguards.')));
+      }
       const available=!!read(feature,false);
       review.hidden=!available; review.disabled=!paired || !enabledHere || !available;
       connectionTest.hidden=f.scope!=='public'; connectionTest.disabled=!paired || !enabledHere;
@@ -339,7 +372,7 @@ export function initAssistanceSettings({readEvidence = () => null,
     }
   };
   select.onchange=refresh; mode.addEventListener('change',refresh);
-  panel.addEventListener('toggle',()=>{if(panel.open)void refresh();else stop();});
+  panel.addEventListener('toggle',()=>{if(panel.open)void refresh();else {stop();closePause();}});
   for (const name of ['pagehide','hashchange','storage','perp-account-erasing','perp-plans-changed']) window.addEventListener(name,invalidate);
   for (const name of ['input','change']) document.addEventListener(name,event=>{if(!panel.contains(event.target))invalidate();},true);
   api?.storage?.onChanged?.addListener((changes,area)=>{

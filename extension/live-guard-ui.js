@@ -51,7 +51,6 @@
       if (!/^[a-f0-9-]{36}$/.test(evidence?.identityChannel)) return false;
       return !window.dispatchEvent(new Event('perp-atlas-jupiter-wallet-' + evidence.identityChannel, { cancelable:true }));
     }
-    if (venue === 'pacifica') return pacificaAccount() === config.account;
     if (venue === 'phoenix' || venue === 'gmtrade') {
       if (config.pdaIndex !== 0 || config.subaccount !== 0 || evidence.pdaIndex !== 0 ||
           evidence.subaccount !== 0 || !/^[a-f0-9-]{36}$/.test(evidence.identityChannel) ||
@@ -81,9 +80,30 @@
         id && button.getRootNode().getElementById(id)?.matches(dialogSelector)));
   }
 
+  // Read the form synchronously at activation, but allow the native handler to
+  // open its own confirmation before persisting that snapshot. A macrotask
+  // observes both native default actions and synchronous framework renders.
+  function completedActivation(button) {
+    // Existing help can remain open while trading. Venues can mount a new
+    // confirmation anywhere in the document, including a portal outside the
+    // original ticket, so compare the visible dialogs before and after.
+    const openDialogs = new Set([...document.querySelectorAll(dialogSelector)].filter(visible));
+    return new Promise(resolve => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => {
+        channel.port1.close();
+        channel.port2.close();
+        const opened = [...document.querySelectorAll(dialogSelector)].some(dialog => !openDialogs.has(dialog) && visible(dialog));
+        resolve(!opened && !modalOpen() && !dialogAction(button));
+      };
+      channel.port2.postMessage(null);
+    });
+  }
+
   function entryRoute(venue, data, button, scope) {
     if (!(button instanceof HTMLButtonElement) || !scope.contains(button) || !visible(button) ||
-        button.disabled || button.closest('[aria-disabled="true"],dialog,[role="dialog"]')) return false;
+        button.disabled || dialogAction(button) || button.closest('[aria-disabled="true"]') ||
+        modalOpen()) return false;
     if (venue === 'bulk') return data.rawValue &&
       globalThis.PerpAtlasBulkGuard?.isEntryAction(data.input, button) === true;
     if (venue === 'jupiter') return globalThis.PerpAtlasJupiter?.isEntryAction(data.input, button) === true;
@@ -98,14 +118,8 @@
       return normal(margin?.innerText) === 'Cross' && !margin.matches('[aria-expanded="true"]') &&
         unique(buttons.filter(el => normal(el.innerText) === 'Place Order')) === button;
     }
-    if (venue === 'pacifica') {
-      if (!data.rawValue) return false;
-      const state = globalThis.PerpAtlasDirection?.pacificaOrder?.(data.input);
-      if (state?.status !== 'bound' || state.side !== data.side || !['Market','Limit'].includes(state.mode)) return false;
-      data.orderType = state.mode.toLowerCase();
-      const label = data.side === 'long' ? 'Long / Buy' : 'Short / Sell';
-      return pacificaButton(scope) === button && normal(button.innerText) === label;
-    }
+    // Pacifica exposes the selected account and order, but the same host
+    // button can open confirmation or send. Neither path is certified here.
     return false;
   }
 
@@ -123,7 +137,7 @@
   function ticketButtons(venue, scope) {
     if (!scope) return [];
     if (venue === 'bulk') return globalThis.PerpAtlasBulkGuard.actions(scope);
-    if (venue === 'pacifica') return [pacificaButton(scope)];
+    if (venue === 'pacifica') return [];
     if (venue === 'jupiter') {
       const summary = unique([...scope.querySelectorAll('button > [aria-live="polite"][aria-atomic="true"]')].filter(visible));
       return [summary?.parentElement];
@@ -134,11 +148,21 @@
       !button.closest('dialog,[role="dialog"]') && (!phoenix || normal(button.innerText) === 'Place Order')))];
   }
 
+  function isCancellation(button) {
+    if (!(button instanceof HTMLButtonElement) || !visible(button) || button.disabled ||
+        button.closest('[aria-disabled="true"],[role="tablist"],[role="switch"]') || button.matches('[aria-haspopup],[aria-pressed]')) return false;
+    return /^(?:cancel (?:all(?: orders)?|(?:this )?order)|注文をキャンセル|すべての注文をキャンセル)$/i
+      .test(normal(button.getAttribute('aria-label') || button.innerText));
+  }
+
   function mayChangeAccount(venue, config, data, button) {
     const scope = ticket(venue, data?.input);
     // An unverified action always passes, but it can still change the account
     // we are in the middle of reading. Discard that scope's evidence even
     // before the first response provides its short-lived wallet channel.
+    // A cancellation in the venue's open-order list can be outside its entry
+    // ticket. It only expires a read. The native button always receives the click.
+    if (isCancellation(button)) return true;
     if (!scope) return false;
     if (venue === 'pacifica') {
       const selected = pacificaAccount();
@@ -151,7 +175,7 @@
   }
 
   function decision(venue, config, evidence, data, button, now, preview) {
-    if (!config || !evidence?.ok || evidence.account !== config.account || evidence.ruleRevision !== config.ruleRevision ||
+    if (navigator.onLine === false || !config || !evidence?.ok || evidence.account !== config.account || evidence.ruleRevision !== config.ruleRevision ||
         data?.status !== 'bound' || data.unit !== (evidence.symbol ?? 'SOL') ||
         !Number.isFinite(data.value) || data.value <= 0 ||
         !Number.isSafeInteger(evidence.observedAt) || evidence.observedAt > now ||
@@ -321,7 +345,7 @@
     return { setScope, pause };
   }
 
-  function mount({ container, venue, symbol = 'SOL', active, getOrder, onEntry, onPause, onDaily }) {
+  function mount({ container, venue, symbol = 'SOL', active, getOrder, getEstimateSide, onEntry, onPause, onDaily, nativeActionsObserved = false }) {
     if (!['SOL','BTC','ETH'].includes(symbol)) return;
     const make = (tag, text) => {
       const el = document.createElement(tag);
@@ -401,8 +425,8 @@
       details.append(help);
     }
     const consent = make('p', tr(
-      '「このタブで有効にする」を押すと取引所の公開APIにアドレスを送信します。新規建玉を含む注文ボタンを認識すると、口座・操作時刻・数量と、その時点で照合できた試算をこの端末に保存します。',
-      'Enabling safeguards sends your address to the exchange’s public API. When we detect an order click that adds exposure, we save the account, time, size and any matching estimate on this device.'
+      '「このタブで有効にする」を押すと取引所の公開APIにアドレスを送信します。対象の注文ボタン操作を認識すると、口座・操作時刻・数量と、その時点で照合できた試算をこの端末に保存します。',
+      'Enabling safeguards sends your address to the exchange’s public API. When we detect a supported order button action, we save the account, time, size and any matching estimate on this device.'
     ));
     if (venue === 'phoenix') consent.append(tr(
       ' ブラウザを閉じるまで、この口座・PDAの最新スロットと状態照合用のハッシュを端末で共有し、古い建玉での誤判定を防ぎます。',
@@ -414,6 +438,34 @@
     ));
     // The live status repaints every second, independently of form feedback.
     const status = make('p'), formError = make('p');
+    const freshnessDetails = make('p'), freshnessText = make('span');
+    freshnessDetails.className = 'note';
+    freshnessDetails.append(freshnessText);
+    freshnessDetails.hidden = true;
+    const freshnessReasons = {
+      unmeasured_policy: tr('この経路で使える鮮度期限は未設定です。', 'This route has no measured freshness limit.'),
+      missing_source_clock: tr('取引所の元状態の時刻を確認できません。', 'The exchange state has no verified timestamp.'),
+      clock_changed: tr('取得中に時計の整合性を確認できなくなりました。', 'The clock changed during retrieval.'),
+      future_source: tr('取引所の時刻が取得時刻より先です。', 'The source timestamp is ahead of retrieval.'),
+      awaiting_new_source: tr('更新後の状態を待っています。', 'Waiting for a newer exchange state.'),
+      source_regressed: tr('取引所が前回より古い状態を返しました。', 'The exchange returned an older state.'),
+      expired: tr('取引所の根拠は期限切れです。', 'Exchange evidence has expired.'),
+      invalidated: tr('口座状態が変わったため再確認が必要です。', 'Account state changed and must be checked again.'),
+    };
+    const utcTime = t => Number.isSafeInteger(t) && t > 0 && t <= 8.64e15 ? new Date(t).toISOString() : '—';
+    function showFreshness(f) {
+      freshnessDetails.hidden = !f;
+      if (!f) { freshnessText.textContent = ''; return; }
+      const point = (label, obs) => label + ' ' + utcTime(obs?.sourceAt) + ' · ' +
+        tr('更新順 ', 'sequence ') + (obs?.sequence ?? '—');
+      freshnessText.textContent = [
+        f.route, tr('鮮度設定 ', 'Freshness policy ') + (f.policyVersion ?? '—'),
+        tr('休止設定 ', 'Safeguard rule ') + (f.ruleVersion ?? tr('タブ限定', 'this tab')),
+        point(tr('履歴', 'History'), f.history), point(tr('口座', 'Account'), f.state),
+        tr('取得 ', 'Received ') + utcTime(f.receivedAt), tr('取得遅延 ', 'Request latency ') + (f.latencyMs ?? '—') + ' ms',
+        tr('鮮度期限 ', 'Freshness limit ') + (f.ttlMs ?? '—') + ' ms', tr('有効期限 ', 'Valid until ') + utcTime(f.validUntil)
+      ].filter(Boolean).join(' ｜ ');
+    }
     consent.className = status.className = formError.className = 'note';
     formError.setAttribute('role', 'alert');
     const planStatus = make('p');
@@ -435,8 +487,16 @@
     }
     scene.setAttribute('aria-label',tr('夕陽と山並みの風景', 'Sunset over mountains'));
     scene.hidden = true;
-    details.append(consent,apply,disable,formError,status,scene,planStatus);
+    const pacificaRoute = tr('Pacificaの通常注文ボタンは、確認画面を開く操作と最終送信を識別できません。操作は通過し、自動計画は保存しません。',
+      'The Pacifica order button can open confirmation or submit. It can proceed without an automatic plan until the final route is verified.');
+    const routes = make('p', venue === 'pacifica' ? pacificaRoute : tr(
+      '対象は通常注文ボタンの操作です。Enterが同じボタンを作動させた場合も1回です。単独のsubmit、確認ダイアログ、取消・再発注の経路は未確認のため通過します。',
+      'Standard order button activations are evaluated once, including Enter on the same button. Standalone submits, confirmation dialogs, cancellations and replacements can proceed because their final routes are unverified.'
+    ));
+    routes.className = 'note';
+    details.append(consent,apply,disable,formError,status,freshnessDetails,routes,scene,planStatus);
     container.append(details);
+    let workerPort;
     let config = null, evidence = null, timer, busy = false, version = 0, lastReason = '', nextRead = 0;
     let editingRules = false, editVersion = 0, previousPosition, previousPda, pendingWitness;
     const {validCoordinate,chainOrder} = globalThis.PerpAtlasOrderDecision;
@@ -461,8 +521,39 @@
         if (granted && config) { nextRead = 0; void refresh(); }
       }, {signal:signal.signal});
     }
+    // BULK's size field belongs to both buttons. The estimate selects which
+    // side to observe, while decision() always verifies the actual button.
+    function adviceOrder(data) {
+      if (venue !== 'bulk') return data;
+      const side = getEstimateSide?.();
+      if (!data || !['long', 'short'].includes(side) || (data.side && data.side !== side)) return null;
+      return { ...data, side };
+    }
     const journal = pauseJournal({ venue, symbol, make, details, active, signal:signal.signal });
+    const advice = globalThis.PerpAtlasPauseAdvice?.mount({make,details,venue,signal:signal.signal,
+      selectedAccount:venue==='pacifica' ? pacificaAccount : undefined,read() {
+      if (!active() || editingRules || !config || location.pathname !== configPath) return null;
+      const data=adviceOrder(getOrder());
+      if (!data) return null;
+      const scope=data.input && ticket(venue,data.input);
+      const results=ticketButtons(venue,scope).map(button=>decision(venue,config,evidence,data,button,Date.now(),true))
+        .filter(result=>result && result.side===data.side);
+      return {venue,symbol,config,evidence,data,result:unique(results)};
+    }});
+    if (advice && venue==='pacifica') {
+      // The native account picker can change independently of our saved rules.
+      const picker=new MutationObserver(changes=>{
+        if (config && active() && changes.some(c=>c.target.matches('button[aria-label="Switch account"]')))
+          advice.update();
+      });
+      picker.observe(document.documentElement,{subtree:true,attributes:true,attributeFilter:['title','aria-expanded','aria-label']});
+      signal.signal.addEventListener('abort',()=>picker.disconnect(),{once:true});
+    }
     function clear(next) {
+      const lastPort = workerPort;
+      workerPort = null;
+      lastPort?.disconnect();
+      advice?.setScope(next);
       journal?.setScope(next);
       if (!next || !config || next.account !== config.account || next.pdaIndex !== config.pdaIndex) previousPda = null;
       if (!previousPda || next?.subaccount !== config?.subaccount) previousPosition = pendingWitness = null;
@@ -480,10 +571,13 @@
       scene.hidden = true;
       header.textContent = tr('休止ルール', 'Order safeguards');
       status.textContent = formError.textContent = '';
+      showFreshness(null);
       lastReason = '';
     }
     function paint() {
       if (!config || !active()) return;
+      showFreshness(evidence?.freshness);
+      advice?.update();
       const now = Date.now();
       if (!config.dailyOnly && !config.dailyLimit && !config.lossThreshold) {
         scene.hidden = true;
@@ -516,7 +610,9 @@
       if (!evidence || now >= evidence.validUntil) {
         scene.hidden = true;
         header.textContent = tr('休止ルール · 根拠を確認中', 'Order safeguards · Checking data');
-        status.textContent = lastReason || tr('取引所の最新状態を確認中です。注文操作は通過します。', 'Checking the latest exchange data. Orders can proceed.');
+        const reason = evidence?.freshness?.reason || (evidence?.freshness ? 'expired' : null);
+        status.textContent = lastReason || (freshnessReasons[reason] && freshnessReasons[reason] + tr(' 注文は通過します。', ' Orders can proceed.')) ||
+          tr('取引所の最新状態を確認中です。注文操作は通過します。', 'Checking the latest exchange data. Orders can proceed.');
         return;
       }
       const data = getOrder(), scope = data?.input && ticket(venue, data.input);
@@ -541,18 +637,42 @@
       scene.hidden = !scenery.checked || !paused.length;
       header.textContent = tr('休止ルール', 'Order safeguards') + ' · ' + label + (config.ruleVersion ? ' · v' + config.ruleVersion : '');
       let scopeNote = '';
-      if (passing) scopeNote = checks[0]?.reason || tr('対象口座での' + symbol + 'の新規・増玉を確認できません。この注文操作は通過します。',
+      if (passing) scopeNote = venue === 'pacifica' ? pacificaRoute : checks[0]?.reason || tr('対象口座での' + symbol + 'の新規・増玉を確認できません。この注文操作は通過します。',
         'Could not verify an eligible ' + symbol + ' entry or increase for this account. This order can proceed.');
       const selected = config.account.slice(0, 5) + '…' + config.account.slice(-5) +
         (venue === 'phoenix' ? ' / PDA ' + config.pdaIndex + ' / sub ' + config.subaccount : '');
       status.textContent = [lastReason, selected, ...rules, evidence.coverage, scopeNote].filter(Boolean).join(tr(' ｜ ', ' | '));
     }
+    function workerDisconnected(port) {
+      if (port !== workerPort) return;
+      workerPort = null;
+      discardObservation();
+      lastReason = tr('拡張の接続が切れました。再確認まで注文は通過します。',
+        'The extension disconnected. Orders can proceed until the next check.');
+      paint();
+    }
+    function observeWorker() {
+      if (workerPort) return;
+      const port = chrome.runtime.connect({name:'perp-atlas-guard'});
+      workerPort = port;
+      port.onDisconnect.addListener(() => {
+        void chrome.runtime.lastError;
+        workerDisconnected(port);
+      });
+      port.onMessage.addListener(message => {
+        if (port === workerPort && message?.type === 'guard-peer-action') {
+          discardObservation();
+          paint();
+        }
+      });
+    }
     async function refresh() {
-      if (!config || !(config.dailyOnly || config.dailyLimit || config.lossThreshold) || busy || !active() || Date.now() < nextRead) return;
+      if (navigator.onLine === false || !config || !(config.dailyOnly || config.dailyLimit || config.lossThreshold) || busy || !active() || Date.now() < nextRead) return;
       const seq = version;
       busy = true;
       nextRead = Date.now() + 4000;
       try {
+        observeWorker();
         const result = await chrome.runtime.sendMessage({ type:'live-guard', path:location.pathname, ...config, symbol,
           ...(previousPda && {previousPda}), ...(previousPosition && {previousPosition}) });
         if (seq !== version) return;
@@ -693,6 +813,7 @@
       }
     }, {signal:signal.signal});
     function discardObservation() {
+      advice?.revoke();
       version++;
       evidence = null;
       busy = false;
@@ -735,8 +856,8 @@
         }
         return;
       }
-      if (message?.venue === venue && config && (message.type === 'snapshot-invalidated' ||
-          (message.type === 'guard-invalidated' && ['account','pdaIndex','subaccount'].every(k => config[k] === message[k])))) {
+      if (message?.venue === venue && config && message.type === 'guard-invalidated' &&
+          ['account','pdaIndex','subaccount'].every(k => config[k] === message[k])) {
         discardObservation();
         if (message.positionsChanged)
           lastReason = tr('口座の変化を検知したため再確認しています。注文操作は通過します。',
@@ -747,6 +868,18 @@
     const messages = chrome.runtime.onMessage;
     messages?.addListener(notice);
     signal.signal.addEventListener('abort', () => messages?.removeListener?.(notice), {once:true});
+    window.addEventListener('offline', () => {
+      if (!config) return;
+      discardObservation();
+      lastReason = tr('切断中です。再接続後に口座状態を確認します。', 'Offline. Account state will be checked after reconnection.');
+      nextRead = Infinity;
+      paint();
+    }, {signal:signal.signal});
+    window.addEventListener('online', () => {
+      if (!config) return;
+      // Expire the shared account history as well as the tab's observation.
+      invalidateAfterAction();
+    }, {signal:signal.signal});
     document.addEventListener('visibilitychange', () => {
       // Background tabs can suspend timers across midnight.
       if (!document.hidden) { paint(); void refresh(); }
@@ -765,60 +898,139 @@
       // daily amount. The actual guard evidence has already been invalidated.
       queueMicrotask(paint);
     }
+    let pendingActivation, enterTarget, lastSave = 0;
+    const trackedEvents = {capture:true, signal:signal.signal};
+    window.addEventListener('keydown', event => {
+      enterTarget = null;
+      if (!config || config.dailyOnly || !active() || location.pathname !== configPath ||
+          !event.isTrusted || event.key !== 'Enter' || event.isComposing) return;
+      const target = event.composedPath()[0], scope = ticket(venue, getOrder()?.input);
+      if (!scope?.contains(target)) return;
+      const key = enterTarget = {target};
+      setTimeout(() => { if (enterTarget === key) enterTarget = null; }, 0);
+    }, trackedEvents);
+
+    // An edit followed by an undo must not resurrect an old suggestion.
+    for (const type of ['input','change']) window.addEventListener(type,()=>{
+      advice?.revoke();
+    },{capture:true,signal:signal.signal});
     function capture(event) {
-      if (!(config?.dailyOnly || config?.dailyLimit || config?.lossThreshold) || !event.cancelable || !active() ||
-          location.pathname !== configPath) return;
-      const button = event.type === 'submit' ? event.submitter : event.composedPath()[0]?.closest?.('button');
+      if (!active() || location.pathname !== configPath) return;
+      if (!(config?.dailyOnly || config?.dailyLimit || config?.lossThreshold)) {
+        const button = event.composedPath()[0]?.closest?.('button');
+        if (!nativeActionsObserved && event.cancelable && event.type === 'click' && event.isTrusted && isCancellation(button))
+          void chrome.runtime.sendMessage({type:'live-guard-invalidate', path:location.pathname}).catch(() => {});
+        return;
+      }
+      const data = getOrder(), scope = ticket(venue, data?.input);
+      const target = event.composedPath()[0];
+      if (event.type === 'submit') {
+        // All five supported routes dispatch their button handler on click.
+        // A following native submit is the same activation. A standalone
+        // submit has no established final handler or account mapping.
+        if (!config.dailyOnly && scope && target instanceof HTMLFormElement &&
+            (target === data.input.form || scope.contains(target)) &&
+            !(pendingActivation && pendingActivation.button === event.submitter && pendingActivation.form === target)) {
+          planStatus.textContent = tr('submit単独の確定経路は未確認のため通過しました。', 'Allowed a standalone submit with an unverified confirmation route.');
+          if (event.isTrusted) invalidateAfterAction();
+        }
+        return;
+      }
+      const button = target?.closest?.('button');
       if (!button) return;
-      const data = getOrder();
+      if (dialogAction(button) || (scope?.contains(button) && modalOpen())) {
+        if (!config.dailyOnly && (scope?.contains(button) || button.closest(dialogSelector)))
+          planStatus.textContent = tr('確認画面の経路は未確認のため通過しました。', 'Allowed an unverified confirmation dialog action.');
+        return;
+      }
+      if (!event.cancelable || event.defaultPrevented) {
+        if (!config.dailyOnly && scope?.contains(button) && mayChangeAccount(venue, config, data, button))
+          planStatus.textContent = tr('このボタンの確定操作を判定できないため通過しました。', 'Allowed an order button action that could not be evaluated.');
+        return;
+      }
       if (config.dailyOnly) {
         if (event.isTrusted && mayChangeAccount(venue, config, data, button)) invalidateAfterAction();
         return;
       }
+      const keyboard = event.isTrusted && event.detail === 0 &&
+        (enterTarget?.target === button || (enterTarget?.target === data?.input && button.form && data?.input && button.form === data.input.form));
+      enterTarget = null;
+      if (event.isTrusted && scope?.contains(button) && button.form) {
+        const token = pendingActivation = {button, form:button.form};
+        setTimeout(() => { if (pendingActivation === token) pendingActivation = null; }, 0);
+      }
       const clickedAt = Date.now();
       const result = decision(venue, config, evidence, data, button, clickedAt);
-      if (result?.decision !== 'pause') {
+      const observed = result && evidence;
+      let extraPause=false;
+      if (result && event.isTrusted && !event.defaultPrevented && !editingRules) {
+        try {
+          const observed = adviceOrder(data);
+          if (observed?.side === result.side)
+            extraPause = advice?.evaluate({venue,symbol,config,evidence,data:observed,result},clickedAt) === true;
+          else advice?.revoke();
+        }
+        catch { /* An unavailable suggestion cannot override an existing rule. */ }
+      }
+      if (result?.decision !== 'pause' && !extraPause) {
         const changes = event.isTrusted && (result || mayChangeAccount(venue, config, data, button));
         // A native button activation can still be cancelled by the venue or
         // wallet. Preserve the action separately from its optional estimate.
-        if (result && onEntry && event.type === 'click' && event.isTrusted &&
-            ['open', 'increase', 'reverse', 'open-or-increase'].includes(result.purpose)) {
-          // A visible button is evidence of a click only. BULK can later
-          // corroborate this candidate with the response to the same post ID.
-          const observeReceipt = venue === 'bulk' && result.receiptChannel && !event.defaultPrevented &&
-            !dialogAction(button) && !modalOpen();
+        if (result && onEntry && event.isTrusted) {
+          // A BULK receipt can corroborate an exposure-increasing click later.
+          const observeReceipt = venue === 'bulk' && result.receiptChannel &&
+            ['open','increase','reverse'].includes(result.purpose);
+          const seq = ++lastSave, owner = config;
+          const current = () => seq === lastSave && config === owner && !signal.signal.aborted;
           let pending;
           try {
             pending = onEntry({...config, symbol, eventId:crypto.randomUUID(), clickedAt, side:result.side, unit:data.unit,
-              value:data.value, rawQuantity:data.rawValue, purpose:result.purpose, orderType:result.orderType,
-              clickLedger:observeReceipt ? evidence.guardLedger : null}, result.receiptChannel);
+              value:data.value, rawQuantity:data.rawValue, displayedQuantity:data.displayedSize, purpose:result.purpose, orderType:result.orderType,
+              clickLedger:observeReceipt ? observed.guardLedger : null,
+              confirmation:{route:venue + '.order-button.v1', activation:keyboard ? 'enter-click' : 'click',
+                decision:result.decision, observedAt:observed?.observedAt ?? null}}, result.receiptChannel, completedActivation(button));
           } catch {
             invalidateAfterAction();
             planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.');
             return;
           }
           invalidateAfterAction();
-          const seq = version;
           void Promise.resolve(pending).then((saved) => {
-            if (seq === version) planStatus.textContent = saved
+            if (current() && saved?.openedConfirmation) {
+              planStatus.textContent = tr('確認画面を開きました。最終確定は未確認です。', 'Opened a confirmation dialog. Its final submission route is unverified.');
+              return;
+            }
+            if (current()) planStatus.textContent = saved
               ? (saved.estimated === false ? tr('注文ボタン操作を試算なしで保存しました。実約定は未照合です。', 'Saved the order click without an estimate. Fills have not been verified.')
                 : tr('注文ボタン操作時の試算を保存しました。実約定は未照合です。', 'Saved the estimate at the time of the order click. Fills have not been verified.'))
               : tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.');
-          }).catch(() => { if (seq === version) planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.'); });
+          }).catch(() => { if (current()) planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.'); });
         } else if (changes) invalidateAfterAction();
+        if (!result && changes)
+          planStatus.textContent = venue === 'pacifica' ? pacificaRoute : tr('口座・注文・経路を照合できないため通過しました。', 'Allowed an order with an unverified account, ticket or route.');
+        return;
+      }
+      // Chrome can mark the port disconnected before its onDisconnect task
+      // runs in this document. Check the same port synchronously at capture.
+      try { workerPort.postMessage({type:'guard-observation'}); }
+      catch {
+        workerDisconnected(workerPort);
         return;
       }
       const recordPause = event.isTrusted && event.type === 'click' && !event.defaultPrevented;
       event.preventDefault();
       event.stopImmediatePropagation();
-      lastReason = tr('この注文には新規建玉が含まれるため、このタブで確定を一時停止しました。', 'Confirmation paused in this tab because this order adds exposure.');
+      lastReason = extraPause && result.decision !== 'pause'
+        ? tr('AIが休止ルールの確認を提案したため、本人が許可した追加休止を適用しました。',
+          'The AI suggested reviewing your rules. Your optional extra pause applied.')
+        : tr('この注文には新規建玉が含まれるため、このタブで確定を一時停止しました。', 'Confirmation paused in this tab because this order adds exposure.');
       details.open = true;
       paint();
       onPause?.(details);
-      if (recordPause && event.defaultPrevented) void journal?.pause(config, data, result, evidence, clickedAt);
+      if (recordPause && event.defaultPrevented && result.decision === 'pause') void journal?.pause(config, data, result, evidence, clickedAt);
     }
     const configPath = location.pathname;
-    for (const type of ['click','submit']) window.addEventListener(type,capture,{ capture:true, signal:signal.signal });
+    for (const type of ['click','submit']) window.addEventListener(type,capture,trackedEvents);
     return {
       eraseAccount,
       show() {

@@ -5,7 +5,7 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 const extension = path.resolve(__dirname, '../extension');
 
-function launchOptions(installed, headless = true, locale = 'ja-JP') {
+function launchOptions(installed, headless = true, locale = 'ja-JP', extensionPath = extension) {
   const configured = process.env.CHROMIUM_PATH;
   const executablePath = configured || [chromium.executablePath(), '/usr/bin/chromium'].find(fs.existsSync);
   if (!executablePath) throw Error('Chromiumが必要です。npx playwright install chromium で用意できます。');
@@ -16,7 +16,7 @@ function launchOptions(installed, headless = true, locale = 'ja-JP') {
     viewport: { width: 1440, height: 980 },
     // The original fixture assertions exercise Japanese captions.
     args: ['--lang=' + locale, ...(installed
-      ? ['--load-extension=' + extension, '--disable-extensions-except=' + extension] : [])],
+      ? ['--load-extension=' + extensionPath, '--disable-extensions-except=' + extensionPath] : [])],
     ...(installed ? { ignoreDefaultArgs: ['--disable-extensions'] } : {}),
   };
 }
@@ -24,8 +24,8 @@ function launchOptions(installed, headless = true, locale = 'ja-JP') {
 // Launch an installed extension with a specific Chrome UI language. On macOS
 // --lang alone does not reliably localize the manifest. Pass AppleLanguages to
 // just this process. Playwright treats its separate argument as a second URL.
-async function launchInstalled(locale, extraArgs = [], { offline = false } = {}) {
-  const options = launchOptions(true, true, locale);
+async function launchInstalled(locale, extraArgs = [], { offline = false, extensionPath = extension } = {}) {
+  const options = launchOptions(true, true, locale, extensionPath);
   options.args.push(...extraArgs);
   if (offline) {
     options.offline = true;

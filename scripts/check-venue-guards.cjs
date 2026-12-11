@@ -1,14 +1,16 @@
 // Installed MV3 extension, synthetic account fixtures. No wallet or external I/O.
 const assert = require('node:assert/strict');
-const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./extension-browser.cjs');
+const { workerInfo, panelDriver, pauseUntil } = require('./extension-browser.cjs');
 const tickets = require('./guard-tickets.cjs');
-async function run(venue, symbol) {
+const launchGuardBrowser = require('./installed-guard-fixture.cjs');
+async function run(venue, symbol, calibrated) {
   const { account, guardFixtures } = await import('../test/venue-guard-fixtures.js');
   const phoenix = venue === 'phoenix';
   const tr = (ja,en) => phoenix ? ja : en;
-  const browser = await launchInstalled(tr('ja-JP','en-US'), ['--host-resolver-rules=MAP * ~NOTFOUND']);
+  const browser = await launchGuardBrowser(tr('ja-JP','en-US'), calibrated ? venue : null);
   try {
     const { worker } = await workerInfo(browser);
+    await worker.evaluate(language => chrome.storage.local.set({ 'perp-atlas/language': language }), tr('ja','en'));
     const [url, html] = tickets[venue].map(s => s.replaceAll('SOL', symbol));
     await browser.route(/^https?:/, route => route.request().url() === url ?
       route.fulfill({contentType:'text/html', body:'<main style="margin:120px 0 0 45vw">' + html + '</main>'}) : route.abort());
@@ -96,6 +98,16 @@ async function run(venue, symbol) {
       await seen('Allow access to GMTrade history first.');
       await panel.click('Allow access to GMTrade history');
     }
+    if (!calibrated) {
+      await seen(tr('この経路で使える鮮度期限は未設定です。','This route has no measured freshness limit.'));
+      await page.locator('#entry').click();
+      assert.equal(await page.evaluate(() => clicks), 1);
+      const records = await worker.evaluate(async key => (await chrome.storage.local.get(key))[key]?.records ?? [],
+        'perp-atlas/interventions/' + venue + '/' + account);
+      assert.deepEqual(records, []);
+      console.log('PASS uncalibrated release passes ' + venue + ' ' + symbol + ' entry');
+      return;
+    }
     await seen(tr('待機条件に到達','Pause triggered'));
     assert.equal(await worker.evaluate(async key => (await chrome.storage.local.get(key))[key].config.dailyLimit, savedKey), '100');
     // A matching wallet alone cannot make a different order route pausable.
@@ -110,6 +122,13 @@ async function run(venue, symbol) {
       assert.equal(await page.evaluate(() => clicks), expected, venue);
     };
     await submit(0);
+    await page.evaluate(() => {
+      const help = document.createElement('aside');
+      help.setAttribute('role', 'dialog');
+      help.setAttribute('aria-modal', 'false');
+      help.textContent = 'Trading keyboard shortcuts';
+      document.body.append(help);
+    });
     await panel.click('#journal-toggle');
     await seen(tr('このタブで休止を記録中','Recording pauses in this tab'));
     await submit(0);
@@ -173,5 +192,8 @@ async function run(venue, symbol) {
     await browser.close();
   }
 }
-(async () => { for (const venue of ['phoenix', 'gmtrade']) for (const symbol of ['SOL','BTC','ETH']) await run(venue,symbol); })()
+(async () => { for (const venue of ['phoenix', 'gmtrade']) for (const symbol of ['SOL','BTC','ETH']) {
+  await run(venue,symbol,false);
+  await run(venue,symbol,true);
+} })()
   .catch(error => { console.error(error); process.exitCode = 1; });

@@ -1265,8 +1265,13 @@ export async function loadJupiterPositionReview(input, { fetcher = globalThis.fe
   // An opening and update timestamp alone do not prove the USD balance.
   // Only the latest lifecycle per PDA has an authoritative micro-USD anchor.
   const cashReconciled = Boolean(before) && consistent && before.every(p => cashAnchors.has(p.id));
-  const result = { account, rows, warning, scopeComplete: cashReconciled && cashFrom == null,
-    cashFrom: cashReconciled ? cashFrom : null, ...grouped };
+  // The latest verified PDA coordinates date hedge increases, including when
+  // a gap before reopening limits only the earlier cash interval.
+  let stateSource = null;
+  for (const position of before ?? []) if (!stateSource || position.updatedAt > stateSource.sourceAt)
+    stateSource = { sourceAt:position.updatedAt,sequence:null,verified:cashReconciled,kind:'position_update' };
+  const result = { account, rows, warning, scopeComplete:cashReconciled && cashFrom == null, stateSource,
+    cashFrom:cashReconciled ? cashFrom : null, ...grouped };
   if (!saved) return result;
   const reconciled = new Set([...grouped.open, ...grouped.positions.filter(p => p.verified)].map(p => p.id));
   const batch = verifyJupiterUpdate({...result, scopeComplete: Boolean(before) && consistent &&

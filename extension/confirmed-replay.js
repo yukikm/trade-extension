@@ -1,9 +1,9 @@
-import { confirmedRules, submissionTime } from './confirmation-ledger.js';
+import { confirmedRules, isEntryCapture, submissionTime } from './confirmation-ledger.js';
 import { compareExecution } from './plan-review.js';
 import { decimal, numeric, textAmount } from './decimal.js';
 
 export function confirmationPlans(plans, scope, cutoff = Infinity) {
-  return plans.filter(p => p.mode === 'live' && p.dataMode === 'live-order' && p.capture &&
+  return plans.filter(p => p.mode === 'live' && p.dataMode === 'live-order' && isEntryCapture(p.capture) &&
     p.account === scope.account && p.venue === scope.venue && (p.subaccount ?? null) === (scope.subaccount ?? null) &&
     Number.isSafeInteger(p.time) && (submissionTime(p) ?? p.time) <= cutoff);
 }
@@ -42,6 +42,7 @@ export function replayConfirmations(plans, linkedPlans, thresholds, cutoff = Inf
   for (const rule of ['daily','cooldown','either']) scenarios[rule]={assessed:0,skipped:0,held:0,disabled:0,avoided:0n,forgone:0n};
   const rows=[], matchedFills=new Set();
   for (const plan of plans) {
+    if (!isEntryCapture(plan.capture)) continue;
     const candidates=claims.get(plan.id) ?? [];
     const [link]=candidates, row={plan,positions:candidates.map(c=>c.position).filter(p=>
       p.account===plan.account && p.venue===plan.venue && (p.subaccount ?? null)===(plan.subaccount ?? null))};

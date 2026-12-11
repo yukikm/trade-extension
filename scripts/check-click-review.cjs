@@ -54,7 +54,10 @@ async function check(locale) {
     await store.locator('#save:enabled').waitFor();
     const write = data => store.evaluate(async file => {
       const { writeReviewHistory } = await import('./click-history.js');
-      await writeReviewHistory(file);
+      const { parseHistory } = await import('./review.js');
+      // Match the normalized JSON import before publishing the click index.
+      const events = file.events.map(row => ({ ...row, importSource:'file' }));
+      await writeReviewHistory(parseHistory({ ...file, events }, { stored:true }));
     }, data);
     await write(ledger());
     const page = await browser.newPage();
@@ -107,7 +110,7 @@ async function check(locale) {
       assert.equal(await details.count(), 1);
       assert.ok((await details.innerText()).includes('native-exit-0'));
       assert.equal(await review.locator('.review-tools select').first().inputValue(),
-        JSON.stringify(['bulk', 'target-wallet', 'alpha']));
+        JSON.stringify(['bulk', 'target-wallet', 'alpha', 'file']));
     }
     await review.reload();
     await expired(review);

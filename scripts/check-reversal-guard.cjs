@@ -17,6 +17,7 @@ async function checkVenue(browser, venue) {
     await page.clock.install();
     for (const script of ['order-decision','bulk-guard-form','live-direction','live-guard-ui'])
       await page.addScriptTag({path:path.join(__dirname,'../extension',script+'.js')});
+    await page.addScriptTag({path:require.resolve('./guard-port-fixture.js')});
     await page.evaluate(({venue,address}) => {
       const qty = document.querySelector('#qty,#order-size-input');
       const channel = crypto.randomUUID(), symbol = 'SOL';
@@ -29,7 +30,7 @@ async function checkVenue(browser, venue) {
         if (event.target.matches('#entry,#orderForm button')) state.clicks++;
       });
       window.addEventListener('perp-atlas-'+venue+'-wallet-'+channel, event => event.preventDefault());
-      chrome.runtime = {sendMessage: async msg => {
+      chrome.runtime = {connect:window.fixtureGuardConnect, sendMessage: async msg => {
         if (msg.type === 'live-guard-invalidate') return {ok:true};
         if (msg.type !== 'live-guard') throw Error('unexpected request');
         return {ok:true,account:address,symbol,subaccount:0,pdaIndex:0,mode:'net',position:state.position,

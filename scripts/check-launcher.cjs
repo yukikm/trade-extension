@@ -148,11 +148,15 @@ async function main() {
       });
       await context.addInitScript(
         ({ id }) => {
+          const listeners = new Set();
           Object.assign(globalThis.chrome, {
             runtime: {
               id,
               sendMessage: (message) => window.fixtureSend(message),
-              onMessage: { addListener: (fn) => (window.receiveFromWorker = fn) },
+              onMessage: {
+                addListener: fn => listeners.add(fn),
+                removeListener: fn => listeners.delete(fn),
+              },
             },
           });
         },
@@ -160,6 +164,8 @@ async function main() {
       );
     }
     venue = await context.newPage();
+    const errors = [];
+    venue.on('pageerror', error => errors.push(error.message));
     const host = venue.locator('aside[aria-label="Perp Atlas"]');
     const panel = await panelDriver(venue);
     async function navigate(url) {
@@ -444,6 +450,7 @@ async function main() {
       await review(expected);
     }
     assert.deepEqual(unexpected, []);
+    assert.deepEqual(errors, []);
     console.log(
       installed
         ? 'PASS installed MV3 (offline venue fixture)'

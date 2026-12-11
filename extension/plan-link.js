@@ -1,4 +1,5 @@
 import { phoenixGroup } from './phoenix-plan-link.js';
+import { isEntryCapture } from './confirmation-ledger.js';
 import { fileLane, sourceEventKey } from './review.js';
 import { tr } from './i18n.js';
 import { entryProof, referenceId } from './native-plan-link.js';
@@ -20,7 +21,7 @@ function samePlanScope(plan, p, mode = 'live') {
 function matchesAction(plan, p, first) {
   if (!plan?.capture) return true;
   const purpose = plan.capture.purpose;
-  if ((p.native && purpose === 'reverse') || (purpose === 'open' && first.action !== '新規') ||
+  if (!isEntryCapture(plan.capture) || (p.native && purpose === 'reverse') || (purpose === 'open' && first.action !== '新規') ||
       (purpose === 'increase' && first.action !== '増玉')) return false;
   // The exchange button capture is limited to the USDC-USDC pool.
   if (p.native && p.venue === 'gmtrade' && !GMTRADE_POOLS.get(p.market)?.endsWith('[USDC-USDC]')) return false;

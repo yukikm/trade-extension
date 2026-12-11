@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createGuardService } from '../extension/guard-evidence.js';
 import { nativeGuardHistory } from '../extension/native-guard-history.js';
 import { account, guardFixtures } from './venue-guard-fixtures.js';
 
@@ -281,6 +282,43 @@ for (const endpoint of ['events','trades']) test('Phoenix preserves a proved pos
   assert.equal((await lookup('phoenix',args)).rules[0].status,'inactive');
 });
 
+test('Phoenix can verify the daily guard from settled funding on an open position', async () => {
+  const data=phoenixLifecycle('sol',true);
+  Object.assign(data.state.snapshot.subaccounts[0].positions[0],{takeProfitTriggers:[],stopLossTriggers:[],
+    conditionalTakeProfitTriggers:[],conditionalStopLossTriggers:[]});
+  const query=phoenix(data);
+  const fetcher=url=>new URL(url).pathname.endsWith('/exchange/markets')
+    ? Response.json([{marketStatus:'active',symbol:'SOL',baseLotsDecimals:3}]) : query(url);
+  let clock=start-4000;
+  const guard=createGuardService({clock:()=>clock,fetcher,freshnessPolicies:{
+    phoenix:{ttlMs:5000,calibration:'loopback',route:'phoenix'}}});
+  clock=start+1001;
+  const msg={account,timeZone:'UTC',dailyBasis:'posted-cashflows',dailyLimit:'1',symbol:'SOL'};
+  const result=await guard('phoenix',msg);
+  assert.equal(result.rules[0].status,'active');
+  assert.equal(result.position,'1');
+  assert.deepEqual(result.freshness.history,{verified:true,sourceAt:start+1000,sequence:'3/*'});
+  assert.equal(result.freshness.state.sequence,'123/0');
+  assert.ok(result.validUntil>clock);
+  // The two inventory snapshots both cover settled funding. A third state
+  // fetched for a click must not regress behind either snapshot.
+  let reads = 0;
+  clock = start-4000;
+  const regressed = createGuardService({clock:()=>clock,freshnessPolicies:{
+    phoenix:{ttlMs:5000,calibration:'loopback',route:'phoenix'}},fetcher:url=>{
+    if (new URL(url).pathname.includes('/trader/state/'))
+      return Response.json({...data.state,slot:++reads===3 ? 122 : 123});
+    return fetcher(url);
+  }});
+  clock=start+1001;
+  const stale = await regressed('phoenix',msg);
+  assert.equal(reads,3);
+  assert.equal(stale.rules[0].status,'active');
+  assert.equal(stale.validUntil,0);
+  data.state.slot=3;
+  assert.equal((await check('phoenix',fetcher)).dailyComplete,false);
+});
+
 test('Phoenix keeps a confirmed crossing before a missing position in the same millisecond', async () => {
   const {createGuardService} = await import('../extension/guard-evidence.js');
   for (const endpoint of ['events','trades']) {
@@ -339,4 +377,43 @@ test('Phoenix locates an empty detail history only when the other endpoint verif
     assert.deepEqual(await outcome(1,[endpoint],true),['unknown',undefined,null]);
   }
   assert.deepEqual(await outcome(1,['events','trades']),['unknown',undefined,null]);
+});
+
+test('Phoenix quarantines conflicting account snapshots at one coordinate across market tabs', async () => {
+  for (const variant of ['order leg','other subaccount','inventory snapshots']) {
+    const data = phoenixLifecycle('sol',true);
+    Object.assign(data.state.snapshot.subaccounts[0].positions[0],{takeProfitTriggers:[],stopLossTriggers:[],
+      conditionalTakeProfitTriggers:[],conditionalStopLossTriggers:[]});
+    const query = phoenix(data);
+    let reads = 0, now = start-4000, conflict = true;
+    const fetcher = url => {
+      const path = new URL(url).pathname;
+      if (path.includes('/trader/state/')) {
+        const value = structuredClone(data.state);
+        reads++;
+        if (conflict && reads === (variant === 'inventory snapshots' ? 2 : 3)) {
+          if (variant === 'order leg') value.snapshot.subaccounts[0].positions=[];
+          else value.snapshot.subaccounts.push({subaccountIndex:1,orders:[],positions:[],triggers:[],splines:[]});
+        }
+        return Response.json(value);
+      }
+      if (path.endsWith('/exchange/markets')) return Response.json([{marketStatus:'active',symbol:'SOL',baseLotsDecimals:3}]);
+      return query(url);
+    };
+    const guard = createGuardService({clock:()=>now,fetcher,
+      freshnessPolicies:{phoenix:{ttlMs:5000,calibration:'loopback',route:'phoenix'}}});
+    const args = {account,timeZone:'UTC',dailyBasis:'posted-cashflows',dailyLimit:'1',symbol:'SOL'};
+    now = start+1001;
+    const result = await guard('phoenix',args);
+    assert.deepEqual([result.validUntil,result.position,result.pdaConflicted],[0,null,true],variant);
+    conflict = false;
+    const otherTab = await guard('phoenix',{...args,symbol:'ETH'});
+    assert.deepEqual([otherTab.validUntil,otherTab.position,otherTab.pdaConflicted],[0,null,true],variant);
+    // A genuinely newer source and PDA state can establish a clean version.
+    data.state.slot++;
+    data.events.at(-1).timestamp = iso(start+8000);
+    now = start+8001;
+    const restored = await guard('phoenix',args);
+    assert.deepEqual([restored.position,restored.validUntil>now,restored.rules[0].status],['1',true,'active'],variant);
+  }
 });

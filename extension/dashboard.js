@@ -444,7 +444,7 @@ function renderPlans() {
       metric(body, tr('下振れ後の当日損益', 'Daily P&L after downside'), daily.current, daily.comparison);
     }
     if (p.capture) {
-      const why = {open:tr('新規', 'Open'), increase:tr('増玉', 'Add'), reverse:tr('反転', 'Reverse'), 'open-or-increase':tr('新規または増玉', 'Open or add')};
+      const why = {unknown:tr('用途未確認','Purpose unverified'), reduce:tr('縮小','Reduce'), close:tr('全決済','Close'), open:tr('新規', 'Open'), increase:tr('増玉', 'Add'), reverse:tr('反転', 'Reverse'), 'open-or-increase':tr('新規または増玉', 'Open or add')};
       box.append(el('p', tr('取引所の注文ボタン操作 · ', 'Exchange order button · ') + (why[p.capture.purpose] || tr('新規分あり', 'Includes new exposure')) +
         (p.venue === 'bulk' ? ' · ' + bulkClickLabel(p) : '') +
         tr(' · 取引口座 ', ' · Account ') + p.account + ' · ' + (p.capture.ruleVersion ? tr('休止ルール v', 'Order safeguards v') + p.capture.ruleVersion : tr('このタブの休止条件', 'Safeguards for this tab'))));
@@ -453,6 +453,9 @@ function renderPlans() {
       box.append(el('h3', venueNames[p.venue] + ' · ' + p.symbol + ' ' + (p.side === 'long' ? tr('ロング', 'Long') : tr('ショート', 'Short'))),
         el('p', utc(p.time) + tr(' · 注文欄 ', ' · Order field ') + (p.capture.rawQuantity ?? p.inputValue) + ' ' + p.inputUnit),
         el('p', tr('操作時点の試算なし。約定は取引明細で照合できます。', 'No estimate at the time of the action. Check fills in Trade review.')),
+        ...(p.capture.confirmation ? [el('p', p.capture.confirmation.route + ' · ' +
+          (p.capture.confirmation.activation === 'enter-click' ? 'Enter' : tr('ボタン', 'Button')) +
+          tr(' · 入力版 ', ' · Input revision ') + p.capture.confirmation.inputRevision)] : []),
         ...(p.preset ? [el('p',tr('ルール ', 'Rule ') + p.preset.name + ' v' + p.preset.version)] : []),
         el('p', tr('計画 ID　', 'Plan ID ') + p.id));
     } else box.append(
