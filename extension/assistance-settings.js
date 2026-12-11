@@ -1,5 +1,6 @@
 // Feature permissions and each one-time confirmation are independent of the
 // existing comparison explanations. Values and journal identity remain local.
+import { directionView } from './direction-view.js';
 import { currentLanguage, tr } from './i18n.js';
 import { assistanceFeatures, assistanceFieldScope, assistanceInput, assistancePermission, assistanceSpec, validAssistance } from './assistance-contract.js';
 import { explanationOrigin } from './explanation-endpoint.js';
@@ -18,6 +19,14 @@ const slots = {
 };
 const scopes = {public:['公開指標','Public indicators'],personal:['個人履歴','Personal history'],mixed:['公開指標と個人履歴','Public indicators and personal history']};
 const wording = {
+  direction_long_evidence:['ロング優位の根拠','Evidence for the long advantage'],
+  direction_short_evidence:['ショート優位の根拠','Evidence for the short advantage'],
+  direction_wait_evidence:['両方を見送る根拠','Evidence for skipping both'],
+  direction_uncertain_evidence:['差を判断できない理由','Why the difference is uncertain'],
+  direction_long_counterpoint:['ロング優位への反対材料','Counterevidence to the long advantage'],
+  direction_short_counterpoint:['ショート優位への反対材料','Counterevidence to the short advantage'],
+  direction_wait_counterpoint:['見送り判断の限界','Limits of the case for skipping both'],
+  direction_uncertain_counterpoint:['結論を保留する条件','Reasons to withhold a conclusion'],
   compare_sides:['両方向の結果を比較','Compare both directions'],consider_waiting:['見送り条件を確認','Review conditions for waiting'],
   compare_candidate:['候補サイズを比較','Compare candidate size'],compare_behavior:['行動の違いを比較','Compare behavior'],
   ask_user:['自分の判断を振り返る','Review your own decision'],compare_timing:['時点を比較','Compare timing'],
@@ -96,7 +105,7 @@ export function initAssistanceSettings({readEvidence = () => null,
         owner={venue:o.venue,account:o.account,revision:o.revision};
       }
       const fingerprint=JSON.stringify([feature,input.locale,values,source.revision ?? null,owner]);
-      return {input,values,owner,fingerprint};
+      return {input,values,owner,fingerprint, comparison:source.comparison};
     } catch { return null; }
   }
   function valid(r) {
@@ -110,9 +119,10 @@ export function initAssistanceSettings({readEvidence = () => null,
     const list=el('ul');
     for (const id of data.evidence) {
       const i=r.input.facts.indexOf(id), key=assistanceFeatures[r.feature].slots[i];
-      list.append(el('li',tr(...slots[key])+' · '+r.values[i]));
+      if (key) list.append(el('li',tr(...slots[key])+' · '+r.values[i]));
     }
     state.replaceChildren(el('strong',tr(...wording[data.focus])),list,el('p',tr(...wording[data.caveat])));
+    if (r.comparison) state.append(directionView(r.comparison));
     status.textContent=offline ? tr('合成例 · 端末内で表示','Synthetic example · shown on device') : r.connectionTest ?
       tr('接続確認済み · 公開の合成例','Connection verified · synthetic public example') : tr('照合済みの端末集計','Verified local comparison');
   }
@@ -123,6 +133,7 @@ export function initAssistanceSettings({readEvidence = () => null,
       const scope=assistanceFieldScope(r.feature,key);
       fields.append(el('li',tr(...scopes[scope])+' · '+tr(...slots[key])+' · '+r.input.facts[i]));
     }
+    if (r.comparison) fields.append(el('li',tr('端末での方向比較','Local direction comparison')+' · '+r.input.facts[3]));
     box.append(el('summary',tr('モデルへ送信する全項目','All fields sent to the model')),fields,el('pre',JSON.stringify(r.input,null,2)));
     return box;
   }
@@ -149,6 +160,7 @@ export function initAssistanceSettings({readEvidence = () => null,
     const values=el('ul');
     assistanceFeatures[feature].slots.forEach((key,i)=>values.append(el('li',tr(...slots[key])+' · '+r.values[i])));
     local.append(values);
+    if (r.comparison) local.append(directionView(r.comparison));
     state.replaceChildren(outgoing(r),local);
     if (connectionTest) state.prepend(el('strong',tr('公開の合成例 · 接続テスト（通常枠を1回使用）','Synthetic public example · connection test (one standard request)')));
     status.textContent=tr('利用枠を照会中…','Checking allowance…');
@@ -208,6 +220,11 @@ export function initAssistanceSettings({readEvidence = () => null,
         explanationOrigin+' → OpenAI · Up to 10 standard requests per person per UTC day, one at a time. The server budget also applies.')),
       el('p',tr('アプリは要求本文と応答を保存しません。OpenAIの不正利用監視で通常最長30日間保持される場合があります。無効化するとこの端末の許可を消去し、進行中の要求と表示を終了します。',
         'The app does not store request or response bodies. OpenAI may retain them for abuse monitoring for up to 30 days. Disabling a feature removes its local permission, cancels a pending request and clears the result.')));
+    if (feature === 'direction' && panel.open) {
+      let report;
+      try { report = readEvidence(feature)?.comparison; } catch { /* No usable market snapshot. */ }
+      if (report) details.append(directionView(report));
+    }
     if (!live()) {status.textContent=tr('端末内の合成例を確認できます。','Explore the synthetic example on this device.');return;}
     try {
       const [stored,sessions]=await Promise.all([api.storage.local.get(key),api.storage.session.get(sessionKey)]);

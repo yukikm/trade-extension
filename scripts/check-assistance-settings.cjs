@@ -56,6 +56,9 @@ async function check(browser,origin,locale) {
         session:{get:async()=>({[session]:{origin,expiresAt:Date.now()+120000}})},onChanged:{addListener:f=>changed.push(f)}}};
       initAssistanceSettings({api,readEvidence:feature=>{
         const owner={venue:'bulk',account:m.owner,revision:m.revision};
+        if(feature==='direction' && m.direction) return {values:{long_net:2,short_net:-3,holdout_count:10,verdict:'long'},
+          revision:'fixture-v1',comparison:{asOf:0,verdict:'long',reason:'consistent',count:20,holdMinutes:15,
+            market:'BTC',notional:'100',missing:0,long:{mean:'2',worstDecileMean:'-4'},short:{mean:'-3',worstDecileMean:'-7'}}};
         if(feature==='size')return {values:{budget_remaining:10,candidate_net:8,candidate_loss:-4},owner};
         if(feature==='chat')return {values:{plan_delta:3,history_net:-2,sample_count:12},owner};
         if(feature!=='behavior')return null;
@@ -127,6 +130,14 @@ async function check(browser,origin,locale) {
       const flags=await page.evaluate(()=>mock.ports.at(-1).messages.find(m=>m.op==='confirm'));
       assert.equal(flags.public,true); assert.equal(flags.personal,true);
     }
+    await page.evaluate(()=>mock.direction=true);
+    await features.selectOption('direction');
+    await preview.click(); await consent.waitFor();
+    const facts=JSON.parse(await box.locator('pre').innerText()).facts;
+    assert.deepEqual(facts,['long_net_positive','short_net_negative','holdout_count_positive','direction_long']);
+    await consent.check(); await confirm.click();
+    await box.getByText(/Verified local comparison|照合済みの端末集計/).waitFor();
+    assert.match(await box.locator('.ai-body').innerText(),/Evidence for the long advantage|ロング優位の根拠/);
     const n=await page.evaluate(()=>mock.ports.length);
     await page.selectOption('#mode','demo');
     for(const feature of ['direction','size','behavior','news','chat','pause']) {

@@ -14,6 +14,7 @@ export const assistanceFeatures = Object.freeze({
 export const assistancePermission = feature => 'perp-atlas/assistance/v1/' + feature;
 const exact = (value, keys) => value && typeof value === 'object' && !Array.isArray(value) &&
   Object.keys(value).length === keys.length && keys.every(k=>Object.hasOwn(value,k));
+const directionFacts = ['direction_long','direction_short','direction_uncertain','direction_wait'];
 const states = ['positive','zero','negative'];
 const countSlots = new Set(['holdout_count','closed_count','counterexamples','sample_count','eligible_count']);
 
@@ -42,6 +43,10 @@ export function assistanceInput(feature, local, locale) {
     if (!sign) return null;
     facts.push(key+'_'+sign);
   }
+  if (feature === 'direction' && local.verdict !== undefined) {
+    if (!directionFacts.includes('direction_' + local.verdict)) return null;
+    facts.push('direction_' + local.verdict);
+  }
   return {version:3,task:feature,locale,scope,facts};
 }
 
@@ -49,9 +54,12 @@ export function assistanceSpec(input) {
   if (!exact(input,['version','task','locale','scope','facts']) || input.version !== 3 ||
       !Object.hasOwn(assistanceFeatures,input.task) || !['en','ja'].includes(input.locale)) return null;
   const feature = assistanceFeatures[input.task];
-  if (input.scope !== feature.scope || !Array.isArray(input.facts) || input.facts.length !== feature.slots.length ||
+  const direction = input.task === 'direction' && Array.isArray(input.facts) && input.facts.length === 4;
+  if (direction && !directionFacts.includes(input.facts[3])) return null;
+  if (input.scope !== feature.scope || !Array.isArray(input.facts) || input.facts.length !== feature.slots.length + Number(direction) ||
       !feature.slots.every((slot,i)=>states.some(state=>(state!=='negative' || !countSlots.has(slot)) && input.facts[i]===slot+'_'+state))) return null;
-  return {focus:feature.focus,evidence:[...input.facts],required:[...input.facts],next:['view_local_evidence'],
+  const focus = direction ? [input.facts[3] + '_evidence', input.facts[3] + '_counterpoint'] : feature.focus;
+  return {focus,evidence:[...input.facts],required:[...input.facts],next:['view_local_evidence'],
     caveat:[feature.caveat],detail:false};
 }
 export function validAssistance(input, output) {
