@@ -1,6 +1,6 @@
 import { needsPayment, paidFunding } from './gmtrade-funding-paid.js';
 import { PROGRAM, AUTHORITY, base58, base58Bytes, validKey } from './gmtrade-wire.js';
-import { GMTRADE_POOLS, collateralTokens } from './gmtrade-tokens.js';
+import { GMTRADE_POOLS, collateralTokens } from './gmtrade-pools.js';
 import { UNIT, textAmount } from './decimal.js';
 
 const TOKEN = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
