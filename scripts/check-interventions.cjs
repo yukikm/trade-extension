@@ -76,13 +76,21 @@ async function run(locale, calibrated) {
   browser.setDefaultTimeout(8000);
   try {
     const { worker, manifest } = await workerInfo(browser);
+    await worker.evaluate(language => chrome.storage.local.set({ 'perp-atlas/language': language }), locale.slice(0, 2));
     const zone = await fixture(browser);
     const records = () => worker.evaluate(async key => (await chrome.storage.local.get(key))[key]?.records ?? [], key);
     async function openTab() {
       const page = await ticket(browser);
       const panel = await panelDriver(page);
-      const seen = label => pauseUntil(() => panel.read((root, text) =>
-        [...root.querySelectorAll('p,summary,button')].some(el => el.checkVisibility() && el.textContent.includes(text)), label), 8000, label);
+      async function seen(label) {
+        try {
+          await pauseUntil(() => panel.read((root, text) =>
+            [...root.querySelectorAll('p,summary,button')].some(el => el.checkVisibility() && el.textContent.includes(text)), label), 12000, label);
+        } catch (error) {
+          const visible = await panel.read(root => [...root.querySelectorAll('p,summary')].filter(el => el.checkVisibility()).map(el => el.textContent));
+          throw Error(`${error.message}. Visible status: ${visible.join(' | ')}`);
+        }
+      }
       const clicks = () => page.evaluate(() => window.clicks);
       await panel.setUnit('SOL');
       await panel.click('#pick-size');
@@ -123,6 +131,7 @@ async function run(locale, calibrated) {
     await seen(tr('このタブで休止を記録中です。', 'Recording pauses in this tab.'));
     const peer = await openTab();
     await peer.panel.click(tr('この端末に条件を保存', 'Save settings on this device'));
+    await peer.seen(tr('この端末に保存しました（v1）。', 'Saved on this device (v1).'));
     await peer.seen(tr('待機条件に到達 · v1', 'Pause triggered · v1'));
     await seen(tr('待機条件に到達 · v1', 'Pause triggered · v1'));
     assert.equal(await panel.read(root => root.getElementById('journal-toggle').textContent),

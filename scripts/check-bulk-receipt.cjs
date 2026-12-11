@@ -120,8 +120,8 @@ async function run(calibrated) {
         }
       }, owner);
       await panel.click('Enable in this tab');
-      await pauseUntil(() => panel.read(root => root.textContent.includes(calibrated ? 'Order safeguards · Enabled' : 'This route has no measured freshness limit.')),
-        5000, 'the BULK evidence');
+      const expected = calibrated ? 'Order safeguards · Enabled' : 'This route has no measured freshness limit.';
+      await pauseUntil(() => panel.read((root, text) => root.textContent.includes(text), expected), 5000, expected);
       const count = (await plans()).length;
       await page.locator('#buy').click();
       await page.waitForFunction(() => window.delivered);

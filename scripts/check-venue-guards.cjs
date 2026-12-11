@@ -10,6 +10,7 @@ async function run(venue, symbol, calibrated) {
   const browser = await launchGuardBrowser(tr('ja-JP','en-US'), calibrated ? venue : null);
   try {
     const { worker } = await workerInfo(browser);
+    await worker.evaluate(language => chrome.storage.local.set({ 'perp-atlas/language': language }), tr('ja','en'));
     const [url, html] = tickets[venue].map(s => s.replaceAll('SOL', symbol));
     await browser.route(/^https?:/, route => route.request().url() === url ?
       route.fulfill({contentType:'text/html', body:'<main style="margin:120px 0 0 45vw">' + html + '</main>'}) : route.abort());

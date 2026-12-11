@@ -7,18 +7,22 @@ export function createGuardService(options) {
   // The simulated venue publishes complete account and history snapshots on a
   // 100 ms grid even if their contents have not changed. Reads only consume a
   // published snapshot. They cannot renew the timestamps of cached responses.
-  let published;
+  let published, nextPublication = Promise.withResolvers();
   function publish() {
     const sequence = Math.floor(Date.now() / 100);
+    if (published?.sequence === String(sequence)) return;
     published = { sourceAt: sequence * 100, sequence: String(sequence), verified: true };
+    nextPublication.resolve(published);
+    nextPublication = Promise.withResolvers();
   }
   publish();
   setInterval(publish, 100);
   const policy = { route: 'Synthetic ' + venue, calibration: 'installed-fixture/1', ttlMs: 3000 };
   return create({ ...options, freshnessPolicies: { [venue]: policy },
     readHistory: async (...args) => {
-      const snapshot = published;
-      const history = await historyEvidence(...args);
+      // A rule save or native action invalidates any earlier publication.
+      // Make a new history request wait for the next independent source update.
+      const [snapshot, history] = await Promise.all([nextPublication.promise, historyEvidence(...args)]);
       if (args[0] !== venue) return history;
       // Phoenix orders state and receipts by the actual slot/index, not time alone.
       const historySource = venue === 'phoenix' && history.historySource
