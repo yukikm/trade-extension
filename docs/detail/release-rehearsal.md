@@ -30,3 +30,7 @@ git archive --format=tar --output=/private/approved-source.tar <同じコミッ�
 ```
 
 展開先で `PERP_ATLAS_RELEASE_SOURCE_PIN=/private/approved-release-source.json` を環境変数に設定して、`npm ci`、`npm run package:release`、`npm run record:demo`、`npm run check:release -- --media` を実行する。アーカイブには Git が書き込んだコミット・ツリーを含む。展開先は独立に受け取ったピンとアーカイブの識別子・ビルド入力を検査する。対象が異なる場合、ピン・アーカイブのメタデータがない場合、収録記録のコミットが空・ゼロ・別のコミットである場合は検査に失敗する。
+
+### 提出候補の初回導入を再検証する
+
+`npm ci` と `npx playwright install chromium` を実行した新規環境で、`npm run package:release`、`npm run check:release -- --browser` の順に実行する。通常版・招待版のZIPを別々に再ビルドしてバイト単位で照合し、その内容を新規プロファイルに導入する。拡張ID、版、初期の任意権限を確認し、合成相場で足の選択、類似履歴、サイズ比較と計画保存を日英画面で操作する。単一HTMLは別のブラウザーでファイルを直接開き、オフラインで同じ版を検証する。GitHub Actions の「Release browser acceptance」で対象コミット・Chromeの版・配布物のSHA-256を確認できる。

@@ -67,6 +67,20 @@ with zipfile.ZipFile(standard) as local, zipfile.ZipFile(hosted) as beta:
     if (!bytes.equals(readFileSync(join(temp, 'dist', name)))) throw Error('Release differs from rebuild: ' + name);
     return createHash('sha256').update(bytes).digest('hex') + '  ' + name + '\n';
   });
+  if (process.argv.includes('--browser')) {
+    for (const [index, edition] of ['standard', 'beta'].entries()) {
+      const install = join(temp, edition);
+      // Use the inspected rebuild whose complete bytes matched the release ZIP.
+      run('python3', ['-m', 'zipfile', '-e', join(temp, 'dist', files[index]), join(install, 'extension')]);
+      for (const name of ['extension-browser.cjs', 'check-replay-journey.cjs', 'beta-identity.js'])
+        cpSync(join(root, 'scripts', name), join(install, 'scripts', name));
+      execFileSync(process.execPath, ['scripts/check-replay-journey.cjs', edition, version],
+        { cwd: install, stdio: 'inherit' });
+    }
+    for (const name of ['extension-browser.cjs', 'check-portable-demo.mjs'])
+      cpSync(join(root, 'scripts', name), join(temp, 'scripts', name));
+    execFileSync(process.execPath, ['scripts/check-portable-demo.mjs'], { cwd: temp, stdio: 'inherit' });
+  }
   if (process.argv.includes('--media')) {
     const media = verifyMedia(dist,'perp-atlas-'+version+'-demo');
     const all = checksums.replace('.txt','-with-media.txt');

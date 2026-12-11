@@ -67,11 +67,27 @@ async function journey(page, venue, english) {
 (async () => {
   const browser = await launchInstalled('en-US', ['--host-resolver-rules=MAP * ~NOTFOUND']);
   try {
-    const { manifest } = await workerInfo(browser);
+    const { worker, manifest } = await workerInfo(browser);
+    const edition = process.argv[2];
+    if (edition) {
+      assert.ok(['standard', 'beta'].includes(edition));
+      const { betaExtensionId } = await import('./beta-identity.js');
+      assert.equal(manifest.version, process.argv[3]);
+      assert.equal(manifest.id === betaExtensionId, edition === 'beta');
+      const optionalGrants = await worker.evaluate(async () => {
+        const granted = await chrome.permissions.getAll();
+        return chrome.runtime.getManifest().optional_host_permissions.filter(host => granted.origins.includes(host));
+      });
+      assert.deepEqual(optionalGrants, []);
+      await browser.setOffline(true);
+    }
     const page = await browser.newPage();
     const errors = [];
     page.setDefaultTimeout(8000);
     page.on('pageerror', e => errors.push(e.message));
+    if (edition) browser.on('request', request => {
+      if (/^https?:/.test(request.url())) errors.push('Unexpected ' + edition + ' request to ' + new URL(request.url()).origin);
+    });
     await page.route(/^https?:/, route => {
       errors.push('Unexpected request to ' + new URL(route.request().url()).hostname);
       return route.abort();
@@ -103,6 +119,13 @@ async function journey(page, venue, english) {
     assert.equal(await page.locator('#asset').inputValue(), 'SOL');
     await page.setViewportSize({ width: 375, height: 820 });
     await journey(page, 'bulk', false);
+    if (edition) {
+      await page.locator('#save:enabled').click();
+      await page.getByText('計画を保存しました。', { exact: true }).waitFor();
+      await page.locator('nav [data-page=plans]').click();
+      await page.locator('#plan-list').filter({ hasText: '800.00' }).waitFor();
+      console.log('PASS fresh', edition, manifest.version, manifest.id, browser.browser().version());
+    }
     assert.deepEqual(errors, []);
     console.log('PASS Offline replay from chart to similar trades and size comparison across all five venues, EN and JA');
   } finally {

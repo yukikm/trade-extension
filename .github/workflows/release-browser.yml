@@ -1,0 +1,29 @@
+name: Release browser acceptance
+on:
+  pull_request:
+    paths:
+      - 'extension/**'
+      - 'scripts/**'
+      - 'server/**'
+      - 'package*.json'
+      - '.github/workflows/release-browser.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npx --no-install playwright install --with-deps --no-shell chromium
+      - run: npm run package:release
+      - run: npm run check:release -- --browser
+      - run: cat dist/*-SHA256SUMS.txt
