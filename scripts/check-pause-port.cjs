@@ -10,11 +10,13 @@ const {chromium}=project('playwright');
 const {extension,launchOptions,workerInfo}=project('./scripts/extension-browser.cjs');
 const fixture='https://app.pacifica.fi/trade/SOL';
 const account='1'.repeat(32);
+const observedAt=Date.parse('2026-01-01T12:00:00Z');
 const html='<div class="desktop:shrink-0"><button aria-haspopup="menu" aria-label="Switch account" aria-expanded="false" title="'+account+'">A</button></div>'+
   '<main id="placeorder-section"><input id="quantity" value="1"><div class="flex"><button class="flex-1" id="entry" type="button">Long / Buy</button></div></main><div id="mount"></div>';
 
 const workerSource=`
 import {installExplanationWorker} from './explanation-worker.js';
+Date.now=()=>${observedAt};
 const start=Date.now();
 const identity={account:'1'.repeat(32),pdaIndex:0,subaccount:0};
 const daily={...identity,venue:'pacifica',basis:'posted-cashflows',timeZone:'UTC',status:'verified',currency:'USD',net:'-2',start:start-10000,end:start+600000,
@@ -47,6 +49,8 @@ const ticketSource=`
   globalThis.PerpAtlasDirection={pacificaOrder:()=>({status:'bound',side:'long'})};
   globalThis.PerpAtlasGuardSettings={mount({sync}){activate=sync;return {};}};
   const root=document.querySelector('#mount');
+  // Content scripts have their own clock, separate from the dashboard's main world.
+  Date.now=()=>${observedAt}+Number(root.dataset.elapsedMs || 0);
   PerpAtlasGuard.mount({container:root,venue:'pacifica',active:()=>true,
     getOrder:()=>({status:'bound',unit:'SOL',input,rawValue:input.value,value:Number(input.value),side:'long',fingerprint:input.value})});
   activate({account:'1'.repeat(32),pdaIndex:0,subaccount:0,ruleRevision:'fixture-rule',dailyLimit:'10',dailyBasis:'posted-cashflows',timeZone:'UTC'});
@@ -101,7 +105,7 @@ async function rejected(sender,tabId) {
   assert.equal(result,'disconnected');
 }
 
-(async()=>{
+async function checkPort(clickAge,expectedComparisons) {
   const temp=fs.mkdtempSync(path.join(os.tmpdir(),'atlas-pause-port-'));
   let context;
   try {
@@ -135,6 +139,7 @@ async function rejected(sender,tabId) {
     }
     const [first,second]=tickets;
     const dashboard=await context.newPage();
+    await dashboard.clock.setFixedTime(new Date(observedAt));
     await dashboard.goto(dashboardUrl);
     await dashboard.locator('#status').filter({hasText:'FIXTURE'}).waitFor();
     await seed(dashboard);
@@ -195,10 +200,14 @@ async function rejected(sender,tabId) {
     await confirm.click();
     await first.getByText(/AI suggests reviewing your pause rule|AIは休止ルールの確認を提案/).waitFor();
     assert.deepEqual(await requests(),[input]);
+    // Advance only the ticket to the actual click time. Machine load and tab focus
+    // cannot replace the reviewed observation with a different poll or expire it early.
+    await first.locator('#mount').evaluate((root,age)=>{root.dataset.elapsedMs=age;},clickAge);
     await first.locator('#entry').click();
     assert.equal(await first.locator('#mount').getAttribute('data-clicked'),'true');
-    await first.getByText(/過剰停止候補 1件|Extra pause candidates 1/).waitFor();
-    assert.equal(await first.locator('#mount ol li').count(),1);
+    const metrics=new RegExp('過剰停止候補 '+expectedComparisons+'件|Extra pause candidates '+expectedComparisons+' ·');
+    await first.getByText(metrics).waitFor();
+    assert.equal(await first.locator('#mount ol li').count(),expectedComparisons);
     assert.equal(await second.locator('#mount ol li').count(),0);
     await enable.click();
     await first.locator('#pause-observe').waitFor({state:'hidden'});
@@ -207,9 +216,13 @@ async function rejected(sender,tabId) {
     assert.deepEqual(await requests(),[input]);
     assert.deepEqual(errors,[]);
     assert.deepEqual(unexpected,[]);
-    console.log('PASS installed MV3 · dashboard port, wrong page rejected, framing blocked, one of two tabs, explicit consent, observation, revocation, no external requests');
   } finally {
     await context?.close();
     fs.rmSync(temp,{recursive:true,force:true});
   }
+}
+(async()=>{
+  await checkPort(4999,1);
+  await checkPort(5000,0);
+  console.log('PASS installed MV3 · dashboard port, wrong page rejected, framing blocked, one of two tabs, explicit consent, observation before and at its deadline, revocation, no external requests');
 })().catch(error=>{console.error(error);process.exitCode=1;});
