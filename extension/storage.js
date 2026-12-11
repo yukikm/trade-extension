@@ -173,11 +173,14 @@ export function replaceEntryReference(plan, value, current) {
       const saved = req.result;
       if (!saved || !current() || saved.account !== plan.account || saved.venue !== plan.venue ||
           saved.time !== plan.time || saved.gmSubmission || saved.entryReference !== plan.entryReference ||
-          (saved.venue === 'jupiter' && jupiterReceiptRevision(saved) !== jupiterReceiptRevision(plan))) {
+          (saved.venue === 'jupiter' && jupiterReceiptRevision(saved) !== jupiterReceiptRevision(plan)) ||
+          (saved.venue === 'gmtrade' && saved.gmSubmissionRevision !== plan.gmSubmissionRevision) ||
+          (saved.venue === 'phoenix' && saved.phoenixOrderRevision !== plan.phoenixOrderRevision)) {
         abort(Error(tr('計画が変わりました。再度確認してください。', 'The plan changed. Check it again.')));
         return;
       }
       if (saved.venue === 'jupiter') saved.jupiterReceiptRevision = crypto.randomUUID();
+      if (saved.venue === 'gmtrade') saved.gmSubmissionRevision = crypto.randomUUID();
       if (saved.venue === 'phoenix') {
         delete saved.phoenixOrder;
         saved.phoenixOrderRevision = crypto.randomUUID();

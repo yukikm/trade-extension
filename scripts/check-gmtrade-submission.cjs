@@ -39,6 +39,25 @@ const {extension,launchOptions}=require('./extension-browser.cjs');
     await page.getByText('GMTrade submission result · Partially filled, remainder canceled').waitFor();
     panel=await open();
     assert.match(await panel.innerText(),/200 \/ 100 \/ 100/);
+    // Competing tabs can return the link to its original value while an RPC is pending.
+    const races = await page.evaluate(async id => {
+      const { getPlan, replaceEntryReference, replaceGmSubmission } = await import('./storage.js');
+      const current = () => true;
+      const linked = await getPlan(id);
+      const receipt = linked.gmSubmission;
+      await replaceGmSubmission(linked, null, current);
+      const pending = await getPlan(id);
+      await replaceEntryReference(pending, receipt.order, current);
+      await replaceEntryReference(await getPlan(id), null, current);
+      const results = await Promise.allSettled([
+        replaceGmSubmission(pending, receipt, current),
+        replaceEntryReference(pending, receipt.order, current),
+      ]);
+      const after = await getPlan(id);
+      await replaceGmSubmission(after, receipt, current);
+      return { statuses:results.map(result => result.status), linked:!!(after.entryReference || after.gmSubmission) };
+    }, saved.id);
+    assert.deepEqual(races, { statuses:['rejected', 'rejected'], linked:false });
     // Restore the persisted shape written before independently proven fees.
     const legacy = async removeKind => page.evaluate(async ({id,removeKind})=>{
       const {database,getPlan}=await import('./storage.js');
