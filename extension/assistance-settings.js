@@ -1,8 +1,10 @@
 // Feature permissions and each one-time confirmation are independent of the
 // existing comparison explanations. Values and journal identity remain local.
+import { sizeEvidence } from './size-candidates.js';
+import { sizeResult } from './size-view.js';
 import { directionView } from './direction-view.js';
 import { currentLanguage, tr } from './i18n.js';
-import { assistanceFeatures, assistanceFieldScope, assistanceInput, assistancePermission, assistanceSpec, validAssistance } from './assistance-contract.js';
+import { assistanceSlots, assistanceFeatures, assistanceFieldScope, assistanceInput, assistancePermission, assistanceSpec, validAssistance } from './assistance-contract.js';
 import { explanationOrigin } from './explanation-endpoint.js';
 import { errorText } from './explanation-ui.js';
 import { localHistoryChanges } from './review-history.js';
@@ -10,6 +12,9 @@ import { localHistoryChanges } from './review-history.js';
 const names = {direction:['方向','Direction'],size:['サイズ','Size'],behavior:['行動','Behavior'],
   news:['ニュース','News'],chat:['対話','Conversation'],pause:['休止','Pause']};
 const slots = {
+  size_choices:['選択可能な候補','Eligible candidates'],size_limit:['上限の要因','Binding constraint'],
+  upper_buffer:['上限時の損切り後の残枠の区分','Budget buffer after a stop at the upper size'],
+  fee_input:['片道手数料率','One-way fee rate'],small_loss:['小さい候補の想定損失','Estimated loss at the smaller size'],
   long_net:['ロング純損益','Long net P&L'],short_net:['ショート純損益','Short net P&L'],holdout_count:['独立評価件数','Holdout count'],
   budget_remaining:['予算残額','Budget remaining'],candidate_net:['候補の純損益','Candidate net P&L'],candidate_loss:['候補の損失','Candidate loss'],
   waiting_delta:['待機時間差','Waiting time difference'],size_delta:['数量差','Size difference'],closed_count:['決済件数','Closed count'],
@@ -19,6 +24,10 @@ const slots = {
 };
 const scopes = {public:['公開指標','Public indicators'],personal:['個人履歴','Personal history'],mixed:['公開指標と個人履歴','Public indicators and personal history']};
 const wording = {
+  size_small:['小さい候補で下振れを抑える','Limit downside with the smaller candidate'],
+  size_large:['上限候補と小さい候補の損失差','Compare the maximum and smaller candidate losses'],
+  size_wait:['見送り · 損失枠を残す','Skip and preserve the loss budget'],
+  size_pending:['保留 · 板と清算条件を再確認','Pending · Recheck depth and liquidation assumptions'],
   direction_long_evidence:['ロング優位の根拠','Evidence for the long advantage'],
   direction_short_evidence:['ショート優位の根拠','Evidence for the short advantage'],
   direction_wait_evidence:['両方を見送る根拠','Evidence for skipping both'],
@@ -94,12 +103,16 @@ export function initAssistanceSettings({readEvidence = () => null,
     try {
       const source=offline ? sample(feature) : readEvidence(feature);
       if (!source) return null;
-      const {slots,scope}=assistanceFeatures[feature];
+      const {scope}=assistanceFeatures[feature];
       const input=assistanceInput(feature,source.values,currentLanguage());
       if (!input) return null;
       if (feature==='direction' && source.comparison &&
           (source.comparison.verdict!==source.values.verdict || source.comparison.reason!==source.values.reason)) return null;
-      const values=slots.map(k=>String(source.values[k]));
+      if (feature==='size' && input.facts.length===6) {
+        const verified=sizeEvidence(source.report,source.values.fee_input);
+        if (!verified || Object.keys(verified).some(k=>verified[k]!==source.values[k])) return null;
+      }
+      const values=assistanceSlots(input).map(k=>String(source.values[k]));
       let owner;
       if (!offline && scope!=='public') {
         const o=source.owner;
@@ -107,7 +120,7 @@ export function initAssistanceSettings({readEvidence = () => null,
         owner={venue:o.venue,account:o.account,revision:o.revision};
       }
       const fingerprint=JSON.stringify([feature,input.locale,input.facts,values,source.revision ?? null,owner,source.comparison]);
-      return {input,values,owner,fingerprint, comparison:source.comparison};
+      return {input,values,owner,fingerprint, comparison:source.comparison,sizeReport:feature==='size' ? source.report : null};
     } catch { return null; }
   }
   function valid(r) {
@@ -120,10 +133,11 @@ export function initAssistanceSettings({readEvidence = () => null,
     const closed=channel; channel=null; closed?.disconnect();
     const list=el('ul');
     for (const id of data.evidence) {
-      const i=r.input.facts.indexOf(id), key=assistanceFeatures[r.feature].slots[i];
+      const i=r.input.facts.indexOf(id), key=assistanceSlots(r.input)[i];
       if (key) list.append(el('li',tr(...slots[key])+' · '+r.values[i]));
     }
     state.replaceChildren(el('strong',tr(...wording[data.focus])));
+    if (r.sizeReport) state.append(sizeResult(r.sizeReport,data.focus.slice('size_'.length)));
     if (r.comparison) state.append(directionView(r.comparison,data.focus));
     state.append(list,el('p',tr(...wording[data.caveat])));
     status.textContent=offline ? tr('合成例 · 端末内で表示','Synthetic example · shown on device') : r.connectionTest ?
@@ -132,9 +146,15 @@ export function initAssistanceSettings({readEvidence = () => null,
   function outgoing(r) {
     const box=el('details'); box.open=true;
     const fields=el('ul');
-    for (const [i,key] of assistanceFeatures[r.feature].slots.entries()) {
+    for (const [i,key] of assistanceSlots(r.input).entries()) {
       const scope=assistanceFieldScope(r.feature,key);
       fields.append(el('li',tr(...scopes[scope])+' · '+tr(...slots[key])+' · '+r.input.facts[i]));
+    }
+    if (r.sizeReport) {
+      for (const [i,key] of ['size_choices','size_limit','upper_buffer'].entries()) {
+        const scope=assistanceFieldScope('size',key);
+        fields.append(el('li',tr(...scopes[scope])+' · '+tr(...slots[key])+' · '+r.input.facts[i+3]));
+      }
     }
     if (r.comparison) fields.append(el('li',tr('端末の方向判定と理由','Local direction verdict and reason')+' · '+r.input.facts[3]));
     box.append(el('summary',tr('モデルへ送信する全項目','All fields sent to the model')),fields,el('pre',JSON.stringify(r.input,null,2)));
@@ -161,8 +181,9 @@ export function initAssistanceSettings({readEvidence = () => null,
     const local=el('details');
     local.append(el('summary',tr('比較に使う端末内の数値','Local values used in this comparison')));
     const values=el('ul');
-    assistanceFeatures[feature].slots.forEach((key,i)=>values.append(el('li',tr(...slots[key])+' · '+r.values[i])));
+    assistanceSlots(r.input).forEach((key,i)=>values.append(el('li',tr(...slots[key])+' · '+r.values[i])));
     local.append(values);
+    if (r.sizeReport) local.append(sizeResult(r.sizeReport));
     if (r.comparison) local.append(directionView(r.comparison));
     state.replaceChildren(outgoing(r),local);
     if (connectionTest) state.prepend(el('strong',tr('公開の合成例 · 接続テスト（通常枠を1回使用）','Synthetic public example · connection test (one standard request)')));
@@ -223,6 +244,14 @@ export function initAssistanceSettings({readEvidence = () => null,
         explanationOrigin+' → OpenAI · Up to 10 standard requests per person per UTC day, one at a time. The server budget also applies.')),
       el('p',tr('アプリは要求本文と応答を保存しません。OpenAIの不正利用監視で通常最長30日間保持される場合があります。無効化するとこの端末の許可を消去し、進行中の要求と表示を終了します。',
         'The app does not store request or response bodies. OpenAI may retain them for abuse monitoring for up to 30 days. Disabling a feature removes its local permission, cancels a pending request and clears the result.')));
+    if (feature==='size' && panel.open) {
+      const r=read('size',false);
+      if (r?.sizeReport) {
+        details.firstElementChild.textContent=tr(...scopes.mixed);
+        details.append(el('p',tr('予算・片道手数料・損失の符号、候補の種類、上限の要因（予算または流動性）、上限時の損切り後の残枠（0、10%未満、10%以上）の区分だけを送ります。',
+          'Shares only budget, fee and loss signs, candidate types, the budget or depth constraint, and the budget left after a stop at the upper size (none, below 10%, or at least 10%).')),sizeResult(r.sizeReport));
+      }
+    }
     if (feature === 'direction' && panel.open) {
       let report;
       try { report = readEvidence(feature)?.comparison; } catch { /* No usable market snapshot. */ }

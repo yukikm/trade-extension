@@ -406,3 +406,23 @@ test('local assistance enables individual features, validates only enum evidence
   await error(await ask(capped,input,visitor.headers),429,'budget_exceeded');
   assert.equal(capped.calls.length,0);
 });
+
+
+test('size assistance can cite the binding constraint and budget buffer without receiving amounts', async t => {
+  const app = await start(t,{assistanceFeatures:'size'}), user = await app.pair();
+  const input = assistanceInput('size',{budget_remaining:'80',fee_input:'0',small_loss:'33',
+    candidateCount:2,limitReason:'budget',upperBuffer:'below_10pct'},'en');
+  const ask = body => app.request('assistance',post(body,{...user.headers,'x-request-id':randomUUID()}));
+  await error(await ask({...input,facts:input.facts.with(4,'limit_unverified')}),400,'invalid_request');
+  assert.equal(app.calls.length,0);
+  const result = await ask(input);
+  assert.equal(result.status,200);
+  assert.ok(validAssistance(input,(await result.json()).explanation));
+  const payload=JSON.parse(app.calls[0].body);
+  assert.deepEqual(JSON.parse(payload.input),input);
+  assert.doesNotMatch(payload.input,/80|33/);
+  const {minItems,maxItems,items}=payload.text.format.schema.properties.evidence;
+  assert.equal(minItems,6);
+  assert.equal(maxItems,6);
+  assert.deepEqual(items.enum,input.facts);
+});

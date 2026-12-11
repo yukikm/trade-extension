@@ -22,6 +22,9 @@ async function check(browser,origin,locale) {
     await page.goto('http://localhost:9311/');
     await page.evaluate(async origin=>{
       const {initAssistanceSettings}=await import('./assistance-settings.js');
+      const {sizeCandidates,sizeEvidence}=await import('./size-candidates.js');
+      const report=sizeCandidates({entry:'50',stop:'45',liquidation:'20',side:'long',position:'0',
+        holdMinutes:15,carryBpsPerHour:'0',lossBudget:'100',dailyRemaining:'80',liquidity:'15',step:'1',feeBps:'3',slippageBps:'2'});
       const {assistanceSpec}=await import('./assistance-contract.js');
       const session='perp-atlas/explanation-session';
       const changed=[], store={};
@@ -59,6 +62,8 @@ async function check(browser,origin,locale) {
         if(feature==='direction' && m.direction) return {values:{long_net:2,short_net:-3,holdout_count:10,verdict:'long',reason:'consistent'},
           revision:'fixture-v1',comparison:{asOf:0,verdict:'long',reason:'consistent',count:20,holdMinutes:15,
             market:'BTC',notional:'100',missing:0,periods:[{start:0,end:5,count:10,gap:'3'},{start:5,end:10,count:10,gap:'7'}],long:{mean:'2',worstDecileMean:'-4'},short:{mean:'-3',worstDecileMean:'-7'}}};
+        if(feature==='size' && m.candidates)return {report,owner,
+          values:sizeEvidence(report,3)};
         if(feature==='size')return {values:{budget_remaining:10,candidate_net:8,candidate_loss:-4},owner};
         if(feature==='chat')return {values:{plan_delta:3,history_net:-2,sample_count:12},owner};
         if(feature!=='behavior')return null;
@@ -130,7 +135,25 @@ async function check(browser,origin,locale) {
       const flags=await page.evaluate(()=>mock.ports.at(-1).messages.find(m=>m.op==='confirm'));
       assert.equal(flags.public,true); assert.equal(flags.personal,true);
     }
-    await page.evaluate(()=>mock.direction=true);
+    await page.evaluate(()=>{ mock.candidates=true; mock.flow='counterpoint'; });
+    await features.selectOption('size'); await preview.click();
+    await consent.first().waitFor();
+    assert.deepEqual(JSON.parse(await box.locator('pre').innerText()).facts,
+      ['budget_remaining_positive','fee_input_positive','small_loss_positive','size_small_large','limit_budget','upper_buffer_below_10pct']);
+    for(const id of ['limit_budget','upper_buffer_below_10pct']) {
+      const row=box.locator('.ai-body details').first().locator('li').filter({hasText:id});
+      assert.match(await row.innerText(),/Personal history|個人履歴/);
+    }
+    assert.doesNotMatch(await box.locator('pre').innerText(), /35\.3325021|75\.7125045|4\.2874955|private-account/);
+    await consent.first().check(); assert.equal(await confirm.isDisabled(),true);
+    await consent.last().check(); await confirm.click();
+    await box.getByText(/Verified local comparison|照合済みの端末集計/).waitFor();
+    assert.match(await box.locator('.ai-body').innerText(), /AI selection · Upper size 15|AIの選択 · 上限候補 15/);
+    const decision = await box.locator('.ai-body .size-report').innerText();
+    assert.match(decision, /保有費用と手数料を含む損失枠|within the loss budget after carry and fees/);
+    assert.match(decision, /40\.3800024 USD/);
+    assert.match(decision, /(?:損切り後の残枠|Budget after stop) 4\.2874955 USD/);
+    await page.evaluate(()=>{mock.direction=true;mock.flow='ok';});
     await features.selectOption('direction');
     await preview.click(); await consent.waitFor();
     const facts=JSON.parse(await box.locator('pre').innerText()).facts;

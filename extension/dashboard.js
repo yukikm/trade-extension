@@ -7,6 +7,8 @@ import { mountAccountErasure } from './account-erasure-ui.js';
 import { assessmentPicker, assessmentTitle, assessmentView } from './holdout-assessment-ui.js';
 import { readAssessment } from './holdout-assessment.js';
 import { mountExecution, savedExecution } from './execution-ui.js';
+import { mountSizeView } from './size-view.js';
+import { sizeEntry } from './size-candidates.js';
 import { compareDirections } from './direction-comparison.js';
 import { initAssistanceSettings } from './assistance-settings.js';
 import { initExplanationSettings, mountExplanation } from './explanation-ui.js';
@@ -20,7 +22,7 @@ import { demoMarket, loadMarket, loadChartMinute } from './market.js';
 import { dailyOpeningTails, dailyOrderChanges, dailyProjection } from './daily-pnl.js';
 import { candleContext, replay, scenario } from './analysis.js';
 import { chartBar, matchChartBar, matchChartSelection, simulationBar } from './live-chart.js';
-import { historyRevisionKey, localHistoryChanges, refreshStoredHistory } from './review-history.js';
+import { journalBaseline, storedHistory, historyRevisionKey, localHistoryChanges, refreshStoredHistory } from './review-history.js';
 import { syncClickHistory } from './click-history.js';
 import { takeClickReview } from './click-review.js';
 import { reviewSpotCache } from './review-spot.js';
@@ -83,8 +85,9 @@ try {
 const reviewLink = (query.has('review') || query.has('openedTrade')) && location.hash === '#journal';
 $('mode').value = requestedDemo ? 'demo' : 'live';
 initExplanationSettings();
-let comparisonCache;
+let comparisonCache, sizeView;
 const assistance = initAssistanceSettings({readEvidence(feature) {
+  if (feature === 'size') return sizeView?.evidence();
   if (feature !== 'direction' || !calc || !data || page !== 'analysis') return null;
   if (comparisonCache?.source === calc) return comparisonCache.value;
   const context = { ...calc.draft, venue:data.exchange, symbol:data.symbol,
@@ -208,6 +211,7 @@ function showPreview() {
     preview = mountSimilarPreview({
       data, venue: $('venue').value, cache: spotCache, preferences: previewPreferences,
       onChange: () => {
+        sizeView?.sync();
         text('save-msg', '');
         showExplanations();
       }, openTrade: openSimilar,
@@ -316,6 +320,7 @@ function renderPage({ preserveReview = false } = {}) {
   if (page && page !== requested && (requested === 'plans' || requested === 'journal')) void refreshPlans();
   if (page === 'journal' && requested !== 'journal') disposeReview($('review-body'));
   page = Object.hasOwn(pages, requested) ? requested : 'analysis';
+  sizeView?.sync();
   if ($('assistance-settings').open) void assistance.refresh();
   showReplayGuide();
   const symbol = selectedAsset();
@@ -704,6 +709,23 @@ function metric(table, label, a, b) {
 const independent = assessmentPicker($('holdout-assessment'), calculate);
 const replayCosts = costPicker($('historical-costs'), calculate);
 const renderExecution = mountExecution($('execution-model'), calculate);
+sizeView = mountSizeView({container:$('holdout-assessment'), context() {
+  if (!calc || !data || page !== 'analysis' || data.mode !== $('mode').value) return null;
+  const selected=preview?.owner?.();
+  let owner=null;
+  if (data.mode==='live' && selected) {
+    try {
+      const file=storedHistory(), revision=journalBaseline(file,data.exchange,selected.account);
+      if (revision && selected.revision === file.revision) owner={venue:data.exchange,account:selected.account,revision};
+    } catch { /* Without a verified owner, keep the inputs on this device. */ }
+  }
+  return {market:data.exchange+' / '+data.symbol, mode:data.mode, asOf:selectedCutoff(), side:calc.draft.side,
+    entry:sizeEntry(data.perp.find(c => c.time === selectedTime),calc.entryPrice),
+    holdMinutes:calc.draft.holdMinutes, carryBpsPerHour:$('carryBpsPerHour').value,
+    stop:$('stopLossPrice').value, feeBps:$('feeBps').value, slippageBps:$('slippageBps').value, owner};
+},changed:()=>{if ($('assistance-settings').open) void assistance.refresh();}});
+window.addEventListener('perp-account-erasing',()=>sizeView.clear());
+localHistoryChanges.addEventListener('change',()=>sizeView.clear());
 let positionChange;
 function calculate() {
   try {
@@ -724,6 +746,7 @@ function calculate() {
     }
     refreshImpact?.();
   } finally {
+    sizeView?.sync();
     comparisonCache = null;
     if ($('assistance-settings').open) void assistance.refresh();
     showReplayResult();
