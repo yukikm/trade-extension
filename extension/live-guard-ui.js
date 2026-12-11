@@ -316,7 +316,7 @@
     return { setScope, pause };
   }
 
-  function mount({ container, venue, symbol = 'SOL', active, getOrder, onEntry, onPause, onDaily }) {
+  function mount({ container, venue, symbol = 'SOL', active, getOrder, getEstimateSide, onEntry, onPause, onDaily }) {
     if (!['SOL','BTC','ETH'].includes(symbol)) return;
     const make = (tag, text) => {
       const el = document.createElement(tag);
@@ -456,14 +456,34 @@
         if (granted && config) { nextRead = 0; void refresh(); }
       }, {signal:signal.signal});
     }
+    // BULK's size field belongs to both buttons. The estimate selects which
+    // side to observe, while decision() always verifies the actual button.
+    function adviceOrder(data) {
+      if (venue !== 'bulk') return data;
+      const side = getEstimateSide?.();
+      if (!data || !['long', 'short'].includes(side) || (data.side && data.side !== side)) return null;
+      return { ...data, side };
+    }
     const journal = pauseJournal({ venue, symbol, make, details, active, signal:signal.signal });
-    const advice = globalThis.PerpAtlasPauseAdvice?.mount({make,details,signal:signal.signal,read() {
+    const advice = globalThis.PerpAtlasPauseAdvice?.mount({make,details,venue,signal:signal.signal,
+      selectedAccount:venue==='pacifica' ? pacificaAccount : undefined,read() {
       if (!active() || editingRules || !config || location.pathname !== configPath) return null;
-      const data=getOrder(), scope=data?.input && ticket(venue,data.input);
+      const data=adviceOrder(getOrder());
+      if (!data) return null;
+      const scope=data.input && ticket(venue,data.input);
       const results=ticketButtons(venue,scope).map(button=>decision(venue,config,evidence,data,button,Date.now(),true))
         .filter(result=>result && result.side===data.side);
       return {venue,symbol,config,evidence,data,result:unique(results)};
     }});
+    if (advice && venue==='pacifica') {
+      // The native account picker can change independently of our saved rules.
+      const picker=new MutationObserver(changes=>{
+        if (config && active() && changes.some(c=>c.target.matches('button[aria-label="Switch account"]')))
+          advice.update();
+      });
+      picker.observe(document.documentElement,{subtree:true,attributes:true,attributeFilter:['title','aria-expanded','aria-label']});
+      signal.signal.addEventListener('abort',()=>picker.disconnect(),{once:true});
+    }
     function clear(next) {
       advice?.setScope(next);
       journal?.setScope(next);
@@ -788,7 +808,12 @@
       const result = decision(venue, config, evidence, data, button, clickedAt);
       let extraPause=false;
       if (result && event.isTrusted && !event.defaultPrevented && !editingRules) {
-        try { extraPause=advice?.evaluate({venue,symbol,config,evidence,data,result},clickedAt)===true; }
+        try {
+          const observed = adviceOrder(data);
+          if (observed?.side === result.side)
+            extraPause = advice?.evaluate({venue,symbol,config,evidence,data:observed,result},clickedAt) === true;
+          else advice?.revoke();
+        }
         catch { /* An unavailable suggestion cannot override an existing rule. */ }
       }
       if (result?.decision !== 'pause' && !extraPause) {

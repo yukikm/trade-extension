@@ -17,9 +17,11 @@
     const day = e?.daily;
     if (!valid(now) || !venues.includes(venue) || !['SOL','BTC','ETH'].includes(symbol) ||
         !c || c.dailyOnly || !validPublicKey(c.account) || !c.ruleRevision || c.ruleRevision !== e?.ruleRevision ||
+        (venue!=='bulk' && c.dailyBasis!=='posted-cashflows') ||
         e.ok !== true || e.account !== c.account || e.symbol !== symbol || e.positionsChanged || e.pdaConflicted ||
         !valid(e.observedAt) || e.observedAt > now || !valid(e.validUntil) || now >= Math.min(e.validUntil,e.observedAt+5000) ||
         day?.status !== 'verified' || day.currency !== 'USD' || day.venue !== venue || day.account !== c.account ||
+        day.basis !== 'posted-cashflows' || day.timeZone !== c.timeZone ||
         !valid(day.start) || !valid(day.end) || !valid(day.asOf) || day.start > day.asOf || day.asOf > now ||
         !valid(day.validUntil) || now >= Math.min(day.end,day.validUntil) ||
         !['pdaIndex','subaccount'].every(k=>Number.isInteger(c[k]) && c[k]>=0 && c[k]<=(venue==='phoenix'?255:0) &&
@@ -34,9 +36,6 @@
     const limit = amount(c.dailyLimit), net = amount(day.net);
     if (!(limit > 0n) || net === null) return null;
     const values = { daily_remaining:sign(limit+net), waiting_remaining:e.rules[1]?.status === 'active' ? '1' : '0', eligible_count:'1' };
-    const key = JSON.stringify([venue,symbol,c.account,c.accountGeneration,c.pdaIndex,c.subaccount,c.ruleRevision,
-      c.dailyLimit,c.dailyBasis,c.timeZone,c.lossThreshold,c.cooldownMs,day.start,day.end,day.asOf,day.net,
-      e.position,e.positionVersion,e.rules,d.fingerprint,d.rawValue,d.displayedSize,d.value,d.side,r.purpose,r.decision]);
     const until = Math.min(e.validUntil,e.observedAt+5000,day.validUntil,day.end,...e.rules.filter(rule=>rule.status==='active').map(rule=>rule.until));
     // A local read time is not proof of the exchange's source time. None of
     // the current adapters certifies both positions and ledger (#30).
@@ -45,6 +44,11 @@
       source.positionAt <= e.observedAt && source.ledgerAt <= day.asOf && valid(source.validUntil) &&
       now < Math.min(source.validUntil,source.positionAt+5000,source.ledgerAt+5000);
     const stopUntil = certified ? Math.min(until,source.validUntil,source.positionAt+5000,source.ledgerAt+5000) : 0;
+    // Identical prices and balances do not make a later read or a new clock proof interchangeable.
+    const key = JSON.stringify([venue,symbol,c.account,c.accountGeneration,c.pdaIndex,c.subaccount,c.ruleRevision,
+      c.dailyLimit,c.dailyBasis,c.timeZone,c.lossThreshold,c.cooldownMs,day.start,day.end,day.asOf,day.net,day.validUntil,
+      e.observedAt,e.validUntil,e.guardLedger?.revision,source,stopUntil,e.position,e.positionVersion,e.rules,
+      d.fingerprint,d.rawValue,d.displayedSize,d.value,d.side,r.purpose,r.decision]);
     return {key,values,until,stopUntil,baseline:r.decision==='pause',side:d.side,venue,symbol,account:c.account};
   }
 
@@ -67,7 +71,7 @@
     return {n,excess,missed,agreement:n ? Math.round(100*(n-excess-missed)/n) : null};
   }
 
-  function mount({make,details,signal,read,api=globalThis.chrome}) {
+  function mount({make,details,signal,read,venue,selectedAccount,api=globalThis.chrome}) {
     if (!api?.runtime?.onConnect || !api.storage?.local) return;
     const wrap = make('div'), status = make('p'), metrics = make('p'), history = make('ol');
     const controls = make('div'), actions = {};
@@ -83,7 +87,7 @@
     for (const [id,label] of Object.entries({observe:tr('観察を開始','Observe'),enforce:tr('追加休止を許可','Allow extra pause'),off:tr('解除・記録を削除','Disable and clear')})) {
       const b=actions[id]=make('button',label); b.type='button'; b.id='pause-'+id;
       b.addEventListener('click',event=>{
-        if (!event.isTrusted || !allowed || wrap.hidden || !scope || mode===id) return;
+        if (!event.isTrusted || !allowed || wrap.hidden || !scope || mode===id || accountMismatch() || scope.needsBasis) return;
         revoke(); mode=id; if(id==='off') log.length=0; update();
       },{signal});
       controls.append(b);
@@ -92,23 +96,47 @@
     let allowed=false,scope=false,mode='off',pending,advice,serial=0;
     const clients=new Set(),log=[];
     function send(port,message) { try {port.postMessage(message);} catch {clients.delete(port);} }
+    function withdraw(offers) {
+      for (const [port,id] of offers) if (clients.has(port)) send(port,{op:'withdraw',id});
+    }
     function revoke() {
-      if (pending) for (const port of clients) send(port,{op:'withdraw',id:pending.id});
+      if (pending) withdraw(pending.offers);
+      if (advice) withdraw([[advice.port,advice.id]]);
       pending=advice=null;
+    }
+    function reset() {
+      revoke();
+      mode='off'; log.length=0; history.replaceChildren();
+      status.textContent=metrics.textContent=''; rows.hidden=true;
+    }
+    function accountMismatch() {
+      const account=selectedAccount?.();
+      return validPublicKey(account) && account!==scope.account;
     }
     const get = now => { try {return snapshot(read(),now);} catch {return null;} };
     function update() {
       wrap.hidden=!scope || !allowed;
       if (wrap.hidden) return;
+      const mismatch=accountMismatch();
+      if (mismatch || scope.needsBasis) {
+        reset();
+        for (const b of Object.values(actions)) b.disabled=true;
+        status.textContent=mismatch ?
+          tr('取引所の口座が変わったため設定と照合記録を消去しました。口座を照合して観察を再度有効にしてください。',
+            'The exchange account changed. Settings and comparisons were cleared. Verify the account and enable observation again.') :
+          tr('AIの観察には日次上限の集計方法で「受払の計上日」を選び、休止ルールを保存してください。',
+            'To observe AI suggestions, select Cashflow posting day for the daily limit and save the safeguards.');
+        return;
+      }
       for (const [id,b] of Object.entries(actions)) b.disabled=id===mode;
       const now=Date.now(), current=mode==='off' ? null : get(now);
       if(pending && (!current || current.key!==pending.key || now < pending.at || now >= pending.until)) revoke();
-      if(current && !pending) {
-        pending={key:current.key,id:crypto.randomUUID(),at:now,until:now+60000};
-        for (const port of clients) publish(port,current);
-      }
       const row=compare(current,advice,mode,now);
       if (advice && !row) revoke();
+      if(current && !pending && !advice) {
+        pending={key:current.key,offers:new Map(),at:now,until:current.stopUntil || current.until,stopUntil:current.stopUntil};
+        for (const port of clients) publish(port,current);
+      }
       const prefix = mode==='off' ? tr('無効','Off') : mode==='enforce' && current?.stopUntil>now ?
         tr('追加休止を許可','Extra pause allowed') : tr('観察のみ','Observation only');
       const note=mode==='off' ? '' : !current ? tr('対象注文と当日の根拠を確認してください。','Check the eligible order and daily evidence.') :
@@ -123,9 +151,11 @@
       if(!n) history.replaceChildren();
     }
     function publish(port,current) {
-      if(!pending || pending.key!==current?.key) return;
+      if(!pending || pending.key!==current?.key || pending.offers.has(port)) return;
       const {venue,account,symbol,values,side}=current;
-      send(port,{op:'source',id:pending.id,venue,account,symbol,values,side,until:pending.until,mode});
+      const id=crypto.randomUUID();
+      pending.offers.set(port,id);
+      send(port,{op:'source',id,venue,account,symbol,values,side,until:pending.until,mode});
     }
     function connect(port) {
       if(port.name!=='perp-pause-source-v1') return;
@@ -141,16 +171,34 @@
           sender.frameId!==undefined && sender.frameId!==0 ||
           sender.tab!==undefined && !Number.isInteger(sender.tab?.id)) { port.disconnect(); return; }
       clients.add(port);
-      port.onDisconnect.addListener(()=>{clients.delete(port);if(advice?.port===port){revoke();update();}});
+      port.onDisconnect.addListener(()=>{
+        clients.delete(port); pending?.offers.delete(port);
+        if(advice?.port===port){revoke();update();}
+      });
       port.onMessage.addListener(msg=>{
-        if(!clients.has(port) || !pending || msg?.id!==pending.id) return;
-        if(msg.op==='cancel') {revoke();update();return;}
+        if(!clients.has(port) || !msg?.id) return;
+        if(advice) {
+          if (advice.port===port && advice.id===msg.id && msg.op==='cancel') {revoke();update();}
+          return;
+        }
+        if(!pending || pending.offers.get(port)!==msg.id) return;
+        if(msg.op==='cancel') {
+          pending.offers.delete(port);
+          send(port,{op:'withdraw',id:msg.id});
+          update();
+          publish(port,get(Date.now()));
+          return;
+        }
         const now=Date.now(),current=get(now);
         if(msg.op!=='result' || !allowed || !scope || mode==='off' || !current || current.key!==pending.key ||
           now<pending.at || now>=pending.until || !valid(msg.expiresAt) || msg.expiresAt<=now || msg.expiresAt>now+5000 ||
           !['review_rule','ask_user'].includes(msg.focus)) {revoke();update();return;}
-        advice={key:current.key,focus:msg.focus,at:now,until:Math.min(current.until,msg.expiresAt,pending.until),
-          stopUntil:current.stopUntil,port};
+        // Consume this review exactly once. Only its accepting dashboard can cancel it.
+        advice={key:pending.key,id:msg.id,focus:msg.focus,at:now,until:Math.min(current.until,msg.expiresAt,pending.until),
+          stopUntil:pending.stopUntil,port};
+        pending.offers.delete(port);
+        withdraw(pending.offers);
+        pending=null;
         update();
       });
       if(pending) publish(port,get(Date.now()));
@@ -176,12 +224,14 @@
       return row.pause;
     }
     function setScope(next) {
-      revoke(); mode='off'; log.length=0; history.replaceChildren();
-      scope=!!next?.dailyLimit && !next.dailyOnly && !!next.ruleRevision; update();
+      reset();
+      scope=next?.dailyLimit && !next.dailyOnly && next.ruleRevision ?
+        {account:next.account,needsBasis:venue!=='bulk' && next.dailyBasis!=='posted-cashflows'} : null;
+      update();
     }
     function grant(value) {
       allowed=value===true;
-      if(!allowed) {revoke(); mode='off'; log.length=0; history.replaceChildren();status.textContent=metrics.textContent='';}
+      if(!allowed) reset();
       update();
     }
     function changed(changes,area) {

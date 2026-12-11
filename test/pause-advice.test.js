@@ -12,7 +12,7 @@ const venues=['bulk','pacifica','phoenix','jupiter','gmtrade'];
 function fixture(venue='bulk',purpose='open') {
   const identity={account,pdaIndex:0,subaccount:0};
   const config={...identity,dailyLimit:'100',ruleRevision:'rev',timeZone:'UTC',dailyBasis:'posted-cashflows'};
-  const daily={...identity,venue,status:'verified',net:'-20',currency:'USD',start:now-10000,end:now+10000,
+  const daily={...identity,venue,basis:'posted-cashflows',timeZone:'UTC',status:'verified',net:'-20',currency:'USD',start:now-10000,end:now+10000,
     asOf:now-100,validUntil:now+5000};
   const evidence={...identity,symbol:'SOL',daily,ruleRevision:'rev',ok:true,observedAt:now,validUntil:now+5000,
     position:'0',rules:[{status:'inactive'}],
@@ -53,6 +53,31 @@ test('no additional pause without current source timestamps, even after a fresh 
     const s=snapshot(f,now);
     assert.equal(s.stopUntil,0);
     assert.equal(compare(s,recommendation(s),'enforce',now).pause,false);
+  }
+});
+test('only BULK supplies posting-day cash flows on the default daily calculation',()=>{
+  for (const venue of venues) {
+    const f=fixture(venue);
+    delete f.config.dailyBasis;
+    assert.equal(!!snapshot(f,now),venue==='bulk',venue);
+    f.config.dailyBasis='posted-cashflows';
+    assert.ok(snapshot(f,now),venue);
+    f.evidence.daily.basis='closed-positions';
+    assert.equal(snapshot(f,now),null,venue);
+  }
+});
+test('changing a clock proof or extending a receipt lifetime requires a new comparison',()=>{
+  for (const edit of [
+    e=>delete e.sourceFreshness,e=>e.sourceFreshness.positionAt--,e=>e.sourceFreshness.ledgerAt--,
+    e=>e.sourceFreshness.validUntil++,e=>e.sourceFreshness.revision='new',e=>e.observedAt--,
+    e=>e.validUntil++,e=>e.daily.validUntil++,e=>e.guardLedger={revision:'new'},
+  ]) {
+    const f=fixture(),original=snapshot(f,now);
+    edit(f.evidence);
+    const changed=snapshot(f,now);
+    assert.ok(changed);
+    assert.equal(compare(changed,recommendation(original),'enforce',now),null,String(edit));
+    assert.equal(compare(original,recommendation(changed),'enforce',now),null,String(edit));
   }
 });
 test('time, owner, rule, side, input and position are pinned to the reviewed evidence',()=>{

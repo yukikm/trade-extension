@@ -17,7 +17,7 @@ const workerSource=`
 import {installExplanationWorker} from './explanation-worker.js';
 const start=Date.now();
 const identity={account:'1'.repeat(32),pdaIndex:0,subaccount:0};
-const daily={...identity,venue:'pacifica',status:'verified',currency:'USD',net:'-2',start:start-10000,end:start+600000,
+const daily={...identity,venue:'pacifica',basis:'posted-cashflows',timeZone:'UTC',status:'verified',currency:'USD',net:'-2',start:start-10000,end:start+600000,
   asOf:start,validUntil:start+600000};
 chrome.runtime.onMessage.addListener((message,sender,reply)=>{
   if(message.type==='live-guard-invalidate') return reply({ok:true});
@@ -46,7 +46,7 @@ const ticketSource=`
   const root=document.querySelector('#mount');
   PerpAtlasGuard.mount({container:root,venue:'pacifica',active:()=>true,
     getOrder:()=>({status:'bound',unit:'SOL',input,rawValue:input.value,value:Number(input.value),side:'long',fingerprint:input.value})});
-  activate({account:'1'.repeat(32),pdaIndex:0,subaccount:0,ruleRevision:'fixture-rule',dailyLimit:'10',timeZone:'UTC'});
+  activate({account:'1'.repeat(32),pdaIndex:0,subaccount:0,ruleRevision:'fixture-rule',dailyLimit:'10',dailyBasis:'posted-cashflows',timeZone:'UTC'});
   root.querySelector('details').open=true;
   document.querySelector('#entry').onclick=()=>{root.dataset.clicked='true';};
   // Observe the browser's sender metadata without modifying or answering the port.
