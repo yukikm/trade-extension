@@ -309,10 +309,21 @@ async function main() {
     const large = await dailyAmounts();
     // An edit before IndexedDB completes must not label the new amount as saved.
     await daily.evaluate(input => {
+      // Evidence is frozen asynchronously before writing. Make the edit
+      // after the plan is queued, but before its transaction can complete.
+      const add = IDBObjectStore.prototype.add;
+      IDBObjectStore.prototype.add = function (...args) {
+        const request = add.apply(this, args);
+        if (this.name === 'plans') {
+          IDBObjectStore.prototype.add = add;
+          input.value = '100';
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        return request;
+      };
       input.form.requestSubmit();
-      input.value = '100';
-      input.dispatchEvent(new Event('input', { bubbles: true }));
     });
+    await page.waitForFunction(() => document.getElementById('dailyPnl').value === '100');
     await page.locator('nav [data-page="plans"]').click();
     await page.locator('#plan-count').filter({ hasText: '3 件' }).waitFor();
     await page.locator('nav [data-page="analysis"]').click();
@@ -321,6 +332,11 @@ async function main() {
     await page.locator('nav [data-page="plans"]').click();
     await page.reload();
     await page.locator('#plan-count').filter({ hasText: '3 件' }).waitFor();
+    const baselines = await page.evaluate(async () => {
+      const { allPlans } = await import('./storage.js');
+      return (await allPlans()).filter(plan => plan.mode === 'demo').map(plan => plan.dailyPnl).sort((a, b) => a - b);
+    });
+    assert.deepEqual(baselines, [-1000000000, 0, 50]);
     const savedRow = pattern => page.locator('.plan-item').filter({ hasText: pattern })
       .locator('tr').filter({ hasText: '下振れ後の当日損益' });
     assert.deepEqual(await amounts(savedRow(/自己申告[^）]*23:50 UTC/)), large);

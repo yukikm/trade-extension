@@ -104,7 +104,7 @@ function fixture() {
     assert.equal(await field('dailyLimit').inputValue(), '25');
     assert.equal(await field('lossThreshold').inputValue(), '10');
     const select = body.locator('label').filter({ hasText: /^口座/ }).locator('select');
-    await select.selectOption(JSON.stringify(['bulk', 'another', null]));
+    await select.selectOption(JSON.stringify(['bulk', 'another', null, 'file']));
     assert.equal(await field('dailyLimit').inputValue(), '100');
     assert.equal(await load.count(), 0);
     assert.equal((await values())[2][1], '0');

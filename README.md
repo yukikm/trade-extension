@@ -323,6 +323,8 @@ BULKの通常口座は、開始スロット0からの全履歴、照合済みの
 
 ## 検証と配布
 
+追加AIの6機能は `npm run test:assistance` で個別と同時有効化を確認します。通常版ZIPの `test:beta` にも同じ検査を含めています。形式検証、招待版を含む切り戻しの手順と実機で確認が必要な項目は[追加AI機能の統合受入](docs/detail/assistance-acceptance.md)を参照してください。
+
 ```sh
 npm ci
 npx playwright install chromium

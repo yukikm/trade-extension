@@ -81,7 +81,27 @@ async function check(locale) {
     const dashboard = await browser.newPage();
     await dashboard.goto('chrome-extension://' + manifest.id + '/dashboard.html?mode=demo');
     await dashboard.locator('#save:enabled').waitFor();
-    await dashboard.evaluate(async data => (await import('./click-history.js')).writeReviewHistory(data), ledger);
+    const write = events => dashboard.evaluate(async file => {
+      const { writeReviewHistory } = await import('./click-history.js');
+      const { parseHistory } = await import('./review.js');
+      // Match the normalized JSON import before publishing the click index.
+      const events = file.events.map(row => ({ ...row, importSource:'file' }));
+      await writeReviewHistory(parseHistory({ ...file, events }, { stored:true }));
+    }, { ...ledger, events });
+    // Even a complete ledger cannot expose a later close at the as-of cutoff.
+    // Use a sub-millisecond close just after the boundary as well as the exact
+    // next-open fill exercised in the installed UI below.
+    const asOf = await dashboard.evaluate(async file => {
+      const { candleActivity, keyedClickHistory } = await import('./click-history.js');
+      const { parseHistory } = await import('./review.js');
+      const [open, close] = file.events;
+      const history = parseHistory({ ...file, events:[open, { ...close, subMs:'1' }] });
+      const rows = (await keyedClickHistory(history)).get('bulk/SOL');
+      return candleActivity(rows, open.time, close.time, close.time);
+    }, ledger);
+    assert.deepEqual(asOf, { count:1, closes:0, net:null,
+      items:[{ time:start, action:'新規', side:'long', price:101, quantity:2 }] });
+    await write(ledger.events.slice(0, 1));
     const page = await browser.newPage();
     await page.goto(origin + '/trade/SOL-USD');
     const card = page.locator('aside[aria-label="Perp Atlas"]');
@@ -110,7 +130,17 @@ async function check(locale) {
         window.selection = values;
         return window.reads;
       }, { start, minutes:5, high:104, close:103, ...change });
-      await panel.click(button);
+      if (button === '#inspect-market-candle') {
+        // Asynchronous market cards can move the picker between hit testing
+        // and mouse down. Use trusted keyboard activation on the same button.
+        await pauseUntil(() => panel.read(root => {
+          const node = root.getElementById('inspect-market-candle');
+          if (!node?.checkVisibility() || node.disabled) return false;
+          node.focus();
+          return root.activeElement === node;
+        }), 5000, 'focus market candle picker');
+        await page.keyboard.press('Enter');
+      } else await panel.click(button);
       await frame.waitForFunction(reads => window.reads > reads, before);
     };
     const select = async (button, change) => {
@@ -210,15 +240,21 @@ async function check(locale) {
       await card.screenshot({ path:path.join(process.env.PANEL_SCREENSHOTS, 'candle.png') });
     await verifyDashboard(() => panel.click('#candle-dashboard'));
 
+    // The next candle's close is now known. Its position link may become
+    // available on the entry leg, but its price and P&L still belong only to
+    // the next candle. A spot error must not change that attribution.
+    await write(ledger.events);
     await page.locator('#quantity').click();
     await until(s => s.order, 'return to native order');
     rateLimited = true;
     await panel.click('#last-candle');
     const partial = await until(s => s.metrics.includes('429') && s.trades.includes('101'), 'spot rate limit retains verified fills');
     assert.ok(!partial.metrics.includes('2.50×'));
+    assert.ok(partial.review && !partial.trades.includes('107') && !partial.trades.includes('11.80'));
     rateLimited = false;
     await panel.click('#last-candle');
-    await until(s => s.metrics.includes('2.50×') && s.trades.includes('101'), 'reopen candle');
+    const reopened = await until(s => s.metrics.includes('2.50×') && s.trades.includes('101'), 'reopen candle');
+    assert.ok(reopened.review && !reopened.trades.includes('107') && !reopened.trades.includes('11.80'));
     await select('#candle-again', { close:102 });
     const mismatch = await until(s => /do not match|does not match|一致しません/.test(s.labels), 'reject conflicting public prices');
     assert.ok(!mismatch.trades && !mismatch.metrics.includes('2.50×'));
@@ -239,6 +275,8 @@ async function check(locale) {
     await review.waitForURL(url => url.hostname === manifest.id && url.hash === '#journal');
     const detail = review.locator('.review-detail');
     await detail.waitFor();
+    assert.equal(await review.locator('[data-review-accounts]').inputValue(),
+      JSON.stringify(['bulk', 'fixture-wallet', null, 'file']));
     for (const expected of ['fixture-wallet', 'first-leg', 'next-candle', '+$11.80'])
       assert.ok((await detail.innerText()).includes(expected), expected);
     const clean = new URL(review.url());
@@ -252,12 +290,14 @@ async function check(locale) {
 
     // Switching back to the native input must win against a late chart response.
     const delayed = req => new URL(req.url()).searchParams.get('endTime') === String(slowEnd - 1);
-    await Promise.all([browser.waitForEvent('request', delayed), select('#candle-again', { start:slowEnd - 5 * minute })]);
+    const settled = Promise.race(['requestfinished', 'requestfailed'].map(event => browser.waitForEvent(event, delayed)));
+    const [slow] = await Promise.all([browser.waitForEvent('request', delayed), select('#candle-again', { start:slowEnd - 5 * minute })]);
     await page.locator('#quantity').click();
     await until(s => s.order, 'return to order while the candle loads');
-    const finished = browser.waitForEvent('requestfinished', delayed);
     release.resolve();
-    await finished;
+    assert.equal(await settled, slow);
+    if (slow.failure()) assert.match(slow.failure().errorText, /ERR_ABORTED/);
+    else assert.equal((await slow.response()).status(), 200);
     await page.locator('#quantity').fill('3');
     assert.ok((await display()).order);
     assert.equal(browser.pages().length, tabs);

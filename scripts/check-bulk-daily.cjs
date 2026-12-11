@@ -333,12 +333,15 @@ async function installed() {
     const panel = await openPanel();
     assert.deepEqual(calls, []);
     await track(panel);
+    assert.equal(calls.filter(t=>t==='fills').length, 1);
     assert.equal(calls.filter(t=>t==='fullAccount').length, 2);
     await panel.click('Enable in this tab');
     await pauseUntil(() => panel.read(root => root.textContent.includes('Order safeguards · Orders can proceed') &&
       root.textContent.includes('Daily loss limit · Until') && !root.textContent.includes('Pause triggered')),
       8000, 'daily limit with unverified native identity');
-    assert.equal(calls.filter(t=>t==='fills').length, 1);
+    // Tracking reads posted cash flows. The default safeguard has a separate
+    // accounting basis, so it must read and cache its own ledger once.
+    assert.equal(calls.filter(t=>t==='fills').length, 2);
 
     // The poller can switch to tracking before its position request finishes.
     // Both tracking tabs must discard the shared total immediately, even though
@@ -356,7 +359,7 @@ async function installed() {
       await pauseUntil(() => tab.read(root => root.textContent.includes('Tracking only') &&
         !root.querySelector('#bulk-daily-status .private-amount')), 3000, 'cross-tab BULK invalidation');
     }
-    assert.equal(calls.filter(t=>t==='fills').length, 1);
+    assert.equal(calls.filter(t=>t==='fills').length, 2);
     console.log('PASS installed BULK daily P&L, English panel and cross-tab snapshot invalidation.');
   } finally {
     await context.close();

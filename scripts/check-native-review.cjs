@@ -23,7 +23,7 @@ const envelope = (data) => ({data,hasMore:false,nextCursor:null});
 async function check(page, id, venue, market, similar = false) {
   const historyCalls=[];
   if (market || similar) await page.clock.setFixedTime(new Date(t+12*bar));
-  await page.route('https://**/*',async route=>{
+  await page.context().route('https://**/*',async route=>{
     const u = new URL(route.request().url()), q = u.searchParams;
     let body;
     if (u.pathname.startsWith('/v1/users/') && u.pathname.endsWith('/positions')) {
@@ -134,7 +134,7 @@ async function check(page, id, venue, market, similar = false) {
       const page=await context.newPage();
       page.setDefaultTimeout(9000);
       try{await check(page,manifest.id,venue,market,similar);console.log('PASS '+venue+' installed native review fixture'+(market?' with delayed market':similar?' with similar positions':''));}
-      finally{market?.resolve();await page.close();}
+      finally{market?.resolve();await page.close();await context.unrouteAll({behavior:'wait'});}
     }
   } finally {await context.close();}
 })().catch(error=>{console.error(error.message);process.exitCode=1;});
