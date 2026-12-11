@@ -343,13 +343,20 @@ async function checkRelease(candidate,rollback) {
       for (const [i,feature] of features.entries()) await toggle(feature,false,features.slice(i+1));
     });
     await open(candidate,'restart with permissions removed',page=>controls(page,[]));
-    await open(rollback,'same-ID pre-assistance rollback retains plan',async page=>{
-      assert.equal(await page.locator('#assistance-settings').count(),0);
-      await stored(page,[]);
+    await open(candidate,'explicit opt-in before the offline compatibility build',async page=>{
+      const toggle=await controls(page,[]);
+      await toggle('direction',true,[]);
     });
-    await open(candidate,'reinstall keeps six features off and plan intact',page=>controls(page,[]));
+    await open(rollback,'same-ID offline rollback retains plans and stored consent',async page=>{
+      assert.equal(await page.locator('#assistance-settings').count(),0);
+      await stored(page,['direction']);
+    });
+    await open(candidate,'reinstall retains consent and allows explicit revocation',async page=>{
+      const toggle=await controls(page,['direction']);
+      await toggle('direction',false,[]);
+    });
     const reference=analyses.find(row=>row.build===rollback).snapshot;
-    assert.equal(analyses.length,6);
+    assert.equal(analyses.length,7);
     for(const {step,snapshot} of analyses)
       assert.deepEqual(snapshot,reference,flavor+' replay differs from pre-assistance release at '+step);
     console.log('PASS',flavor,'draft inputs and replay results match rollback before enablement, with all enabled, after revocation, restart and reinstall');
