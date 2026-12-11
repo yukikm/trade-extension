@@ -63,7 +63,7 @@ test('Pacifica verifies two observations, preserving the source time and partial
   const result = await pacRead({ positions: { data: [position] }, orders: { data: [resting] } });
   assert.equal(result.complete, true);
   assert.deepEqual([result.positions[0].basisQuote, result.positions[0].quantity, result.positions[0].sequence], ['USDC', '2.01', '101']);
-  assert.deepEqual(result.orders[0], { id: '82', side: 'sell', remaining: '1', unit: 'SOL',
+  assert.deepEqual(result.orders[0], { id: '82', orderType: 'limit', side: 'sell', remaining: '1', unit: 'SOL',
     sequence: '101', updatedAt: now - 30, reduceOnly: true, targetPositionId: result.positions[0].id });
   assert.deepEqual((await pacRead()).positions, []);
   assert.equal((await pacRead()).complete, true);
