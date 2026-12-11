@@ -31,6 +31,9 @@ export function priceIndex(candles, asOf) {
   return {
     keys: () => versions.keys(),
     get(time, knownBy = asOf) {
+      // A historical lookup can be earlier than the replay horizon. Even
+      // an early provider stamp must never reveal the final, still-open bar.
+      if (!(time + BAR <= knownBy)) return null;
       let newest = -Infinity;
       let selected = null;
       for (const [available, bar] of versions.get(time) ?? []) {
@@ -203,7 +206,7 @@ function bounds(index) {
 
 // A missing signal is different from a known non-match. In both modes the
 // signal uses only revisions available when that historical decision was made.
-function signalAt(index, time, reference, direction, thresholdPct) {
+export function signalAt(index, time, reference, direction, thresholdPct) {
   const t = time - BAR;
   if (reference) {
     const features = spotFeatures(index, t, time);
@@ -436,6 +439,9 @@ export function replay(options) {
         tr('保有期間が重なる局面も別々に試算。連続して売買した成績ではありません。', 'Overlapping positions count separately. These results do not represent sequential trades.'),
       ] : [tr('UTC毎時20分に確定済みの現物終値を15分前と比較し、25分の先物始値で入る。', 'At 20 minutes past each UTC hour, compare the latest closed spot price with its value 15 minutes earlier. Enter at the perp open 5 minutes later.')]),
       tr('先物は各足の終了までに公表された値を使用。', 'Perp prices must be available by candle close.'),
+      ...([spot, perp].some(rows => rows?.some(bar => bar && bar.time + BAR <= asOf && bar.availableAt == null))
+        ? [tr('参考試算 · 配信時刻が不明な足は終了時に利用できたと仮定。実際の配信時刻は証明対象外です。',
+          'Reference estimate · Bars without publication times are assumed available at close. Actual delivery is outside the proof.')] : []),
       exitRule.exitMode === 'time'
         ? tr(model.holdMinutes + '分後の始値で決済。', 'Exit at the candle open after ' + model.holdMinutes + ' minutes.')
         : tr('入口始値を基準に利確幅 ', 'Take profit at ') +
