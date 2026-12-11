@@ -15,6 +15,7 @@ import { compareDirections } from './direction-comparison.js';
 import { initAssistanceSettings } from './assistance-settings.js';
 import { initExplanationSettings, mountExplanation } from './explanation-ui.js';
 import { changePercent as pct, historyExplanation, marketExplanation, matchesOrderView, sizeExplanation, takeOrderView } from './pretrade-explanations.js';
+import { pacificaOrderControl } from './pacifica-order-ui.js';
 import { referenceControl } from './reference-ui.js';
 import { isOrderAsset } from './markets.js';
 import { showInterventions } from './interventions-ui.js';
@@ -541,6 +542,7 @@ function renderPlans() {
         await refreshPlans();
         if (page === 'plans') list.children[index]?.querySelector('.entry-reference summary')?.focus({ preventScroll:true });
       });
+      if (p.venue === 'pacifica' && p.entryReference) box.append(pacificaOrderControl(p,plans));
       if (p.bulkReceipt && !tracking?.orderId) box.append(el('p',
         tr('BULK応答の注文IDを取得済み。取引レビューで履歴を取り込むと照合します。',
           'BULK returned an order ID. Import history in Trade review to verify it.')));
