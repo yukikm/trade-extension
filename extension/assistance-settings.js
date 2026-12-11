@@ -349,8 +349,8 @@ export function initAssistanceSettings({readEvidence = () => null,
           if (!request) status.textContent=ready ? '' : tr('観察対象を1タブだけ選び、対応する口座履歴を読み込んでください。',
             'Enable observation in exactly one tab and load matching account history.');
         });
-        details.append(el('p',tr('取引所タブの「休止ルール」で観察を開始してください。保存した日次上限と、同じ口座の履歴が必要です。',
-          'Start observing in the exchange tab under Order safeguards. A saved daily limit and matching account history are required.')));
+        details.append(el('p',tr('取引所タブの「休止ルール」で観察を開始してください。保存した日次上限と、同じ口座の履歴が必要です。BULK以外は日次上限の集計方法で「受払の計上日」を選んで保存してください。',
+          'Start observing under Order safeguards on the exchange tab. A saved daily limit and matching account history are required. On venues other than BULK, select Cashflow posting day for the daily limit and save the safeguards.')));
       }
       const available=!!read(feature,false);
       review.hidden=!available; review.disabled=!paired || !enabledHere || !available;
