@@ -318,9 +318,12 @@ async function check(locale) {
     assert.equal(browser.pages().length, tabs);
     // The linked order is valid only through the next five-minute close. Start the
     // handoff with enough time to bind the native input and verify the new dashboard.
+    // Four panel clicks (10 s each), seven browser waits (8 s each), bind (5 s),
+    // two content updates (6 s each), plus 20 s for browser/worker scheduling.
+    const handoffWindow = 4 * 10_000 + 7 * browserTimeout + 5000 + 2 * 6000 + 20_000;
     const nextClose = (Math.floor(Date.now() / (5 * minute)) + 1) * 5 * minute;
-    if (nextClose - Date.now() < 2 * browserTimeout)
-      await pauseUntil(() => Date.now() >= nextClose, 2 * browserTimeout + 1000, 'next live order window');
+    if (nextClose - Date.now() < handoffWindow)
+      await pauseUntil(() => Date.now() >= nextClose, handoffWindow + 1000, 'next live order window');
     await panel.setUnit('SOL');
     await panel.select('side', 'short');
     await panel.click('#pick-size');
@@ -330,6 +333,36 @@ async function check(locale) {
     await until(s => /Backtest with order settings|注文条件でバックテスト/.test(s.labels), 'linked order');
     await select('#candle-again');
     await until(s => s.metrics.includes('2.50×') && s.trades.includes('101'), 'same candle with a short order');
+    // The public ticker can expire sooner than the candle window. Inspect the
+    // actual bound estimate immediately before the click, even after a slow render.
+    const [venueTab] = await worker.evaluate(url => chrome.tabs.query({url}), page.url());
+    const pendingKey = 'perp-atlas/live/' + venueTab.id + '/pending';
+    const shortReceipt = () => worker.evaluate(async key => {
+      const r = (await chrome.storage.session.get(key))[key];
+      if (!r) return null;
+      if (!Number.isSafeInteger(r.validUntil)) throw Error('Missing pending estimate expiry');
+      const {id, venue, symbol, side, notional} = r.value;
+      return {id, venue, symbol, side, notional, until:r.validUntil};
+    }, pendingKey);
+    // Click/new tab run concurrently (10 s), then navigation and OHLC (8 s each).
+    const minimumRemaining = 10_000 + 2 * browserTimeout + 4000;
+    let receipt = await shortReceipt();
+    for (let renewal = 0; !receipt || receipt.until - Date.now() < minimumRemaining; renewal++) {
+      assert.ok(renewal < 2, 'Could not obtain a current public quote for the candle handoff');
+      const previous = receipt;
+      if (previous) await pauseUntil(() => Date.now() >= previous.until, minimumRemaining + 1000, 'quote expiry');
+      await page.locator('#quantity').click();
+      await panel.click('#refresh');
+      await pauseUntil(async () => {
+        const next = await shortReceipt();
+        return next && next.id !== previous?.id && next.until - Date.now() >= minimumRemaining;
+      },browserTimeout,'renewed live estimate');
+      await panel.click('#last-candle');
+      await until(s => s.metrics.includes('2.50×') && s.trades.includes('101') &&
+        /Backtest with order settings|注文条件でバックテスト/.test(s.labels), 'same candle and renewed order');
+      receipt = await shortReceipt();
+    }
+    assert.deepEqual([receipt.venue, receipt.symbol, receipt.side, receipt.notional], ['bulk','SOL','short',309]);
     await verifyDashboard(() => panel.click('#candle-dashboard'), 309);
     await page.bringToFront();
     // A venue can update its form without a trusted user click.
