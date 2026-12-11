@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { cpSync, lstatSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { verifyMedia } from './release-media.mjs';
 import { betaManifestKey } from './beta-identity.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -66,6 +67,27 @@ with zipfile.ZipFile(standard) as local, zipfile.ZipFile(hosted) as beta:
     if (!bytes.equals(readFileSync(join(temp, 'dist', name)))) throw Error('Release differs from rebuild: ' + name);
     return createHash('sha256').update(bytes).digest('hex') + '  ' + name + '\n';
   });
+  if (process.argv.includes('--browser')) {
+    for (const [index, edition] of ['standard', 'beta'].entries()) {
+      const install = join(temp, edition);
+      // Use the inspected rebuild whose complete bytes matched the release ZIP.
+      run('python3', ['-m', 'zipfile', '-e', join(temp, 'dist', files[index]), join(install, 'extension')]);
+      for (const name of ['extension-browser.cjs', 'check-replay-journey.cjs', 'release-permissions.cjs', 'beta-identity.js'])
+        cpSync(join(root, 'scripts', name), join(install, 'scripts', name));
+      execFileSync(process.execPath, ['scripts/check-replay-journey.cjs', edition, version],
+        { cwd: install, stdio: 'inherit' });
+    }
+    for (const name of ['extension-browser.cjs', 'check-portable-demo.mjs'])
+      cpSync(join(root, 'scripts', name), join(temp, 'scripts', name));
+    execFileSync(process.execPath, ['scripts/check-portable-demo.mjs'], { cwd: temp, stdio: 'inherit' });
+  }
+  if (process.argv.includes('--media')) {
+    const media = verifyMedia(dist,'perp-atlas-'+version+'-demo');
+    const all = checksums.replace('.txt','-with-media.txt');
+    writeFileSync(join(temp,all),[...lines,...media].join(''));
+    renameSync(join(temp,all),join(dist,all));
+    console.log('PASS English and Japanese walkthroughs and screenshots · dist/'+all);
+  }
   writeFileSync(join(temp, checksums), lines.join(''));
   renameSync(join(temp, checksums), join(dist, checksums));
   console.log(`PASS Perp Atlas ${version} · ${count} files per ZIP, pinned beta and offline demo · dist/${checksums}`);
