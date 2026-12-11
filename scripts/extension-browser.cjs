@@ -115,12 +115,13 @@ async function panelDriver(page) {
           );
           if (!node || node.disabled || !node.checkVisibility()) return null;
           node.scrollIntoView({ block: 'nearest' });
-          const rect = node.getBoundingClientRect();
-          const x = rect.x + rect.width / 2,
-            y = rect.y + rect.height / 2;
-          if (document.elementFromPoint(x, y) !== root.host || !node.contains(root.elementFromPoint(x, y)))
-            return null;
-          return [x, y];
+          // Inline links can wrap. Their bounding box can have empty space between lines.
+          for (const rect of node.getClientRects()) {
+            const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+            if (document.elementFromPoint(x, y) === root.host && node.contains(root.elementFromPoint(x, y)))
+              return [x, y];
+          }
+          return null;
         }, label),
       10000,
       label
