@@ -120,7 +120,7 @@ export function initAssistanceSettings({readEvidence = () => null,
         owner={venue:o.venue,account:o.account,revision:o.revision};
       }
       const fingerprint=JSON.stringify([feature,input.locale,input.facts,values,source.revision ?? null,owner,source.comparison]);
-      return {input,values,owner,fingerprint, comparison:source.comparison,sizeReport:feature==='size' ? source.report : null};
+      return {input,values,owner,fingerprint, comparison:source.comparison,behavior:source.behavior,sizeReport:feature==='size' ? source.report : null};
     } catch { return null; }
   }
   function valid(r) {
@@ -137,6 +137,18 @@ export function initAssistanceSettings({readEvidence = () => null,
       if (key) list.append(el('li',tr(...slots[key])+' · '+r.values[i]));
     }
     state.replaceChildren(el('strong',tr(...wording[data.focus])));
+    if (r.behavior) {
+      const {win,ratio,wait,usualWait}=r.behavior;
+      const fact=el('p',tr('観測 · 直前の決済からの間隔（通常との差、ミリ秒） ', 'Observation · Interval vs typical (ms) ')+
+        (wait-usualWait)+tr(' · 通常の元本比 ',' · Size vs typical ')+Number(ratio).toFixed(2)+'×');
+      const question=el('p',win ?
+        tr('仮説 · 利益の後、予定外に増額しましたか？ 事前の計画と照らしてみてください。',
+          'Hypothesis · Did you increase size beyond plan after a win? Check against your original plan.') :
+        tr('仮説 · 損失の後、取り戻そうと急ぎましたか？ 事前の計画と照らしてみてください。',
+          'Hypothesis · Did you rush to recover a loss? Check against your original plan.'));
+      if (data.focus==='ask_user') state.append(question,fact);
+      else state.append(fact,question);
+    }
     if (r.sizeReport) state.append(sizeResult(r.sizeReport,data.focus.slice('size_'.length)));
     if (r.comparison) state.append(directionView(r.comparison,data.focus));
     state.append(list,el('p',tr(...wording[data.caveat])));
@@ -244,6 +256,9 @@ export function initAssistanceSettings({readEvidence = () => null,
         explanationOrigin+' → OpenAI · Up to 10 standard requests per person per UTC day, one at a time. The server budget also applies.')),
       el('p',tr('アプリは要求本文と応答を保存しません。OpenAIの不正利用監視で通常最長30日間保持される場合があります。無効化するとこの端末の許可を消去し、進行中の要求と表示を終了します。',
         'The app does not store request or response bodies. OpenAI may retain them for abuse monitoring for up to 30 days. Disabling a feature removes its local permission, cancels a pending request and clears the result.')));
+    if (feature==='behavior') details.append(el('p',tr(
+      '取引の振り返りで再注文の比較を開きます。待機時間差（ミリ秒）、通常元本比から1を引いた差、件数の符号のみを送ります。本人の回答は送信しません。',
+      'Open the re-entry comparison in Trade review. Only the signs of the wait delta (ms), size ratio minus one and count are shared. Answers stay local.')));
     if (feature==='size' && panel.open) {
       const r=read('size',false);
       if (r?.sizeReport) {

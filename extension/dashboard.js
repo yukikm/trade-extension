@@ -7,6 +7,7 @@ import { mountAccountErasure } from './account-erasure-ui.js';
 import { assessmentPicker, assessmentTitle, assessmentView } from './holdout-assessment-ui.js';
 import { readAssessment } from './holdout-assessment.js';
 import { mountExecution, savedExecution } from './execution-ui.js';
+import { readBehaviorEvidence } from './behavior-review.js';
 import { mountSizeView } from './size-view.js';
 import { sizeEntry } from './size-candidates.js';
 import { compareDirections } from './direction-comparison.js';
@@ -87,6 +88,7 @@ $('mode').value = requestedDemo ? 'demo' : 'live';
 initExplanationSettings();
 let comparisonCache, sizeView;
 const assistance = initAssistanceSettings({readEvidence(feature) {
+  if (feature === 'behavior') return page === 'journal' ? readBehaviorEvidence() : null;
   if (feature === 'size') return sizeView?.evidence();
   if (feature !== 'direction' || !calc || !data || page !== 'analysis') return null;
   if (comparisonCache?.source === calc) return comparisonCache.value;
@@ -724,6 +726,10 @@ sizeView = mountSizeView({container:$('holdout-assessment'), context() {
     holdMinutes:calc.draft.holdMinutes, carryBpsPerHour:$('carryBpsPerHour').value,
     stop:$('stopLossPrice').value, feeBps:$('feeBps').value, slippageBps:$('slippageBps').value, owner};
 },changed:()=>{if ($('assistance-settings').open) void assistance.refresh();}});
+window.addEventListener('perp-behavior-changed',()=>{
+  if ($('assistance-settings').open) void assistance.refresh();
+  else assistance.invalidate();
+});
 window.addEventListener('perp-account-erasing',()=>sizeView.clear());
 localHistoryChanges.addEventListener('change',()=>sizeView.clear());
 let positionChange;
