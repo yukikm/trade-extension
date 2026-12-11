@@ -101,3 +101,55 @@ import { signalAt } from '../extension/analysis.js';
   }
   assert.deepEqual(enteredBudgets, new Set([1,100,317]));
 }
+
+// The model starts after ticket/lot verification. Only known exit-only
+// take-profit and stop-loss routes are normalized to reduceOnly.
+{
+  const { evaluateOrder, acceptedLotQuantity } = globalThis.PerpAtlasOrderDecision;
+  const active = { status:'active', until:100 };
+  const unknown = { status:'unknown' };
+  const rules = { inactive:[{status:'inactive'}], unknown:[unknown], active:[active], mixed:[unknown,active] };
+  const routes = {
+    unverified:{routeVerified:false}, stale:{positionFresh:false}, unsupported:{operation:'unsupported'},
+    cancel:{operation:'cancel'}, reduceOnly:{operation:'reduceOnly'}, takeProfit:{operation:'reduceOnly'},
+    stopLoss:{operation:'reduceOnly'}, order:{}, replace:{operation:'replace'},
+    openLong:{mode:'hedge', leg:'long', effect:'open'}, openShort:{mode:'hedge', leg:'short', effect:'open'},
+    closeLong:{mode:'hedge', leg:'long', effect:'close'}, closeShort:{mode:'hedge', leg:'short', effect:'close'},
+    noLeg:{mode:'hedge', effect:'close'},
+  };
+  const examples = new Set();
+  const guardRows = vectors('Guard');
+  assert.equal(guardRows.length, 5040);
+  for (const row of guardRows) {
+    assert.equal(row.length, 8);
+    const [label, position, quantity, side, now, state, purpose, decision] = row;
+    assert.ok(Object.hasOwn(routes, label) && (state === 'invalid' || Object.hasOwn(rules, state)));
+    const order = { routeVerified:true, positionFresh:true, operation:'order', mode:'net',
+      ...routes[label], position, quantity, side, now:Number(now), rules:rules[state] };
+    const result = evaluateOrder(order);
+    assert.deepEqual([result.purpose, result.decision], [purpose, decision], row.join(','));
+    examples.add(row.join(','));
+  }
+  for (const row of [
+    'order,2,1,sell,99,active,reduce,pass', 'order,2,2,sell,99,active,close,pass',
+    'order,2,3,sell,99,active,reverse,pause', 'order,2,3,sell,100,active,reverse,unknown',
+    'order,2,3,sell,101,active,reverse,unknown', 'noLeg,2,1,sell,99,active,unknown,unknown',
+    'cancel,2,3,sell,99,active,cancel,pass', 'reduceOnly,2,3,sell,99,active,reduceOnly,pass',
+    'takeProfit,2,3,sell,99,active,reduceOnly,pass', 'stopLoss,2,3,sell,99,active,reduceOnly,pass',
+  ]) assert.ok(examples.has(row), row);
+  // The parser is tested separately from the integer-lot proof. Unknown or
+  // expired lot assumptions must never convert an oversized raw size into an entry.
+  const lot = { unit:'SOL', step:'0.1', observedAt:90, validUntil:100, rounding:'exact' };
+  const check = (raw, terms, at) => evaluateOrder({
+    routeVerified:true, positionFresh:true, operation:'order', mode:'net', side:'sell', position:'2',
+    quantity:acceptedLotQuantity(raw, terms, 'SOL', at), now:at, rules:[{status:'active', until:150}],
+  });
+  assert.equal(check('2.01', lot, 99).decision, 'unknown');
+  assert.equal(check('2.01', {...lot, rounding:'floor'}, 99).purpose, 'close');
+  assert.equal(check('2.1', lot, 99).decision, 'pause');
+  assert.equal(check('2.1', lot, 100).decision, 'unknown');
+}
+
+const guardLabel = readFileSync('extension/control-lab.js','utf8').match(/Guard v1 · [a-f0-9]+ · order-decision.js [a-f0-9]+/)?.[0];
+checkRevision('verification/Guard.lean',guardLabel);
+checkRevision('extension/order-decision.js',guardLabel);

@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test:proofs": "node scripts/check-proofs.mjs && node --test test/position-cap.test.js test/analysis.test.js test/similar-replay.test.js",
+    "test:proofs": "node scripts/check-proofs.mjs && node --test test/position-cap.test.js test/analysis.test.js test/similar-replay.test.js test/order-control.test.js test/order-lots.test.js",
     "test": "node --test test/*.test.js",
     "package": "node scripts/package.js",
     "package:demo": "node scripts/package-demo.mjs",
