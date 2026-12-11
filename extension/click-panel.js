@@ -64,7 +64,7 @@
     return false;
   }
 
-  function mount({ shadow, context, symbol, name, send, active, reveal, editing, bound, picking, amount, priceFormat, utc, linkedOrder, openCandle, selectCandle, cancelCandle }) {
+  function mount({ shadow, context, symbol, name, send, active, reveal, editing, bound, picking, amount, priceFormat, utc, linkedOrder, openCandle, selectCandle, cancelCandle, stopPublicReads }) {
     const card = shadow.querySelector('.card');
     shadow.adoptedStyleSheets = [...shadow.adoptedStyleSheets, sheet];
     const el = (tag, cls, ...children) => {
@@ -117,7 +117,7 @@
     nav.append(order, market, inspect, candle, selected);
     nav.hidden = !chartSymbol;
     const controller = new AbortController();
-    let current = 'order', lastRow, lastCandle, revision = 0;
+    let current = 'order', lastRow, lastCandle, formingWatch, revision = 0;
     const small = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 4 });
     const number = value => positive(value)
       ? (value < 1e-8 ? small.format(value) : priceFormat.format(value)) : '—';
@@ -141,6 +141,7 @@
 
     function reviewButton(query, valid) {
       const open = button(tr('この建玉の詳細 ↗', 'Position details ↗'), async () => {
+        if (!valid()) return;
         open.disabled = true;
         const reply = await send('live-click-review', query).catch(() => null);
         if (!valid()) return;
@@ -160,11 +161,80 @@
     async function inspectCandle() {
       const direct = shadow.getElementById('pick-chart');
       if (!canPickCandle || direct.disabled) return;
+      if (current === 'candle') {
+        stopPublicReads?.('inspection');
+        ++revision;
+        stopForming();
+        lastCandle = null;
+        candle.hidden = true;
+        inspect.hidden = false;
+        view.replaceChildren();
+      }
       feedback.hidden = false;
       card.scrollTop = 0;
       const own = revision;
       const bar = await selectCandle(feedback);
       if (bar && active() && revision === own) show({ kind: 'candle', bar });
+    }
+
+    function stopForming() {
+      if (!formingWatch) return;
+      formingWatch.abort();
+      formingWatch = null;
+      lastCandle = null;
+      candle.hidden = true;
+      inspect.hidden = !canPickCandle || current === 'market';
+    }
+
+    function formingCandle(bar, again) {
+      const watch = new AbortController();
+      formingWatch = { abort: () => watch.abort(), refresh: close };
+      const eventName = 'perp-atlas:chart-' + bar.token;
+      const end = bar.start + bar.minutes * 60_000;
+      let reading = false;
+      const discard = message => {
+        if (watch.signal.aborted) return;
+        stopPublicReads?.('inspection');
+        stopForming();
+        if (current === 'candle') view.replaceChildren(note(message || tr('チャートが変わりました。足を選び直してください。',
+          'The chart changed. Select a candle again.')), again);
+      };
+      document.addEventListener(eventName + '-invalid', () => discard(), { signal: watch.signal });
+      renderCandle.forming(view, bar, again);
+      async function close() {
+        if (!active() || current !== 'candle' || watch.signal.aborted || reading || Date.now() < end) return;
+        const own = revision;
+        const currentPick = () => active() && own === revision && !watch.signal.aborted &&
+          !document.dispatchEvent(new Event(eventName + '-check', { cancelable: true }));
+        if (!currentPick()) return;
+        clearTimeout(timer);
+        reading = true;
+        // A retry must re-export the selected chart candle before checking
+        // public OHLC again. Keep any earlier result out of the new view.
+        lastCandle = { kind: 'candle', bar };
+        view.replaceChildren(note(tr('確定足を再取得中…', 'Reading the closed candle…')), again);
+        const result = await send('live-chart-close', { bar, token: bar.token }).catch(() => null);
+        if (!currentPick()) return;
+        if (!result?.bar || result.bar.provisional) return discard(result?.error);
+        view.replaceChildren();
+        const verified = await renderCandle(view, result.bar, currentPick, again);
+        if (!currentPick()) return;
+        // Keep the confirmed view on navigation only after its public OHLC agrees.
+        reading = false;
+        if (verified) {
+          document.dispatchEvent(new Event(eventName + '-verified'));
+          lastCandle = { kind: 'candle', bar: result.bar };
+          candle.hidden = false;
+          inspect.hidden = true;
+        }
+      }
+      const timer = setTimeout(close, Math.max(0, end - Date.now()));
+      watch.signal.addEventListener('abort', () => {
+        clearTimeout(timer);
+        document.dispatchEvent(new Event(eventName + '-stop'));
+      }, { once: true });
+      // The marketplace can move between the MAIN-world export and its reply.
+      if (document.dispatchEvent(new Event(eventName + '-check', { cancelable: true }))) discard();
     }
 
     function scenario(row, reference) {
@@ -234,26 +304,9 @@
       return section;
     }
 
-    async function marketDetails(block, pick, valid) {
-      const reply = await send('live-click-market', { symbol: pick.symbol }).catch(() => null);
-      if (!valid()) return;
-      const m = reply?.market;
-      if (!m) {
-        block.replaceChildren(note(tr('直近の確定5分足を確認できません。出来高ゼロの約定足は対象外です。',
-          'No verified close for the latest 5-minute candle. Trade candles with zero volume are excluded.')));
-        return;
-      }
-      block.replaceChildren(el('div', 'topline', el('h2', '', '$' + number(m.close)),
-        note(m.oracle ? tr('オラクル参照値', 'Oracle reference') : tr('先物終値', 'Perp close'))),
-        stats(metric(tr('15分騰落', '15 min'), pct(m.change15), m.change15), metric(tr('1時間騰落', '1 hour'), pct(m.change60), m.change60)));
-      if (positive(m.low) && m.high > m.low) {
-        const range = el('div', 'range', el('i'));
-        range.firstChild.style.left = Math.max(0, Math.min(100, (m.close - m.low) * 100 / (m.high - m.low))) + '%';
-        block.append(note(tr('直近1時間の値幅', '1-hour range')), range,
-          el('div', 'topline', note('$' + number(m.low)), note('$' + number(m.high))));
-      }
-      block.append(note(tr('確定5分足 · ', 'Closed 5-minute candle · ') + date(m.time)));
-    }
+    const marketDetails = globalThis.PerpAtlasMarket.create({
+      el, note, pair, stats, metric, button, number, pct, send, name, venue: context.venue,
+    });
 
     function compareButton(block, query, trade, valid) {
       const compare = button(tr('15・30・60分後の決済を比較', 'Compare 15, 30 and 60 min exits'), async () => {
@@ -290,14 +343,15 @@
     async function imported(block, pick, valid) {
       const isTrade = pick.kind === 'history' && !pick.tab;
       const { symbol, id, idKind, time, side, quantity, entry, exit, price, pnl } = pick;
-      const query = { symbol, evidence: isTrade ? { id, idKind, time, side, quantity, entry, exit, price, pnl } : {} };
+      const query = { symbol, evidence: isTrade ? { id, idKind, time, side, quantity, entry, exit, price, pnl, nativeAmounts: pick.nativeAmounts, positionAddress: pick.positionAddress } : {} };
       const reply = await send('live-click-history', query).catch(() => null);
       if (!valid()) return;
       const summary = reply?.summary, trade = summary?.matched;
       block.replaceChildren();
       if (isTrade && trade) {
         block.append(el('h3', '', tr('取込履歴と一致', 'Matched to imported history')),
-          pair(tr('純損益', 'Net P&L'), summary.matchedNetLabel ?? money(trade.net), trade.net),
+          pair(Object.hasOwn(trade, 'tradeNet') ? tr('取引純損益', 'Trade net P&L') : tr('純損益', 'Net P&L'),
+            summary.matchedNetLabel ?? money(trade.net), trade.tradeNet ?? trade.net),
           pair(tr('保有時間', 'Held for'), priceFormat.format((trade.closedAt - trade.openedAt) / 60000) + tr('分', ' min')));
         if (summary.matchKey) {
           query.matchKey = summary.matchKey;
@@ -320,6 +374,13 @@
 
     function show(pick) {
       if (!pick || !active()) return;
+      const returning = formingWatch && pick === lastCandle;
+      if (returning && current === 'candle') {
+        formingWatch.refresh();
+        return;
+      }
+      if (!returning && (pick.kind === 'candle' || lastCandle?.bar?.provisional)) stopForming();
+      stopPublicReads?.('inspection');
       const own = ++revision;
       const valid = () => active() && own === revision;
       cancelCandle();
@@ -350,7 +411,9 @@
         const again = button(tr('別の足を選択', 'Pick another candle'), inspectCandle);
         again.id = 'candle-again';
         view.append(el('div', 'topline', el('h3', '', name), note(tr('選択したローソク足', 'Selected candle'))));
-        void renderCandle(view, pick.bar, valid, again);
+        if (returning) formingWatch.refresh();
+        else if (pick.bar.provisional) formingCandle(pick.bar, again);
+        else void renderCandle(view, pick.bar, valid, again);
         if (context.venue === 'phoenix') view.append(note(tr('1 USDC＝1 USDと仮定。', 'Assumes 1 USDC = 1 USD.')));
         return;
       }
@@ -433,15 +496,16 @@
         const showing = (resetRow && ['history','position'].includes(current)) || (resetCandle && current === 'candle') ||
           (current === 'market' && affects(chartSymbol));
         if (resetRow) { lastRow = null; selected.hidden = true; }
-        if (resetCandle) { lastCandle = null; candle.hidden = true; }
+        if (resetCandle) { stopForming(); lastCandle = null; candle.hidden = true; }
         if (showing) show({kind:'order'});
       }
     }
     return {
       eraseMarkets,
+      candle: bar => show({ kind: 'candle', bar }),
       order: () => show({ kind: 'order' }),
       market: () => chartSymbol && show({ kind: 'market', symbol: chartSymbol }),
-      destroy: () => { ++revision; controller.abort(); },
+      destroy: () => { ++revision; stopForming(); controller.abort(); },
     };
   }
   globalThis.PerpAtlasClick = Object.freeze({ mount });

@@ -154,6 +154,8 @@ test('Jupiter posted daily rules exhaust offset pages and separate the local day
     return Response.json({ count:3, dataList:rows.toReversed().slice(offset,offset+2) });
   }});
   const result = await lookup('jupiter', { account, dailyBasis:'posted-cashflows', dailyLimit:'3', timeZone:'UTC' });
+  const tracked = await lookup('jupiter', {account,timeZone:'UTC',dailyOnly:true});
+  assert.deepEqual([tracked.daily.net,tracked.rules],['8',[]]);
   assert.deepEqual(starts, [0,2]);
   assert.deepEqual([result.daily.net, result.rules[0].status], ['8','inactive']);
 });

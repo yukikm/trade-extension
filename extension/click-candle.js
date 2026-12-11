@@ -1,3 +1,4 @@
+import { publicMarketFetch } from './public-market-reads.js';
 import { tr } from './i18n.js';
 import { chartBar, matchChartBar, matchChartSelection } from './live-chart.js';
 import { loadChartMinute, loadMarket } from './market.js';
@@ -40,14 +41,15 @@ function cachedMatch(data, venue, bar, now, symbol) {
 
 // Revalidate the isolated panel's selection before any network request. The
 // native chart identifies the interval, never the source of the market data.
-export async function clickCandle(venue, raw, { now = Date.now(), fetcher = globalThis.fetch, readCache, symbol = 'SOL' } = {}) {
+export async function clickCandle(venue, raw, { now = Date.now(), fetcher = publicMarketFetch, readCache, symbol = 'SOL' } = {}) {
   const bar = typeof venue === 'string' && Number.isSafeInteger(now) && chartBar(venue, raw, now, symbol);
   if (!bar) throw Error(tr('選択した市場の確定足を確認できません。', 'Cannot verify the selected closed candle.'));
   const oracle = isOracle(venue);
   if (bar.minutes !== 1 && readCache) {
     try {
-      const match = cachedMatch(await readCache(venue, symbol), venue, bar, now, symbol);
-      if (match) return { ...match, oracle };
+      const cached = await readCache(venue, symbol);
+      const match = cachedMatch(cached, venue, bar, now, symbol);
+      if (match) return { ...match, oracle, retrievedAt: cached.retrievedAt };
     } catch { /* A missing or conflicting cache entry needs an independent read. */ }
   }
 
@@ -58,5 +60,5 @@ export async function clickCandle(venue, raw, { now = Date.now(), fetcher = glob
     ? await loadChartMinute(venue, bar.start, { now: end, symbol, fetcher })
     : await loadMarket(venue, { now: end, symbol, fetcher, chartMinutes: bar.minutes, chartOnly: true, allowPerpOnly: true });
   const match = await matchChartSelection(bar, data, fetcher);
-  return { ...match, oracle, ...(data.spotError && { spotError: data.spotError }) };
+  return { ...match, oracle, gaps: data.gaps, retrievedAt: data.retrievedAt, ...(data.spotError && { spotError: data.spotError }) };
 }

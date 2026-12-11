@@ -67,6 +67,20 @@
     return false;
   }
 
+  const dialogSelector = 'dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"]';
+  function modalOpen() {
+    return [...document.querySelectorAll(':modal,[aria-modal="true"]')].some(visible);
+  }
+
+  function dialogAction(button) {
+    if (!button) return false;
+    if (button.closest(dialogSelector) || button.hasAttribute('popovertarget') ||
+        button.getAttribute('command') === 'show-modal' || button.getAttribute('aria-haspopup') === 'dialog') return true;
+    return ['aria-controls', 'aria-owns', 'commandfor'].some(attribute =>
+      (button.getAttribute(attribute) || '').split(/\s+/).some(id =>
+        id && button.getRootNode().getElementById(id)?.matches(dialogSelector)));
+  }
+
   function entryRoute(venue, data, button, scope) {
     if (!(button instanceof HTMLButtonElement) || !scope.contains(button) || !visible(button) ||
         button.disabled || button.closest('[aria-disabled="true"],dialog,[role="dialog"]')) return false;
@@ -352,17 +366,15 @@
     const apply = make('button',tr('このタブで有効にする', 'Enable in this tab')), disable = make('button',tr('解除', 'Disable'));
     apply.type = disable.type = 'button';
     disable.hidden = true;
-    const track = venue === 'bulk' ? make('button', tr('当日損益だけを自動取得', 'Track daily P&L only')) : null;
-    if (track) {
-      track.id = 'bulk-daily-only';
-      track.type = 'button';
-      const help = make('p', tr(
-        'BULKの通常口座を照会します。自動取得だけなら、公開アドレスをBULKに送り、このタブで当日損益を試算に反映します。休止や注文操作の記録は行いません。',
-        'For a standard BULK account, tracking alone sends the public address to BULK and uses daily P&L in this tab’s estimates. It never pauses or records order clicks.'
-      ));
-      help.className = 'note';
-      details.append(header, fields, help, track);
-    } else details.append(header, fields);
+    const track = make('button', tr('当日損益だけを自動取得', 'Track daily P&L only'));
+    track.id = venue + '-daily-only';
+    track.type = 'button';
+    const help = make('p', tr(
+      '指定した公開口座の全市場の受払を取引所に照会し、このタブの当日損益に反映します。自動取得だけで注文を休止することはありません。',
+      'Reads this public account’s receipts across markets from the exchange. Tracking alone updates this tab’s daily estimates and leaves order safeguards off.'
+    ));
+    help.className = 'note';
+    details.append(header, fields, help, track);
     const basisNote = make('p');
     basisNote.className = 'note';
     daily.parentElement.after(basisNote);
@@ -495,10 +507,8 @@
       editVersion++;
       config = evidence = null;
       editingRules = false;
-      if (track) {
-        track.hidden = false;
-        onDaily?.(null);
-      }
+      track.hidden = false;
+      onDaily?.(null);
       planStatus.textContent = '';
       busy = false;
       clearInterval(timer);
@@ -520,21 +530,22 @@
         status.textContent = tr('保存した条件は両方とも無効です。注文操作は通過します。', 'Both saved rules are off. Orders can proceed.');
         return;
       }
-      if (track) {
-        const daily = evidence?.daily;
-        const validUntil = Math.min(daily?.validUntil ?? evidence?.validUntil, daily?.end);
-        const current = daily && daily.timeZone === config.timeZone && Number.isSafeInteger(validUntil) &&
-          Number.isSafeInteger(daily.start) && Number.isSafeInteger(daily.end) && Number.isSafeInteger(daily.asOf) &&
-          daily.start <= daily.asOf && daily.asOf <= now && now < validUntil;
-        const verified = !editingRules && current && daily.status === 'verified' &&
-          typeof daily.net === 'string' && globalThis.PerpAtlasOrderDecision.decimal(daily.net) != null;
-        const reason = editingRules
-          ? tr('変更を反映するまで、休止判定は変更前の条件を使い、自動試算を保留します。',
-            'Until you apply the changes, safeguards use the previous settings and automatic estimates are on hold.')
-          : (daily?.status === 'unknown' && daily.reason) || lastReason || tr('当日損益を確認中です。', 'Checking today’s P&L.');
-        onDaily?.(verified ? { ...daily, validUntil, account:config.account, accountGeneration:config.accountGeneration }
-          : { status:'unknown', account:config.account, timeZone:config.timeZone, reason });
-      }
+      const daily = evidence?.daily;
+      const validUntil = Math.min(daily?.validUntil ?? evidence?.validUntil, daily?.end);
+      const scoped = daily && (venue === 'bulk' || daily.basis === 'posted-cashflows') &&
+        (daily.venue == null ? venue === 'bulk' : daily.venue === venue && daily.account === config.account &&
+          daily.pdaIndex === config.pdaIndex && daily.subaccount === config.subaccount);
+      const current = scoped && daily.timeZone === config.timeZone && Number.isSafeInteger(validUntil) &&
+        Number.isSafeInteger(daily.start) && Number.isSafeInteger(daily.end) && Number.isSafeInteger(daily.asOf) &&
+        daily.start <= daily.asOf && daily.asOf <= now && now < validUntil;
+      const verified = !editingRules && current && daily.status === 'verified' &&
+        typeof daily.net === 'string' && globalThis.PerpAtlasOrderDecision.decimal(daily.net) != null;
+      const reason = editingRules
+        ? tr('変更を反映するまで、休止判定は変更前の条件を使い、自動試算を保留します。',
+          'Until you apply the changes, safeguards use the previous settings and automatic estimates are on hold.')
+        : (daily?.status === 'unknown' && daily.reason) || lastReason || tr('当日損益を確認中です。', 'Checking today’s P&L.');
+      onDaily?.(verified ? { ...daily, validUntil, account:config.account, accountGeneration:config.accountGeneration }
+        : { status:'unknown', account:config.account, pdaIndex:config.pdaIndex, subaccount:config.subaccount, timeZone:config.timeZone, reason });
       if (config.dailyOnly) {
         scene.hidden = true;
         header.textContent = tr('当日損益 · 自動取得のみ', 'Daily P&L · Tracking only');
@@ -614,7 +625,7 @@
         if (!result?.ok || result.account !== config.account || (result.symbol ?? 'SOL') !== symbol || !Array.isArray(result.rules) ||
             (settings && !config.dailyOnly && result.ruleRevision !== config.ruleRevision))
           throw Error(result?.error || tr('休止ルールの根拠を取得できません。', 'Could not load data for the safeguards.'));
-        if (venue === 'phoenix') {
+        if (venue === 'phoenix' && !config.dailyOnly) {
           const point = result.pdaCoordinate;
           if (previousPda && (!validCoordinate(point) || chainOrder(point,previousPda) < 0 ||
               (previousPda.conflicted && !chainOrder(point,previousPda) && !point.conflicted))) {
@@ -696,7 +707,7 @@
       config = c;
       nextRead = 0;
       consent.hidden = apply.hidden = !c.dailyOnly;
-      if (track) track.hidden = Boolean(c.dailyOnly || c.dailyLimit || c.lossThreshold);
+      track.hidden = Boolean(c.dailyOnly || c.dailyLimit || c.lossThreshold);
       disable.hidden = false;
       timer = setInterval(() => { paint(); void refresh(); }, 1000);
       paint();
@@ -704,7 +715,7 @@
     }
     const settings = globalThis.PerpAtlasGuardSettings?.mount({venue, fields, active, signal:signal.signal,
       getScope, readForm, setForm, getActive:() => config, sync:activate, clear});
-    track?.addEventListener('click', async event => {
+    track.addEventListener('click', async event => {
       if (!event.isTrusted || !active() || track.hidden) return;
       const seq = ++editVersion;
       try {
@@ -730,8 +741,7 @@
     disable.addEventListener('click', event => {
       if (!event.isTrusted) return;
       clear();
-      status.textContent = track ? tr('このタブの自動取得と休止ルールを解除しました。', 'Tracking and safeguards disabled in this tab.')
-        : tr('このタブの休止ルールを解除しました。', 'Safeguards disabled in this tab.');
+      status.textContent = tr('このタブの自動取得と休止ルールを解除しました。', 'Tracking and safeguards disabled in this tab.');
     }, {signal:signal.signal});
     fields.addEventListener('input',event => {
       if (event.target === scenery) return paint();
@@ -740,10 +750,9 @@
       if (!config) return;
       if ([account,pda,sub].includes(event.target) || (config.dailyOnly && event.target === zone)) {
         clear();
-        status.textContent = track ? tr('入力した条件で自動取得または休止ルールを有効にしてください。', 'Start tracking or enable safeguards with these settings.')
-          : tr('別の口座を照会するには、このタブで有効にしてください。', 'Enable safeguards in this tab to check a different account.');
+        status.textContent = tr('入力した条件で自動取得または休止ルールを有効にしてください。', 'Start tracking or enable safeguards with these settings.');
       } else {
-        if (track && !config.dailyOnly) { editingRules = true; paint(); }
+        if (!config.dailyOnly) { editingRules = true; paint(); }
         consent.hidden = apply.hidden = false;
         status.textContent = tr('現在の条件で照会中です。変更するには保存または有効化してください。', 'Checks are using the current rules. Save or enable your changes to apply them.');
       }
@@ -855,10 +864,15 @@
         // wallet. Preserve the action separately from its optional estimate.
         if (result && onEntry && event.type === 'click' && event.isTrusted &&
             ['open', 'increase', 'reverse', 'open-or-increase'].includes(result.purpose)) {
+          // A visible button is evidence of a click only. BULK can later
+          // corroborate this candidate with the response to the same post ID.
+          const observeReceipt = venue === 'bulk' && result.receiptChannel && !event.defaultPrevented &&
+            !dialogAction(button) && !modalOpen();
           let pending;
           try {
             pending = onEntry({...config, symbol, eventId:crypto.randomUUID(), clickedAt, side:result.side, unit:data.unit,
-              value:data.value, rawQuantity:data.rawValue, purpose:result.purpose, orderType:result.orderType}, result.receiptChannel);
+              value:data.value, rawQuantity:data.rawValue, purpose:result.purpose, orderType:result.orderType,
+              clickLedger:observeReceipt ? evidence.guardLedger : null}, result.receiptChannel);
           } catch {
             invalidateAfterAction();
             planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.');

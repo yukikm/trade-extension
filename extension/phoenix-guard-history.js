@@ -2,7 +2,7 @@ import { ExchangeRequestError, loadPhoenixPositions, phoenixPages, phoenixState,
 import { phoenixImport } from './phoenix-import.js';
 import { phoenixStateDigest } from './phoenix-guard-clock.js';
 import { checkPhoenixOverlap } from './phoenix-overlap.js';
-import { guardPages, postingDayEvidence } from './guard-postings.js';
+import { guardPages, postingDayEvidence, receiptValuations } from './guard-postings.js';
 import { decimal, textAmount } from './decimal.js';
 import { historyTimestamp } from './review.js';
 import { tr } from './i18n.js';
@@ -161,7 +161,11 @@ async function positionCash(account, index, p, fetcher, now, eventIds) {
     gross += pnl;
     funding += payment;
     receipts.push({ sourceId, sourceType, symbol:p.marketSymbol, postedAt:when.time, subMs:when.subMs,
-      usdAmount:textAmount(pnl + payment - paid), slot:e.slot, coordinate:key });
+      usdAmount:textAmount(pnl + payment - paid), slot:e.slot, coordinate:key,
+      components:[['realized',pnl],['funding',payment],['tradeFee',-paid]].map(([kind,amount]) => ({
+        postedAt:when.time,subMs:when.subMs,kind,currency:'USDC',originalAmount:textAmount(amount),usdAmount:textAmount(amount),
+        conversion:{kind:'fixed',rate:'1',source:'Phoenix USDC settlement · 1 USDC = 1 USD assumption'}
+      })) });
   }
   const closed = p.status === 'closed';
   if (!trades.length) {
@@ -290,6 +294,7 @@ async function posted(account, index, subaccount, fetcher, now, start, closed, l
   const evidence = postingDayEvidence(postings,start,now);
   for (const row of receipts) latest = latestPhoenixReceipt(latest,row.postedAt,row.coordinate ?? {slot:row.slot});
   evidence.historySource = receiptClock(latest);
+  evidence.valuations = receiptValuations(receipts.flatMap(r => r.components ?? []),start,now);
   if (gaps.length) {
     const compare = (a,b) => byStamp(a,b) || a.slot - b.slot || a.sequence - b.sequence;
     const firstGap = gaps.map(gap => ({

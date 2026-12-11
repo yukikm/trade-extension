@@ -1,3 +1,4 @@
+import { receiptValuations } from './guard-postings.js';
 import { tr } from './i18n.js';
 import { decimal, numeric, textAmount, UNIT } from './decimal.js';
 
@@ -71,7 +72,7 @@ export function bulkDailyEvidence({ start, asOf, elapsed, intervals, all, native
     if (e.type === 'fill' && prior.get(JSON.stringify([scope(e), e.id])) === decimal(e.quantity))
       flat.set(e.symbol, index);
   }
-  const live = new Map(), cashflows = [];
+  const live = new Map(), cashflows = [], receipts = [];
   let last;
   for (const [index, { event: e, unsupported, fundingSize, slot, seq }] of raw.entries()) {
     if (index <= (flat.get(e.symbol) ?? -1)) continue;
@@ -125,6 +126,12 @@ export function bulkDailyEvidence({ start, asOf, elapsed, intervals, all, native
       if (remaining) live.set(e.symbol, p);
       else live.delete(e.symbol);
     }
+    if (e.time >= start) {
+      const fee = e.type === 'funding' ? -decimal(e.amount) : -decimal(e.fee);
+      const components = e.type === 'funding' ? [['funding',fee]] : [['tradeFee',fee],['realized',amount-fee]];
+      for (const [kind,value] of components) receipts.push({postedAt:e.time,kind,currency:'USD',originalAmount:textAmount(value),
+        usdAmount:textAmount(value),conversion:{kind:'reported',rate:'1',source:'BULK USD receipts'}});
+    }
     if (e.time >= start) cashflows.push({ time: e.time, ...(e.subMs && { subMs: e.subMs }), amount: textAmount(amount), sequence: cashflows.length });
   }
   if (live.size !== before.positions.size) return unstable();
@@ -135,6 +142,6 @@ export function bulkDailyEvidence({ start, asOf, elapsed, intervals, all, native
         (first.fees != null && abs(first.fees + p.fees) > tolerance) ||
         (first.funding != null && abs(first.funding + p.funding) > tolerance)) return unstable();
   }
-  return { dailyComplete: true, cashflows, dailyReason: null,
+  return { dailyComplete: true, cashflows, dailyReason: null, valuations:receiptValuations(receipts,start,asOf),
     masterState: { positions: after.positions, margin: after.margin } };
 }
