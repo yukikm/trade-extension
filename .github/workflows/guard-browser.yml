@@ -33,7 +33,7 @@ jobs:
           cp -r scripts test server package.json dist/guard-check/
           cd dist/guard-check
           result=0
-          for scenario in venue-guards bulk-receipt interventions bulk-daily; do
+          for scenario in live-guard venue-guards bulk-receipt interventions bulk-daily; do
             echo "::group::$scenario"
             node "scripts/check-$scenario.cjs" || result=1
             echo '::endgroup::'
