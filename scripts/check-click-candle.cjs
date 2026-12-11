@@ -5,6 +5,7 @@ const { launchInstalled, workerInfo, pauseUntil, panelDriver } = require('./exte
 
 const origin = 'https://app.bulk.trade';
 const start = Date.UTC(2026, 11, 2, 12), minute = 60_000;
+const browserTimeout = 8000;
 const fill = { type:'fill', venue:'bulk', symbol:'SOL-USD', account:'fixture-wallet', fee:'0.1', quantity:'2' };
 const ledger = { version:1, startsFlat:true, events:[
   { ...fill, id:'first-leg', orderId:'fixture-A', side:'buy', price:'101', time:start },
@@ -50,7 +51,7 @@ async function check(locale) {
   const release = Promise.withResolvers();
   let rateLimited = false;
   try {
-    browser.setDefaultTimeout(8000);
+    browser.setDefaultTimeout(browserTimeout);
     browser.on('weberror', event => errors.push(event.error().message));
     await browser.route(/^https?:/, async route => {
       const url = new URL(route.request().url());
@@ -152,7 +153,21 @@ async function check(locale) {
       await opened.waitForURL(url => url.hostname === manifest.id && url.searchParams.has('bar'));
       assert.deepEqual(JSON.parse(new URL(opened.url()).searchParams.get('bar')),
         { exchange:'BULK', symbol:'SOL-USD', start, minutes:5, open:100, high:104, low:99, close:103 });
-      await opened.locator('#venue-candle').filter({ hasText:/OHLC matches public data|公開履歴と四本値が一致/ }).waitFor();
+      try {
+        await opened.locator('#venue-candle').filter({ hasText:/OHLC matches public data|公開履歴と四本値が一致/ }).waitFor();
+      } catch (error) {
+        const url = new URL(opened.url()), token = url.searchParams.get('order');
+        if (token) url.searchParams.set('order','redacted');
+        const receiptUntil = token && await worker.evaluate(async token => {
+          const key = 'perp-atlas/order-view/' + token;
+          return (await chrome.storage.session.get(key))[key]?.until ?? null;
+        },token);
+        console.error('Candle verification', {locale, url:url.href, receiptUntil, ...await opened.evaluate(() => ({
+          time:Date.now(), status:document.getElementById('status')?.textContent,
+          candle:document.getElementById('venue-candle')?.textContent,
+        }))});
+        throw error;
+      }
       assert.equal(new URL(opened.url()).searchParams.has('order'), notional != null);
       if (notional != null) {
         await opened.waitForFunction(value => document.querySelector('#notional').valueAsNumber === value, notional);
@@ -301,7 +316,11 @@ async function check(locale) {
     await page.locator('#quantity').fill('3');
     assert.ok((await display()).order);
     assert.equal(browser.pages().length, tabs);
-    // A linked order travels through a private, expiring worker receipt.
+    // The linked order is valid only through the next five-minute close. Start the
+    // handoff with enough time to bind the native input and verify the new dashboard.
+    const nextClose = (Math.floor(Date.now() / (5 * minute)) + 1) * 5 * minute;
+    if (nextClose - Date.now() < 2 * browserTimeout)
+      await pauseUntil(() => Date.now() >= nextClose, 2 * browserTimeout + 1000, 'next live order window');
     await panel.setUnit('SOL');
     await panel.select('side', 'short');
     await panel.click('#pick-size');
