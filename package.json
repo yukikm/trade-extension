@@ -7,6 +7,7 @@
     "test:proofs": "node scripts/check-proofs.mjs && node --test test/position-cap.test.js test/analysis.test.js test/similar-replay.test.js test/order-control.test.js test/order-lots.test.js",
     "test": "node --test test/*.test.js",
     "package": "node scripts/package.js",
+    "package:approved-replay": "node scripts/approved-replay/package.mjs",
     "package:demo": "node scripts/package-demo.mjs",
     "test:demo": "node scripts/package-demo.mjs && node scripts/check-portable-demo.mjs",
     "test:replay-journey": "node scripts/check-replay-journey.cjs",
