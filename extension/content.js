@@ -590,6 +590,7 @@
         details.scrollIntoView({ block: 'nearest' });
       },
       getOrder:() => sizeBinder?.orderSnapshot?.() ?? blank,
+      getEstimateSide:() => byId('side').value,
       async onEntry(action, receiptChannel, activation) {
         const own = generation;
         sizeBinder?.refresh();

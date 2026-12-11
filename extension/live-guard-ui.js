@@ -341,7 +341,7 @@
     return { setScope, pause };
   }
 
-  function mount({ container, venue, symbol = 'SOL', active, getOrder, onEntry, onPause, onDaily, nativeActionsObserved = false }) {
+  function mount({ container, venue, symbol = 'SOL', active, getOrder, getEstimateSide, onEntry, onPause, onDaily, nativeActionsObserved = false }) {
     if (!['SOL','BTC','ETH'].includes(symbol)) return;
     const make = (tag, text) => {
       const el = document.createElement(tag);
@@ -517,11 +517,39 @@
         if (granted && config) { nextRead = 0; void refresh(); }
       }, {signal:signal.signal});
     }
+    // BULK's size field belongs to both buttons. The estimate selects which
+    // side to observe, while decision() always verifies the actual button.
+    function adviceOrder(data) {
+      if (venue !== 'bulk') return data;
+      const side = getEstimateSide?.();
+      if (!data || !['long', 'short'].includes(side) || (data.side && data.side !== side)) return null;
+      return { ...data, side };
+    }
     const journal = pauseJournal({ venue, symbol, make, details, active, signal:signal.signal });
+    const advice = globalThis.PerpAtlasPauseAdvice?.mount({make,details,venue,signal:signal.signal,
+      selectedAccount:venue==='pacifica' ? pacificaAccount : undefined,read() {
+      if (!active() || editingRules || !config || location.pathname !== configPath) return null;
+      const data=adviceOrder(getOrder());
+      if (!data) return null;
+      const scope=data.input && ticket(venue,data.input);
+      const results=ticketButtons(venue,scope).map(button=>decision(venue,config,evidence,data,button,Date.now(),true))
+        .filter(result=>result && result.side===data.side);
+      return {venue,symbol,config,evidence,data,result:unique(results)};
+    }});
+    if (advice && venue==='pacifica') {
+      // The native account picker can change independently of our saved rules.
+      const picker=new MutationObserver(changes=>{
+        if (config && active() && changes.some(c=>c.target.matches('button[aria-label="Switch account"]')))
+          advice.update();
+      });
+      picker.observe(document.documentElement,{subtree:true,attributes:true,attributeFilter:['title','aria-expanded','aria-label']});
+      signal.signal.addEventListener('abort',()=>picker.disconnect(),{once:true});
+    }
     function clear(next) {
       const lastPort = workerPort;
       workerPort = null;
       lastPort?.disconnect();
+      advice?.setScope(next);
       journal?.setScope(next);
       if (!next || !config || next.account !== config.account || next.pdaIndex !== config.pdaIndex) previousPda = null;
       if (!previousPda || next?.subaccount !== config?.subaccount) previousPosition = pendingWitness = null;
@@ -545,6 +573,7 @@
     function paint() {
       if (!config || !active()) return;
       showFreshness(evidence?.freshness);
+      advice?.update();
       const now = Date.now();
       if (!config.dailyOnly && !config.dailyLimit && !config.lossThreshold) {
         scene.hidden = true;
@@ -780,6 +809,7 @@
       }
     }, {signal:signal.signal});
     function discardObservation() {
+      advice?.revoke();
       version++;
       evidence = null;
       busy = false;
@@ -876,6 +906,10 @@
       setTimeout(() => { if (enterTarget === key) enterTarget = null; }, 0);
     }, trackedEvents);
 
+    // An edit followed by an undo must not resurrect an old suggestion.
+    for (const type of ['input','change']) window.addEventListener(type,()=>{
+      advice?.revoke();
+    },{capture:true,signal:signal.signal});
     function capture(event) {
       if (!active() || location.pathname !== configPath) return;
       if (!(config?.dailyOnly || config?.dailyLimit || config?.lossThreshold)) {
@@ -924,8 +958,17 @@
       const clickedAt = Date.now();
       const result = decision(venue, config, evidence, data, button, clickedAt);
       const observed = result && evidence;
-
-      if (result?.decision !== 'pause') {
+      let extraPause=false;
+      if (result && event.isTrusted && !event.defaultPrevented && !editingRules) {
+        try {
+          const observed = adviceOrder(data);
+          if (observed?.side === result.side)
+            extraPause = advice?.evaluate({venue,symbol,config,evidence,data:observed,result},clickedAt) === true;
+          else advice?.revoke();
+        }
+        catch { /* An unavailable suggestion cannot override an existing rule. */ }
+      }
+      if (result?.decision !== 'pause' && !extraPause) {
         const changes = event.isTrusted && (result || mayChangeAccount(venue, config, data, button));
         // A native button activation can still be cancelled by the venue or
         // wallet. Preserve the action separately from its optional estimate.
@@ -973,11 +1016,14 @@
       const recordPause = event.isTrusted && event.type === 'click' && !event.defaultPrevented;
       event.preventDefault();
       event.stopImmediatePropagation();
-      lastReason = tr('この注文には新規建玉が含まれるため、このタブで確定を一時停止しました。', 'Confirmation paused in this tab because this order adds exposure.');
+      lastReason = extraPause && result.decision !== 'pause'
+        ? tr('AIが休止ルールの確認を提案したため、本人が許可した追加休止を適用しました。',
+          'The AI suggested reviewing your rules. Your optional extra pause applied.')
+        : tr('この注文には新規建玉が含まれるため、このタブで確定を一時停止しました。', 'Confirmation paused in this tab because this order adds exposure.');
       details.open = true;
       paint();
       onPause?.(details);
-      if (recordPause && event.defaultPrevented) void journal?.pause(config, data, result, evidence, clickedAt);
+      if (recordPause && event.defaultPrevented && result.decision === 'pause') void journal?.pause(config, data, result, evidence, clickedAt);
     }
     const configPath = location.pathname;
     for (const type of ['click','submit']) window.addEventListener(type,capture,trackedEvents);
