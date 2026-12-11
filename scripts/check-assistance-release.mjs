@@ -3,16 +3,18 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { gitSourcePin, releaseSource } from './release-source.mjs';
+import { checkRollbackSchema } from './check-rollback-schema.mjs';
 
 const features=['direction','size','behavior','news','chat','pause'];
 const prefix='perp-atlas/assistance/v1/';
 const keys=features.map(feature=>prefix+feature);
-const baseline='6310942bdf0bd42b3f060c0bc521be61f23a9d31'; // main immediately before #40, same journal schema
+const baseline='6310942bdf0bd42b3f060c0bc521be61f23a9d31'; // pre-assistance source using journal schema v6
 const revision=ref=>execFileSync('git',['rev-parse','--verify','--end-of-options',ref+'^{commit}'],{encoding:'utf8'}).trim();
 const current=revision('HEAD'), previous=revision(baseline);
 const dir=mkdtempSync(join(tmpdir(),'atlas-release-'));
@@ -40,14 +42,41 @@ function seedCache(root) {
   }
 }
 
+function adaptRollback(root) {
+  const file=join(root,'extension/storage.js');
+  assert.equal(sha(file),'3279130328641fc5f4c83a18a82f47ca3a7a92d2269a2403a7d244ee2ec5aa5b','unexpected pre-assistance storage');
+  const original=readFileSync(file,'utf8');
+  // Preserve the old application and its normal addPlan transaction, including erasure fences.
+  const source=original.slice(0,original.indexOf('let connection;')) +
+    "import { database, planDatabase } from './rollback-database.js';\nexport { database };\n" +
+    original.slice(original.indexOf('async function request('))
+      .replace('async function request(mode, operation) {\n  const db = await database();',
+        'async function request(mode, operation, open = database) {\n  const db = await open();')
+      .replace("return request('readwrite', store => store.add(plan));","return request('readwrite', store => store.add(plan), planDatabase);")
+      .replace("const db = await database();\n  return new Promise((resolve, reject) => {\n    const tx = db.transaction(['plans', 'journalMeta'], 'readwrite');",
+        "const db = await planDatabase();\n  return new Promise((resolve, reject) => {\n    const tx = db.transaction(['plans', 'journalMeta'], 'readwrite');");
+  writeFileSync(file,source);
+  // Resolve the adapter from the exact candidate Git tree, even when launched
+  // from a checkout containing unrelated working files.
+  writeFileSync(join(root,'extension/rollback-database.js'),execFileSync('git',['show',current+':scripts/rollback-database.js']));
+  return original;
+}
+
 function build(name,commit) {
   console.log('Building',name,commit);
   const root=join(dir,name);
   mkdirSync(root);
   const tar=join(dir,name+'.tar');
   execFileSync('git',['archive','--format=tar','--output='+tar,commit,'--',
-    'package.json','package-lock.json','extension','scripts','server']);
+    'package.json','package-lock.json','extension','scripts','server', ...(name==='candidate' ? ['.gitattributes'] : [])]);
   run(root,'tar',['-xf',tar]);
+  let originalStorage;
+  if(name==='rollback') originalStorage=adaptRollback(root);
+  else {
+    const pin=join(dir,'approved-candidate.json');
+    writeFileSync(pin,JSON.stringify(gitSourcePin(process.cwd(),commit)));
+    releaseSource(root,pin);
+  }
   const version=json(join(root,'package.json')).version;
   assert.match(version,/^\d+\.\d+\.\d+$/);
   const base='perp-atlas-'+version;
@@ -65,7 +94,7 @@ function build(name,commit) {
     hashes[suffix]=digest;
   }
   console.log(name,version,JSON.stringify(hashes));
-  return {root,version,artifact,hashes};
+  return {root,version,artifact,hashes,originalStorage};
 }
 
 // Only unpack the two archives rebuilt and byte-checked by package:release.
@@ -135,10 +164,13 @@ async function checkRelease(candidate,rollback) {
   const options={headless:true,executablePath,env,locale:'en-US',
     args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND',
       '--proxy-server=http://127.0.0.1:9','--proxy-bypass-list=<-loopback>']};
+  const schemaBrowser=await chromium.launch(options);
+  try {await checkRollbackSchema(schemaBrowser,candidate,rollback);}
+  finally {await schemaBrowser.close();}
   for (const flavor of ['standard','beta']) {
     const suffix=flavor==='standard'?'.zip':'-beta.zip';
     const folder=join(dir,flavor+'-extension'),profile=join(dir,flavor+'-profile');
-    let id,plan;
+    let id,plan,rollbackPlan;
     const analyses=[];
     async function open(build,step,fn) {
       const digest=install(build,suffix,folder);
@@ -180,16 +212,34 @@ async function checkRelease(candidate,rollback) {
         });
         assert.deepEqual(optional,[]);
         analyses.push({build,step,snapshot:await replaySnapshot(page,url)});
-        if(!plan) {
+        if(!plan || build===rollback) {
           await page.locator('#save').click();
           await page.getByText(/Plan saved\.|計画を保存しました。/,{exact:true}).waitFor();
         }
         await page.locator('[data-page=plans]').click();
         await page.locator('#plan-list').filter({hasText:'620.00'}).waitFor();
-        const saved=await page.evaluate(async()=>JSON.stringify(await (await import('./storage.js')).allPlans()));
-        assert.equal(JSON.parse(saved).length,1);
-        plan??=saved;
-        assert.equal(saved,plan,'synthetic plan changed across restart or rollback');
+        const saved=await page.evaluate(async()=>(await import('./storage.js')).allPlans());
+        if(!plan) plan=saved[0];
+        if(build===rollback) rollbackPlan=saved.find(row=>row.id!==plan.id);
+        assert.ok(build!==rollback || rollbackPlan, 'the pre-assistance UI must save a second plan');
+        assert.equal(saved.length,rollbackPlan?2:1);
+        assert.deepEqual(saved.find(row=>row.id===plan.id),plan);
+        if(rollbackPlan) assert.deepEqual(saved.find(row=>row.id===rollbackPlan.id),rollbackPlan);
+        if(step==='restart with permissions removed') await page.evaluate(async()=>{
+          const db=await (await import('./storage.js')).database();
+          await new Promise((resolve,reject)=>{
+            const tx=db.transaction('journalDerived','readwrite');
+            tx.objectStore('journalDerived').put({receipt:'synthetic-v8',sourceVersion:8},'rollback-evidence');
+            tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+          });
+        });
+        if(rollbackPlan) assert.deepEqual(await page.evaluate(async()=>{
+          const db=await (await import('./storage.js')).database();
+          return new Promise((resolve,reject)=>{
+            const req=db.transaction('journalDerived').objectStore('journalDerived').get('rollback-evidence');
+            req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+          });
+        }),{receipt:'synthetic-v8',sourceVersion:8});
         assert.deepEqual(errors,[]);
         assert.deepEqual(attempts,[]);
         console.log('PASS',flavor,step,page.context().browser()?.version()||await page.evaluate(()=>navigator.userAgent));
@@ -274,6 +324,23 @@ async function checkRelease(candidate,rollback) {
 }
 
 try {
-  const candidate=build('candidate',current), rollback=build('baseline',previous);
-  await checkRelease(candidate,rollback);
+  const args=process.argv.slice(2);
+  if(args.length===2 && args[0]==='--rollback-out') {
+    const out=resolve(args[1]);
+    if(existsSync(out)) throw Error('Choose a new output directory: '+out);
+    const rollback=build('rollback',previous);
+    mkdirSync(out);
+    const sums=[];
+    for(const suffix of ['.zip','-beta.zip']) {
+      const file='perp-atlas-'+rollback.version+'-rollback'+suffix;
+      copyFileSync(rollback.artifact(suffix),join(out,file));
+      sums.push(rollback.hashes[suffix]+'  '+file);
+    }
+    writeFileSync(join(out,'SHA256SUMS.txt'),sums.join('\n')+'\n');
+    console.log('Rollback source',previous,'compatibility adapter',current,'artifacts',out);
+  } else {
+    if(args.length) throw Error('Use no arguments for acceptance or --rollback-out NEW_DIRECTORY for the two compatibility ZIPs.');
+    const candidate=build('candidate',current), rollback=build('rollback',previous);
+    await checkRelease(candidate,rollback);
+  }
 } finally {rmSync(dir,{recursive:true,force:true});}
