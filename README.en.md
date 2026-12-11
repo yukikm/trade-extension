@@ -4,7 +4,7 @@ Perp Atlas adds a pre-trade P&L panel to supported SOL, BTC and ETH perpetual ma
 
 [日本語の使い方](README.md)
 
-**[Download the Chrome extension ZIP (v0.24.0)](https://github.com/yukikm/trade-extension/blob/224b6075ac9b39e9627f313643b93eee66059790/perp-atlas-0.24.0.zip?raw=true)** · [Installation instructions](#install-the-extension) · [Release notes and SHA-256](https://github.com/yukikm/trade-extension/releases/tag/v0.24.0)
+**[Download the Chrome extension ZIP (v0.24.0)](https://github.com/yukikm/trade-extension/releases/download/v0.24.0/perp-atlas-0.24.0.zip)** · [Installation instructions](#install-the-extension) · [Release notes and SHA-256](https://github.com/yukikm/trade-extension/releases/tag/v0.24.0)
 
 The current portable demo uses synthetic trades. A separate offline HTML can be prepared from actual executions after participant consent, market redistribution rights, a re-identification review and independent checks have been verified for that dataset. [Approved replay preparation](docs/detail/approved-replay.md)
 
@@ -19,7 +19,9 @@ The light dashboard is a separate Perp Atlas view. Public market mode fetches pu
 
 ## Try v0.24.0 in three minutes
 
-Open `perp-atlas-0.24.0-demo.html` in desktop Chrome. It works offline without a wallet, server or extension. From a source checkout, run `npm start` with Node.js 22.13 or later and [open Replay](http://127.0.0.1:3000/dashboard.html?mode=demo). No API key or dependency installation is needed to run this local server.
+**[Download the offline demo HTML](https://github.com/yukikm/trade-extension/releases/download/v0.24.0/perp-atlas-0.24.0-demo.html)** · [Watch the English walkthrough](https://github.com/yukikm/trade-extension/releases/download/v0.24.0/perp-atlas-0.24.0-demo-en.mp4) · [日本語の操作動画](https://github.com/yukikm/trade-extension/releases/download/v0.24.0/perp-atlas-0.24.0-demo-ja.mp4)
+
+Open the downloaded HTML file in desktop Chrome. It works offline without a wallet, server or extension. From a source checkout, run `npm start` with Node.js 22.13 or later and [open Replay](http://127.0.0.1:3000/dashboard.html?mode=demo). No API key or dependency installation is needed to run this local server.
 
 1. Start on BULK and SOL. Choose **1. Select a candle** and press the left arrow once. Compare the spot and perp moves and relative volume at 23:50 UTC on December 7.
 2. Choose **2. Review similar trades**. Nine of the 48 simulated positions were long trades with matching spot direction and volume category.
