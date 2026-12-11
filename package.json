@@ -8,6 +8,7 @@
     "test": "node --test test/*.test.js",
     "package": "node scripts/package.js",
     "package:demo": "node scripts/package-demo.mjs",
+    "test:distribution": "npm run package && node scripts/package.js --explanation-origin=https://perp-atlas-explanations.perp-atlas.workers.dev && node scripts/check-distribution-numbers.cjs",
     "test:demo": "node scripts/package-demo.mjs && node scripts/check-portable-demo.mjs",
     "test:replay-journey": "node scripts/check-replay-journey.cjs",
     "start": "node scripts/demo.js",

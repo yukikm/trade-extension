@@ -3,6 +3,7 @@ import { costPicker, replayCostDetails } from './historical-cost-ui.js';
 import { publicMarketFetch, scopedMarketFetch } from './public-market-reads.js';
 import { initCandleNewsSettings } from './candle-news-settings.js';
 import { accountWrite, listenForAccountErasure, readAccountFence } from './account-erasure.js';
+import { planAfterAccountErasure } from './account-erasure-db.js';
 import { mountAccountErasure } from './account-erasure-ui.js';
 import { mountPoolQuotes } from './pool-quote-ui.js';
 import { mountVenueMargin } from './venue-margin-ui.js';
@@ -156,6 +157,7 @@ let data,
   calc,
   revision = 0,
   plansRequest = 0;
+const erasingAccounts = new Map();
 let plans = [], reviewSelection = null, focusPlan = null;
 // Deleting a plan or changing its matched order ID in IndexedDB does not
 // generate a window storage event. Subscribe after the initial async reads.
@@ -507,7 +509,7 @@ function renderPlans() {
           number(p.mean) +
           tr(' · 比較 ', ' · Comparison ') +
           number(p.comparisonMean) +
-          (p.assessment?.status === 'eligible' ? ' · '+assessmentTitle(p.assessment) : p.execution?.status === 'conditional' ? tr(' · 板の試算あり', ' · Depth model saved') : tr(' · 期待値は推定保留', ' · Expected value unavailable'))
+          (p.assessment?.status === 'eligible' ? ' · '+assessmentTitle(p.assessment) : p.execution?.basis === 'order-receipts' ? tr(' · 注文記録の比較あり',' · Order receipt comparison saved') : p.execution?.status === 'conditional' ? tr(' · 板の試算あり', ' · Depth model saved') : tr(' · 期待値は推定保留', ' · Expected value unavailable'))
       ),
       el(
         'p',
@@ -534,7 +536,7 @@ function renderPlans() {
       catch { box.append(el('p',tr('保存した費用資料を読み取れません。','Saved cost evidence could not be read.'))); }
     }
     if (p.historicalCosts?.length) box.append(replayCostDetails(p.historicalCosts, costSchedule));
-    if (p.execution) box.append(savedExecution(p.execution, costSchedule));
+    if (p.execution) box.append(savedExecution(p.execution, costSchedule, p.venue));
     if (p.similarSnapshot) box.append(savedSimilar(p.similarSnapshot));
     if (destinations) {
       const state = destinations.matches.get(p.id);
@@ -586,12 +588,13 @@ function renderPlans() {
 async function refreshPlans() {
   const req = ++plansRequest;
   try {
-    const saved = await allPlans();
+    let saved = await allPlans();
+    for (const scope of erasingAccounts.values()) saved = saved.map(p => planAfterAccountErasure(p, scope)).filter(Boolean);
     if (
       req !== plansRequest ||
       (plans.length === saved.length && plans.every((p, i) => p.id === saved[i].id &&
         p.entryReference === saved[i].entryReference && p.bulkReceipt?.orderId === saved[i].bulkReceipt?.orderId &&
-        p.referenceAccount === saved[i].referenceAccount && p.dailyAccount === saved[i].dailyAccount &&
+        p.receiptAccount === saved[i].receiptAccount && p.referenceAccount === saved[i].referenceAccount && p.dailyAccount === saved[i].dailyAccount &&
         p.similarEvidenceState === saved[i].similarEvidenceState))
     )
       return;
@@ -757,7 +760,10 @@ function calculate() {
     renderPoolQuotes(data, calc, selectedCutoff(), bookDraft());
     renderMargin(data, calc, selectedCutoff(), bookDraft());
     const adjusted = renderExecution(data, calc, selectedCutoff(), bookDraft(), replayCosts.get());
-    if (adjusted?.status === 'conditional')
+    if (adjusted?.basis==='order-receipts' && adjusted.status==='conditional')
+      text('estimate',tr('足の参考値と、下の注文・決済記録による共通局面の平均を確認できます。',
+        'See the candle reference values and the matched means from the imported orders and settlements below.'));
+    else if (adjusted?.status === 'conditional')
       text('estimate', tr('下表は固定の滑りを使った参考値です。板と清算条件を使った結果は下の再試算欄に表示しています。',
         'The table uses fixed slippage. See the depth and liquidation section for repriced results.'));
     const assessment=calc?.assessment;
@@ -1214,6 +1220,8 @@ $('draft').onsubmit = async (e) => {
   };
   // History, account and range can change without a new simulation.
   const submitted = calc;
+  const receiptOwner = record.execution?.basis === 'order-receipts' ? calc.executionOwner : null;
+  if (receiptOwner) record.receiptAccount = receiptOwner.account;
   const skippedExecution = $('execution-model').open && !record.execution;
   const stillShown = () => submitted === calc && (preview?.snapshot() ?? null) === record.similarSnapshot;
   $('save').disabled = true;
@@ -1228,22 +1236,31 @@ $('draft').onsubmit = async (e) => {
       }
       record.assessmentArchive = await freezeAssessment(current,record.assessment,submitted.assessmentContext);
     }
-    const owner = preview?.owner?.();
     record.reproduction = await freezePlanEvidence(data,sim,draft,record.asOf,record.id,schedule);
     if (record.execution?.automatic)
       record.executionFile = await packEvidence(encodeRecordedBooks(record.venue,record.symbol,record.asOf,submitted.recordedBookSource));
     if (record.executionFile) record.reproduction.executionFingerprint = record.executionFile.sha256;
     if (!stillShown()) throw Error('inputs_changed');
-    if (record.similarSnapshot && owner) {
+    const owner = record.similarSnapshot && preview?.owner?.();
+    const generations = {};
+    const save = () => {
+      if (!stillShown() || (owner && localStorage.getItem(historyRevisionKey) !== JSON.stringify(owner.revision)))
+        throw Error('history_changed');
+      return addPlan(record, generations);
+    };
+    const saveWithHistory = async () => {
+      if (!owner) return save();
       record.referenceAccount = owner.account;
-      const scope = { venue: record.venue, account: owner.account };
+      if (owner.account === receiptOwner?.account) return save();
+      const scope = {venue:record.venue,account:owner.account};
       const generation = await readAccountFence(scope);
-      await accountWrite(scope, generation, async () => {
-        if (!stillShown() || localStorage.getItem(historyRevisionKey) !== JSON.stringify(owner.revision))
-          throw Error('history_changed');
-        await addPlan(record, { [JSON.stringify([scope.venue, scope.account])]: generation });
-      });
-    } else await addPlan(record);
+      generations[JSON.stringify([scope.venue,scope.account])] = generation;
+      return accountWrite(scope,generation,save);
+    };
+    if (receiptOwner) {
+      generations[JSON.stringify([receiptOwner.venue,receiptOwner.account])] = receiptOwner.generation;
+      await accountWrite(receiptOwner,receiptOwner.generation,saveWithHistory);
+    } else await saveWithHistory();
     await refreshPlans();
     if (stillShown()) text('save-msg', skippedExecution
       ? tr('計画を保存しました。板の試算は含まれていません。', 'Plan saved without a depth estimate.')
@@ -1263,6 +1280,18 @@ for (const btn of document.querySelectorAll('[data-page]'))
     else location.hash = btn.dataset.page;
   };
 listenForAccountErasure();
+window.addEventListener('perp-account-erasing', ({detail}) => {
+  ++plansRequest;
+  const key = JSON.stringify([detail.venue, detail.account]);
+  if (detail.committed) erasingAccounts.delete(key);
+  else erasingAccounts.set(key, detail);
+  const keep = plans.map(plan => planAfterAccountErasure(plan, detail));
+  if (keep.some((plan, i) => plan !== plans[i])) {
+    plans = keep.filter(Boolean);
+    if (page === 'plans' || page === 'journal') renderPage({ preserveReview:true });
+  }
+  if (detail.committed) void refreshPlans();
+});
 window.addEventListener('hashchange', () => {
   // A completed read may already have rendered the new hash before this event.
   if (location.hash.slice(1) !== page) renderPage();

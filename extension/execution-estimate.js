@@ -1,7 +1,8 @@
 // Reprice the same historical signals at their recorded times. Work in
 // quote USD at entry and close exactly that much base, not the original USD.
 import { BPS, UNIT, decimal, textAmount, positive, numeric } from './decimal.js';
-import { historicalCosts } from './historical-costs.js';
+import { receiptOutcome } from './execution-receipts.js';
+import { historicalCosts, quoteCurrency } from './historical-costs.js';
 import { orderWindowOutcome } from './execution-orders.js';
 import { isOrderAsset } from './markets.js';
 
@@ -91,37 +92,49 @@ export function executionEstimate(sim, draft, evidence, {venue,symbol,asOf,mode,
       !Number.isFinite(screen.maxMissingPct) || screen.maxMissingPct < 0 || screen.maxMissingPct > 100 ||
       !Number.isFinite(screen.maxGapBps) || screen.maxGapBps < 0 || screen.maxGapBps > 10000 ||
       !Number.isFinite(screen.lossPct) || screen.lossPct < 0.01 || screen.lossPct >= 100) return null;
-  const schedule = !evidence.windows && mode !== 'demo' ? costSchedule : null;
+  const schedule = !evidence.windows && !evidence.orders && mode !== 'demo' ? costSchedule : null;
   // Historical costs accept USD notionals and gross cash flows.
   if (schedule && evidence.automatic && evidence.quote !== 'USD') return null;
   const model = {venue, symbol, side:draft.side, costSchedule:schedule, buy:draft.side === 'long', sign:draft.side === 'long' ? 1n : -1n,
     fee:decimal(draft.feeBps), carry:decimal(draft.carryBpsPerHour), loss:decimal(screen.lossPct)};
   const stats = [0,1].map(() => ({total:0n, early:0n, late:0n, liquidations:0}));
   let count=0, earlier=0, later=0, depth=0, missing=0;
+  let excluded=0, unknownCost=0, unverifiedFx=0, volumeConflict=0;
+  const states=[0,1].map(()=>({filled:0,partial:0,unfilled:0}));
   const orderCases = [], costCases = [];
   let missingCosts = 0;
   let heldUntil = -Infinity, overlaps = false;
   // A reference candle's unavailable fee or FX does not by itself exclude the
   // book calculation: its traded quantity and settlement time can differ.
   const bookCandidates = schedule ? sim.costEvidence ?? sim.cases : sim.cases;
-  const candidates = evidence.windows ? sim.orderSignals ?? sim.cases : bookCandidates;
+  const candidates = evidence.windows ? sim.orderSignals ?? sim.cases :
+    evidence.orders ? sim.receiptCases ?? sim.cases : bookCandidates;
   for (const c of candidates) {
     if (!Number.isSafeInteger(c.entryTime) || !Number.isSafeInteger(c.exitTime) ||
         c.entryTime % BAR || c.exitTime % BAR || c.entryTime <= c.time || c.exitTime <= c.entryTime ||
         (evidence.windows ? c.entryTime > asOf : c.exitTime + BAR > asOf) || c.exitTime - c.entryTime > 86_400_000) {
       missing++;
+      excluded++;
       if (evidence.windows) orderCases.push({time:c.time, entryTime:c.entryTime, exitTime:c.exitTime,
         matched:false,orders:sizes.map(() => ({state:'unknown',reason:'order_pending'}))});
       continue;
     }
     const pair = sizes.map(size => evidence.windows ? orderWindowOutcome(evidence,c,size,model.buy,asOf) :
+      evidence.orders ? receiptOutcome(evidence.orders,c,model,size,asOf,sim.zeroTradeBars) :
       outcome(evidence.rows,c,model,size));
+    for (const [i,x] of pair.entries()) if (x.state) states[i][x.state]++;
     if (evidence.windows) orderCases.push({time:c.time,entryTime:c.entryTime,exitTime:c.exitTime,
       matched:pair.every(value => !value.error),orders:pair.map(value => value.detail)});
     if (schedule && pair.some(x => x.cost)) costCases.push({time:c.time, entryTime:c.entryTime, exitTime:c.exitTime,
       current:pair[0].cost ?? null, comparison:pair[1].cost ?? null});
     if (pair.some(x => x.error)) {
-      if (pair.some(x => x.error === 'depth')) depth++;
+      excluded++;
+      if (evidence.orders) {
+        if (pair.some(x => x.error === 'volumeConflict')) volumeConflict++;
+        if (pair.some(x => x.error === 'fx')) unverifiedFx++;
+        if (pair.some(x => x.error === 'unknownCost')) unknownCost++;
+        if (pair.some(x => x.error === 'missing')) missing++;
+      } else if (pair.some(x => x.error === 'depth')) depth++;
       else if (pair.some(x => x.error === 'cost')) missingCosts++;
       else missing++;
       continue;
@@ -163,7 +176,9 @@ export function executionEstimate(sim, draft, evidence, {venue,symbol,asOf,mode,
   if (estimates.some(s => [s.mean,s.early,s.late,s.gapBps].some(v => v != null && !numeric(v))))
     reasons.push('range');
   return { version:evidence.windows ? 2 : 1,
-    costBasis:evidence.windows ? 'order' : schedule ? 'schedule' : 'manual',
+    ...(evidence.orders && {basis:'order-receipts',unknownCost,volumeConflict,states,excluded,
+      ...(quoteCurrency(venue) !== 'USD' && {quote:quoteCurrency(venue)}), ...(unverifiedFx && {unverifiedFx})}),
+    costBasis:evidence.windows || evidence.orders ? 'order' : schedule ? 'schedule' : 'manual',
     ...(schedule && {costSource:schedule.source, costScope:schedule.scope, costCases, missingCosts}),
     ...(evidence.windows && {orderCases,quote:evidence.quote,symbol,signals:sim.signals}),
     ...(evidence.automatic && {automatic:true,quote:evidence.quote}),

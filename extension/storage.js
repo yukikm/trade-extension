@@ -4,7 +4,7 @@ let connection;
 export function database() {
   if (!connection)
     connection = new Promise((resolve, reject) => {
-      const req = indexedDB.open('perp-atlas', 7);
+      const req = indexedDB.open('perp-atlas', 8);
       req.onupgradeneeded = ({ oldVersion }) => {
         const db = req.result;
         if (oldVersion < 1) db.createObjectStore('plans', { keyPath: 'id' });
@@ -21,8 +21,26 @@ export function database() {
           versions.createIndex('accountVersion', ['mode', 'venue', 'account', 'version']);
           db.createObjectStore('journalDerived');
         }
-        // Rebuild cached receipts and GMTrade funding amounts from stored source events.
-        if (oldVersion >= 4 && oldVersion < 7) req.transaction.objectStore('journalMeta').delete('derivedRevision');
+        // Either prior v7 schema may be present. Migrate ownership and refresh derived data for both.
+        // Earlier dashboard receipt comparisons put the imported wallet in the
+        // order-account field. Captured exchange plans have their own real account.
+        if (oldVersion > 0 && oldVersion < 8) {
+          const rows = req.transaction.objectStore('plans').openCursor();
+          rows.onsuccess = () => {
+            const cursor = rows.result;
+            if (!cursor) return;
+            const plan = cursor.value;
+            if (plan.execution?.basis === 'order-receipts' && !plan.receiptAccount && plan.account &&
+                !plan.capture && plan.dataMode !== 'live-order') {
+              plan.receiptAccount = plan.account;
+              delete plan.account;
+              cursor.update(plan);
+            }
+            cursor.continue();
+          };
+        }
+        // Rebuild earlier receipt and native fill projections from their stored source events.
+        if (oldVersion >= 4 && oldVersion < 8) req.transaction.objectStore('journalMeta').delete('derivedRevision');
       };
       req.onsuccess = () => {
         const db = req.result;
@@ -74,7 +92,7 @@ export async function accountGeneration(scope) {
 
 export async function addPlan(plan, generations = {}) {
   const accounts = plan.mode === 'demo' || plan.dataMode === 'demo' ? [] :
-    [...new Set([plan.account, plan.dailyAccount, plan.referenceAccount].filter(Boolean))];
+    [...new Set([plan.account, plan.dailyAccount, plan.referenceAccount, plan.receiptAccount].filter(Boolean))];
   // A native click records what was displayed at the moment of activation.
   // An explicit save must still refer to the active evidence at commit time.
   const assessment = !plan.capture && plan.assessment?.digest;

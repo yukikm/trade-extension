@@ -158,3 +158,15 @@ Jupiterの公表CLIは照会時点の建玉、マーク価格、清算価格を�
 - `cappedImpactUsd` は全決済の負の価格インパクトに取引所の制限を適用した値です。正のインパクトはゼロにします。`poolPnlUsd`・`cappedPoolPnlUsd` はトレーダー向け上限の適用前後のプールPnLです。`closeCostAmount` は全決済の取引・借入・資金調達にかかる担保原単位の合計で、清算料を除きます。清算料は独立して表示します。[上限適用](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/crates/model/src/position.rs#L360)
 - エントリーでは建玉の最低額と建玉増加時の係数・通常の担保係数を確認します。保有中は清算用係数と最低担保額を用います。ゼロの残担保は清算条件に該当し、正の残担保が上限と等しい場合は保有可能です。例では20 USDの担保から14 USDの損失と1 USDの決済費用を引いた5 USDが最低維持額と等しくなります。[境界の比較](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/crates/model/src/position.rs#L977)
 - 対応するGMTrade版では部分清算を許しません。他建玉の影響があるクロス口座、部分清算を示す記録（`positionChange: "partialLiquidation"`、`receipt`、`remainingSizeInTokens`）、取引所・期間・元本が一致しない資料は通常決済の件数に入りません。[部分清算の制約](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/crates/model/src/position.rs#L764)
+
+## 成行注文の終端記録を使う比較（version 2）
+
+同じ取込欄で、板の代わりに正規化した注文・出口約定・USD費用の記録を渡せます。ファイルの出典は利用者が指定します。各行は元の注文、約定、最終の費用明細から作成してください。ファイルの真正性は取引所の署名では認証していません。合成の完全な入力例は [distribution-fixtures.cjs](../../scripts/distribution-fixtures.cjs) の `threeReceipts()` です。
+
+- 最上位に `version: 2`、`venue`、`symbol`、`account`、`source`、`orders` を指定します。`account` は同じ取引所の履歴で使う口座名または公開アドレスです。旧形式の注文ファイルはこの項目を追加してください。注文記録から保存した計画はその口座の一括削除の対象です。対象はBULK・Pacifica・Phoenixで、従来の板ファイルはversion 1のまま利用できます。注文行に `type: "market"`、`side`（buy / sell）、`orderId` と注文・約定の記録を指定します。
+- 時刻はすべて整数のUnixミリ秒です。`signalAt` はシグナルの判定時刻、`submittedAt` は入口、`deadline` は注文期限、`terminalAt` は終端状態が有効になった時刻です。取消・全部約定は期限以前、期限切れは期限と同時刻に限ります。`exitAt` は比較対象の出口、`observedAt` は最終記録が利用可能になった時刻です。選択した評価時刻に未公表の記録を除きます。
+- `referencePrice` は判定に使う入口の参照価格、`quantity` と `executedQuantity` は要求・成立の原資産数量です。数量と価格は小数点以下15桁までの文字列。参照価格×要求数量を発注時点でUSD換算した金額が画面の元本と一致し、シグナル・入口・出口の時刻、参照価格、売買方向も一致する場合だけ、その行を使用します。
+- `status` は `filled`、`cancelled`、`expired`。入口の `entryFills` と出口の `exitFills` に、元の約定を識別する `id`、対応する `orderId`、`side`、`time`、`quantity`、`price` を指定します。両脚の数量の合計は累計成立量と一致する必要があります。出口は `exitOrderId` の反対売買で、比較時点の出口約定が対象です。未成立では約定配列は両方空、`exitOrderId` はnullです。
+- `costs` は対象期間の全費用が分かる最終明細です。`id`、両注文の `orderId` と `exitOrderId`、`currency: "USD"`、`complete: true`、`through`、`signedTotalUsd` と `postings` が必要です。`through` は出口時刻、未成立なら終端時刻です。各受払に `id`、`time`、`kind`（fee / rebate / funding / borrow）、支払を負にした `signedUsd` を指定し、合計を照合します。明示されたゼロ費用の確定明細では受払配列を空にできます。未受領・未換算・対象費用が不明なら `costs: null` とし、その局面を比較平均から除外します。
+- BULKの参照価格・約定価格はUSD建てです。Pacifica・PhoenixはUSDC建てのため、最上位の `fx` 配列にUSDC 1単位のUSD換算資料を含めます。各要素は `{"currency":"USDC","at":1796700000000,"observedAt":1796700000000,"usdPerUnit":"0.998","source":"記録の出典"}` の形式です。`at` は適用時刻、`observedAt` は入手時刻です。発注時点の元本は `submittedAt` に利用可能だった同時刻のレート、成立分の価格差損益は `exitAt` に適用され最終記録の `observedAt` までに入手したレートで換算します。同一時刻の資料はファイルに1件です。必要な換算が欠ける局面はUSD比較を保留し、確認済みのUSD費用には換算を重ねません。
+- 成立分の実際の入口・出口代金と確定受払から純額を計算します。未成立は注文に紐づく手数料とリベートだけを含めます。資金調達・借入は初回の約定以降が対象です。表示・保存するのは両サイズで評価できた局面の平均と成立状況の件数です。板の清算仮定、入力した滑り・費用は記録に重ねて適用しません。

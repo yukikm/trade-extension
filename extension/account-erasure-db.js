@@ -13,20 +13,50 @@ async function revisionDigest(parts) {
   return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
 }
 
-function selectPlans(plans, scope, linked) {
+// Apply the same ownership rules to saved records and to copies already on screen.
+export function planAfterAccountErasure(plan, scope, ownership) {
+  if (plan.venue !== scope.venue || plan.mode === 'demo' || plan.dataMode === 'demo') return plan;
+  if (plan.account === scope.account) return null;
+  const references = [plan.receiptAccount, plan.referenceAccount, plan.dailyAccount].filter(Boolean);
+  // While a tab waits for the journal transaction it can redact source data
+  // immediately. A verified order in a different account can still own the plan.
+  if (!plan.account && ownership && !ownership.otherOrders.has(plan.id) &&
+      (ownership.orders.has(plan.id) || (!references.length && ownership.claims.has(plan.id)))) return null;
+  if (!references.includes(scope.account)) return plan;
+  // A receipt source describes earlier orders. Erasing it alone must leave the
+  // manual plan available to match the actual order placed on another account.
+  if (!plan.account && !plan.receiptAccount && ownership && !ownership.otherOrders.has(plan.id) &&
+      references.every(account => account === scope.account)) return null;
+  const kept = { ...plan };
+  if (plan.receiptAccount === scope.account) {
+    delete kept.receiptAccount;
+    delete kept.execution;
+  }
+  if (plan.referenceAccount === scope.account) {
+    delete kept.referenceAccount;
+    delete kept.similarSnapshot;
+    delete kept.referenceGeneration;
+    kept.similarEvidenceState = 'erased';
+  }
+  if (plan.dailyAccount === scope.account) {
+    delete kept.dailyAccount;
+    delete kept.dailyGeneration;
+    delete kept.dailyProjection;
+    delete kept.dailyPnl;
+  }
+  return kept;
+}
+
+function selectPlans(plans, scope, ownership) {
   const owned = [], legacy = [], redact = [];
   for (const plan of plans) {
     if (plan.venue !== scope.venue || plan.mode === 'demo' || plan.dataMode === 'demo') continue;
-    // Imported plan IDs are claims. They cannot transfer another account's plan.
-    if (plan.account && plan.account !== scope.account) {
-      if (plan.referenceAccount === scope.account || plan.dailyAccount === scope.account) redact.push(plan);
-      continue;
-    }
-    if ([plan.account, plan.referenceAccount, plan.dailyAccount].includes(scope.account) ||
-        (!plan.account && linked.has(plan.id) && !plan.referenceAccount && !plan.dailyAccount)) owned.push(plan);
-    else if ((plan.similarSnapshot && !plan.referenceAccount) ||
-        (plan.dailyProjection?.source === 'bulk' && !plan.dailyAccount))
-      legacy.push(plan);
+    const kept = planAfterAccountErasure(plan, scope, ownership);
+    if (!kept) owned.push(plan);
+    else if (kept !== plan) redact.push(kept);
+    else if (!plan.account && ((plan.execution?.basis === 'order-receipts' && !plan.receiptAccount) ||
+        (plan.similarSnapshot && !plan.referenceAccount) ||
+        (plan.dailyProjection?.source === 'bulk' && !plan.dailyAccount))) legacy.push(plan);
   }
   return { owned, legacy, redact };
 }
@@ -36,10 +66,14 @@ function affected(file, { venue, account }) {
   const books = venue === 'bulk' ? file.bulkOrders.filter(book => book.account === account) : [];
   const events = file.events.filter(matches), native = file.nativePositions.filter(matches);
   const links = file.orderLinks.filter(matches), points = file.syncPoints.filter(matches);
-  const plans = new Set([...links.map(link => link.planId), ...books.flatMap(b => b.links?.map(link => link.planId) ?? []),
-    ...events.map(e => e.planId)].filter(Boolean));
+  const orders = new Set([...links, ...books.flatMap(book => book.links ?? [])].map(link => link.planId));
+  const otherOrders = new Set([
+    ...file.orderLinks.filter(link => link.venue === venue && link.account !== account),
+    ...(venue === 'bulk' ? file.bulkOrders.filter(book => book.account !== account).flatMap(book => book.links ?? []) : []),
+  ].map(link => link.planId));
+  const claims = new Set(events.map(event => event.planId).filter(Boolean));
   const gaps = (file.bulkGaps ?? []).filter(matches);
-  return { events, native, links, points, books, gaps, plans, matches };
+  return { gaps, events, native, links, points, books, ownership:{ orders, otherOrders, claims }, matches };
 }
 
 async function staged(scope, positions, rpcOwner) {
@@ -99,7 +133,7 @@ async function archivedData(scope) {
 async function inspect(scope) {
   const [file, plans, generation] = await Promise.all([loadStoredHistory(), allPlans(), accountGeneration(scope)]);
   const data = affected(file, scope);
-  const { owned, legacy, redact } = selectPlans(plans, scope, data.plans);
+  const { owned, legacy, redact } = selectPlans(plans, scope, data.ownership);
   const positions = new Set(data.native.map(p => p.position).filter(Boolean));
   const rpcOwner = scope.venue === 'gmtrade' ? await rpcOwnerTag(scope.account) : null;
   const [scans, archived] = await Promise.all([staged(scope, positions, rpcOwner), archivedData(scope)]);
@@ -157,27 +191,14 @@ export async function eraseAccountData(scope, { revision, legacyPlanIds = [], to
       delete accountRevisions[JSON.stringify([scope.venue, scope.account])];
       const store = tx.objectStore('plans'), req = store.getAll();
       req.onsuccess = () => {
-        const actual = selectPlans(req.result, scope, data.plans);
+        const actual = selectPlans(req.result, scope, data.ownership);
         if ([['owned', owned], ['legacy', legacy], ['redact', redact]].some(([kind, ids]) =>
           JSON.stringify(actual[kind].map(p => p.id).sort()) !== JSON.stringify(ids))) {
           tx.abort();
           return;
         }
         for (const id of dropPlans) store.delete(id);
-        for (const plan of actual.redact) {
-          if (plan.referenceAccount === scope.account) {
-            delete plan.referenceAccount;
-            delete plan.similarSnapshot;
-            delete plan.referenceGeneration;
-            plan.similarEvidenceState = 'erased';
-          }
-          if (plan.dailyAccount === scope.account) {
-            delete plan.dailyAccount;
-            delete plan.dailyGeneration;
-            delete plan.dailyProjection;
-          }
-          store.put(plan);
-        }
+        for (const plan of actual.redact) store.put(plan);
       };
       deleteHistoryPages(tx, { ...scope, positions, rpcOwner });
       tx.objectStore('journalMeta').put(token, key);

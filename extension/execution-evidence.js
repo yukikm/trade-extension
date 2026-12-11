@@ -2,6 +2,7 @@ import { parseOrderWindows } from './execution-orders.js';
 import { orderBook } from './book-impact.js';
 import { decimal, positive, UNIT } from './decimal.js';
 import { tr } from './i18n.js';
+import { readOrderReceipts } from './execution-receipts.js';
 import { isOrderAsset } from './markets.js';
 
 const interval = 300_000;
@@ -28,7 +29,7 @@ function readNumber(key, value, context) {
   // Preserve JSON number tokens before a tiny shortfall in depth can round
   // up to a complete fill. Where the original token is unavailable, require
   // quoted decimal amounts instead of silently accepting rounded input.
-  if (key === 'time' || key === 'observedAt' || key === 'version')
+  if (['time','at','observedAt','version','signalAt','submittedAt','deadline','terminalAt','exitAt','through'].includes(key))
     return context?.source != null && !/^\d+$/.test(context.source) ? null : value;
   if (Array.isArray(this) || key === 'markLow' || key === 'markHigh') return context?.source ?? null;
   return value;
@@ -52,16 +53,24 @@ export function parseExecutionEvidence(text, venue, symbol) {
   let input;
   try { input = JSON.parse(text, readNumber); }
   catch { throw new Error(tr('板とマーク価格のJSONを読み取れません。', 'Cannot read the book and mark price JSON.')); }
-  if (input?.version === 2) return parseOrderWindows(input,venue,symbol);
-  if (!record(input, ['version', 'venue', 'symbol', 'source', 'rows']) || input.version !== 1 ||
+  if (input?.version === 2 && Object.hasOwn(input, 'windows')) return parseOrderWindows(input, venue, symbol);
+  const receipts = input?.version === 2;
+  if (receipts && (typeof input.account !== 'string' || !input.account.trim() ||
+      input.account !== input.account.trim() || input.account.length > 200 || /[<>\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/u.test(input.account)))
+    throw new Error(tr('注文記録の account に履歴と同じ口座名または公開アドレスを指定してください。',
+      'Set account in the order receipts to the account name or public address used for this history.'));
+  const dataFields = receipts ? ['account','orders'] : ['rows'];
+  if (receipts && Object.hasOwn(input,'fx')) dataFields.push('fx');
+  if (!record(input, ['version', 'venue', 'symbol', 'source', ...dataFields]) || ![1,2].includes(input.version) ||
       typeof input.source !== 'string' || !input.source.trim() || input.source.length > 100 ||
       /[<>\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/u.test(input.source) ||
-      !Array.isArray(input.rows) || !input.rows.length)
+      (!receipts && (!Array.isArray(input.rows) || !input.rows.length)))
     throw new Error(tr('板データの形式・版・取得元・件数を確認してください。',
       'Check the format, version, source and row count of the book data.'));
   if (!bookVenues.includes(venue) || !isOrderAsset(symbol) || input.venue !== venue || input.symbol !== symbol)
     throw new Error(tr('BULK・Pacifica・Phoenixの選択中の市場と一致する資料を選んでください。',
       'Choose a file matching the selected BULK, Pacifica or Phoenix market.'));
+  if (receipts) return {venue,symbol,account:input.account,source:input.source.trim(),orders:readOrderReceipts(input.orders,Date.now(),venue,input.fx)};
   if (input.rows.length > 10_000) throw limitError();
   const rows = new Map(), now = Date.now();
   let levels = 0;
