@@ -36,3 +36,28 @@ export function withGuardHistoryRead(venue, account, operation, locks = globalTh
     return operation();
   });
 }
+
+// Each document must finish its own identity check before a competing tab's
+// poll replaces the position observation. Concurrent polls from the same
+// document keep their existing generation ordering (the newest read wins).
+const pendingDeliveries = new Map();
+export async function withGuardObservation({ venue, account, pdaIndex = 0, subaccount = 0, symbol }, sender, operation) {
+  const leg = JSON.stringify([venue, account, pdaIndex, subaccount, symbol]);
+  const owner = JSON.stringify([sender.tab.id, sender.documentId ?? null]);
+  let group = pendingDeliveries.get(leg);
+  if (!group || group.owner !== owner) {
+    const finished = Promise.withResolvers();
+    group = { owner, ready: group?.finished.promise, finished, count: 0 };
+    pendingDeliveries.set(leg, group);
+  }
+  group.count++;
+  try {
+    await group.ready;
+    return await operation();
+  } finally {
+    if (--group.count === 0) {
+      group.finished.resolve();
+      if (pendingDeliveries.get(leg) === group) pendingDeliveries.delete(leg);
+    }
+  }
+}

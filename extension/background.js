@@ -19,7 +19,7 @@ import { createMarketOverview } from './click-market-overview.js';
 import { listPresets, savePreset } from './presets.js';
 import { guardOrderLot } from './order-lots.js';
 import { createGuardService, guardObservationMs } from './guard-evidence.js';
-import { isGuardScope, withGuardHistoryRead } from './guard-history-update.js';
+import { isGuardScope, withGuardHistoryRead, withGuardObservation } from './guard-history-update.js';
 import { createSnapshotService, consistentGuardPosition } from './account-snapshot.js';
 import { installBulkGuardIdentity } from './bulk-guard.js';
 import { createGuardSettings } from './guard-settings.js';
@@ -613,9 +613,14 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       account => snapshots.current(tabId, sender.documentId, venue, symbol, account));
   }
   const operation = () => handle(message, sender, snapshotRequest, clickedDraft, read?.controller.signal);
-  const venue = contextFromUrl(url)?.venue;
-  const result = message.type === 'live-guard' && isGuardScope({ venue, account: message.account })
-    ? withGuardHistoryRead(venue, message.account, operation) : operation();
+  const context = contextFromUrl(url);
+  const scope = { venue: context?.venue, symbol: context?.symbol, account: message.account,
+    pdaIndex: message.pdaIndex, subaccount: message.subaccount };
+  // Wait before taking the shared history lock. Erasure and native action
+  // invalidations must proceed while another tab is waiting to check this leg.
+  const result = message.type === 'live-guard' && isGuardScope(scope)
+    ? withGuardObservation(scope, sender, () => withGuardHistoryRead(scope.venue, scope.account, operation))
+    : operation();
   if (read) {
     const release = () => {
       const reads = publicRequests.get(tabId);

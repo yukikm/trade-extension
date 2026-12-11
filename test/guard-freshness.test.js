@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { assessGuardFreshness, guardRoutePolicies } from '../extension/guard-freshness.js';
 import { createGuardService } from '../extension/guard-evidence.js';
+import { withGuardObservation } from '../extension/guard-history-update.js';
 import { evaluateOrder } from '../extension/order-control.js';
 
 import { account, guardFixtures } from './venue-guard-fixtures.js';
@@ -284,4 +285,81 @@ test('a Phoenix cooldown checks later non-loss closes before trusting the curren
         routeVerified:true,positionFresh:result.validUntil>now,rules:result.rules}).decision,slot===4 ? 'pause' : 'unknown');
     }
   }
+});
+
+
+test('competing tabs finish independent native identity checks before a peer or daily-only poll replaces the observation', async () => {
+  let now = closeAt - 10, positionReads = 0;
+  const guard = createGuardService({ clock: () => now, freshnessPolicies: calibrated('bulk'),
+    readHistory: async () => ({ historySource: marker(now), dailyComplete: true, cashflows: [], closesComplete: true, closes: [] }),
+    readPosition: async () => { positionReads++; return { position: '0', stateSource: marker(now) }; },
+  });
+  const scope = { venue: 'bulk', account, pdaIndex: 0, subaccount: 0, symbol: 'SOL' };
+  const doc = id => ({ tab: { id }, documentId: 'doc-' + id });
+  now = closeAt;
+  const entered = Promise.withResolvers(), identity = Promise.withResolvers(), delivered = [];
+  const poll = (id, msg, operation) => withGuardObservation(scope, doc(id), async () => {
+    const result = await guard(scope.venue, { ...msg, account, symbol: scope.symbol });
+    if (operation) await operation(result);
+    delivered.push(id);
+    return result;
+  });
+  const first = poll(1, config, async evidence => {
+    entered.resolve();
+    await identity.promise;
+    assert.equal(guard.deliveryIsCurrent(evidence), true);
+    evidence.identityChannel = 'first tab only';
+  });
+  await entered.promise;
+  const peer = poll(2, config, evidence => {
+    assert.equal(guard.deliveryIsCurrent(evidence), true);
+    assert.equal(evidence.identityChannel, undefined);
+  });
+  const daily = poll(3, { dailyOnly: true, timeZone: 'UTC' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(positionReads, 1);
+  assert.deepEqual(delivered, []);
+  identity.resolve();
+  const [a, b, c] = await Promise.all([first, peer, daily]);
+  assert.deepEqual(delivered, [1, 2, 3]);
+  assert.notEqual(a, b);
+  assert.equal(positionReads, 2);
+  assert.ok(a.validUntil > now && b.validUntil > now && c.daily.validUntil > now);
+
+  // Native invalidation can retire a document during its identity handshake.
+  // A waiting document observes the new source, even when the first one fails.
+  const held = Promise.withResolvers(), resume = Promise.withResolvers();
+  const stale = poll(1, config, async evidence => {
+    held.resolve();
+    await resume.promise;
+    assert.equal(guard.deliveryIsCurrent(evidence), false);
+    throw Error('document navigated');
+  });
+  await held.promise;
+  const renewed = poll(2, config);
+  guard.invalidate(scope.venue, config);
+  now++;
+  resume.resolve();
+  await assert.rejects(stale, /document navigated/);
+  assert.ok((await renewed).validUntil > now);
+});
+
+test('guard delivery coordinates only competing documents on the same account leg', async () => {
+  const scope = { venue: 'phoenix', account, pdaIndex: 0, subaccount: 0, symbol: 'SOL' };
+  const sender = { tab: { id: 1 }, documentId: 'first' };
+  const started = Promise.withResolvers(), done = Promise.withResolvers();
+  const active = withGuardObservation(scope, sender, async () => { started.resolve(); await done.promise; });
+  await started.promise;
+  assert.equal(await withGuardObservation(scope, sender, () => 'newer in same document'), 'newer in same document');
+  const peer = { tab: { id: 2 }, documentId: 'peer' };
+  for (const change of [{ symbol: 'BTC' }, { account: 'other' }, { venue: 'bulk' }, { pdaIndex: 1 }, { subaccount: 1 }]) {
+    assert.equal(await withGuardObservation({ ...scope, ...change }, peer, () => 'independent'), 'independent');
+  }
+  let ran = false;
+  const navigated = withGuardObservation(scope, { ...sender, documentId: 'new' }, () => { ran = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ran, false);
+  done.resolve();
+  await Promise.all([active, navigated]);
+  assert.equal(ran, true);
 });
