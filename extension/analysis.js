@@ -347,6 +347,8 @@ export function replay(options) {
       exitTime = exit.time;
     window.exitTime = exitTime;
     window.unresolvedExit = false;
+    if (exitRule.exitMode !== 'time') receiptCases.push({ time, entryTime, exitTime, entryPrice,
+      ...(entryBar.openExact != null && { entryPriceExact: entryBar.openExact }) });
     const holdMinutes = (exitTime - entryTime) / MINUTE;
     const result = settlement(entryPrice, exitPrice, { ...model, holdMinutes });
     const comparison = settlement(entryPrice, exitPrice, { ...compare, holdMinutes });
@@ -377,8 +379,6 @@ export function replay(options) {
       Object.entries(result).map(([key, amount]) => [key, textAmount(amount)])
     );
     decision.outcome = 'evaluated';
-    if (exitRule.exitMode !== 'time') receiptCases.push({ time, entryTime, exitTime, entryPrice,
-      ...(entryBar.openExact != null && { entryPriceExact: entryBar.openExact }) });
     cases.push({
       time,
       entryTime,

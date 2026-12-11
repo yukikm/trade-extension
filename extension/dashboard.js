@@ -532,7 +532,7 @@ function renderPlans() {
       catch { box.append(el('p',tr('保存した費用資料を読み取れません。','Saved cost evidence could not be read.'))); }
     }
     if (p.historicalCosts?.length) box.append(replayCostDetails(p.historicalCosts, costSchedule));
-    if (p.execution) box.append(savedExecution(p.execution, costSchedule));
+    if (p.execution) box.append(savedExecution(p.execution, costSchedule, p.venue));
     if (p.similarSnapshot) box.append(savedSimilar(p.similarSnapshot));
     if (destinations) {
       const state = destinations.matches.get(p.id);

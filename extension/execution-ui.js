@@ -3,6 +3,7 @@ import { packEvidence } from './plan-evidence.js';
 import { tr } from './i18n.js';
 import { decimal, numeric } from './decimal.js';
 import { reviewUsd } from './review-money.js';
+import { quoteCurrency } from './historical-costs.js';
 import { replayCostDetails } from './historical-cost-ui.js';
 import { orderCaseDetails } from './execution-order-ui.js';
 import { defaultScreen, executionEstimate } from './execution-estimate.js';
@@ -34,6 +35,7 @@ function summaryText(result) {
       tr('一部成立（今回／比較） ', 'Partial (current / comparison) ') + result.states.map(s=>s.partial).join(' / '),
       tr('未約定（今回／比較） ', 'Unfilled (current / comparison) ') + result.states.map(s=>s.unfilled).join(' / '),
       tr('費用不明 ', 'Unknown cost ') + result.unknownCost,
+      ...(result.unverifiedFx ? [tr('時点別USDC/USD換算が未確認 ', 'Unverified USDC/USD fixing ') + result.unverifiedFx] : []),
       tr('注文記録の不足 ', 'Missing order records ') + result.missing,
       ...(result.volumeConflict ? [tr('出来高ゼロの足と矛盾する約定 ', 'Fills conflicting with zero trade volume ') + result.volumeConflict] : []),
     ] : result.orderCases ? [tr('注文資料で評価できなかった局面 ', 'Setups withheld from order evidence ') + result.missing] : [
@@ -58,11 +60,16 @@ function outcomeText(result) {
     reviewUsd(result.estimates[0].mean) + tr(' ／ 比較 ', ' / Comparison ') + reviewUsd(result.estimates[1].mean);
 }
 
-export function savedExecution(result, schedule) {
+export function savedExecution(result, schedule, venue) {
   const box = node('details');
   box.append(node('summary',result.basis==='order-receipts' ? tr('保存した注文記録の比較','Saved order receipt comparison') : result.orderCases ? tr('保存した注文の再生','Saved order replay') :
-    tr('保存した板・清算の試算', 'Saved depth and liquidation model')),
-    node('p',outcomeText(result)),node('p',summaryText(result)),node('p',criteria(result.screen)));
+    tr('保存した板・清算の試算', 'Saved depth and liquidation model')));
+  if (result.basis === 'order-receipts' && quoteCurrency(venue) === 'USDC' && result.quote !== 'USDC') {
+    box.append(node('p',tr('保存時点のUSDC/USD換算を確認できません。時点別の換算レートを含む注文資料を読み込んでください。',
+      'The saved receipts have no verified USDC/USD conversion. Load receipts with dated exchange rates.')));
+    return box;
+  }
+  box.append(node('p',outcomeText(result)),node('p',summaryText(result)),node('p',criteria(result.screen)));
   if (result.orderCases) box.append(orderCaseDetails(result));
   if (result.costCases?.length) box.append(replayCostDetails(result.costCases, schedule));
   if (result.count) box.append(periodTable(result));

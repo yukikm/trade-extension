@@ -2,7 +2,7 @@
 // quote USD at entry and close exactly that much base, not the original USD.
 import { BPS, UNIT, decimal, textAmount, positive, numeric } from './decimal.js';
 import { receiptOutcome } from './execution-receipts.js';
-import { historicalCosts } from './historical-costs.js';
+import { historicalCosts, quoteCurrency } from './historical-costs.js';
 import { orderWindowOutcome } from './execution-orders.js';
 import { isOrderAsset } from './markets.js';
 
@@ -97,7 +97,7 @@ export function executionEstimate(sim, draft, evidence, {venue,symbol,asOf,mode,
     fee:decimal(draft.feeBps), carry:decimal(draft.carryBpsPerHour), loss:decimal(screen.lossPct)};
   const stats = [0,1].map(() => ({total:0n, early:0n, late:0n, liquidations:0}));
   let count=0, earlier=0, later=0, depth=0, missing=0;
-  let excluded=0, unknownCost=0, volumeConflict=0;
+  let excluded=0, unknownCost=0, unverifiedFx=0, volumeConflict=0;
   const states=[0,1].map(()=>({filled:0,partial:0,unfilled:0}));
   const orderCases = [], costCases = [];
   let missingCosts = 0;
@@ -129,6 +129,7 @@ export function executionEstimate(sim, draft, evidence, {venue,symbol,asOf,mode,
       excluded++;
       if (evidence.orders) {
         if (pair.some(x => x.error === 'volumeConflict')) volumeConflict++;
+        if (pair.some(x => x.error === 'fx')) unverifiedFx++;
         if (pair.some(x => x.error === 'unknownCost')) unknownCost++;
         if (pair.some(x => x.error === 'missing')) missing++;
       } else if (pair.some(x => x.error === 'depth')) depth++;
@@ -173,7 +174,8 @@ export function executionEstimate(sim, draft, evidence, {venue,symbol,asOf,mode,
   if (estimates.some(s => [s.mean,s.early,s.late,s.gapBps].some(v => v != null && !numeric(v))))
     reasons.push('range');
   return { version:evidence.windows ? 2 : 1,
-    ...(evidence.orders && {basis:'order-receipts',unknownCost,volumeConflict,states,excluded}),
+    ...(evidence.orders && {basis:'order-receipts',unknownCost,volumeConflict,states,excluded,
+      ...(quoteCurrency(venue) !== 'USD' && {quote:quoteCurrency(venue)}), ...(unverifiedFx && {unverifiedFx})}),
     costBasis:evidence.windows || evidence.orders ? 'order' : schedule ? 'schedule' : 'manual',
     ...(schedule && {costSource:schedule.source, costScope:schedule.scope, costCases, missingCosts}),
     ...(evidence.windows && {orderCases,quote:evidence.quote,symbol,signals:sim.signals}),

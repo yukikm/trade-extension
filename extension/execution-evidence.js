@@ -29,7 +29,7 @@ function readNumber(key, value, context) {
   // Preserve JSON number tokens before a tiny shortfall in depth can round
   // up to a complete fill. Where the original token is unavailable, require
   // quoted decimal amounts instead of silently accepting rounded input.
-  if (['time','observedAt','version','signalAt','submittedAt','deadline','terminalAt','exitAt','through'].includes(key))
+  if (['time','at','observedAt','version','signalAt','submittedAt','deadline','terminalAt','exitAt','through'].includes(key))
     return context?.source != null && !/^\d+$/.test(context.source) ? null : value;
   if (Array.isArray(this) || key === 'markLow' || key === 'markHigh') return context?.source ?? null;
   return value;
@@ -59,7 +59,9 @@ export function parseExecutionEvidence(text, venue, symbol) {
       input.account !== input.account.trim() || input.account.length > 200 || /[<>\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/u.test(input.account)))
     throw new Error(tr('注文記録の account に履歴と同じ口座名または公開アドレスを指定してください。',
       'Set account in the order receipts to the account name or public address used for this history.'));
-  if (!record(input, ['version', 'venue', 'symbol', 'source', ...(receipts ? ['account','orders'] : ['rows'])]) || ![1,2].includes(input.version) ||
+  const dataFields = receipts ? ['account','orders'] : ['rows'];
+  if (receipts && Object.hasOwn(input,'fx')) dataFields.push('fx');
+  if (!record(input, ['version', 'venue', 'symbol', 'source', ...dataFields]) || ![1,2].includes(input.version) ||
       typeof input.source !== 'string' || !input.source.trim() || input.source.length > 100 ||
       /[<>\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/u.test(input.source) ||
       (!receipts && (!Array.isArray(input.rows) || !input.rows.length)))
@@ -68,7 +70,7 @@ export function parseExecutionEvidence(text, venue, symbol) {
   if (!bookVenues.includes(venue) || !isOrderAsset(symbol) || input.venue !== venue || input.symbol !== symbol)
     throw new Error(tr('BULK・Pacifica・Phoenixの選択中の市場と一致する資料を選んでください。',
       'Choose a file matching the selected BULK, Pacifica or Phoenix market.'));
-  if (receipts) return {venue,symbol,account:input.account,source:input.source.trim(),orders:readOrderReceipts(input.orders,Date.now())};
+  if (receipts) return {venue,symbol,account:input.account,source:input.source.trim(),orders:readOrderReceipts(input.orders,Date.now(),venue,input.fx)};
   if (input.rows.length > 10_000) throw limitError();
   const rows = new Map(), now = Date.now();
   let levels = 0;

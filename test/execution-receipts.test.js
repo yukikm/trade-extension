@@ -6,12 +6,12 @@ import { executionEstimate } from '../extension/execution-estimate.js';
 
 const draft={side:'long',notional:'100',compareNotional:'200',feeBps:0,carryBpsPerHour:0};
 function compare(file,scope={},overrides={}) {
-  const evidence=parseExecutionEvidence(JSON.stringify(file),'bulk','SOL');
+  const evidence=parseExecutionEvidence(JSON.stringify(file),file.venue,'SOL');
   const cases=fixtures.threeReceipts().orders.filter(r=>r.quantity==='1').map(r=>({
     time:r.signalAt,entryTime:r.submittedAt,exitTime:r.exitAt,entryPrice:'100',
   }));
   return executionEstimate({cases,signals:3,missingSpot:0,period:{holdoutStart:cases[1].time}},
-    {...draft,...overrides},evidence,{venue:'bulk',symbol:'SOL',mode:'live',asOf:fixtures.now,...scope});
+    {...draft,...overrides},evidence,{venue:file.venue,symbol:'SOL',mode:'live',asOf:fixtures.now,...scope});
 }
 test('terminal size, matched exit and confirmed costs determine the paired realized means',()=>{
   const file=fixtures.threeReceipts(), result=compare(file);
@@ -148,4 +148,56 @@ test('receipt imports require an explicit account and public books remain accoun
   }
   assert.equal(parseExecutionEvidence(JSON.stringify(file),'bulk','SOL').account,'wallet-A');
   assert.equal(parseExecutionEvidence(JSON.stringify(fixtures.hundredBooks()),'bulk','SOL').account,undefined);
+});
+
+test('resolved time and bracket receipts use their own final costs when the reference schedule is incomplete', async () => {
+  const {parseCostSchedule} = await import('../extension/historical-costs.js');
+  const file = fixtures.threeReceipts(), quotes = fixtures.quotes('three');
+  const costSchedule = parseCostSchedule(JSON.stringify({version:1,venue:'bulk',symbol:'SOL',market:'SOL-USD',
+    side:'long',scope:'Example',source:'Incomplete schedule',from:quotes.perp[0][0],to:fixtures.now,
+    fundingAtBoundary:'after-trades',rates:[],funding:[],fx:[]}));
+  for (const i of [82,382,702]) quotes.perp[i][2] = 105;
+  for (const exitMode of ['time','bracket']) {
+    const {sim,result} = await replayReceipts(file,quotes,{venue:'bulk',symbol:'SOL',costSchedule,
+      exitMode,holdMinutes:exitMode === 'time' ? 5 : 10,targetPct:4,stopPct:4});
+    assert.equal(sim.evaluated,0);
+    assert.equal(sim.exclusions.cost,3);
+    assert.equal(result.count,2);
+    assert.deepEqual(result.estimates.map(r=>r.mean),['8','9']);
+  }
+  quotes.perp[82][3] = 95;
+  const ambiguous = await replayReceipts(file,quotes,{venue:'bulk',symbol:'SOL',costSchedule,
+    exitMode:'bracket',holdMinutes:10,targetPct:4,stopPct:4});
+  assert.equal(ambiguous.sim.exclusions.ambiguous,1);
+  assert.equal(ambiguous.result.count,1);
+});
+
+test('USDC receipts fix the USD notional at submission and convert only realized price P&L at exit', () => {
+  for (const venue of ['pacifica','phoenix']) {
+    const file = {...fixtures.threeReceipts(),venue};
+    assert.equal(compare(file).count,0);
+    const fix = (at,usdPerUnit) => ({currency:'USDC',at,observedAt:at,usdPerUnit,source:'Synthetic fixing'});
+    file.fx = file.orders.filter(r=>r.quantity==='1').flatMap(r=>[fix(r.submittedAt,'2'),fix(r.exitAt,'3')]);
+    const sizes = {notional:'200',compareNotional:'400'};
+    const valued = () => compare(file,{},sizes);
+    // P&L is denominated in USDC. A changed exchange rate on unchanged principal is not P&L.
+    assert.deepEqual(valued().estimates.map(s=>s.mean),['24','27']);
+    assert.equal(compare(file).count,0);
+    file.orders[0].costs.postings.push({id:'receipt-fee',time:file.orders[0].exitAt,kind:'fee',signedUsd:'-2'});
+    file.orders[0].costs.signedTotalUsd='-2';
+    assert.equal(valued().estimates[0].mean,'23');
+    file.fx[0].observedAt++;
+    assert.equal(valued().unverifiedFx,1);
+    assert.equal(valued().count,1);
+    file.fx[0].observedAt--;
+    file.fx[1].at++;
+    file.fx[1].observedAt++;
+    assert.equal(valued().unverifiedFx,1);
+    assert.equal(valued().count,1);
+    file.fx[1].at--;
+    file.fx[1].observedAt=file.orders[0].observedAt+1;
+    assert.equal(valued().count,1);
+    file.fx.push({...file.fx[0],usdPerUnit:'4'});
+    assert.throws(valued);
+  }
 });
