@@ -33,4 +33,4 @@ git archive --format=tar --output=/private/approved-source.tar <同じコミッ�
 
 ### 提出候補の初回導入を再検証する
 
-`npm ci` と `npx playwright install chromium` を実行した新規環境で、`npm run package:release`、`npm run check:release -- --browser` の順に実行する。通常版・招待版のZIPを別々に再ビルドしてバイト単位で照合し、その内容を新規プロファイルに導入する。拡張ID・版、公開前監査で定めた必須・任意権限と取引画面の範囲、初回導入で有効な権限を照合する。起動時からオフラインに設定し、HTTP(S)要求の計数はブラウザーコンテキスト取得直後の監視登録から操作終了までとする。合成相場で足の選択、類似履歴、サイズ比較と計画保存を日英画面で操作する。単一HTMLは別のブラウザーでファイルを直接開き、オフラインで同じ版を検証する。GitHub Actions の「Release browser acceptance」で対象コミット・Chromeの版・配布物のSHA-256を確認できる。
+`npm ci` と `npx playwright install chromium` を実行した新規環境で、`npm run package:release`、`npm run check:release -- --browser` の順に実行する。通常版・招待版のZIPを別々に再ビルドしてバイト単位で照合し、その内容を新規プロファイルに導入する。拡張ID・版、公開前監査で定めた必須・任意権限と取引画面の範囲、初回導入で有効な権限を照合する。起動時からオフラインに設定し、HTTP(S)要求の計数はブラウザーコンテキスト取得直後の監視登録から操作終了までとする。合成相場で足の選択、類似履歴、サイズ比較と計画保存を日英画面で操作する。単一HTMLは別のブラウザーでファイルを直接開き、オフラインで同じ版を検証する。同じチェックアウトで `npm run record:demo` と `npm run check:release -- --media` を実行し、合成デモの日英動画2本（各3分以内）と代表画面4枚を録画元のコミット・単一HTMLに照合する。GitHub Actions の「Release browser acceptance」のログには対象コミット、Chromeの版、ZIP・HTML・動画・画像・収録記録のSHA-256が残る。
