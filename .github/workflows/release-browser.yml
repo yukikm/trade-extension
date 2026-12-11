@@ -8,17 +8,51 @@ on:
       - 'package*.json'
       - '.github/workflows/release-browser.yml'
   workflow_dispatch:
+    inputs:
+      publish_tag:
+        description: 'Attach verified public downloads to this existing release tag (optional, e.g. v0.24.0)'
+        required: false
+        type: string
 permissions:
   contents: read
 jobs:
   install:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      release_id: ${{ steps.target.outputs.release_id }}
+      source_sha: ${{ steps.target.outputs.source_sha }}
+      artifact_id: ${{ steps.stage.outputs.artifact-id }}
     steps:
+      - name: Resolve the requested release on the default branch
+        id: target
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.publish_tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          api="repos/$GITHUB_REPOSITORY"
+          release_id=$(gh api "$api/releases/tags/$TAG" | jq -er --arg tag "$TAG" 'select(.tag_name == $tag and .draft == false) | .id')
+          sha=$(gh api "$api/commits/refs/tags/$TAG" --jq .sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "release_id=$release_id" >> "$GITHUB_OUTPUT"
+          echo "source_sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ steps.target.outputs.source_sha || github.event.pull_request.head.sha || github.sha }}
+      - name: Confirm the tagged package version
+        if: steps.target.outcome == 'success'
+        env:
+          TAG: ${{ inputs.publish_tag }}
+          SOURCE_SHA: ${{ steps.target.outputs.source_sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "v$(jq -er .version package.json)" = "$TAG"
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -49,8 +83,96 @@ jobs:
           sha256sum --check *-SHA256SUMS-with-media.txt
           cat *-SHA256SUMS-with-media.txt
 
+      - name: Stage the four public downloads and their checksums
+        if: steps.target.outcome == 'success'
+        working-directory: dist
+        env:
+          TAG: ${{ inputs.publish_tag }}
+        run: |
+          set -euo pipefail
+          base="perp-atlas-${TAG#v}"
+          files=("$base.zip" "$base-demo.html" "$base-demo-ja.mp4" "$base-demo-en.mp4")
+          mkdir "$RUNNER_TEMP/public-downloads"
+          cp -- "${files[@]}" "$RUNNER_TEMP/public-downloads/"
+          cd "$RUNNER_TEMP/public-downloads"
+          sha256sum "${files[@]}" > "$base-SHA256SUMS-public.txt"
+      - name: Preserve the verified public downloads for publication
+        id: stage
+        if: steps.target.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: public-downloads-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/public-downloads/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: install
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_tag != '' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: public-release-${{ inputs.publish_tag }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.install.outputs.artifact_id }}
+          path: public-downloads
+          merge-multiple: true
+      - name: Attach verified files to the existing release
+        working-directory: public-downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.publish_tag }}
+          RELEASE_ID: ${{ needs.install.outputs.release_id }}
+          SOURCE_SHA: ${{ needs.install.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          base="perp-atlas-${TAG#v}"
+          files=("$base.zip" "$base-demo.html" "$base-demo-ja.mp4" "$base-demo-en.mp4")
+          sums="$base-SHA256SUMS-public.txt"
+          for name in "${files[@]}" "$sums"; do
+            [[ -s "$name" && -f "$name" && ! -L "$name" ]]
+          done
+          sha256sum "${files[@]}" | cmp - "$sums"
+
+          api="repos/$GITHUB_REPOSITORY"
+          check_target() {
+            test "$(gh api "$api/releases/tags/$TAG" | jq -er --arg tag "$TAG" 'select(.tag_name == $tag and .draft == false) | .id')" = "$RELEASE_ID"
+            test "$(gh api "$api/commits/refs/tags/$TAG" --jq .sha)" = "$SOURCE_SHA"
+          }
+          # Check every existing file before adding any missing files. An
+          # interrupted publish job can be retried with the same build artifact.
+          assets="$RUNNER_TEMP/published-assets.json"
+          inspect_assets() {
+            missing=()
+            gh api --paginate "$api/releases/$RELEASE_ID/assets?per_page=100" | jq -s 'add // []' > "$assets"
+            for name in "${files[@]}" "$sums"; do
+              digest=$(sha256sum "$name" | cut -d' ' -f1)
+              if jq -e --arg name "$name" 'any(.[]; .name == $name)' "$assets" > /dev/null; then
+                jq -e --arg name "$name" --arg digest "sha256:$digest" \
+                  '[.[] | select(.name == $name)] | length == 1 and .[0].state == "uploaded" and .[0].digest == $digest' "$assets" > /dev/null \
+                  || { echo "::error::Existing release asset differs: $name"; return 1; }
+              else
+                missing+=("$name")
+              fi
+            done
+          }
+          check_target
+          inspect_assets
+          if (( ${#missing[@]} )); then
+            gh release upload "$TAG" "${missing[@]}" --repo "$GITHUB_REPOSITORY"
+          fi
+          check_target
+          inspect_assets
+          (( ${#missing[@]} == 0 ))
+
   rollback:
     name: Journal upgrade and compatible rollback
+    if: github.event_name != 'workflow_dispatch' || inputs.publish_tag == ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -71,6 +193,7 @@ jobs:
 
   packaged-regression:
     name: Packaged regressions (${{ matrix.suite }} ${{ matrix.shard }})
+    if: github.event_name != 'workflow_dispatch' || inputs.publish_tag == ''
     strategy:
       fail-fast: false
       matrix:
