@@ -1,7 +1,8 @@
 // Installed extension with a synthetic SOL ticket and synthetic settlement
 // records. No real wallet, venue, exchange callback or external request.
 const assert = require('node:assert/strict');
-const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./extension-browser.cjs');
+const { workerInfo, panelDriver, pauseUntil } = require('./extension-browser.cjs');
+const launchGuardBrowser = require('./installed-guard-fixture.cjs');
 const account = '1'.repeat(32);
 const url = 'https://app.bulk.trade/trade/SOL-USD';
 const key = 'perp-atlas/interventions/bulk/' + account;
@@ -67,8 +68,8 @@ async function ticket(browser) {
   return page;
 }
 
-async function run(locale) {
-  const browser = await launchInstalled(locale, ['--host-resolver-rules=MAP * ~NOTFOUND']);
+async function run(locale, calibrated) {
+  const browser = await launchGuardBrowser(locale, calibrated ? 'bulk' : null);
   const tr = (ja, en) => locale === 'ja-JP' ? ja : en;
   const errors = [];
   browser.on('weberror', event => errors.push(event.error().message));
@@ -102,10 +103,19 @@ async function run(locale) {
       await seen(tr('自動取得のみ', 'Tracking only'));
       assert.equal(await panel.read(root => root.getElementById('journal-toggle').checkVisibility()), false);
       await panel.click(tr('このタブで有効にする', 'Enable in this tab'));
-      await seen(tr('待機条件に到達', 'Pause triggered'));
+      await seen(calibrated ? tr('待機条件に到達', 'Pause triggered')
+        : tr('この経路で使える鮮度期限は未設定です。', 'This route has no measured freshness limit.'));
       return { page, panel, seen, clicks };
     }
     const { page, panel, seen, clicks } = await openTab();
+    if (!calibrated) {
+      await panel.click('#journal-toggle');
+      await seen(tr('このタブで休止を記録中です。', 'Recording pauses in this tab.'));
+      await page.locator('#buy').click();
+      assert.equal(await clicks(), 1);
+      assert.deepEqual(await records(), [], 'passing an order must not create a pause record');
+      return;
+    }
     await page.locator('#buy').click();
     assert.equal(await clicks(), 0);
     assert.deepEqual(await records(), [], 'guard alone does not opt in');
@@ -187,6 +197,11 @@ async function run(locale) {
   }
 }
 
-run('en-US').then(() => run('ja-JP')).then(() =>
+(async () => {
+  for (const locale of ['en-US', 'ja-JP']) {
+    await run(locale, false);
+    await run(locale, true);
+  }
+})().then(() =>
   console.log('PASS intervention journal: opt-in, trusted pauses, no bypass, reporting, conflicts, demo isolation and deletion in both languages.')
 ).catch(error => { console.error(error); process.exitCode = 1; });
