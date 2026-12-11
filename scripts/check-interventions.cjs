@@ -75,6 +75,7 @@ async function run(locale) {
   browser.setDefaultTimeout(8000);
   try {
     const { worker, manifest } = await workerInfo(browser);
+    await worker.evaluate(language => chrome.storage.local.set({'perp-atlas/language':language}), locale.split('-')[0]);
     const zone = await fixture(browser);
     const records = () => worker.evaluate(async key => (await chrome.storage.local.get(key))[key]?.records ?? [], key);
     async function openTab() {

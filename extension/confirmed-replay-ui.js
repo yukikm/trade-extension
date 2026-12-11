@@ -36,8 +36,8 @@ export function createConfirmedReplay(onInspect) {
   ],mode,v=>{mode=v;page=0;draw();}),overrides);
   overrides.addEventListener('input',()=>{page=0;draw();});
   panel.append(el('summary',tr('注文確定時の台帳で休止ルールを再検証','Replay safeguards on the confirmation-time ledger')),
-    el('p',tr('この口座の注文計画が対象です。判定にはその操作時の全市場照会、損益には現在照合できる成立分を使います。注文の見送り・通過は仮想結果です。本人が休止後に選んだ行動は行動記録に表示します。',
-      'Includes order plans for this account. Decisions use the account-wide read available at each action. Outcomes use its currently reconciled fills. Skips and passes are simulated. Self-reported actions appear in the pause journal.')),
+    el('p',tr('この口座の新規・増玉・反転など、新規建玉を含む注文計画が対象です。判定にはその操作時の全市場照会、損益には現在照合できる成立分を使います。注文の見送り・通過は仮想結果です。本人が休止後に選んだ行動は行動記録に表示します。',
+      'Includes plans that open or add exposure on this account, including reversals. Decisions use the account-wide read available at each action. Outcomes use its currently reconciled fills. Skips and passes are simulated. Self-reported actions appear in the pause journal.')),
     form,result);
   function draw() {
     result.replaceChildren(); overrides.hidden=mode==='saved';

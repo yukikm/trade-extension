@@ -64,7 +64,7 @@ chrome.tabs.onRemoved?.addListener((tabId) => {
   snapshotRequests.delete(tabId);
   void live.closeTab(tabId);
 });
-const requests = new Set(['live-public-stop', 'read-venue', 'open-analysis', 'live-chart', 'live-chart-close', 'live-candle', 'live-candle-news', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-entry-save', 'live-bulk-receipt', 'live-guard', 'live-account-snapshot', 'live-account-permission', 'live-account-stop', 'live-account-changed', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
+const requests = new Set(['live-public-stop', 'read-venue', 'open-analysis', 'live-chart', 'live-chart-close', 'live-candle', 'live-candle-news', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-entry-prepare', 'live-entry-save', 'live-bulk-receipt', 'live-guard', 'live-account-snapshot', 'live-account-permission', 'live-account-stop', 'live-account-changed', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
 const clickRequests = new Set(['live-click-market', 'live-click-commentary', 'live-click-history', 'live-click-exits']);
 
 function openDashboard(context, section, bar) {
@@ -142,6 +142,7 @@ async function eraseNotice(scope) {
   for (const [id, p] of pendingBulk) if (scope.venue === 'bulk' && p.account === scope.account) pendingBulk.delete(id);
   for (const [id, pending] of snapshotRequests)
     if (pending.venue === scope.venue && pending.account === scope.account) snapshotRequests.delete(id);
+  await live.forgetConfirmations(scope.venue,scope.account);
   snapshots.invalidate(scope.venue,scope.account);
   // After a confirmed journal commit, a frozen tab cannot extend a previously
   // issued stop beyond its existing lease. A missing response is not an ACK.
@@ -438,8 +439,8 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
     const pending = await clickedDraft, action = message.action;
     const result = await withOrderAccounts(context.venue, {account:action.account, generation:action.accountGeneration},
       {account:pending?.dailyAccount, generation:pending?.dailyGeneration},
-      () => live.capture(context.venue, scope, {...action, symbol:context.symbol}, observed, pending));
-    if (result.ok && context.venue === 'bulk' && sender.documentId) {
+      () => live.capture(context.venue, scope, {...action, symbol:context.symbol, documentId:sender.documentId}, observed, pending));
+    if (result.ok && context.venue === 'bulk' && sender.documentId && ['open','increase'].includes(action.purpose)) {
       const now = Date.now();
       for (const [id, item] of pendingBulk) if (item.until <= now) pendingBulk.delete(id);
       if (pendingBulk.size >= 100) pendingBulk.delete(pendingBulk.keys().next().value);
@@ -561,10 +562,17 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     snapshots.cancel(tabId, sender.documentId);
   }
   let clickedDraft;
-  if (message.type === 'live-entry-save') {
-    const { venue, symbol } = contextFromUrl(url);
-    clickedDraft = live.clickDraft(orderScope(tabId, sender.documentId, venue, url.pathname), message.action,
-      account => snapshots.current(tabId, sender.documentId, venue, symbol, account));
+  if (message.type === 'live-entry-prepare' || message.type === 'live-entry-save') {
+    const { venue, symbol } = contextFromUrl(url), action = message.action;
+    const scope = orderScope(tabId, sender.documentId, venue, url.pathname);
+    const observed = account => snapshots.current(tabId, sender.documentId, venue, symbol, account);
+    if (message.type === 'live-entry-prepare') {
+      if (!isOrderAsset(symbol) || !sender.documentId) { respond({ok:false}); return; }
+      live.prepareConfirmation(venue,scope,action,observed);
+      respond({ok:true});
+      return;
+    }
+    clickedDraft = live.confirmationDraft(scope,action,observed);
   }
   const operation = () => handle(message, sender, snapshotRequest, clickedDraft, read?.controller.signal);
   const venue = contextFromUrl(url)?.venue;

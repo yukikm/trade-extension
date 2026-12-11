@@ -51,7 +51,6 @@
       if (!/^[a-f0-9-]{36}$/.test(evidence?.identityChannel)) return false;
       return !window.dispatchEvent(new Event('perp-atlas-jupiter-wallet-' + evidence.identityChannel, { cancelable:true }));
     }
-    if (venue === 'pacifica') return pacificaAccount() === config.account;
     if (venue === 'phoenix' || venue === 'gmtrade') {
       if (config.pdaIndex !== 0 || config.subaccount !== 0 || evidence.pdaIndex !== 0 ||
           evidence.subaccount !== 0 || !/^[a-f0-9-]{36}$/.test(evidence.identityChannel) ||
@@ -81,9 +80,30 @@
         id && button.getRootNode().getElementById(id)?.matches(dialogSelector)));
   }
 
+  // Read the form synchronously at activation, but allow the native handler to
+  // open its own confirmation before persisting that snapshot. A macrotask
+  // observes both native default actions and synchronous framework renders.
+  function completedActivation(button) {
+    // Existing help can remain open while trading. Venues can mount a new
+    // confirmation anywhere in the document, including a portal outside the
+    // original ticket, so compare the visible dialogs before and after.
+    const openDialogs = new Set([...document.querySelectorAll(dialogSelector)].filter(visible));
+    return new Promise(resolve => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => {
+        channel.port1.close();
+        channel.port2.close();
+        const opened = [...document.querySelectorAll(dialogSelector)].some(dialog => !openDialogs.has(dialog) && visible(dialog));
+        resolve(!opened && !modalOpen() && !dialogAction(button));
+      };
+      channel.port2.postMessage(null);
+    });
+  }
+
   function entryRoute(venue, data, button, scope) {
     if (!(button instanceof HTMLButtonElement) || !scope.contains(button) || !visible(button) ||
-        button.disabled || button.closest('[aria-disabled="true"],dialog,[role="dialog"]')) return false;
+        button.disabled || dialogAction(button) || button.closest('[aria-disabled="true"]') ||
+        modalOpen()) return false;
     if (venue === 'bulk') return data.rawValue &&
       globalThis.PerpAtlasBulkGuard?.isEntryAction(data.input, button) === true;
     if (venue === 'jupiter') return globalThis.PerpAtlasJupiter?.isEntryAction(data.input, button) === true;
@@ -95,13 +115,8 @@
       return normal(margin?.innerText) === 'Cross' && !margin.matches('[aria-expanded="true"]') &&
         unique(buttons.filter(el => normal(el.innerText) === 'Place Order')) === button;
     }
-    if (venue === 'pacifica') {
-      if (!data.rawValue) return false;
-      const state = globalThis.PerpAtlasDirection?.pacificaOrder?.(data.input);
-      if (state?.status !== 'bound' || state.side !== data.side) return false;
-      const label = data.side === 'long' ? 'Long / Buy' : 'Short / Sell';
-      return pacificaButton(scope) === button && normal(button.innerText) === label;
-    }
+    // Pacifica exposes the selected account and order, but the same host
+    // button can open confirmation or send. Neither path is certified here.
     return false;
   }
 
@@ -119,7 +134,7 @@
   function ticketButtons(venue, scope) {
     if (!scope) return [];
     if (venue === 'bulk') return globalThis.PerpAtlasBulkGuard.actions(scope);
-    if (venue === 'pacifica') return [pacificaButton(scope)];
+    if (venue === 'pacifica') return [];
     if (venue === 'jupiter') {
       const summary = unique([...scope.querySelectorAll('button > [aria-live="polite"][aria-atomic="true"]')].filter(visible));
       return [summary?.parentElement];
@@ -396,8 +411,8 @@
       details.append(help);
     }
     const consent = make('p', tr(
-      '「このタブで有効にする」を押すと取引所の公開APIにアドレスを送信します。新規建玉を含む注文ボタンを認識すると、口座・操作時刻・数量と、その時点で照合できた試算をこの端末に保存します。',
-      'Enabling safeguards sends your address to the exchange’s public API. When we detect an order click that adds exposure, we save the account, time, size and any matching estimate on this device.'
+      '「このタブで有効にする」を押すと取引所の公開APIにアドレスを送信します。対象の注文ボタン操作を認識すると、口座・操作時刻・数量と、その時点で照合できた試算をこの端末に保存します。',
+      'Enabling safeguards sends your address to the exchange’s public API. When we detect a supported order button action, we save the account, time, size and any matching estimate on this device.'
     ));
     if (venue === 'phoenix') consent.append(tr(
       ' ブラウザを閉じるまで、この口座・PDAの最新スロットと状態照合用のハッシュを端末で共有し、古い建玉での誤判定を防ぎます。',
@@ -430,7 +445,14 @@
     }
     scene.setAttribute('aria-label',tr('夕陽と山並みの風景', 'Sunset over mountains'));
     scene.hidden = true;
-    details.append(consent,apply,disable,formError,status,scene,planStatus);
+    const pacificaRoute = tr('Pacificaの通常注文ボタンは、確認画面を開く操作と最終送信を識別できません。操作は通過し、自動計画は保存しません。',
+      'The Pacifica order button can open confirmation or submit. It can proceed without an automatic plan until the final route is verified.');
+    const routes = make('p', venue === 'pacifica' ? pacificaRoute : tr(
+      '対象は通常注文ボタンの操作です。Enterが同じボタンを作動させた場合も1回です。単独のsubmit、確認ダイアログ、取消・再発注の経路は未確認のため通過します。',
+      'Standard order button activations are evaluated once, including Enter on the same button. Standalone submits, confirmation dialogs, cancellations and replacements can proceed because their final routes are unverified.'
+    ));
+    routes.className = 'note';
+    details.append(consent,apply,disable,formError,status,routes,scene,planStatus);
     container.append(details);
     let config = null, evidence = null, timer, busy = false, version = 0, lastReason = '', nextRead = 0;
     let editingRules = false, editVersion = 0, previousPosition, previousPda, pendingWitness;
@@ -536,7 +558,7 @@
       scene.hidden = !scenery.checked || !paused.length;
       header.textContent = tr('休止ルール', 'Order safeguards') + ' · ' + label + (config.ruleVersion ? ' · v' + config.ruleVersion : '');
       let scopeNote = '';
-      if (passing) scopeNote = checks[0]?.reason || tr('対象口座での' + symbol + 'の新規・増玉を確認できません。この注文操作は通過します。',
+      if (passing) scopeNote = venue === 'pacifica' ? pacificaRoute : checks[0]?.reason || tr('対象口座での' + symbol + 'の新規・増玉を確認できません。この注文操作は通過します。',
         'Could not verify an eligible ' + symbol + ' entry or increase for this account. This order can proceed.');
       const selected = config.account.slice(0, 5) + '…' + config.account.slice(-5) +
         (venue === 'phoenix' ? ' / PDA ' + config.pdaIndex + ' / sub ' + config.subaccount : '');
@@ -760,47 +782,98 @@
       // daily amount. The actual guard evidence has already been invalidated.
       queueMicrotask(paint);
     }
+    let pendingActivation, enterTarget, lastSave = 0;
+    const trackedEvents = {capture:true, signal:signal.signal};
+    window.addEventListener('keydown', event => {
+      enterTarget = null;
+      if (!config || config.dailyOnly || !active() || location.pathname !== configPath ||
+          !event.isTrusted || event.key !== 'Enter' || event.isComposing) return;
+      const target = event.composedPath()[0], scope = ticket(venue, getOrder()?.input);
+      if (!scope?.contains(target)) return;
+      const key = enterTarget = {target};
+      setTimeout(() => { if (enterTarget === key) enterTarget = null; }, 0);
+    }, trackedEvents);
+
     function capture(event) {
-      if (!(config?.dailyOnly || config?.dailyLimit || config?.lossThreshold) || !event.cancelable || !active() ||
+      if (!(config?.dailyOnly || config?.dailyLimit || config?.lossThreshold) || !active() ||
           location.pathname !== configPath) return;
-      const button = event.type === 'submit' ? event.submitter : event.composedPath()[0]?.closest?.('button');
+      const data = getOrder(), scope = ticket(venue, data?.input);
+      const target = event.composedPath()[0];
+      if (event.type === 'submit') {
+        // All five supported routes dispatch their button handler on click.
+        // A following native submit is the same activation. A standalone
+        // submit has no established final handler or account mapping.
+        if (!config.dailyOnly && scope && target instanceof HTMLFormElement &&
+            (target === data.input.form || scope.contains(target)) &&
+            !(pendingActivation && pendingActivation.button === event.submitter && pendingActivation.form === target)) {
+          planStatus.textContent = tr('submit単独の確定経路は未確認のため通過しました。', 'Allowed a standalone submit with an unverified confirmation route.');
+          if (event.isTrusted) invalidateAfterAction();
+        }
+        return;
+      }
+      const button = target?.closest?.('button');
       if (!button) return;
-      const data = getOrder();
+      if (dialogAction(button) || (scope?.contains(button) && modalOpen())) {
+        if (!config.dailyOnly && (scope?.contains(button) || button.closest(dialogSelector)))
+          planStatus.textContent = tr('確認画面の経路は未確認のため通過しました。', 'Allowed an unverified confirmation dialog action.');
+        return;
+      }
+      if (!event.cancelable || event.defaultPrevented) {
+        if (!config.dailyOnly && scope?.contains(button) && mayChangeAccount(venue, config, data, button))
+          planStatus.textContent = tr('このボタンの確定操作を判定できないため通過しました。', 'Allowed an order button action that could not be evaluated.');
+        return;
+      }
       if (config.dailyOnly) {
         if (event.isTrusted && mayChangeAccount(venue, config, data, button)) invalidateAfterAction();
         return;
       }
+      const keyboard = event.isTrusted && event.detail === 0 &&
+        (enterTarget?.target === button || (enterTarget?.target === data?.input && button.form && data?.input && button.form === data.input.form));
+      enterTarget = null;
+      if (event.isTrusted && scope?.contains(button) && button.form) {
+        const token = pendingActivation = {button, form:button.form};
+        setTimeout(() => { if (pendingActivation === token) pendingActivation = null; }, 0);
+      }
       const clickedAt = Date.now();
       const result = decision(venue, config, evidence, data, button, clickedAt);
+      const observed = result && evidence;
+
       if (result?.decision !== 'pause') {
         const changes = event.isTrusted && (result || mayChangeAccount(venue, config, data, button));
         // A native button activation can still be cancelled by the venue or
         // wallet. Preserve the action separately from its optional estimate.
-        if (result && onEntry && event.type === 'click' && event.isTrusted &&
-            ['open', 'increase', 'reverse', 'open-or-increase'].includes(result.purpose)) {
-          // A visible button is evidence of a click only. BULK can later
-          // corroborate this candidate with the response to the same post ID.
-          const observeReceipt = venue === 'bulk' && result.receiptChannel && !event.defaultPrevented &&
-            !dialogAction(button) && !modalOpen();
+        if (result && onEntry && event.isTrusted) {
+          // A BULK receipt can corroborate an exposure-increasing click later.
+          const observeReceipt = venue === 'bulk' && result.receiptChannel &&
+            ['open','increase','reverse'].includes(result.purpose);
+          const seq = ++lastSave, owner = config;
+          const current = () => seq === lastSave && config === owner && !signal.signal.aborted;
           let pending;
           try {
             pending = onEntry({...config, symbol, eventId:crypto.randomUUID(), clickedAt, side:result.side, unit:data.unit,
-              value:data.value, rawQuantity:data.rawValue, purpose:result.purpose, orderType:result.orderType,
-              clickLedger:observeReceipt ? evidence.guardLedger : null}, result.receiptChannel);
+              value:data.value, rawQuantity:data.rawValue, displayedQuantity:data.displayedSize, purpose:result.purpose, orderType:result.orderType,
+              clickLedger:observeReceipt ? observed.guardLedger : null,
+              confirmation:{route:venue + '.order-button.v1', activation:keyboard ? 'enter-click' : 'click',
+                decision:result.decision, observedAt:observed?.observedAt ?? null}}, result.receiptChannel, completedActivation(button));
           } catch {
             invalidateAfterAction();
             planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.');
             return;
           }
           invalidateAfterAction();
-          const seq = version;
           void Promise.resolve(pending).then((saved) => {
-            if (seq === version) planStatus.textContent = saved
+            if (current() && saved?.openedConfirmation) {
+              planStatus.textContent = tr('確認画面を開きました。最終確定は未確認です。', 'Opened a confirmation dialog. Its final submission route is unverified.');
+              return;
+            }
+            if (current()) planStatus.textContent = saved
               ? (saved.estimated === false ? tr('注文ボタン操作を試算なしで保存しました。実約定は未照合です。', 'Saved the order click without an estimate. Fills have not been verified.')
                 : tr('注文ボタン操作時の試算を保存しました。実約定は未照合です。', 'Saved the estimate at the time of the order click. Fills have not been verified.'))
               : tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.');
-          }).catch(() => { if (seq === version) planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.'); });
+          }).catch(() => { if (current()) planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.'); });
         } else if (changes) invalidateAfterAction();
+        if (!result && changes)
+          planStatus.textContent = venue === 'pacifica' ? pacificaRoute : tr('口座・注文・経路を照合できないため通過しました。', 'Allowed an order with an unverified account, ticket or route.');
         return;
       }
       const recordPause = event.isTrusted && event.type === 'click' && !event.defaultPrevented;
@@ -813,7 +886,7 @@
       if (recordPause && event.defaultPrevented) void journal?.pause(config, data, result, evidence, clickedAt);
     }
     const configPath = location.pathname;
-    for (const type of ['click','submit']) window.addEventListener(type,capture,{ capture:true, signal:signal.signal });
+    for (const type of ['click','submit']) window.addEventListener(type,capture,trackedEvents);
     return {
       eraseAccount,
       show() {

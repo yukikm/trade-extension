@@ -40,6 +40,13 @@ const {extension,launchOptions}=require('./extension-browser.cjs');
         plans.push(plan);
         await addPlan(plan);
       }
+      // All three button actions remain in storage alongside the six eligible entries.
+      for (const purpose of ['close','reduce','unknown']) {
+        await addPlan(nativeEntryPlan('bulk',{...params,eventId:crypto.randomUUID(),clickedAt:at+20,side:'long',
+          unit:'SOL',value:1,rawQuantity:'1',purpose,documentId:'page-1',inputRevision:1,
+          confirmation:{route:'bulk.order-button.v1',activation:'click',decision:'pass',observedAt:at}},null,at+100));
+      }
+      if ((await allPlans()).length !== 9) throw Error('Missing saved button actions');
       const fill=(id,index,side,price,quantity)=>({venue:'bulk',account,symbol:'SOL-USD',orderId:ids['ABCD'.indexOf(id)] ?? id,id,type:'fill',
         time:at+index*60000,side,price:String(price),quantity:String(quantity),fee:'0'});
       const events=[fill('A',1,'buy',100,1),fill('outA',2,'sell',88,1),fill('B',3,'buy',100,1),fill('outB',4,'sell',107,1),

@@ -34,6 +34,13 @@ test('an observed new USD order displays and saves the exact independent result 
   assert.equal((await live.clickDraft('1:ticket',action,()=>snapshot)).id,initial.id);
   assert.equal(await live.clickDraft('1:ticket',{...action,orderType:'limit'},()=>snapshot),null);
   assert.equal(await live.clickDraft('1:ticket',{...action,purpose:'increase'},()=>snapshot),null);
+  for (const changed of [{}, {orderType:'limit'}, {purpose:'increase'}]) {
+    const click = {...action, eventId:crypto.randomUUID()};
+    live.prepareConfirmation('bulk','1:ticket',click,()=>snapshot);
+    // The native click invalidates the source before the dialog check finishes.
+    const pinned = await live.confirmationDraft('1:ticket',{...click,...changed},()=>null);
+    assert.equal(pinned?.id ?? null, Object.keys(changed).length ? null : initial.id);
+  }
   await live.save('1:ticket',initial.id,()=>snapshot);
   assert.deepEqual(saved[0].assessment,initial.assessment);
   const earlier=await estimate();

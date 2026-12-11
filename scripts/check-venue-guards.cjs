@@ -9,6 +9,7 @@ async function run(venue, symbol) {
   const browser = await launchInstalled(tr('ja-JP','en-US'), ['--host-resolver-rules=MAP * ~NOTFOUND']);
   try {
     const { worker } = await workerInfo(browser);
+    await worker.evaluate(language => chrome.storage.local.set({'perp-atlas/language':language}), tr('ja','en'));
     const [url, html] = tickets[venue].map(s => s.replaceAll('SOL', symbol));
     await browser.route(/^https?:/, route => route.request().url() === url ?
       route.fulfill({contentType:'text/html', body:'<main style="margin:120px 0 0 45vw">' + html + '</main>'}) : route.abort());
@@ -110,6 +111,13 @@ async function run(venue, symbol) {
       assert.equal(await page.evaluate(() => clicks), expected, venue);
     };
     await submit(0);
+    await page.evaluate(() => {
+      const help = document.createElement('aside');
+      help.setAttribute('role', 'dialog');
+      help.setAttribute('aria-modal', 'false');
+      help.textContent = 'Trading keyboard shortcuts';
+      document.body.append(help);
+    });
     await panel.click('#journal-toggle');
     await seen(tr('このタブで休止を記録中','Recording pauses in this tab'));
     await submit(0);

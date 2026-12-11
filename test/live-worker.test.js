@@ -856,17 +856,23 @@ test('native activations fix the verified account, click time and exact snapshot
     if (rows.has(record.id)) throw new DOMException('duplicate', 'ConstraintError');
     rows.set(record.id, structuredClone(record));
   }, readPlan:async id=>rows.get(id)});
-  const {estimate} = await service.estimate('bulk', '1:document', {...draft, source:'manual', entryPrice:100});
+  const {estimate} = await service.estimate('bulk', '1:document', {...draft, inputRevision:4, source:'manual', entryPrice:100});
   await service.save('1:document', estimate.id);
   now += 500;
   const action = {eventId:crypto.randomUUID(), estimateId:estimate.id, side:'long', unit:'SOL', value:2, account,
     purpose:'increase', orderType:'limit', clickedAt:now, rawQuantity:'2.00', ruleRevision:'one', ruleVersion:2, timeZone:'UTC',
     pdaIndex:0, subaccount:0, dailyLimit:'10', lossThreshold:'', cooldownMs:0};
+  const confirmation = {route:'bulk.order-button.v1',activation:'enter-click',decision:'pass',observedAt:now-10};
+  Object.assign(action, {confirmation, documentId:'document', inputRevision:4});
+  assert.equal(estimate.inputRevision, 4);
   const first = await service.capture('bulk','1:document',action);
   assert.equal(first.estimated, true);
   const p = rows.get(first.id);
   assert.equal(p.account, account);
   assert.equal(p.capture.ruleVersion, 2);
+  assert.deepEqual(p.capture.confirmation,{...confirmation,documentId:'document',inputRevision:4,pdaIndex:0,subaccount:0});
+  await assert.rejects(service.capture('bulk','1:document',{...action,inputRevision:5}), /操作ID/);
+  await assert.rejects(service.capture('bulk','1:document',{...action,ruleVersion:3}), /操作ID/);
   assert.equal(p.time, now);
   assert.equal(p.asOf, start);
   assert.equal(p.capture.estimateId, estimate.id);
@@ -885,7 +891,7 @@ test('native activations fix the verified account, click time and exact snapshot
   await assert.rejects(service.capture('bulk','1:document',{...action,value:3}), /操作ID/);
   await assert.rejects(service.capture('bulk','1:document',{...action,signalMode:'similar'}), /操作ID/);
   for (const [scope, change] of [['1:other-doc',{}], ['1:document',{side:'short'}], ['1:document',{value:3}],
-    ['1:document',{estimateId:null}], ['1:document',{rawQuantity:'2.000000000000000001'}]]) {
+    ['1:document',{estimateId:null}], ['1:document',{rawQuantity:'2.000000000000000001'}], ['1:document',{inputRevision:5}], ['1:document',{purpose:'close'}]]) {
     const result = await service.capture('bulk',scope,{...action,...change,eventId:crypto.randomUUID()});
     assert.equal(result.estimated, false);
     assert.equal(rows.get(result.id).status, 'no-estimate');

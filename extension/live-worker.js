@@ -237,7 +237,8 @@ export function createLiveService({
     localSession = new Map(),
     queues = new Map(),
     views = new Map(),
-    revisions = new Map();
+    revisions = new Map(),
+    confirmations = new Map();
   const tabOf = (scope) => scope.split(':', 1)[0];
   const slot = (type, tabId) => 'perp-atlas/live/' + tabId + '/' + type;
   const historyKey = market => 'perp-atlas/public-history/' + market;
@@ -600,6 +601,7 @@ export function createLiveService({
     const usdAssumption = venue === 'phoenix' ? phoenixAssumption() : null;
     const result = {
       id: uuid(),
+      ...(Number.isSafeInteger(draft.inputRevision) && {inputRevision:draft.inputRevision}),
       assessment, assessmentNote,
       assessmentExclusions: assessment && Object.entries(assessment.exclusions)
         .map(([code,count]) => assessmentReason(code) + ' ' + count).join(' · '),
@@ -641,6 +643,7 @@ export function createLiveService({
       dataMode: 'live-order',
       inputUnit: input.unit,
       inputValue: input.value,
+      ...(Number.isSafeInteger(draft.inputRevision) && {inputRevision:draft.inputRevision}),
       targetPct: input.targetPct,
       stopPct: input.stopPct,
       compareRatio: input.compareRatio,
@@ -755,6 +758,36 @@ export function createLiveService({
       return pinAssessment(record);
     }).catch(() => null);
   }
+  // Checking whether the host opened a confirmation takes a task. The click
+  // invalidates its account immediately, so hold the matching draft in memory
+  // for that activation only. An opener never writes a plan.
+  function expireConfirmation(key, token) {
+    if (confirmations.get(key)?.token === token) confirmations.delete(key);
+  }
+  function prepareConfirmation(venue, scope, action, observed) {
+    if (!action?.estimateId || typeof action.eventId !== 'string') return;
+    const key = JSON.stringify([scope, action.eventId]);
+    if (confirmations.size >= 100) confirmations.delete(confirmations.keys().next().value);
+    const pin = {scope, venue, account:action.account, id:action.estimateId,
+      purpose:action.purpose, orderType:action.orderType, token:Symbol(), until:clock()+5000,
+      draft:clickDraft(scope,action,observed)};
+    confirmations.set(key,pin);
+    setTimeout(expireConfirmation,5000,key,pin.token);
+  }
+  function confirmationDraft(scope, action, observed) {
+    const key = JSON.stringify([scope, action?.eventId]);
+    const pin = confirmations.get(key);
+    confirmations.delete(key);
+    return pin && clock() < pin.until && action.account === pin.account && action.estimateId === pin.id &&
+      action.purpose === pin.purpose && action.orderType === pin.orderType
+      ? pin.draft : clickDraft(scope,action,observed);
+  }
+  async function forgetConfirmations(venue,account) {
+    for (const [key, pin] of confirmations) {
+      if (pin.venue === venue && (pin.account === account || (await pin.draft)?.dailyAccount === account) &&
+          confirmations.get(key) === pin) confirmations.delete(key);
+    }
+  }
   function capture(venue, scope, action, observed, clickedDraft = clickDraft(scope, action, observed)) {
     return ordered(tabOf(scope), async () => {
       const pending = await clickedDraft;
@@ -783,7 +816,10 @@ export function createLiveService({
             original.inputUnit !== record.inputUnit || original.capture.purpose !== record.capture.purpose ||
             original.capture.orderType !== record.capture.orderType ||
             original.capture.limitPrice !== record.capture.limitPrice ||
-            original.capture.rawQuantity !== record.capture.rawQuantity)
+            original.capture.rawQuantity !== record.capture.rawQuantity || original.capture.displayedQuantity !== record.capture.displayedQuantity ||
+            original.capture.ruleRevision !== record.capture.ruleRevision || original.capture.ruleVersion !== record.capture.ruleVersion ||
+            JSON.stringify(original.capture.rules) !== JSON.stringify(record.capture.rules) ||
+            JSON.stringify(original.capture.confirmation) !== JSON.stringify(record.capture.confirmation))
           throw Error(tr('操作IDと保存済み計画の内容が一致しません。', 'The action ID does not match the saved plan.'));
         record = original;
       }
@@ -791,6 +827,7 @@ export function createLiveService({
     });
   }
   function closeTab(tabId) {
+    for (const [key, pin] of confirmations) if (tabOf(pin.scope) === String(tabId)) confirmations.delete(key);
     views.delete(String(tabId));
     for (const scope of revisions.keys()) if (tabOf(scope) === String(tabId)) revisions.delete(scope);
     return ordered(String(tabId), () => Promise.all([erase('pending', tabId), erase('quote', tabId)]));
@@ -809,5 +846,5 @@ export function createLiveService({
     const history = await getHistory(marketKey(venue, symbol));
     return !history?.historyError && currentCandleWindow(history?.data, venue, clock(), symbol) ? history.data : null;
   }
-  return { refresh, estimate, save, capture, clickDraft, closeTab, pendingDraft, marketBars, cachedBars };
+  return { refresh, estimate, save, capture, clickDraft, prepareConfirmation, confirmationDraft, forgetConfirmations, closeTab, pendingDraft, marketBars, cachedBars };
 }

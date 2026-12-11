@@ -1,0 +1,41 @@
+name: Installed guard checks
+on:
+  pull_request:
+    paths:
+      - 'extension/**'
+      - 'scripts/**'
+      - 'test/venue-guard-fixtures.js'
+      - 'package*.json'
+      - '.github/workflows/guard-browser.yml'
+permissions:
+  contents: read
+jobs:
+  guard-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npx --no-install playwright install --with-deps --no-shell chromium
+      - name: Exercise the unpacked ZIP and calibrated test fixtures
+        shell: bash
+        run: |
+          npm run package
+          mkdir -p dist/guard-check/extension
+          version=$(node -p 'require("./package.json").version')
+          unzip -q "dist/perp-atlas-$version.zip" -d dist/guard-check/extension
+          cp -r scripts test server package.json dist/guard-check/
+          cd dist/guard-check
+          result=0
+          for scenario in live-guard venue-guards bulk-receipt interventions bulk-daily; do
+            echo "::group::$scenario"
+            node "scripts/check-$scenario.cjs" || result=1
+            echo '::endgroup::'
+          done
+          exit "$result"
