@@ -13,8 +13,12 @@ export function articleEvidence(item, start, end) {
   let url;
   try { url = new URL(item.url); } catch { return null; }
   if (url.protocol !== 'https:' || url.username || url.password) return null;
+  const stamp = t => Number.isSafeInteger(t) && t >= item.publishedAt && t < 8.64e15;
   return { title: item.title, source: item.source, url: url.href, publishedAt: item.publishedAt,
-    versionAvailableAt: item.versionAvailableAt };
+    versionAvailableAt: item.versionAvailableAt,
+    ...(stamp(item.observedAt) && {observedAt:item.observedAt}),
+    ...(stamp(item.publisherRevision) && {publisherRevision:item.publisherRevision}),
+    ...(['publisher_revision','observed'].includes(item.availabilityBasis) && {availabilityBasis:item.availabilityBasis}) };
 }
 
 // The background validates the venue and the full selected bar. Only this

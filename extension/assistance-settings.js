@@ -1,6 +1,7 @@
 // Feature permissions and each one-time confirmation are independent of the
 // existing comparison explanations. Values and journal identity remain local.
 import { sizeEvidence } from './size-candidates.js';
+import { renderNewsTimeline } from './news-timeline-ui.js';
 import { sizeResult } from './size-view.js';
 import { directionView } from './direction-view.js';
 import { currentLanguage, tr } from './i18n.js';
@@ -18,7 +19,7 @@ const slots = {
   long_net:['ロング純損益','Long net P&L'],short_net:['ショート純損益','Short net P&L'],holdout_count:['独立評価件数','Holdout count'],
   budget_remaining:['予算残額','Budget remaining'],candidate_net:['候補の純損益','Candidate net P&L'],candidate_loss:['候補の損失','Candidate loss'],
   waiting_delta:['待機時間差','Waiting time difference'],size_delta:['数量差','Size difference'],closed_count:['決済件数','Closed count'],
-  publication_lead:['発表時刻と対象時刻の差','Publication lead'],price_change:['価格変化','Price change'],counterexamples:['反例件数','Counterexamples'],
+  publication_lead:['変化足の開始時刻 − 最初の確認版の利用可能時刻（ミリ秒）','Move candle start minus earliest version availability (ms)'],price_change:['価格変化','Price change'],counterexamples:['反例件数','Counterexamples'],
   plan_delta:['計画との差','Plan difference'],history_net:['履歴の純損益','Historical net P&L'],sample_count:['対象件数','Sample count'],
   daily_remaining:['当日残額','Daily balance remaining'],waiting_remaining:['残り待機時間','Remaining wait'],eligible_count:['対象件数','Eligible count'],
 };
@@ -106,6 +107,11 @@ export function initAssistanceSettings({readEvidence = () => null,
       const {scope}=assistanceFeatures[feature];
       const input=assistanceInput(feature,source.values,currentLanguage());
       if (!input) return null;
+      if (feature==='news' && !offline) {
+        const relation=source.report?.articles?.[0]?.relation;
+        const lead=Number(source.values.publication_lead);
+        if (source.report?.reasons?.length || !(relation==='before' && lead>0 || relation==='after' && lead<0)) return null;
+      }
       if (feature==='direction' && source.comparison &&
           (source.comparison.verdict!==source.values.verdict || source.comparison.reason!==source.values.reason)) return null;
       if (feature==='size' && input.facts.length===6) {
@@ -120,7 +126,7 @@ export function initAssistanceSettings({readEvidence = () => null,
         owner={venue:o.venue,account:o.account,revision:o.revision};
       }
       const fingerprint=JSON.stringify([feature,input.locale,input.facts,values,source.revision ?? null,owner,source.comparison]);
-      return {input,values,owner,fingerprint, comparison:source.comparison,behavior:source.behavior,sizeReport:feature==='size' ? source.report : null};
+      return {input,values,owner,fingerprint, comparison:source.comparison,newsReport:feature==='news' ? source.report : null,behavior:source.behavior,sizeReport:feature==='size' ? source.report : null};
     } catch { return null; }
   }
   function valid(r) {
@@ -148,6 +154,18 @@ export function initAssistanceSettings({readEvidence = () => null,
           'Hypothesis · Did you rush to recover a loss? Check against your original plan.'));
       if (data.focus==='ask_user') state.append(question,fact);
       else state.append(fact,question);
+    }
+    if (r.newsReport) {
+      const report=el('div');
+      renderNewsTimeline(report,r.newsReport);
+      const first=r.newsReport.articles[0];
+      if (data.focus==='consider_counterexamples') {
+        state.append(el('p',tr('反例の内訳は変化後の記事数と代替要因の数です。個別の売買や流動性も確認してください。',
+          'The count combines later articles and alternative explanations. Check order flow and liquidity as well.')));
+      } else if (first) {
+        state.append(el('p',tr('最初に確認できた版と変化の順序を比較します。','Compare the earliest verified version with the move.')));
+      }
+      state.append(report);
     }
     if (r.sizeReport) state.append(sizeResult(r.sizeReport,data.focus.slice('size_'.length)));
     if (r.comparison) state.append(directionView(r.comparison,data.focus));
@@ -195,6 +213,9 @@ export function initAssistanceSettings({readEvidence = () => null,
     const values=el('ul');
     assistanceSlots(r.input).forEach((key,i)=>values.append(el('li',tr(...slots[key])+' · '+r.values[i])));
     local.append(values);
+    if (r.newsReport) {
+      const report=el('div'); renderNewsTimeline(report,r.newsReport); local.append(report);
+    }
     if (r.sizeReport) local.append(sizeResult(r.sizeReport));
     if (r.comparison) local.append(directionView(r.comparison));
     state.replaceChildren(outgoing(r),local);
@@ -259,6 +280,9 @@ export function initAssistanceSettings({readEvidence = () => null,
     if (feature==='behavior') details.append(el('p',tr(
       '取引の振り返りで再注文の比較を開きます。待機時間差（ミリ秒）、通常元本比から1を引いた差、件数の符号のみを送ります。本人の回答は送信しません。',
       'Open the re-entry comparison in Trade review. Only the signs of the wait delta (ms), size ratio minus one and count are shared. Answers stay local.')));
+    if (feature==='news') details.append(el('p',tr(
+      '分析画面のニュースと値動きの時間比較で照会してください。最初の確認版と変化が同じ5分足なら前後関係が不明なためAI比較を保留します。送るのは変化足の開始と最初の確認版の時間差（ミリ秒）、価格変化率（%）、反例数の符号のみです。リンク・見出し・本文は送りません。',
+      'Open the news timeline in analysis. If the earliest verified version and the move share a five-minute candle, their order is unknown and the AI comparison is withheld. Only signs of the lead to the candle start (ms), price change (%) and counterexample count are sent. Links, headlines and bodies stay local.')));
     if (feature==='size' && panel.open) {
       const r=read('size',false);
       if (r?.sizeReport) {

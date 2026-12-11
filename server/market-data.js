@@ -356,7 +356,7 @@ export function createMarketData({
     if (changed || confirmsEarlier || (dated && revised > old.versionAvailableAt)) {
       const version = {
         source: row.source_name, title: row.title, url, publishedAt,
-        publisherRevision: revised, versionAvailableAt: dated ? revised : observedAt,
+        publisherRevision: revised, observedAt, versionAvailableAt: dated ? revised : observedAt,
         availabilityBasis: dated ? 'publisher_revision' : 'observed',
       };
       // The response can supply a missing revision date later. Replace the
