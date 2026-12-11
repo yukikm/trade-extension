@@ -97,17 +97,20 @@ async function main() {
     assert.deepEqual(await reads(), [], 'saving and loading may only use local storage');
     await a.click(apply);
     const originalTab = await readFrom(worker, account, 1);
+    await a.seen('休止設定 1 ｜');
     await a.seen('この経路で使える鮮度期限は未設定です。 注文は通過します。');
     await c.field('取引口座の公開アドレス', other);
     await c.field('待機を始める決済損失（USD）', '250');
     await c.click(apply);
     await pauseUntil(async () => (await reads()).some(([,key])=>key === other));
+    await c.seen('休止設定 タブ限定 ｜');
     await b.field('待機を始める決済損失（USD）', '150');
     await b.click(save);
     await b.seen('100 USD');
     assert.deepEqual((await reads()).filter(([,key,v])=>key === account && v !== 1), []);
     await b.click('変更を確定する');
     await readFrom(worker, account, 2, id => id === originalTab);
+    await a.seen('休止設定 2 ｜');
     const first = await reads();
     assert.equal(new Set(first.filter(([,key])=>key === account).map(([id])=>id)).size, 1,
       'editor tab has no consent to look up the account');
@@ -116,6 +119,7 @@ async function main() {
     await peer.load(2);
     await peer.click(apply);
     const issuer = await readFrom(worker, account, 2, id => id !== originalTab);
+    await peer.seen('休止設定 2 ｜');
     await worker.evaluate(async ({issuer, account}) => {
       const [request] = await chrome.scripting.executeScript({
         target:{tabId:issuer},
@@ -136,6 +140,7 @@ async function main() {
     await b.click(save);
     await b.click('変更を確定する');
     await readFrom(worker, account, 4, id => id === originalTab);
+    await a.seen('休止設定 4 ｜');
     await browser.close();
     state = await open(profile, 'en');
     const fresh = await tab(state.browser, 'en');
@@ -144,6 +149,7 @@ async function main() {
     const d = await tab(state.browser, 'en');
     await fresh.click('Enable in this tab');
     await readFrom(state.worker, account, 4);
+    await fresh.seen('Safeguard rule 4 ｜');
     await fresh.seen('This route has no measured freshness limit. Orders can proceed.');
     await d.load(4);
     await d.click('Delete saved settings');
