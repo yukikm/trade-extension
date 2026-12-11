@@ -25,6 +25,7 @@ async function fixture(browser) {
       <main id="orderForm" style="margin:100px 0 0 40vw">
         <label>Order size in SOL<input type="number" id="size" value="2"></label>
         <button id="buy">Buy / Long</button><button id="sell">Sell / Short</button>
+        <button id="cancel">Cancel order</button>
       </main>` });
     if (target.host !== 'mainnet-api1.bulk.trade') return route.abort();
     if (target.pathname === '/api/v1/exchangeInfo')
@@ -48,7 +49,7 @@ async function ticket(browser) {
   await page.evaluate(account => {
     const scope = document.getElementById('orderForm'), buy = document.getElementById('buy'), sell = document.getElementById('sell');
     window.clicks = 0;
-    scope.addEventListener('click', event => { if (event.target.matches('button')) window.clicks++; });
+    scope.addEventListener('click', event => { if (event.target.matches('#buy,#sell')) window.clicks++; });
     const onBuy = () => {}, onSell = () => {};
     const order = { onBuy, onSell, symbol:'SOL-USD', baseSymbol:'SOL', authenticated:true, isMobileView:false,
       isLoading:false, reduceOnly:false, tpslEnabled:false, size:'2', sizeUnit:'BASE', availableMargin:'100',
@@ -113,9 +114,18 @@ async function run(locale, calibrated) {
       await panel.click(tr('このタブで有効にする', 'Enable in this tab'));
       await seen(calibrated ? tr('待機条件に到達', 'Pause triggered')
         : tr('この経路で使える鮮度期限は未設定です。', 'This route has no measured freshness limit.'));
-      return { page, panel, seen, clicks };
+      async function fresh(after = 0) {
+        await page.bringToFront();
+        const paused = tr('待機条件に到達', 'Pause triggered');
+        await pauseUntil(() => panel.read((root, paused, after) => {
+          if (![...root.querySelectorAll('summary')].some(el => el.textContent.includes(paused))) return false;
+          const point = label => Date.parse(root.textContent.match(new RegExp('(?:' + label + ') (\\d{4}-[^ ]+)'))?.[1]);
+          return point('History|履歴') > after && point('Valid until|有効期限') > Date.now() + 500;
+        }, paused, after), 15000, 'a new source snapshot with an unexpired pause');
+      }
+      return { page, panel, seen, clicks, fresh };
     }
-    const { page, panel, seen, clicks } = await openTab();
+    const { page, panel, seen, clicks, fresh } = await openTab();
     if (!calibrated) {
       await panel.click('#journal-toggle');
       await seen(tr('このタブで休止を記録中です。', 'Recording pauses in this tab.'));
@@ -124,6 +134,7 @@ async function run(locale, calibrated) {
       assert.deepEqual(await records(), [], 'passing an order must not create a pause record');
       return;
     }
+    await fresh();
     await page.locator('#buy').click();
     assert.equal(await clicks(), 0);
     assert.deepEqual(await records(), [], 'guard alone does not opt in');
@@ -136,13 +147,31 @@ async function run(locale, calibrated) {
     await seen(tr('待機条件に到達 · v1', 'Pause triggered · v1'));
     assert.equal(await panel.read(root => root.getElementById('journal-toggle').textContent),
       tr('休止の記録を停止', 'Stop recording pauses'), 'saving active rules must not silently disable the journal in a different tab');
+    await peer.fresh();
     await peer.page.locator('#buy').click();
     assert.equal(await peer.clicks(), 0);
     assert.deepEqual(await records(), [], 'the other tab must opt in separately');
     await peer.panel.click('#journal-toggle');
     await peer.seen(tr('このタブで休止を記録中です。', 'Recording pauses in this tab.'));
+    // A venue cancellation invalidates the other tab before the next source
+    // update. Hold the synthetic publisher so this pass-through is observable.
+    await worker.evaluate(() => setFixturePublication(false));
+    await peer.page.locator('#cancel').click();
+    await seen(tr('休止ルール · 根拠を確認中', 'Order safeguards · Checking data'));
+    await page.locator('#buy').click();
+    assert.equal(await clicks(), 1, 'a native entry must pass after the peer cancellation');
+    assert.deepEqual(await records(), []);
+    const invalidated = await worker.evaluate(() => Date.now());
+    await worker.evaluate(() => setFixturePublication(true));
+    // End peer polling while exercising this tab. Re-enable it before journal
+    // deletion to check that both active tabs receive that notification.
+    await peer.panel.click(tr('解除', 'Disable'));
+    await fresh(invalidated);
     await page.locator('#buy').evaluate(el => el.click());
+    assert.deepEqual(await records(), [], 'a scripted click must not create a journal entry');
+    await fresh(invalidated);
     await page.locator('#sell').click();
+    assert.equal(await clicks(), 1, 'fresh evidence pauses the trusted sell');
     await seen(tr('その後の判断は？', 'What did you decide?'));
     const first = await records();
     assert.equal(first.length, 1);
@@ -153,10 +182,11 @@ async function run(locale, calibrated) {
     await panel.click(tr('数量を減らした', 'Reduced size'));
     await seen(tr('回答を保存しました', 'Saved your answer'));
     assert.equal((await records())[0].outcome, 'reduced');
+    await fresh();
     await page.locator('#buy').click();
     await seen(tr('その後の判断は？', 'What did you decide?'));
     assert.equal((await records()).length, 2);
-    assert.equal(await clicks(), 0, 'logging or answering cannot dispatch an order');
+    assert.equal(await clicks(), 1, 'only the entry made with invalidated evidence reached the ticket');
 
     const dashboard = await browser.newPage();
     await dashboard.goto('chrome-extension://' + manifest.id + '/dashboard.html?venue=bulk&symbol=SOL#journal');
@@ -184,6 +214,10 @@ async function run(locale, calibrated) {
     await box.waitFor({ state:'hidden' });
     await dashboard.locator('#mode').selectOption('live');
     await box.locator('summary').click();
+    await peer.panel.click(tr('このタブで有効にする', 'Enable in this tab'));
+    await peer.seen(tr('待機条件に到達 · v1', 'Pause triggered · v1'));
+    await peer.panel.click('#journal-toggle');
+    await peer.seen(tr('このタブで休止を記録中です。', 'Recording pauses in this tab.'));
     await box.getByRole('button', { name:tr('この口座の行動記録を削除', 'Delete this account’s pause journal') }).click();
     assert.ok(await box.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'journal must fit a narrow screen');
     await box.getByRole('button', { name:tr('行動記録を削除する', 'Delete pause records'), exact:true }).click();
@@ -197,8 +231,10 @@ async function run(locale, calibrated) {
     await peer.panel.click(tr('このタブで有効にする', 'Enable in this tab'));
     await peer.seen(tr('待機条件に到達 · v1', 'Pause triggered · v1'));
     await peer.seen(tr('このタブで休止を記録する', 'Record pauses in this tab'));
+    await peer.panel.click(tr('解除', 'Disable'));
+    await fresh();
     await page.locator('#buy').click();
-    assert.equal(await clicks(), 0, 'deleting the journal does not disable safeguards');
+    assert.equal(await clicks(), 1, 'deleting the journal does not disable safeguards');
     assert.deepEqual(await records(), []);
     assert.deepEqual(errors, []);
   } finally {

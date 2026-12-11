@@ -7,10 +7,11 @@ export function createGuardService(options) {
   // The simulated venue publishes complete account and history snapshots on a
   // 100 ms grid even if their contents have not changed. Reads only consume a
   // published snapshot. They cannot renew the timestamps of cached responses.
-  let published, nextPublication = Promise.withResolvers();
+  let publishing = true, published, nextPublication = Promise.withResolvers();
+  globalThis.setFixturePublication = enabled => { publishing = enabled; };
   function publish() {
     const sequence = Math.floor(Date.now() / 100);
-    if (published?.sequence === String(sequence)) return;
+    if (!publishing || published?.sequence === String(sequence)) return;
     published = { sourceAt: sequence * 100, sequence: String(sequence), verified: true };
     nextPublication.resolve(published);
     nextPublication = Promise.withResolvers();
