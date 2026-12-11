@@ -37,6 +37,17 @@ export function bulkReceiptFor(plan, response) {
   return { ...receipt, filled: textAmount(size), price: textAmount(amount(price)) };
 }
 
+// A receipt still identifies an order when an old bridge supplied no clock.
+// Replaying the final decision also requires the resolver's own send time.
+export function timedBulkReceipt(plan, response, receivedAt) {
+  const receipt = bulkReceiptFor(plan, response);
+  const submittedAt = response?.submittedAt;
+  if (!receipt || !Number.isSafeInteger(plan.time) || !Number.isSafeInteger(receivedAt) ||
+      !Number.isSafeInteger(submittedAt) || submittedAt < plan.time ||
+      submittedAt > receivedAt || submittedAt - plan.time >= 15000) return receipt;
+  return { ...receipt, submittedAt, source:'bulk.post.v1' };
+}
+
 // The immediate executions on a working order must be an exact prefix of
 // the venue's fills. Later fills can change both total size and average price.
 function matchesPrefix(fills, order, size, price) {

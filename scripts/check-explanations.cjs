@@ -43,7 +43,7 @@ const { launchInstalled, workerInfo, pauseUntil } = require('./extension-browser
         return original(url.replace(':8787/', ':' + port + '/'), init);
       };
     }, server.address().port);
-    const page = await require('./explanation-browser.cjs')(browser, manifest, errors, 'http://127.0.0.1/*');
+    const page = await require('./explanation-browser.cjs')(browser, { worker, manifest }, errors, 'http://127.0.0.1/*');
     const settings = page.locator('#ai-settings');
     await settings.locator('summary').click();
     await settings.locator('input').fill(pairingCode);

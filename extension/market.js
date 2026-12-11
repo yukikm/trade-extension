@@ -1,3 +1,5 @@
+import { candleCoverage } from './market-coverage.js';
+import { publicMarketFetch } from './public-market-reads.js';
 import { tr } from './i18n.js';
 import { candleLabels, planNotes, marketNotes, marketHttpNote } from './plan-labels.js';
 // Timestamps identify the UTC start of a five-minute bar. Volume is USD on
@@ -29,7 +31,7 @@ function makeUrl(base, query) {
   return url;
 }
 
-async function getRows(url, source, fetcher, extract, signal) {
+async function getRows(url, source, fetcher, extract, signal, clock = Date.now) {
   let payload;
   let response;
   try {
@@ -62,12 +64,12 @@ async function getRows(url, source, fetcher, extract, signal) {
     const after = response.headers?.get('Retry-After');
     const delay = after && (/^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now());
     throw Object.assign(new Error(source + tr(...marketHttpNote(response.status))), {
-      status:response.status, retryAfterMs:Number.isFinite(delay) ? Math.max(0,delay) : null,
+      status: response.status, rateHandled: response.headers?.get('X-Perp-Atlas-Rate-Handled') === '1', retryAfterMs:Number.isFinite(delay) ? Math.max(0,delay) : null,
     });
   }
   const rows = extract(payload);
   if (!Array.isArray(rows)) throw new Error(source + tr(...marketNotes.format));
-  return { rows, fetchedAt: Number.isSafeInteger(payload?.fetchedAt) ? payload.fetchedAt : null };
+  return { rows, receivedAt: clock(), fetchedAt: Number.isSafeInteger(payload?.fetchedAt) ? payload.fetchedAt : null };
 }
 
 function number(value) {
@@ -226,7 +228,7 @@ function perpRequest(exchange, from, until, contract = exchange === 'bulk' ? 'SO
 
 // Twelve completed 5m candles plus the preceding close for the hourly change.
 // This read never needs a spot pool, account identifier or user-supplied URL.
-export async function loadRecentPerp(venue, symbol, { now, fetcher }) {
+export async function loadRecentPerp(venue, symbol, { now, fetcher = publicMarketFetch }) {
   if (!Object.hasOwn(VENUES, venue) || typeof symbol !== 'string' || !/^[A-Z0-9]{1,16}$/.test(symbol) ||
       (venue === 'jupiter' && !['SOL', 'BTC', 'ETH'].includes(symbol))) return null;
   const until = Math.floor(now / INTERVAL) * INTERVAL;
@@ -300,9 +302,9 @@ function spotRequest(provider, from, until, now, limit = COUNT, minutes = 5, sym
 
 // Three days of entry times plus the 12 preceding bars used by the volume
 // median. This read contains only the public pool ID and the window end.
-export async function loadSpotWindow(until, { now = Date.now(), fetcher = globalThis.fetch, signal, asset = 'SOL' } = {}) {
-  const count = COUNT + 12;
-  if (!Number.isSafeInteger(until) || until % INTERVAL || until > now || until < count * INTERVAL)
+export async function loadSpotWindow(until, { now = Date.now(), fetcher = publicMarketFetch, signal, asset = 'SOL', count = COUNT + 12 } = {}) {
+  if (!Number.isSafeInteger(count) || count < 1 || count > COUNT + 12 ||
+      !Number.isSafeInteger(until) || until % INTERVAL || until > now || until < count * INTERVAL)
     throw new Error(tr('照合する現物足の期間を確認してください。', 'Check the spot candle period.'));
   const from = until - count * INTERVAL;
   const spec = asset === 'SOL' ? spotRequest('public', from, until, now, count) : reviewPoolRequest(asset, until, count);
@@ -328,7 +330,7 @@ export function loadBulkExitDay(symbol, exitTime, options) {
   return loadExitDay('bulk', symbol, exitTime, options);
 }
 
-export async function loadExitDay(venue, symbol, exitTime, { now = Date.now(), fetcher = globalThis.fetch, signal, priceBasis } = {}) {
+export async function loadExitDay(venue, symbol, exitTime, { now = Date.now(), fetcher = publicMarketFetch, signal, priceBasis } = {}) {
   if (!Number.isSafeInteger(exitTime) || exitTime < 0 || exitTime % INTERVAL || exitTime + INTERVAL > now)
     throw new Error(tr('出口時刻の5分足が確定していません。', 'The 5-minute exit candle has not closed.'));
   const day = 86400000;
@@ -345,7 +347,7 @@ export async function loadExitDay(venue, symbol, exitTime, { now = Date.now(), f
 
 // Verify a specific venue chart minute and its twelve preceding spot
 // candles. The separate five-minute replay continues to use loadMarket.
-export async function loadChartMinute(exchange, start, { now = Date.now(), fetcher = globalThis.fetch, symbol = 'SOL' } = {}) {
+export async function loadChartMinute(exchange, start, { now = Date.now(), fetcher = publicMarketFetch, symbol = 'SOL' } = {}) {
   const minute = 60000;
   const end = start + minute;
   if (!Number.isSafeInteger(start) || start % minute || start < Date.UTC(2020, 0, 1) || end > now)
@@ -363,7 +365,8 @@ export async function loadChartMinute(exchange, start, { now = Date.now(), fetch
     read(spotSpec, 'GeckoTerminal').catch(error => { spotError = error.message; return []; }),
     read(perpSpec, VENUES[exchange]),
   ]);
-  return { exchange, intervalMs: minute, spot, perp, ...(spotError && { spotError }),
+  return { exchange, intervalMs: minute, spot, perp, retrievedAt: Date.now(),
+    gaps: candleCoverage(spot, perp, from, end, minute), ...(spotError && { spotError }),
     spotUrl: spotSpec.url.href, perpUrl: perpSpec.url.href };
 }
 
@@ -371,8 +374,9 @@ export async function loadMarket(
   exchange = 'bulk',
   {
     now = Date.now(),
-    fetcher = globalThis.fetch,
+    fetcher = publicMarketFetch,
     spotProvider = 'public',
+    clock = Date.now,
     symbol = 'SOL',
     endTime = now,
     allowPerpOnly = false,
@@ -401,11 +405,11 @@ export async function loadMarket(
   const spotSpec = spotFor(from, until, barCount);
   const source = VENUES[exchange];
   const [spotResult, perpResult] = await Promise.all([
-    getRows(spotSpec.url, spotSpec.source, fetcher, spotSpec.extract).catch((error) => {
+    getRows(spotSpec.url, spotSpec.source, fetcher, spotSpec.extract, undefined, clock).catch((error) => {
       if (!allowPerpOnly) throw error;
       return { rows: [], error: error.message };
     }),
-    getRows(perpSpec.url, source, fetcher, perpSpec.extract),
+    getRows(perpSpec.url, source, fetcher, perpSpec.extract, undefined, clock),
   ]);
   const spot = normalize(spotResult.rows, spotSpec.unpack, from, until, now);
   const perp = normalize(perpResult.rows, perpSpec.unpack, from, until, now, { trade: true });
@@ -419,6 +423,7 @@ export async function loadMarket(
   if (!allowPerpOnly && !overlaps) throw new Error(tr('現物と先物の足に共通する時刻がありません。', 'Spot and perp candles have no matching timestamps.'));
   // Long chart intervals need more than the replay's three days to compare
   // their spot volume with twelve previous intervals. Each API accepts up to 1000 bars.
+  const spotFetchedAt = spotProvider === 'local' ? spotResult.fetchedAt ?? spotResult.receivedAt : spotResult.receivedAt;
   const baselineFrom = until - 13 * chartMinutes * 60_000;
   const earlierSpot = [];
   let spotError = spotResult.error;
@@ -448,9 +453,9 @@ export async function loadMarket(
     ...(chartOnly && spotError && { spotError }),
     from,
     until,
-    fetchedAt: Math.min(now, spotResult.fetchedAt ?? now),
-    spotFetchedAt: spotResult.fetchedAt ?? now,
-    perpFetchedAt: now,
+    fetchedAt: Math.min(perpResult.receivedAt, spotFetchedAt ?? perpResult.receivedAt),
+    spotFetchedAt: spotFetchedAt ?? null,
+    perpFetchedAt: perpResult.receivedAt,
     spotSource: spotProvider === 'local'
       ? 'CoinGecko · ' + spotSeries[symbol].label + tr(' · ローカル市場API経由', ' · via local market API')
       : symbol === 'SOL' ? spotLabel() : spotSpec.source,
@@ -458,6 +463,8 @@ export async function loadMarket(
     perpSource: perpSpec.source ?? source + tr(...candleLabels.trade).replace('SOL', symbol),
     spotUrl: spotSpec.url.href,
     perpUrl: perpSpec.url.href,
+    gaps: candleCoverage(spot, perp, from, until, INTERVAL),
+    retrievedAt: Date.now(),
     missingSpot: barCount - spotTimes.size,
     missingPerp: barCount - perp.length,
     availabilityBasis: 'assumed',

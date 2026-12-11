@@ -73,3 +73,24 @@ function indexedEvents(count) {
 }
 
 module.exports = { tx, encode, unit, program, authority, market, indexedEvents };
+
+// Matching wire transactions and indexer records for consecutive lifecycles.
+// Lifecycle B includes a partial realization before its final close.
+async function behaviorPositions() {
+  const {decodeGmtradeTransaction,gmtradeImport,gmtradeOwnerPage,gmtradePositions} = await import('../extension/gmtrade.js');
+  const movements = [[0,1,0n],[1,0,10n*unit],[0,2,0n],[2,1,-unit],[1,0,2n*unit],
+    [0,1,0n],[1,0,-5n*unit],[0,1,0n],[1,0,unit/50n],[0,1,0n],[1,0,-unit],[0,1,0n],[1,0,unit]];
+  const events = movements.flatMap(([before,after,gross],i)=>decodeGmtradeTransaction(tx(i+1,before,after,100,gross)).events);
+  const rpc = gmtradeImport(gmtradePositions(events,'rpc'),'rpc').positions;
+  const records = indexedEvents(events.length).map((r,i)=>{
+    const e=events[i], [before,after,gross]=movements[i];
+    return {...r,id:String(e.slot).padStart(12,'0')+r.id.slice(12),slot:String(e.slot),ts:new Date(e.time).toISOString(),
+      flags:before<after?'5':'1',user:e.user,store:e.store,position:e.position,order:e.order,tradeId:e.tradeId,
+      beforeTradeId:e.previousId,afterTradeId:e.tradeId,beforeSizeInTokens:e.beforeAtoms,afterSizeInTokens:e.afterAtoms,
+      beforeSizeInUsd:String(BigInt(before)*100n*unit),afterSizeInUsd:String(BigInt(after)*100n*unit),
+      pnlPnl:String(gross),pnlUncappedPnl:String(gross)};
+  });
+  const result = await gmtradeOwnerPage(events[0].user,{fetcher:async()=>Response.json({data:{tradeEvents:records.reverse()}})});
+  return {rpc,indexer:gmtradeImport(gmtradePositions(result.events)).positions};
+}
+module.exports.behaviorPositions=behaviorPositions;

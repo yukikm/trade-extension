@@ -1,3 +1,4 @@
+import { articleEvidence } from './candle-news.js';
 import { tr } from './i18n.js';
 import { spotSeries } from './spot-series.js';
 const ROOT = 'http://127.0.0.1:8787/v1/';
@@ -77,10 +78,20 @@ async function localRequest(fetcher, route, options, lifetime) {
   }
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
-    if (error.code === 'commentary_disabled') throw new Error(tr('ローカルサーバーの短評機能は無効です。', 'Commentary is disabled on the local server.'));
+    if (error.code === 'commentary_disabled') throw Object.assign(new Error(tr('ローカルサーバーの短評機能は無効です。', 'Commentary is disabled on the local server.')), { code: error.code });
+    if (response.status === 429) throw Object.assign(new Error(tr('短評APIの利用上限に達しました。', 'Commentary API rate limit reached.')), { status: 429 });
     throw new Error(tr('ローカル市場APIの応答は HTTP ', 'Local market API returned HTTP ') + response.status + tr(' でした。', '.'));
   }
   return response.json();
+}
+
+export async function requestCommentary(input, { fetcher = globalThis.fetch, signal = new AbortController().signal } = {}) {
+  const reply = await localRequest(fetcher, 'commentaries', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'accept-language': tr('ja', 'en') },
+    body: JSON.stringify(input),
+  }, signal);
+  return validatedReply(reply, input);
 }
 
 function element(doc, tag, text) {
@@ -130,27 +141,11 @@ function materialLines(doc, response, from, cutoff, market) {
     throw new Error(tr('記事の応答を読み取れません。', 'Cannot read the news response.'));
   }
   const lines = [];
-  for (const item of response.data) {
-    if (
-      !item ||
-      typeof item.title !== 'string' ||
-      typeof item.source !== 'string' ||
-      !Number.isSafeInteger(item.publishedAt) ||
-      item.publishedAt < from ||
-      item.publishedAt > cutoff ||
-      !Number.isSafeInteger(item.versionAvailableAt) ||
-      item.versionAvailableAt > cutoff
-    )
-      continue;
-    let url;
-    try {
-      url = new URL(item.url);
-    } catch {
-      continue;
-    }
-    if (url.protocol !== 'https:' || url.username || url.password) continue;
+  for (const raw of response.data) {
+    const item = articleEvidence(raw, from, cutoff);
+    if (!item) continue;
     const link = element(doc, 'a', item.title);
-    link.href = url.href;
+    link.href = item.url;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
     const row = element(doc, 'p', utc(item.publishedAt) + ' · ' + item.source + tr('　', ' '));
@@ -281,18 +276,8 @@ export function renderMarketDetails(
     send.disabled = true;
     result.replaceChildren(create('p', tr('短評を取得中…', 'Requesting commentary…')));
     try {
-      const reply = await localRequest(
-        fetcher,
-        'commentaries',
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', 'accept-language': tr('ja', 'en') },
-          body: JSON.stringify(input),
-        },
-        signal
-      );
+      const checked = await requestCommentary(input, { fetcher, signal });
       if (signal.aborted || !check.checked) return;
-      const checked = validatedReply(reply, input);
       result.replaceChildren(
         create('p', checked.text),
         create('small', tr('根拠　', 'Based on ') + checked.evidence.map((k) => names[k] + ' ' + input.metrics[k]).join(' · '))

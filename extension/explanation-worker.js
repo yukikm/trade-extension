@@ -1,3 +1,4 @@
+import { assistancePermission, assistanceSpec, validAssistance } from './assistance-contract.js';
 import { database } from './storage.js';
 import { readAccountFence } from './account-erasure.js';
 import { explanationSpec, validExplanation } from './explanation-contract.js';
@@ -16,7 +17,7 @@ const quota = value => {
 // A port belongs to one top-level extension document and one preview. A
 // navigation, tab close or local invalidation disconnects it, aborting fetch.
 export function installExplanationWorker(api, fetcher = (...args) => fetch(...args)) {
-  const ports = new Map(), owners = new Map();
+  const ports = new Map(), owners = new Map(), features = new Map();
   let pairing = false;
   let sessionVersion = 0;
   const cancelAll = () => {
@@ -25,6 +26,13 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
     ports.clear();
     owners.clear();
   };
+  api.storage?.onChanged?.addListener((changes,area) => {
+    if (area !== 'local') return;
+    for (const [port,feature] of features) {
+      const change = changes[assistancePermission(feature)];
+      if (change && change.newValue !== true) { ports.get(port)?.abort(); port.disconnect(); }
+    }
+  });
   api.permissions?.onRemoved?.addListener(({ origins }) => {
     const host = new URL(explanationOrigin);
     if (origins?.includes(host.protocol + '//' + host.hostname + '/*')) {
@@ -57,7 +65,8 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
   }
 
   api.runtime.onConnect?.addListener(port => {
-    if (port.name !== 'perp-explanation-v2') return;
+    const assistance = port.name === 'perp-assistance-v1';
+    if (!assistance && port.name !== 'perp-explanation-v2') return;
     const sender = port.sender;
     if (sender?.id !== api.runtime.id || sender.frameId !== 0 || !Number.isInteger(sender.tab?.id) ||
         sender.url?.split(/[?#]/)[0] !== api.runtime.getURL('dashboard.html')) {
@@ -70,16 +79,29 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
       controller.abort();
       ports.delete(port);
       owners.delete(port);
+      features.delete(port);
     });
     const send = msg => {
       if (signal.aborted) return;
       try { port.postMessage(msg); } catch { controller.abort(); ports.delete(port); }
     };
-    let stage = 'start', input, challenge, paired, generation, version;
+    let stage = 'start', input, challenge, paired, generation, version, dayEnd;
+    async function requireFeature(feature) {
+      const key = assistancePermission(feature);
+      if ((await api.storage.local.get(key))[key] !== true) throw failed('feature_disabled');
+      signal.throwIfAborted();
+    }
+    async function sendPreview() {
+      const { remaining } = await request('quota', signal, paired.token);
+      signal.throwIfAborted();
+      if (version !== sessionVersion) throw failed('unauthorized');
+      stage = 'preview';
+      send({ op: 'preview', challenge, generation, remaining: quota(remaining) });
+    }
     async function handle(message) {
       const prior = stage;
       stage = 'busy';
-      if (prior === 'start' && message.op === 'pair') {
+      if (!assistance && prior === 'start' && message.op === 'pair') {
         if (pairing || typeof message.code !== 'string' || /^sk-/i.test(message.code) ||
             !/^[!-~]{16,128}$/.test(message.code)) throw failed('invalid_request');
         const version = ++sessionVersion;
@@ -102,7 +124,7 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
         }
         return;
       }
-      if (prior === 'start' && message.op === 'unpair') {
+      if (!assistance && prior === 'start' && message.op === 'unpair') {
         cancelAll();
         const current = (await api.storage.session.get(key))[key];
         await api.storage.session.remove(key);
@@ -110,20 +132,30 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
         send({ op: 'unpaired' });
         return;
       }
-      if (prior === 'start' && message.op === 'prepare' && message.mode === 'live' &&
+      if (prior === 'start' && message.op === (assistance ? 'preview' : 'prepare') && message.mode === 'live' &&
           typeof message.generation === 'string' && /^[a-f0-9-]{36}$/.test(message.generation) &&
-          explanationSpec(message.input)) {
+          (assistance ? assistanceSpec(message.input) : explanationSpec(message.input))) {
+        dayEnd=(Math.floor(Date.now()/86400000)+1)*86400000;
         ports.set(port, controller);
+        if (assistance) {
+          if (message.input.scope !== 'public' && !(message.owner?.account && message.owner?.venue && message.owner?.revision))
+            throw failed('invalid_request');
+          features.set(port,message.input.task);
+          await requireFeature(message.input.task);
+        }
         if (message.input.scope !== 'public') owners.set(port, message.owner || null);
         // Build a fresh payload. No tab IDs, receipt, generation, consent or
         // extension storage fields go into the model request.
         const { task, locale, scope, basis, facts, limits } = message.input;
-        input = { version: 2, task, locale, scope, basis, facts: [...facts], limits: [...limits] };
+        input = assistance ? { version:3,task,locale,scope,facts:[...facts] } :
+          { version: 2, task, locale, scope, basis, facts: [...facts], limits: [...limits] };
         generation = message.generation;
         version = sessionVersion;
         paired = await session();
         signal.throwIfAborted();
         challenge = crypto.randomUUID();
+        // The assistance panel opens this port only after its own explicit review action.
+        if (assistance) return sendPreview();
         stage = 'prepared';
         send({ op: 'prepared', generation, challenge });
         return;
@@ -138,15 +170,10 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
       }
       if (prior === 'check-allowance' && message.op === 'allowance-verified' && message.challenge === challenge &&
           message.generation === generation && version === sessionVersion && paired.expiresAt > Date.now() && !signal.aborted) {
-        const { remaining } = await request('quota', signal, paired.token);
-        signal.throwIfAborted();
-        if (version !== sessionVersion) throw failed('unauthorized');
-        stage = 'preview';
-        send({ op: 'preview', challenge, generation, remaining: quota(remaining) });
-        return;
+        return sendPreview();
       }
       if (prior === 'preview' && message.op === 'confirm' && message.challenge === challenge &&
-          message.generation === generation && message.public === (input.scope !== 'personal') &&
+          message.generation === generation && (!assistance || message.feature === input.task) && message.public === (input.scope !== 'personal') &&
           message.personal === (input.scope !== 'public')) {
         if ((await session()).token !== paired.token) throw failed('unauthorized');
         signal.throwIfAborted();
@@ -172,8 +199,16 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
           if (!revision || revision !== owner.revision) throw failed('invalid_request');
           signal.throwIfAborted();
         }
-        const data = await request('explanations', signal, paired.token, input, crypto.randomUUID());
-        if (!validExplanation(input, data.explanation)) throw failed('invalid_explanation');
+        if ((await session()).token!==paired.token) throw failed('unauthorized');
+        if (assistance) await requireFeature(input.task);
+        // IndexedDB and permission reads above can finish after expiry or midnight.
+        // Keep this final boundary synchronous with dispatching the request.
+        signal.throwIfAborted();
+        if (version!==sessionVersion || paired.expiresAt<=Date.now()) throw failed('unauthorized');
+        if (Date.now()>=dayEnd) throw failed('invalid_request');
+        const data = await request(assistance ? 'assistance' : 'explanations', signal, paired.token, input, crypto.randomUUID());
+        if (assistance) await requireFeature(input.task);
+        if (!(assistance ? validAssistance(input,data.explanation) : validExplanation(input, data.explanation))) throw failed('invalid_explanation');
         send({ op: 'result', generation, explanation: data.explanation, remaining: quota(data.remaining) });
         return;
       }
@@ -200,6 +235,7 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
       ports.get(port)?.abort();
       port.disconnect();
       owners.delete(port);
+      features.delete(port);
     }
   };
 }

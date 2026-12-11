@@ -63,9 +63,13 @@
         "bulk-guard-form.js",
         "guard-settings-ui.js",
         "live-guard-ui.js",
+        "position-cap.js",
+        "position-proof.js",
+        "position-cap-ui.js",
         "account-snapshot-ui.js",
         "click-rows.js",
         "click-candle-ui.js",
+        "click-market-ui.js",
         "click-panel.js",
         "content.js"
       ],

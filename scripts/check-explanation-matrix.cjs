@@ -63,7 +63,11 @@ async function checkAnalysis(page, venue, symbol) {
     async ({ venue, symbol }) => {
       const { allPlans, removePlan } = await import('./storage.js');
       const plans = (await allPlans()).filter((p) => p.venue === venue && p.symbol === symbol);
-      const terms = plans.map(({ id, time, ...rest }) => JSON.stringify(rest));
+      const terms = plans.map(({ id, time, reproduction, ...rest }) => {
+        if (reproduction?.inputRevision !== id) throw Error('Snapshot revision does not identify its saved plan');
+        const { inputRevision, ...snapshot } = reproduction;
+        return JSON.stringify({ ...rest, reproduction: snapshot });
+      });
       await Promise.all(plans.map((plan) => removePlan(plan.id)));
       if (terms.length !== 2 || terms[0] !== terms[1]) return null;
       const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(terms[0]));

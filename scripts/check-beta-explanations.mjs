@@ -96,7 +96,7 @@ async function run() {
     }, { origin, live, previewOnly });
     stage = 'synthetic dashboard';
     const errors = [];
-    const page = await openSyntheticComparison(browser, manifest, errors, origin + '/*', 20000);
+    const page = await openSyntheticComparison(browser, { worker, manifest }, errors, origin + '/*', 20000);
     const settings = page.locator('#ai-settings');
     await settings.locator('summary').click();
     stage = 'pairing';

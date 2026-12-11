@@ -1,3 +1,5 @@
+import { spotSeries } from './spot-series.js';
+import { loadReviewWindows,storeReviewWindow } from './review-spot-history.js';
 import { spotContext } from './review.js';
 import { loadSpotWindow } from './market.js';
 import { spotReferenceAsset } from './review-markets.js';
@@ -53,7 +55,7 @@ function waitForRead(ms, signal) {
   });
 }
 
-export async function backfillReviewSpot(windows, { signal, onWindow, onRateLimit, load = loadSpotWindow, spacingMs = 2200 }) {
+export async function backfillReviewSpot(windows, { signal, onWindow, onRateLimit, load = loadSpotWindow, spacingMs = 2200, shareWindow=false }) {
   let completed = 0,
     failed = 0,
     lastError = '';
@@ -69,7 +71,7 @@ export async function backfillReviewSpot(windows, { signal, onWindow, onRateLimi
         bars = await load(until, { signal, asset });
       } catch (error) {
         const wait = error.retryAfterMs ?? 35000;
-        if (error.status !== 429 || !completed || !onRateLimit || wait > 120000) throw error;
+        if (error.rateHandled || error.status !== 429 || !completed || !onRateLimit || wait > 120000) throw error;
         onRateLimit(wait, completed);
         await waitForRead(wait,signal);
         if (signal?.aborted) break;
@@ -77,12 +79,13 @@ export async function backfillReviewSpot(windows, { signal, onWindow, onRateLimi
         bars = await load(until, { signal, asset });
       }
       if (signal?.aborted) break;
+      if (shareWindow) await storeReviewWindow(asset,until,bars);
       const wanted = new Set();
       for (const time of times) for (let offset = 0; offset <= 12; offset++) wanted.add(time - offset * BAR);
       onWindow(
         bars.filter((b) => wanted.has(b.time)),
         asset,
-        times
+        times, bars
       );
       completed++;
     } catch (error) {
@@ -102,6 +105,23 @@ export function reviewSpotCache(sourceAsset = 'SOL') {
   let originalTimes = new Set(), indexed, context;
   return {
     checked,
+    async restore(asset=sourceAsset,times) {
+      for (const window of await loadReviewWindows(asset,times)) this.add(window.bars,asset,[]);
+    },
+    evidence(spot,asset,times,source) {
+      const wanted=new Map();
+      for (const at of times) {
+        const end=Math.floor(at/BAR)*BAR-BAR;
+        for (let i=0;i<=12;i++) {
+          const t=end-i*BAR;
+          wanted.set(t,Math.max(at,wanted.get(t)??0));
+        }
+      }
+      const relevant=b=>wanted.has(b.time) && (b.availableAt??b.time+BAR)<=wanted.get(b.time);
+      return {version:1,asset,source,windowSource:'CoinGecko (GeckoTerminal)',windowSeries:spotSeries[asset]?.market,
+        chart:asset===sourceAsset?spot.filter(relevant):[],
+        backfill:[...(additional.get(asset)?.values()??[])].filter(relevant)};
+    },
     setSource(bars) {
       context = null;
       originalTimes = new Set(bars.map((bar) => bar.time));
@@ -126,7 +146,9 @@ export function reviewSpotCache(sourceAsset = 'SOL') {
         if (asset !== sourceAsset) lookups.set(asset, spotContext([...bars.values()], asset));
       }
       indexed = spot;
-      context = p => lookups.get(spotReferenceAsset(p))?.(p) ?? null;
+      context = (p, field) => lookups.get(spotReferenceAsset(p))?.(p, field) ?? null;
+      const empty = spotContext([]);
+      context.missingTimes = p => (lookups.get(spotReferenceAsset(p)) ?? empty).missingTimes(p);
       return context;
     },
   };
