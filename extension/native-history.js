@@ -1,4 +1,6 @@
-import { decimal, numeric } from './decimal.js';
+import { fundingReceipt } from './gmtrade-funding.js';
+import { needsPayment, paidFunding } from './gmtrade-funding-paid.js';
+import { decimal, numeric, textAmount } from './decimal.js';
 import { checkPhoenixOverlap } from './phoenix-overlap.js';
 import { compareGmtradeEvents } from './gmtrade-order.js';
 import { gmtradeSettlement, gmtradeSymbol, sameGmtradeEconomics } from './gmtrade-settlement.js';
@@ -39,9 +41,8 @@ function checkPosition(p) {
       const verified = gmtradeSettlement(p.events, p.historySource);
       if (verified.reason || p.tradeHoldReason != null || verified.gross !== p.grossExact ||
           verified.net !== p.tradeNetExact || verified.cost !== p.tradeCostExact ||
-          p.afterCosts !== verified.net || p.symbol !== gmtradeSymbol(p.market) || p.side !== first.side ||
-          Object.entries(verified.fees).some(([name, value]) => p.feeEstimates?.[name] !== value) ||
-          p.feeEstimates.claimLong !== '0' || p.feeEstimates.claimShort !== '0') invalid();
+          p.afterCosts !== textAmount(decimal(verified.gross) - decimal(verified.cost)) || p.symbol !== gmtradeSymbol(p.market) || p.side !== first.side ||
+          Object.entries(verified.fees).some(([name, value]) => p.feeEstimates?.[name] !== value)) invalid();
     }
   } else {
     if (![p.grossExact, p.feesExact, p.borrowExact, p.fundingExact, p.costExact, p.netExact].every(ledgerAmount) ||
@@ -90,7 +91,7 @@ export function mergeNativePositions(saved, incoming, venue) {
   const merged = new Map(saved.map(p => [p.id, p]));
   const keepRpc = venue === 'gmtrade' && retainedRpcIds(saved, incoming);
   const seen = new Set();
-  for (const p of incoming) {
+  for (let p of incoming) {
     checkPosition(p);
     if (p.venue !== venue || p.account !== incoming[0].account || seen.has(p.id)) invalid();
     seen.add(p.id);
@@ -115,20 +116,50 @@ export function mergeNativePositions(saved, incoming, venue) {
           (previous.historySource === p.historySource && previous.events.some((e, i) => e.id !== p.events[i].id)))
         throw Error(tr('同じGMTrade建玉の保存済み明細と取得結果に矛盾があります。保存を見送りました。',
           'Conflicting GMTrade records for the same position. Saved history is unchanged.'));
+      // Preserve the stronger event ordering, independently of which network
+      // observation carries finalized funding evidence.
+      const retain = (previous.historySource === 'indexer' && p.historySource !== 'indexer') ||
+        (previous.historySource === 'rpc' && (p.historySource === 'file' ||
+          (p.historySource === 'indexer' && keepRpc.has(p.id))));
+      const base = retain ? previous : p, extra = retain ? p : previous;
+      if (base.historySource !== 'file' && extra.historySource !== 'file' && extra.events.some(e => e.fundingReceipts || e.fundingPayment)) {
+        const events = base.events.map((e,i) => {
+          const old = extra.events[i];
+          if (!old.fundingReceipts && !old.fundingPayment) return e;
+          return { ...e, claimOracles:e.claimOracles ?? old.claimOracles,
+            ...(old.fundingPayment && paidFunding(old).verified && {fundingPayment:old.fundingPayment}),
+            ...(old.fundingReceipts && {transferOut:old.transferOut,fundingReceipts:{...old.fundingReceipts,...e.fundingReceipts}}) };
+        });
+        const verified = gmtradeSettlement(events,base.historySource);
+        const feeEstimates = {...base.feeEstimates};
+        if (verified.fees?.funding != null && !verified.reason) feeEstimates.funding = verified.fees.funding;
+        p = { ...base, events, feeEstimates,
+          afterCosts:verified.cost == null ? base.afterCosts : textAmount(decimal(verified.gross)-decimal(verified.cost)),
+          tradeNetExact:verified.net ?? null, tradeCostExact:verified.cost ?? null,
+          tradeHoldReason:verified.reason ?? null };
+        checkPosition(p);
+      } else p = base;
       if (previous.tradeNetExact != null && p.tradeNetExact == null && p.historySource !== 'file') invalid();
-      // Keep the slot-wide event order when a later RPC lookup or file
-      // contains only the instruction order of individual transactions.
-      if (previous.historySource === 'indexer' && p.historySource !== 'indexer') continue;
-      if (previous.historySource === 'rpc' && (p.historySource === 'file' ||
-          (p.historySource === 'indexer' && keepRpc.has(p.id)))) continue;
     }
     merged.set(p.id, p);
   }
   return checkOverlap([...merged.values()]);
 }
 
+// Versions predating funding receipts, and versions that stored a bare
+// transaction coordinate, treated a nominal reduction fee as paid. Preserve
+// the events and nominal amounts while withdrawing only the unsupported net.
+export function recheckHistoricalFunding(row) {
+  if (row?.venue !== 'gmtrade' || row.tradeNetExact == null || !Array.isArray(row.events) ||
+      !row.events.some(e => needsPayment(e) && e.fundingPayment?.instruction == null)) return row;
+  const settlement = gmtradeSettlement(row.events,row.historySource);
+  if (settlement.reason !== 'payment') return row;
+  return {...row,tradeCostExact:null,tradeNetExact:null,tradeHoldReason:settlement.reason};
+}
+
 export function checkedNativePositions(rows = []) {
   if (!Array.isArray(rows)) invalid();
+  rows = rows.map(recheckHistoricalFunding);
   const ids = new Set();
   for (const p of rows) {
     checkPosition(p);
@@ -143,7 +174,7 @@ export function checkedNativePositions(rows = []) {
 function checkOverlap(rows) {
   checkPhoenixOverlap(rows);
   const groups = new Map(), transactions = new Set();
-  const gmEvents = new Set(), gmBlocks = new Map();
+  const gmEvents = new Set(), gmReceipts = new Set(), gmBlocks = new Map();
   for (const p of rows) {
     if (p.venue === 'phoenix') continue;
     const jupiter = p.venue === 'jupiter';
@@ -152,6 +183,11 @@ function checkOverlap(rows) {
       if (!jupiter) {
         if (gmEvents.has(e.id)) invalid();
         gmEvents.add(e.id);
+        for (const role of Object.keys(e.fundingReceipts ?? {})) {
+          const receipt = fundingReceipt(e,role);
+          if (p.historySource === 'file' || !['long','short'].includes(role) || !receipt || gmReceipts.has(receipt.id)) invalid();
+          gmReceipts.add(receipt.id);
+        }
         if (e.recordId) {
           const block = e.recordId.slice(0, 18);
           if (gmBlocks.has(e.slot) && gmBlocks.get(e.slot) !== block) invalid();

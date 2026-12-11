@@ -1,3 +1,5 @@
+import { needsPayment, paidFunding } from './gmtrade-funding-paid.js';
+import { fundingReceipt } from './gmtrade-funding.js';
 import { decimal, textAmount, UNIT } from './decimal.js';
 import { compareGmtradeEvents } from './gmtrade-order.js';
 import { tr } from './i18n.js';
@@ -15,7 +17,17 @@ export function sameGmtradeEconomics(a, b) {
   const old = a.feeOracle, next = b.feeOracle;
   if (old && next && (old.token !== next.token || old.min !== next.min ||
       (old.max != null && next.max != null && old.max !== next.max))) return false;
-  const values = ({ type, id, signature, instruction, recordId, continuous, feeOracle, ...event }) => JSON.stringify(event);
+  if (a.transferOut && b.transferOut && JSON.stringify(a.transferOut) !== JSON.stringify(b.transferOut)) return false;
+  for (const role of ['long','short']) {
+    const q = a.claimOracles?.[role], r = b.claimOracles?.[role];
+    if (q && r && (q.min !== r.min || (q.max != null && r.max != null && q.max !== r.max))) return false;
+    if (a.fundingReceipts?.[role] && b.fundingReceipts?.[role] &&
+        JSON.stringify(a.fundingReceipts[role]) !== JSON.stringify(b.fundingReceipts[role])) return false;
+  }
+  const left = a.fundingPayment, right = b.fundingPayment;
+  if (left && right && (left.signature !== right.signature || left.trade !== right.trade ||
+      (left.instruction != null && right.instruction != null && JSON.stringify(left) !== JSON.stringify(right)))) return false;
+  const values = ({ fundingPayment, fundingIncrease, type, id, signature, instruction, recordId, continuous, feeOracle, transferOut, claimOracles, fundingReceipts, ...event }) => JSON.stringify(event);
   return values(a) === values(b);
 }
 
@@ -80,42 +92,68 @@ export function gmtradeSettlement(events, source) {
   const reason = gmtradeHistoryReason(events, source);
   if (reason) return { reason };
   const first = events[0];
-  let gross = 0n, cost = 0n;
+  let gross = 0n, cost = 0n, received = 0n, pending = null;
+  const receiptIds = new Set();
   const totals = new Map(paid.map(name => [name, 0n]));
   for (const event of events) {
-    const quote = event.feeOracle;
-    if (event.fees?.claimLong?.atoms !== '0' || event.fees?.claimShort?.atoms !== '0' ||
-        event.fees.claimLong.token !== 'long' || event.fees.claimShort.token !== 'short' ||
-        event.fees.claimLong.valueUsd !== '0' || event.fees.claimShort.valueUsd !== '0')
-      return { reason: 'claim' };
-    if (!quote || !['long', 'short'].includes(quote.token) || quote.token !== first.feeOracle.token ||
-        !unsigned(quote.min) || !unsigned(quote.max) ||
-        BigInt(quote.min) <= 0n || BigInt(quote.min) > BigInt(quote.max))
-      return { reason: 'oracle' };
     gross += decimal(event.pnl);
+    const quote = event.feeOracle;
+    for (const [role,key] of [['long','claimLong'],['short','claimShort']]) {
+      const claim = event.fees?.[key];
+      if (claim?.token !== role || !unsigned(claim.atoms) || (claim.atoms === '0' && claim.valueUsd !== '0')) {
+        pending = 'claim';
+        continue;
+      }
+      if (claim.atoms === '0') continue;
+      const receipt = fundingReceipt(event,role);
+      if (!receipt || receiptIds.has(receipt.id)) { pending = 'claim'; continue; }
+      receiptIds.add(receipt.id);
+      if (receipt.usd == null) pending ??= 'receipt_oracle';
+      else received += decimal(receipt.usd);
+    }
+    if (!quote || !['long', 'short'].includes(quote.token) || quote.token !== first.feeOracle?.token ||
+        !unsigned(quote.min) || !unsigned(quote.max) ||
+        BigInt(quote.min) <= 0n || BigInt(quote.min) > BigInt(quote.max)) {
+      pending ??= 'oracle';
+      continue;
+    }
     for (const name of paid) {
       const fee = event.fees[name];
-      if (fee?.token !== quote.token || !unsigned(fee.atoms)) return { reason: 'oracle' };
+      if (name === 'funding' && needsPayment(event)) {
+        const payment = paidFunding(event);
+        if (!payment.verified) { pending ??= 'payment'; continue; }
+        for (const leg of payment.legs) {
+          if (leg.valueUsd == null) { pending ??= 'oracle'; continue; }
+          const value = decimal(leg.valueUsd);
+          cost += value;
+          totals.set(name,totals.get(name) + value);
+        }
+        continue;
+      }
+      if (fee?.token !== quote.token || !unsigned(fee.atoms)) { pending ??= 'oracle'; continue; }
       const amount = BigInt(fee.atoms) * BigInt(quote.min) * oracleScale;
-      if (textAmount(amount) !== fee.valueUsd) return { reason: 'oracle' };
+      if (textAmount(amount) !== fee.valueUsd) { pending ??= 'oracle'; continue; }
       cost += amount;
       totals.set(name, totals.get(name) + amount);
     }
   }
   const fees = Object.fromEntries([...totals].map(([name, value]) => [name, textAmount(value)]));
-  return { gross: textAmount(gross), cost: textAmount(cost), net: textAmount(gross - cost), fees };
+  const known = { gross:textAmount(gross), knownCost:textAmount(cost), receiptsUsd:textAmount(received), fees };
+  return pending ? { ...known, reason:pending } : { ...known, cost:textAmount(cost), net:textAmount(gross - cost + received) };
 }
 
 export function gmtradeScopeNote() {
   return tr(
-    '取引純損益は約定損益から注文・清算・借入・支払資金調達の4費目を控除します。各約定時の担保トークンの最低オラクル価格でUSDに換算し、ビルダー料・スワップ・ネットワーク費用は含めません。ウォレットの最終損益とは異なります。',
-    'Trade net P&L deducts order, liquidation, borrowing and paid funding fees at the collateral token’s minimum oracle price for each fill. Excludes builder, swap and network fees. Wallet P&L may differ.'
+    '取引純損益は約定損益から注文・清算・借入・支払資金調達の4費目を控除し、受領時のUSD換算も確認できた資金調達額を加えます。各約定時の支払トークンの最低オラクル価格でUSDに換算し、ビルダー料・スワップ・ネットワーク費用は含めません。ウォレットの最終損益とは異なります。',
+    'Trade net P&L deducts order, liquidation, borrowing and paid funding fees at each paid token’s minimum oracle price for the fill and adds verified funding receipts valued at receipt time. Excludes builder, swap and network fees. Wallet P&L may differ.'
   );
 }
 
 export function gmtradeHoldReason(reason) {
   switch (reason) {
     case 'source': return tr('取引JSONはネットワークと未照合です。', 'Local transaction JSON has not been verified on-chain.');
+    case 'payment': return tr('記録済み資金調達料の実支払額を確定できません。', 'The actual funding debit could not be verified from the finalized payment evidence.');
+    case 'receipt_oracle': return tr('資金調達の受領額は確認できましたが、受領時点のオラクル価格を照合できません。','Funding receipt confirmed in tokens. Its USD price at receipt time is unavailable.');
     case 'claim': return tr('請求可能な資金調達額の受領を確認できません。', 'Receipt of claimable funding is unverified.');
     case 'market': return tr('市場のトークン構成を確認できません。', 'The market’s token pair is unverified.');
     case 'oracle': return tr('担保通貨またはオラクル価格を照合できません。', 'Collateral token or oracle prices could not be verified.');
