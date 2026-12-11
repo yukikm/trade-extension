@@ -27,6 +27,8 @@ The nine trades come from a sample ledger. The 2,150 hypothetical entries come f
 
 In the extension’s public mode, CoinGecko’s GeckoTerminal supplies spot candles, including SOL and wrapped BTC pools on Solana. Perp Atlas matches those candles to exchange prices and the time of each trade. Signing and placing orders stay on the exchange.
 
+[Recorded screens and pre-release verification](docs/detail/release-rehearsal.md)
+
 ## Install the extension
 
 1. For the hosted beta, unzip `perp-atlas-0.24.0-beta.zip`. For the local edition, unzip `perp-atlas-0.24.0.zip` into a folder you can keep. If you have the source code, use the `extension/` folder directly.
@@ -228,4 +230,12 @@ npm run test:demo
 npm run package:release
 ```
 
-The release command builds both ZIPs and the portable HTML under `dist/`, compares them with a separate rebuild and writes `perp-atlas-0.24.0-SHA256SUMS.txt`. Use `npm run check:release` to verify existing files. Run `npm run package:demo` for the portable file alone or `npm run record:demo` with FFmpeg installed to record silent English and Japanese walkthroughs.
+The release command builds both ZIPs and the portable HTML under `dist/`, compares them with a separate rebuild and writes `perp-atlas-0.24.0-SHA256SUMS.txt`. Use `npm run check:release` to verify existing files. Run `npm run package:demo` for the portable file alone. To prepare both language walkthroughs, install Playwright’s FFmpeg recorder and the system `ffmpeg` and `ffprobe` commands, then run:
+
+```sh
+npm run package:release
+npm run record:demo
+npm run check:release -- --media
+```
+
+The `dist/` folder contains silent English and Japanese MP4s, screenshots of the closed candle and plan comparison, a `*-media.json` file identifying the recorded HTML by SHA-256, and `*-SHA256SUMS-with-media.txt` covering the distribution files and recordings. The recordings use simulated markets and fills and an offline explanation. Verification checks each video’s three-minute limit, image dimensions and file digests.
