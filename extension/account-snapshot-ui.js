@@ -61,7 +61,7 @@
     if (venue === 'jupiter') return globalThis.PerpAtlasJupiter?.ticketMarketMatches(symbol) === true;
     return true;
   }
-  function mount({ change, venue, symbol, active, panelOpen = () => true, send, onChange = () => {} }) {
+  function mount({ change, venue, symbol, active, panelOpen = () => true, send, onChange = () => {}, getOrder = () => null }) {
     const el = (tag, text) => {
       const node = document.createElement(tag);
       if (text) node.textContent = text;
@@ -95,7 +95,11 @@
       if (venue === 'pacifica') return globalThis.PerpAtlasGuard?.pacificaAccount() === consent;
       return !window.dispatchEvent(new Event('perp-atlas-' + venue + '-wallet-' + channel, { cancelable: true }));
     }
+    const cap = venue === 'pacifica' && globalThis.PerpAtlasPositionCapUI?.mount({
+      root, symbol, order:getOrder, read:() => ticketMatches() ? snapshot : null,
+    });
     function clearData() {
+      cap?.invalidate?.();
       snapshot = channel = null;
       clearInterval(watch);
       rows.replaceChildren();
@@ -108,6 +112,7 @@
       const wasTracking = consent !== null;
       generation++;
       consent = null;
+      cap?.reset?.();
       accountGeneration = undefined;
       preferred = 'auto';
       clearTimeout(timer);
@@ -178,6 +183,7 @@
         channel = result.identityChannel;
         if (!ticketMatches()) return halt(tr('注文口座を再確認してください。', 'Recheck the account on the order ticket.'));
         display();
+        cap?.refresh?.();
         let wasMarket = bulkMarketOrder();
         watch = setInterval(() => {
           if (!ticketMatches()) {
@@ -185,7 +191,8 @@
             clearData();
             if (expired) status.textContent = tr('鮮度期限に達しました。再照会中…', 'Snapshot expired. Refreshing…');
             else halt(tr('注文口座または市場が変わりました。', 'The order account or market changed.'));
-          } else if (venue === 'bulk') {
+          } else if (cap) cap.refresh();
+          else if (venue === 'bulk') {
             const market = bulkMarketOrder();
             if (market !== wasMarket) { wasMarket = market; onChange(); }
           }
@@ -243,7 +250,7 @@
       return venue === 'bulk' && ticketMatches() && !window.dispatchEvent(new CustomEvent(
         'perp-atlas-bulk-wallet-' + channel, { detail:'assessment-market', cancelable:true }));
     }
-    return { observation, bulkMarketOrder, eraseAccount, pause, afterOrder, destroy() { halt(''); lifetime.abort(); chrome.runtime.onMessage.removeListener(invalidate); } };
+    return { observation, bulkMarketOrder, eraseAccount, pause, afterOrder, orderChanged:cap?.refresh, destroy() { halt(''); lifetime.abort(); chrome.runtime.onMessage.removeListener(invalidate); } };
 
   }
   globalThis.PerpAtlasAccountSnapshot = Object.freeze({ mount, observeNativeActions, ticketMarketMatches });

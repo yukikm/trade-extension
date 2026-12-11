@@ -21,7 +21,7 @@ async function checkPage() {
   const { launchOptions } = require('./extension-browser.cjs');
   const browser = await chromium.launch(launchOptions(false, true, 'en-US'));
   const pages = new Map(), requests = [], replies = [], addresses = [], pending = [];
-  let handle, holdReads = false;
+  let handle, holdReads = false, capExample = false;
   const id = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', updated = Date.now() - 5000;
   // Relay Chrome's documented message/scripting surfaces between actual DOM
   // pages and the production worker; all venue API responses are synthetic.
@@ -56,8 +56,10 @@ async function checkPage() {
     addresses.push(u.searchParams.get('account') ?? u.searchParams.get('walletAddress'));
     if (holdReads) await new Promise(resolve => pending.push({ resolve, signal: options.signal }));
     if (u.hostname === 'api.pacifica.fi') {
-      const data = u.pathname.endsWith('/positions') ? [{ symbol: 'SOL', amount: '2', entry_price: '80', side: 'bid',
-        isolated: false, created_at: updated, updated_at: updated }] : [];
+      const data = u.pathname.endsWith('/positions') ? [{ symbol: 'SOL', amount: capExample ? '8' : '2', entry_price: '80', side: 'bid',
+        isolated: false, created_at: updated, updated_at: updated }] : capExample && u.pathname.endsWith('/orders') ?
+          [{ symbol:'SOL', order_id:82, side:'bid', order_type:'limit', reduce_only:false, initial_amount:'3',
+            filled_amount:'1', cancelled_amount:'0', created_at:updated, updated_at:updated }] : [];
       return Response.json({ success: true, data, last_order_id: 100 });
     }
     assert.equal(u.hostname, 'perps-api.jup.ag');
@@ -80,7 +82,7 @@ async function checkPage() {
       window.chrome = { runtime: { onMessage: { addListener: fn => receivers.add(fn), removeListener: fn => receivers.delete(fn) } } };
     });
     for (const file of ['i18n-core', 'order-decision', 'live-direction', 'jupiter-binding',
-      'position-change', 'live-guard-ui', 'account-snapshot-ui'])
+      'position-change', 'live-guard-ui', 'position-cap', 'position-cap-ui', 'account-snapshot-ui'])
       await page.addScriptTag({ path: require('node:path').join(__dirname, '../extension/' + file + '.js') });
     await page.evaluate(({ exchange, account }) => {
       if (exchange === 'jupiter') document.querySelector('header button').__reactProps$fixture = { children: [null,
@@ -90,7 +92,11 @@ async function checkPage() {
       document.body.append(change.root); change.root.open = true;
       window.panelOpen = true;
       window.tracker = PerpAtlasAccountSnapshot.mount({ change, venue: exchange, symbol: 'SOL', active: () => true,
-        panelOpen: () => panelOpen, send });
+        panelOpen: () => panelOpen, send, getOrder:() => {
+          const input = document.querySelector('[placeholder="Amount"]');
+          return { ...PerpAtlasDirection.pacificaOrder(input), input, unit:'SOL', rawValue:input.value,
+            positionOrder:{size:{kind:'base'}, ticket:{operation:'net'}} };
+        } });
       PerpAtlasAccountSnapshot.observeNativeActions(exchange, () => { tracker.afterOrder(); void send('live-account-changed'); });
     }, { exchange, account });
     return page;
@@ -107,9 +113,31 @@ async function checkPage() {
     await import('../extension/background.js');
     const a = await pageFor(1, 'pacifica', venue, pacificaTicket);
     const b = await pageFor(2, 'pacifica', venue, pacificaTicket);
+    capExample = true;
+    await a.locator('#placeorder-section').evaluate(form => {
+      form.insertAdjacentHTML('beforeend', '<button type="button" aria-label="Order Type: Limit" aria-haspopup="menu">Limit</button>' +
+        '<button type="button" role="switch" aria-label="Reduce Only" aria-checked="false"></button>' +
+        '<button type="button" role="switch" aria-label="TP/SL" aria-checked="false"></button>');
+    });
+    await a.getByPlaceholder('Amount').fill('2');
+    await track(a); await held(a);
+    const cap = a.locator('#position-cap');
+    await cap.locator('summary').first().click();
+    await cap.locator('input').nth(0).fill('10');
+    await cap.locator('input').nth(1).fill('0.01');
+    await cap.locator('button').click();
+    const report = cap.locator('[role="status"] .private-amount');
+    assert.match(await report.getAttribute('aria-label'), /反例あり.*#82.*10 SOL.*今回.*12 SOL.*[+]10 \/ -10 USD/);
+    await a.getByPlaceholder('Amount').fill('0.003');
+    await pauseUntil(async () => (await report.getAttribute('aria-label')).includes('判定保留'));
+    await a.getByRole('button',{name:'取得を停止'}).click();
+    assert.equal(await report.count(), 0);
+    assert.equal(await cap.locator('input').first().inputValue(), '');
+    capExample = false;
     await a.locator('#change-held').fill('7');
+    const beforeMarketMismatch = addresses.length;
     await setPacificaMarket(a, 'BTC');
-    await track(a); await stopped(a); assert.equal(addresses.length, 0);
+    await track(a); await stopped(a); assert.equal(addresses.length, beforeMarketMismatch);
     await setPacificaMarket(a, 'SOL');
     await track(a); await held(a);
     assert.equal(await a.locator('#change-held').inputValue(), '2');
@@ -242,7 +270,11 @@ async function checkPage() {
     await browser.route(/^https?:/, async route => {
       const url = new URL(route.request().url());
       if (url.href === venue) return route.fulfill({ contentType: 'text/html', body:
-        pacificaTicket });
+        '<style>#placeorder-section { margin-left: 50vw }</style>' + pacificaTicket.replace('<input placeholder="Amount">', `
+          <button type="button" aria-label="Order Type: Limit" aria-haspopup="menu">Limit</button>
+          <div><input placeholder="Amount" value="1"><div><span>SOL</span></div></div>
+          <button type="button" role="switch" aria-label="Reduce Only" aria-checked="false"></button>
+          <button type="button" role="switch" aria-label="TP/SL" aria-checked="false"></button>`) });
       if (url.host === 'api.pacifica.fi' && url.searchParams.get('account') === account) {
         reads++;
         const data = url.pathname.endsWith('/positions') ?
@@ -256,6 +288,9 @@ async function checkPage() {
     await page.goto(venue);
     await page.locator('aside[aria-label="Perp Atlas"]').waitFor();
     const panel = await panelDriver(page);
+    await panel.setUnit('SOL');
+    await panel.click('#pick-size');
+    await page.getByPlaceholder('Amount').click();
     await panel.read(root => {
       root.querySelector('#position-change').open = true;
       const manual = root.querySelector('#change-held');
@@ -268,6 +303,26 @@ async function checkPage() {
       root.querySelector('#change-held').value === '2'), 10000, 'verified position on the ticket');
     assert.equal(await panel.read(root => root.querySelector('#change-basis').value), '80');
     assert.ok(reads >= 6);
+    await panel.read(root => {
+      const cap = root.querySelector('#position-cap');
+      cap.open = true;
+      const [limit, increment] = cap.querySelectorAll('input');
+      limit.value = '4';
+      increment.value = '1';
+    });
+    await panel.click('Save and check while tracking');
+    // Read before yielding to a timer. The bound size change must invalidate
+    // the old verdict even if the next action immediately submits the ticket.
+    const [before, after] = await panel.read(root => {
+      const response = () => root.querySelector('#position-cap [role="status"] .private-amount')?.getAttribute('aria-label');
+      const initial = response();
+      const size = document.querySelector('[placeholder="Amount"]');
+      size.value = '3';
+      size.dispatchEvent(new Event('input', {bubbles:true}));
+      return [initial, response()];
+    });
+    assert.match(before, /No counterexample in range.*Combined pass/);
+    assert.match(after, /Counterexample.*Combined over cap.*5 SOL/);
     await page.locator('button[aria-label="Switch account"]').evaluate(b => b.title = 'So11111111111111111111111111111111111111112');
     await pauseUntil(() => panel.read(root => !root.querySelector('#change-held').disabled &&
       root.querySelector('#change-held').value === '7'), 2500, 'manual size restored after account switch');
