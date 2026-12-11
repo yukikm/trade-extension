@@ -8,6 +8,7 @@ import { assessmentPicker, assessmentTitle, assessmentView } from './holdout-ass
 import { readAssessment } from './holdout-assessment.js';
 import { mountExecution, savedExecution } from './execution-ui.js';
 import { readBehaviorEvidence } from './behavior-review.js';
+import { initNewsTimeline } from './news-timeline-ui.js';
 import { mountSizeView } from './size-view.js';
 import { sizeEntry } from './size-candidates.js';
 import { compareDirections } from './direction-comparison.js';
@@ -87,7 +88,11 @@ const reviewLink = (query.has('review') || query.has('openedTrade')) && location
 $('mode').value = requestedDemo ? 'demo' : 'live';
 initExplanationSettings();
 let comparisonCache, sizeView;
+const newsTimeline=initNewsTimeline($('news-timeline'), {changed() {
+  if ($('assistance-settings').open) void assistance.refresh();
+}});
 const assistance = initAssistanceSettings({readEvidence(feature) {
+  if (feature === 'news') return page === 'analysis' ? newsTimeline.evidence() : null;
   if (feature === 'behavior') return page === 'journal' ? readBehaviorEvidence() : null;
   if (feature === 'size') return sizeView?.evidence();
   if (feature !== 'direction' || !calc || !data || page !== 'analysis') return null;
@@ -611,6 +616,7 @@ function selectTime(time) {
   calculate();
 }
 function drawMarket() {
+  newsTimeline.update(data,selectedCutoff());
   const candle = data?.perp.find((c) => c.time === selectedTime);
   const linkedPeriod = $('chart-simulation');
   if (linkedPeriod && nativeContext && candle) {

@@ -1,6 +1,7 @@
 // Feature permissions and each one-time confirmation are independent of the
 // existing comparison explanations. Values and journal identity remain local.
 import { sizeEvidence } from './size-candidates.js';
+import { renderNewsTimeline } from './news-timeline-ui.js';
 import { sizeResult } from './size-view.js';
 import { directionView } from './direction-view.js';
 import { currentLanguage, tr } from './i18n.js';
@@ -120,7 +121,7 @@ export function initAssistanceSettings({readEvidence = () => null,
         owner={venue:o.venue,account:o.account,revision:o.revision};
       }
       const fingerprint=JSON.stringify([feature,input.locale,input.facts,values,source.revision ?? null,owner,source.comparison]);
-      return {input,values,owner,fingerprint, comparison:source.comparison,behavior:source.behavior,sizeReport:feature==='size' ? source.report : null};
+      return {input,values,owner,fingerprint, comparison:source.comparison,newsReport:feature==='news' ? source.report : null,behavior:source.behavior,sizeReport:feature==='size' ? source.report : null};
     } catch { return null; }
   }
   function valid(r) {
@@ -148,6 +149,18 @@ export function initAssistanceSettings({readEvidence = () => null,
           'Hypothesis · Did you rush to recover a loss? Check against your original plan.'));
       if (data.focus==='ask_user') state.append(question,fact);
       else state.append(fact,question);
+    }
+    if (r.newsReport) {
+      const report=el('div');
+      renderNewsTimeline(report,r.newsReport);
+      const first=r.newsReport.articles[0];
+      if (data.focus==='consider_counterexamples') {
+        state.append(el('p',tr('反例の内訳は変化後の記事数と代替要因の数です。個別の売買や流動性も確認してください。',
+          'The count combines later articles and alternative explanations. Check order flow and liquidity as well.')));
+      } else if (first) {
+        state.append(el('p',tr('最初に確認できた版と変化の順序を比較します。','Compare the earliest verified version with the move.')));
+      }
+      state.append(report);
     }
     if (r.sizeReport) state.append(sizeResult(r.sizeReport,data.focus.slice('size_'.length)));
     if (r.comparison) state.append(directionView(r.comparison,data.focus));
@@ -195,6 +208,9 @@ export function initAssistanceSettings({readEvidence = () => null,
     const values=el('ul');
     assistanceSlots(r.input).forEach((key,i)=>values.append(el('li',tr(...slots[key])+' · '+r.values[i])));
     local.append(values);
+    if (r.newsReport) {
+      const report=el('div'); renderNewsTimeline(report,r.newsReport); local.append(report);
+    }
     if (r.sizeReport) local.append(sizeResult(r.sizeReport));
     if (r.comparison) local.append(directionView(r.comparison));
     state.replaceChildren(outgoing(r),local);
@@ -259,6 +275,9 @@ export function initAssistanceSettings({readEvidence = () => null,
     if (feature==='behavior') details.append(el('p',tr(
       '取引の振り返りで再注文の比較を開きます。待機時間差（ミリ秒）、通常元本比から1を引いた差、件数の符号のみを送ります。本人の回答は送信しません。',
       'Open the re-entry comparison in Trade review. Only the signs of the wait delta (ms), size ratio minus one and count are shared. Answers stay local.')));
+    if (feature==='news') details.append(el('p',tr(
+      '分析画面のニュースと値動きの時間比較で照会してください。送るのは変化開始と最初の確認版の差（ミリ秒）、価格変化率（%）、反例数の符号のみです。リンク・見出し・本文は送りません。',
+      'Open the news timeline in analysis. Only signs of the lead (ms), price change (%) and counterexample count are sent. Links, headlines and bodies stay local.')));
     if (feature==='size' && panel.open) {
       const r=read('size',false);
       if (r?.sizeReport) {
