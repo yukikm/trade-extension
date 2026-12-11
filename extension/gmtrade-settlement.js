@@ -37,6 +37,24 @@ export function sameGmtradeEconomics(a, b) {
   return values(a) === values(b);
 }
 
+// Indexer and RPC records have different local IDs but must agree on the
+// amounts used for the journal and its conversion into USD.
+export function gmtradeReceiptEconomics(event) {
+  const {feeOracle, fees} = event;
+  if (!feeOracle || !fees) return null;
+  const charges = {};
+  for (const type of ['order','liquidation','borrowing','funding','claimLong','claimShort']) {
+    const charge = fees[type];
+    if (!charge) return null;
+    charges[type] = {atoms:charge.atoms,token:charge.token,valueUsd:charge.valueUsd};
+  }
+  return {
+    quantitySol:event.quantitySol, executionUsd:event.executionUsd, impact:event.impact,
+    impactDiff:event.impactDiff, pnl:event.pnl, uncappedPnl:event.uncappedPnl,
+    feeOracle:{token:feeOracle.token,min:feeOracle.min,max:feeOracle.max},fees:charges,
+  };
+}
+
 const unsigned = n => typeof n === 'string' && /^\d{1,39}$/.test(n) && BigInt(n) < 2n ** 128n;
 const usd = n => typeof n === 'string' && /^-?\d{1,20}(?:\.\d{1,20})?$/.test(n);
 const paid = ['order', 'liquidation', 'borrowing', 'funding'];

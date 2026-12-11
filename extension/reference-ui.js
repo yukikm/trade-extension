@@ -1,8 +1,13 @@
+import { gmSubmissionControl } from './gmtrade-submission-ui.js';
 import { tr } from './i18n.js';
 import { referenceLabel, validReference } from './verified-references.js';
 import { replaceEntryReference } from './storage.js';
 
 export function referenceControl(box, p, state, refresh) {
+  if (p.venue==='gmtrade') {
+    gmSubmissionControl(box,p,state,refresh);
+    if (p.gmSubmission) return;
+  }
   const name = referenceLabel(p);
   if (!name || (!p.entryReference && (state || p.jupiterReceipt))) return;
   const panel = document.createElement('details');

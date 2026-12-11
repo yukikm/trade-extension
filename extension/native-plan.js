@@ -46,7 +46,7 @@ export function nativeEntryPlan(venue, input, draft, now) {
     mode:'live', dataMode:'live-order', version:1, status:matched ? draft.status : 'no-estimate',
     capture:{purpose, estimateId:matched ? draft.id : null, ruleRevision:ruleRevision ?? null,
       ruleVersion:ruleVersion ?? null, rawQuantity,
-      ...(['bulk','pacifica','phoenix'].includes(venue) && ['market','limit'].includes(input.orderType) ? { orderType:input.orderType } : {}),
+      ...(['bulk','pacifica','phoenix','gmtrade'].includes(venue) && ['market','limit'].includes(input.orderType) ? { orderType:input.orderType } : {}),
       ...(limitPrice ? { limitPrice } : {}),
       rules:{dailyLimit:input.dailyLimit,
         ...(['closed-positions','posted-cashflows'].includes(input.dailyBasis) && {dailyBasis:input.dailyBasis}), lossThreshold:input.lossThreshold, cooldownMs:input.cooldownMs,
