@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { assessGuardFreshness, guardRoutePolicies } from '../extension/guard-freshness.js';
 import { createGuardService } from '../extension/guard-evidence.js';
-import { withGuardObservation } from '../extension/guard-history-update.js';
+import { retireGuardObservations, withGuardHistoryRead, withGuardObservation } from '../extension/guard-history-update.js';
 import { evaluateOrder } from '../extension/order-control.js';
 
 import { account, guardFixtures } from './venue-guard-fixtures.js';
@@ -288,7 +288,7 @@ test('a Phoenix cooldown checks later non-loss closes before trusting the curren
 });
 
 
-test('competing tabs finish independent native identity checks before a peer or daily-only poll replaces the observation', async () => {
+test('competing tabs finish independent native identity checks while daily tracking proceeds separately', async () => {
   let now = closeAt - 10, positionReads = 0;
   const guard = createGuardService({ clock: () => now, freshnessPolicies: calibrated('bulk'),
     readHistory: async () => ({ historySource: marker(now), dailyComplete: true, cashflows: [], closesComplete: true, closes: [] }),
@@ -298,7 +298,7 @@ test('competing tabs finish independent native identity checks before a peer or 
   const doc = id => ({ tab: { id }, documentId: 'doc-' + id });
   now = closeAt;
   const entered = Promise.withResolvers(), identity = Promise.withResolvers(), delivered = [];
-  const poll = (id, msg, operation) => withGuardObservation(scope, doc(id), async () => {
+  const poll = (id, msg, operation) => withGuardObservation({...scope, dailyOnly:msg.dailyOnly}, doc(id), async () => {
     const result = await guard(scope.venue, { ...msg, account, symbol: scope.symbol });
     if (operation) await operation(result);
     delivered.push(id);
@@ -318,10 +318,10 @@ test('competing tabs finish independent native identity checks before a peer or 
   const daily = poll(3, { dailyOnly: true, timeZone: 'UTC' });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(positionReads, 1);
-  assert.deepEqual(delivered, []);
+  assert.deepEqual(delivered, [3]);
   identity.resolve();
   const [a, b, c] = await Promise.all([first, peer, daily]);
-  assert.deepEqual(delivered, [1, 2, 3]);
+  assert.deepEqual(delivered, [3, 1, 2]);
   assert.notEqual(a, b);
   assert.equal(positionReads, 2);
   assert.ok(a.validUntil > now && b.validUntil > now && c.daily.validUntil > now);
@@ -362,4 +362,92 @@ test('guard delivery coordinates only competing documents on the same account le
   done.resolve();
   await Promise.all([active, navigated]);
   assert.equal(ran, true);
+});
+
+test('a frozen history, position or document releases its delivery and account lock before a late answer', async t => {
+  for (const stage of ['history', 'position', 'identity', 'notification']) await t.test(stage, async () => {
+    const scope = { venue:'bulk', account, symbol:'SOL' };
+    const waiting = Promise.withResolvers(), held = Promise.withResolvers();
+    let block = true, now = closeAt, readers = 0, oldEvidence;
+    async function hold(at) {
+      if (block && stage === at) {
+        block = false;
+        waiting.resolve();
+        await held.promise;
+      }
+    }
+    const guard = createGuardService({ clock:() => now, freshnessPolicies:calibrated('bulk'),
+      readHistory: async () => {
+        await hold('history');
+        return { historySource:marker(now), dailyComplete:true, cashflows:[], closesComplete:true, closes:[] };
+      },
+      readPosition: async () => {
+        const old = block && stage === 'position';
+        await hold('position');
+        return { position:old ? '7' : '0', orderWitness:old ? 'retired' : 'current', stateSource:marker(now) };
+      },
+    });
+    const locks = { async request(_key, _options, work) {
+      readers++;
+      try { return await work({}); } finally { readers--; }
+    } };
+    const deadline = new AbortController();
+    const sender = id => ({ tab:{id}, documentId:'doc-' + id });
+    const first = withGuardObservation(scope, sender(1), signal => withGuardHistoryRead('bulk', account, async () => {
+      oldEvidence = await guard('bulk', config, signal);
+      await hold('notification');
+      await hold('identity');
+      signal.throwIfAborted();
+      return oldEvidence;
+    }, locks, signal), ms => { assert.equal(ms, 5000); return deadline.signal; });
+    now++;
+    await waiting.promise;
+    assert.equal(readers, 1);
+    const fresh = withGuardObservation(scope, sender(2), signal => withGuardHistoryRead('bulk', account,
+      () => guard('bulk', config, signal), locks, signal));
+    const rejected = assert.rejects(first, { name:'TimeoutError' });
+    now += 5000;
+    deadline.abort(new DOMException('Guard deadline', 'TimeoutError'));
+    await rejected;
+    const peer = await fresh;
+    assert.equal(readers, 0);
+    assert.ok(peer.validUntil > now);
+    assert.equal(peer.position, '0');
+    assert.ok(!oldEvidence || !guard.deliveryIsCurrent(oldEvidence));
+    held.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(guard.deliveryIsCurrent(peer), true);
+    assert.equal((await guard('bulk', config)).positionsChanged, undefined);
+  });
+});
+
+test('native invalidation retires active and queued polls without replaying them ahead of a fresh daily read', async () => {
+  const scope = { venue:'bulk', account, symbol:'SOL' };
+  const doc = id => ({ tab:{id}, documentId:'doc-' + id });
+  const entered = Promise.withResolvers(), frozen = Promise.withResolvers();
+  const active = withGuardObservation(scope, doc(1), async () => { entered.resolve(); await frozen.promise; });
+  await entered.promise;
+  let replayed = false;
+  const oldPeer = withGuardObservation(scope, doc(2), () => { replayed = true; });
+  const oldGuard = withGuardObservation(scope, doc(3), () => { replayed = true; });
+  retireGuardObservations('bulk', account, 0, 0);
+  const rejected = [active, oldPeer, oldGuard].map(request => assert.rejects(request, { name:'AbortError' }));
+  let now = closeAt;
+  const guard = createGuardService({ clock:() => now,
+    readHistory:async () => {
+      now += 8000;
+      return { dailyComplete:true, cashflows:[], closesComplete:true, closes:[] };
+    } });
+  guard.invalidate('bulk', config);
+  now++;
+  const daily = await withGuardObservation({...scope, dailyOnly:true}, doc(4), signal =>
+    guard('bulk', { account, dailyOnly:true, timeZone:'UTC' }, signal), ms => {
+    assert.equal(ms, 30_000);
+    return new AbortController().signal;
+  });
+  assert.equal(daily.daily.status, 'verified');
+  assert.ok(daily.daily.validUntil > now);
+  await Promise.all(rejected);
+  frozen.resolve();
+  assert.equal(replayed, false);
 });

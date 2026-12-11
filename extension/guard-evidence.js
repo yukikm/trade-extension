@@ -1,6 +1,7 @@
 import { assessGuardFreshness, calibratedGuardTtl, guardObservationMs, guardRoutePolicies, latestReceipt } from './guard-freshness.js';
 export { guardObservationMs } from './guard-freshness.js';
 import { createPhoenixClock, phoenixStateDigest, digest } from './phoenix-guard-clock.js';
+import { scopedMarketFetch, subscribe } from './public-market-reads.js';
 import { guardOrderLot } from './order-lots.js';
 import { tr, currentLanguage } from './i18n.js';
 import { isOrderAsset } from './markets.js';
@@ -300,7 +301,8 @@ export function createGuardService({
     return response;
   };
   const scopeKey = (venue, msg) => JSON.stringify([venue, publicKey(msg.account), msg.pdaIndex ?? 0, msg.subaccount ?? 0]);
-  async function guard(venue, msg) {
+  async function guard(venue, msg, signal) {
+    signal?.throwIfAborted();
     const account = publicKey(msg.account);
     const pdaIndex = msg.pdaIndex ?? 0,
       subaccount = msg.subaccount ?? 0;
@@ -332,35 +334,48 @@ export function createGuardService({
     const scope = scopeKey(venue, msg);
     const now = clock();
     const legScope = JSON.stringify([scope,symbol]);
-    const readToken = ++serial;
-    latestRead.set(legScope, readToken);
+    const readToken = dailyOnly ? null : ++serial;
+    if (!dailyOnly) latestRead.set(legScope, readToken);
     const [start, end] = venue === 'bulk' || closedDaily || posted ? dayBounds(now, timeZone) : [null, Infinity];
     const key = JSON.stringify([scope, msg.ruleRevision ?? null, basis ?? null, currentLanguage(), start, end]);
     for (const [k, v] of cache) if (v.until <= now) cache.delete(k);
     let item = cache.get(key);
     const sourceTtl = dailyOnly ? Infinity : calibratedGuardTtl(freshnessPolicies[venue]) ?? Infinity;
     if (!item || item.asOf > now || now >= Math.min(item.asOf,item.sourceAt ?? Infinity) + sourceTtl) {
-      item = { revision:crypto.randomUUID(), scope, venue, account, asOf: now, until: Math.min(now + 30000, end),
-        reading: readHistory(venue, account, pdaIndex, subaccount, read, clock, start, basis) };
+      // History can be shared by different markets. Cancel its transport only
+      // when its last reader leaves, then let a new poll start independently.
+      const controller = new AbortController();
+      const captured = { revision:crypto.randomUUID(), scope, venue, account, asOf:now, until:Math.min(now + 30000, end),
+        controller, users:0 };
+      const discard = () => { if (cache.get(key) === captured) cache.delete(key); };
+      controller.signal.addEventListener('abort', discard, { once:true });
+      captured.promise = readHistory(venue, account, pdaIndex, subaccount, scopedMarketFetch(read, controller.signal), clock, start, basis)
+        .then(value => {
+          controller.signal.throwIfAborted();
+          captured.receivedAt = clock();
+          captured.sourceAt = value.historySource?.sourceAt;
+          return value;
+        }).catch(error => { discard(); throw error; })
+        .finally(() => controller.signal.removeEventListener('abort', discard));
       if (cache.size >= 32) cache.delete(cache.keys().next().value);
-      const captured = item;
-      item.reading = item.reading.then(value => {
-        captured.receivedAt = clock();
-        captured.sourceAt = value.historySource?.sourceAt;
-        return value;
-      });
-      cache.set(key, item);
+      cache.set(key, item = captured);
     }
-    const history = await item.reading;
+    const history = await subscribe(item, signal);
+    signal?.throwIfAborted();
     const observedAt = clock();
-    const observation = dailyOnly ? null : await readPosition(venue, account, read, pdaIndex, subaccount, symbol).catch(() => null);
+    const observation = dailyOnly ? null : await readPosition(venue, account, scopedMarketFetch(read, signal), pdaIndex, subaccount, symbol).catch(() => null);
+    signal?.throwIfAborted();
     const stateReceivedAt = clock();
     const isSnapshot = venue === 'bulk' && observation?.positions instanceof Map;
     let phoenix;
     if (venue === 'phoenix' && !dailyOnly && typeof observation === 'object') {
       const legDigest = observation?.position == null ? null : await digest([observation.position, observation.orderLot?.step ?? null]);
-      phoenix = await withPhoenixWrite(account, msg.accountGeneration, () => clocks.change(account, saved =>
-        cache.get(key) === item ? observePhoenix(account,pdaIndex,subaccount,symbol,observation,msg,saved,legDigest,history.balanceSnapshot) : {position:null}));
+      signal?.throwIfAborted();
+      phoenix = await withPhoenixWrite(account, msg.accountGeneration, () => clocks.change(account, saved => {
+        signal?.throwIfAborted();
+        return cache.get(key) === item ? observePhoenix(account,pdaIndex,subaccount,symbol,observation,msg,saved,legDigest,history.balanceSnapshot) : {position:null};
+      }));
+      signal?.throwIfAborted();
     }
     const position = phoenix ? phoenix.position : observation && typeof observation === 'object' ? observation.position : observation;
     // A fill on another tab or device can change any market while history
@@ -426,7 +441,7 @@ export function createGuardService({
     const freshness = assessGuardFreshness({ policy: freshnessPolicies[venue], ruleRevision: msg.ruleRevision,
       ruleVersion: msg.ruleVersion, history: historySource, state, startedAt: now, historyStartedAt: item.asOf,
       historyReceivedAt: item.receivedAt, stateStartedAt: observedAt, stateReceivedAt, receivedAt: decisionAt, invalidatedAt, localUntil: item.until });
-    if (!fresh || latestRead.get(legScope) !== readToken || readToken < (previousOrders?.token ?? 0)) Object.assign(freshness, { validUntil: 0, reason: 'invalidated' });
+    if (!fresh || !dailyOnly && (latestRead.get(legScope) !== readToken || readToken < (previousOrders?.token ?? 0))) Object.assign(freshness, { validUntil: 0, reason: 'invalidated' });
     if (regressed) Object.assign(freshness,{validUntil:0,reason:'source_regressed'});
     if (!regressed && state?.verified && Number.isSafeInteger(state.sourceAt) && state.sourceAt <= stateReceivedAt && fresh && latestRead.get(legScope) === readToken) {
       const floor = sourceFloors.get(legScope);
@@ -488,12 +503,12 @@ export function createGuardService({
         textAmount(history.cashflows.reduce((sum, row) => sum + decimal(row.amount), 0n)) +
         tr(' USD（' + history.cashflows.length + '件）。', ' USD (' + history.cashflows.length + ').') : history.coverage,
     };
-    deliveries.set(result, { legScope, readToken, key, item, scope, pacificaVersion });
+    deliveries.set(result, { legScope, readToken, key, item, scope, pacificaVersion, signal });
     return result;
   }
   guard.deliveryIsCurrent = result => {
     const x = deliveries.get(result);
-    return !!x && latestRead.get(x.legScope) === x.readToken && cache.get(x.key) === x.item &&
+    return !!x && !x.signal?.aborted && (x.readToken == null || latestRead.get(x.legScope) === x.readToken) && cache.get(x.key) === x.item &&
       (!x.pacificaVersion || !x.pacificaVersion.conflicted && pacificaVersions.get(x.scope)===x.pacificaVersion);
   };
   guard.positionIsCurrent = evidence => {
