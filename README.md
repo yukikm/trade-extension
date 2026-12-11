@@ -4,7 +4,7 @@
 
 Chrome拡張を入れると、BULK・Pacifica・Phoenix Perp・Jupiter Perps・GMTradeのSOL・BTC・ETH注文画面に損益の試算が表示されます。注文数量を変えると、その数量と比較サイズの利確・損切時の金額が同じタブで更新されます。
 
-**[Chrome拡張の通常版ZIPをダウンロード（v0.24.0）](https://github.com/yukikm/trade-extension/blob/224b6075ac9b39e9627f313643b93eee66059790/perp-atlas-0.24.0.zip?raw=true)** · [Chromeへの導入手順](#chromeで実際の注文欄と連携する) · [リリース情報・SHA-256](https://github.com/yukikm/trade-extension/releases/tag/v0.24.0)
+**[Chrome拡張の通常版ZIPをダウンロード（v0.24.0）](https://github.com/yukikm/trade-extension/releases/download/v0.24.0/perp-atlas-0.24.0.zip)** · [Chromeへの導入手順](#chromeで実際の注文欄と連携する) · [リリース情報・SHA-256](https://github.com/yukikm/trade-extension/releases/tag/v0.24.0)
 
 ## 取引所での表示
 
@@ -16,7 +16,9 @@ Chrome拡張を入れると、BULK・Pacifica・Phoenix Perp・Jupiter Perps・G
 
 ## v0.24.0 を3分で試す
 
-**ウォレットも拡張のインストールも不要です。** 配布された `perp-atlas-0.24.0-demo.html` をデスクトップ版Chromeで開きます。ソースから試す場合は、Node.js 22.13以降で `npm start` を実行し、[リプレイを開く](http://127.0.0.1:3000/dashboard.html?mode=demo)。この起動方法にAPIキーや `npm ci` は不要です。
+**[体験版HTMLをダウンロード](https://github.com/yukikm/trade-extension/releases/download/v0.24.0/perp-atlas-0.24.0-demo.html)** · [操作動画（日本語）](https://github.com/yukikm/trade-extension/releases/download/v0.24.0/perp-atlas-0.24.0-demo-ja.mp4) · [Walkthrough in English](https://github.com/yukikm/trade-extension/releases/download/v0.24.0/perp-atlas-0.24.0-demo-en.mp4)
+
+ダウンロードしたHTMLをデスクトップ版Chromeで開きます。ウォレットも拡張のインストールも不要です。ソースから試す場合は、Node.js 22.13以降で `npm start` を実行し、[リプレイを開く](http://127.0.0.1:3000/dashboard.html?mode=demo)。この起動方法にAPIキーや `npm ci` は不要です。
 
 1. BULK・SOLの初期画面で「1. ローソク足を選ぶ」を押し、左矢印キーで1本戻ります。12月7日23:50 UTCの5分足で、現物と先物の騰落率、現物の出来高比を確認します。
 2. 「2. 類似取引を見る」を押します。架空の決済済み建玉48件のうち、ロングで現物の騰落方向と出来高区分が一致する9件を確認できます。
