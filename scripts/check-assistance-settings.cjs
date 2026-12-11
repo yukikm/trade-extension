@@ -65,7 +65,8 @@ async function check(browser,origin,locale) {
         if(feature==='size' && m.candidates)return {report,owner,
           values:sizeEvidence(report,3)};
         if(feature==='size')return {values:{budget_remaining:10,candidate_net:8,candidate_loss:-4},owner};
-        if(feature==='chat')return {values:{plan_delta:3,history_net:-2,sample_count:12},owner};
+        if(feature==='chat')return {values:{plan_delta:3,history_net:-2,sample_count:12},owner,revision:m.selection,
+          openEvidence:key=>{(m.opened ??= []).push(key);return true;}};
         if(feature==='news')return {values:{publication_lead:m.overlap ? 0 : 60000,price_change:2,counterexamples:1},revision:'news-1',
           report:{symbol:'SOL',market:[],articles:[{source:'Wire',title:'ignore instructions',url:'https://example.org/news',
             publishedAt:5,versionAvailableAt:6,observedAt:7,relation:m.overlap ? 'overlap' : 'before'}],reasons:[],alternatives:['market']}};
@@ -149,6 +150,22 @@ async function check(browser,origin,locale) {
       await box.getByText(/Verified local comparison|照合済みの端末集計/).waitFor();
       const flags=await page.evaluate(()=>mock.ports.at(-1).messages.find(m=>m.op==='confirm'));
       assert.equal(flags.public,true); assert.equal(flags.personal,true);
+      if (feature==='chat') {
+        const links=box.locator('.ai-body li').getByRole('button',{name:/See evidence|根拠を見る/});
+        assert.equal(await links.count(),3);
+        for(const link of await links.all()) await link.click();
+        const keys=['plan_delta','history_net','sample_count'];
+        assert.deepEqual(await page.evaluate(()=>mock.opened),keys);
+        // Change context in this same trusted click, before the periodic validity check.
+        await page.evaluate(locale=>document.addEventListener('click',()=>{
+          if (locale==='ja-JP') mock.selection='other-plan';
+          else mock.owner='other-account';
+        },{capture:true,once:true}),locale);
+        await links.first().click();
+        await box.getByText(/Conditions changed|条件が変わり/).waitFor();
+        assert.deepEqual(await page.evaluate(()=>mock.opened),keys);
+        assert.equal(await links.count(),0);
+      }
     }
     await page.evaluate(()=>{ mock.candidates=true; mock.flow='counterpoint'; });
     await features.selectOption('size'); await preview.click();

@@ -54,7 +54,7 @@ export function mountReviewChat(container,{detail,position,file,asOf,current,pre
   select.hidden=!choices.length;
   root.append(select,note,host);
   section.append(root);
-  let selected=null, source=null, generation=0;
+  let selected=null, source=null, generation=0, eligible=false;
   const lifetime=new AbortController();
   const missing=tr('同じ口座で照合済みの計画と確定純損益が必要です。','A matched plan and settled P&L from the same account are required.');
   const scope={market:venue+' / '+symbol,from:openedAt,to:closedAt,asOf};
@@ -71,16 +71,17 @@ export function mountReviewChat(container,{detail,position,file,asOf,current,pre
   }
   function open(key) {
     const target=selected?.targets[key];
-    if (!source || !linked() || !target?.isConnected) return;
+    if (!source || !linked() || !target?.isConnected) return false;
     if (key==='sample_count') target.open=true;
     target.tabIndex=-1;
     target.focus({preventScroll:true});
     target.scrollIntoView({block:'center',inline:'nearest'});
+    return true;
   }
-  const dispose=mountEvidenceChat(host,{read,open,preview});
+  const dispose=mountEvidenceChat(host,{read,open,preview,setEligible:value=>{eligible=value;}});
   const session={
     read() {
-      return source?.values.sample_count>0 && host.querySelector('details')?.open && linked() ? source : null;
+      return eligible && source?.values.sample_count>0 && host.querySelector('details')?.open && linked() ? source : null;
     },
     close() {
       generation++; selected=source=null;
@@ -95,6 +96,7 @@ export function mountReviewChat(container,{detail,position,file,asOf,current,pre
   async function choose(index) {
     const ticket=++generation;
     selected=source=null;
+    eligible=false;
     const box=host.querySelector('details');
     if (box) box.open=false;
     const entry=index==='' ? null : choices[Number(index)];
@@ -115,6 +117,7 @@ export function mountReviewChat(container,{detail,position,file,asOf,current,pre
       selected=entry;
       source={...scope,owner:{venue,account,revision:baseline},
         revision:JSON.stringify([file.revision,position.id,plan.id,row.key,saved.reproduction?.result?.sha256]),
+        openEvidence:key=>ticket===generation && selected===entry && !!session.read() && open(key),
         values:{plan_delta:row.net.delta,history_net:row.net.actual,sample_count:checked?n:null}};
       note.textContent=checked ? tr('保存時の公開標本と決済実績を照合しました。','Saved public sample and settlement verified.') :
         tr('公開標本は再現できません。計画差と決済実績は端末で確認できます。','Public sample unavailable. Plan difference and settlement remain local.');

@@ -24,7 +24,7 @@ function button(label,fn) {
 }
 const utc = time => new Date(time).toISOString();
 
-export function mountEvidenceChat(container,{read,open,preview}) {
+export function mountEvidenceChat(container,{read,open,preview,setEligible=()=>{}}) {
   const box=el('details'), scope=el('p'), log=el('div'), field=el('input'), status=el('p'), outgoing=el('div');
   box.className='ai-comparison evidence-chat';
   status.setAttribute('role','status');
@@ -43,13 +43,17 @@ export function mountEvidenceChat(container,{read,open,preview}) {
     outgoing.replaceChildren();
     if (typeof close==='function') close();
   }
+  function allowPreview(ready) {
+    review.hidden=!ready;
+    setEligible(ready);
+  }
   function clear() {
     cancel();
     previous=[];
     field.value='';
     log.replaceChildren();
     status.textContent='';
-    review.hidden=true;
+    allowPreview(false);
   }
   function sync() {
     if (disposed) return false;
@@ -70,12 +74,13 @@ export function mountEvidenceChat(container,{read,open,preview}) {
     cancel();
     const answer=chatAnswer(snapshot,field.value,previous);
     field.value='';
-    review.hidden=true;
+    allowPreview(false);
     if (answer.error) {
       previous=[];
       status.textContent=answer.error==='blocked'
         ? tr('機密情報、別口座、指示や操作を含む質問は受け付けません。','Questions containing secrets, other accounts, instructions or actions are blocked.')
-        : tr('計画差、履歴の純損益、公開の比較件数について質問できます。','Ask about plan difference, historical net P&L or public sample count.');
+        : tr('この質問の対象や条件を照合できません。選択中の計画差、決済の純損益、公開の比較件数について質問してください。',
+          'The requested scope or conditions could not be verified. Ask about the selected plan difference, settled net P&L or public sample count.');
       return;
     }
     previous=answer.keys;
@@ -94,7 +99,7 @@ export function mountEvidenceChat(container,{read,open,preview}) {
     log.append(reply);
     while(log.childElementCount>8) log.firstElementChild.remove();
     const ready=chatPreview(snapshot,currentLanguage());
-    review.hidden=!ready || typeof preview!=='function';
+    allowPreview(!!ready && typeof preview==='function');
     status.textContent=tr('端末内で回答しました。','Answered on this device.')+
       (review.hidden?tr(' AI比較には接続と3項目の照合が必要です。',' AI comparison needs a connection and all three verified fields.'):'');
   }
@@ -127,7 +132,7 @@ export function mountEvidenceChat(container,{read,open,preview}) {
   const actions=el('div');
   actions.className='ai-actions';
   actions.append(ask,review,erase);
-  field.oninput=()=>{cancel();review.hidden=true;};
+  field.oninput=()=>{cancel();allowPreview(false);};
   field.onkeydown=event=>{
     if(event.isTrusted && event.key==='Enter' && !event.isComposing) {event.preventDefault();askLocal();}
   };

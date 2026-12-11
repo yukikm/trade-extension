@@ -69,9 +69,19 @@ const {extension,launchOptions}=require('./extension-browser.cjs');
       await chat.getByText(/公開標本と決済実績を照合|Saved public sample and settlement verified/).waitFor();
       await chat.locator('summary').click();
       const input=chat.locator('input');
+      const log=chat.getByRole('log');
+      const review=chat.getByRole('button',{name:/Preview AI comparison|AI比較の送信内容/});
+      for (const question of locale==='en-US' ? ["What was Bob's BTC profit?",'How many losing trades?'] :
+          ['BTCの損益は？','負けた取引は何件？']) {
+        await input.fill(question);
+        await input.press('Enter');
+        await chat.getByText(/対象や条件を照合できません|requested scope or conditions could not be verified/).waitFor();
+        assert.equal(await log.innerText(),'');
+        assert.equal(await review.isVisible(),false);
+        assert.equal(await page.evaluate(()=>readReviewSource()),null);
+      }
       await input.fill(locale==='en-US'?'plan and net and sample count?':'計画差と純損益と件数は？');
       await input.press('Enter');
-      const log=chat.getByRole('log');
       assert.equal(await log.getByRole('button').count(),3,await chat.innerText());
       const source=await page.evaluate(()=>readReviewSource());
       assert.equal(source.owner.account,'A');
@@ -80,7 +90,7 @@ const {extension,launchOptions}=require('./extension-browser.cjs');
       assert.ok(Number(source.values.plan_delta)<0);
       await log.getByRole('button').first().click();
       assert.equal(await page.evaluate(()=>document.activeElement.cellIndex),5);
-      await chat.getByRole('button',{name:/Preview AI comparison|AI比較の送信内容/}).click();
+      await review.click();
       await chat.getByRole('button',{name:/Review AI consent|AIの送信確認へ/}).click();
       assert.equal(await page.evaluate(()=>calls.length),1);
       const settings=page.locator('#assistance-settings');
@@ -89,8 +99,15 @@ const {extension,launchOptions}=require('./extension-browser.cjs');
       await send.waitFor();
       assert.equal(await send.isDisabled(),true);
       assert.equal(await log.getByRole('button').count(),3);
+      await page.evaluate(()=>window.openAnswer=readReviewSource().openEvidence);
+      assert.equal(await page.evaluate(()=>openAnswer('plan_delta') && document.activeElement.cellIndex),5);
+      assert.match(await page.evaluate(()=>openAnswer('history_net') && document.activeElement.innerText),/11\.9/);
+      assert.equal(await page.evaluate(()=>openAnswer('sample_count') &&
+        document.activeElement.matches('details.plan-evidence[open]')),true);
+      await page.getByText(/評価件数 3|Evaluated 3/).first().waitFor();
       await page.evaluate(()=>localStorage.setItem('perp-review.revision.v2','"outdated"'));
       assert.equal(await page.evaluate(()=>readReviewSource()),null);
+      assert.equal(await page.evaluate(()=>openAnswer('plan_delta')),false);
       await page.waitForFunction(()=>calls.at(-1)==='cancelled');
       assert.equal(await log.innerText(),'');
       await page.evaluate(()=>window.dispatchEvent(new Event('perp-plans-changed')));

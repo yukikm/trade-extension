@@ -34,6 +34,33 @@ test('rejects instructions, identifiers, cross-account prompts and secret-like i
   }
 });
 
+test('every clause must be fully supported, including its scope and aggregation conditions',()=>{
+  for (const question of [
+    "What was Bob's BTC profit?",'BTCの損益は？','昨日の損益は？','この取引以外の損益は？',
+    'How many losing trades?', 'How many trades?', 'Which trades made a profit?', 'What is my sample count?',
+    'What was the average profit?','What is the plan difference for BTC?', 'How many cases last week?',
+    '損失が出た取引は何件？','私の取引件数は？','利益の平均は？','最大損失は？','他の取引の計画差は？',
+    '損益とBTCの件数は？','How far from plan? How many losing trades?','What about Bob’s net P&L?',
+  ]) {
+    assert.deepEqual(chatAnswer(snapshot,question,['history_net']),{error:'unknown'},question);
+  }
+});
+
+test('natural, polite, combined and follow-up questions still refer to the selected comparison',()=>{
+  for (const [questions,keys] of [
+    [['計画との差額を教えてください','計画と実績の差は？','Could you show me the plan gap?',
+      'What is the difference between my plan and the actual result?'],['plan_delta']],
+    [['この取引の純損益はいくらですか？','実績は？','What was my realized net P&L?', 'What about the net profit?'],['history_net']],
+    [['公開の比較件数は？','サンプルは何件ですか？','How many cases were compared?', 'What is the public sample size?'],['sample_count']],
+    [['計画との差は？　何件？','How far from plan? How many cases?'],['plan_delta','sample_count']],
+    [['計画差と純損益と件数は？','What are the plan gap, net P&L and sample count?'],['plan_delta','history_net','sample_count']],
+  ]) {
+    for (const q of questions) assert.deepEqual(chatIntent(q),{keys},q);
+    for (const follow of ['その根拠を教えてください','Show me the evidence.', 'Where did that come from?'])
+      assert.deepEqual(chatIntent(follow,keys),{keys},follow);
+  }
+});
+
 test('no personal results without verified ownership and no fallback to zero',()=>{
   for (const owner of [null,{}, {...source.owner,revision:null}]) {
     const unlinked=chatSnapshot({...source,owner});
