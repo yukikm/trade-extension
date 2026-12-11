@@ -4,7 +4,7 @@ import { replaceEntryReference } from './storage.js';
 
 export function referenceControl(box, p, state, refresh) {
   const name = referenceLabel(p);
-  if (!name || (!p.entryReference && state)) return;
+  if (!name || (!p.entryReference && (state || p.jupiterReceipt))) return;
   const panel = document.createElement('details');
   panel.className = 'entry-reference';
   const summary = document.createElement('summary');

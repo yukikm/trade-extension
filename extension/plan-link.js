@@ -48,7 +48,7 @@ export function indexPlanFills(positions, plans, mode, orders) {
     for (const e of p.events) {
       if (!e.planId) continue;
       const id = e.planId;
-      const indexed = phoenixGroup(e) ?? (referenceId(e) && orders.get(orderKey(p, referenceId(e))));
+      const indexed = phoenixGroup(e) ?? (!e.jupiterSubmit && referenceId(e) && orders.get(orderKey(p, referenceId(e))));
       const order = saved.get(id)?.capture?.purpose === 'reverse' && indexed?.reverse ? indexed.reverse : indexed;
       if (order?.closing?.includes(e)) continue;
       const claim = claims.get(id) ?? { plan: saved.get(id), position: p, order, fills: [] };
@@ -149,7 +149,7 @@ export function eligiblePlans(plans, position, fills, history, links, closing) {
   const reversal = !!closing || fills[0].part === 'open';
   const taken = new Set(links.map((l) => l.planId));
   for (const event of history.events) if (event.planId) taken.add(event.planId);
-  return plans.filter((plan) => !plan.entryReference && (!reversal || plan.capture?.purpose === 'reverse') && samePlanScope(plan, position) &&
+  return plans.filter((plan) => !plan.entryReference && !plan.jupiterReceipt && (!reversal || plan.capture?.purpose === 'reverse') && samePlanScope(plan, position) &&
     matchesAction(plan, position, fills[0]) && savedBy(plan, (closing ?? fills)[0].time) &&
     !taken.has(plan.id)).sort((a, b) => b.time - a.time);
 }

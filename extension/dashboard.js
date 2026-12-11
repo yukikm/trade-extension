@@ -1,3 +1,4 @@
+import { jupiterReceiptRevision } from './jupiter-receipt.js';
 import { archiveCostSchedule, parseCostSchedule } from './historical-costs.js';
 import { costPicker, replayCostDetails } from './historical-cost-ui.js';
 import { publicMarketFetch, scopedMarketFetch } from './public-market-reads.js';
@@ -17,6 +18,8 @@ import { initExplanationSettings, mountExplanation } from './explanation-ui.js';
 import { changePercent as pct, historyExplanation, marketExplanation, matchesOrderView, sizeExplanation, takeOrderView } from './pretrade-explanations.js';
 import { pacificaOrderControl } from './pacifica-order-ui.js';
 import { phoenixOrderControl } from './phoenix-order-ui.js';
+import { jupiterReceiptControl } from './jupiter-receipt-ui.js';
+import { jupiterReceiptConflicts } from './jupiter-match.js';
 import { referenceControl } from './reference-ui.js';
 import { isOrderAsset } from './markets.js';
 import { showInterventions } from './interventions-ui.js';
@@ -408,6 +411,7 @@ function renderPlans() {
       list.append(el('p', tr('取込履歴を読み込めないため、約定の照合状態を表示できません。', 'Could not load the imported history to match fills.')));
     }
   }
+  const jupiterConflicts = jupiterReceiptConflicts(plans);
   for (const p of shown) {
     const box = el('article', undefined, 'plan-item');
     if (p.positionComparison) {
@@ -537,6 +541,10 @@ function renderPlans() {
     if (destinations) {
       const state = destinations.matches.get(p.id);
       const tracking = destinations.tracking.get(p.id);
+      jupiterReceiptControl(box, p, jupiterConflicts.has(p.id), async () => {
+        planChanges.postMessage('reference');
+        await refreshPlans();
+      },state);
       referenceControl(box, p, state, async () => {
         planChanges.postMessage('reference');
         const index = [...list.children].indexOf(box);
@@ -594,6 +602,7 @@ async function refreshPlans() {
       req !== plansRequest ||
       (plans.length === saved.length && plans.every((p, i) => p.id === saved[i].id &&
         p.phoenixOrderRevision === saved[i].phoenixOrderRevision && p.entryReference === saved[i].entryReference && p.bulkReceipt?.orderId === saved[i].bulkReceipt?.orderId &&
+        jupiterReceiptRevision(p) === jupiterReceiptRevision(saved[i]) &&
         p.referenceAccount === saved[i].referenceAccount && p.dailyAccount === saved[i].dailyAccount &&
         p.similarEvidenceState === saved[i].similarEvidenceState))
     )

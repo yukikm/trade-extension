@@ -15,43 +15,10 @@ const PROGRAM = 'Gmso1uvJnLbawvw7yezdfCDcPydwW2s2iqG3w6MDucLo';
 const AUTHORITY = '8a4wJ2bMiH6XWDZ7biTnejkss8VG7GMwd9Mg6F5fDfHF';
 const TRADE_TAG = [228, 69, 165, 46, 81, 203, 154, 29, 189, 219, 127, 211, 78, 230, 97, 238];
 const RPC = 'https://api.mainnet-beta.solana.com';
-const ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+import { base58, base58Bytes } from './solana-base58.js';
 const INDEXER = 'https://gmx-solana-sqd.squids.live/gmx-solana-base:prod/api/graphql';
 const PAGE = 8;
 const DISPLAY_PAGE = 100;
-
-function base58Bytes(value, limit) {
-  if (typeof value !== 'string' || !value.length || value.length > limit)
-    throw new Error(tr('Base58データの長さが不正です。', 'Invalid Base58 data length.'));
-  let number = 0n;
-  for (const char of value) {
-    const digit = ALPHABET.indexOf(char);
-    if (digit < 0) throw new Error(tr('Base58以外の文字が含まれています。', 'The value contains invalid Base58 characters.'));
-    number = number * 58n + BigInt(digit);
-  }
-  const bytes = [];
-  while (number) {
-    bytes.push(Number(number % 256n));
-    number /= 256n;
-  }
-  for (let i = 0; value[i] === '1'; i++) bytes.push(0);
-  return Uint8Array.from(bytes.reverse());
-}
-
-function base58(bytes) {
-  let result = '',
-    n = 0n;
-  for (const b of bytes) n = n * 256n + BigInt(b);
-  while (n) {
-    result = ALPHABET[Number(n % 58n)] + result;
-    n /= 58n;
-  }
-  for (const b of bytes) {
-    if (b !== 0) break;
-    result = '1' + result;
-  }
-  return result;
-}
 
 function validKey(value) {
   return (

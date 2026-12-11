@@ -156,7 +156,7 @@ export function compareExecution(position, plan, fills, reversal) {
     // Jupiter reports a USD change, not a base fill. GMTrade SOL has a
     // verified token scale. Never infer BTC/ETH units from index prices.
     const [e] = fills;
-    if (fills.length !== 1 || !e.nativeEntryId) throw new RangeError('Unverified native entry');
+    if (!e.nativeEntryId || (fills.length !== 1 && (tradeOnly || !fills.every(f=>f.jupiterSubmit && f.jupiterSubmit===plan.jupiterReceipt?.submit)))) throw new RangeError('Unverified native entry');
     if (tradeOnly) {
       value = decimal(e.afterUsd) - decimal(e.beforeUsd);
       quantity = positive(e.quantitySol) ? decimal(e.quantitySol) : null;
@@ -165,9 +165,9 @@ export function compareExecution(position, plan, fills, reversal) {
         ? decimal(e.fees.order.valueUsd) : null;
     } else {
       quantity = null;
-      value = decimal(e.sizeUsd);
-      priceActual = decimal(e.price);
-      fees = decimal(e.fee) + decimal(e.borrow);
+      value = fills.reduce((n,f)=>n+decimal(f.sizeUsd),0n);
+      priceActual = fills.length===1 ? decimal(e.price) : null;
+      fees = fills.reduce((n,f)=>n+decimal(f.fee)+decimal(f.borrow),0n);
     }
   } else {
     for (const e of fills) {
