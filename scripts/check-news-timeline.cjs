@@ -24,7 +24,10 @@ async function check(locale) {
         publishedAt:start+bar,versionAvailableAt:start+bar,observedAt:start+bar,availabilityBasis:'observed'};
       window.reads=0;
       window.timeline=initNewsTimeline(host,{
-        readNews:async()=>{window.reads++;return {status:'ok',coverage:'complete',articles:[article,article]};},
+        readNews:async()=>{
+          if (++window.reads===2) article.observedAt=article.versionAvailableAt=start+3*bar+180000;
+          return {status:'ok',coverage:'complete',articles:[article,article]};
+        },
         readSpot:async()=>bars,
       });
       timeline.update({mode:'live',symbol:'SOL',perp:bars,spot:bars},end);
@@ -39,6 +42,10 @@ async function check(locale) {
     assert.match(await root.innerText(),/変化に先行|Preceded the move/);
     assert.deepEqual(await page.evaluate(()=>timeline.evidence().values),
       {publication_lead:'600000',price_change:'1',counterexamples:'1'});
+    await root.locator('button').click();
+    await root.getByText(locale==='ja-JP' ? /前後関係が不明なためAI比較を保留/ : /AI comparison is withheld/).waitFor();
+    assert.equal(await page.evaluate(()=>timeline.evidence()),null);
+    assert.equal(await link.count(),1);
     await toggle.click();
     assert.equal(await page.evaluate(()=>timeline.evidence()),null);
     assert.deepEqual([errors,external],[[],[]]);

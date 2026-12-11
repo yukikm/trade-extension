@@ -16,6 +16,8 @@ const notes = {
   none:['この期間に照合できる記事はありません。','No matching articles in the interval.'],
   prices:['現物または取引所の確定足が欠けています。','Closed spot or exchange candles are missing.'],
   flat:['0.5%に達した足がありません。','Neither series reached the 0.5% threshold.'],
+  overlap:['最初の確認版と値動きが同じ5分足にあり、前後関係が不明なためAI比較を保留します。',
+    'The earliest verified version and the move fall in the same five-minute candle. Their order is unknown, so the AI comparison is withheld.'],
   peers:['比較市場の確定足が不足しています。','Peer market candles are incomplete.'],
   volume:['変化時の出来高または比較用の中央値を確認できません。','Volume or its historical median is unavailable.'],
   market:['他銘柄にも同方向の動きがあります。市場共通の要因も考えられます。','A peer moved in the same direction. A shared market factor is possible.'],

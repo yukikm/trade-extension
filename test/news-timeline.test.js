@@ -56,6 +56,45 @@ test('an early publication corrected after the move cannot explain its onset', (
   assert.deepEqual(newsTimeline(market([{...a,publisherRevision:end+1}])).articles,[]);
 });
 
+test('both 0.5% boundaries are inclusive using the original decimal opening and closing prices', () => {
+  for (const [close,change,inside,shiftedOpen] of [
+    [120.6,0.5,'120.59999999999999999','120.00000000000000001'],
+    [119.4,-0.5,'119.40000000000000001','119.99999999999999999'],
+  ]) {
+    const input=market([article('x',start)]);
+    input.spot=input.perp=bars(end).map(b=>({...b,open:120,high:121,low:119,
+      close:b.time===start+3*B ? close : 120}));
+    const first=input.spot[12], changed=input.spot[15];
+    const report=newsTimeline(input);
+    assert.equal(report.spot.move.start,start+3*B);
+    assert.equal(report.values.price_change,String(change));
+    changed.closeExact=inside;
+    assert.deepEqual(newsTimeline(input).reasons,['flat']);
+    changed.closeExact=String(close);
+    first.openExact=shiftedOpen;
+    assert.deepEqual(newsTimeline(input).reasons,['flat']);
+    first.openExact='120';
+    assert.equal(newsTimeline(input).perp.move.change,change);
+    changed.closeExact='121';
+    assert.deepEqual(newsTimeline(input).reasons,['prices']);
+  }
+});
+
+test('the earliest version within the move candle has no known lead, even with a later item', () => {
+  const onset=start+3*B;
+  for (const offset of [0,180000,B-1]) {
+    const report=newsTimeline(market([article('later',onset+B),article('same',onset+offset)]));
+    assert.equal(report.articles[0].relation,'overlap');
+    assert.deepEqual(report.reasons,['overlap']);
+    assert.equal(report.values,null);
+    const root=view();
+    renderNewsTimeline(root,report);
+    assert.match(text(root),/AI比較を保留|AI comparison is withheld/);
+  }
+  assert.equal(newsTimeline(market([article('before',onset-1)])).values.publication_lead,'1');
+  assert.equal(newsTimeline(market([article('after',onset+B)])).values.publication_lead,String(-B));
+});
+
 test('no articles, unavailable sources, flat prices and gaps withhold inference', () => {
   const input = market([article('x',start)]);
   for (const [partial,key] of [

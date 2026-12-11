@@ -1,6 +1,7 @@
 // Public evidence only. Local headline strings are never model instructions.
 import { priceIndex } from './analysis.js';
 import { articleEvidence } from './candle-news.js';
+import { decimal, displayValue, positive, UNIT } from './decimal.js';
 import { relativeVolume } from './spot-regime.js';
 
 const BAR = 300_000;
@@ -8,15 +9,24 @@ export const HOUR = 12 * BAR;
 const assets = ['SOL','BTC','ETH'];
 export const peerAssets = symbol => assets.filter(s => s !== symbol);
 const stamp = n => Number.isSafeInteger(n) && n > 0 && n < 8.64e15;
+function price(bar, key) {
+  const source = bar[key+'Exact'] === undefined ? bar[key] : bar[key+'Exact'];
+  if (!positive(source) || Number(source) !== Number(bar[key])) return null;
+  const value = decimal(source,{exact:true});
+  return value > 0n ? value : null;
+}
 function path(bars, end) {
   const index = priceIndex(bars, end);
   const from = end - HOUR;
   const hours = Array.from({length:12}, (_,i) => index.get(from + i * BAR, end));
   if (!hours.every(Boolean)) return null;
-  const base = Number(hours[0].open);
-  const changes = hours.map(b => (Number(b.close) - base) / base * 100);
+  const base = price(hours[0],'open'), closes = hours.map(b => price(b,'close'));
+  if (!base || !closes.every(Boolean)) return null;
+  const deltas = closes.map(close => close - base);
+  // Compare against 1/200 before rounding any percentage for display.
+  const i = deltas.findIndex(delta => (delta < 0n ? -delta : delta) * 200n >= base);
+  const changes = deltas.map(delta => displayValue(delta * 100n * UNIT / base));
   if (!changes.every(Number.isFinite)) return null;
-  const i = changes.findIndex(n => Math.abs(n) >= 0.5);
   const bar = hours[i];
   const move = !bar ? null : {start:bar.time, end:bar.time + BAR, change:changes[i],
     ratio:relativeVolume(bar.volume, Array.from({length:12},
@@ -93,8 +103,9 @@ export function newsTimeline({symbol, end, spot, perp, priceBasis, news, peers =
   if (articles.length > 1) alternatives.push('multiple');
   const counterexamples = articles.filter(a => a.relation === 'after').length + alternatives.length;
   const selected = articles[0];
+  if (selected?.relation === 'overlap') reasons.push('overlap');
   const values = reasons.length || !selected || !first ? null : {
-    publication_lead:String(selected.relation === 'overlap' ? 0 : first.start - selected.versionAvailableAt),
+    publication_lead:String(first.start - selected.versionAvailableAt),
     price_change:String(Number(first.change.toFixed(8))), counterexamples:String(counterexamples),
   };
   return {symbol,end,start:end-HOUR,spot:cash,perp:contract,priceBasis,market,articles,reasons,alternatives,
