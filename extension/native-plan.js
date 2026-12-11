@@ -1,4 +1,4 @@
-import { matchesConfirmation } from './confirmation-ledger.js';
+import { isEntryPurpose, matchesConfirmation } from './confirmation-ledger.js';
 import { isOrderAsset } from './markets.js';
 import { tr } from './i18n.js';
 // One local plan per trusted native entry activation. A venue can still reject
@@ -31,7 +31,7 @@ export function nativeEntryPlan(venue, input, draft, now) {
       (venue === 'gmtrade' && (unit !== symbol || purpose !== 'open-or-increase')) ||
       typeof eventId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(eventId) ||
       !Number.isSafeInteger(clickedAt) || clickedAt > now || now - clickedAt > 60_000 ||
-      !['long','short'].includes(side) || !(['open','increase','reverse','open-or-increase'].includes(purpose) ||
+      !['long','short'].includes(side) || !(isEntryPurpose(purpose) ||
         (confirmation && ['bulk','pacifica','phoenix'].includes(venue) && ['reduce','close','unknown'].includes(purpose))) ||
       !['USD',symbol].includes(unit) || !Number.isFinite(value) || value <= 0 ||
       !['threshold', 'similar'].includes(signalMode) ||
@@ -45,7 +45,7 @@ export function nativeEntryPlan(venue, input, draft, now) {
   const limitPrice = venue === 'bulk' && input.orderType === 'limit' && fieldAmount(input.limitPrice);
   const sameQuantity = input.rawQuantity == null || (rawQuantity && decimal(rawQuantity) === decimal(value));
   const matched = sameQuantity && draft && (!confirmation ||
-    (draft.inputRevision === confirmation.inputRevision && !['unknown','close','reduce'].includes(purpose))) && (draft.symbol ?? 'SOL') === symbol && draft.id === input.estimateId && draft.venue === venue &&
+    (draft.inputRevision === confirmation.inputRevision && isEntryPurpose(purpose))) && (draft.symbol ?? 'SOL') === symbol && draft.id === input.estimateId && draft.venue === venue &&
     draft.time <= clickedAt && draft.quote?.validUntil > clickedAt && (draft.validUntil ?? Infinity) > clickedAt &&
     (!limitPrice || draft.quote.priceKind !== 'limit-field' || decimal(draft.quote.price) === decimal(limitPrice)) &&
     (draft.signalMode ?? 'threshold') === signalMode &&

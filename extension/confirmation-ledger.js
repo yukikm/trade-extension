@@ -2,6 +2,19 @@ import { dayBounds } from './daily-pnl.js';
 import { evaluateRules } from './order-control.js';
 
 const day = 86_400_000;
+
+// Only these native order purposes include an opening leg subject to the pause rules.
+export function isEntryPurpose(purpose) {
+  return ['open', 'increase', 'reverse', 'open-or-increase'].includes(purpose);
+}
+
+// Older entry plans may store only the captured quantity. The newer confirmation
+// format records a purpose even when the handler cannot classify the action.
+export function isEntryCapture(capture) {
+  return !!capture && (isEntryPurpose(capture.purpose) ||
+    (capture.purpose === undefined && !capture.confirmation));
+}
+
 // The live guard reads the exchange directly. This version identifies that
 // particular read, independently of later journal imports of the same trades.
 export function confirmationLedger({ revision, venue, account, pdaIndex, subaccount, symbol,

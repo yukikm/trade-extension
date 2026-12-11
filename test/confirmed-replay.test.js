@@ -97,3 +97,24 @@ test('no final decision is inferred from a click alone, an old button flag or a 
   assert.equal(report.scenarios.either.assessed,0);
   assert.equal(replayConfirmations([p],new Map(),thresholds,p.time).rows[0].ledgerReason,'route');
 });
+
+test('exit and unverified captures stay out of entry coverage and rule replay', async () => {
+  const {capture} = await fixture();
+  const confirmation = {route:'bulk.order-button.v1', activation:'click', decision:'pass', observedAt:time};
+  const recorded = purpose => capture({purpose, confirmation, documentId:'doc-1', inputRevision:1, receipt:false});
+  const entries = ['open', 'increase', 'open-or-increase', 'reverse'].map(recorded);
+  const others = ['close', 'reduce', 'unknown'].map(recorded);
+  const legacy = entries[0];
+  entries.push({...legacy, id:'older-entry', capture:{rawQuantity:'1'}});
+  others.push({...legacy, id:'unclassified', capture:{confirmation}});
+  const plans = [...entries, ...others];
+  const event = fill(others[0], time + 200);
+  const pos = position([event]);
+  const linked = new Map([[pos, new Map([[others[0].id, claim(others[0], [event])]])]]);
+  assert.deepEqual(confirmationPlans(plans, entries[0]), entries);
+  const report = replayConfirmations(plans, linked, thresholds, Infinity, [pos]);
+  assert.deepEqual(report.rows.map(row => row.plan), entries);
+  assert.equal(report.matched, 0);
+  assert.equal(report.uncovered.length, 1);
+  assert.equal(report.scenarios.either.held, entries.length);
+});
