@@ -18,7 +18,7 @@
       return evidence.observationValidUntil;
     return evidence?.validUntil;
   }
-  function snapshot({venue,symbol,config:c,evidence:e,data:d,result:r}, now) {
+  function snapshot({venue,symbol,config:c,evidence:e,data:d,result:r}, now, target = 'both') {
     const day = e?.daily, observationUntil = observationDeadline(e);
     if (!valid(now) || !venues.includes(venue) || !['SOL','BTC','ETH'].includes(symbol) ||
         !c || c.dailyOnly || !validPublicKey(c.account) || !c.ruleRevision || c.ruleRevision !== e?.ruleRevision ||
@@ -35,6 +35,7 @@
         !['long','short'].includes(r?.side) || !['pause','pass'].includes(r.decision) ||
         !(['open','increase'].includes(r.purpose) ||
           r.purpose === 'open-or-increase' && ['jupiter','gmtrade'].includes(venue)) ||
+        (target !== 'both' && (!['open','increase'].includes(target) || target !== r.purpose)) ||
         !Array.isArray(e.rules) || e.rules.length !== (c.lossThreshold ? 2 : 1) ||
         !e.rules.every(rule=>rule?.status === 'inactive' || rule?.status === 'active' && valid(rule.until) && rule.until > now) ||
         (r.decision === 'pause') !== e.rules.some(rule=>rule.status === 'active')) return null;
@@ -57,7 +58,7 @@
       now < Math.min(source.validUntil,source.positionAt+5000,source.ledgerAt+5000);
     const stopUntil = certified ? Math.min(until,source.validUntil,source.positionAt+5000,source.ledgerAt+5000) : 0;
     // Identical prices and balances do not make a later read or a new clock proof interchangeable.
-    const key = JSON.stringify([venue,symbol,c.account,c.accountGeneration,c.pdaIndex,c.subaccount,c.ruleRevision,
+    const key = JSON.stringify([target,venue,symbol,c.account,c.accountGeneration,c.pdaIndex,c.subaccount,c.ruleRevision,
       c.dailyLimit,c.dailyBasis,c.timeZone,c.lossThreshold,c.cooldownMs,day.start,day.end,day.asOf,day.net,day.validUntil,
       e.observedAt,e.validUntil,observationUntil,e.guardLedger?.revision,source,stopUntil,e.position,e.positionVersion,e.rules,
       d.fingerprint,d.rawValue,d.displayedSize,d.value,d.side,r.purpose,r.decision]);
@@ -87,6 +88,18 @@
     if (!api?.runtime?.onConnect || !api.storage?.local) return;
     const wrap = make('div'), status = make('p'), metrics = make('p'), history = make('ol');
     const controls = make('div'), actions = {};
+    const targetLabel = make('label',tr('AIで確認する注文','Orders for AI review'));
+    const target = make('select');
+    target.id = 'pause-target';
+    target.add(new Option(tr('新規と増玉','New entries and increases'),'both'));
+    target.add(new Option(tr('新規のみ','New entries only'),'open'));
+    target.add(new Option(tr('増玉のみ','Increases only'),'increase'));
+    targetLabel.append(target);
+    const targetNote = make('p',tr(
+      '対象を変更すると観察と追加休止を解除し、照合記録を消去します。新規と増玉を区別できない注文は、両方を選んだ場合のみ対象です。',
+      'Changing the selection disables review and clears comparisons. Orders that could be either a new entry or an increase qualify only when both are selected.'));
+    targetNote.className='note';
+    target.addEventListener('change',()=>{reset(); update();},{signal});
     const help = make('p',tr(
       'このタブの新規・増玉だけが対象です。観察は既存ルールとAIの提案を比べます。追加休止を選ぶと、AIがルール確認を提案した場合に最長5秒休止します。取引所の情報時刻を検証できない場合は観察のみです。現在の5社は観察のみです。',
       'Only verified new entries and increases in this tab qualify. Observe compares AI suggestions with existing rules. Extra pause holds a rule-review suggestion for up to five seconds when exchange timestamps are verified. All five current venues are observation-only.'));
@@ -100,13 +113,13 @@
       const b=actions[id]=make('button',label); b.type='button'; b.id='pause-'+id;
       b.addEventListener('click',event=>{
         if (!event.isTrusted || !allowed || wrap.hidden || !scope || mode===id || accountMismatch() || scope.needsBasis) return;
-        revoke(); mode=id; if(id==='off') log.length=0; update();
+        revoke(); mode=id; selectedTarget=target.value; if(id==='off') log.length=0; update();
         if (id!=='off') onObserve?.();
       },{signal});
       controls.append(b);
     }
-    wrap.append(help,disclosure,controls,status,metrics,rows); details.append(wrap);
-    let allowed=false,scope=false,mode='off',pending,advice,serial=0;
+    wrap.append(help,disclosure,targetLabel,targetNote,controls,status,metrics,rows); details.append(wrap);
+    let allowed=false,scope=false,mode='off',selectedTarget=null,pending,advice,serial=0;
     const clients=new Set(),log=[];
     function send(port,message) { try {port.postMessage(message);} catch {clients.delete(port);} }
     function withdraw(offers) {
@@ -119,18 +132,24 @@
     }
     function reset() {
       revoke();
-      mode='off'; log.length=0; history.replaceChildren();
+      mode='off'; selectedTarget=null; log.length=0; history.replaceChildren();
       status.textContent=metrics.textContent=''; rows.hidden=true;
     }
     function accountMismatch() {
       const account=selectedAccount?.();
       return validPublicKey(account) && account!==scope.account;
     }
-    const get = now => { try {return snapshot(read(),now);} catch {return null;} };
+    // Bind the selected purpose at opt-in, not from the DOM at submission.
+    function eligible(context,now) {
+      return selectedTarget && target.value===selectedTarget ? snapshot(context,now,selectedTarget) : null;
+    }
+    const get = now => { try {return eligible(read(),now);} catch {return null;} };
     function update() {
       wrap.hidden=!scope || !allowed;
       if (wrap.hidden) return;
       const mismatch=accountMismatch();
+      target.disabled=mismatch || scope.needsBasis;
+      if (mode!=='off' && target.value!==selectedTarget) reset();
       if (mismatch || scope.needsBasis) {
         reset();
         for (const b of Object.values(actions)) b.disabled=true;
@@ -218,7 +237,7 @@
     }
     function evaluate(context,now) {
       if(!allowed || !scope || mode==='off' || !advice || !clients.has(advice.port)) return false;
-      const current=snapshot(context,now);
+      const current=eligible(context,now);
       const row=compare(current,advice,mode,now);
       if(!row) {revoke();return false;}
       if(mode==='observe' || now>=Math.min(current.stopUntil,advice.stopUntil)) {
@@ -238,6 +257,7 @@
     }
     function setScope(next) {
       reset();
+      target.value='both';
       scope=next?.dailyLimit && !next.dailyOnly && next.ruleRevision ?
         {account:next.account,needsBasis:venue!=='bulk' && next.dailyBasis!=='posted-cashflows'} : null;
       update();

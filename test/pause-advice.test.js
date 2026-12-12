@@ -56,6 +56,25 @@ test('no additional pause without current source timestamps, even after a fresh 
     assert.equal(compare(s,recommendation(s),'enforce',now).pause,false);
   }
 });
+test('purpose selection scopes advice before review and again at confirmation',()=>{
+  for (const venue of venues) {
+    for (const purpose of ['open','increase','open-or-increase']) {
+      const input=fixture(venue,purpose);
+      const both=snapshot(input,now,'both');
+      if (purpose==='open-or-increase') {
+        assert.equal(Boolean(both),['gmtrade','jupiter'].includes(venue));
+      } else assert.ok(both);
+      for (const target of ['open','increase','open-or-increase','',null,'all']) {
+        const selected=snapshot(input,now,target);
+        if(purpose!==target || purpose==='open-or-increase') assert.equal(selected,null);
+        else {
+          assert.equal(compare(selected,recommendation(both),'enforce',now),null);
+          assert.equal(compare(selected,recommendation(selected),'enforce',now).pause,true);
+        }
+      }
+    }
+  }
+});
 test('worker evidence on an uncalibrated route allows observation and never authorizes an extra pause', async () => {
   const input = fixture();
   let clock = now - 1;
