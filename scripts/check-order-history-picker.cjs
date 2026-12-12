@@ -118,8 +118,41 @@ async function main() {
     assert.equal((await read()).entryReference,undefined);
     assert.equal((await read()).entryReferenceEvidence,undefined);
     assert.equal(reads.length,5);
+    // Replay an automatically verified acceptance before the later split fill.
+    const accepted={...proof,state:'accepted',source:'ticket-notice',activatedAt:initial.time,
+      updatedAt:row.created_at,filled:'0',cancelled:'0',remaining:'3'};
+    await page.evaluate(async ({accepted,id})=>{
+      const {allPlans,replaceEntryReference}=await import('./storage.js');
+      await replaceEntryReference((await allPlans())[0],id,()=>true,{...accepted,checkedAt:Date.now()});
+    },{accepted,id});
+    await page.reload();
+    const saved=await read();
+    await page.getByText(/Order ID from the ticket notification.*Accepted.*Ordered 3 · Filled 0 · Cancelled 0 · Remaining 3 SOL.*Checked at/).waitFor();
+    const update=page.getByRole('button',{name:'Update saved order status with Pacifica'});
+    await update.click();
+    await page.getByText(/Order ID from the ticket notification.*Cancelled after partial fill.*Filled 1 · Cancelled 2 · Remaining 0 SOL/).waitFor();
+    const latest=await read(), updated=latest.entryReferenceEvidence;
+    assert.equal(updated.source,'ticket-notice');
+    assert.equal(updated.activatedAt,accepted.activatedAt);
+    assert.equal(updated.registeredAt,saved.entryReferenceRegisteredAt);
+    assert.ok(updated.checkedAt>=saved.entryReferenceEvidence.checkedAt);
+    assert.notEqual(latest.pacificaOrderRevision,saved.pacificaOrderRevision);
+    data=[{...row,order_status:'open',filled_amount:'0',cancelled_amount:'0',updated_at:row.created_at}];
+    await update.click();
+    await page.getByText(/conflicts with the saved order/).waitFor();
+    assert.deepEqual(await read(),latest);
+    data=[];
+    await update.click();
+    await page.getByText(/Latest order status for the registered ID is unverified/).waitFor();
+    // An in-flight refresh holding the old revision cannot undo newer proof.
+    assert.equal(await page.evaluate(async stale=>{
+      const {replaceEntryReference}=await import('./storage.js');
+      try { await replaceEntryReference(stale,stale.entryReference,()=>true,stale.entryReferenceEvidence); return false; }
+      catch { return true; }
+    },saved),true);
+    assert.deepEqual(await read(),latest);
     assert.deepEqual(errors,[]);
-    console.log('PASS manual estimate to exchange history, explicit choice, changed price, cancel, recheck, reload and unlink');
+    console.log('PASS manual estimate to exchange history, recheck, unlink, acceptance through cancellation and stale refresh');
   } finally { await context.close(); }
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

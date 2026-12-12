@@ -567,11 +567,12 @@ function renderPlans() {
         await refreshPlans();
         if (page === 'plans') list.children[index]?.querySelector('.entry-reference summary')?.focus({ preventScroll:true });
       }, plans);
-      if (p.venue === 'pacifica' && p.entryReference) box.append(pacificaOrderControl(p,plans));
-      if (p.venue === 'phoenix') box.append(phoenixOrderControl(p,plans,async () => {
+      const orderUpdated = async () => {
         planChanges.postMessage('reference');
         await refreshPlans();
-      }));
+      };
+      if (p.venue === 'pacifica' && p.entryReference) box.append(pacificaOrderControl(p,plans,orderUpdated));
+      if (p.venue === 'phoenix') box.append(phoenixOrderControl(p,plans,orderUpdated));
       if (p.bulkReceipt && !tracking?.orderId) box.append(el('p',
         tr('BULK応答の注文IDを取得済み。取引レビューで履歴を取り込むと照合します。',
           'BULK returned an order ID. Import history in Trade review to verify it.')));
