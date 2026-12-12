@@ -53,26 +53,37 @@ async function setResolution(frame, next) {
 }
 
 // Confirm that the chart actually zoomed and scrolled before the next pick.
-async function changeResolution(frame, page, box) {
-  const x = Math.round(box.x + box.width * 0.68), y = Math.round(box.y + box.height * 0.4);
+async function changeResolution(frame, page, plot) {
+  async function target() {
+    const pane = await plot.elementHandle();
+    assert.ok(await pane.ownerFrame() === frame, 'The chart frame changed.');
+    const box = await pane.boundingBox();
+    assert.ok(box && box.width > 0 && box.height > 0, 'The chart is no longer visible.');
+    const x = Math.round(box.x + box.width * 0.68), y = Math.round(box.y + box.height * 0.4);
+    await page.mouse.move(x - 12, y);
+    return { pointer:await chartPointer(page, frame, x, y), endX:x + Math.round(box.width * 0.12), y };
+  }
   const range = () => frame.evaluate(() => window.tradingViewApi.activeChart().getVisibleRange());
   const before = await range();
-  await page.mouse.move(x - 12, y);
-  const pointer = await chartPointer(page, frame, x, y);
-  await pointer.check();
+  const wheel = await target();
+  await wheel.pointer.check();
   await page.mouse.wheel(0, -170);
+  await wheel.pointer.dispose();
   if (journey) {
     const zoom = await pauseUntil(async () => {
       const view = await range();
       return view.to - view.from < before.to - before.from && view;
     }, 5000, 'zoom on the exchange chart');
-    await pointer.check();
+    // Zoom can change the width of the price scale. Re-measure the same
+    // frame and take a fresh pointer sample immediately before dragging.
+    const drag = await target();
+    await drag.pointer.check();
     await page.mouse.down();
-    await page.mouse.move(x + Math.round(box.width * 0.12), y, {steps:10});
+    await page.mouse.move(drag.endX, drag.y, {steps:10});
     await page.mouse.up();
+    await drag.pointer.dispose();
     await pauseUntil(async () => (await range()).to < zoom.to, 5000, 'scroll to earlier bars');
   }
-  await pointer.dispose();
   const next = await frame.evaluate(() => window.tradingViewApi.activeChart().resolution() === '5' ? '15' : '5');
   await setResolution(frame, next);
 }
@@ -160,7 +171,7 @@ async function check(context, venue) {
         assert.ok(expected.wall === time || expected.wall === time + expected.offset / 1000, actual.interval);
         assert.equal(context.pages().length, tabs);
         console.log(venue, symbol, actual.interval, actual.prices.replaceAll('\n', ' '));
-        if (left === 0.6) await changeResolution(frame, page, box);
+        if (left === 0.6) await changeResolution(frame, page, plot);
         continue;
       }
       const analysis = await pauseUntil(async () => {
@@ -209,7 +220,7 @@ async function check(context, venue) {
       await analysis.getByText('決済締切 ' + end + ' UTC。' + (side === 'long' ? 'ロング' : 'ショート') +
         'の取引を、入口直前の確定' + symbol + '現物5分足で照合します。',{exact:false}).first().waitFor();
       await analysis.close();
-      if (left === 0.6) await changeResolution(frame, page, box);
+      if (left === 0.6) await changeResolution(frame, page, plot);
     }
     if (journey) {
       await page.bringToFront();
