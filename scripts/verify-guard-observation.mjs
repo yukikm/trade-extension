@@ -28,13 +28,15 @@ function source(row, previous, directional) {
 }
 export function verify(report) {
   fields(report,'schema venue route startedAt endedAt endReason entries');
-  check(report.schema === 'guard-observation-v1' && routes.has(report.venue) && routes.get(report.venue) === report.route);
+  const actions = report.schema === 'guard-observation-v2';
+  check((actions || report.schema === 'guard-observation-v1') && routes.has(report.venue) && routes.get(report.venue) === report.route);
   check(time(report.startedAt) && time(report.endedAt) && Array.isArray(report.entries) && report.entries.length <= 120);
   check(['scope_changed','rules_changed','disabled','limit','manual'].includes(report.endReason));
   check((report.endReason === 'limit') === (report.entries.length === 120));
   const shared = ['jupiter','gmtrade'].includes(report.venue);
   const counts = {samples:0, reused:0, expired:0, invalidations:0, clockIssues:0,
     missingOrUnverifiedSource:0, unknownSequence:0, maxRoundTripMs:null};
+  if (actions) counts.orderEvents = {};
   let deadline, previous = report.startedAt, historyOrder, stateOrder;
   for (const row of report.entries) {
     check(time(row.at));
@@ -50,10 +52,18 @@ export function verify(report) {
     // The recorder checks the previous deadline before every marker,
     // invalidation and new response. Only a timely new sample may replace it.
     check(!deadline || row.at < deadline.at);
+    if (row.event === 'action') {
+      fields(row,'event at kind activation');
+      check(actions && ['ticket','confirm','replace','close','cancel','dialog_opener'].includes(row.kind) &&
+        ['click','enter-click','submit','submit-after-click'].includes(row.activation));
+      const pair = row.kind + '/' + row.activation;
+      counts.orderEvents[pair] = (counts.orderEvents[pair] ?? 0) + 1;
+      continue;
+    }
     if (row.event !== 'sample') {
       fields(row,'event at');
       check(['marker','invalidated','peer_change','history_changed','state_changed','source_regressed',
-        'disconnected','offline','online','lookup_failed','scope_mismatch'].includes(row.event));
+        'disconnected','offline','online','lookup_failed','scope_mismatch','suspended','resumed'].includes(row.event));
       if (row.event !== 'marker') { counts.invalidations++; deadline = null; }
       continue;
     }

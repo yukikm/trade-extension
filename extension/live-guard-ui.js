@@ -137,6 +137,14 @@
     return unique(ctas);
   }
 
+  // A matching ticket can still open a preview or be rejected. Do not infer
+  // submission, account ownership or execution from this predicate.
+  function matchesEntry(venue, data, button) {
+    const scope = ticket(venue, data?.input);
+    return Boolean(scope && data.status === 'bound' &&
+      entryRoute(venue, {...data}, button, scope, true));
+  }
+
   // Reuse click-time checks for the status display. BULK offers two
   // independent directions, only one of which may be eligible for a pause.
   function ticketButtons(venue, scope, adviceOnly = false) {
@@ -714,6 +722,14 @@
         if (!result?.ok || result.account !== config.account || (result.symbol ?? 'SOL') !== symbol || !Array.isArray(result.rules) ||
             (settings && !config.dailyOnly && result.ruleRevision !== config.ruleRevision))
           throw Error(result?.error || tr('休止ルールの根拠を取得できません。', 'Could not load data for the safeguards.'));
+        if (['pdaIndex','subaccount'].some(key =>
+          (result.freshness || key in result || config[key]) && result[key] !== config[key])) {
+          measure?.(null,'scope_mismatch');
+          advice?.revoke();
+          evidence = null;
+          lastReason = tr('口座の範囲が異なるため注文操作は通過します。','The account scope changed. Orders can proceed.');
+          return;
+        }
         if (venue === 'phoenix' && !config.dailyOnly) {
           const point = result.pdaCoordinate;
           if (previousPda && (!validCoordinate(point) || chainOrder(point,previousPda) < 0 ||
@@ -741,10 +757,7 @@
             previousPosition = result.positionVersion;
           }
         }
-        if (measure) {
-          const sameScope = config.pdaIndex === result.pdaIndex && config.subaccount === result.subaccount;
-          measure(sameScope ? result : null,'scope_mismatch');
-        }
+        measure?.(result);
         evidence = result;
         // The history cutoff can precede the next position poll on any venue.
         // Only shorten the interval for a still-valid response. Failed or
@@ -930,6 +943,22 @@
       // Background tabs can suspend timers across midnight.
       if (!document.hidden) { paint(); void refresh(); }
     }, {signal:signal.signal});
+    // A frozen document can miss worker notices, including a different tab's
+    // cancellation. A response issued before suspension must never revive it.
+    document.addEventListener('freeze', event => {
+      if (!event.isTrusted || !config) return;
+      discardObservation('suspended');
+      nextRead = Infinity;
+    }, {signal:signal.signal});
+    document.addEventListener('resume', event => {
+      if (!event.isTrusted || !config) return;
+      invalidateAfterAction('resumed');
+      lastReason = tr('タブの再開後に口座状態を再確認します。注文操作は通過します。',
+        'Rechecking the account after resuming the tab. Orders can proceed.');
+    }, {signal:signal.signal});
+    window.addEventListener('pagehide', event => {
+      if (event.isTrusted && config) clear();
+    }, {signal:signal.signal});
     function invalidateAfterAction(reason) {
       discardObservation(reason);
       const seq = version;
@@ -951,7 +980,8 @@
       if (!config || config.dailyOnly || !active() || location.pathname !== configPath ||
           !event.isTrusted || event.key !== 'Enter' || event.isComposing) return;
       const target = event.composedPath()[0], scope = ticket(venue, getOrder()?.input);
-      if (!scope?.contains(target)) return;
+      if (!scope?.contains(target) && !target?.closest?.(dialogSelector) &&
+          !globalThis.PerpAtlasAccountSnapshot?.nativeAction?.(venue,event)) return;
       const key = enterTarget = {target};
       setTimeout(() => { if (enterTarget === key) enterTarget = null; }, 0);
     }, trackedEvents);
@@ -970,20 +1000,45 @@
       }
       const data = getOrder(), scope = ticket(venue, data?.input);
       const target = event.composedPath()[0];
+      const native = globalThis.PerpAtlasAccountSnapshot?.nativeAction?.(venue,event);
       if (event.type === 'submit') {
         // All five supported routes dispatch their button handler on click.
         // A following native submit is the same activation. A standalone
         // submit has no established final handler or account mapping.
-        if (!config.dailyOnly && scope && target instanceof HTMLFormElement &&
-            (target === data.input.form || scope.contains(target)) &&
-            !(pendingActivation && pendingActivation.button === event.submitter && pendingActivation.form === target)) {
-          planStatus.textContent = tr('submit単独の確定経路は未確認のため通過しました。', 'Allowed a standalone submit with an unverified confirmation route.');
-          if (event.isTrusted) invalidateAfterAction();
+        const linked = scope && target instanceof HTMLFormElement && (target === data.input.form || scope.contains(target));
+        if (event.isTrusted && (native || linked)) {
+          const follow = pendingActivation?.form === target && pendingActivation.button === event.submitter;
+          timing?.action(native ?? 'ticket',follow ? 'submit-after-click' : 'submit');
+          if (!follow) {
+            if (!config.dailyOnly)
+              planStatus.textContent = tr('submit単独の確定経路は未確認のため通過しました。', 'Allowed a standalone submit with an unverified confirmation route.');
+            invalidateAfterAction();
+          }
         }
         return;
       }
-      const button = target?.closest?.('button');
+      const button = target?.closest?.('button') ?? target?.closest?.('[role="button"],input[type="submit"]');
       if (!button) return;
+      const keyboard = event.isTrusted && event.detail === 0 &&
+        (enterTarget?.target === button || (enterTarget?.target === data?.input && button.form && data?.input && button.form === data.input.form));
+      enterTarget = null;
+      if (event.isTrusted && (native || scope?.contains(button)) && button.form) {
+        const token = pendingActivation = {button, form:button.form};
+        setTimeout(() => { if (pendingActivation === token) pendingActivation = null; }, 0);
+      }
+      const markedOpener = scope?.contains(button) && !button.closest(dialogSelector) && dialogAction(button);
+      if (event.isTrusted && (native || markedOpener))
+        timing?.action(markedOpener ? 'dialog_opener' : native,keyboard ? 'enter-click' : 'click');
+      // Invalidate locally before a portal or replacement handler runs. The
+      // document listener also notifies other tabs, but its reply can arrive
+      // after a second activation in this tab.
+      if (native && native !== 'ticket') {
+        if (!config.dailyOnly)
+          planStatus.textContent = tr('決済・取消・変更・確認の操作は通過しました。口座状態を再確認します。',
+            'Allowed a close, cancel, change or confirmation. Rechecking the account.');
+        invalidateAfterAction();
+        return;
+      }
       if (dialogAction(button) || (scope?.contains(button) && modalOpen())) {
         if (!config.dailyOnly && (scope?.contains(button) || button.closest(dialogSelector)))
           planStatus.textContent = tr('確認画面の経路は未確認のため通過しました。', 'Allowed an unverified confirmation dialog action.');
@@ -997,13 +1052,6 @@
       if (config.dailyOnly) {
         if (event.isTrusted && mayChangeAccount(venue, config, data, button)) invalidateAfterAction();
         return;
-      }
-      const keyboard = event.isTrusted && event.detail === 0 &&
-        (enterTarget?.target === button || (enterTarget?.target === data?.input && button.form && data?.input && button.form === data.input.form));
-      enterTarget = null;
-      if (event.isTrusted && scope?.contains(button) && button.form) {
-        const token = pendingActivation = {button, form:button.form};
-        setTimeout(() => { if (pendingActivation === token) pendingActivation = null; }, 0);
       }
       const clickedAt = Date.now();
       const result = decision(venue, config, evidence, data, button, clickedAt);
@@ -1090,5 +1138,5 @@
       destroy() { clear(); signal.abort(); details.remove(); }
     };
   }
-  globalThis.PerpAtlasGuard = Object.freeze({ mount, pacificaAccount });
+  globalThis.PerpAtlasGuard = Object.freeze({ mount, pacificaAccount, matchesEntry });
 })();

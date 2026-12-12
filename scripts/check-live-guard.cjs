@@ -38,6 +38,7 @@ async function pacifica(page,symbol) {
       window.count++;
     };
     const binding = PerpAtlasBinding.create();
+    window.readTicket = () => binding.orderSnapshot();
     binding.pick(symbol);
     chrome.runtime = {connect:window.fixtureGuardConnect,
       onMessage: {addListener:fn => { window.guardNotice = fn; }, removeListener:() => {}},
@@ -95,6 +96,8 @@ async function pacifica(page,symbol) {
   }
   await page.getByLabel('休止中に風景を表示').check();
   const entry = page.locator('#entry');
+  assert.deepEqual(await page.evaluate(() => ['entry','cancel','reduce'].map(id =>
+    PerpAtlasGuard.matchesEntry('pacifica',readTicket(),document.getElementById(id)))),[true,false,false]);
   await entry.evaluate(button => {
     const modal = document.createElement('dialog');
     modal.innerHTML = '<form method="dialog"><button>Dismiss</button></form>';
@@ -164,7 +167,8 @@ async function bulkInvalidation(page,symbol) {
       if (msg.type === 'live-guard-invalidate') { state.invalidations++; return {ok:true}; }
       if (msg.type !== 'live-guard') throw Error('unexpected guard request');
       if (++state.reads === 1) await new Promise(resolve => { window.releaseFirstRead = resolve; });
-      return {ok:true, account, symbol, identityChannel:channel, observedAt:Date.now(), validUntil:Date.now()+5000,
+      return {ok:true, account, symbol, identityChannel:channel, pdaIndex:0, subaccount:state.wrongScope ? 1 : 0,
+        observedAt:Date.now(), validUntil:Date.now()+5000,
         guardLedger:{revision:'fixture'}, mode:'net', position:'0', rules:[{label:'待機',status:state.ruleStatus,until:Date.now()+60000}]};
     }};
     document.querySelector('#orderForm').addEventListener('click', e => {
@@ -176,6 +180,15 @@ async function bulkInvalidation(page,symbol) {
         }, 400);
       }
     });
+    // Headless tabs need not receive a genuine lifecycle freeze. Capture the
+    // registered callbacks to simulate that browser notification separately
+    // from a page dispatching a synthetic event.
+    const listen=document.addEventListener;
+    const lifecycle=window.lifecycle={};
+    document.addEventListener=function(name,fn,...rest) {
+      if (name==='freeze' || name==='resume') lifecycle[name]=fn;
+      return listen.call(this,name,fn,...rest);
+    };
     PerpAtlasGuard.mount({container:document.querySelector('#mount'), venue:'bulk', symbol, active:() => true,
       getOrder:() => ({input:document.querySelector('#quantity'), unit:symbol, rawValue:'2', value:2,
         status:state.closing ? 'closing' : 'bound'}),
@@ -187,6 +200,7 @@ async function bulkInvalidation(page,symbol) {
         state.saved.push(entry);
         return true;
       }});
+    document.addEventListener=listen;
   }, address);
   await page.getByText('休止ルール',{exact:true}).click();
   await page.getByLabel('取引口座の公開アドレス').fill(address);
@@ -204,6 +218,30 @@ async function bulkInvalidation(page,symbol) {
   await page.waitForFunction(() => bulkState.reads === 2);
   const header = page.locator('#mount summary');
   assert.equal(await header.textContent(), '休止ルール · 待機条件に到達');
+  if (symbol === 'SOL') {
+    await page.evaluate(()=>{
+      document.dispatchEvent(new Event('freeze'));
+      document.dispatchEvent(new Event('resume'));
+    });
+    await buy.click();
+    assert.deepEqual(await counts(),[2,2],'synthetic lifecycle events cannot disable a valid guard');
+    await page.evaluate(()=>{
+      lifecycle.freeze({isTrusted:true});
+      lifecycle.resume({isTrusted:true});
+    });
+    await buy.click();
+    assert.deepEqual(await counts(),[3,4],'suspension retires the active lease');
+    await page.evaluate(() => { bulkState.wrongScope = true; });
+    await page.clock.fastForward(5000);
+    await page.getByText('口座の範囲が異なるため注文操作は通過します。',{exact:true}).waitFor();
+    await buy.click();
+    assert.deepEqual(await counts(),[4,5],'a fresh response with a mismatched account scope cannot pause');
+    await page.evaluate(() => {
+      Object.assign(bulkState,{wrongScope:false, submissions:2, invalidations:2});
+    });
+    await page.clock.fastForward(5000);
+    assert.equal(await header.textContent(), '休止ルール · 待機条件に到達');
+  }
   await page.getByRole('button',{name:'Sell / Short'}).evaluate(el => el.disabled = true);
   await page.clock.fastForward(1050);
   assert.equal(await header.textContent(), '休止ルール · 買いのみ休止');

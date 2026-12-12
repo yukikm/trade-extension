@@ -12,7 +12,13 @@ async function run() {
   try {
     const venue = 'https://gmtrade.xyz/trade/SOL-USD';
     await browser.route(/^https?:/, route => route.request().url() === venue ?
-      route.fulfill({contentType:'text/html',body:'<main>Fixture</main>'}) : route.abort());
+      route.fulfill({contentType:'text/html',body:`<main style="margin:100px 0 0 50vw">
+        <form class="tradeBox-exchangeForm" onsubmit="return false">
+          <button type="submit" data-qa="confirm-trade-button" id="open">Long SOL</button>
+        </form>
+        <div role="dialog" aria-label="Replace order"><button id="replace">Confirm</button></div>
+        <button id="unrelated" type="button">Display settings</button>
+      </main>`}) : route.abort());
     const {worker} = await workerInfo(browser,'en');
     const {tradeEvents,closed} = guardFixtures(Date.now());
     await worker.evaluate(data => {
@@ -74,6 +80,7 @@ async function run() {
     const report = JSON.parse(raw);
     for (const value of [account,tradeEvents[0].id,'2.2','positionId','ruleRevision','tradeId']) assert.ok(!raw.includes(value));
     assert.equal(report.endReason,'scope_changed');
+    assert.equal(report.schema,'guard-observation-v1');
     assert.ok(report.entries.some(e=>e.event==='marker'));
     const sample = report.entries.find(e=>e.event==='sample');
     assert.equal(sample.reason,'unmeasured_policy');
@@ -95,6 +102,29 @@ async function run() {
     await panel.click('Stop measuring');
     await panel.click('Clear measurements');
     assert.match(await box(),/Start measuring/);
+    const checkbox = await panel.read(root => {
+      const node = root.querySelector('#guard-observation input[type=checkbox]');
+      if (node.checked) throw Error('Action timing requires separate consent');
+      node.scrollIntoView({block:'center'});
+      const {x,y,width,height}=node.getBoundingClientRect();
+      return [x+width/2,y+height/2];
+    });
+    await page.mouse.click(...checkbox);
+    await panel.click('Start measuring');
+    await page.locator('#open').press('Enter');
+    await page.locator('form').evaluate(form=>form.requestSubmit());
+    await page.locator('#replace').click();
+    await page.locator('#unrelated').click();
+    await page.locator('#replace').evaluate(node=>node.click());
+    await panel.click('Stop measuring');
+    const [trace] = await Promise.all([page.waitForEvent('download',{timeout:5000}), panel.click('Save timing JSON')]);
+    const traceReport = JSON.parse(await readFile(await trace.path(),'utf8'));
+    assert.equal(traceReport.schema,'guard-observation-v2');
+    assert.deepEqual(verify(traceReport).orderEvents,{
+      'ticket/enter-click':1,'ticket/submit-after-click':1,'ticket/submit':1,'replace/click':1,
+    });
+    await panel.click('Clear measurements');
+    assert.equal(await panel.read(root=>root.querySelector('#guard-observation input').checked),false);
     await panel.click('Start measuring');
     await erase(account);
     assert.ok(await panel.read(root=>root.getElementById('guard-observation').hidden));

@@ -146,6 +146,9 @@ async function checkPage() {
     assert.equal(await a.locator('#change-held').isDisabled(), true);
     assert.equal(requests.filter(r => r.msg.type === 'live-account-changed').length, 0);
     await b.getByRole('button', { name: 'Long / Buy' }).click(); await stopped(a);
+    await track(a); await held(a);
+    await b.locator('#placeorder-section').evaluate(form=>form.requestSubmit());
+    await stopped(a);
     assert.equal(await a.locator('#change-held').inputValue(), '7');
     const fromB = requests.filter(r => r.tab === 2);
     assert.ok(fromB.length && fromB.every(r => r.msg.type === 'live-account-changed' &&
@@ -228,10 +231,15 @@ async function checkPage() {
     for (const label of ['Close', 'Cancel', 'Dismiss']) await actionButton(label).click();
     await actionButton('Close Long').evaluate(button => button.click());
     await nativeDialog('Display settings', 'Confirm'); await actionButton('Confirm').click();
+    await j2.locator('dialog form').evaluate(form=>form.requestSubmit());
     assert.equal(changedByJ2(), before);
     assert.equal(await j.locator('fieldset .private-amount').count(), 1);
     await nativeDialog('Close Position', 'Close Long'); await actionButton('Close Long').click(); await stopped(j);
     assert.equal(await j.locator('fieldset .private-amount').count(), 0);
+    await track(j); await published();
+    await nativeDialog('Replace order','Save Changes');
+    await j2.locator('dialog form').evaluate(form=>form.requestSubmit());
+    await stopped(j);
     for (const [heading, name] of [['Close Position', 'Close Position'], ['Close Position', 'Close Short'],
       ['Edit limit order', 'Modify Order'], ['Modify order', 'Save Changes'], ['Replace order', 'Confirm'],
       ['Replace order', 'Replace Order']]) {
