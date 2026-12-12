@@ -37,7 +37,7 @@ export function jupiterSize(p,symbol) {
 // A finalized market state is common to all trade sizes. Compare only
 // evidence published by the cutoff. A later correction cannot leak back.
 export function jupiterConflicts(positions,asOf) {
-  const bySlot = new Map(), byRate = new Map(), conflicts = new Set();
+  const bySlot = new Map(), byRate = new Map(), byOracle = new Map(), conflicts = new Set();
   function compare(map,key,position,fields) {
     if (!map.has(key)) map.set(key,{fields,positions:[],conflict:false});
     const group = map.get(key);
@@ -50,9 +50,14 @@ export function jupiterConflicts(positions,asOf) {
       compare(bySlot,r.slot,position,[r.oracleAt,r.oraclePrice,r.maxPriceAgeSec,r.maxLeverage,r.tradeImpactFeeScalar,
         r.decreasePositionBps,r.bufferFeeFactor]);
       compare(byRate,r.slot+'/'+position.collateral,position,[r.cumulativeInterestRate]);
+      // A single archive covers one market custody. A publication can span
+      // several slots and be cited by different records, but its price
+      // must agree for every position, just as in snapshot() below.
+      if (Number.isSafeInteger(r.oracleAt) && r.oracleAt > 0)
+        compare(byOracle,r.oracleAt,position,[r.oraclePrice]);
     }
   }
-  for (const map of [bySlot,byRate]) for (const group of map.values()) {
+  for (const map of [bySlot,byRate,byOracle]) for (const group of map.values()) {
     if (group.conflict) for (const p of group.positions) conflicts.add(p);
   }
   return conflicts;

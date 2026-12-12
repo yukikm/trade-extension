@@ -83,6 +83,27 @@ test('JLP USD6 size, independent records, impact rounding and opening shortfall'
   assert.equal(run(rounded).observations[0].opening.close,'0.07');
 });
 
+test('the same JLP oracle publication must agree across sizes even when the custody slots differ',()=>{
+  const data = fixture(), large = structuredClone(data.positions[0]);
+  Object.assign(large,{sizeUsd:'200000000',position:'P2',initialUsd:'20000000'});
+  for (const row of large.periods) row.position = large.position;
+  large.periods[0].liquidationPrice = '91080000';
+  const last = large.periods[1];
+  Object.assign(last,{slot:12,liquidationPrice:'91090000'});
+  data.positions.push(large);
+  assert.equal(run(data).paired,1,'the same publication may be read from different slots');
+  last.oraclePrice = '110000000';
+  const conflict = run(data);
+  assert.deepEqual(conflict.counts,[{missing:1},{missing:1}]);
+  assert.equal(conflict.paired,0);
+  assert.deepEqual(conflict.observations,[]);
+  last.knownAt = end+1;
+  assert.deepEqual(run(data).counts,[{liquidatable:1},{missing:1}]);
+  assert.deepEqual(run(data,{},end+1).counts,[{missing:1},{missing:1}]);
+  last.oracleSource = 'Another copy of the same publication';
+  assert.deepEqual(run(data,{},end+1).counts,[{missing:1},{missing:1}]);
+});
+
 test('JLP liquidation and stop in the same update are ambiguous, a prior trigger wins, and the cutoff excludes late corrections',()=>{
   for (const collateral of ['SOL','USDT']) {
     const a = scenario('SOL',collateral), p = a.positions[0], {side} = p;
