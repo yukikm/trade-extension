@@ -400,8 +400,17 @@
       '指定した公開口座の全市場の受払を取引所に照会し、このタブの当日損益に反映します。自動取得だけで注文を休止することはありません。',
       'Reads this public account’s receipts across markets from the exchange. Tracking alone updates this tab’s daily estimates and leaves order safeguards off.'
     ));
+    if (venue === 'bulk') help.append(tr(
+      'BULKには公開アドレスを送信します。当日分を照合するため、前日以前の約定・決済・資金調達履歴も取得する場合があります。',
+      ' We send your public address to BULK and may also retrieve earlier fills, settlements and funding history to verify today’s total.'
+    ));
     help.className = 'note';
-    details.append(header, fields, help, track);
+    const availability = make('p', tr(
+      'この版は5社とも口座情報の鮮度期限が未設定です。有効にしても観察のみで、注文は止まりません。計画は自動保存されないため、「計画を保存」を使ってください。',
+      'This version has no measured freshness limit for account data at any of the five venues. Enabling rules is for observation only. Orders go through and plans are not saved automatically. Use Save plan to keep an estimate.'
+    ));
+    availability.className = 'note';
+    details.append(header, availability, fields, help, track);
     const basisNote = make('p');
     basisNote.className = 'note';
     daily.parentElement.after(basisNote);
@@ -412,11 +421,11 @@
         tr('日次損失上限（USD）', 'Daily loss limit (USD)');
       basisNote.hidden = !posted && !closedDaily;
       basisNote.textContent = posted ? tr(
-        '指定したタイムゾーンの0時から、部分決済や手数料・資金調達を実際の計上時刻で集計します。確認できた累計損失が上限に達すると、その後に回復しても翌日0時まで休止します。履歴不足の理由は判定欄に表示します。',
-        'Partial closes, fees and funding count at posting time from midnight in the selected time zone. Once verified losses reach the limit, the pause lasts until the next midnight even after recovery. The status shows any gaps in the evidence.'
+        '指定したタイムゾーンの0時から、部分決済や手数料・資金調達を実際の計上時刻で集計します。確認できた累計損失が上限に達すると、その後に回復しても翌日0時まで上限到達と判定します。履歴不足の理由は判定欄に表示します。',
+        'Partial closes, fees and funding count at posting time from midnight in the selected time zone. Once verified losses reach the limit, the rule stays active until the next midnight even after recovery. The status shows any gaps in the evidence.'
       ) : tr(
-        '建玉全体の損益を最終決済日に合算します。保有中の建玉やその部分決済は対象外です。一度でも上限に達すると翌日0時まで休止します。',
-        'Each position’s full result counts on its final closing day. Open positions and their partial closes are excluded. Reaching the limit pauses entries until the next local midnight.'
+        '建玉全体の損益を最終決済日に合算します。保有中の建玉やその部分決済は対象外です。一度でも上限に達すると翌日0時まで上限到達と判定します。',
+        'Each position’s full result counts on its final closing day. Open positions and their partial closes are excluded. The rule stays active from the first time losses reach the limit until the next local midnight.'
       );
     }
     basisSelect.addEventListener('change', showBasis);
@@ -424,7 +433,7 @@
     if (closedDaily) {
       const help = make('p', venue === 'phoenix' ? tr(
         '英語画面のCross（PDA 0・サブ口座0）で' + symbol + '数量の新規・同方向の増玉が対象です。ほかの口座は履歴の確認のみです。',
-        'On the English Cross form, only new or same-side ' + symbol + ' orders on PDA 0, subaccount 0 can pause. Other scopes show history only.'
+        'The rule covers new or same-side ' + symbol + ' orders on the English Cross form for PDA 0, subaccount 0. Other scopes show history only.'
       ) : tr(
         '有効にすると公開アドレスをGMTradeインデクサーに送り、SOL・BTC・ETHの取引履歴を照会します。Solana RPCを許可済みの場合、注文アドレスで資金調達の受払も照合します。ビルダー料・スワップ・ネットワーク費用は対象外です。英語の' + symbol + '/USD［USDC-USDC］でSizeを' + symbol + 'にしてください。',
         'Enabling sends your public address to the GMTrade indexer and reads the SOL, BTC and ETH trading history. If Solana RPC access is granted, order addresses are also used to check funding payments and receipts. Excludes builder, swap and network fees. On the English ' + symbol + '/USD [USDC-USDC] form, set Size to ' + symbol + '.'
@@ -433,16 +442,20 @@
       details.append(help);
     }
     const consent = make('p', tr(
-      '「このタブで有効にする」を押すと取引所の公開APIにアドレスを送信します。対象の注文ボタン操作を認識すると、口座・操作時刻・数量と、その時点で照合できた試算をこの端末に保存します。',
-      'Enabling safeguards sends your address to the exchange’s public API. When we detect a supported order button action, we save the account, time, size and any matching estimate on this device.'
+      '「このタブで有効にする」を押すと取引所の公開APIにアドレスを送信します。この版では5社とも注文操作を自動記録しません。',
+      'Enabling safeguards sends your address to the exchange’s public API. This version does not automatically record order clicks at any of the five venues.'
+    ));
+    consent.append(tr(
+      '鮮度期限を実測・設定した経路で対象の確定操作を識別できた場合に限り、口座・操作時刻・数量と照合できた試算をこの端末に保存します。',
+      ' Only on a route with a measured and configured freshness limit can a verified order confirmation save the account, time, size and any matching estimate on this device.'
+    ));
+    if (venue === 'bulk') consent.append(tr(
+      'BULKではその際に注文種別と連携した指値も保存します。送信結果を特定できた場合は注文IDと成立状況も保存し、履歴の取込時に照合します。',
+      ' In that case BULK records also include the order type and any linked limit price. When the response can be identified, we also save the order ID and execution details for matching on import.'
     ));
     if (venue === 'phoenix') consent.append(tr(
       ' ブラウザを閉じるまで、この口座・PDAの最新スロットと状態照合用のハッシュを端末で共有し、古い建玉での誤判定を防ぎます。',
       ' Until the browser closes, enabled tabs on this device share the latest slot and state fingerprints for this account and PDA to reject stale positions.'
-    ));
-    if (venue === 'bulk') consent.append(tr(
-      'BULKでは注文種別と連携した指値も保存します。送信結果を特定できたときは注文IDと成立状況を保存し、履歴の取込時に照合します。',
-      ' For BULK we also save the order type, any linked limit price and, when identifiable, the order ID and execution details from the response for matching on import.'
     ));
     // The live status repaints every second, independently of form feedback.
     const status = make('p'), formError = make('p');
