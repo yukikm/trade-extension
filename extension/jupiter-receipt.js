@@ -296,7 +296,8 @@ function events(t, group) {
   return result;
 }
 export const jupiterRpcOrigin = 'https://api.mainnet-beta.solana.com/*';
-export async function publicJupiterRpc(method, params) {
+export async function publicJupiterRpc(method, params, signal) {
+  const timeout=AbortSignal.timeout(12000);
   const response = await fetch('https://api.mainnet-beta.solana.com', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -304,7 +305,7 @@ export async function publicJupiterRpc(method, params) {
     referrerPolicy: 'no-referrer',
     redirect: 'error',
     cache: 'no-store',
-    signal: AbortSignal.timeout(12000),
+    signal: signal ? AbortSignal.any([timeout,signal]) : timeout,
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
   });
   check(response.ok && !partialResponse(response));

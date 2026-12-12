@@ -3,8 +3,8 @@
 import {pacificaOrderStatus} from './account.js';
 import {phoenixOrderHistory} from './phoenix-order-history.js';
 import {receiptTerms,watchableIntent} from './order-intent.js';
-import {jupiterOrderReceipt,jupiterPlanHold,jupiterSignature} from './jupiter-receipt.js';
-import {gmSubmission} from './gmtrade-submission.js';
+import {jupiterOrderReceipt,jupiterPlanHold,jupiterSignature,publicJupiterRpc} from './jupiter-receipt.js';
+import {gmSubmission,publicGmRpc} from './gmtrade-submission.js';
 
 export function watchablePlan(p) {
   const terms = receiptTerms(p);
@@ -19,7 +19,34 @@ export async function verifyResult(plan,{value,activatedAt,seenAt},options={}) {
   if (!watchablePlan(plan) || typeof value !== 'string' || !Number.isSafeInteger(activatedAt) ||
       !Number.isSafeInteger(seenAt) || activatedAt < plan.time || activatedAt >= plan.validUntil ||
       seenAt < activatedAt || seenAt > Date.now() || seenAt-plan.time >= 120000) return null;
-  const {fetcher=fetch,rpc,signal=AbortSignal.timeout(18000)}=options;
+  const deadline=AbortSignal.timeout(18000);
+  const signal=options.signal ? AbortSignal.any([deadline,options.signal]) : deadline;
+  if (signal.aborted) return null;
+  // Recheck consent at the transport boundary. Even an uncooperative reader
+  // returning after an abort must not start another page or transaction read.
+  let denied=false;
+  const checked=read=>async(...args)=>{
+    signal.throwIfAborted();
+    if (options.permitted && !await options.permitted()) {
+      denied=true;
+      throw Error('permission revoked');
+    }
+    signal.throwIfAborted();
+    return read(...args);
+  };
+  const fetcher=checked(options.fetcher??fetch);
+  const call=options.rpc??(plan.venue==='gmtrade'?publicGmRpc:publicJupiterRpc);
+  const rpc=checked((method,params)=>call(method,params,signal));
+  try {
+    const result=await lookup(plan,value,activatedAt,seenAt,fetcher,rpc,signal);
+    return signal.aborted || denied ? null : result;
+  } catch (error) {
+    if (signal.aborted || denied) return null;
+    throw error;
+  }
+}
+
+async function lookup(plan,value,activatedAt,seenAt,fetcher,rpc,signal) {
   let proof, id, at;
   if (plan.venue==='pacifica') {
     if (!/^[1-9]\d{0,19}$/.test(value)) return null;

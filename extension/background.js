@@ -40,7 +40,7 @@ const publicRequests = new Map();
 const readTypes = new Set(['live-market','live-candle','live-click-market','live-click-exits']);
 
 function cancelTabReads(tabId) {
-  pendingResults.delete(tabId);
+  cancelResult(tabId);
   const reads = publicRequests.get(tabId);
   if (reads) for (const entry of reads.values()) entry.controller.abort();
   publicRequests.delete(tabId);
@@ -54,6 +54,28 @@ const marketOverview = createMarketOverview({
 // Short-lived one-use authorizations. Worker suspension falls back to the
 // regular manual order picker; never recover a receipt from a different tab.
 const pendingResults = new Map();
+const resultOrigins = {
+  pacifica:'https://api.pacifica.fi/*', phoenix:'https://perp-api.phoenix.trade/*',
+  gmtrade:gmRpc+'/*', jupiter:jupiterRpcOrigin,
+};
+function cancelResult(tabId,item=pendingResults.get(tabId)) {
+  if (!item || pendingResults.get(tabId)!==item) return;
+  pendingResults.delete(tabId);
+  clearTimeout(item.timeout);
+  item.controller.abort();
+}
+function resultDelay(ms,signal) {
+  if (signal.aborted) return;
+  return new Promise(resolve=>{
+    function done() {
+      clearTimeout(timer);
+      signal.removeEventListener('abort',done);
+      resolve();
+    }
+    const timer=setTimeout(done,ms);
+    signal.addEventListener('abort',done,{once:true});
+  });
+}
 const pendingBulk = new Map();
 const pendingJupiter = new Map();
 const pendingGmTrade = new Map();
@@ -170,6 +192,8 @@ async function notifyGuardTabs(venue, scope, exceptTab, signal) {
 }
 
 async function eraseNotice(scope) {
+  for (const [id,item] of pendingResults)
+    if (item.venue===scope.venue && item.account===scope.account) cancelResult(id,item);
   retireGuardObservations(scope.venue, scope.account);
   await guard.invalidateAccount(scope.venue, scope.account);
   invalidateExplanations(scope);
@@ -578,14 +602,16 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
   if (message.type === 'live-save') {
     const record = await live.pendingDraft(scope, message.id, observed);
     const tabId=sender.tab.id;
-    pendingResults.delete(tabId);
+    cancelResult(tabId);
     const result=await withOrderAccounts(context.venue, record.observation, {account:record.dailyAccount, generation:record.dailyGeneration},
       () => live.save(scope, message.id, observed));
     if (!result.ok || !message.watch || !sender.documentId || !record.orderIntent || record.saved) return result;
     const token=crypto.randomUUID();
-    const watch={token,id:result.id,scope,documentId:sender.documentId,venue:context.venue,until:Date.now()+120000};
+    const watch={token,id:result.id,scope,documentId:sender.documentId,venue:context.venue,account:record.account,
+      until:Date.now()+120000,controller:new AbortController()};
+    cancelResult(tabId);
     pendingResults.set(tabId,watch);
-    setTimeout(()=>{if (pendingResults.get(tabId)===watch) pendingResults.delete(tabId);},120000);
+    watch.timeout=setTimeout(()=>cancelResult(tabId,watch),120000);
     return {...result,token};
   }
   if (message.type === 'live-result') {
@@ -599,15 +625,20 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
       const verify=()=>verifySnapshot(sender,url,context,plan.account,crypto.randomUUID(),'check');
       if (!watchablePlan(plan) || plan.venue!==context.venue || plan.symbol!==context.symbol ||
           !current() || !await verify()) return {ok:false};
-      const pool=['jupiter','gmtrade'].includes(plan.venue);
-      if (pool && !await chrome.permissions.contains({origins:[jupiterRpcOrigin]})) return {ok:false};
+      const signal=item.controller.signal;
+      const permitted=async()=>{
+        if (!current()) return false;
+        const allowed=await chrome.permissions.contains({origins:[resultOrigins[plan.venue]]}).catch(()=>false);
+        if (!allowed) cancelResult(tabId,item);
+        return allowed && current();
+      };
       // Public APIs may index the notification a few seconds later.
       for (const delay of [0,3000,9000,18000]) {
-        if (delay) await new Promise(resolve=>setTimeout(resolve,delay));
+        if (delay) await resultDelay(delay,signal);
         if (!current() || !await verify() || !current()) break;
-        const result=await verifyResult(plan,message).catch(()=>null);
+        const result=await verifyResult(plan,message,{signal,permitted}).catch(()=>null);
         if (!result) continue;
-        if (!current() || !await verify()) break;
+        if (!current() || !await verify() || !await permitted()) break;
         await accountWrite({venue:plan.venue,account:plan.account},plan.observation.generation,()=>{
           if (!current()) throw Error('expired');
           if (plan.venue==='jupiter') return replaceJupiterReceipt(plan,result.proof,current);
@@ -620,7 +651,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
       }
       return {ok:false};
     } finally {
-      if (pendingResults.get(tabId)===item) pendingResults.delete(tabId);
+      cancelResult(tabId,item);
     }
   }
 }
@@ -710,13 +741,13 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   }
   if (message.type === 'live-result-abort') {
     const watch = pendingResults.get(tabId);
-    if (watch && watch.documentId === sender.documentId && watch.token === message.token) pendingResults.delete(tabId);
+    if (watch && watch.documentId === sender.documentId && watch.token === message.token) cancelResult(tabId,watch);
     respond({ok:true});
     return;
   }
   if (message.type === 'live-account-changed') {
     const { venue } = contextFromUrl(url);
-    for (const [id,item] of pendingResults) if (id!==tabId && item.venue===venue) pendingResults.delete(id);
+    for (const [id,item] of pendingResults) if (id!==tabId && item.venue===venue) cancelResult(id,item);
     for (const [id, pending] of snapshotRequests) if (pending.venue === venue) snapshotRequests.delete(id);
     if (venue==='gmtrade') pendingGmTrade.clear();
     snapshots.invalidate(venue);
@@ -784,5 +815,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 });
 
 chrome.permissions?.onRemoved?.addListener(({ origins }) => {
+  for (const [id,item] of pendingResults)
+    if (origins?.includes(resultOrigins[item.venue])) cancelResult(id,item);
   if (origins?.includes(newsPermission(newsOrigin))) void chrome.storage.session.remove(newsSessionKey);
 });

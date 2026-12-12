@@ -172,3 +172,49 @@ test('GMTrade token checks are limited to SOL while BTC and ETH can use explicit
     assert.equal(watchablePlan(saved(p,terms,'USD')),true);
   }
 });
+
+test('stop while history is in flight blocks all later Pacifica and Phoenix cursors',async()=>{
+  for (const [plan,value] of [[pacifica,orderId],[phoenix,'order:40/2/0/5']]) {
+    const controller=new AbortController(), pages=[], signals=[];
+    const fetcher=async(url,{signal})=>{
+      pages.push(new URL(url).searchParams.get('cursor'));
+      signals.push(signal);
+      await Promise.resolve();
+      controller.abort();
+      // Simulate a late response from a reader that ignores AbortSignal.
+      return Response.json({success:true,data:[{}],has_more:true,next_cursor:'next',hasMore:true,nextCursor:'next'});
+    };
+    assert.equal(await verifyResult(plan,notice(value),{fetcher,signal:controller.signal}),null);
+    assert.deepEqual(pages,plan===pacifica?[null]:[null,null]);
+    assert.ok(signals.every(signal=>signal.aborted));
+  }
+});
+
+test('stop and permission revocation each prevent further Jupiter and GMTrade RPC reads',async()=>{
+  const jupPlan=saved(jupiter.plan,{...trade,rawQuantity:'3.33',requestedUsd:'100.00'});
+  const gmPlan=saved(gm.plan,{...gm.plan.capture,rawQuantity:'200'},'USD');
+  const made=jupiter.transaction(1,[jupiter.create()]);
+  for (const [plan,sig,read] of [[jupPlan,jupiter.sig(1),async()=>made],[gmPlan,gm.sig(1),gm.captured().rpc]]) {
+    for (const reason of ['stop','missing','revoked','stopped-during-permission-check']) {
+      const controller=new AbortController(), calls=[];
+      let checks=0;
+      const permitted=async()=>{
+        ++checks;
+        if (reason==='stopped-during-permission-check') controller.abort();
+        return reason!=='missing' && !(reason==='revoked' && checks>1);
+      };
+      const rpc=async(method,params,signal)=>{
+        calls.push(method);
+        if (reason==='stop') {
+          controller.abort();
+          assert.ok(signal.aborted);
+        }
+        return read(method,params);
+      };
+      const proof=await verifyResult(plan,notice(sig,plan.time),{rpc,permitted,signal:controller.signal});
+      assert.equal(proof,null,plan.venue+' '+reason);
+      assert.deepEqual(calls,['stop','revoked'].includes(reason)?['getTransaction']:[]);
+      assert.equal(checks,reason==='revoked'?2:1);
+    }
+  }
+});
