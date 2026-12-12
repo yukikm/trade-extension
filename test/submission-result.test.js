@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { competingReference } from '../extension/order-intent.js';
+import { orderHistoryCandidates } from '../extension/order-history-candidates.js';
 import { verifyResult, watchablePlan } from '../extension/submission-result.js';
 import * as jupiter from '../scripts/jupiter-receipt-fixture.mjs';
 import * as gm from '../scripts/gmtrade-submission-fixture.mjs';
@@ -105,6 +106,19 @@ test('Phoenix resolves a taker signature to one placement instruction and distin
   ]) assert.equal(await run(change),null,String(change));
   assert.equal(await run(null,jupiter.sig(9)),null);
   assert.equal(competingReference(phoenix,{...phoenix,id:'rival',orderIntent:null,entryReference:'40/2/3'},id,proof),true);
+});
+
+test('Phoenix rejects contradictory intended flags during candidate search and notice verification', async()=>{
+  for (const flag of ['isStopLoss','isStopLossDirection','isConditionalOrder','cancelExisting','isPostOnly']) {
+    const fetcher=phoenixReader(orders=>orders[0].intended[flag]=true);
+    assert.deepEqual(await orderHistoryCandidates(phoenix,fetcher),[],flag);
+    for (const value of [jupiter.sig(8),'order:40/2/0/5'])
+      assert.equal(await verifyResult(phoenix,notice(value),{fetcher}),null,flag);
+  }
+  const fetcher=phoenixReader(orders=>Object.assign(orders[0].intended,{
+    isStopLoss:false,isStopLossDirection:false,isConditionalOrder:false,cancelExisting:false,isPostOnly:false,isTakeOnly:true}));
+  assert.equal((await orderHistoryCandidates(phoenix,fetcher))[0].id,'order:40/2/0/5');
+  assert.equal((await verifyResult(phoenix,notice(jupiter.sig(8)),{fetcher})).proof.state,'filled');
 });
 
 test('Jupiter compares the saved USD intent with finalized size and never infers it from a rounded token display',async()=>{
