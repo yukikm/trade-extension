@@ -1,0 +1,125 @@
+// Installed MV3 dashboard, isolated storage and synthetic Pacifica order responses.
+// The plan is created through the estimate/save path without a native guard click.
+const assert = require('node:assert/strict');
+const {launchInstalled,workerInfo,panelDriver,pauseUntil} = require('./extension-browser.cjs');
+
+async function main() {
+  const context = await launchInstalled('en-US',['--host-resolver-rules=MAP * ~NOTFOUND',
+    '--disable-background-networking','--proxy-server=http://127.0.0.1:9','--proxy-bypass-list=<-loopback>']);
+  try {
+    await workerInfo(context,'en');
+    const venue='https://app.pacifica.fi/trade/SOL';
+    context.setDefaultTimeout(6000);
+    const account = '1'.repeat(32), id='12345678901234567890';
+    const row = {account,order_id:id,symbol:'SOL',side:'bid',order_type:'limit',price:'110.00',
+      reduce_only:false,initial_amount:'3.0',filled_amount:'1',
+      cancelled_amount:'2',order_status:'cancelled'};
+    const errors=[], reads=[];
+    context.on('weberror',event=>errors.push(event.error().message));
+    let data=[row], delayed;
+    await context.route(/^https?:/,async route=>{
+      const req=route.request(), url=new URL(req.url());
+      if (url.href===venue) return route.fulfill({contentType:'text/html',body:`<style>form{margin-left:50vw}</style>
+        <header><div class="desktop:shrink-0"><button aria-label="Switch account" aria-haspopup="menu"
+         aria-expanded="false" title="${account}">Account</button></div></header>
+        <form id="placeorder-section" onsubmit="return false">
+          <div role="group" data-segmented-control="direction"><button type="button" aria-pressed="true">Buy SOL</button>
+          <button type="button" aria-pressed="false">Sell SOL</button></div>
+          <button type="button" aria-label="Order Type: Limit" aria-haspopup="menu">Limit</button>
+          <div><input placeholder="Amount" value="3"><div><span>SOL</span></div></div>
+          <div><input placeholder="Price" value="110"><div><span>USD</span></div></div>
+          <button type="button" role="switch" aria-label="Reduce Only" aria-checked="false"></button>
+          <button type="button" role="switch" aria-label="TP/SL" aria-checked="false"></button>
+          <div class="flex"><button type="submit" class="flex-1">Long / Buy</button></div>
+        </form>`});
+      if(url.origin==='https://api.pacifica.fi' && url.searchParams.get('account')===account &&
+         ['/api/v1/positions','/api/v1/orders','/api/v1/orders/twap'].includes(url.pathname))
+        return route.fulfill({json:{success:true,data:[],last_order_id:100}});
+      if (url.origin!=='https://api.pacifica.fi' || url.pathname!=='/api/v1/orders/history')
+        return route.fulfill({status:503,body:'offline'});
+      reads.push(url);
+      assert.equal(req.method(),'GET');
+      assert.equal(url.searchParams.get('account'),account);
+      assert.deepEqual([...url.searchParams.keys()].sort(),['account','limit']);
+      if(delayed) await delayed;
+      await route.fulfill({json:{data,success:true,has_more:false,next_cursor:null}});
+    });
+    const ticket = await context.newPage();
+    await ticket.goto(venue);
+    await ticket.locator('aside[aria-label="Perp Atlas"]').waitFor();
+    const driver = await panelDriver(ticket);
+    await driver.setUnit('SOL');
+    await driver.click('#pick-size');
+    await ticket.getByPlaceholder('Amount').click();
+    await driver.select('source','field');
+    await driver.click('#pick-price');
+    await ticket.getByPlaceholder('Price').click();
+    await driver.read(root=>root.querySelector('#position-change').open=true);
+    await driver.click('Track in this tab');
+    await pauseUntil(()=>driver.read(root=>root.querySelector('#position-change').textContent.includes('Positions 0, open orders 0') &&
+      !root.querySelector('#save').disabled),6000,'linked account and limit estimate');
+    await driver.click('#save');
+    await pauseUntil(()=>driver.read(root=>!root.querySelector('#saved-plans').hidden),6000,'explicit save');
+    const [page]=await Promise.all([context.waitForEvent('page'),driver.click('#saved-plans')]);
+    await page.locator('.plan-item').waitFor();
+    const read=()=>page.evaluate(async()=>(await (await import('./storage.js')).allPlans())[0]);
+    const initial=await read();
+    assert.equal(initial.capture,undefined);
+    assert.equal(initial.orderIntent.rawQuantity,'3');
+    assert.equal(initial.orderIntent.limitPrice,'110');
+    row.created_at=initial.time+1;
+    row.updated_at=initial.time+2;
+    const panel=page.locator('.history-candidates'), select=panel.locator('select');
+    const search=panel.getByRole('button',{name:'Load candidates'});
+    const attach=panel.getByRole('button',{name:'Recheck and register selection'});
+    const open=()=>panel.locator('summary').click();
+    await open();
+    assert.equal(reads.length,0);
+    await search.click();
+    await select.waitFor();
+    assert.ok(await attach.isDisabled());
+    assert.match(await select.textContent(),new RegExp(id));
+    await select.selectOption('0');
+    assert.deepEqual(await read(),initial);
+    data=[{...row,price:'111'}];
+    await attach.click();
+    await panel.getByText(/incomplete or duplicated/).waitFor();
+    assert.deepEqual(await read(),initial);
+    data=[row];
+    let release;
+    delayed=new Promise(resolve=>{release=resolve;});
+    const pending = page.waitForRequest(req=>req.url().includes('/orders/history'));
+    await attach.click();
+    await pending;
+    await open();
+    await select.waitFor({state:'detached'});
+    release();
+    delayed=null;
+    await open();
+    await search.click();
+    await select.selectOption('0');
+    assert.deepEqual(await read(),initial);
+    await attach.click();
+    const entry=page.locator('.entry-reference summary');
+    await entry.waitFor();
+    assert.match(await entry.textContent(),new RegExp(id));
+    const registered=await read();
+    assert.equal(registered.entryReference,id);
+    assert.equal(registered.capture,undefined);
+    const proof=registered.entryReferenceEvidence;
+    assert.deepEqual([proof.createdAt,proof.updatedAt,proof.state,proof.limitPrice,proof.filled],
+      [row.created_at,row.updated_at,'partialCancel','110','1']);
+    assert.ok(registered.entryReferenceRegisteredAt>=row.created_at);
+    assert.equal(reads.length,5);
+    await page.reload();
+    await entry.click();
+    await page.getByRole('button',{name:'Remove registered ID'}).click();
+    await panel.waitFor();
+    assert.equal((await read()).entryReference,undefined);
+    assert.equal((await read()).entryReferenceEvidence,undefined);
+    assert.equal(reads.length,5);
+    assert.deepEqual(errors,[]);
+    console.log('PASS manual estimate to exchange history, explicit choice, changed price, cancel, recheck, reload and unlink');
+  } finally { await context.close(); }
+}
+main().catch(error=>{console.error(error);process.exitCode=1;});

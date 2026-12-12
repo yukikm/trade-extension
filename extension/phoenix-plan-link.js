@@ -1,8 +1,9 @@
+import { receiptTerms } from './order-intent.js';
 import { decimal } from './decimal.js';
 
 export const phoenixPacket = value => typeof value === 'string' && /^order:(?:0|[1-9]\d{0,15})(?:\/(?:0|[1-9]\d{0,9})){3}$/.test(value);
 export const currentPhoenixProof = (plan,receipt) => receipt?.proofVersion===2 &&
-  ['market','limit'].includes(plan.capture?.orderType) && receipt.orderType===plan.capture.orderType;
+  ['market','limit'].includes(receiptTerms(plan)?.orderType) && receipt.orderType===receiptTerms(plan).orderType;
 const groups = new WeakMap();
 export const phoenixGroup = event => groups.get(event);
 const scoped = (p,id) => JSON.stringify([p.account,p.subaccount,p.symbol,id]);
@@ -45,8 +46,8 @@ export function applyPhoenixPackets(positions,plans,file) {
         decimal(e.quantity)!==decimal(f.quantity) || decimal(e.price)!==decimal(f.price) || decimal(e.fee)!==decimal(f.fee);
     })) continue;
     const first = [...rows].sort((a,b)=>a.pos.events.indexOf(a.e)-b.pos.events.indexOf(b.e))[0].e;
-    if (plan.capture?.purpose==='open' && first.action!=='新規' ||
-        plan.capture?.purpose==='increase' && first.action!=='増玉') continue;
+    if (receiptTerms(plan)?.purpose==='open' && first.action!=='新規' ||
+        receiptTerms(plan)?.purpose==='increase' && first.action!=='増玉') continue;
     const group={position:rows[0].pos,fills:rows.map(r=>r.e)};
     for (const {e} of rows) {
       e.planId=plan.id;

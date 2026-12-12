@@ -25,7 +25,7 @@ function readQuote(q, snapshot, archive) {
   const receipt = q.receipt;
   if (receipt != null && (!token(receipt.account) || !token(receipt.position) ||
       typeof receipt.event !== 'string' || !/^[\w./-]{1,160}$/.test(receipt.event))) invalid();
-  let size, price, fee, impact, quantity;
+  let size, price, fee, impact, quantity, feeAtoms;
   if (archive.venue === 'jupiter') {
     size = checked(native(q.sizeUsdDelta, 6));
     // A quote after adding to a position has a blended average price.
@@ -47,9 +47,13 @@ function readQuote(q, snapshot, archive) {
     const atoms = q.side === 'long' ? baseAtoms + impactAtoms : baseAtoms - impactAtoms;
     const scale = UNIT / 10n ** 20n;
     if (atoms <= 0n || quantity !== atoms * UNIT || price !== (size / scale / atoms) * scale) invalid();
-    fee = native(q.feeCollateralAtoms, 0) * checked(native(q.collateralPricePerAtom, 20)) / UNIT;
+    feeAtoms = native(q.feeCollateralAtoms, 0);
+    const collateralPrice = checked(native(q.collateralPricePerAtom, 20));
+    snapshot.collateralPricePerAtom ??= collateralPrice;
+    if (snapshot.collateralPricePerAtom !== collateralPrice) invalid();
+    fee = feeAtoms * collateralPrice / UNIT;
   }
-  return { size, price, fee, impact, quantity, receipt };
+  return { size, price, fee, feeAtoms, impact, quantity, receipt };
 }
 
 // Keep each input quote attached to the native state it was calculated on.
@@ -147,14 +151,11 @@ export function poolFill(archive, snapshot, quote, positions) {
   return fill.reason || fill.price != null ? fill : { reason:'price' };
 }
 
-// The caller supplies the actual result from the bank calculation, together
-// with the opening receipt the user explicitly selected for this size.
-export function compareBankReceipt(scope, snapshot, quote, receipt, positions) {
-  const fill = openingReceipt(scope,snapshot,{ size:decimal(quote.size),receipt },positions);
-  if (fill.reason) return fill;
-  const jupiter = scope.venue === 'jupiter';
-  const fields = jupiter ? {
-    price:[null,fill.price], openingFee:[quote.fee,fill.openingFee], impactFee:[quote.impact,null],
+// Compare each disclosed amount independently. An impact component never
+// becomes another charge, and Jupiter's reported fee includes borrowing.
+function receiptFields(venue, quote, fill, jupiterPrice = null) {
+  const fields = venue === 'jupiter' ? {
+    price:[jupiterPrice,fill.price], openingFee:[quote.fee,fill.openingFee], impactFee:[quote.impact,null],
   } : {
     price:[quote.executionPricePerAtom,fill.price], impact:[quote.impactUsd,fill.impact],
     fee:[quote.feeUsd,fill.fee], feeAtoms:[quote.feeCollateralAtoms,fill.feeAtoms], quantity:[quote.quantityAtoms,fill.quantity],
@@ -165,5 +166,23 @@ export function compareBankReceipt(scope, snapshot, quote, receipt, positions) {
       actual:actual == null ? null : textAmount(actual),
       delta:estimated == null || actual == null ? null : textAmount(actual-estimated) };
   }
-  return { at:fill.at,fields };
+  return fields;
+}
+
+export function archiveReceiptFields(archive, quote, fill) {
+  if (fill.reason) return null;
+  if (archive.venue === 'jupiter')
+    return receiptFields(archive.venue,{fee:textAmount(quote.fee),impact:textAmount(quote.impact)},fill,textAmount(quote.price));
+  return receiptFields(archive.venue,{
+    executionPricePerAtom:textAmount(quote.price), impactUsd:textAmount(quote.impact), feeUsd:textAmount(quote.fee),
+    feeCollateralAtoms:textAmount(quote.feeAtoms), quantityAtoms:textAmount(quote.quantity),
+  },fill);
+}
+
+// The caller supplies the actual result from the bank calculation, together
+// with the opening receipt the user explicitly selected for this size.
+export function compareBankReceipt(scope, snapshot, quote, receipt, positions) {
+  const fill = openingReceipt(scope,snapshot,{ size:decimal(quote.size),receipt },positions);
+  if (fill.reason) return fill;
+  return { at:fill.at,fields:receiptFields(scope.venue,quote,fill) };
 }

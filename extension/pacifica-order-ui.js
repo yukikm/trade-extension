@@ -28,7 +28,7 @@ export function pacificaOrderControl(plan, plans) {
         orderType: tr('保存した注文種別と取引所の成行・指値が異なります。','The exchange order type differs from the captured market or limit order.'),
         missingType: tr('保存時の成行・指値を確認できません。','The saved plan has no verified order type.'),
         registration: tr('注文作成とID登録の順序が一致しません。','Order creation and ID registration are out of sequence.'),
-        fillDetails: tr('取込済みの約定の市場・方向・時刻または数量が注文履歴と矛盾します。','An imported fill conflicts with the order market, side, time or amount.'),
+        fillDetails: tr('取込済みの約定の市場・方向・時刻・数量または価格が注文履歴と矛盾します。','An imported fill conflicts with the order market, side, time, quantity or limit price.'),
         fillAmount: tr('Pacificaの注文成立量と直接取り込んだ約定数量が矛盾します。','The order fill total conflicts with directly imported executions.'),
       };
       if (result.state === 'unknown') {
@@ -52,6 +52,12 @@ export function pacificaOrderControl(plan, plans) {
       if (box.isConnected) status.textContent = tr('注文状態は未確認です。','Order status unverified. ')+error.message;
     } finally { load.disabled = false; }
   });
+  const saved = plan.entryReferenceEvidence;
+  if (saved?.orderId === plan.entryReference && ['accepted','partial'].includes(saved.state)) {
+    box.append(el('p',tr('登録時点の成立量は ', 'Filled at registration · ')+saved.filled+' '+saved.unit+
+      tr('。追加の約定があれば、登録IDを解除して履歴から同じ注文を選び直してください。',
+        ' · If more fills arrive, remove the registered ID and select the same order from history again.')));
+  }
   box.append(load,status);
   return box;
 }

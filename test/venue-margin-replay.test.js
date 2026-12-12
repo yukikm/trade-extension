@@ -127,3 +127,30 @@ test('the three verified SOL pools value their own collateral mint in its native
   for (const [market,collateralMint] of [[wrapped,usdc],[model.market,wsol],[mixed,'unverified']])
     assert.throws(()=>parseMarginArchive(JSON.stringify({...model,market,collateralMint,positions:[]}),'gmtrade','SOL'));
 });
+
+test('BTC and ETH native index values reconcile per market without a coin conversion', async ()=>{
+  const {GMTRADE_POOLS,gmtradeSymbol} = await import('../extension/gmtrade-pools.js');
+  const {gmtradeCollateralMints} = await import('../extension/native-cash-postings.js');
+  for (const market of GMTRADE_POOLS.keys()) {
+    const symbol = gmtradeSymbol(market);
+    if (symbol === 'SOL') continue;
+    const collateralMint = gmtradeCollateralMints(market)[0];
+    const small = {...position(),sizeInTokens:'4',entryOraclePrice:scaled(25)};
+    const [row] = small.periods;
+    Object.assign(row,{indexValueSource:'Synthetic value statement',low:scaled(20),high:scaled(25),
+      lowValueUsd:scaled(80),highValueUsd:scaled(100)});
+    const large = {...position('long',200),sizeInTokens:'8',entryOraclePrice:scaled(25),
+      periods:[{...row,lowValueUsd:scaled(160),highValueUsd:scaled(200)}]};
+    const evidence = {...model,symbol,market,collateralMint,positions:[small,large]};
+    const parse = () => parseMarginArchive(JSON.stringify(evidence),'gmtrade',symbol);
+    const check = () => replayMargin(parse(),[at],{side:'long',exitMode:'time',notional:'100',compareNotional:'200',holdMinutes:5},end);
+    assert.deepEqual(check().counts,[{liquidatable:1},{insufficient:1}]);
+    for (const [field,value] of [['lowValueUsd',undefined],['highValueUsd',scaled(99)],['indexValueSource','']]) {
+      const restore = row[field];
+      row[field] = value;
+      assert.deepEqual(check().counts,[{missing:1},{insufficient:1}]);
+      row[field] = restore;
+    }
+    assert.throws(()=>parseMarginArchive(JSON.stringify({...evidence,symbol:'SOL'}),'gmtrade','SOL'));
+  }
+});

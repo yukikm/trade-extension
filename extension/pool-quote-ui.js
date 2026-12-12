@@ -1,7 +1,7 @@
 import { textAmount } from './decimal.js';
 import { tr } from './i18n.js';
 import { mountPoolBank } from './pool-bank-ui.js';
-import { parsePoolQuotes, poolFill, poolPair, poolQuoteBytes } from './pool-quotes.js';
+import { archiveReceiptFields, parsePoolQuotes, poolFill, poolPair, poolQuoteBytes } from './pool-quotes.js';
 
 function element(tag, text) {
   const node = document.createElement(tag);
@@ -100,7 +100,7 @@ export function mountPoolQuotes(panel, update, journal) {
     const historical = { state: 0, size: 0, same_size: 0, liquidity: 0 };
     const receiptReasons = new Map();
     const positions = readPositions();
-    let fillCount = 0;
+    let fillCount = 0, bothFilled = 0;
     const cases = calc?.sim?.orderSignals ?? calc?.sim?.cases ?? [];
     let matched = 0;
     for (const entry of cases) {
@@ -111,16 +111,21 @@ export function mountPoolQuotes(panel, update, journal) {
         continue;
       }
       matched++;
+      let pairFills = 0;
       for (const quote of pair.quotes) {
         const fill = poolFill(archive, pair.snapshot, quote, positions);
         if (fill.reason) receiptReasons.set(fill.reason, (receiptReasons.get(fill.reason) || 0) + 1);
-        else fillCount++;
+        else pairFills++;
       }
+      fillCount += pairFills;
+      if (pairFills === 2) bothFilled++;
     }
     output.append(element('p', tr('過去の入口で2サイズ照合 ', 'Historical entries with both quotes ') + matched + '/' + cases.length + ' · ' +
       Object.entries(historical).map(([code,n]) => why[code] + ' ' + n).join(' · ')));
     output.append(element('p', tr('過去の見積りに対応する実約定 ', 'Historical quote legs with a matched fill ') +
       fillCount + '/' + (cases.length * 2) + [...receiptReasons].map(([key, n]) => ' · ' + why[key] + ' ' + n).join('')));
+    output.append(element('p', tr('同じ観測時点の2サイズとも実約定を照合できた入口 ', 'Historical entries with both fills matched to the same observation ') +
+      bothFilled + '/' + cases.length));
     const { quotes, snapshot, reason } = poolPair(archive, Number(pick.value), draft);
     if (reason) { output.append(element('p', why[reason])); return; }
     const jupiter = archive.venue === 'jupiter', priceUnit = jupiter ? 'USD / ' + data.symbol : 'USD / index atom';
@@ -137,10 +142,30 @@ export function mountPoolQuotes(panel, update, journal) {
     amounts(tr('見積執行価格 ', 'Quoted execution price ') + priceUnit, 'price');
     amounts(jupiter ? tr('新規手数料 (USD)', 'Opening fee (USD)') : tr('担保建て注文手数料の時点換算 (USD)', 'Order fee at collateral valuation (USD)'), 'fee');
     amounts(jupiter ? tr('見積りの価格影響手数料 (USD)', 'Quoted price impact fee (USD)') : tr('執行価格に反映済みの価格影響額 (USD)', 'Price impact included in execution (USD)'), 'impact');
-    const receipts = quotes.map(q => poolFill(archive, snapshot, q, positions ?? []));
+    const receipts = quotes.map(q => poolFill(archive, snapshot, q, positions));
+    const fields = quotes.map((quote,i) => archiveReceiptFields(archive,quote,receipts[i]));
+    const comparison = (name, key, part) => row(name, fields.map(f => f?.[key]?.[part] ?? '—'));
     row(tr('対応する実約定価格 ', 'Matched fill price ') + priceUnit, receipts.map(r => r.reason ? why[r.reason] : r.price));
     row(tr('指定明細の約定時刻', 'Referenced fill time'), receipts.map(r => r.reason ? '—' : new Date(r.at).toISOString()));
-    row(tr('実明細の手数料 (USD)', 'Fee on matched receipt (USD)'), receipts.map(r => r?.fee ?? '—'));
+    if (jupiter) {
+      row(tr('実明細の手数料総額（借入込み、USD）', 'Reported fee including borrow (USD)'), receipts.map(r => r.fee ?? '—'));
+      comparison(tr('実明細の新規手数料（借入除外、USD）', 'Opening fee excluding borrow (USD)'), 'openingFee', 'actual');
+    } else {
+      comparison(tr('実明細の注文手数料 (USD)', 'Order fee on receipt (USD)'), 'fee', 'actual');
+      amounts(tr('見積注文手数料（担保最小単位）', 'Quoted order fee (collateral atoms)'), 'feeAtoms');
+      comparison(tr('実明細の注文手数料（担保最小単位）', 'Order fee on receipt (collateral atoms)'), 'feeAtoms', 'actual');
+      comparison(tr('実明細の成立数量（指数最小単位）', 'Filled size (index atoms)'), 'quantity', 'actual');
+      comparison(tr('実明細の価格影響額 (USD)', 'Impact on receipt (USD)'), 'impact', 'actual');
+    }
+    const delta = (name,key) => comparison(tr('差（実明細 − 見積り）', 'Difference (receipt − quote) ') + name,key,'delta');
+    delta(tr('執行価格 ', 'Execution price ') + priceUnit, 'price');
+    if (jupiter) delta(tr('借入を除く新規手数料 (USD)', 'Opening fee excluding borrow (USD)'), 'openingFee');
+    else {
+      delta(tr('注文手数料 (USD)', 'Order fee (USD)'), 'fee');
+      delta(tr('注文手数料（担保最小単位）', 'Order fee (collateral atoms)'), 'feeAtoms');
+      delta(tr('成立数量（指数最小単位）', 'Filled size (index atoms)'), 'quantity');
+      delta(tr('価格影響額 (USD)', 'Price impact (USD)'), 'impact');
+    }
     output.append(element('p', tr('この時点の見積り2件に対応する実約定 ', 'Matched fills for the two quotes at this observation ') +
       receipts.filter(r => !r.reason).length + '/2'), table, element('p', tr('取得元と時刻は持込資料の申告です。指定した実明細は事後照合に使います。価格影響・手数料の表示額を重ねて控除する処理はありません。',
       'Source and observation time are supplied by the archive. Matched fills are retrospective. Impact and fee disclosures are shown independently.')));

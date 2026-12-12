@@ -66,6 +66,7 @@
         "bulk-guard-form.js",
         "guard-settings-ui.js",
         "pause-advice.js",
+        "guard-observation-ui.js",
         "live-guard-ui.js",
         "position-cap.js",
         "position-proof.js",

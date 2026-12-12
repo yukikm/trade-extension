@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parsePoolQuotes, poolFill, poolPair } from '../extension/pool-quotes.js';
+import { archiveReceiptFields, parsePoolQuotes, poolFill, poolPair } from '../extension/pool-quotes.js';
 import { textAmount, decimal } from '../extension/decimal.js';
 import { jupiterMints } from '../extension/markets.js';
 
@@ -54,6 +54,23 @@ test('GMTrade replays token atoms and execution-price rounding with positive and
   }
 });
 
+test('GMTrade requires one exact collateral price per snapshot, even when the fee is zero', () => {
+  const src = gmArchive(), snapshot = src.snapshots[0];
+  const price = 10n ** 20n;
+  snapshot.quotes[0].collateralPricePerAtom = String(price);
+  snapshot.quotes[1].collateralPricePerAtom = '0' + price;
+  assert.doesNotThrow(() => parse(src));
+  const next = gmArchive().snapshots[0];
+  next.at++;
+  next.slot++;
+  for (const q of next.quotes) { q.slot = next.slot; delete q.receipt; }
+  src.snapshots.push(next);
+  snapshot.quotes.push({...gmQuote(300,'long',0),feeCollateralAtoms:'0',collateralPricePerAtom:String(price)});
+  assert.doesNotThrow(() => parse(src));
+  snapshot.quotes[2].collateralPricePerAtom = String(price+1n);
+  assert.throws(() => parse(src));
+});
+
 test('refuses a changed slot, duplicate time or size, wrong pool or mint, blended entry, missing state and future record', () => {
   for (const change of [d=>d.snapshots[0].quotes[0].slot++, d=>d.snapshots.push(d.snapshots[0]),
     d=>d.snapshots[0].quotes.push(d.snapshots[0].quotes[0]), d=>d.pool='another-pool', d=>d.marketMint=jupiterMints.BTC,
@@ -81,4 +98,36 @@ test('matches only the explicit scoped local opening receipt and withholds old, 
       afterUsd:'100', executionPerAtom:textAmount(quote.price), feeOracle:{token:'short'}, fees:{order:{valueUsd:'0.00089'}} }] };
   const actual = poolFill(gm,pair.snapshot,quote,[p]); assert.equal(decimal(actual.price),quote.price);
   assert.equal(poolFill(gm,pair.snapshot,quote,[{...p,historySource:'file'}]).reason,'source');
+});
+
+test('archive comparison uses the disclosed opening fee, not borrow or a second impact adjustment', () => {
+  const archive = parse(jupArchive()), { quotes:[quote], snapshot } = poolPair(archive,at,inputs);
+  const p = { native:true, venue:'jupiter', account:'user-1',positionId:'pos-1',symbol:'SOL', side:'long',
+    marketMint:jupiterMints.SOL, collateralMint:collateral, openedAt:at,
+    events:[{type:'usdFill',id:'fill-1',time:at,sizeUsd:'100',price:'100.999999',
+      reportedFee:'0.1',fee:'0.07',borrow:'0.03'}] };
+  const compare = positions => archiveReceiptFields(archive,quote,poolFill(archive,snapshot,quote,positions));
+  assert.deepEqual(compare([p]), {
+    price:{estimated:'101',actual:'100.999999',delta:'-0.000001'},
+    openingFee:{estimated:'0.06',actual:'0.07',delta:'0.01'},
+    impactFee:{estimated:'0.01',actual:null,delta:null},
+  });
+  delete p.events[0].fee;
+  assert.equal(compare([p]).openingFee.delta,null);
+  assert.equal(compare([]),null);
+});
+
+test('GMTrade archive differences retain token units and a one-atom price change', () => {
+  const archive = parse(gmArchive()), { quotes:[quote], snapshot } = poolPair(archive,at,inputs);
+  const event = { id:'fill-1', time:at, market:gmPool, slot, action:'新規', beforeAtoms:'0', beforeUsd:'0',
+    afterUsd:'100', afterAtoms:'989999999', executionPerAtom:textAmount(quote.price+10n**10n), impact:'-1.01',
+    feeOracle:{token:'short'}, fees:{order:{valueUsd:'0.00088',atoms:'880'}} };
+  const p = { native:true, venue:'gmtrade', historySource:'indexer', account:'user-1', position:'pos-1',
+    symbol:'SOL', side:'long',market:gmPool, openedAt:at, events:[event] };
+  const fields = archiveReceiptFields(archive,quote,poolFill(archive,snapshot,quote,[p]));
+  assert.equal(fields.price.delta,'0.00000000000000000001');
+  assert.equal(fields.impact.delta,'-0.01');
+  assert.equal(fields.fee.delta,'-0.00001');
+  assert.equal(fields.feeAtoms.delta,'-10');
+  assert.equal(fields.quantity.delta,'-1');
 });

@@ -129,3 +129,23 @@ test('an opening and an add cannot exchange captured plans via the manual or imp
     }
   }
 });
+
+test('manually saved Pacifica intent applies to candidate lists, confirmation and existing local links',()=>{
+  const venue='pacifica';
+  const records=events.map((e,i)=>({...e,venue,subaccount:null,orderId:['open','add','close'][i]}));
+  const free={...plan,venue,account:fill.account,dataMode:'live-order',savedAt:plan.time,validUntil:t,
+    observation:{account:fill.account,fetchedAt:plan.time}};
+  for (const [order,purpose] of [['add','open'],['open','increase']]) {
+    const snapshot=ledger(records), p=snapshot.position;
+    const saved={...free,orderIntent:{purpose,orderType:'market',rawQuantity:'1'}};
+    const first=p.events.find(e=>e.orderId===order);
+    assert.deepEqual(eligiblePlans([saved],p,[first],snapshot.history,[]),[]);
+    assert.throws(()=>bind(snapshot,saved,order));
+    assert.ok(bind(snapshot,saved,order==='add'?'open':'add'));
+    const link=bind(snapshot,free,order);
+    applyOrderLinks([link],snapshot.index);
+    const reason=item=>indexPlanFills({closed:[p],open:[]},[item],'live',snapshot.index).get(p).get(item.id).reason;
+    assert.equal(reason(free),undefined);
+    assert.ok(reason(saved));
+  }
+});

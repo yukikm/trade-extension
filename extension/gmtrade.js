@@ -8,6 +8,7 @@ import { baselineForScan, describeScan, openHistoryScan, pageBounds, rpcOwnerTag
 // See docs/gmtrade-history.md for the wire format and conversion sources.
 import { UNIT, decimal, textAmount, displayValue } from './decimal.js';
 import { reviewUsd } from './review-money.js';
+import { gmtradeCashPostings } from './native-cash-postings.js';
 import { SOL_POOLS, GMTRADE_POOLS, gmtradeSymbol, gmtradeSettlement, sameGmtradeEconomics,
   gmtradeScopeNote, gmtradeHoldReason, gmtradeRecordKey as recordKey } from './gmtrade-settlement.js';
 import { compareGmtradeEvents, gmtradeDisplayOrder } from './gmtrade-order.js';
@@ -583,8 +584,9 @@ export function gmtradePositions(events, source) {
     ));
     const paid = total([fees.order, fees.liquidation, fees.borrowing, fees.funding]);
     const afterCosts = gross !== null && paid !== null ? textAmount(decimal(gross) - decimal(paid)) : null;
-    const settlement = complete ? gmtradeSettlement(p.events, p.events[0].recordId ? 'indexer' : source) : { reason: 'history' };
-    return { ...p, gross, fees, afterCosts, knownCost: settlement.knownCost, tradeNetExact: settlement.net ?? null,
+    const historySource = p.events[0].recordId ? 'indexer' : source;
+    const settlement = complete ? gmtradeSettlement(p.events, historySource) : { reason: 'history' };
+    return { ...p, historySource, gross, fees, afterCosts, knownCost: settlement.knownCost, tradeNetExact: settlement.net ?? null,
       tradeCostExact: settlement.cost ?? null, tradeHoldReason: settlement.reason ?? null };
   }).sort((a, b) => b.lastAt - a.lastAt || gmtradeDisplayOrder(b.events.at(-1), a.events.at(-1)));
 }
@@ -765,6 +767,62 @@ function positionDetails(p, marketContext, labels) {
   return outer;
 }
 
+// Preview events acquire their journal IDs on import. Use the same IDs and
+// cash postings before and after saving. Keep each nonzero payment leg and
+// receipt separate, including simultaneous holds that a net cannot explain.
+export function gmtradeFundingRows(p) {
+  if (!['indexer','rpc'].includes(p.historySource) ||
+      ['history','market','source'].includes(p.tradeHoldReason) ||
+      !p.events.some(e => hasFundingClaim(e) || e.fees?.funding?.atoms !== '0')) return [];
+  const events = p.events.map(e => e.id == null ? {...e,id:eventKey(e)} : e);
+  return gmtradeCashPostings({...p,venue:'gmtrade',events})
+    .filter(r => r.kind === 'funding' && r.sourceAmount !== '0')
+    .map(row => {
+      const receipt = row.field === 'CloseOrderV2.TransferChecked';
+      const state = row.reason === 'unverified_claim' ? 'claim' :
+        row.reason === 'funding_payment_unverified' ? 'payment' :
+        row.originalAmount == null ? 'unknown' :
+        receipt ? (row.usdAmount == null ? 'receipt_oracle' : 'received') :
+          (row.usdAmount == null ? 'payment_oracle' : 'paid');
+      return {...row,state};
+    });
+}
+
+function appendFundingRows(outer,p) {
+  const rows = gmtradeFundingRows(p);
+  if (!rows.length) return;
+  const labels = {
+    paid:tr('支払', 'Paid'), received:tr('受取', 'Received'),
+    receipt_oracle:tr('受取済み・換算保留', 'Received, USD value pending'),
+    payment_oracle:tr('支払済み・換算保留', 'Paid, USD value pending'),
+    claim:tr('請求可能・受領未確認', 'Claimable, receipt unverified'),
+    payment:tr('記録額・実支払未確認', 'Recorded fee, payment unverified'),
+    unknown:tr('照合保留', 'Unverified'),
+  };
+  const converted = rows.filter(row => row.usdAmount != null).length;
+  const details = element('details', undefined, 'gmtrade-funding');
+  details.append(element('summary',tr('資金調達の受払明細 · USD換算済み ', 'Funding entries · valued in USD ') +
+    converted + '/' + rows.length));
+  for (const row of rows) {
+    const at = row.postedAt ?? row.observedAt;
+    const leg = row.field === 'paidInCollateralAmount' ? tr('（担保）',' (collateral)') :
+      row.field === 'paidInSecondaryOutputAmount' ? tr('（二次トークン）',' (secondary token)') : '';
+    const values = [labels[row.state] + leg,row.originalAmount == null ?
+      (row.sourceAmount ?? '—') + ' ' + row.currency + tr(' 最小単位',' atoms') :
+      row.originalAmount + ' ' + row.currency];
+    if (row.usdAmount != null) values.push(row.usdAmount + ' USD');
+    if (row.conversion.rate != null) values.push(tr('最低オラクル価格 ', 'Minimum oracle price ') +
+      row.conversion.rate + ' USD / ' + row.currency);
+    if (at != null) values.push((row.originalAmount == null ? tr('記録時刻 ', 'Recorded at ') : '') +
+      new Date(at).toISOString());
+    values.push(row.sourceId);
+    const line = element('p',values.join(' · '));
+    line.style.overflowWrap = 'anywhere';
+    details.append(line);
+  }
+  outer.append(details);
+}
+
 function appendTradeDetails(outer, p, fees) {
   outer.append(element('p', tr('建玉 ', 'Position ') + p.position + tr(' · 市場トークン ', ' · Market token ') + p.market));
   if (fees) {
@@ -782,6 +840,7 @@ function appendTradeDetails(outer, p, fees) {
       element('p', (p.tradeNetExact != null ? '' :
         tr('記録済み費用控除後（参考） ', 'After recorded costs (estimate) ') + usd(p.afterCosts) + ' · ') +
       tr('別途請求可能な資金調達額 ', 'Separately claimable funding ') + usd(fees.claimLong) + tr('（long token） / ', ' (long token) / ') + usd(fees.claimShort) + tr('（short token）', ' (short token)')));
+    appendFundingRows(outer,p);
   }
   outer.append(...p.events.map(eventDetails));
 }
@@ -808,7 +867,7 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
   const headline = element('h3', tr('GMTrade 約定イベント', 'GMTrade fill events'));
   const help = element(
     'p',
-    tr('公開口座はGMTradeのインデクサーに、建玉アドレスと資金調達の受払確認に使う注文アドレスはSolana RPCに照会します。再開用に取得したページを端末に保存します。決済済みの建玉を開くと新規・増玉・部分決済と費用を確認できます。', 'Public account lookups use the GMTrade indexer. Solana RPC receives position addresses and order addresses used to verify funding payments and receipts. Retrieved pages are stored on this device for resuming. Expand a closed position to see entries, additions, reductions and costs.')
+    tr('公開口座はGMTradeのインデクサーに、建玉アドレスと資金調達の確認に使う注文アドレスはSolana RPCに照会します。「保存せずに履歴を見る」では公開口座の履歴をこの画面だけに表示します。ファイルは不要です。通常の照会では再開用のページを端末に保存します。決済済みの建玉を開くと新規・増玉・部分決済と費用を確認できます。', 'Public account lookups use the GMTrade indexer. Solana RPC receives position addresses and order addresses used to verify funding. “View history without saving” keeps public account history on this screen only. No file is needed. Regular lookups store pages on this device for resuming. Expand a closed position to see entries, additions, reductions and costs.')
   );
   const controls = element('div', undefined, 'review-tools');
   const field = element('label');
@@ -845,9 +904,11 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
   view.value = 'recent';
   const viewLabel = element('label', tr('表示対象', 'Show'));
   viewLabel.append(view);
+  const preview = element('button', tr('保存せずに履歴を見る', 'View history without saving'));
+  preview.setAttribute('data-history-preview', '');
   const allPages = element('button', tr('口座の全期間を照会', 'Load all account history'));
-  allPages.type = 'button';
-  controls.append(sourceLabel, field, load, more, fileLabel, viewLabel, allPages);
+  preview.type = allPages.type = 'button';
+  controls.append(sourceLabel, field, load, more, fileLabel, viewLabel, preview, allPages);
   const receiptsButton = element('button', tr('注文の資金調達の受払をSolana RPCで照合', 'Check order funding payments and receipts on Solana RPC'));
   receiptsButton.type = 'button';
   receiptsButton.hidden = true;
@@ -899,6 +960,7 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
     offset = 0,
     positions = [],
     originLabel = '',
+    previewOnly = false,
     run,
     changeBaseline,
     importFences,
@@ -928,7 +990,7 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
     }
   }
   save.onclick = async () => {
-    if (save.disabled || save.hidden || signal?.aborted) return;
+    if (previewOnly || save.disabled || save.hidden || signal?.aborted) return;
     const request = run, snapshot = positions;
     const current = () => container.isConnected && !signal?.aborted && run === request &&
       !request.signal.aborted && positions === snapshot;
@@ -968,10 +1030,16 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
       if (current()) save.disabled = false;
     }
   };
+  // Both operations replace the current event array. Serialize them from
+  // the permission prompt through publication of the updated history.
+  function lockHistoryUpdates(locked) {
+    more.disabled = receiptsButton.disabled = locked;
+  }
   function reset() {
     run?.abort();
     progressRequest++;
     activeScan = null;
+    previewOnly = false;
     scanBaseline = undefined;
     queriedCursors = new Set();
     checkpoint.textContent = '';
@@ -986,7 +1054,7 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
     spotNote = '';
     spotButton.hidden = true;
     receiptsButton.hidden = true;
-    receiptsButton.disabled = false;
+    lockHistoryUpdates(false);
     save.hidden = true;
     saveStatus.textContent = '';
     matchStatus.textContent = '';
@@ -1001,7 +1069,7 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
     rows.replaceChildren();
     pager.hidden = true;
     more.hidden = true;
-    load.disabled = allPages.disabled = false;
+    preview.disabled = load.disabled = allPages.disabled = false;
     status.textContent = '';
   }
   globalThis.addEventListener?.('perp-account-erasing', ({detail}) => {
@@ -1088,7 +1156,7 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
     reset();
     address.value = '';
     refreshChanges();
-    allPages.hidden = source.value !== 'owner';
+    preview.hidden = allPages.hidden = source.value !== 'owner';
     addressLabel.textContent = source.value === 'owner' ? tr('公開口座アドレス', 'Public account address') : tr('建玉アドレス', 'Position address');
   };
   newer.onclick = () => {
@@ -1103,7 +1171,7 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
     if (receiptsButton.hidden || receiptsButton.disabled || !run) return;
     const controller = run;
     const loaded = events;
-    receiptsButton.disabled = true;
+    lockHistoryUpdates(true);
     try {
       const granted = !globalThis.chrome?.permissions || await chrome.permissions.request({origins:[RPC + '/*']});
       if (!granted || controller.signal.aborted || loaded !== events) return;
@@ -1115,14 +1183,14 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
     } catch (error) {
       if (controller === run && !controller.signal.aborted) status.textContent = error.message;
     } finally {
-      if (controller === run) receiptsButton.disabled = false;
+      if (controller === run) lockHistoryUpdates(false);
     }
   };
   function show(extra) {
     receiptsButton.hidden = ![indexerLabel,'Solana RPC'].includes(originLabel) || !events.some(e => hasFundingClaim(e) || needsPayment(e));
     positions = gmtradePositions(events, originLabel === 'Solana RPC' ? 'rpc' : 'file');
     const closes = positions.filter((p) => p.closed);
-    if (onNativeImport) {
+    if (onNativeImport && !previewOnly) {
       const mixed = positions.some(p => p.user !== positions[0].user);
       save.disabled = false;
       save.hidden = mixed || !closes.some(p => p.complete);
@@ -1134,7 +1202,8 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
     }
     spotCoverage();
     drawPage();
-    status.textContent =
+    status.textContent = (previewOnly ? tr('閲覧のみ · 履歴と再開用ページは保存しません。 ',
+      'View only · History and resume pages are not saved. ') : '') +
       tr('照会 ', 'Checked ') +
       examined +
       (originLabel === indexerLabel ? tr('イベント · 約定 ', ' events · Fills ') : tr('取引 · 約定 ', ' transactions · Fills ')) +
@@ -1146,8 +1215,12 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
       unavailable +
       (originLabel ? ' · ' + originLabel : '') + (extra ? ' · ' + extra : '');
   }
-  async function fetchPage(append, throughEnd = false, incremental = false, resumeSaved = false) {
-    if (!append) reset();
+  async function fetchPage({ append = false, throughEnd = false, incremental = false, resumeSaved = false, previewMode = false } = {}) {
+    if (signal?.aborted || (append && (more.hidden || more.disabled))) return;
+    if (!append) {
+      reset();
+      previewOnly = previewMode;
+    }
     save.hidden = true;
     saveStatus.textContent = '';
     const controller = append ? run : new AbortController();
@@ -1164,7 +1237,8 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
         : tr('32バイトの建玉アドレスを入力してください。', 'Enter a 32-byte position address.'));
       const url = byOwner ? INDEXER : RPC;
       originLabel = byOwner ? indexerLabel : 'Solana RPC';
-      changes.disabled = load.disabled = more.disabled = allPages.disabled = true;
+      changes.disabled = preview.disabled = load.disabled = allPages.disabled = true;
+      lockHistoryUpdates(true);
       status.textContent = tr(originLabel + 'を照会しています。', 'Querying ' + originLabel + '…');
       const origin = new URL(url).origin + '/*';
       // A position can reveal its wallet only after the permission prompt and RPC.
@@ -1178,9 +1252,12 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
       }
       if (!current()) return;
       importFences = fences;
-      const checkFunding = !byOwner || (globalThis.chrome?.permissions?.contains ?
+      // A view-only lookup sends only the public owner address to the indexer.
+      // Checking the orders on RPC remains a separate explicit action.
+      const checkFunding = !byOwner || (!previewOnly && globalThis.chrome?.permissions?.contains ?
         await chrome.permissions.contains({origins:[RPC + '/*']}) : false);
-      if (globalThis.indexedDB && !append) {
+      if (!current()) return;
+      if (globalThis.indexedDB && !append && !previewOnly) {
         scanBaseline = ownerBaseline;
         const lookupKind = byOwner && view.value === 'recent' ? 'recent' : 'page';
         const scan = await openHistoryScan(scanScope(), {
@@ -1284,26 +1361,31 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
       }
     } finally {
       if (current()) {
-        changes.disabled = load.disabled = more.disabled = allPages.disabled = false;
+        changes.disabled = preview.disabled = load.disabled = allPages.disabled = false;
+        lockHistoryUpdates(false);
         if (activeScan) await showCheckpoint();
       }
     }
   }
-  load.onclick = () => fetchPage(false);
+  load.onclick = () => fetchPage();
+  preview.onclick = () => {
+    if (preview.disabled || source.value !== 'owner') return;
+    return fetchPage({ previewMode:true });
+  };
   changes.onclick = () => {
     if (changes.hidden || changes.disabled) return;
     view.value = 'all';
-    return fetchPage(false, false, true);
+    return fetchPage({ incremental:true });
   };
-  more.onclick = () => fetchPage(true);
+  more.onclick = () => fetchPage({ append:true });
   allPages.onclick = () => {
     if (source.value !== 'owner') return;
     view.value = 'all';
-    return fetchPage(false, true);
+    return fetchPage({ throughEnd:true });
   };
   resume.onclick = () => {
     if (resume.hidden || load.disabled) return;
-    return fetchPage(false, false, false, true);
+    return fetchPage({ resumeSaved:true });
   };
   address.oninput = () => { reset(); return showCheckpoint(); };
   file.onchange = async () => {

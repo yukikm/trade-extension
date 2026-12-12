@@ -1,5 +1,5 @@
 import { jupiterReceiptConflicts } from './jupiter-match.js';
-import { gmSubmissionConflict } from './gmtrade-match.js';
+import { gmSubmissionConflict, matchesGmEstimate } from './gmtrade-match.js';
 import { jupiterSubmissionWindow, retainsJupiterReceipt, jupiterReceiptRevision } from './jupiter-receipt.js';
 import { tr } from './i18n.js';
 // Individual immutable records keep concurrent dashboard tabs from replacing each other's plans.
@@ -167,7 +167,7 @@ export function forgetBulkReceipts(store, account, planId) {
 
 // Compare-and-set so a stale tab cannot recreate a deleted plan or override
 // a newer choice. A reference is a public identifier, never a transaction.
-export function replaceEntryReference(plan, value, current) {
+export function replaceEntryReference(plan, value, current, proof) {
   return request('readwrite', (store, abort) => {
     const req = store.get(plan.id);
     req.onsuccess = () => {
@@ -189,6 +189,14 @@ export function replaceEntryReference(plan, value, current) {
         delete saved.phoenixOrder;
         saved.phoenixOrderRevision = crypto.randomUUID();
       }
+      if (saved.venue === 'phoenix' && proof?.packet === value && value)
+        saved.phoenixOrder = {...proof,reference:value,checkedAt:Date.now()};
+      // Keep the user's selected evidence separate from a manually typed ID.
+      // An unlink or a different selection must discard the previous record.
+      delete saved.entryReferenceEvidence;
+      if (value && ((saved.venue === 'pacifica' && proof?.orderId === value) ||
+          (['gmtrade','jupiter'].includes(saved.venue) && proof?.id === value)))
+        saved.entryReferenceEvidence = proof;
       if (value) {
         saved.entryReference = value;
         if (saved.venue === 'pacifica') saved.entryReferenceRegisteredAt = Date.now();
@@ -246,7 +254,7 @@ export function replaceJupiterReceipt(plan,receipt,current) {
           return;
         }
         if(!prior && receipt.status==='unconfirmed' && (Date.now()<saved.time || Date.now()-saved.time>=jupiterSubmissionWindow)) {
-          abort(Error(tr('クリック時の送信期限内であることを確認できません。','Could not verify submission within the click window.')));
+          abort(Error(tr('計画の記録時刻から送信期限内であることを確認できません。','Could not verify submission within the window from the recorded plan time.')));
           return;
         }
         if(!retainsJupiterReceipt(prior,receipt)) {
@@ -277,22 +285,22 @@ export function replaceGmSubmission(plan, receipt, current) {
       }
       if(receipt) {
         const conflict=gmSubmissionConflict(plan,rows.result,receipt);
+        if(!matchesGmEstimate(saved,receipt)) {
+          abort(Error(tr('計画の数量や指値を確認できません。','The plan quantity or limit could not be verified.')));return;
+        }
         if(conflict) { abort(Error(tr('同じ送信結果または該当し得る計画が複数あります。自動照合は保留します。',
           'The submission is already used or multiple plans could match. Linking is withheld.')));return; }
         if(saved.gmSubmission && (receipt.submit!==saved.gmSubmission.submit || receipt.order!==saved.gmSubmission.order)) {
           abort(Error(tr('先に現在の送信結果の照合を解除してください。','Remove the current submission link first.')));return;
         }
         const prior=saved.gmSubmission;
-        // Old receipts predate the independently decoded fee and oracle proof.
-        // A successful refresh may add it if every previously recorded field agrees.
-        const preservesFill = (old, fresh) => {
-          if (!Object.hasOwn(old,'economics') && !fresh.economics) return false;
-          return Object.entries(old).every(([key,value]) =>
-            Object.hasOwn(fresh,key) && JSON.stringify(fresh[key])===JSON.stringify(value));
-        };
-        if (prior && (prior.terminal && JSON.stringify(prior.terminal)!==JSON.stringify(receipt.terminal) ||
+        // A refresh can add fee evidence and terminal slot/time missing
+        // from legacy receipts only when every recorded field still agrees.
+        const preserves = (old,fresh) => fresh && Object.entries(old).every(([key,value]) =>
+          Object.hasOwn(fresh,key) && JSON.stringify(fresh[key])===JSON.stringify(value));
+        if (prior && (prior.terminal && !preserves(prior.terminal,receipt.terminal) ||
             prior.filled!=null && receipt.incomplete ||
-            prior.fills.some(f=>!receipt.fills.some(row=>preservesFill(f,row))))) {
+            prior.fills.some(f=>!receipt.fills.some(row=>row.economics && preserves(f,row))))) {
           abort(Error(tr('以前の確定明細を再確認できません。保存済みの照合を保持します。',
             'The previous finalized evidence could not be reverified. The saved link was retained.')));return;
         }

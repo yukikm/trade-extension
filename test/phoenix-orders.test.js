@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { phoenixOrderHistory } from '../extension/phoenix-order-history.js';
 import { orderIndex,indexPlanFills } from '../extension/plan-link.js';
 import { applyVerifiedPlans,validReference } from '../extension/verified-references.js';
+import { confirmCandidate, orderHistoryCandidates } from '../extension/order-history-candidates.js';
 
 const account='11111111111111111111111111111111', at=Date.UTC(2026,6,1);
 const plan={venue:'phoenix',account,subaccount:'PDA 0 / 0',symbol:'SOL',side:'long',id:'a',mode:'live',dataMode:'live-order',
@@ -18,8 +19,8 @@ function model() {
   return {orders:[order],trades:[{...fill,eventIndex:3,liquidity:'taker'}, {...fill,slotIndex:3,eventIndex:3,liquidity:'maker',
     orderSequenceNumber:order.placedOrder.orderSequenceNumber}]};
 }
-function run(p=plan,source=model()) {
-  return phoenixOrderHistory(p,async u=>{
+function historyReader(source) {
+  return async u=>{
     const url=new URL(u);
     assert.equal(url.origin,'https://perp-api.phoenix.trade');
     assert.equal(url.searchParams.get('trader_pda_index'),'0');
@@ -28,8 +29,52 @@ function run(p=plan,source=model()) {
     const rows=url.pathname.endsWith('orders_v2')?source.orders:source.trades;
     return Response.json(url.searchParams.has('cursor') ? {data:rows.slice(1),hasMore:false,nextCursor:null} :
       {data:rows.slice(0,1),hasMore:rows.length>1,nextCursor:rows.length>1?'next':null});
-  });
+  };
 }
+function run(p=plan,source=model()) {
+  return phoenixOrderHistory(p,historyReader(source));
+}
+
+test('saved Phoenix limit candidates reject worse fills and future order, placement and fill timestamps',async()=>{
+  const {capture,entryReference,...saved}=plan;
+  for(const direction of ['long','short']) {
+    const data=model(), [order]=data.orders, buy=direction==='long';
+    const p={...saved,side:direction,savedAt:saved.time,validUntil:at+1000,
+      observation:{account,fetchedAt:at-10},orderIntent:{...capture,limitPrice:'10'}};
+    order.intended.priceUsd='10.00';
+    order.intended.side=order.placedOrder.side=order.currentOrderState.side=buy?'buy':'sell';
+    data.trades.forEach(t=>t.baseLotsDelta=buy?'1':'-1');
+    data.trades[0].price=buy?'9.99':'10.01';
+    const [candidate]=await orderHistoryCandidates(p,historyReader(data));
+    assert.equal(candidate.id,entryReference);
+    const confirm = d=>confirmCandidate(p,candidate,undefined,historyReader(d));
+    assert.equal((await confirm(data)).report.state,'partialCancel');
+    const adverse = buy?'10.000000000000000001':'9.999999999999999999';
+    const future = new Date(Date.now()+36000000).toISOString();
+    for(const change of [
+      d=>d.trades[0].price=adverse,
+      d=>d.trades[1].price=adverse,
+      d=>d.trades[1].price=buy?'100':'1',
+      d=>d.trades[1].timestamp=future,
+      d=>d.orders[0].createdAt=future,
+      d=>{
+        d.orders[0].placedOrder.transactionTimestamp=future;
+        d.trades[1].timestamp=future;
+      },
+    ]) {
+      const changed=structuredClone(data);
+      change(changed);
+      await assert.rejects(confirm(changed),undefined,String(change));
+    }
+    // A fully resting placement can be in the future even with no fills.
+    order.placedOrder.transactionTimestamp=future;
+    order.placedOrder.baseQty='3';
+    order.fillBeforePlacement=null;
+    Object.assign(order.currentOrderState,{baseQty:'3',filledBaseQty:'0',releasedBaseQty:'3'});
+    data.trades=[];
+    await assert.rejects(confirm(data));
+  }
+});
 test('exact placement and each same-slot execution survive pagination and unrelated concurrent activity',async()=>{
   const data=model();
   data.orders.push({...data.orders[0],slotIndex:9,placedOrder:{...data.orders[0].placedOrder,orderSequenceNumber:8}});

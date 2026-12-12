@@ -100,6 +100,8 @@ Pacificaはマーク価格専用エンドポイントを使います。公式の
 - **現在取得と再生の時刻**　現在取得は、Jupiter・GMTradeともに応答受領から2分未満の過去の確定済みバンクに限ります。保存した公開口座は、その時点のチェーン時刻と市場状態で再生できます。
 - **同じslotの計算と実明細の比較**　各元本の「照合する入口明細」で本人が取込済みの入口を選びます。口座・建玉・イベント・市場・担保・方向・元本・時点の照合後、試算、実明細、実明細から試算を引いた差を項目別に表示します。Jupiterの比較は借入料を除く新規手数料が対象です。GMTradeは執行単価、価格影響、USD・担保最小単位の費用、成立数量を照合します。割引前の試算と支払額の差には割引や換算・丸めの差が含まれます。数値のない項目は未確認です。選択した口座・明細識別子は公開状態の保存ファイルに含めません。
 - **実明細の件数**　過去の入口シグナル全件を見積りペアの母数、その2倍を元本別の実明細照合の母数にします。参照用の出口足が欠けたシグナルも対象です。見積り不足、未指定・未取込、担保不明、候補競合、金額不一致などの除外理由を件数と一緒に確認できます。
+- **同時点の両サイズの照合**　保存済みの見積りでは、同じ入口で両サイズの約定価格まで揃った件数も表示します。別々の時点で片方ずつ見つかった場合は、元本別の実約定が2件でも両方が揃った入口は0件です。金額差の有無や費用の確認は件数の条件に含めません。
+- **実明細から見積りを引いた差**　選択した観測時点で、Jupiterは執行単価と借入除外後の新規手数料を比較します。実明細の借入込みの総額と、見積りの価格影響手数料も別々に表示します。GMTradeは指数最小単位あたりの執行価格・成立数量、価格影響額、注文手数料のUSD額と担保最小単位数を比較します。片方の値が不明な差は「—」です。価格影響やこれらの差を取引損益から控除しません。
 
 分析画面で取引所、銘柄、売買方向と大小2つのUSD元本を選び、「2サイズのプール見積りを照合」を開きます。2 MiBまでのUTF-8 JSONを端末内で読みます。対象は、残高ゼロから新規建玉を作るときに同じプール状態で得たサイズ別の見積りです。過去の入口は観測時刻が一致したものだけを数え、足の参照時刻以前の観測も個別に選べます。実約定の照合は本人が取り込んだ履歴を使います。計画の期待純損益には加算しません。
 
@@ -128,9 +130,9 @@ Pacificaはマーク価格専用エンドポイントを使います。公式の
 
 ## GMTradeの証拠金条件
 
-ダッシュボードの「取引所の証拠金・清算条件で再生」は、公開市場のGMTrade SOL/USDの3プールを対象にします。取引所の固定版モデルに、指定期間の建玉・オラクル・費用を入力して、利確・損切・清算条件のどれが先に成立したかを表示します。清算条件に達した建玉の実際の清算約定価格は推定しません。固定逆行幅の試算は別のパネルで引き続き使用できます。[GMTradeの清算判定](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/crates/model/src/position.rs#L465)・[清算注文が選ぶ検証引数](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/crates/model/src/action/decrease_position/mod.rs#L356)
+ダッシュボードの「取引所の証拠金・清算条件で再生」は、公開市場のGMTrade SOL・BTC・ETHの11プールで独立建玉を扱います。BULK・Pacifica・Phoenixの[クロス口座の時点資料と部分清算](venue-margin.md)には別形式を使います。取引所の固定版モデルに、指定期間の建玉・オラクル・費用を入力して、利確・損切・清算条件のどれが先に成立したかを表示します。清算条件に達した建玉の実際の清算約定価格は推定しません。固定逆行幅の試算は別のパネルで引き続き使用できます。[GMTradeの清算判定](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/crates/model/src/position.rs#L465)・[清算注文が選ぶ検証引数](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/crates/model/src/action/decrease_position/mod.rs#L356)
 
-対応するプールは WSOL-WSOL、WSOL-USDC、USDC-USDC です。`market` は資産名ではなく対象プールの市場トークン、`collateralMint` はそのプールが受け付ける実際の建玉の担保mintを指定します。担保数量・費用はWSOLなら9桁、USDCなら6桁の最小単位で、`collateralMinPrice` はその1単位の最低価格（USD20）です。担保オラクルの最低価格が変わる時刻でも区間を分割してください。[プール別のmint](https://github.com/gmx-io/gmx-interface/blob/aec4960c1ddb802cd5895054eed394d5c2953c2a/src/config/gmsol/markets.ts)・[担保の桁数](https://github.com/gmx-io/gmx-interface/blob/aec4960c1ddb802cd5895054eed394d5c2953c2a/src/config/gmsol/tokens.ts#L51)・[モデルが選ぶ担保オラクル](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/crates/model/src/position.rs#L312)
+SOLは WSOL-WSOL、WSOL-USDC、USDC-USDC、BTCは WBTC-WBTC、WBTC-USDC、WSOL-USDC、USDC-USDC、ETHは WETH-WETH、WETH-USDC、WSOL-USDC、USDC-USDC の[市場ID](../../extension/gmtrade-pools.js)に対応します。`market` は資産名ではなく対象プールの市場トークン、`collateralMint` はそのプールが受け付ける実際の建玉の担保mintを指定します。担保数量・費用はWSOLなら9桁、USDCなら6桁、WBTC・WETHなら8桁の最小単位で、`collateralMinPrice` はその1単位の最低価格（USD20）です。担保オラクルの最低価格が変わる時刻でも区間を分割してください。[プール別のmint](https://github.com/gmx-io/gmx-interface/blob/aec4960c1ddb802cd5895054eed394d5c2953c2a/src/config/gmsol/markets.ts)・[担保の桁数](https://github.com/gmx-io/gmx-interface/blob/aec4960c1ddb802cd5895054eed394d5c2953c2a/src/config/gmsol/tokens.ts#L51)・[モデルが選ぶ担保オラクル](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/crates/model/src/position.rs#L312)
 
 Jupiterの公表CLIは照会時点の建玉、マーク価格、清算価格を返します。過去の指定スロットで適用されたcustody設定・借入累積率・手数料・オラクルを保有区間全体で照合する資料が必要で、その検証ができるまで再生を保留します。[Jupiter CLIの建玉照会](https://github.com/jup-ag/cli/blob/d8d7386691535469f7d17705ebfc5f432b96feba/docs/perps.md#L20)・[各口座を読む清算価格の計算例](https://github.com/julianfssen/jupiter-perps-anchor-idl-parsing/blob/630cfd72cad499f45453a53383d7ac6d3e09e022/src/examples/get-liquidation-price.ts#L18)
 
@@ -165,6 +167,7 @@ Jupiterの公表CLIは照会時点の建玉、マーク価格、清算価格を�
 ```
 
 - 金額・係数は10進整数の文字列です。USDと係数の尺度は `10^20`、SOL数量はlamport、担保額と費用は指定した担保mintの最小単位です。各価格はトークン1最小単位あたりのUSD原単位です。担保は各区間の最低担保オラクル価格で評価します。[価格・通貨の尺度](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/crates/programs/src/constants/mod.rs#L4)
+- BTC・ETHの `sizeInTokens` は取引所の指数トークン原単位です。BTC・ETHの枚数や担保mintの桁数から換算しません。各区間に指数原単位の評価額を示す出典 `indexValueSource` と、安値・高値それぞれでの建玉の評価額 `lowValueUsd`・`highValueUsd`（USD20）を追加します。元資料で確認できた値が `low`・`high` と数量の積に一致する場合のみ判定します。価格と数量から自己計算した値で欠落を補わないでください。
 - `entryTime` はシグナルの次に入る5分足の開始時刻です。各 `periods` はこの時刻から連続する半開区間で、時刻はUTCミリ秒です。`knownAt` は区間全体の資料が揃った時刻です。期間の途中に口座条件・プール損益上限・費用・設定等が変わる場合は区間を分割してください。`complete` はその区間のすべての有効なオラクル更新・条件を収録したときに設定します。欠落や範囲外は保留です。
 - `low` と `high` は区間内の方向別オラクル価格の最小・最大です。ロングでは各更新の最低価格、ショートでは最高価格を使います。`entryOraclePrice` は最初の更新の同種の価格です。利確・損切幅はこの価格から判定します。複数の条件が同一区間内に成立し順序を決められない場合は保留です。より細かい記録があれば複数区間に分けられます。[オラクルの選択](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/crates/model/src/price.rs#L46)
 - `cappedImpactUsd` は全決済の負の価格インパクトに取引所の制限を適用した値です。正のインパクトはゼロにします。`poolPnlUsd`・`cappedPoolPnlUsd` はトレーダー向け上限の適用前後のプールPnLです。`closeCostAmount` は全決済の取引・借入・資金調達にかかる担保原単位の合計で、清算料を除きます。清算料は独立して表示します。[上限適用](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/crates/model/src/position.rs#L360)

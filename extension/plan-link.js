@@ -4,6 +4,7 @@ import { fileLane, sourceEventKey } from './review.js';
 import { tr } from './i18n.js';
 import { entryProof, referenceId } from './native-plan-link.js';
 import { GMTRADE_POOLS } from './gmtrade-settlement.js';
+import { receiptTerms } from './order-intent.js';
 // A user's association is kept beside the imported records. An exchange re-import
 // can update fills without erasing the choice or changing which account/order it means.
 const entry = (event) => (event.type === 'fill' || !!event.nativeEntryId) && ['新規', '増玉'].includes(event.action);
@@ -19,12 +20,13 @@ function samePlanScope(plan, p, mode = 'live') {
 }
 
 function matchesAction(plan, p, first) {
-  if (!plan?.capture) return true;
-  const purpose = plan.capture.purpose;
-  if (!isEntryCapture(plan.capture) || (p.native && purpose === 'reverse') || (purpose === 'open' && first.action !== '新規') ||
+  const terms = receiptTerms(plan);
+  if (!terms) return true;
+  const purpose = terms.purpose;
+  if (!isEntryCapture(terms) || (p.native && purpose === 'reverse') || (purpose === 'open' && first.action !== '新規') ||
       (purpose === 'increase' && first.action !== '増玉')) return false;
-  // The exchange button capture is limited to the USDC-USDC pool.
-  if (p.native && p.venue === 'gmtrade' && !GMTRADE_POOLS.get(p.market)?.endsWith('[USDC-USDC]')) return false;
+  // Both the bound form and the captured button refer to this exact pool.
+  if (p.native && p.venue === 'gmtrade' && GMTRADE_POOLS.get(p.market)!==plan.symbol+'/USD [USDC-USDC]') return false;
   return true;
 }
 

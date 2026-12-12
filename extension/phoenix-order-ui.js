@@ -1,3 +1,4 @@
+import { receiptTerms } from './order-intent.js';
 import { phoenixOrderHistory } from './phoenix-order-history.js';
 import { currentPhoenixProof } from './phoenix-plan-link.js';
 import { validReference } from './verified-references.js';
@@ -7,8 +8,8 @@ import { tr } from './i18n.js';
 
 export function phoenixOrderControl(plan,plans,refresh) {
   const box=el('div');
-  if (plan.venue!=='phoenix' || !plan.capture) return box;
-  box.append(el('p',tr('この確定画面から計画IDと注文応答の対応を確認できません。Phoenixの公開履歴にあるIDを登録すると照会できます。',
+  if (plan.venue!=='phoenix' || !receiptTerms(plan)) return box;
+  if (plan.capture) box.append(el('p',tr('この確定画面から計画IDと注文応答の対応を確認できません。Phoenixの公開履歴にあるIDを登録すると照会できます。',
     'The confirmation screen does not identify which response belongs to this plan. Register an ID from Phoenix public history to verify the order.')));
   if (!validReference(plan,plan.entryReference)) return box;
   const own=p=>p.venue==='phoenix' && p.account===plan.account && p.subaccount===plan.subaccount && p.symbol===plan.symbol;
@@ -17,7 +18,7 @@ export function phoenixOrderControl(plan,plans,refresh) {
     return box;
   }
   const result=plan.phoenixOrder;
-  if (!['market','limit'].includes(plan.capture.orderType)) box.append(el('p',tr('操作時の成行・指値が未収録のため、注文の照合を保留します。',
+  if (!['market','limit'].includes(receiptTerms(plan).orderType)) box.append(el('p',tr('操作時の成行・指値が未収録のため、注文の照合を保留します。',
     'Order verification is on hold because the order type was not recorded at the time of the action.')));
   else if (result?.packet && !currentPhoenixProof(plan,result)) box.append(el('p',tr('注文の種類と約定順を再照会してください。',
     'Recheck the order type and execution sequence.')));

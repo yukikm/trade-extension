@@ -8,6 +8,7 @@ import { quoteLabels, candleLabels, planNotes } from './plan-labels.js';
 import { readLivePreset, livePresetProvenance } from './presets.js';
 import { dailyOpeningTails, dailyOrderChanges, dailyProjection } from './daily-pnl.js';
 import { nativeEntryPlan } from './native-plan.js';
+import { orderIntent } from './order-intent.js';
 import { loadMarket, phoenixAssumption } from './market.js';
 import { currentCandleWindow } from './click-candle.js';
 import { entryNotional, priceIndex, replay, scenario } from './analysis.js';
@@ -606,6 +607,8 @@ export function createLiveService({
       ],
       source: [reference.source, ...(sim ? [data.spotSource, data.perpSource] : [])],
     };
+    const intent = orderIntent(snapshot,draft.orderDraft,record);
+    if (intent) record.orderIntent = intent;
     record.reproduction = await freezePlanEvidence(data,sim,{...terms,notional,compareNotional},cutoff,draft.revision ?? record.id);
     if (sim) Object.assign(record,await readSimilar({venue,symbol,side:terms.side,cutoff,data,account:record.account ?? record.dailyAccount}));
     if (draft.revision != null && revisions.get(scope) !== draft.revision) throw Error(tr('注文入力が更新されました。','Order inputs have changed.'));
@@ -665,7 +668,11 @@ export function createLiveService({
           const generations = record.dailyAccount ? { [JSON.stringify([record.venue, record.dailyAccount])]: record.dailyGeneration } : {};
           if (record.referenceAccount) generations[JSON.stringify([record.venue,record.referenceAccount])] = record.referenceGeneration;
           if (record.observation) generations[JSON.stringify([record.venue, record.account])] = record.observation.generation;
-          await savePlan({ ...pinned, time: savedAt, savedAt }, generations);
+          const manual = { ...pinned, time: savedAt, savedAt };
+          // Keep the scope and direction seen before the order. This is
+          // never a substitute for a trusted click or for its rule ledger.
+          if (manual.venue === 'phoenix' && manual.observation) manual.subaccount = 'PDA 0 / 0';
+          await savePlan(manual, generations);
         } catch (error) {
           // The worker might have stopped after committing the IndexedDB write
           // but before acknowledging the click. The UUID identifies that snapshot.

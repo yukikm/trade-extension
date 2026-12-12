@@ -758,7 +758,8 @@
       const observation = accountTracking?.observation() ?? null;
       const input = size.positionOrder ?? {size:{kind:'unknown'},ticket:{operation:'unknown'}};
       const market = context.venue === 'bulk' ? observation && accountTracking.bulkMarketOrder() : size.mode === 'Market';
-      return {observation,...input,ticket:{...input.ticket,orderType:market ? 'market' : null},ratioPct:byId('ratio').value};
+      const orderType = market ? 'market' : size.mode === 'Limit' ? 'limit' : null;
+      return {observation,...input,ticket:{...input.ticket,orderType}, fieldSide:size.side,ratioPct:byId('ratio').value};
     }
     function orderIdentity() {
       const source = byId('source').value;

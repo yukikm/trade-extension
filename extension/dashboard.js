@@ -449,9 +449,11 @@ function renderPlans() {
         (p.venue === 'bulk' ? ' · ' + bulkClickLabel(p) : '') +
         tr(' · 取引口座 ', ' · Account ') + p.account + ' · ' + (p.capture.ruleVersion ? tr('休止ルール v', 'Order safeguards v') + p.capture.ruleVersion : tr('このタブの休止条件', 'Safeguards for this tab'))));
     }
+    if (!p.capture && p.orderIntent) box.append(el('p',tr(
+      '注文前に手動で保存した計画です。','Manually saved pre-trade plan.')));
     if (p.capture && p.status === 'no-estimate') {
       box.append(el('h3', venueNames[p.venue] + ' · ' + p.symbol + ' ' + (p.side === 'long' ? tr('ロング', 'Long') : tr('ショート', 'Short'))),
-        el('p', utc(p.time) + tr(' · 注文欄 ', ' · Order field ') + (p.capture.rawQuantity ?? p.inputValue) + ' ' + p.inputUnit),
+        el('p', utc(p.time) + tr(' · 注文欄 ', ' · Order field ') + (p.capture.rawQuantity ?? p.capture.displayedQuantity ?? p.inputValue) + ' ' + p.inputUnit),
         el('p', tr('操作時点の試算なし。約定は取引明細で照合できます。', 'No estimate at the time of the action. Check fills in Trade review.')),
         ...(p.capture.confirmation ? [el('p', p.capture.confirmation.route + ' · ' +
           (p.capture.confirmation.activation === 'enter-click' ? 'Enter' : tr('ボタン', 'Button')) +
