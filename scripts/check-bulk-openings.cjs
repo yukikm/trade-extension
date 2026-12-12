@@ -6,14 +6,16 @@ const { extension, launchOptions } = require('./extension-browser.cjs');
 const { readJournal } = require('./history-fixture.cjs');
 const owner = '11111111111111111111111111111111', symbol = 'SOL-USD';
 const nano = slot => String(BigInt(Date.UTC(2026,11,1) + slot * 1000) * 1000000n);
+// The split entry averages 1.5s. After reducing to one lot, add one at 4s.
+const weightedOpen = String(BigInt(nano(2)) + 750_000_000n);
 
-async function verify(locale) {
+async function verify(locale, liquidation = false) {
   const browser = await chromium.launch(launchOptions(false, true, locale));
   try {
     const page = await browser.newPage({ locale });
     page.setDefaultTimeout(6000);
     const ja = locale.startsWith('ja');
-    let from = 1, closed = false;
+    let from = liquidation ? 0 : 1, closed = liquidation, coverage = 'complete';
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.route('**/*', route => {
@@ -35,9 +37,24 @@ async function verify(locale) {
       const data = type === 'fills' ? fills.filter(([slot]) => slot >= startSlot).map(([slot,isBuy,amount,price,orderIdTaker]) =>
         ({symbol,iso:false,taker:owner,slot,sequence:1,timestamp:nano(slot),amount,price,isBuy,orderIdTaker,reasonCode:0,fee:'-0.02'})) :
         type === 'fundingHistory' ? [{owner,symbol,iso:false,slot:5,sequence:1,timestamp:nano(5),size:'2',payment:'-0.10'}].filter(r => r.slot >= startSlot) :
-        type === 'positions' && closed ? [{owner,symbol,iso:false,openTime:nano(1),closeTime:nano(7),closeSlot:7,sequence:1,quantity:'2',
+        type === 'positions' && closed ? [{owner,symbol,iso:false,openTime:weightedOpen,closeTime:nano(7),closeSlot:7,sequence:1,quantity:'2',
           totalVolume:'6',avgOpenPrice:'12',avgClosePrice:'14',fees:'-0.1',funding:'-0.1',realizedPnl:'6'}] : [];
-      return route.fulfill({json:{data,page:{coverage:'complete',startSlot,endSlot:closed?8:6,asOfSlot:closed?8:6,hasMore:false,nextCursor:null}}});
+      if (liquidation) {
+        // Put the reduction between two independently posted funding balances.
+        if (type === 'fills') {
+          for (const row of data) {
+            if (row.slot >= 3) row.slot += 3;
+            if (row.slot === 6) Object.assign(row, { amount: '1.0004', reasonCode: 1, reason: 'liquidation', takerFee: row.fee });
+          }
+        } else if (type === 'positions') data[0].closeSlot = 10;
+        else if (type === 'fundingHistory') {
+          data[0].slot = 8;
+          data.push(...[5, 7].map(slot => ({...data[0], slot, timestamp: nano(slot === 5 ? 2.5 : 3.5),
+            size: slot === 5 ? '2' : '1', payment: '0' })));
+        }
+      }
+      const endSlot = liquidation ? 11 : closed ? 8 : 6;
+      return route.fulfill({json:{data,page:{coverage,startSlot,endSlot,asOfSlot:endSlot,hasMore:false,nextCursor:null}}});
     });
     async function journal() {
       await page.goto('http://localhost:8874/');
@@ -57,6 +74,18 @@ async function verify(locale) {
     await journal();
     await account();
     await full();
+    if (liquidation) {
+      await page.getByText(ja ? /部分清算1件の数量/ : /Verified 1 partial liquidation/).waitFor();
+      await journal();
+      const stored = await readJournal(page);
+      assert.equal(stored.events.find(e => e.liquidation).liquidation.reported, '1.0004');
+      assert.equal(stored.syncPoints.length, 0);
+      const details = page.locator('table').filter({has:page.getByRole('columnheader', { name:ja ? /決済 UTC/ : /Clos.*UTC/ })});
+      await details.getByRole('button').first().click();
+      await page.locator('.review-detail').getByText(/1\.0004.*2 → 1/).waitFor();
+      assert.deepEqual(errors, []);
+      return;
+    }
     const gap = page.locator('summary').filter({hasText:ja?'BULK 照合保留の明細・不足範囲':'Unresolved BULK records and coverage'});
     await gap.first().waitFor();
     await page.waitForFunction(async () => (await (await import('./review-history.js')).loadStoredHistory()).bulkGaps.length === 1);
@@ -82,7 +111,28 @@ async function verify(locale) {
     assert.equal(file.events.length,6);
     assert.equal(file.events.at(-1).settlement.fees,'0.1');
     assert.equal(file.events.at(-1).settlement.funding,'0.1');
+    coverage = 'unknown';
+    await full();
+    const notice = page.getByText(ja ? /取得期間の網羅性は未確認です/ : /Coverage of the requested period is unconfirmed/);
+    await notice.waitFor();
+    await journal();
+    await notice.waitFor();
+    file = await readJournal(page);
+    assert.equal(file.events.length, 6);
+    assert.equal(file.syncPoints.length, 0);
+    coverage = 'complete';
+    await account();
+    await full();
+    await page.getByRole('button', {name:ja?'差分を照合して取り込む':'Verify and import updates'}).waitFor();
+    await notice.waitFor({ state: 'detached' });
+    assert.equal((await readJournal(page)).events.length, 6);
     assert.deepEqual(errors,[]);
   } finally { await browser.close(); }
 }
-(async () => { for (const language of ['ja-JP','en-US']) await verify(language); console.log('BULK opening, remaining basis, gaps and settlement in Japanese and English'); })().catch(error => { console.error(error); process.exitCode=1; });
+(async () => {
+  for (const language of ['ja-JP','en-US']) {
+    await verify(language);
+    await verify(language, true);
+  }
+  console.log('BULK opening, remaining basis, gaps, partial liquidation and settlement in Japanese and English');
+})().catch(error => { console.error(error); process.exitCode=1; });

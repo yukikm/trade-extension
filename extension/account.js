@@ -575,7 +575,7 @@ function showBulk(container, result) {
       )
     );
     details.append(
-      el('p', tr('開始 ', 'Opened ') + new Date(p.openedAt).toISOString() + tr('　決済 ', ' · Closed ') + new Date(p.closedAt).toISOString()),
+      el('p', tr('BULK集計の開始時刻 ', 'BULK settlement open time ') + new Date(p.openedAt).toISOString() + tr('　決済 ', ' · Closed ') + new Date(p.closedAt).toISOString()),
       el(
         'p',
         tr('平均建値 $', 'Avg. entry $') +
@@ -947,6 +947,10 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
             output.prepend(sync);
             if (r.gaps.length) output.append(bulkGapPanel(r.gaps));
             let summary = bulkOpenSummary(r);
+            const derived = r.confirmedHistory.events.filter(e => e.liquidation).length;
+            if (derived) summary += tr(
+              ` 部分清算${derived}件の数量を前後の資金調達明細と決済集計で照合しました。元の数量は取引詳細に表示します。`,
+              ` Verified ${derived} partial liquidation size(s) against funding balances and settlements. Original sizes appear in trade details.`);
             if (r.unassignedFundingSymbols.length) {
               const symbols = bulkSymbols(r.unassignedFundingSymbols);
               summary += tr(

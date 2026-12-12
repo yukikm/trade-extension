@@ -151,11 +151,17 @@ export function parseHistory(input, { allowSettlements = false, stored = false }
         event.quantity = canonical(row.quantity, 'quantity', true);
         event.price = canonical(row.price, 'price', true);
         event.fee = canonical(row.fee, 'fee');
+        if (allowSettlements && event.venue === 'bulk' && row.liquidation != null) {
+          const { reported, before, after } = row.liquidation;
+          event.liquidation = { reported: canonical(reported, 'reported', true),
+            before: canonical(before, 'before'), after: canonical(after, 'after') };
+        }
         if (allowSettlements && row.settlement != null) {
           const v = row.settlement;
           if (event.venue !== 'bulk' || v.source !== 'BULK closed positions') throw new Error(tr('決済集計の出典が不正です。', 'Invalid settlement source.'));
           event.settlement = {source:v.source, gross:canonical(v.gross, 'gross'),
-            fees:canonical(v.fees, 'fees'), funding:canonical(v.funding, 'funding')};
+            fees:canonical(v.fees, 'fees'), funding:canonical(v.funding, 'funding'),
+            ...(v.coverageLimited === true && { coverageLimited: true })};
         }
         if (row.orderId != null) event.orderId = label(row.orderId, 'orderId');
         if (row.planId != null) event.planId = label(row.planId, 'planId');

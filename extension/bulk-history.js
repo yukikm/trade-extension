@@ -103,6 +103,8 @@ async function records(type, owner, fetcher, startSlot, scan, allowUnknownScope)
           row.reasonCode !== 0 || (row.reason != null && row.reason !== 'normal') ||
           feeConflict);
         rows.push({ nano, slot, seq, event, unsupported, feeConflict, fundingSize: fill ? null : row.size,
+          liquidation: fill && lane == null && row.taker === owner && row.maker !== owner &&
+            row.reasonCode === 1 && row.reason === 'liquidation' && ownFee != null && !feeConflict,
           ...(fill && row.maker === row.taker && { otherOrderId: row.orderIdTaker }) });
       }
       if (!scan && rows.length > 30000) invalid(tr('取得上限（3万明細）', 'import limit (30,000 records)'));
@@ -162,6 +164,86 @@ export function keepBulkHistory(saved, imported) {
 }
 // The venue publishes USD PnL and fees to a limited precision.
 const agrees = (a, b, tolerance) => a != null && b != null && Math.abs(Number(a) - Number(b)) <= tolerance;
+
+function nanoseconds(ms, subMs = '') {
+  return BigInt(ms) * 1_000_000n + BigInt(subMs.padEnd(6, '0'));
+}
+
+function matchesOpening(position, settlement) {
+  const first = position.events[0];
+  const reported = nanoseconds(settlement.openedAt, settlement.openedSubMs);
+  if (reported === nanoseconds(first.time, first.subMs)) return true;
+
+  // BULK can report a quantity-weighted openTime. Each increase truncates
+  // to whole nanoseconds. A reduction leaves the time of the remaining lots
+  // unchanged. Reversals already have separate close and entry legs here.
+  let remaining = 0n;
+  let average = 0n;
+  for (const event of position.events) {
+    if (event.type !== 'fill') continue;
+    const quantity = decimal(event.quantity);
+    if (event.action === '新規' || event.action === '増玉') {
+      const time = nanoseconds(event.time, event.subMs);
+      average = (average * remaining + time * quantity) / (remaining + quantity);
+      remaining += quantity;
+    } else {
+      remaining -= quantity;
+    }
+  }
+  return reported === average;
+}
+
+// A partial liquidation can report a fractional lot. Never round that fill
+// into a flat boundary. Infer a reduction only from two adjacent, independently
+// recorded funding balances, then check ALL balances in the same market.
+function liquidationReductions(all, offGrid, increments) {
+  const lanes = new Map(), reductions = new Map();
+  for (const row of all) {
+    const key = scope(row.event);
+    if (!offGrid.has(key)) continue;
+    if (!lanes.has(key)) lanes.set(key, []);
+    lanes.get(key).push(row);
+  }
+  const exact = value => numeric(value) ? decimal(value, { exact: true }) : null;
+  for (const [key, rows] of lanes) {
+    const bad = rows.filter(r => r.offGrid);
+    if (bad.length !== 1 || !bad[0].liquidation) continue;
+    const [fill] = bad, i = rows.indexOf(fill);
+    const prev = rows[i - 1], next = rows[i + 1];
+    if (prev?.event.type !== 'funding' || next?.event.type !== 'funding' ||
+        !(prev.slot < fill.slot && fill.slot < next.slot && prev.nano < fill.nano && fill.nano < next.nano)) continue;
+    const before = exact(prev.fundingSize), after = exact(next.fundingSize);
+    const step = increments.get(fill.event.symbol), reported = exact(fill.event.quantity);
+    if (!before || !after || !reported || reported % (UNIT / 10n ** 18n) ||
+        before * after <= 0n || before % step || after % step ||
+        (before > 0n) !== (fill.event.side === 'sell')) continue;
+    const quantity = before > 0n ? before - after : after - before;
+    if (quantity <= 0n || reported <= quantity || (reported - quantity) * 2n >= step) continue;
+    let balance = 0n;
+    const consistent = rows.every(row => {
+      if (row.event.type === 'funding') return exact(row.fundingSize) === balance;
+      const size = row === fill ? quantity : decimal(row.event.quantity);
+      balance += row.event.side === 'buy' ? size : -size;
+      return true;
+    });
+    if (consistent && balance === 0n) reductions.set(key, {
+      ...fill.event, quantity: textAmount(quantity),
+      liquidation: { reported: textAmount(reported), before: textAmount(before), after: textAmount(after) },
+    });
+  }
+  return reductions;
+}
+
+function verifiesReduction(p, row) {
+  if (!p.events.some(e => e.liquidation)) return true;
+  if (!row.scopeKnown || !p.events.some(e => e.liquidation && e.action === '部分決済')) return false;
+  const volume = p.events.reduce((sum, e) => e.type === 'fill' ? sum + decimal(e.quantity) : sum, 0n);
+  if (row.volume == null || volume !== decimal(row.volume, { exact: true })) return false;
+  // Compare the replay, before applying any settlement overrides.
+  const gross = decimal(row.realized), fees = decimal(row.fees), funding = decimal(row.funding);
+  return [decimal(p.grossExact) - gross, decimal(p.feesExact) + fees, decimal(p.fundingExact) + funding,
+    decimal(p.netExact) - gross - fees - funding].every(d => d > -UNIT / 200n && d < UNIT / 200n);
+}
 
 function snapshotReceipts(source) {
   const result = {};
@@ -291,7 +373,7 @@ function prependVerified(refresh, fills, payments) {
   for (const { settlement, ...event } of refresh.events) {
     const [slot, seq] = event.id.split(':').map(u64);
     if (slot >= BigInt(refresh.boundary)) continue;
-    const nano = BigInt(event.time) * 1000000n + BigInt((event.subMs ?? '').padEnd(6, '0'));
+    const nano = nanoseconds(event.time, event.subMs);
     const stream = event.type === 'fill' ? fills : payments;
     stream.rows.push({ nano, slot, seq, event, verifiedPrefix: true, unsupported: blocked.has(event.orderId) });
   }
@@ -340,7 +422,8 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
   const unknownMarkets = new Set([...trades, ...funding].filter(row => row.event.subaccount === '?').map(row => row.event.symbol));
   for (const row of native.positions) if (row.subaccount === '?') unknownMarkets.add(row.symbol);
   const offGrid = new Map();
-  for (const { event } of trades) {
+  for (const row of trades) {
+    const { event } = row;
     if (event.subaccount === '?') continue;
     const step = increments.get(event.symbol);
     if (!step || !numeric(event.quantity) || Number(event.quantity) <= 0) invalid(tr('銘柄の数量精度', 'quantity precision'));
@@ -349,8 +432,10 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
     // A material correction anywhere in the lane could manufacture a flat
     // boundary, including at a previously closed position or a reversal.
     const difference = qty > rounded ? qty - rounded : rounded - qty;
-    if (!rounded || difference > step / 1000000n) offGrid.set(scope(event), event.symbol);
-    else event.quantity = textAmount(rounded);
+    if (!rounded || difference > step / 1000000n) {
+      row.offGrid = true;
+      offGrid.set(scope(event), event.symbol);
+    } else event.quantity = textAmount(rounded);
   }
   const all = [...trades, ...funding].sort((a, b) => {
     for (const k of ['nano', 'slot', 'seq']) if (a[k] !== b[k]) return a[k] < b[k] ? -1 : 1;
@@ -372,11 +457,18 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
   // Never replay them, even if a sub-lot quantity would round to zero.
   if (!scan && all.length > 30_000) invalid(tr('取得上限（3万明細）', 'import limit (30,000 records)'));
   const source = all.map(row => row.event);
-  const history = parseHistory({
-    version: 1, startsFlat: true,
-    events: source.filter(e => e.subaccount !== '?' && !offGrid.has(scope(e))),
-  });
-  const excluded = new Set(offGrid.keys()), unassignedFunding = new Set(), unassigned = new Set();
+  // Keep raw gap evidence untouched. A derived quantity is for a full journal
+  // replay only, never a live guard, a delta baseline or a verified order.
+  const reductions = includeOpen && !daily && !refresh && !coverage.partial && offGrid.size
+    ? liquidationReductions(all, offGrid, increments) : new Map();
+  const excluded = new Set([...offGrid.keys()].filter(k => !reductions.has(k)));
+  const replay = [];
+  for (const row of all) {
+    if (row.event.subaccount === '?' || excluded.has(scope(row.event))) continue;
+    replay.push(row.offGrid ? reductions.get(scope(row.event)) : row.event);
+  }
+  const history = parseHistory({ version: 1, startsFlat: true, events: replay }, { allowSettlements: true });
+  const unassignedFunding = new Set(), unassigned = new Set();
   const events = includeOpen || daily ? reviewEvents(history, excluded, unassignedFunding, unassigned) : history.events;
   const { closed, open } = reconstructPositions({ events });
   const nativeByKey = new Map(native.positions.map((p) => [positionKey(p), p]));
@@ -389,8 +481,8 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
     if (
       !row ||
       endCounts.get(key) !== 1 ||
-      row.openedAt !== p.openedAt ||
-      row.openedSubMs !== (p.events[0].subMs ?? '') ||
+      !matchesOpening(p, row) ||
+      (reductions.has(scope(p)) && !verifiesReduction(p, row)) ||
       (daily && !row.scopeKnown) ||
       !row.signedQuantity || decimal(row.signedQuantity) === 0n ||
       Number(row.signedQuantity) > 0 !== (p.side === 'long')
@@ -496,12 +588,14 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
     }
   }
   const allowed = new Set([...matched, ...open].map(scope).filter((k) => !excluded.has(k)));
+  for (const key of reductions.keys()) if (allowed.has(key)) offGrid.delete(key);
   const settlements = new Map();
   for (const p of matched) {
     const row = nativeByKey.get(positionKey(p));
     const event = p.events.at(-1);
     settlements.set(JSON.stringify([scope(p), event.id]), {
       source: 'BULK closed positions',
+      ...(!covered && { coverageLimited: true }),
       gross: row.realized,
       fees: signedCost(row.fees),
       funding: signedCost(row.funding),
@@ -528,7 +622,7 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
     if (event.subaccount != null || !/^(SOL|BTC|ETH)-USD$/.test(event.symbol)) continue;
     if (otherOrderId) orderFills.set(otherOrderId, false);
     if (!event.orderId) continue;
-    const verified = Boolean(fills.interval && !unsupported && allowed.has(scope(event)));
+    const verified = Boolean(fills.interval && !unsupported && allowed.has(scope(event)) && !reductions.has(scope(event)));
     orderFills.set(event.orderId, verified && orderFills.get(event.orderId) !== false);
   }
   // Even an unsupported second leg of a self-trade can invalidate a link.
@@ -567,7 +661,7 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
     events, closed, matched, settlements, scope,
   });
   let checkpoint, checkedRange;
-  if (includeOpen && !daily && !coverage.partial && covered && before && after && !excluded.size &&
+  if (includeOpen && !daily && !coverage.partial && covered && before && after && !excluded.size && !reductions.size &&
       all.length === confirmedHistory.events.length && importedCount === native.positions.length) {
     const through = Math.min(...ranges.map(r => r[1]));
     const from = Math.max(ranges[0][0], ranges[1][0]);
