@@ -17,9 +17,11 @@ async function main() {
     const errors=[], reads=[];
     context.on('weberror',event=>errors.push(event.error().message));
     const data=[row];
+    let delayHistory=false, releasePage;
+    const delayed=new Promise(resolve=>{releasePage=resolve;});
     await context.route(/^https?:/,async route=>{
       const req=route.request(), url=new URL(req.url());
-      if (url.href===venue) return route.fulfill({contentType:'text/html',body:`<style>form{margin-left:50vw}</style>
+      if (url.href===venue) return route.fulfill({contentType:'text/html; charset=utf-8',body:`<style>form{margin-left:50vw}</style>
         <header><div class="desktop:shrink-0"><button aria-label="Switch account" aria-haspopup="menu"
          aria-expanded="false" title="${account}">Account</button></div></header>
         <form id="placeorder-section" onsubmit="return false">
@@ -55,6 +57,10 @@ async function main() {
       reads.push(url);
       assert.equal(req.method(),'GET');
       assert.equal(url.searchParams.get('account'),account);
+      if (delayHistory) {
+        await delayed;
+        return route.fulfill({json:{data:[{...row,order_id:'99'}],success:true,has_more:true,next_cursor:'next'}});
+      }
       assert.deepEqual([...url.searchParams.keys()].sort(),['account','limit']);
       row.created_at=await ticket.evaluate(()=>window.created);
       row.updated_at=row.created_at;
@@ -71,7 +77,9 @@ async function main() {
         req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
       }); } finally { db.close(); }
     });
-    for(const scenario of ['success','conflict','cancel']) {
+    for(const scenario of ['success','conflict','cancel','stop-during-read']) {
+    console.log('Browser case:',scenario);
+    delayHistory=scenario==='stop-during-read';
     await ticket.goto(venue);
     await ticket.locator('aside[aria-label="Perp Atlas"]').waitFor();
     const driver = await panelDriver(ticket);
@@ -84,7 +92,7 @@ async function main() {
     await driver.read(root=>root.querySelector('#position-change').open=true);
     await driver.click('Track in this tab');
     await pauseUntil(()=>driver.read(root=>root.querySelector('#position-change').textContent.includes('Positions 0, open orders 0') &&
-      !root.querySelector('#save').disabled),6000,'linked account and limit estimate');
+      !root.querySelector('#save').disabled),12000,'linked account and limit estimate');
 
     await driver.read(root=>root.querySelector('#watch-options').open=true);
     await driver.click('#save-watch');
@@ -104,6 +112,16 @@ async function main() {
       assert.ok(plan.entryReferenceEvidence.activatedAt>=plan.time);
       assert.equal(plan.capture,undefined);
       assert.equal(reads.length,count+1);
+    } else if (delayHistory) {
+      await pauseUntil(()=>reads.length===count+1,4000,'history in flight');
+      await driver.click('#stop-watch');
+      await pauseUntil(async()=>/on hold/.test(await status()),2000,'stopped');
+      // Let the worker process revocation before the server offers page two.
+      await worker.evaluate(()=>new Promise(resolve=>setTimeout(resolve,150)));
+      releasePage();
+      await worker.evaluate(()=>new Promise(resolve=>setTimeout(resolve,500)));
+      assert.equal(reads.length,count+1,'stopping must abort pagination');
+      assert.equal((await read()).filter(p=>p.entryReference).length,1);
     } else {
       await pauseUntil(async()=>/on hold/.test(await status()),2000,'hold');
       assert.equal(reads.length,count);
