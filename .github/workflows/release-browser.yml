@@ -149,7 +149,15 @@ jobs:
           assets="$RUNNER_TEMP/published-assets.json"
           inspect_assets() {
             missing=()
-            gh api --paginate "$api/releases/$RELEASE_ID/assets?per_page=100" | jq -s 'add // []' > "$assets"
+            # Both the initial inventory and the final re-read must contain
+            # only the four public downloads and their checksum file.
+            gh api --paginate "$api/releases/$RELEASE_ID/assets?per_page=100" |
+              jq -se --args '
+                select(length > 0 and all(.[]; type == "array")) | add |
+                select(all(.[]; .name as $name |
+                  ($name | type) == "string" and ($ARGS.positional | index($name)) != null))
+              ' "${files[@]}" "$sums" > "$assets" \
+              || { echo "::error::Unexpected public release inventory"; return 1; }
             for name in "${files[@]}" "$sums"; do
               digest=$(sha256sum "$name" | cut -d' ' -f1)
               if jq -e --arg name "$name" 'any(.[]; .name == $name)' "$assets" > /dev/null; then
@@ -163,7 +171,8 @@ jobs:
           }
           check_target
           inspect_assets
-          for name in "${missing[@]}"; do
+          for ((i=0; i<${#missing[@]}; i++)); do
+            name="${missing[i]}"
             case "$name" in
               *.zip) type=application/zip ;;
               *.html) type=text/html ;;
@@ -195,6 +204,7 @@ jobs:
           node-version: '24'
       - run: npm ci
       - run: npx --no-install playwright install --with-deps --no-shell chromium
+      - run: node scripts/check-release-assets.cjs
       - run: npm test
       - run: node scripts/check-market-migration.cjs
       - run: node scripts/check-gmtrade-submission.cjs
