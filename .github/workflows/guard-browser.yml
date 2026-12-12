@@ -40,7 +40,7 @@ jobs:
             node "$script" "$@" || result=1
             echo '::endgroup::'
           }
-          for scenario in live-guard venue-guards bulk-receipt interventions bulk-daily reversal-guard account-snapshot submission-notice; do
+          for scenario in live-guard venue-guards bulk-receipt interventions bulk-daily reversal-guard account-snapshot submission-notice notice-formats; do
             check_scenario "$scenario"
           done
           check_scenario account-snapshot --page
