@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 const { launchOptions, workerInfo, panelDriver, pauseUntil } = require('./extension-browser.cjs');
 const bulkChartWindow = require('./bulk-chart-window.cjs');
+const chartPointer = require('./chart-pointer.cjs');
 
 const venues = {
   bulk: 'https://app.bulk.trade/trade/SOL-USD',
@@ -29,29 +30,16 @@ async function hoverCandle(page, frame, box, left, bulkSymbol) {
   for (let i = 0; i < 10; i++) {
     const x = Math.round(box.x + box.width * (left - i * 0.02));
     await page.mouse.move(x - 12, y);
-    await frame.evaluate(bulk => {
-      window.chartTestHovered = null;
-      if (!bulk) return;
-      // The iframe can be scaled independently of the outer page. Read the
-      // pointer in the chart's own CSS pixels, then compare the corresponding
-      // UTC time against the native crosshair (possibly in local time).
-      window.chartTestUTC = null;
-      document.addEventListener('mousemove', event => {
-        const pane = event.target.closest('[data-name="pane-widget-chart-gui-wrapper"]');
-        if (!pane) return;
-        const rect = pane.getBoundingClientRect();
-        const scale = window.tradingViewApi.activeChart().getTimeScale();
-        window.chartTestUTC = scale.coordinateToTime((event.clientX - rect.left) / rect.width * scale.width());
-      }, { capture:true, once:true });
-    }, Boolean(bulkSymbol));
-    await page.mouse.move(x, y);
+    await frame.evaluate(() => { window.chartTestHovered = null; });
+    const pointer = await chartPointer(page, frame, x, y);
+    const utc = await pointer.check(Boolean(bulkSymbol));
     const expected = await pauseUntil(() => frame.evaluate(() =>
       window.chartTestHovered?.wall && window.chartTestHovered), 4000, 'native crosshair');
-    if (!bulkSymbol) return { x, y, expected };
+    if (!bulkSymbol) return { x, y, expected, pointer };
     // BULK can publish prices when no trades occurred. Only choose a
     // complete interval with volume. Never retry a failed OHLC match.
-    const utc = await frame.evaluate(() => window.chartTestUTC);
-    if (await traded(utc, expected, minutes)) return { x, y, expected: { ...expected, utc } };
+    if (await traded(utc, expected, minutes)) return { x, y, expected: { ...expected, utc }, pointer };
+    await pointer.dispose();
   }
   throw Error('No complete BULK interval with trades found on the chart.');
 }
@@ -69,18 +57,22 @@ async function changeResolution(frame, page, box) {
   const x = Math.round(box.x + box.width * 0.68), y = Math.round(box.y + box.height * 0.4);
   const range = () => frame.evaluate(() => window.tradingViewApi.activeChart().getVisibleRange());
   const before = await range();
-  await page.mouse.move(x, y);
+  await page.mouse.move(x - 12, y);
+  const pointer = await chartPointer(page, frame, x, y);
+  await pointer.check();
   await page.mouse.wheel(0, -170);
   if (journey) {
     const zoom = await pauseUntil(async () => {
       const view = await range();
       return view.to - view.from < before.to - before.from && view;
     }, 5000, 'zoom on the exchange chart');
+    await pointer.check();
     await page.mouse.down();
     await page.mouse.move(x + Math.round(box.width * 0.12), y, {steps:10});
     await page.mouse.up();
     await pauseUntil(async () => (await range()).to < zoom.to, 5000, 'scroll to earlier bars');
   }
+  await pointer.dispose();
   const next = await frame.evaluate(() => window.tradingViewApi.activeChart().resolution() === '5' ? '15' : '5');
   await setResolution(frame, next);
 }
@@ -147,16 +139,11 @@ async function check(context, venue) {
       await panel.click(inline ? (left === 0.6 || oneMinute ? '#inspect-candle' : '#candle-again') : '#pick-chart');
       await page.waitForTimeout(350);
       const box = await plot.boundingBox();
-      const { x, y, expected } = await hoverCandle(page, frame, box, left,
+      const { x, y, expected, pointer } = await hoverCandle(page, frame, box, left,
         journey && venue === 'bulk' ? symbol : null);
-      const overChart = await page.evaluate(({x,y}) => {
-        const el = document.elementFromPoint(x,y);
-        if (!el?.matches('iframe[id^="tradingview_"]')) return false;
-        const rect = el.getBoundingClientRect();
-        return el.contentDocument?.elementFromPoint(x-rect.x, y-rect.y)?.tagName === 'CANVAS';
-      }, {x,y});
-      assert.ok(overChart, 'Exchange chart is covered. Refusing to click.');
+      await pointer.check();
       await page.mouse.click(x, y);
+      await pointer.dispose();
       if (inline) {
         const actual = await pauseUntil(async () => {
           const state = await panel.read(root => ({

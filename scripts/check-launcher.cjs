@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const { extension, launchOptions, workerInfo, panelDriver, pauseUntil } = require('./extension-browser.cjs');
+const chartPointer = require('./chart-pointer.cjs');
 
 const installed = process.argv.includes('--installed');
 const manifest = require('../extension/manifest.json');
@@ -64,6 +65,56 @@ const gmtradeFixture = `<!doctype html><meta charset="utf-8"><body style="margin
   </div></div>
   <div class="tradeBox-exchangeForm-buttonDiv"><button type="submit" data-qa="confirm-trade-button">Long SOL</button></div>
 </div></body>`;
+
+async function checkChartPointer(context) {
+  const page = await context.newPage();
+  try {
+    for (const scale of [0.8, 1.3]) {
+      await page.setContent(`<body style="margin:0">
+        <iframe id="tradingview_fixture" style="position:relative;width:800px;height:250px;border:0;transform-origin:0 0;transform:scale(${scale})"
+          srcdoc='<body style="margin:0"><div data-name="pane-widget-chart-gui-wrapper">
+            <span data-name="legend-series-item"></span><canvas width="800" height="250"></canvas>
+            <button style="position:absolute;left:540px;top:80px;width:40px;height:40px">Order</button>
+          </div>'></iframe></body>`);
+      const frame = await (await page.locator('iframe').elementHandle()).contentFrame();
+      const x = 560 * scale, y = 100 * scale;
+      const sample = async () => {
+        await page.mouse.move(x - 12, y);
+        return chartPointer(page, frame, x, y);
+      };
+      // Subtracting the outer iframe origin alone incorrectly hits CANVAS.
+      assert.equal(await frame.evaluate(({x,y}) => document.elementFromPoint(x,y).tagName, {x,y}), 'CANVAS');
+      const blocked = await sample();
+      await assert.rejects(blocked.check(), /covered/);
+      await blocked.dispose();
+      await frame.locator('button').evaluate(node => { node.hidden = true; });
+      for (const change of ['cover', 'move', 'replace', 'outer']) {
+        const pointer = await sample();
+        await pointer.check();
+        await frame.evaluate(change => {
+          if (change === 'cover') document.querySelector('button').hidden = false;
+          if (change === 'move') frameElement.style.left = '2px';
+          if (change === 'replace') {
+            const canvas = document.querySelector('canvas');
+            canvas.replaceWith(canvas.cloneNode());
+          }
+          if (change === 'outer') {
+            const overlay = parent.document.createElement('div');
+            overlay.style.cssText = 'position:fixed;inset:0';
+            parent.document.body.append(overlay);
+          }
+        }, change);
+        await assert.rejects(pointer.check(), /covered/, change);
+        await pointer.dispose();
+        await frame.evaluate(() => {
+          document.querySelector('button').hidden = true;
+          frameElement.style.left = '';
+          parent.document.querySelector('body > div')?.remove();
+        });
+      }
+    }
+  } finally { await page.close(); }
+}
 
 async function main() {
   const context = await chromium.launchPersistentContext('', launchOptions(installed));
@@ -632,6 +683,7 @@ async function main() {
     }
     assert.deepEqual(unexpected, []);
     assert.deepEqual(errors, []);
+    if (!installed) await checkChartPointer(context);
     console.log(
       installed
         ? 'PASS installed MV3 (offline venue fixture)'
