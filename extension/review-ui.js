@@ -271,7 +271,7 @@ function comparePlans(p, claims, mode, accountReceipts = []) {
     if (plan.example)
       section.append(el('p', tr('デモ用の注文計画。入口前に固定したシナリオと架空の約定を比較します。', 'Demo plan. Compares scenarios fixed before entry with simulated fills.')));
     const tracked = fills[0].bulkOrder;
-    const label = fills[0].jupiterSubmit ? tr('確定した Jupiter 送信取引 ', 'Finalized Jupiter submission ') + fills[0].jupiterSubmit + tr(' ／ 計画 ', ' / Plan ') : fills[0].verifiedReference ? tr('登録IDと取引所の明細が一致 ', 'Registered ID matched exchange history ') + plan.entryReference + tr(' ／ 計画 ', ' / Plan ') :
+    const label = fills[0].jupiterSubmit ? tr('確定した Jupiter 送信取引 ', 'Finalized Jupiter submission ') + fills[0].jupiterSubmit + tr(' ／ 計画 ', ' / Plan ') : fills[0].verifiedReference ? tr('登録IDと取引所の明細が一致 ', 'Registered ID matched exchange history ') + (plan.entryReference ?? plan.gmSubmission?.order) + tr(' ／ 計画 ', ' / Plan ') :
       p.native ? tr('本人が照合した入口明細 ', 'Manually linked entry ') + referenceId(fills[0]) + tr(' ／ 計画 ', ' / Plan ') :
       tracked ? tr('確認済みの注文IDで自動照合 ', 'Matched by confirmed order ID ') + tracked.orderId + tr(' ／ 計画 ', ' / Plan ') :
       fills.some((e) => e.confirmedOrder) ? tr('本人が照合した注文 ', 'Manually linked order ') + fills[0].orderId + tr(' ／ 計画 ', ' / Plan ') :

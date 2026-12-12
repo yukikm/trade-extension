@@ -13,7 +13,7 @@ const events = {
 };
 const history = { events:[] };
 function setup(venue, overrides = {}) {
-  const first = { time:10, action:'新規', ...events[venue] };
+  const first = { time:10, action:'新規', ...events[venue], ...(overrides.market && {market:overrides.market}) };
   const position = {
     native:true, id:'native-' + venue, account:'wallet', venue, side:'long', symbol:'SOL',
     subaccount:venue === 'phoenix' ? 'PDA 0 / 0' : null, openedAt:10, closedAt:20,
@@ -73,6 +73,30 @@ test('GMTrade excludes unverified file events and keeps unknown costs unavailabl
   const report = compareExecution(p,plan,[p.events[0]]);
   assert.equal(report.fees,null);
   assert.equal(report.scenarios.length,0);
+});
+
+test('a GMTrade plan saved from the bound form cannot claim another pool through a manual association',()=>{
+  const wsol='xiLDzynfr7JEoYinAEunZtdz9ubjVAqa5Ap7gJ9y43L';
+  for (const market of [events.gmtrade.market,wsol]) {
+    const {p,plan,bind,index,positions}=setup('gmtrade',{market});
+    const saved={...plan,time:plan.savedAt,validUntil:10,observation:{account:plan.account,fetchedAt:8},
+      orderIntent:{purpose:'open-or-increase',orderType:'market',rawQuantity:'2'}};
+    assert.equal(eligiblePlans([saved],p,[p.events[0]],history,[]).length,market===wsol?0:1);
+    if(market===wsol) assert.throws(()=>bind(saved));
+    else assert.ok(bind(saved));
+    applyOrderLinks([bind(plan)],index);
+    const reason=item=>indexPlanFills(positions,[item],'live',index).get(p).get(item.id).reason;
+    assert.equal(reason(plan),undefined);
+    assert.equal(!!reason(saved),market===wsol);
+  }
+});
+
+test('a Phoenix form plan distinguishes a new entry from an increase during manual confirmation',()=>{
+  const {plan,bind}=setup('phoenix');
+  const saved={...plan,time:plan.savedAt,validUntil:10,observation:{account:plan.account,fetchedAt:8},
+    orderIntent:{purpose:'increase',orderType:'market',rawQuantity:'2'}};
+  assert.throws(()=>bind(saved));
+  assert.ok(bind({...saved,orderIntent:{...saved.orderIntent,purpose:'open'}}));
 });
 test('Phoenix reversals sharing the same chain event are excluded even in older imports', () => {
   const { input } = setup('phoenix');

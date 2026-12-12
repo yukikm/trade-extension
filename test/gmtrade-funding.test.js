@@ -4,7 +4,7 @@ import { capture, paymentFixture } from './fixtures/gmtrade-funding.js';
 import { reviewPositions } from '../extension/review-history.js';
 import { keyedClickHistory } from '../extension/click-history.js';
 import { base58 } from '../extension/gmtrade-wire.js';
-import { gmtradeImport, gmtradePositions, gmtradePage, gmtradeOwnerPage, importGmtrade } from '../extension/gmtrade.js';
+import { gmtradeFundingRows, gmtradeImport, gmtradePositions, gmtradePage, gmtradeOwnerPage, importGmtrade } from '../extension/gmtrade.js';
 import { fundingReceipt } from '../extension/gmtrade-funding.js';
 import { gmtradeCashPostings } from '../extension/native-cash-postings.js';
 import { checkedNativePositions, mergeNativePositions } from '../extension/native-history.js';
@@ -38,6 +38,40 @@ test('both sources reconcile a finalized partial-close funding receipt once, ind
   const [file] = gmtradeImport(gmtradePositions(importGmtrade([f.entry,f.partial,f.exit]).events),'file').positions;
   assert.equal(file.tradeHoldReason,'source');
   assert.equal(file.events[1].fundingReceipts,undefined);
+  assert.deepEqual(gmtradeFundingRows(file),[]);
+});
+
+test('funding details retain both unresolved legs and replace them with actual payments and a receipt', async () => {
+  const {fetcher,event} = paymentFixture(true);
+  const page = await gmtradeOwnerPage(event.user,{fetcher});
+  const [pending] = gmtradePositions(page.events);
+  const unresolved = gmtradeFundingRows(pending);
+  assert.deepEqual(unresolved.map(r=>[r.state,r.sourceAmount,r.currency,r.usdAmount,r.originalAmount]),[
+    ['payment','20','USDC',null,null],['claim','7','USDC',null,null],
+  ]);
+  assert.ok(unresolved.every(r => r.sourceId === pending.events[1].recordId));
+  for (const source of ['indexer','rpc']) {
+    const response = source === 'indexer' ? await gmtradeOwnerPage(event.user,{fetcher,checkFunding:true}) :
+      await gmtradePage(event.position,{fetcher});
+    const [preview] = gmtradePositions(response.events,source);
+    const [saved] = gmtradeImport([preview],source).positions;
+    const rows = gmtradeFundingRows(saved);
+    assert.deepEqual(rows,gmtradeFundingRows(preview));
+    assert.deepEqual(rows.map(r=>[r.state,r.field,r.sourceAmount,r.originalAmount,r.usdAmount]),[
+      ['paid','paidInCollateralAmount','11','-0.000011','-0.000011'],
+      ['paid','paidInSecondaryOutputAmount','2','-0.000002','-0.000002'],
+      ['received','CloseOrderV2.TransferChecked','7','0.000007','0.000007'],
+    ]);
+    assert.ok(rows.every(r => r.conversion.time === event.time && r.conversion.rate === '1' &&
+      r.conversion.market === saved.market));
+    assert.equal(rows[0].sourceId,saved.events[1].id);
+    assert.equal(rows[2].sourceId,fundingReceipt(saved.events[1],'short').id);
+    delete saved.events[1].claimOracles.long;
+    const [collateral,secondary,receipt] = gmtradeFundingRows(saved);
+    assert.deepEqual([collateral.state,secondary.state,receipt.state],['paid','payment_oracle','received']);
+    assert.equal(secondary.originalAmount,'-0.000002');
+    assert.equal(secondary.usdAmount,null);
+  }
 });
 
 test('later finalized payouts retain token amounts, while same-slot transactions require explicit block order', async () => {
@@ -45,6 +79,7 @@ test('later finalized payouts retain token amounts, while same-slot transactions
   assert.equal(p.tradeHoldReason,'receipt_oracle');
   const row = gmtradeCashPostings(p).find(r => r.field==='CloseOrderV2.TransferChecked');
   assert.deepEqual([row.originalAmount,row.usdAmount,row.postedAt],['0.000007',null,p.events[1].time+3000]);
+  assert.deepEqual(gmtradeFundingRows(p),[{...row,state:'receipt_oracle'}]);
   const [same] = await positions(capture({separate:true}),'rpc');
   assert.equal(same.tradeHoldReason,'receipt_oracle');
   assert.equal(fundingReceipt(same.events[1],'short').atoms,'7');

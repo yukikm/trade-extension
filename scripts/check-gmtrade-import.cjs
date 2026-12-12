@@ -88,7 +88,10 @@ const { tx, unit, program, indexedEvents } = require('./gmtrade-rpc-fixture.cjs'
       };
     }, { records, position: p.position });
     const panel = save.locator('..');
+    const preview = panel.getByRole('button',{name:'View history without saving',exact:true});
+    await preview.waitFor();
     await panel.locator('select').first().selectOption('position');
+    assert.equal(await preview.count(),0);
     await panel.getByLabel('Position address', { exact: true }).fill(p.position);
     await panel.getByRole('button', { name: 'Load history', exact: true }).click();
     await save.click();
@@ -116,6 +119,60 @@ const { tx, unit, program, indexedEvents } = require('./gmtrade-rpc-fixture.cjs'
     await entry.click();
     assert.match(await detail.innerText(), /取引純損益 \+\$5\.97/);
     assert.deepEqual((await stored()).nativePositions, verified);
+    // Inspect a two-page owner history. The extension already has RPC access,
+    // but an indexer-only preview must not silently disclose order addresses.
+    const snapshot = async () => ({
+      journal:await stored(),
+      scans:await page.evaluate(async () => {
+        const db = await (await import('./storage.js')).database();
+        const names = ['scans','streams','pages'];
+        return new Promise((resolve,reject) => {
+          const tx = db.transaction(names);
+          const reads = names.map(name => tx.objectStore(name).getAll());
+          tx.oncomplete = () => resolve(reads.map(read => read.result));
+          tx.onabort = () => reject(tx.error);
+        });
+      }),
+    });
+    const beforePreview = await snapshot();
+    await page.evaluate(events => {
+      window.previewLog = [];
+      window.permitPreview = false;
+      chrome.permissions.contains = async () => true;
+      chrome.permissions.request = async ({origins}) => {
+        window.previewLog.push(origins[0]);
+        return window.permitPreview;
+      };
+      window.fetch = async (url,init) => {
+        window.previewLog.push(url);
+        const {owner,before} = JSON.parse(init.body).variables;
+        return Response.json({data:{tradeEvents:events.filter(row => row.user === owner && row.id < before)
+          .toReversed().slice(0,100)}});
+      };
+    },indexedEvents(102).map(e=>({...e,feesClaimableFundingFeeShortTokenAmount:'7'})));
+    const owner = panel.getByLabel('公開口座アドレス');
+    const viewOnly = panel.getByRole('button',{name:'保存せずに履歴を見る',exact:true});
+    await owner.fill(program);
+    await panel.getByLabel('表示対象').selectOption('all');
+    assert.deepEqual(await page.evaluate(()=>window.previewLog),[]);
+    await viewOnly.click();
+    await body.getByText(/読み取り権限が必要/).waitFor();
+    assert.deepEqual(await page.evaluate(()=>window.previewLog),['https://gmx-solana-sqd.squids.live/*']);
+    await page.evaluate(()=>window.permitPreview = true);
+    await viewOnly.click();
+    await body.getByText(/閲覧のみ.*約定 100件.*決済済み建玉 50件/).waitFor();
+    await panel.getByRole('button',{name:'さらに古い履歴を取得',exact:true}).click();
+    await body.getByText(/閲覧のみ.*約定 102件.*決済済み建玉 51件/).waitFor();
+    assert.equal(await save.isVisible(),false);
+    assert.equal(await panel.locator('[data-history-resume]').isVisible(),false);
+    const requests = await page.evaluate(()=>window.previewLog);
+    assert.equal(requests.length,5);
+    assert.ok(requests.every(url=>url.startsWith('https://gmx-solana-sqd.squids.live/')));
+    assert.deepEqual(await snapshot(),beforePreview);
+    await owner.fill('');
+    assert.equal(await body.getByText(/閲覧のみ.*約定/).count(),0);
+    await panel.getByLabel('表示対象').selectOption('recent');
+    await page.reload();
     // Exercise incremental owner lookup separately. Only the newly closed
     // position should be offered for import, even on a repeated request.
     await page.evaluate(({ program, initial, updated }) => {
@@ -148,8 +205,8 @@ const { tx, unit, program, indexedEvents } = require('./gmtrade-rpc-fixture.cjs'
     assert.equal((await stored()).nativePositions.length, 3);
     // On an indexer-only grant the partial close retains its claim. The
     // explicit RPC button upgrades the same loaded page and persisted journal.
-    const { capture } = await import('../test/fixtures/gmtrade-funding.js');
-    const funding = capture();
+    const { paymentFixture } = await import('../test/fixtures/gmtrade-funding.js');
+    const funding = paymentFixture(true);
     await page.evaluate(({owner,order,txs,indexed}) => {
       const rpc = 'https://api.mainnet-beta.solana.com';
       chrome.permissions.contains = async () => false;
@@ -172,14 +229,25 @@ const { tx, unit, program, indexedEvents } = require('./gmtrade-rpc-fixture.cjs'
     await panel.getByRole('button', {name:'履歴を照会',exact:true}).click();
     const receipts = panel.getByRole('button',{name:'注文の資金調達の受払をSolana RPCで照合'});
     await receipts.waitFor();
+    const fundingRows = body.locator('.gmtrade-funding');
+    const pending = await fundingRows.textContent();
+    assert.match(pending,/USD換算済み 0\/2/);
+    assert.match(pending,/記録額・実支払未確認 · 20 USDC 最小単位/);
+    assert.match(pending,/請求可能・受領未確認 · 7 USDC 最小単位/);
     await receipts.click();
     await body.getByText(/取得できた確定済み送金を照合/).waitFor();
     const result = body.locator('details').filter({hasText:'資金調達の受領 short'});
     assert.match(await result.first().textContent(),/0\.000007 USD/);
+    const confirmed = await fundingRows.textContent();
+    assert.match(confirmed,/USD換算済み 3\/3/);
+    assert.match(confirmed,/支払（担保） · -0\.000011 USDC/);
+    assert.match(confirmed,/支払（二次トークン） · -0\.000002 USDC/);
+    assert.match(confirmed,/受取 · 0\.000007 USDC · 0\.000007 USD · 最低オラクル価格 1 USD \/ USDC/);
+    assert.doesNotMatch(confirmed,/未確認|20 USDC/);
     await save.click();
     await page.waitForFunction(async owner => {
       const history = await (await import('./review-history.js')).loadStoredHistory();
-      return history.nativePositions.some(p => p.account === owner && p.tradeNetExact === '5.970007');
+      return history.nativePositions.some(p => p.account === owner && p.tradeNetExact === '5.969994');
     },funding.event.user);
     assert.deepEqual(errors, []);
     console.log('PASS GMTrade file, verified RPC trade costs, offline bilingual review and incremental indexer import');

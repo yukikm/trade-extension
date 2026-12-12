@@ -1,3 +1,5 @@
+import { receiptTerms } from './order-intent.js';
+import { matchesGmEstimate } from './gmtrade-match.js';
 // gmsol-labs/gmx-solana 15bedeb: CreateOrderV2 accounts, CreateOrderParams,
 // OrderCreated and OrderRemoved. Only finalized, read-only mainnet receipts.
 import { base58, base58Bytes } from './solana-base58.js';
@@ -31,12 +33,12 @@ export function gmSignature(value) {
   return match && base58Bytes(match[1],88).length === 64 ? match[1] : null;
 }
 export const gmPlan = p => p?.venue==='gmtrade' && p.dataMode==='live-order' && p.mode==='live' &&
-  p.capture?.purpose==='open-or-increase' && p.id?.startsWith('native-') && p.subaccount==null &&
-  Object.hasOwn(pools,p.symbol) && ['long','short'].includes(p.side) && p.inputUnit===p.symbol && validKey(p.account);
+  receiptTerms(p)?.purpose==='open-or-increase' && (p.capture ? p.id?.startsWith('native-') : !!p.orderIntent) && p.subaccount==null &&
+  Object.hasOwn(pools,p.symbol) && ['long','short'].includes(p.side) && (p.inputUnit===p.symbol || (!p.capture && p.inputUnit==='USD')) && validKey(p.account);
 
 // The picker belongs to the original capture. Even an unlinked manual choice
 // invalidates it. The user can still start a new check from Saved plans.
-export const gmPickerEligible = (plan, account) => gmPlan(plan) && plan.account === account &&
+export const gmPickerEligible = (plan, account) => gmPlan(plan) && !!plan.capture && plan.account === account &&
   !plan.entryReference && !plan.gmSubmission && plan.gmSubmissionRevision == null;
 
 function transaction(tx,sig) {
@@ -64,13 +66,14 @@ function submission(plan,sig,tx) {
   check(instructions.length===1 && message.instructions.filter(ix=>keys[ix.programIdIndex]===program).length===1);
   const {index,bytes,accounts}=instructions[0], view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
   // Borsh offsets after tag/nonce; no decrease swap type, no collateral swap.
-  const expectedKind = {market:3, limit:6}[plan.capture.orderType];
+  const expectedKind = {market:3, limit:6}[receiptTerms(plan).orderType];
   check(bytes.length>=82 && expectedKind===bytes[40] && bytes[41]===0 && bytes[50]===0 &&
     bytes[75]===Number(plan.side==='long') && accounts?.[0]===plan.account && accounts[1]===plan.account &&
     accounts[2]===store && accounts[3]===pools[plan.symbol][1] && accounts[5]!==program && accounts[6]!==program &&
     accounts[7]===usdc && accounts[8]===usdc);
   const requested=view.getBigUint64(59,true)+(view.getBigUint64(67,true)<<64n);
   check(requested>0n);
+  if (plan.inputUnit==='USD') check(decimal(receiptTerms(plan).rawQuantity) === requested * 10n**10n);
   check(validKey(accounts[5]) && validKey(accounts[6]) && accounts[5]!==accounts[6]);
   const receipt={submit:sig,store,order:accounts[5],position:accounts[6],owner:plan.account,pool:pools[plan.symbol][0],side:plan.side,
     requested:textAmount(requested,20),time,slot,kind:bytes[40],filled:null,remaining:null,fills:[],status:'accepted'};
@@ -107,6 +110,15 @@ async function publicRpc(method,params) {
 }
 
 export async function gmSubmission(plan,input,rpc=publicRpc) {
+  const result = await readSubmission(plan,input,rpc);
+  check(result);
+  if (!matchesGmEstimate(plan,result)) throw Error(tr(
+    '計画の数量や指値を確定明細と照合できません。注文の紐付けを保留します。',
+    'The finalized history cannot confirm this plan’s quantity or limit. Linking is withheld.'));
+  return result;
+}
+
+async function readSubmission(plan,input,rpc) {
   const sig=gmSignature(input);check(gmPlan(plan) && sig);
   const get=s=>rpc('getTransaction',[s,{encoding:'json',maxSupportedTransactionVersion:0,commitment:'finalized'}]);
   const receipt=submission(plan,sig,await get(sig));
@@ -117,13 +129,17 @@ export async function gmSubmission(plan,input,rpc=publicRpc) {
     check(Array.isArray(rows) && rows.length<=32 && new Set(rows.map(r=>r.signature)).size===rows.length);
     const begin=rows.findIndex(r=>r.signature===sig);
     check(begin===rows.length-1 && begin>=0 && rows[begin].slot===receipt.slot);
-    const fills=[], ids=new Set();let terminal=null, priorSlot=-1;
+    const fills=[], ids=new Set();let terminal=null, priorSlot=-1, priorTime=receipt.time;
     for(const row of rows.slice(0,begin+1).reverse()) {
       check(gmSignature(row.signature)===row.signature && row.confirmationStatus==='finalized' && row.slot>priorSlot);
       priorSlot=row.slot;
       if(row.err!==null) continue;
-      const tx=await get(row.signature),{keys,slot}=transaction(tx,row.signature);
+      const tx=await get(row.signature),{keys,slot,time}=transaction(tx,row.signature);
       check(slot===row.slot && tx.meta.err===null && Array.isArray(tx.meta.innerInstructions));
+      // Contradictory timestamps invalidate the association, even for a
+      // market order whose USD submission could otherwise stand alone.
+      if (time<priorTime || (row.signature===sig && time!==receipt.time)) return null;
+      priorTime=time;
       const previousFillCount=fills.length, previousTerminal=terminal;
       const decoded=decodeGmtradeTransaction(tx);
       for(const e of decoded.events.filter(e=>e.order===receipt.order)) {
@@ -145,7 +161,7 @@ export async function gmSubmission(plan,input,rpc=publicRpc) {
         for(const fill of fills.filter(f=>f.signature===row.signature)) {
           const [outer,inner]=fill.instruction.split('.').map(Number);check(outer<group.index || outer===group.index && inner<at);
         }
-        terminal={state:bytes[169],signature:row.signature,instruction:group.index+'.'+at};
+        terminal={state:bytes[169],signature:row.signature,instruction:group.index+'.'+at,slot,time};
       }
       // An unrecognized order update may change its requested size.
       check(row.signature===sig || previousFillCount!==fills.length || previousTerminal!==terminal);

@@ -478,7 +478,7 @@
       freshnessDetails.hidden = !f;
       if (!f) { freshnessText.textContent = ''; return; }
       const point = (label, obs) => label + ' ' + utcTime(obs?.sourceAt) + ' · ' +
-        tr('更新順 ', 'sequence ') + (obs?.sequence ?? '—');
+        (obs?.sequence == null ? tr('更新順不明','sequence unavailable') : tr('更新順あり','sequence available'));
       freshnessText.textContent = [
         f.route, tr('鮮度設定 ', 'Freshness policy ') + (f.policyVersion ?? '—'),
         tr('休止設定 ', 'Safeguard rule ') + (f.ruleVersion ?? tr('タブ限定', 'this tab')),
@@ -522,6 +522,8 @@
     let editingRules = false, editVersion = 0, previousPosition, previousPda, pendingWitness;
     const {validCoordinate,chainOrder} = globalThis.PerpAtlasOrderDecision;
     const signal = new AbortController();
+    const timing = globalThis.PerpAtlasGuardObservation?.mount({make,details,venue,active,signal:signal.signal,
+      getOwner:() => config?.account});
     if (venue === 'gmtrade') {
       const grant = make('button', tr('GMTradeの履歴照会を許可', 'Allow access to GMTrade history'));
       grant.type = 'button';
@@ -576,7 +578,10 @@
       picker.observe(document.documentElement,{subtree:true,attributes:true,attributeFilter:['title','aria-expanded','aria-label']});
       signal.signal.addEventListener('abort',()=>picker.disconnect(),{once:true});
     }
-    function clear(next) {
+    function clear(next,reason = 'disabled') {
+      if (next && config) reason = ['account','pdaIndex','subaccount'].some(k => next[k] !== config[k])
+        ? 'scope_changed' : 'rules_changed';
+      timing?.configure(false,reason);
       const lastPort = workerPort;
       workerPort = null;
       lastPort?.disconnect();
@@ -603,6 +608,7 @@
     }
     function paint() {
       if (!config || !active()) return;
+      timing?.tick();
       showFreshness(evidence?.freshness);
       advice?.update();
       const now = Date.now();
@@ -673,7 +679,7 @@
     function workerDisconnected(port) {
       if (port !== workerPort) return;
       workerPort = null;
-      discardObservation();
+      discardObservation('disconnected');
       lastReason = tr('拡張の接続が切れました。再確認まで注文は通過します。',
         'The extension disconnected. Orders can proceed until the next check.');
       paint();
@@ -688,7 +694,7 @@
       });
       port.onMessage.addListener(message => {
         if (port === workerPort && message?.type === 'guard-peer-action') {
-          discardObservation();
+          discardObservation('peer_change');
           paint();
         }
       });
@@ -698,6 +704,7 @@
       const seq = version;
       busy = true;
       nextRead = Date.now() + 4000;
+      const measure = timing?.begin();
       try {
         observeWorker();
         const result = await chrome.runtime.sendMessage({ type:'live-guard', path:location.pathname, ...config, symbol,
@@ -711,6 +718,7 @@
           const point = result.pdaCoordinate;
           if (previousPda && (!validCoordinate(point) || chainOrder(point,previousPda) < 0 ||
               (previousPda.conflicted && !chainOrder(point,previousPda) && !point.conflicted))) {
+            measure?.(null,'source_regressed');
             evidence = null;
             return;
           }
@@ -720,16 +728,22 @@
             // worker cannot substitute a different balance at the same slot.
             if (pendingWitness && !chainOrder(result.positionVersion,pendingWitness) &&
                 result.positionVersion.witness !== pendingWitness.witness) {
+              measure?.(null,'state_changed');
               evidence = null;
               return;
             }
             pendingWitness = null;
             if (previousPosition?.conflicted && !chainOrder(result.positionVersion,previousPosition)) {
+              measure?.(null,'state_changed');
               evidence = null;
               return;
             }
             previousPosition = result.positionVersion;
           }
+        }
+        if (measure) {
+          const sameScope = config.pdaIndex === result.pdaIndex && config.subaccount === result.subaccount;
+          measure(sameScope ? result : null,'scope_mismatch');
         }
         evidence = result;
         // The history cutoff can precede the next position poll on any venue.
@@ -741,6 +755,7 @@
         lastReason = '';
       } catch (error) {
         if (seq !== version) return;
+        measure?.(null);
         evidence = null;
         lastReason = error.message + tr(' 注文操作は通過します。', ' Orders can proceed.');
         nextRead = Date.now() + 30000;
@@ -787,6 +802,7 @@
     function activate(c) {
       clear(c);
       config = c;
+      timing?.configure(!c.dailyOnly && Boolean(c.dailyLimit || c.lossThreshold));
       nextRead = 0;
       consent.hidden = apply.hidden = !c.dailyOnly;
       track.hidden = Boolean(c.dailyOnly || c.dailyLimit || c.lossThreshold);
@@ -831,7 +847,7 @@
       formError.textContent = '';
       if (!config) return;
       if ([account,pda,sub].includes(event.target) || (config.dailyOnly && event.target === zone)) {
-        clear();
+        clear(null,'scope_changed');
         status.textContent = tr('入力した条件で自動取得または休止ルールを有効にしてください。', 'Start tracking or enable safeguards with these settings.');
       } else {
         if (!config.dailyOnly) { editingRules = true; paint(); }
@@ -839,7 +855,8 @@
         status.textContent = tr('現在の条件で照会中です。変更するには保存または有効化してください。', 'Checks are using the current rules. Save or enable your changes to apply them.');
       }
     }, {signal:signal.signal});
-    function discardObservation() {
+    function discardObservation(reason = 'invalidated') {
+      timing?.mark(reason);
       advice?.revoke();
       version++;
       evidence = null;
@@ -849,6 +866,7 @@
     }
     function eraseAccount(erased) {
       settings?.eraseAccount?.(erased);
+      timing?.eraseAccount(erased);
       if (config?.account !== erased && account.value.trim() !== erased) return;
       clear();
       account.value = '';
@@ -856,7 +874,7 @@
     function notice(message, sender, respond) {
       if (message?.type === 'guard-journal-invalidated' && message.venue === venue) {
         if (config && message.accounts?.includes(config.account)) {
-          discardObservation();
+          discardObservation('history_changed');
           lastReason = tr('履歴の更新後に口座状態を再確認します。注文操作は通過します。',
             'Rechecking the account after a history update. Orders can proceed.');
           paint();
@@ -878,6 +896,7 @@
         // its scoped response can carry the exact balance through a worker restart.
         if (message.pdaConflicted || !evidence?.positionVersion || chainOrder(evidence.positionVersion,point) < 0 ||
             (sameMarket && message.positionsChanged)) {
+          timing?.mark('state_changed');
           evidence = null;
           paint();
         }
@@ -885,7 +904,7 @@
       }
       if (message?.venue === venue && config && message.type === 'guard-invalidated' &&
           ['account','pdaIndex','subaccount'].every(k => config[k] === message[k])) {
-        discardObservation();
+        discardObservation(message.positionsChanged ? 'state_changed' : 'peer_change');
         if (message.positionsChanged)
           lastReason = tr('口座の変化を検知したため再確認しています。注文操作は通過します。',
             'Rechecking after an account change. Orders can proceed.');
@@ -897,7 +916,7 @@
     signal.signal.addEventListener('abort', () => messages?.removeListener?.(notice), {once:true});
     window.addEventListener('offline', () => {
       if (!config) return;
-      discardObservation();
+      discardObservation('offline');
       lastReason = tr('切断中です。再接続後に口座状態を確認します。', 'Offline. Account state will be checked after reconnection.');
       nextRead = Infinity;
       paint();
@@ -905,14 +924,14 @@
     window.addEventListener('online', () => {
       if (!config) return;
       // Expire the shared account history as well as the tab's observation.
-      invalidateAfterAction();
+      invalidateAfterAction('online');
     }, {signal:signal.signal});
     document.addEventListener('visibilitychange', () => {
       // Background tabs can suspend timers across midnight.
       if (!document.hidden) { paint(); void refresh(); }
     }, {signal:signal.signal});
-    function invalidateAfterAction() {
-      discardObservation();
+    function invalidateAfterAction(reason) {
+      discardObservation(reason);
       const seq = version;
       nextRead = Infinity;
       // A pending observation from before this action must never become usable

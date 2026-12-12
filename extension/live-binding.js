@@ -406,7 +406,8 @@
       const rawValue = evidence?.rawValue ?? null;
       const positionOrder = evidence?.positionOrder ?? null;
       const fingerprint = evidence ? JSON.stringify([evidence, side, originalScope]) : null;
-      const next = { status, unit: selectedUnit, value, message, side, rawValue, displayedSize, positionOrder, fingerprint };
+      const next = { status, unit: selectedUnit, value, message, side, rawValue, displayedSize, positionOrder, fingerprint,
+        mode:evidence?.mode ?? null };
       if (
         state.status === status &&
         state.unit === selectedUnit &&

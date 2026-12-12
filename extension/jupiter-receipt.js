@@ -1,6 +1,7 @@
+import { receiptTerms } from './order-intent.js';
 // Jupiter Perpetuals IDL 630cfd72, Borsh instructions and authenticated Anchor CPI events.
 import { base58, base58Bytes } from './solana-base58.js';
-import { decimal, numeric, textAmount } from './decimal.js';
+import { decimal, numeric, positive, textAmount } from './decimal.js';
 import { jupiterMints } from './markets.js';
 import { tr } from './i18n.js';
 
@@ -44,8 +45,42 @@ export function eligibleJupiterPlan(p) {
     typeof p.account === 'string' &&
     /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(p.account) &&
     base58Bytes(p.account, 44).length === 32 &&
-    ['open', 'increase', 'open-or-increase'].includes(p.capture?.purpose)
+    ['open', 'increase', 'open-or-increase'].includes(receiptTerms(p)?.purpose)
   );
+}
+
+function savedLimit(plan) {
+  return receiptTerms(plan)?.limitPrice ??
+    (plan.limitEntry && plan.quote?.priceKind === 'limit-field' ? plan.entryPrice : null);
+}
+const exact = value => positive(value) ? decimal(value,{exact:true}) : null;
+const withinLimit = (side, price, limit) => side === 'long' ? price <= limit : price >= limit;
+
+// A valid RPC receipt can describe the transaction without proving the
+// displayed token quantity. Revalidate older receipts on every projection.
+export function jupiterPlanHold(plan, receipt) {
+  const terms = receiptTerms(plan);
+  const now = Math.min(Date.now(), receipt.checkedAt ?? Infinity);
+  let prior = receipt.submittedAt;
+  if (!Number.isSafeInteger(now) || !Number.isSafeInteger(prior) || prior < plan.time || prior > now || prior - plan.time >= jupiterSubmissionWindow ||
+      !Array.isArray(receipt.fills) || !['market','limit'].includes(terms?.orderType) ||
+      (receipt.orderType != null && receipt.orderType !== terms.orderType)) return 'receipt';
+  const limit = exact(savedLimit(plan));
+  if (terms.orderType === 'limit' && (!limit || limit !== exact(receipt.triggerPrice))) return 'limit';
+  let total = 0n;
+  for (const fill of receipt.fills) {
+    const size = exact(fill.size), price = exact(fill.price);
+    if (!Number.isSafeInteger(fill.time) || fill.time < prior || fill.time > now || !size || !price) return 'receipt';
+    if (terms.orderType === 'limit' && !withinLimit(plan.side,price,limit)) return 'limit';
+    total += size;
+    prior = fill.time;
+  }
+  const requested = exact(receipt.requested);
+  if (!requested || (total && (total !== exact(receipt.filled) || total > requested ||
+      (receipt.status === 'filled') !== (total === requested)))) return 'receipt';
+  if (plan.inputUnit !== 'USD' || requested !== exact(terms.rawQuantity ?? plan.inputValue) ||
+      (plan.inputValue != null && requested !== exact(plan.inputValue))) return 'quantity';
+  return null;
 }
 // A pruned node can answer null or show a shorter finalized suffix on a later
 // read. Such a result cannot retract previously verified executions.
@@ -55,7 +90,7 @@ export function retainsJupiterReceipt(prior,next) {
   if (prior.status==='unconfirmed') return true;
   const progress={accepted:['accepted','partial','filled','canceled','partialCanceled'], partial:['partial','filled','partialCanceled']};
   if (!(progress[prior.status]??[prior.status]).includes(next.status)) return false;
-  if (['requested','request','position','submittedAt'].some(k=>prior[k]!=null && prior[k]!==next[k])) return false;
+  if (['requested','request','position','submittedAt','orderType','triggerPrice'].some(k=>prior[k]!=null && prior[k]!==next[k])) return false;
   return (prior.fills??[]).every((f,i)=>next.fills?.[i] && ['id','size','price','time'].every(k=>f[k]===next.fills[i][k]));
 }
 
@@ -171,7 +206,7 @@ function transaction(tx, sig) {
       Number.isSafeInteger(tx.slot) &&
       tx.slot > 0 &&
       Number.isSafeInteger(tx.blockTime) &&
-      tx.blockTime > 0,
+      tx.blockTime > 0 && tx.blockTime * 1000 <= Date.now(),
   );
   const m = tx.transaction.message,
     l = tx.meta.loadedAddresses;
@@ -195,18 +230,22 @@ function submitted(t, plan) {
     r = reader(base58Bytes(ix.data, 256)),
     tag = r.tag(),
     layout = kinds[tag];
-  check(layout && (plan.capture.orderType == null || plan.capture.orderType === layout.type));
+  check(layout && (receiptTerms(plan).orderType == null || receiptTerms(plan).orderType === layout.type));
   const at = (n) => t.keys[ix.accounts[n]],
     size = r.u64();
   if (layout.request === undefined) r.opt(r.u64);
   else r.u64();
   const side = r.u8();
+  let triggerPrice;
   if (tag === 'b855c71869ab9c38') {
     r.u64();
     r.opt(r.u64);
     r.u64();
   } else if (tag === 'c225c37b287f7e9c') {
-    r.u64();
+    // InstantCreateLimitOrderParams.triggerPrice is USD with six decimals.
+    triggerPrice = r.u64() * scale;
+    const limit = savedLimit(plan);
+    check(triggerPrice > 0n && (limit == null || exact(limit) === triggerPrice));
     r.flag();
     r.u64();
     r.u64();
@@ -223,8 +262,8 @@ function submitted(t, plan) {
       side === (plan.side === 'long' ? 1 : 2) &&
       size > 0n &&
       (plan.inputUnit !== 'USD' ||
-        (numeric(plan.capture.rawQuantity ?? plan.inputValue) &&
-          decimal(plan.capture.rawQuantity ?? plan.inputValue) === size * scale)),
+        (numeric(receiptTerms(plan).rawQuantity ?? plan.inputValue) &&
+          decimal(receiptTerms(plan).rawQuantity ?? plan.inputValue) === size * scale)),
   );
   check(at(layout.position) && (layout.request == null || at(layout.request)));
   return {
@@ -232,6 +271,8 @@ function submitted(t, plan) {
     request: layout.request == null ? null : at(layout.request),
     size,
     side,
+    orderType: layout.type,
+    triggerPrice,
     group: t.m.instructions.indexOf(ix),
   };
 }
@@ -284,6 +325,8 @@ export async function jupiterOrderReceipt(plan, input, rpc = publicJupiterRpc) {
   check(submittedAt >= plan.time && submittedAt - plan.time < jupiterSubmissionWindow);
   const result = {
     submit, submittedAt,
+    orderType: s.orderType,
+    ...(s.triggerPrice != null && {triggerPrice:textAmount(s.triggerPrice)}),
     position: s.position,
     request: s.request,
     requested: textAmount(s.size * scale),
@@ -323,6 +366,8 @@ export async function jupiterOrderReceipt(plan, input, rpc = publicJupiterRpc) {
       return;
     }
     check(!closed && e.size > 0n && e.price > 0n && !result.fills.some((f) => f.id === id));
+    if (s.triggerPrice != null && !withinLimit(plan.side,e.price * scale,s.triggerPrice))
+      throw Error(tr('約定価格が保存した指値の範囲外です。','A fill price is outside the limit.'));
     result.fills.push({
       id,
       size: textAmount(e.size * scale),
@@ -351,7 +396,7 @@ export async function jupiterOrderReceipt(plan, input, rpc = publicJupiterRpc) {
         rows[start].err === null &&
         new Set(rows.map((r) => r.signature)).size === rows.length,
     );
-    let slot = tx.slot;
+    let slot = tx.slot, blockTime = tx.blockTime;
     for (const row of rows.slice(0, start).reverse()) {
       check(
         jupiterSignature(row.signature) &&
@@ -362,7 +407,9 @@ export async function jupiterOrderReceipt(plan, input, rpc = publicJupiterRpc) {
       slot = row.slot;
       if (row.err !== null) continue;
       const next = transaction(await get(row.signature), row.signature);
-      check(next.tx.slot === slot && next.tx.meta.err === null && next.keys.includes(s.request));
+      check(next.tx.slot === slot && next.tx.meta.err === null && next.keys.includes(s.request) &&
+        next.tx.blockTime >= blockTime);
+      blockTime = next.tx.blockTime;
       const found = events(next).filter((e) => e.request === s.request);
       check(found.length && !found.some((e) => e.kind === 'create'));
       for (const e of found) apply(e, row.signature, next.tx.blockTime);

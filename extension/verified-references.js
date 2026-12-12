@@ -1,8 +1,11 @@
+import { receiptTerms } from './order-intent.js';
+import { matchesPacificaOrder } from './pacifica-order-match.js';
+import { matchesPoolFill } from './pool-fill-reference.js';
 // A user can register a venue receipt before the fills arrive. On every read
 // recheck the reference against the independent journal. Never infer identity
 // from proximity, a displayed price or the absence of competing clicks.
 import { applyPhoenixPackets, phoenixPacket } from './phoenix-plan-link.js';
-import { gmSubmissionConflict } from './gmtrade-match.js';
+import { gmSubmissionConflict, matchesGmEstimate } from './gmtrade-match.js';
 import { syncPoint } from './history-sync.js';
 import { GMTRADE_POOLS, gmtradeRecordKey, gmtradeReceiptEconomics } from './gmtrade-settlement.js';
 import { decimal } from './decimal.js';
@@ -16,7 +19,7 @@ const kinds = {
 };
 export function referenceLabel(p) {
   if (!Object.hasOwn(kinds, p?.venue) || p.mode !== 'live' || p.dataMode !== 'live-order' ||
-      !p.account || !Number.isSafeInteger(p.time) || !['open','increase','open-or-increase'].includes(p.capture?.purpose) ||
+      !p.account || !Number.isSafeInteger(p.time) || !['open','increase','open-or-increase'].includes(receiptTerms(p)?.purpose) ||
       !['long','short'].includes(p.side) || !['SOL','BTC','ETH'].includes(p.symbol)) return null;
   const [, ja, en] = kinds[p.venue];
   return tr(ja, en);
@@ -62,17 +65,19 @@ export function applyVerifiedPlans(positions, plans, file) {
     if (taken.has(plan.id) || symbol !== plan.symbol || p.side !== plan.side ||
         fills.some(e => e.planId || !Number.isSafeInteger(e.time) || e.time < plan.time ||
           !['新規','増玉'].includes(e.action)) ||
-        (plan.capture.purpose === 'open' && fills[0].action !== '新規') ||
-        (plan.capture.purpose === 'increase' && fills[0].action !== '増玉')) continue;
+        (receiptTerms(plan).purpose === 'open' && fills[0].action !== '新規') ||
+        (receiptTerms(plan).purpose === 'increase' && fills[0].action !== '増玉')) continue;
     if (p.venue === 'pacifica') {
       const point = syncPoint(file, p.venue, p.account);
       if (p.native || !point || point.count !== counts.get(p.account) || point.checkedAt < plan.time ||
+          !matchesPacificaOrder(plan,fills) ||
           fills.some(e => e.type !== 'fill' || e.time > point.through ||
           e.time > point.checkedAt || e.side !== (plan.side === 'long' ? 'buy' : 'sell'))) continue;
     } else if (p.venue==='gmtrade' && plan.gmSubmission && !plan.entryReference) {
       const r=plan.gmSubmission;
-      if (gmSubmissionConflict(plan, plans) || !['indexer','rpc'].includes(p.historySource) || GMTRADE_POOLS.get(p.market)!==plan.symbol+'/USD [USDC-USDC]' ||
-          !['market','limit'].includes(plan.capture.orderType) || r.kind!==({market:3,limit:6}[plan.capture.orderType]) ||
+      if (gmSubmissionConflict(plan, plans) || !matchesGmEstimate(plan,r) ||
+          !['indexer','rpc'].includes(p.historySource) || GMTRADE_POOLS.get(p.market)!==plan.symbol+'/USD [USDC-USDC]' ||
+          !['market','limit'].includes(receiptTerms(plan).orderType) || r.kind!==({market:3,limit:6}[receiptTerms(plan).orderType]) ||
           r.owner!==p.account || r.pool!==p.market || r.side!==p.side || r.incomplete || !r.fills?.length ||
           !['partial','partialCanceled','filled'].includes(r.status) || fills.length!==r.fills.length ||
           new Set(fills.map(e=>e.tradeId)).size!==fills.length || fills.some(e=>!e.nativeEntryId || e.position!==r.position ||
@@ -85,8 +90,12 @@ export function applyVerifiedPlans(positions, plans, file) {
     } else if (fills.length !== 1 || !fills[0].nativeEntryId ||
         (p.venue === 'gmtrade' && (!['indexer','rpc'].includes(p.historySource) ||
           GMTRADE_POOLS.get(p.market) !== plan.symbol + '/USD [USDC-USDC]'))) continue;
+    // A search selection only verifies a single matching fill ID and its
+    // recorded economics. It does not prove submission or the order type.
+    if (['gmtrade','jupiter'].includes(p.venue) && plan.entryReference &&
+        (plan.entryReferenceEvidence || !plan.capture || plan.capture.orderType) && !matchesPoolFill(plan,p,fills[0])) continue;
     if (['pacifica','phoenix'].includes(p.venue) && plan.inputUnit === symbol) {
-      const amount = plan.capture.rawQuantity ?? String(plan.inputValue);
+      const amount = receiptTerms(plan).rawQuantity ?? String(plan.inputValue);
       if (!/^\d{1,20}(?:\.\d{1,18})?$/.test(amount) ||
           fills.reduce((n, e) => n + decimal(e.quantity), 0n) > decimal(amount)) continue;
     }

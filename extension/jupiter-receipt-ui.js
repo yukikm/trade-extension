@@ -1,6 +1,7 @@
 import {
   eligibleJupiterPlan,
   jupiterOrderReceipt,
+  jupiterPlanHold,
   jupiterRpcOrigin,
   jupiterSignature,
 } from './jupiter-receipt.js';
@@ -24,13 +25,15 @@ export function jupiterReceiptControl(box, plan, conflict, refresh, state) {
   if (!eligibleJupiterPlan(plan) || plan.entryReference || (state && !plan.jupiterReceipt)) return;
   const panel = node('details', ''),
     r = plan.jupiterReceipt;
+  const hold = r && r.status !== 'unconfirmed' && jupiterPlanHold(plan,r);
   panel.className = 'jupiter-receipt';
   panel.append(
     node(
       'summary',
       tr('Jupiter の送信結果', 'Jupiter submission result') +
         ' · ' +
-        tr(...(labels[r?.status] ?? labels.unconfirmed)),
+        tr(...(labels[r?.status] ?? labels.unconfirmed)) +
+        (hold ? tr(' · 計画との照合は保留', ' · Plan match on hold') : ''),
     ),
   );
   panel.append(
@@ -64,6 +67,7 @@ export function jupiterReceiptControl(box, plan, conflict, refresh, state) {
       ),
     );
     for (const [name, value] of [
+      [tr('送信時の指値', 'Submitted limit'), r.triggerPrice && r.triggerPrice+' USD'],
       [tr('要求', 'Request'), r.request],
       [tr('建玉', 'Position'), r.position],
       ...(r.fills ?? []).map((f) => [tr('約定', 'Fill'), f.id + ' · ' + f.size + ' USD']),
@@ -76,7 +80,15 @@ export function jupiterReceiptControl(box, plan, conflict, refresh, state) {
           tr('確定RPCの照会時刻 ', 'Finalized RPC checked at ') + new Date(r.checkedAt).toISOString(),
         ),
       );
-    if (conflict)
+    if (hold === 'quantity')
+      panel.append(node('p',tr(
+        '送信結果はUSDで確認しました。計画の数量と一致することを確認できないため、約定を自動で紐付けません。',
+        'The submission reports USD. The planned quantity is unverified, so fills are not linked automatically.')));
+    else if (hold)
+      panel.append(node('p',tr(
+        '保存した送信結果と計画の照合を保留しました。もう一度照会してください。',
+        'Matching this submission to the plan is on hold. Check the submission again.')));
+    else if (conflict)
       panel.append(
         node(
           'p',

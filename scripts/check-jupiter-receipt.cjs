@@ -103,6 +103,21 @@ const { extension, launchOptions } = require('./extension-browser.cjs');
       await panel.locator('button[type=submit]').click();
       await panel.getByText(/別の計画|Another saved plan/).waitFor();
       assert.equal(await page.evaluate(async()=>!!(await (await import('./storage.js')).getPlan('P')).jupiterReceipt),false);
+      // A valid USD receipt does not attest to a displayed SOL quantity.
+      await page.evaluate(async({plan,firstReceipt})=>{
+        const {jupiterReceiptControl}=await import('./jupiter-receipt-ui.js');
+        const root=document.querySelector('main');root.replaceChildren();
+        jupiterReceiptControl(root,{...plan,capture:undefined,inputUnit:'SOL',inputValue:0.01,
+          savedAt:plan.time,validUntil:plan.time+1,observation:{account:plan.account,fetchedAt:plan.time-1},
+          orderIntent:{orderType:'market',purpose:'open-or-increase',rawQuantity:'0.01'},
+          jupiterReceipt:firstReceipt},false,()=>{});
+      },{plan,firstReceipt});
+      assert.match(await panel.locator('summary').innerText(), /計画との照合は保留|Plan match on hold/);
+      await panel.locator('summary').click();
+      const text=await panel.innerText();
+      assert.match(text,/100 \/ 40 \/ 60/);
+      assert.match(text,/約定を自動で紐付けません|fills are not linked automatically/);
+      assert.doesNotMatch(text,/取引履歴の照合待ち|Awaiting matching/);
       await page.close();
     }
     console.log('Jupiter receipt: EN/JA controls, finalized RPC, partial cancellation and unlink');

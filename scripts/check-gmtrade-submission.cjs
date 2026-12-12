@@ -80,6 +80,8 @@ const {extension,launchOptions}=require('./extension-browser.cjs');
       const {database,getPlan}=await import('./storage.js');
       const stored=await getPlan(id);
       for(const f of stored.gmSubmission.fills) delete f.economics;
+      delete stored.gmSubmission.terminal.time;
+      delete stored.gmSubmission.terminal.slot;
       if(removeKind) delete stored.capture.orderType;
       const tx=(await database()).transaction('plans','readwrite');
       tx.objectStore('plans').put(stored);

@@ -42,13 +42,13 @@ const key = (a) => base58Bytes(a, 44),
 function event(name, ...fields) {
   return base58(Buffer.concat([Buffer.from('e445a52e51cb9a1d', 'hex'), disc('event', name), ...fields]));
 }
-const create = () =>
+const create = (side = 1) =>
   event(
     'CreatePositionRequestEvent',
     key(account),
     key(pool),
     key(position),
-    u8(1),
+    u8(side),
     key(jupiterMints.SOL),
     key(custody),
     key(pk(7)),
@@ -64,11 +64,11 @@ const create = () =>
     u64(time / 1000),
     none,
   );
-function fill(amount, where = position, mint = jupiterMints.SOL, instant = false) {
+function fill(amount, where = position, mint = jupiterMints.SOL, instant = false, {side=1,price=10000000}={}) {
   return event(
     instant ? 'InstantIncreasePositionEvent' : 'IncreasePositionEvent',
     key(where),
-    u8(1),
+    u8(side),
     key(custody),
     key(pk(8)),
     u64(100000000),
@@ -79,7 +79,7 @@ function fill(amount, where = position, mint = jupiterMints.SOL, instant = false
     u64(amount),
     u64(0),
     u64(0),
-    u64(10000000),
+    u64(price),
     instant ? u64(0) : none,
     u64(0),
     u64(0),
@@ -165,6 +165,15 @@ function transaction(n, events, instant = false) {
       ],
     },
   };
+}
+
+export function limitTransaction(triggerPrice, side=1) {
+  const tx = transaction(1,[create(side)]);
+  const [ix] = tx.transaction.message.instructions;
+  ix.accounts = [1,2,0,6,8,3,4,5,9,7];
+  ix.data = base58(Buffer.concat([disc('global','instant_create_limit_order'),u64(100000000),u64(50),
+    u8(side),u64(triggerPrice),u8(side===2?1:0),u64(1),u64(time/1000)]));
+  return tx;
 }
 
 export { pk, sig, time, account, position, request, plan, create, fill, close, transaction };

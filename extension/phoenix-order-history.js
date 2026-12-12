@@ -1,3 +1,4 @@
+import { receiptTerms } from './order-intent.js';
 import { publicKey, request } from './account.js';
 import { decimal, textAmount } from './decimal.js';
 import { historyTimestamp } from './review.js';
@@ -17,7 +18,10 @@ const unknown = () => ({state:'unknown',fills:[]});
 
 function stamp(value) {
   if (typeof value !== 'string') return null;
-  try { return historyTimestamp(value); } catch { return null; }
+  try {
+    const stamp = historyTimestamp(value);
+    return stamp.time <= Date.now() ? stamp : null;
+  } catch { return null; }
 }
 const compareTime = (a,b) => a.time-b.time || (a.subMs < b.subMs ? -1 : a.subMs > b.subMs ? 1 : 0);
 const instructionTypes = { market:'PlaceMarketOrder', limit:'PlaceLimitOrder' };
@@ -37,13 +41,36 @@ async function history(plan,pda,series,fetcher,signal) {
   } while (true);
 }
 
+// Read the placement coordinates from the account's own order history.
+// Candidate rows are never evidence of a submitted order on their own.
+export async function phoenixCandidates(plan,fetcher,signal) {
+  const pda = /^PDA (\d+) \/ (\d+)$/.exec(plan.subaccount ?? '');
+  if (!pda) return [];
+  const rows = await history(plan,Number(pda[1]),'orders_v2',fetcher,signal);
+  if (!rows) return null;
+  const intent = receiptTerms(plan);
+  const side = plan.side==='long'?'buy':'sell';
+  return rows.flatMap(row=>{
+    const time = stamp(row?.createdAt)?.time;
+    if (!time || time < plan.time || row.traderPdaIndex !== Number(pda[1]) ||
+        row.traderSubaccountIndex !== Number(pda[2]) || row.marketSymbol !== plan.symbol ||
+        row.intended?.side !== side || row.isReduceOnly !== false || row.isStopLoss !== false ||
+        row.parentOrderId || row.parentOrderType || row.isConditionalOrder || row.intended.isReduceOnly !== false ||
+        row.instructionType !== instructionTypes[intent.orderType] ||
+        !packet(row) || !(unsigned(row.intended.baseQty) > 0n) ||
+        unsigned(row.intended.baseQty) !== unsigned(intent.rawQuantity) ||
+        (intent.limitPrice && unsigned(row.intended.priceUsd)!==unsigned(intent.limitPrice))) return [];
+    return [{id:packet(row),time,amount:row.intended.baseQty,unit:plan.symbol}];
+  });
+}
+
 // Only a single ordinary placement can own taker fills within an instruction.
 // Resting maker fills can occur in later transactions and require the placed
 // order's sequence number. A matching timestamp or transaction alone is insufficient.
 export async function phoenixOrderHistory(plan,fetcher=fetch,signal=AbortSignal.timeout(20000)) {
   const scope = /^PDA (\d+) \/ (\d+)$/.exec(plan.subaccount ?? '');
-  if (!['market','limit'].includes(plan.capture?.orderType) || !scope || plan.venue !== 'phoenix' || !plan.account || !['long','short'].includes(plan.side) ||
-      !['open','increase','open-or-increase'].includes(plan.capture?.purpose) || !plan.entryReference) return unknown();
+  if (!['market','limit'].includes(receiptTerms(plan)?.orderType) || !scope || plan.venue !== 'phoenix' || !plan.account || !['long','short'].includes(plan.side) ||
+      !['open','increase','open-or-increase'].includes(receiptTerms(plan)?.purpose) || !plan.entryReference) return unknown();
   const pda = Number(scope[1]), sub = Number(scope[2]);
   if (![pda,sub].every(uint)) return unknown();
   const [orders,trades] = await Promise.all([history(plan,pda,'orders_v2',fetcher,signal),history(plan,pda,'trades_v2',fetcher,signal)]);
@@ -59,13 +86,14 @@ export async function phoenixOrderHistory(plan,fetcher=fetch,signal=AbortSignal.
   if (candidates.length !== 1) return unknown();
   const o = candidates[0], intent = o.intended, side = plan.side === 'long' ? 'buy' : 'sell';
   const created = stamp(o.createdAt);
+  const limit = o.instructionType === 'PlaceLimitOrder' && intent?.priceUsd != null ? unsigned(intent.priceUsd) : null;
   if (!packet(o) || o.parentOrderId || o.parentOrderType || o.isConditionalOrder || o.isStopLoss !== false ||
-      o.isReduceOnly !== false || instructionTypes[plan.capture.orderType] !== o.instructionType ||
+      o.isReduceOnly !== false || instructionTypes[receiptTerms(plan).orderType] !== o.instructionType ||
       intent?.isReduceOnly !== false || intent.side !== side || unsigned(intent.baseQty) == null ||
-      (plan.capture.limitPrice != null && (o.instructionType!=='PlaceLimitOrder' ||
-        unsigned(intent.priceUsd)==null || money(intent.priceUsd)!==money(String(plan.capture.limitPrice)))) ||
+      (o.instructionType === 'PlaceLimitOrder' && intent.priceUsd != null && !(limit > 0n)) ||
+      (receiptTerms(plan).limitPrice != null && (limit == null || limit !== money(String(receiptTerms(plan).limitPrice)))) ||
       !created || created.time < plan.time ||
-      (plan.inputUnit !== plan.symbol || unsigned(plan.capture.rawQuantity ?? String(plan.inputValue)) !== money(intent.baseQty)) ||
+      (plan.inputUnit !== plan.symbol || unsigned(receiptTerms(plan).rawQuantity ?? String(plan.inputValue)) !== money(intent.baseQty)) ||
       os.filter(other=>sameInstruction(o,other)).length !== 1) return unknown();
   const submitted = money(intent.baseQty), placed = o.placedOrder, current = o.currentOrderState;
   if (submitted <= 0n || Boolean(placed)!==Boolean(current) ||
@@ -108,7 +136,8 @@ export async function phoenixOrderHistory(plan,fetcher=fetch,signal=AbortSignal.
     const id = coord(t), delta = money(t.baseLotsDelta), price = money(t.price), when = stamp(t.timestamp);
     if (!id || ids.has(id) || t.parentTwapId || t.userId!==o.userId || t.traderId!==o.traderId ||
         !uint(o.userId) || !uint(o.traderId) || delta == null || (side==='buy' ? delta<=0n : delta>=0n) ||
-        price==null || price<=0n || !when || !uint(t.instructionIndex) || compareTime(when,created)<0 ||
+        price==null || price<=0n || (limit != null && (side==='buy' ? price>limit : price<limit)) ||
+        !when || !uint(t.instructionIndex) || compareTime(when,created)<0 ||
         !['limit','market'].includes(t.tradeType)) return unknown();
     if (t.liquidity === 'maker') {
       const sameTx = t.slot === o.slot && t.slotIndex === o.slotIndex;
@@ -135,6 +164,6 @@ export async function phoenixOrderHistory(plan,fetcher=fetch,signal=AbortSignal.
   ordered.sort((a,b)=>comparePhoenixTradeKeys(a.coord,b.coord));
   if (ordered.some((row,i)=>i>0 && compareTime(row.when,ordered[i-1].when)<0)) return unknown();
   if (maker!==rested || taker!==immediate) return unknown();
-  return {state,proofVersion:2,orderType:plan.capture.orderType,packet:packet(o),unit:plan.symbol,submitted:textAmount(submitted),filled:textAmount(filled),
+  return {state,createdAt:created.time,proofVersion:2,orderType:receiptTerms(plan).orderType,packet:packet(o),unit:plan.symbol,submitted:textAmount(submitted),filled:textAmount(filled),
     remaining:textAmount(remaining),cancelled:state==='rejected'?'0':textAmount(cancelled),fills};
 }

@@ -1,3 +1,4 @@
+import { orderHistoryPicker } from './order-history-picker.js';
 import { gmSubmissionControl } from './gmtrade-submission-ui.js';
 import { gmSubmissionConflict } from './gmtrade-match.js';
 import { tr } from './i18n.js';
@@ -11,6 +12,10 @@ export function referenceControl(box, p, state, refresh, plans) {
   }
   const name = referenceLabel(p);
   if (!name || (!p.entryReference && (state || p.jupiterReceipt))) return;
+  if (!p.entryReference) {
+    orderHistoryPicker(box,p,refresh);
+    if (!p.capture) return;
+  }
   const panel = document.createElement('details');
   panel.className = 'entry-reference';
   const summary = document.createElement('summary');
@@ -21,6 +26,21 @@ export function referenceControl(box, p, state, refresh, plans) {
     'Use only the public ID shown by the exchange. Each import checks the account, market, side, time and ID. Never enter private keys or signing data.');
   if (p.venue === 'phoenix') hint.append(tr(' 約定IDは slot/slotIndex/eventIndex、注文は order:slot/slotIndex/instructionIndex/eventIndex です。',
     ' Enter a fill as slot/slotIndex/eventIndex, or an order as order:slot/slotIndex/instructionIndex/eventIndex.'));
+  if (['gmtrade','jupiter'].includes(p.venue) && p.capture?.orderType && !p.entryReferenceEvidence) {
+    hint.append(tr(' 計画の数量や指値を確認できない場合は参考IDとしてのみ扱います。送信と元の注文種別は未確認です。',
+      ' The ID is for reference only when the quantity or limit cannot be checked. Submission and original order type are unverified.'));
+  }
+  if (['gmtrade','jupiter'].includes(p.venue) && p.entryReferenceEvidence) {
+    const row = p.entryReferenceEvidence;
+    hint.textContent = tr('選択した増加約定 ', 'Selected increase fill ') + new Date(row.time).toISOString() +
+      ' · '+row.amount+' USD'+(row.price ? ' · '+row.price+' USD / '+p.symbol : '')+
+      tr('。送信と元の注文種別は未確認です。',' · Submission and original order type unverified.');
+    if (row.referenceOnly) {
+      summary.textContent = tr('参考IDのみ · ', 'Reference only · ') + p.entryReference;
+      hint.append(tr(' 計画の数量または指値を照合できないため、約定との自動照合は行いません。送信結果から確認するには、このIDを解除してください。',
+        ' Quantity or limit could not be confirmed. Fills are not linked automatically. Remove this ID to check the submission instead.'));
+    }
+  }
   const form = document.createElement('form');
   const label = document.createElement('label');
   label.textContent = name;

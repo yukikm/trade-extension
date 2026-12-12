@@ -44,7 +44,7 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
 `, archive, join(temp, 'extension')]);
 
   // Preserve relative imports and Chromium extension paths, resolving Playwright from the repo.
-  for (const path of ['package.json', 'package-lock.json', '.gitattributes', 'test', 'server', 'scripts'])
+  for (const path of ['package.json', 'package-lock.json', '.gitattributes', 'test', 'server', 'scripts', 'docs/detail'])
     cpSync(join(root, path), join(temp, path), { recursive: true });
   const tests = readdirSync(join(temp, 'test')).filter(name => name.endsWith('.test.js'));
   if (index === 1) run(process.execPath, ['--test', ...tests.map(name => join('test', name))], temp);
@@ -60,6 +60,8 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     'explanations', 'explanation-handoff', 'review-explanations', 'replay-journey',
     'direction-comparison', 'size-candidates', 'reentry', 'news-timeline', 'evidence-chat',
     'review-chat', 'pause-advice', 'bulk-pause-advice', 'pause-port', 'assistance-settings', 'assistance-matrix',
+    'history-preview', 'order-history-picker', 'guard-observation', 'pool-quotes', 'venue-margin',
+    'jupiter-receipt', 'phoenix-orders',
   ];
   if (total > checks.length) throw Error('More shards than browser checks');
   const selected = checks.filter((_, i) => i % total === index - 1);

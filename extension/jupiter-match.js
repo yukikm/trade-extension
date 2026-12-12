@@ -1,5 +1,6 @@
+import { receiptTerms } from './order-intent.js';
 import { decimal, positive } from './decimal.js';
-import { eligibleJupiterPlan, jupiterSignature, jupiterSubmissionWindow } from './jupiter-receipt.js';
+import { eligibleJupiterPlan, jupiterPlanHold, jupiterSignature, jupiterSubmissionWindow } from './jupiter-receipt.js';
 
 const scoped = (p, id) => JSON.stringify([p.account, p.subaccount ?? null, id]);
 // Solana block time is published in whole seconds. Include a click in that
@@ -7,16 +8,16 @@ const scoped = (p, id) => JSON.stringify([p.account, p.subaccount ?? null, id]);
 export function competingJupiterPlan(plan, other, receipt=plan.jupiterReceipt) {
   if (other.id === plan.id || !eligibleJupiterPlan(other) || other.account !== plan.account ||
       other.symbol !== plan.symbol || other.side !== plan.side ||
-      (other.capture.orderType && plan.capture.orderType && other.capture.orderType !== plan.capture.orderType)) return false;
+      (receiptTerms(other).orderType && receiptTerms(plan).orderType && receiptTerms(other).orderType !== receiptTerms(plan).orderType)) return false;
   const sent = receipt?.submittedAt;
   if (Number.isSafeInteger(sent) ? other.time > sent + 999 || sent - other.time >= jupiterSubmissionWindow :
       Math.abs(other.time - plan.time) >= jupiterSubmissionWindow) return false;
   // On-chain size deltas are USD. Different token inputs cannot be excluded
   // by guessing their USD values from a live quote.
   if (other.inputUnit !== 'USD') return true;
-  const amount = receipt?.requested ?? (plan.inputUnit === 'USD' ? plan.capture.rawQuantity : null);
-  return !positive(amount) || !positive(other.capture.rawQuantity) ||
-    decimal(amount) === decimal(other.capture.rawQuantity);
+  const amount = receipt?.requested ?? (plan.inputUnit === 'USD' ? receiptTerms(plan).rawQuantity : null);
+  return !positive(amount) || !positive(receiptTerms(other).rawQuantity) ||
+    decimal(amount) === decimal(receiptTerms(other).rawQuantity);
 }
 
 export function jupiterReceiptConflicts(plans) {
@@ -64,9 +65,8 @@ export function applyJupiterReceipts(positions, plans, file) {
       taken.has(plan.id) ||
       bad.has(plan.id) ||
       plan.entryReference ||
-      !Number.isSafeInteger(r?.submittedAt) || r.submittedAt < plan.time || r.submittedAt - plan.time >= jupiterSubmissionWindow ||
       !['partial', 'filled', 'partialCanceled'].includes(r?.status) ||
-      !r.fills?.length
+      !r.fills?.length || jupiterPlanHold(plan,r)
     )
       continue;
     let common;
@@ -99,8 +99,8 @@ export function applyJupiterReceipts(positions, plans, file) {
     if (
       matched.length !== r.fills.length ||
       new Set(matched).size !== matched.length ||
-      (plan.capture.purpose === 'open' && matched[0].action !== '新規') ||
-      (plan.capture.purpose === 'increase' && matched[0].action !== '増玉')
+      (receiptTerms(plan).purpose === 'open' && matched[0].action !== '新規') ||
+      (receiptTerms(plan).purpose === 'increase' && matched[0].action !== '増玉')
     )
       continue;
     for (const e of matched) {

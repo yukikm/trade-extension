@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { pacificaOrderStatus } from '../extension/account.js';
+import { createSyncPoint } from '../extension/history-sync.js';
+import { confirmCandidate, orderHistoryCandidates } from '../extension/order-history-candidates.js';
+import { reconstructPositions } from '../extension/review.js';
+import { applyVerifiedPlans } from '../extension/verified-references.js';
 
 const plan = {id:'local-plan',venue:'pacifica',mode:'live',dataMode:'live-order',time:100,account:'1'.repeat(32),
   symbol:'SOL',side:'long',inputUnit:'SOL',capture:{purpose:'open',orderType:'limit',rawQuantity:'3.000000000000000001'},
@@ -71,4 +75,73 @@ test('a Pacifica native click persists the observed market or limit mode even wi
     symbol:'SOL',unit:'SOL',value:2,rawQuantity:'2',purpose:'open',side:'long'};
   for(const orderType of ['market','limit'])assert.equal(nativeEntryPlan('pacifica',{...action,orderType},null,action.clickedAt).capture.orderType,orderType);
   assert.equal(nativeEntryPlan('pacifica',action,null,action.clickedAt).capture.orderType,undefined);
+});
+
+const at = Date.UTC(2026,6,1);
+const saved = {id:'estimate',venue:'pacifica',account:plan.account,symbol:'SOL',side:'long',mode:'live',dataMode:'live-order',
+  time:at,savedAt:at,validUntil:at+1000,inputUnit:'SOL',inputValue:1,observation:{account:plan.account,fetchedAt:at-1},
+  orderIntent:{purpose:'open',orderType:'limit',rawQuantity:'1',limitPrice:'20'}};
+const order = {...row,created_at:at+200,updated_at:at+300,price:'20',initial_amount:'1',filled_amount:'0',cancelled_amount:'1'};
+const full = {order_status:'filled',filled_amount:'1',cancelled_amount:'0'};
+async function register(change={},p=saved) {
+  const read = async()=>envelope([{...order,...change}]);
+  const [candidate] = await orderHistoryCandidates(p,read);
+  const {id,report} = await confirmCandidate(p,candidate,undefined,read);
+  return {...p,entryReference:id,entryReferenceRegisteredAt:at+400,entryReferenceEvidence:report};
+}
+async function imported(p,...changes) {
+  const events=changes.map((change,i)=>({venue:'pacifica',account:p.account,symbol:'SOL',type:'fill',orderId:row.order_id,
+    id:String(i+1),time:at+250+i,side:p.side==='long'?'buy':'sell',quantity:'1',price:'20',fee:'0',importSource:'exchange',...change}));
+  const point=await createSyncPoint('pacifica',p.account,events,{checkedAt:at+1000});
+  assert.ok(point);
+  const file={events,syncPoints:[point]}, positions=reconstructPositions(file);
+  applyVerifiedPlans(positions,[p],file);
+  return {file,verified:positions.open[0].events.map(e=>e.verifiedReference===true)};
+}
+test('later Pacifica imports cannot turn a zero-fill selection into a verified entry',async()=>{
+  const cancelled=await register();
+  assert.equal(cancelled.entryReferenceEvidence.state,'cancelled');
+  const {file,verified}=await imported(cancelled,{time:at+100,price:'100'});
+  assert.deepEqual(verified,[false]);
+  const result=await pacificaOrderStatus(cancelled,async()=>envelope([order]),undefined,()=>file);
+  assert.deepEqual(result,{state:'unknown',reason:'fillDetails'});
+  for (const change of [{},{order_status:'rejected'},{order_status:'open',cancelled_amount:'0'}]) {
+    const p=await register(change);
+    assert.deepEqual((await imported(p,{})).verified,[false]);
+  }
+});
+test('each Pacifica execution respects the saved window and limit and together matches the reported fill',async()=>{
+  for(const side of ['long','short']) {
+    const buy=side==='long', details={...order,...full,side:buy?'bid':'ask'};
+    const p=await register(details,{...saved,side});
+    const worse=buy?'20.000000000000000001':'19.999999999999999999';
+    const first={time:at+200,quantity:'0.4',price:buy?'19':'21'}, last={time:at+300,quantity:'0.6'};
+    assert.deepEqual((await imported(p,first,last)).verified,[true,true]);
+    assert.deepEqual((await imported(p,first,{...last,price:worse})).verified,[false,false]);
+    for (const change of [{price:worse},{time:at+199},{time:at+301}]) {
+      const {file,verified}=await imported(p,change);
+      assert.deepEqual(verified,[false]);
+      const result=await pacificaOrderStatus(p,async()=>envelope([details]),undefined,()=>file);
+      assert.deepEqual(result,{state:'unknown',reason:'fillDetails'});
+    }
+    assert.deepEqual((await imported(p,first)).verified,[false]);
+    assert.deepEqual((await imported({...p,entryReferenceEvidence:undefined},{})).verified,[false]);
+  }
+  for (const change of [{cancelled_amount:'0.6'},{order_status:'partially_filled',cancelled_amount:'0'}]) {
+    const p=await register({...change,filled_amount:'0.4'});
+    assert.deepEqual((await imported(p,{quantity:'0.4'})).verified,[true]);
+    assert.deepEqual((await imported(p,{quantity:'0.5'})).verified,[false]);
+    assert.deepEqual((await imported(p,{quantity:'0.3'})).verified,[false]);
+  }
+});
+test('a Pacifica market order has no limit and an updated fill total requires a new selection',async()=>{
+  const p={...saved,orderIntent:{purpose:'open',orderType:'market',rawQuantity:'1'}};
+  const placed={order_type:'market',price:'0',order_status:'open',cancelled_amount:'0'};
+  const accepted=await register(placed,p);
+  assert.deepEqual((await imported(accepted,{price:'100'})).verified,[false]);
+  const completed=await register({...placed,...full},p);
+  assert.deepEqual((await imported(completed,{price:'100'})).verified,[true]);
+  const proof=completed.entryReferenceEvidence;
+  for(const change of [{orderId:'1'},{updatedAt:at+401},{state:'cancelled'},{cancelled:'1'},{unit:'BTC'}])
+    assert.deepEqual((await imported({...completed,entryReferenceEvidence:{...proof,...change}},{})).verified,[false]);
 });

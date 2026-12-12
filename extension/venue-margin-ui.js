@@ -1,5 +1,6 @@
 import { tr } from './i18n.js';
-import { SOL_POOLS } from './gmtrade-settlement.js';
+import { GMTRADE_POOLS } from './gmtrade-settlement.js';
+import { crossMarket } from './venue-margin-cross.js';
 import { parseMarginArchive, replayMargin } from './venue-margin-replay.js';
 
 const outcomes = {
@@ -7,6 +8,12 @@ const outcomes = {
   target:['利確条件が先','Take profit first'], stop:['損切条件が先','Stop loss first'],
   insufficient:['開始時の証拠金不足','Insufficient opening collateral'], ambiguous:['先後不明','Unknown event order'],
   partial:['部分清算のため保留','Partial liquidation withheld'], account:['口座全体の条件が未対応','Account-wide risk unsupported'],
+  openingShortfall:['開始時の純資産が当初必要額未満','Opening equity below initial requirement'],
+  observed:['期限まで維持額超を観測','Above maintenance through deadline'],
+  below:['口座純資産が維持額未満','Equity below maintenance'],
+  boundary:['必要額と同額のため保留','At required amount, withheld'],
+  observedTarget:['利確幅を先に観測','Take-profit level observed first'],
+  observedStop:['損切幅を先に観測','Stop-loss level observed first'],
   missing:['時点資料不足','Missing point-in-time evidence'],
 };
 function make(tag, text) {
@@ -14,15 +21,42 @@ function make(tag, text) {
   if (text !== undefined) node.textContent = text;
   return node;
 }
+function showObservations(output, result, budget, archive) {
+  if (!result.observations.length) return;
+  const label = make('label',tr('口座資料を確認する局面','Account observation to inspect'));
+  const picker = make('select'), detail = make('div');
+  for (const {opening,index,outcome,partials} of result.observations) {
+    const amount = index ? budget.compareNotional : budget.notional;
+    picker.append(make('option',[new Date(opening.at).toISOString(),amount+' USD',tr(...outcomes[outcome]),
+      tr('部分清算 ','Partial liquidations ')+partials.length].join(' · ')));
+  }
+  label.append(picker);
+  output.append(label,detail);
+  const state = (title,s) => make('p',[title,new Date(s.at).toISOString(),s.quantity+' '+archive.symbol,
+    tr('マーク ','Mark ')+s.mark+' '+archive.quote,tr('純担保 ','Net collateral ')+s.collateral+' USD',
+    tr('純資産 ','Equity ')+s.equity+' USD',tr('口座レバレッジ ','Account leverage ')+(s.leverage ?? '—')+'×',
+    tr('当初必要額 ','Initial requirement ')+s.initial+' USD',tr('維持額 ','Maintenance ')+s.maintenance+' USD',
+    tr('純資産と維持額の差 ','Equity less maintenance ')+s.gap+' USD',
+    tr('他建玉の損益 ','Other positions PnL ')+s.otherPnl+' USD',
+    tr('他建玉の維持額 ','Other positions maintenance ')+s.otherMaintenance+' USD'].join(' · '));
+  picker.onchange = () => {
+    const {opening,event,partials} = result.observations[picker.selectedIndex];
+    detail.replaceChildren(state(tr('開始','Opening'),opening));
+    if (opening !== event) detail.append(state(tr('判定時の記録','Decision snapshot'),event));
+    for (const {before,after,fee} of partials)
+      detail.append(make('strong',tr('部分清算費用 ','Partial liquidation fee ')+fee+' USD'),
+        state(tr('部分清算前','Before partial liquidation'),before),state(tr('部分清算後','After partial liquidation'),after));
+  };
+  picker.onchange();
+}
 export function mountVenueMargin(panel, recalculate) {
   const summary = make('summary', tr('取引所の証拠金・清算条件で再生','Replay venue margin and liquidation conditions'));
-  const label = make('label', tr('GMTrade 建玉・オラクル・費用の時点資料（JSON）','Historical GMTrade position, oracle and fee evidence (JSON)'));
+  const label = make('label', tr('建玉・価格・口座の時点資料（JSON）','Historical position, price and account evidence (JSON)'));
   const file = make('input');
   file.type = 'file';
   file.accept = '.json,application/json';
   label.append(file);
-  const note = make('p',tr('固定の逆行幅とは別に、独立建玉の担保と取引所の清算条件を照合します。清算条件への到達は約定価格・実現損失を確定しません。',
-    'Tests isolated collateral against venue liquidation conditions. Reaching the threshold does not establish a fill or realized loss.'));
+  const note = make('p');
   const feedback = make('p'), output = make('div');
   output.setAttribute('role','status');
   panel.append(summary,note,label,feedback,output);
@@ -40,7 +74,8 @@ export function mountVenueMargin(panel, recalculate) {
       if (revision !== own) return;
       archive = parseMarginArchive(text,current.exchange,current.symbol);
       feedback.textContent = [tr('持込資料（取得元は利用者の申告）','Imported evidence (user-supplied source)'), archive.source,
-        SOL_POOLS.get(archive.market), tr('担保mint ','Collateral mint ') + archive.collateralMint].join(' · ');
+        ...(archive.version === 2 ? [current.exchange, archive.symbol+'/'+archive.quote] :
+          [GMTRADE_POOLS.get(archive.market), tr('担保mint ','Collateral mint ') + archive.collateralMint])].join(' · ');
     } catch (error) {
       if (revision === own) feedback.textContent = error.message;
     } finally {
@@ -55,11 +90,17 @@ export function mountVenueMargin(panel, recalculate) {
     panel.hidden = !data;
     if (!panel.open || !data) return;
     output.replaceChildren();
-    const supported = data.mode === 'live' && data.exchange === 'gmtrade' && data.symbol === 'SOL';
+    const cross = crossMarket(data.exchange,data.symbol);
+    const supported = data.mode === 'live' && (cross || (data.exchange === 'gmtrade' && ['SOL','BTC','ETH'].includes(data.symbol)));
+    note.textContent = !supported ? '' : cross ?
+      tr('クロス口座の資料（版2）で最初に観測した条件を表示します。他建玉を含む純資産と必要額の比較です。清算の発生・約定・通常決済は推定しません。固定逆行幅の試算には含めません。',
+        'Cross account evidence (version 2) shows the first observed condition including other positions. Comparing equity to requirements does not infer liquidation, fills or ordinary exits. Separate from the fixed adverse move.') :
+      tr('固定の逆行幅とは別に、独立建玉の担保と取引所の清算条件を照合します。清算条件への到達は約定価格・実現損失を確定しません。',
+        'Tests isolated collateral against venue liquidation conditions. Reaching the threshold does not establish a fill or realized loss.');
     label.hidden = !supported;
     if (!supported) {
-      output.textContent = tr('公開市場のGMTrade SOL/USDの3プールに対応しています。この市場の清算判定は保留します。',
-        'Verified rule coverage includes three GMTrade SOL/USD pools in Public market. Liquidation checks for this market are withheld.');
+      output.textContent = tr('公開市場のGMTrade独立建玉、BULK・Pacifica・Phoenixのクロス口座資料に対応しています。この市場の判定は保留します。',
+        'Use Public market for isolated GMTrade positions or BULK, Pacifica and Phoenix cross account records. Checks for this market are withheld.');
       return;
     }
     if (!archive || !calc) {
@@ -72,9 +113,14 @@ export function mountVenueMargin(panel, recalculate) {
     const table = make('table'), head = table.createTHead().insertRow(), body = table.createTBody();
     head.append(make('th',tr('判定','Outcome')),make('th',budget.notional+' USD'),make('th',budget.compareNotional+' USD'));
     for (const [id,text] of Object.entries(outcomes)) {
-      if (id !== 'normal' && result.counts.every(c => !c[id])) continue;
+      if ((cross || id !== 'normal') && result.counts.every(c => !c[id])) continue;
       const row = body.insertRow();
       row.append(make('th',tr(...text)),...result.counts.map(c=>make('td',String(c[id] || 0))));
+    }
+    if (cross) {
+      output.append(make('p',tr('両元本に観測資料のある局面 ','Both sizes observed ')+result.paired+'/'+result.total),table);
+      showObservations(output,result,budget,archive);
+      return;
     }
     output.append(make('p',tr('両元本を判定できた局面 ','Both sizes evaluated ')+result.matched+'/'+result.total),table);
     result.examples.forEach((ex,i) => output.append(make('small', [

@@ -7,6 +7,8 @@ import { groupReview, reviewPopulation } from '../extension/review-breakdown.js'
 import { summarizeTrades } from '../extension/similar-trades.js';
 import { mergeNativePositions, checkedNativePositions } from '../extension/native-history.js';
 import { reviewPositions } from '../extension/review-history.js';
+import { paymentFixture } from './fixtures/gmtrade-funding.js';
+import { indexedEvents } from '../scripts/gmtrade-rpc-fixture.cjs';
 
 const account = 'Gmso1uvJnLbawvw7yezdfCDcPydwW2s2iqG3w6MDucLo';
 const store = '8a4wJ2bMiH6XWDZ7biTnejkss8VG7GMwd9Mg6F5fDfHF';
@@ -200,7 +202,7 @@ function mount(t, onNativeImport, getHistory) {
   const save = controls.find(el => el['data-native-import'] === 'gmtrade');
   const address = controls[1].children[1];
   address.value = account;
-  return { address, load: controls[2], save, status: controls.at(-1), controls, result: container.children[3] };
+  return { address, load: controls[2], save, status: controls.at(-1), controls, result: container.children[3], body:container.children[5] };
 }
 
 test('GMTrade saves only on request, reuses event details offline and cancels a stale save', async t => {
@@ -209,7 +211,9 @@ test('GMTrade saves only on request, reuses event details offline and cancels a 
     attempts++;
     pending = current;
     const [p] = JSON.parse(JSON.stringify(result.positions));
-    assert.equal(gmtradeReviewDetails(p).children.filter(n => n.tag === 'details').length, 5);
+    const sections = gmtradeReviewDetails(p).children.filter(n => n.tag === 'details');
+    assert.equal(sections.filter(n => n.className === 'gmtrade-funding').length, 1);
+    assert.equal(sections.filter(n => n.className !== 'gmtrade-funding').length, 5);
     return new Promise(resolve => { finish = resolve; });
   });
   await load.onclick();
@@ -240,6 +244,85 @@ test('GMTrade permits a retry after a failed save and shows the number imported'
   await save.onclick();
   assert.match(status.textContent, /1件取り込み/);
 });
+
+test('view-only owner lookups cannot publish or restore events after an account or source switch', async t => {
+  const { address, controls, save, result } = mount(t,() => assert.fail('Unexpected import'));
+  const preview = controls.find(c => c.textContent === '保存せずに履歴を見る');
+  const source = controls[0].children[0];
+  let answer;
+  let start;
+  const started = new Promise(resolve => { start = resolve; });
+  globalThis.fetch.mock.mockImplementationOnce((_url, {signal}) => new Promise(resolve => {
+    answer = () => resolve(payload(rows));
+    start(signal);
+  }));
+  const reading = preview.onclick();
+  const signal = await started;
+  address.value = store;
+  await address.oninput();
+  assert.ok(signal.aborted);
+  answer();
+  await reading;
+  assert.equal(result.textContent,'');
+  assert.equal(save.hidden,true);
+  address.value = account;
+  await address.oninput();
+  await preview.onclick();
+  assert.match(result.textContent,/閲覧のみ.*約定 5件/);
+  assert.equal(save.hidden,true);
+  await save.onclick();
+  source.value = 'position';
+  source.onchange();
+  assert.equal(preview.hidden,true);
+  assert.equal(address.value,'');
+  assert.equal(result.textContent,'');
+});
+
+for (const first of ['page','funding']) {
+  test('GMTrade preserves verified funding across an older page request, starting with '+first, async t => {
+    const { address, controls, body, save } = mount(t, () => assert.fail('Unexpected import'));
+    const preview = controls.find(c => c['data-history-preview'] === '');
+    const more = controls.find(c => c.textContent === 'さらに古い履歴を取得');
+    const check = controls.find(c => c.textContent === '注文の資金調達の受払をSolana RPCで照合');
+    const fixture = paymentFixture(true);
+    address.value = fixture.event.user;
+    controls[5].children[0].value = 'all';
+    const page = [...fixture.indexed, ...indexedEvents(97).map(row => ({...row, user:address.value}))];
+    const started = Promise.withResolvers(), release = Promise.withResolvers();
+    const requests = [];
+    globalThis.fetch.mock.mockImplementation(async (url,init) => {
+      const { query, variables } = JSON.parse(init.body);
+      if (query && variables.before === '~') return payload(page);
+      const operation = query ? 'page' : 'funding';
+      requests.push(operation);
+      if (requests.length === 1) {
+        started.resolve();
+        await release.promise;
+      }
+      return query ? payload([]) : fixture.fetcher(url,init);
+    });
+    const fundingText = () => body.children.flatMap(row => row.children)
+      .find(detail => detail.className === 'gmtrade-funding')?.children[0].textContent;
+    await preview.onclick();
+    assert.equal(more.hidden,false);
+    assert.equal(check.hidden,false);
+    assert.match(fundingText(),/USD換算済み 0\/2/);
+    const [a,b] = first === 'page' ? [more,check] : [check,more];
+    const pending = a.onclick();
+    await started.promise;
+    assert.equal(b.disabled,true);
+    await b.onclick();
+    assert.deepEqual(requests,[first]);
+    release.resolve();
+    await pending;
+    assert.equal(b.disabled,false);
+    if (first === 'funding') assert.match(fundingText(),/USD換算済み 3\/3/);
+    await b.onclick();
+    assert.equal(more.hidden,true);
+    assert.match(fundingText(),/USD換算済み 3\/3/);
+    assert.equal(save.hidden,true);
+  });
+}
 
 test('GMTrade source changes cannot replace network evidence with a conflicting local close', async () => {
   const positions = gmtradePositions(await events(rows));

@@ -12,6 +12,7 @@ import {
   fill,
   close,
   transaction,
+  limitTransaction,
 } from '../scripts/jupiter-receipt-fixture.mjs';
 import { jupiterOrderReceipt, jupiterSignature, jupiterSubmissionWindow, retainsJupiterReceipt } from '../extension/jupiter-receipt.js';
 import { applyJupiterReceipts, jupiterReceiptConflicts } from '../extension/jupiter-match.js';
@@ -201,4 +202,69 @@ test('an old plan, a second plan one millisecond apart, and an earlier failed in
   assert.equal(retainsJupiterReceipt(receipt,{...receipt,fills:[]}),false);
   assert.equal(retainsJupiterReceipt(receipt,{...receipt,status:'partial'}),false);
   assert.equal(retainsJupiterReceipt(receipt,{...receipt}),true);
+});
+
+test('manual Jupiter ticket allows an explicit RPC submission check without converting display tokens to USD', async()=>{
+  const manual={...plan,capture:undefined,inputUnit:'SOL',inputValue:1,observation:{account:plan.account,fetchedAt:time-1},
+    savedAt:time,validUntil:time+1,orderIntent:{purpose:'open-or-increase',rawQuantity:'1',orderType:'market'}};
+  const txs=[transaction(1,[create()]),transaction(2,[fill(40000000)])];
+  assert.equal((await run(txs,manual)).status,'partial');
+  await assert.rejects(run(txs,{...manual,orderIntent:{...manual.orderIntent,orderType:'limit',limitPrice:'20'}}));
+});
+
+function project(p,receipt) {
+  const events=receipt.fills.map((f,i)=>({nativeEntryId:f.id,id:f.id,time:f.time,type:'usdFill',
+    action:i?'増玉':'新規',price:f.price,sizeUsd:f.size,fee:'0',borrow:'0'}));
+  const positionRow={venue:'jupiter',account,symbol:'SOL',side:p.side,positionId:position,native:true,events};
+  applyJupiterReceipts({open:[positionRow],closed:[]},[{...p,jupiterReceipt:receipt}],{});
+  return events.map(e=>e.planId ?? e.jupiterSubmit ?? e.verifiedReference);
+}
+test('Jupiter holds a matching imported USD fill when the saved quantity is only a token display',async()=>{
+  const p={...plan,capture:undefined,observation:{account,fetchedAt:time-1},savedAt:time,validUntil:time+1,
+    inputUnit:'SOL',inputValue:0.01,orderIntent:{purpose:'open-or-increase',rawQuantity:'0.01',orderType:'market'}};
+  const txs=[transaction(1,[create()]),transaction(2,[fill(100000000)])];
+  const receipt=await run(txs,p);
+  assert.equal(receipt.status,'filled');
+  assert.deepEqual(project(p,receipt),[undefined]);
+  const usd={...p,inputUnit:'USD',inputValue:100,orderIntent:{...p.orderIntent,rawQuantity:'100'}};
+  assert.deepEqual(project(usd,await run(txs,usd)),[p.id]);
+  assert.deepEqual(project({...usd,inputValue:99},receipt),[undefined]);
+});
+test('Jupiter rejects pre-submission, future and out-of-order fills at RPC read and after reload',async()=>{
+  const made=transaction(1,[create()]), first=transaction(2,[fill(40000000)]), last=transaction(3,[fill(60000000)]);
+  const receipt=await run([made,first,last]);
+  const same={...last,blockTime:first.blockTime};
+  assert.deepEqual(project(plan,await run([made,first,same])),[plan.id,plan.id]);
+  for(const [index,stamp] of [[0,made.blockTime-1],[0,Math.floor(Date.now()/1000)+100000],[1,first.blockTime-1]]) {
+    const changed=structuredClone([made,first,last]);
+    changed[index+1].blockTime=stamp;
+    await assert.rejects(run(changed));
+    const copy=structuredClone(receipt);
+    copy.fills[index].time=stamp*1000;
+    assert.deepEqual(project(plan,copy),[undefined,undefined]);
+  }
+  assert.deepEqual(project(plan,{...receipt,checkedAt:first.blockTime*1000}),[undefined,undefined]);
+});
+test('Jupiter signed limit, saved limit and every keeper execution must agree on both sides',async()=>{
+  for (const side of [1,2]) {
+    const p={...plan,capture:undefined,side:side===1?'long':'short',observation:{account,fetchedAt:time-1},
+      savedAt:time,validUntil:time+1,orderIntent:{purpose:'open-or-increase',rawQuantity:'100',orderType:'limit',limitPrice:'10.00'}};
+    const made=limitTransaction(10000000,side);
+    const execute=(n,price)=>transaction(n,[fill(50000000,position,jupiterMints.SOL,false,{side,price})]);
+    const good=execute(2,side===1?9000000:11000000), atLimit=execute(3,10000000);
+    const receipt=await run([made,good,atLimit],p);
+    assert.equal(receipt.triggerPrice,'10');
+    assert.deepEqual(project(p,receipt),[p.id,p.id]);
+    const worse=side===1?10000001:9999999;
+    await assert.rejects(run([made,good,execute(3,worse)],p));
+    await assert.rejects(run([limitTransaction(10000001,side),good,atLimit],p));
+    const changed=structuredClone(receipt);
+    changed.fills[1].price=String(worse/1000000);
+    assert.deepEqual(project(p,changed),[undefined,undefined]);
+    assert.deepEqual(project(p,{...receipt,triggerPrice:undefined}),[undefined,undefined]);
+    assert.deepEqual(project(p,{...receipt,triggerPrice:'9'}),[undefined,undefined]);
+  }
+  const one={...plan,capture:undefined,observation:{account,fetchedAt:time-1},savedAt:time,validUntil:time+1,
+    orderIntent:{purpose:'open-or-increase',rawQuantity:'100',orderType:'limit',limitPrice:'1'}};
+  await assert.rejects(run([limitTransaction(1000000),transaction(2,[fill(100000000)])],one));
 });

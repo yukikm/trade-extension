@@ -84,9 +84,22 @@ const { extension, launchOptions } = require('./extension-browser.cjs');
     for (const [i, account] of ['A','B'].entries()) archive.snapshots[0].quotes[i].receipt = JSON.parse(ref(account));
     const rawFile = {name:'referenced.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(archive))};
     const upload = detail.locator('input[type=file]').first();
+    const paired = detail.getByText(/Historical entries with both fills matched|同じ観測時点の2サイズとも実約定を照合/);
+    const split = structuredClone(archive), [one] = split.snapshots;
+    const other = structuredClone(one);
+    other.at -= 300_000;
+    delete one.quotes[1].receipt;
+    delete other.quotes[0].receipt;
+    split.snapshots.push(other);
+    await upload.setInputFiles({...rawFile,buffer:Buffer.from(JSON.stringify(split))});
+    await detail.getByText(/Historical quote legs with a matched fill 2\/4|過去の見積りに対応する実約定 2\/4/).waitFor();
+    assert.match(await paired.innerText(),/0\/2/);
     await upload.setInputFiles(rawFile);
     const matched = detail.getByText(/Matched fills for the two quotes at this observation|この時点の見積り2件に対応する実約定/);
     await matched.filter({hasText:'2/2'}).waitFor();
+    assert.match(await paired.innerText(),/1\/2/);
+    const differences = detail.locator('table').first().locator('tbody tr').filter({hasText:/Difference \(receipt − quote\)|差（実明細 − 見積り）/});
+    assert.deepEqual(await differences.locator('td').allTextContents(),['1','2','0.06','0.06']);
     const erase = venue => page.evaluate(venue => window.dispatchEvent(new CustomEvent('perp-account-erasing',
       {detail:{venue,account:'A'}})),venue);
     await erase('gmtrade');
@@ -98,6 +111,8 @@ const { extension, launchOptions } = require('./extension-browser.cjs');
     assert.equal(await bankTables.count(),1);
     assert.equal(await bankPanel.locator('option').filter({hasText:'fillA'}).count(),0);
     assert.match(await matched.innerText(),/1\/2/);
+    assert.match(await paired.innerText(),/0\/2/);
+    assert.deepEqual(await differences.locator('td').allTextContents(),['—','2','—','0.06']);
     await detail.locator('summary').click();
     await page.evaluate(() => {
       class HeldFile extends File {
