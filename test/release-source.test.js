@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +17,20 @@ test('media provenance verifies the selected Git commit, tree and bytes in a che
   for(const name of ['extension','scripts','package.json','package-lock.json','.gitattributes',
     'server/explanation-model.js','server/market-data.js','server/derivatives.js'])
     cpSync(join(source,name),join(repo,name),{recursive:true});
+  // A source archive already records its own commit and tree. Restore the
+  // export-subst template only in the new fixture so its archive gets new IDs.
+  const marker=join(repo,'scripts/release-archive-id');
+  const template='$Format:%H$\n$Format:%T$\n';
+  const identity=readFileSync(marker,'utf8').replaceAll('\r\n','\n');
+  if(identity!==template){
+    assert.ok(!existsSync(join(source,'.git')),'Checkout must retain the export-subst template');
+    const ids=identity.split('\n');
+    assert.equal(ids.pop(),'');
+    assert.equal(ids.length,2);
+    assert.equal(ids[0].length,ids[1].length);
+    for(const id of ids) assert.match(id,/^(?!0+$)(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
+    writeFileSync(marker,template);
+  }
   const git=(...args)=>execFileSync('git',['-C',repo,...args],{encoding:'utf8'});
   git('init','-q');git('add','.');
   const commit=()=>git('-c','user.name=Recorder','-c','user.email=recorder@example.invalid','commit','-qm','Pin fixture');
