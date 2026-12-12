@@ -99,10 +99,10 @@ async function checkGmtradePermission(context, origin) {
       const { method, params } = route.request().postDataJSON();
       if (method === 'getSignaturesForAddress') {
         assert.equal(params[0], address);
-        return route.fulfill({json:{result:transactions.map(t => ({signature:t.transaction.signatures[0],err:null,slot:t.slot}))}});
+        return route.fulfill({json:{ jsonrpc: '2.0', id: 1, result:transactions.map(t => ({signature:t.transaction.signatures[0],err:null,slot:t.slot}))}});
       }
       assert.equal(method, 'getTransaction');
-      return route.fulfill({json:{result:transactions.find(t => t.transaction.signatures[0] === params[0])}});
+      return route.fulfill({json:{ jsonrpc: '2.0', id: 1, result:transactions.find(t => t.transaction.signatures[0] === params[0])}});
     });
     const box = page.locator('#review-body');
     await box.locator('select').filter({has:page.locator('option[value=position]')}).selectOption('position');

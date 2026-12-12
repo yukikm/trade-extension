@@ -1,3 +1,4 @@
+import { partialResponse, rpcResult } from './read-response.js';
 import { receiptTerms } from './order-intent.js';
 // Jupiter Perpetuals IDL 630cfd72, Borsh instructions and authenticated Anchor CPI events.
 import { base58, base58Bytes } from './solana-base58.js';
@@ -304,9 +305,9 @@ export async function publicJupiterRpc(method, params) {
     signal: AbortSignal.timeout(12000),
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
   });
-  check(response.ok);
+  check(response.ok && !partialResponse(response));
   const body = await response.json();
-  check(body.id === 1 && !body.error && Object.hasOwn(body, 'result'));
+  check(rpcResult(body,1));
   return body.result;
 }
 export async function jupiterOrderReceipt(plan, input, rpc = publicJupiterRpc) {
@@ -388,7 +389,8 @@ export async function jupiterOrderReceipt(plan, input, rpc = publicJupiterRpc) {
     // The entire suffix must overlap the exact creation transaction. Any gap
     // or recycled request address keeps this order unresolved.
     const rows = await rpc('getSignaturesForAddress', [s.request, { commitment: 'finalized', limit: 32 }]);
-    check(Array.isArray(rows) && rows.length <= 32);
+    check(Array.isArray(rows) && rows.length <= 32 &&
+      rows.every(r=>r && (!Object.hasOwn(r,'confirmationStatus') || r.confirmationStatus === 'finalized')));
     const start = rows.findIndex((r) => r.signature === submit);
     check(
       start >= 0 &&

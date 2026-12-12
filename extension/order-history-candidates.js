@@ -1,6 +1,6 @@
 // The selected plan never leaves the extension. Only public addresses and
 // the venue's own pagination / instrument parameters go to its history API.
-import {loadJupiterTrades, pacificaOrders, pacificaOrderStatus, publicKey} from './account.js';
+import {loadJupiterTrades, pacificaOrders, pacificaScope, pacificaOrderStatus, publicKey} from './account.js';
 import {phoenixCandidates, phoenixOrderHistory} from './phoenix-order-history.js';
 import {decimal} from './decimal.js';
 import {poolFillCandidate, samePoolFill} from './pool-fill-reference.js';
@@ -49,7 +49,7 @@ export async function orderHistoryCandidates(plan, fetcher=fetch, signal=AbortSi
     candidates = rows.flatMap(row=>{
       if (!row || row.order_type !== terms.orderType || row.symbol !== plan.symbol ||
           row.side !== (plan.side==='long'?'bid':'ask') || row.reduce_only !== false ||
-          (row.account!=null && row.account!==plan.account) || (row.subaccount??0)!==0 ||
+          !pacificaScope(row,plan.account) ||
           !(amount(row.initial_amount)>0n) || amount(row.initial_amount)!==amount(terms.rawQuantity) ||
           (terms.limitPrice && amount(row.price)!==amount(terms.limitPrice))) return [];
       return [{id:String(row.order_id),time:row.created_at,amount:row.initial_amount,unit:plan.symbol}];

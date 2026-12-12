@@ -129,13 +129,13 @@ test('GMTrade RPC sends only finalized read methods, filters by requested positi
     if (method === 'getSignaturesForAddress') {
       assert.equal(params[1].commitment, 'finalized');
       assert.equal(params[1].before, '1'.repeat(64));
-      return Response.json({ result: [{ signature: sig, err: null }] });
+      return Response.json({ jsonrpc: '2.0', id: 1, result: [{ signature: sig, err: null }] });
     }
     assert.deepEqual(params, [
       sig,
       { encoding: 'json', commitment: 'finalized', maxSupportedTransactionVersion: 0 },
     ]);
-    return Response.json({ result: source });
+    return Response.json({ jsonrpc: '2.0', id: 1, result: source });
   };
   const page = await gmtradePage(position, { fetcher, before: '1'.repeat(64) });
   assert.deepEqual(calls, ['getSignaturesForAddress', 'getTransaction']);
@@ -145,7 +145,7 @@ test('GMTrade RPC sends only finalized read methods, filters by requested positi
   assert.equal((await gmtradePage(program, { fetcher, before: '1'.repeat(64) })).events.length, 0);
   await assert.rejects(gmtradePage('invalid', { fetcher }), /建玉アドレス/);
   await assert.rejects(gmtradePage(position, { fetcher: async (_url, init) =>
-    Response.json({ result: JSON.parse(init.body).method === 'getTransaction'
+    Response.json({ jsonrpc: '2.0', id: 1, result: JSON.parse(init.body).method === 'getTransaction'
       ? source : [{ signature: sig, err: null, slot: source.slot + 1 }] }) }), /スロット/);
 });
 
@@ -199,9 +199,9 @@ test('GMTrade disables import if an older RPC page contradicts the displayed clo
     const { method, params } = JSON.parse(init.body);
     if (method === 'getSignaturesForAddress') {
       older = Boolean(params[1].before);
-      return Response.json({ result: older ? [success[0]] : [...success, ...skipped] });
+      return Response.json({ jsonrpc: '2.0', id: 1, result: older ? [success[0]] : [...success, ...skipped] });
     }
-    return Response.json({ result: older ? conflict : params[0] === success[0].signature ? close : open });
+    return Response.json({ jsonrpc: '2.0', id: 1, result: older ? conflict : params[0] === success[0].signature ? close : open });
   });
   await load.onclick();
   assert.equal(save.hidden, false);
@@ -217,9 +217,9 @@ test('GMTrade shows events beyond the first hundred for both saved files and old
   const signatures = transactions.map((r) => r.transaction.signatures[0]);
   t.mock.method(globalThis, 'fetch', async (_url, init) => {
     const { method, params } = JSON.parse(init.body);
-    if (method === 'getTransaction') return Response.json({ result: transactions[signatures.indexOf(params[0])] });
+    if (method === 'getTransaction') return Response.json({ jsonrpc: '2.0', id: 1, result: transactions[signatures.indexOf(params[0])] });
     const start = params[1].before ? signatures.indexOf(params[1].before) + 1 : 0;
-    return Response.json({ result: signatures.slice(start, start + params[1].limit).map((signature) => ({ signature, err: null })) });
+    return Response.json({ jsonrpc: '2.0', id: 1, result: signatures.slice(start, start + params[1].limit).map((signature) => ({ signature, err: null })) });
   });
   const [, , controls, status, pager, rows] = container.children;
   const [sourceLabel, field, load, more, fileLabel, viewLabel] = controls.children;

@@ -1,3 +1,4 @@
+import { completePage, partialResponse } from './read-response.js';
 import { receiptTerms } from './order-intent.js';
 import { pacificaFillTotal } from './pacifica-order-match.js';
 import { bulkGapPanel } from './bulk-gaps.js';
@@ -63,6 +64,8 @@ export async function request(fetcher, url, init = {}, amountFields, rawFields) 
       signal: AbortSignal.timeout(15_000),
       ...init,
     });
+    if (partialResponse(response) && new URL(url).origin === 'https://perp-api.phoenix.trade') throw new ExchangeRequestError(tr('取引所APIから部分応答を受信しました。再取得してください。',
+      'Incomplete exchange response. Reload the history.'));
     if (response.ok) raw = await response.text();
   } catch (error) {
     if (error instanceof ExchangeRequestError) throw error;
@@ -176,7 +179,16 @@ function instrument(row) {
   return row.symbol;
 }
 
-function pacificaPage(body) {
+export function pacificaScope(row, account) {
+  return row && (row.account == null || row.account === account) && (row.owner == null || row.owner === account) &&
+    (row.subaccount ?? 0) === 0;
+}
+
+function pacificaPage(body, account, orders = false) {
+  // The order picker may contain other subaccounts. Validate individual
+  // orders after testing ID uniqueness, before they can become evidence.
+  if (!pacificaScope(body,account) || (!orders && Array.isArray(body.data) && body.data.some(row=>!pacificaScope(row,account))))
+    fail(tr('Pacifica明細の口座が照会した口座と異なります。', 'The Pacifica record belongs to a different account.'));
   if (body?.success !== true) fail(tr('Pacificaが履歴取得に失敗しました。', 'Pacifica could not load the history.'));
   return { data: body.data, next: nextCursor(body.has_more, body.next_cursor) };
 }
@@ -194,7 +206,7 @@ export async function pacificaOrders(owner,fetcher=fetch,signal=AbortSignal.time
     if (coverage.partial || page.error || page.code || (page.account != null && page.account !== account))
       fail(tr('注文履歴の照会範囲を確認できません。','Could not verify the order history coverage.'));
     return page;
-  },pacificaPage,keep);
+  },body => pacificaPage(body,account,true),keep);
 }
 
 // orders/history is scoped by account. history_by_id omits the owner.
@@ -211,7 +223,7 @@ export async function pacificaOrderStatus(plan, fetcher = fetch, signal, getHist
   if (rows.length !== 1) return unknown;
   const [row] = rows;
   if (row.order_type !== receiptTerms(plan).orderType) return {...unknown,reason:'orderType'};
-  if ((row.account != null && row.account !== account) || (row.subaccount ?? 0) !== 0 ||
+  if (!pacificaScope(row,account) ||
       row.symbol !== plan.symbol || row.side !== (plan.side === 'long' ? 'bid' : 'ask') ||
       row.reduce_only !== false || !Number.isSafeInteger(row.created_at) || row.created_at < plan.time ||
       !Number.isSafeInteger(row.updated_at) || row.updated_at < row.created_at || row.updated_at > Date.now()) return unknown;
@@ -278,12 +290,12 @@ function pacificaInstrumentTypes(body) {
 }
 
 function positions(envelope, account) {
-  if (envelope?.success !== true || !Array.isArray(envelope.data) || envelope.next_cursor != null ||
+  if (!pacificaScope(envelope,account) || envelope.success !== true || !Array.isArray(envelope.data) || envelope.next_cursor != null ||
       (envelope.has_more != null && envelope.has_more !== false)) fail(tr('現在の建玉を照合できません。', 'Could not verify current positions.'));
   const values = new Map();
   for (const row of envelope.data) {
     const symbol = instrument(row);
-    if ((row.account != null && row.account !== account) || values.has(symbol) || !['bid', 'ask'].includes(row.side)) fail(tr('建玉の区分を特定できません。', 'Could not identify the position type.'));
+    if (!pacificaScope(row,account) || values.has(symbol) || !['bid', 'ask'].includes(row.side)) fail(tr('建玉の区分を特定できません。', 'Could not identify the position type.'));
     const qty = units(decimal(row.amount, tr('建玉数量', 'Position size'), true));
     values.set(symbol, [row.side === 'bid' ? qty : -qty, timestamp(row.updated_at)]);
   }
@@ -388,9 +400,9 @@ export async function loadPacificaHistory(input, { fetcher = globalThis.fetch, w
     return true;
   };
   const [fills, funding] = await Promise.all([
-    collectPages((cursor) => get('trades/history', cursor, true), pacificaPage, isPerpetual,
+    collectPages((cursor) => get('trades/history', cursor, true), body => pacificaPage(body,account), isPerpetual,
       { scan, stream: 'fills', getTime: row => timestamp(row.created_at), identity: row => bigint(row.history_id).toString() }),
-    collectPages((cursor) => get('funding/history', cursor, true), pacificaPage, null,
+    collectPages((cursor) => get('funding/history', cursor, true), body => pacificaPage(body,account), null,
       { scan, stream: 'funding', getTime: row => timestamp(row.created_at), identity: row => bigint(row.history_id).toString() }),
   ]);
   const after = positions(await get('positions'), account);
@@ -445,7 +457,7 @@ export function bulkReviewLane(row, account, options, allowUnknown) {
 export function completeBulkPages(fetcher) {
   return async (...args) => {
     const response = await fetcher(...args);
-    if (response.status === 206 || response.headers?.has('Content-Range')) {
+    if (partialResponse(response)) {
       const error = new ExchangeRequestError(tr('BULKの応答が一部しか届いていません。',
         'Partial BULK response. Reload the history.'));
       error.partialBulk = true;
@@ -460,7 +472,7 @@ export async function loadBulkPositions(input, { fetcher = globalThis.fetch, sca
   let coverage, interval;
   const rows = await collectPages(
     (cursor) =>
-      request(scan ? completeBulkPages(fetcher) : fetcher, BULK, {
+      request(completeBulkPages(fetcher), BULK, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ type: 'positions', user: account, limit: 200, ...(cursor && { cursor }) }),
@@ -1200,7 +1212,7 @@ function jupiterTime(seconds) {
 function jupiterRequest(fetcher, url, fields) {
   return request(async (...args) => {
     const response = await fetcher(...args);
-    if (response.status === 206 || response.headers?.has('Content-Range')) throw Error();
+    if (partialResponse(response)) throw Error();
     return response;
   }, url, {}, fields);
 }
@@ -1237,6 +1249,9 @@ export async function loadJupiterTrades(input, { fetcher = globalThis.fetch, now
         fail(tr('Jupiterの取引件数が一致しません。', 'Jupiter trade counts do not match.'));
       total = body.count;
       const data = scan ? distinctPageRows(body.dataList, identity, boundary) : body.dataList;
+      if ((rows.length + data.length === total && !completePage(body)) ||
+          (body.walletAddress != null && body.walletAddress !== account))
+        fail(tr('Jupiterの取得範囲を照合できません。','Inconsistent Jupiter history range.'));
       if (rows.length + data.length > total) fail(tr('Jupiterの取引件数が一致しません。', 'Jupiter trade counts do not match.'));
       if (!data.length && rows.length < total) fail(tr('Jupiterの履歴に欠損があります。', 'Jupiter history is incomplete.'));
       for (const t of data) {
@@ -1315,7 +1330,7 @@ async function jupiterSnapshots(account, fetcher) {
   const url = new URL('https://perps-api.jup.ag/v2/positions');
   url.search = new URLSearchParams({ walletAddress: account, includeClosedPositions: 'true' });
   const data = await jupiterRequest(fetcher, url);
-  if (!Array.isArray(data?.dataList) || data.count !== data.dataList.length || data.count > MAX_ROWS)
+  if (!completePage(data) || (data.walletAddress != null && data.walletAddress !== account) || !Array.isArray(data?.dataList) || data.count !== data.dataList.length || data.count > MAX_ROWS)
     fail(tr('Jupiterの建玉一覧の件数が一致しません。', 'Jupiter position counts do not match.'));
   const ids = new Set();
   return data.dataList.map((r) => {
@@ -1437,7 +1452,7 @@ export async function phoenixPages(input, index, suffix, params, fetcher, signal
   const read = async (url, options) => {
     const response = await fetcher(url, { ...options,
       signal: signal ? AbortSignal.any([options.signal, signal]) : options.signal });
-    if (response.status === 206 || response.headers?.has('content-range'))
+    if (partialResponse(response))
       throw new Error('Incomplete Phoenix response');
     return response;
   };

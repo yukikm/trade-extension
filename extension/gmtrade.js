@@ -1,3 +1,4 @@
+import { partialResponse, rpcResult } from './read-response.js';
 import { needsPayment, observePayment, paidFunding } from './gmtrade-funding-paid.js';
 import { PROGRAM, AUTHORITY, base58, base58Bytes, validKey } from './gmtrade-wire.js';
 import { verifyFunding, fundingReceipt, hasFundingClaim, tokenFor } from './gmtrade-funding.js';
@@ -307,10 +308,10 @@ function finalizedRpc(fetcher, signal) {
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000),
     });
-    if (!response.ok || response.status === 206 || response.headers?.has('content-range'))
+    if (!response.ok || partialResponse(response))
       throw new Error('Solana RPC HTTP ' + response.status + tr('。時間を空けて再試行してください。', '. Please try again later.'));
     const data = await response.json();
-    if (data?.error || !Object.hasOwn(data ?? {}, 'result'))
+    if (!rpcResult(data, 1))
       throw new Error(tr('Solana RPC で履歴を取得できません。', 'Could not load history from Solana RPC.'));
     return data.result;
   };
@@ -340,6 +341,7 @@ export async function gmtradePage(position, { before, fetcher = fetch, signal, c
     if (
       !entry ||
       !Object.hasOwn(entry, 'err') ||
+      (Object.hasOwn(entry,'confirmationStatus') && entry.confirmationStatus !== 'finalized') ||
       base58Bytes(entry.signature, 88).length !== 64 ||
       seen.has(entry.signature)
     )
@@ -442,7 +444,7 @@ export async function gmtradeOwnerPage(owner, { before = null, fetcher = fetch, 
     body: JSON.stringify({ query: historyQuery, variables: { owner, before: before ?? '~' } }),
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000),
   });
-  if (!response.ok || response.status === 206 || response.headers?.has('content-range')) throw new Error(tr('GMTrade口座履歴 HTTP ', 'GMTrade account history HTTP ') + response.status);
+  if (!response.ok || partialResponse(response)) throw new Error(tr('GMTrade口座履歴 HTTP ', 'GMTrade account history HTTP ') + response.status);
   const payload = await response.json();
   const rows = payload?.data?.tradeEvents;
   if (payload?.errors?.length || !Array.isArray(rows) || rows.length > 100)

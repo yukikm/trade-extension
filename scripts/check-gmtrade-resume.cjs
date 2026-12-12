@@ -28,7 +28,7 @@ async function checkOwnerDeletion(context, url) {
       result = transactions.get(params[0]);
       assert.ok(result);
     }
-    return route.fulfill({ json: { result } });
+    return route.fulfill({ json: { jsonrpc: '2.0', id: 1, result } });
   });
   async function lookup(position, resume = false) {
     const page = await context.newPage();
@@ -100,7 +100,7 @@ async function run() {
       cursors.push(before ?? null);
       if (before && throttle) return route.fulfill({ status: 429 });
       const items = before ? signatures.slice(8) : signatures.slice(0, 8);
-      return route.fulfill({ json: { result: items.map(signature => ({ signature, err: { synthetic: true } })) } });
+      return route.fulfill({ json: { jsonrpc: '2.0', id: 1, result: items.map(signature => ({ signature, err: { synthetic: true } })) } });
     });
     async function openReview() {
       const page = await context.newPage();

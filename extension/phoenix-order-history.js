@@ -33,6 +33,8 @@ async function history(plan,pda,series,fetcher,signal) {
   do {
     const page = await request(fetcher,path+'?'+query,{signal},undefined,seqFields);
     if (!Array.isArray(page.data) || typeof page.hasMore !== 'boolean' || rows.length + page.data.length > 30000) return null;
+    if ([page,...page.data].some(r => !r || (r.userPubkey != null && r.userPubkey !== plan.account) ||
+        (r.authority != null && r.authority !== plan.account))) return null;
     rows.push(...page.data);
     if (!page.hasMore) return page.nextCursor == null ? rows : null;
     if (!page.data.length || typeof page.nextCursor !== 'string' || !page.nextCursor || cursors.has(page.nextCursor)) return null;
