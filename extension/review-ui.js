@@ -197,6 +197,10 @@ function planReceipt(event, position, pending = false) {
   const fields = [[tr('元明細ID', 'Source fill or receipt ID'),[event.idScope,event.id].filter(Boolean).join(' / ')],
     [tr('時刻 UTC', 'Time (UTC)'),utc], [tr('注文ID', 'Order ID'),event.orderId ?? event.order ?? '—']];
   if (event.quantity != null) fields.push([tr('成立数量', 'Filled quantity'),event.quantity+' '+event.symbol.replace(/(?:[-/](?:USD|USDC|USDT|PERP))+$/,'')]);
+  if (event.liquidation) fields.push(
+    [tr('BULKの清算明細の数量', 'Quantity reported by BULK for liquidation'), event.liquidation.reported],
+    [tr('清算前後の資金調達時の建玉数量', 'Funding balances before and after liquidation'),
+      event.liquidation.before + ' → ' + event.liquidation.after]);
   if (event.sizeUsd != null) fields.push([tr('建玉の変動額','Change in position size'),event.sizeUsd+' USD']);
   if (event.deltaAtoms != null) fields.push([tr('指数トークン最小単位','Index token atoms'),event.deltaAtoms]);
   if (event.price != null) fields.push([tr('約定価格', 'Fill price'),event.price]);
@@ -368,6 +372,9 @@ function detail(p, context, claims, mode, perp, venue, historicalExits, draft, p
     : tr('費用のUSD換算が未確認です。', 'A cost lacks a verified USD conversion.')));
   if (p.settlementSource === 'BULK closed positions')
     section.append(el('p', tr('建玉の損益・手数料・資金調達にはBULKの決済集計を使用しています。反転約定の手数料は建玉ごとの配分と元明細の金額が異なる場合があります。', 'P&L, fees and funding use BULK settlement totals. Reversal fees are allocated across positions and may differ from the original fill fee.')));
+  for (const e of p.events.filter(e => e.liquidation)) section.append(el('p', tr(
+    `部分清算の元の数量 ${e.liquidation.reported} は最小単位に合わないため、前後の資金調達時の建玉数量（${e.liquidation.before} → ${e.liquidation.after}）から照合した ${e.quantity} を使っています。`,
+    `The partial liquidation size ${e.liquidation.reported} is off the lot grid. Using ${e.quantity} verified from funding balances (${e.liquidation.before} → ${e.liquidation.after}).`)));
   if (p.closedAt != null) section.append(exitScenario(p, mode, perp, venue, historicalExits, draft));
   return section;
 }

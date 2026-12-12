@@ -297,6 +297,75 @@ test('open review counts each market from either snapshot or the ledger once, in
   assert.deepEqual(onlyHistory.openReview, { snapshotsComplete: true, candidateCount: 1, heldSymbols: ['SOL-USD'] });
 });
 
+function liquidationFixture(short = false) {
+  const sign = short ? -1 : 1;
+  const fill = (slot, isBuy, amount) => ({
+    ...fills[0], slot, timestamp: nano(slot), isBuy, amount, orderIdTaker: 'id-' + slot,
+    reasonCode: 0, takerFee: '-0.02',
+  });
+  const payment = (slot, size) => ({
+    owner: account, iso: false, symbol: 'SOL-USD', slot, sequence: 1, timestamp: nano(slot),
+    size: String(size * sign), payment: '-0.01',
+  });
+  const empty = { state: { positions: [] } };
+  return {
+    trades: [fill(1, !short, '3'),
+      { ...fill(3, short, '1.0004'), reasonCode: 1, reason: 'liquidation' }, fill(5, short, '2')],
+    positions: [{ ...closed[0], closeTime: nano(5), closeSlot: 5, quantity: String(2 * sign), totalVolume: '6',
+      avgClosePrice: '10', realizedPnl: '0', fees: '-0.06', funding: '-0.02' }],
+    extraFunding: [payment(2, 3), payment(4, 2)], omitFunding: true, snapshots: [empty, empty],
+  };
+}
+
+test('a single partial liquidation can use independently verified funding balances in a closed journal only', async () => {
+  for (const short of [false, true]) {
+    const options = liquidationFixture(short);
+    const r = await reviewBulk(options);
+    assert.equal(r.importedCount, 1);
+    assert.deepEqual(r.offGridSymbols, []);
+    assert.equal(r.checkpoint, undefined);
+    assert.equal(r.checkedRange, undefined);
+    assert.deepEqual([...r.orderFills.values()], [false, false, false]);
+    const saved = parseHistory(r.confirmedHistory, { allowSettlements: true, stored: true });
+    const reduction = saved.events[2];
+    assert.equal(reduction.quantity, '1');
+    assert.deepEqual(reduction.liquidation, { reported: '1.0004', before: short ? '-3' : '3', after: short ? '-2' : '2' });
+    assert.equal(reconstructPositions(saved).closed[0].netExact, '-0.08');
+    assert.equal(parseHistory(r.confirmedHistory).events[2].liquidation, undefined);
+    assert.equal((await reviewBulk({ ...options, includeOpen: false })).importedCount, 0);
+    const unknown = await reviewBulk({ ...options, page: () => ({ coverage: 'unknown' }) });
+    assert.equal(unknown.importedCount, 1);
+    assert.equal(unknown.confirmedHistory.events.at(-1).settlement.coverageLimited, true);
+  }
+});
+
+test('incomplete or conflicting evidence keeps an off-grid liquidation and its raw quantity unresolved', async () => {
+  const options = liquidationFixture();
+  const { trades: [entry, reduction, close], positions: [settlement], extraFunding: [before, after] } = options;
+  const cases = [
+    { extraFunding: [before] }, { extraFunding: [after] },
+    { extraFunding: [{ ...before, size: '2.999' }, after] },
+    { extraFunding: [before, { ...after, size: '2.0000000000000000000000000000001' }] },
+    { extraFunding: [before, { ...after, size: '-2' }] },
+    { extraFunding: [before, { ...after, slot: reduction.slot }] },
+    { extraFunding: [before, { ...after, timestamp: reduction.timestamp }] },
+    { trades: [entry, reduction, { ...close, slot: 3, sequence: 2, timestamp: nano(3) }] },
+    { trades: [entry, reduction], positions: [] },
+    ...[{ reasonCode: 0 }, { reason: 'normal' }, { maker: account }, { isBuy: true },
+      { takerFee: '-0.03' }, { amount: '1.0005' }, { amount: '0.9999' }, { amount: '1.0004000000000000001' }].map(change =>
+      ({ trades: [entry, { ...reduction, ...change }, close] })),
+    ...[{ totalVolume: '6.0000000001' }, { avgClosePrice: '10.01' }, { fees: '-0.07' },
+      { funding: '0' }, { realizedPnl: '1' }].map(change => ({ positions: [{ ...settlement, ...change }] })),
+  ];
+  for (const changes of cases) {
+    const r = await reviewBulk({ ...options, ...changes });
+    assert.equal(r.importedCount, 0, JSON.stringify(changes));
+    assert.deepEqual(r.confirmedHistory.events, []);
+    assert.deepEqual(r.offGridSymbols, ['SOL-USD']);
+    assert.equal(r.gaps[0].fragments.find(e => e.id === '3:1').quantity, changes.trades?.[1].amount ?? reduction.amount);
+  }
+});
+
 test('rounding materially off-grid fills must not manufacture a matching open balance', async () => {
   const trades = openFills.map(e => e.slot === 6 ? { ...e, amount: '0.2504' } : e);
   const mismatch = await reviewBulk({ trades });

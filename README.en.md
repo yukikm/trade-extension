@@ -93,6 +93,8 @@ On any of the five exchanges, enable [order safeguards](#enable-order-safeguards
 
 BULK may report a weighted opening time after an increase, using the remaining size and the added size. Trade review uses the first fill as the opening time. When coverage is unconfirmed, totals include only verified positions. Choose **Load history** to refresh them.
 
+When a partial liquidation falls between lot sizes, Trade review can use the reduction recorded by the surrounding funding balances if it is unambiguous and agrees with the balances and settlement. Trade details show both the original and verified sizes. Use **Load history** to refresh these records.
+
 | Exchange | Which closes are saved |
 | --- | --- |
 | Phoenix | Select the last 100 closes or all loaded history when more than 100 are available. The extension requests fills across the selected PDA’s subaccounts and saves positions that reconcile with settlement totals. It assumes 1 USDC = 1 USD. |
