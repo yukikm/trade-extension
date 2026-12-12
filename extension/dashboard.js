@@ -564,7 +564,7 @@ function renderPlans() {
         const index = [...list.children].indexOf(box);
         await refreshPlans();
         if (page === 'plans') list.children[index]?.querySelector('.entry-reference summary')?.focus({ preventScroll:true });
-      });
+      }, plans);
       if (p.venue === 'pacifica' && p.entryReference) box.append(pacificaOrderControl(p,plans));
       if (p.venue === 'phoenix') box.append(phoenixOrderControl(p,plans,async () => {
         planChanges.postMessage('reference');
@@ -616,6 +616,7 @@ async function refreshPlans() {
     if (
       req !== plansRequest ||
       (plans.length === saved.length && plans.every((p, i) => p.id === saved[i].id &&
+        p.pacificaOrderRevision === saved[i].pacificaOrderRevision &&
         p.phoenixOrderRevision === saved[i].phoenixOrderRevision && p.gmSubmissionRevision === saved[i].gmSubmissionRevision && p.entryReference === saved[i].entryReference && p.bulkReceipt?.orderId === saved[i].bulkReceipt?.orderId &&
         jupiterReceiptRevision(p) === jupiterReceiptRevision(saved[i]) &&
         p.receiptAccount === saved[i].receiptAccount &&

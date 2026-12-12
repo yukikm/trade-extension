@@ -347,6 +347,9 @@ export function createLiveService({
     const historyError = bars.status === 'rejected' ? bars.reason.message : data.historyError;
     const latest = data?.perp.at(-1);
     if (language === currentLanguage()) await rememberHistory(key, data, historyError, requestedAt);
+    // Closing and reopening the panel reuses the same document. The old
+    // refresh can be canceled during history storage or in the tab queue.
+    signal?.throwIfAborted();
     let market = tick.status === 'fulfilled' && tick.value?.validUntil > clock() ? tick.value : null;
     // A closed source candle can supply a reference close when the feed omits
     // volume. Traded-bar replay independently requires positive executed volume.
@@ -364,11 +367,15 @@ export function createLiveService({
       };
     }
     if (!market || clock() >= market.validUntil) {
-      await ordered(tabId, () => (views.get(tabId) === view ? erase('quote', tabId) : undefined));
+      await ordered(tabId, () => {
+        signal?.throwIfAborted();
+        if (views.get(tabId) === view) return erase('quote', tabId);
+      });
       const reason = bars.status === 'rejected' ? historyError : tr('直近の確定5分足や新しい約定価格を取得できません。', 'No recent closed 5-minute candle or fresh trade price available.');
       throw new Error(reason + tr(' 指値欄または想定入口価格で試算できます。', ' Use a limit price or enter an estimated entry price.'));
     }
     await ordered(tabId, () => {
+      signal?.throwIfAborted();
       if (views.get(tabId) !== view) throw new Error(tr('取引タブが移動しました。', 'The trading tab has navigated away.'));
       return write('quote', scope, market, market.validUntil);
     });

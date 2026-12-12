@@ -503,6 +503,39 @@ test('a suspended MV3 worker can save its exact pending plan and reuse only its 
   assert.deepEqual([...memory.keys()], []);
 });
 
+test('a canceled refresh delayed by history storage cannot overwrite or erase the reopened panel quote', async () => {
+  for (const oldPrice of [100, null]) {
+    const { session } = sessionStorage();
+    const writing = Promise.withResolvers(), resume = Promise.withResolvers();
+    const set = session.set;
+    session.set = async values => {
+      await set(values);
+      if (values['perp-atlas/public-history/bulk']?.requestedAt === start) {
+        writing.resolve();
+        await resume.promise;
+      }
+    };
+    let now = start;
+    const options = {
+      session, clock: () => now,
+      fetcher: async () => json({ symbol:'SOL-USD', lastPrice:now === start ? oldPrice : 200, timestamp:now * 1e6 }),
+      load: async () => { throw Error('history unavailable'); },
+    };
+    const live = createLiveService(options), controller = new AbortController();
+    const scope = '7:same-document';
+    const old = live.refresh('bulk', scope, 'SOL', controller.signal);
+    await writing.promise;
+    controller.abort();
+    now += 16_000;
+    assert.equal((await live.refresh('bulk', scope)).market.price, 200);
+    resume.resolve();
+    await assert.rejects(old, { name:'AbortError' });
+    for (const worker of [live, createLiveService(options)]) {
+      assert.equal((await worker.estimate('bulk', scope, draft)).estimate.entryPrice, 200);
+    }
+  }
+});
+
 test('a delayed read of an expired draft cannot erase the next estimate for the tab', async () => {
   const { session } = sessionStorage();
   let now = start;

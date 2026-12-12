@@ -34,6 +34,11 @@ export const gmPlan = p => p?.venue==='gmtrade' && p.dataMode==='live-order' && 
   p.capture?.purpose==='open-or-increase' && p.id?.startsWith('native-') && p.subaccount==null &&
   Object.hasOwn(pools,p.symbol) && ['long','short'].includes(p.side) && p.inputUnit===p.symbol && validKey(p.account);
 
+// The picker belongs to the original capture. Even an unlinked manual choice
+// invalidates it. The user can still start a new check from Saved plans.
+export const gmPickerEligible = (plan, account) => gmPlan(plan) && plan.account === account &&
+  !plan.entryReference && !plan.gmSubmission && plan.gmSubmissionRevision == null;
+
 function transaction(tx,sig) {
   const message=tx?.transaction?.message, loaded=tx?.meta?.loadedAddresses;
   check((tx?.version==null || tx.version===0 || tx.version==='legacy') && Date.now()>=tx.blockTime*1000 &&

@@ -58,6 +58,23 @@ const {extension,launchOptions}=require('./extension-browser.cjs');
       return { statuses:results.map(result => result.status), linked:!!(after.entryReference || after.gmSubmission) };
     }, saved.id);
     assert.deepEqual(races, { statuses:['rejected', 'rejected'], linked:false });
+    // Late competing plans invalidate the displayed outcome as well as writes.
+    for(const delta of [1,999,1000]) {
+      const result=await page.evaluate(async ({id,delta,other})=>{
+        const {addPlan,getPlan,replaceGmSubmission}=await import('./storage.js');
+        const target=await getPlan(id);
+        await addPlan({...other,id:'native-late',time:target.gmSubmission.time+delta});
+        const [attempt]=await Promise.allSettled([replaceGmSubmission(target,target.gmSubmission,()=>true)]);
+        return attempt.status;
+      },{id:saved.id,delta,other:saved});
+      assert.equal(result,delta<1000?'rejected':'fulfilled');
+      await page.reload();
+      if(delta<1000) {
+        await page.getByText('Multiple plans could match. Linking is withheld.').waitFor({state:'attached'});
+        assert.equal(await page.getByText(/200 \/ 100 \/ 100/).count(),0);
+      } else await page.getByText('GMTrade submission result · Partially filled, remainder canceled').waitFor();
+      await page.evaluate(async ()=>(await import('./storage.js')).removePlan('native-late'));
+    }
     // Restore the persisted shape written before independently proven fees.
     const legacy = async removeKind => page.evaluate(async ({id,removeKind})=>{
       const {database,getPlan}=await import('./storage.js');

@@ -1,10 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {gmSubmission,gmSignature} from '../extension/gmtrade-submission.js';
+import {gmSubmission,gmSignature,gmPickerEligible} from '../extension/gmtrade-submission.js';
+import {gmSubmissionConflict} from '../extension/gmtrade-match.js';
 import {applyVerifiedPlans} from '../extension/verified-references.js';
 import {compareExecution} from '../extension/plan-review.js';
 import {indexPlanFills} from '../extension/plan-link.js';
 import {captured,key,sig,owner,order,pool,position,start,plan} from '../scripts/gmtrade-submission-fixture.mjs';
+test('a GMTrade picker cannot restore a link after another tab changed it',()=>{
+  assert.equal(gmPickerEligible(plan,owner),true);
+  assert.equal(gmPickerEligible(plan,key(12)),false);
+  for(const change of [{gmSubmissionRevision:'unlinked'},{entryReference:order},{gmSubmission:{order}}])
+    assert.equal(gmPickerEligible({...plan,...change},owner),false);
+});
+test('GMTrade rival clicks are compared at block time precision without extending the proof window',async()=>{
+  const r=await gmSubmission(plan,sig(1),captured().rpc);
+  for (const [delta,conflict] of [[-900001,false],[-900000,true],[0,true],[1,true],[999,true],[1000,false]]) {
+    const other={...plan,id:'native-rival',time:r.time+delta};
+    assert.equal(gmSubmissionConflict(plan,[plan,other],r),conflict);
+    assert.equal(gmSubmissionConflict(plan,[{...other,account:key(12)}],r),false);
+    if(delta>0) await assert.rejects(gmSubmission(other,sig(1),captured().rpc));
+  }
+});
 test('GMTrade finalized creation, signed rejection, complete fills and cancellation states',async()=>{
  for(const [opts,status,amount] of [[{},'accepted','0'],[{filled:1},'partial','100'],[{filled:2,terminal:1},'filled','200'],
    [{terminal:2},'canceled','0'],[{filled:1,terminal:2},'partialCanceled','100'],
@@ -34,6 +50,8 @@ test('multiple verified original TradeEvents form one scoped plan association fo
   const p={position,id:'lifecycle',native:true,venue:'gmtrade',market:pool,symbol:'SOL',account:owner,side:'long',historySource:source,events};
   const view={open:[p],closed:[]},saved={...plan,gmSubmission:r};
   applyVerifiedPlans(view,[saved,{...saved,id:'native-conflict'}],{});
+  assert.ok(events.every(e=>!e.planId));
+  applyVerifiedPlans(view,[saved,{...plan,id:'native-late',time:r.time+999}],{});
   assert.ok(events.every(e=>!e.planId));
   applyVerifiedPlans(view,[saved],{});
   assert.ok(events.every(e=>e.planId===plan.id));

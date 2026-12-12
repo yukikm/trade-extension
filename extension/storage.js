@@ -1,4 +1,5 @@
 import { jupiterReceiptConflicts } from './jupiter-match.js';
+import { gmSubmissionConflict } from './gmtrade-match.js';
 import { jupiterSubmissionWindow, retainsJupiterReceipt, jupiterReceiptRevision } from './jupiter-receipt.js';
 import { tr } from './i18n.js';
 // Individual immutable records keep concurrent dashboard tabs from replacing each other's plans.
@@ -174,12 +175,15 @@ export function replaceEntryReference(plan, value, current) {
       if (!saved || !current() || saved.account !== plan.account || saved.venue !== plan.venue ||
           saved.time !== plan.time || saved.gmSubmission || saved.entryReference !== plan.entryReference ||
           (saved.venue === 'jupiter' && jupiterReceiptRevision(saved) !== jupiterReceiptRevision(plan)) ||
+          (saved.venue === 'pacifica' && saved.pacificaOrderRevision !== plan.pacificaOrderRevision) ||
           (saved.venue === 'gmtrade' && saved.gmSubmissionRevision !== plan.gmSubmissionRevision) ||
           (saved.venue === 'phoenix' && saved.phoenixOrderRevision !== plan.phoenixOrderRevision)) {
         abort(Error(tr('計画が変わりました。再度確認してください。', 'The plan changed. Check it again.')));
         return;
       }
       if (saved.venue === 'jupiter') saved.jupiterReceiptRevision = crypto.randomUUID();
+      // A remove and re-register can restore the same ID in one millisecond.
+      if (saved.venue === 'pacifica') saved.pacificaOrderRevision = crypto.randomUUID();
       if (saved.venue === 'gmtrade') saved.gmSubmissionRevision = crypto.randomUUID();
       if (saved.venue === 'phoenix') {
         delete saved.phoenixOrder;
@@ -272,11 +276,7 @@ export function replaceGmSubmission(plan, receipt, current) {
         abort(Error(tr('計画が変更されました。再度確認してください。','The plan changed. Check it again.')));return;
       }
       if(receipt) {
-        const conflict=rows.result.some(p=>p.id!==plan.id && p.venue==='gmtrade' && (
-          p.gmSubmission?.submit===receipt.submit || p.gmSubmission?.order===receipt.order ||
-          p.account===plan.account && (p.entryReference===receipt.order ||
-          !p.entryReference && !p.gmSubmission && p.capture?.purpose==='open-or-increase' &&
-          p.symbol===plan.symbol && p.side===plan.side && p.time<=receipt.time && receipt.time-p.time<=15*60000)));
+        const conflict=gmSubmissionConflict(plan,rows.result,receipt);
         if(conflict) { abort(Error(tr('同じ送信結果または該当し得る計画が複数あります。自動照合は保留します。',
           'The submission is already used or multiple plans could match. Linking is withheld.')));return; }
         if(saved.gmSubmission && (receipt.submit!==saved.gmSubmission.submit || receipt.order!==saved.gmSubmission.order)) {
