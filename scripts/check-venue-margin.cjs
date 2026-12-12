@@ -9,6 +9,7 @@ const rows = Array.from({length:80},(_,i)=>[(end-(80-i)*bar)/1000,100,101,99,100
 const docs = fs.readFileSync(path.join(__dirname,'../docs/detail/execution-evidence.md'),'utf8');
 const example = JSON.parse([...docs.matchAll(/```json\n([\s\S]*?)\n```/g)].at(-1)[1]);
 const cross = JSON.parse(fs.readFileSync(path.join(__dirname,'../docs/detail/venue-margin.md'),'utf8').split('```json')[1].split('```')[0]);
+const jlp = JSON.parse(fs.readFileSync(path.join(__dirname,'../docs/detail/jupiter-margin.md'),'utf8').split('```json')[1].split('```')[0]);
 (async()=>{
   const browser = await chromium.launch(launchOptions(false,true,'en-US'));
   try {
@@ -31,6 +32,9 @@ const cross = JSON.parse(fs.readFileSync(path.join(__dirname,'../docs/detail/ven
         period:'5m',candles:rows.map(r=>r.slice(0,5))}}));
     await context.route('https://mainnet-api1.bulk.trade/api/v1/klines?**',
       route=>route.fulfill({json:rows.map(([t,...rest])=>[t*1000,...rest])}));
+    await context.route('https://perps-api.jup.ag/v1/pyth/**',route=>route.fulfill({json:{
+      s:'ok',symbol:'SOLUSD',resolution:'5',t:rows.map(r=>r[0]),o:rows.map(r=>r[1]),h:rows.map(r=>r[2]),
+      l:rows.map(r=>r[3]),c:rows.map(r=>r[4])}}));
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
     const errors=[];
@@ -109,7 +113,22 @@ const cross = JSON.parse(fs.readFileSync(path.join(__dirname,'../docs/detail/ven
     await upload(cross);
     await panel.getByText('Missing point-in-time evidence').waitFor();
     assert.doesNotMatch(await panel.innerText(),/Before partial liquidation|Partial liquidation fee/);
+    await open('jupiter','SOL');
+    const j = jlp.positions[0];
+    for (const r of j.periods)
+      for (const k of ['from','until','knownAt','effectiveFrom','effectiveUntil','oracleAt']) r[k] += entry-j.entryTime;
+    j.entryTime = entry;
+    await upload(jlp);
+    await panel.locator('table').waitFor();
+    assert.match(await panel.innerText(),/Liquidation threshold reached\s+1\s+0/);
+    assert.match(await panel.innerText(),/Reconciled liquidation price 81.08 USD/);
+    assert.match(await panel.innerText(),/Borrow fee 0.01 USD/);
+    assert.doesNotMatch(await panel.innerText(),/Held to deadline/);
+    j.periods[1].liquidationPrice = '81080001';
+    await upload(jlp);
+    await panel.getByText(/Both sizes observed 0\//).waitFor();
+    assert.doesNotMatch(await panel.innerText(),/Reconciled liquidation price|Liquidation threshold reached/);
     assert.deepEqual(errors,[]);
-    console.log('PASS · GMTrade native margin, cross account reconciliation, partial receipts and mode change in Chromium');
+    console.log('PASS · Jupiter threshold and mismatches, GMTrade native margin, cross account reconciliation, partial receipts and mode change in Chromium');
   } finally { await browser.close(); }
 })().catch(e=>{console.error(e);process.exitCode=1;});

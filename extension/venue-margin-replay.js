@@ -5,6 +5,7 @@ import { gmtradeSymbol } from './gmtrade-settlement.js';
 import { gmtradeCollateralMints } from './native-cash-postings.js';
 import { tr } from './i18n.js';
 import { crossArchive, replayCross } from './venue-margin-cross.js';
+import { inspectJupiter, jupiterConflicts, jupiterModel, jupiterSize } from './venue-margin-jupiter.js';
 
 export const marginRevision = '15bedeb8be949184e248bd502a2d46b154176e0b';
 const usd = 10n ** 20n, u128 = (1n << 128n) - 1n, i128 = u128 >> 1n;
@@ -45,24 +46,27 @@ export function parseMarginArchive(text, venue, symbol) {
   if (text.length > 8 * 1024 * 1024) throw Error(tr('8 MiB以下の資料を選んでください。','Choose a file up to 8 MiB.'));
   const a = JSON.parse(text);
   if (a?.version === 2) return crossArchive(a,venue,symbol);
-  if (venue !== 'gmtrade' || a?.venue !== venue || a.symbol !== symbol || a.version !== 1 ||
-      !symbol || gmtradeSymbol(a.market) !== symbol || !gmtradeCollateralMints(a.market).includes(a.collateralMint) || a.modelRevision !== marginRevision ||
-      a.program !== 'Gmso1uvJnLbawvw7yezdfCDcPydwW2s2iqG3w6MDucLo' || a.commitment !== 'finalized' ||
+  const jupiter = venue === 'jupiter' && a?.version === 3;
+  const supported = jupiter ? jupiterModel(a) : !!symbol && venue === 'gmtrade' && a?.version === 1 &&
+      gmtradeSymbol(a.market) === symbol && gmtradeCollateralMints(a.market).includes(a.collateralMint) &&
+      a.modelRevision === marginRevision && a.program === 'Gmso1uvJnLbawvw7yezdfCDcPydwW2s2iqG3w6MDucLo';
+  if (!supported || a.venue !== venue || a.symbol !== symbol || a.commitment !== 'finalized' ||
       !reference(a.source) || !time(a.deployment?.fromSlot) || !time(a.deployment.untilSlot) ||
       a.deployment.fromSlot > a.deployment.untilSlot || !reference(a.deployment.source) || !Array.isArray(a.positions) || a.positions.length > 10000)
     throw Error(tr('市場・担保・対応するモデル版を確認できません。','Cannot verify the market, collateral or model revision.'));
-  const positions = new Map();
+  const positions = new Map(), ids = new Set();
   let total = 0;
   for (const p of a.positions) {
-    const size = integer(p?.sizeUsd);
+    const size = jupiter && p ? jupiterSize(p,symbol) : integer(p?.sizeUsd);
     if (!time(p?.entryTime) || p.entryTime % interval || !['long','short'].includes(p.side) || !size ||
         !Array.isArray(p.periods) || (total += p.periods.length) > 100000)
       throw Error(tr('建玉の時刻・方向・元本・記録数を確認してください。','Check opening time, side, notional and observation count.'));
     const key = [p.entryTime,p.side,size].join('/');
-    if (positions.has(key)) throw Error(tr('同じ建玉条件の資料が重複しています。','Duplicate position evidence for the same scenario.'));
+    if (positions.has(key) || (jupiter && ids.has(p.position))) throw Error(tr('同じ建玉条件の資料が重複しています。','Duplicate position evidence for the same scenario.'));
+    if (jupiter) ids.add(p.position);
     positions.set(key, p);
   }
-  return { symbol, market:a.market, collateralMint:a.collateralMint, source:a.source, deployment:a.deployment, positions };
+  return { version:a.version, symbol, market:a.market, collateralMint:a.collateralMint, source:a.source, deployment:a.deployment, positions };
 }
 
 // Each constant-state period contains both extremes of the directional oracle:
@@ -97,22 +101,25 @@ function insufficient(value, size, factor, minimum) {
   return value <= 0n || value < minimum || value < size * factor / usd;
 }
 
-function replayPosition(position, draft, asOf, {deployment,symbol}) {
+function replayPosition(position, draft, asOf, {deployment,symbol,version}) {
   if (!position) return { outcome:'missing' };
   if (position.mode !== 'isolated') return { outcome:'account' };
-  const {entryTime} = position, size = integer(position.sizeUsd), qty = integer(position.sizeInTokens);
+  const {entryTime} = position;
   // An undated observation is missing evidence, not a future publication.
   const periods = position.periods.filter(row => !time(row?.knownAt) || row.knownAt <= asOf);
   if (!consistentPeriods(periods, entryTime, deployment)) return { outcome:'missing' };
-  const entryOracle = integer(position.entryOraclePrice);
-  const sign = draft.side === 'long' ? 1n : -1n;
   const duration = draft.holdMinutes * 60000, deadline = entryTime + duration;
-  if (!qty || !entryOracle || !size || !time(duration) || duration > 86_400_000 || !time(deadline) ||
+  if (!time(duration) || duration > 86_400_000 || !time(deadline) ||
       !['time','bracket'].includes(draft.exitMode)) return { outcome:'missing' };
   const bracket = draft.exitMode === 'bracket';
   const percent = 100n * (10n ** 30n);
   const widths = bracket ? [draft.targetPct,draft.stopPct].map(v => numeric(v) && decimal(v,{exact:true})) : [];
   if (bracket && widths.some(v => !v || v < 0n || v >= percent)) return { outcome:'missing' };
+  if (version === 3) return inspectJupiter(position,periods,deadline,widths);
+  const size = integer(position.sizeUsd), qty = integer(position.sizeInTokens);
+  const entryOracle = integer(position.entryOraclePrice);
+  const sign = draft.side === 'long' ? 1n : -1n;
+  if (!qty || !entryOracle || !size) return { outcome:'missing' };
   let summary;
   for (const row of periods) {
     // A coarse observation that straddles the deadline cannot put its extrema on either side.
@@ -163,15 +170,22 @@ export function replayMargin(archive, entries, draft, asOf) {
   const sizes = [draft.notional,draft.compareNotional].map(notionalUsd);
   if (!archive || !time(asOf) || sizes.some(v => !v) || sizes[0] === sizes[1] || !['long','short'].includes(draft.side)) return null;
   if (archive.version === 2) return replayCross(archive,entries,draft,asOf,sizes);
-  const counts = [{},{}], examples = [];
-  let matched = 0;
+  const conflicts = archive.version === 3 ? jupiterConflicts(archive.positions,asOf) : null;
+  const counts = [{},{}], examples = [], observations = [];
+  let matched = 0, paired = 0;
   for (const entry of entries) {
-    const pair = sizes.map(size => replayPosition(archive.positions.get([entry,draft.side,size].join('/')),draft,asOf,archive));
+    const pair = sizes.map(size => {
+      const position = archive.positions.get([entry,draft.side,size].join('/'));
+      return conflicts?.has(position) ? {outcome:'missing'} : replayPosition(position,draft,asOf,archive);
+    });
+    if (pair.every(result => result.opening)) paired++;
     if (pair.every(result => ['normal','target','stop','liquidatable'].includes(result.outcome))) matched++;
     pair.forEach((r,i) => {
       counts[i][r.outcome] = (counts[i][r.outcome] || 0) + 1;
+      if (r.opening) observations.push({...r,index:i});
       if (r.summary && !examples[i]) examples[i] = { ...r.summary, fee:r.liquidationFee ?? r.summary.fee };
     });
   }
+  if (archive.version === 3) return { counts, observations, paired, matched:0, total:entries.length };
   return { counts, examples, matched, total:entries.length };
 }
