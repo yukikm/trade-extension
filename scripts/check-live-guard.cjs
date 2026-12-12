@@ -11,7 +11,7 @@ async function pacifica(page,symbol) {
       contentType: 'text/html; charset=utf-8',
       body: `
     <header><div class="desktop:shrink-0"><button id="switch" aria-haspopup="menu" aria-expanded="false" aria-label="Switch account" title="${address}">11…11</button></div></header>
-    <main id="placeorder-section">
+    <form id="placeorder-section" onsubmit="window.submissions++; return false">
       <div role="group" data-segmented-control="direction">
         <button type="button" aria-pressed="false">Buy ${symbol}</button><button type="button" aria-pressed="true">Sell ${symbol}</button>
       </div>
@@ -21,17 +21,20 @@ async function pacifica(page,symbol) {
       <button role="switch" aria-label="TP/SL" aria-checked="false">TP/SL</button>
       <div class="flex"><button type="button" id="entry" class="flex-1">Short / Sell</button></div>
       <button type="button" id="cancel">Cancel order</button>
-    </main><div id="mount"></div>`,
+      <button type="submit" id="renamed">Send order</button>
+    </form><div id="mount"></div>`,
     })
   );
   await page.goto('https://app.pacifica.fi/trade/' + symbol);
   await page.clock.install();
-  for (const file of ['order-decision.js', 'live-direction.js', 'live-binding.js', 'live-guard-ui.js'])
+  for (const file of ['i18n-core.js','order-decision.js', 'live-direction.js', 'live-binding.js', 'live-guard-ui.js','account-snapshot-ui.js'])
     await page.addScriptTag({ path: path.resolve(__dirname, '../extension', file) });
   await page.addScriptTag({path:require.resolve('./guard-port-fixture.js')});
   await page.evaluate(() => {
     const symbol = location.pathname.split('/').at(-1);
     window.count = 0;
+    window.submissions = window.peerChanges = 0;
+    PerpAtlasAccountSnapshot.observeNativeActions('pacifica', () => { window.peerChanges++; });
     window.saved = [];
     const key = document.getElementById('switch').title;
     document.getElementById('entry').onclick = document.getElementById('cancel').onclick = () => {
@@ -98,6 +101,18 @@ async function pacifica(page,symbol) {
   const entry = page.locator('#entry');
   assert.deepEqual(await page.evaluate(() => ['entry','cancel','reduce'].map(id =>
     PerpAtlasGuard.matchesEntry('pacifica',readTicket(),document.getElementById(id)))),[true,false,false]);
+  await page.locator('#renamed').click();
+  await settle();
+  assert.deepEqual(await page.evaluate(() => [readTicket().status,submissions,peerChanges,window.invalidations?.length,saved.length]),
+    ['bound',1,1,1,0], 'A renamed submitter passes, records no plan, and expires local and peer observations');
+  await refreshEvidence();
+  await entry.evaluate(button=>{ button.type = 'submit'; });
+  await entry.click();
+  await settle();
+  assert.deepEqual(await page.evaluate(() => [submissions,invalidations.length,saved.length]),[2,2,0],
+    'A known click and its native submit expire the local guard only once');
+  await entry.evaluate(button=>{ button.type = 'button'; window.count = 0; });
+  await refreshEvidence();
   await entry.evaluate(button => {
     const modal = document.createElement('dialog');
     modal.innerHTML = '<form method="dialog"><button>Dismiss</button></form>';

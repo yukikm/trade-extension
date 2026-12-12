@@ -149,6 +149,12 @@ async function checkPage() {
     await track(a); await held(a);
     await b.locator('#placeorder-section').evaluate(form=>form.requestSubmit());
     await stopped(a);
+    await track(a); await held(a);
+    await b.locator('#placeorder-section').evaluate(form=>{
+      form.insertAdjacentHTML('beforeend','<button type="submit">Send order</button>');
+    });
+    await b.getByRole('button',{name:'Send order'}).click();
+    await stopped(a);
     assert.equal(await a.locator('#change-held').inputValue(), '7');
     const fromB = requests.filter(r => r.tab === 2);
     assert.ok(fromB.length && fromB.every(r => r.msg.type === 'live-account-changed' &&

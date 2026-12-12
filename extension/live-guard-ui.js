@@ -1009,9 +1009,11 @@
         if (event.isTrusted && (native || linked)) {
           const follow = pendingActivation?.form === target && pendingActivation.button === event.submitter;
           timing?.action(native ?? 'ticket',follow ? 'submit-after-click' : 'submit');
-          if (!follow) {
+          const invalidated = follow && pendingActivation.invalidated;
+          if (follow) pendingActivation = null;
+          if (!invalidated) {
             if (!config.dailyOnly)
-              planStatus.textContent = tr('submit単独の確定経路は未確認のため通過しました。', 'Allowed a standalone submit with an unverified confirmation route.');
+              planStatus.textContent = tr('確定経路を確認できないためフォーム送信を通過させました。', 'Allowed a form submission with an unverified confirmation route.');
             invalidateAfterAction();
           }
         }
@@ -1022,9 +1024,17 @@
       const keyboard = event.isTrusted && event.detail === 0 &&
         (enterTarget?.target === button || (enterTarget?.target === data?.input && button.form && data?.input && button.form === data.input.form));
       enterTarget = null;
-      if (event.isTrusted && (native || scope?.contains(button)) && button.form) {
-        const token = pendingActivation = {button, form:button.form};
-        setTimeout(() => { if (pendingActivation === token) pendingActivation = null; }, 0);
+      const activation = event.isTrusted && button.form && (native || scope?.contains(button)) ?
+        {button, form:button.form, invalidated:false} : null;
+      if (activation) {
+        pendingActivation = activation;
+        setTimeout(() => { if (pendingActivation === activation) pendingActivation = null; }, 0);
+      }
+      function invalidateClick() {
+        invalidateAfterAction();
+        // Only deduplicate the submit if this click actually expired the
+        // observation. An unknown submitter may be ignored until submit.
+        if (activation) activation.invalidated = true;
       }
       const markedOpener = scope?.contains(button) && !button.closest(dialogSelector) && dialogAction(button);
       if (event.isTrusted && (native || markedOpener))
@@ -1036,7 +1046,7 @@
         if (!config.dailyOnly)
           planStatus.textContent = tr('決済・取消・変更・確認の操作は通過しました。口座状態を再確認します。',
             'Allowed a close, cancel, change or confirmation. Rechecking the account.');
-        invalidateAfterAction();
+        invalidateClick();
         return;
       }
       if (dialogAction(button) || (scope?.contains(button) && modalOpen())) {
@@ -1050,7 +1060,7 @@
         return;
       }
       if (config.dailyOnly) {
-        if (event.isTrusted && mayChangeAccount(venue, config, data, button)) invalidateAfterAction();
+        if (event.isTrusted && mayChangeAccount(venue, config, data, button)) invalidateClick();
         return;
       }
       const clickedAt = Date.now();
@@ -1087,11 +1097,11 @@
               confirmation:{route:venue + '.order-button.v1', activation:keyboard ? 'enter-click' : 'click',
                 decision:result.decision, observedAt:observed?.observedAt ?? null}}, result.receiptChannel, completedActivation(button));
           } catch {
-            invalidateAfterAction();
+            invalidateClick();
             planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.');
             return;
           }
-          invalidateAfterAction();
+          invalidateClick();
           void Promise.resolve(pending).then((saved) => {
             if (current() && saved?.openedConfirmation) {
               planStatus.textContent = tr('確認画面を開きました。最終確定は未確認です。', 'Opened a confirmation dialog. Its final submission route is unverified.');
@@ -1102,7 +1112,7 @@
                 : tr('注文ボタン操作時の試算を保存しました。実約定は未照合です。', 'Saved the estimate at the time of the order click. Fills have not been verified.'))
               : tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.');
           }).catch(() => { if (current()) planStatus.textContent = tr('注文ボタン操作を保存できませんでした。', 'Could not save the order click.'); });
-        } else if (changes) invalidateAfterAction();
+        } else if (changes) invalidateClick();
         if (!result && changes)
           planStatus.textContent = venue === 'pacifica' ? pacificaRoute : tr('口座・注文・経路を照合できないため通過しました。', 'Allowed an order with an unverified account, ticket or route.');
         return;

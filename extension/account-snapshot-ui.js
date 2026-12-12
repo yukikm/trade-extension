@@ -14,7 +14,7 @@
     const form = event.type === 'submit' && event.target instanceof HTMLFormElement ? event.target : null;
     const origin = form ? event.submitter : event.composedPath()[0];
     const button = origin?.closest?.('button,[role="button"],input[type="submit"]');
-    const dialog = (button || form)?.closest('dialog,[role="dialog"],[role="alertdialog"]');
+    const dialog = (form || button)?.closest('dialog,[role="dialog"],[role="alertdialog"]');
     const dialogName = dialog && (dialog.getAttribute('aria-label') ||
       (dialog.getAttribute('aria-labelledby') || '').split(/\s+/).map(id =>
         document.getElementById(id)?.textContent).filter(Boolean).join(' ') ||
@@ -23,9 +23,10 @@
     const trade = dialogName && (edit ||
       /(?:place|cancel|close|confirm).*(?:order|position|long|short)|注文|建玉|決済/i.test(dialogName));
     const selector = tickets[venue];
-    // A native form submit (e.g. Enter in a one-field form) need not have
-    // a submitter. Restrict this fallback to a trade dialog or known ticket.
-    if (form && !button && form.method !== 'dialog') {
+    // The form identifies a possible change even if the venue relabels
+    // its submitter or Enter submits without one. Do not infer finality.
+    if (form) {
+      if ((origin?.hasAttribute('formmethod') ? origin.formMethod : form.method) === 'dialog') return;
       if (trade) return edit ? 'replace' : 'confirm';
       if (!dialog && (selector ? form.closest(selector) || form.querySelector(selector) :
           venue === 'jupiter' && form.querySelector('input[aria-label="Collateral amount"]') &&
