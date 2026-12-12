@@ -6,7 +6,7 @@ Perp Atlas adds a pre-trade P&L panel to supported SOL, BTC and ETH perpetual ma
 
 **[Download the Chrome extension ZIP (v0.24.0)](https://github.com/yukikm/trade-extension/releases/download/v0.24.0/perp-atlas-0.24.0.zip)** · [Installation instructions](#install-the-extension) · [Release notes](https://github.com/yukikm/trade-extension/releases/tag/v0.24.0) · [Release source](https://github.com/yukikm/trade-extension/tree/ed0c853f18a5f745bac6ba5621f507eb88034cb1) · [SHA-256](https://github.com/yukikm/trade-extension/releases/download/v0.24.0/perp-atlas-0.24.0-SHA256SUMS-public.txt)
 
-**Building from source** · This branch contains the v0.24.1 release candidate. The published v0.24.0 download above predates history previews, order search from saved plans and the fixes for quote refresh, Japanese GMTrade forms and matching plans across tabs.
+**Building from source** · This branch contains the v0.25.0 release candidate. The published v0.24.0 download above predates history previews, order search from saved plans and the fixes for quote refresh, Japanese GMTrade forms and matching plans across tabs.
 
 The current portable demo uses synthetic trades. A separate offline HTML can be prepared from actual executions after participant consent, market redistribution rights, a re-identification review and independent checks have been verified for that dataset. [Approved replay preparation](docs/detail/approved-replay.md)
 
@@ -67,7 +67,7 @@ Open the question to review the classifications on your device. Choose **Check r
 - Link the native size field and choose **Track in this tab** under **Positions and open orders**. The panel calculates the current and comparison sizes independently using the market lot rules. Both columns show the cost basis and net P&L of the closing portion, plus the added exposure and its fee. When an exit is unknown, the panel shows the known amounts. Bracket exits have separate conditional totals. Saved plans preserve both calculations and their assumptions.
 - In **Replay**, expand **Reprice with depth or compare order receipts**. The example uses synthetic books and marks. Both sizes need sufficient entry depth and, for a normal exit, sufficient closing depth. Trading fees and carry apply. If the mark reaches the chosen adverse move, the model realizes that loss. Actual liquidation rules vary. Minimum sample, maximum missing share and period gap are editable example thresholds. Save with this section open to retain the model results and settings. In live mode, the same panel can match imported terminal market orders, closing fills and final USD cost statements. [File format](docs/detail/execution-evidence.md)
 - For public BULK, Pacifica and Phoenix data, load a [local historical book and mark file](docs/detail/execution-evidence.md). The source is user-declared. Jupiter and GMTrade provide reference prices for hypothetical exit comparisons, with no claim that the trade could fill there. The GMTrade comparison uses up to 1,000 recent candles and the preceding closed five-minute price for BTC and ETH entries.
-- For eligible manually saved plans, use **Find in exchange history**. If Pacifica fills more of your order after registration, remove the ID and select the order again. For recorded order clicks in **Saved plans**, register the Pacifica order ID, Phoenix fill ID (slot/slotIndex/eventIndex), Jupiter fill transaction ID or GMTrade order address. The extension rechecks that reference at each import. You can also link a specific entry in Trade review. BULK can match an existing order response to an imported order ID. This build does not capture new order clicks on any exchange.
+- For eligible manually saved plans, use **Find in exchange history**. For later Pacifica fills, choose **Update saved order status with Pacifica**. For recorded order clicks in **Saved plans**, register the Pacifica order ID, Phoenix fill ID (slot/slotIndex/eventIndex), Jupiter fill transaction ID or GMTrade order address. The extension rechecks that reference at each import. You can also link a specific entry in Trade review. BULK can match an existing order response to an imported order ID. This build does not capture new order clicks on any exchange.
 
 ### Compare pause rules
 
@@ -89,7 +89,7 @@ Perp Atlas lets all orders through on all five exchanges in this build. No new p
 
 In tests with synthetic orders and a test freshness limit, **Record pauses in this tab** logs paused clicks. Recording is off by default. Your Chrome profile keeps the last 100 paused clicks per exchange and account, including time, direction, displayed size, rule evidence and your answer. In **Public market** → **Trade review** → **Pause journal**, choose **Skipped**, **Reduced size** or **Continued**. Answers do not affect fills or P&L. **Delete this account’s pause journal** stops recording that account across tabs and keeps imported history, plans and rules. Deleting imported history does not clear the journal.
 
-## View history without saving (v0.24.1 release candidate)
+## View history without saving (v0.25.0 release candidate)
 
 In **Public market**, select an exchange, open **Trade review**, enter the public address and choose **View history without saving**. All five exchanges support this path without a downloaded file. Phoenix also requires the trader PDA index. The address goes to the exchange API or, with your permission, the GMTrade indexer. Previewing saves no history or resume pages on this device. For ongoing analysis, follow the import steps below.
 
@@ -98,6 +98,18 @@ To compare a trade with your original plan on Pacifica, Phoenix, Jupiter or GMTr
 Open **Saved plans** → **Find in exchange history** for eligible opening or increase plans. Select the order or fill and confirm. The extension reads the history again before saving its ID and supporting details to the plan. When the units cannot be compared, as with Jupiter’s rounded display size, the ID is for reference only. For a separate submission check on Jupiter or GMTrade, enter the public transaction link in the saved plan and allow the Solana RPC lookup. For BULK, compare the opening fills in Trade review.
 
 Historical pool quotes and margin requirements missing from trade history require separate evidence for those optional replays.
+
+## Check one submission result
+
+1. For the four venues above, verify the account, direction and linked fields. Use a standard opening order or increase with no outstanding orders. Expand **Automatic submission check**. For Jupiter, enter the exact USD order notional. Collateral and rounded token sizes cannot substitute for it.
+2. Choose **Save plan and check next submission**. Jupiter and GMTrade require Solana RPC read access. Use **Stop checking** to cancel. The extension never submits or signs orders.
+3. After a standard order button activation before expiry, a new visible notification can supply a Pacifica order ID, Phoenix order coordinates or transaction link, or a Jupiter or GMTrade transaction link. The extension checks exchange history or finalized transaction details before updating **Saved plans**. Import history to reconcile fills.
+
+Dialogs, competing candidates, account changes, unsupported notifications, and conflicting times or units can leave the check on hold. **Find in exchange history** remains available. Notification formats have not been verified on connected order screens.
+
+[Jupiter margin replay](docs/detail/jupiter-margin.md) requires historical isolated position records, settings, oracle updates and an independently recorded liquidation price. Missing evidence excludes the case from normal exits.
+
+For AI pause suggestions, choose new entries, increases or both. Changing the selection turns off observation and extra pauses and clears the comparison log. All five venues remain observation-only pending [freshness measurements](docs/detail/order-control.md).
 
 ## Import history into Trade review
 
@@ -260,7 +272,7 @@ npm run package:release
 
 To check a public exchange screen, run `npm run test:chart-live -- pacifica --symbol=BTC --journey`. Choose `bulk`, `pacifica`, `phoenix`, `jupiter` or `gmtrade` and a symbol from `SOL`, `BTC` or `ETH`. In a temporary profile, the test selects a 5-minute candle, zooms and pans the chart, then selects a 15-minute candle. It checks UTC times, OHLC and the cutoff for similar trades. It then changes the size on the same ticket and compares both sets of exit estimates with the saved plan. On Jupiter it changes collateral and checks the displayed position size. The test runs without connecting a wallet, reading account history or placing an order.
 
-The release command builds both ZIPs and the portable HTML under `dist/`, compares them with a separate rebuild and writes `perp-atlas-0.24.1-SHA256SUMS.txt`. Use `npm run check:release` to verify existing files. Run `npm run package:demo` for the portable file alone. To prepare both language walkthroughs, install Playwright’s FFmpeg recorder and the system `ffmpeg` and `ffprobe` commands, then run:
+The release command builds both ZIPs and the portable HTML under `dist/`, compares them with a separate rebuild and writes `perp-atlas-0.25.0-SHA256SUMS.txt`. Use `npm run check:release` to verify existing files. Run `npm run package:demo` for the portable file alone. To prepare both language walkthroughs, install Playwright’s FFmpeg recorder and the system `ffmpeg` and `ffprobe` commands, then run:
 
 ```sh
 npm run package:release
