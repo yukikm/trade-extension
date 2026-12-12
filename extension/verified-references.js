@@ -2,6 +2,7 @@
 // recheck the reference against the independent journal. Never infer identity
 // from proximity, a displayed price or the absence of competing clicks.
 import { applyPhoenixPackets, phoenixPacket } from './phoenix-plan-link.js';
+import { gmSubmissionConflict } from './gmtrade-match.js';
 import { syncPoint } from './history-sync.js';
 import { GMTRADE_POOLS, gmtradeRecordKey, gmtradeReceiptEconomics } from './gmtrade-settlement.js';
 import { decimal } from './decimal.js';
@@ -70,7 +71,7 @@ export function applyVerifiedPlans(positions, plans, file) {
           e.time > point.checkedAt || e.side !== (plan.side === 'long' ? 'buy' : 'sell'))) continue;
     } else if (p.venue==='gmtrade' && plan.gmSubmission && !plan.entryReference) {
       const r=plan.gmSubmission;
-      if (!['indexer','rpc'].includes(p.historySource) || GMTRADE_POOLS.get(p.market)!==plan.symbol+'/USD [USDC-USDC]' ||
+      if (gmSubmissionConflict(plan, plans) || !['indexer','rpc'].includes(p.historySource) || GMTRADE_POOLS.get(p.market)!==plan.symbol+'/USD [USDC-USDC]' ||
           !['market','limit'].includes(plan.capture.orderType) || r.kind!==({market:3,limit:6}[plan.capture.orderType]) ||
           r.owner!==p.account || r.pool!==p.market || r.side!==p.side || r.incomplete || !r.fills?.length ||
           !['partial','partialCanceled','filled'].includes(r.status) || fills.length!==r.fills.length ||

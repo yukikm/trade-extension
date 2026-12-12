@@ -209,7 +209,7 @@
     if (jupiter || gmtrade) {
       if (denomination(input) === unit) return '';
       if (jupiter) return unit === 'PRICE' ? tr('Jupiterの指値価格欄を選んでください。', 'Select the limit price field on Jupiter.') : tr('JupiterのAmount（担保）欄を選んでください。', 'Select the Amount (collateral) field on Jupiter.');
-      return unit === 'PRICE' ? tr('GMTradeのLimitのPrice欄を選んでください。', 'Select the Price field under Limit on GMTrade.') : tr('GMTradeのSize欄と表示単位を確認してください。', 'Check the Size field and its unit on GMTrade.');
+      return unit === 'PRICE' ? tr('GMTradeの指値（Limit）の価格（Price）欄を選んでください。', 'Select the Price field under Limit on GMTrade.') : tr('GMTradeのサイズ（Size）欄と表示単位を確認してください。', 'Check the Size field and its unit on GMTrade.');
     }
     if (phoenix) {
       const shownUnit = denomination(input);

@@ -1,8 +1,7 @@
 // Installed MV3 in a disposable profile. The default is offline. --live opens
 // public tickets, edits a quantity, and saves a plan locally. No order clicks.
 const assert = require('node:assert/strict');
-const { launchInstalled, workerInfo, panelDriver, pauseUntil, openDailyEditor } = require('./extension-browser.cjs');
-const live = process.argv.includes('--live');
+const { launchInstalled, workerInfo, panelDriver, pauseUntil, openDailyEditor, savedEntryOutcomes } = require('./extension-browser.cjs');
 const urls = {
   bulk: symbol => 'https://app.bulk.trade/trade/' + symbol + '-USD',
   pacifica: symbol => 'https://app.pacifica.fi/trade/' + symbol,
@@ -84,11 +83,11 @@ async function fixture(route) {
   return data[url.hostname] ? route.fulfill({ json: data[url.hostname] }) : route.abort();
 }
 
-async function check(browser, venue, symbol) {
-  const page = await browser.newPage();
+async function checkOrder(browser, venue, symbol, { chartPage, live = Boolean(chartPage) } = {}) {
+  const page = chartPage ?? await browser.newPage();
   const panel = await panelDriver(page);
   try {
-    await page.goto(urls[venue](symbol), { waitUntil: 'domcontentloaded', timeout: 35000 });
+    if (!chartPage) await page.goto(urls[venue](symbol), { waitUntil: 'domcontentloaded', timeout: 35000 });
     const field = {
       bulk: page.locator('input[inputmode="decimal"]:visible').first(),
       pacifica: page.locator('#placeorder-section').getByPlaceholder('Amount', { exact: true }).locator('..')
@@ -147,10 +146,28 @@ async function check(browser, venue, symbol) {
       await page.waitForTimeout(700);
       if ((await panel.observation())?.unit === unit) break;
     }
-    const state = await pauseUntil(async () => {
+    let state = await pauseUntil(async () => {
       const value = await panel.observation();
       return value?.ready && value.unit === unit && value.quantity > 0 && value;
     }, live ? 25000 : 7000, venue + ' ' + symbol + ' estimate');
+    if (chartPage) {
+      // The Jupiter input is collateral. Its displayed position can have a
+      // different unit and rounding, so compare it to the live quoted size.
+      const original = state;
+      const next = Number(quantity) * 2;
+      if (venue !== 'jupiter') assert.equal(original.quantity, Number(quantity));
+      await field.fill(String(next));
+      state = await pauseUntil(async () => {
+        const value = await panel.observation();
+        if (!value?.ready || value.unit !== unit || value.quantity <= original.quantity) return;
+        if (venue !== 'jupiter') return value.quantity === next && value;
+        const quote = await page.locator('button > [aria-live="polite"][aria-atomic="true"]:visible')
+          .filter({hasText:'Long/Buy '}).innerText();
+        const match = /^Long\/Buy ([\d.,]+) (SOL|BTC|ETH)$/.exec(quote.trim());
+        return match?.[2] === symbol && Number(match[1].replaceAll(',', '')) === value.quantity && value;
+      }, 20000, 'updated order estimate');
+      assert.ok(state.notional > original.notional && state.takeProfit > original.takeProfit);
+    }
     if (!live) {
       assert.equal(state.entryPrice, prices[symbol]);
       assert.equal(state.quantity, unit === 'USD' ? 120 : 0.05);
@@ -200,6 +217,15 @@ async function check(browser, venue, symbol) {
     assert.equal(plan.inputValue, state.quantity);
     assert.equal(plan.quote.symbol, symbol);
     assert.equal(plan.capture, undefined);
+    if (chartPage) {
+      const saved = plans.locator('.plan-item').filter({hasText: ' · ' + symbol + ' '});
+      const outcomes = await savedEntryOutcomes(saved);
+      assert.deepEqual(outcomes, [
+        [state.takeProfit, state.compareTakeProfit], [state.stopLoss, state.compareStopLoss],
+      ]);
+      console.log('Ticket', venue === 'jupiter' ? 'collateral' : unit, quantity, '->', await field.inputValue(),
+        'USD notionals', state.notional, state.compareNotional, 'saved TP/SL', JSON.stringify(outcomes));
+    }
     await plans.close();
     if (!live) {
       if (venue === 'bulk') {
@@ -221,7 +247,7 @@ async function check(browser, venue, symbol) {
   } catch (error) {
     const reason = await panel.read(root => ['size', 'status', 'market-info'].map(id => root.getElementById(id)?.textContent));
     throw Error(venue + ' ' + symbol + ' ' + reason + ' · ' + error.message);
-  } finally { await page.close(); }
+  } finally { if (!chartPage) await page.close(); }
 }
 
 async function checkWindowStorage(browser) {
@@ -251,7 +277,9 @@ async function checkWindowStorage(browser) {
   } finally { await page.close(); }
 }
 
-(async () => {
+module.exports = { checkOrder };
+if (require.main === module) (async () => {
+  const live = process.argv.includes('--live');
   const markets = live && process.argv.includes('--eth') ? ['ETH'] : ['BTC','ETH'];
   const requested = process.argv.filter(arg => Object.hasOwn(urls,arg));
   const venues = live && requested.length ? requested : Object.keys(urls);
@@ -263,7 +291,7 @@ async function checkWindowStorage(browser) {
       browser.setDefaultTimeout(live ? 25000 : 8000);
       await workerInfo(browser, locale);
       if (!live) await browser.route(/^https?:/, fixture);
-      for (const venue of venues) await check(browser, venue, symbol);
+      for (const venue of venues) await checkOrder(browser, venue, symbol, { live });
       if (!live && symbol === 'ETH') await checkWindowStorage(browser);
     } finally { await browser.close(); }
   }

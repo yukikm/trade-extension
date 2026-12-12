@@ -10,6 +10,8 @@ const repository='example-org/perp-atlas',tag='v0.24.0',commit='a'.repeat(40),pr
 const repo='https://github.com/'+repository,release=repo+'/releases/tag/'+tag,downloads=repo+'/releases/download/'+tag+'/';
 const api='https://api.github.com/repos/'+repository, hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const media=prefix+'-demo-media.json', sums=prefix+'-SHA256SUMS-with-media.txt', html=prefix+'-demo.html';
+const publicSums=prefix+'-SHA256SUMS-public.txt';
+const publicNames=[prefix+'.zip',html,prefix+'-demo-ja.mp4',prefix+'-demo-en.mp4'];
 
 function build(origin) {
   const suffixes=['.zip','-beta.zip','-demo.html',...['ja','en'].flatMap(lang=>['.mp4','-candle.png','-plan.png'].map(s=>'-demo-'+lang+s))];
@@ -17,6 +19,11 @@ function build(origin) {
   files.set(media,Buffer.from(JSON.stringify({sourceCommit:commit,html,sha256:hash(files.get(html)),
     media:Object.fromEntries([...files].filter(([n])=>/\.(mp4|png)$/.test(n)).map(([n,b])=>[n,hash(b)]))})));
   files.set(sums,Buffer.from([...files].map(([n,b])=>hash(b)+'  '+n+'\n').join('')));
+  return files;
+}
+function publicFiles(build) {
+  const files=new Map(publicNames.map(n=>[n,build.get(n)]));
+  files.set(publicSums,Buffer.from([...files].map(([n,b])=>hash(b)+'  '+n+'\n').join('')));
   return files;
 }
 function sample(t) {
@@ -30,25 +37,47 @@ function sample(t) {
     pages.set(api+'/releases/tags/'+tag,JSON.stringify({draft:false,tag_name:tag,html_url:release,assets}));
     for(const [n,b] of files) pages.set(downloads+n,b);
   }
-  publish(approved);
+  publish(publicFiles(approved));
   const fetcher=async(url,options)=>{
     assert.equal(options.credentials,'omit');
     return pages.has(url)?new Response(pages.get(url)):new Response('',{status:404});
   };
   async function landing(url,links) {
-    assert.equal(url,repo);assert.ok(links.includes(downloads+sums));
+    assert.equal(url,repo);assert.ok(links.includes(downloads+publicSums));
+    assert.ok(!links.some(link=>link.includes('-beta.zip')||link.includes('with-media')));
     assert.ok(links.includes(downloads+prefix+'-demo-en.mp4'));
   }
   return {dir,pages,publish,check:()=>checkPublicEntry(repository,tag,commit,'main',dir,{fetcher,landing})};
 }
-test('checks all ten approved artifacts and the checksum download with a pinned recording source',async t=>{
+test('checks the four public files and their checksum download against the internal ten-file approval',async t=>{
   const result=await sample(t).check();
-  assert.equal(result.commit,commit);assert.equal(result.branch,'main');assert.equal(Object.keys(result.assets).length,11);
-  assert.match(publicReadme(repository,tag,commit,'main'),/SHA256SUMS-with-media\.txt/);
+  assert.equal(result.commit,commit);assert.equal(result.branch,'main');
+  assert.deepEqual(Object.keys(result.assets),[...publicNames,publicSums]);
+  const readme=publicReadme(repository,tag,commit,'main');
+  for(const n of [...publicNames,publicSums]) assert.ok(readme.includes(downloads+n));
+  assert.doesNotMatch(readme,/beta\.zip|招待版|with-media/);
+});
+test('rejects internal assets, incomplete approval, missing downloads and reformatted public checksums',async t=>{
+  const {publish,check,dir}=sample(t), approved=build('approved');
+  for(const name of [prefix+'-beta.zip',media,sums]) {
+    publish(publicFiles(approved).set(name,approved.get(name)));
+    await assert.rejects(check,/Unexpected public release inventory/);
+  }
+  const files=publicFiles(approved);
+  files.delete(html);
+  publish(files);
+  await assert.rejects(check,/Unexpected public release inventory/);
+  const altered=publicFiles(approved);
+  altered.set(publicSums,altered.get(publicSums).subarray(0,-1));
+  publish(altered);
+  await assert.rejects(check,/differs from approved build/);
+  publish(publicFiles(approved));
+  writeFileSync(join(dir,sums),approved.get(sums).toString().replace(/^.*-beta\.zip\n/m,''));
+  await assert.rejects(check,/Incomplete approved checksum inventory/);
 });
 test('refuses private repositories, moved tags, wrong recording source and replaced downloads',async t=>{
   for(const [url,text,message] of [[api,'{"private":true}',/Public repository/],[api,JSON.stringify({private:false,full_name:repository,default_branch:'unapproved'}),/owner-approved branch/],[api+'/commits/'+tag,'{"sha":"x"}',/different commit/],
-    [downloads+sums,'edited',/Downloaded bytes differ/],[downloads+prefix+'-demo-ja.mp4','edited',/Downloaded bytes differ/]]) {
+    [downloads+publicSums,'edited',/Downloaded bytes differ/],[downloads+prefix+'-demo-ja.mp4','edited',/Downloaded bytes differ/]]) {
     const {pages,check}=sample(t);pages.set(url,text);await assert.rejects(check,message);
   }
   const {dir,check}=sample(t);
@@ -60,5 +89,5 @@ test('refuses private repositories, moved tags, wrong recording source and repla
 });
 test('coherent replacement release with new GitHub digests and recomputed public checksums still fails',async t=>{
   const {publish,check}=sample(t);
-  publish(build('replaced'));await assert.rejects(check,/differs from approved build/);
+  publish(publicFiles(build('replaced')));await assert.rejects(check,/differs from approved build/);
 });

@@ -11,7 +11,7 @@ import { timedBulkReceipt } from './bulk-receipt.js';
 import { competingJupiterPlan } from './jupiter-match.js';
 import { jupiterOrderReceipt, jupiterRpcOrigin, jupiterSignature, jupiterSubmissionWindow, jupiterReceiptRevision } from './jupiter-receipt.js';
 import { attachBulkReceipt, getPlan, replaceGmSubmission, replaceJupiterReceipt } from './storage.js';
-import { gmPlan, gmRpc, gmSignature, gmSubmission } from './gmtrade-submission.js';
+import { gmPickerEligible, gmRpc, gmSignature, gmSubmission } from './gmtrade-submission.js';
 import { openClickReview } from './click-review.js';
 import { clickCandle } from './click-candle.js';
 import { formatVolumeRatio } from './spot-regime.js';
@@ -548,7 +548,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
     const verify=()=>verifySnapshot(sender,url,context,item.account,crypto.randomUUID(),'check');
     if (!await chrome.permissions.contains({origins:[gmRpc+'/*']}) || !await verify()) return {ok:false};
     const plan=await getPlan(item.id);
-    if (!gmPlan(plan) || plan.account!==item.account || plan.entryReference || plan.gmSubmission) return {ok:false};
+    if (!gmPickerEligible(plan,item.account)) return {ok:false};
     const receipt=await gmSubmission(plan,submit);
     if (!current() || !await verify()) return {ok:false};
     await accountWrite({venue:'gmtrade',account:item.account},item.generation,()=>replaceGmSubmission(plan,receipt,current));
@@ -720,9 +720,13 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     };
     result.then(release, release);
   }
-  result.then(respond, (error) =>
-    respond({ ok: false, error: error.message || tr('照会に失敗しました。', 'Request failed.') })
-  );
+  result.then(respond, (error) => {
+    if (message.type === 'live-market' && read?.controller.signal.aborted) {
+      respond({ ok:false, canceled:true, error:tr('価格の更新を中断しました。', 'Price refresh paused.') });
+      return;
+    }
+    respond({ ok: false, error: error.message || tr('照会に失敗しました。', 'Request failed.') });
+  });
   return true;
 });
 

@@ -13,10 +13,12 @@ function target(repository, tag, commit, branch) {
       !/^v\d+\.\d+\.\d+$/.test(tag) || !/^[a-f0-9]{40}$/.test(commit)) throw Error('Expected OWNER/REPO vX.Y.Z and a full commit SHA');
   const repo='https://github.com/'+repository, base='perp-atlas-'+tag.slice(1);
   const release=repo+'/releases/tag/'+tag, assets=repo+'/releases/download/'+tag+'/';
-  const files=[base+'.zip',base+'-beta.zip',base+'-demo.html',base+'-demo-ja.mp4',base+'-demo-en.mp4'];
+  // Keep this order in sync with the public SHA file in release-browser.yml.
+  const files=[base+'.zip',base+'-demo.html',base+'-demo-ja.mp4',base+'-demo-en.mp4'];
   const media=base+'-demo-media.json';
-  const all=[...files,...['ja','en'].flatMap(lang=>['candle','plan'].map(view=>base+'-demo-'+lang+'-'+view+'.png')),media];
-  return {repo,base,release,assets,files,all,media,source:repo+'/tree/'+commit,sums:base+'-SHA256SUMS-with-media.txt'};
+  const all=[...files,base+'-beta.zip',...['ja','en'].flatMap(lang=>['candle','plan'].map(view=>base+'-demo-'+lang+'-'+view+'.png')),media];
+  return {repo,base,release,assets,files,all,media,source:repo+'/tree/'+commit,
+    internalSums:base+'-SHA256SUMS-with-media.txt',sums:base+'-SHA256SUMS-public.txt'};
 }
 
 export function publicReadme(repository,tag,commit,branch) {
@@ -28,13 +30,13 @@ export function publicReadme(repository,tag,commit,branch) {
     'オフライン体験版には架空の相場・約定を使用します。ウォレット、APIキー、注文は不要です。','',
     '承認済みの既定ブランチは `'+branch+'` です。','',
     '[リリース]('+release+') · [対象ソース]('+source+') · '+link('SHA-256',sums),'',
-    link('体験版HTML',files[2])+' · '+link('通常版ZIP',files[0])+' · '+link('招待版ZIP',files[1]),'',
-    link('操作動画（日本語）',files[3])+' · '+link('Video (English)',files[4]),'',
+    link('体験版HTML',files[1])+' · '+link('通常版ZIP',files[0]),'',
+    link('操作動画（日本語）',files[2])+' · '+link('Video (English)',files[3]),'',
     '## 3分で試す','',
     '1. 体験版HTMLを保存し、デスクトップ版Chromeで開きます。「ローソク足を選ぶ」で直前の5分足を選びます。',
     '2. 「類似取引を見る」で、選んだ足の条件に合う合成例と約定明細を確認します。',
     '3. 「選択足に似た局面で元本を比較」で比較元本を400 USDに変更し、費用控除後の平均と下位10%を確認します。','',
-    '取引所の画面で使う場合はZIPを展開し、Chromeの拡張機能ページでデベロッパーモードを有効にして「パッケージ化されていない拡張機能を読み込む」から選択します。招待版の接続コードは個別の案内で受け取ります。','',
+    '取引所の画面で使う場合はZIPを展開し、Chromeの拡張機能ページでデベロッパーモードを有効にして「パッケージ化されていない拡張機能を読み込む」から選択します。','',
   ].join('\n');
 }
 const hash = bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -43,7 +45,7 @@ const hash = bytes=>createHash('sha256').update(bytes).digest('hex');
 // checked. Its checksum file and recording receipt are never fetched from GitHub.
 async function approvedDigests(target,commit,dir) {
   if (!dir) throw Error('Supply the independently approved #57 distribution directory');
-  const bytes=await readFile(join(dir,target.sums)), expected=new Map();
+  const bytes=await readFile(join(dir,target.internalSums)), expected=new Map();
   for(const line of bytes.toString('utf8').trimEnd().split(/\r?\n/)) {
     const m=/^([a-f0-9]{64})  ([a-zA-Z0-9._-]+)$/.exec(line);
     if (!m || !target.all.includes(m[2]) || expected.has(m[2])) throw Error('Invalid approved checksum inventory');
@@ -53,13 +55,15 @@ async function approvedDigests(target,commit,dir) {
   const receiptBytes=await readFile(join(dir,target.media));
   if(hash(receiptBytes)!==expected.get(target.media)) throw Error('Local #57 media receipt differs from approved checksum');
   const receipt=JSON.parse(receiptBytes);
-  if(receipt.sourceCommit!==commit || receipt.html!==target.files[2] || receipt.sha256!==expected.get(receipt.html))
+  if(receipt.sourceCommit!==commit || receipt.html!==target.files[1] || receipt.sha256!==expected.get(receipt.html))
     throw Error('Approved recording does not match the requested source commit and HTML');
   const media=target.all.filter(n=>/\.(mp4|png)$/.test(n));
   if(Object.keys(receipt.media??{}).length!==media.length || media.some(n=>receipt.media[n]!==expected.get(n)))
     throw Error('Approved recording inventory mismatch');
-  expected.set(target.sums,hash(bytes));
-  return expected;
+  const downloads=new Map(target.files.map(name=>[name,expected.get(name)]));
+  const publicSums=target.files.map(name=>expected.get(name)+'  '+name+'\n').join('');
+  downloads.set(target.sums,hash(publicSums));
+  return downloads;
 }
 
 // Inspect the logged-out default repository page as Chromium renders it.
@@ -117,6 +121,8 @@ export async function checkPublicEntry(repository,tag,commit,branch,approvedDire
   if (metadata.default_branch!==branch) throw Error('Public default branch differs from the owner-approved branch');
   const info=await (await read(api+'/releases/tags/'+tag)).json();
   if (info.draft || info.tag_name!==tag || info.html_url!==release) throw Error('Release mismatch');
+  if (!Array.isArray(info.assets) || info.assets.length!==expected.size || info.assets.some(a=>!expected.has(a.name)))
+    throw Error('Unexpected public release inventory');
   const tagCommit=await (await read(api+'/commits/'+tag)).json();
   if (tagCommit.sha!==commit) throw Error('Tag resolves to a different commit');
   for(const url of [release,source]) await (await read(url)).body?.cancel();

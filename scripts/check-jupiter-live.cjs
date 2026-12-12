@@ -2,7 +2,7 @@
 // field and TP/SL switch are operated; the order button is read, never clicked.
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
-const { launchOptions, workerInfo, panelDriver, pauseUntil } = require('./extension-browser.cjs');
+const { launchOptions, workerInfo, panelDriver, pauseUntil, savedEntryOutcomes } = require('./extension-browser.cjs');
 
 async function quotedSize(page, side) {
   const prefix = side === 'long' ? 'Long/Buy ' : 'Short/Sell ';
@@ -117,16 +117,7 @@ async function check(context, side) {
         await dashboard.locator('#plan-list').innerText() + ' ' + await dashboard.locator('#status').innerText());
     });
     assert.ok((await record.innerText()).includes('注文欄 ' + leveraged.quantity + ' SOL'));
-    const outcomes = await record
-      .getByRole('table', { name: '保存時の条件付き損益（費用控除後）', exact: true }).locator('tbody tr')
-      .evaluateAll((rows) =>
-        rows.map((row) =>
-          [...row.cells]
-            .slice(1)
-            .map((cell) => Number(cell.textContent.replace(/[$,\s]/g, '').replace('−', '-')))
-        )
-      );
-    assert.deepEqual(outcomes, [
+    assert.deepEqual(await savedEntryOutcomes(record), [
       [leveraged.takeProfit, leveraged.compareTakeProfit],
       [leveraged.stopLoss, leveraged.compareStopLoss],
     ]);

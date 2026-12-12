@@ -1,6 +1,50 @@
 // Exercise the released extension without a live account, network or orders.
 const assert = require('node:assert/strict');
 const { launchInstalled, workerInfo } = require('./extension-browser.cjs');
+
+async function checkPacificaReferenceChanges(browser, page) {
+  const peer = await browser.newPage();
+  const read = tab => tab.evaluate(async () => (await import('./storage.js')).getPlan('native-browser-example'));
+  const replace = (tab, plan, value) => tab.evaluate(async ({ plan, value }) => {
+    const { replaceEntryReference } = await import('./storage.js');
+    await replaceEntryReference(plan, value, () => true);
+  }, { plan, value });
+  const changed = /The plan changed|計画が変わりました/;
+  try {
+    await peer.goto(page.url());
+    // A legacy plan has no revision. Returning to an empty reference must
+    // not allow this tab's original snapshot to overwrite a newer choice.
+    const empty = await read(page);
+    await replace(peer, await read(peer), '103');
+    await replace(peer, await read(peer), null);
+    await assert.rejects(replace(page, empty, '104'), changed);
+    const cleared = await read(page);
+    assert.equal(cleared.entryReference, undefined);
+    assert.equal(cleared.entryReferenceRegisteredAt, undefined);
+    await replace(page, cleared, '103');
+    await page.reload();
+    const registered = await read(page);
+    const oldControl = await page.locator('.entry-reference summary').filter({hasText:'103'}).elementHandle();
+    // A re-registration with the very same order ID is still a new choice.
+    await replace(peer, await read(peer), null);
+    await replace(peer, await read(peer), '103');
+    await assert.rejects(replace(page, registered, null), changed);
+    const latest = await read(page);
+    assert.equal(latest.entryReference, '103');
+    assert.notEqual(latest.pacificaOrderRevision, registered.pacificaOrderRevision);
+    // Direct peer writes skip BroadcastChannel so focus must refresh even
+    // when the ID text looks unchanged. The refreshed control can unlink it.
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.waitForFunction(el => !el.isConnected, oldControl);
+    await page.locator('.entry-reference summary').filter({hasText:'103'}).click();
+    await page.locator('.entry-reference button').click();
+    await page.locator('.entry-reference input').waitFor({state:'attached'});
+    assert.equal((await read(page)).entryReference, undefined);
+  } finally {
+    await peer.close();
+  }
+}
+
 (async () => {
   for (const locale of ['en-US','ja-JP']) {
     const browser = await launchInstalled(locale, ['--host-resolver-rules=MAP * ~NOTFOUND']);
@@ -129,6 +173,7 @@ const { launchInstalled, workerInfo } = require('./extension-browser.cjs');
           inputUnit:'SOL',inputValue:2,side:'long'});
       });
       await page.reload();
+      await checkPacificaReferenceChanges(browser, page);
       await page.locator('.entry-reference summary').click();
       const id='123456789123456789';
       await page.locator('.entry-reference input').fill(id);

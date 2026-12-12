@@ -3,11 +3,27 @@ import assert from 'node:assert/strict';
 import { chartBar, observedChartBar, matchChartBar, matchChartSelection, simulationBar } from '../extension/live-chart.js';
 import { loadMarket } from '../extension/market.js';
 import { formatVolumeRatio } from '../extension/spot-regime.js';
+import bulkChartWindow from '../scripts/bulk-chart-window.cjs';
 
 const t = Date.UTC(2026, 11, 6);
 const step = 300_000;
 const five = { time: t, availableAt: t + step, open: 59, high: 61, low: 58, close: 60, volume: 20 };
 const raw = { start: t, minutes: 5, exchange: 'BULK', symbol: 'SOL-USD', open: 59, high: 61, low: 58, close: 60 };
+
+test('BULK chart selection checks volume on each UTC day despite a localized crosshair', async () => {
+  const reads = [], offset = 9 * 3600_000;
+  const traded = bulkChartWindow('ETH', async (symbol, start) => {
+    reads.push([symbol, start]);
+    return start >= t ? [{ time:t, volume:0 }] : [{ time:t-step, volume:1 }];
+  });
+  const local = ms => ({ wall:(ms + offset) / 1000, offset });
+  assert.equal(await traded(t / 1000, local(t), 5), false);
+  assert.equal(await traded((t-step) / 1000, local(t-step), 5), true);
+  assert.equal(await traded((t-step) / 1000, { wall:(t-step) / 1000, offset }, 5), true);
+  assert.equal(await traded((t-3*step) / 1000, local(t-3*step), 15), false);
+  await assert.rejects(traded(t / 1000, local(t-step), 5), /crosshair/);
+  assert.deepEqual(reads, [['ETH-USD', t], ['ETH-USD', t-step]]);
+});
 
 test('linked review keeps the exact close while replay chooses an available five-minute bar', () => {
   const minute = {...raw, start:t + 120_000, minutes:1};

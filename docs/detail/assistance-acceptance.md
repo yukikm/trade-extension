@@ -37,7 +37,13 @@ npm run test:assistance-release
 
 `npm run test:proofs` は `lean-toolchain` 指定版で、建玉上限、時系列の締切、操作の通過についてLeanの列挙結果と実装を突合する。対象はモデルに記述した仮定下の関数。ブラウザーのイベント順序、DOMの意味、外部データの正確性や遅延、各取引所の実際の注文受付、ウォレット、AIの判断品質は証明対象に含まれない。
 
-5社の建玉と受払の鮮度条件を実測していない間は #46 の追加休止を観察に限定する。実機での鮮度と別タブの検証（#30）、許諾済みの照合例（#52）、公開生データの検算（#53）、最終提出物（#57）、参加者評価（#62）およびベータで報告された不具合の再試験を、実際の記録に基づいて確認する。合成の試験だけで本番利用の合格やベータでの誤停止率を推定しない。
+**現行版の制約**　5社とも[本番の鮮度期限](../../extension/guard-freshness.js)が未設定で、注文操作はすべて通過する。注文ボタンから計画を自動保存せず、[追加AIの休止提案（#46）](https://github.com/yukikm/trade-extension/issues/46)も本人の同意を得た観察に限る。Pacificaの通常ボタンでは確認画面を開く操作と直接送信を区別できず、試験用の鮮度期限を設定しても自動保存は0件となる。[確定経路と鮮度の設計](order-control.md)
+
+**2026年12月12日 JST 時点の受入記録**
+
+- **確認済み**　[既存のAI解説（#52）](https://github.com/yukikm/trade-extension/issues/52)は `21f108e` で、許諾済みのBULK明細を用いた休止ルールの再生と、端末内の模擬送信に使う分類を照合した。外部モデルは使用していない。[公開相場の独立検算（#53）](https://github.com/yukikm/trade-extension/issues/53)は `0745290` で、OrcaとBULKの公開5分足を各864本取得し、企画書の11項目と15件の個別損益が一致した。
+- **今回見送り**　参加者の協力を求めないため、[匿名の実約定リプレイ（#54）](https://github.com/yukikm/trade-extension/issues/54)、[初回利用（#59）](https://github.com/yukikm/trade-extension/issues/59)、[継続率（#60）](https://github.com/yukikm/trade-extension/issues/60)、[試算と実績の前向き比較（#61）](https://github.com/yukikm/trade-extension/issues/61)、[AI解説の理解度評価（#62）](https://github.com/yukikm/trade-extension/issues/62)は実施していない。合成試験や集計機能の動作確認から、参加者の正答率、所要時間の改善、ベータでの誤停止率は推定しない。
+- **別途確認**　[鮮度実測と別タブの操作（#30）](https://github.com/yukikm/trade-extension/issues/30)、5社の接続済み画面での注文経路、[最終提出物（#57）](https://github.com/yukikm/trade-extension/issues/57)は個別の証跡で判定する。合成試験の合格のみで本番利用の合格とはしない。
 
 ### 追加AI機能の配布・切り戻し検証
 

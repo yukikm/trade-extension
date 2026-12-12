@@ -4,7 +4,9 @@ Perp Atlas adds a pre-trade P&L panel to supported SOL, BTC and ETH perpetual ma
 
 [日本語の使い方](README.md)
 
-**[Download the Chrome extension ZIP (v0.24.0)](https://github.com/yukikm/trade-extension/releases/download/v0.24.0/perp-atlas-0.24.0.zip)** · [Installation instructions](#install-the-extension) · [Release notes and SHA-256](https://github.com/yukikm/trade-extension/releases/tag/v0.24.0)
+**[Download the Chrome extension ZIP (v0.24.0)](https://github.com/yukikm/trade-extension/releases/download/v0.24.0/perp-atlas-0.24.0.zip)** · [Installation instructions](#install-the-extension) · [Release notes](https://github.com/yukikm/trade-extension/releases/tag/v0.24.0) · [Release source](https://github.com/yukikm/trade-extension/tree/ed0c853f18a5f745bac6ba5621f507eb88034cb1) · [SHA-256](https://github.com/yukikm/trade-extension/releases/download/v0.24.0/perp-atlas-0.24.0-SHA256SUMS-public.txt)
+
+**Building from source** · This branch contains the v0.24.1 release candidate. The published v0.24.0 download above predates the fixes for quote refresh, Japanese GMTrade forms and matching plans across tabs.
 
 The current portable demo uses synthetic trades. A separate offline HTML can be prepared from actual executions after participant consent, market redistribution rights, a re-identification review and independent checks have been verified for that dataset. [Approved replay preparation](docs/detail/approved-replay.md)
 
@@ -65,7 +67,7 @@ Open the question to review the classifications on your device. Choose **Check r
 - Link the native size field and choose **Track in this tab** under **Positions and open orders**. The panel calculates the current and comparison sizes independently using the market lot rules. Both columns show the cost basis and net P&L of the closing portion, plus the added exposure and its fee. When an exit is unknown, the panel shows the known amounts. Bracket exits have separate conditional totals. Saved plans preserve both calculations and their assumptions.
 - In **Replay**, expand **Reprice with depth or compare order receipts**. The example uses synthetic books and marks. Both sizes need sufficient entry depth and, for a normal exit, sufficient closing depth. Trading fees and carry apply. If the mark reaches the chosen adverse move, the model realizes that loss. Actual liquidation rules vary. Minimum sample, maximum missing share and period gap are editable example thresholds. Save with this section open to retain the model results and settings. In live mode, the same panel can match imported terminal market orders, closing fills and final USD cost statements. [File format](docs/detail/execution-evidence.md)
 - For public BULK, Pacifica and Phoenix data, load a [local historical book and mark file](docs/detail/execution-evidence.md). The source is user-declared. Jupiter and GMTrade provide reference prices for hypothetical exit comparisons, with no claim that the trade could fill there. The GMTrade comparison uses up to 1,000 recent candles and the preceding closed five-minute price for BTC and ETH entries.
-- For recorded orders in **Saved plans**, register the Pacifica order ID, Phoenix fill ID (slot/slotIndex/eventIndex), Jupiter fill transaction ID or GMTrade order address. The extension rechecks that reference at each import. You can also link a specific entry in Trade review. Only BULK supports direct response capture.
+- For recorded orders in **Saved plans**, register the Pacifica order ID, Phoenix fill ID (slot/slotIndex/eventIndex), Jupiter fill transaction ID or GMTrade order address. The extension rechecks that reference at each import. You can also link a specific entry in Trade review. BULK can match an existing order response to an imported order ID. This build does not capture new order clicks on any exchange.
 
 ### Compare pause rules
 
@@ -77,13 +79,15 @@ The comparison uses all markets on the same account and subaccount to identify t
 
 In **Pre-trade analysis**, choose **Public market**, then select SOL, BTC or ETH under **Asset**. On BULK, Pacifica and Phoenix, expand **Exchange market metrics** and request the latest data. Each size uses the same order book independently. When there is enough visible depth, you see the average price and impact relative to the best quote. This snapshot excludes fees and later book changes and does not affect historical results.
 
-BTC uses Orca cbBTC/USDC on Solana as its spot reference. ETH uses Uniswap v3 WETH/USDC on Ethereum. Wrapped assets may diverge from the index. Missing bars stay missing. Jupiter and GMTrade use the latest closed five-minute reference price for BTC and ETH. On Jupiter, use an explicit market such as [BTC with SOL collateral](https://jup.ag/perps/long/SOL-BTC) and check the selected market. Exchange chart picking, live safeguards, synthetic Replay and the local spot API support SOL, BTC and ETH.
+BTC uses Orca cbBTC/USDC on Solana as its spot reference. ETH uses Uniswap v3 WETH/USDC on Ethereum. Wrapped assets may diverge from the index. Missing bars stay missing. Jupiter and GMTrade use the latest closed five-minute reference price for BTC and ETH. On Jupiter, use an explicit market such as [BTC with SOL collateral](https://jup.ag/perps/long/SOL-BTC) and check the selected market. Exchange chart picking, safeguard simulations, synthetic Replay and the local spot API support SOL, BTC and ETH.
 
-**Replay safeguards on the confirmation-time ledger.** Select an account in Trade review to inspect the version of the account-wide receipts and closes, local day and rule settings recorded at the click and still valid when BULK submitted the order. The matching accepted exchange response supplies the order ID and the time of its original post. Test the original settings or different thresholds against the same evidence. Later corrections update the outcome of attributed fills. Unallocated adds, older plans, click-only records and unverified confirmation routes show their hold reason. Simulated losses avoided and gains forgone are displayed separately from self-reported actions.
+**Replay safeguards on the confirmation-time ledger.** For an existing BULK order record, select the account in Trade review. Inspect the account-wide receipts, closes, local day and rules that were recorded at the click and still valid at submission. The matching accepted exchange response supplies the order ID and the time of its original post. Test the original settings or different thresholds against the same evidence. Later corrections update the outcome of attributed fills. Unallocated adds, older plans, click-only records and unverified confirmation routes show their hold reason. Simulated losses avoided and gains forgone are displayed separately from self-reported actions.
 
-### Record what you did after a pause
+### Review the pause journal
 
-On any of the five exchanges, enable [order safeguards](#enable-order-safeguards) on a supported ticket and choose **Record pauses in this tab**. Recording is off by default. Your Chrome profile keeps the last 100 paused clicks per exchange and account, including time, direction, displayed size, rule evidence and your answer. In **Public market** → **Trade review** → **Pause journal**, choose **Skipped**, **Reduced size** or **Continued**. Answers do not affect fills or P&L. **Delete this account’s pause journal** stops recording that account across tabs and keeps imported history, plans and rules. Deleting imported history does not clear the journal.
+Perp Atlas lets all orders through on all five exchanges in this build. No new pause entries or automatic plans are created from order clicks. Choose **Save plan** to keep an estimate.
+
+In tests with synthetic orders and a test freshness limit, **Record pauses in this tab** logs paused clicks. Recording is off by default. Your Chrome profile keeps the last 100 paused clicks per exchange and account, including time, direction, displayed size, rule evidence and your answer. In **Public market** → **Trade review** → **Pause journal**, choose **Skipped**, **Reduced size** or **Continued**. Answers do not affect fills or P&L. **Delete this account’s pause journal** stops recording that account across tabs and keeps imported history, plans and rules. Deleting imported history does not clear the journal.
 
 ## Import history into Trade review
 
@@ -167,32 +171,34 @@ Choose **Position details** on a closing leg or a matched exchange history row t
 ## Estimate an order before placing it
 
 1. Open a supported order screen, for example [BULK SOL-USD](https://app.bulk.trade/trade/SOL-USD). Look for the panel in the lower left. Click the extension icon to reopen it.
-2. Match the unit to the exchange, click **Select order size field**, then click the exchange’s size input. On Jupiter, select the collateral **Amount** field instead. The extension reads the resulting position size shown on the order button.
+2. Match the unit to the exchange, click **Select order size field**, then click the exchange’s size input. On GMTrade, select **Size** (サイズ in Japanese). The Japanese form supports estimates and manual saves. Only the English form is a candidate for automatic recording and pauses. With no measured freshness limit in this version, orders go through and plans are not saved automatically in either language. On Jupiter, select the collateral **Amount** field instead. The extension reads the resulting position size shown on the order button.
 3. Check the direction, size, price source and timestamp. Change the comparison size, exit prices or estimated costs to see how they affect P&L. **Backtest this size** opens the dashboard with the current settings.
 
 ![English order panel in a simulated BULK tab with synthetic prices](docs/images/english-panel.png)
 
 Estimates depend on the price reference and cost assumptions. They cannot guarantee an execution price or account for every liquidation or liquidity constraint. Perp Atlas does not sign transactions or submit orders.
 
-## Enable order safeguards
+## Check order safeguards
 
-**The production freshness limits for the five exchanges are awaiting measurement.** You can activate tracking and view the rule calculation, source clock and request duration. Orders pass through when the freshness limit for the route is unset. The five-second local expiry is an additional ceiling for a calibrated route. [Exchange-specific clock evidence](docs/detail/order-control.md#鮮度再起動と同時操作)
+**This build passes all orders through on all five exchanges.** The production freshness limits for positions and history have yet to be measured. Enabling checks lets you inspect source timestamps and request duration. It does not pause orders or automatically save plans from order clicks. The five-second local expiry is an additional ceiling for a calibrated route. [Exchange-specific clock evidence](docs/detail/order-control.md#鮮度再起動と同時操作)
 
-Link the order field on the exchange, open **Order safeguards** and enter the **Public trading account address** for the account you are using. For a cooldown, set **Loss on close that triggers a pause (USD)** and **Pause duration (min)**. Where supported, you can also set a **Daily loss limit (USD)** and its time zone. Choose **Enable in this tab**. Use **Disable** to stop. Saving settings does not enable checks in a new tab.
+Link the order field on the exchange, open **Order safeguards** and enter the **Public trading account address** for the account you are using. For a cooldown, set **Loss on close that triggers a pause (USD)** and **Pause duration (min)**. All five exchanges support setting a daily loss limit and its time zone. Choose **Enable in this tab** to send your public address to the exchange or its indexer. Use **Disable** to stop. Saving settings does not enable checks in a new tab.
 
-| Exchange | Available rules | Supported order controls |
+The following order checks use synthetic tickets and test freshness limits.
+
+| Exchange | Rule settings | Order handling in tests |
 | --- | --- | --- |
 | BULK | Daily limit and cooldown | Master account and regular base-asset market or limit orders. An opposite-side order can pause when the quantity is on the confirmed market grid and exceeds the open position. |
-| Pacifica | Daily limit and cooldown | Regular base-asset orders on the selected trading account, including reversals that add exposure. |
+| Pacifica | Daily limit and cooldown | The standard button can open a confirmation dialog or submit the order. The extension lets the click through and saves no automatic plan. |
 | Jupiter | Daily limit and cooldown | Opening or adding to the identified long or short position. Link the collateral **Amount** field and check the base size on the button. |
 | Phoenix | Cooldown and choice of daily limit | On the English **Cross** ticket, set **Trader PDA index** and **Subaccount index** to 0. Base-asset **Place Order** clicks qualify for entries, additions, and reversals that still exceed the position after rounding down to market lots. The check pages through the selected subaccount’s history to verify losses over the last 24 hours and assumes 1 USDC = 1 USD. Other account scopes support history review only. |
 | GMTrade | Cooldown and choice of daily limit | Choose **Allow access to GMTrade history**. On the English SOL, BTC or ETH market with [USDC-USDC] market or limit ticket, set **Size** to the base asset and leave **Take Profit / Stop Loss** off. Only long or short entries and additions qualify. The cooldown uses [trade net P&L](#gmtrade-fees-and-trade-net-pl) from complete SOL, BTC or ETH closes across pages of the owner’s indexer history. |
 
-On all five exchanges, the posting-day limit adds realized cash across the account’s markets from local midnight. A partial close of −3 USD yesterday, followed by +10 USD and a −2 USD fee today, gives +8 USD today. A verified crossing stays active until the next local day, including after a recovery. Phoenix and GMTrade also offer the final-close basis, which assigns the position’s full result to its closing day. Missing history, an unverified funding claim or an unresolved ordering can leave the daily rule unverified. A verified loss can still activate its own cooldown.
+On all five exchanges, the posting-day limit adds realized cash across the account’s markets from local midnight. A partial close of −3 USD yesterday, followed by +10 USD and a −2 USD fee today, gives +8 USD today. A verified crossing stays active until the next local day, including after a recovery. Phoenix and GMTrade also offer the final-close basis, which assigns the position’s full result to its closing day. Missing history, an unverified funding claim or an unresolved ordering can leave the daily rule unverified. The cooldown calculation checks verified losses separately.
 
-Enabling checks sends the public address to the exchange or its indexer. For recognized clicks that add exposure and pass through, the extension saves the account, time, size and any matching estimate on this device. Recording paused clicks is [optional](#record-what-you-did-after-a-pause).
+In these tests, recognized entries and additions that pass through can produce a plan with the account, time, size and any matching estimate. Recording paused clicks in the [pause journal](#review-the-pause-journal) is optional.
 
-Safeguards apply only to recognized buttons in the enabled tab. Reductions, closes, cancellations and clicks with unclear identity, intent or expired evidence pass through. A verified trigger can still pause an order when a different rule lacks evidence. Other tabs, devices and submission routes remain outside this tab’s control. Connected-wallet behavior and live execution matching have been tested with simulated data only.
+Even with a test freshness limit, reductions, closes, cancellations and actions with unclear intent, unknown identity or expired evidence pass through. The checks cover only recognized buttons in the enabled tab. Connected-wallet order handling and execution matching still need end-to-end verification.
 
 ## Track daily P&L and set a loss limit
 
@@ -200,20 +206,22 @@ On any of the five exchanges, open **Daily P&L after downside** and select the e
 
 For a fresh market entry at both sizes, the daily projection uses the worst 10% of each size’s same-day net receipts from the independent evaluation’s matched cases. A +50 USD baseline and downside means of −30 and −60 USD give +20 and −10 USD. Previously posted costs stay in the baseline. Additions, reductions, closes and reversals remain pending when their fills or additional borrowing and funding at close are unverified. Ineligible samples, an unverified account or an uncertain local posting day also withhold the projection.
 
+On BULK, **Track daily P&L only** sends your public address to BULK and may retrieve fills, settlements and funding history from earlier days to verify today’s total.
+
 - **Track daily P&L only** applies the verified total to both downside estimates without pausing or recording order clicks. Saved plans retain the amount, source and observation time.
-- To pause new positions and same-direction increases, enter a positive **Daily loss limit (USD)** and click **Enable in this tab**. A limit of 100 triggers at −100 USD and stays active until the next local midnight, even after a recovery. **Disable** stops tracking and safeguards in this tab. Re-enable them after a restart.
+- To check the daily loss limit, enter a positive USD amount and click **Enable in this tab**. Orders pass through in this build. In a simulation with a limit of 100, the rule remains active until the next local midnight if P&L reaches −100 USD and later recovers to −20 USD. **Disable** stops tracking in this tab. Re-enable checks after a restart.
 
 BULK counts realized changes on reductions and closes, signed fees, rebates and funding when posted across the master account’s USD markets. It excludes open P&L, transfers, isolated accounts and subaccounts. History expires after at most 30 seconds. Incomplete records leave the total unavailable. Manual entries never trigger safeguards.
 
-The pause applies only to verified base-asset entry actions in this tab. Opposite-side orders, reductions, exits, cancellations and unverified actions pass through. A separate cooldown after a loss can still apply if daily history is unavailable.
+In BULK simulations with a test freshness limit, entries and additions can pause. A reversal qualifies only when the base quantity matches the market lot rules and exceeds the open position. Reductions, exits, cancellations and unverified actions pass through.
 
 Switching accounts clears any manual fallback and invalidates the previous entry window. Deleting a saved account’s settings stops checks in every tab using that account. Updating a saved limit leaves tracking-only tabs in tracking mode.
 
 ## Track a BULK order and match its fills
 
-1. Enable safeguards for the BULK master account and link the base quantity field. Perp Atlas records recognized clicks to open or add to a position, even when an estimate is unavailable. If you link the limit price field, it also saves the limit price at the time of the click. **Track daily P&L only** does not record clicks.
-2. Open **Trade review** for BULK in public market mode. Enter the same address, choose **Load history**, then **Verify fills and funding, then import into Trade review**. If there are saved clicks for that account, the import also checks open and completed orders.
-3. In **Saved plans**, look for **BULK · Order ID matched to response**. For a trusted user click on a verified desktop market or limit order, the extension can read the order ID and execution status from a single successful response to that same order ticket on BULK’s existing trading connection. The extension observes the response for up to 15 seconds. Another click, a confirmation dialog, a changed ticket or an ambiguous response can prevent capture.
+1. Start with a plan that already contains a BULK order click. This build does not automatically save clicks or capture order responses. For an estimate saved manually by the first fill, select the entry fill and the plan in **Trade review**.
+2. Open **Trade review** for BULK in public market mode. Enter the BULK master account’s public address, choose **Load history**, then **Verify fills and funding, then import into Trade review**. If there are saved clicks for that account, the import also checks open and completed orders.
+3. In **Saved plans**, look for **BULK · Order ID matched to response**. In synthetic tests with a test freshness limit, the extension checks for a single matching response within 15 seconds of a verified market or limit order click. It reads the order ID and execution status from that response. Another click, a confirmation dialog, a changed ticket or an ambiguous response can prevent capture.
 4. If **BULK · Plan unmatched** appears, compare the full ID under **Possible order IDs** with BULK before choosing **Confirm order ID**. A suggestion alone never links a trade. **Unlink order ID** clears the link and prevents the saved response from linking it again.
 5. Import again to refresh status. A confirmed ID groups split fills. If 1 SOL of a 2 SOL order fills before cancellation, the remaining 1 SOL appears separately. Orders canceled without fills and rejected orders have no realized P&L.
 
@@ -240,7 +248,9 @@ npm run test:demo
 npm run package:release
 ```
 
-The release command builds both ZIPs and the portable HTML under `dist/`, compares them with a separate rebuild and writes `perp-atlas-0.24.0-SHA256SUMS.txt`. Use `npm run check:release` to verify existing files. Run `npm run package:demo` for the portable file alone. To prepare both language walkthroughs, install Playwright’s FFmpeg recorder and the system `ffmpeg` and `ffprobe` commands, then run:
+To check a public exchange screen, run `npm run test:chart-live -- pacifica --symbol=BTC --journey`. Choose `bulk`, `pacifica`, `phoenix`, `jupiter` or `gmtrade` and a symbol from `SOL`, `BTC` or `ETH`. In a temporary profile, the test selects a 5-minute candle, zooms and pans the chart, then selects a 15-minute candle. It checks UTC times, OHLC and the cutoff for similar trades. It then changes the size on the same ticket and compares both sets of exit estimates with the saved plan. On Jupiter it changes collateral and checks the displayed position size. The test runs without connecting a wallet, reading account history or placing an order.
+
+The release command builds both ZIPs and the portable HTML under `dist/`, compares them with a separate rebuild and writes `perp-atlas-0.24.1-SHA256SUMS.txt`. Use `npm run check:release` to verify existing files. Run `npm run package:demo` for the portable file alone. To prepare both language walkthroughs, install Playwright’s FFmpeg recorder and the system `ffmpeg` and `ffprobe` commands, then run:
 
 ```sh
 npm run package:release

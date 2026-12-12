@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const { extension, launchOptions, workerInfo, panelDriver, pauseUntil } = require('./extension-browser.cjs');
+const chartPointer = require('./chart-pointer.cjs');
 
 const installed = process.argv.includes('--installed');
 const manifest = require('../extension/manifest.json');
@@ -39,6 +40,81 @@ const phoenixFixture = `<!doctype html><body style="margin-left:45vw">
   <button role="checkbox" aria-checked="false" disabled>Reduce Only</button>
   <button role="checkbox" aria-checked="false">Take Profit / Stop Loss</button>
 </div></body>`;
+const gmtradeFixture = `<!doctype html><meta charset="utf-8"><body style="margin:120px 0 0 45vw">
+<div class="trade-header"><div class="market-selector"><div class="token-info">
+  <span class="token-symbol">SOL/USD [ USDC-USDC ]</span>
+</div></div></div>
+<div class="tradeBox-exchangeForm">
+  <div class="tradeBox-exchangeForm-marketTypeCom">
+    <div class="tabs"><span class="tab tabSelected">ロング</span></div>
+    <div class="trade-type-tabs"><span class="trade-type-tab-selected">マーケット</span></div>
+  </div>
+  <div class="tradeBox-exchangeForm-payInputCom"><label>証拠金<input id="margin" inputmode="decimal" value="10"></label></div>
+  <div class="tradeBox-exchangeForm-sizeInputCom"><div class="box"><label>サイズ</label>
+    <div class="item"><div class="item-input"><input id="size" inputmode="decimal" value="120">
+      <div class="item-select--sizeUnit"><span>USD</span></div>
+    </div></div>
+  </div></div>
+  <div class="tradeBox-exchangeForm-priceInputCom" hidden><div class="box">
+    <div class="priceInputCom-header"><label>価格</label></div>
+    <div class="item"><div class="item-input"><input id="price" inputmode="decimal" value="60"><span>USD</span></div></div>
+  </div></div>
+  <div class="tradeBox-exchangeForm-profitLossGtCom"><div class="profitLoss">
+    <span class="profitLoss-label">利益確定 / 損切り</span>
+    <div class="toggle-switch-wrapper"><div class="toggle-switch"><button class="toggle-switch-handle">Off</button></div></div>
+  </div></div>
+  <div class="tradeBox-exchangeForm-buttonDiv"><button type="submit" data-qa="confirm-trade-button">Long SOL</button></div>
+</div></body>`;
+
+async function checkChartPointer(context) {
+  const page = await context.newPage();
+  try {
+    for (const scale of [0.8, 1.3]) {
+      await page.setContent(`<body style="margin:0">
+        <iframe id="tradingview_fixture" style="position:relative;width:800px;height:250px;border:0;transform-origin:0 0;transform:scale(${scale})"
+          srcdoc='<body style="margin:0"><div data-name="pane-widget-chart-gui-wrapper">
+            <span data-name="legend-series-item"></span><canvas width="800" height="250"></canvas>
+            <button style="position:absolute;left:540px;top:80px;width:40px;height:40px">Order</button>
+          </div>'></iframe></body>`);
+      const frame = await (await page.locator('iframe').elementHandle()).contentFrame();
+      const x = 560 * scale, y = 100 * scale;
+      const sample = async () => {
+        await page.mouse.move(x - 12, y);
+        return chartPointer(page, frame, x, y);
+      };
+      // Subtracting the outer iframe origin alone incorrectly hits CANVAS.
+      assert.equal(await frame.evaluate(({x,y}) => document.elementFromPoint(x,y).tagName, {x,y}), 'CANVAS');
+      const blocked = await sample();
+      await assert.rejects(blocked.check(), /covered/);
+      await blocked.dispose();
+      await frame.locator('button').evaluate(node => { node.hidden = true; });
+      for (const change of ['cover', 'move', 'replace', 'outer']) {
+        const pointer = await sample();
+        await pointer.check();
+        await frame.evaluate(change => {
+          if (change === 'cover') document.querySelector('button').hidden = false;
+          if (change === 'move') frameElement.style.left = '2px';
+          if (change === 'replace') {
+            const canvas = document.querySelector('canvas');
+            canvas.replaceWith(canvas.cloneNode());
+          }
+          if (change === 'outer') {
+            const overlay = parent.document.createElement('div');
+            overlay.style.cssText = 'position:fixed;inset:0';
+            parent.document.body.append(overlay);
+          }
+        }, change);
+        await assert.rejects(pointer.check(), /covered/, change);
+        await pointer.dispose();
+        await frame.evaluate(() => {
+          document.querySelector('button').hidden = true;
+          frameElement.style.left = '';
+          parent.document.querySelector('body > div')?.remove();
+        });
+      }
+    }
+  } finally { await page.close(); }
+}
 
 async function main() {
   const context = await chromium.launchPersistentContext('', launchOptions(installed));
@@ -69,6 +145,7 @@ async function main() {
           body: ({
             'https://app.pacifica.fi/trade/SOL': pacificaFixture,
             'https://www.phoenix.trade/SOL': phoenixFixture,
+            'https://gmtrade.xyz/trade/SOL-USD': gmtradeFixture,
           })[url.origin + url.pathname] || fixture,
           ...(installed
             ? {
@@ -121,6 +198,7 @@ async function main() {
             tabs: {
               create: ({ url }) => window.fixtureOpen(url),
               get: async () => ({ url: await window.fixtureUrl() }),
+              onUpdated: { addListener: fn => { window.tabUpdated = fn; } },
             },
           };
           Object.assign(globalThis.chrome, stub);
@@ -133,6 +211,10 @@ async function main() {
           ({ message, sender }) =>
             new Promise((resolve) => {
               if (!window.receive(message, sender, resolve)) resolve(null);
+              if (message.type === 'live-market' && window.cancelNextPrice > 0) {
+                window.cancelNextPrice--;
+                window.tabUpdated(sender.tab.id, { status:'loading' });
+              }
             }),
           {
             message,
@@ -245,6 +327,57 @@ async function main() {
       await quantity.fill('3');
       await output(3, 101);
       assert.equal(totalMarketReads, reads, 'changing quantity should reuse the public market price');
+      // The worker may report a canceled read after the panel has reopened.
+      await venue.evaluate(() => {
+        const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+        window.priceReads = 0;
+        chrome.runtime.sendMessage = message => {
+          if (message.type !== 'live-market') return send(message);
+          const read = ++window.priceReads;
+          if (read === 1)
+            return new Promise(resolve => {
+              window.finishOldRead = () => resolve({ ok:false, error:'signal is aborted without reason' });
+            });
+          return send(message).then(reply => {
+            if (reply?.canceled) window.lastCanceledPrice = read;
+            return reply;
+          });
+        };
+      });
+      await panel.click('#refresh');
+      await panel.click('#toggle');
+      await panel.click('#toggle');
+      assert.equal(await venue.evaluate(() => window.priceReads), 2, 'reopening requests a fresh quote');
+      await output(3, 101);
+      await venue.evaluate(() => window.finishOldRead());
+      assert.ok(await panel.read(root => !root.getElementById('refresh').disabled &&
+        !root.getElementById('market-info').textContent.includes('aborted')));
+      await output(3, 101);
+      await bg.evaluate(() => { window.cancelNextPrice = 2; });
+      await panel.click('#refresh');
+      await pauseUntil(() => panel.read(root => !root.getElementById('refresh').disabled));
+      assert.equal(await venue.evaluate(() => window.priceReads), 5, 'recover from repeated startup cancellations');
+      await output(3, 101);
+      await bg.evaluate(() => { window.cancelNextPrice = 3; });
+      await panel.click('#refresh');
+      await pauseUntil(() => panel.read(root => !root.getElementById('refresh').disabled));
+      assert.equal(await venue.evaluate(() => window.priceReads), 8, 'retries stop after three attempts');
+      await bg.evaluate(() => { window.cancelNextPrice = 2; });
+      await panel.click('#refresh');
+      // Wait for the second cancellation to reach the panel, leaving only
+      // the backoff timer pending. A late retry must not count as a reopen.
+      await venue.waitForFunction(() => window.lastCanceledPrice === 10);
+      await panel.click('#toggle');
+      assert.ok(await panel.read(root => root.getElementById('body').hidden &&
+        !root.getElementById('refresh').disabled &&
+        root.getElementById('market-info').textContent.includes('価格の更新を中断しました。')),
+      'folding during retry must immediately reset refresh state');
+      await panel.click('#toggle');
+      assert.equal(await venue.evaluate(() => window.priceReads), 11, 'reopening starts the next read immediately');
+      await output(3, 101);
+      await venue.waitForTimeout(1100);
+      assert.equal(await venue.evaluate(() => window.priceReads), 11, 'folding cancels the pending retry');
+      await output(3, 101);
     }
     let handoffDashboard;
     if (installed) {
@@ -426,12 +559,112 @@ async function main() {
     await venue.evaluate(() => history.pushState({}, '', '/?symbol=SOL'));
     await pauseUntil(() => panel.read((root) => root.getElementById('trade').hidden));
     assert.equal(await panel.read((root) => root.querySelector('#unsupported a').href), 'https://www.phoenix.trade/SOL');
+    assert.equal(await panel.read(root => root.getElementById('body').hidden), false);
+    await panel.click('#toggle');
+    assert.equal(await panel.read(root => root.getElementById('body').hidden), true);
+    // Repeated pageshow must reuse the controller even when no market is selected.
+    await venue.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow')));
     await review('?venue=phoenix');
+    assert.equal(await host.count(), 1, 'one panel after pageshow on Phoenix /');
     await Promise.all([
       venue.waitForURL('https://www.phoenix.trade/SOL'),
       panel.click('SOLの注文画面で連携する'),
     ]);
     if (installed) await pauseUntil(() => panel.read((root) => !root.getElementById('trade').hidden));
+    await navigate('https://gmtrade.xyz/trade/SOL-USD');
+    await host.waitFor();
+    assert.equal(await venue.locator('.tabSelected').innerText(), 'ロング');
+    await panel.setUnit('USD');
+    await panel.select('source', 'manual');
+    await panel.read(root => {
+      const price = root.getElementById('manual');
+      price.value = '60';
+      price.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await panel.click('#pick-size');
+    await venue.locator('#margin').click();
+    assert.equal((await panel.observation()).ready, false);
+    await venue.locator('#size').click();
+    const market = await pauseUntil(async () => {
+      const value = await panel.observation();
+      return value.ready && value.unit === 'USD' && value.quantity === 120 && value;
+    }, 5000, 'GMTrade Japanese size');
+    assert.equal(market.side, 'long');
+    assert.equal(market.notional, 120);
+    // The connected Japanese form can replace the whole input container
+    // during startup. An identical label alone must not restore a stale size.
+    await venue.locator('.tradeBox-exchangeForm-sizeInputCom').evaluate(box => {
+      const replacement = box.cloneNode(true);
+      replacement.querySelector('input').value = '240';
+      box.replaceWith(replacement);
+    });
+    await held('注文欄が置き換わりました');
+    await panel.click('#pick-size');
+    await venue.locator('#size').click();
+    await pauseUntil(async () => {
+      const value = await panel.observation();
+      return value.ready && value.side === 'long' && value.notional === 240 && value.compareNotional === 120;
+    }, 5000, 'GMTrade reselected size');
+    if (!installed) {
+      // Do not extend automatic final-action detection to an unverified localized ticket.
+      assert.equal(await venue.evaluate(() => PerpAtlasGMTrade.isEntryAction(
+        document.querySelector('#size'), document.querySelector('[data-qa="confirm-trade-button"]'))), false);
+    }
+    await venue.evaluate(() => {
+      document.querySelector('.tabSelected').textContent = '空売り';
+      document.querySelector('.trade-type-tab-selected').textContent = '指値';
+      document.querySelector('.tradeBox-exchangeForm-priceInputCom').hidden = false;
+      document.querySelector('.item-select--sizeUnit span').textContent = 'SOL';
+    });
+    await venue.locator('#size').fill('2');
+    await panel.setUnit('SOL');
+    await panel.click('#pick-size');
+    await venue.locator('#size').click();
+    await panel.select('source', 'field');
+    await panel.click('#pick-price');
+    await venue.locator('#price').click();
+    assert.equal((await output(2, 60)).side, 'short');
+    await panel.click('#save');
+    await pauseUntil(() => panel.read(root => !root.getElementById('saved-plans').hidden));
+    const toggle = () => venue.evaluate(() => {
+      for (const el of document.querySelectorAll('.toggle-switch,.toggle-switch-handle')) el.classList.toggle('checked');
+    });
+    await toggle();
+    await held('TP/SL');
+    await toggle();
+    await output(2, 60);
+    await venue.locator('.trade-type-tab-selected').evaluate(node => node.textContent = 'Limit');
+    await held('GMTrade');
+    await venue.locator('.trade-type-tab-selected').evaluate(node => node.textContent = '指値');
+    await output(2, 60);
+    // During a language switch the price may still be Japanese on an
+    // English limit ticket. A bound size alone must never arm the button.
+    await venue.evaluate(() => {
+      document.querySelector('.tabSelected').textContent = 'Short';
+      document.querySelector('.trade-type-tab-selected').textContent = 'Limit';
+      document.querySelector('.tradeBox-exchangeForm-sizeInputCom label').textContent = 'Size';
+      document.querySelector('.profitLoss-label').textContent = 'Take Profit / Stop Loss';
+      document.querySelector('[data-qa="confirm-trade-button"]').textContent = 'Create Limit Order';
+    });
+    const ticketState = () => venue.evaluate(() => {
+      const size = document.querySelector('#size'), price = document.querySelector('#price');
+      const button = document.querySelector('[data-qa="confirm-trade-button"]');
+      return [PerpAtlasGMTrade.order(size).status, PerpAtlasGMTrade.order(price).status,
+        PerpAtlasGMTrade.isEntryAction(size, button)];
+    });
+    if (!installed) assert.deepEqual(await ticketState(), ['held', 'held', false]);
+    await held('GMTrade');
+    await venue.locator('.priceInputCom-header label').evaluate(node => node.textContent = 'Price');
+    if (!installed) assert.deepEqual(await ticketState(), ['bound', 'bound', true]);
+    await output(2, 60);
+    await venue.locator('.tradeBox-exchangeForm-sizeInputCom label').evaluate(node => node.textContent = 'サイズ');
+    if (!installed) assert.deepEqual(await ticketState(), ['held', 'held', false]);
+    await held('GMTrade');
+    await venue.locator('.tradeBox-exchangeForm-sizeInputCom label').evaluate(node => node.textContent = 'Size');
+    await output(2, 60);
+    await venue.locator('.tabSelected').evaluate(node => node.textContent = 'スワップ');
+    await held('GMTrade');
+    assert.equal(await venue.evaluate(() => window.submits), 0);
     await navigate('https://jup.ag/swap');
     assert.equal(await host.count(), 0);
     await venue.evaluate(() => history.pushState({}, '', '/perps/short/SOL?ref=private'));
@@ -450,6 +683,7 @@ async function main() {
     }
     assert.deepEqual(unexpected, []);
     assert.deepEqual(errors, []);
+    if (!installed) await checkChartPointer(context);
     console.log(
       installed
         ? 'PASS installed MV3 (offline venue fixture)'

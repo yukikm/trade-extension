@@ -1,7 +1,7 @@
 // Run the installed extension against Pacifica's public, wallet-disconnected SOL ticket.
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
-const { launchOptions, workerInfo, panelDriver, pauseUntil } = require('./extension-browser.cjs');
+const { launchOptions, workerInfo, panelDriver, pauseUntil, savedEntryOutcomes } = require('./extension-browser.cjs');
 
 const { observePublicRequests, assertMarketHold } = require('./pacifica-quote-check.cjs');
 
@@ -105,12 +105,7 @@ async function verifyPlan(context, panel, state) {
   await plan.waitFor();
   assert.match(await plan.innerText(), /Pacifica · SOL ショート/);
   assert.match(await plan.innerText(), /120 USD/);
-  const amounts = await plan.getByRole('table', { name: '保存時の条件付き損益（費用控除後）', exact: true }).locator('tbody tr').evaluateAll((rows) =>
-    rows.map((r) => Array.from(r.cells).slice(1).map((c) =>
-      Number(c.textContent.replace(/[$,\s]/g, '').replace('−', '-'))
-    ))
-  );
-  assert.deepEqual(amounts, [
+  assert.deepEqual(await savedEntryOutcomes(plan), [
     [state.takeProfit, state.compareTakeProfit],
     [state.stopLoss, state.compareStopLoss],
   ]);

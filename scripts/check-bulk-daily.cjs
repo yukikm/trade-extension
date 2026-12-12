@@ -8,6 +8,22 @@ const { extension, launchOptions, panelDriver, pauseUntil, launchInstalled, work
 const account = '11111111111111111111111111111111';
 const venue = 'https://app.bulk.trade/trade/SOL-USD';
 
+async function checkDisclosure(panel, language) {
+  const text = await pauseUntil(() => panel.read(root => {
+    const rules = root.getElementById('bulk-daily-only').closest('details');
+    return rules.open && [...rules.querySelectorAll('p')].filter(p => p.checkVisibility())
+      .map(p => p.textContent).join('\n');
+  }), 5000, 'visible BULK safeguard settings');
+  const required = language === 'ja'
+    ? ['観察のみで、注文は止まりません', '5社とも注文操作を自動記録しません', '取引所の公開APIにアドレスを送信',
+      '鮮度期限を実測・設定した経路', '口座・操作時刻・数量', '照合できた試算をこの端末に保存',
+      '注文種別と連携した指値', '注文IDと成立状況', '履歴の取込時に照合']
+    : ['observation only. Orders go through', 'does not automatically record order clicks', 'sends your address',
+      'measured and configured freshness limit', 'account, time, size', 'matching estimate on this device',
+      'order type and any linked limit price', 'order ID and execution details', 'matching on import'];
+  for (const item of required) assert.ok(text.includes(item), 'Missing visible BULK disclosure: ' + item);
+}
+
 async function fixture(page) {
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
@@ -143,6 +159,11 @@ async function main() {
 
     await panel.read(root => { root.getElementById('daily').open = true; });
     await panel.click('#bulk-daily-settings');
+    assert.ok(await panel.read(root => {
+      const notice = root.getElementById('bulk-daily-only').previousElementSibling;
+      return notice.checkVisibility() && notice.textContent.includes('前日以前');
+    }), 'disclose earlier history before tracking starts');
+    await checkDisclosure(panel, 'ja');
     await field(address, account);
     assert.equal(await page.evaluate(() => fixture.calls.length), 0, 'requires explicit consent');
     await panel.click('#bulk-daily-only');
@@ -151,12 +172,12 @@ async function main() {
     assert.match(result.projection, /BULK/);
     assert.doesNotMatch(result.projection, /自己申告/);
     assert.equal(await page.evaluate(() => fixture.calls[0].dailyOnly), true);
-    // The next action can authorize saving order clicks. Its disclosure and
-    // validation feedback must survive the once-per-second status refresh.
-    assert.ok(await panel.read(root => [...root.querySelectorAll('p')].some(p =>
-      p.checkVisibility() && p.textContent.includes('口座・操作時刻・数量'))));
+    // Tracking alone is not consent for recording. Keep the disclosure
+    // visible before enabling a rule, including on the calibrated fixture.
+    await checkDisclosure(panel, 'ja');
     await panel.click('このタブで有効にする');
     await page.clock.fastForward(2000);
+    await checkDisclosure(panel, 'ja');
     assert.ok(await panel.read(root => root.textContent.includes('使用する損失条件を入力してください。')));
     await field('日次損失上限（USD）', '100');
     assert.ok(await panel.read(root => !root.textContent.includes('使用する損失条件を入力してください。')));
@@ -344,7 +365,9 @@ async function installed() {
     }
     const panel = await openPanel();
     assert.deepEqual(calls, []);
+    await checkDisclosure(panel, 'en');
     await track(panel);
+    await checkDisclosure(panel, 'en');
     assert.equal(calls.filter(t=>t==='fills').length, 1);
     assert.equal(calls.filter(t=>t==='fullAccount').length, 2);
     await panel.click('Enable in this tab');

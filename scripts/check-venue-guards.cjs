@@ -77,6 +77,14 @@ async function run(venue, symbol, calibrated) {
     }, [tr('休止ルール','Order safeguards'),tr('取引口座の公開アドレス','Public trading account address'),
       tr('待機を始める決済損失（USD）','Loss on close that triggers a pause (USD)'),account]);
     const seen = text => pauseUntil(() => panel.read((root, text) => root.textContent.includes(text), text), 8000, text);
+    if (!calibrated) {
+      const beforeEnable = await panel.read(root => [...root.querySelectorAll('details[open]')]
+        .find(box => box.querySelector('input[autocomplete="off"]'))?.innerText);
+      assert.ok(beforeEnable?.includes(tr('有効にしても観察のみで、注文は止まりません。',
+        'Enabling rules is for observation only. Orders go through and plans are not saved automatically.')));
+      assert.ok(beforeEnable.includes(tr('この版では5社とも注文操作を自動記録しません。',
+        'This version does not automatically record order clicks at any of the five venues.')));
+    }
     // A legacy saved daily limit must not prevent enabling this cooldown.
     const savedKey = 'perp-atlas/guard-settings/' + JSON.stringify([venue, account, 0, 0]);
     await worker.evaluate(async ({savedKey, venue, account}) => {

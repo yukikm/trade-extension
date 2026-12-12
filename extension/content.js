@@ -350,7 +350,9 @@
     const dailyRow = byId('d1').parentElement;
     const dailyStatus = byId('daily-status');
     const resultCells = shadow.querySelectorAll('.results tbody td');
-    const change = editing && globalThis.PerpAtlasPositionChange?.create({ symbol, overlay:true });
+    // Without a market, setOpen and destroy still run. Optional controllers
+    // must be nullish so their lifecycle calls can safely skip them.
+    const change = editing ? globalThis.PerpAtlasPositionChange?.create({ symbol, overlay:true }) : null;
     if (change) byId('saved-plans').after(change.root);
     // Chromium's page find and selection can reach text nodes even in a
     // closed shadow tree. Keep both the baseline and its derived totals out
@@ -447,7 +449,20 @@
       return !dead && host.isConnected && location.href === routeUrl;
     }
     const publicTokens = new Map();
+    let cancelPriceRetry;
     function stopPublicReads(lane) {
+      if ((!lane || lane === 'order') && (cancelPriceRetry || publicTokens.has('order'))) {
+        // Reopening must not wait for the canceled worker or let its
+        // late response replace a newer quote.
+        cancelPriceRetry?.();
+        ++request;
+        fetching = false;
+        market = null;
+        clearTimeout(expiryTimer);
+        byId('refresh').disabled = byId('refresh-history').disabled = false;
+        fixed(byId('market-info'), tr('価格の更新を中断しました。', 'Price refresh paused.') + previousPublicQuote());
+        if (byId('source').value === 'market') updateEstimate();
+      }
       for (const [kind, token] of publicTokens) {
         if (lane && kind !== lane) continue;
         publicTokens.delete(kind);
@@ -613,7 +628,7 @@
         setTimeout(()=>controller.abort(),60000);
       };
     }
-    const guard = editing && globalThis.PerpAtlasGuard?.mount({
+    const guard = editing ? globalThis.PerpAtlasGuard?.mount({
       symbol,
       container:guardContainer, venue:context.venue, active, nativeActionsObserved:observingNativeActions,
       onDaily:displayBulkDaily,
@@ -687,7 +702,7 @@
         }
         return result?.ok ? result : false;
       },
-    });
+    }) : null;
     if (guard?.show) {
       guardContainer.prepend(bulkDaily);
       const setup = document.createElement('button');
@@ -989,7 +1004,26 @@
       byId('refresh').disabled = byId('refresh-history').disabled = true;
       fixed(byId('market-info'), tr('取引所の価格を取得中…', 'Loading the exchange price…'));
       try {
-        const result = await send('live-market');
+        let result = await send('live-market');
+        // Some venues trigger several tab loading events during startup.
+        // Space out retries so one burst does not cancel all attempts.
+        // A collapsed or background tab must be able to resume immediately.
+        for (const delay of [250, 1000]) {
+          if (!result?.canceled || request !== own || !mayRefreshMarket()) break;
+          const retry = await new Promise(resolve => {
+            const timer = setTimeout(() => {
+              cancelPriceRetry = null;
+              resolve(true);
+            }, delay);
+            cancelPriceRetry = () => {
+              clearTimeout(timer);
+              cancelPriceRetry = null;
+              resolve(false);
+            };
+          });
+          if (!retry || request !== own || !mayRefreshMarket()) break;
+          result = await send('live-market');
+        }
         if (!active() || request !== own) return;
         if (
           !result?.ok ||
@@ -1427,7 +1461,7 @@
       byId('source').options[0].disabled = true;
     }
     place();
-    setOpen(editing || forceOpen);
+    setOpen(editing || forceOpen || (context.venue === 'phoenix' && path === '/'));
     if (changedMarket) insights?.market();
     if (editing) sourceChanged();
     if (

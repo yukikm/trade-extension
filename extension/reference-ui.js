@@ -1,11 +1,12 @@
 import { gmSubmissionControl } from './gmtrade-submission-ui.js';
+import { gmSubmissionConflict } from './gmtrade-match.js';
 import { tr } from './i18n.js';
 import { referenceLabel, validReference } from './verified-references.js';
 import { replaceEntryReference } from './storage.js';
 
-export function referenceControl(box, p, state, refresh) {
+export function referenceControl(box, p, state, refresh, plans) {
   if (p.venue==='gmtrade') {
-    gmSubmissionControl(box,p,state,refresh);
+    gmSubmissionControl(box,p,state,refresh,gmSubmissionConflict(p,plans));
     if (p.gmSubmission) return;
   }
   const name = referenceLabel(p);

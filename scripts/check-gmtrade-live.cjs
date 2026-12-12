@@ -1,14 +1,14 @@
 // Use the real disconnected SOL/USD ticket and the installed extension.
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
-const { launchOptions, workerInfo, panelDriver, pauseUntil } = require('./extension-browser.cjs');
+const { launchOptions, workerInfo, panelDriver, pauseUntil, savedEntryOutcomes } = require('./extension-browser.cjs');
 
 async function main() {
-  const context = await chromium.launchPersistentContext('', { ...launchOptions(true), locale: 'en-US' });
+  const japanese = process.argv.includes('--ja');
+  const locale = japanese ? 'ja-JP' : 'en-US';
+  const context = await chromium.launchPersistentContext('', launchOptions(true, true, locale));
   try {
-    const { manifest, worker } = await workerInfo(context);
-    // The exchange ticket is English. These checks exercise the Japanese extension UI.
-    await worker.evaluate(() => chrome.storage.local.set({ 'perp-atlas/language': 'ja' }));
+    const { manifest } = await workerInfo(context, 'ja');
     const page = await context.newPage();
     const response = await page.goto('https://gmtrade.xyz/trade/SOL-USD', { waitUntil: 'domcontentloaded' });
     assert.ok(response.ok());
@@ -18,7 +18,7 @@ async function main() {
     const unitControl = form.locator('.item-select--sizeUnit');
     await size.waitFor();
     await page.locator('.market-selector .token-symbol').filter({ hasText: /^SOL\/USD\[USDC-USDC\]$/ }).waitFor();
-    await form.locator('.tabSelected').filter({ hasText: /^Long$/ }).waitFor();
+    await form.locator('.tabSelected').filter({ hasText: japanese ? /^ロング$/ : /^Long$/ }).waitFor();
     assert.equal((await unitControl.innerText()).trim(), 'USD');
     const panel = await panelDriver(page);
     await panel.setUnit('USD');
@@ -46,8 +46,8 @@ async function main() {
     await pauseUntil(async () => (await unitControl.innerText()).trim() === 'SOL');
     await pauseUntil(() => panel.read((root) => root.getElementById('save').disabled));
     await panel.setUnit('SOL');
-    await form.locator('.trade-type-tab').filter({ hasText: /^Limit$/ }).click();
-    await form.locator('.tab').filter({ hasText: /^Short$/ }).click();
+    await form.locator('.trade-type-tab').filter({ hasText: japanese ? /^指値$/ : /^Limit$/ }).click();
+    await form.locator('.tab').filter({ hasText: japanese ? /^空売り$/ : /^Short$/ }).click();
     const price = form.locator('.tradeBox-exchangeForm-priceInputCom input');
     await price.fill('60');
     await panel.click('#pick-size');
@@ -58,7 +58,8 @@ async function main() {
     await price.click();
     const limit = await estimate('SOL', 2, 'short', 'field');
     assert.equal(limit.entryPrice, 60);
-    assert.deepEqual([limit.notional, limit.compareNotional, limit.takeProfit, limit.stopLoss], [120, 60, 2.27, -1.33]);
+    // Limit entry at 60. Exit at 58.8 or 60.6 plus 2 bp, with 3.5 bp fees both ways.
+    assert.deepEqual([limit.notional, limit.compareNotional, limit.takeProfit, limit.stopLoss], [120, 60, 2.29, -1.31]);
     const exits = form.locator('.profitLoss .toggle-switch');
     await exits.click();
     await pauseUntil(() => panel.read((root) => root.getElementById('save').disabled &&
@@ -73,7 +74,10 @@ async function main() {
     await saved.waitFor();
     assert.match(await saved.innerText(), /GMTrade · SOL ショート/);
     assert.match(await saved.innerText(), /注文欄 2 SOL/);
-    console.log('PASS GMTrade SOL/USD: installed extension v' + manifest.version + ', Market, Limit, units, direction, TP/SL, saved plan');
+    assert.deepEqual(await savedEntryOutcomes(saved), [
+      [limit.takeProfit, limit.compareTakeProfit], [limit.stopLoss, limit.compareStopLoss],
+    ]);
+    console.log('PASS GMTrade SOL/USD (' + locale + '): installed extension v' + manifest.version + ', Market, Limit, units, direction, TP/SL, saved plan');
   } finally {
     await context.close();
   }
