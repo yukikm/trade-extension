@@ -103,7 +103,8 @@ Historical pool quotes and margin requirements missing from trade history requir
 
 1. For the four venues above, verify the account, direction and linked fields. Use a standard opening order or increase with no outstanding orders. Expand **Automatic submission check**. For Jupiter, enter the exact USD order notional. Collateral and rounded token sizes cannot substitute for it.
 2. Choose **Save plan and check next submission**. Jupiter and GMTrade require Solana RPC read access. Use **Stop checking** to cancel. The extension never submits or signs orders.
-3. After a standard order button activation before expiry, a new visible notification can supply a Pacifica order ID, Phoenix order coordinates or transaction link, or a Jupiter or GMTrade transaction link. The extension checks exchange history or finalized transaction details before updating **Saved plans**. Import history to reconcile fills.
+3. GMTrade supports market orders on the English form. Use USD for BTC and ETH. SOL quantities require a full fill. Check limit orders manually.
+4. After a standard order button activation before expiry, a new visible notification can supply a Pacifica order ID, Phoenix order coordinates or transaction link, or a Jupiter or GMTrade transaction link. The extension checks exchange history or finalized transaction details before updating **Saved plans**. Import history to reconcile fills.
 
 Dialogs, competing candidates, account changes, unsupported notifications, and conflicting times or units can leave the check on hold. **Find in exchange history** remains available. Notification formats have not been verified on connected order screens.
 
