@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { keepBulkHistory, loadBulkHistory } from '../extension/bulk-history.js';
 import { createGuardService } from '../extension/guard-evidence.js';
-import { reconstructPositions } from '../extension/review.js';
+import { parseHistory, reconstructPositions } from '../extension/review.js';
 
 const account = '11111111111111111111111111111111';
 const origin = 1796500000000000000n;
@@ -94,6 +94,65 @@ test('BULK nanoseconds survive a reversal at a candle cutoff', async () => {
   assert.equal(long.closedAfterMs, true);
   assert.equal(short.openedAfterMs, true);
   assert.equal(long.events.at(-1).subMs, '000001');
+});
+
+test('BULK matches openTime at each increase using remaining size and integer nanoseconds', async () => {
+  // The first two entries average to 1s + 2⅔ns. After a reduction only
+  // one of the three lots participates in the next weighted average.
+  const trade = (slot, offset, isBuy, amount) => ({
+    ...fills[0], slot, timestamp: String(BigInt(nano(1)) + BigInt(offset)), isBuy, amount,
+  });
+  const trades = [
+    trade(1, 0, true, '1'), trade(2, 4, true, '2'), trade(3, 6, false, '2'),
+    trade(4, 9, true, '1'), trade(5, 12, false, '2'),
+  ];
+  const position = {
+    ...closed[0], openTime: String(BigInt(nano(1)) + 5n), closeTime: trades[4].timestamp,
+    closeSlot: 5, quantity: '2', totalVolume: '8', avgClosePrice: '10',
+    realizedPnl: '0', fees: '-0.1', funding: '0',
+  };
+  const empty = { state: { positions: [] } };
+  const options = { trades, positions: [position], omitFunding: true, snapshots: [empty, empty] };
+  const result = await reviewBulk(options);
+  assert.equal(result.importedCount, 1);
+  assert.equal(result.confirmedHistory.events[0].time, Number(BigInt(nano(1)) / 1000000n));
+  assert.equal(result.confirmedHistory.events.at(-1).settlement.coverageLimited, undefined);
+  assert.ok(result.checkpoint);
+  for (const offset of [4n, 6n, 9n]) {
+    const wrong = { ...position, openTime: String(BigInt(nano(1)) + offset) };
+    assert.equal((await reviewBulk({ ...options, positions: [wrong] })).importedCount, 0);
+  }
+  const legacy = { ...position, openTime: trades[0].timestamp };
+  assert.equal((await reviewBulk({ ...options, positions: [legacy] })).importedCount, 1);
+});
+
+test('unknown coverage permits verified weighted closes without certifying a complete history', async () => {
+  const trades = [
+    { ...fills[0], amount: '0.25' },
+    { ...fills[0], slot: 2, timestamp: nano(2), amount: '0.75' },
+    ...fills.slice(1),
+  ];
+  const positions = [
+    { ...closed[0], openTime: String(BigInt(nano(1)) + 750000000n), funding: '0', fees: '-0.051' },
+    closed[1],
+  ];
+  const empty = { state: { positions: [] } };
+  const options = { trades, positions, omitFunding: true, snapshots: [empty, empty] };
+  for (const stream of ['positions', 'fills', 'fundingHistory']) {
+    const page = type => type === stream ? { coverage: 'unknown' } : {};
+    const result = await reviewBulk({ ...options, page });
+    assert.equal(result.importedCount, 2);
+    assert.equal(result.checkpoint, undefined);
+    assert.equal(result.checkedRange, undefined);
+    const saved = parseHistory(result.confirmedHistory, { allowSettlements: true, stored: true });
+    const replay = reconstructPositions(saved).closed;
+    assert.deepEqual(replay.map(p => p.netExact), ['0.971', '1.949']);
+    assert.ok(replay.every(p => p.events.at(-1).settlement.coverageLimited));
+    assert.equal(replay[1].openedAt, Number(BigInt(nano(1)) / 1000000n));
+    assert.equal(replay[0].openedAt, replay[1].closedAt);
+    const changed = [{ ...positions[0], totalVolume: '2.1' }, closed[1]];
+    assert.equal((await reviewBulk({ ...options, positions: changed, page })).importedCount, 0);
+  }
 });
 test('unreconciled scopes cannot partially overwrite their previously imported fills', async () => {
   const mismatch = [{ ...closed[0], avgClosePrice: 9 }, closed[1]];

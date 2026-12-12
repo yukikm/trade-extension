@@ -575,7 +575,7 @@ function showBulk(container, result) {
       )
     );
     details.append(
-      el('p', tr('開始 ', 'Opened ') + new Date(p.openedAt).toISOString() + tr('　決済 ', ' · Closed ') + new Date(p.closedAt).toISOString()),
+      el('p', tr('BULK集計の開始時刻 ', 'BULK settlement open time ') + new Date(p.openedAt).toISOString() + tr('　決済 ', ' · Closed ') + new Date(p.closedAt).toISOString()),
       el(
         'p',
         tr('平均建値 $', 'Avg. entry $') +

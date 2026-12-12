@@ -17,12 +17,12 @@ async function run() {
     const page = await ctx.newPage();
     page.setDefaultTimeout(18000);
     const native = new Map();
-    page.on('response', async (response) => {
+    const settlements = [];
+    page.on('response', (response) => {
       const req = response.request();
       if (req.url() !== 'https://mainnet-api1.bulk.trade/api/v1/account' || req.method() !== 'POST' ||
           req.postDataJSON()?.type !== 'positions' || !response.ok()) return;
-      const body = await response.json().catch(() => ({}));
-      for (const row of body.data ?? []) native.set(JSON.stringify([row.symbol, row.isoPubkey, row.closeSlot, row.sequence]), row);
+      settlements.push(response);
     });
     await page.goto('chrome-extension://' + manifest.id + '/dashboard.html?venue=bulk&symbol=SOL#journal');
     // Let the first market request complete before typing into the review, which is redrawn on source changes.
@@ -33,12 +33,20 @@ async function run() {
     await reader.getByRole('button', { name: '履歴を取得', exact: true }).click();
     const sync = reader.getByRole('button', { name: '約定・資金調達を照合して取引レビューに取り込む' });
     await sync.waitFor();
+    settlements.length = 0; // Compare only the import snapshot, not the earlier preview.
     await sync.click();
     await pauseUntil(async () => {
-      const message = await reader.getByRole('status').innerText();
+      // A separate status reports page progress during a resumable import.
+      const message = (await reader.getByRole('status').allTextContents()).join('\n');
+      if (message.includes('明細を取り込みました')) return true;
       if (/できません|ありません|失敗|上限/.test(message)) throw Error(message);
-      return message.includes('明細を取り込みました');
+      return false;
     }, 60000, 'import');
+    for (const response of settlements) {
+      const { data } = JSON.parse(await response.text(), (key, value, context) =>
+        key === 'closeTime' && typeof value === 'number' ? context.source : value);
+      for (const row of data) native.set(JSON.stringify([row.symbol, row.isoPubkey, row.closeSlot, row.sequence]), row);
+    }
     const body = page.locator('#review-body');
     const choice = (name) => body.locator('label').filter({ hasText: new RegExp('^' + name) }).locator('select');
     const lanes = await choice('口座').locator('option').evaluateAll((rows) => rows.map((r) => r.value));
@@ -58,6 +66,9 @@ async function run() {
       const symbols = await choice('銘柄').locator('option').evaluateAll((items) => items.map((o) => o.value).filter(Boolean));
       const rows = [...native.values()].filter((r) => (r.isoPubkey ?? null) === subaccount && symbols.includes(r.symbol));
       await countAndNet(rows);
+      await choice('期間').selectOption('100');
+      await countAndNet(rows.toSorted((a, b) => Number(BigInt(b.closeTime) - BigInt(a.closeTime))).slice(0, 100));
+      await choice('期間').selectOption('all');
       totalClosed += rows.length;
       for (const direction of ['long', 'short']) {
         await choice('方向').selectOption(direction);
@@ -113,13 +124,23 @@ async function run() {
     const recordCounts = await page.evaluate(async () => {
       const saved = await (await import('./review-history.js')).loadStoredHistory();
       return { fills: saved.events.filter((e) => e.type === 'fill').length,
-        funding: saved.events.filter((e) => e.type === 'funding').length };
+        funding: saved.events.filter((e) => e.type === 'funding').length,
+        savedCloses: saved.events.filter(e => e.settlement).length,
+        limitedCloses: saved.events.filter(e => e.settlement?.coverageLimited).length,
+        syncPoints: saved.syncPoints.length };
     });
+    assert.equal(recordCounts.savedCloses, totalClosed);
+    assert.ok((await reader.getByRole('status').allTextContents()).some(message =>
+      message.startsWith(totalClosed + ' / ' + native.size + '件の決済済み建玉')));
     const summary = { nativeClosures: native.size, importedClosures: totalClosed, ...recordCounts,
       subaccounts: lanes.length };
     console.log('Verified journal against exchange:', JSON.stringify(summary));
     await page.reload();
     await page.locator('#review-body .review-table').first().waitFor();
+    if (recordCounts.limitedCloses === totalClosed) {
+      await body.getByText(/取得期間の網羅性は未確認です/).waitFor();
+      assert.equal(recordCounts.syncPoints, 0);
+    }
     await page.getByRole('button', { name: '注文前分析', exact: true }).click();
     const similar = page.locator('#similar');
     for (let attempt = 0; ; attempt++) {

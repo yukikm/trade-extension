@@ -163,6 +163,34 @@ export function keepBulkHistory(saved, imported) {
 // The venue publishes USD PnL and fees to a limited precision.
 const agrees = (a, b, tolerance) => a != null && b != null && Math.abs(Number(a) - Number(b)) <= tolerance;
 
+function nanoseconds(ms, subMs = '') {
+  return BigInt(ms) * 1_000_000n + BigInt(subMs.padEnd(6, '0'));
+}
+
+function matchesOpening(position, settlement) {
+  const first = position.events[0];
+  const reported = nanoseconds(settlement.openedAt, settlement.openedSubMs);
+  if (reported === nanoseconds(first.time, first.subMs)) return true;
+
+  // BULK can report a quantity-weighted openTime. Each increase truncates
+  // to whole nanoseconds. A reduction leaves the time of the remaining lots
+  // unchanged. Reversals already have separate close and entry legs here.
+  let remaining = 0n;
+  let average = 0n;
+  for (const event of position.events) {
+    if (event.type !== 'fill') continue;
+    const quantity = decimal(event.quantity);
+    if (event.action === '新規' || event.action === '増玉') {
+      const time = nanoseconds(event.time, event.subMs);
+      average = (average * remaining + time * quantity) / (remaining + quantity);
+      remaining += quantity;
+    } else {
+      remaining -= quantity;
+    }
+  }
+  return reported === average;
+}
+
 function snapshotReceipts(source) {
   const result = {};
   for (const field of ['realizedPnl', 'fees', 'funding']) {
@@ -291,7 +319,7 @@ function prependVerified(refresh, fills, payments) {
   for (const { settlement, ...event } of refresh.events) {
     const [slot, seq] = event.id.split(':').map(u64);
     if (slot >= BigInt(refresh.boundary)) continue;
-    const nano = BigInt(event.time) * 1000000n + BigInt((event.subMs ?? '').padEnd(6, '0'));
+    const nano = nanoseconds(event.time, event.subMs);
     const stream = event.type === 'fill' ? fills : payments;
     stream.rows.push({ nano, slot, seq, event, verifiedPrefix: true, unsupported: blocked.has(event.orderId) });
   }
@@ -389,8 +417,7 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
     if (
       !row ||
       endCounts.get(key) !== 1 ||
-      row.openedAt !== p.openedAt ||
-      row.openedSubMs !== (p.events[0].subMs ?? '') ||
+      !matchesOpening(p, row) ||
       (daily && !row.scopeKnown) ||
       !row.signedQuantity || decimal(row.signedQuantity) === 0n ||
       Number(row.signedQuantity) > 0 !== (p.side === 'long')
@@ -502,6 +529,7 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
     const event = p.events.at(-1);
     settlements.set(JSON.stringify([scope(p), event.id]), {
       source: 'BULK closed positions',
+      ...(!covered && { coverageLimited: true }),
       gross: row.realized,
       fees: signedCost(row.fees),
       funding: signedCost(row.funding),

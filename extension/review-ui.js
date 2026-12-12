@@ -989,6 +989,14 @@ export function renderReview(
     if (native) listing.append(nativeNote(sourceAccount.venue));
     const active = positions.open.filter((p) => identity(p) === group).sort((a, b) => b.openedAt - a.openedAt);
     const all = positions.closed.filter((p) => identity(p) === group);
+    const limitedCoverage = new Set();
+    for (const p of positions.closed) {
+      if (p.venue === 'bulk' && p.events.at(-1)?.settlement?.coverageLimited) limitedCoverage.add(identity(p));
+    }
+    if (limitedCoverage.has(group)) listing.append(el('p', tr(
+      'BULKの決済集計と照合できた建玉を表示しています。取得期間の網羅性は未確認です。',
+      'Showing positions verified against BULK settlements. Coverage of the requested period is unconfirmed.'
+    )));
     const allowOpen = !similar && active.length > 0;
     if (!allowOpen && range === 'open') range = '100';
     if (allowOpen && !all.length) range = 'open';
@@ -1232,9 +1240,9 @@ export function renderReview(
       feedbackPositions:()=>{
         const incomplete=new Set((file.bulkGaps ?? []).map(identity));
         return positions.closed.filter(p=>p.venue===sourceAccount.venue && p.account===sourceAccount.account &&
-          (!similar || closedBy(p,cutoff)) && !incomplete.has(identity(p)));
+          (!similar || closedBy(p,cutoff)) && !incomplete.has(identity(p)) && !limitedCoverage.has(identity(p)));
       },
-      planned:p=>!!linkedPlans.get(p)?.size,missing:!!gaps?.length}));
+      planned:p=>!!linkedPlans.get(p)?.size,missing:limitedCoverage.has(group) || !!gaps?.length}));
     if (!showingOpen && gmtradeNative) {
       gmtradeBehaviorPanel ??= createGmtradeBehavior();
       gmtradeBehaviorPanel.update(historical,rows);
