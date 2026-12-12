@@ -182,6 +182,18 @@ async function panelDriver(page) {
   return { read, click, select, observation, setUnit: (unit) => select('unit', unit) };
 }
 
+// With no account snapshot, the order panel's exit amounts assume that
+// the entire order opens new exposure. Compare the same rows after saving.
+async function savedEntryOutcomes(plan) {
+  const table = plan.getByRole('table', { name: '全量を新規と仮定した参考試算', exact: true });
+  await table.waitFor({ timeout: 5000 });
+  return table.locator('tbody tr').evaluateAll(rows =>
+    rows.map(row => [...row.cells].slice(1).map(cell =>
+      Number(cell.textContent.replace(/[$,\s]/g, '').replace('−', '-'))
+    ))
+  );
+}
+
 async function openDailyEditor(page, panel) {
   const context = page.context();
   const { manifest } = await workerInfo(context);
@@ -197,4 +209,4 @@ async function openDailyEditor(page, panel) {
   return editor;
 }
 
-module.exports = { extension, launchOptions, launchInstalled, workerInfo, panelDriver, pauseUntil, openDailyEditor };
+module.exports = { extension, launchOptions, launchInstalled, workerInfo, panelDriver, pauseUntil, openDailyEditor, savedEntryOutcomes };

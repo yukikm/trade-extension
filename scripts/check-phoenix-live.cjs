@@ -1,7 +1,7 @@
 // Exercise the installed extension on the wallet-disconnected Phoenix desktop ticket.
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
-const { launchOptions, workerInfo, panelDriver, pauseUntil } = require('./extension-browser.cjs');
+const { launchOptions, workerInfo, panelDriver, pauseUntil, savedEntryOutcomes } = require('./extension-browser.cjs');
 
 const url = 'https://www.phoenix.trade/SOL';
 const usdAssumption = /1 USDC＝1 USDと仮定/;
@@ -53,12 +53,7 @@ async function verifySavedPlan(context, panel, state) {
   assert.match(text, /注文欄 2 SOL/);
   assert.match(text, /注文画面の指値欄/);
   assert.match(text, usdAssumption);
-  const amounts = await plan.getByRole('table', { name: '保存時の条件付き損益（費用控除後）', exact: true }).locator('tbody tr').evaluateAll((rows) =>
-    rows.map((row) => Array.from(row.cells).slice(1).map((cell) =>
-      Number(cell.textContent.replace(/[$,\s]/g, '').replace('−', '-'))
-    ))
-  );
-  assert.deepEqual(amounts, [
+  assert.deepEqual(await savedEntryOutcomes(plan), [
     [state.takeProfit, state.compareTakeProfit], [state.stopLoss, state.compareStopLoss],
   ]);
 }
@@ -72,8 +67,19 @@ async function main() {
     // The exchange ticket is English. These checks exercise the Japanese extension UI.
     await worker.evaluate(() => chrome.storage.local.set({ 'perp-atlas/language': 'ja' }));
     const page = await context.newPage();
-    const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 35000 });
-    assert.ok(response?.ok(), 'Phoenix SOL page unavailable: HTTP ' + response?.status());
+    const fromRoot = process.argv.includes('--from-root');
+    const response = await page.goto(fromRoot ? new URL('/', url).href : url, { waitUntil: 'domcontentloaded', timeout: 35000 });
+    assert.ok(response?.ok(), 'Phoenix page unavailable: HTTP ' + response?.status());
+    if (fromRoot) {
+      const launcher = await panelDriver(page);
+      await pauseUntil(() => launcher.read(root => root.querySelector('#unsupported a')?.checkVisibility()));
+      await page.waitForLoadState('load');
+      assert.equal(await page.locator('aside[aria-label="Perp Atlas"]').count(), 1);
+      assert.equal(await launcher.read(root => root.querySelector('#unsupported a').href), url);
+      await launcher.click('SOLの注文画面で連携する');
+      await page.waitForURL(url, { waitUntil: 'domcontentloaded' });
+      console.log('PASS Phoenix home page has a single panel and links to the SOL ticket.');
+    }
     assert.equal(page.url(), url);
     const ticket = page.getByRole('tabpanel').filter({ has: page.getByRole('radio', { name: 'Long/Buy', exact: true }) });
     const amount = ticket.locator('input#order-size-input:visible');
@@ -120,7 +126,8 @@ async function main() {
     assert.equal(await sell.getAttribute('aria-checked'), 'true');
     await amount.fill('2');
     let state = await estimate(panel, 2, 'short', 'field', 60);
-    const outcomes = [2.27, 1.13, -1.33, -0.67];
+    // Limit entry at 60. Exit at 58.8 or 60.6 plus 2 bp, with 3.5 bp fees both ways.
+    const outcomes = [2.29, 1.15, -1.31, -0.65];
     assert.deepEqual([state.takeProfit, state.compareTakeProfit, state.stopLoss, state.compareStopLoss], outcomes);
 
     const reduce = ticket.getByRole('checkbox', { name: 'Reduce Only', exact: true });

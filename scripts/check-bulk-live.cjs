@@ -3,7 +3,7 @@
 // For automation supply BULK_QUANTITY_SELECTOR targeting one native input.
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
-const { launchOptions, workerInfo, panelDriver, pauseUntil, openDailyEditor } = require('./extension-browser.cjs');
+const { launchOptions, workerInfo, panelDriver, pauseUntil, openDailyEditor, savedEntryOutcomes } = require('./extension-browser.cjs');
 
 const venue = 'https://app.bulk.trade/trade/SOL-USD';
 const inputSelector = process.env.BULK_QUANTITY_SELECTOR;
@@ -41,20 +41,18 @@ async function verifyDaily(page, panel) {
   await editor.locator('#baseline').fill('50');
   await Promise.all([editor.waitForEvent('close'), editor.getByRole('button', { name: '試算に反映' }).click()]);
   const projection = await pauseUntil(() => panel.read(root => {
-    const text = id => {
-      const node = root.getElementById(id);
-      return node.textContent + (node.querySelector('.private-amount')?.getAttribute('aria-label') ?? '');
-    };
-    if (root.getElementById('save').disabled || !text('daily-status').includes('50.00')) return null;
-    return { daily: ['d1', 'd2'].map(text), tail: ['l1', 'l2'].map(text), status: text('daily-status') };
+    const amount = id => root.querySelector('#' + id + ' .private-amount')?.getAttribute('aria-label');
+    if (root.getElementById('save').disabled || !amount('daily-status')?.includes('50.00')) return null;
+    return { daily: ['d1', 'd2'].map(amount), status: root.getElementById('daily-status').textContent,
+      reasons: ['d1', 'd2'].map(id => root.querySelector('#' + id + ' small')?.textContent) };
   }), 10000, 'the two daily results');
-  if (projection.status.includes('保留')) {
-    assert.deepEqual(projection.daily, ['—', '—']);
-  } else {
-    const value = text => Number(text.replace(/[$,+\s]/g, '').replace('−', '-'));
-    for (const i of [0, 1]) {
-      assert.ok(Math.abs(value(projection.daily[i]) - value(projection.tail[i]) - 50) < 0.011);
-    }
+  // A fresh, disconnected profile has no account snapshot or independent
+  // settlement sample. The replay tail cannot supply the daily projection.
+  assert.match(projection.status, /自己申告/);
+  assert.deepEqual(projection.daily, ['—', '—']);
+  for (const reason of projection.reasons) {
+    assert.match(reason, /独立評価が必要|保有期限が翌日/);
+    assert.ok(projection.status.includes(reason));
   }
   return projection;
 }
@@ -64,13 +62,8 @@ async function verifySavedPlan(context, panel, state, projection) {
   await pauseUntil(() => panel.read((root) => root.getElementById('status').textContent.includes('保存しました')));
   const [plans] = await Promise.all([context.waitForEvent('page'), panel.click('#saved-plans')]);
   await plans.waitForURL('chrome-extension://**/dashboard.html*');
-  const saved = plans.locator('.plan-item > .amount-scroll table tbody tr');
-  await saved.first().waitFor();
-  const amounts = await saved.evaluateAll((rows) =>
-    rows.map((row) => Array.from(row.cells).slice(1).map((cell) =>
-      Number(cell.textContent.replace(/[$,\s]/g, '').replace('−', '-'))
-    ))
-  );
+  const plan = plans.locator('.plan-item');
+  const amounts = await savedEntryOutcomes(plan);
   assert.deepEqual(amounts.slice(0, 2), [
     [state.takeProfit, state.compareTakeProfit],
     [state.stopLoss, state.compareStopLoss],
@@ -90,10 +83,12 @@ async function verifySavedPlan(context, panel, state, projection) {
     console.log('PASS 本番の類似局面を保存・再表示', new Date(savedReplay.reference.time).toISOString(), savedReplay.evaluated);
   }
   if (projection) {
-    const shown = await saved.nth(2).locator('td').allTextContents();
-    const value = text => text.replace(/[+\s]/g, '').replace('−', '-');
-    assert.deepEqual(shown.slice(1).map(value), projection.daily.map(value));
-    console.log('PASS 下振れ後の当日損益を保存・再表示', projection);
+    const shown = await plan.getByRole('row').filter({ hasText: '下振れ後の当日損益' }).locator('td').allTextContents();
+    assert.deepEqual(shown.slice(1), projection.daily);
+    const details = await plan.innerText();
+    assert.match(details, /自己申告 [+$]*50\.00/);
+    assert.ok(details.includes(projection.reasons[0]));
+    console.log('PASS 当日損益の手入力と試算の保留理由を保存・再表示');
   }
 }
 
@@ -103,13 +98,13 @@ async function main() {
   const context = await chromium.launchPersistentContext('', options);
   let venueField, previous, unit;
   try {
+    const { manifest } = await workerInfo(context, 'ja');
     const page = await context.newPage();
     // No page.route, worker stubs, fixture data, wallet connection or order submission.
     const response = await page.goto(venue, { waitUntil: 'domcontentloaded', timeout: 35000 });
     if (!response?.ok() || new URL(page.url()).origin !== new URL(venue).origin) {
       throw Error('本番BULK画面を取得できませんでした (HTTP ' + (response?.status() ?? 'unknown') + ')。');
     }
-    const { manifest } = await workerInfo(context);
     const panel = await panelDriver(page);
     const host = page.locator('aside[aria-label="Perp Atlas"]');
     await host.waitFor({ timeout: 15000 });

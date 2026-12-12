@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 const { launchOptions, workerInfo, panelDriver, pauseUntil } = require('./extension-browser.cjs');
+const bulkChartWindow = require('./bulk-chart-window.cjs');
 
 const venues = {
   bulk: 'https://app.bulk.trade/trade/SOL-USD',
@@ -10,16 +11,78 @@ const venues = {
   gmtrade: 'https://gmtrade.xyz/trade/SOL-USD',
   jupiter: 'https://jup.ag/perps/long/SOL',
 };
-// Exercise the chart's native zoom before picking the next bar.
-async function changeResolution(frame, page, box) {
-  await page.mouse.move(box.x + box.width * 0.68, box.y + box.height * 0.4);
-  await page.mouse.wheel(0, -170);
-  const next = await frame.evaluate(() => window.tradingViewApi.activeChart().resolution() === '5' ? '15' : '5');
+const journey = process.argv.includes('--journey');
+
+// Use the native crosshair for the time. A scaled iframe can map screen
+// coordinates to a different candle than a fraction of the plotted width.
+async function hoverCandle(page, frame, box, left, bulkSymbol) {
+  const y = Math.round(box.y + box.height * 0.4);
+  const minutes = left === 0.6 ? 5 : 15;
+  const traded = bulkSymbol && bulkChartWindow(bulkSymbol, (await import('../extension/market.js')).loadBulkExitDay);
+  await frame.evaluate(() => {
+    const chart = window.tradingViewApi.activeChart();
+    chart.crossHairMoved().subscribe(null, point => {
+      const zone = chart.getTimezoneApi().getTimezone();
+      window.chartTestHovered = { wall: point.time, offset: zone.offset };
+    });
+  });
+  for (let i = 0; i < 10; i++) {
+    const x = Math.round(box.x + box.width * (left - i * 0.02));
+    await page.mouse.move(x - 12, y);
+    await frame.evaluate(bulk => {
+      window.chartTestHovered = null;
+      if (!bulk) return;
+      // The iframe can be scaled independently of the outer page. Read the
+      // pointer in the chart's own CSS pixels, then compare the corresponding
+      // UTC time against the native crosshair (possibly in local time).
+      window.chartTestUTC = null;
+      document.addEventListener('mousemove', event => {
+        const pane = event.target.closest('[data-name="pane-widget-chart-gui-wrapper"]');
+        if (!pane) return;
+        const rect = pane.getBoundingClientRect();
+        const scale = window.tradingViewApi.activeChart().getTimeScale();
+        window.chartTestUTC = scale.coordinateToTime((event.clientX - rect.left) / rect.width * scale.width());
+      }, { capture:true, once:true });
+    }, Boolean(bulkSymbol));
+    await page.mouse.move(x, y);
+    const expected = await pauseUntil(() => frame.evaluate(() =>
+      window.chartTestHovered?.wall && window.chartTestHovered), 4000, 'native crosshair');
+    if (!bulkSymbol) return { x, y, expected };
+    // BULK can publish prices when no trades occurred. Only choose a
+    // complete interval with volume. Never retry a failed OHLC match.
+    const utc = await frame.evaluate(() => window.chartTestUTC);
+    if (await traded(utc, expected, minutes)) return { x, y, expected: { ...expected, utc } };
+  }
+  throw Error('No complete BULK interval with trades found on the chart.');
+}
+
+async function setResolution(frame, next) {
   await frame.evaluate(minutes => window.tradingViewApi.activeChart().setResolution(minutes), next);
   await pauseUntil(() => frame.evaluate(minutes => {
     const a = window.tradingViewApi.activeChart();
     return a.resolution() === minutes && !a.getSeries().isLoading();
   }, next), 20000, 'new timeframe');
+}
+
+// Confirm that the chart actually zoomed and scrolled before the next pick.
+async function changeResolution(frame, page, box) {
+  const x = Math.round(box.x + box.width * 0.68), y = Math.round(box.y + box.height * 0.4);
+  const range = () => frame.evaluate(() => window.tradingViewApi.activeChart().getVisibleRange());
+  const before = await range();
+  await page.mouse.move(x, y);
+  await page.mouse.wheel(0, -170);
+  if (journey) {
+    const zoom = await pauseUntil(async () => {
+      const view = await range();
+      return view.to - view.from < before.to - before.from && view;
+    }, 5000, 'zoom on the exchange chart');
+    await page.mouse.down();
+    await page.mouse.move(x + Math.round(box.width * 0.12), y, {steps:10});
+    await page.mouse.up();
+    await pauseUntil(async () => (await range()).to < zoom.to, 5000, 'scroll to earlier bars');
+  }
+  const next = await frame.evaluate(() => window.tradingViewApi.activeChart().resolution() === '5' ? '15' : '5');
+  await setResolution(frame, next);
 }
 
 async function check(context, venue) {
@@ -28,11 +91,12 @@ async function check(context, venue) {
   const market = venue === 'jupiter' && symbol !== 'SOL' ? 'SOL-' + symbol : symbol;
   const page = await context.newPage();
   try {
+    if (journey) await page.setViewportSize({ width:1920, height:1050 });
     await page.goto(venues[venue].replace('SOL',market), { waitUntil: 'domcontentloaded' });
     const plot = page.frameLocator('iframe[id^="tradingview_"]')
-      .locator('[data-name="pane-widget-chart-gui-wrapper"]').first();
+      .locator('[data-name="pane-widget-chart-gui-wrapper"]:has([data-name="legend-series-item"])');
     await plot.waitFor();
-    const frame = page.frames().find((f) => /^tradingview_/.test(f.name()));
+    const frame = await (await plot.elementHandle()).ownerFrame();
     const panel = await panelDriver(page);
     let order;
     if (process.argv.includes('--order')) {
@@ -60,7 +124,7 @@ async function check(context, venue) {
       return seconds && minutes > 0 && (seconds + minutes * 60) <= Date.now() / 1000 ? seconds : null;
     }, left);
     if (venue === 'bulk') {
-      const welcome = page.getByRole('dialog').filter({ hasText: /ログイン|log in|sign in/i }).first();
+      const welcome = page.getByRole('dialog').filter({ hasText: /ログイン|log\s*in|sign in/i }).first();
       if (await welcome.waitFor({ timeout: 4500 }).then(() => true, () => false)) {
         await page.keyboard.press('Escape');
         await welcome.waitFor({ state: 'hidden' });
@@ -69,16 +133,13 @@ async function check(context, venue) {
     const oneMinute = process.argv.includes('--one-minute');
     const inline = process.argv.includes('--inline');
     if (inline && order) throw Error('Choose either --inline or --order.');
-    if (oneMinute) {
+    if (oneMinute || journey) {
+      if (journey && (oneMinute || order || inline)) throw Error('Run --journey on its own.');
       await pauseUntil(() => frame.evaluate(() => {
         const chart = window.tradingViewApi?.activeChart();
-        return Boolean(chart?.symbolExt()?.name && !chart.getSeries().isLoading());
+        return Boolean(chart?.symbol() && chart.symbolExt()?.exchange && !chart.getSeries().isLoading());
       }).catch(() => false), 30000, 'initial venue series');
-      await frame.evaluate(() => window.tradingViewApi.activeChart().setResolution('1'));
-      await pauseUntil(() => frame.evaluate(() => {
-        const a = window.tradingViewApi.activeChart();
-        return a.resolution() === '1' && !a.getSeries().isLoading();
-      }), 25000, 'native 1m chart');
+      await setResolution(frame, oneMinute ? '1' : '5');
     }
     for (const left of (oneMinute ? [0.7] : [0.6, 0.7])) {
       await pauseUntil(() => selector(left).catch(() => null), 25000, 'venue candle');
@@ -86,18 +147,15 @@ async function check(context, venue) {
       await panel.click(inline ? (left === 0.6 || oneMinute ? '#inspect-candle' : '#candle-again') : '#pick-chart');
       await page.waitForTimeout(350);
       const box = await plot.boundingBox();
-      const x = Math.round(box.x + box.width * left), y = Math.round(box.y + box.height * 0.4);
-      await frame.evaluate(() => {
-        window.chartTestHovered = null;
-        const chart = window.tradingViewApi.activeChart();
-        chart.crossHairMoved().subscribe(null, (point) => {
-          const zone = chart.getTimezoneApi().getTimezone();
-          window.chartTestHovered = { wall: point.time, offset: zone.offset };
-        });
-      });
-      await page.mouse.move(x-12, y);
-      await page.mouse.move(x, y);
-      const expected = await pauseUntil(() => frame.evaluate(() => window.chartTestHovered), 4000, 'native crosshair');
+      const { x, y, expected } = await hoverCandle(page, frame, box, left,
+        journey && venue === 'bulk' ? symbol : null);
+      const overChart = await page.evaluate(({x,y}) => {
+        const el = document.elementFromPoint(x,y);
+        if (!el?.matches('iframe[id^="tradingview_"]')) return false;
+        const rect = el.getBoundingClientRect();
+        return el.contentDocument?.elementFromPoint(x-rect.x, y-rect.y)?.tagName === 'CANVAS';
+      }, {x,y});
+      assert.ok(overChart, 'Exchange chart is covered. Refusing to click.');
       await page.mouse.click(x, y);
       if (inline) {
         const actual = await pauseUntil(async () => {
@@ -138,6 +196,7 @@ async function check(context, venue) {
       }
       // Older widget versions report the crosshair time in the chart's display timezone.
       const actualTime = packet.start / 1000;
+      if (expected.utc != null) assert.equal(actualTime, expected.utc, 'The selected BULK candle must match the traded interval.');
       assert.ok(expected.wall === actualTime || expected.wall === actualTime + expected.offset / 1000,
         'The selected UTC time must match the visible chart crosshair.');
       await pauseUntil(async () => {
@@ -145,7 +204,9 @@ async function check(context, venue) {
         if (status.includes('取得できませんでした')) throw Error(status + ' ' + JSON.stringify(packet));
         return (await analysis.locator('#venue-candle').innerText()).includes('公開履歴と四本値が一致');
       }, 25000, 'independent venue OHLC check');
-      console.log(venue, packet.minutes + 'm', new Date(packet.start).toISOString(), packet.open, packet.close);
+      if (journey) assert.equal(packet.minutes, left === 0.6 ? 5 : 15);
+      console.log(venue, symbol, packet.minutes + 'm', new Date(packet.start).toISOString(),
+        packet.open, packet.high, packet.low, packet.close);
       if (oneMinute) {
         assert.equal(packet.minutes, 1);
         await analysis.getByText(/選択した1分足の終了時までに確定した5分足/).waitFor({timeout:25000});
@@ -155,7 +216,7 @@ async function check(context, venue) {
           'The simulation must only use five-minute candles closed by the picked minute.');
       }
       const end = new Date(packet.start + packet.minutes * 60000).toISOString().slice(0,16).replace('T',' ');
-      const side = order?.side ?? 'short';
+      const side = order?.side ?? (journey ? 'long' : 'short');
       await analysis.locator('#draft label').filter({has:analysis.locator('input[name="side"][value="'+side+'"]')}).click();
       await analysis.locator('#similar:enabled').click();
       await analysis.getByText('決済締切 ' + end + ' UTC。' + (side === 'long' ? 'ロング' : 'ショート') +
@@ -163,15 +224,27 @@ async function check(context, venue) {
       await analysis.close();
       if (left === 0.6) await changeResolution(frame, page, box);
     }
+    if (journey) {
+      await page.bringToFront();
+      await require('./check-multi-market.cjs').checkOrder(context, venue, symbol, { chartPage:page });
+    }
+  } catch (error) {
+    const detail = await page.evaluate(() => [...document.querySelectorAll('iframe[id^="tradingview_"]')].map(f => {
+      const chart = f.contentDocument && f.contentWindow.tradingViewApi?.activeChart();
+      return { market:chart?.symbol(), exchange:chart?.symbolExt()?.exchange, interval:chart?.resolution(),
+        loading:chart?.getSeries().isLoading(), legend:!!f.contentDocument?.querySelector('[data-name="legend-series-item"]') };
+    })).catch(() => null);
+    throw Error(venue + ' ' + symbol + ' ' + error.message + ' ' + JSON.stringify(detail));
   } finally { await page.close(); }
 }
 
 (async () => {
   const venue = process.argv[2] || 'bulk';
   if (!Object.hasOwn(venues, venue)) throw Error('Choose ' + Object.keys(venues).join(', '));
-  const context = await chromium.launchPersistentContext('', launchOptions(true));
+  const context = await chromium.launchPersistentContext('', launchOptions(true, true, journey ? 'en-US' : 'ja-JP'));
   try {
-    await workerInfo(context);
+    const { manifest } = await workerInfo(context, 'ja');
+    if (journey) console.log('Public chart and ticket', manifest.version, new Date().toISOString());
     await check(context, venue);
   } finally { await context.close(); }
 })().catch((error) => { console.error(error.message); process.exitCode = 1; });
