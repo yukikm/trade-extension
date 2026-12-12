@@ -680,7 +680,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     return true;
   }
   if (message.type === 'live-guard-settings' && message.operation === 'grant-indexer') {
-    if (!['https://gmtrade.xyz','https://jup.ag'].includes(url.origin) || !isOrderAsset(contextFromUrl(url)?.symbol)) return;
+    if (url.origin !== 'https://gmtrade.xyz' || !isOrderAsset(contextFromUrl(url)?.symbol)) return;
     chrome.permissions.request(gmtradeIndexer).then(ok => respond({ ok }), () => respond({ ok:false }));
     return true;
   }
