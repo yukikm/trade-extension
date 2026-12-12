@@ -1,3 +1,4 @@
+import { partialResponse, rpcResult } from './read-response.js';
 // IDL and fee model referenced by Jupiter's Perps documentation, pinned at
 // julianfssen/jupiter-perps-anchor-idl-parsing 630cfd72. Amounts are native
 // micro-USD. A keeper's executed price cannot be recovered from a public quote.
@@ -69,9 +70,9 @@ export async function captureJupiterBank(symbol, side, fetcher = fetch) {
   const response = await fetcher(bankRpc, { method:'POST', credentials:'omit', redirect:'error', referrerPolicy:'no-referrer',
     signal:AbortSignal.timeout(12_000), headers:{'Content-Type':'application/json'},
     body:JSON.stringify({ jsonrpc:'2.0', id:1, method:'getMultipleAccounts', params:[addresses, { commitment:'finalized', encoding:'base64' }] }) });
-  requireState(response.ok && response.status !== 206, 'bank_rpc');
+  requireState(response.ok && !partialResponse(response), 'bank_rpc');
   const reply = await response.json(), result = reply.result;
-  requireState(reply.id === 1 && reply.jsonrpc === '2.0' && !reply.error && result?.value?.length === addresses.length, 'bank_rpc');
+  requireState(rpcResult(reply,1) && result?.value?.length === addresses.length, 'bank_rpc');
   const capture = { version:2, venue:'jupiter', symbol, side, slot:result.context?.slot,
     accounts:result.value.map((account, i) => ({ key:addresses[i], owner:account?.owner, executable:account?.executable, data:account?.data })) };
   const state = readJupiterBank(capture, symbol, side);

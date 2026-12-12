@@ -36,6 +36,17 @@ export function orderIntent(snapshot, draft, record) {
   return intent;
 }
 
+// A favorable execution cannot prove the signed limit. GMTrade's creation
+// record currently has no verified trigger price, so keep limits manual.
+export function watchableIntent(venue, terms, unit) {
+  return ['pacifica','phoenix','jupiter','gmtrade'].includes(venue) &&
+    ['open','increase','open-or-increase'].includes(terms?.purpose) &&
+    (venue !== 'gmtrade' || unit === 'USD' || unit === 'SOL') &&
+    (terms.orderType === 'market' ||
+      (venue !== 'gmtrade' && terms.orderType === 'limit' && !!terms.limitPrice)) &&
+    (venue !== 'jupiter' || unit === 'USD' || !!terms.requestedUsd);
+}
+
 // Manual estimates and captured clicks share only the information needed
 // for checking a receipt. No synthetic click, decision or submission time.
 export function receiptTerms(p) {
@@ -44,4 +55,15 @@ export function receiptTerms(p) {
       p.observation?.account === p.account && Number.isSafeInteger(p.savedAt) && p.savedAt === p.time &&
       p.observation.fetchedAt <= p.savedAt && p.savedAt < p.validUntil &&
       (p.subaccount ?? null) === (p.venue === 'phoenix' ? 'PDA 0 / 0' : null)) return p.orderIntent;
+}
+
+// Called inside the same IndexedDB transaction as the write. Do not resolve a
+// simultaneous plan by taking the nearest timestamp or the first response.
+export function competingReference(plan,other,id,proof) {
+  if (other.id===plan.id || other.venue!==plan.venue || other.account!==plan.account ||
+      (other.subaccount??null)!==(plan.subaccount??null)) return false;
+  if (other.entryReference===id || (plan.venue==='phoenix' &&
+      proof.fills.some(f=>other.entryReference===f.id || other.phoenixOrder?.fills?.some(g=>g.id===f.id)))) return true;
+  return other.symbol===plan.symbol && other.side===plan.side && !!receiptTerms(other) &&
+    other.time<=proof.createdAt && proof.createdAt-other.time<120000;
 }

@@ -1,3 +1,4 @@
+import { partialResponse, rpcResult } from './read-response.js';
 // GMTrade Store zero-copy accounts and increase model, gmsol-labs/gmx-solana
 // 15bedeb8be949184e248bd502a2d46b154176e0b. Offsets include the Anchor tag.
 import { base58 } from './account-snapshot-gmtrade.js';
@@ -190,9 +191,9 @@ export async function observeGmPool({pool, fetcher = fetch, now = Date.now}) {
     const next = ++id;
     const res = await fetcher(RPC,{method:'POST',headers:{'Content-Type':'application/json'},credentials:'omit',redirect:'error',
       referrerPolicy:'no-referrer',signal:AbortSignal.timeout(12000),body:JSON.stringify({jsonrpc:'2.0',id:next,method,params})});
-    if (!res.ok) throw Error('Solana RPC HTTP ' + res.status);
+    if (!res.ok || partialResponse(res)) throw Error('Solana RPC HTTP ' + res.status);
     const body = await res.json();
-    check(body?.id === next && body.jsonrpc === '2.0' && !body.error && body.result);
+    check(rpcResult(body,next) && body.result);
     return body.result;
   };
   const scan = (tag, length, filters, dataSlice) => rpc('getProgramAccounts',[PROGRAM,{commitment:'finalized',encoding:'base64',

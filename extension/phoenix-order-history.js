@@ -26,6 +26,22 @@ function stamp(value) {
 const compareTime = (a,b) => a.time-b.time || (a.subMs < b.subMs ? -1 : a.subMs > b.subMs ? 1 : 0);
 const instructionTypes = { market:'PlaceMarketOrder', limit:'PlaceLimitOrder' };
 
+// OrderHistoryV2Item and IntendedOrder carry independent flags. A packet
+// describing a replacement, exit, conditional or child is not an ordinary
+// entry even when only the inner intent says so.
+function ordinaryPlacement(row,type) {
+  const intent=row.intended;
+  const off=value=>value===undefined || value===false;
+  if (row.instructionType!==instructionTypes[type] || row.parentOrderId!=null || row.parentOrderType!=null ||
+      row.isReduceOnly!==false || row.isStopLoss!==false || intent?.isReduceOnly!==false ||
+      !off(intent.isStopLoss) || !off(intent.cancelExisting) ||
+      ![row,intent].every(r=>off(r.isStopLossDirection) && off(r.isConditionalOrder))) return false;
+  if (!off(intent.isPostOnly) && (intent.isPostOnly!==true || type!=='limit' ||
+      intent.isTakeOnly || row.fillBeforePlacement)) return false;
+  if (!off(intent.isTakeOnly) && (intent.isTakeOnly!==true || row.placedOrder || row.currentOrderState)) return false;
+  return type!=='limit' || intent.hasPriceLimit===undefined || intent.hasPriceLimit===true;
+}
+
 async function history(plan,pda,series,fetcher,signal) {
   const query = new URLSearchParams({trader_pda_index:String(pda),market_symbol:plan.symbol,limit:'100'});
   const path = 'https://perp-api.phoenix.trade/v1/users/'+encodeURIComponent(publicKey(plan.account))+'/'+series;
@@ -33,6 +49,8 @@ async function history(plan,pda,series,fetcher,signal) {
   do {
     const page = await request(fetcher,path+'?'+query,{signal},undefined,seqFields);
     if (!Array.isArray(page.data) || typeof page.hasMore !== 'boolean' || rows.length + page.data.length > 30000) return null;
+    if ([page,...page.data].some(r => !r || (r.userPubkey != null && r.userPubkey !== plan.account) ||
+        (r.authority != null && r.authority !== plan.account))) return null;
     rows.push(...page.data);
     if (!page.hasMore) return page.nextCursor == null ? rows : null;
     if (!page.data.length || typeof page.nextCursor !== 'string' || !page.nextCursor || cursors.has(page.nextCursor)) return null;
@@ -54,9 +72,7 @@ export async function phoenixCandidates(plan,fetcher,signal) {
     const time = stamp(row?.createdAt)?.time;
     if (!time || time < plan.time || row.traderPdaIndex !== Number(pda[1]) ||
         row.traderSubaccountIndex !== Number(pda[2]) || row.marketSymbol !== plan.symbol ||
-        row.intended?.side !== side || row.isReduceOnly !== false || row.isStopLoss !== false ||
-        row.parentOrderId || row.parentOrderType || row.isConditionalOrder || row.intended.isReduceOnly !== false ||
-        row.instructionType !== instructionTypes[intent.orderType] ||
+        row.intended?.side !== side || !ordinaryPlacement(row,intent.orderType) ||
         !packet(row) || !(unsigned(row.intended.baseQty) > 0n) ||
         unsigned(row.intended.baseQty) !== unsigned(intent.rawQuantity) ||
         (intent.limitPrice && unsigned(row.intended.priceUsd)!==unsigned(intent.limitPrice))) return [];
@@ -67,16 +83,24 @@ export async function phoenixCandidates(plan,fetcher,signal) {
 // Only a single ordinary placement can own taker fills within an instruction.
 // Resting maker fills can occur in later transactions and require the placed
 // order's sequence number. A matching timestamp or transaction alone is insufficient.
-export async function phoenixOrderHistory(plan,fetcher=fetch,signal=AbortSignal.timeout(20000)) {
+export async function phoenixOrderHistory(plan,fetcher=fetch,signal=AbortSignal.timeout(20000),submission=null) {
   const scope = /^PDA (\d+) \/ (\d+)$/.exec(plan.subaccount ?? '');
   if (!['market','limit'].includes(receiptTerms(plan)?.orderType) || !scope || plan.venue !== 'phoenix' || !plan.account || !['long','short'].includes(plan.side) ||
-      !['open','increase','open-or-increase'].includes(receiptTerms(plan)?.purpose) || !plan.entryReference) return unknown();
+      !['open','increase','open-or-increase'].includes(receiptTerms(plan)?.purpose) || (!plan.entryReference && !submission)) return unknown();
   const pda = Number(scope[1]), sub = Number(scope[2]);
   if (![pda,sub].every(uint)) return unknown();
   const [orders,trades] = await Promise.all([history(plan,pda,'orders_v2',fetcher,signal),history(plan,pda,'trades_v2',fetcher,signal)]);
   if (!orders || !trades) return unknown();
   const scoped = (r,key) => r?.traderPdaIndex === pda && r[key] === sub && r.marketSymbol === plan.symbol;
   const os = orders.filter(r=>scoped(r,'traderSubaccountIndex')), ts = trades.filter(r=>scoped(r,'subaccountIndex'));
+  if (submission) {
+    const immediate = ts.filter(t=>t.signature===submission);
+    if (!immediate.length || immediate.some(t=>t.liquidity!=='taker' || !sameInstruction(t,immediate[0]))) return unknown();
+    const matching = os.filter(o=>sameInstruction(o,immediate[0]));
+    if (matching.length!==1 || !packet(matching[0]) ||
+        ts.some(t=>sameInstruction(t,matching[0]) && t.signature!==submission)) return unknown();
+    plan = {...plan, entryReference:packet(matching[0])};
+  }
   const seed = ts.filter(r=>coord(r) === plan.entryReference);
   const belongs = (r,o) => r.liquidity === 'taker' ? sameInstruction(r,o) :
     r.liquidity === 'maker' && sequence(o.placedOrder?.orderSequenceNumber) !== null &&
@@ -87,9 +111,8 @@ export async function phoenixOrderHistory(plan,fetcher=fetch,signal=AbortSignal.
   const o = candidates[0], intent = o.intended, side = plan.side === 'long' ? 'buy' : 'sell';
   const created = stamp(o.createdAt);
   const limit = o.instructionType === 'PlaceLimitOrder' && intent?.priceUsd != null ? unsigned(intent.priceUsd) : null;
-  if (!packet(o) || o.parentOrderId || o.parentOrderType || o.isConditionalOrder || o.isStopLoss !== false ||
-      o.isReduceOnly !== false || instructionTypes[receiptTerms(plan).orderType] !== o.instructionType ||
-      intent?.isReduceOnly !== false || intent.side !== side || unsigned(intent.baseQty) == null ||
+  if (!packet(o) || !ordinaryPlacement(o,receiptTerms(plan).orderType) ||
+      intent.side !== side || unsigned(intent.baseQty) == null ||
       (o.instructionType === 'PlaceLimitOrder' && intent.priceUsd != null && !(limit > 0n)) ||
       (receiptTerms(plan).limitPrice != null && (limit == null || limit !== money(String(receiptTerms(plan).limitPrice)))) ||
       !created || created.time < plan.time ||

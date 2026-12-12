@@ -25,6 +25,7 @@ async function manual(venue='pacifica') {
   const service = createLiveService({clock:()=>11,uuid:()=>venue,savePlan:async p=>saved.push(p),
     readLot:async()=>({unit:'SOL',step:'1',rounding:'floor',source:'instrument'})});
   const {estimate} = await service.estimate(venue,'1:order',d,'SOL',observed);
+  assert.equal(estimate.canWatchSubmission,net,'limits require a provable trigger and pre-trade size on '+venue);
   assert.equal(saved.length,0);
   await service.save('1:order',estimate.id,observed);
   assert.equal(saved.length,1);

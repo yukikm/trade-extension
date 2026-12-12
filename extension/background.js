@@ -10,7 +10,8 @@ import { createLiveService } from './live-worker.js';
 import { timedBulkReceipt } from './bulk-receipt.js';
 import { competingJupiterPlan } from './jupiter-match.js';
 import { jupiterOrderReceipt, jupiterRpcOrigin, jupiterSignature, jupiterSubmissionWindow, jupiterReceiptRevision } from './jupiter-receipt.js';
-import { attachBulkReceipt, getPlan, replaceGmSubmission, replaceJupiterReceipt } from './storage.js';
+import { verifyResult, watchablePlan } from './submission-result.js';
+import { replaceEntryReference, attachBulkReceipt, getPlan, replaceGmSubmission, replaceJupiterReceipt } from './storage.js';
 import { gmPickerEligible, gmRpc, gmSignature, gmSubmission } from './gmtrade-submission.js';
 import { openClickReview } from './click-review.js';
 import { clickCandle } from './click-candle.js';
@@ -39,6 +40,7 @@ const publicRequests = new Map();
 const readTypes = new Set(['live-market','live-candle','live-click-market','live-click-exits']);
 
 function cancelTabReads(tabId) {
+  cancelResult(tabId);
   const reads = publicRequests.get(tabId);
   if (reads) for (const entry of reads.values()) entry.controller.abort();
   publicRequests.delete(tabId);
@@ -51,6 +53,29 @@ const marketOverview = createMarketOverview({
 });
 // Short-lived one-use authorizations. Worker suspension falls back to the
 // regular manual order picker; never recover a receipt from a different tab.
+const pendingResults = new Map();
+const resultOrigins = {
+  pacifica:'https://api.pacifica.fi/*', phoenix:'https://perp-api.phoenix.trade/*',
+  gmtrade:gmRpc+'/*', jupiter:jupiterRpcOrigin,
+};
+function cancelResult(tabId,item=pendingResults.get(tabId)) {
+  if (!item || pendingResults.get(tabId)!==item) return;
+  pendingResults.delete(tabId);
+  clearTimeout(item.timeout);
+  item.controller.abort();
+}
+function resultDelay(ms,signal) {
+  if (signal.aborted) return;
+  return new Promise(resolve=>{
+    function done() {
+      clearTimeout(timer);
+      signal.removeEventListener('abort',done);
+      resolve();
+    }
+    const timer=setTimeout(done,ms);
+    signal.addEventListener('abort',done,{once:true});
+  });
+}
 const pendingBulk = new Map();
 const pendingJupiter = new Map();
 const pendingGmTrade = new Map();
@@ -70,7 +95,7 @@ chrome.tabs.onRemoved?.addListener((tabId) => {
   snapshotRequests.delete(tabId);
   void live.closeTab(tabId);
 });
-const requests = new Set(['live-public-stop', 'read-venue', 'open-analysis', 'live-chart', 'live-chart-close', 'live-candle', 'live-candle-news', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-entry-prepare', 'live-entry-save', 'live-bulk-receipt', 'live-jupiter-submission', 'live-gmtrade-submission', 'live-guard', 'live-account-snapshot', 'live-account-permission', 'live-account-stop', 'live-account-changed', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
+const requests = new Set(['live-public-stop', 'read-venue', 'open-analysis', 'live-chart', 'live-chart-close', 'live-candle', 'live-candle-news', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-result', 'live-result-abort', 'live-entry-prepare', 'live-entry-save', 'live-bulk-receipt', 'live-jupiter-submission', 'live-gmtrade-submission', 'live-guard', 'live-account-snapshot', 'live-account-permission', 'live-account-stop', 'live-account-changed', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
 const clickRequests = new Set(['live-click-market', 'live-click-commentary', 'live-click-history', 'live-click-exits']);
 
 function openDashboard(context, section, bar) {
@@ -167,6 +192,8 @@ async function notifyGuardTabs(venue, scope, exceptTab, signal) {
 }
 
 async function eraseNotice(scope) {
+  for (const [id,item] of pendingResults)
+    if (item.venue===scope.venue && item.account===scope.account) cancelResult(id,item);
   retireGuardObservations(scope.venue, scope.account);
   await guard.invalidateAccount(scope.venue, scope.account);
   invalidateExplanations(scope);
@@ -574,8 +601,58 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
   }
   if (message.type === 'live-save') {
     const record = await live.pendingDraft(scope, message.id, observed);
-    return withOrderAccounts(context.venue, record.observation, {account:record.dailyAccount, generation:record.dailyGeneration},
+    const tabId=sender.tab.id;
+    cancelResult(tabId);
+    const result=await withOrderAccounts(context.venue, record.observation, {account:record.dailyAccount, generation:record.dailyGeneration},
       () => live.save(scope, message.id, observed));
+    if (!result.ok || !message.watch || !sender.documentId || !record.orderIntent || record.saved) return result;
+    const token=crypto.randomUUID();
+    const watch={token,id:result.id,scope,documentId:sender.documentId,venue:context.venue,account:record.account,
+      until:Date.now()+120000,controller:new AbortController()};
+    cancelResult(tabId);
+    pendingResults.set(tabId,watch);
+    watch.timeout=setTimeout(()=>cancelResult(tabId,watch),120000);
+    return {...result,token};
+  }
+  if (message.type === 'live-result') {
+    const tabId=sender.tab.id, item=pendingResults.get(tabId);
+    const current=()=>!!item && pendingResults.get(tabId)===item && item.scope===scope && item.id===message.id &&
+      item.token===message.token && Date.now()<item.until;
+    if (!current() || item.used) return {ok:false};
+    item.used=true;
+    try {
+      const plan=await getPlan(item.id);
+      const verify=()=>verifySnapshot(sender,url,context,plan.account,crypto.randomUUID(),'check');
+      if (!watchablePlan(plan) || plan.venue!==context.venue || plan.symbol!==context.symbol ||
+          !current() || !await verify()) return {ok:false};
+      const signal=item.controller.signal;
+      const permitted=async()=>{
+        if (!current()) return false;
+        const allowed=await chrome.permissions.contains({origins:[resultOrigins[plan.venue]]}).catch(()=>false);
+        if (!allowed) cancelResult(tabId,item);
+        return allowed && current();
+      };
+      // Public APIs may index the notification a few seconds later.
+      for (const delay of [0,3000,9000,18000]) {
+        if (delay) await resultDelay(delay,signal);
+        if (!current() || !await verify() || !current()) break;
+        const result=await verifyResult(plan,message,{signal,permitted}).catch(()=>null);
+        if (!result) continue;
+        if (!current() || !await verify() || !await permitted()) break;
+        await accountWrite({venue:plan.venue,account:plan.account},plan.observation.generation,()=>{
+          if (!current()) throw Error('expired');
+          if (plan.venue==='jupiter') return replaceJupiterReceipt(plan,result.proof,current);
+          if (plan.venue==='gmtrade') return replaceGmSubmission(plan,result.proof,current);
+          return replaceEntryReference(plan,result.id,current,result.proof);
+        });
+        const channel=new BroadcastChannel('perp-atlas/plan-changes');
+        channel.postMessage('reference');channel.close();
+        return {ok:true};
+      }
+      return {ok:false};
+    } finally {
+      cancelResult(tabId,item);
+    }
   }
 }
 
@@ -628,7 +705,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   // Chrome drops the transient user gesture after an async tab lookup. A
   // trusted panel click may request this one optional host, never read data.
   if (message.type === 'live-account-permission') {
-    if (url.origin !== 'https://gmtrade.xyz' || !isOrderAsset(contextFromUrl(url)?.symbol)) return;
+    if (!['https://gmtrade.xyz','https://jup.ag'].includes(url.origin) || !isOrderAsset(contextFromUrl(url)?.symbol)) return;
     chrome.permissions.request({ origins: ['https://api.mainnet-beta.solana.com/*'] })
       .then(ok => respond({ ok }), () => respond({ ok: false }));
     return true;
@@ -662,8 +739,15 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (!publicRequests.has(tabId)) publicRequests.set(tabId, new Map());
     publicRequests.get(tabId).set(message.publicToken, read);
   }
+  if (message.type === 'live-result-abort') {
+    const watch = pendingResults.get(tabId);
+    if (watch && watch.documentId === sender.documentId && watch.token === message.token) cancelResult(tabId,watch);
+    respond({ok:true});
+    return;
+  }
   if (message.type === 'live-account-changed') {
     const { venue } = contextFromUrl(url);
+    for (const [id,item] of pendingResults) if (id!==tabId && item.venue===venue) cancelResult(id,item);
     for (const [id, pending] of snapshotRequests) if (pending.venue === venue) snapshotRequests.delete(id);
     if (venue==='gmtrade') pendingGmTrade.clear();
     snapshots.invalidate(venue);
@@ -731,5 +815,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 });
 
 chrome.permissions?.onRemoved?.addListener(({ origins }) => {
+  for (const [id,item] of pendingResults)
+    if (origins?.includes(resultOrigins[item.venue])) cancelResult(id,item);
   if (origins?.includes(newsPermission(newsOrigin))) void chrome.storage.session.remove(newsSessionKey);
 });

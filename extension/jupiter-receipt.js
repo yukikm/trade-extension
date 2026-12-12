@@ -1,3 +1,4 @@
+import { partialResponse, rpcResult } from './read-response.js';
 import { receiptTerms } from './order-intent.js';
 // Jupiter Perpetuals IDL 630cfd72, Borsh instructions and authenticated Anchor CPI events.
 import { base58, base58Bytes } from './solana-base58.js';
@@ -78,8 +79,10 @@ export function jupiterPlanHold(plan, receipt) {
   const requested = exact(receipt.requested);
   if (!requested || (total && (total !== exact(receipt.filled) || total > requested ||
       (receipt.status === 'filled') !== (total === requested)))) return 'receipt';
-  if (plan.inputUnit !== 'USD' || requested !== exact(terms.rawQuantity ?? plan.inputValue) ||
-      (plan.inputValue != null && requested !== exact(plan.inputValue))) return 'quantity';
+  if (plan.inputUnit === 'USD') {
+    if (requested !== exact(terms.rawQuantity ?? plan.inputValue) ||
+        (plan.inputValue != null && requested !== exact(plan.inputValue))) return 'quantity';
+  } else if (plan.capture || plan.inputUnit !== plan.symbol || requested !== exact(terms.requestedUsd)) return 'quantity';
   return null;
 }
 // A pruned node can answer null or show a shorter finalized suffix on a later
@@ -293,7 +296,8 @@ function events(t, group) {
   return result;
 }
 export const jupiterRpcOrigin = 'https://api.mainnet-beta.solana.com/*';
-export async function publicJupiterRpc(method, params) {
+export async function publicJupiterRpc(method, params, signal) {
+  const timeout=AbortSignal.timeout(12000);
   const response = await fetch('https://api.mainnet-beta.solana.com', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -301,12 +305,12 @@ export async function publicJupiterRpc(method, params) {
     referrerPolicy: 'no-referrer',
     redirect: 'error',
     cache: 'no-store',
-    signal: AbortSignal.timeout(12000),
+    signal: signal ? AbortSignal.any([timeout,signal]) : timeout,
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
   });
-  check(response.ok);
+  check(response.ok && !partialResponse(response));
   const body = await response.json();
-  check(body.id === 1 && !body.error && Object.hasOwn(body, 'result'));
+  check(rpcResult(body,1));
   return body.result;
 }
 export async function jupiterOrderReceipt(plan, input, rpc = publicJupiterRpc) {
@@ -388,7 +392,8 @@ export async function jupiterOrderReceipt(plan, input, rpc = publicJupiterRpc) {
     // The entire suffix must overlap the exact creation transaction. Any gap
     // or recycled request address keeps this order unresolved.
     const rows = await rpc('getSignaturesForAddress', [s.request, { commitment: 'finalized', limit: 32 }]);
-    check(Array.isArray(rows) && rows.length <= 32);
+    check(Array.isArray(rows) && rows.length <= 32 &&
+      rows.every(r=>r && (!Object.hasOwn(r,'confirmationStatus') || r.confirmationStatus === 'finalized')));
     const start = rows.findIndex((r) => r.signature === submit);
     check(
       start >= 0 &&

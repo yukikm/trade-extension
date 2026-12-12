@@ -8,7 +8,9 @@
   const reasons = new Set(['unmeasured_policy','missing_source_clock','clock_changed','future_source',
     'awaiting_new_source','source_regressed','expired','invalidated']);
   const events = new Set(['marker','invalidated','peer_change','history_changed','state_changed',
-    'source_regressed','disconnected','offline','online','lookup_failed','scope_mismatch']);
+    'source_regressed','disconnected','offline','online','lookup_failed','scope_mismatch','suspended','resumed']);
+  const actions = new Set(['ticket','confirm','replace','close','cancel','dialog_opener']);
+  const activations = new Set(['click','enter-click','submit','submit-after-click']);
   const route = {
     bulk:'fullAccount', pacifica:'positions_orders', phoenix:'trader_state',
     jupiter:'jlp_trades', gmtrade:'trade_events',
@@ -35,8 +37,8 @@
     return 'changed';
   }
 
-  function session(venue, update, wall = Date.now, monotonic = () => performance.now()) {
-    const report = {schema:'guard-observation-v1', venue, route:route[venue],
+  function session(venue, update, wall = Date.now, monotonic = () => performance.now(), includeActions = false) {
+    const report = {schema:includeActions ? 'guard-observation-v2' : 'guard-observation-v1', venue, route:route[venue],
       startedAt:wall(), endedAt:null, endReason:null, entries:[]};
     let previous = {}, deadline = null;
     const running = () => report.endReason == null;
@@ -69,6 +71,14 @@
       tick(at);
       if (event !== 'marker') deadline = null;
       append({event, at});
+    }
+    // Capture fixed categories only. Never put native labels, selectors,
+    // wallet identifiers, request bodies, or keyboard input in the report.
+    function action(kind, activation) {
+      if (!running() || !includeActions || !actions.has(kind) || !activations.has(activation)) return;
+      const at = wall();
+      tick(at);
+      append({event:'action',at,kind,activation});
     }
     function begin() {
       if (!running()) return;
@@ -117,7 +127,7 @@
         tick();
       };
     }
-    return {begin, mark, tick, stop, running, report};
+    return {begin, mark, action, tick, stop, running, report};
   }
 
   function mount({make,details,venue,active,signal,getOwner}) {
@@ -131,7 +141,14 @@
     const status = make('p'), latest = make('p');
     status.className = note.className = latest.className = 'note';
     status.setAttribute('role','status');
-    section.append(title,note);
+    const choice = make('label',tr(
+      '注文操作の種類と時刻も記録する（確認・変更・決済・取消を含む）。取引所での受付は確認できません。',
+      'Also record order action types and times, including confirmations, changes, closes and cancellations. These do not prove exchange acceptance.'));
+    const includeActions = make('input');
+    includeActions.type='checkbox';
+    includeActions.checked=false;
+    choice.prepend(includeActions);
+    section.append(title,note,choice);
     details.append(section);
     // Preserve the original account only in this closure, even after a
     // switch stops recording. Never put it in the downloadable report.
@@ -149,7 +166,7 @@
       if (!enabled || log) return;
       owner = getOwner();
       if (!owner) return;
-      log = session(venue,render);
+      log = session(venue,render,undefined,undefined,includeActions.checked);
       render();
     });
     const marker = button(tr('比較時刻を記録','Mark comparison time'),() => log?.mark('marker'));
@@ -168,11 +185,13 @@
       log?.stop();
       log = null;
       owner = null;
+      includeActions.checked=false;
       render();
     }
     function render() {
       const recording = !!log?.running();
       section.hidden = !enabled && !log;
+      choice.hidden = !!log;
       start.hidden = !enabled || !!log;
       stop.hidden = marker.hidden = !recording;
       save.hidden = !log || recording;
@@ -186,6 +205,8 @@
         endReason === 'scope_changed' ? tr('口座の切替で停止','Stopped on account change') :
         endReason === 'rules_changed' ? tr('設定の変更で停止','Stopped on settings change') : tr('停止済み','Stopped');
       status.textContent = state + ' · ' + entries.length + '/' + limit + tr('件 · 照会 ',' events · Checks ') + samples.length;
+      if (log.report.schema==='guard-observation-v2')
+        status.textContent += tr(' · 操作イベント ',' · Order events ') + entries.filter(row=>row.event==='action').length;
       const ms = value => value == null ? '—' : value + ' ms';
       latest.textContent = !last ? '' : [
         tr('直近の往復 ','Last round trip ') + ms(last.elapsedMs),
@@ -199,9 +220,10 @@
     signal.addEventListener('abort',clear,{once:true});
     return {
       begin:() => log?.begin(), mark:event => log?.mark(event), tick:() => log?.tick(),
+      action:(kind, activation) => log?.action(kind,activation),
       eraseAccount(account) { if (owner && owner === account) clear(); },
       configure(on,reason) {
-        if (reason) log?.stop(reason);
+        if (reason) { log?.stop(reason); includeActions.checked=false; }
         enabled = on;
         render();
       }

@@ -71,7 +71,9 @@ async function journey(page, venue, english) {
     if (/^https?:/.test(request.url())) errors.push('Unexpected ' + edition + ' request to ' + new URL(request.url()).origin);
   });
   try {
-    const { worker, manifest } = await workerInfo(browser);
+    // Offline macOS runs use the temporary profile's extension language.
+    // Default Chrome locale tests still launch without a saved preference.
+    const { worker, manifest } = await workerInfo(browser, edition && process.platform === 'darwin' ? 'en-US' : undefined);
     if (edition) {
       assert.ok(['standard', 'beta'].includes(edition));
       const { betaExtensionId } = await import('./beta-identity.js');

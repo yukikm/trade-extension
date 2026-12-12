@@ -488,7 +488,7 @@
       clearTimeout(estimateTimer);
       estimate = null;
       for (const id of ['order-history','order-analysis','order-explain','store-rule']) byId(id).disabled = true;
-      byId('save').disabled = true;
+      byId('save').disabled = watchButton.disabled = true;
       dailyRow.hidden = dailyStatus.hidden = true;
       fixed(dailyStatus, '');
       for (const node of resultCells) {
@@ -598,6 +598,29 @@
     accountTracking = change && globalThis.PerpAtlasAccountSnapshot?.mount({
       change, venue: context.venue, symbol, active, panelOpen: () => open, send, onChange:updateEstimate, getOrder: () => sizeBinder?.orderSnapshot(),
     });
+    let stopWatch;
+    const watchButton=el('button',{id:'save-watch',type:'button',disabled:''},
+      tr('計画を保存して次の送信結果を照合','Save plan and check next submission'));
+    const stopButton=el('button',{id:'stop-watch',type:'button',hidden:''},tr('照合を中止','Stop checking'));
+    const watchStatus=el('p',{class:'note',role:'status',id:'watch-status'});
+    const usdField=el('input',{type:'text',inputmode:'decimal',autocomplete:'off',maxlength:'20'});
+    if (editing && context.venue!=='bulk' && globalThis.PerpAtlasSubmission) {
+      const rpc=['jupiter','gmtrade'].includes(context.venue);
+      const config=el('details',{id:'watch-options'},el('summary',{},tr('送信結果の自動照合','Automatic submission check')),
+        el('p',{class:'note'},tr('注文口座をこのタブで取得し、数量と指値を連携してください。次の通常注文を操作した後、新しい通知に表示された公開IDだけを確認します。',
+          'Track the account in this tab and link the size and any limit. Only the next standard order and its new public result notice are checked.')),
+        el('p',{class:'note'},rpc ? tr('取引IDをSolana RPCへ送信します。発注や署名はしません。',
+          'Sends the transaction ID to Solana RPC. Does not place or sign orders.') :
+          tr('公開アドレスで取引所の履歴を照会します。発注や署名はしません。',
+            'Checks exchange history using the public address. Does not place or sign orders.')));
+      if (context.venue==='jupiter') {
+        config.append(el('label',{},tr('発注元本（USD、担保額を除く）','Order notional in USD, excluding collateral'),usdField));
+        usdField.oninput=updateEstimate;
+      }
+      config.append(watchButton);
+      byId('saved-plans').before(config,watchStatus,stopButton);
+      stopButton.onclick=e=>{if(e.isTrusted) stopWatch?.();};
+    }
     let submissionSelection, submissionOperation = 0;
     function offerSubmissionResult(id, operation) {
       const gm = context.venue === 'gmtrade';
@@ -837,6 +860,7 @@
       if (Object.values(draft).includes(null) || draft.compareRatio <= 0)
         return status(tr('出口幅、比較サイズ、費用の値を確認してください。', 'Check your exit levels, comparison size and costs.'));
       draft.orderDraft = orderDraft();
+      if (context.venue==='jupiter') draft.requestedUsd=usdField.value.trim();
       draft.revision = ++draftRevision;
       const now = Date.now();
       if (automatic && now >= automatic.asOf && now < automatic.validUntil) {
@@ -969,6 +993,7 @@
               (estimate.priceBasis === 'oracle' ? tr('オラクル参照価格での仮想約定。先物出来高は未取得。', ' Simulated fills use oracle prices. Perp volume is unavailable.') : '')
             : estimate.historyReason || tr('市場履歴の平均は未取得です。', 'Historical average unavailable.'));
           byId('save').disabled = saving || savedId === estimate.id;
+          watchButton.disabled=byId('save').disabled || !estimate.canWatchSubmission || !!stopWatch;
         } catch {
           if (active() && own === generation)
             clearOutputs(tr('拡張との接続が切れました。取引所ページを再読み込みしてください。', 'Extension disconnected. Reload the exchange page.'));
@@ -1074,7 +1099,7 @@
       updateEstimate();
     }
     function setOpen(value) {
-      if (!value) { cancelCandle(); stopPublicReads(); }
+      if (!value) { stopWatch?.(); cancelCandle(); stopPublicReads(); }
       open = value;
       if (!value) accountTracking?.pause();
       byId('body').hidden = !value;
@@ -1198,7 +1223,7 @@
         fixed(byId('status'), tr('保存済み計画を開けませんでした。', 'Could not open saved plans.'));
       }
     };
-    byId('save').onclick = async (e) => {
+    watchButton.onclick = byId('save').onclick = async (e) => {
       if (!e.isTrusted || !active() || !estimate || saving) return;
       const before = generation;
       sizeBinder?.refresh?.();
@@ -1210,12 +1235,20 @@
         refreshMarket();
         return;
       }
-      const id = estimate.id,
-        own = generation;
+      const id = estimate.id, own = generation, validUntil=estimate.validUntil;
+      const watch=e.currentTarget===watchButton;
+      stopWatch?.();
       saving = true;
-      byId('save').disabled = true;
+      byId('save').disabled = watchButton.disabled = true;
       try {
-        const result = await send('live-save', { id });
+        if (watch && ['gmtrade','jupiter'].includes(context.venue)) {
+          const permission=await send('live-account-permission');
+          if (!permission?.ok || !active() || generation!==own || Date.now()>=validUntil) {
+            fixed(watchStatus,tr('RPC許可と最新の試算を確認し、再度保存してください。','Check RPC permission and save again with a fresh estimate.'));
+            return;
+          }
+        }
+        const result = await send('live-save', watch ? {id,watch:true} : {id});
         if (!active() || own !== generation) return;
         if (!result?.ok) {
           updateEstimate();
@@ -1223,13 +1256,33 @@
           return;
         }
         savedId = id;
+        if (watch && result.token) {
+          stopWatch=globalThis.PerpAtlasSubmission.watch({
+            venue:context.venue,id,validUntil,token:result.token,active:()=>active() && open,send,
+            isEntry(button) {
+              const data=sizeBinder?.orderSnapshot();
+              if (byId('source').value==='field') priceBinder?.refresh();
+              return generation===own && estimate?.id===id && orderIdentity()===estimate.orderIdentity &&
+                globalThis.PerpAtlasGuard?.matchesEntry(context.venue,data,button);
+            },
+            onStatus(text,waiting) {
+              fixed(watchStatus,text);
+              stopButton.hidden=!waiting;
+              if (!waiting) stopWatch=null;
+              watchButton.disabled=waiting || !estimate?.canWatchSubmission || byId('save').disabled;
+            },
+          });
+        } else if (watch) fixed(watchStatus,tr('保存のみ完了。自動照合の条件を確認できません。','Saved only. Automatic checking is unavailable.'));
         byId('saved-plans').hidden = false;
         fixed(byId('status'), tr('この端末に注文計画を保存しました。', 'Plan saved on this device.'));
       } catch {
         if (active() && own === generation) fixed(byId('status'), tr('注文計画を保存できませんでした。', 'Could not save the plan.'));
       } finally {
         saving = false;
-        if (active()) byId('save').disabled = !estimate || savedId === estimate.id;
+        if (active()) {
+          byId('save').disabled = !estimate || savedId === estimate.id;
+          watchButton.disabled=byId('save').disabled || !estimate?.canWatchSubmission || !!stopWatch;
+        }
       }
     };
     for (const [id,section] of [['order-history','similar'],['order-analysis','analysis'],['order-explain','explain']]) {
@@ -1380,6 +1433,7 @@
       afterOrder() { accountTracking?.afterOrder(); },
       eraseAccount(message) {
         if (message.venue !== context.venue) return;
+        stopWatch?.();
         accountTracking?.eraseAccount(message.account);
         guard?.eraseAccount(message.account);
         insights?.eraseMarkets(message.markets);
@@ -1425,6 +1479,7 @@
         document.removeEventListener('visibilitychange', visible);
         insights?.destroy();
         chrome.storage?.onChanged?.removeListener(changedAssessment);
+        stopWatch?.();
         accountTracking?.destroy();
         guard?.destroy?.();
         sizeBinder?.destroy();

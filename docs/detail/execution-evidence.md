@@ -134,7 +134,7 @@ Pacificaはマーク価格専用エンドポイントを使います。公式の
 
 SOLは WSOL-WSOL、WSOL-USDC、USDC-USDC、BTCは WBTC-WBTC、WBTC-USDC、WSOL-USDC、USDC-USDC、ETHは WETH-WETH、WETH-USDC、WSOL-USDC、USDC-USDC の[市場ID](../../extension/gmtrade-pools.js)に対応します。`market` は資産名ではなく対象プールの市場トークン、`collateralMint` はそのプールが受け付ける実際の建玉の担保mintを指定します。担保数量・費用はWSOLなら9桁、USDCなら6桁、WBTC・WETHなら8桁の最小単位で、`collateralMinPrice` はその1単位の最低価格（USD20）です。担保オラクルの最低価格が変わる時刻でも区間を分割してください。[プール別のmint](https://github.com/gmx-io/gmx-interface/blob/aec4960c1ddb802cd5895054eed394d5c2953c2a/src/config/gmsol/markets.ts)・[担保の桁数](https://github.com/gmx-io/gmx-interface/blob/aec4960c1ddb802cd5895054eed394d5c2953c2a/src/config/gmsol/tokens.ts#L51)・[モデルが選ぶ担保オラクル](https://github.com/gmsol-labs/gmx-solana/blob/15bedeb8be949184e248bd502a2d46b154176e0b/crates/model/src/position.rs#L312)
 
-Jupiterの公表CLIは照会時点の建玉、マーク価格、清算価格を返します。過去の指定スロットで適用されたcustody設定・借入累積率・手数料・オラクルを保有区間全体で照合する資料が必要で、その検証ができるまで再生を保留します。[Jupiter CLIの建玉照会](https://github.com/jup-ag/cli/blob/d8d7386691535469f7d17705ebfc5f432b96feba/docs/perps.md#L20)・[各口座を読む清算価格の計算例](https://github.com/julianfssen/jupiter-perps-anchor-idl-parsing/blob/630cfd72cad499f45453a53383d7ac6d3e09e022/src/examples/get-liquidation-price.ts#L18)
+Jupiter Perps の分離建玉は[清算価格を当時の記録と照合する手順と版3の資料](jupiter-margin.md)を参照してください。以下のGMTrade用の資料とは単位・形式が異なります。
 
 入力はUTF-8のJSONです。取得元とプログラムの採用版・有効スロットは資料の提供者が特定します。ファイルにはアカウントの秘密鍵や認証情報を含めません。以下は**架空の資料**で、100 USDのロング建玉1つの例です。比較には金額の異なる2つの元本を指定し、それぞれの建玉記録を `positions` に追加してください。各判定時点で、その時点までに判明した全区間の連続性とスロット順を照合します。重複・逆行・欠落がある建玉は保留します。後日判明する矛盾は、その行の `knownAt` から保留に反映します。
 

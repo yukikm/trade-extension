@@ -1,56 +1,70 @@
 // The consent and selected hedge leg belong to this isolated order document.
 (() => {
   const { tr } = globalThis.PerpAtlasI18n;
+  // These hints only invalidate stale observations. They cannot certify a
+  // final submission, stop an order, or identify an account or a receipt.
+  const tickets = {
+    pacifica: '#placeorder-section',
+    bulk: '#orderForm',
+    phoenix: '[role="tabpanel"][id$="-content-orderEntry"][data-state="active"]',
+    gmtrade: '.tradeBox-exchangeForm',
+  };
+  function nativeAction(venue, event) {
+    if (!event.isTrusted) return;
+    const form = event.type === 'submit' && event.target instanceof HTMLFormElement ? event.target : null;
+    const origin = form ? event.submitter : event.composedPath()[0];
+    const button = origin?.closest?.('button,[role="button"],input[type="submit"]');
+    const dialog = (form || button)?.closest('dialog,[role="dialog"],[role="alertdialog"]');
+    const dialogName = dialog && (dialog.getAttribute('aria-label') ||
+      (dialog.getAttribute('aria-labelledby') || '').split(/\s+/).map(id =>
+        document.getElementById(id)?.textContent).filter(Boolean).join(' ') ||
+      dialog.querySelector('h1,h2,h3,[role="heading"]')?.textContent || '');
+    const edit = dialogName && /(?:modify|replace|edit|amend|update).*order|注文.*(?:変更|訂正|置換)/i.test(dialogName);
+    const trade = dialogName && (edit ||
+      /(?:place|cancel|close|confirm).*(?:order|position|long|short)|注文|建玉|決済/i.test(dialogName));
+    const selector = tickets[venue];
+    // The form identifies a possible change even if the venue relabels
+    // its submitter or Enter submits without one. Do not infer finality.
+    if (form) {
+      if ((origin?.hasAttribute('formmethod') ? origin.formMethod : form.method) === 'dialog') return;
+      if (trade) return edit ? 'replace' : 'confirm';
+      if (!dialog && (selector ? form.closest(selector) || form.querySelector(selector) :
+          venue === 'jupiter' && form.querySelector('input[aria-label="Collateral amount"]') &&
+          form.querySelector('[role="radiogroup"][aria-label="Trade side"]'))) return 'ticket';
+    }
+    if (!button || button.matches(':disabled,[aria-disabled="true"],[aria-pressed],[aria-haspopup]') ||
+        button.closest('[role="radio"],[role="tab"],[role="tablist"],[role="switch"],[data-segmented-control]')) return;
+    const label = (button.getAttribute('aria-label') || button.innerText || button.value || '').trim().replace(/\s+/g, ' ');
+    // A bare Close, Cancel or Dismiss inside a portal can simply close it.
+    if (/^(?:Close (?:Position|(?:Long|Short)(?: Position)?)|(?:建玉|ポジション|ロング|ショート)(?:を)?決済)$/i.test(label)) return 'close';
+    if (/^(?:(?:Modify|Replace|Update) (?:Limit |Stop )?Order|注文(?:を|の)?(?:変更|訂正|置換))$/i.test(label) ||
+        (edit && /^(?:Save(?: changes)?|Modify|Replace|Update|変更|保存)$/i.test(label))) return 'replace';
+    if (/^(?:Cancel (?:all(?: orders)?|(?:this )?order)|Confirm cancellation|注文(?:を|の)?(?:取消|キャンセル)|全注文取消|すべての注文をキャンセル)$/i.test(label))
+      return 'cancel';
+    if (trade && /^(?:Confirm|Yes|確定|確認)$/i.test(label)) return edit ? 'replace' : 'confirm';
+    if (/^(?:Confirm order|注文(?:を|の)?確定)$/i.test(label)) return 'confirm';
+    if (/^(?:Cancel|Modify|Replace)$/i.test(label) && !dialog) {
+      const row = button.closest('tr,[role="row"]');
+      const table = row?.closest('table,[role="table"],[role="grid"]');
+      if (table && [...table.querySelectorAll('th,[role="columnheader"]')].some(
+        cell => /^(?:Order (?:ID|type|price)|Filled|Remaining|注文番号|未約定数量)$/i.test(cell.innerText.trim())))
+        return /^Cancel$/i.test(label) ? 'cancel' : 'replace';
+    }
+    if (dialog) return;
+    if (venue === 'jupiter') {
+      const inputs = [...document.querySelectorAll('input[aria-label="Collateral amount"]')];
+      if (inputs.some(input => globalThis.PerpAtlasJupiter?.isTicketAction(input, button))) return 'ticket';
+    } else if (selector && button.closest(selector) && (
+      venue === 'gmtrade' ? button.matches('button[data-qa="confirm-trade-button"]') :
+      venue === 'phoenix' ? label === 'Place Order' :
+      venue === 'pacifica' ? button.matches('div.flex > button.flex-1') && /^(?:Long \/ Buy|Short \/ Sell)$/.test(label) :
+      /^(?:Buy \/ Long|Sell \/ Short|買い \/ ロング|売り \/ ショート)$/.test(label))) return 'ticket';
+  }
   // Listen even after the panel is dismissed. An order can change another
   // tab's active observation without this tab ever looking up an address.
   function observeNativeActions(venue, changed) {
     function capture(event) {
-      if (!event.isTrusted) return;
-      const origin = event.type === 'submit' ? event.submitter : event.composedPath()[0];
-      const button = origin?.closest?.('button,[role="button"],input[type="submit"]');
-      if (!button || button.matches(':disabled,[aria-disabled="true"],[aria-pressed],[aria-haspopup]') ||
-          button.closest('[role="radio"],[role="tab"],[role="tablist"],[role="switch"],[data-segmented-control]')) return;
-      const label = (button.getAttribute('aria-label') || button.innerText || button.value || '').trim().replace(/\s+/g, ' ');
-      const dialog = button.closest('dialog,[role="dialog"],[role="alertdialog"]');
-      const dialogName = dialog && (dialog.getAttribute('aria-label') ||
-        (dialog.getAttribute('aria-labelledby') || '').split(/\s+/).map(id =>
-          document.getElementById(id)?.textContent).filter(Boolean).join(' ') ||
-        dialog.querySelector('h1,h2,h3,[role="heading"]')?.textContent || '');
-      // The final controls can live in a portal outside the entry ticket.
-      // A bare Close, Cancel or Dismiss inside that portal can simply close it.
-      const closePosition = /^(?:Close (?:Position|(?:Long|Short)(?: Position)?)|(?:建玉|ポジション|ロング|ショート)(?:を)?決済)$/i;
-      const changeOrder = /^(?:(?:Modify|Replace|Update) (?:Limit |Stop )?Order|注文(?:を|の)?(?:変更|訂正|置換))$/i;
-      if (closePosition.test(label) || changeOrder.test(label) ||
-          /^(?:Cancel (?:all(?: orders)?|(?:this )?order)|Confirm (?:order|cancellation)|注文(?:を|の)?(?:取消|キャンセル|確定)|全注文取消|すべての注文をキャンセル)$/i.test(label))
-        return changed();
-      if (dialogName) {
-        const edit = /(?:modify|replace|edit|amend|update).*order|注文.*(?:変更|訂正|置換)/i.test(dialogName);
-        if ((edit && /^(?:Save(?: changes)?|Modify|Replace|Update|変更|保存)$/i.test(label)) ||
-            (/^(?:Confirm|Yes|確定|確認)$/i.test(label) && (edit ||
-             /(?:place|cancel|close|confirm).*(?:order|position|long|short)|注文|建玉|決済/i.test(dialogName)))) return changed();
-      }
-      if (/^(?:Cancel|Modify|Replace)$/i.test(label) && !dialog) {
-        const row = button.closest('tr,[role="row"]');
-        const table = row?.closest('table,[role="table"],[role="grid"]');
-        if (table && [...table.querySelectorAll('th,[role="columnheader"]')].some(
-          cell => /^(?:Order (?:ID|type|price)|Filled|Remaining|注文番号|未約定数量)$/i.test(cell.innerText.trim()))) return changed();
-      }
-      const selector = {
-        pacifica: '#placeorder-section',
-        bulk: '#orderForm',
-        phoenix: '[role="tabpanel"][id$="-content-orderEntry"][data-state="active"]',
-        gmtrade: '.tradeBox-exchangeForm',
-        jupiter: 'section,form,div',
-      }[venue];
-      const scope = selector && button.closest(selector);
-      if (!scope || dialog) return;
-      if (venue === 'jupiter') {
-        const inputs = [...document.querySelectorAll('input[aria-label="Collateral amount"]')];
-        if (inputs.some(input => globalThis.PerpAtlasJupiter?.isTicketAction(input, button))) changed();
-      } else if (venue === 'gmtrade' ? button.matches('button[data-qa="confirm-trade-button"]') :
-        venue === 'phoenix' ? label === 'Place Order' :
-        venue === 'pacifica' ? button.matches('div.flex > button.flex-1') && /^(?:Long \/ Buy|Short \/ Sell)$/.test(label) :
-        /^(?:Buy \/ Long|Sell \/ Short|買い \/ ロング|売り \/ ショート)$/.test(label)) changed();
+      if (nativeAction(venue,event)) changed();
     }
     // The guard at window capture records the verified pre-action draft first.
     // Invalidate at document capture before the native button receives the event.
@@ -253,5 +267,5 @@
     return { observation, bulkMarketOrder, eraseAccount, pause, afterOrder, orderChanged:cap?.refresh, destroy() { halt(''); lifetime.abort(); chrome.runtime.onMessage.removeListener(invalidate); } };
 
   }
-  globalThis.PerpAtlasAccountSnapshot = Object.freeze({ mount, observeNativeActions, ticketMarketMatches });
+  globalThis.PerpAtlasAccountSnapshot = Object.freeze({ mount, nativeAction, observeNativeActions, ticketMarketMatches });
 })();

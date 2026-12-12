@@ -10,6 +10,7 @@ const time=Date.UTC(2026,6,1), ref='order:40/2/0/5';
   const browser=await chromium.launch(launchOptions(false,true,'en-US'));
   try {
     const page=await browser.newPage({locale:'en-US'}), errors=[], calls=[];
+    let fee='0.2';
     page.on('pageerror',e=>errors.push(e.message));
     await page.route('**/*',route=>{
       const url=new URL(route.request().url());
@@ -22,7 +23,7 @@ const time=Date.UTC(2026,6,1), ref='order:40/2/0/5';
           currentOrderState:{side:'buy',orderSequenceNumber:42,baseQty:'3',filledBaseQty:'1',remainingBaseQty:'0',
             releasedBaseQty:'2',orderStatus:'cancelled'}};
         const fill={traderPdaIndex:0,subaccountIndex:0,marketSymbol:'SOL',slot:40,slotIndex:3,instructionIndex:0,eventIndex:5,
-          userId:1,traderId:1,baseLotsDelta:'1',tradeType:'limit',fees:'0.2',price:'10',liquidity:'maker',orderSequenceNumber:42,
+          userId:1,traderId:1,baseLotsDelta:'1',tradeType:'limit',fees:fee,price:'10',liquidity:'maker',orderSequenceNumber:42,
           timestamp:new Date(time+100).toISOString()};
         return route.fulfill({json:{data:[url.pathname.endsWith('orders_v2')?order:fill],nextCursor:null,hasMore:false}});
       }
@@ -86,7 +87,29 @@ const time=Date.UTC(2026,6,1), ref='order:40/2/0/5';
     await card.getByRole('button',{name:/Check registered order/}).click();
     await card.getByRole('button',{name:'Compare with realized P&L'}).waitFor();
     assert.equal(calls.length,4);
+    const read=()=>page.evaluate(async()=>(await import('/storage.js')).getPlan('native-a'));
+    await page.evaluate(async ()=>{
+      const {getPlan,storePhoenixOrder}=await import('/storage.js');
+      const plan=await getPlan('native-a');
+      await storePhoenixOrder(plan,{...plan.phoenixOrder,source:'ticket-notice',activatedAt:plan.time},()=>true);
+    });
+    await page.reload();
+    await card.getByText(/Order ID from the ticket notification/).waitFor();
+    const saved=await read(), update=card.getByRole('button',{name:/Check registered order/});
+    fee='0.3';
+    await update.click();
+    await card.getByText(/Saved data is unchanged/).waitFor();
+    assert.deepEqual(await read(),saved);
+    fee='0.2';
+    await update.click();
+    await card.getByText(/Checking order and fill history/).waitFor({state:'hidden'});
+    await card.getByText(/Order ID from the ticket notification/).waitFor();
+    const latest=await read();
+    assert.notEqual(latest.phoenixOrderRevision,saved.phoenixOrderRevision);
+    assert.equal(latest.phoenixOrder.activatedAt,saved.time);
+    assert.equal(latest.phoenixOrder.source,'ticket-notice');
+    assert.deepEqual(latest.phoenixOrder.fills,saved.phoenixOrder.fills);
     assert.deepEqual(errors,[]);
-    console.log('Phoenix saved plan: manual registration, source-verified split fill and cancellation, reload, unlink and relink.');
+    console.log('Phoenix saved plan, registration, split fill, cancellation, unlink, relink, refresh and contradictory fees.');
   } finally { await browser.close(); }
 })().catch(e=>{console.error(e);process.exitCode=1;});

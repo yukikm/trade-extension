@@ -6,7 +6,7 @@
   "name": "Perp Atlas",
   "default_locale": "en",
   "description": "__MSG_description__",
-  "version": "0.24.1",
+  "version": "0.25.0",
   "permissions": [
     "activeTab",
     "scripting",
@@ -76,6 +76,7 @@
         "click-candle-ui.js",
         "click-market-ui.js",
         "click-panel.js",
+        "submission-notice.js",
         "content.js"
       ],
       "run_at": "document_idle"

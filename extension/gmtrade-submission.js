@@ -1,3 +1,4 @@
+import { partialResponse, rpcResult } from './read-response.js';
 import { receiptTerms } from './order-intent.js';
 import { matchesGmEstimate } from './gmtrade-match.js';
 // gmsol-labs/gmx-solana 15bedeb: CreateOrderV2 accounts, CreateOrderParams,
@@ -102,14 +103,16 @@ function submission(plan,sig,tx) {
   return receipt;
 }
 
-async function publicRpc(method,params) {
+export async function publicGmRpc(method,params,signal) {
+  const timeout=AbortSignal.timeout(10000);
   const response=await fetch(gmRpc,{method:'POST',headers:{'Content-Type':'application/json'},credentials:'omit',
-    referrerPolicy:'no-referrer',signal:AbortSignal.timeout(10000),body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
-  check(response.ok && response.status!==206);
-  const json=await response.json();check(!json.error && Object.hasOwn(json,'result'));return json.result;
+    redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',signal:signal?AbortSignal.any([timeout,signal]):timeout,
+    body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
+  check(response.ok && !partialResponse(response));
+  const json=await response.json();check(rpcResult(json,1));return json.result;
 }
 
-export async function gmSubmission(plan,input,rpc=publicRpc) {
+export async function gmSubmission(plan,input,rpc=publicGmRpc) {
   const result = await readSubmission(plan,input,rpc);
   check(result);
   if (!matchesGmEstimate(plan,result)) throw Error(tr(

@@ -121,7 +121,8 @@ async function inspectOrder(target, rpc, decode, same) {
   if (!Array.isArray(list) || list.length >= 16 || new Set(list.map(row => row.signature)).size !== list.length) return target;
   const executions = [], closes = [];
   for (const row of list) {
-    if (!Object.hasOwn(row,'err') || !sigValid(row.signature) || !locValid(row.slot)) return target;
+    if ((Object.hasOwn(row,'confirmationStatus') && row.confirmationStatus !== 'finalized') ||
+        !Object.hasOwn(row,'err') || !sigValid(row.signature) || !locValid(row.slot)) return target;
     if (row.err !== null || row.slot < target.slot) continue;
     const tx = await rpc('getTransaction',[row.signature,{encoding:'json',commitment:'finalized',maxSupportedTransactionVersion:0}]);
     if (!tx || tx.transaction?.signatures?.[0] !== row.signature || tx.slot !== row.slot || tx.meta?.err !== null) return target;

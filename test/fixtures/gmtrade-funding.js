@@ -77,7 +77,7 @@ export function capture({later=0, separate=false, change=()=>{}, orderReversed=f
   });
   const fetcher = async (_url,init) => {
     const body = JSON.parse(init.body);
-    return Response.json(body.query ? {data:{tradeEvents:indexed.toReversed()}} : {result:await rpc(body.method,body.params)});
+    return Response.json(body.query ? {data:{tradeEvents:indexed.toReversed()}} : {jsonrpc:"2.0",id:body.id,result:await rpc(body.method,body.params)});
   };
   return {fetcher,event,entry,partial,exit,indexed,txs};
 }

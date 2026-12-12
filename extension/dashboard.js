@@ -338,8 +338,9 @@ function sampleCounts(results) {
 function contextPlans() {
   return plans.filter((p) => p.mode === $('mode').value && p.venue === $('venue').value);
 }
-function renderPage({ preserveReview = false } = {}) {
+function renderPage({ preserveReview = false, marketArrived = false } = {}) {
   const requested = location.hash.slice(1);
+  const reusePlans = marketArrived && page === 'plans' && requested === 'plans';
   // The worker may have saved a click while this dashboard stayed focused.
   if (page && page !== requested && (requested === 'plans' || requested === 'journal')) void refreshPlans();
   if (page === 'journal' && requested !== 'journal') disposeReview($('review-body'));
@@ -387,7 +388,9 @@ function renderPage({ preserveReview = false } = {}) {
     focusPlan = null;
     focusTrade = null;
   }
-  if (page === 'plans') renderPlans();
+  // Saved plan data has its own refresh cycle. A delayed quote must not
+  // detach an open replay or an in-flight order check on this page.
+  if (page === 'plans' && !reusePlans) renderPlans();
   showTradeLink();
 }
 function showTradeLink() {
@@ -567,11 +570,12 @@ function renderPlans() {
         await refreshPlans();
         if (page === 'plans') list.children[index]?.querySelector('.entry-reference summary')?.focus({ preventScroll:true });
       }, plans);
-      if (p.venue === 'pacifica' && p.entryReference) box.append(pacificaOrderControl(p,plans));
-      if (p.venue === 'phoenix') box.append(phoenixOrderControl(p,plans,async () => {
+      const orderUpdated = async () => {
         planChanges.postMessage('reference');
         await refreshPlans();
-      }));
+      };
+      if (p.venue === 'pacifica' && p.entryReference) box.append(pacificaOrderControl(p,plans,orderUpdated));
+      if (p.venue === 'phoenix') box.append(phoenixOrderControl(p,plans,orderUpdated));
       if (p.bulkReceipt && !tracking?.orderId) box.append(el('p',
         tr('BULK応答の注文IDを取得済み。取引レビューで履歴を取り込むと照合します。',
           'BULK returned an order ID. Import history in Trade review to verify it.')));
@@ -1159,7 +1163,7 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
     defaults();
     drawMarket();
     calculate();
-    renderPage({ preserveReview: true });
+    renderPage({ preserveReview: true, marketArrived: true });
     if (focusComparison && nativeOrder && page === 'analysis') {
       focusComparison = false;
       if (!matchesOrderView(nativeOrder, calc?.sim))

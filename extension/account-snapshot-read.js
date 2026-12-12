@@ -12,10 +12,7 @@ export function amount(value) {
   return result;
 }
 
-export function completePage(page) {
-  return page && [page.hasMore, page.has_more].every(v => v == null || v === false) &&
-    page.nextCursor == null && page.next_cursor == null && (page.coverage == null || page.coverage === 'complete');
-}
+export { completePage } from './read-response.js';
 
 export function readJson(fetcher, url, options, exactFields) {
   return request(async (url, init) => {

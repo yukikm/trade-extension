@@ -87,6 +87,39 @@ test('bounded tab session records expiry on the exact boundary, invalidation, an
   assert.equal(verify(full.report).samples,0);
 });
 
+test('order event timing is separate opt-in, bounded to known action types and never resets a deadline',()=>{
+  const {log:without,report:legacy}=fixture('bulk');
+  without.action('ticket','click');
+  without.stop();
+  assert.equal(legacy.entries.length,0);
+  assert.equal(verify(legacy).orderEvents,undefined);
+  let now=epoch;
+  const log=session('gmtrade',()=>{},()=>now,()=>now-epoch,true);
+  const finish=log.begin();
+  finish({freshness:{startedAt:epoch,receivedAt:epoch,historyStartedAt:epoch,historyReceivedAt:epoch,
+    reason:'unmeasured_policy'},observationValidUntil:epoch+5000});
+  log.action('ticket','enter-click');
+  log.action('confirm','SECRET');
+  log.action('SECRET','click');
+  now+=5000;
+  log.action('replace','submit');
+  log.mark('suspended');
+  log.stop();
+  log.action('cancel','click');
+  const report=log.report;
+  assert.equal(report.schema,'guard-observation-v2');
+  assert.equal(verify(report).expired,1);
+  assert.deepEqual(verify(report).orderEvents,{'ticket/enter-click':1,'replace/submit':1});
+  assert.deepEqual(report.entries.map(r=>r.event),['sample','action','expired','action','suspended']);
+  assert.ok(!JSON.stringify(report).includes('SECRET'));
+  assert.throws(()=>verify({...report,schema:'guard-observation-v1'}));
+  for (const patch of [{account:'SECRET'},{activation:'SECRET'},{kind:'SECRET'}]) {
+    const copy=structuredClone(report);
+    Object.assign(copy.entries[1],patch);
+    assert.throws(()=>verify(copy));
+  }
+});
+
 test('missing or future clocks stay unverified, malformed intervals and extraneous fields are rejected',()=>{
   const {log,sample,report} = fixture('bulk');
   const entry = sample(null,{history:null,state:{sourceAt:epoch+991,verified:true},stateReceivedAt:epoch+990});

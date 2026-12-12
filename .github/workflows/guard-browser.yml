@@ -33,9 +33,15 @@ jobs:
           cp -r scripts test server package.json dist/guard-check/
           cd dist/guard-check
           result=0
-          for scenario in live-guard venue-guards bulk-receipt interventions bulk-daily; do
-            echo "::group::$scenario"
-            node "scripts/check-$scenario.cjs" || result=1
+          check_scenario() {
+            echo "::group::$*"
+            local script="scripts/check-$1.cjs"
+            shift
+            node "$script" "$@" || result=1
             echo '::endgroup::'
+          }
+          for scenario in live-guard venue-guards bulk-receipt interventions bulk-daily reversal-guard account-snapshot submission-notice notice-formats; do
+            check_scenario "$scenario"
           done
+          check_scenario account-snapshot --page
           exit "$result"

@@ -79,11 +79,11 @@ const { tx, unit, program, indexedEvents } = require('./gmtrade-rpc-fixture.cjs'
         if (url !== rpc) return original(url, init);
         const { method, params } = JSON.parse(init.body);
         if (method === 'getSignaturesForAddress' && params[0] === position && params[1].commitment === 'finalized')
-          return Response.json({ result: [...records].reverse().map(row => ({
+          return Response.json({ jsonrpc: '2.0', id: 1, result: [...records].reverse().map(row => ({
             signature: row.transaction.signatures[0], slot: row.slot, err: null,
           })) });
         if (method === 'getTransaction' && params[1].commitment === 'finalized')
-          return Response.json({ result: records.find(row => row.transaction.signatures[0] === params[0]) });
+          return Response.json({ jsonrpc: '2.0', id: 1, result: records.find(row => row.transaction.signatures[0] === params[0]) });
         throw Error('Unexpected RPC method');
       };
     }, { records, position: p.position });
@@ -218,9 +218,9 @@ const { tx, unit, program, indexedEvents } = require('./gmtrade-rpc-fixture.cjs'
         if (url === rpc && body.params[1].commitment === 'finalized') {
           const trade = txs[1];
           if (body.method === 'getSignaturesForAddress' && body.params[0] === order)
-            return Response.json({result:[{slot:trade.slot,signature:trade.transaction.signatures[0],err:null}]});
+            return Response.json({ jsonrpc: '2.0', id: 1, result:[{slot:trade.slot,signature:trade.transaction.signatures[0],err:null}]});
           if (body.method === 'getTransaction' && body.params[0] === trade.transaction.signatures[0])
-            return Response.json({result:trade});
+            return Response.json({ jsonrpc: '2.0', id: 1, result:trade});
         }
         throw Error('Unexpected funding history request');
       };

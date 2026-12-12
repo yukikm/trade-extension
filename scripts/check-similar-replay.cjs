@@ -131,7 +131,32 @@ async function demo(context, dashboard) {
   assert.match(periods, /境界をまたぐ2件/);
   assert.match(periods, /前半.*1,536件\s+[-−]\$2\.70\s+[-−]\$1\.35/);
   assert.match(periods, /後半.*613件\s+[-−]\$2\.65\s+[-−]\$1\.32/);
-  await page.close();
+  // Keep the live market response behind the user's plan interaction.
+  const pending = Promise.withResolvers();
+  const pendingURL = /^https:\/\/mainnet-api1\.bulk\.trade\/api\/v1\/klines/;
+  const hold = async route => { await pending.promise; return fixture(route); };
+  await context.route(pendingURL, hold);
+  const id = 'delayed-market-plan';
+  await page.evaluate(async ({plan,id}) => {
+    await (await import('./storage.js')).addPlan({...plan,id,mode:'live'});
+  }, {plan,id});
+  try {
+    await page.goto(dashboard + '?mode=live&venue=bulk&symbol=SOL#plans');
+    await page.locator('.plan-item summary').filter({hasText:'期間別の成績'}).click();
+    const split = page.locator('.plan-item .replay-periods');
+    const before = await split.elementHandle();
+    assert.match(await split.innerText(), /平均の開き/);
+    assert.match(await page.locator('#status').textContent(), /取得しています/);
+    pending.resolve();
+    await page.locator('#status').filter({hasText:'公開市場 · BULK'}).waitFor();
+    assert.ok(await split.evaluate((el,old) => el === old && el.closest('details').open, before));
+    assert.match(await split.innerText(), /平均の開き/);
+  } finally {
+    pending.resolve();
+    await context.unroute(pendingURL, hold);
+    await page.evaluate(async id => (await import('./storage.js')).removePlan(id),id);
+    await page.close();
+  }
 }
 
 async function order(context) {

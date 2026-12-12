@@ -8,7 +8,7 @@ import { quoteLabels, candleLabels, planNotes } from './plan-labels.js';
 import { readLivePreset, livePresetProvenance } from './presets.js';
 import { dailyOpeningTails, dailyOrderChanges, dailyProjection } from './daily-pnl.js';
 import { nativeEntryPlan } from './native-plan.js';
-import { orderIntent } from './order-intent.js';
+import { orderIntent, watchableIntent } from './order-intent.js';
 import { loadMarket, phoenixAssumption } from './market.js';
 import { currentCandleWindow } from './click-candle.js';
 import { entryNotional, priceIndex, replay, scenario } from './analysis.js';
@@ -608,7 +608,15 @@ export function createLiveService({
       source: [reference.source, ...(sim ? [data.spotSource, data.perpSource] : [])],
     };
     const intent = orderIntent(snapshot,draft.orderDraft,record);
-    if (intent) record.orderIntent = intent;
+    if (intent) {
+      // Never convert Jupiter's rounded token display or its collateral
+      // into the signed USD size. Only an explicit pre-trade size qualifies.
+      if (venue === 'jupiter' && typeof draft.requestedUsd === 'string' &&
+          /^\d{1,13}(?:\.\d{1,6})?$/.test(draft.requestedUsd) && decimal(draft.requestedUsd)>0n)
+        intent.requestedUsd = draft.requestedUsd;
+      record.orderIntent = intent;
+      result.canWatchSubmission = watchableIntent(venue,intent,record.inputUnit);
+    }
     record.reproduction = await freezePlanEvidence(data,sim,{...terms,notional,compareNotional},cutoff,draft.revision ?? record.id);
     if (sim) Object.assign(record,await readSimilar({venue,symbol,side:terms.side,cutoff,data,account:record.account ?? record.dailyAccount}));
     if (draft.revision != null && revisions.get(scope) !== draft.revision) throw Error(tr('注文入力が更新されました。','Order inputs have changed.'));

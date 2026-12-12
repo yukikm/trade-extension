@@ -1,3 +1,4 @@
+import { competingReference } from './order-intent.js';
 import { jupiterReceiptConflicts } from './jupiter-match.js';
 import { gmSubmissionConflict, matchesGmEstimate } from './gmtrade-match.js';
 import { jupiterSubmissionWindow, retainsJupiterReceipt, jupiterReceiptRevision } from './jupiter-receipt.js';
@@ -168,10 +169,15 @@ export function forgetBulkReceipts(store, account, planId) {
 // Compare-and-set so a stale tab cannot recreate a deleted plan or override
 // a newer choice. A reference is a public identifier, never a transaction.
 export function replaceEntryReference(plan, value, current, proof) {
+  const automatic = value && !plan.entryReference && proof?.source === 'ticket-notice';
   return request('readwrite', (store, abort) => {
-    const req = store.get(plan.id);
+    const req = automatic ? store.getAll() : store.get(plan.id);
     req.onsuccess = () => {
-      const saved = req.result;
+      const saved = automatic ? req.result.find(p=>p.id===plan.id) : req.result;
+      if (automatic && req.result.some(other=>competingReference(plan,other,value,proof))) {
+        abort(Error(tr('この注文に対応する計画が複数あります。','More than one plan may match this order.')));
+        return;
+      }
       if (!saved || !current() || saved.account !== plan.account || saved.venue !== plan.venue ||
           saved.time !== plan.time || saved.gmSubmission || saved.entryReference !== plan.entryReference ||
           (saved.venue === 'jupiter' && jupiterReceiptRevision(saved) !== jupiterReceiptRevision(plan)) ||
