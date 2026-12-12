@@ -36,6 +36,16 @@ export function orderIntent(snapshot, draft, record) {
   return intent;
 }
 
+// A favorable execution cannot prove the signed limit. GMTrade's creation
+// record currently has no verified trigger price, so keep limits manual.
+export function watchableIntent(venue, terms, unit) {
+  return ['pacifica','phoenix','jupiter','gmtrade'].includes(venue) &&
+    ['open','increase','open-or-increase'].includes(terms?.purpose) &&
+    (terms.orderType === 'market' ||
+      (venue !== 'gmtrade' && terms.orderType === 'limit' && !!terms.limitPrice)) &&
+    (venue !== 'jupiter' || unit === 'USD' || !!terms.requestedUsd);
+}
+
 // Manual estimates and captured clicks share only the information needed
 // for checking a receipt. No synthetic click, decision or submission time.
 export function receiptTerms(p) {

@@ -141,3 +141,11 @@ test('GMTrade resolves the submitted signature to its order address and checks m
   await assert.rejects(verifyResult({...p,inputValue:201,orderIntent:{...p.orderIntent,rawQuantity:'201'}},n,{rpc}));
   assert.equal(await verifyResult(p,{...n,activatedAt:p.time+1001},{rpc}),null);
 });
+
+test('GMTrade limit orders need manual selection even if a fill would satisfy several limits',async()=>{
+  for (const limitPrice of ['100','900']) {
+    const p = saved(gm.plan,{...gm.plan.capture,orderType:'limit',rawQuantity:'200',limitPrice},'USD');
+    assert.equal(watchablePlan(p),false);
+    assert.equal(await verifyResult(p,notice(gm.sig(1),p.time),{rpc:()=>assert.fail('unexpected RPC')}),null);
+  }
+});

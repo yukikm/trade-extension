@@ -2,7 +2,7 @@
 // Resolve it against the exchange or a finalized transaction before writing.
 import {pacificaOrderStatus} from './account.js';
 import {phoenixOrderHistory} from './phoenix-order-history.js';
-import {receiptTerms} from './order-intent.js';
+import {receiptTerms,watchableIntent} from './order-intent.js';
 import {jupiterOrderReceipt,jupiterPlanHold,jupiterSignature} from './jupiter-receipt.js';
 import {gmSubmission} from './gmtrade-submission.js';
 
@@ -10,10 +10,7 @@ export function watchablePlan(p) {
   const terms = receiptTerms(p);
   return !!terms && !p.capture && !p.entryReference && !p.gmSubmission && !p.jupiterReceipt &&
     !p.pacificaOrderRevision && !p.phoenixOrderRevision && !p.jupiterReceiptRevision && !p.gmSubmissionRevision &&
-    ['pacifica','phoenix','jupiter','gmtrade'].includes(p.venue) &&
-    ['open','increase','open-or-increase'].includes(terms.purpose) &&
-    (terms.orderType === 'market' || (terms.orderType === 'limit' && !!terms.limitPrice)) &&
-    (p.venue !== 'jupiter' || p.inputUnit === 'USD' || !!terms.requestedUsd);
+    watchableIntent(p.venue,terms,p.inputUnit);
 }
 
 // The plan may have a five-second snapshot lifetime. Check that at activation,
