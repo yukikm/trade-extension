@@ -41,6 +41,7 @@ export function orderIntent(snapshot, draft, record) {
 export function watchableIntent(venue, terms, unit) {
   return ['pacifica','phoenix','jupiter','gmtrade'].includes(venue) &&
     ['open','increase','open-or-increase'].includes(terms?.purpose) &&
+    (venue !== 'gmtrade' || unit === 'USD' || unit === 'SOL') &&
     (terms.orderType === 'market' ||
       (venue !== 'gmtrade' && terms.orderType === 'limit' && !!terms.limitPrice)) &&
     (venue !== 'jupiter' || unit === 'USD' || !!terms.requestedUsd);

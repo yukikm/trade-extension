@@ -149,3 +149,12 @@ test('GMTrade limit orders need manual selection even if a fill would satisfy se
     assert.equal(await verifyResult(p,notice(gm.sig(1),p.time),{rpc:()=>assert.fail('unexpected RPC')}),null);
   }
 });
+
+test('GMTrade token checks are limited to SOL while BTC and ETH can use explicit USD size',()=>{
+  for (const symbol of ['SOL','BTC','ETH']) {
+    const p = {...gm.plan,symbol};
+    const terms = {...gm.plan.capture,rawQuantity:'200'};
+    assert.equal(watchablePlan(saved(p,terms,symbol)),symbol==='SOL');
+    assert.equal(watchablePlan(saved(p,terms,'USD')),true);
+  }
+});
