@@ -69,16 +69,24 @@ export async function phoenixCandidates(plan,fetcher,signal) {
 // Only a single ordinary placement can own taker fills within an instruction.
 // Resting maker fills can occur in later transactions and require the placed
 // order's sequence number. A matching timestamp or transaction alone is insufficient.
-export async function phoenixOrderHistory(plan,fetcher=fetch,signal=AbortSignal.timeout(20000)) {
+export async function phoenixOrderHistory(plan,fetcher=fetch,signal=AbortSignal.timeout(20000),submission=null) {
   const scope = /^PDA (\d+) \/ (\d+)$/.exec(plan.subaccount ?? '');
   if (!['market','limit'].includes(receiptTerms(plan)?.orderType) || !scope || plan.venue !== 'phoenix' || !plan.account || !['long','short'].includes(plan.side) ||
-      !['open','increase','open-or-increase'].includes(receiptTerms(plan)?.purpose) || !plan.entryReference) return unknown();
+      !['open','increase','open-or-increase'].includes(receiptTerms(plan)?.purpose) || (!plan.entryReference && !submission)) return unknown();
   const pda = Number(scope[1]), sub = Number(scope[2]);
   if (![pda,sub].every(uint)) return unknown();
   const [orders,trades] = await Promise.all([history(plan,pda,'orders_v2',fetcher,signal),history(plan,pda,'trades_v2',fetcher,signal)]);
   if (!orders || !trades) return unknown();
   const scoped = (r,key) => r?.traderPdaIndex === pda && r[key] === sub && r.marketSymbol === plan.symbol;
   const os = orders.filter(r=>scoped(r,'traderSubaccountIndex')), ts = trades.filter(r=>scoped(r,'subaccountIndex'));
+  if (submission) {
+    const immediate = ts.filter(t=>t.signature===submission);
+    if (!immediate.length || immediate.some(t=>t.liquidity!=='taker' || !sameInstruction(t,immediate[0]))) return unknown();
+    const matching = os.filter(o=>sameInstruction(o,immediate[0]));
+    if (matching.length!==1 || !packet(matching[0]) ||
+        ts.some(t=>sameInstruction(t,matching[0]) && t.signature!==submission)) return unknown();
+    plan = {...plan, entryReference:packet(matching[0])};
+  }
   const seed = ts.filter(r=>coord(r) === plan.entryReference);
   const belongs = (r,o) => r.liquidity === 'taker' ? sameInstruction(r,o) :
     r.liquidity === 'maker' && sequence(o.placedOrder?.orderSequenceNumber) !== null &&

@@ -45,3 +45,14 @@ export function receiptTerms(p) {
       p.observation.fetchedAt <= p.savedAt && p.savedAt < p.validUntil &&
       (p.subaccount ?? null) === (p.venue === 'phoenix' ? 'PDA 0 / 0' : null)) return p.orderIntent;
 }
+
+// Called inside the same IndexedDB transaction as the write. Do not resolve a
+// simultaneous plan by taking the nearest timestamp or the first response.
+export function competingReference(plan,other,id,proof) {
+  if (other.id===plan.id || other.venue!==plan.venue || other.account!==plan.account ||
+      (other.subaccount??null)!==(plan.subaccount??null)) return false;
+  if (other.entryReference===id || (plan.venue==='phoenix' &&
+      proof.fills.some(f=>other.entryReference===f.id || other.phoenixOrder?.fills?.some(g=>g.id===f.id)))) return true;
+  return other.symbol===plan.symbol && other.side===plan.side && !!receiptTerms(other) &&
+    other.time<=proof.createdAt && proof.createdAt-other.time<120000;
+}

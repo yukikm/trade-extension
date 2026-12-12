@@ -76,6 +76,7 @@
         "click-candle-ui.js",
         "click-market-ui.js",
         "click-panel.js",
+        "submission-notice.js",
         "content.js"
       ],
       "run_at": "document_idle"

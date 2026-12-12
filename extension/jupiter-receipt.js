@@ -79,8 +79,10 @@ export function jupiterPlanHold(plan, receipt) {
   const requested = exact(receipt.requested);
   if (!requested || (total && (total !== exact(receipt.filled) || total > requested ||
       (receipt.status === 'filled') !== (total === requested)))) return 'receipt';
-  if (plan.inputUnit !== 'USD' || requested !== exact(terms.rawQuantity ?? plan.inputValue) ||
-      (plan.inputValue != null && requested !== exact(plan.inputValue))) return 'quantity';
+  if (plan.inputUnit === 'USD') {
+    if (requested !== exact(terms.rawQuantity ?? plan.inputValue) ||
+        (plan.inputValue != null && requested !== exact(plan.inputValue))) return 'quantity';
+  } else if (plan.capture || plan.inputUnit !== plan.symbol || requested !== exact(terms.requestedUsd)) return 'quantity';
   return null;
 }
 // A pruned node can answer null or show a shorter finalized suffix on a later
