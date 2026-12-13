@@ -7,7 +7,7 @@
   "workers_dev": true,
   "preview_urls": false,
   "observability": { "enabled": false },
-  "triggers": { "crons": ["* * * * *"] },
+  "triggers": { "crons": [] },
   "durable_objects": {
     "bindings": [{ "name": "GATE", "class_name": "ExplanationGate" }, { "name": "NEWS", "class_name": "CandleNews" },
       { "name": "FUNDAMENTALS", "class_name": "FundamentalsCollection" }]

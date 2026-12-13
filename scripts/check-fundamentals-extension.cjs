@@ -1,4 +1,4 @@
-// Synthetic news → SQLite → loopback API → installed MV3 → synthetic Responses API. A 1-minute rise
+// On-demand fixture news → loopback API → installed MV3 → fixture Responses API. A 1-minute rise
 // and the opposite 5-minute simulation price must never become interchangeable.
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
@@ -9,7 +9,7 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
   const { createMarketServer } = await import('../server/market-api.js');
   const { openLocalCollection } = await import('../server/fundamentals-local.js');
   const browser = await launchInstalled('en-US', ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']);
-  const errors = [], models = [], queries = [];
+  const errors = [], models = [], queries = [], newsRequests = [];
   let server, page;
   try {
     const { worker, manifest } = await workerInfo(browser, 'en');
@@ -28,7 +28,6 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
         deliveryVerified:true, correctionsVerified:true, deletionsVerified:true, delayMs:0,
         retentionMs:48*hour, deletionMs:60000, requestsPerDay:7200, requestMicros:1, dailyMicros:7200, searchLimit:12 }),
     };
-    let clock = base - 25 * hour - 60000;
     const news = new Map([
       [base - 900000, { id: 3, headline: 'Payments provider adds 1000PEPE support',
         summary: 'A payments provider has added the token to its list of settlement options for merchants.' }],
@@ -38,23 +37,19 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
         summary: 'The exchange has temporarily suspended all withdrawals of Solana while it performs scheduled maintenance.' }],
     ]);
     const collection = openLocalCollection(fundamentalsEnv, ':memory:', {
-      now: () => clock,
       fetcher: async url => {
-        assert.equal(new URL(url).origin, 'https://data.alpaca.markets');
-        const story = news.get(clock), iso = new Date(clock).toISOString();
-        return Response.json({ news: story ? [{ ...story, source:'benzinga', symbols:[story.id === 3 ? '1000PEPEUSD' : 'SOLUSD'],
-          created_at:iso, updated_at:iso, url:'https://www.benzinga.com/fiction/' + story.id }] : [] });
+        const request = new URL(url), params = request.searchParams;
+        assert.equal(request.origin, 'https://data.alpaca.markets');
+        newsRequests.push(request.href);
+        return Response.json({ news: [...news].filter(([time, story]) =>
+          time >= Date.parse(params.get('start')) && time <= Date.parse(params.get('end')) &&
+          params.get('symbols') === (story.id === 3 ? '1000PEPEUSD' : 'SOLUSD')).map(([time, story]) => {
+          const iso = new Date(time).toISOString();
+          return { ...story, source:'benzinga', symbols:[story.id === 3 ? '1000PEPEUSD' : 'SOLUSD'],
+            created_at:iso, updated_at:iso, url:'https://www.benzinga.com/fiction/' + story.id };
+        }) });
       },
     });
-    // Include every empty round. The collector, not the fixture, must prove
-    // 24 hours of coverage and stamp both first observations.
-    async function catchUp() {
-      while (clock + 60000 <= Date.now()) {
-        clock += 60000;
-        assert.ok(await collection.poll());
-      }
-    }
-    await catchUp();
     let contradict = false;
     server = createMarketServer({ pairingCode, explanationsEnabled: true, modelKey: 'fixture', fundamentalsEnv,
       fundamentalsCollector: {
@@ -237,7 +232,6 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     await tab.locator('aside[aria-label="Perp Atlas"]').waitFor();
     const panel = await panelDriver(tab);
     await tab.locator('h1').click();
-    await catchUp();
     await panel.click('Search English news');
     await pauseUntil(() => panel.read(root => !!root.querySelector('.fund-preview')), 8000, 'panel news');
     const [handoff] = await Promise.all([browser.waitForEvent('page', {timeout:8000}),
@@ -249,7 +243,6 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     assert.equal(models.length, 2);
     await page.goto(extension + '/dashboard.html?venue=bulk&symbol=1000PEPE');
     await page.locator('#save:enabled').waitFor();
-    await catchUp();
     const fresh = await preview();
     assert.equal(fresh.asset, '1000PEPE');
     assert.equal(fresh.market.pool, 'gt:1000PEPE:eth:sample');
@@ -262,7 +255,6 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     // Keep the verified search result, discard the model output and require a new preview.
     await page.goto(extension + '/dashboard.html?venue=bulk&symbol=SOL&bar=' + encodeURIComponent(JSON.stringify(bar)));
     await page.locator('#save:enabled').waitFor();
-    await catchUp();
     assert.deepEqual(await preview(), minute);
     contradict = true;
     await box.locator('.fund-submit').click();
@@ -275,6 +267,7 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     await box.getByRole('button', {name:'Back to search'}).press('Enter');
     assert.equal(await box.locator('article').count(), 0);
     assert.equal(models.length, 4);
+    assert.equal(newsRequests.length, queries.length, 'Every search calls the news API again');
     assert.deepEqual(errors, []);
     console.log('PASS installed fundamentals, independent pairing, matching preview, 1m selection and 5m reselection');
   } catch (error) {

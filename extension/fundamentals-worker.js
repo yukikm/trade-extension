@@ -65,7 +65,7 @@ async function request(route, signal, bearer, body, id) {
   const res = await fetch(explanationOrigin + '/v2/' + path, {
     method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body),
     credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer',
-    signal: AbortSignal.any([signal, AbortSignal.timeout(id ? 16_500 : 10_000)]),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(id || route === 'search' ? 16_500 : 10_000)]),
   });
   const data = await res.json().catch(() => null);
   if (!res.ok) {
@@ -81,7 +81,7 @@ async function request(route, signal, bearer, body, id) {
 
 // Only the bucket and the opaque continuation cross this boundary. Never
 // filter a page in isolation: a later page can retire an earlier headline.
-async function loadArchive(query, read) {
+async function loadSearch(query, read) {
   const seen = new Set(), versions = [], exclusions = [];
   let first, next = query;
   do {
@@ -222,7 +222,7 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       if (!evidence) throw stale();
       if (venue) view.source = { tabId, documentId };
       if (evidence?.market && (evidence.market.start !== context.start || evidence.market.end !== context.end)) throw stale();
-      const response = await loadArchive(evidenceWindow(context).query, async body => {
+      const response = await loadSearch(evidenceWindow(context).query, async body => {
         await check();
         return sendRequest('search', signal, view.search.token, body);
       });
@@ -231,7 +231,7 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       view.snapshot = response.snapshotId;
       view.model = response.model;
       view.articles = { op: 'articles', context, selection, evidence, fetchedAt: response.fetchedAt, searchOnly: !view.model,
-        expiresAt: view.until, ai: !!view.model && active(await session(aiKey)) };
+        searchMode: response.searchMode, expiresAt: view.until, ai: !!view.model && active(await session(aiKey)) };
       await check();
       showArticles();
     }

@@ -27,10 +27,10 @@
   const stamp = value => typeof value === 'number' ? utc(value) + ' UTC' : value;
   const unavailable = () => tr('不明', 'Unknown');
   const reasons = {
-    gap: ['記事の記録に欠落があります。', 'News coverage is incomplete.'],
-    partial: ['部分取得のため全件を確認できません。', 'Only part of the archive was retrieved.'],
+    gap: ['検索対象の一部を取得できていません。', 'Part of the requested period is unavailable.'],
+    partial: ['部分取得のため全件を確認できません。', 'Only part of the search results was retrieved.'],
     boundary: ['時刻の前後関係が不明です。', 'The order of events is uncertain.'],
-    unverified: ['当時の版が未確認です。', 'Some versions could not be verified.'],
+    unverified: ['記事の内容や日時を確認できません。', 'Some article text or timestamps could not be verified.'],
     no_articles: ['該当記事はありません。', 'No eligible articles.'],
     background_only: ['足に先行する記事がありません。', 'No article preceded the candle.'],
     too_many: ['先行記事が5件を超えました。', 'More than five articles preceded the candle.'],
@@ -45,6 +45,7 @@
     stale: ['対象期間外', 'Outside period'],
     missing: ['記録なし', 'Missing records'], unobserved: ['収録期間外', 'Outside recorded coverage'],
     interrupted: ['収集の中断', 'Collection interrupted'], deleted: ['記事削除', 'Article deleted'],
+    delayed: ['配信遅延', 'Delivery delay'], future: ['まだ到達していない時刻', 'Future time'],
     ai: ['「AI解説」に接続してから再検索してください。', 'Connect AI explanations and search again.'],
     search_only: ['この接続では記事の閲覧のみ可能です。', 'This connection only supports reading articles.'],
   };
@@ -98,6 +99,8 @@
       note(tr('対象期間　', 'Evidence window · ') + interval(time - (daily ? 48 : 24) * hour, time, subMs)),
       note(tr('検索依頼　', 'Search window · ') + interval(bucket - (daily ? 48 : 25) * hour, bucket)),
       note('Benzinga · Alpaca News API · ' + tr('英語版', 'English edition')));
+    if (!demo) area.append(note(tr('検索するたびに、指定した銘柄と期間の記事をAPIへ問い合わせます。',
+      'Each search requests articles for this asset and period from the API.')));
     if (context.afterMs && !subMs) area.append(note(word(reasons, 'boundary')));
     if (!demo) area.append(note(tr(
       '検索先に銘柄と上記の検索枠が伝わり、閲覧時間帯を推測できます。AI送信時は足の終了から約5分の取引時間帯が推測される場合があります。口座、注文、約定時刻は送りません。',
@@ -130,6 +133,7 @@
     targets.set(ref, node);
   }
   function articleCard(item, demo, targets) {
+    const reported = item.availabilityBasis === 'reported';
     const card = el('article', '', 'block fund-card');
     const heading = word({
       before: ['足の前', 'Before candle'], inside: ['足の中・背景のみ', 'Within candle · background only'],
@@ -139,8 +143,9 @@
     const label = item.ref || tr('省略', 'Omitted') + ' · ' + word(reasons, item.reason);
     card.append(el('strong', label + ' · ' + heading +
       (item.updated ? tr(' · 更新', ' · Update') : '') +
-      (item.revisedSinceOpen ? tr(' · 新規後に更新された版', ' · Revised since opening') :
-        item.newSinceOpen ? tr(' · 新規後に判明', ' · Learned after opening') : '')));
+      (item.newSinceOpen && reported ? tr(' · 配信元の更新日時が新規後', ' · Reported update after opening') :
+        item.revisedSinceOpen ? tr(' · 新規後に更新された版', ' · Revised since opening') :
+          item.newSinceOpen ? tr(' · 新規後に判明', ' · Learned after opening') : '')));
     const headline = el('h4', item.headline), summary = el('span', item.summary || '—');
     headline.lang = summary.lang = 'en';
     const copy = el('p', tr('配信要旨　', 'Wire summary · '));
@@ -155,19 +160,23 @@
       card.append(link);
     } else card.append(note('Benzinga'));
     card.append(note(tr('作成 ', 'Created ') + stamp(item.createdAt) + tr(' · 更新 ', ' · Updated ') + stamp(item.updatedAt)),
-      details(tr('この版の利用可能時刻 ', 'Version available ') + stamp(item.versionAvailableAt),
-        note(item.availabilityBasis === 'observed'
+      details((reported ? tr('配信元の更新日時 ', 'Reported update time ') :
+        tr('この版の利用可能時刻 ', 'Version available ')) + stamp(item.versionAvailableAt),
+        note(reported ? tr('配信元の更新日時で前後を比較します。この本文が当時存在したことの証明ではありません。',
+          'Ordering uses the publisher-reported update time. It does not prove this text existed at that time.') : item.availabilityBasis === 'observed'
           ? tr('本文を初めて観測した時刻を使います。', 'Based on the first observation of this text.')
           : tr('配信元が証明した時刻を使います。', 'Based on a publisher-certified release time.')),
-        note(tr('初回観測 ', 'First observed ') + stamp(item.observedAt))));
+        note((reported ? tr('今回の取得 ', 'Retrieved for this search ') : tr('初回観測 ', 'First observed ')) + stamp(item.observedAt))));
     return card;
   }
   function sources(result, demo, targets) {
     const { articles, omitted, excluded, unverified, gaps, reason } = result.selection;
+    const onDemand = result.searchMode === 'on_demand';
     const area = el('div', '', 'block');
     const partial = gaps.length || unverified || ['partial', 'gap', 'boundary'].includes(reason);
     const counts = Object.entries(excluded).map(([key, n]) => word(reasons, key) + ' ' + n);
-    area.append(el('strong', partial ? tr('部分取得', 'Partial coverage') : tr('対象期間の収録を確認', 'Window covered')),
+    area.append(el('strong', partial ? tr('部分取得', 'Partial results') : onDemand
+      ? tr('検索結果の取得完了', 'Search results retrieved') : tr('対象期間の収録を確認', 'Window covered')),
       note(tr('採用 ', 'Included ') + articles.length + tr(' / 5 · 除外 ', ' / 5 · Excluded ') +
         Object.values(excluded).reduce((a, b) => a + b, 0) + tr(' · 未確認 ', ' · Unverified ') + unverified +
         tr(' · 省略 ', ' · Omitted ') + omitted.length));
@@ -178,16 +187,22 @@
       area.append(el('p', tr('足の前 ', 'Before candle ') + count('before') +
         tr(' · 足の中 ', ' · Within candle ') + count('inside') +
         tr(' · 確定以降 ', ' · At or after close ') + count('after'), 'fund-timing'),
-      note(tr('省略分を含む件数です。方向を判定するのは足の前に確認できた記事だけです。',
-        'Counts include omitted articles. Only reports known before the candle can affect the verdict.')));
+      note(onDemand ? tr('省略分を含む件数です。参考判定には、配信元の更新日時が足の前の記事だけを使います。',
+        'Counts include omitted articles. The reference verdict uses only articles with reported update times before the candle.') :
+        tr('省略分を含む件数です。方向を判定するのは足の前に確認できた記事だけです。',
+          'Counts include omitted articles. Only reports known before the candle can affect the verdict.')));
     }
-    for (const gap of gaps) area.append(note(tr('欠測 ', 'Gap ') + interval(gap.from, gap.to) +
+    for (const gap of gaps) area.append(note((onDemand ? tr('未取得 ', 'Unavailable ') : tr('欠測 ', 'Gap ')) + interval(gap.from, gap.to) +
       tr('（終了時刻を含まず）', ' (end excluded)') + ' · ' + word(reasons, gap.reason)));
-    if (result.expiresAt) area.append(note(tr('この検索結果の有効期限　', 'Results expire · ') + stamp(result.expiresAt)));
-    area.append(details(tr('収録状況・時刻の見方', 'Coverage and timing'),
+    if (result.expiresAt) area.append(note(tr('この内容でAI送信できる期限　', 'Send this selection to AI by · ') + stamp(result.expiresAt)));
+    if (onDemand) area.append(note(tr('今回取得した記事による参考分析です。選択した過去時点に同じ本文が存在したことは証明できません。',
+      'Reference analysis uses articles retrieved now. It cannot prove the same text existed at the selected past time.')));
+    area.append(details(onDemand ? tr('検索結果・時刻の見方', 'Search results and timing') : tr('収録状況・時刻の見方', 'Coverage and timing'),
       note(tr('検索時刻 ', 'Retrieved ') + stamp(result.fetchedAt)),
-      note(tr('収録状況は本サービスの観測記録です。全報道の網羅は保証しません。配信時刻と出来事の発生時刻は異なります。原文に後日の訂正が含まれる場合があります。',
-        'Coverage describes our observations. Some reporting may be absent. Publication times can differ from event times. The original link may include later corrections.'))));
+      note(onDemand ? tr('指定した検索の応答を確認した状態であり、全報道の網羅を意味しません。配信元の日時と出来事の発生時刻は異なります。確認からAI送信までは同じ取得内容を使い、再検索するとAPIへ問い合わせ直します。',
+        'A completed query does not establish complete news coverage. Reported dates may differ from event times. The preview and AI use the same retrieved text; a new search calls the API again.') :
+        tr('収録状況は本サービスの観測記録です。全報道の網羅は保証しません。配信時刻と出来事の発生時刻は異なります。原文に後日の訂正が含まれる場合があります。',
+          'Coverage describes our observations. Some reporting may be absent. Publication times can differ from event times. The original link may include later corrections.'))));
     for (const article of [...articles].reverse()) area.append(articleCard(article, demo, targets));
     for (const item of omitted) area.append(articleCard(item, demo, targets));
     return area;
@@ -287,6 +302,9 @@
     const region = el('section', '', 'block fund-analysis');
     region.append(el('h3', (demo ? tr('総合分析の架空例', 'Fictional analysis') : tr('AI総合分析', 'AI analysis')) +
       ' · ' + word(verdicts, evaluation.verdict)));
+    if (result.searchMode === 'on_demand') region.append(note(tr(
+      '今回取得した記事と配信元の更新日時による参考分析です。当時の本文を再現するものではありません。',
+      'Reference analysis uses articles retrieved now and publisher-reported update times. It does not reconstruct the text available then.')));
     let back;
     function cite(ref) {
       const link = button('[' + ref + ']', () => {
@@ -336,7 +354,8 @@
             item.summary, el('br'), word(channels, item.channel) + ' · ' + word(stages, item.stage));
           if (key === 'background') row.append(el('br'), article.relation === 'inside'
             ? tr('足の途中のため値動きとの順序は不明です。', 'The timing within the candle is unclear.')
-            : tr('足の確定以降に判明しました。', 'Known only at or after the close.'));
+            : article.availabilityBasis === 'reported' ? tr('配信元の更新日時が足の確定以降です。',
+              'The reported update time is at or after the close.') : tr('足の確定以降に判明しました。', 'Known only at or after the close.'));
           else row.append(' · ' + (item.effect === 'unknown' ? word(uncertainty, item.uncertainty) :
             item.effect === 'positive' ? tr('上昇圧力の仮説', 'Possible upward pressure') : tr('下落圧力の仮説', 'Possible downward pressure')));
         } else row.append(' ' + metrics.venue[1]);
@@ -365,6 +384,9 @@
       note(demo ? tr('架空の送信例です。外部通信・課金はありません。', 'Fictional preview. No network or charges.')
         : tr('解説サーバー経由で OpenAI に送信　', 'Via the explanation server to OpenAI · ') + reply.model +
           tr(' · 通常枠1回（残り ', ' · 1 standard use (remaining ') + reply.remaining.standard + ')'));
+    if (reply.input.evidenceBasis === 'reported_dates') region.append(note(tr(
+      '今回取得した記事による参考分析です。配信元の更新日時を使い、当時の本文が確認済みとは扱いません。',
+      'This reference analysis uses articles retrieved now and reported update times, without treating their past text as verified.')));
     if (!demo) region.append(
       note(tr('英語見出し・配信要旨と市場情報を送ります。銘柄や足の終了から約5分の取引時間帯が推測される場合があります。口座、数量、損益、約定時刻、記事URLは送りません。',
         'The English headlines, wire summaries and market data may reveal a roughly five-minute trading window. No accounts, quantities, P&L, exact fill times or article URLs are sent.')),

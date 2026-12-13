@@ -25,7 +25,7 @@ const completion = value => Response.json({ status: 'completed',
 const success = () => completion(output);
 
 async function start(test, { key = 'test', fetcher = success, versions = [article], exclusions = [],
-  gaps = [], coveredIntervals, license = {}, overrides = {}, feed } = {}) {
+  gaps = [], coveredIntervals, license = {}, overrides = {}, feed, searchMode } = {}) {
   const env = {
     FUNDAMENTALS_PAIRING_CODE: code, FUNDAMENTALS_EXTENSION_ORIGIN: origin,
     FUNDAMENTALS_SEARCH: '1', FUNDAMENTALS_AI: '1',
@@ -50,6 +50,7 @@ async function start(test, { key = 'test', fetcher = success, versions = [articl
         const { asset, bucketEnd: to, hours } = input;
         const from = to - hours * 3600000;
         return { version: 1, asset, window: { from, to }, versions, exclusions, gaps, fetchedAt: clock.now,
+          ...(searchMode && { searchMode }),
           coveredIntervals: coveredIntervals ?? [{ from, to: Math.min(clock.now, to) + 1, reason: 'observed' }] };
       },
       close() {},
@@ -84,7 +85,7 @@ async function analysis({snapshotId}) {
   return { version: 1, locale: 'en', asset: 'SOL', market, snapshotId, refs: [item], inputHash };
 }
 
-test('analysis of a newly observed ticker uses the original edition and keeps later news out of the verdict', async t => {
+test('on-demand searches query the selected ticker afresh and analyze the confirmed reported edition', async t => {
   const minute = 60_000, asset = '1000PEPE';
   const iso = offset => new Date(end - offset * minute).toISOString();
   const first = { id: 11, source: 'benzinga', symbols: [asset + 'USD'], url: article.url,
@@ -95,29 +96,39 @@ test('analysis of a newly observed ticker uses the original edition and keeps la
     summary: 'The exchange said it had suspended withdrawals while it completed maintenance on its own systems.' };
   const correction = { ...first, updated_at: iso(9), headline: '1000PEPE payments launch corrected',
     summary: 'The company said it had made no plans to use the network for payments for any of its merchants in the United States.' };
-  const news = new Map([[iso(20), [first]], [iso(13), [first, pause]], [iso(8), [correction]]]);
+  let news = [first, pause];
+  const upstream = [];
   const events = [
     { ...output.events[0], summary: 'A company adopted the asset for payments.' },
     { ...output.events[0], ref: 'F2', channel: 'liquidity', effect: 'negative', summary: 'An exchange paused withdrawals.' },
   ];
-  const { clock, collector, pair, model, send, ask, calls } = await start(t, {
+  const { pair, model, send, ask, calls, clock } = await start(t, {
     license: { symbols: [asset] }, overrides: { APCA_API_KEY_ID: 'offline', APCA_API_SECRET_KEY: 'offline' },
-    feed(url) { return Response.json({ news: news.get(new URL(url).searchParams.get('end')) ?? [] }); },
+    feed(url) { upstream.push(new URL(url)); return Response.json({ news }); },
     fetcher: () => completion({ events, focus: 'price' }),
   });
-  for (clock.now = end - 25 * 3_600_000; clock.now <= end; clock.now += minute)
-    assert.ok(await collector.poll());
+  assert.equal(upstream.length, 0);
 
   const metrics = { ...market, start: end - 15 * minute, end: end - 10 * minute, pool: 'gt:1000PEPE:solana:pool' };
   const context = { asset, start: metrics.start, end: metrics.end, time: metrics.end + 1234 };
-  const snapshot = await send('search', 200, evidenceWindow(context).query, await pair());
-  assert.equal(snapshot.versions.length, 3);
+  const token = await pair();
+  const query = evidenceWindow(context).query;
+  const snapshot = await send('search', 200, query, token);
+  assert.equal(snapshot.searchMode, 'on_demand');
+  assert.deepEqual(snapshot.coveredIntervals, []);
+  assert.equal(snapshot.versions.length, 2);
+  assert.equal(snapshot.expiresAt, clock.now + 300000);
+  assert.equal(upstream.length, 1);
+  assert.equal(upstream[0].searchParams.get('symbols'), asset + 'USD');
+  assert.equal(upstream[0].searchParams.get('start'), new Date(query.bucketEnd - query.hours * 3600000).toISOString());
+  assert.equal(upstream[0].searchParams.get('end'), new Date(query.bucketEnd).toISOString());
   const { reason, articles, refs } = selectEvidence(context, snapshot, metrics);
   assert.equal(reason, null);
   assert.deepEqual(articles.map(v => [v.headline, v.relation]), [
     ['1000PEPE adopted for payments', 'before'], [pause.headline, 'inside'],
   ]);
   const input = modelInput(asset, 'en', metrics, articles);
+  assert.equal(input.evidenceBasis, 'reported_dates');
   const result = await ask(await model(), { version: 1, asset, locale: 'en', market: metrics,
     snapshotId: snapshot.snapshotId, refs, inputHash: await canonicalHash(input) }, 200);
   assert.equal(calls.length, 1);
@@ -126,6 +137,14 @@ test('analysis of a newly observed ticker uses the original edition and keeps la
     verdict: 'aligned', support: ['F1'], counter: [], background: ['F2'], unknown: [], neutral: [],
   });
   assert.equal(result.remaining.standard, 9);
+  news = [correction, pause];
+  const refreshed = await send('search', 200, query, token);
+  assert.equal(upstream.length, 2);
+  assert.notEqual(refreshed.snapshotId, snapshot.snapshotId);
+  assert.ok(refreshed.versions.some(v => v.headline === correction.headline));
+  assert.ok(!refreshed.versions.some(v => v.headline === '1000PEPE adopted for payments'));
+  const selected = selectEvidence(context, refreshed, metrics);
+  assert.ok(!selected.articles.some(v => v.articleId === '11'));
 });
 
 test('loopback search checks origin and its own session, supports read-only users and fixed pagination', async t => {
@@ -376,3 +395,47 @@ test('exclusion-only snapshots expire with the oldest exclusion, including later
   clock.now = expiresAt;
   await send('search', 409, { version: 1, snapshotId, cursor }, token);
 });
+
+test('on-demand continuation retains the query mode without another search and expires from retrieval', async t => {
+  const exclusions = Array.from({ length: 51 }, (_, i) => ({ articleId: String(i + 100),
+    knownAt: new Date(end - 24 * 3600000).toISOString(), reason: 'out_of_scope' }));
+  const { send, pair, read, clock, reads } = await start(t, { versions: [], exclusions,
+    searchMode: 'on_demand', coveredIntervals: [], license: { retentionMs: 300000 } });
+  const token = await pair();
+  const first = await read(token);
+  assert.equal(first.searchMode, 'on_demand');
+  assert.equal(first.expiresAt, clock.now + 300000);
+  const last = await send('search', 200,
+    { version: 1, snapshotId: first.snapshotId, cursor: first.cursor }, token);
+  assert.equal(last.searchMode, 'on_demand');
+  assert.deepEqual(last.coveredIntervals, []);
+  assert.equal(last.exclusions.length, 1);
+  assert.equal(reads.length, 1);
+  assert.notEqual((await read(token)).snapshotId, first.snapshotId);
+  assert.equal(reads.length, 2);
+});
+
+for (const revoke of ['unpair', 'pair']) {
+  test('search session ' + revoke + ' aborts every in-flight provider query', async t => {
+    const started = Promise.withResolvers();
+    let calls = 0, aborted = 0;
+    const { send, pair } = await start(t, {
+      overrides: { APCA_API_KEY_ID: 'offline', APCA_API_SECRET_KEY: 'offline' },
+      feed(url, { signal }) {
+        if (++calls === 2) started.resolve();
+        return new Promise((_, reject) => signal.addEventListener('abort', () => {
+          aborted++;
+          reject(signal.reason);
+        }, { once: true }));
+      },
+    });
+    const token = await pair();
+    const requests = [send('search', 401, query, token), send('search', 401, query, token)];
+    await Promise.race([started.promise, ...requests]);
+    if (revoke === 'unpair') await send('unpair', 200, {}, token);
+    else await pair();
+    await Promise.all(requests);
+    assert.equal(calls, 2);
+    assert.equal(aborted, 2);
+  });
+}

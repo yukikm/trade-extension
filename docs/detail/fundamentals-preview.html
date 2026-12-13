@@ -136,55 +136,56 @@ section .action{display:inline-block;border-radius:6px;background:var(--green);c
 <div class="before">
 <div class="source-note">
 <strong>検索先に伝わる情報</strong>
-<p>銘柄 SOL と、基準時刻を UTC の正時に切り上げた時点までの25時間を検索サーバーに送ります。サーバーは定期収集した版を検索します。配信元が過去の版を証明できる場合だけ、Alpaca に履歴を照会します。</p>
+<p>銘柄 SOL と、基準時刻を UTC の正時に切り上げた時点までの25時間を検索サーバーに送ります。検索するたびに Alpaca News API へ問い合わせ、その場で記事を取得します。</p>
 <p class="copy"><b>依頼する範囲</b>　9/17 <span class="coin">11:00 – 9/18 12:00</span><span class="bar">10:00 – 9/18 11:00</span><span class="entry">10:00 – 9/18 11:00</span><span class="exit">11:00 – 9/18 12:00</span> UTC</p>
 </div>
-<p class="copy">端末で選択時点までの24時間に絞り、当時確認できた版だけを表示します。検索時点でまだ配信されていない期間は含めません。</p>
+<p class="copy">端末で選択時点までの24時間に絞り、配信元の更新日時が選択時点以前の記事を表示します。今回取得した本文による参考分析であり、同じ本文が当時存在したことは証明できません。</p>
 <p class="privacy">口座、注文、正確な約定時刻は送りません。検索で閲覧時間帯が、AI送信時は足の終了時刻から約5分の取引時間帯が推測される場合があります。市場データの補完が必要な場合は、公開プールと足の期間を照会します。</p>
 <label class="action" for="found">英語記事を検索</label>
 <p class="info">検索のみならAI設定は不要です。OpenAI への送信はありません。</p>
 </div>
 <div class="results">
-<div class="source-note complete"><strong>対象24時間を確認済み</strong>　価格実況 1 件を除外。版の未確認 0 件、上限による省略 0 件。</div>
-<div class="source-note warning partial"><strong>部分取得</strong>　9/18 10:02 – 10:03 UTC の記録が欠けています。価格実況 1 件を除外。版の未確認 1 件、上限による省略 0 件。</div>
+<div class="source-note complete"><strong>検索結果の取得完了</strong>　価格実況 1 件を除外。内容・日時の未確認 0 件、上限による省略 0 件。全報道の網羅を意味しません。</div>
+<div class="source-note warning partial"><strong>部分取得</strong>　検索結果の一部を取得できていません。価格実況 1 件を除外。内容・日時の未確認 1 件、上限による省略 0 件。</div>
+<p class="info">今回取得した記事による参考分析です。選択した過去時点に同じ本文が存在したことは証明できません。</p>
 <article id="F2" class="later">
-<div class="line"><div class="picks"><span class="id">F2</span><span class="bar">足の中・背景のみ</span><span class="exit">足の前・新規後に判明</span><span class="coin">足の前</span></div><span class="link" role="link" aria-disabled="true">Benzinga 原文 ↗</span></div>
+<div class="line"><div class="picks"><span class="id">F2</span><span class="bar">足の中・背景のみ</span><span class="exit">足の前・配信元の更新日時が新規後</span><span class="coin">足の前</span></div><span class="link" role="link" aria-disabled="true">Benzinga 原文 ↗</span></div>
 <h3 lang="en">Exchange Temporarily Pauses Solana Withdrawals for Maintenance</h3>
 <p class="wire"><small>配信要旨　</small><span lang="en">An exchange has suspended SOL withdrawals while it performs maintenance.</span></p>
-<p class="timeline"><span>9/18 作成 10:20</span><span>更新 10:22</span><span class="mark">この版の初回観測 10:23 UTC</span></p>
+<p class="timeline"><span>9/18 配信元の作成日時 10:20</span><span>更新日時 10:22</span><span class="mark">今回の取得 11:32 UTC</span></p>
 <dl class="generated">
 <dt>AI要約</dt><dd>ある取引所が保守のため、SOL の出金を一時停止した。</dd>
-<dt>影響の仮説</dt><dd><span class="negative">マイナス</span>　送金の制約で市場間の資金移動が難しくなり、流動性が低下する可能性がある。<span class="bar">足の途中に確認したため、方向判定から除外。</span></dd>
+<dt>影響の仮説</dt><dd><span class="negative">マイナス</span>　送金の制約で市場間の資金移動が難しくなり、流動性が低下する可能性がある。<span class="bar">配信元の更新日時が足の途中のため、方向判定から除外。</span></dd>
 </dl>
 </article>
 <article id="F1">
 <div class="line"><div class="picks"><span class="id">F1</span>足の前</div><span class="link" role="link" aria-disabled="true">Benzinga 原文 ↗</span></div>
 <h3 lang="en">Payments Provider Adds Solana Support for Merchant Settlements</h3>
 <p class="wire"><small>配信要旨　</small><span lang="en">A payments provider has added Solana as a settlement option for merchants.</span></p>
-<p class="timeline"><span>9/18 作成 08:40</span><span>更新 08:47</span><span class="mark">この版の初回観測 08:48 UTC</span></p>
+<p class="timeline"><span>9/18 配信元の作成日時 08:40</span><span>更新日時 08:47</span><span class="mark">今回の取得 11:32 UTC</span></p>
 <dl class="generated">
 <dt>AI要約</dt><dd>決済事業者が加盟店向けの精算に Solana を採用した。</dd>
 <dt>影響の仮説</dt><dd><span class="mark">プラス</span>　利用が広がれば手数料に使う SOL の需要が増えうる。利用件数は不明。</dd>
 </dl>
 </article>
-<details><summary>収録状況・除外理由・時刻の見方</summary>
+<details><summary>検索結果・除外理由・時刻の見方</summary>
 <p class="info">取得日時　9/18 11:32 UTC。検索依頼　9/17 <span class="coin">11:00 – 9/18 12:00</span><span class="bar">10:00 – 9/18 11:00</span><span class="entry">10:00 – 9/18 11:00</span><span class="exit">11:00 – 9/18 12:00</span> UTC の25時間。対象24時間の範囲外は件数にも判定にも含めません。9/18 09:15 の価格実況を除外しました。</p>
-<p class="info partial">9/18 09:50 作成の1件は当時の版を確認できないため除外しました。</p>
-<p class="info">作成・更新は配信記録の時刻です。版の利用可能時刻には、このサービスが同じ文面を初めて観測した時刻を使用しています。出来事の発生時刻は不明です。原文リンク先には後の訂正が反映される場合があります。</p>
+<p class="info partial">9/18 09:50 作成の1件は内容や日時を確認できないため除外しました。</p>
+<p class="info">作成・更新は配信元が報告した日時です。前後の比較には更新日時を使い、本文が当時存在した証明とは扱いません。出来事の発生時刻は不明です。確認からAI送信までは同じ取得内容を使い、再検索するとAPIへ問い合わせ直します。</p>
 </details>
 </div>
 </section>
 <section class="card confirm">
 <div class="line"><h2>OpenAI に送る記事</h2><small><span class="entry">1</span><span class="later">2</span> 件　·　上限 5 件</small></div>
 <p class="info">Benzinga 英語版　·　SOL　·　2026/09/18 UTC</p>
-<p class="copy">英語の見出し（最大180文字）と配信要旨（最大320文字）は表示した文面で送信します。時刻にはこの版の初回観測時刻を使います。</p>
+<p class="copy">英語の見出し（最大180文字）と配信要旨（最大320文字）は表示した文面で送信します。時刻には配信元の更新日時を使い、今回取得した記事による参考分析として送ります。</p>
 <article class="later">
-<div class="picks"><span class="id">F2</span>10:23 UTC　<span class="bar">足の中・背景のみ</span><span class="exit">足の前</span><span class="coin">足の前</span></div>
+<div class="picks"><span class="id">F2</span>更新日時 10:22 UTC　<span class="bar">足の中・背景のみ</span><span class="exit">足の前</span><span class="coin">足の前</span></div>
 <h3 lang="en">Exchange Temporarily Pauses Solana Withdrawals for Maintenance</h3>
 <p class="wire" lang="en">An exchange has suspended SOL withdrawals while it performs maintenance.</p>
 </article>
 <article>
-<div class="picks"><span class="id">F1</span>08:48 UTC　足の前</div>
+<div class="picks"><span class="id">F1</span>更新日時 08:47 UTC　足の前</div>
 <h3 lang="en">Payments Provider Adds Solana Support for Merchant Settlements</h3>
 <p class="wire" lang="en">A payments provider has added Solana as a settlement option for merchants.</p>
 </article>
@@ -222,20 +223,21 @@ section .action{display:inline-block;border-radius:6px;background:var(--green);c
 </section>
 <section class="card warning partial">
 <h2>AI 総合分析　·　判断保留</h2>
-<p class="copy">対象期間の一部に配信の欠測があり、当時の版を確認できない記事もあります。確認できた記事と市場指標のみ表示します。</p>
+<p class="copy">検索結果の一部を取得できず、内容や日時を確認できない記事もあります。確認できた記事と市場指標のみ表示します。</p>
 <p class="copy">OpenAI への送信はありません。通常枠の消費は 0 回です。</p>
 <label class="action" for="before">検索条件に戻る</label>
 </section>
 <section class="card ai generated">
 <div class="line"><h2>AI 総合分析</h2><span class="id"><span class="entry">整合</span><span class="exit">混在</span><span class="coin">混在</span><span class="bar">逆行</span></span></div>
+<p class="info">今回取得した記事と配信元の更新日時による参考分析です。当時の本文を再現するものではありません。</p>
 <div class="coin"><h3>利用拡大への期待と送金の制約が混在</h3><p>決済への採用 <a class="id" href="#F1">F1</a> は需要増、出金停止 <a class="id" href="#F2">F2</a> は流動性低下につながる可能性がある。現物は小幅高 <a class="id" href="#M1">M1</a> で、出来高は中央値を下回った <a class="id" href="#M2">M2</a>。</p><p class="note"><b>判断の限界</b>このプールの値動きだけでは、実際の需要増や市場全体の流動性低下は確認できない。</p></div>
-<div class="bar"><h3>需要増への期待に反して現物は下落</h3><p>決済サービスへの採用報道 <a class="id" href="#F1">F1</a> が先行したが、現物は下落 <a class="id" href="#M1">M1</a>。出来高は中央値の2倍を超えた <a class="id" href="#M2">M2</a>。</p><p class="note"><b>背景のみ</b>出金停止 <a class="id" href="#F2">F2</a> の版を確認したのは足の途中。下落との前後関係は不明で、判定には含めていない。</p></div>
-<div class="entry"><h3>利用拡大の報道後に現物が上昇</h3><p>決済への採用 <a class="id" href="#F1">F1</a> が先行し、現物は上昇 <a class="id" href="#M1">M1</a>。需要拡大への期待と方向が一致した。出来高は中央値を上回った <a class="id" href="#M2">M2</a>。</p><p class="note"><b>判断の限界</b>利用件数は不明。手数料需要の増加が原因とは断定できない。新規約定後の情報は含めていない。</p></div>
-<div class="exit"><h3>保有中に出金制限の報道が加わった</h3><p>決済への採用 <a class="id" href="#F1">F1</a> による需要増への期待と、出金停止 <a class="id" href="#F2">F2</a> による流動性低下への懸念が混在。現物は小幅安 <a class="id" href="#M1">M1</a> で、出来高は中央値に近い <a class="id" href="#M2">M2</a>。</p><p class="note"><b>判断の限界</b>出来高だけでは売買の偏りを判断できない。出金制限が価格を押し下げたとは断定できない。</p></div>
+<div class="bar"><h3>需要増への期待に反して現物は下落</h3><p>配信元の更新日時では決済サービスへの採用記事 <a class="id" href="#F1">F1</a> が足に先行し、現物は下落 <a class="id" href="#M1">M1</a>。出来高は中央値の2倍を超えた <a class="id" href="#M2">M2</a>。</p><p class="note"><b>背景のみ</b>出金停止 <a class="id" href="#F2">F2</a> の更新日時は足の途中。下落との前後関係は不明で、判定には含めていない。</p></div>
+<div class="entry"><h3>利用拡大への期待と現物上昇の方向が一致</h3><p>配信元の更新日時では決済への採用記事 <a class="id" href="#F1">F1</a> が足に先行し、現物は上昇 <a class="id" href="#M1">M1</a>。需要拡大への期待と方向が一致した。出来高は中央値を上回った <a class="id" href="#M2">M2</a>。</p><p class="note"><b>判断の限界</b>利用件数は不明。手数料需要の増加が原因とは断定できない。配信元の更新日時が新規約定後の記事は含めていない。</p></div>
+<div class="exit"><h3>保有中の更新日時を持つ出金制限の記事を追加</h3><p>決済への採用 <a class="id" href="#F1">F1</a> による需要増への期待と、出金停止 <a class="id" href="#F2">F2</a> による流動性低下への懸念が混在。現物は小幅安 <a class="id" href="#M1">M1</a> で、出来高は中央値に近い <a class="id" href="#M2">M2</a>。</p><p class="note"><b>判断の限界</b>出来高だけでは売買の偏りを判断できない。出金制限が価格を押し下げたとは断定できない。</p></div>
 </section>
 </div>
 </div>
-<footer>切り替え式の画面案です。見出し、配信要旨、観測記録、取引、数値、分析結果はすべて架空です。原文リンクは表示例で、外部通信・課金はありません。</footer>
+<footer>切り替え式の画面案です。見出し、配信要旨、記事の日時、取引、数値、分析結果はすべて架空です。原文リンクは表示例で、外部通信・課金はありません。</footer>
 </main>
 </body>
 </html>

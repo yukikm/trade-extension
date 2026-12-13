@@ -73,10 +73,6 @@ async function fundamentalsRequest(request, env, origin, action, path) {
 }
 
 export default {
-  scheduled(event, env, ctx) {
-    ctx.waitUntil(env.FUNDAMENTALS.getByName('feed').poll());
-    ctx.waitUntil(env.GATE.getByName('beta-v1').purgeFundamentals());
-  },
   async fetch(request, env) {
     const { pathname, search } = new URL(request.url);
     const origin = request.headers.get('origin');
@@ -163,7 +159,18 @@ export class ExplanationGate extends DurableObject {
       usage: this.usage, pending: this.pending,
       canAnalyze: user => [...aiInvites().values()].includes(user),
       authenticate: id => ({ user: this.session(id, readInvites(this.env.INVITE_HASHES)) }),
-      search: input => this.env.FUNDAMENTALS.getByName('feed').search(input),
+      search: async (input, signal) => {
+        signal?.throwIfAborted();
+        const stub = this.env.FUNDAMENTALS.getByName('feed'), operationId = crypto.randomUUID();
+        const cancel = () => { void stub.cancel(operationId).catch(() => {}); };
+        signal?.addEventListener('abort', cancel, { once: true });
+        try {
+          const result = await stub.search(input, operationId);
+          if (result.error) throw new ApiError(result.error.status, result.error.code);
+          return result.snapshot;
+        }
+        finally { signal?.removeEventListener('abort', cancel); }
+      },
       invites: () => {
         const users = readInvites(this.env.FUNDAMENTALS_INVITE_HASHES);
         for (const code of aiInvites().keys()) if (users.has(code)) throw unavailable();

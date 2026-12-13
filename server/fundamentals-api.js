@@ -1,5 +1,5 @@
-// Private search and generation share one authorization gate. The independent
-// collector never receives credentials, origin, position times or request IDs.
+// Private search and generation share one authorization gate. Each new search
+// queries the provider. Its result belongs only to that confirmation operation.
 import { createHash, randomBytes } from 'node:crypto';
 import { compareInstant, parseInstant, selectEvidence, validPage } from '../extension/fundamentals.js';
 import { ApiError } from './market-data.js';
@@ -43,9 +43,9 @@ function compatibleSelection({ asset, market, refs }, snapshot) {
   }
   if (end - start !== 300_000 || snapshot.window.to === end) return matches(end);
 
-  // Five-minute bars can describe a position at any T in [E, E+5m)
-  // inside the requested UTC hour. The selection changes only when a
-  // version becomes known, or a record or gap leaves the 24-hour window.
+  // Five-minute bars can describe a position at any T in [E, E+5m).
+  // For on-demand searches these boundaries are provider-reported dates,
+  // not proof that the current text was observable at that past instant.
   const day = 86_400_000, bucketStart = snapshot.window.to - 3_600_000;
   const points = new Map();
   let precision = 0;
@@ -83,6 +83,7 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
   search, usage, authenticate, pending, modelKey, fetcher, schedule, canAnalyze = () => true }) {
   const rows = (query, ...args) => sql.exec(query, ...args).toArray();
   const first = (...args) => rows(...args)[0];
+  const searches = new Map();
 
   sql.exec(`CREATE TABLE IF NOT EXISTS fundamental_sessions (
     id TEXT PRIMARY KEY, user_id TEXT UNIQUE NOT NULL, origin TEXT NOT NULL,
@@ -99,6 +100,7 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
   function revoke(id) {
     sql.exec('DELETE FROM fundamental_sessions WHERE id = ?', id);
     pending.get(id)?.abort();
+    for (const controller of searches.get(id) ?? []) controller.abort();
   }
   function clean() {
     const at = now();
@@ -153,19 +155,21 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
   }
 
   function save(query, result, owner, license) {
-    const { version, asset, window, coveredIntervals, gaps, fetchedAt, versions, exclusions } = result;
+    const { version, asset, window, coveredIntervals, gaps, fetchedAt, versions, exclusions, searchMode } = result;
     if (result.cursor != null || !Array.isArray(versions) || !Array.isArray(exclusions)) throw stale();
-    const meta = { version, asset, window, coveredIntervals, gaps, fetchedAt };
+    const meta = { version, asset, window, coveredIntervals, gaps, fetchedAt,
+      ...(searchMode !== undefined && { searchMode }) };
     const snapshotId = random();
-    // The collection object and the gate can receive a deletion at different
-    // times. Reject the whole result before saving or returning its first page.
+    // A deletion can arrive while a provider request is in flight. Recheck
+    // before retaining the result for its one confirmation operation.
     const deleted = new Set(license.deleted);
     let expiresAt = Math.min(now() + 300_000, owner.expires, license.expiresAt);
     for (const [records, field] of [[versions, 'observedAt'], [exclusions, 'knownAt']]) {
       for (const record of records) {
         const at = parseInstant(record?.[field]);
         if (!at || deleted.has(record.articleId)) throw stale();
-        expiresAt = Math.min(expiresAt, at.time + license.retentionMs);
+        expiresAt = Math.min(expiresAt,
+          (searchMode === 'on_demand' ? fetchedAt : at.time) + license.retentionMs);
       }
     }
     if (!(expiresAt > now())) throw stale();
@@ -207,16 +211,33 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
     if (first('SELECT count(*) n FROM fundamental_reads WHERE user_id = ?', owner.user_id).n >=
         license.searchLimit) throw limited();
     sql.exec('INSERT INTO fundamental_reads VALUES (?, ?)', owner.user_id, now());
-    const result = await search(input);
-    signal.throwIfAborted();
-    // Never resurrect a search revoked while waiting for the collection DO.
-    const active = access();
-    const page = save(input, result, session(id, origin), active.license);
-    await schedule(page.expiresAt);
-    access();
-    session(id, origin);
-    if (page.expiresAt <= now()) throw stale();
-    return page;
+    const controller = new AbortController(), key = 'fundamentals-search:' + random();
+    const controllers = searches.get(id) ?? new Set();
+    searches.set(id, controllers);
+    controllers.add(controller);
+    pending.set(key, controller);
+    try {
+      const combined = AbortSignal.any([signal, controller.signal]);
+      combined.throwIfAborted();
+      const result = await search(input, combined);
+      combined.throwIfAborted();
+      // Never resurrect access revoked while waiting for the provider.
+      const active = access();
+      const page = save(input, result, session(id, origin), active.license);
+      await schedule(page.expiresAt);
+      access();
+      session(id, origin);
+      if (page.expiresAt <= now()) throw stale();
+      return page;
+    } catch (error) {
+      access();
+      session(id, origin);
+      throw error;
+    } finally {
+      pending.delete(key);
+      controllers.delete(controller);
+      if (!controllers.size) searches.delete(id);
+    }
   }
 
   async function analyze({ id, origin, input, requestId, signal }) {

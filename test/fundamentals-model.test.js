@@ -103,6 +103,22 @@ test('only consented model fields are sent, with the fixed schema, separate outp
     assert.ok(!prepared.body.includes(secret));
 });
 
+test('on-demand analysis identifies reported dates as retrospective evidence and rejects mixed provenance', async () => {
+  const version = article(1, end - hour, { availabilityBasis: 'reported', observedAt: iso(now - 1000) });
+  const { request, snapshot, input } = await fixture([version]);
+  snapshot.searchMode = 'on_demand';
+  snapshot.coveredIntervals = [];
+  const prepared = await prepareAnalysis(request, snapshot, now);
+  assert.equal(input.evidenceBasis, 'reported_dates');
+  assert.deepEqual(JSON.parse(JSON.parse(prepared.body).input), input);
+  assert.match(JSON.parse(prepared.body).instructions, /retrospective reference/);
+  await assert.rejects(prepareAnalysis(request, { ...snapshot, searchMode: undefined }, now), { status: 409 });
+  await assert.rejects(prepareAnalysis(request, { ...snapshot, searchMode: 'cached' }, now), { status: 409 });
+  const observed = await fixture();
+  observed.snapshot.searchMode = 'on_demand';
+  await assert.rejects(prepareAnalysis(observed.request, observed.snapshot, now), { status: 409 });
+});
+
 test('invalid or mismatched requests, editions, pools, metrics and eligibility fail before reservation', async () => {
   const { request, snapshot } = await fixture();
   const ref = request.refs[0];

@@ -233,7 +233,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   createMarketServer({
     pairingCode,
     fundamentalsEnv: process.env,
-    fundamentalsFile: join(homedir(), '.perp-atlas', 'fundamentals.db'),
+    fundamentalsFile: join(homedir(), '.perp-atlas', 'fundamentals-budget.db'),
     usageFile: join(homedir(), '.perp-atlas', beta ? 'explanations-beta-usage.json' : 'explanations-usage.json'),
   }).listen(port, '127.0.0.1', () => {
     console.log('Perp Atlas market API listening on http://127.0.0.1:' + port);

@@ -167,7 +167,8 @@ export function validVersion(v, asset) {
   return Boolean(created && updated && observed && available && compareInstant(created, updated) <= 0 &&
     compareInstant(updated, available) <= 0 && (v.availabilityBasis === 'observed'
       ? compareInstant(available, observed) === 0
-      : v.availabilityBasis === 'provider' && compareInstant(available, observed) <= 0));
+      : (v.availabilityBasis === 'provider' || v.availabilityBasis === 'reported' &&
+        compareInstant(available, updated) === 0) && compareInstant(available, observed) <= 0));
 }
 
 const token = id => typeof id === 'string' && /^[a-zA-Z0-9_-]{43}$/.test(id);
@@ -182,6 +183,7 @@ export function validPage(query, page, now = Date.now(), firstPage = page) {
       !stamp(page.fetchedAt) || page.fetchedAt > now + 60_000 || !stamp(page.expiresAt) ||
       page.expiresAt <= Math.max(now, page.fetchedAt) || page.expiresAt > now + 360_000 ||
       ![undefined, null, 'gpt-6.1-terra'].includes(page.model) ||
+      ![undefined, 'on_demand'].includes(page.searchMode) ||
       !Array.isArray(page.versions) || !Array.isArray(page.exclusions) ||
       page.versions.length + page.exclusions.length > 50) return false;
   const {from, to} = page.window;
@@ -189,21 +191,26 @@ export function validPage(query, page, now = Date.now(), firstPage = page) {
     compareInstant(at, {time:Math.min(to, page.fetchedAt)}) <= 0;
   const interval = g => exact(g, ['from', 'to', 'reason']) && stamp(g.from) && stamp(g.to) && g.from >= from &&
     g.from < g.to && g.to <= to + 1 && typeof g.reason === 'string' && /^[a-z_]{1,64}$/.test(g.reason);
-  return ['snapshotId', 'fetchedAt', 'expiresAt', 'model'].every(key => page[key] === firstPage[key]) &&
+  return ['snapshotId', 'fetchedAt', 'expiresAt', 'model', 'searchMode'].every(key => page[key] === firstPage[key]) &&
     ['coveredIntervals', 'gaps'].every(key => Array.isArray(page[key]) && page[key].every(interval) &&
       (page === firstPage || canonical(page[key]) === canonical(firstPage[key]))) &&
-    page.versions.every(v => validVersion(v, query.asset) && inBounds(parseInstant(v.versionAvailableAt)) &&
+    (page.searchMode !== 'on_demand' || page.coveredIntervals.length === 0) &&
+    page.versions.every(v => validVersion(v, query.asset) &&
+      (v.availabilityBasis === 'reported') === (page.searchMode === 'on_demand') && inBounds(parseInstant(v.versionAvailableAt)) &&
       compareInstant(parseInstant(v.observedAt), {time:page.fetchedAt}) <= 0) &&
     page.exclusions.every(v => validExclusion(v) && inBounds(parseInstant(v.knownAt)));
 }
 
 // Intervals are integer milliseconds, half-open. The point T is included.
 // Infer missing coverage too: an absent interval is not proof of zero articles.
-function gapsWithin({from, to}, {coveredIntervals, gaps}) {
+function gapsWithin({from, to}, {coveredIntervals, gaps, searchMode}) {
   const end = to + 1;
   const clip = ranges => ranges.filter(g => g.from < end && g.to > from)
     .map(g => ({from:Math.max(from, g.from), to:Math.min(end, g.to), reason:g.reason}));
   const result = clip(gaps);
+  // An on-demand query has no historical observation coverage to infer.
+  // Only explicit incomplete-query intervals can block this selection.
+  if (searchMode === 'on_demand') return result;
   let next = from;
   for (const range of [...result, ...clip(coveredIntervals)].sort((a, b) => a.from - b.from)) {
     if (range.from > next) result.push({from:next, to:range.from, reason:'missing'});
@@ -321,7 +328,8 @@ export function selectEvidence(context, response, market) {
 // Construct an allowlisted model object, not the snapshot or UI projection.
 export function modelInput(asset, locale, market, articles) {
   const {pool, basis, start, end, price, volume, venue} = market;
-  return {asset, locale, market:{pool, basis, start, end, price, volume, venue:venue && {
+  return {asset, locale, ...(articles.length && articles.every(v => v.availabilityBasis === 'reported') &&
+    {evidenceBasis:'reported_dates'}), market:{pool, basis, start, end, price, volume, venue:venue && {
     basis:venue.basis, unit:venue.unit, change:venue.change, spread:venue.spread,
   }}, articles:articles.map(({ref, source, headline, summary, versionAvailableAt, relation}) =>
     ({ref, source, headline, summary, availableAt:versionAvailableAt, relation}))};

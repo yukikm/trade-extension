@@ -142,13 +142,13 @@ node --input-type=module -e '
 
 ## ファンダメンタル・出典とAI総合分析
 
-本番はサーバーが毎分 [Alpaca News API](https://docs.alpaca.markets/us/reference/news-3) を照会し、Benzinga の英語記事を収録する。`FUNDAMENTALS_LICENSE` の `symbols` に全配信の取得許諾がある場合は `"*"`、限定契約なら対象コードの配列を指定する。検索とAI生成はそれぞれ初期無効。**[収集と許諾の設定](fundamentals-collection.md)** を確認し、用途ごとに契約、配信遅延、訂正・削除の追跡、利用枠の裏付けがある場合だけ有効にする。実データを収集する環境では事前に `npm ci` を実行する。
+検索操作ごとに、サーバーが選択銘柄と期間を指定して [Alpaca News API](https://docs.alpaca.markets/us/reference/news-3) に問い合わせ、Benzingaの英語記事を取得する。常時収集、記事履歴の蓄積、別の検索への結果の使い回しはしない。`FUNDAMENTALS_LICENSE` の `symbols` は許諾銘柄の配列、全銘柄を許可する場合は `"*"`。どちらでも実際の照会は選択銘柄だけ。検索・AI生成は初期無効。**[検索と許諾の設定](fundamentals-collection.md)** を確認し、`npm ci` を実行して起動する。
 
 ### ローカル個人用
 
 - `FUNDAMENTALS_EXTENSION_ORIGIN` に実際の `chrome-extension://` と拡張IDを連結したOriginを設定する。末尾のスラッシュは不要。接続元はループバックに限り、Node.jsの招待プロキシではこの経路を公開しない。
 - `FUNDAMENTALS_PAIRING_CODE` は `openssl rand -hex 32` などで生成した専用の乱数を使う。32～128文字の英数字、ハイフン、アンダースコアを受け付ける。AI解説用のコードとは別に生成する。
-- `FUNDAMENTALS_SEARCH=1` とローカル用の配信契約を設定して起動する。検索と解除にはOpenAIのキーは不要。収集記録は `~/.perp-atlas/fundamentals.db` に保存し、一時的な送信候補と検索セッションはプロセス終了時に破棄する。
+- `FUNDAMENTALS_SEARCH=1` とローカル用の配信契約を設定して起動する。検索と解除にはOpenAIのキーは不要。照会回数・費用だけを `~/.perp-atlas/fundamentals-budget.db` に保存する。記事は確認用にメモリ内で最長5分だけ保持し、検索セッションとともにプロセス終了時に破棄する。
 - AIの外部送信と派生物表示も許諾された場合だけ `FUNDAMENTALS_AI=1` と[比較のAI解説](#比較のai解説v2)の設定を併用する。検索とAI解説の両方のペアリングを拡張側で行う。
 
 ### 招待Worker
@@ -157,16 +157,16 @@ node --input-type=module -e '
 
 - `fundamentals-rotate LABEL` でコードを更新する。失効させる場合は該当ファイルを `.json.disabled` に改名し、再発行は `fundamentals-reissue LABEL` で行う。
 - 管理PCで `npm run worker -- deploy-fundamentals-access` を実行すると、有効な全検索招待の利用者IDとSHA-256ハッシュがWorkerの `FUNDAMENTALS_INVITE_HASHES` に反映される。登録・更新・失効の都度反映が必要。配信契約、上流のAPIキー、機能の有効化はこのコマンドでは変更しない。
-- 認証と送信候補は `ExplanationGate`、定期収集は `FundamentalsCollection` が担当する。収集処理には個人のコードやAIセッションを渡さない。運用開始前に各契約の保存・削除条件がSQLiteのバックアップを含む運用と両立することも確認する。
+- 認証と短期の送信候補は `ExplanationGate`、検索時のAPI照会と予算管理は `FundamentalsCollection` が担当する。定期実行はなく、API照会には個人のコードやAIセッションを渡さない。運用開始前に各契約の保存・削除条件がSQLiteのバックアップを含む運用と両立することも確認する。
 
 ### API契約と費用
 
 許可した拡張Originの `POST /v2/fundamentals/{pair,search,analyze,unpair}` とプリフライトに限る。リクエストはUTF-8のJSONで最大4 KiB。検索コードで取得するBearerは最長1時間。利用者ごとに同時に有効な検索セッションは1つで、再発行・解除により送信候補も失効する。新規検索は利用者ごとに直近60秒で最大12回、契約の上限が低ければその回数まで。同じ検索の続きは、各ページのカーソルを1回だけ使って検索枠を消費せずに取得できる。
 
-検索は丸めた時間範囲の保存済みの版を、1ページ最大50件で返す。送信候補は最長5分で失効する。記事や除外記録の保持期限が先に来る場合は、そのうち最も早い期限で全ページが失効する。AIに送る際は同じ利用者のAI用Bearer、UUID v4の `X-Request-Id`、全ページ取得済みの送信候補、確認したモデル入力のハッシュが必要。既存の通常枠を1回分予約し、送信後の失敗・中断も使用回数に含める。再実行には再検索・再確認が必要。入力や応答の原文を利用台帳には記録しない。[時間範囲と送信項目の仕様](../docs/detail/fundamentals.md)
+新規検索は丸めた時間範囲を毎回APIへ照会する。上流は最大50件×5ページまで取得し、完了した候補を1ページ最大50件で返す。取得時点の内容と配信元の更新日時による参考分析であり、過去の本文の完全再現は保証しない。送信候補は今回の取得から最長5分で失効し、続きのページと確認後の送信だけに使う。再検索への使い回しはしない。AIに送る際は同じ利用者のAI用Bearer、UUID v4の `X-Request-Id`、全ページ取得済みの送信候補、確認したモデル入力のハッシュが必要。既存の通常枠を1回分予約し、送信後の失敗・中断も使用回数に含める。再実行には再検索・再確認が必要。入力や応答の原文を利用台帳には記録しない。[時間範囲と送信項目の仕様](../docs/detail/fundamentals.md)
 
 サーバーは送信前に全ページに対して記事の選択を再現する。必須記事の欠落、時刻の矛盾、欠測があれば費用予約前に拒否する。正確な約定時刻は端末だけに残す。
 
-- `npm run test:fundamentals` で収集・ローカルAPI・招待Worker・拡張の合成試験を実行する。実配信と実モデルには接続しない。
+- `npm run test:fundamentals` で都度検索・ローカルAPI・招待Worker・拡張の回帰試験を実行する。実配信と実モデルには接続しない。
 - `python3 docs/studies/verify-benzinga.py` は Alpaca の固定版の公開資料を照会する。`--live` は契約に従い `APCA_API_KEY_ID` と `APCA_API_SECRET_KEY` を環境に設定したうえで行う実配信の調査。検証対象は3銘柄で、最大50リクエスト。運用する追加銘柄の収録状況は個別に確認する。
 - `npm run test:fundamentals-live -- --confirm-paid` は `.env` の `OPENAI_API_KEY` を使う**有料の開発者向け試験**。架空の英語記事5件で日英・現物騰落の正負を組み合わせ、OpenAI に最大4回直接送信する。実記事、口座、通常の利用台帳は使わない。完了数、段階・方向と判定の整合、待ち時間、使用量を確認できた分の推定費用を出力する。実配信の権利やモデルの要約精度は別途確認する。

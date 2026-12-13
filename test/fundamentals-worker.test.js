@@ -138,6 +138,39 @@ test('a position search sends a common bucket, then only explicitly approved ref
   }
 });
 
+test('on-demand search keeps the reported basis in exact consent and calls search for each operation', async t => {
+  const f = fixture(t);
+  f.page.searchMode = 'on_demand';
+  f.page.coveredIntervals = [];
+  f.page.versions = [{...version, availabilityBasis:'reported', observedAt:new Date(f.page.fetchedAt).toISOString()}];
+  const first = f.open();
+  const articles = await first.send(search);
+  assert.equal(articles.searchMode, 'on_demand');
+  assert.equal(articles.selection.reason, null);
+  assert.deepEqual(articles.selection.gaps, []);
+  const preview = await first.send({op:'preview'});
+  assert.equal(preview.input.evidenceBasis, 'reported_dates');
+  assert.equal(preview.inputHash, await canonicalHash(preview.input));
+  const verify = await first.send({op:'confirm', challenge:preview.challenge});
+  assert.equal((await first.send({op:'verified', challenge:verify.challenge})).op, 'result');
+  assert.deepEqual((await prepareAnalysis(f.calls.at(-1).body, f.page, Date.now())).input, preview.input);
+  first.close();
+  f.page.versions[0].summary = 'A payments provider adopted Solana for merchant settlements.';
+  const second = await f.open().send(search);
+  assert.equal(f.calls.filter(c => c.route === 'search').length, 2);
+  assert.equal(second.selection.articles[0].summary, f.page.versions[0].summary);
+});
+
+test('pagination cannot change the on-demand timestamp semantics', async t => {
+  const f = fixture(t, ({body}, state) => body.cursor && Response.json({...state.page, cursor:null,
+    searchMode:undefined, versions:[], coveredIntervals:[]}));
+  f.page.searchMode = 'on_demand';
+  f.page.coveredIntervals = [];
+  f.page.versions = [{...version, availabilityBasis:'reported', observedAt:new Date(f.page.fetchedAt).toISOString()}];
+  f.page.cursor = 'n'.repeat(43);
+  assert.equal((await f.open().send(search)).code, 'partial');
+});
+
 test('the final page retires a tag, repeated cursors withhold the entire result and no AI is needed for search', async t => {
   const f = fixture(t, ({ body }, state) => {
     if (!body.cursor || state.loop) return;

@@ -30,19 +30,19 @@ export function example(asset, key) {
     })),
   };
   const name = { SOL: 'Solana', BTC: 'Bitcoin', ETH: 'Ethereum' }[asset] ?? asset;
-  const record = (articleId, created, updated, observed, headline, summary) => ({
+  const record = (articleId, created, updated, headline, summary) => ({
     articleId, versionHash: articleId.repeat(64), symbols: [asset + 'USD'], source: 'benzinga',
     url: 'https://benzinga.com/news/fictional/' + articleId, headline, summary,
-    createdAt: iso(created), updatedAt: iso(updated), observedAt: iso(observed),
-    versionAvailableAt: iso(observed), availabilityBasis: 'observed',
+    createdAt: iso(created), updatedAt: iso(updated), observedAt: new Date(retrievedAt).toISOString(),
+    versionAvailableAt: iso(updated), availabilityBasis: 'reported',
   });
   const versions = [
-    record('1', '08:40', '08:47', '08:48', 'Payments Provider Adds ' + name + ' Support for Merchant Settlements',
+    record('1', '08:40', '08:47', 'Payments Provider Adds ' + name + ' Support for Merchant Settlements',
       'A payments provider has added ' + name + ' as a settlement option for merchants.'),
-    record('2', '10:20', '10:22', '10:23', 'Exchange Temporarily Pauses ' + name + ' Withdrawals for Maintenance',
+    record('2', '10:20', '10:22', 'Exchange Temporarily Pauses ' + name + ' Withdrawals for Maintenance',
       'An exchange has suspended ' + asset + ' withdrawals while it performs maintenance.'),
   ];
-  const filing = record('5', '09:30', '09:30', '09:31', 'Fund Files for ' + name + ' ETF',
+  const filing = record('5', '09:30', '09:30', 'Fund Files for ' + name + ' ETF',
     'The application is under review. The regulator has not yet approved the fund.');
   const interpretations = {
     1: { channel: 'demand', effect: 'positive', summary: tr('決済事業者が加盟店向けの精算にこの通貨を採用した。',
@@ -65,12 +65,12 @@ export function example(asset, key) {
         }
         const selection = selectEvidence(context, {
           versions:request.pending ? [filing] : versions, exclusions, gaps, cursor: null,
-          coveredIntervals: [{ from: time - 86_400_000, to: time + 1, reason: 'recorded' }],
+          searchMode: 'on_demand', coveredIntervals: [],
         }, market);
         events = selection.articles.map(({ref, articleId}) =>
           ({ref, stage:'active', uncertainty:'none', ...interpretations[articleId]}));
         input = modelInput(asset, request.locale, market, selection.articles);
-        return { op: 'articles', selection, evidence, context, ai: true, fetchedAt: retrievedAt };
+        return { op: 'articles', selection, evidence, context, searchMode: 'on_demand', ai: true, fetchedAt: retrievedAt };
       }
       if (request.op === 'preview') return { op: 'preview', input, inputHash: await canonicalHash(input), challenge: 'example' };
       const output = { events, focus: 'price' };

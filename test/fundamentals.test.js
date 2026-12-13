@@ -66,6 +66,42 @@ test('validate the entire fixed snapshot including continuation pages', () => {
   assert.equal(select({cursor:'continuation'}).reason, 'partial');
 });
 
+test('on-demand pages use reported dates consistently without claiming historical coverage', () => {
+  const reported = {...early, availabilityBasis:'reported', observedAt:iso(now)};
+  const response = {...page, searchMode:'on_demand', coveredIntervals:[], versions:[reported]};
+  assert.ok(validVersion(reported, 'SOL'));
+  assert.ok(validPage(query, response, now));
+  assert.ok(validPage(query, {...response, versions:[]}, now, response));
+  for (const patch of [
+    {searchMode:'cached'}, {coveredIntervals:page.coveredIntervals}, {versions:[early]},
+    {versions:[{...reported, versionAvailableAt:iso(end)}]},
+    {versions:[{...reported, observedAt:iso(end - 2 * hour)}]},
+  ]) assert.equal(validPage(query, {...response, ...patch}, now), false);
+  assert.equal(validPage(query, response, now, page), false);
+  assert.equal(validPage(query, page, now, response), false);
+  assert.equal(validPage(query, {...response, searchMode:undefined}, now), false);
+});
+
+test('on-demand selection needs no observation history and never backdates a later correction', () => {
+  const reported = {...early, availabilityBasis:'reported', observedAt:iso(now)};
+  const response = {searchMode:'on_demand', coveredIntervals:[], versions:[reported]};
+  const selected = select(response);
+  assert.equal(selected.reason, null);
+  assert.deepEqual(selected.gaps, []);
+  assert.deepEqual(ids(selected), ['1']);
+  const input = modelInput('SOL', 'en', market, selected.articles);
+  assert.equal(input.evidenceBasis, 'reported_dates');
+  assert.equal(input.articles[0].availableAt, reported.updatedAt);
+  const revised = {...reported, versionHash:'f'.repeat(64), updatedAt:iso(position.time + 1),
+    versionAvailableAt:iso(position.time + 1)};
+  const tooLate = select({...response, versions:[revised]});
+  assert.deepEqual(tooLate.articles, []);
+  assert.equal(tooLate.reason, 'no_articles');
+  assert.equal(select({...response, cursor:'next'}).reason, 'partial');
+  assert.equal(select({...response, gaps:[{from:position.time - 1, to:position.time + 1, reason:'delayed'}]}).reason, 'gap');
+  assert.equal(select({...response, gaps:[{from:position.time + 1, to:window.to + 1, reason:'future'}]}).reason, null);
+});
+
 test('only direct Benzinga links, normalized text and explicit subject matches', () => {
   const link = 'https://www.benzinga.com/news/1';
   assert.equal(articleURL(link + '?utm_campaign=a&b=2&a=3&gclid=4#new'), link + '?a=3&b=2');

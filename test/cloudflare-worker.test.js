@@ -29,6 +29,8 @@ async function start(t, { invites = [invite], persist = false, onCall, news, fun
     async outboundService(req) {
       calls++;
       if (news) return news.upstream(req);
+      if (fundamentals?.upstream && new URL(req.url).origin === 'https://data.alpaca.markets')
+        return fundamentals.upstream(req);
       assert.equal(req.url, 'https://api.openai.com/v1/responses');
       assert.equal(req.headers.get('authorization'), 'Bearer offline-model');
       const body = await req.json();
@@ -58,7 +60,8 @@ async function start(t, { invites = [invite], persist = false, onCall, news, fun
     assert.equal(res.headers.get('access-control-allow-origin'), from === origin ? origin : null);
     return data;
   };
-  return { send, calls: () => calls, pair: () => send('pair', 200, { body: { code } }), stop: () => mf.dispose() };
+  return { send, calls: () => calls, pair: () => send('pair', 200, { body: { code } }), stop: () => mf.dispose(),
+    dispatch: (...args) => mf.dispatchFetch(...args) };
 }
 
 test('Workers runtime accepts only pinned beta callers, bounded unique input and valid invitations', async t => {
@@ -208,12 +211,14 @@ test('fundamentals invite gate isolates search and model authorization, and cons
       retentionMs: 172800000, deletionMs: 60000, requestsPerDay: 7200,
       requestMicros: 1, dailyMicros: 7200, searchLimit: 12,
     }),
+    APCA_API_KEY_ID: 'offline-id', APCA_API_SECRET_KEY: 'offline-key',
   };
   const path = 'fundamentals/';
   const end = Math.floor(Date.now() / 3600000) * 3600000;
   const query = { version: 1, asset: 'SOL', bucketEnd: end, hours: 25 };
   const pairing = { body: { code: searchCode } };
-  const searchOnly = await start(t, { key: '', invites: [], fundamentals: { env } });
+  const searchOnly = await start(t, { key: '', invites: [], fundamentals: { env,
+    upstream: () => EdgeResponse.json({ news: [], next_page_token: null }) } });
   await searchOnly.send(path + 'pair', 403, { ...pairing, from: null });
   await searchOnly.send(path + 'pair', 405, { method: 'GET' });
   await searchOnly.send(path + 'pair', 204, { method: 'OPTIONS' });
@@ -223,7 +228,7 @@ test('fundamentals invite gate isolates search and model authorization, and cons
   assert.ok(validPage(query, page));
   await searchOnly.send(path + 'unpair', 200, { token });
   await searchOnly.send(path + 'search', 401, { token, body: query });
-  assert.equal(searchOnly.calls(), 0);
+  assert.equal(searchOnly.calls(), 1);
 
   // A historical article fixture replaces only the collection DO. Exercise the
   // deployed gate, its SQLite transaction and the model transport unchanged.
@@ -241,7 +246,8 @@ test('fundamentals invite gate isolates search and model authorization, and cons
   const fixture = `
     import { DurableObject as TestObject } from 'cloudflare:workers';
     export class TestFeed extends TestObject {
-      search() { return { ...${JSON.stringify(sample)}, fetchedAt: Date.now() }; }
+      search() { return { snapshot: { ...${JSON.stringify(sample)}, fetchedAt: Date.now() } }; }
+      cancel() {}
     }`;
   const output = { events: [{ ref: 'F1', summary: article.summary, channel: 'demand', stage: 'active',
     effect: 'positive', uncertainty: 'none' }], focus: 'price' };
@@ -288,4 +294,84 @@ test('fundamentals invite gate isolates search and model authorization, and cons
   // A rejected duplicate must roll back the consumption marker in the same transaction.
   assert.equal((await ask(user.token, 200)).remaining.standard, 8);
   assert.equal(calls(), 2);
+});
+
+// This runs the real search Durable Object against an offline upstream. It
+// verifies per-operation calls and RPC errors, not live provider entitlement.
+test('on-demand Worker fetches each new search, bounds pages and shares request budgets without cron', async t => {
+  assert.deepEqual(config.triggers.crons, []);
+  const end = Math.floor(Date.now() / 3600000) * 3600000;
+  const query = { version: 1, asset: 'SOL', bucketEnd: end, hours: 25 };
+  const code = randomBytes(32).toString('base64url');
+  const env = {
+    FUNDAMENTALS_SEARCH: '1', FUNDAMENTALS_INVITE_HASHES: JSON.stringify([
+      { user: invite.user, hash: createHash('sha256').update(code).digest('hex') }]),
+    FUNDAMENTALS_LICENSE: JSON.stringify({ scope: 'invite', id: 'offline', holder: 'test',
+      verifiedAt: 1, expiresAt: Date.UTC(2100,0), rights: ['fetch','process','store','display'],
+      delayMs: 0, retentionMs: 300000, requestsPerDay: 4, requestMicros: 1, dailyMicros: 4, searchLimit: 12 }),
+    APCA_API_KEY_ID: 'offline-id', APCA_API_SECRET_KEY: 'offline-key',
+  };
+  let requests = 0;
+  const upstream = req => {
+    const url = new URL(req.url);
+    assert.equal(url.origin + url.pathname, 'https://data.alpaca.markets/v1beta1/news');
+    assert.equal(url.searchParams.get('symbols'), 'SOLUSD');
+    assert.equal(url.searchParams.get('start'), new Date(end - 25 * 3600000).toISOString());
+    assert.equal(url.searchParams.get('end'), new Date(end).toISOString());
+    assert.equal(req.headers.get('APCA-API-KEY-ID'), 'offline-id');
+    assert.equal(req.headers.get('APCA-API-SECRET-KEY'), 'offline-key');
+    requests++;
+    return requests === 3 ? EdgeResponse.json({ news: [], next_page_token: 'next' }) :
+      requests === 4 ? new EdgeResponse('', { status: 500 }) :
+        EdgeResponse.json({ news: [], next_page_token: null });
+  };
+  const app = await start(t, { key: '', invites: [], fundamentals: { env, upstream } });
+  const { token } = await app.send('fundamentals/pair', 200, { body: { code } });
+  assert.equal(app.calls(), 0);
+  const first = await app.send('fundamentals/search', 200, { token, body: query });
+  const second = await app.send('fundamentals/search', 200, { token, body: query });
+  assert.equal(first.searchMode, 'on_demand');
+  assert.deepEqual(first.coveredIntervals, []);
+  assert.deepEqual(first.gaps, []);
+  assert.notEqual(first.snapshotId, second.snapshotId);
+  assert.equal(app.calls(), 2);
+  assert.equal((await app.send('fundamentals/search', 503, { token, body: query })).code, 'partial');
+  assert.equal(app.calls(), 4);
+  assert.equal((await app.send('fundamentals/search', 429, { token, body: query })).code, 'rate_limited');
+  assert.equal(app.calls(), 4);
+});
+
+test('Worker revocation cancels a pending upstream fetch and prevents later page requests', async t => {
+  const code = randomBytes(32).toString('base64url');
+  const env = {
+    FUNDAMENTALS_SEARCH: '1', FUNDAMENTALS_INVITE_HASHES: JSON.stringify([
+      { user: invite.user, hash: createHash('sha256').update(code).digest('hex') }]),
+    FUNDAMENTALS_LICENSE: JSON.stringify({ scope: 'invite', id: 'offline', holder: 'test',
+      verifiedAt: 1, expiresAt: Date.UTC(2100,0), rights: ['fetch','process','store','display'],
+      delayMs: 0, retentionMs: 300000, requestsPerDay: 4, requestMicros: 1, dailyMicros: 4, searchLimit: 12 }),
+    APCA_API_KEY_ID: 'offline-id', APCA_API_SECRET_KEY: 'offline-key',
+  };
+  let entered, release;
+  const started = new Promise(resolve => { entered = resolve; });
+  const blocked = new Promise(resolve => { release = resolve; });
+  const app = await start(t, { key: '', invites: [], fundamentals: { env, upstream: async req => {
+    entered();
+    await blocked;
+    return EdgeResponse.json({ news: [], next_page_token: 'must-not-follow' });
+  } } });
+  const { token } = await app.send('fundamentals/pair', 200, { body: { code } });
+  const request = app.dispatch('https://beta.example.org/v2/fundamentals/search', {
+    method: 'POST', headers: {
+      origin, authorization: 'Bearer ' + token, 'content-type': 'application/json',
+    }, body: JSON.stringify({ version: 1, asset: 'SOL', bucketEnd: Math.floor(Date.now() / 3600000) * 3600000, hours: 25 }),
+  }).then(result => result.status, error => error.name);
+  await started;
+  await app.send('fundamentals/unpair', 200, { token });
+  let timer;
+  try {
+    assert.equal(await Promise.race([request, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Error('Search cancellation did not arrive')), 2000);
+    })]), 401);
+  } finally { clearTimeout(timer); release(); }
+  assert.equal(app.calls(), 1);
 });

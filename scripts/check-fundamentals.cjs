@@ -107,13 +107,16 @@ async function exercise(browser, locale) {
         assert.deepEqual(timing.match(/\d+/g), [view === 'open' || view === 'candle' ? '1' : '2',
           view === 'candle' ? '1' : '0', '0']);
         assert.equal(await root.locator('a').count(), 0);
-        if (view === 'close') assert.match(await root.innerText(), /新規後に判明|Learned after opening/);
+        if (view === 'close') assert.match(await root.innerText(), /配信元の更新日時が新規後|Reported update after opening/);
+        assert.match(await root.innerText(), /今回取得した記事による参考分析|Reference analysis uses articles retrieved now/);
+        assert.doesNotMatch(await root.innerText(), /対象期間の収録を確認|Window covered|publisher-certified/);
         await root.locator('.fund-preview').click();
         assert.doesNotMatch(await root.innerText(), /OpenAI|通常枠1回|1 standard use/);
         const input = JSON.parse(await root.locator('pre').innerText());
         assert.equal(input.market.price, price);
         assert.equal(input.locale, locale.slice(0, 2));
         assert.equal(input.asset, asset);
+        assert.equal(input.evidenceBasis, 'reported_dates');
         assert.equal(input.articles.at(-1).relation, view === 'candle' ? 'inside' : 'before');
         assert.doesNotMatch(JSON.stringify(input), /owner|url|versionHash|openedAt|articleId/);
         await root.locator('.fund-submit').press('Enter');

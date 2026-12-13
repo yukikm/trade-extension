@@ -5,10 +5,10 @@ import { ApiError } from './market-data.js';
 
 export function localFundamentals(config, explanations) {
   const { now, fetcher, modelKey, fundamentalsEnv: env = {} } = config;
-  // Only the CLI opts into the user's database and collection timer. Embedded
-  // servers and tests must not open, erase or poll the production history.
-  const collector = config.fundamentalsCollector ?? (config.fundamentalsFile &&
-    startFundamentalsCollection(env, config.fundamentalsFile));
+  // Only request/cost counters persist. Embedded servers use memory unless
+  // explicitly given a budget database; no process starts a news poller.
+  const collector = config.fundamentalsCollector ??
+    startFundamentalsCollection(env, config.fundamentalsFile, { now, fetcher });
   const timers = new Set(), pending = new Map();
   let db, gate;
   function init() {
@@ -18,7 +18,7 @@ export function localFundamentals(config, explanations) {
     return createFundamentalsGate({
       env, scope: 'local', now, fetcher, modelKey, pending,
       usage: explanations.usage, authenticate: explanations.authenticate,
-      search: input => collector.search(input),
+      search: (input, signal) => collector.search(input, signal),
       invites() {
         const code = env.FUNDAMENTALS_PAIRING_CODE;
         if (typeof code !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(code) ||
