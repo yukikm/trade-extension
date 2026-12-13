@@ -1,6 +1,7 @@
 import { tr, currentLanguage } from './i18n.js';
 import { explanationSpec, validExplanation } from './explanation-contract.js';
 import { explanationOrigin } from './explanation-endpoint.js';
+import { publicFundamentals } from './fundamentals-endpoint.js';
 import { historyRevisionKey, journalBaseline, storedHistory } from './review-history.js';
 
 const destination = new URL(explanationOrigin);
@@ -147,7 +148,8 @@ export function initExplanationSettings() {
       status.textContent = errorText('unauthorized');
       void update();
     }, current.expiresAt - Date.now() + 1);
-    summary.textContent = tr('AI解説 · ', 'AI explanations · ') + (connected
+    summary.textContent = (publicFundamentals ? tr('比較のAI解説（招待制） · ', 'AI comparisons (invite only) · ') :
+      tr('AI解説 · ', 'AI explanations · ')) + (connected
       ? tr('接続中', 'Connected') : tr('未接続', 'Disconnected'));
     label.hidden = pair.hidden = connected;
     disconnect.hidden = !connected;
@@ -179,7 +181,11 @@ export function initExplanationSettings() {
   const disconnect = button(tr('接続を解除', 'Disconnect'), event => change(event, false));
   const actions = el('div', '', 'ai-actions');
   actions.append(label, pair, disconnect);
-  panel.append(summary, el('p', tr(
+  panel.append(summary);
+  if (publicFundamentals) panel.append(el('p', tr(
+    'ファンダメンタル分析は接続コードなしで使えます。以下は比較のAI解説用です。',
+    'Fundamentals works without a code. This connection is for AI comparisons.')));
+  panel.append(el('p', tr(
     explanationOrigin + ' の解説サーバーで発行したコードを使います。APIキーは入力しないでください。送信は質問ごとに確認します。',
     'Use the code from the explanation server at ' + explanationOrigin + '. Never enter an API key. You review each request before sending.')), actions, status);
   chrome.storage.onChanged.addListener((changes, area) => {

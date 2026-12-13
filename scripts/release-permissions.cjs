@@ -17,13 +17,13 @@ function exact(actual, expected, label) {
 
 function checkReleaseManifest(manifest, edition) {
   assert.ok(['standard', 'beta'].includes(edition));
-  const optional = edition === 'beta' ? [...commonOptional, betaOrigin] : commonOptional;
+  const required = edition === 'beta' ? [...requiredOrigins, betaOrigin] : requiredOrigins;
   exact(manifest.permissions, apiPermissions, 'required API permissions');
   exact(manifest.optional_permissions ?? [], [], 'optional API permissions');
-  exact(manifest.host_permissions, requiredOrigins, 'required host permissions');
-  exact(manifest.optional_host_permissions, optional, 'optional host permissions');
+  exact(manifest.host_permissions, required, 'required host permissions');
+  exact(manifest.optional_host_permissions, commonOptional, 'optional host permissions');
   exact(new Set(manifest.content_scripts.flatMap(script => script.matches)), scriptOrigins, 'content script hosts');
-  return { required:{permissions:apiPermissions, origins:requiredOrigins}, optional };
+  return { required:{permissions:apiPermissions, origins:required}, optional:commonOptional };
 }
 
 async function checkInstalledPermissions(worker, edition) {
@@ -42,7 +42,7 @@ async function checkInstalledPermissions(worker, edition) {
   assert.deepEqual(effective.activeOptional, [], 'fresh profile unexpectedly covers an optional host');
   exact(effective.granted.permissions, apiPermissions, 'effective API permissions');
   // getAll can also report injection rights from content_scripts.matches.
-  const allowed = new Set([...requiredOrigins, ...scriptOrigins]);
+  const allowed = new Set([...expected.required.origins, ...scriptOrigins]);
   assert.deepEqual(effective.granted.origins.filter(origin => !allowed.has(origin)), [], 'unexpected effective host');
 }
 

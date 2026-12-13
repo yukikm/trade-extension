@@ -1,4 +1,4 @@
-// Private search and generation share one authorization gate. Each new search
+// Search and generation share one authorization gate. Each new search
 // queries the provider. Its result belongs only to that confirmation operation.
 import { createHash, randomBytes } from 'node:crypto';
 import { compareInstant, parseInstant, selectEvidence, validPage } from '../extension/fundamentals.js';
@@ -77,13 +77,14 @@ function compatibleSelection({ asset, market, refs }, snapshot) {
   return false;
 }
 
-// Local SQLite lives in memory. The invite deployment uses the authentication
-// DO's SQLite with transactional reservations in its shared usage ledger.
+// Local SQLite lives in memory. The public and invitation deployments have
+// separate gate objects with their own transactional usage ledgers.
 export function createFundamentalsGate({ env, scope, sql, transaction, now = Date.now, invites,
   search, usage, authenticate, pending, modelKey, fetcher, schedule, canAnalyze = () => true }) {
   const rows = (query, ...args) => sql.exec(query, ...args).toArray();
   const first = (...args) => rows(...args)[0];
   const searches = new Map();
+  const isPublic = scope === 'public';
 
   sql.exec(`CREATE TABLE IF NOT EXISTS fundamental_sessions (
     id TEXT PRIMARY KEY, user_id TEXT UNIQUE NOT NULL, origin TEXT NOT NULL,
@@ -96,6 +97,10 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
     page INTEGER NOT NULL, cursor TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(snapshot_id,page))`);
   sql.exec('CREATE TABLE IF NOT EXISTS fundamental_attempts (source TEXT NOT NULL, at_ms INTEGER NOT NULL)');
   sql.exec('CREATE TABLE IF NOT EXISTS fundamental_reads (user_id TEXT NOT NULL, at_ms INTEGER NOT NULL)');
+  if (isPublic) {
+    sql.exec('CREATE INDEX IF NOT EXISTS read_source ON fundamental_reads(user_id)');
+    sql.exec('CREATE INDEX IF NOT EXISTS read_time ON fundamental_reads(at_ms)');
+  }
 
   function revoke(id) {
     sql.exec('DELETE FROM fundamental_sessions WHERE id = ?', id);
@@ -106,12 +111,19 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
     const at = now();
     const license = readFundamentalsLicense(env, scope, at);
     let users;
-    if (license) {
+    if (license && !isPublic) {
       try { users = invites(); } catch { /* purge when an invite set becomes unusable */ }
     }
-    for (const row of rows('SELECT * FROM fundamental_sessions')) {
-      if (row.expires <= at || row.revision !== license?.revision || users?.get(row.code_hash) !== row.user_id)
-        revoke(row.id);
+    if (isPublic) {
+      // Only materialize expired or invalidated operations. The entire live
+      // population need not be loaded into JS on each public request.
+      for (const row of rows('SELECT id FROM fundamental_sessions WHERE expires <= ? OR revision <> ?',
+        at, license?.revision ?? '')) revoke(row.id);
+    } else {
+      for (const row of rows('SELECT * FROM fundamental_sessions')) {
+        if (row.expires <= at || row.revision !== license?.revision || users?.get(row.code_hash) !== row.user_id)
+          revoke(row.id);
+      }
     }
     for (const row of rows('DELETE FROM fundamental_snapshots WHERE expires <= ? RETURNING id', at))
       pending.get(row.id)?.abort();
@@ -121,7 +133,7 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
   }
   function access() {
     const { license, users } = clean();
-    if (!license || !users) throw unavailable();
+    if (!license || (!isPublic && !users)) throw unavailable();
     return { license, users };
   }
 
@@ -146,6 +158,13 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
     const row = first('SELECT * FROM fundamental_sessions WHERE id = ? AND origin = ?', id, origin);
     if (!row || row.expires <= now()) throw unauthorized();
     return row;
+  }
+  // Public operations use an ephemeral bearer as the owner, never a shared
+  // network address. The address-derived digest gates access and spending.
+  function caller(id, origin, source) {
+    const owner = session(id, origin);
+    if (isPublic && owner.code_hash !== source) throw unauthorized();
+    return owner;
   }
   function snapshot(id, origin) {
     if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(id)) throw invalid();
@@ -190,6 +209,10 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
       pages.push(page);
     }
     transaction(() => {
+      // No persistent public session is created until a valid search succeeds.
+      // It expires with this single snapshot, including after a DO restart.
+      if (isPublic) sql.exec('INSERT INTO fundamental_sessions VALUES (?,?,?,?,?,?)',
+        owner.id, owner.user_id, owner.origin, owner.code_hash, license.revision, expiresAt);
       sql.exec('INSERT INTO fundamental_snapshots (id,session_id,expires,cursor) VALUES (?,?,?,?)',
         snapshotId, owner.id, expiresAt, pages[0].cursor);
       pages.forEach((page, i) => sql.exec('INSERT INTO fundamental_pages VALUES (?,?,?,?)',
@@ -198,9 +221,10 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
     return pages[0];
   }
 
-  async function read({ id, origin, input, signal }) {
+  async function read({ id, origin, input, signal, source }) {
     const { license } = access();
-    const owner = session(id, origin);
+    const owner = isPublic && !input?.snapshotId ?
+      { id, user_id: id, origin, code_hash: source, expires: license.expiresAt } : caller(id, origin, source);
     validateSearch(input, now());
     if (input.snapshotId) {
       const row = snapshot(input.snapshotId, origin);
@@ -211,10 +235,12 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
       return page;
     }
     assertLicensedAsset(license, input.asset);
+    if (isPublic && (searches.has(id) || first('SELECT id FROM fundamental_sessions WHERE id = ?', id))) throw stale();
     // Only a new search consumes a slot. Single-use cursors finish that search.
-    if (first('SELECT count(*) n FROM fundamental_reads WHERE user_id = ?', owner.user_id).n >=
+    const reader = isPublic ? source : owner.user_id;
+    if (first('SELECT count(*) n FROM fundamental_reads WHERE user_id = ?', reader).n >=
         license.searchLimit) throw limited();
-    sql.exec('INSERT INTO fundamental_reads VALUES (?, ?)', owner.user_id, now());
+    sql.exec('INSERT INTO fundamental_reads VALUES (?, ?)', reader, now());
     const controller = new AbortController(), key = 'fundamentals-search:' + random();
     const controllers = searches.get(id) ?? new Set();
     searches.set(id, controllers);
@@ -230,7 +256,8 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
       combined.throwIfAborted();
       // Never resurrect access revoked while waiting for the provider.
       const active = access();
-      const page = save(input, result, session(id, origin), active.license);
+      if (isPublic && license.revision !== active.license.revision) throw stale();
+      const page = save(input, result, isPublic ? owner : session(id, origin), active.license);
       await schedule(page.expiresAt);
       access();
       session(id, origin);
@@ -238,7 +265,8 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
       return page;
     } catch (error) {
       access();
-      session(id, origin);
+      if (isPublic) revoke(id);
+      else session(id, origin);
       throw error;
     } finally {
       pending.delete(key);
@@ -247,15 +275,16 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
     }
   }
 
-  async function analyze({ id, origin, input, requestId, signal }) {
+  async function analyze({ id, origin, input, requestId, signal, source }) {
     if (typeof requestId !== 'string' || !uuid.test(requestId)) throw invalid();
+    const authorize = () => isPublic ? { user: caller(id, origin, source).user_id } : authenticate(id, origin);
     function check() {
       const { license } = access();
       // The client keeps articles on AI-only errors. Check the search grant
       // first so a simultaneous revocation also clears the displayed text.
       const row = snapshot(input.snapshotId, origin);
       if (!license.ai || !modelKey?.trim() || !usage) throw new ApiError(403, 'feature_disabled');
-      const ai = authenticate(id, origin);
+      const ai = authorize();
       if (row.owner.user_id !== ai.user) throw new ApiError(403, 'forbidden');
       if (row.cursor) throw stale();
       return { ...row, ai };
@@ -269,6 +298,7 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
     const prepared = await prepareAnalysis(input, archive, now());
     if (!compatibleSelection(input, archive)) throw stale();
     const { ai, session_id } = check();
+    const spender = isPublic ? source : ai.user;
     const controller = new AbortController();
     const abort = AbortSignal.any([signal, controller.signal, ...(ai.signal ? [ai.signal] : [])]);
     abort.throwIfAborted();
@@ -277,7 +307,7 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
     // cannot be used again, even with a fresh request ID or after a timeout.
     const settle = transaction(() => {
       sql.exec('UPDATE fundamental_snapshots SET consumed = 1 WHERE id = ?', row.id);
-      return usage.reserve(ai.user, requestId, 'standard', prepared.ceiling);
+      return usage.reserve(spender, requestId, 'standard', prepared.ceiling);
     });
     const keys = [id, session_id, row.id];
     for (const key of keys) pending.set(key, controller);
@@ -285,15 +315,15 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
       const analysis = await runAnalysis({ modelKey, fetcher }, prepared, abort, settle);
       abort.throwIfAborted();
       const { license } = access();
-      if (!license.ai || authenticate(id, origin).user !== session(session_id, origin).user_id ||
+      if (!license.ai || authorize().user !== session(session_id, origin).user_id ||
           now() >= row.expires) throw stale();
-      return { analysis, remaining: usage.remaining(ai.user) };
+      return { analysis, remaining: usage.remaining(spender) };
     } catch (error) {
       // Revoking search access can itself abort the model request. Tell the
       // client to erase the articles even if a transport error arrives first.
       clean();
       if (now() >= row.expires || !first('SELECT 1 FROM fundamental_sessions WHERE id = ?', session_id)) throw stale();
-      authenticate(id, origin);
+      authorize();
       throw error;
     } finally {
       for (const key of keys) if (pending.get(key) === controller) pending.delete(key);
@@ -302,8 +332,14 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
 
   async function handle(request) {
     const { action, id, source, origin } = request;
-    if (action === 'pair') return pair(id, source, origin);
-    if (action === 'unpair') {
+    if (isPublic && (!/^[a-f0-9]{64}$/.test(source || '') || !/^[a-f0-9]{64}$/.test(id || ''))) throw unauthorized();
+    if (isPublic && action === 'quota') {
+      access();
+      caller(id, origin, source);
+      return { remaining: usage.remaining(source) };
+    }
+    if (!isPublic && action === 'pair') return pair(id, source, origin);
+    if (!isPublic && action === 'unpair') {
       session(id, origin);
       revoke(id);
       return { revoked: true };

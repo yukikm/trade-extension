@@ -46,17 +46,19 @@ with zipfile.ZipFile(standard) as local, zipfile.ZipFile(hosted) as beta:
             sys.exit('Local ZIP differs from source: ' + name)
         if beta.read(name) != content:
             changed.add(name)
-    if changed != {'manifest.json', 'explanation-endpoint.js'}:
+    if changed != {'manifest.json', 'explanation-endpoint.js', 'fundamentals-endpoint.js'}:
         sys.exit('Unexpected differences between ZIPs')
     expected = json.loads(local.read('manifest.json'))
     if expected.get('version') != version or 'key' in expected:
         sys.exit('Unexpected local manifest')
     expected['key'] = key
-    expected['optional_host_permissions'].append(origin + '/*')
+    expected['host_permissions'].append(origin + '/*')
     if json.loads(beta.read('manifest.json')) != expected:
         sys.exit('Unexpected beta identity, version or permissions')
     if beta.read('explanation-endpoint.js').decode() != 'export const explanationOrigin = ' + json.dumps(origin) + ';':
         sys.exit('Unexpected beta endpoint')
+    if beta.read('fundamentals-endpoint.js').decode() != 'export const publicFundamentals = true;':
+        sys.exit('Unexpected beta fundamentals mode')
     print(len(files))
 `, join('dist', files[0]), join('dist', files[1]), version, origin, betaManifestKey]).trim();
 

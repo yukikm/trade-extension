@@ -63,8 +63,8 @@ async function run() {
     assert.equal(manifest.id, betaExtensionId);
     const installed = await worker.evaluate(() => chrome.runtime.getManifest());
     assert.equal(installed.key, betaManifestKey);
-    assert.ok(installed.optional_host_permissions.includes(origin + '/*'));
-    assert.ok(!installed.host_permissions.includes(origin + '/*'));
+    assert.ok(!installed.optional_host_permissions.includes(origin + '/*'));
+    assert.ok(installed.host_permissions.includes(origin + '/*'));
     // Never send the invite to a host inferred from a ZIP or page. Only allow
     // the exact routes, in order, and at most one explanation request.
     await worker.evaluate(({ origin, live, previewOnly }) => {

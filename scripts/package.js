@@ -56,10 +56,12 @@ with tempfile.TemporaryDirectory(dir=output.parent) as directory:
                 if origin and name == 'manifest.json':
                     manifest = json.loads(file.read_bytes())
                     manifest['key'] = beta_key
-                    manifest['optional_host_permissions'].append(origin + '/*')
+                    manifest['host_permissions'].append(origin + '/*')
                     content = json.dumps(manifest, indent=2)
                 elif origin and name == 'explanation-endpoint.js':
                     content = 'export const explanationOrigin = ' + json.dumps(origin) + ';'
+                elif origin and name == 'fundamentals-endpoint.js':
+                    content = 'export const publicFundamentals = true;'
                 else:
                     content = file.read_bytes()
                 # Use the ZIP epoch and regular Unix file mode for both source

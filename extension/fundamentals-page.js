@@ -1,5 +1,6 @@
 import { tr } from './i18n.js';
 import { explanationOrigin } from './explanation-endpoint.js';
+import { publicFundamentals } from './fundamentals-endpoint.js';
 import { example } from './fundamentals-demo.js';
 import { historyRevisionKey } from './review-history.js';
 import './fundamentals-ui.js';
@@ -66,7 +67,7 @@ export function mountFundamentals(container, { context, closeContext, demo, vali
 }
 
 export function initFundamentalsSettings(panel) {
-  if (!installed() || !panel) return;
+  if (publicFundamentals || !installed() || !panel) return;
   const mode = document.getElementById('mode');
   const heading = make('summary', tr('ファンダメンタル記事の検索', 'Fundamentals search'));
   const label = make('label', tr('検索専用コード', 'Search access code'));

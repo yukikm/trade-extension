@@ -35,7 +35,7 @@
 | `storage` | ロケール、ローカル設定・ガード、見積もり等の状態管理。データの種類によりChromeのlocal/session、IndexedDBを併用。 |
 | 必須の取引画面5ホスト | `app.bulk.trade`、`app.pacifica.fi`、`www.phoenix.trade`、`jup.ag`、`gmtrade.xyz`。content scriptのmatchesには `trade.gmtrade.xyz`、`phoenix.trade`、`app.phoenix.trade` もある。対応画面で読み取り用パネルを表示する。 |
 | 必須のデータ取得6ホスト | `mainnet-api1.bulk.trade`、`api.pacifica.fi`、`perp-api.phoenix.trade`、`perps-api.jup.ag`、`gmtrade-web-backend.gmtrade.xyz` と `api.geckoterminal.com`。足、公開市場や、ユーザーが選んだ公開アドレスに関する読取照会を行う。 |
-| 任意のホスト | `http://127.0.0.1/*` は本人のローカル市場・解説サーバー用。`api.mainnet-beta.solana.com` と `gmx-solana-sqd.squids.live` はGMTradeの読み取り用。招待版だけが `perp-atlas-explanations.perp-atlas.workers.dev` を任意ホストに追加し、接続・解説への同意時に使う。 |
+| 任意のホスト | `http://127.0.0.1/*` は本人のローカル市場・解説サーバー用。`api.mainnet-beta.solana.com` と `gmx-solana-sqd.squids.live` はGMTradeの読み取り用。監査時の招待版は `perp-atlas-explanations.perp-atlas.workers.dev` を任意ホストに追加した。v0.25.1のベータ版ではファンダメンタル分析用にこのホストのみを必須に追加した。通常版は変更なし。 |
 
 ## 再現
 

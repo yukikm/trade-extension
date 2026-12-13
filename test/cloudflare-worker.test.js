@@ -8,7 +8,7 @@ import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { betaExtensionOrigin as origin } from '../scripts/beta-identity.js';
-import { canonicalHash, modelInput, validPage } from '../extension/fundamentals.js';
+import { canonicalHash, modelInput, selectEvidence, validPage } from '../extension/fundamentals.js';
 import { exampleRequests, explanationSpec, validExplanation } from '../extension/explanation-contract.js';
 
 const config = JSON.parse(readFileSync(new URL('../server/worker/wrangler.jsonc', import.meta.url)));
@@ -29,7 +29,8 @@ async function start(t, { invites = [invite], persist = false, onCall, news, fun
     async outboundService(req) {
       calls++;
       if (news) return news.upstream(req);
-      if (fundamentals?.upstream && new URL(req.url).origin === 'https://data.alpaca.markets')
+      if (fundamentals?.upstream && ['https://data.alpaca.markets', 'https://api.cryptobriefing.com',
+        'https://pro-api.coingecko.com'].includes(new URL(req.url).origin))
         return fundamentals.upstream(req);
       assert.equal(req.url, 'https://api.openai.com/v1/responses');
       assert.equal(req.headers.get('authorization'), 'Bearer offline-model');
@@ -47,8 +48,9 @@ async function start(t, { invites = [invite], persist = false, onCall, news, fun
     },
   }));
   t.after(() => mf.dispose());
-  const send = async (path, status, { body, token, id, from = origin, method = path === 'quota' ? 'GET' : 'POST' } = {}) => {
+  const send = async (path, status, { body, token, id, ip, from = origin, method = path === 'quota' ? 'GET' : 'POST' } = {}) => {
     const headers = { 'content-type': 'application/json' };
+    if (ip) headers['cf-connecting-ip'] = ip;
     if (from) headers.origin = from;
     if (id) headers['x-request-id'] = id;
     if (token) headers.authorization = 'Bearer ' + token;
@@ -339,6 +341,202 @@ test('on-demand Worker fetches each new search, bounds pages and shares request 
   assert.equal(app.calls(), 4);
   assert.equal((await app.send('fundamentals/search', 429, { token, body: query })).code, 'rate_limited');
   assert.equal(app.calls(), 4);
+});
+
+const publicPath = 'public/fundamentals/';
+const operation = () => randomBytes(32).toString('base64url');
+const ip = '192.0.2.10', otherIp = '192.0.2.11';
+
+// Exercise both production Durable Objects. Only the external services are offline.
+async function publicApp(t, { env = {}, policy = {}, count = 1, onSearch, ...options } = {}) {
+  const end = Math.floor(Date.now() / 3600000) * 3600000;
+  const query = { version: 1, asset: 'SOL', bucketEnd: end, hours: 25 };
+  const market = { pool: 'orca-sol-usdc', basis: 'assumed', start: end - 300000, end, price: '1', volume: null, venue: null };
+  const license = {
+    scope: 'public', provider: 'cryptobriefing', id: 'offline', holder: 'test', historyDays: 30,
+    verifiedAt: 1, expiresAt: Date.UTC(2100, 0), delayMs: 0, retentionMs: 300000,
+    rights: ['fetch','process','store','display','externalAI','translate','derivatives','retention'],
+    requestsPerDay: 100, requestMicros: 1, dailyMicros: 100, searchLimit: 12, ...policy,
+  };
+  const inputs = [];
+  const app = await start(t, { ...options, fundamentals: {
+    env: {
+      FUNDAMENTALS_PUBLIC: '1', FUNDAMENTALS_PUBLIC_LICENSE: JSON.stringify(license),
+      FUNDAMENTALS_PUBLIC_SALT: 's'.repeat(32), FUNDAMENTALS_PUBLIC_BUDGET_MICROS: '1000000',
+      COINGECKO_API_KEY: 'offline-market', CRYPTOBRIEFING_KEY: 'offline-briefing', ...env,
+    },
+    async upstream(req) {
+      assert.equal(req.headers.get('authorization'), null);
+      assert.equal(req.headers.get('cf-connecting-ip'), null);
+      const url = new URL(req.url);
+      if (url.origin + url.pathname === 'https://api.cryptobriefing.com/news') {
+        await onSearch?.();
+        assert.equal(url.searchParams.get('public_id'), 'cg:solana');
+        assert.equal(req.headers.get('x-api-key'), 'offline-briefing');
+        const offset = Number(url.searchParams.get('after')?.slice(-12) || 0);
+        return EdgeResponse.json(Array.from({ length: Math.min(25, count - offset) }, (_, i) => ({
+          id: '562d5144-8978-44d2-8ca8-' + String(offset + i + 1).padStart(12, '0'),
+          source_type: 'article', version: 1, timestamp: end / 1000 - 600,
+          tickers: [{ symbol: 'SOL', asset_class: 'crypto', public_id: 'cg:solana' }],
+          source_url: 'https://cryptobriefing.com/solana-test/', headline: 'Solana adopted for payments',
+          short_context: 'The company said it will use the network for payments for all of its merchants in the United States.',
+        })));
+      }
+      assert.equal(url.origin + url.pathname, 'https://pro-api.coingecko.com/api/v3/coins/solana/market_chart/range');
+      assert.equal(req.headers.get('x-cg-pro-api-key'), 'offline-market');
+      const values = n => [[end - 86400000, n], [end, n + 1]];
+      return EdgeResponse.json({ prices: values(100), market_caps: values(5000), total_volumes: values(2000) });
+    },
+    complete(input) {
+      inputs.push(input);
+      const result = { focus: 'price', events: [{ ref: 'F1', summary: 'A provider adopted Solana for payments.',
+        channel: 'demand', stage: 'active', effect: 'positive', uncertainty: 'none' }],
+        synthesis: { refs: ['F1'], summary: 'The payment report preceded a spot pool rise. CoinGecko also shows a higher price.' } };
+      return EdgeResponse.json({ status: 'completed', usage: { input_tokens: 150, output_tokens: 50 },
+        output: [{ type: 'message', role: 'assistant', status: 'completed',
+          content: [{ type: 'output_text', text: JSON.stringify(result) }] }] });
+    },
+  } });
+  const send = (action, status, token, body = {}, extra) =>
+    app.send(publicPath + action, status, { ip, token, body, ...extra });
+  async function preview(page) {
+    assert.ok(validPage(query, page));
+    const { articles, refs, coinGecko, reason } = selectEvidence({ ...market, asset: 'SOL' }, page, market);
+    assert.equal(reason, null);
+    assert.equal(coinGecko.current.at, end);
+    const input = modelInput('SOL', 'en', market, articles, coinGecko);
+    return { input, body: { version: 1, locale: 'en', asset: 'SOL', market, refs,
+      snapshotId: page.snapshotId, inputHash: await canonicalHash(input) } };
+  }
+  return { ...app, inputs, query, preview, request: send };
+}
+
+test('public fundamentals requires its own license and budget, with no client pairing or arbitrary inputs', async t => {
+  for (const options of [{ env: { FUNDAMENTALS_PUBLIC: '0' } }, { policy: { scope: 'invite' } },
+    { policy: { rights: ['fetch','process','store','display'] } },
+    { env: { FUNDAMENTALS_PUBLIC_BUDGET_MICROS: '0' } }, { env: { FUNDAMENTALS_PUBLIC_SALT: '' } },
+    { env: { COINGECKO_API_KEY: '' } }, { key: '' }]) {
+    const app = await publicApp(t, options);
+    assert.equal((await app.request('search', 503, operation(), app.query)).code, 'fundamentals_disabled');
+    assert.equal(app.calls(), 0);
+    await app.stop();
+  }
+  const { request, send, calls, query } = await publicApp(t);
+  const token = operation();
+  await send(publicPath + 'search', 204, { method: 'OPTIONS' });
+  await send(publicPath + 'search', 405, { method: 'GET' });
+  await request('pair', 404, token);
+  await request('search', 403, token, query, { from: 'https://other.example' });
+  await request('search', 403, token, query, { from: null });
+  await request('search', 401, undefined, query);
+  await request('search', 401, 'invalid', query);
+  await request('search', 400, token, { ...query, code: 'client-supplied' });
+  await request('search', 400, token, { ...query, skipCoinGecko: true });
+  await request('quota', 401, token);
+  assert.equal(calls(), 0);
+});
+
+test('public confirmation and usage are bound to the operation and connection, isolated from invite sessions', async t => {
+  const { request, send, pair, query, preview, inputs, calls } = await publicApp(t);
+  const a = operation(), b = operation();
+  const first = await request('search', 200, a, query);
+  const second = await request('search', 200, b, query);
+  assert.notEqual(first.snapshotId, second.snapshotId);
+  const { body, input } = await preview(first);
+  assert.equal(calls(), 4);
+  await request('search', 409, a, query);
+  await request('quota', 401, a, {}, { ip: otherIp });
+  await request('quota', 400, a, { user: 'other' });
+  assert.equal((await request('quota', 200, a)).remaining.standard, 10);
+  await send('quota', 401, { token: a });
+  const member = await pair();
+  await request('quota', 401, member.token);
+  const id = randomUUID();
+  await request('analyze', 401, a, body, { id, ip: otherIp });
+  await request('analyze', 403, b, body, { id });
+  await request('analyze', 409, a, { ...body, inputHash: '0'.repeat(64) }, { id });
+  assert.equal(calls(), 4);
+  const result = await request('analyze', 200, a, body, { id });
+  assert.deepEqual(result.analysis.synthesis.refs, ['F1']);
+  assert.deepEqual(inputs, [input]);
+  await request('analyze', 409, a, body, { id: randomUUID() });
+  assert.equal((await request('quota', 200, b)).remaining.standard, 9);
+  assert.equal((await send('quota', 200, { token: member.token })).remaining.standard, 10);
+  assert.equal(calls(), 5);
+});
+
+test('public searches throttle new operations and preserve page ownership without invites', async t => {
+  const app = await publicApp(t, { policy: { searchLimit: 2 }, count: 51, invites: [] });
+  const { request, query, calls } = app;
+  const a = operation(), b = operation();
+  const first = await request('search', 200, a, query);
+  const next = { version: 1, snapshotId: first.snapshotId, cursor: first.cursor };
+  assert.ok(next.cursor);
+  await request('search', 200, b, query);
+  await request('search', 429, operation(), query);
+  await request('search', 409, b, next);
+  await request('search', 401, a, next, { ip: otherIp });
+  const last = await request('search', 200, a, next);
+  assert.ok(validPage(query, last, Date.now(), first));
+  assert.equal(last.cursor, null);
+  await request('search', 409, a, next);
+  assert.equal(calls(), 8);
+  await request('search', 200, operation(), query, { ip: otherIp });
+  assert.equal(calls(), 12);
+});
+
+test('public model budget refuses the charge before contacting OpenAI', async t => {
+  const { request, query, preview, calls } = await publicApp(t, { env: { FUNDAMENTALS_PUBLIC_BUDGET_MICROS: '1' } });
+  const token = operation();
+  const { body } = await preview(await request('search', 200, token, query));
+  const rejected = await request('analyze', 429, token, body, { id: randomUUID() });
+  assert.equal(rejected.code, 'budget_exceeded');
+  assert.equal((await request('quota', 200, token)).remaining.standard, 10);
+  assert.equal(calls(), 2);
+});
+
+test('public operation cannot be replayed while fetching or used after the policy changes', async t => {
+  const persist = mkdtempSync(join(tmpdir(), 'perp-atlas-policy-'));
+  t.after(() => rmSync(persist, { recursive: true, force: true }));
+  const started = Promise.withResolvers(), done = Promise.withResolvers();
+  const app = await publicApp(t, { persist, onSearch() { started.resolve(); return done.promise; } });
+  const token = operation();
+  const pending = app.request('search', 200, token, app.query);
+  await Promise.race([started.promise, pending]);
+  try {
+    await app.request('search', 409, token, app.query);
+    await app.request('quota', 401, token);
+    assert.equal(app.calls(), 1);
+  } finally { done.resolve(); }
+  const { body } = await app.preview(await pending);
+  await app.stop();
+  const changed = await publicApp(t, { persist, policy: { id: 'new-license' } });
+  await changed.request('quota', 401, token);
+  await changed.request('analyze', 409, token, body, { id: randomUUID() });
+  assert.equal(changed.calls(), 0);
+});
+
+test('new operations and Worker restarts cannot reset the public allowance for one connection', async t => {
+  const persist = mkdtempSync(join(tmpdir(), 'perp-atlas-public-'));
+  t.after(() => rmSync(persist, { recursive: true, force: true }));
+  const options = { invites: [], persist };
+  const app = await publicApp(t, options);
+  for (let i = 0; i < 10; i++) {
+    const token = operation();
+    const { body } = await app.preview(await app.request('search', 200, token, app.query));
+    const result = await app.request('analyze', 200, token, body, { id: randomUUID() });
+    assert.equal(result.remaining.standard, 9 - i);
+  }
+  const token = operation();
+  const { body } = await app.preview(await app.request('search', 200, token, app.query));
+  await app.stop();
+  const restarted = await publicApp(t, options);
+  assert.equal((await restarted.request('quota', 200, token)).remaining.standard, 0);
+  assert.equal((await restarted.request('analyze', 429, token, body, { id: randomUUID() })).code, 'quota_exceeded');
+  assert.equal(restarted.calls(), 0);
+  const other = operation();
+  await restarted.request('search', 200, other, app.query, { ip: otherIp });
+  assert.equal((await restarted.request('quota', 200, other, {}, { ip: otherIp })).remaining.standard, 10);
 });
 
 test('Worker revocation cancels a pending upstream fetch and prevents later page requests', async t => {

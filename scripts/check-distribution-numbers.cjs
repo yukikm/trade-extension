@@ -405,7 +405,8 @@ with zipfile.ZipFile(archive) as z:
         const manifest = JSON.parse(await readFile(path.join(folder,'manifest.json'),'utf8'));
         assert.equal(manifest.version,version);
         assert.equal(manifest.key,kind==='beta' ? betaManifestKey : undefined);
-        assert.equal(manifest.optional_host_permissions.includes(betaHost+'/*'),kind==='beta');
+        assert.equal(manifest.host_permissions.includes(betaHost+'/*'),kind==='beta');
+        assert.ok(!manifest.optional_host_permissions.includes(betaHost+'/*'));
       } catch (error) {
         report.results.push({archive:name,sha256,scenario:'archive',passed:false,error:error.message});
         console.error('FAIL '+kind+' archive · '+error.message);

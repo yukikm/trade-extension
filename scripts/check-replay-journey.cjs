@@ -107,8 +107,11 @@ async function journey(page, venue, english) {
     assert.equal(await page.locator('#venue').inputValue(), 'phoenix');
     assert.equal(await page.locator('#asset').inputValue(), 'ETH');
     // A user switching from a public dashboard must stay offline on reload.
-    await page.goto(base + '?venue=bulk&symbol=UNSUPPORTED');
-    await page.locator('#status').filter({ hasText: 'UNSUPPORTED' }).waitFor();
+    // Alphabetic tickers can now be discovered dynamically. An invalid
+    // ticker keeps this public-mode transition offline until replay starts.
+    await page.goto(base + '?venue=bulk&symbol=BAD%2FTICKER');
+    await page.locator('#status').filter({ hasText: '銘柄コードを確認できません' }).waitFor();
+    assert.equal(await page.locator('#asset').inputValue(), '');
     await page.locator('#mode').selectOption('demo');
     await page.locator('#replay-guide').waitFor();
     await page.reload();

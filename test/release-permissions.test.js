@@ -8,7 +8,7 @@ const betaOrigin = 'https://perp-atlas-explanations.perp-atlas.workers.dev/*';
 for (const edition of ['standard', 'beta']) {
   test(edition + ' release rejects promoted, missing or broadened host grants', () => {
     const manifest = structuredClone(base);
-    if (edition === 'beta') manifest.optional_host_permissions.push(betaOrigin);
+    if (edition === 'beta') manifest.host_permissions.push(betaOrigin);
     permissions.checkReleaseManifest(manifest, edition);
     const missing = structuredClone(manifest);
     missing.optional_host_permissions.pop();

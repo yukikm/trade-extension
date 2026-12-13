@@ -61,12 +61,14 @@
       'This endpoint is unsupported. Check your extension and server versions.'];
     const errors = {
       partial: ['部分取得です。すべてのページを確認できません。再検索してください。', 'Partial results. Search again to retrieve every page.'],
-      fundamentals_disabled: ['記事検索を利用できません。サーバーの検索設定と配信許諾を確認してください。', 'Search is disabled. Check the server settings and news license.'],
+      fundamentals_disabled: ['サーバーで記事検索が有効になっていません。Cloudflare接続のベータ版では接続コードは不要です。',
+        'News search has not been enabled on the server. The Cloudflare beta needs no pairing code.'],
       asset_unlicensed: ['この銘柄の記事は現在の配信契約の対象外です。', 'The current news subscription does not cover this symbol.'],
       source_timeout: ['応答が時間内に届きませんでした。時間を置いてお試しください。', 'Request timed out. Try again later.'],
       source_unavailable: ['サービスを利用できません。時間を置いてお試しください。', 'Service unavailable. Try again later.'],
       offline: ['接続できません。ネットワークとサーバーの起動状態を確認してください。', 'Check your network and whether the server is running.'],
-      unauthorized: ['専用コードと有効期限を確認して再接続してください。', 'Check your access code and expiry, then reconnect.'],
+      unauthorized: ['検索をやり直してください。接続コードを使う場合は有効期限を確認してください。',
+        'Search again. If you use a pairing code, check its expiry.'],
       permission: ['サーバーへの接続許可を確認してください。', 'Check the server permission.'],
       forbidden: ['配信の利用許諾を確認してください。', 'Check your data access rights.'],
       feature_disabled: aiDisabled, explanations_disabled: aiDisabled,
@@ -496,8 +498,9 @@
         status.textContent = tr('照合済みの足を選び直してください。', 'Select a verified candle again.');
         return;
       }
-      if (!demo) info.append(note(tr('検索には「注文前分析」で設定した検索専用コードを使います。検索にAIは不要です。',
-        'Search uses the access code configured in Pre-trade analysis. It works without AI.')));
+      if (!demo) info.append(note(tr(
+        '検索するとサーバーに接続します。Cloudflare接続のベータ版では接続コードは不要です。同じIPアドレスからの利用には上限があります。OpenAIへの送信前に内容を確認できます。',
+        'Search contacts the server. The Cloudflare beta works without a code and shares usage limits by IP address. You review the evidence before sending it to OpenAI.')));
       actions.append(button(tr('英語記事を検索', 'Search English news'),
         () => start({ op: 'search', context, locale }), 'fund-search'));
       if (demo) actions.append(
@@ -599,7 +602,7 @@
         }
         window.addEventListener('pagehide', reset);
         send(request);
-      } catch { reset('settings'); }
+      } catch { reset('offline'); }
     }
     if (claim) start({ op: 'claim', token: claim });
     else reset();

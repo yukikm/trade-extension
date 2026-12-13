@@ -4,6 +4,10 @@
 
 記事は検索時点で配信元が返す内容であり、過去時点の本文の再現を保証しない。作成・更新日時は配信元の報告日時、`observedAt` は今回の取得日時。記事の更新日時で選択時点より後の内容を除き、参考分析として表示する。24時間分の事前収集は不要。
 
+## Cloudflare接続のベータ版
+
+利用者はChromeにベータ版ZIPを読み込み、公開市場で記事を検索する。APIキー・接続コード・ローカルサーバーは不要。[運用者向けの設定](README.md#cloudflare接続のベータ版)は個人用・招待用と分ける。
+
 ## 個人用の起動
 
 Node.js 22.13以降で `npm ci` を済ませ、記事の個人利用・外部分析が可能な環境で、リポジトリ直下の `.env` に `CRYPTOBRIEFING_KEY`、`OPENAI_API_KEY`、`COINGECKO_API_KEY`（Pro用。明示名 `COINGECKO_PRO_API_KEY` またはDemo用 `COINGECKO_DEMO_API_KEY` も可）を置く。
@@ -23,7 +27,7 @@ Node.js 22.13以降で `npm ci` を済ませ、記事の個人利用・外部分
 | 項目 | 意味 |
 | --- | --- |
 | `id`, `holder` | 契約参照番号と権利者名 |
-| `scope` | 個人用は `local`、招待配布用は `invite` |
+| `scope` | 個人用は `local`、旧招待配布用は `invite`、コード入力不要のベータ版は `public` |
 | `provider`, `historyDays` | Crypto Briefingは `provider:"cryptobriefing"`。`historyDays` は契約上さかのぼれる日数（Freeは30）。履歴上限より古い範囲は未取得として表示する |
 | `coinIds` | 標準の現物定義にない銘柄の CoinGecko ID を `{"TICKER":"coin-id"}` で指定。銘柄名や類似ティッカーで代用しない |
 | `symbols` | 許諾銘柄の原資産ティッカー配列。`"*"` は全銘柄への照会を許すが、実際のAPI要求は選択銘柄だけ。省略時はBTC・ETH・SOL |
@@ -53,7 +57,7 @@ Crypto BriefingのFreeは個人・開発検証用。配布や外部AIへの送�
 確認画面で読んだ記事とAIへ送る記事を一致させるため、1操作の結果を最長5分だけ固定する。利用者・検索セッションに結び付け、他の検索や利用者には再利用しない。続きのページとAI送信は同じ操作の結果を使う。再検索はAPIを照会し直し、再生成には再確認を求める。
 
 - ローカルの記事・検索セッションはメモリ内のSQLiteで保持し、期限・解除・終了で破棄する。`~/.perp-atlas/fundamentals-budget.db` には照会回数・費用・待機期限だけを保存する。
-- 招待版の `FundamentalsCollection` はAPI照会と予算を担当する。定期実行はない。`ExplanationGate` が利用者別の一時結果を保持し、期限削除のalarmを維持する。保存条件にはこの短期記録と基盤のバックアップも含める。
+- Cloudflare版の `FundamentalsCollection` はAPI照会と予算を担当する。定期実行はない。`ExplanationGate` が利用者別の一時結果を保持し、期限削除のalarmを維持する。保存条件にはこの短期記録と基盤のバックアップも含める。
 - 旧方式の `fundamentals.db` と既存Durable Objectの記事履歴は検索に使わず、新しい記事を追記しない。移行で既存データを自動削除しないため、旧方式を運用していた場合の削除は既存の契約・運用に従って別途行う。
 - `FUNDAMENTALS_DELETIONS` に削除対象の記事IDを文字列のJSON配列で指定（Crypto BriefingはUUID、Alpacaは十進文字列）すると、取得結果から除外する。設定・権限変更は以前の検索セッションと確認結果を失効させる。外部モデルへ送信済みの内容は取り消せない。
 

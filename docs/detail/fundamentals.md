@@ -1,10 +1,10 @@
 # ファンダメンタルと市場データの総合分析
 
-2026-12-13 初版実装、2026-12-14 更新・実データは初期無効 ｜ Perp Atlas v0.25.0 ｜ 基準 [main の d843ae8](https://github.com/yukikm/trade-extension/commit/d843ae8ff9eedb2120eba4050d74af50bdd6c407) ｜ [画面モックを開く](fundamentals-preview.html)
+2026-12-13 初版実装、2026-12-14 更新 ｜ Perp Atlas v0.25.1 ｜ 基準 [main の d843ae8](https://github.com/yukikm/trade-extension/commit/d843ae8ff9eedb2120eba4050d74af50bdd6c407) ｜ [画面モックを開く](fundamentals-preview.html)
 
 **「選択期間について今取得できる報道は何か」「現物市場の動きはその解釈に合うか」「反対の根拠は何か」** を、通貨・ローソク足・過去の建玉から同じ手順で調べられるようにする。配信元を確認した英語記事を CoinGecko（GeckoTerminal）の現物プールと並べて読む。AIを使わなくても、いつのどの記事を採用したか、どの数値と比べたかを確認できる。
 
-2026-12-14にローカルでCrypto Briefingの実記事、GeckoTerminalの現物足、CoinGeckoの市場集計を使ったOpenAIの日本語の総合所見を確認した。対象はBTCの確定5分足と先行記事1件。招待配布は別途確認が必要。検索のたびに選択銘柄・期間を問い合わせ、結果を再利用しない。[個人用の起動](../../server/fundamentals-collection.md#個人用の起動)と[サーバー設定](../../server/README.md)を参照。
+2026-12-14にCloudflare接続のベータ版ZIPを新規プロファイルへ読み込み、接続コードなしでBTCの実記事2件、現物足、CoinGeckoの市場集計から日本語の総合所見を確認した。検索のたびに選択銘柄・期間を問い合わせ、結果を再利用しない。[ベータ版の接続方法](../../README.md#ファンダメンタルと市場データの総合分析)と[サーバー設定](../../server/README.md)を参照。
 
 ## 1. 画面と操作
 
@@ -153,6 +153,10 @@ M1を必須にし、先行Fを1件も省かず、M1と同方向なら支持、�
 ## 5. APIと同意
 
 ### 5.1 二つの権限と一つの利用者
+
+Cloudflare接続のベータ版は専用の `POST /v2/public/fundamentals/{search,quota,analyze}` を使う。検索時に拡張内で操作単位の乱数を作り、続きのページと残枠照会、送信までを結び付ける。新規検索で自動的に入れ替わり、利用者のコード入力やセッション保存は不要。利用枠とサーバー設定は[公開経路の仕様](../../server/README.md#cloudflare接続のベータ版)を参照。
+
+以下はローカル版と旧招待版の経路。
 
 - [ローカルAPI](../../server/market-api.js)と[招待Worker](../../server/worker/index.js)に専用の `/v2/fundamentals/*` 経路を追加する。ローカルの既存v1・[足1本専用招待](../../server/worker/candle-news.js)は変更しない。許可した拡張OriginのPOSTとOPTIONSに限定。ローカルはループバックとペアリング、招待版は固定IDを確認。資格・Cookieの第三者転送は禁止。
 - `POST /v2/fundamentals/pair` は専用のランダムな検索コードを受け、AIキーの検査とは独立して検索セッションを発行。ローカルはローカル専用の利用者、招待版は既存AI招待と同じランダム利用者IDに別の検索資格ハッシュを対応させる。検索だけの利用者も可。コードを互換にしない。1時間有効、検索Bearerでの `POST /v2/fundamentals/unpair` による解除・再発行・失効で一時記録を破棄。検索は利用者当たり60秒12回まで、契約上限がより低ければそれを優先。

@@ -26,10 +26,10 @@ const output = { events: [{ ref: 'F1', summary: '決済会社がソラナを採�
   effect: 'positive', uncertainty: 'none' }], focus: 'price' };
 const aiKey = 'perp-atlas/explanation-session', searchKey = 'perp-atlas/fundamentals-session';
 
-function fixture(t, hook = () => {}) {
+function fixture(t, hook = () => {}, { publicMode = false } = {}) {
   const saved = { origin: explanationOrigin, expiresAt: Date.now() + 500_000 };
   const storage = { [searchKey]: { ...saved, token: 's'.repeat(43) }, [aiKey]: { ...saved, token: 'a'.repeat(43) } };
-  const calls = [], checks = [], urls = [];
+  const calls = [], checks = [], urls = [], sessionAccess = [];
   const now = Date.now();
   const page = { version: 1, asset: 'SOL', window: { from: end - 86400000, to: end + 3600000 },
     coveredIntervals: [{ from: end - 86400000, to: end + 3600001, reason: 'observed' }], gaps: [],
@@ -38,16 +38,18 @@ function fixture(t, hook = () => {}) {
   let connect, change, revoke, update;
   const api = {
     runtime: { id, getURL, onConnect: { addListener: f => { connect = f; } } },
-    permissions: { contains: async () => true, onRemoved: { addListener: f => { revoke = f; } } },
+    permissions: { contains: async () => !state.denied, onRemoved: { addListener: f => { revoke = f; } } },
     storage: { onChanged: { addListener: f => { change = f; } }, session: {
-      get: async () => storage, set: async obj => Object.assign(storage, obj), remove: async key => { delete storage[key]; },
+      get: async key => { sessionAccess.push(key); return storage; },
+      set: async obj => { sessionAccess.push(...Object.keys(obj)); Object.assign(storage, obj); },
+      remove: async key => { sessionAccess.push(key); delete storage[key]; },
     } },
     tabs: {
       create: async ({ url }) => { urls.push(url); return handoff.tab; },
       onUpdated: { addListener: f => { update = f; } },
     },
   };
-  const state = { calls, checks, urls, page, storage };
+  const state = { calls, checks, urls, page, storage, sessionAccess };
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     const route = url.split('/').at(-1);
     const call = { route, url, options, body: options.body && JSON.parse(options.body) };
@@ -61,6 +63,7 @@ function fixture(t, hook = () => {}) {
     return Response.json({ analysis: output, remaining });
   });
   const erase = installFundamentalsWorker(api, {
+    publicMode,
     market: async target => ({ market: { ...market, start: target.start, end: target.end } }),
     account: async owner => { checks.push(owner); if (state.changed) throw Error(); },
   });
@@ -211,6 +214,92 @@ function panelSearch(f) {
   f.page.coveredIntervals = [{ ...f.page.window, to: end + 1, reason: 'observed' }];
   return { panel, request };
 }
+
+test('public access uses one fresh, memory-only bearer per search through pagination and confirmed analysis', async t => {
+  const f = fixture(t, ({ route, body }, state) => {
+    if (route === 'search' && body.cursor) return Response.json({ ...state.page, cursor: null, versions: [] });
+  }, { publicMode: true });
+  f.page.cursor = 'q'.repeat(43);
+  const port = f.open();
+  assert.equal(f.calls.length, 0);
+  const articles = await port.send(search);
+  assert.ok(articles.ai);
+  assert.deepEqual(f.calls.map(c => c.route), ['search', 'search']);
+  const auth = f.calls[0].options.headers.Authorization;
+  assert.match(auth, /^Bearer [a-zA-Z0-9_-]{43}$/);
+  const token = auth.slice(7);
+  assert.equal(Buffer.from(token, 'base64url').length, 32);
+  assert.ok(Object.values(f.storage).every(saved => saved.token !== token));
+  const { challenge } = await port.send({ op: 'preview' });
+  f.change({ [searchKey]: {}, [aiKey]: {} }, 'session');
+  assert.equal((await port.send({ op: 'confirm', challenge })).op, 'verify');
+  assert.deepEqual(f.calls.map(c => c.route), ['search', 'search', 'quota']);
+  assert.deepEqual(f.calls[2].body, {});
+  assert.equal((await port.send({ op: 'verified', challenge })).op, 'result');
+  assert.equal(f.calls.at(-1).route, 'analyze');
+  for (const { route, url, options } of f.calls) {
+    assert.equal(url, explanationOrigin + '/v2/public/fundamentals/' + route);
+    assert.equal(options.method, 'POST');
+    assert.equal(options.headers.Authorization, auth);
+    assert.equal(options.credentials, 'omit');
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.cache, 'no-store');
+    assert.ok(!options.body.includes(token));
+  }
+  assert.ok(!JSON.stringify(port.messages).includes(token));
+  port.close();
+  delete f.storage[searchKey];
+  delete f.storage[aiKey];
+  assert.ok((await f.open().send(search)).ai);
+  assert.notEqual(f.calls.at(-1).options.headers.Authorization, auth);
+  assert.deepEqual(f.sessionAccess, []);
+});
+
+test('public searches cannot pair, bypass host access, skip consent or fall back to an invite', async t => {
+  const f = fixture(t, ({ route }) => route === 'quota' &&
+    Response.json({ remaining: { standard: 0 } }), { publicMode: true });
+  for (const op of ['status', 'pair', 'unpair'])
+    assert.equal((await f.open().send({ op, code: 'c'.repeat(43) })).code, 'invalid_request');
+  f.denied = true;
+  assert.equal((await f.open().send(search)).code, 'permission');
+  assert.equal(f.calls.length, 0);
+  f.denied = false;
+  const first = f.open();
+  await first.send(search);
+  assert.equal((await first.send({ op: 'verified' })).code, 'invalid_request');
+  const second = f.open();
+  await second.send(search);
+  assert.equal((await second.send({ op: 'preview' })).code, 'quota_exceeded');
+  assert.deepEqual(f.calls.map(c => c.route), ['search', 'search', 'quota']);
+  f.revoke({ origins: ['http://127.0.0.1/*'] });
+  assert.ok(first.closed && second.closed);
+  assert.deepEqual(f.sessionAccess, []);
+});
+
+for (const [status, code] of [[401, 'unauthorized'], [503, 'fundamentals_disabled']])
+  test('public handoff shares its bearer privately and honors ' + code, async t => {
+    const f = fixture(t, ({ route }) => route === 'quota' &&
+      Response.json({ code }, { status }), { publicMode: true });
+    const other = f.open();
+    await other.send(search);
+    const { panel, request } = panelSearch(f);
+    f.page.snapshotId = 'Q'.repeat(43);
+    const source = f.open(panel);
+    await source.send(request);
+    const auth = f.calls.at(-1).options.headers.Authorization;
+    await source.send({ op: 'handoff' });
+    const url = f.urls[0];
+    const receiver = f.open({ ...handoff, url });
+    assert.equal((await receiver.send({ op: 'claim', token: url.split('#')[1] })).op, 'articles');
+    const error = await receiver.send({ op: 'preview' });
+    assert.deepEqual(error, { op: 'error', code, erase: true });
+    assert.ok(source.closed && receiver.closed);
+    assert.equal(other.closed, status === 503);
+    assert.equal(f.calls.at(-1).options.headers.Authorization, auth);
+    assert.ok(!JSON.stringify([url, source.messages, receiver.messages]).includes(auth.slice(7)));
+    assert.deepEqual(f.calls.map(c => c.route), ['search', 'search', 'quota']);
+    assert.deepEqual(f.sessionAccess, []);
+  });
 
 test('single-use panel handoff stays bound to the source document, with preview only in the extension', async t => {
   const f = fixture(t);

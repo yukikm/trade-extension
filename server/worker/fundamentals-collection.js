@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { createFundamentalsCollection } from '../fundamentals-collection.js';
 import { ApiError } from '../market-data.js';
+import { publicFeed, publicFundamentalsEnv } from './public-fundamentals.js';
 
 // No public fetch route. Only an authenticated gate starts a search.
 export class FundamentalsCollection extends DurableObject {
@@ -8,8 +9,9 @@ export class FundamentalsCollection extends DurableObject {
     super(ctx, env);
     this.controllers = new Map();
     this.cancelled = new Map();
+    const isPublic = ctx.id.toString() === env.FUNDAMENTALS.idFromName(publicFeed).toString();
     this.collection = createFundamentalsCollection({
-      env, scope: 'invite', sql: ctx.storage.sql,
+      env: isPublic ? publicFundamentalsEnv(env) : env, scope: isPublic ? 'public' : 'invite', sql: ctx.storage.sql,
       transaction: action => ctx.storage.transactionSync(action),
     });
   }

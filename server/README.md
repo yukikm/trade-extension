@@ -82,7 +82,7 @@ EXPLANATIONS_ENABLED=1 node --env-file=.env server/market-api.js
 
 CLIは `~/.perp-atlas/explanations-usage.json` に端末共通の利用枠名、要求IDのハッシュ、受付時刻、通常・詳細の区分、費用（百万分の1米ドル）だけを保存する。次の予約時に7日を過ぎた記録を除く。入出力や認証情報は保存しない。OpenAIへの要求は `store: false`。不正利用監視などの[OpenAI側の保持条件](https://developers.openai.com/api/docs/guides/your-data)が別途適用される。
 
-### Cloudflare Workersでの招待制ベータ
+### Cloudflare Workersでの比較解説（招待制）
 
 2026年12月10日、`perp-atlas-explanations.perp-atlas.workers.dev` に配布用の比較解説APIを公開した。比較解説に加え、許諾と設定に応じて下記の専用経路も受け付ける。トップページや市場データ・短評の `/v1/` は404になる。拡張にはこのホストだけを追加し、[公開鍵から決まる拡張ID](../scripts/beta-identity.js)を固定する。拡張IDは認証情報ではない。各人の招待コードは個別に渡す。
 
@@ -90,7 +90,7 @@ CLIは `~/.perp-atlas/explanations-usage.json` に端末共通の利用枠名、
 2. 新しい利用者には `npm run worker -- invite beta01` のように重複しない管理用ラベルを指定する。本人のPCで `~/.perp-atlas/worker-invites/` を作る必要はない。管理者だけがこのディレクトリにある `.json` ファイル（権限0600）を保管する。上書きはしない。
 3. 初回公開と招待・キーの更新には `npm run worker -- deploy` を使う。そのPCにある全招待ファイルから作った許可リストとAPIキーをWorkerのSecretsに設定する。別のPCから実行すると、そのPCにない招待は失効する。名前や元のコードはアップロードせず、ランダムな利用者IDとコードのSHA-256だけを登録する。招待が0件なら接続を停止する。**公開済みのコードだけを更新する場合は `npm run worker -- deploy-code` を使う。** 招待ファイルの読み込みやSecretsの再登録を行わず、[既存の設定を維持する](https://developers.cloudflare.com/workers/wrangler/commands/workers/)。
 4. `npm run worker -- check beta01` で接続と解除を確認する。モデルは呼ばない。招待を失効させるには対象のファイルを `.json.disabled` に改名して再デプロイし、他に招待が残る場合、反映後に旧コード・旧セッションが401、他の利用者の照会が200になることを確認する。最後の招待なら発行・残枠照会・生成は503（`explanations_disabled`）。セッションの自己解除は残存中なら200、解除後は401になる。同じ人へ再発行する際は無効ファイルをそのままにして `npm run worker -- reissue LABEL` の後で `deploy` する。新コードだけが有効ファイルに現れ、利用者IDと利用枠は引き継がれる。設定が反映されるまで旧セッションが有効な場合がある。既存コードを再利用しない。
-5. `npm run worker -- package` で `dist/perp-atlas-0.24.0-beta.zip` を作る。利用者には当人専用ファイルの `code` の値だけをZIPと別に渡す。アカウントやホストを変える場合は [管理スクリプト](../scripts/worker.mjs) の接続先も変更し、ZIPを作り直す。
+5. `npm run worker -- package` で `dist/perp-atlas-0.25.1-beta.zip` を作る。比較解説の利用者には当人専用ファイルの `code` の値だけをZIPと別に渡す。アカウントやホストを変える場合は [管理スクリプト](../scripts/worker.mjs) の接続先も変更し、ZIPを作り直す。
 
 [Worker](worker/index.js) はSQLiteを使う単一のDurable Objectに認証と利用量の確認を集約する。拡張のセッションは1時間。認証失敗は送信元別に1分の区切りで8回まで。アプリケーションは送信元のIPやセッショントークンを平文で保存しない。上記の日次回数は招待ごと、7日間の10米ドルの予算は全員で共有する。リクエストを送る前に上限額を押さえ、結果が不明ならその額を残す。障害で処理が中断した場合、同時実行を防ぐロックは30秒で切れる。Workerの再起動後も利用量と有効なセッションは維持する。予算はアプリ側の推計であり、請求の保証ではない。
 
@@ -144,6 +144,15 @@ node --input-type=module -e '
 
 検索操作ごとに、サーバーが選択銘柄と期間をニュースAPIに問い合わせる。Crypto Briefingでは原文リンク付きの英語記事を取得する。常時収集、記事履歴の蓄積、別の検索への結果の使い回しはしない。`FUNDAMENTALS_LICENSE` の `symbols` は許諾銘柄の配列、全銘柄を許可する場合は `"*"`。どちらでも実際の照会は選択銘柄だけ。検索・AI生成は初期無効。**[検索と許諾の設定](fundamentals-collection.md)** を確認し、`npm ci` を実行して起動する。
 
+### Cloudflare接続のベータ版
+
+`npm run worker -- package` で作るZIPは接続先と拡張IDを固定し、インストール時にそのHTTPSホストへの接続権限を付ける。利用者は接続コードを入力しない。検索ボタンを押すまでファンダメンタルAPIには接続しない。
+
+- 公開用の経路は `POST /v2/public/fundamentals/{search,quota,analyze}` のみ。新規検索ごとに拡張workerが生成する32バイトの乱数を、その操作だけのBearerとして使う。初回検索、続きのページ、残枠照会（空オブジェクト）、生成で同じ値を使い、拡張ストレージに保存しない。確認画面の入力ハッシュ、単回消費、最長5分の期限は共通。
+- 接続元IPはCloudflareから取得し、UTC日付と組み合わせてサーバー秘密鍵でHMAC化する。同じIPの別操作は利用枠だけを共有する。IPは検索結果の所有権に使わず、平文で保存しない。IP変更やUTC日付変更時は再検索が必要。固定Originはユーザー認証にはならないため、検索・生成ともに上限を検査する。
+- 公開用のゲートと配信取得は専用のDurable Objectインスタンスを使用する。比較解説・招待検索とは認証と予算を分離する。公開用のOpenAI枠は同じIPごとにUTC日次10回、全体の直近7日予算はマイクロ米ドル単位で指定。送信前に上限額を予約し、使用量が分かれば精算する。アプリ上の見積もりで、外部の請求額を保証しない。
+- 管理者は既存のシークレットを維持して `npm run worker -- deploy-code` を実行する。CloudflareのSecretsに `OPENAI_API_KEY`、`CRYPTOBRIEFING_KEY`、CoinGeckoキー、`FUNDAMENTALS_PUBLIC_SALT`（32バイト以上の乱数をbase64url化）、`FUNDAMENTALS_PUBLIC_BUDGET_MICROS`（正の整数）、`FUNDAMENTALS_PUBLIC_LICENSE`（[設定項目](fundamentals-collection.md)に沿った `scope: "public"`・Crypto Briefing・AI用のJSON）を設定し、`FUNDAMENTALS_PUBLIC=1` で有効化する。個人用・招待用の設定は引き継がない。終了時は `FUNDAMENTALS_PUBLIC` を `0` に変更する。招待機能は影響を受けない。
+
 ### ローカル個人用
 
 個人用の総合分析には、[3つのキー](fundamentals-collection.md#個人用の起動)を設定してターミナルで `npm run fundamentals` を実行する。記事検索とAI解説の接続コードは起動時に別々に発行する。標準の `extension/` を読み込んだChromeから `127.0.0.1:8787` に接続する。
@@ -155,7 +164,7 @@ node --input-type=module -e '
 - `FUNDAMENTALS_SEARCH=1` とローカル用の配信契約を設定して起動する。検索と解除にはOpenAIのキーは不要。照会回数・費用だけを `~/.perp-atlas/fundamentals-budget.db` に保存する。記事は確認用にメモリ内で最長5分だけ保持し、検索セッションとともにプロセス終了時に破棄する。
 - AIの外部送信と派生物表示も許諾された場合だけ `FUNDAMENTALS_AI=1` と[比較のAI解説](#比較のai解説v2)の設定を併用する。検索とAI解説の両方のペアリングを拡張側で行う。
 
-### 招待Worker
+### 旧バージョン向けの招待Worker
 
 検索だけの利用者には `npm run worker -- fundamentals-reader LABEL` で専用招待を作る。既存のAI解説の利用者には `npm run worker -- fundamentals-invite LABEL` で同じ管理ラベルのAI招待から利用者IDだけを引き継ぐ。検索コードは `~/.perp-atlas/fundamentals-invites/LABEL.json` の `code` を本人だけに渡す。
 
@@ -165,7 +174,7 @@ node --input-type=module -e '
 
 ### API契約と費用
 
-許可した拡張Originの `POST /v2/fundamentals/{pair,search,analyze,unpair}` とプリフライトに限る。リクエストはUTF-8のJSONで最大4 KiB。検索コードで取得するBearerは最長1時間。利用者ごとに同時に有効な検索セッションは1つで、再発行・解除により送信候補も失効する。新規検索は利用者ごとに直近60秒で最大12回、契約の上限が低ければその回数まで。同じ検索の続きは、各ページのカーソルを1回だけ使って検索枠を消費せずに取得できる。
+ローカル版・従来の招待版は許可した拡張Originの `POST /v2/fundamentals/{pair,search,analyze,unpair}` とプリフライトに限る。リクエストはUTF-8のJSONで最大4 KiB。検索コードで取得するBearerは最長1時間。利用者ごとに同時に有効な検索セッションは1つで、再発行・解除により送信候補も失効する。新規検索は利用者ごとに直近60秒で最大12回、契約の上限が低ければその回数まで。同じ検索の続きは、各ページのカーソルを1回だけ使って検索枠を消費せずに取得できる。
 
 新規検索は丸めた時間範囲を毎回APIへ照会する。上流は配信元ごとのページサイズで最大5ページ取得し、完了した候補を1ページ最大50件で返す。取得時点の内容と配信元の更新日時による参考分析であり、過去の本文の完全再現は保証しない。送信候補は今回の取得から最長5分で失効し、続きのページと確認後の送信だけに使う。再検索への使い回しはしない。AIに送る際は同じ利用者のAI用Bearer、UUID v4の `X-Request-Id`、全ページ取得済みの送信候補、確認したモデル入力のハッシュが必要。既存の通常枠を1回分予約し、送信後の失敗・中断も使用回数に含める。再実行には再検索・再確認が必要。入力や応答の原文を利用台帳には記録しない。[時間範囲と送信項目の仕様](../docs/detail/fundamentals.md)
 

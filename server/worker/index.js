@@ -2,13 +2,14 @@ import { createFundamentalsGate, credentials, fundamentalsRoute, unavailable } f
 export { FundamentalsCollection } from './fundamentals-collection.js';
 import { serveCandleNews } from './candle-news.js';
 export { CandleNews } from './candle-news.js';
-// Invite-only comparison and candle-news endpoints. Each capability has its own credentials.
+// Public fundamentals never share credentials or a usage ledger with invite-only capabilities.
 import { DurableObject } from 'cloudflare:workers';
 import { createHash, randomBytes } from 'node:crypto';
 import { betaExtensionOrigin } from '../../scripts/beta-identity.js';
 import { ApiError } from '../market-data.js';
 import { explain, parseUniqueJson, uuid } from '../explanation-model.js';
 import { createWorkerUsage } from './usage.js';
+import { publicFeed, publicFundamentalsEnv, publicGate, publicRoute, publicSource } from './public-fundamentals.js';
 
 const routes = new Map([
   ['/v2/pair', 'POST'], ['/v2/quota', 'GET'], ['/v2/explanations', 'POST'], ['/v2/assistance', 'POST'], ['/v2/unpair', 'POST'],
@@ -56,7 +57,7 @@ async function readBody(request, allowEmpty = false) {
   } catch { throw invalid(); }
 }
 
-async function fundamentalsRequest(request, env, origin, action, path) {
+async function fundamentalsRequest(request, env, origin, action, path, isPublic) {
   if (origin !== betaExtensionOrigin) throw new ApiError(403, 'forbidden');
   if (request.method === 'OPTIONS') return respond(origin, 204, null, 'POST, OPTIONS');
   if (request.method !== 'POST') throw new ApiError(405, 'method_not_allowed');
@@ -64,9 +65,16 @@ async function fundamentalsRequest(request, env, origin, action, path) {
   const body = action === 'unpair' && !request.body ? {} : await readBody(request, action === 'unpair');
   const headers = new Headers({ origin,
     'x-session-hash': credentials(action, body, request.headers.get('authorization')) });
+  if (isPublic) {
+    if (action === 'quota' && Object.keys(body).length) throw invalid();
+    if (!publicFundamentalsEnv(env).budgetMicros) throw unavailable();
+    const address = request.headers.get('cf-connecting-ip');
+    if (!address) throw new ApiError(403, 'forbidden');
+    headers.set('x-source-hash', publicSource(env, address));
+  }
   if (action === 'pair') headers.set('x-source-hash', hash(request.headers.get('cf-connecting-ip') || 'local'));
   if (action === 'analyze') headers.set('x-request-id', request.headers.get('x-request-id') || '');
-  return env.GATE.getByName('beta-v1').fetch('https://gate.internal' + path, {
+  return env.GATE.getByName(isPublic ? publicGate : 'beta-v1').fetch('https://gate.internal' + path, {
     method: 'POST', headers, signal: request.signal,
     body: action === 'search' || action === 'analyze' ? JSON.stringify(body) : undefined,
   });
@@ -78,13 +86,14 @@ export default {
     const origin = request.headers.get('origin');
     try {
       const news = pathname.startsWith('/news/');
-      const action = fundamentalsRoute.exec(pathname)?.[1];
+      const publicAction = publicRoute.exec(pathname)?.[1];
+      const action = publicAction || fundamentalsRoute.exec(pathname)?.[1];
       if (!news && !action && !routes.has(pathname)) throw new ApiError(404, 'not_found');
       if (!news && search) throw invalid();
       // Extension service workers can omit Origin on authenticated GETs.
       if (origin !== betaExtensionOrigin && !(origin === null && request.method === 'GET' &&
           request.headers.get('sec-fetch-site') !== 'cross-site')) throw new ApiError(403, 'forbidden');
-      if (action) return await fundamentalsRequest(request, env, origin, action, pathname);
+      if (action) return await fundamentalsRequest(request, env, origin, action, pathname, !!publicAction);
       if (news) return await serveCandleNews(request, env, origin, respond);
       if (request.method === 'OPTIONS') return respond(origin, 204);
       if (request.method !== routes.get(pathname)) throw new ApiError(405, 'method_not_allowed');
@@ -140,7 +149,9 @@ export class ExplanationGate extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
-    this.usage = createWorkerUsage({ sql: this.sql });
+    this.isPublic = ctx.id.toString() === env.GATE.idFromName(publicGate).toString();
+    const budgetMicros = this.isPublic ? publicFundamentalsEnv(env).budgetMicros ?? 0 : undefined;
+    this.usage = createWorkerUsage({ sql: this.sql, budgetMicros });
     this.pending = new Map();
     this.sql.exec(`CREATE TABLE IF NOT EXISTS sessions (
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL, code_hash TEXT NOT NULL, expires INTEGER NOT NULL
@@ -154,14 +165,15 @@ export class ExplanationGate extends DurableObject {
   fundamentalsGate() {
     const aiInvites = () => readInvites(this.env.INVITE_HASHES || '[]', true);
     return this.fundamentals ??= createFundamentalsGate({
-      env: this.env, scope: 'invite', sql: this.sql, modelKey: this.env.OPENAI_API_KEY, fetcher: fetchModel,
+      env: this.isPublic ? publicFundamentalsEnv(this.env) : this.env, scope: this.isPublic ? 'public' : 'invite',
+      sql: this.sql, modelKey: this.env.OPENAI_API_KEY, fetcher: fetchModel,
       transaction: action => this.ctx.storage.transactionSync(action),
       usage: this.usage, pending: this.pending,
-      canAnalyze: user => [...aiInvites().values()].includes(user),
+      canAnalyze: user => this.isPublic || [...aiInvites().values()].includes(user),
       authenticate: id => ({ user: this.session(id, readInvites(this.env.INVITE_HASHES)) }),
       search: async (input, signal) => {
         signal?.throwIfAborted();
-        const stub = this.env.FUNDAMENTALS.getByName('feed'), operationId = crypto.randomUUID();
+        const stub = this.env.FUNDAMENTALS.getByName(this.isPublic ? publicFeed : 'feed'), operationId = crypto.randomUUID();
         const cancel = () => { void stub.cancel(operationId).catch(() => {}); };
         signal?.addEventListener('abort', cancel, { once: true });
         try {
@@ -230,7 +242,8 @@ export class ExplanationGate extends DurableObject {
   async handle(request) {
     const path = new URL(request.url).pathname;
     const id = request.headers.get('x-session-hash');
-    const action = fundamentalsRoute.exec(path)?.[1];
+    const action = (this.isPublic ? publicRoute : fundamentalsRoute).exec(path)?.[1];
+    if (this.isPublic && !action) throw new ApiError(404, 'not_found');
     if (action) {
       const { headers, signal } = request;
       const input = request.body ? await request.json() : null;

@@ -40,7 +40,8 @@ function packageFixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'atlas-explanation-package-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const dir of ['extension', 'scripts']) mkdirSync(join(root, dir));
-  for (const file of ['scripts/package.js', 'scripts/beta-identity.js', 'package.json', 'extension/manifest.json', 'extension/explanation-endpoint.js'])
+  for (const file of ['scripts/package.js', 'scripts/beta-identity.js', 'package.json', 'extension/manifest.json',
+    'extension/explanation-endpoint.js', 'extension/fundamentals-endpoint.js'])
     copyFileSync(new URL('../' + file, import.meta.url), join(root, file));
   return root;
 }
@@ -50,7 +51,7 @@ test('both release ZIPs have reproducible bytes and regular file metadata', t =>
   const source = join(root, 'extension');
   mkdirSync(join(source, 'icons'));
   writeFileSync(join(source, 'icons/test.png'), Buffer.from([0, 255, 13, 10]));
-  const files = ['manifest.json', 'explanation-endpoint.js', 'icons/test.png'];
+  const files = ['manifest.json', 'explanation-endpoint.js', 'fundamentals-endpoint.js', 'icons/test.png'];
   const build = (args, tz) => {
     const result = spawnSync(process.execPath, ['scripts/package.js', ...args],
       { cwd: root, encoding: 'utf8', env: { ...process.env, TZ: tz } });
@@ -94,11 +95,11 @@ test('a beta build pins exactly one HTTPS explanation host without changing the 
   const check = spawnSync('python3', ['-c', `
 import sys, json, zipfile
 with zipfile.ZipFile(sys.argv[1]) as z:
-  assert sorted(z.namelist()) == ['explanation-endpoint.js', 'manifest.json']
-  print(json.dumps([json.loads(z.read('manifest.json')), z.read('explanation-endpoint.js').decode()]))
+  assert sorted(z.namelist()) == ['explanation-endpoint.js', 'fundamentals-endpoint.js', 'manifest.json']
+  print(json.dumps([json.loads(z.read('manifest.json')), z.read('explanation-endpoint.js').decode(), z.read('fundamentals-endpoint.js').decode()]))
 `, zip], { encoding: 'utf8' });
   assert.equal(check.status, 0, check.stderr);
-  const [manifest, endpoint] = JSON.parse(check.stdout);
+  const [manifest, endpoint, fundamentals] = JSON.parse(check.stdout);
   const local = JSON.parse(readFileSync(join(root, 'extension/manifest.json')));
   assert.equal(local.key, undefined);
   assert.equal(manifest.key, betaManifestKey);
@@ -106,8 +107,10 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   assert.equal(publicKey.asymmetricKeyType, 'rsa');
   assert.equal(publicKey.asymmetricKeyDetails.modulusLength, 2048);
   assert.equal(betaExtensionOrigin, 'chrome-extension://dcnbapmnclcjlbmlgbkikbfjoepcgoga');
-  assert.deepEqual(manifest.optional_host_permissions, [...local.optional_host_permissions, 'https://ai.example.org/*']);
-  assert.deepEqual(manifest.host_permissions, local.host_permissions);
+  assert.deepEqual(manifest.optional_host_permissions, local.optional_host_permissions);
+  assert.deepEqual(manifest.host_permissions, [...local.host_permissions, 'https://ai.example.org/*']);
+  assert.equal(fundamentals, 'export const publicFundamentals = true;');
+  assert.match(readFileSync(join(root, 'extension/fundamentals-endpoint.js'), 'utf8'), /publicFundamentals = false/);
   assert.equal(endpoint, 'export const explanationOrigin = "https://ai.example.org";');
   assert.match(readFileSync(join(root, 'extension/explanation-endpoint.js'), 'utf8'), /127\.0\.0\.1/);
 });

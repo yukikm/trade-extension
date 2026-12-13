@@ -27,7 +27,7 @@ export function readFundamentalsLicense(env, scope, at = Date.now()) {
     if (symbols !== '*' && (!Array.isArray(symbols) || !symbols.length ||
         !symbols.every(isMarketSymbol) || new Set(symbols).size !== symbols.length)) return null;
     const has = (...rights) => rights.every(r => license.rights.includes(r));
-    if (!['local', 'invite'].includes(scope) || license.scope !== scope ||
+    if (!['local', 'invite', 'public'].includes(scope) || license.scope !== scope ||
         !nonempty(license.id) || !nonempty(license.holder) ||
         !positive(license.verifiedAt) || !positive(license.expiresAt) ||
         at < license.verifiedAt || at >= license.expiresAt ||
@@ -43,6 +43,7 @@ export function readFundamentalsLicense(env, scope, at = Date.now()) {
         typeof coinIds !== 'object' || Array.isArray(coinIds) || !Object.entries(coinIds).every(([symbol, id]) =>
           isMarketSymbol(symbol) && coinId(id) && (!knownSpotSeries[symbol] || id === knownSpotSeries[symbol].aggregateCoin)))) return null;
     const ai = env.FUNDAMENTALS_AI === '1' && has('externalAI','translate','derivatives','retention');
+    if (scope === 'public' && (provider !== 'cryptobriefing' || !ai)) return null;
     return { ...license, provider, coinIds, ai, symbols: symbols === '*' ? '*' : [...symbols].sort(),
       searchLimit: Math.min(12, license.searchLimit), deleted,
       revision: sha(JSON.stringify([license, deleted, ai])) };

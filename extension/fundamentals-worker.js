@@ -6,6 +6,7 @@ import { erasureKey } from './account-erasure.js';
 import { database } from './storage.js';
 import { newsPermission } from './candle-news.js';
 import { explanationOrigin } from './explanation-endpoint.js';
+import { publicFundamentals } from './fundamentals-endpoint.js';
 import { contextFromUrl } from './venue-context.js';
 import { ready, currentLanguage } from './i18n.js';
 
@@ -17,6 +18,15 @@ const active = value => value?.origin === explanationOrigin && token(value.token
   Number.isSafeInteger(value.expiresAt) && Date.now() < value.expiresAt;
 const failed = (code, erase = false, revoke = false) => Object.assign(Error(), { code, erase: erase || revoke, revoke });
 const stale = () => failed('expired', true);
+
+// Public searches need a fresh capability only for this operation, including
+// its preview and any panel handoff. It never leaves the worker except as a
+// bearer sent to the packaged server. It is not an installation identifier.
+function publicOperation() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  const token = btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').slice(0, 43);
+  return { token, origin: explanationOrigin, expiresAt: Date.now() + 300_000 };
+}
 
 async function checkAccount(owner, target) {
   // Read the deletion marker, revision and position in the same transaction.
@@ -56,12 +66,12 @@ function validTarget(c, venue) {
     (c.kind !== 'overview' || c.minutes === 5) : c.kind === 'dashboard' && c.mode === 'live';
 }
 
-async function request(route, signal, bearer, body, id) {
+async function request(publicMode, route, signal, bearer, body, id) {
   const headers = {};
   if (body) headers['Content-Type'] = 'application/json';
   if (bearer) headers.Authorization = 'Bearer ' + bearer;
   if (id) headers['X-Request-Id'] = id;
-  const path = route === 'quota' ? 'quota' : 'fundamentals/' + route;
+  const path = publicMode ? 'public/fundamentals/' + route : route === 'quota' ? 'quota' : 'fundamentals/' + route;
   const res = await fetch(explanationOrigin + '/v2/' + path, {
     method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body),
     credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer',
@@ -70,10 +80,11 @@ async function request(route, signal, bearer, body, id) {
   const data = await res.json().catch(() => null);
   if (!res.ok) {
     const code = /^[a-z_]{1,48}$/.test(data?.code ?? '') ? data.code : 'source_unavailable';
-    // An AI-only failure does not revoke the separate search license.
-    const aiOnly = route === 'quota' || (route === 'analyze' &&
+    // The public capability covers all stages. Paired searches have a
+    // separate AI license, so losing that license needn't erase the news.
+    const aiOnly = (!publicMode && route === 'quota') || (route === 'analyze' &&
       (code === 'feature_disabled' || code === 'duplicate_request'));
-    const revoke = code === 'fundamentals_disabled' || (route === 'search' && res.status === 401);
+    const revoke = code === 'fundamentals_disabled' || ((publicMode || route === 'search') && res.status === 401);
     throw failed(code, !aiOnly && [403,409].includes(res.status), revoke);
   }
   return data;
@@ -99,7 +110,7 @@ async function loadSearch(query, read) {
 }
 
 export function installFundamentalsWorker(api, { market = verifiedMarket, account = checkAccount,
-  sendRequest = request } = {}) {
+  publicMode = publicFundamentals, sendRequest = request.bind(null, publicMode) } = {}) {
   const views = new Set(), transfers = new Map();
   let changing = false;
   function cancelWhere(matches) {
@@ -112,7 +123,7 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
   });
   api.storage?.onChanged?.addListener((changes, area) => {
     if (area === 'local' && changes['perp-atlas/language']) cancelWhere(() => true);
-    if (area === 'session') {
+    if (!publicMode && area === 'session') {
       if (changes[searchKey]) cancelWhere(view => !!view.context);
       if (changes[aiKey]) cancelWhere(view => !!view.ai);
     }
@@ -120,7 +131,7 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
   api.permissions?.onRemoved?.addListener(({ origins }) => {
     if (origins?.includes(permission)) {
       cancelWhere(() => true);
-      void api.storage.session.remove(searchKey);
+      if (!publicMode) void api.storage.session.remove(searchKey);
     }
   });
 
@@ -193,8 +204,10 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
     }
     async function check() {
       await permitted();
-      if ((await session(searchKey))?.token !== view.search.token) throw stale();
-      if (view.ai && (await session(aiKey))?.token !== view.ai.token) throw failed('unauthorized');
+      if (!publicMode) {
+        if ((await session(searchKey))?.token !== view.search.token) throw stale();
+        if (view.ai && (await session(aiKey))?.token !== view.ai.token) throw failed('unauthorized');
+      }
       // Recheck the source panel receipt even from a claimed handoff.
       // A refresh can keep the same symbol and interval but change the data.
       if (view.source && !await market(view.context, { ...view.source, signal })) throw stale();
@@ -214,7 +227,7 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       if (!validTarget(context, venue) || locale !== currentLanguage()) throw failed('invalid_request');
       view.context = context;
       view.locale = locale;
-      view.search = await session(searchKey);
+      view.search = publicMode ? publicOperation() : await session(searchKey);
       if (!active(view.search)) throw failed('settings');
       view.until = Math.min(view.search.expiresAt, ['overview','spot'].includes(context.kind) ? context.end + 300_000 : Infinity);
       await check();
@@ -231,7 +244,7 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       view.snapshot = response.snapshotId;
       view.model = response.model;
       view.articles = { op: 'articles', context, selection, evidence, fetchedAt: response.fetchedAt, searchOnly: !view.model,
-        searchMode: response.searchMode, expiresAt: view.until, ai: !!view.model && active(await session(aiKey)) };
+        searchMode: response.searchMode, expiresAt: view.until, ai: !!view.model && (publicMode || active(await session(aiKey))) };
       await check();
       showArticles();
     }
@@ -250,14 +263,14 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       showArticles();
     }
     async function prepare() {
-      view.ai = await session(aiKey);
+      view.ai = publicMode ? view.search : await session(aiKey);
       if (!active(view.ai)) throw failed('unauthorized');
       const { selection, evidence, context } = view.articles;
       const input = modelInput(context.asset, view.locale, evidence.market, selection.articles, selection.coinGecko);
       const inputHash = await canonicalHash(input);
       await check();
       const midnight = (Math.floor(Date.now() / 86_400_000) + 1) * 86_400_000;
-      const { remaining } = await sendRequest('quota', signal, view.ai.token);
+      const { remaining } = await sendRequest('quota', signal, view.ai.token, publicMode ? {} : undefined);
       await check();
       if (Date.now() >= midnight) throw stale();
       if (!Number.isSafeInteger(remaining?.standard) || remaining.standard <= 0) throw failed('quota_exceeded');
@@ -280,7 +293,7 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       const prior = stage, { op } = message;
       stage = 'busy';
       if (prior === 'start') {
-        if (dashboard && ['pair','unpair','status'].includes(op)) return settings(message);
+        if (dashboard && !publicMode && ['pair','unpair','status'].includes(op)) return settings(message);
         if (handoff && op === 'claim') return claim(message.token);
         if (!handoff && op === 'search') return search(message);
       }
@@ -316,8 +329,9 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
           // A rejected search credential invalidates all its snapshots,
           // including views already handed off to extension pages.
           const revoked = view.search?.token;
-          cancelWhere(other => other === view || (other.context && (!revoked || other.search?.token === revoked)));
-          if (!revoked || (await session(searchKey))?.token === revoked)
+          const all = publicMode && code === 'fundamentals_disabled';
+          cancelWhere(other => other === view || (other.context && (all || !revoked || other.search?.token === revoked)));
+          if (!publicMode && (!revoked || (await session(searchKey))?.token === revoked))
             await api.storage.session.remove(searchKey);
         } else if (err.erase) {
           // The source panel retains the same articles after a handoff.
