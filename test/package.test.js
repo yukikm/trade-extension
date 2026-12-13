@@ -128,12 +128,13 @@ test('code-only Worker updates preserve remote secrets and ambiguous local invit
   // Only this stub is installed in the disposable project. No Cloudflare credentials or network.
   writeFileSync(join(root, 'node_modules/wrangler/bin/wrangler.js'), `
     console.log(JSON.stringify({ args: process.argv.slice(2),
-      inherited: Object.keys(process.env).filter(k => /^(OPENAI_|COINGECKO_|PERP_ATLAS_|EXPLANATIONS_)/.test(k)) }));
+      inherited: Object.keys(process.env).filter(k => /^(OPENAI_|COINGECKO_|PERP_ATLAS_|EXPLANATIONS_|FUNDAMENTALS_|APCA_)/.test(k)) }));
   `);
   const home = join(root, 'home');
   const run = (...args) => spawnSync(process.execPath, [join(root, 'scripts/worker.mjs'), ...args], {
     cwd: home, encoding: 'utf8', env: { HOME: home, USERPROFILE: home, OPENAI_API_KEY: 'test-only',
-      COINGECKO_PRO_API_KEY: 'test-only', COINGECKO_DEMO_API_KEY: 'test-only', EXPLANATIONS_PAIRING_CODE: 'test-only' },
+      COINGECKO_PRO_API_KEY: 'test-only', COINGECKO_DEMO_API_KEY: 'test-only', EXPLANATIONS_PAIRING_CODE: 'test-only',
+      APCA_API_SECRET_KEY: 'test-only', FUNDAMENTALS_PAIRING_CODE: 'test-only' },
   });
   const deployed = run('deploy-code');
   assert.equal(deployed.status, 0, deployed.stderr);
@@ -154,6 +155,23 @@ test('code-only Worker updates preserve remote secrets and ambiguous local invit
   assert.equal(run('invite', 'test').status, 0);
   const invite = join(home, '.perp-atlas/worker-invites/test.json');
   const original = JSON.parse(readFileSync(invite, 'utf8'));
+  assert.notEqual(run('fundamentals-invite', 'missing').status, 0);
+  const linked = run('fundamentals-invite', 'test');
+  assert.equal(linked.status, 0, linked.stderr);
+  const searchPath = join(home, '.perp-atlas/fundamentals-invites/test.json');
+  const search = JSON.parse(readFileSync(searchPath, 'utf8'));
+  assert.equal(search.user, original.user);
+  assert.notEqual(search.code, original.code);
+  assert.ok(!linked.stdout.includes(search.code));
+  assert.equal(run('fundamentals-rotate', 'test').status, 0);
+  assert.notEqual(search.code, JSON.parse(readFileSync(searchPath, 'utf8')).code);
+  assert.equal(run('fundamentals-reader', 'reader').status, 0);
+  const reader = JSON.parse(readFileSync(join(home, '.perp-atlas/fundamentals-invites/reader.json')));
+  assert.notEqual(reader.user, original.user);
+  const access = run('deploy-fundamentals-access');
+  assert.equal(access.status, 0, access.stderr);
+  assert.deepEqual(JSON.parse(access.stdout).args.slice(0, 2), ['secret', 'bulk']);
+  assert.deepEqual(JSON.parse(access.stdout).inherited, []);
   const rotated = run('rotate', 'test');
   assert.equal(rotated.status, 0, rotated.stderr);
   const row = readFileSync(invite, 'utf8');

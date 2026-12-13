@@ -7,8 +7,11 @@
   "workers_dev": true,
   "preview_urls": false,
   "observability": { "enabled": false },
+  "triggers": { "crons": ["* * * * *"] },
   "durable_objects": {
-    "bindings": [{ "name": "GATE", "class_name": "ExplanationGate" }, { "name": "NEWS", "class_name": "CandleNews" }]
+    "bindings": [{ "name": "GATE", "class_name": "ExplanationGate" }, { "name": "NEWS", "class_name": "CandleNews" },
+      { "name": "FUNDAMENTALS", "class_name": "FundamentalsCollection" }]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ExplanationGate"] }, { "tag": "v2", "new_sqlite_classes": ["CandleNews"] }]
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ExplanationGate"] }, { "tag": "v2", "new_sqlite_classes": ["CandleNews"] },
+    { "tag": "v3", "new_sqlite_classes": ["FundamentalsCollection"] }]
 }

@@ -1,0 +1,224 @@
+// Private search and generation share one authorization gate. The independent
+// collector never receives credentials, origin, position times or request IDs.
+import { createHash, randomBytes } from 'node:crypto';
+import { ApiError } from './market-data.js';
+import { uuid } from './explanation-model.js';
+import { readFundamentalsLicense } from './fundamentals-collection.js';
+import { validateSearch, prepareAnalysis, runAnalysis, fundamentalsModel } from './fundamentals-model.js';
+
+const random = () => randomBytes(32).toString('base64url');
+export const digest = value => createHash('sha256').update(value).digest('hex');
+const invalid = () => new ApiError(400, 'invalid_request');
+const unauthorized = () => new ApiError(401, 'unauthorized');
+const stale = () => new ApiError(409, 'stale_snapshot');
+const limited = () => new ApiError(429, 'rate_limited');
+export const unavailable = () => new ApiError(503, 'fundamentals_disabled');
+export const fundamentalsRoute = /^\/v2\/fundamentals\/(pair|unpair|search|analyze)$/;
+
+// Perform the same outer checks on both transports. Forward only digests of
+// credentials and never pass through cookies, the client IP or other headers.
+export function credentials(action, body, authorization) {
+  if (!body || Array.isArray(body) || typeof body !== 'object') throw invalid();
+  if (action === 'pair') {
+    if (Object.keys(body).length !== 1 || typeof body.code !== 'string' || authorization) throw invalid();
+    return digest(body.code);
+  }
+  if (action === 'unpair' && Object.keys(body).length) throw invalid();
+  const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(authorization)?.[1];
+  if (!token) throw unauthorized();
+  return digest(token);
+}
+
+// Local SQLite lives in memory. The invite deployment uses the authentication
+// DO's SQLite with transactional reservations in its shared usage ledger.
+export function createFundamentalsGate({ env, scope, sql, transaction, now = Date.now, invites,
+  search, usage, authenticate, pending, modelKey, fetcher, schedule, canAnalyze = () => true }) {
+  const rows = (query, ...args) => sql.exec(query, ...args).toArray();
+  const first = (...args) => rows(...args)[0];
+
+  sql.exec(`CREATE TABLE IF NOT EXISTS fundamental_sessions (
+    id TEXT PRIMARY KEY, user_id TEXT UNIQUE NOT NULL, origin TEXT NOT NULL,
+    code_hash TEXT NOT NULL, revision TEXT NOT NULL, expires INTEGER NOT NULL)`);
+  sql.exec(`CREATE TABLE IF NOT EXISTS fundamental_snapshots (
+    id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES fundamental_sessions(id) ON DELETE CASCADE,
+    expires INTEGER NOT NULL, cursor TEXT, consumed INTEGER NOT NULL DEFAULT 0)`);
+  sql.exec(`CREATE TABLE IF NOT EXISTS fundamental_pages (
+    snapshot_id TEXT NOT NULL REFERENCES fundamental_snapshots(id) ON DELETE CASCADE,
+    page INTEGER NOT NULL, cursor TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(snapshot_id,page))`);
+  sql.exec('CREATE TABLE IF NOT EXISTS fundamental_attempts (source TEXT NOT NULL, at_ms INTEGER NOT NULL)');
+  sql.exec('CREATE TABLE IF NOT EXISTS fundamental_reads (user_id TEXT NOT NULL, at_ms INTEGER NOT NULL)');
+
+  function revoke(id) {
+    sql.exec('DELETE FROM fundamental_sessions WHERE id = ?', id);
+    pending.get(id)?.abort();
+  }
+  function clean() {
+    const at = now();
+    const license = readFundamentalsLicense(env, scope, at);
+    let users;
+    if (license) {
+      try { users = invites(); } catch { /* purge when an invite set becomes unusable */ }
+    }
+    for (const row of rows('SELECT * FROM fundamental_sessions')) {
+      if (row.expires <= at || row.revision !== license?.revision || users?.get(row.code_hash) !== row.user_id)
+        revoke(row.id);
+    }
+    sql.exec('DELETE FROM fundamental_snapshots WHERE expires <= ?', at);
+    sql.exec('DELETE FROM fundamental_attempts WHERE at_ms <= ?', at - 60_000);
+    sql.exec('DELETE FROM fundamental_reads WHERE at_ms <= ?', at - 60_000);
+    return { license, users };
+  }
+  function access() {
+    const { license, users } = clean();
+    if (!license || !users) throw unavailable();
+    return { license, users };
+  }
+
+  function pair(id, source, origin) {
+    const { license, users } = access();
+    if (first('SELECT count(*) n FROM fundamental_attempts WHERE source = ?', source).n >= 8) throw limited();
+    const user = users.get(id);
+    if (!user) {
+      sql.exec('INSERT INTO fundamental_attempts VALUES (?, ?)', source, now());
+      throw unauthorized();
+    }
+    const token = random();
+    const expiresAt = Math.min(now() + 3_600_000, license.expiresAt);
+    const old = first('SELECT id FROM fundamental_sessions WHERE user_id = ?', user);
+    if (old) revoke(old.id);
+    sql.exec('INSERT INTO fundamental_sessions VALUES (?,?,?,?,?,?)',
+      digest(token), user, origin, id, license.revision, expiresAt);
+    return { token, expiresAt };
+  }
+
+  function session(id, origin) {
+    const row = first('SELECT * FROM fundamental_sessions WHERE id = ? AND origin = ?', id, origin);
+    if (!row || row.expires <= now()) throw unauthorized();
+    return row;
+  }
+  function snapshot(id, origin) {
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(id)) throw invalid();
+    const row = first('SELECT * FROM fundamental_snapshots WHERE id = ?', id);
+    if (!row || row.expires <= now() || row.consumed) throw stale();
+    return { ...row, owner: session(row.session_id, origin) };
+  }
+
+  function save(result, owner, license) {
+    const { versions, exclusions, ...meta } = result;
+    const snapshotId = random();
+    // Every page shares the earliest retention deadline, including exclusions.
+    let expiresAt = Math.min(now() + 300_000, owner.expires, license.expiresAt);
+    for (const version of versions)
+      expiresAt = Math.min(expiresAt, Date.parse(version.observedAt) + license.retentionMs);
+    for (const exclusion of exclusions)
+      expiresAt = Math.min(expiresAt, Date.parse(exclusion.knownAt) + license.retentionMs);
+    if (!(expiresAt > now())) throw stale();
+    const model = license.ai && modelKey?.trim() && usage && canAnalyze(owner.user_id) ? fundamentalsModel : null;
+    const pages = [];
+    const count = versions.length + exclusions.length;
+    // Separate SQLite rows also avoid the per-row limit for larger histories.
+    for (let i = 0; i < count || !i; i += 50) {
+      const start = Math.max(0, i - versions.length);
+      const end = Math.max(0, i + 50 - versions.length);
+      pages.push({ ...meta, snapshotId, expiresAt, model, versions: versions.slice(i, i + 50),
+        exclusions: exclusions.slice(start, end), cursor: i + 50 < count ? random() : null });
+    }
+    transaction(() => {
+      sql.exec('INSERT INTO fundamental_snapshots (id,session_id,expires,cursor) VALUES (?,?,?,?)',
+        snapshotId, owner.id, expiresAt, pages[0].cursor);
+      pages.forEach((page, i) => sql.exec('INSERT INTO fundamental_pages VALUES (?,?,?,?)',
+        snapshotId, i, pages[i-1]?.cursor ?? '', JSON.stringify(page)));
+    });
+    return pages[0];
+  }
+
+  async function read({ id, origin, input, signal }) {
+    const { license } = access();
+    const owner = session(id, origin);
+    validateSearch(input, now());
+    if (input.snapshotId) {
+      const row = snapshot(input.snapshotId, origin);
+      if (row.session_id !== id || row.cursor !== input.cursor) throw stale();
+      const page = JSON.parse(first('SELECT data FROM fundamental_pages WHERE snapshot_id = ? AND cursor = ?',
+        row.id, row.cursor).data);
+      sql.exec('UPDATE fundamental_snapshots SET cursor = ? WHERE id = ?', page.cursor, row.id);
+      return page;
+    }
+    // Only a new search consumes a slot. Single-use cursors finish that search.
+    if (first('SELECT count(*) n FROM fundamental_reads WHERE user_id = ?', owner.user_id).n >=
+        license.searchLimit) throw limited();
+    sql.exec('INSERT INTO fundamental_reads VALUES (?, ?)', owner.user_id, now());
+    const result = await search(input);
+    signal.throwIfAborted();
+    // Never resurrect a search revoked while waiting for the collection DO.
+    const active = access();
+    const page = save(result, session(id, origin), active.license);
+    await schedule(page.expiresAt);
+    access();
+    session(id, origin);
+    if (page.expiresAt <= now()) throw stale();
+    return page;
+  }
+
+  async function analyze({ id, origin, input, requestId, signal }) {
+    if (typeof requestId !== 'string' || !uuid.test(requestId)) throw invalid();
+    function check() {
+      const { license } = access();
+      if (!license.ai || !modelKey?.trim() || !usage) throw new ApiError(403, 'feature_disabled');
+      const ai = authenticate(id, origin);
+      const row = snapshot(input.snapshotId, origin);
+      if (row.owner.user_id !== ai.user) throw new ApiError(403, 'forbidden');
+      if (row.cursor) throw stale();
+      return { ...row, ai };
+    }
+    const row = check();
+    const pages = rows('SELECT data FROM fundamental_pages WHERE snapshot_id = ? ORDER BY page', row.id)
+      .map(page => JSON.parse(page.data));
+    if (pages[0]?.model !== fundamentalsModel) throw stale();
+    const prepared = await prepareAnalysis(input, { ...pages[0],
+      versions: pages.flatMap(p => p.versions), exclusions: pages.flatMap(p => p.exclusions) }, now());
+    const { ai, session_id } = check();
+    const controller = new AbortController();
+    const abort = AbortSignal.any([signal, controller.signal, ...(ai.signal ? [ai.signal] : [])]);
+    abort.throwIfAborted();
+    // No awaits between the final checks, the reservation and the upstream call.
+    // A budget rejection rolls back consumption. Once sent, this snapshot
+    // cannot be used again, even with a fresh request ID or after a timeout.
+    const settle = transaction(() => {
+      sql.exec('UPDATE fundamental_snapshots SET consumed = 1 WHERE id = ?', row.id);
+      return usage.reserve(ai.user, requestId, 'standard', prepared.ceiling);
+    });
+    pending.set(id, controller);
+    pending.set(session_id, controller);
+    try {
+      const analysis = await runAnalysis({ modelKey, fetcher }, prepared, abort, settle);
+      abort.throwIfAborted();
+      const { license } = access();
+      if (!license.ai || authenticate(id, origin).user !== session(session_id, origin).user_id ||
+          now() >= row.expires) throw stale();
+      return { analysis, remaining: usage.remaining(ai.user) };
+    } catch (error) {
+      // Revoking search access can itself abort the model request. Tell the
+      // client to erase the articles even if a transport error arrives first.
+      clean();
+      if (now() >= row.expires || !first('SELECT 1 FROM fundamental_sessions WHERE id = ?', session_id)) throw stale();
+      throw error;
+    } finally {
+      for (const key of [id, session_id]) if (pending.get(key) === controller) pending.delete(key);
+    }
+  }
+
+  async function handle(request) {
+    const { action, id, source, origin } = request;
+    if (action === 'pair') return pair(id, source, origin);
+    if (action === 'unpair') {
+      session(id, origin);
+      revoke(id);
+      return { revoked: true };
+    }
+    if (action === 'search') return read(request);
+    if (action === 'analyze') return analyze(request);
+    throw invalid();
+  }
+  return { handle, clean };
+}

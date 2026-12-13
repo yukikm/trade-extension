@@ -18,6 +18,8 @@
     #context-nav button:hover {border-color:#75978d}
     #context-nav [aria-pressed=true] {color:#ebffd2;background:#26483e;border-color:#54776b}
     #insight {font-variant-numeric:tabular-nums;overflow-wrap:anywhere;gap:12px}
+    #insight .fundamentals .fund-card {border-top:1px solid #47655d;padding-top:8px}
+    #insight .fundamentals h4 {font-size:14px;margin:0}
     #insight h2,#insight h3,#insight p {margin:0}
     #insight h2 {font:650 18px/1.3 system-ui}
     #insight h3 {font:600 13px/1.4 system-ui}
@@ -153,7 +155,7 @@
       return open;
     }
     const renderCandle = globalThis.PerpAtlasCandle.create({
-      el, note, button, sideText, number, pct, figure, tone, reviewButton, send, linkedOrder, openCandle, amount, symbol:chartSymbol,
+      el, note, button, sideText, number, pct, figure, tone, reviewButton, send, linkedOrder, openCandle, amount, symbol:chartSymbol, venue:context.venue,
     });
 
     // Share the native one-shot picker with the dashboard shortcut. A late

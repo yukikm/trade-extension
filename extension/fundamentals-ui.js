@@ -1,0 +1,447 @@
+// Shared by the isolated exchange panel and extension pages. Only a top-level
+// extension page can receive the model input and its single-use challenge.
+(() => {
+  const { tr } = globalThis.PerpAtlasI18n;
+  const portName = 'perp-fundamentals-v1';
+  const word = (table, key) => Object.hasOwn(table, key) ? tr(...table[key]) : key;
+  function el(tag, text = '', css = '') {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    node.className = css;
+    return node;
+  }
+  const note = text => el('p', text, 'note');
+  function button(label, run, css) {
+    const node = el('button', label, css);
+    node.type = 'button';
+    node.onclick = event => { if (event.isTrusted && !node.disabled) run(); };
+    return node;
+  }
+  function details(title, ...body) {
+    const node = el('details');
+    node.append(el('summary', title), ...body);
+    return node;
+  }
+  const utc = (ms, tail = '') => new Date(ms).toISOString().replace('T', ' ').replace('Z', tail).replace(/\.000$/, '');
+  const interval = (from, to, tail) => utc(from, tail) + ' – ' + utc(to, tail) + ' UTC';
+  const stamp = value => typeof value === 'number' ? utc(value) + ' UTC' : value;
+  const unavailable = () => tr('不明', 'Unknown');
+  const reasons = {
+    gap: ['記事の記録に欠落があります。', 'News coverage is incomplete.'],
+    partial: ['部分取得のため全件を確認できません。', 'Only part of the archive was retrieved.'],
+    boundary: ['時刻の前後関係が不明です。', 'The order of events is uncertain.'],
+    unverified: ['当時の版が未確認です。', 'Some versions could not be verified.'],
+    no_articles: ['該当記事はありません。', 'No eligible articles.'],
+    background_only: ['足に先行する記事がありません。', 'No article preceded the candle.'],
+    too_many: ['先行記事が5件を超えました。', 'More than five articles preceded the candle.'],
+    ineligible: ['送信できない先行記事があります。', 'A preceding article cannot be sent.'],
+    no_price: ['現物足を確認できません。', 'No verified spot candle.'],
+    flat: ['現物の騰落率がゼロです。', 'Spot was flat.'],
+    limit: ['上限超過', 'Article limit'], headline: ['見出しの長さ', 'Headline length'],
+    summary: ['要旨の欠落・長さ', 'Missing or overlong summary'], fragment: ['断片のみ', 'Excerpt only'],
+    unsafe: ['URL・命令文など', 'Link or instructions'], duplicate: ['重複', 'Duplicate'],
+    retired: ['タグ失効', 'Tag removed'], language: ['言語', 'Language'], topic: ['主題', 'Topic'],
+    source: ['出典', 'Source'], version: ['版', 'Version'], out_of_scope: ['対象外', 'Out of scope'],
+    stale: ['対象期間外', 'Outside period'],
+    ai: ['「AI解説」の接続と分析の利用許諾を確認してください。', 'Check AI explanations access and analysis permissions.'],
+  };
+  function errorText(code, op) {
+    const invalid = ['判断保留。AIの応答を確認できませんでした。通常枠を1回使用しました。再生成には再検索と送信内容の確認が必要です。',
+      'Withheld. The AI response could not be verified. 1 standard use was consumed. Search again and reconfirm the evidence for a new analysis.'];
+    const aiDisabled = ['AI総合分析を利用できません。サーバーのAI設定と利用許諾を確認してください。',
+      'AI analysis is disabled. Check the server settings and AI permissions.'];
+    const unsupported = ['接続先が未対応です。拡張とサーバーのバージョンを確認してください。',
+      'This endpoint is unsupported. Check your extension and server versions.'];
+    const errors = {
+      partial: ['部分取得です。すべてのページを確認できません。再検索してください。', 'Partial results. Search again to retrieve every page.'],
+      fundamentals_disabled: ['記事検索を利用できません。サーバーの検索設定と配信許諾を確認してください。', 'Search is disabled. Check the server settings and news license.'],
+      source_timeout: ['応答が時間内に届きませんでした。時間を置いてお試しください。', 'Request timed out. Try again later.'],
+      source_unavailable: ['サービスを利用できません。時間を置いてお試しください。', 'Service unavailable. Try again later.'],
+      offline: ['接続できません。ネットワークとサーバーの起動状態を確認してください。', 'Check your network and whether the server is running.'],
+      unauthorized: ['専用コードと有効期限を確認して再接続してください。', 'Check your access code and expiry, then reconnect.'],
+      permission: ['サーバーへの接続許可を確認してください。', 'Check the server permission.'],
+      forbidden: ['配信の利用許諾を確認してください。', 'Check your data access rights.'],
+      feature_disabled: aiDisabled, explanations_disabled: aiDisabled,
+      not_found: unsupported, method_not_allowed: unsupported,
+      expired: ['期限切れです。対象を選び直してください。', 'Expired. Select the target again.'],
+      stale_snapshot: ['記事の版または期限が変わりました。再検索してください。', 'The article selection changed or expired. Search again.'],
+      duplicate_request: ['処理済みです。再生成には再検索と確認が必要です。', 'Already processed. Search and confirm again for a new analysis.'],
+      invalid_request: op === 'pair' ? ['検索専用コードを確認してください。', 'Check your search access code.'] :
+        ['送信内容を確認できません。対象を選び直してください。', 'Could not verify the request. Select the target again.'],
+      input_too_large: ['送信上限を超えました。別の時点を選んでください。', 'Evidence exceeds the size limit. Select another time.'],
+      rate_limited: ['混雑しています。時間を置いてお試しください。', 'Rate limited. Try again later.'],
+      quota_exceeded: ['本日の利用枠がありません。翌日（UTC）に再検索してください。', 'Daily allowance used up. Search again tomorrow (UTC).'],
+      budget_exceeded: ['サーバーの費用上限に達しました。時間を置いて再検索してください。', 'Server budget reached. Search again later.'],
+      busy: ['進行中の分析の完了をお待ちください。', 'Wait for the current request to finish.'],
+      invalid_output: invalid, invalid_explanation: invalid,
+      settings: ['注文前分析で検索接続を設定してください。', 'Set up search access in Pre-trade analysis.'],
+    };
+    let message = Object.hasOwn(errors, code) ? word(errors, code)
+      : tr('接続設定と対象を確認し、選び直してください。', 'Check access and select the target again.');
+    if (op === 'confirm' && ['source_timeout', 'source_unavailable', 'offline', 'rate_limited'].includes(code)) {
+      message += tr(' 送信済みの場合は通常枠を1回使用します。再生成には再検索と確認が必要です。',
+        ' A request sent to AI counts as 1 standard use. Search and confirm again for a new analysis.');
+    }
+    return message + (code ? ' (' + code + ')' : '');
+  }
+  function targetInfo(context, demo) {
+    const { asset, start, end, time = end, subMs = '' } = context;
+    const hour = 3_600_000, daily = end - start === 24 * hour;
+    const bucket = Math.ceil((time + (subMs || context.afterMs ? 1 : 0)) / hour) * hour;
+    const area = el('div', '', 'block fund-intro');
+    area.append(el('strong', asset + ' · ' + interval(start, end)),
+      note(tr('対象期間　', 'Evidence window · ') + interval(time - (daily ? 48 : 24) * hour, time, subMs)),
+      note(tr('検索依頼　', 'Search window · ') + interval(bucket - (daily ? 48 : 25) * hour, bucket)),
+      note('Benzinga · Alpaca News API · ' + tr('英語版', 'English edition')));
+    if (context.afterMs && !subMs) area.append(note(word(reasons, 'boundary')));
+    if (!demo) area.append(note(tr(
+      '検索先に銘柄と上記の検索枠が伝わり、閲覧時間帯を推測できます。AI送信時は足の終了から約5分の取引時間帯が推測される場合があります。口座、注文、約定時刻は送りません。',
+      'Search shares the asset and rounded window, revealing the period you viewed. With AI, the candle end can reveal a roughly five-minute trading window. No accounts, orders or exact fill times are sent.')));
+    if (!demo && context.kind === 'position') {
+      const { venue } = context;
+      const contract = asset + (venue === 'bulk' ? '-USD' : venue === 'jupiter' ? 'USD' : '');
+      const day = utc(start).slice(0, 10);
+      area.append(note(tr(
+        '現物足の取得時、GeckoTerminal にプールと上記の検索終了時刻（未来なら直近の確定時刻）を伝え、5分足を25本取得します。',
+        'GeckoTerminal receives the spot pool and the search end time above, capped at the latest closed candle, for 25 five-minute bars.')),
+      note(venue === 'gmtrade' ? tr(
+        'GMTrade には契約 ' + contract + ' を伝え、日付を指定せずに直近の足を取得します。',
+        'GMTrade receives the contract ' + contract + ' and returns a rolling window without a date parameter.') : tr(
+        '取引所（' + venue + '）に契約 ' + contract + ' と足の開始日（UTC日付 ' + day + '）を伝え、公開足を取得します。',
+        'The exchange (' + venue + ') receives the contract ' + contract + ' and the UTC day of the candle start (' + day + ') for public candles.')));
+    }
+    return area;
+  }
+
+  function refTarget(node, ref, targets) {
+    node.tabIndex = -1;
+    node.dataset.evidence = ref;
+    targets.set(ref, node);
+  }
+  function articleCard(item, demo, targets) {
+    const card = el('article', '', 'block fund-card');
+    const heading = word({
+      before: ['足の前', 'Before candle'], inside: ['足の中・背景のみ', 'Within candle · background only'],
+      after: ['確定以降・背景のみ', 'After close · background only'],
+    }, item.relation);
+    if (item.ref) refTarget(card, item.ref, targets);
+    const label = item.ref || tr('省略', 'Omitted') + ' · ' + word(reasons, item.reason);
+    card.append(el('strong', label + ' · ' + heading +
+      (item.updated ? tr(' · 更新', ' · Update') : '') +
+      (item.newSinceOpen ? tr(' · 新規後に判明', ' · Learned after opening') : '')));
+    const headline = el('h4', item.headline), summary = el('span', item.summary || '—');
+    headline.lang = summary.lang = 'en';
+    const copy = el('p', tr('配信要旨　', 'Wire summary · '));
+    copy.append(summary);
+    card.append(headline, copy);
+    // The worker has already checked and normalized this exact source URL.
+    if (!demo && /^https:\/\/(?:www\.)?benzinga\.com\//i.test(item.url)) {
+      const link = el('a', tr('Benzinga 原文 ↗', 'Benzinga original ↗'));
+      link.href = item.url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      card.append(link);
+    } else card.append(note('Benzinga'));
+    card.append(note(tr('作成 ', 'Created ') + stamp(item.createdAt) + tr(' · 更新 ', ' · Updated ') + stamp(item.updatedAt)),
+      details(tr('この版の利用可能時刻 ', 'Version available ') + stamp(item.versionAvailableAt),
+        note(item.availabilityBasis === 'observed'
+          ? tr('本文を初めて観測した時刻を使います。', 'Based on the first observation of this text.')
+          : tr('配信元が証明した時刻を使います。', 'Based on a publisher-certified release time.')),
+        note(tr('初回観測 ', 'First observed ') + stamp(item.observedAt))));
+    return card;
+  }
+  function sources(result, demo, targets) {
+    const { articles, omitted, excluded, unverified, gaps, reason } = result.selection;
+    const area = el('div', '', 'block');
+    const partial = gaps.length || unverified || ['partial', 'gap', 'boundary'].includes(reason);
+    const counts = Object.entries(excluded).map(([key, n]) => word(reasons, key) + ' ' + n);
+    area.append(el('strong', partial ? tr('部分取得', 'Partial coverage') : tr('対象期間の収録を確認', 'Window covered')),
+      note(tr('採用 ', 'Included ') + articles.length + tr(' / 5 · 除外 ', ' / 5 · Excluded ') +
+        Object.values(excluded).reduce((a, b) => a + b, 0) + tr(' · 未確認 ', ' · Unverified ') + unverified +
+        tr(' · 省略 ', ' · Omitted ') + omitted.length));
+    if (counts.length) area.append(note(counts.join(' · ')));
+    for (const gap of gaps) area.append(note(tr('欠測 ', 'Gap ') + interval(gap.from, gap.to) + ' · ' + gap.reason));
+    area.append(details(tr('収録状況・時刻の見方', 'Coverage and timing'),
+      note(tr('検索時刻 ', 'Retrieved ') + stamp(result.fetchedAt)),
+      note(tr('収録状況は本サービスの観測記録です。全報道の網羅は保証しません。配信時刻と出来事の発生時刻は異なります。原文に後日の訂正が含まれる場合があります。',
+        'Coverage describes our observations. Some reporting may be absent. Publication times can differ from event times. The original link may include later corrections.'))));
+    for (const article of [...articles].reverse()) area.append(articleCard(article, demo, targets));
+    for (const item of omitted) area.append(articleCard(item, demo, targets));
+    return area;
+  }
+
+  function marketView(record, targets) {
+    const area = el('section', '', 'block fund-market');
+    area.append(el('h3', tr('現物市場', 'Spot market')));
+    if (!record?.market) {
+      area.append(note(word(reasons, 'no_price')));
+      return area;
+    }
+    const { market, retrievedAt, availableAt, spot, perp, history } = record;
+    const { price, volume, venue, basis, start, end } = market;
+    area.append(note('CoinGecko (GeckoTerminal) · ' + record.label), note(interval(start, end)),
+      note(basis === 'assumed' ? tr('足の確定時点で利用可能と仮定（assumed）', 'Availability assumed at close (assumed)') : basis));
+    const metric = (ref, text) => {
+      const row = el('p', ref + ' · ' + text);
+      refTarget(row, ref, targets);
+      area.append(row);
+    };
+    metric('M1', tr('始値比 ', 'Open to close ') + price + '%');
+    metric('M2', tr('直前12本の出来高中央値比 ', 'Volume / prior 12-bar median ') + (volume == null ? unavailable() : volume + '×'));
+    metric('M3', (venue ? record.venue + ' · ' +
+      (venue.basis === 'oracle' ? tr('オラクル', 'Oracle') : tr('約定', 'Trade')) +
+      ' (' + venue.unit + ') ' + venue.change + '%' : tr('比較先なし', 'No venue comparison')) +
+      tr(' · 乖離率 ', ' · Spread ') + (venue?.spread == null ? unavailable() : venue.spread + '%'));
+    const values = details(tr('元の数値と計算式', 'Source values and formulas'),
+      note(tr('取得 ', 'Retrieved ') + stamp(retrievedAt) + tr(' · 利用可能 ', ' · Available ') + stamp(availableAt)),
+      note(tr('騰落率 = 100 × (終値 − 始値) ÷ 始値。乖離率 = 100 × (取引所のUSD終値 − 現物終値) ÷ 現物終値。',
+        'Move = 100 × (close − open) / open. Spread = 100 × (venue USD close − spot close) / spot close.')));
+    const ohlcv = bar => [bar.open, bar.high, bar.low, bar.close, bar.volume].map(x => x ?? '—').join(' / ');
+    if (spot) values.append(note(tr('現物 OHLCV (USD) ', 'Spot OHLCV (USD) ') + ohlcv(spot)));
+    if (perp && venue) values.append(note(record.venue + ' OHLCV · ' + ohlcv(perp)));
+    values.append(note(tr('比較期間の現物出来高 (USD)', 'Spot volume baseline (USD)')));
+    for (const bar of history || []) if (bar) values.append(note(interval(bar.start, bar.end) + ' · ' + (bar.volume ?? '—')));
+    area.append(values);
+    return area;
+  }
+
+  const verdicts = {
+    aligned: ['整合', 'Aligned'], divergent: ['逆行', 'Divergent'], mixed: ['混在', 'Mixed'], withheld: ['判断保留', 'Withheld'],
+  };
+  const stages = {
+    proposal: ['提案', 'Proposed'], filed: ['申請', 'Filed'], approved: ['承認', 'Approved'],
+    rejected: ['却下', 'Rejected'], active: ['発生・実施', 'Active'], resolved: ['解消', 'Resolved'], unclear: ['段階不明', 'Stage unclear'],
+  };
+  const uncertainty = {
+    unconfirmed: ['未確認', 'Unconfirmed'], ambiguous: ['複数の解釈', 'Ambiguous'], insufficient: ['根拠不足', 'Insufficient evidence'],
+  };
+  const hypotheses = {
+    demand: [['需要が増える', 'demand could rise'], ['需要が減る', 'demand could fall']],
+    supply: [['供給が絞られる', 'supply could tighten'], ['供給が増える', 'supply could expand']],
+    network: [['稼働への懸念が和らぐ', 'operational concerns could ease'], ['稼働リスクが高まる', 'operational risk could rise']],
+    regulation: [['規制の制約が和らぐ', 'regulatory constraints could ease'], ['規制の制約が強まる', 'regulatory constraints could tighten']],
+    liquidity: [['資金移動が容易になる', 'liquidity could improve'], ['資金移動が制限される', 'liquidity could deteriorate']],
+  };
+  function hypothesis({ channel, stage, effect, uncertainty: reason }) {
+    const prefix = word(stages, stage) + ' · ';
+    if (effect === 'unknown') return prefix + tr('方向不明', 'Direction unknown') + ' (' + word(uncertainty, reason) + ')';
+    const up = effect === 'positive';
+    return prefix + tr(...hypotheses[channel][up ? 0 : 1]) +
+      (up ? tr('可能性（上昇圧力）', ' (upward pressure)') : tr('可能性（下落圧力）', ' (downward pressure)'));
+  }
+  function analysis(reply, result, targets) {
+    const { output, evaluation } = reply, { market } = result.evidence;
+    const region = el('section', '', 'block fund-analysis');
+    region.append(el('h3', tr('AI総合分析', 'AI analysis') + ' · ' + word(verdicts, evaluation.verdict)));
+    function cite(ref) {
+      return button('[' + ref + ']', () => {
+        const target = targets.get(ref);
+        target.focus({ preventScroll: true });
+        target.scrollIntoView({ block: 'center' });
+      }, 'fund-ref');
+    }
+    const { price, volume, venue } = market;
+    const metrics = {
+      price: ['M1', (Number(price) > 0 ? tr('現物は上昇 ', 'Spot rose ') : tr('現物は下落 ', 'Spot fell ')) + price + '%'],
+      volume: ['M2', volume == null ? tr('出来高比は不明', 'Volume comparison unavailable') :
+        (Number(volume) > 1 ? tr('出来高は中央値超 ', 'Volume above median ') : Number(volume) < 1
+          ? tr('出来高は中央値未満 ', 'Volume below median ') : tr('出来高は中央値と一致 ', 'Volume at median ')) + volume + '×'],
+      venue: ['M3', venue ? tr('比較先の騰落率 ', 'Venue move ') + venue.change + '%' : tr('比較先なし', 'Venue comparison unavailable')],
+    };
+    for (const key of new Set([output.focus, 'price', 'volume', 'venue'])) {
+      const [ref, label] = metrics[key], line = el('p', label + ' ');
+      line.append(cite(ref));
+      region.append(line);
+    }
+    const precedents = output.events.filter(({ ref }) => !evaluation.background.includes(ref));
+    const explanation = el('p', word({
+      aligned: ['先行する材料の方向は現物の値動きと一致しました。', 'The preceding signals and the spot move point in the same direction.'],
+      divergent: ['先行する材料の方向に反して現物が動きました。', 'Spot moved against the preceding signals.'],
+      mixed: ['現物と照らし合わせると、異なる方向の根拠があります。', 'The evidence points in different directions relative to spot.'],
+      withheld: ['方向の分からない先行記事があります。', 'At least one preceding signal has no clear direction.'],
+    }, evaluation.verdict));
+    explanation.append(' ', cite('M1'), ...precedents.map(({ ref }) => cite(ref)));
+    if (evaluation.counter.includes('M3')) explanation.append(cite('M3'));
+    region.append(explanation);
+    const groups = {
+      support: ['現物と同方向', 'Supports the spot move'], counter: ['反証・逆方向', 'Counters the spot move'],
+      unknown: ['方向不明', 'Direction unknown'], neutral: ['横ばい', 'Neutral'], background: ['背景のみ', 'Background only'],
+    };
+    for (const key of Object.keys(groups)) {
+      const refs = evaluation[key];
+      if (!refs.length) continue;
+      region.append(el('strong', word(groups, key)));
+      for (const ref of refs) {
+        const item = output.events.find(event => event.ref === ref);
+        const row = el('p');
+        row.append(cite(ref));
+        if (item) {
+          row.append(' ' + tr('AI要約　', 'AI summary · ') + item.summary, el('br'), hypothesis(item));
+          if (key === 'background') row.append(el('br'), result.selection.articles.find(v => v.ref === ref).relation === 'inside'
+            ? tr('足の途中のため値動きとの順序は不明です。', 'The timing within the candle is unclear.')
+            : tr('足の確定以降に判明しました。', 'Known only at or after the close.'));
+        } else row.append(' ' + metrics.venue[1]);
+        region.append(row);
+      }
+    }
+    region.append(note(tr('単一プールの観測です。報道と値動きの因果関係や売買の偏りは判断できません。',
+      'One pool cannot establish causation or the balance of buyers and sellers.')));
+    if (result.context.asset !== 'SOL') region.append(note(tr('現物はラップ資産の価格です。', 'The pool trades a wrapped asset.')));
+    if (venue?.basis === 'oracle') region.append(note(tr('比較先はオラクル参照値です。', 'The venue uses an oracle reference.')));
+    if (venue?.unit === 'USDC' && venue.spread == null) region.append(note(tr('USD換算元がなく乖離率は不明です。', 'No USD conversion for the spread.')));
+    if (market.basis === 'assumed') region.append(note(tr('足の確定時に利用可能と仮定しています。', 'Availability at close is assumed.')));
+    return region;
+  }
+
+  function confirmation(reply, demo, submit, cancel) {
+    const region = el('div', '', 'block fund-card');
+    region.append(el('h3', demo ? tr('送信前の確認例', 'Example preview') : tr('送信前の確認', 'Review before sending')),
+      note(demo ? tr('架空の送信例です。外部通信・課金はありません。', 'Fictional preview. No network or charges.')
+        : tr('解説サーバー経由で OpenAI に送信　', 'Via the explanation server to OpenAI · ') + reply.model +
+          tr(' · 通常枠1回（残り ', ' · 1 standard use (remaining ') + reply.remaining.standard + ')'),
+      note(tr('英語見出し・配信要旨と市場情報を送ります。銘柄や足の終了から約5分の取引時間帯が推測される場合があります。口座、数量、損益、約定時刻、記事URLは送りません。',
+        'The English headlines, wire summaries and market data may reveal a roughly five-minute trading window. No accounts, quantities, P&L, exact fill times or article URLs are sent.')),
+      note(tr('OpenAI は不正利用監視のため内容と応答を通常最長30日間保持する場合があります。送信後の取消はできず、応答がなくても1回消費します。',
+        'OpenAI may retain requests and responses for abuse monitoring for up to 30 days by default. Sending is irreversible and uses one request even without a response.')),
+      el('pre', JSON.stringify(reply.input, null, 2)), note('SHA-256 · ' + reply.inputHash),
+      button(tr('この内容で総合分析', 'Analyze this evidence'), submit, 'primary fund-submit'),
+      button(tr('取り消す', 'Cancel'), cancel));
+    return region;
+  }
+
+  function mount(container, { context, valid = () => true, panel = false, embedded = false, claim, demo, openPort }) {
+    const root = el('section', '', 'fundamentals block scenario');
+    const info = el('div', '', 'block'), articles = el('div', '', 'block'), ai = el('div', '', 'block');
+    const status = note(''), actions = el('div', '', 'fund-actions');
+    status.setAttribute('role', 'status');
+    if (!embedded) root.append(el('h3', tr('ファンダメンタル・出典', 'Fundamentals and sources')));
+    root.append(info, status, actions, articles, ai);
+    container.append(root);
+    const locale = globalThis.PerpAtlasI18n.language;
+    let port, result, expiry, pending;
+    const targets = new Map();
+    function current() {
+      return root.isConnected && !root.closest('[hidden]') && valid();
+    }
+    function detach() {
+      const old = port;
+      port = null;
+      old?.disconnect();
+      clearTimeout(expiry);
+      watcher.disconnect();
+      window.removeEventListener('pagehide', reset);
+      pending = null;
+      result = null;
+      targets.clear();
+    }
+    function dispose() { detach(); root.remove(); }
+    const watcher = new MutationObserver(() => { if (!current()) reset(); });
+    function reset(error) {
+      detach();
+      status.textContent = typeof error === 'string' ? errorText(error) : '';
+      articles.replaceChildren();
+      ai.replaceChildren();
+      actions.replaceChildren();
+      info.replaceChildren();
+      if (claim) {
+        if (!error || typeof error !== 'string') status.textContent = errorText('expired');
+        return;
+      }
+      if (!['SOL', 'BTC', 'ETH'].includes(context.asset)) {
+        status.textContent = tr('対象外の銘柄です。', 'Unsupported asset.');
+        return;
+      }
+      info.append(targetInfo(context, demo));
+      if (panel && !context.token) {
+        status.textContent = tr('照合済みの足を選び直してください。', 'Select a verified candle again.');
+        return;
+      }
+      if (!demo) info.append(note(tr('「注文前分析」で検索専用コードを設定してください。検索にAIは不要です。',
+        'Set up the search code in Pre-trade analysis. Search works without AI.')));
+      actions.append(button(tr('英語記事を検索', 'Search English news'),
+        () => start({ op: 'search', context, locale }), 'fund-search'));
+      if (demo) actions.append(button(tr('部分取得の例', 'Partial coverage example'),
+        () => start({ op: 'search', context, locale, partial: true }), 'fund-partial'));
+    }
+    function showAI() {
+      const reason = result.selection.reason || (!result.ai && 'ai');
+      ai.replaceChildren(el('h3', tr('AI総合分析', 'AI analysis')));
+      if (reason) {
+        ai.append(note(word(verdicts, 'withheld') + ' · ' + word(reasons, reason)),
+          note(tr('AIには送信していません。枠の消費はありません。', 'Nothing was sent to AI. No allowance used.')));
+      } else {
+        ai.append(button(tr('AIに送る根拠を確認', 'Preview evidence for AI') + (panel ? ' ↗' : ''),
+          () => send({ op: panel ? 'handoff' : 'preview' }), 'fund-preview'));
+      }
+    }
+    function send(request) {
+      if (pending || !port) return;
+      if (!current() || (result?.expiresAt && Date.now() >= result.expiresAt)) return reset('expired');
+      pending = request.op;
+      status.textContent = request.op === 'search' ? tr('記事を検索中…', 'Searching…') :
+        request.op === 'confirm' ? tr('分析中…', 'Analyzing…') : tr('根拠を確認中…', 'Checking evidence…');
+      actions.replaceChildren(button(tr('取り消す', 'Cancel'), () => reset()));
+      ai.replaceChildren();
+      try { port.postMessage(request); } catch { reset('expired'); }
+    }
+    function onReply(reply) {
+      if (!current() || (result?.expiresAt && Date.now() >= result.expiresAt)) return reset('expired');
+      if (reply.op === 'verify') {
+        port.postMessage({ op: 'verified', challenge: reply.challenge });
+        return;
+      }
+      const operation = pending;
+      pending = null;
+      status.textContent = '';
+      actions.replaceChildren(button(tr('閉じる', 'Close'), () => reset()));
+      if (reply.op === 'error') {
+        if (reply.erase || !result) return reset(reply.code);
+        status.textContent = errorText(reply.code, operation);
+        ai.replaceChildren();
+        return;
+      }
+      if (reply.op === 'articles') {
+        result = reply;
+        if (reply.expiresAt) expiry = setTimeout(() => reset('expired'), Math.max(0, reply.expiresAt - Date.now()));
+        if (claim) info.replaceChildren(targetInfo(reply.context, false));
+        articles.replaceChildren(sources(reply, demo, targets), marketView(reply.evidence, targets));
+        status.textContent = tr('検索結果', 'Search results');
+        if (claim && !result.selection.reason && result.ai) send({ op: 'preview' });
+        else showAI();
+      } else if (reply.op === 'opened') {
+        status.textContent = tr('拡張ページで送信内容を確認してください。', 'Review the evidence in the extension tab.');
+      } else if (reply.op === 'preview' && !panel) {
+        ai.replaceChildren(confirmation(reply, demo,
+          () => send({ op: 'confirm', challenge: reply.challenge }), () => reset()));
+        const heading = ai.querySelector('h3');
+        heading.tabIndex = -1;
+        heading.focus({ preventScroll: true });
+        ai.scrollIntoView({ block: 'start' });
+      } else if (reply.op === 'result' && !panel) {
+        ai.replaceChildren(analysis(reply, result, targets));
+        status.textContent = tr('分析結果', 'Analysis complete');
+        ai.scrollIntoView({ block: 'nearest' });
+      } else reset('expired');
+    }
+    function start(request) {
+      if (port || !current()) return;
+      try {
+        const session = openPort ? openPort() : chrome.runtime.connect({ name: portName });
+        port = session;
+        session.onMessage.addListener(reply => { if (port === session) onReply(reply); });
+        session.onDisconnect.addListener(() => { if (port === session) reset('expired'); });
+        // Watch the ancestry including the shadow host, without monitoring
+        // all unrelated updates to the exchange order book.
+        for (let node = root; node; node = node.parentNode || node.host) {
+          watcher.observe(node, { childList: true, attributes: true, attributeFilter: ['hidden'] });
+        }
+        window.addEventListener('pagehide', reset);
+        send(request);
+      } catch { reset('settings'); }
+    }
+    if (claim) start({ op: 'claim', token: claim });
+    else reset();
+    return dispose;
+  }
+  globalThis.PerpAtlasFundamentals = Object.freeze({ mount, errorText, portName });
+})();

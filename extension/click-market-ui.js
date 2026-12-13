@@ -130,6 +130,10 @@
           pair(tr('現物5分出来高', 'Spot 5-minute volume'), Number.isFinite(bar.volume)
             ? bar.volume.toLocaleString(tr('ja-JP', 'en-US'), { maximumSignificantDigits: 8 }) + ' USD' : '—'));
       } else spot.append(note(status(overview.spotStatus)));
+      const disposeFundamentals = globalThis.PerpAtlasFundamentals?.mount(block, { panel: true, valid, context: {
+        kind: 'overview', asset: pick.symbol, venue, start: overview.end - 300_000, end: overview.end,
+        time: overview.end, minutes: 5, token: overview.fundamentalsToken,
+      } });
       const metrics = section(block, 'market-venue', tr('取引所の板・保有費用', 'Exchange depth and holding costs'));
       for (const row of overview.rows) {
         const source = el('a', '', row.title);
@@ -149,6 +153,7 @@
       const refresh = button(tr('この市場を再取得', 'Refresh this market'), () => {
         if (!valid() || refresh.disabled) return;
         refresh.disabled = true;
+        disposeFundamentals?.();
         void marketDetails(block, pick, valid);
       });
       block.append(refresh);

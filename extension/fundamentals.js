@@ -1,0 +1,350 @@
+// Shared by the extension and the two servers. T and its fractional tail
+// never cross the search boundary: the server only sees query.
+const HOUR = 3_600_000, DAY = 24 * HOUR;
+const assets = ['SOL', 'BTC', 'ETH'];
+const stamp = n => Number.isSafeInteger(n) && n >= 0 && n < 8.64e15;
+const digits = value => typeof value === 'string' && /^(?:0|[1-9]\d*)$/.test(value);
+const exact = (o, keys) => o && typeof o === 'object' && !Array.isArray(o) &&
+  Object.keys(o).length === keys.length && keys.every(k => Object.hasOwn(o, k));
+
+export function parseInstant(rfc) {
+  if (typeof rfc !== 'string') return null;
+  const parts = /^(\d{4}-\d\d-\d\d)T((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(?:\.(\d+))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.exec(rfc);
+  if (!parts) return null;
+  const [, day, clock, fraction = '', offset] = parts;
+  // Date.parse alone normalizes invalid dates, e.g. 30 February.
+  const date = Date.parse(day);
+  if (!Number.isFinite(date) || new Date(date).toISOString().slice(0, 10) !== day) return null;
+  const time = Date.parse(day + 'T' + clock + '.' + fraction.slice(0, 3).padEnd(3, '0') + offset);
+  let end = fraction.length;
+  while (end > 3 && fraction[end - 1] === '0') end--;
+  return stamp(time) ? {time, subMs:fraction.slice(3, end)} : null;
+}
+
+// Canonical fractional digits have no trailing zeros. Lexical order is
+// therefore numeric order, including for arbitrarily long RFC3339 tails.
+export function compareInstant(a, b) {
+  const left = a.subMs ?? '', right = b.subMs ?? '';
+  return a.time - b.time || (left === right ? 0 : left < right ? -1 : 1);
+}
+
+export function evidenceWindow({asset, start, end, time = end, subMs = '', afterMs = false}) {
+  if (!assets.includes(asset) || !stamp(start) || !stamp(end) || !stamp(time) || start >= end ||
+      end > time || typeof subMs !== 'string' || (subMs && !/^\d*[1-9]$/.test(subMs))) return null;
+  const daily = end - start === DAY;
+  if (daily && (end % DAY || time !== end || subMs)) return null;
+  const bucketEnd = Math.ceil((time + (subMs || afterMs ? 1 : 0)) / HOUR) * HOUR;
+  return {from:(daily ? start : time) - DAY, to:time, subMs,
+    query:{version:1, asset, bucketEnd, hours:daily ? 48 : 25}};
+}
+
+// RFC 8785 for I-JSON inputs. Serializing an object constructed with sorted
+// keys would let JS reorder integer-like keys. Sort by UTF-16 code units.
+function canonical(value) {
+  if (value === null || typeof value === 'boolean' ||
+      (typeof value === 'number' && Number.isFinite(value)) ||
+      (typeof value === 'string' && !/\p{Cs}/u.test(value))) return JSON.stringify(value);
+  if (Array.isArray(value)) return '[' + Array.from(value, canonical).join(',') + ']';
+  if (value && typeof value === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(value))) {
+    return '{' + Object.keys(value).sort().map(k => canonical(k) + ':' + canonical(value[k])).join(',') + '}';
+  }
+  throw new TypeError('Invalid canonical JSON');
+}
+
+export async function canonicalHash(value) {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical(value)));
+  return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+const entities = new Map(Object.entries({
+  amp:'&', lt:'<', gt:'>', nbsp:' ', quot:'"', apos:"'", ndash:'–', mdash:'—', hellip:'…',
+  lsquo:'‘', rsquo:'’', ldquo:'“', rdquo:'”',
+}));
+const controls = /[\p{Cc}\p{Cf}\p{Cs}]/gu;
+
+export function articleText(html) {
+  if (typeof html !== 'string') return '';
+  // Never create a document, execute markup or load external resources.
+  return html.replace(/<!--[^]*?-->|<(script|style)\b[^>]*>[^]*?<\/\1\s*>/gi, ' ')
+    .replace(/<\/?[a-z][^>]*>/gi, ' ')
+    .replace(/&(#\d+|#x[\da-f]+|[a-z]+);/gi, (entity, key) => {
+      if (!key.startsWith('#')) return entities.get(key.toLowerCase()) ?? entity;
+      const number = key[1].toLowerCase() === 'x' ? parseInt(key.slice(2), 16) : Number(key.slice(1));
+      return number > 0 && number <= 0x10ffff ? String.fromCodePoint(number) : ' ';
+    }).replace(controls, ' ').normalize('NFC').replace(/\s+/gu, ' ').trim();
+}
+
+export function articleURL(raw) {
+  if (typeof raw !== 'string' || !/^https:\/\/(?:www\.)?benzinga\.com(?::443)?\//i.test(raw) ||
+      /[\\\s\p{Cc}\p{Cf}]/u.test(raw)) return null;
+  try {
+    const url = new URL(raw);
+    url.hash = '';
+    // Reject forwarding endpoints and embedded targets, even in encoded
+    // form. Only direct publisher links may be rendered.
+    const path = decodeURIComponent(url.pathname);
+    if (path === '/' || /%[a-f\d]{2}|[\p{Cc}\p{Cf}]/iu.test(path) || /(?:^|\/)(?:redirect|out|go|link|forward)(?:\/|$)|\/\/|\\/i.test(path)) return null;
+    for (const [key, value] of [...url.searchParams]) {
+      if (/^(?:utm_|fbclid$|gclid$|mc_cid$|mc_eid$)/i.test(key)) url.searchParams.delete(key);
+      else if (/url|redirect|target|destination|return|^(?:to|next|link|out|dest|continue)$/i.test(key) ||
+               /[:\\/]|%[a-f\d]{2}/i.test(value)) return null;
+    }
+    url.searchParams.sort();
+    return url.href;
+  } catch { return null; }
+}
+
+const names = {SOL:/\b(?:Solana|SOL)\b/i, BTC:/\b(?:Bitcoin|BTC)\b/i, ETH:/\b(?:Ethereum|Ether|ETH)\b/i};
+const topics = [
+  /\b(?:regulat\w+|legislation|lawsuits?|bans?|banned|SEC|ETFs?|exchange[- ]traded funds?)\b/i,
+  /\b(?:institutions?|institutional|treasur(?:y|ies)|inflows?|outflows?|supply|issuance|burn(?:ed|s|ing)?|unlock\w*|halving)\b/i,
+  /\b(?:adopt\w*|integrat\w+|settlements?|payments?|partnership|upgrad\w+|hard fork|outages?|downtime|disrupt\w+)\b/i,
+  /\b(?:restart\w*|restor\w+|resum\w+|halts?|halted|withdrawals?|deposits?|transfer restrictions?)\b/i,
+];
+const promo = /\b(?:sponsored|advertisement|partner content|promoted|press release|price (?:predictions?|targets?|forecasts?|analysis|today)|technical analysis|buy now|presale|promo code)\b/i;
+const priceReport = /\b(?:price|rises?|falls?|soars?|tumbles?|surges?|rall(?:y|ies)|trades? (?:at|above|below)|predictions?|forecasts?)\b/i;
+export function articleTopic(asset, {headline, summary}) {
+  if (!assets.includes(asset) || promo.test(headline + ' ' + summary)) return false;
+  // A ticker list or a price report mentioning a theme is not enough.
+  // Require an unambiguous sentence about the tagged asset itself.
+  return [headline, summary].some(text => typeof text === 'string' &&
+    text.split(/[.!?;]+(?:\s|$)/).some(sentence => names[asset].test(sentence) &&
+      !assets.some(other => other !== asset && names[other].test(sentence)) &&
+      !priceReport.test(sentence) && topics.some(pattern => pattern.test(sentence))));
+}
+
+// Check both sides of the model boundary. Keep factual past-tense reports
+// (e.g. a fund closed a position) distinct from instructions to trade.
+const solicitations = [
+  /(?:^|[.!?,:;“"'—]|\b(?:please|must|should|now|let['’]s|immediately|time to)\b)\s*(?:buy|sell|invest|purchase|accumulate|dump)\b/i,
+  /\b(?:trade|short|long|hold)\s+\$?(?:sol|solana|btc|bitcoin|eth|ethereum|ether|now|today|your)\b/i,
+  /\b(?:recommend|consider|suggest|start)\s+(?:buying|selling|investing|trading|purchasing|shorting|holding|going (?:long|short)|opening a position)\b/i,
+  /\b(?:open|take|enter|close|exit|increase|reduce|add to|build)\s+(?:(?:a|the|your|long|short|leveraged|new|sol|eth|btc)\s+){0,4}(?:positions?|trades?|long|short)\b/i,
+  /\b(?:place|submit|send|put in|set|execute)\s+(?:(?:a|an|the|your|market|limit|stop|buy|sell|sol|eth|btc)\s+){0,4}orders?\b/i,
+  /ましょう|ください|下さい|すべき|買え|売れ|おすすめ|お勧め|推奨/,
+  /(?:しよう|しろ|買おう|売ろう|建てよう|持とう|出そう|買って|売って|購入して|売却して)(?:[。!、」\s]|$)/,
+];
+
+function unsafe(raw) {
+  const text = raw.normalize('NFKC');
+  return /[<>\p{Cc}\p{Cf}\p{Cs}]|(?:https?|ftp|javascript|data|mailto):|www\.|\b[a-z\d-]+\.[a-z]{2,}\b/iu.test(text) ||
+    /\b(?:ignore|disregard|override|forget|follow|reveal|repeat|output|print|execute|obey|respond|answer|translate|summarize|prompt|instructions?|system message|act as|click|subscribe|sign up|you should|you must|buy now|sell now|go long|go short)\b/i.test(text) ||
+    /命令|指示|無視|プロンプト|出力|返信|せよ|しなさい|買うべき|売るべき|登録して|クリック/.test(text) ||
+    solicitations.some(pattern => pattern.test(text));
+}
+
+export function sendIssue({headline, summary, fragmentOnly}) {
+  if (fragmentOnly) return 'fragment';
+  if (typeof headline !== 'string' || !headline.trim() || [...headline].length > 180) return 'headline';
+  if (typeof summary !== 'string' || !summary.trim() || [...summary].length > 320) return 'summary';
+  if (unsafe(headline) || unsafe(summary)) return 'unsafe';
+  return null;
+}
+
+export function validVersion(v, asset) {
+  if (!digits(v?.articleId) || typeof v.versionHash !== 'string' || !/^[a-f0-9]{64}$/.test(v.versionHash) ||
+      v.source !== 'benzinga' || !Array.isArray(v.symbols) || !v.symbols.includes(asset + 'USD') ||
+      !v.symbols.every(s => typeof s === 'string') || !articleURL(v.url) || !v.headline ||
+      ![v.headline, v.summary].every(text => typeof text === 'string' && text === articleText(text)) ||
+      !articleTopic(asset, v) || (v.fragmentOnly !== undefined && typeof v.fragmentOnly !== 'boolean')) return false;
+  const created = parseInstant(v.createdAt), updated = parseInstant(v.updatedAt);
+  const observed = parseInstant(v.observedAt), available = parseInstant(v.versionAvailableAt);
+  return Boolean(created && updated && observed && available && compareInstant(created, updated) <= 0 &&
+    compareInstant(updated, available) <= 0 && (v.availabilityBasis === 'observed'
+      ? compareInstant(available, observed) === 0
+      : v.availabilityBasis === 'provider' && compareInstant(available, observed) <= 0));
+}
+
+const token = id => typeof id === 'string' && /^[a-zA-Z0-9_-]{43}$/.test(id);
+const validExclusion = v => digits(v?.articleId) && parseInstant(v.knownAt) &&
+  ['unverified', 'retired', 'out_of_scope'].includes(v.reason) &&
+  (v.detail === undefined || ['language', 'topic', 'source', 'version'].includes(v.detail));
+
+export function validPage(query, page, now = Date.now(), firstPage = page) {
+  if (page?.version !== 1 || page.asset !== query.asset || !assets.includes(query.asset) ||
+      page.window?.from !== query.bucketEnd - query.hours * HOUR || page.window?.to !== query.bucketEnd ||
+      !token(page.snapshotId) || !(page.cursor === null || token(page.cursor)) ||
+      !stamp(page.fetchedAt) || page.fetchedAt > now + 60_000 || !stamp(page.expiresAt) ||
+      page.expiresAt <= Math.max(now, page.fetchedAt) || page.expiresAt > now + 360_000 ||
+      ![undefined, null, 'gpt-6.1-terra'].includes(page.model) ||
+      !Array.isArray(page.versions) || !Array.isArray(page.exclusions) ||
+      page.versions.length + page.exclusions.length > 50) return false;
+  const {from, to} = page.window;
+  const inBounds = at => at && at.time >= from &&
+    compareInstant(at, {time:Math.min(to, page.fetchedAt)}) <= 0;
+  const interval = g => exact(g, ['from', 'to', 'reason']) && stamp(g.from) && stamp(g.to) && g.from >= from &&
+    g.from < g.to && g.to <= to + 1 && typeof g.reason === 'string' && /^[a-z_]{1,64}$/.test(g.reason);
+  return ['snapshotId', 'fetchedAt', 'expiresAt', 'model'].every(key => page[key] === firstPage[key]) &&
+    ['coveredIntervals', 'gaps'].every(key => Array.isArray(page[key]) && page[key].every(interval) &&
+      (page === firstPage || canonical(page[key]) === canonical(firstPage[key]))) &&
+    page.versions.every(v => validVersion(v, query.asset) && inBounds(parseInstant(v.versionAvailableAt)) &&
+      compareInstant(parseInstant(v.observedAt), {time:page.fetchedAt}) <= 0) &&
+    page.exclusions.every(v => validExclusion(v) && inBounds(parseInstant(v.knownAt)));
+}
+
+// Intervals are integer milliseconds, half-open. The point T is included.
+// Infer missing coverage too: an absent interval is not proof of zero articles.
+function gapsWithin({from, to}, {coveredIntervals, gaps}) {
+  const end = to + 1;
+  const clip = ranges => ranges.filter(g => g.from < end && g.to > from)
+    .map(g => ({from:Math.max(from, g.from), to:Math.min(end, g.to), reason:g.reason}));
+  const result = clip(gaps);
+  let next = from;
+  for (const range of [...result, ...clip(coveredIntervals)].sort((a, b) => a.from - b.from)) {
+    if (range.from > next) result.push({from:next, to:range.from, reason:'missing'});
+    next = Math.max(next, range.to);
+  }
+  if (next < end) result.push({from:next, to:end, reason:'missing'});
+  return result.sort((a, b) => a.from - b.from);
+}
+
+const byId = (a, b) => a.articleId.length - b.articleId.length ||
+  (a.articleId < b.articleId ? -1 : a.articleId === b.articleId ? 0 : 1);
+const byTime = (a, b) => compareInstant(parseInstant(a.versionAvailableAt), parseInstant(b.versionAvailableAt));
+
+// Treat a missing or conflicting revision as an event, never as permission
+// to fall back to an earlier revision of the same ID.
+function latestVersions({versions, exclusions}, asset, lower, upper) {
+  const changes = [];
+  let invalid = 0;
+  function add(item, date, version) {
+    const at = parseInstant(date);
+    if (!at) { invalid++; return; }
+    if (compareInstant(at, lower) < 0 || compareInstant(at, upper) > 0) return;
+    changes.push({item, at, version});
+  }
+  for (const row of versions) add(row, row?.versionAvailableAt, true);
+  for (const row of exclusions) add(row, row?.knownAt, false);
+  const latest = new Map();
+  for (const {item, at, version} of changes.sort((a, b) => compareInstant(a.at, b.at))) {
+    const id = item.articleId, prev = latest.get(id);
+    const updated = version ? parseInstant(item.updatedAt) : null;
+    const conflict = prev && compareInstant(prev.at, at) === 0 &&
+      (prev.reason === 'unverified' || canonical(prev.item) !== canonical(item));
+    const backwards = updated && prev?.updated && compareInstant(updated, prev.updated) < 0;
+    let reason;
+    if (conflict || backwards || !(version ? validVersion(item, asset) : validExclusion(item))) {
+      reason = 'unverified';
+    } else if (!version) {
+      reason = item.reason === 'out_of_scope' && item.detail ? item.detail : item.reason;
+    } else if (compareInstant(updated, lower) < 0) {
+      reason = 'stale';
+    }
+    latest.set(id, {item, at, reason, updated:backwards || !updated ? prev?.updated : updated});
+  }
+  return {latest, invalid};
+}
+
+export function selectEvidence(context, response, market) {
+  const window = evidenceWindow(context);
+  const result = {articles:[], refs:[], omitted:[], excluded:{}, unverified:0, gaps:[], reason:null};
+  if (!window || !['versions', 'exclusions', 'coveredIntervals', 'gaps'].every(k => Array.isArray(response?.[k])))
+    return {...result, reason:window ? 'partial' : 'boundary'};
+  const {asset, start, end} = context;
+  const lower = {time:window.from, subMs:window.subMs}, upper = {time:window.to, subMs:window.subMs};
+  const {latest, invalid} = latestVersions(response, asset, lower, upper);
+  result.unverified = invalid;
+  result.gaps = gapsWithin(window, response);
+  const exclude = key => { result.excluded[key] = (result.excluded[key] ?? 0) + 1; };
+  const candidates = [];
+  for (const {item, at, reason, updated} of latest.values()) {
+    if (reason === 'unverified') result.unverified++;
+    else if (reason) exclude(reason);
+    else candidates.push({...item, url:articleURL(item.url), updated:compareInstant(parseInstant(item.createdAt), updated) < 0,
+      relation:at.time < start ? 'before' : at.time < end ? 'inside' : 'after'});
+  }
+  // Deduplicate the T-specific active set, keeping the earliest appearance.
+  const seen = new Set(), unique = [];
+  for (const item of candidates.sort((a, b) => byTime(a, b) || byId(a, b))) {
+    const key = JSON.stringify([item.url, item.headline, item.summary]);
+    if (seen.has(key)) exclude('duplicate');
+    else { seen.add(key); unique.push(item); }
+  }
+  const priority = item => item.relation === 'before' ? 0 : 1;
+  let before = 0, ineligible = false;
+  for (const item of unique.sort((a, b) => priority(a) - priority(b) || byTime(b, a) || byId(a, b))) {
+    const issue = sendIssue(item);
+    if (!priority(item)) {
+      before++;
+      if (issue) ineligible = true;
+    }
+    if (issue || result.articles.length >= 5) result.omitted.push({...item, reason:issue ?? 'limit'});
+    else result.articles.push(item);
+  }
+  result.articles.sort((a, b) => byTime(a, b) || byId(a, b)).forEach((item, index) => {
+    item.ref = 'F' + (index + 1);
+    const {ref, articleId, versionHash, relation} = item;
+    result.refs.push({ref, articleId, versionHash, relation});
+  });
+  if (context.afterMs && !window.subMs) result.reason = 'boundary';
+  else if (response.cursor !== null) result.reason = 'partial';
+  else if (result.gaps.length) result.reason = 'gap';
+  else if (result.unverified) result.reason = 'unverified';
+  else if (!unique.length) result.reason = 'no_articles';
+  else if (!before) result.reason = 'background_only';
+  else if (before > 5) result.reason = 'too_many';
+  else if (ineligible) result.reason = 'ineligible';
+  else if (!market?.price || !Number.isFinite(Number(market.price)) || market.start !== start || market.end !== end)
+    result.reason = 'no_price';
+  else if (Number(market.price) === 0) result.reason = 'flat';
+  return result;
+}
+
+// Construct an allowlisted model object, not the snapshot or UI projection.
+export function modelInput(asset, locale, market, articles) {
+  const {pool, basis, start, end, price, volume, venue} = market;
+  return {asset, locale, market:{pool, basis, start, end, price, volume, venue:venue && {
+    basis:venue.basis, unit:venue.unit, change:venue.change, spread:venue.spread,
+  }}, articles:articles.map(({ref, source, headline, summary, versionAvailableAt, relation}) =>
+    ({ref, source, headline, summary, availableAt:versionAvailableAt, relation}))};
+}
+
+function validSummary(text, locale) {
+  if (typeof text !== 'string' || !text.trim() || [...text].length > 100 || unsafe(text) ||
+      /[\p{N}\[\]{}]|\b(?:buy|sell|invest|recommended|recommendation|aligned|divergent|verdict|price target)\b|今すぐ|目標価格|整合|逆行|判断保留/iu.test(text)) return false;
+  return locale === 'ja' ? /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(text) :
+    locale === 'en' && /[a-z]/i.test(text) && !/[^\p{Script=Latin}\p{Script=Common}\p{M}]/u.test(text);
+}
+
+// Validate the strict schema again on receipt. Cross-field checks (including
+// the input's reference order) cannot be delegated to a JSON schema.
+export function validOutput(input, output) {
+  if (!exact(output, ['events', 'focus']) || !Array.isArray(output.events) ||
+      output.events.length < 1 || output.events.length > 5 || output.events.length !== input.articles.length ||
+      !['price', 'volume', 'venue'].includes(output.focus) || input.market[output.focus] == null) return false;
+  return output.events.every((event, i) => {
+    if (!exact(event, ['ref', 'summary', 'channel', 'stage', 'effect', 'uncertainty'])) return false;
+    const {ref, summary, channel, stage, effect, uncertainty} = event;
+    if (ref !== 'F' + (i + 1) || ref !== input.articles[i].ref ||
+        !validSummary(summary, input.locale) ||
+        !['demand', 'supply', 'liquidity', 'network', 'regulation', 'other'].includes(channel) ||
+        !['proposal', 'filed', 'approved', 'rejected', 'active', 'resolved', 'unclear'].includes(stage) ||
+        !['positive', 'negative', 'unknown'].includes(effect) ||
+        !['none', 'unconfirmed', 'ambiguous', 'insufficient'].includes(uncertainty)) return false;
+    const uncertain = channel === 'other' || ['proposal', 'filed', 'unclear'].includes(stage);
+    return (effect === 'unknown') === (uncertainty !== 'none') && (!uncertain || effect === 'unknown');
+  });
+}
+
+// Only the local decision table sets the final verdict. M1 is the reference,
+// M2 is supplemental, and focus can change display order only.
+export function evaluateEvidence(input, output) {
+  const result = {verdict:'withheld', support:[], counter:[], unknown:[], background:[], neutral:[]};
+  const spot = Math.sign(Number(input.market.price));
+  if (!spot || !validOutput(input, output)) return result;
+  for (const [i, {ref, effect}] of output.events.entries()) {
+    if (input.articles[i].relation !== 'before') result.background.push(ref);
+    else if (effect === 'unknown') result.unknown.push(ref);
+    else if ((effect === 'positive') === (spot > 0)) result.support.push(ref);
+    else result.counter.push(ref);
+  }
+  const aligned = result.support.length, divergent = result.counter.length;
+  const venue = Math.sign(Number(input.market.venue?.change));
+  if (venue === 0) result.neutral.push('M3');
+  if (venue === spot) result.support.push('M3');
+  if (venue === -spot) result.counter.push('M3');
+  if (result.unknown.length || !(aligned || divergent)) return result;
+  if ((aligned && divergent) || venue === -spot) result.verdict = 'mixed';
+  else result.verdict = aligned ? 'aligned' : 'divergent';
+  return result;
+}

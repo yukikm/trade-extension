@@ -1,0 +1,127 @@
+.fund-host,
+.fund-handoff {
+  color: var(--ink);
+  font: 14px/1.6 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.fund-host {
+  margin: 0;
+  padding: 14px 18px;
+  border-top: 1px solid var(--rule);
+}
+.fund-host > summary {
+  font-weight: 650;
+  color: var(--green);
+}
+.fund-host[open] > summary {
+  margin-bottom: 12px;
+}
+.fund-handoff {
+  max-width: 840px;
+  padding-block: 32px;
+}
+.fund-handoff h1 {
+  margin-bottom: 20px;
+}
+.fundamentals,
+.fundamentals .block {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.fundamentals :is(h3, h4, p, pre, details) {
+  margin: 0;
+}
+.fundamentals :is(h3, h4) {
+  font: 650 16px/1.4 system-ui, sans-serif;
+  letter-spacing: normal;
+}
+.fundamentals .note {
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--muted);
+}
+.fundamentals :is(p, div):empty {
+  display: none;
+}
+.fundamentals .fund-intro,
+.fundamentals .fund-market,
+.fundamentals .fund-card,
+.fundamentals .fund-analysis {
+  padding: 14px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--paper);
+}
+.fundamentals .fund-card > strong,
+.fundamentals a,
+.fundamentals summary {
+  color: var(--green);
+}
+.fundamentals .fund-intro {
+  background: #eff3ec;
+  gap: 4px;
+}
+.fundamentals details {
+  padding: 0;
+  border: none;
+  font-size: 12px;
+}
+.fundamentals pre {
+  font: 12px/1.6 ui-monospace, monospace;
+  white-space: pre-wrap;
+  max-width: 100%;
+}
+.fund-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0;
+}
+.fundamentals button,
+.fund-actions button {
+  max-width: 100%;
+  white-space: normal;
+  min-height: 38px;
+  font-size: 13px;
+}
+.fund-actions [aria-pressed='true'],
+.fundamentals .fund-search,
+.fundamentals .fund-preview,
+.fundamentals .fund-submit {
+  background: var(--green);
+  border-color: var(--green);
+  color: #fff;
+}
+.fundamentals .fund-analysis {
+  background: #173d33;
+  color: var(--paper);
+}
+.fundamentals .fund-analysis :is(h3, strong) {
+  color: #dded9c;
+}
+.fundamentals .fund-analysis .note {
+  color: #dfebdb;
+}
+.fundamentals .fund-ref {
+  min-height: 30px;
+  border: none;
+  color: #dded9c;
+  background: #345c50;
+  padding: 4px 8px;
+  font-weight: 650;
+}
+.fundamentals [data-evidence] {
+  scroll-margin: 16px;
+}
+.fundamentals [data-evidence]:focus {
+  outline: 3px solid var(--green);
+  outline-offset: 3px;
+}
+#fundamentals-settings :is(input, button) {
+  margin: 6px;
+  max-width: 90%;
+}

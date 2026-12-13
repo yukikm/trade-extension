@@ -73,11 +73,20 @@ export function createExplanations(config) {
       throw new ApiError(429, 'rate_limited');
     const token = randomBytes(32).toString('base64url');
     const expiresAt = at + 3_600_000;
-    sessions.set(token, { expiresAt, user, code: submitted, origin, controller: new AbortController() });
+    sessions.set(digest(token).toString('hex'), { expiresAt, user, code: submitted, origin, controller: new AbortController() });
     return { token, expiresAt, remaining: usage.remaining(user) };
   }
 
-  return async (req, path, readBody, signal) => {
+  function authenticate(id, origin, allowOmittedOrigin = false) {
+    if (!sessions.has(id)) throw new ApiError(401, 'unauthorized');
+    refresh();
+    const session = sessions.get(id);
+    if (!session || now() >= session.expiresAt ||
+        (origin !== session.origin && (origin || !allowOmittedOrigin))) throw new ApiError(401, 'unauthorized');
+    return session;
+  }
+
+  async function handle(req, path, readBody, signal) {
     const { origin, authorization } = req.headers;
     if (!['/v2/pair', '/v2/quota', '/v2/explanations', '/v2/assistance', '/v2/unpair'].includes(path))
       throw new ApiError(404, 'not_found');
@@ -91,21 +100,23 @@ export function createExplanations(config) {
     const assistance = path === '/v2/assistance';
     const input = assistance || path === '/v2/explanations' ? await readBody(req, parseUniqueJson) : null;
     const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(authorization)?.[1];
-    if (!sessions.has(token)) throw new ApiError(401, 'unauthorized');
-    refresh();
-    const session = sessions.get(token);
+    const id = token && digest(token).toString('hex');
     // Chrome may omit Origin on an authenticated GET.
-    if (!session || now() >= session.expiresAt ||
-        (origin !== session.origin && (origin || req.method !== 'GET'))) throw new ApiError(401, 'unauthorized');
+    const session = authenticate(id, origin, req.method === 'GET');
     if (path === '/v2/unpair') {
-      sessions.delete(token);
+      sessions.delete(id);
       session.controller.abort();
       return { revoked: true };
     }
     if (path === '/v2/quota') return { remaining: usage.remaining(session.user) };
     const explanation = await explain(config, usage, session, req.headers['x-request-id'], input, signal, assistance);
     refresh();
-    if (!sessions.has(token)) throw new ApiError(401, 'unauthorized');
+    if (!sessions.has(id)) throw new ApiError(401, 'unauthorized');
     return { explanation, remaining: usage.remaining(session.user) };
-  };
+  }
+
+  return Object.assign(handle, { usage, authenticate(id, origin) {
+    const session = authenticate(id, origin);
+    return { user: session.user, signal: session.controller.signal };
+  } });
 }

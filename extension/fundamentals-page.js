@@ -1,0 +1,132 @@
+import { tr } from './i18n.js';
+import { explanationOrigin } from './explanation-endpoint.js';
+import { example } from './fundamentals-demo.js';
+import './fundamentals-ui.js';
+
+const { mount, errorText, portName } = globalThis.PerpAtlasFundamentals;
+const make = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
+const installed = () => location.protocol === 'chrome-extension:' && !!globalThis.chrome?.runtime?.id && window === window.top;
+
+export function mountFundamentals(container, { context, closeContext, demo, valid }) {
+  const host = make('details', '');
+  host.className = 'fund-host';
+  container.append(host);
+  host.append(make('summary', tr('ファンダメンタル・出典', 'Fundamentals and sources') +
+    (demo ? tr(' · 架空データの操作例（通信・課金なし）', ' · Fictional example (offline and free)') : ' · ' + context.asset)));
+  const choices = demo ? ['overview', 'candle', 'open', 'close'] : context.kind === 'position' ?
+    (closeContext ? ['open', 'close'] : ['open']) : [];
+  const labels = {
+    overview: tr('通貨', 'Market'), candle: tr('確定足', 'Candle'), open: tr('新規時', 'At open'), close: tr('決済時', 'At close'),
+  };
+  const controls = make('div', '');
+  controls.className = 'fund-actions';
+  if (choices.length) host.append(controls);
+  let dispose, selected;
+  function select(key) {
+    dispose?.();
+    selected = key;
+    for (const option of controls.children) option.setAttribute('aria-pressed', String(option.value === key));
+    const settings = demo ? example(context?.asset, key) : { context: key === 'close' ? closeContext : context };
+    dispose = mount(host, {
+      ...settings, embedded: true, valid: () => host.open && (!valid || valid(settings.context)),
+    });
+  }
+  for (const key of choices) {
+    const option = make('button', labels[key]);
+    option.type = 'button';
+    option.value = key;
+    option.onclick = event => { if (event.isTrusted && option.getAttribute('aria-pressed') !== 'true') select(key); };
+    controls.append(option);
+  }
+  select(demo && context?.kind !== 'position' ? 'candle' : choices.includes('open') ? 'open' : null);
+  host.addEventListener('toggle', () => { if (!host.open) select(selected); });
+  return {
+    dispose() { dispose(); host.remove(); },
+    rebind(next) {
+      ({ context, closeContext } = next);
+      select(selected);
+    },
+  };
+}
+
+export function initFundamentalsSettings(panel) {
+  if (!installed() || !panel) return;
+  const mode = document.getElementById('mode');
+  const heading = make('summary', tr('ファンダメンタル記事の検索', 'Fundamentals search'));
+  const label = make('label', tr('検索専用コード', 'Search access code'));
+  const input = Object.assign(document.createElement('input'), {
+    type: 'password', autocomplete: 'off', maxLength: 128, spellcheck: false,
+  });
+  label.append(input);
+  const pair = make('button', tr('検索に接続', 'Connect search'));
+  const clear = make('button', tr('検索接続を解除', 'Disconnect search'));
+  pair.type = clear.type = 'button';
+  const status = make('p', '');
+  status.setAttribute('role', 'status');
+  panel.append(heading, make('p', explanationOrigin + ' · ' + tr(
+    '検索には専用のコードを使います（有効期間1時間）。APIキーを入力しないでください。AI総合分析には「AI解説」も接続してください。',
+    'Use a dedicated search code for one hour of access. Never enter an API key. Connect AI explanations separately for AI analysis.')),
+    label, pair, clear, status);
+  const url = new URL(explanationOrigin);
+  let active, expiry;
+  async function change(op) {
+    if (panel.hidden || active) return;
+    const message = { op };
+    if (op === 'pair') {
+      message.code = input.value.trim();
+      input.value = '';
+    }
+    const action = {};
+    active = action;
+    pair.disabled = clear.disabled = true;
+    try {
+      if (op === 'pair' && !await chrome.permissions.request({ origins: [url.protocol + '//' + url.hostname + '/*'] }))
+        throw Error('permission');
+      if (panel.hidden || active !== action) return;
+      const port = action.port = chrome.runtime.connect({ name: portName });
+      const reply = await new Promise((resolve, reject) => {
+        port.onMessage.addListener(resolve);
+        port.onDisconnect.addListener(() => reject(Error('expired')));
+        port.postMessage(message);
+      });
+      if (reply.op === 'error') throw Error(reply.code);
+      if (active !== action) return;
+      const connected = reply.expiresAt > Date.now();
+      clearTimeout(expiry);
+      if (connected) expiry = setTimeout(() => void change('status'), reply.expiresAt - Date.now() + 1);
+      label.hidden = pair.hidden = connected;
+      clear.hidden = !connected;
+      status.textContent = connected ? tr('有効期限 ', 'Connected until ') + new Date(reply.expiresAt).toISOString()
+        : tr('検索未接続', 'Search disconnected');
+    } catch (error) {
+      if (active === action) status.textContent = errorText(error.message, op);
+    } finally {
+      action.port?.disconnect();
+      if (active === action) {
+        active = null;
+        pair.disabled = clear.disabled = false;
+      }
+    }
+  }
+  function refresh() {
+    panel.hidden = mode.value !== 'live';
+    if (panel.hidden) {
+      clearTimeout(expiry);
+      active?.port?.disconnect();
+      active = null;
+      input.value = '';
+      panel.open = false;
+    }
+  }
+  refresh();
+  mode.addEventListener('change', refresh);
+  panel.addEventListener('toggle', () => {
+    if (panel.open) void change('status');
+    else {
+      clearTimeout(expiry);
+      input.value = '';
+    }
+  });
+  pair.onclick = event => { if (event.isTrusted) void change('pair'); };
+  clear.onclick = event => { if (event.isTrusted) void change('unpair'); };
+}

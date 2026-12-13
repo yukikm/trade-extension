@@ -35,6 +35,12 @@ In the extension’s public mode, CoinGecko’s GeckoTerminal supplies spot cand
 
 [Recorded screens and pre-release verification](docs/detail/release-rehearsal.md)
 
+## Fundamentals and market data
+
+In the source build, open **Replay → Pre-trade analysis → Fundamentals and sources**. Compare fictional English news at entry and exit, then follow the evidence references to the underlying articles and spot candles. Replay is offline and free.
+
+Live collection, search and AI generation default to off. In a licensed, verified installation, configure a separate search code under **Fundamentals search**. A search discloses the asset and a rounded time window. For AI analysis, connect AI explanations and review the **English headlines, summaries and market metrics** before sending. Each generation uses one standard request. Gaps or uncertain versions block generation. See the [design](docs/detail/fundamentals.md) and [server setup](server/README.md).
+
 ## Install the extension
 
 1. For the hosted beta, unzip `perp-atlas-0.24.0-beta.zip`. For the local edition, unzip `perp-atlas-0.24.0.zip` into a folder you can keep. If you have the source code, use the `extension/` folder directly.

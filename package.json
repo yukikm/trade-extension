@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test:assistance": "node scripts/check-direction-comparison.cjs && node scripts/check-size-candidates.cjs && node scripts/check-reentry.cjs && node scripts/check-news-timeline.cjs && node scripts/check-evidence-chat.cjs && node scripts/check-review-chat.cjs && node scripts/check-pause-advice.cjs && node scripts/check-bulk-pause-advice.cjs && node scripts/check-pause-port.cjs && node scripts/check-assistance-settings.cjs && node scripts/check-assistance-matrix.cjs",
+    "test:assistance": "node scripts/check-direction-comparison.cjs && node scripts/check-size-candidates.cjs && node scripts/check-reentry.cjs && node scripts/check-news-timeline.cjs && node scripts/check-evidence-chat.cjs && node scripts/check-review-chat.cjs && node scripts/check-pause-advice.cjs && node scripts/check-bulk-pause-advice.cjs && node scripts/check-pause-port.cjs && node scripts/check-assistance-settings.cjs && node scripts/check-assistance-matrix.cjs && node scripts/check-fundamentals.cjs",
     "test:assistance-release": "node scripts/check-assistance-release.mjs",
     "test:proofs": "node scripts/check-proofs.mjs && node --test test/position-cap.test.js test/analysis.test.js test/similar-replay.test.js test/order-control.test.js test/order-lots.test.js",
     "test": "node --test test/*.test.js",
@@ -15,7 +15,7 @@
     "test:demo": "node scripts/package-demo.mjs && node scripts/check-portable-demo.mjs",
     "test:replay-journey": "node scripts/check-replay-journey.cjs",
     "start": "node scripts/demo.js",
-    "test:explanations": "node scripts/check-explanations.cjs && node scripts/check-explanation-handoff.cjs && node scripts/check-review-explanations.cjs",
+    "test:explanations": "node scripts/check-explanations.cjs && node scripts/check-explanation-handoff.cjs && node scripts/check-review-explanations.cjs && node scripts/check-fundamentals-extension.cjs",
     "test:explanation-acceptance": "node scripts/check-explanation-matrix.cjs && node scripts/check-explanation-consent.cjs",
     "test:explanations-live": "node --env-file=.env scripts/check-explanations-live.js",
     "test:beta-load": "node scripts/check-beta-load.mjs",
@@ -59,7 +59,7 @@
     "test:candle": "node scripts/check-click-candle.cjs",
     "test:clicks": "node scripts/check-click-rows.cjs && node scripts/check-click-panel.cjs && node scripts/check-click-review.cjs",
     "worker": "node scripts/worker.mjs",
-    "test:worker": "node --test test/cloudflare-worker.test.js test/worker-usage.test.js test/explanations-api.test.js test/package.test.js && node scripts/check-beta-explanations.mjs",
+    "test:worker": "node --test test/fundamentals*.test.js test/cloudflare-worker.test.js test/worker-usage.test.js test/explanations-api.test.js test/package.test.js && node scripts/check-beta-explanations.mjs",
     "check:release": "node scripts/check-release.mjs",
     "package:release": "npm run package && npm run worker -- package && npm run package:demo && npm run check:release",
     "record:demo": "npm run package:demo && node scripts/record-demo.mjs"
@@ -72,5 +72,8 @@
     "miniflare": "5.20261207.1",
     "playwright": "1.62.1",
     "wrangler": "4.172.1"
+  },
+  "dependencies": {
+    "lande": "1.0.10"
   }
 }

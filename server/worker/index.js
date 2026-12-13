@@ -1,3 +1,5 @@
+import { createFundamentalsGate, credentials, fundamentalsRoute, unavailable } from '../fundamentals-api.js';
+export { FundamentalsCollection } from './fundamentals-collection.js';
 import { serveCandleNews } from './candle-news.js';
 export { CandleNews } from './candle-news.js';
 // Invite-only comparison and candle-news endpoints. Each capability has its own credentials.
@@ -19,11 +21,11 @@ const invalid = () => new ApiError(400, 'invalid_request');
 const unauthorized = () => new ApiError(401, 'unauthorized');
 const disabled = () => new ApiError(503, 'explanations_disabled');
 
-function respond(origin, status, body) {
+function respond(origin, status, body, methods = 'GET, POST, OPTIONS') {
   const headers = new Headers({ 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', vary: 'Origin' });
   if (origin === betaExtensionOrigin) headers.set('access-control-allow-origin', origin);
   if (status === 204) {
-    headers.set('access-control-allow-methods', 'GET, POST, OPTIONS');
+    headers.set('access-control-allow-methods', methods);
     headers.set('access-control-allow-headers', 'Content-Type, Authorization, X-Request-Id');
     return new Response(null, { status, headers });
   }
@@ -54,17 +56,39 @@ async function readBody(request, allowEmpty = false) {
   } catch { throw invalid(); }
 }
 
+async function fundamentalsRequest(request, env, origin, action, path) {
+  if (origin !== betaExtensionOrigin) throw new ApiError(403, 'forbidden');
+  if (request.method === 'OPTIONS') return respond(origin, 204, null, 'POST, OPTIONS');
+  if (request.method !== 'POST') throw new ApiError(405, 'method_not_allowed');
+  if (request.headers.has('content-encoding')) throw invalid();
+  const body = action === 'unpair' && !request.body ? {} : await readBody(request, action === 'unpair');
+  const headers = new Headers({ origin,
+    'x-session-hash': credentials(action, body, request.headers.get('authorization')) });
+  if (action === 'pair') headers.set('x-source-hash', hash(request.headers.get('cf-connecting-ip') || 'local'));
+  if (action === 'analyze') headers.set('x-request-id', request.headers.get('x-request-id') || '');
+  return env.GATE.getByName('beta-v1').fetch('https://gate.internal' + path, {
+    method: 'POST', headers, signal: request.signal,
+    body: action === 'search' || action === 'analyze' ? JSON.stringify(body) : undefined,
+  });
+}
+
 export default {
+  scheduled(event, env, ctx) {
+    ctx.waitUntil(env.FUNDAMENTALS.getByName('feed').poll());
+    ctx.waitUntil(env.GATE.getByName('beta-v1').purgeFundamentals());
+  },
   async fetch(request, env) {
     const { pathname, search } = new URL(request.url);
     const origin = request.headers.get('origin');
     try {
       const news = pathname.startsWith('/news/');
-      if (!news && !routes.has(pathname)) throw new ApiError(404, 'not_found');
+      const action = fundamentalsRoute.exec(pathname)?.[1];
+      if (!news && !action && !routes.has(pathname)) throw new ApiError(404, 'not_found');
       if (!news && search) throw invalid();
       // Extension service workers can omit Origin on authenticated GETs.
       if (origin !== betaExtensionOrigin && !(origin === null && request.method === 'GET' &&
           request.headers.get('sec-fetch-site') !== 'cross-site')) throw new ApiError(403, 'forbidden');
+      if (action) return await fundamentalsRequest(request, env, origin, action, pathname);
       if (news) return await serveCandleNews(request, env, origin, respond);
       if (request.method === 'OPTIONS') return respond(origin, 204);
       if (request.method !== routes.get(pathname)) throw new ApiError(405, 'method_not_allowed');
@@ -100,11 +124,11 @@ export default {
 
 // Config contains only random user IDs and SHA-256 digests of high-entropy codes.
 // One malformed or duplicated row disables the whole invitation set.
-function readInvites(value) {
+function readInvites(value, allowEmpty = false) {
   try {
     const invites = new Map(), users = new Set();
     const rows = parseUniqueJson(value);
-    if (!Array.isArray(rows) || !rows.length) throw disabled();
+    if (!Array.isArray(rows) || (!allowEmpty && !rows.length)) throw disabled();
     for (const row of rows) {
       if (typeof row?.user !== 'string' || !uuid.test(row.user) || row.user !== row.user.toLowerCase() ||
           typeof row.hash !== 'string' || !/^[a-f0-9]{64}$/.test(row.hash) || Object.keys(row).length !== 2 ||
@@ -129,6 +153,39 @@ export class ExplanationGate extends DurableObject {
     this.sql.exec('CREATE INDEX IF NOT EXISTS session_user ON sessions(user_id)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS attempts (id TEXT PRIMARY KEY, expires INTEGER NOT NULL, failures INTEGER NOT NULL)');
     this.sql.exec('CREATE INDEX IF NOT EXISTS attempt_expiry ON attempts(expires)');
+  }
+
+  fundamentalsGate() {
+    const aiInvites = () => readInvites(this.env.INVITE_HASHES || '[]', true);
+    return this.fundamentals ??= createFundamentalsGate({
+      env: this.env, scope: 'invite', sql: this.sql, modelKey: this.env.OPENAI_API_KEY, fetcher: fetchModel,
+      transaction: action => this.ctx.storage.transactionSync(action),
+      usage: this.usage, pending: this.pending,
+      canAnalyze: user => [...aiInvites().values()].includes(user),
+      authenticate: id => ({ user: this.session(id, readInvites(this.env.INVITE_HASHES)) }),
+      search: input => this.env.FUNDAMENTALS.getByName('feed').search(input),
+      invites: () => {
+        const users = readInvites(this.env.FUNDAMENTALS_INVITE_HASHES);
+        for (const code of aiInvites().keys()) if (users.has(code)) throw unavailable();
+        const news = parseUniqueJson(this.env.NEWS_INVITE_HASHES || '[]');
+        if (Array.isArray(news) && news.some(code => users.has(code))) throw unavailable();
+        return users;
+      },
+      schedule: async expiresAt => {
+        const next = await this.ctx.storage.getAlarm();
+        if (next === null || next > expiresAt) await this.ctx.storage.setAlarm(expiresAt);
+      },
+    });
+  }
+
+  purgeFundamentals() {
+    this.fundamentalsGate().clean();
+  }
+
+  async alarm() {
+    this.purgeFundamentals();
+    const next = this.sql.exec('SELECT min(expires) AS at_ms FROM fundamental_snapshots').one().at_ms;
+    if (next !== null) await this.ctx.storage.setAlarm(next);
   }
 
   pair(headers, invites) {
@@ -166,6 +223,14 @@ export class ExplanationGate extends DurableObject {
   async handle(request) {
     const path = new URL(request.url).pathname;
     const id = request.headers.get('x-session-hash');
+    const action = fundamentalsRoute.exec(path)?.[1];
+    if (action) {
+      const { headers, signal } = request;
+      const input = request.body ? await request.json() : null;
+      return this.fundamentalsGate().handle({ action, id, input, signal,
+        source: headers.get('x-source-hash'), origin: headers.get('origin'),
+        requestId: headers.get('x-request-id') });
+    }
     if (path === '/v2/unpair') {
       // A holder must still be able to revoke their own token during an outage.
       // Never require an active invitation or model key to remove a session.

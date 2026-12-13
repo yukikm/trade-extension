@@ -107,6 +107,16 @@ test('concurrent cutoffs share a fetch, preserve zero volume, and exclude later 
   );
 });
 
+test('the local bars feed preserves numeric opening and closing digits and rejects quoted prices', async t => {
+  const open = '100.0000000000000000001', close = '100.0000000049999999999';
+  const request = await server(t, { fetcher: async () => new Response(`{"data":{"attributes":{"ohlcv_list":[
+    [${from / 1000},${open},104,98,${close},2],[${(from + step) / 1000},100,104,98,"${close}",2]
+  ]}}}`) });
+  const result = await (await request(bars())).json();
+  assert.deepEqual(result.data.map(b => [b.open,b.close]), [[open,close]]);
+  assert.deepEqual(result.gaps, [{from:from + step,to,reason:'invalid_ohlcv'}]);
+});
+
 test('refresh preserves historical revision and excludes a later correction at earlier cutoff', async (t) => {
   let clock = to + 100,
     changed = false;

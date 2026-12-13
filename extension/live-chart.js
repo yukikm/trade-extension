@@ -1,4 +1,5 @@
-import { publicMarketFetch } from './public-market-reads.js';
+import { captureMarketReads, publicMarketFetch } from './public-market-reads.js';
+import { candlePrices, parseCandles } from './candle-prices.js';
 import { tr } from './i18n.js';
 import { decimal, displayValue, numeric } from './decimal.js';
 import { relativeVolume } from './spot-regime.js';
@@ -188,7 +189,7 @@ export async function pickChartBar(path, language = 'ja', token, expected = null
   });
 }
 
-function aggregate(bars, start, end, interval = step, knownThrough = end) {
+function aggregate(bars, start, end, interval = step, knownThrough = end, evidence = false) {
   const indexed = new Map();
   for (const b of bars) {
     if (b.time < start || b.time >= end || b.availableAt > knownThrough) continue;
@@ -204,6 +205,12 @@ function aggregate(bars, start, end, interval = step, knownThrough = end) {
   return {
     open: period[0].open, high: Math.max(...period.map((b) => b.high)),
     low: Math.min(...period.map((b) => b.low)), close: period.at(-1).close,
+    ...(evidence && {
+      start, end, availableAt: Math.max(...period.map(b => b.availableAt ?? b.time + interval)),
+      basis: period.some(b => !b.availabilityBasis || b.availabilityBasis === 'assumed') ? 'assumed'
+        : period.some(b => b.availabilityBasis === 'observed') ? 'observed' : 'published',
+      open: period[0].openExact ?? period[0].open, close: period.at(-1).closeExact ?? period.at(-1).close,
+    }),
     // Equal decimal totals must stay equal at the median, independent of
     // how the exchange splits the volume among component bars.
     volume: period.every((b) => Number.isFinite(b.volume))
@@ -224,29 +231,50 @@ export async function pacificaIntervalBar(selection, fetcher = publicMarketFetch
   const response = await fetcher(url, { credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
     signal: AbortSignal.timeout(12000) });
   if (!response.ok) throw Error(tr('Pacificaの選択時間足を照会できません。', 'Could not fetch the selected Pacifica timeframe.'));
-  const payload = await response.json();
+  const payload = parseCandles(await response.text());
   const rows = payload.success === true && Array.isArray(payload.data) ?
     payload.data.filter((r) => r?.s === symbol && r.i === interval && r.t === selection.start && r.T === end) : [];
   if (rows.length !== 1) throw Error(tr('Pacificaの選択時間足を特定できません。', 'Cannot identify the selected Pacifica timeframe.'));
   const [r] = rows;
+  const prices = candlePrices(r.o, r.c);
   // A direct interval must meet the same finality and timing checks as its
   // components, even when the exchange omits quiet five-minute intervals.
   if ((r.isFinal != null && r.isFinal !== true) || (r.availableAt != null && r.availableAt !== end) ||
       (r.availabilityBasis != null && !['published', 'observed', 'assumed'].includes(r.availabilityBasis)) ||
       (r.n != null && (!numeric(r.n) || !Number.isSafeInteger(Number(r.n)) || Number(r.n) <= 0)) ||
       (r.v != null && (!numeric(r.v) || !(Number(r.v) > 0))) ||
-      ![r.o, r.h, r.l, r.c].every(value => numeric(value) && Number(value) > 0) ||
+      !prices || ![r.h, r.l].every(value => numeric(value) && Number(value) > 0) ||
       Number(r.h) < Math.max(r.o, r.c) || Number(r.l) > Math.min(r.o, r.c))
     throw Error(tr('Pacificaの確定した約定足を確認できません。', 'Cannot verify a closed Pacifica trade candle.'));
-  return { open: Number(r.o), high: Number(r.h), low: Number(r.l), close: Number(r.c) };
+  return { ...prices, high: Number(r.h), low: Number(r.l),
+    ...(r.v != null && { volume:Number(r.v) }) };
 }
 
 export async function matchChartSelection(selection, data, fetcher = publicMarketFetch) {
   if (selection.provisional) throw Error(tr('確定足を確認できません。', 'Cannot verify a closed candle.'));
   if (data.exchange !== 'pacifica' || selection.minutes <= 5) return matchChartBar(selection, data);
   const end = selection.start + selection.minutes * 60_000;
-  const perp = aggregate(data.perp, selection.start, end) ?? await pacificaIntervalBar(selection, fetcher);
+  const perp = aggregate(data.perp, selection.start, end) ??
+    await pacificaIntervalBar(selection, captureMarketReads(fetcher, data.fundamentalsReads));
   return matchChartBar(selection, data, perp);
+}
+
+// Keep the original timeframe. Missing components make that interval
+// unavailable; a neighbouring candle is never a substitute.
+export function chartEvidence({ start, minutes }, data) {
+  const width = minutes * 60_000, end = start + width;
+  const interval = minutes === 1 ? 60_000 : step;
+  if ((data.intervalMs ?? step) !== interval) return null;
+  const bars = data.earlierSpot ? [...data.earlierSpot, ...data.spot] : data.spot;
+  return {
+    spot: aggregate(data.spot, start, end, interval, end, true),
+    perp: aggregate(data.perp, start, end, interval, end, true),
+    history: Array.from({ length:12 }, (_, index) => {
+      const from = start - (12 - index) * width;
+      const volume = aggregate(bars, from, from + width, interval, end, true)?.volume ?? null;
+      return { start:from, end:from + width, volume };
+    }),
+  };
 }
 
 export function matchChartBar(selection, data, venueInterval = null) {

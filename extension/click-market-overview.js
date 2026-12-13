@@ -1,4 +1,5 @@
 import { publicMarketFetch, scopedMarketFetch } from './public-market-reads.js';
+import { capturePanelMarket } from './fundamentals-market.js';
 import { candleCoverage } from './market-coverage.js';
 import { candleContext, priceIndex } from './analysis.js';
 import { summarizeMarket } from './click-market.js';
@@ -21,6 +22,7 @@ export function createMarketOverview({ permitted, clock = Date.now, fetcher = pu
     const receipt = { documentId, venue, symbol };
     previews.set(tabId, receipt);
     const now = clock(), end = now - now % BAR, start = end - BAR;
+    const capture = capturePanelMarket({ kind:'overview', venue, asset:symbol, start, minutes:5 }, tabId, documentId);
     const oracle = ['jupiter', 'gmtrade'].includes(venue);
     // BULK and GMTrade publish the quote and other metrics at the same URL.
     // Both readers validate independent fields of the same public observation.
@@ -51,6 +53,7 @@ export function createMarketOverview({ permitted, clock = Date.now, fetcher = pu
     const previous = quotes.get(key);
     if (quote && (!previous || quote.observedAt >= previous.observedAt)) quotes.set(key, quote);
     return { ok: true, market, overview: {
+      ...capture({ spot:spotBars, perp:perp ? [perp] : [] }, clock()),
       previousQuote: !quote ? previous : null,
       retrievedAt: spot || perp ? clock() : null,
       gaps: candleCoverage(spotBars, perpRead.value || [], end - 13 * BAR, end, BAR),

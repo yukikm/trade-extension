@@ -4,6 +4,8 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ApiError, createMarketData, registries } from './market-data.js';
+import { localFundamentals } from './fundamentals-loopback.js';
+import { fundamentalsRoute } from './fundamentals-api.js';
 import { createExplanations } from './explanations.js';
 
 const textMetrics = new Set([
@@ -135,7 +137,8 @@ export function createMarketServer(options = {}) {
     throw Error('Set an absolute EXPLANATIONS_INVITES_FILE and exact EXPLANATIONS_EXTENSION_ORIGIN values together');
   const marketData = new Map([...registries].map(([id, spec]) => [id, createMarketData(config, spec)]));
   const explanations = createExplanations(config);
-  return createServer(
+  const fundamentals = beta ? null : localFundamentals(config, explanations);
+  const server = createServer(
     { requestTimeout: 15_000, headersTimeout: 10_000, maxHeaderSize: 8192 },
     async (req, res) => {
       res.setHeader('content-type', 'application/json; charset=utf-8');
@@ -161,12 +164,19 @@ export function createMarketServer(options = {}) {
         ) {
           throw new ApiError(403, 'forbidden');
         }
+        const action = fundamentalsRoute.exec(url.pathname)?.[1];
+        if (!action && url.pathname.startsWith('/v2/fundamentals/')) throw new ApiError(404, 'not_found');
+        if (action) {
+          if (!fundamentals) throw new ApiError(404, 'not_found');
+          fundamentals.check(req);
+          if (url.search || req.headers['content-encoding'] !== undefined) throw new ApiError(400, 'invalid_request');
+        }
         if (origin) {
           res.setHeader('access-control-allow-origin', origin);
           res.setHeader('vary', 'Origin');
         }
         if (req.method === 'OPTIONS') {
-          res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS');
+          res.setHeader('access-control-allow-methods', action ? 'POST, OPTIONS' : 'GET, POST, OPTIONS');
           res.setHeader('access-control-allow-headers', v2 ? 'Content-Type, Authorization, X-Request-Id' : 'Content-Type');
           res.writeHead(204);
           res.end();
@@ -176,7 +186,8 @@ export function createMarketServer(options = {}) {
           if (url.search || req.headers['content-encoding'] !== undefined) throw new ApiError(400, 'invalid_request');
           const controller = new AbortController();
           res.once('close', () => controller.abort());
-          send(200, await explanations(req, url.pathname, readBody, controller.signal));
+          send(200, action ? await fundamentals.handle(req, action, readBody, controller.signal) :
+            await explanations(req, url.pathname, readBody, controller.signal));
           return;
         }
         if (url.pathname === '/v1/commentaries') {
@@ -205,6 +216,8 @@ export function createMarketServer(options = {}) {
       }
     }
   );
+  if (fundamentals) server.once('close', fundamentals.close);
+  return server;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -219,6 +232,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     throw Error('Set EXPLANATIONS_PAIRING_CODE to 16–128 printable non-space ASCII characters');
   createMarketServer({
     pairingCode,
+    fundamentalsEnv: process.env,
+    fundamentalsFile: join(homedir(), '.perp-atlas', 'fundamentals.db'),
     usageFile: join(homedir(), '.perp-atlas', beta ? 'explanations-beta-usage.json' : 'explanations-usage.json'),
   }).listen(port, '127.0.0.1', () => {
     console.log('Perp Atlas market API listening on http://127.0.0.1:' + port);

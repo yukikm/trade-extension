@@ -59,8 +59,49 @@ export function subscribe(operation, signal) {
   });
 }
 
+// The dashboard can identify public observations, but cannot supply the
+// prices for an analysis. Keep a bounded worker-only copy of the responses
+// and replay them through the existing market readers. Neither a market
+// file nor an extension restart can manufacture a valid receipt.
+const receipts = new Map(), receiptRequest = Symbol('market receipt');
+function rememberRead(sender, target, record) {
+  const tabId = sender.tab?.id, documentId = sender.documentId;
+  const url = marketURL(target);
+  if (!Number.isInteger(tabId) || !documentId || record.status !== 200 ||
+      !record.body || record.body.length > 1_048_576 ||
+      !/\/(?:ohlcv|klines|kline|candles_v2|history|candles|bars)(?:\/|$)/.test(url.pathname)) return record;
+  const token = crypto.randomUUID();
+  receipts.set(token, { tabId, documentId, url:url.href, record, at:Date.now() });
+  if (receipts.size > 64) receipts.delete(receipts.keys().next().value);
+  return { ...record, token };
+}
+
 function responseOf(record) {
   return new Response(record.body, { status: record.status, headers: {...record.headers, 'X-Perp-Atlas-Rate-Handled': '1'} });
+}
+
+export function captureMarketReads(fetcher, reads) {
+  if (!reads || globalThis.location?.protocol !== 'chrome-extension:' || !globalThis.document) return fetcher;
+  return (url, options) => fetcher(url, { ...options, [receiptRequest]:reads });
+}
+
+export function recordedMarketReads(reads, { tabId, documentId }) {
+  if (!Array.isArray(reads?.tokens) || !reads.tokens.length || reads.tokens.length > 8) return null;
+  const selected = new Map();
+  for (const token of reads.tokens) {
+    const receipt = receipts.get(token);
+    if (!receipt || receipt.tabId !== tabId || receipt.documentId !== documentId ||
+        selected.has(receipt.url)) return null;
+    selected.set(receipt.url, receipt);
+  }
+  return {
+    retrievedAt: Math.max(...[...selected.values()].map(item => item.at)),
+    fetcher: async url => {
+      const item = selected.get(marketURL(url)?.href);
+      if (!item) throw Error('Missing public observation');
+      return responseOf(item.record);
+    },
+  };
 }
 
 // A local bars response carries all revisions observed by the server. Older
@@ -213,7 +254,8 @@ export function installPublicReads(runtime) {
       port.onMessage.removeListener(receive);
       try {
         const result = await localGet(message.url, lifetime.signal);
-        if (!lifetime.signal.aborted) port.postMessage({ result });
+        if (!lifetime.signal.aborted)
+          port.postMessage({ result: message.receipt ? rememberRead(port.sender, message.url, result) : result });
       } catch {
         if (!lifetime.signal.aborted) port.postMessage({ error:true });
       }
@@ -222,7 +264,7 @@ export function installPublicReads(runtime) {
   });
 }
 
-function workerGet(url, signal) {
+function workerGet(url, signal, reads) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     const port = chrome.runtime.connect({name: channel});
@@ -237,11 +279,14 @@ function workerGet(url, signal) {
       reject(Error(chrome.runtime.lastError?.message || 'Market data service disconnected'));
     });
     port.onMessage.addListener(message => {
-      if (message.result) resolve(message.result);
+      if (message.result) {
+        if (message.result.token) reads?.tokens.push(message.result.token);
+        resolve(message.result);
+      }
       else reject(Error('Public market request failed'));
       disconnect();
     });
-    port.postMessage({url});
+    port.postMessage({url, receipt:!!reads});
   });
 }
 
@@ -251,7 +296,7 @@ export async function publicMarketFetch(target, options = {}) {
     return globalThis.fetch(target, options);
   const dashboard = globalThis.location?.protocol === 'chrome-extension:' && globalThis.document &&
     location.pathname === '/dashboard.html' && globalThis.chrome?.runtime?.connect;
-  return responseOf(await (dashboard ? workerGet : localGet)(String(target), options.signal));
+  return responseOf(await (dashboard ? workerGet : localGet)(String(target), options.signal, options[receiptRequest]));
 }
 
 export function scopedMarketFetch(fetcher, signal) {

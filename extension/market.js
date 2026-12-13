@@ -1,5 +1,5 @@
 import { candleCoverage } from './market-coverage.js';
-import { publicMarketFetch } from './public-market-reads.js';
+import { captureMarketReads, publicMarketFetch } from './public-market-reads.js';
 import { tr } from './i18n.js';
 import { candleLabels, planNotes, marketNotes, marketHttpNote } from './plan-labels.js';
 // Timestamps identify the UTC start of a five-minute bar. Volume is USD on
@@ -9,7 +9,8 @@ import { gmtradeCandleRequest } from './gmtrade-live-market.js';
 import { isOrderAsset, replayScale } from './markets.js';
 import { matchesSpotPair, spotSeries } from './spot-series.js';
 import { reviewPoolRequest } from './review-markets.js';
-import { decimal, numeric, textAmount } from './decimal.js';
+import { numeric } from './decimal.js';
+import { candlePrices, parseCandles } from './candle-prices.js';
 
 const INTERVAL = 300_000;
 const COUNT = 864;
@@ -22,7 +23,6 @@ const VENUES = Object.freeze({
 });
 const spotLabel = () => tr('CoinGecko（GeckoTerminal）· Orca SOL/USDC · USD 換算', 'CoinGecko (GeckoTerminal) · Orca SOL/USDC · USD equivalent');
 const tradeSources = new Set([VENUES.bulk, VENUES.pacifica, VENUES.phoenix]);
-const candleSources = new Set(Object.values(VENUES));
 export const phoenixAssumption = () => tr(...planNotes.phoenix);
 
 function makeUrl(base, query) {
@@ -41,22 +41,7 @@ async function getRows(url, source, fetcher, extract, signal, clock = Date.now) 
       redirect: 'error',
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(12_000)]) : AbortSignal.timeout(12_000),
     });
-    if (response.ok) {
-      // Exit comparisons use the opening price and, for some markets, the
-      // preceding close. Jupiter uses parallel arrays, BULK and GMTrade tuples.
-      payload = candleSources.has(source)
-        ? JSON.parse(await response.text(), function (key, value, context) {
-            if (typeof value !== 'number' || !context?.source || String(value) === context.source) return value;
-            // Jupiter's parallel arrays include integer timestamps. A trailing
-            // decimal zero must not turn a valid numeric timestamp into text.
-            if (Number.isSafeInteger(value) && numeric(context.source) &&
-                decimal(context.source, { exact: true }) === decimal(value)) return value;
-            if (Array.isArray(this))
-              return source === VENUES.jupiter || key === '1' || key === '4' ? context.source : value;
-            return ['open', 'o', 'close', 'c'].includes(key) ? context.source : value;
-          })
-        : await response.json();
-    }
+    if (response.ok) payload = parseCandles(await response.text(), { parallel: source === VENUES.jupiter });
   } catch {
     throw new Error(source + tr(...marketNotes.network));
   }
@@ -106,21 +91,13 @@ function normalize(rows, unpack, from, until, knownThrough, { interval = INTERVA
       continue;
     }
     if (availableAt > knownThrough) continue;
-    const bar = { time, open, high, low, close, volume, availableAt, availabilityBasis };
-    if (trade || exit) {
-      for (const [name, rawPrice] of [['open', fields[1]], ['close', fields[4]]]) {
-        if (typeof rawPrice !== 'string' || String(bar[name]) === rawPrice) continue;
-        const exact = decimal(rawPrice, { exact: true });
-        if (exact == null) {
-          unusable.set(key, { time, availableAt });
-          break;
-        }
-        if (exact !== decimal(bar[name])) {
-          bar[name + 'Exact'] = textAmount(exact);
-          precisePrices = true;
-        }
-      }
+    const prices = candlePrices(fields[1], fields[4]);
+    if (!prices) {
+      unusable.set(key, { time, availableAt });
+      continue;
     }
+    const bar = { time, ...prices, high, low, volume, availableAt, availabilityBasis };
+    if (bar.openExact != null || bar.closeExact != null) precisePrices = true;
     if (typeof revision === 'string') bar.revision = revision;
     // A response with conflicting revisions provides no publication times.
     const prev = bars.get(key);
@@ -348,6 +325,8 @@ export async function loadExitDay(venue, symbol, exitTime, { now = Date.now(), f
 // Verify a specific venue chart minute and its twelve preceding spot
 // candles. The separate five-minute replay continues to use loadMarket.
 export async function loadChartMinute(exchange, start, { now = Date.now(), fetcher = publicMarketFetch, symbol = 'SOL' } = {}) {
+  const reads = { now, tokens: [] };
+  fetcher = captureMarketReads(fetcher, reads);
   const minute = 60000;
   const end = start + minute;
   if (!Number.isSafeInteger(start) || start % minute || start < Date.UTC(2020, 0, 1) || end > now)
@@ -366,6 +345,7 @@ export async function loadChartMinute(exchange, start, { now = Date.now(), fetch
     read(perpSpec, VENUES[exchange]),
   ]);
   return { exchange, intervalMs: minute, spot, perp, retrievedAt: Date.now(),
+    ...(reads.tokens.length && { fundamentalsReads: reads }),
     gaps: candleCoverage(spot, perp, from, end, minute), ...(spotError && { spotError }),
     spotUrl: spotSpec.url.href, perpUrl: perpSpec.url.href };
 }
@@ -394,6 +374,8 @@ export async function loadMarket(
   // A chart preview needs one interval plus the twelve used for relative
   // volume. Longer baselines are paged separately below, as in the dashboard.
   const barCount = chartOnly ? Math.min(COUNT, Math.ceil(13 * chartMinutes / 5)) : COUNT;
+  const reads = { now, chartMinutes, tokens: [] };
+  fetcher = captureMarketReads(fetcher, reads);
   const until = Math.floor(endTime / INTERVAL) * INTERVAL;
   const from = until - barCount * INTERVAL;
   // GMTrade returns the latest N candles regardless of the requested end.
@@ -415,7 +397,7 @@ export async function loadMarket(
   const perp = normalize(perpResult.rows, perpSpec.unpack, from, until, now, { trade: true });
   // A preview can independently verify a longer Pacifica kline even if the
   // requested 5m feed is empty. A replay still requires its component bars.
-  const nativePreview = chartOnly && exchange === 'pacifica' && chartMinutes > 5 && !perpResult.rows.length;
+  const nativePreview = (chartOnly || allowPerpOnly) && exchange === 'pacifica' && chartMinutes > 5 && !perpResult.rows.length;
   if (!perp.length && !nativePreview) throw new Error(source + tr(...marketNotes.empty));
   if (!spot.length && !allowPerpOnly) throw new Error(spotSpec.source + tr(...marketNotes.empty));
   const spotTimes = new Set(spot.map((bar) => bar.time));
@@ -443,6 +425,7 @@ export async function loadMarket(
     exchange,
     symbol,
     mode: 'live',
+    ...(reads.tokens.length && { fundamentalsReads: reads }),
     ...(exchange === 'phoenix' ? { usdAssumption: phoenixAssumption() } : {}),
     ...(allowPerpOnly && !overlaps
       ? { historyError: spotResult.error || tr(...planNotes.noOverlap) }

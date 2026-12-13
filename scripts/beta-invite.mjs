@@ -19,10 +19,12 @@ export function loadWorkerInvite(path, news = false) {
   return value;
 }
 
-export function writeWorkerInvite(path, operation = 'invite', news = false) {
+export function writeWorkerInvite(path, operation = 'invite', news = false, linkedUser) {
   if (!['invite','rotate','reissue'].includes(operation)) throw Error('Unknown invitation operation');
   const disabled = path + '.disabled';
-  const user = operation === 'invite' ? randomUUID() : loadWorkerInvite(operation === 'reissue' ? disabled : path, news).user;
+  if (linkedUser !== undefined && (operation !== 'invite' || !uuid.test(linkedUser))) throw Error('Invalid linked user');
+  const user = operation === 'invite' ? linkedUser ?? randomUUID() :
+    loadWorkerInvite(operation === 'reissue' ? disabled : path, news).user;
   let code;
   do { code = randomBytes(32).toString('base64url'); } while (/^sk-/i.test(code));
   if (news) code = 'news_' + code;

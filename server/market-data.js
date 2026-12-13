@@ -1,3 +1,4 @@
+import { candlePrices, parseCandles } from '../extension/candle-prices.js';
 import { timestampDigits } from '../extension/decimal.js';
 import { bonkSpot, contractVenues } from '../extension/contract-registry.js';
 import { derivativeSnapshot } from './derivatives.js';
@@ -148,15 +149,18 @@ function timeOf(value) {
 function normalize(row) {
   if (!Array.isArray(row) || row.length !== 6) return null;
   const [, o, h, l, c, v] = row;
+  const prices = candlePrices(o, c);
   if (
-    ![o, h, l, c].every((n) => Number.isFinite(n) && n > 0) ||
+    !prices ||
+    ![h, l].every((n) => Number.isFinite(n) && n > 0) ||
     h < Math.max(o, c) ||
     l > Math.min(o, c) ||
     !Number.isFinite(v) ||
     v < 0
   )
     return null;
-  return { open: dec(o), high: dec(h), low: dec(l), close: dec(c), volume: dec(v) };
+  return { open: prices.openExact ?? dec(prices.open), high: dec(h), low: dec(l),
+    close: prices.closeExact ?? dec(prices.close), volume: dec(v) };
 }
 
 function gap(gaps, from, to, reason) {
@@ -208,6 +212,7 @@ export function createMarketData({
         throw new ApiError(429, 'rate_limited', response.headers.get('retry-after'));
       if (response.status === 504 || response.status === 408) throw new ApiError(504, 'source_timeout');
       assertSource(response.ok);
+      if (path.endsWith('/ohlcv/minute')) return parseCandles(await response.text(), { numbersOnly: true });
       return response.json();
     }).finally(() => inflightRequests.delete(url.href));
     inflightRequests.set(url.href, request);

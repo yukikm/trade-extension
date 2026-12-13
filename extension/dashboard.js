@@ -1,3 +1,4 @@
+import { initFundamentalsSettings, mountFundamentals } from './fundamentals-page.js';
 import { jupiterReceiptRevision } from './jupiter-receipt.js';
 import { archiveCostSchedule, parseCostSchedule } from './historical-costs.js';
 import { costPicker, replayCostDetails } from './historical-cost-ui.js';
@@ -96,6 +97,7 @@ try {
 const reviewLink = (query.has('review') || query.has('openedTrade')) && location.hash === '#journal';
 $('mode').value = requestedDemo ? 'demo' : 'live';
 initExplanationSettings();
+initFundamentalsSettings($('fundamentals-settings'));
 let comparisonCache, sizeView;
 const newsTimeline=initNewsTimeline($('news-timeline'), {changed() {
   if ($('assistance-settings').open) void assistance.refresh();
@@ -344,7 +346,9 @@ function renderPage({ preserveReview = false, marketArrived = false } = {}) {
   // The worker may have saved a click while this dashboard stayed focused.
   if (page && page !== requested && (requested === 'plans' || requested === 'journal')) void refreshPlans();
   if (page === 'journal' && requested !== 'journal') disposeReview($('review-body'));
+  const previousPage = page;
   page = Object.hasOwn(pages, requested) ? requested : 'analysis';
+  if (previousPage !== page) showFundamentals(fundamentalTarget);
   sizeView?.sync();
   if ($('assistance-settings').open) void assistance.refresh();
   showReplayGuide();
@@ -649,8 +653,33 @@ function defaults() {
   ])
     $(id).value = c ? Number((c.close * factor).toPrecision(15)) : '';
 }
+// A matched exchange interval can exist without a usable simulation bar.
+// Keep its public read receipts and lifetime independent of the trade form.
+let fundamentalTarget, fundamentals, chartReselected = false;
+function showFundamentals(target) {
+  fundamentals?.dispose();
+  fundamentals = null;
+  fundamentalTarget = target;
+  if (!target || page !== 'analysis') return;
+  const generation = revision;
+  fundamentals = mountFundamentals($('fundamentals'), {
+    context: target, demo: target.mode === 'demo',
+    valid: () => generation === revision && fundamentalTarget === target && page === 'analysis' &&
+      $('mode').value === target.mode && selectedAsset() === target.asset && $('venue').value === target.venue,
+  });
+}
+function marketTarget(source, start, bar) {
+  if (!['live', 'demo'].includes(source?.mode) || !Number.isSafeInteger(start)) return null;
+  const minutes = bar?.minutes ?? 5, end = start + minutes * 60_000;
+  return { kind: 'dashboard', mode: source.mode, venue: source.exchange, asset: source.symbol,
+    start, end, time: end, minutes, bar, reads: source.fundamentalsReads, until: source.until,
+    spotProvider: minutes === 1 ? 'public' : $('provider').value };
+}
 function selectTime(time) {
-  if (time !== selectedTime) $('dailyPnl').value = '';
+  chartReselected = true;
+  if (time !== selectedTime || selectedCutoff() !== time + 300_000) $('dailyPnl').value = '';
+  nativeContext = null;
+  showFundamentals(marketTarget(data, time));
   selectedTime = time;
   defaults();
   drawMarket();
@@ -660,9 +689,9 @@ function drawMarket() {
   newsTimeline.update(data,selectedCutoff());
   const candle = data?.perp.find((c) => c.time === selectedTime);
   const linkedPeriod = $('chart-simulation');
-  if (linkedPeriod && nativeContext && candle) {
+  if (linkedPeriod && candle) {
     let source = tr('分析画面で選び直した5分足', '5-minute candle selected in analysis');
-    if (nativeContext.simulationTime === selectedTime) {
+    if (nativeContext?.simulationTime === selectedTime) {
       source = tr('取引所で選択した5分足', '5-minute candle selected on the exchange');
       if (linkedBar.minutes === 1) source = tr('選択した1分足の終了時までに確定した5分足', 'last 5-minute candle closed by the end of the selected minute');
       if (linkedBar.minutes > 5) source = tr('区間内で最後に取得できた確定5分足', 'latest closed 5-minute candle in this range');
@@ -953,12 +982,13 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
   text('market-asset', symbol || '—');
   text('ticket-symbol', symbol ? symbol + '-PERP' : '—');
   document.querySelector('.solmark').dataset.asset = symbol;
-  const fromChart = linkedMarket && query.has('bar') &&
+  const fromChart = !chartReselected && linkedMarket && query.has('bar') &&
     (venue !== 'bulk' || $('window').value === 'latest');
   const fromMarket = linkedMarket && query.get('view') === 'market';
   const selectedBar = fromChart ? linkedBar : null;
   const chartEnd = selectedBar ? selectedBar.start + selectedBar.minutes * 60_000 : null;
   nativeContext = null;
+  showFundamentals(null);
   const linked = $('venue-candle');
   linked.hidden = !fromChart && !fromMarket;
   linked.replaceChildren();
@@ -1077,6 +1107,7 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
       if (req !== revision) return;
       minuteMatch = matchChartBar(selectedBar, minuteData);
       showMatch(minuteMatch);
+      showFundamentals(marketTarget({ ...minuteData, mode, exchange: venue, symbol }, selectedBar.start, selectedBar));
       for (const [title, href] of [[tr('現物1分足（GeckoTerminal）', '1-minute spot candle (GeckoTerminal)'), minuteData.spotUrl], [tr('取引所の1分足', 'Exchange 1-minute candle'), minuteData.perpUrl]]) {
         const link = el('a', title);
         link.href = href;
@@ -1096,13 +1127,16 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
               ...(selectedBar ? { endTime: chartEnd, allowPerpOnly: true, chartMinutes: selectedBar.minutes } : {}),
             });
     if (req !== revision) return;
-    if (!result.perp.length) throw new Error(tr('対象期間の先物足は0件です。', 'No perp candles for the selected period.'));
+    if (!selectedBar && !result.perp.length) throw new Error(tr('対象期間の先物足は0件です。', 'No perp candles for the selected period.'));
     if (selectedBar) {
       const matched = minuteMatch ?? await matchChartSelection(selectedBar, result, fetcher);
       if (req !== revision) return;
       const simulationTime = simulationBar(selectedBar, result.perp);
       nativeContext = { ...matched, start: selectedBar.start, simulationTime };
-      if (!minuteMatch) showMatch(matched);
+      if (!minuteMatch) {
+        showMatch(matched);
+        showFundamentals(marketTarget(result, selectedBar.start, selectedBar));
+      }
       if (simulationTime == null) throw Error(tr('選択時点で試算に使える確定5分足がありません。', 'No closed 5-minute candle is available at the selected time.'));
       const period = el('p');
       period.id = 'chart-simulation';
@@ -1141,6 +1175,7 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
       historical && result.perp.some((bar) => bar.time === proposalCandle)
         ? proposalCandle
         : result.perp.at(-1).time;
+    if (!selectedBar) showFundamentals(marketTarget(result, selectedTime));
     text(
       'status',
       mode === 'demo'
@@ -1500,6 +1535,7 @@ $('mode').onchange = async () => {
     // Drop the replay balance and its pending save before the asynchronous
     // journal refresh. No live observation exists on this market switch yet.
     loadLifetime?.abort();
+    showFundamentals(null);
     const changing = ++revision;
     data = null;
     selectedTime = null;

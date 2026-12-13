@@ -8,6 +8,7 @@ import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { betaExtensionOrigin as origin } from '../scripts/beta-identity.js';
+import { canonicalHash, modelInput, validPage } from '../extension/fundamentals.js';
 import { exampleRequests, explanationSpec, validExplanation } from '../extension/explanation-contract.js';
 
 const config = JSON.parse(readFileSync(new URL('../server/worker/wrangler.jsonc', import.meta.url)));
@@ -16,14 +17,15 @@ const invite = { user: randomUUID(), hash: createHash('sha256').update(code).dig
 const { outputFiles } = await build({ entryPoints: ['server/worker/index.js'], write: false, bundle: true,
   format: 'esm', platform: 'neutral', external: ['cloudflare:*', 'node:*'] });
 
-async function start(t, { invites = [invite], persist = false, onCall, news, assistanceFeatures = '', key = 'offline-model' } = {}) {
+async function start(t, { invites = [invite], persist = false, onCall, news, fundamentals, assistanceFeatures = '', key = 'offline-model' } = {}) {
   let calls = 0;
   const mf = new Miniflare(convertV4MiniflareOptions({
-    modules: true, script: outputFiles[0].text, cf: false,
+    modules: true, script: outputFiles[0].text + (fundamentals?.fixture ?? ''), cf: false,
     compatibilityDate: config.compatibility_date, compatibilityFlags: config.compatibility_flags,
-    durableObjects: { GATE: { className: 'ExplanationGate', useSQLite: true }, NEWS: { className: 'CandleNews', useSQLite: true } },
+    durableObjects: { GATE: { className: 'ExplanationGate', useSQLite: true }, NEWS: { className: 'CandleNews', useSQLite: true },
+      FUNDAMENTALS: { className: fundamentals?.fixture ? 'TestFeed' : 'FundamentalsCollection', useSQLite: true } },
     resourcePersistencePath: persist || undefined,
-    bindings: { ASSISTANCE_FEATURES:assistanceFeatures, INVITE_HASHES: JSON.stringify(invites), OPENAI_API_KEY: key, NEWS_INVITE_HASHES: JSON.stringify(news ? [news.digest] : []), NEWS_COINGECKO_DEMO_API_KEY: 'fixture-key' },
+    bindings: { ...fundamentals?.env, ASSISTANCE_FEATURES:assistanceFeatures, INVITE_HASHES: JSON.stringify(invites), OPENAI_API_KEY: key, NEWS_INVITE_HASHES: JSON.stringify(news ? [news.digest] : []), NEWS_COINGECKO_DEMO_API_KEY: 'fixture-key' },
     async outboundService(req) {
       calls++;
       if (news) return news.upstream(req);
@@ -32,6 +34,7 @@ async function start(t, { invites = [invite], persist = false, onCall, news, ass
       const body = await req.json();
       assert.ok(!JSON.stringify(body).includes(code));
       const input = JSON.parse(body.input);
+      if (fundamentals) return fundamentals.complete(input);
       const spec = input.version === 3 ? assistanceSpec(input) : explanationSpec(input);
       const result = { focus: spec.focus[0], evidence: spec.required, caveat: spec.caveat[0],
         next: spec.detail ? spec.next.slice(0, 2) : spec.next[0] };
@@ -191,4 +194,89 @@ test('the invite-only assistance endpoint rejects unrelated credentials, disable
   const reply=await app.send('assistance',200,{body:input,id:randomUUID(),token});
   assert.ok(validAssistance(input,reply.explanation));
   assert.equal(app.calls(),1);
+});
+
+test('fundamentals invite gate isolates search and model authorization, and consumes each snapshot exactly once', async t => {
+  const searchCode = randomBytes(32).toString('base64url');
+  const grant = { user: invite.user, hash: createHash('sha256').update(searchCode).digest('hex') };
+  const env = {
+    FUNDAMENTALS_SEARCH: '1', FUNDAMENTALS_AI: '1', FUNDAMENTALS_INVITE_HASHES: JSON.stringify([grant]),
+    FUNDAMENTALS_LICENSE: JSON.stringify({
+      scope: 'invite', id: 'test', holder: 'test', verifiedAt: 1, expiresAt: Date.UTC(2100,0),
+      rights: ['fetch','process','store','cache','display','externalAI','translate','derivatives','retention'],
+      deliveryVerified: true, correctionsVerified: true, deletionsVerified: true, delayMs: 0,
+      retentionMs: 172800000, deletionMs: 60000, requestsPerDay: 7200,
+      requestMicros: 1, dailyMicros: 7200, searchLimit: 12,
+    }),
+  };
+  const path = 'fundamentals/';
+  const end = Math.floor(Date.now() / 3600000) * 3600000;
+  const query = { version: 1, asset: 'SOL', bucketEnd: end, hours: 25 };
+  const pairing = { body: { code: searchCode } };
+  const searchOnly = await start(t, { key: '', invites: [], fundamentals: { env } });
+  await searchOnly.send(path + 'pair', 403, { ...pairing, from: null });
+  await searchOnly.send(path + 'pair', 405, { method: 'GET' });
+  await searchOnly.send(path + 'pair', 204, { method: 'OPTIONS' });
+  const { token } = await searchOnly.send(path + 'pair', 200, pairing);
+  const page = await searchOnly.send(path + 'search', 200, { token, body: query });
+  assert.equal(page.model, null);
+  assert.ok(validPage(query, page));
+  await searchOnly.send(path + 'unpair', 200, { token });
+  await searchOnly.send(path + 'search', 401, { token, body: query });
+  assert.equal(searchOnly.calls(), 0);
+
+  // A historical article fixture replaces only the collection DO. Exercise the
+  // deployed gate, its SQLite transaction and the model transport unchanged.
+  const at = new Date(end - 600000).toISOString();
+  const article = { articleId: '2', versionHash: 'a'.repeat(64), source: 'benzinga', symbols: ['SOLUSD'],
+    headline: 'Solana adoption', summary: 'A provider adopted Solana for payments.',
+    url: 'https://www.benzinga.com/test', createdAt: at, updatedAt: at, observedAt: at,
+    versionAvailableAt: at, availabilityBasis: 'observed' };
+  const sample = { asset: 'SOL', version: 1, versions: [article], exclusions: [],
+    coveredIntervals: [{ from: end - 25 * 3600000, to: end + 1, reason: 'observed' }], gaps: [],
+    window: { from: end - 25 * 3600000, to: end } };
+  const fixture = `
+    import { DurableObject as TestObject } from 'cloudflare:workers';
+    export class TestFeed extends TestObject {
+      search() { return { ...${JSON.stringify(sample)}, fetchedAt: Date.now() }; }
+    }`;
+  const output = { events: [{ ref: 'F1', summary: article.summary, channel: 'demand', stage: 'active',
+    effect: 'positive', uncertainty: 'none' }], focus: 'price' };
+  const market = { pool: 'orca-sol-usdc', basis: 'assumed', start: end - 300000, end, price: '1', volume: null, venue: null };
+  const ref = { ref: 'F1', articleId: article.articleId, versionHash: article.versionHash, relation: 'before' };
+  const preview = modelInput('SOL', 'en', market, [{ ...article, ...ref }]);
+  const complete = input => {
+    assert.deepEqual(input, preview);
+    return EdgeResponse.json({ status: 'completed', usage: { input_tokens: 120, output_tokens: 50 },
+      output: [{ type: 'message', role: 'assistant', status: 'completed',
+        content: [{ type: 'output_text', text: JSON.stringify(output) }] }] });
+  };
+  const secret = randomBytes(32).toString('base64url');
+  const other = { user: randomUUID(), hash: createHash('sha256').update(secret).digest('hex') };
+  const { pair, send, calls } = await start(t, { invites: [invite, other], fundamentals: {env, fixture, complete} });
+  const user = await pair();
+  const stranger = await send('pair', 200, { body: { code: secret } });
+  await send(path + 'pair', 401, { body: { code } });
+  await send('pair', 401, pairing);
+  await send(path + 'search', 401, { token: user.token, body: query });
+  const owner = await send(path + 'pair', 200, pairing);
+  const snapshot = await send(path + 'search', 200, { token: owner.token, body: query });
+  assert.ok(validPage(query, snapshot));
+  const body = { version: 1, asset: 'SOL', locale: 'en', market, refs: [ref],
+    snapshotId: snapshot.snapshotId, inputHash: await canonicalHash(preview) };
+  const ask = (token, status, id = randomUUID()) => send(path + 'analyze', status, { token, id, body });
+  await ask(owner.token, 401);
+  await ask(stranger.token, 403);
+  assert.equal(calls(), 0);
+  const id = randomUUID();
+  const result = await ask(user.token, 200, id);
+  assert.deepEqual(result.analysis, output);
+  assert.equal(result.remaining.standard, 9);
+  await ask(user.token, 409);
+  assert.equal(calls(), 1);
+  body.snapshotId = (await send(path + 'search', 200, { token: owner.token, body: query })).snapshotId;
+  await ask(user.token, 409, id);
+  // A rejected duplicate must roll back the consumption marker in the same transaction.
+  assert.equal((await ask(user.token, 200)).remaining.standard, 8);
+  assert.equal(calls(), 2);
 });

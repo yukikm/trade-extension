@@ -7,6 +7,7 @@ const tiers = {
   standard: { model: 'gpt-6.1-terra', effort: 'none', timeout: 15000, maxOutput: 400, input: 1, output: 5 },
   detail: { model: 'gpt-6.2-sol', effort: 'low', timeout: 15000, maxOutput: 600, input: 2, output: 10 },
 };
+export const standardTier = Object.freeze(tiers.standard);
 export const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const choice = values => ({ type: 'string', enum: values });
 const choices = (values, min, max) => ({
@@ -96,11 +97,19 @@ export async function explain(config, usage, session, requestId, input, signal, 
   const abort = AbortSignal.any([signal, timeout, session.controller.signal]);
   abort.throwIfAborted();
   const settle = usage.reserve(session.user, requestId, name, ceiling);
+  return requestCompletion(config, { body, tier, input, validate: assistance ? validAssistance : validExplanation }, abort, settle);
+}
+
+// Callers validate consent and reserve their respective quotas before invoking
+// the common transport. A missing usage record keeps the full reservation.
+export async function requestCompletion(config, { body, tier, input, validate }, abort, settle) {
   let actual;
   try {
+    abort.throwIfAborted();
     const response = await config.fetcher('https://api.openai.com/v1/responses', {
       method: 'POST',
       redirect: 'error',
+      cache: 'no-store',
       headers: { 'content-type': 'application/json', authorization: 'Bearer ' + config.modelKey },
       signal: abort,
       body,
@@ -116,7 +125,7 @@ export async function explain(config, usage, session, requestId, input, signal, 
     if (Number.isSafeInteger(sent) && sent >= 0 && Number.isSafeInteger(received) && received >= 0)
       actual = sent * tier.input + received * tier.output;
     abort.throwIfAborted();
-    return readExplanation(payload, input, assistance ? validAssistance : validExplanation);
+    return readExplanation(payload, input, validate);
   } finally {
     settle(actual);
   }

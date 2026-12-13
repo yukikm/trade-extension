@@ -1,4 +1,5 @@
 import { publicMarketFetch } from './public-market-reads.js';
+import { capturePanelMarket } from './fundamentals-market.js';
 import { tr } from './i18n.js';
 import { chartBar, matchChartBar, matchChartSelection } from './live-chart.js';
 import { loadChartMinute, loadMarket } from './market.js';
@@ -35,21 +36,24 @@ function cachedMatch(data, venue, bar, now, symbol) {
   const spot = interval(data.spot, bar.start - 12 * width);
   const perp = interval(data.perp, bar.start - (venue === 'phoenix' ? step : 0), isOracle(venue));
   // Never let Pacifica's direct interval fallback turn a cache probe into a request.
-  const match = matchChartBar(bar, { exchange: venue, spot, perp });
-  return match.spot && Number.isFinite(match.volumeRatio) ? match : null;
+  const input = { exchange: venue, spot, perp };
+  const match = matchChartBar(bar, input);
+  return match.spot && Number.isFinite(match.volumeRatio) ? { match, input } : null;
 }
 
 // Revalidate the isolated panel's selection before any network request. The
 // native chart identifies the interval, never the source of the market data.
-export async function clickCandle(venue, raw, { now = Date.now(), fetcher = publicMarketFetch, readCache, symbol = 'SOL' } = {}) {
+export async function clickCandle(venue, raw, { now = Date.now(), fetcher = publicMarketFetch, readCache, symbol = 'SOL', tabId, documentId } = {}) {
   const bar = typeof venue === 'string' && Number.isSafeInteger(now) && chartBar(venue, raw, now, symbol);
   if (!bar) throw Error(tr('選択した市場の確定足を確認できません。', 'Cannot verify the selected closed candle.'));
   const oracle = isOracle(venue);
+  const capture = capturePanelMarket({ kind:'candle', venue, asset:symbol, start:bar.start, minutes:bar.minutes }, tabId, documentId);
   if (bar.minutes !== 1 && readCache) {
     try {
       const cached = await readCache(venue, symbol);
-      const match = cachedMatch(cached, venue, bar, now, symbol);
-      if (match) return { ...match, oracle, retrievedAt: cached.retrievedAt };
+      const verified = cachedMatch(cached, venue, bar, now, symbol);
+      if (verified) return { ...verified.match, oracle, retrievedAt: cached.retrievedAt,
+        ...capture(verified.input, cached.retrievedAt) };
     } catch { /* A missing or conflicting cache entry needs an independent read. */ }
   }
 
@@ -60,5 +64,6 @@ export async function clickCandle(venue, raw, { now = Date.now(), fetcher = publ
     ? await loadChartMinute(venue, bar.start, { now: end, symbol, fetcher })
     : await loadMarket(venue, { now: end, symbol, fetcher, chartMinutes: bar.minutes, chartOnly: true, allowPerpOnly: true });
   const match = await matchChartSelection(bar, data, fetcher);
-  return { ...match, oracle, gaps: data.gaps, retrievedAt: data.retrievedAt, ...(data.spotError && { spotError: data.spotError }) };
+  return { ...match, oracle, gaps: data.gaps, retrievedAt: data.retrievedAt,
+    ...capture(data, data.retrievedAt, match.perp), ...(data.spotError && { spotError: data.spotError }) };
 }

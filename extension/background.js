@@ -1,3 +1,4 @@
+import { installFundamentalsWorker } from './fundamentals-worker.js';
 import { installPublicReads, publicMarketFetch, scopedMarketFetch } from './public-market-reads.js';
 import { readCandleNews, newsPermission, newsSessionKey } from './candle-news.js';
 import { explanationOrigin as newsOrigin } from './explanation-endpoint.js';
@@ -33,6 +34,7 @@ import { installJupiterGuardIdentity } from './jupiter-guard-identity.js';
 
 import { installExplanationWorker } from './explanation-worker.js';
 
+const invalidateFundamentals = installFundamentalsWorker(chrome);
 const invalidateExplanations = installExplanationWorker(chrome);
 installPublicReads(chrome.runtime);
 const live = createLiveService();
@@ -197,6 +199,7 @@ async function eraseNotice(scope) {
   retireGuardObservations(scope.venue, scope.account);
   await guard.invalidateAccount(scope.venue, scope.account);
   invalidateExplanations(scope);
+  invalidateFundamentals(scope);
   for (const [id, p] of pendingBulk) if (scope.venue === 'bulk' && p.account === scope.account) pendingBulk.delete(id);
   for (const [id, pending] of snapshotRequests)
     if (pending.venue === scope.venue && pending.account === scope.account) snapshotRequests.delete(id);
@@ -334,7 +337,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
     return readCandleNews(context.symbol, bar);
   }
   if (message.type === 'live-candle') {
-    const candle = await clickCandle(context.venue, message.bar, { readCache: live.cachedBars, symbol:context.symbol, fetcher });
+    const candle = await clickCandle(context.venue, message.bar, { tabId: sender.tab.id, documentId: sender.documentId, readCache: live.cachedBars, symbol:context.symbol, fetcher });
     // Read the journal only after verifying the public interval, so a deleted
     // import cannot linger across the network wait. No private fields leave it.
     const activity = await clickCandleActivity(context.venue, message.bar.start, candle.end, context.symbol);

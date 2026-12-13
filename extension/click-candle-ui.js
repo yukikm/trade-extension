@@ -8,7 +8,7 @@
   const range = (start, end) => date(start) + ' – ' +
     (date(start).slice(0, 10) === date(end).slice(0, 10) ? date(end).slice(11) : date(end)) + ' UTC';
 
-  function create({ el, note, button, sideText, number, pct, figure, tone, reviewButton, send, linkedOrder, openCandle, amount, symbol = 'SOL' }) {
+  function create({ el, note, button, sideText, number, pct, figure, tone, reviewButton, send, linkedOrder, openCandle, amount, venue, symbol = 'SOL' }) {
     const actions = {
       '新規': tr('新規', 'Open'), '増玉': tr('増玉', 'Add'),
       '部分決済': tr('部分決済', 'Reduce'), '決済': tr('決済', 'Close'),
@@ -165,6 +165,13 @@
       if (Number.isFinite(reply.candle.retrievedAt)) metrics.append(note(tr('最終取得 ', 'Last retrieved ') +
         new Date(reply.candle.retrievedAt).toISOString()));
       if (reply.candle.gaps) metrics.append(note(reply.candle.gaps));
+      const end = bar.start + bar.minutes * 60_000;
+      const fundamentals = el('div', 'block');
+      metrics.after(fundamentals);
+      globalThis.PerpAtlasFundamentals?.mount(fundamentals, { panel: true, valid, context: {
+        kind: 'candle', asset: symbol, venue, start: bar.start, end, time: end, minutes: bar.minutes,
+        token: reply.candle.fundamentalsToken,
+      } });
       // Pin the displayed order. An expired or replaced estimate must never
       // silently open the dashboard with a different notional or side.
       const order = linkedOrder();
@@ -208,6 +215,8 @@
         ['low', tr('安値', 'Low')], ['close', tr('暫定終値', 'Provisional close')]]) {
         block.append(row(label, price(bar[key])));
       }
+      block.append(note(tr('ファンダメンタル・出典は足の確定後に確認できます。',
+        'Fundamentals and sources are available after the candle closes.')));
       view.append(block, again);
     };
     return render;

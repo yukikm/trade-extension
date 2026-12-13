@@ -1,3 +1,5 @@
+import { mountFundamentals } from './fundamentals-page.js';
+import { positionContexts } from './fundamentals-position.js';
 import { updateBulkGaps, bulkGapPanel } from './bulk-gaps.js';
 import { costDetails } from './historical-cost-ui.js';
 import { fileImportFences, checkFileImport } from './account-erasure.js';
@@ -692,8 +694,9 @@ export function renderReview(
     if (!demo) bindExplanationHistory(container, file, () => group);
     ({ positions, indexedOrders, linkedPlans } = reviewIndex(file, reviewPlans, demo ? 'demo' : 'live'));
     if (retainGroup) {
-      // The selected wallet's evidence and any consent already shown for it
-      // remain current. Remove deleted wallet options without replacing that UI.
+      // Existing account-scoped previews remain valid. Only fundamentals
+      // also binds the journal revision, so reset its search in place.
+      fundamentals?.rebind();
       for (const option of controls.querySelectorAll('select[data-review-accounts] option')) {
         if (option.value && !journalBaseline(file,...JSON.parse(option.value))) option.remove();
       }
@@ -933,7 +936,11 @@ export function renderReview(
     if (!listing.contains(lossPanel.panel)) lossPanel.update([], []);
   }
 
+  let fundamentals;
+  token.signal.addEventListener('abort', () => fundamentals?.dispose(), { once: true });
   function drawListing() {
+    fundamentals?.dispose();
+    fundamentals = null;
     closeReviewChat(container);
     source.textContent = groupName;
     if (similar) source.append(tr(' ／ 選択足 ' + day(selection.start) + ' UTC開始、決済締切 ' + day(cutoff) +
@@ -1341,6 +1348,18 @@ export function renderReview(
           unallocatedReceipts(pos,file.events)
         )
       );
+    if (pos) {
+      const targets = positionContexts(pos, file);
+      const host = listing.querySelector('.review-detail');
+      const scope = group;
+      if (targets && host) {
+        const widget = mountFundamentals(host, {
+          ...targets, demo, valid: target => current() && group === scope && selected === pos.id &&
+            (demo || file.revision === target.owner.history) && identity(pos) === group && host.isConnected,
+        });
+        fundamentals = { dispose: widget.dispose, rebind: () => widget.rebind(positionContexts(pos, file)) };
+      }
+    }
     if (pos && !demo) {
       const detail=listing.querySelector('.review-detail');
       detail?.append(planLinkControls(pos, detailDraft));

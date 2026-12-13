@@ -1,10 +1,10 @@
 # ファンダメンタルと市場データの総合分析
 
-2026-12-13 改訂・未実装 ｜ Perp Atlas v0.25.0 ｜ 基準 [main の d843ae8](https://github.com/yukikm/trade-extension/commit/d843ae8ff9eedb2120eba4050d74af50bdd6c407) ｜ [画面モックを開く](fundamentals-preview.html)
+2026-12-13 初版実装・実データは初期無効 ｜ Perp Atlas v0.25.0 ｜ 基準 [main の d843ae8](https://github.com/yukikm/trade-extension/commit/d843ae8ff9eedb2120eba4050d74af50bdd6c407) ｜ [画面モックを開く](fundamentals-preview.html)
 
 **「その時点で何が報じられていたか」「現物市場の動きはその解釈に合うか」「反対の根拠は何か」** を、通貨・ローソク足・過去の建玉から同じ手順で調べられるようにする。英語記事は Benzinga 1社に限定し、CoinGecko（GeckoTerminal）の現物プールと並べて読む。AIを使わなくても、いつのどの記事を採用したか、どの数値と比べたかを確認できる。
 
-**導入判断**　[取得・権利の検証記録](../studies/fundamentals-evidence.md) のとおり、公式サンプルで銘柄と記事時刻を確認した。実配信・当時の版の取得・利用許諾は未確認。まず合成例で開発する。実データ機能は初期無効とし、後述の条件を満たした用途と期間だけを開放する。今回追加した成果物は設計資料、画面案、検証用スクリプト、[応答スキーマ](fundamentals-output.schema.json)。既存の市場短評・ニュース比較・注文判断は変更しない。
+**導入判断**　[取得・権利の検証記録](../studies/fundamentals-evidence.md) のとおり、公式サンプルで銘柄と記事時刻を確認した。実配信・当時の版の取得・利用許諾は未確認。リプレイで通信不要の合成例を試せる。実データ機能は初期無効とし、後述の条件を満たした用途と期間だけを開放する。初版は継続観測方式を実装した。配信元の版証明による履歴取得は提供しない。[収集の設定](../../server/fundamentals-collection.md)と[サーバー設定](../../server/README.md)を参照。既存の市場短評・ニュース比較・注文判断は変更しない。
 
 ## 1. 画面と操作
 
@@ -192,7 +192,7 @@ M1を必須にし、先行Fを1件も省かず、M1と同方向なら支持、�
 | `version,asset,window,coveredIntervals,gaps,fetchedAt,snapshotId,expiresAt` | 端末で要求と一致を確認。区間はUTCの `from,to` と理由。版や収録の欠落を空配列に読み替えない |
 | `versions[]` | 各候補の `articleId,versionHash,source,symbols,headline,summary,url,createdAt,updatedAt,observedAt,versionAvailableAt,availabilityBasis`。T不明のためBで1版に畳まない。記事時刻は精度を保つRFC3339文字列、根拠は `observed/provider` |
 | `exclusions[]` | `articleId,knownAt,reason`（`retired` はタグ失効、`unverified` は当時の版不明、`out_of_scope` は対象外）。内容なしでも未確認・対象外が分かった時刻を必須とする。局所化できない欠測は区間で返す。未確認で判断を止めるものと広告等の対象外を分ける |
-| `cursor` | 完了時null。候補・除外を合わせ1ページ50件まで。同じsearchに `{version:1,snapshotId,cursor}` を渡し、同一利用者・固定版の全ページを取得してから選別。反復・失効・通信断時は部分取得と表示。検索結果を件数だけで打ち切って完全としない |
+| `cursor` | 完了時null。候補・除外を合わせ1ページ50件まで。同じsearchに `{version:1,snapshotId,cursor}` を渡し、同一利用者・固定版の全ページを取得してから選別。各カーソルは1回だけ有効で、続きのページは検索回数に加算しない。反復・失効・通信断時は部分取得と表示。検索結果を件数だけで打ち切って完全としない |
 
 英語文はHTMLをテキスト化し、制御文字を除去、Unicode NFC、空白を統一。モデル用の上限は見出し180、要旨320 Unicodeコードポイント。上限超過、要旨の欠落、URL・命令文混入、表示権限が断片だけに限られる記事は送信不適格。要旨末尾の否定や訂正を失わないよう短縮・部分送信はしない。先行・背景の選別後に3.2の規則を適用する。元の版ハッシュと送信用のハッシュは分ける。送信用は実際のモデル入力オブジェクト全体をRFC 8785で正規化したUTF-8のSHA-256。サーバーと端末は同じ正規化関数を使う。
 
@@ -225,7 +225,7 @@ M1を必須にし、先行Fを1件も省かず、M1と同方向なら支持、�
 
 ### 6.2 受入試験
 
-[画面案](fundamentals-preview.html)は通貨、確定足、新規、決済で検索前・検索結果・AI送信前・分析結果・部分取得を比較する合成例。以下は製品実装後に判定する。試験は日英、5社、対応3銘柄で実施する。
+[画面案](fundamentals-preview.html)は通貨、確定足、新規、決済で検索前・検索結果・AI送信前・分析結果・部分取得を比較する合成例。以下は受入条件。実配信、許諾、実モデルの検証は有効化前に別途行う。試験は日英、5社、対応3銘柄で実施する。
 
 | 前回の指摘 | 必須の正例と反例 |
 | --- | --- |
