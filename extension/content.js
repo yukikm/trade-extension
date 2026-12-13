@@ -356,9 +356,13 @@
     const shadow = host.attachShadow({ mode: 'closed' });
     const { symbol } = context;
     const editing = !!symbol && globalThis.PerpAtlasHistoryMarket.nativeSymbol(routeUrl) === symbol;
-    // History can follow an exchange listing without granting order support.
+    // Public views follow the selected contract. Native order fields still
+    // require their own exact route and ticket evidence.
     const historyPage = !!globalThis.PerpAtlasAutoHistory && globalThis.PerpAtlasHistoryMarket.isTradingPage(routeUrl);
     const historyOnly = historyPage && !editing;
+    const displayedMarket = () => globalThis.PerpAtlasHistoryMarket.current(context.venue, routeUrl, marketSymbol ?? null);
+    const orderActive = () => active() && editing && displayedMarket() === symbol;
+    let viewSymbol = displayedMarket();
     buildPanel(shadow, editing ? symbol : '', historyOnly);
     // Keep panel edits and keyboard shortcuts out of the venue's bubbling handlers.
     for (const type of ['keydown', 'keyup', 'keypress', 'input', 'change', 'click']) {
@@ -498,6 +502,12 @@
       // Never carry an armed chart shortcut across another panel action.
       if (['open-analysis', 'live-analysis', 'live-daily-editor', 'live-click-review'].includes(type))
         cancelCandle();
+      if (globalThis.PerpAtlasHistoryMarket.usesSelection(type, more)) {
+        if (!active() || !viewSymbol || viewSymbol !== displayedMarket()) return Promise.resolve({ok:false});
+        if (viewSymbol !== symbol || !editing) more = { ...more, screenSymbol:viewSymbol };
+      } else if (type === 'open-analysis' && historyPage && ['journal','plans'].includes(more.section)) {
+        more = { ...more, historySymbol:globalThis.PerpAtlasHistoryMarket.current(context.venue, routeUrl) };
+      }
       const lane = type === 'live-market' ? 'order' :
         ['live-click-market','live-candle','live-candle-replay','live-click-exits'].includes(type) ? 'inspection' : null;
       if (!lane) return chrome.runtime.sendMessage({ type, path, ...more });
@@ -623,7 +633,7 @@
       'この市場はプールまたはトークンを照合できないため、口座連携・注文の休止・送信結果の照合を利用できません。',
       'Account linking, order pauses and submission checks require a verified pool or token for this market.')));
     accountTracking = accountSupported && change ? globalThis.PerpAtlasAccountSnapshot?.mount({
-      change, venue: context.venue, symbol, active, panelOpen: () => open, send, onChange:updateEstimate, getOrder: () => sizeBinder?.orderSnapshot(),
+      change, venue: context.venue, symbol, active:orderActive, panelOpen: () => open, send, onChange:updateEstimate, getOrder: () => sizeBinder?.orderSnapshot(),
     }) : null;
     let stopWatch;
     const watchButton=el('button',{id:'save-watch',type:'button',disabled:''},
@@ -653,17 +663,17 @@
       const gm = context.venue === 'gmtrade';
       const pick = byId(gm ? 'gm-result' : 'jupiter-result');
       const venueName = gm ? 'GMTrade' : 'Jupiter';
-      if (operation !== submissionOperation || !active()) return;
+      if (operation !== submissionOperation || !orderActive()) return;
       pick.hidden = false;
       pick.onclick = event => {
-        if (!event.isTrusted || !active() || operation !== submissionOperation) return;
+        if (!event.isTrusted || !orderActive() || operation !== submissionOperation) return;
         submissionSelection?.abort();
         const controller = new AbortController();
         submissionSelection = controller;
         fixed(byId('status'), tr('計画 '+id+' の送信後に '+venueName+' が表示した本番取引リンクを選んでください。',
           'Select the mainnet transaction link '+venueName+' showed after submitting plan '+id+'.'));
         document.addEventListener('click', async click => {
-          if (!click.isTrusted || !active() || operation !== submissionOperation) return;
+          if (!click.isTrusted || !orderActive() || operation !== submissionOperation) return;
           const link = click.target?.closest?.('a[href]');
           if (!link || !/^https:\/\/(?:solscan\.io|explorer\.solana\.com)\/tx\/[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(link.href)) return;
           click.preventDefault();
@@ -671,7 +681,7 @@
           controller.abort();
           pick.hidden = true;
           const reply = await send(gm ? 'live-gmtrade-submission' : 'live-jupiter-submission', {id, submit:link.href}).catch(() => null);
-          if (active() && operation === submissionOperation) fixed(byId('status'), reply?.ok
+          if (orderActive() && operation === submissionOperation) fixed(byId('status'), reply?.ok
             ? tr('送信結果を記録しました。保存した計画で確定状況を確認できます。','Submission recorded. See Saved plans for its status.')
             : tr('保存した計画で対象の送信リンクとRPCの読み取り許可を確認してください。','Check the submission link and RPC read permission in Saved plans.'));
         },{capture:true,signal:controller.signal});
@@ -680,7 +690,7 @@
     }
     const guard = editing && accountSupported ? globalThis.PerpAtlasGuard?.mount({
       symbol,
-      container:guardContainer, venue:context.venue, active, nativeActionsObserved:observingNativeActions,
+      container:guardContainer, venue:context.venue, active:orderActive, nativeActionsObserved:observingNativeActions,
       onDaily:displayBulkDaily,
       onPause(details) {
         insights?.order();
@@ -689,6 +699,7 @@
       getOrder:() => sizeBinder?.orderSnapshot?.() ?? blank,
       getEstimateSide:() => byId('side').value,
       async onEntry(action, receiptChannel, activation) {
+        if (!orderActive()) return false;
         const own = generation, operation = ++submissionOperation;
         if (context.venue === 'jupiter' || context.venue === 'gmtrade') {
           submissionSelection?.abort();
@@ -704,7 +715,7 @@
               action.limitPrice = field.rawValue;
           } else priceBinder?.refresh();
         }
-        if (!active()) return false;
+        if (!orderActive()) return false;
         const matches = estimate && orderIdentity() === estimate.orderIdentity &&
           own === generation && estimate.inputRevision === generation &&
           !['unknown','reduce','close'].includes(action.purpose) && size.status === 'bound' &&
@@ -736,14 +747,14 @@
           purpose:action.purpose, orderType:action.orderType,
         }}).catch(() => {});
         if (!await activation) return {openedConfirmation:true};
-        if (!active()) return false;
+        if (!orderActive() || operation !== submissionOperation) return false;
         let result;
         try { result = await send('live-entry-save', payload); }
         catch {
-          if (!active()) return false;
+          if (!orderActive() || operation !== submissionOperation) return false;
           result = await send('live-entry-save', payload);
         }
-        if (result?.ok && active()) {
+        if (result?.ok && orderActive()) {
           if (['jupiter', 'gmtrade'].includes(context.venue) && result.id) offerSubmissionResult(result.id, operation);
           byId('saved-plans').hidden = false;
           if (receipt) void receipt.then(response => {
@@ -867,11 +878,18 @@
       clearTimeout(debounceTimer);
       if (!active() || !editing) return;
       resetPastDate();
-      syncPositionChange();
+      const matchesMarket = displayedMarket() === symbol;
+      if (change) change.root.hidden = !matchesMarket;
+      guardContainer.hidden = !matchesMarket;
+      if (matchesMarket) syncPositionChange();
+      else change?.sync();
       clearOutputs('');
       fixed(byId('compare-label'), tr('比較 ', 'Compare ') + (byId('ratio').value || '—') + '%');
       if (!open) return;
       const status = (text) => fixed(byId('status'), text);
+      if (!matchesMarket) return status(tr(
+        '画面の市場と注文URLの' + symbol + 'が一致するまで試算を保留します。',
+        'Estimates paused until the displayed market matches ' + symbol + ' in the order URL.'));
       if (!byId('unit').value) return status(tr('数量欄に表示されている単位を選んでください。', 'Choose the unit shown in the size field.'));
       if (closingSize(size) && !accountTracking?.observation())
         return status(tr('決済専用注文の対象建玉を確認するため、口座の自動取得を有効にしてください。','Track the order account to verify the target of this reduce-only order.'));
@@ -929,7 +947,7 @@
       debounceTimer = setTimeout(async () => {
         try {
           const result = await send('live-estimate', { draft });
-          if (!active() || own !== generation || !open) return;
+          if (!orderActive() || own !== generation || !open) return;
           if (!result?.ok) return clearOutputs(result?.error || tr('試算に必要なデータがありません。', 'Insufficient data for an estimate.'));
           if (orderIdentity() !== draftIdentity) return updateEstimate();
           estimate = result.estimate;
@@ -1047,10 +1065,10 @@
       );
     }
     function mayRefreshMarket() {
-      return active() && editing && hasPublic && open && !document.hidden && byId('source').value === 'market';
+      return hasPublic && open && !document.hidden && byId('source').value === 'market' && orderActive();
     }
     async function refreshMarket() {
-      if (!active() || fetching || !editing || !hasPublic) return;
+      if (fetching || !hasPublic || !orderActive()) return;
       const own = ++request;
       fetching = true;
       historyRefreshAt = (Math.floor(Date.now() / 300_000) + 1) * 300_000;
@@ -1077,7 +1095,7 @@
           if (!retry || request !== own || !mayRefreshMarket()) break;
           result = await send('live-market');
         }
-        if (!active() || request !== own) return;
+        if (!orderActive() || request !== own) return;
         if (
           !result?.ok ||
           !Number.isFinite(result.market?.price) ||
@@ -1202,7 +1220,7 @@
     function checkOrder(estimateId) {
       sizeBinder?.refresh();
       if (byId('source').value === 'field') priceBinder?.refresh();
-      if (estimateId && (estimate?.id !== estimateId || estimate.validUntil <= Date.now() || estimate.orderIdentity !== orderIdentity()))
+      if (estimateId && (displayedMarket() !== symbol || estimate?.id !== estimateId || estimate.validUntil <= Date.now() || estimate.orderIdentity !== orderIdentity()))
         throw Error(tr('注文試算が変わりました。数量と条件を確認して選び直してください。', 'The estimate changed. Check the size and settings, then select again.'));
     }
     async function openCandle(bar, estimateId, inline = false) {
@@ -1236,7 +1254,7 @@
       }
     };
     watchButton.onclick = byId('save').onclick = async (e) => {
-      if (!e.isTrusted || !active() || !estimate || saving) return;
+      if (!e.isTrusted || !orderActive() || !estimate || saving) return;
       const before = generation;
       sizeBinder?.refresh?.();
       if (byId('source').value === 'field') priceBinder?.refresh?.();
@@ -1255,13 +1273,13 @@
       try {
         if (watch && ['gmtrade','jupiter'].includes(context.venue)) {
           const permission=await send('live-account-permission');
-          if (!permission?.ok || !active() || generation!==own || Date.now()>=validUntil) {
+          if (!permission?.ok || !orderActive() || generation!==own || Date.now()>=validUntil) {
             fixed(watchStatus,tr('RPC許可と最新の試算を確認し、再度保存してください。','Check RPC permission and save again with a fresh estimate.'));
             return;
           }
         }
         const result = await send('live-save', watch ? {id,watch:true} : {id});
-        if (!active() || own !== generation) return;
+        if (!orderActive() || own !== generation) return;
         if (!result?.ok) {
           updateEstimate();
           fixed(byId('status'), result?.error || tr('保存できませんでした。再試算します。', 'Could not save. Recalculating…'));
@@ -1271,7 +1289,7 @@
         insights?.saved(estimate);
         if (watch && result.token) {
           stopWatch=globalThis.PerpAtlasSubmission.watch({
-            venue:context.venue,id,validUntil,token:result.token,active:()=>active() && open,send,
+            venue:context.venue,id,validUntil,token:result.token,active:()=>open && orderActive(),send,
             isEntry(button) {
               const data=sizeBinder?.orderSnapshot();
               if (byId('source').value==='field') priceBinder?.refresh();
@@ -1421,8 +1439,34 @@
     };
     byId('refresh').onclick = refreshMarket;
     byId('refresh-history').onclick = refreshMarket;
+    // Some venues replace the selector without navigating. Drop the old
+    // inspection, including delayed responses, without reopening the panel
+    // or discarding a user's order form while the venue is loading.
+    function syncMarket() {
+      if (document.hidden || !active()) return;
+      const next = displayedMarket();
+      if (next === viewSymbol) return;
+      viewSymbol = next;
+      if (editing && next !== symbol) {
+        ++submissionOperation;
+        submissionSelection?.abort();
+        stopWatch?.();
+        accountTracking?.pause();
+        for (const id of ['gm-result','jupiter-result']) byId(id).hidden = true;
+      }
+      stopPublicReads();
+      cancelCandle();
+      market = lastPublicQuote = null;
+      clearTimeout(expiryTimer);
+      fixed(byId('market-info'), '');
+      insights?.marketChanged(next);
+      updateEstimate();
+      if (mayRefreshMarket()) refreshMarket();
+    }
+    const marketTimer = historyPage ? setInterval(syncMarket, 350) : null;
     const visible = () => {
       if (document.hidden) { cancelCandle(); stopPublicReads(); }
+      else syncMarket();
       if (!document.hidden && open && (!estimate || estimate.validUntil <= Date.now())) updateEstimate();
       if (!mayRefreshMarket()) {
         return;
@@ -1431,9 +1475,10 @@
     };
     document.addEventListener('visibilitychange', visible);
     const insights = globalThis.PerpAtlasClick?.mount({
-      shadow, context, symbol: marketSymbol, name: names[context.venue], send, active, editing, historyPage, amount, priceFormat, utc,
+      shadow, context, symbol: viewSymbol, name: names[context.venue], send, active, editing, historyPage, amount, priceFormat, utc,
+      displayedMarket,
       openCandle, selectCandle, cancelCandle, stopPublicReads, checkOrder,
-      linkedOrder: () => estimate && estimate.validUntil > Date.now()
+      linkedOrder: () => viewSymbol === symbol && estimate && estimate.validUntil > Date.now()
         ? { id: estimate.id, notional: estimate.notional, side: byId('side').value } : null,
       bound: input => sizeBinder?.tracks(input) || priceBinder?.tracks(input),
       picking: pickingField,
@@ -1495,6 +1540,7 @@
         clearTimeout(expiryTimer);
         clearTimeout(estimateTimer);
         clearTimeout(dailyTimer);
+        clearInterval(marketTimer);
         document.removeEventListener('visibilitychange', visible);
         insights?.destroy();
         chrome.storage?.onChanged?.removeListener(changedAssessment);

@@ -1,6 +1,7 @@
-// Private input is never copied into the public replay. All output fields are
-// constructed here from enumerations, ordinals and coarse numerical measures.
+// Build only the reviewed market metadata, ordinals and coarse numerical
+// measures for the replay. Keep original identifiers and amounts private.
 import { decimal, UNIT } from '../../extension/decimal.js';
+import { isMarketSymbol } from '../../extension/markets.js';
 import { compareReplay } from './comparison.mjs';
 
 export const bucketMs = 30 * 60 * 1000;
@@ -39,7 +40,7 @@ export function prepareReplay(source) {
   const custom=Object.hasOwn(source,'checkInputs');
   fields(source,['kind','version','venue','symbol','marketSource','basis','bars','positions',...(custom?['checkInputs']:[])]);
   requireData(['actual','synthetic-test'].includes(source.kind) && /^v[1-9]\d{0,4}$/.test(source.version) &&
-    venues.includes(source.venue) && ['SOL','BTC','ETH'].includes(source.symbol) &&
+    venues.includes(source.venue) && isMarketSymbol(source.symbol) &&
     ['venue-candles','geckoterminal'].includes(source.marketSource) && source.basis==='linear-usd', 'Unsupported provenance, version or market');
   requireData(series(source.bars,1000) && source.bars.length>=3 && series(source.positions,1000),'Missing or oversized replay');
   const start=source.bars[0].time;

@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isMarketSymbol } from '../extension/markets.js';
 
 const methods = ['bulk', 'pacifica', 'phoenix', 'jupiter', 'gmtrade'];
 const statuses = ['not-ordered', 'unfilled', 'open', 'unmatched', 'condition-changed', 'incomplete-costs', 'withdrawn', 'settled'];
@@ -35,7 +36,7 @@ export function freezeProtocol(request, now=Date.now()) {
   for (const c of request.conditions) {
     exact(c,['id','venue','symbol','side','type','size','unit','currency','holdMinutes','takeProfitBps','stopLossBps','model']);
     check(matches(c.id, /^C\d{2,3}$/) && !ids.has(c.id) && methods.includes(c.venue) &&
-      ['SOL','BTC','ETH'].includes(c.symbol) && ['long','short'].includes(c.side) && ['limit','market'].includes(c.type) &&
+      isMarketSymbol(c.symbol) && ['long','short'].includes(c.side) && ['limit','market'].includes(c.type) &&
       finite(c.size) && c.size>0 && [c.symbol,'USD','USDC'].includes(c.unit) && ['USD','USDC'].includes(c.currency) &&
       Number.isSafeInteger(c.holdMinutes) && c.holdMinutes>0 && c.holdMinutes<=43200 &&
       [c.takeProfitBps,c.stopLossBps].every(n=>finite(n) && n>0) &&

@@ -15,7 +15,7 @@ async function checkVenue(browser, venue) {
       ? route.fulfill({contentType:'text/html',body:html+'<div id="mount"></div>'}) : route.abort());
     await page.goto(url);
     await page.clock.install();
-    for (const script of ['order-decision','bulk-guard-form','live-direction','live-guard-ui'])
+    for (const script of ['history-market','order-decision','bulk-guard-form','live-direction','live-guard-ui'])
       await page.addScriptTag({path:path.join(__dirname,'../extension',script+'.js')});
     await page.addScriptTag({path:require.resolve('./guard-port-fixture.js')});
     await page.evaluate(({venue,address}) => {

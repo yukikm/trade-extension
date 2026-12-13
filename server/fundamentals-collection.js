@@ -3,11 +3,10 @@
 import { createHash } from 'node:crypto';
 import { articleText, articleTopic, articleURL, articleUuid, parseInstant, compareInstant } from '../extension/fundamentals.js';
 import { isMarketSymbol } from '../extension/markets.js';
-import { knownSpotSeries } from '../extension/spot-series.js';
+import { discoveredSpotSeries, knownSpotSeries, spotSearchUrl } from '../extension/spot-series.js';
 import { parseUniqueJson } from './explanation-model.js';
 import { ApiError } from './market-data.js';
 
-const legacySymbols = ['BTC', 'ETH', 'SOL'];
 const minute = 60_000, hour = 60 * minute, day = 24 * hour;
 const sha = s => createHash('sha256').update(s).digest('hex');
 const instant = n => new Date(n).toISOString();
@@ -23,7 +22,7 @@ export function readFundamentalsLicense(env, scope, at = Date.now()) {
     const deleted = parseUniqueJson(env.FUNDAMENTALS_DELETIONS ?? '[]');
     const provider = license.provider ?? 'alpaca';
     const coinIds = license.coinIds ?? {};
-    const symbols = Object.hasOwn(license, 'symbols') ? license.symbols : legacySymbols;
+    const symbols = Object.hasOwn(license, 'symbols') ? license.symbols : '*';
     if (symbols !== '*' && (!Array.isArray(symbols) || !symbols.length ||
         !symbols.every(isMarketSymbol) || new Set(symbols).size !== symbols.length)) return null;
     const has = (...rights) => rights.every(r => license.rights.includes(r));
@@ -95,8 +94,9 @@ function inspect(raw, asset, source, from, through, observed, identifyLanguage) 
 function briefingRow(raw, publicId, asset) {
   if (!raw || raw.source_type !== 'article' || !articleUuid(raw.id) || !Array.isArray(raw.tickers) ||
       !Number.isSafeInteger(raw.timestamp) || !positive(raw.timestamp) || raw.timestamp >= 8.64e12) throw Error();
-  const matches = raw.tickers.some(tag => tag?.public_id === publicId && tag.asset_class === 'crypto' && tag.symbol === asset);
-  if (!matches) return null;
+  // Reject conflicting identities before reducing the tags to ticker strings.
+  const matches = raw.tickers.filter(tag => tag?.asset_class === 'crypto' && tag.symbol === asset);
+  if (!matches.length || matches.some(tag => tag.public_id !== publicId)) return null;
   const created = instant(raw.timestamp * 1000);
   // A correction replaces the returned text. Never assign the original date
   // to a later version whose correction time is missing or invalid.
@@ -118,6 +118,27 @@ async function readPage(response, limit = 1_048_576) {
     data += decoder.decode(chunk, { stream: true });
   }
   return parseUniqueJson(data + decoder.decode());
+}
+
+// Independently resolve the selected ticker using the same rules as the
+// chart. Never forward credentials or accept a coin ID from the client.
+async function discoverPool(asset, fetcher, signal) {
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
+  try {
+    const response = await fetcher(spotSearchUrl(asset).href, {
+      method: 'GET', credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'manual',
+      cache: 'no-store', signal: deadline,
+    });
+    if (response.status === 429) throw new ApiError(429, 'rate_limited');
+    const payload = await readPage(response);
+    deadline.throwIfAborted();
+    return discoveredSpotSeries(asset, payload);
+  } catch (error) {
+    signal.throwIfAborted();
+    if (deadline.aborted) throw new ApiError(504, 'source_timeout');
+    if (error instanceof ApiError) throw error;
+    throw new ApiError(503, 'source_unavailable');
+  }
 }
 
 // Request the same underlying coin used for the news query. The rounded
@@ -205,9 +226,8 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
         to < Date.UTC(2020, 0, 1) || to > Math.ceil(started / hour) * hour ||
         to % (hours === 48 ? day : hour)) throw new ApiError(400, 'invalid_request');
     const briefing = rights.provider === 'cryptobriefing';
-    const id = briefing && (knownSpotSeries[asset]?.aggregateCoin ?? rights.coinIds[asset]);
-    if (briefing && !id) throw new ApiError(403, 'asset_unlicensed');
-    const publicId = id && 'cg:' + id;
+    let id = briefing && (knownSpotSeries[asset]?.aggregateCoin ?? rights.coinIds[asset]);
+    let discoveredPool;
     const source = briefing ? 'cryptobriefing' : 'benzinga';
     const headers = briefing ? { 'X-API-Key': env.CRYPTOBRIEFING_KEY } :
       { 'APCA-API-KEY-ID': env.APCA_API_KEY_ID, 'APCA-API-SECRET-KEY': env.APCA_API_SECRET_KEY };
@@ -227,6 +247,14 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
     try {
       check();
       if (through >= availableFrom) {
+        if (briefing && !id) {
+          const spec = await discoverPool(asset, fetcher, signal);
+          check();
+          if (!spec?.aggregateCoin) throw new ApiError(422, 'asset_unresolved');
+          id = spec.aggregateCoin;
+          discoveredPool = spec.market;
+        }
+        const publicId = id && 'cg:' + id;
         const url = new URL(briefing ? 'https://api.cryptobriefing.com/news' : 'https://data.alpaca.markets/v1beta1/news');
         const limit = briefing ? 25 : 50;
         url.search = new URLSearchParams(briefing ? {
@@ -289,7 +317,8 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
       if (through < to && availableFrom <= to)
         gaps.push({ from: Math.max(availableFrom, through + 1), to: to + 1, reason: 'delayed' });
       return { version: 1, searchMode: 'on_demand', asset, window: { from, to }, coveredIntervals: [],
-        gaps, versions, exclusions, fetchedAt: now(), ...(coinGecko !== undefined && { coinGecko }) };
+        gaps, versions, exclusions, fetchedAt: now(), ...(discoveredPool && { discoveredPool }),
+        ...(coinGecko !== undefined && { coinGecko }) };
     } catch (error) {
       if (signal.aborted) throw signal.reason;
       if (error instanceof ApiError) throw error;

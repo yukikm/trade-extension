@@ -1,6 +1,7 @@
 // Shared by the extension and the two servers. T and its fractional tail
 // never cross the search boundary: the server only sees query.
 import { isMarketSymbol } from './markets.js';
+import { validSpotMarket } from './spot-series.js';
 const HOUR = 3_600_000, DAY = 24 * HOUR;
 const stamp = n => Number.isSafeInteger(n) && n >= 0 && n < 8.64e15;
 const digits = value => typeof value === 'string' && /^(?:0|[1-9]\d*)$/.test(value);
@@ -215,6 +216,7 @@ export function validPage(query, page, now = Date.now(), firstPage = page) {
       page.expiresAt <= Math.max(now, page.fetchedAt) || page.expiresAt > now + 360_000 ||
       ![undefined, null, 'gpt-6.1-terra'].includes(page.model) ||
       ![undefined, 'on_demand'].includes(page.searchMode) ||
+      (page.discoveredPool !== undefined && !validSpotMarket(query.asset, page.discoveredPool)) ||
       (page.coinGecko != null && !validSeries(page.coinGecko, query.bucketEnd, page.fetchedAt)) ||
       (page !== firstPage && (page.coinGecko === undefined || firstPage.coinGecko === undefined ?
         page.coinGecko !== firstPage.coinGecko : canonical(page.coinGecko) !== canonical(firstPage.coinGecko))) ||
@@ -225,7 +227,7 @@ export function validPage(query, page, now = Date.now(), firstPage = page) {
     compareInstant(at, {time:Math.min(to, page.fetchedAt)}) <= 0;
   const interval = g => exact(g, ['from', 'to', 'reason']) && stamp(g.from) && stamp(g.to) && g.from >= from &&
     g.from < g.to && g.to <= to + 1 && typeof g.reason === 'string' && /^[a-z_]{1,64}$/.test(g.reason);
-  return ['snapshotId', 'fetchedAt', 'expiresAt', 'model', 'searchMode'].every(key => page[key] === firstPage[key]) &&
+  return ['snapshotId', 'fetchedAt', 'expiresAt', 'model', 'searchMode', 'discoveredPool'].every(key => page[key] === firstPage[key]) &&
     ['coveredIntervals', 'gaps'].every(key => Array.isArray(page[key]) && page[key].every(interval) &&
       (page === firstPage || canonical(page[key]) === canonical(firstPage[key]))) &&
     (page.searchMode !== 'on_demand' || page.coveredIntervals.length === 0) &&
@@ -296,6 +298,10 @@ export function selectEvidence(context, response, market) {
   if (!window || !['versions', 'exclusions', 'coveredIntervals', 'gaps'].every(k => Array.isArray(response?.[k])))
     return {...result, reason:window ? 'partial' : 'boundary'};
   const {asset, start, end} = context;
+  // The chart and news search resolve the ticker at different instants.
+  // Keep article-only searches available when there is no spot candle.
+  if (market && response.discoveredPool !== undefined && response.discoveredPool !== market.pool)
+    return {...result, reason:'pool_changed'};
   if (response.coinGecko !== undefined) result.coinGecko = coinGeckoContext(response, end);
   const lower = {time:window.from, subMs:window.subMs}, upper = {time:window.to, subMs:window.subMs};
   const {latest, invalid} = latestVersions(response, asset, lower, upper);

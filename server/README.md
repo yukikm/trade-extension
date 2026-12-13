@@ -90,7 +90,7 @@ CLIは `~/.perp-atlas/explanations-usage.json` に端末共通の利用枠名、
 2. 新しい利用者には `npm run worker -- invite beta01` のように重複しない管理用ラベルを指定する。本人のPCで `~/.perp-atlas/worker-invites/` を作る必要はない。管理者だけがこのディレクトリにある `.json` ファイル（権限0600）を保管する。上書きはしない。
 3. 初回公開と招待・キーの更新には `npm run worker -- deploy` を使う。そのPCにある全招待ファイルから作った許可リストとAPIキーをWorkerのSecretsに設定する。別のPCから実行すると、そのPCにない招待は失効する。名前や元のコードはアップロードせず、ランダムな利用者IDとコードのSHA-256だけを登録する。招待が0件なら接続を停止する。**公開済みのコードだけを更新する場合は `npm run worker -- deploy-code` を使う。** 招待ファイルの読み込みやSecretsの再登録を行わず、[既存の設定を維持する](https://developers.cloudflare.com/workers/wrangler/commands/workers/)。
 4. `npm run worker -- check beta01` で接続と解除を確認する。モデルは呼ばない。招待を失効させるには対象のファイルを `.json.disabled` に改名して再デプロイし、他に招待が残る場合、反映後に旧コード・旧セッションが401、他の利用者の照会が200になることを確認する。最後の招待なら発行・残枠照会・生成は503（`explanations_disabled`）。セッションの自己解除は残存中なら200、解除後は401になる。同じ人へ再発行する際は無効ファイルをそのままにして `npm run worker -- reissue LABEL` の後で `deploy` する。新コードだけが有効ファイルに現れ、利用者IDと利用枠は引き継がれる。設定が反映されるまで旧セッションが有効な場合がある。既存コードを再利用しない。
-5. `npm run worker -- package` で `dist/perp-atlas-0.25.1-beta.zip` を作る。比較解説の利用者には当人専用ファイルの `code` の値だけをZIPと別に渡す。アカウントやホストを変える場合は [管理スクリプト](../scripts/worker.mjs) の接続先も変更し、ZIPを作り直す。
+5. `npm run worker -- package` で `dist/perp-atlas-0.25.2-beta.zip` を作る。比較解説の利用者には当人専用ファイルの `code` の値だけをZIPと別に渡す。アカウントやホストを変える場合は [管理スクリプト](../scripts/worker.mjs) の接続先も変更し、ZIPを作り直す。
 
 [Worker](worker/index.js) はSQLiteを使う単一のDurable Objectに認証と利用量の確認を集約する。拡張のセッションは1時間。認証失敗は送信元別に1分の区切りで8回まで。アプリケーションは送信元のIPやセッショントークンを平文で保存しない。上記の日次回数は招待ごと、7日間の10米ドルの予算は全員で共有する。リクエストを送る前に上限額を押さえ、結果が不明ならその額を残す。障害で処理が中断した場合、同時実行を防ぐロックは30秒で切れる。Workerの再起動後も利用量と有効なセッションは維持する。予算はアプリ側の推計であり、請求の保証ではない。
 
@@ -142,7 +142,7 @@ node --input-type=module -e '
 
 ## ファンダメンタル・出典とAI総合分析
 
-検索操作ごとに、サーバーが選択銘柄と期間をニュースAPIに問い合わせる。Crypto Briefingでは原文リンク付きの英語記事を取得する。常時収集、記事履歴の蓄積、別の検索への結果の使い回しはしない。`FUNDAMENTALS_LICENSE` の `symbols` は許諾銘柄の配列、全銘柄を許可する場合は `"*"`。どちらでも実際の照会は選択銘柄だけ。検索・AI生成は初期無効。**[検索と許諾の設定](fundamentals-collection.md)** を確認し、`npm ci` を実行して起動する。
+検索操作ごとに、サーバーが選択銘柄と期間をニュースAPIに問い合わせる。Crypto Briefingでは原文リンク付きの英語記事を取得する。常時収集、記事履歴の蓄積、別の検索への結果の使い回しはしない。`FUNDAMENTALS_LICENSE` の `symbols` を省略するか `"*"` にすると全銘柄が対象になる。配信契約で対象が限られる場合は許諾銘柄の配列を指定する。未登録銘柄はGeckoTerminalで選択したコードを照合し、原資産のCoinGecko IDを一意に特定できた場合に記事を照会する。検索・AI生成は初期無効。**[検索と許諾の設定](fundamentals-collection.md)** を確認し、`npm ci` を実行して起動する。
 
 ### Cloudflare接続のベータ版
 

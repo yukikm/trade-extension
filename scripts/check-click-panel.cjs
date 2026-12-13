@@ -25,7 +25,11 @@ button,input,td,th{padding:6px}table{margin:20px 0}input{width:105px}</style>
 <script>
 window.seen = [];
 document.addEventListener('click', e => { if (e.target.id) seen.push([e.target.id,e.defaultPrevented]); });
-document.querySelector('#btc').onclick=()=>history.pushState({}, '', '/trade/BTC-USD');
+document.querySelector('#sol').textContent=location.pathname.split('/').pop();
+document.querySelector('#btc').onclick=()=>{
+  document.querySelector('#sol').textContent='BTC-USD';
+  history.pushState({}, '', '/trade/BTC-USD');
+};
 </script></html>`;
 
 async function check(locale) {

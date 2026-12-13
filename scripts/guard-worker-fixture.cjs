@@ -266,7 +266,7 @@ async function checkTabbedRestart(browser,workerPage) {
     const base = new Date(start);
     await tab.clock.install({time:base});
     await tab.clock.pauseAt(new Date(+base+1000));
-    for (const script of ['i18n-core','order-decision','live-direction','live-guard-ui','account-snapshot-ui'])
+    for (const script of ['i18n-core','history-market','order-decision','live-direction','live-guard-ui','account-snapshot-ui'])
       await tab.addScriptTag({path:path.join(extension,script+'.js')});
     await tab.exposeFunction('connectFixtureWorker',key=>workerPage.evaluate(data=>attachFixturePort(data),{key,tab:id,url}));
     await tab.exposeFunction('disconnectFixtureWorker',key=>workerPage.evaluate(key=>detachFixturePort(key),key));

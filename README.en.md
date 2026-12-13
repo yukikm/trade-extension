@@ -6,7 +6,9 @@ Perp Atlas adds a pre-trade P&L panel to perpetual markets on BULK, Pacifica, Ph
 
 **[Download the Chrome extension ZIP (v0.24.0)](https://github.com/yukikm/trade-extension/releases/download/v0.24.0/perp-atlas-0.24.0.zip)** · [Installation instructions](#install-the-extension) · [Release notes](https://github.com/yukikm/trade-extension/releases/tag/v0.24.0) · [Release source](https://github.com/yukikm/trade-extension/tree/ed0c853f18a5f745bac6ba5621f507eb88034cb1) · [SHA-256](https://github.com/yukikm/trade-extension/releases/download/v0.24.0/perp-atlas-0.24.0-SHA256SUMS-public.txt)
 
-**Building from source** · This branch contains the v0.25.0 release candidate. The published v0.24.0 download above predates automatic activity, history previews, order search from saved plans and the fixes for quote refresh, Japanese GMTrade forms and matching plans across tabs.
+**[Download the public beta ZIP (v0.25.2)](https://github.com/yukikm/trade-extension/releases/download/v0.25.2-beta/perp-atlas-0.25.2-beta.zip)** · [Release notes and SHA-256](https://github.com/yukikm/trade-extension/releases/tag/v0.25.2-beta)
+
+The beta follows the selected market on all five exchanges even when the URL stays the same. The published v0.24.0 download above predates automatic activity, history previews, order search from saved plans and the fixes for quote refresh, Japanese GMTrade forms and matching plans across tabs.
 
 The current portable demo uses synthetic trades. A separate offline HTML can be prepared from actual executions after participant consent, market redistribution rights, a re-identification review and independent checks have been verified for that dataset. [Approved replay preparation](docs/detail/approved-replay.md)
 
@@ -37,22 +39,22 @@ In the extension’s public mode, CoinGecko’s GeckoTerminal supplies spot cand
 
 ## Fundamentals and market data
 
-**Available in the v0.25.0 release candidate.** The v0.24.0 downloads above predate this feature. Run `npm run package:demo` to build the portable HTML. Replay uses fictional data and works offline without charges.
+**Public beta v0.25.2** includes live fundamentals via Cloudflare. Select a market or candle and choose **Search English news**. No code, local server or API key is required. Comparison explanations still require an invitation. Run `npm run package:demo` to build the portable HTML. Replay uses fictional data and works offline without charges.
 
 1. In **Replay → Pre-trade analysis**, open **Fundamentals and sources**. Use **+ Enter ticker** to try a new listing.
 2. Select **At open → Search English news → Preview evidence for AI → Analyze this evidence**. Follow [F1] to the article or [M1] to the spot move. Use **Back to analysis** to return to the citation.
 3. Repeat with **Candle** and **At close** to see why the verdict changes from Aligned to Divergent and Mixed. **Pending ETF example** keeps the summary and explains the uncertainty. **Partial coverage example** blocks submission because the record has gaps.
 
-**Live search and AI generation default to off.** Each search queries the news API for English articles matching the selected asset and time window. See the [Crypto Briefing search setup](server/fundamentals-collection.md). There is no background collection or reuse of previous search results. Articles are selected by publisher update dates; those dated during or after the candle provide background only. Historical analysis is a retrospective reference using content available now. A result is held for up to five minutes for that operation so the articles you confirm match the articles sent to AI.
+**Live fundamentals** Each search queries the news API for English articles matching the selected asset and time window. See the [Crypto Briefing search setup](server/fundamentals-collection.md). There is no background collection or reuse of previous search results. Articles are selected by publisher update dates; those dated during or after the candle provide background only. Historical analysis is a retrospective reference using content available now. A result is held for up to five minutes for that operation so the articles you confirm match the articles sent to AI.
 
-Configure a separate search code under **Fundamentals search** to read articles without AI. A search discloses the asset and a rounded time window. For AI analysis, connect AI explanations and confirm the **English headlines, summaries and market metrics** before sending. The request excludes accounts, quantities, P&L and exact fill times. Each submission uses one standard request. A failed verification never triggers an automatic retry. See the [design](docs/detail/fundamentals.md) and [server setup](server/README.md).
+The public beta lets you read articles without sending them to AI. The local edition requires a separate search code. A search discloses the asset and a rounded time window. For AI analysis, confirm the **English headlines, summaries and market metrics** before sending. The request excludes accounts, quantities, P&L and exact fill times. The public beta allows up to 10 analyses per IP address per UTC day, subject to a shared service budget. A failed verification never triggers an automatic retry. See the [design](docs/detail/fundamentals.md) and [server setup](server/README.md).
 
 ## Install the extension
 
-1. For the hosted beta, unzip `perp-atlas-0.24.0-beta.zip`. For the local edition, unzip `perp-atlas-0.24.0.zip` into a folder you can keep. If you have the source code, use the `extension/` folder directly.
+1. For the hosted beta, unzip `perp-atlas-0.25.2-beta.zip`. For the local edition, unzip `perp-atlas-0.24.0.zip` into a folder you can keep. If you have the source code, use the `extension/` folder directly.
 2. In desktop Chrome, open `chrome://extensions` and turn on **Developer mode**.
 3. Click **Load unpacked** and select the folder containing `manifest.json`. Pin **Perp Atlas** from Chrome’s Extensions menu for quick access.
-4. Open the trading page for the market you want to review. The v0.25.0 extension also picks up tabs that are already open. For v0.24.0, reload those tabs.
+4. Open the trading page for the market you want to review. The v0.25.2 extension also picks up tabs that are already open. For v0.24.0, reload those tabs.
 
 To update an unpacked installation, keep the same folder path, replace its contents with the new version and click **Reload** on the extension card. Removing the extension can erase its local data.
 
@@ -66,7 +68,7 @@ On a tab outside the supported exchanges, click the Perp Atlas toolbar icon. In 
 
 Choose a question below the relevant table. Pre-trade analysis compares sizes, spot and perp moves, and simulated versus imported results. Trade review covers take-profit and stop-loss plan gaps, hypothetical pauses, and losses after a losing streak. The detailed comparison needs at least ten losing positions in each group. Replay uses offline examples.
 
-For the Cloudflare beta, open **Public market → AI explanations**, enter your invitation code, choose **Connect** and grant access to `perp-atlas-explanations.perp-atlas.workers.dev`. Sessions last one hour. No local server or API key is needed. Chrome keeps the two editions’ data separately. Disable the other edition and reload exchange tabs to avoid duplicate panels.
+For comparison explanations in the Cloudflare beta, open **Public market → AI explanations**, enter your invitation code, choose **Connect** and grant access to `perp-atlas-explanations.perp-atlas.workers.dev`. Sessions last one hour. No local server or API key is needed. Chrome keeps the two editions’ data separately. Disable the other edition and reload exchange tabs to avoid duplicate panels.
 
 For the local edition, set `OPENAI_API_KEY` in the server's `.env` and run `EXPLANATIONS_ENABLED=1 node --env-file=.env server/market-api.js`. Under **Public market**, open **AI explanations**, enter the pairing code from the terminal and grant host access. Keep the API key on the server. The spot source can stay on GeckoTerminal.
 
@@ -180,7 +182,7 @@ Similar-trade statistics from direct GMTrade imports are not saved with a plan. 
 
 ## Explore a market, a trade or an open position
 
-Click a market or a row in the exchange’s own interface, or use **Pick candle** to inspect the exchange chart. Perp Atlas changes the analysis in the same panel. If the panel covers a tab, use **Move right**. In the source build, use **Order**, **Market**, **Pick candle** and **Review** without leaving the exchange. Returning to **Order** restores the controls and scroll position for the same market. Editing the exchange size updates the estimate.
+Click a market or a row in the exchange’s own interface, or use **Pick candle** to inspect the exchange chart. Perp Atlas changes the analysis in the same panel. If the panel covers a tab, use **Move right**. In the source build, use **Order**, **Market**, **Pick candle** and **Review** without leaving the exchange. Market, candle and review views follow the selected ticker even when the URL stays the same. If the selector is absent, Perp Atlas checks the exchange URL. Conflicting selections pause market detection. Order estimates also require the market on screen to match the order URL. Returning to **Order** restores the controls and scroll position for the same market. Editing the exchange size updates the estimate.
 
 **Review** shows win rate and net P&L for up to 100 recent closes when a single imported source and account match. It also shows the last plan manually saved in this panel. Actions marked **↗** open outside the panel. Full charts, trade details, all plans and AI confirmation use an extension tab. Manual realized P&L entry uses a private extension window.
 
@@ -296,9 +298,9 @@ npm run test:auto-history
 npm run package:release
 ```
 
-To check a public exchange screen, run `npm run test:chart-live -- pacifica --symbol=BTC --journey`. Choose `bulk`, `pacifica`, `phoenix`, `jupiter` or `gmtrade` and a symbol from `SOL`, `BTC` or `ETH`. In a temporary profile, the test selects a 5-minute candle, zooms and pans the chart, then selects a 15-minute candle. It checks UTC times, OHLC and the cutoff for similar trades. It then changes the size on the same ticket and compares both sets of exit estimates with the saved plan. On Jupiter it changes collateral and checks the displayed position size. The test runs without connecting a wallet, reading account history or placing an order.
+To check a public exchange screen, run `npm run test:chart-live -- pacifica --symbol=BTC --journey`. Choose `bulk`, `pacifica`, `phoenix`, `jupiter` or `gmtrade` and pass the ticker of a listed perpetual market with `--symbol`. In a temporary profile, the test selects a 5-minute candle, zooms and pans the chart, then selects a 15-minute candle. It checks UTC times, OHLC and the cutoff for similar trades. It then changes the size on the same ticket and compares both sets of exit estimates with the saved plan. On Jupiter it changes collateral and checks the displayed position size. The test runs without connecting a wallet, reading account history or placing an order.
 
-The release command builds both ZIPs and the portable HTML under `dist/`, compares them with a separate rebuild and writes `perp-atlas-0.25.0-SHA256SUMS.txt`. Use `npm run check:release` to verify existing files. Run `npm run package:demo` for the portable file alone. To prepare both language walkthroughs, install Playwright’s FFmpeg recorder and the system `ffmpeg` and `ffprobe` commands, then run:
+The release command builds both ZIPs and the portable HTML under `dist/`, compares them with a separate rebuild and writes `perp-atlas-0.25.2-SHA256SUMS.txt`. Use `npm run check:release` to verify existing files. Run `npm run package:demo` for the portable file alone. To prepare both language walkthroughs, install Playwright’s FFmpeg recorder and the system `ffmpeg` and `ffprobe` commands, then run:
 
 ```sh
 npm run package:release

@@ -29,7 +29,7 @@ window.selection = { start:${start}, minutes:5, close:103 };
 window.clicks = [];
 document.querySelector('canvas').onclick = e => clicks.push([e.isTrusted, e.defaultPrevented]);
 const chart = {
-  chartType: () => 1, symbol: () => 'SOL-USD', symbolExt: () => ({ exchange:'BULK' }),
+  chartType: () => 1, symbol: () => parent.document.getElementById('market').textContent, symbolExt: () => ({ exchange:'BULK' }),
   resolution: () => String(selection.minutes),
   getTimeScale: () => ({ width: () => 640, coordinateToTime: x => x >= 0 && x <= 640 ? selection.start / 1000 : null }),
   exportData: async ({ from, to }) => {
@@ -59,6 +59,7 @@ async function check(locale) {
         return route.fulfill({ contentType:'text/html', body:url.pathname === '/widget' ? widget : exchange });
       requests.push(url.href);
       const spot = url.hostname === 'api.geckoterminal.com';
+      if (spot && url.pathname.endsWith('/search/pools')) return route.fulfill({ json:{ data:[], included:[] } });
       if (url.hostname === 'mainnet-api1.bulk.trade' && url.pathname === '/api/v1/ticker/SOL-USD')
         return route.fulfill({ json:{symbol:'SOL-USD',lastPrice:'103',timestamp:Date.now() * 1_000_000} });
       if (!spot && (url.hostname !== 'mainnet-api1.bulk.trade' || url.pathname !== '/api/v1/klines'))
@@ -377,6 +378,29 @@ async function check(locale) {
     assert.equal(clicks.filter(([trusted]) => trusted).length, 12);
     assert.equal(clicks.length, 13);
     assert.ok(clicks.every(([, prevented]) => !prevented));
+    // The chart and heading agree on a ticker absent from the route.
+    // Neither the previous order nor the previous market's fills may follow it.
+    await page.evaluate(() => {
+      document.getElementById('market').textContent = 'NEW.V2-USD';
+      history.pushState({}, '', '/trade');
+    });
+    await pauseUntil(() => panel.read(root => root.querySelector('.bar .symbol')?.textContent === 'NEW.V2' &&
+      root.getElementById('panel-order')?.hidden), 5000, 'market from heading only');
+    await select('#inspect-candle');
+    const screen = await until(s => s.metrics.includes('104'), 'screen-only ticker with a verified candle');
+    assert.ok(!screen.trades.includes('101'));
+    const [chart] = await Promise.all([browser.waitForEvent('page'), panel.click('#candle-dashboard')]);
+    await chart.waitForURL(url => url.hostname === manifest.id && url.searchParams.has('bar'));
+    const params = new URL(chart.url()).searchParams;
+    assert.equal(params.get('symbol'), 'NEW.V2');
+    assert.equal(JSON.parse(params.get('bar')).symbol, 'NEW.V2-USD');
+    assert.equal(params.has('order'), false);
+    await chart.close();
+    await page.bringToFront();
+    await page.locator('#market').evaluate(title => { title.textContent = '1000PEPE-USD'; });
+    await pauseUntil(() => panel.read(root => root.querySelector('.bar .symbol')?.textContent === '1000PEPE' &&
+      root.getElementById('last-candle')?.hidden && !root.getElementById('candle-dashboard')),
+      5000, 'discard the candle on a same-URL market change');
     assert.ok(requests.every(url => !/fixture-wallet|fixture-A|fixture-B|first-leg|next-candle/.test(url)));
     assert.deepEqual(errors, []);
     console.log('PASS ' + locale + ' inline candle, fill boundaries, dashboard, mismatch and view changes');

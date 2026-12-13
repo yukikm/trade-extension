@@ -1,8 +1,7 @@
 import './history-market.js';
 
-// Quick picks for the dashboard, not an allowlist. A syntactically valid
-// ticker still needs independent market, contract and order evidence.
-export const orderAssets = Object.freeze(['SOL', 'BTC', 'ETH']);
+// A syntactically valid ticker still needs independent market, contract
+// and order evidence.
 export const { isMarketSymbol } = globalThis.PerpAtlasHistoryMarket;
 export const isOrderAsset = isMarketSymbol;
 

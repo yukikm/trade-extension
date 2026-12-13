@@ -30,7 +30,7 @@ async function start(t, { invites = [invite], persist = false, onCall, news, fun
       calls++;
       if (news) return news.upstream(req);
       if (fundamentals?.upstream && ['https://data.alpaca.markets', 'https://api.cryptobriefing.com',
-        'https://pro-api.coingecko.com'].includes(new URL(req.url).origin))
+        'https://pro-api.coingecko.com', 'https://api.geckoterminal.com'].includes(new URL(req.url).origin))
         return fundamentals.upstream(req);
       assert.equal(req.url, 'https://api.openai.com/v1/responses');
       assert.equal(req.headers.get('authorization'), 'Bearer offline-model');
@@ -348,10 +348,12 @@ const operation = () => randomBytes(32).toString('base64url');
 const ip = '192.0.2.10', otherIp = '192.0.2.11';
 
 // Exercise both production Durable Objects. Only the external services are offline.
-async function publicApp(t, { env = {}, policy = {}, count = 1, onSearch, ...options } = {}) {
+async function publicApp(t, { env = {}, policy = {}, count = 1, onSearch, asset = 'SOL', ...options } = {}) {
   const end = Math.floor(Date.now() / 3600000) * 3600000;
-  const query = { version: 1, asset: 'SOL', bucketEnd: end, hours: 25 };
-  const market = { pool: 'orca-sol-usdc', basis: 'assumed', start: end - 300000, end, price: '1', volume: null, venue: null };
+  const query = { version: 1, asset, bucketEnd: end, hours: 25 };
+  const coin = asset === 'SOL' ? 'solana' : 'new-coin';
+  const pool = asset === 'SOL' ? 'orca-sol-usdc' : 'gt:' + asset + ':eth:pool';
+  const market = { pool, basis: 'assumed', start: end - 300000, end, price: '1', volume: null, venue: null };
   const license = {
     scope: 'public', provider: 'cryptobriefing', id: 'offline', holder: 'test', historyDays: 30,
     verifiedAt: 1, expiresAt: Date.UTC(2100, 0), delayMs: 0, retentionMs: 300000,
@@ -369,27 +371,40 @@ async function publicApp(t, { env = {}, policy = {}, count = 1, onSearch, ...opt
       assert.equal(req.headers.get('authorization'), null);
       assert.equal(req.headers.get('cf-connecting-ip'), null);
       const url = new URL(req.url);
+      if (url.origin + url.pathname === 'https://api.geckoterminal.com/api/v2/search/pools') {
+        assert.equal(req.headers.get('x-api-key'), null);
+        assert.equal(req.headers.get('x-cg-pro-api-key'), null);
+        assert.equal(url.searchParams.get('query'), asset);
+        const tokens = [{ symbol: asset, address: 'base', coingecko_coin_id: coin },
+          { symbol: 'USDC', address: 'quote', coingecko_coin_id: 'usd-coin' }];
+        return EdgeResponse.json({
+          included: tokens.map(attributes => ({ id: 'eth_' + attributes.address, type: 'token', attributes })),
+          data: [{ id: 'eth_pool', type: 'pool', attributes: { address: 'pool', reserve_in_usd: '5000' },
+            relationships: { base_token: { data: { id: 'eth_base', type: 'token' } },
+              quote_token: { data: { id: 'eth_quote', type: 'token' } } } }],
+        });
+      }
       if (url.origin + url.pathname === 'https://api.cryptobriefing.com/news') {
         await onSearch?.();
-        assert.equal(url.searchParams.get('public_id'), 'cg:solana');
+        assert.equal(url.searchParams.get('public_id'), 'cg:' + coin);
         assert.equal(req.headers.get('x-api-key'), 'offline-briefing');
         const offset = Number(url.searchParams.get('after')?.slice(-12) || 0);
         return EdgeResponse.json(Array.from({ length: Math.min(25, count - offset) }, (_, i) => ({
           id: '562d5144-8978-44d2-8ca8-' + String(offset + i + 1).padStart(12, '0'),
           source_type: 'article', version: 1, timestamp: end / 1000 - 600,
-          tickers: [{ symbol: 'SOL', asset_class: 'crypto', public_id: 'cg:solana' }],
-          source_url: 'https://cryptobriefing.com/solana-test/', headline: 'Solana adopted for payments',
+          tickers: [{ symbol: asset, asset_class: 'crypto', public_id: 'cg:' + coin }],
+          source_url: 'https://cryptobriefing.com/' + coin + '-test/', headline: asset + ' adopted for payments',
           short_context: 'The company said it will use the network for payments for all of its merchants in the United States.',
         })));
       }
-      assert.equal(url.origin + url.pathname, 'https://pro-api.coingecko.com/api/v3/coins/solana/market_chart/range');
+      assert.equal(url.origin + url.pathname, 'https://pro-api.coingecko.com/api/v3/coins/' + coin + '/market_chart/range');
       assert.equal(req.headers.get('x-cg-pro-api-key'), 'offline-market');
       const values = n => [[end - 86400000, n], [end, n + 1]];
       return EdgeResponse.json({ prices: values(100), market_caps: values(5000), total_volumes: values(2000) });
     },
     complete(input) {
       inputs.push(input);
-      const result = { focus: 'price', events: [{ ref: 'F1', summary: 'A provider adopted Solana for payments.',
+      const result = { focus: 'price', events: [{ ref: 'F1', summary: 'A provider adopted the asset for payments.',
         channel: 'demand', stage: 'active', effect: 'positive', uncertainty: 'none' }],
         synthesis: { refs: ['F1'], summary: 'The payment report preceded a spot pool rise. CoinGecko also shows a higher price.' } };
       return EdgeResponse.json({ status: 'completed', usage: { input_tokens: 150, output_tokens: 50 },
@@ -401,15 +416,29 @@ async function publicApp(t, { env = {}, policy = {}, count = 1, onSearch, ...opt
     app.send(publicPath + action, status, { ip, token, body, ...extra });
   async function preview(page) {
     assert.ok(validPage(query, page));
-    const { articles, refs, coinGecko, reason } = selectEvidence({ ...market, asset: 'SOL' }, page, market);
+    const { articles, refs, coinGecko, reason } = selectEvidence({ ...market, asset }, page, market);
     assert.equal(reason, null);
     assert.equal(coinGecko.current.at, end);
-    const input = modelInput('SOL', 'en', market, articles, coinGecko);
-    return { input, body: { version: 1, locale: 'en', asset: 'SOL', market, refs,
+    const input = modelInput(asset, 'en', market, articles, coinGecko);
+    return { input, body: { version: 1, locale: 'en', asset, market, refs,
       snapshotId: page.snapshotId, inputHash: await canonicalHash(input) } };
   }
   return { ...app, inputs, query, preview, request: send };
 }
+
+test('public fundamentals binds a newly discovered ticker to one spot pool before charging for analysis', async t => {
+  const { request, query, preview, inputs, calls } = await publicApp(t, { asset: 'NEWCOIN' });
+  const token = operation();
+  const page = await request('search', 200, token, query);
+  assert.equal(page.discoveredPool, 'gt:NEWCOIN:eth:pool');
+  const { body, input } = await preview(page);
+  const market = { ...body.market, pool: 'gt:NEWCOIN:eth:different' };
+  const inputHash = await canonicalHash({ ...input, market });
+  await request('analyze', 409, token, { ...body, market, inputHash }, { id: randomUUID() });
+  assert.equal(calls(), 3);
+  await request('analyze', 200, token, body, { id: randomUUID() });
+  assert.deepEqual(inputs, [input]);
+});
 
 test('public fundamentals requires its own license and budget, with no client pairing or arbitrary inputs', async t => {
   for (const options of [{ env: { FUNDAMENTALS_PUBLIC: '0' } }, { policy: { scope: 'invite' } },

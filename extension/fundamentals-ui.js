@@ -38,6 +38,8 @@
     coin_gecko: ['対象期間のCoinGeckoの市場データを2時点分確認できません。記事は閲覧できます。',
       'Two verified CoinGecko observations are unavailable for this period. You can still read the articles.'],
     no_price: ['現物足を確認できません。', 'No verified spot candle.'],
+    pool_changed: ['記事検索とチャートの現物プールが異なります。チャートを更新して再検索してください。',
+      'The news search and chart identified different spot pools. Refresh the chart and search again.'],
     flat: ['現物の騰落率がゼロです。', 'Spot was flat.'],
     limit: ['上限超過', 'Article limit'], headline: ['見出しの長さ', 'Headline length'],
     summary: ['要旨の欠落・長さ', 'Missing or overlong summary'], fragment: ['断片のみ', 'Excerpt only'],
@@ -64,6 +66,8 @@
       fundamentals_disabled: ['サーバーで記事検索が有効になっていません。Cloudflare接続のベータ版では接続コードは不要です。',
         'News search has not been enabled on the server. The Cloudflare beta needs no pairing code.'],
       asset_unlicensed: ['この銘柄の記事は現在の配信契約の対象外です。', 'The current news subscription does not cover this symbol.'],
+      asset_unresolved: ['この銘柄の原資産に対応するCoinGecko IDを一意に確認できません。',
+        'Could not identify a unique CoinGecko ID for the underlying asset.'],
       source_timeout: ['応答が時間内に届きませんでした。時間を置いてお試しください。', 'Request timed out. Try again later.'],
       source_unavailable: ['サービスを利用できません。時間を置いてお試しください。', 'Service unavailable. Try again later.'],
       offline: ['接続できません。ネットワークとサーバーの起動状態を確認してください。', 'Check your network and whether the server is running.'],
@@ -110,9 +114,9 @@
     if (!demo) area.append(note(tr(
       '検索先に銘柄と上記の検索枠が伝わり、閲覧時間帯を推測できます。AI送信時は足の終了から約5分の取引時間帯が推測される場合があります。口座、注文、約定時刻は送りません。',
       'Search shares the asset and rounded window, revealing the period you viewed. With AI, the candle end can reveal a roughly five-minute trading window. No accounts, orders or exact fill times are sent.')));
-    if (!demo && ['spot', 'position'].includes(context.kind)) area.append(note(tr(
-      '現物の照合には GeckoTerminal を使います。プール未登録の銘柄はコードで検索し、トークンを一意に照合できた場合だけ価格を使用します。',
-      'GeckoTerminal receives the ticker for pool discovery if needed. Spot prices require a unique token match.')));
+    if (!demo) area.append(note(tr(
+      '未登録の銘柄は、銘柄コードをGeckoTerminalに送って現物プールや記事の対象を照合します。候補を一つに絞れない場合は照合を保留します。',
+      'For unregistered assets, GeckoTerminal receives the ticker to identify the spot pool or the asset covered by the news. A unique match is required.')));
     if (!demo && context.kind === 'spot') area.append(note(tr(
       '取引所の足を確認できないため、直近の確定5分足を対象にします。GeckoTerminal にプールと終了時刻を伝え、現物足を13本取得します。',
       'Exchange candles unavailable. GeckoTerminal receives the pool and latest closed interval end for 13 five-minute spot candles.')));

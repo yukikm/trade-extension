@@ -1,6 +1,6 @@
 # ファンダメンタルと市場データの総合分析
 
-2026-12-13 初版実装、2026-12-14 更新 ｜ Perp Atlas v0.25.1 ｜ 基準 [main の d843ae8](https://github.com/yukikm/trade-extension/commit/d843ae8ff9eedb2120eba4050d74af50bdd6c407) ｜ [画面モックを開く](fundamentals-preview.html)
+2026-12-13 初版実装、2026-12-14 更新 ｜ Perp Atlas v0.25.2 ｜ 基準 [main の d843ae8](https://github.com/yukikm/trade-extension/commit/d843ae8ff9eedb2120eba4050d74af50bdd6c407) ｜ [画面モックを開く](fundamentals-preview.html)
 
 **「選択期間について今取得できる報道は何か」「現物市場の動きはその解釈に合うか」「反対の根拠は何か」** を、通貨・ローソク足・過去の建玉から同じ手順で調べられるようにする。配信元を確認した英語記事を CoinGecko（GeckoTerminal）の現物プールと並べて読む。AIを使わなくても、いつのどの記事を採用したか、どの数値と比べたかを確認できる。
 
@@ -36,7 +36,7 @@ SOLを10:03:42に建て、11:15:20に決済した場合。画面モックと同�
 
 ### 2.1 許諾銘柄と現物の照合
 
-記事は[検索設定](../../server/fundamentals-collection.md)の許諾銘柄だけを対象にする。Crypto BriefingはCoinGecko IDで照会し、応答のティッカー・ID・資産種別を照合する。銘柄を近似一致で代用しない。`symbols:"*"` の設定でも全配信を収集せず、選択した銘柄だけを問い合わせる。
+記事は[検索設定](../../server/fundamentals-collection.md)の許諾銘柄だけを対象にする。`symbols` を省略するか `"*"` にすると全銘柄を選択でき、検索時は選択した銘柄だけを問い合わせる。未登録の銘柄はサーバーがそのコードでGeckoTerminalを検索し、原資産のCoinGecko IDを一意に照合する。Crypto BriefingはCoinGecko IDで照会し、応答のティッカー・ID・資産種別を照合する。銘柄を近似一致で代用しない。
 
 総合分析には[現物定義](../../extension/spot-series.js)または検索で特定した対象プールと、同じ期間の確定足が必要。建玉では[レビューの原資産照合](../../extension/review-markets.js)も行う。別の銘柄で補わず、価格はそのプールの観測であると明示する。
 
@@ -174,6 +174,7 @@ Cloudflare接続のベータ版は専用の `POST /v2/public/fundamentals/{searc
 | 検索応答の要素 | 必須の扱い |
 | --- | --- |
 | `version,searchMode,asset,window,coveredIntervals,gaps,fetchedAt,snapshotId,expiresAt` | 端末で要求と一致を確認。区間はUTCの `from,to` と理由。`searchMode:on_demand` では観測履歴を示す `coveredIntervals` は空。実際の取得不能範囲は `gaps` に残す |
+| `discoveredPool` | サーバーが検索時に照合した場合だけ返す現物プールID。全ページで一致を確認し、拡張側で照合したプールと異なる場合はAI分析を保留する |
 | `versions[]` | 各候補の `articleId,versionHash,source,symbols,headline,summary,url,createdAt,updatedAt,observedAt,versionAvailableAt,availabilityBasis`。今回取得した候補だけを返す。記事時刻は精度を保つRFC3339文字列、根拠は `reported` |
 | `coinGecko` | 対象時は検索枠末尾から最大28時間の系列。各点は `at,priceUsd,marketCapUsd,volume24hUsd`。UTCミリ秒で昇順、ページ間で同一の最大64件。取得失敗時はnull、連携対象外なら省略 |
 | `exclusions[]` | `articleId,knownAt,reason`。`unverified` は本文・日時などの未確認、`out_of_scope` は対象外。`knownAt` は配信元の更新日時（検索末尾より後の訂正では作成日時）に位置付ける値で、適格性を判定した取得時刻ではない。`retired` は旧観測形式との互換用。局所化できない取得不能範囲は `gaps` で返す |

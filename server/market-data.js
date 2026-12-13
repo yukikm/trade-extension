@@ -28,7 +28,8 @@ export function marketDirectory(config) {
         referrerPolicy:'no-referrer', signal:AbortSignal.timeout(6500) });
       if (!result.ok) throw new ApiError(result.status === 429 ? 429 : 503, 'source_unavailable');
       const spec = discoveredSpotSeries(symbol, await result.json());
-      if (!spec || (id.startsWith('gt:') && spec.market !== id)) throw new ApiError(404, 'unknown_market');
+      if (!spec || (id.startsWith('gt:') ? spec.market !== id : !spec.aggregateCoin))
+        throw new ApiError(404, 'unknown_market');
       registry = registryFor({ ...spec, market:id });
     }
     // Discovery expiry refreshes identity, not the already observed history.
@@ -586,6 +587,9 @@ export function createMarketData({
   return async (route, query) => {
     const args = validateInput(route, query, now());
     try {
+      // A pool can have verified prices without an identified underlying
+      // coin. Never send a null coin ID to a coin-level endpoint.
+      if (route !== 'bars' && !registry.aggregateCoin) throw new ApiError(404, 'unknown_market');
       if (route === 'snapshot') return await snapshot(args);
       if (route === 'bars') return await bars(args);
       return await materials(args);

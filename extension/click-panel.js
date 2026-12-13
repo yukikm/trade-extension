@@ -80,14 +80,13 @@
 
   // Require a market control or a full pair. An isolated ticker in an order
   // ticket (e.g. the SOL/USD unit selector) must never switch the view.
-  function marketTarget(target, current) {
+  function marketTarget(target, current, venue) {
     if (!current || target.closest('form,input,textarea,label,select,[contenteditable],#placeorder-section,' +
         '[data-name="order-form"],[id^="ticket-content-"],[role="switch"],[role="checkbox"],tr,[role=row]')) return false;
-    const gm = target.closest('.market-selector')?.querySelector('.token-symbol');
-    if (gm && ['trade.gmtrade.xyz','gmtrade.xyz'].includes(location.hostname)) {
-      const base = /^([A-Z0-9._-]{1,32})\/USD(?:\[(?:USD|USDC)-(?:USD|USDC)\])?$/.exec(gm.innerText.replace(/\s/g, ''));
-      return base?.[1] === current;
-    }
+    if (!target.closest('[role=option],[role=menuitem],[role=listbox],[role=menu]') &&
+        target.closest('.trade-header .market-selector,[data-testid="market-selector-controls"] [role=combobox],' +
+          '#perps-market-sidebar button[aria-current=true],[data-market-selector]'))
+      return globalThis.PerpAtlasHistoryMarket.selected(venue) === current;
     const pair = new RegExp('^' + current.replaceAll('.', '\\.') + '(?:\\s*[-/]\\s*|\\s+)(?:USD[C]?|PERP)(?:-PERP)?$', 'i');
     for (let node = target, i = 0; i < 4 && node; node = node.parentElement, i++) {
       if (node.matches('body,main,section,table,tr,[role="row"]')) break;
@@ -95,7 +94,7 @@
       if (!label) continue;
       if (label.length > 48) break;
       if (pair.test(label)) return !(location.hostname === 'app.pacifica.fi' && /USDC/i.test(label));
-      if (label !== current) continue;
+      if (label.toUpperCase() !== current) continue;
       if (node.closest('[data-testid="market-selector-controls"],[role="option"],[role="combobox"],' +
         '[aria-haspopup="listbox"],[data-market-selector],h1,h2,a[href*="/trade/"],a[href*="/perps/"]')) return true;
       if (node.closest('[class*="cursor-pointer"],[class*="market-selector" i],[class*="market-sidebar" i]') &&
@@ -105,7 +104,7 @@
     return false;
   }
 
-  function mount({ shadow, context, symbol, name, send, active, reveal, editing, historyPage, bound, picking, amount, priceFormat, utc, linkedOrder, openCandle, checkOrder, selectCandle, cancelCandle, stopPublicReads }) {
+  function mount({ shadow, context, symbol, name, send, active, reveal, editing, historyPage, displayedMarket, bound, picking, amount, priceFormat, utc, linkedOrder, openCandle, checkOrder, selectCandle, cancelCandle, stopPublicReads }) {
     const card = shadow.querySelector('.card');
     shadow.adoptedStyleSheets = [...shadow.adoptedStyleSheets, sheet];
     const el = (tag, cls, ...children) => {
@@ -121,9 +120,11 @@
       node.addEventListener('click', e => { if (e.isTrusted && active()) run(); });
       return node;
     };
-    const chartSymbol = symbol || context.symbol;
+    let chartSymbol = symbol;
     const historyOnly = historyPage && !editing;
-    const canPickCandle = editing && !!chartSymbol && context.symbol === chartSymbol;
+    const canPickCandle = () => !!chartSymbol && (editing || historyPage);
+    const badge = shadow.querySelector('.bar .symbol');
+    badge.textContent = chartSymbol || '';
     const title = {
       order: tr('注文前', 'Order'), market: tr('銘柄', 'Market'),
       history: tr('取引履歴', 'History'), position: tr('保有中', 'Position'),
@@ -148,6 +149,7 @@
     review.setAttribute('aria-label', tr('取引レビュー', 'Trade review'));
     review.setAttribute('aria-pressed', 'false');
     const market = button(title.market, () => show({ kind: 'market', symbol: chartSymbol }));
+    market.id = 'panel-market';
     const selected = button('', () => show(lastRow));
     selected.hidden = true;
     market.hidden = !chartSymbol;
@@ -156,7 +158,7 @@
     market.setAttribute('aria-pressed', 'false');
     const inspect = button(tr('足を選択', 'Pick candle'), inspectCandle);
     inspect.id = 'inspect-candle';
-    inspect.hidden = !canPickCandle;
+    inspect.hidden = !canPickCandle();
     const candle = button(tr('選択足', 'Candle'), () => show(lastCandle));
     candle.id = 'last-candle';
     candle.hidden = true;
@@ -166,7 +168,7 @@
     feedback.setAttribute('role', 'status');
     nav.after(feedback);
     nav.append(order, market, inspect, candle, review, selected);
-    nav.hidden = !chartSymbol;
+    nav.hidden = !chartSymbol && !editing;
     const controller = new AbortController();
     let orderScroll = 0, lastPlan;
     let current = 'order', lastRow, lastCandle, formingWatch, revision = 0;
@@ -205,14 +207,15 @@
       return open;
     }
     const replayUI = globalThis.PerpAtlasReplayUI.create({el, note, pair, stats, metric, figure, amount, money, sideText, date});
-    const renderCandle = globalThis.PerpAtlasCandle.create({
+    const candleRenderer = () => globalThis.PerpAtlasCandle.create({
       replay: replayUI.replay,
       el, note, button, sideText, number, pct, figure, tone, reviewButton, send, linkedOrder, openCandle, amount, symbol:chartSymbol, venue:context.venue,
     });
+    let renderCandle = candleRenderer();
 
     // A late selection must not overwrite a different view or a newly mounted market.
     async function inspectCandle() {
-      if (!canPickCandle || inspect.disabled) return;
+      if (!canPickCandle() || inspect.disabled || displayedMarket() !== chartSymbol) return;
       if (current === 'candle') {
         stopPublicReads?.('inspection');
         ++revision;
@@ -225,11 +228,11 @@
       feedback.hidden = false;
       const own = revision;
       const bar = await selectCandle(feedback);
-      if (!active() || revision !== own) return;
+      if (!active() || revision !== own || displayedMarket() !== chartSymbol) return;
       if (bar) show({ kind: 'candle', bar });
       else if (current === 'candle') {
         const message = feedback.textContent;
-        show({kind:'order'});
+        show({kind:historyOnly ? 'review' : 'order'});
         feedback.hidden = false;
         feedback.textContent = message;
       }
@@ -241,7 +244,7 @@
       formingWatch = null;
       lastCandle = null;
       candle.hidden = true;
-      inspect.hidden = !canPickCandle;
+      inspect.hidden = !canPickCandle();
     }
 
     function formingCandle(bar, again) {
@@ -262,7 +265,7 @@
       async function close() {
         if (!active() || current !== 'candle' || watch.signal.aborted || reading || Date.now() < end) return;
         const own = revision;
-        const currentPick = () => active() && own === revision && !watch.signal.aborted &&
+        const currentPick = () => active() && own === revision && !watch.signal.aborted && displayedMarket() === chartSymbol &&
           !document.dispatchEvent(new Event(eventName + '-check', { cancelable: true }));
         if (!currentPick()) return;
         clearTimeout(timer);
@@ -437,7 +440,7 @@
         try {
           if (estimateId) checkOrder(estimateId);
           const reply = estimateId ? await send('live-analysis', {id:estimateId, section})
-            : await send('open-analysis', { section, ...(section === 'journal' && auto && { historySymbol:auto.symbol }) });
+            : await send('open-analysis', { section });
           if (!reply?.opened) throw Error(reply?.error || tr('拡張を再読み込みしてください。', 'Reload the extension.'));
         } catch (error) {
           if (valid()) {
@@ -469,7 +472,7 @@
         view.append(block);
         void imported(block, { kind:'history', tab:true, symbol:chartSymbol }, valid);
       }
-      if (lastPlan) {
+      if (lastPlan && chartSymbol === context.symbol) {
         view.append(el('section', 'block scenario',
           el('h3', '', tr('このパネルで最後に保存した計画', 'Last plan saved in this panel')),
           pair(sideText(lastPlan.side) + ' · ' + tr('想定元本', 'Notional'), amount(lastPlan.notional)),
@@ -508,8 +511,11 @@
       tabs.querySelector('[aria-pressed=true]').focus({preventScroll:true});
     }
 
-    function show(pick) {
+    function show(pick, expand = true) {
       if (!pick || !active()) return;
+      const followsMarket = pick.kind === 'market' || pick.kind === 'candle';
+      if (followsMarket && (!chartSymbol || displayedMarket() !== chartSymbol ||
+          (pick.kind === 'market' && pick.symbol !== chartSymbol))) return;
       const returning = formingWatch && pick === lastCandle;
       if (returning && current === 'candle') {
         formingWatch.refresh();
@@ -518,13 +524,13 @@
       if (!returning && (pick.kind === 'candle' || lastCandle?.bar?.provisional)) stopForming();
       stopPublicReads?.('inspection');
       const own = ++revision;
-      const valid = () => active() && own === revision;
+      const valid = () => active() && own === revision && (!followsMarket || displayedMarket() === chartSymbol);
       cancelCandle();
       if (current === 'order' && pick.kind !== 'order') orderScroll = card.scrollTop;
       current = pick.kind;
       feedback.hidden = true;
       if (current === 'candle') lastCandle = pick;
-      inspect.hidden = !canPickCandle || Boolean(lastCandle);
+      inspect.hidden = !canPickCandle() || Boolean(lastCandle);
       candle.hidden = !lastCandle;
       const isRow = current === 'history' || current === 'position';
       if (isRow) {
@@ -536,14 +542,14 @@
       const asset = pick.tab ? chartSymbol : pick.symbol;
       card.toggleAttribute('data-insight', analysis);
       card.setAttribute('aria-label', analysis ? title[current] ?? candle.textContent : tr('注文前分析', 'Pre-trade analysis'));
-      nav.hidden = !chartSymbol && !lastRow;
+      nav.hidden = !chartSymbol && !lastRow && !editing;
       const comparing = current === 'analysis' || current === 'similar';
       for (const [node, pressed] of [[order, !analysis || comparing], [market, current === 'market'],
         [selected, isRow], [candle, current === 'candle'], [review, current === 'review']])
         node.setAttribute('aria-pressed', String(pressed));
       view.hidden = !analysis;
       view.replaceChildren();
-      reveal();
+      if (expand) reveal();
       card.scrollTop = analysis ? 0 : orderScroll;
       if (!analysis) return;
       if (comparing || current === 'review') {
@@ -597,14 +603,14 @@
         void imported(block, { ...pick, symbol: asset }, valid);
       }
       if (context.venue === 'phoenix') view.append(note(tr('1 USDC＝1 USDと仮定。', 'Assumes 1 USDC = 1 USD.')));
-      if (current === 'market' && canPickCandle && lastCandle) {
+      if (current === 'market' && canPickCandle() && lastCandle) {
         const pickBar = button(tr('別の足を選択', 'Pick another candle'), inspectCandle);
         pickBar.id = 'inspect-market-candle';
         view.prepend(pickBar);
       }
       if (current === 'market') {
         view.append(button(tr('更新', 'Refresh snapshot'), () => show({ kind: 'market', symbol: asset })));
-        if (editing) view.append(detailButton(tr('市況チャートを別タブで開く ↗', 'Market chart in new tab ↗'),
+        view.append(detailButton(tr('市況チャートを別タブで開く ↗', 'Market chart in new tab ↗'),
           'market-view', 'market', valid));
       }
       if (!editing && current !== 'position') view.append(detailButton(tr('取引レビューを別タブで開く ↗', 'Trade review in new tab ↗'),
@@ -625,7 +631,7 @@
       if (e.type !== 'click') return;
       const row = globalThis.PerpAtlasRows.read(target, context.venue);
       if (row) show({ ...row, observedAt: Date.now() });
-      else if (marketTarget(target, chartSymbol)) show({ kind: 'market', symbol: chartSymbol });
+      else if (marketTarget(target, chartSymbol, context.venue)) show({ kind: 'market', symbol: chartSymbol });
     }
     for (const type of ['click', 'input'])
       window.addEventListener(type, observe, { capture: true, passive: true, signal: controller.signal });
@@ -634,7 +640,7 @@
     if (context.venue === 'pacifica') window.addEventListener('pointerdown', e => {
       if (!e.isTrusted || !e.isPrimary || e.button || picking() || !active() || !chartSymbol) return;
       const menu = e.target.closest?.('[aria-haspopup="menu"].cursor-pointer');
-      if (!menu || menu.innerText.trim() !== chartSymbol || menu.getAttribute('aria-expanded') === 'true') return;
+      if (!menu || menu.innerText.trim().toUpperCase() !== chartSymbol || menu.getAttribute('aria-expanded') === 'true') return;
       const own = revision;
       requestAnimationFrame(() => {
         if (active() && own === revision && menu.getAttribute('aria-expanded') === 'true')
@@ -658,13 +664,30 @@
           stopForming();
           lastCandle = null;
           candle.hidden = true;
-          inspect.hidden = !canPickCandle;
+          inspect.hidden = !canPickCandle();
         }
         if (showing) show({kind:historyOnly ? 'review' : 'order'});
       }
     }
     return {
       eraseMarkets, auto,
+      marketChanged(next) {
+        ++revision;
+        stopForming();
+        lastRow = lastCandle = lastPlan = null;
+        selected.hidden = candle.hidden = feedback.hidden = true;
+        chartSymbol = next;
+        badge.textContent = next || '';
+        market.hidden = !next;
+        nav.hidden = !next && !editing;
+        inspect.hidden = !canPickCandle();
+        renderCandle = candleRenderer();
+        auto?.reset();
+        if (current === 'order') return;
+        if (current === 'market' && next && !card.classList.contains('compact'))
+          show({kind:'market', symbol:next}, false);
+        else show({kind:'review'}, false);
+      },
       compare: (kind, estimate) => show({kind, estimate}),
       saved({terms, entryPrice, takeProfitPrice, stopLossPrice}) {
         lastPlan = { side:terms.side, notional:terms.notional, entryPrice, takeProfitPrice, stopLossPrice };

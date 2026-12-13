@@ -11,6 +11,15 @@ import {compareReplay} from '../scripts/approved-replay/comparison.mjs';
 import {candidateHash,verifyApprovals,renderTestReplay} from '../scripts/approved-replay/package.mjs';
 import {syntheticReplay,expectedPositions,journey,bucket} from './fixtures/approved-replay.js';
 
+test('a replay binds the exact market code to its approval digest',()=>{
+  const replay=symbol=>prepareReplay({...syntheticReplay(),symbol});
+  for (const symbol of ['1000PEPE','NEW-COIN.V2','PRE_MARKET'])
+    assert.equal(replay(symbol).symbol,symbol);
+  assert.notEqual(candidateHash(replay('1000PEPE')),candidateHash(replay('PEPE')));
+  for (const symbol of ['','DOGE/USD','ABC-USD','A..B','123','A'.repeat(33),['BTC']])
+    assert.throws(()=>replay(symbol),/Unsupported provenance/);
+});
+
 test('private identifiers, timestamps and original quantities do not reach a prepared replay',()=>{
   const source=syntheticReplay(),data=prepareReplay(source);
   assert.deepEqual(data.positions.map(p=>({id:p.id,...p.cashBps})),expectedPositions);
@@ -44,6 +53,7 @@ test('publication requires matching private evidence and independent recomputati
   }
   const check=async r=>verifyApprovals(candidate,sourceSha256,r,dir);
   assert.deepEqual((await check(receipt)).results,journey.results);
+  await assert.rejects(verifyApprovals({...candidate,symbol:'1000PEPE'},sourceSha256,receipt,dir),/different dataset/);
   for(const settings of [{bar:4,principalCents:journey.principalCents},{bar:5,principalCents:[15000,25000]}]) {
     const changed={...settings,results:settings.principalCents.map(c=>compareReplay(candidate,settings.bar,c))};
     const different=JSON.stringify({...evidence,journey:changed});

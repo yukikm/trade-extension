@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canonicalHash, evidenceWindow, modelInput, selectEvidence } from '../extension/fundamentals.js';
 import { verifiedMarket } from '../extension/fundamentals-market.js';
-import { knownSpotSeries } from '../extension/spot-series.js';
+import { isMarketSymbol } from '../extension/markets.js';
 import { readFundamentalsLicense } from '../server/fundamentals-collection.js';
 import { startFundamentalsCollection } from '../server/fundamentals-local.js';
 import { fundamentalsModel, prepareAnalysis, runAnalysis } from '../server/fundamentals-model.js';
@@ -21,7 +21,7 @@ class ConfigurationError extends Error {}
 export async function checkFundamentalsLive({ args, env, now = Date.now, fetcher = fetch,
   budgetFile = join(homedir(), '.perp-atlas', 'fundamentals-budget.db'), report = console.log }) {
   const asset = args.length === 1 ? 'BTC' : /^--asset=(.+)$/.exec(args[1])?.[1];
-  if (args[0] !== '--confirm-paid' || args.length > 2 || !Object.hasOwn(knownSpotSeries, asset))
+  if (args[0] !== '--confirm-paid' || args.length > 2 || !isMarketSymbol(asset))
     throw new ConfigurationError('--confirm-paid [--asset=BTC] を指定すると、実記事と市場データをOpenAIに最大1回送信します。');
   if (!env.OPENAI_API_KEY?.trim() || !env.CRYPTOBRIEFING_KEY?.trim() ||
       ![env.COINGECKO_PRO_API_KEY, env.COINGECKO_DEMO_API_KEY, env.COINGECKO_API_KEY].some(k => k?.trim()))

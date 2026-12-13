@@ -3,11 +3,12 @@ import { priceIndex } from './analysis.js';
 import { articleEvidence } from './candle-news.js';
 import { decimal, displayValue, positive, UNIT } from './decimal.js';
 import { relativeVolume } from './spot-regime.js';
-import { isMarketSymbol, orderAssets } from './markets.js';
+import { isMarketSymbol } from './markets.js';
 
 const BAR = 300_000;
 export const HOUR = 12 * BAR;
-export const peerAssets = symbol => orderAssets.filter(s => s !== symbol).slice(0, 2);
+const benchmarks = ['SOL', 'BTC', 'ETH'];
+export const peerAssets = symbol => benchmarks.filter(s => s !== symbol).slice(0, 2);
 const stamp = n => Number.isSafeInteger(n) && n > 0 && n < 8.64e15;
 function price(bar, key) {
   const source = bar[key+'Exact'] === undefined ? bar[key] : bar[key+'Exact'];

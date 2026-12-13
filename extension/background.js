@@ -109,12 +109,29 @@ chrome.tabs.onRemoved?.addListener((tabId) => {
 const requests = new Set(['live-auto-history', 'live-public-stop', 'read-venue', 'open-analysis', 'live-chart', 'live-chart-close', 'live-candle', 'live-candle-replay', 'live-candle-news', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-result', 'live-result-abort', 'live-entry-prepare', 'live-entry-save', 'live-bulk-receipt', 'live-jupiter-submission', 'live-gmtrade-submission', 'live-guard', 'live-account-snapshot', 'live-account-permission', 'live-account-stop', 'live-account-changed', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
 const clickRequests = new Set(['live-click-market', 'live-click-commentary', 'live-click-history', 'live-click-exits']);
 
+// A selected market can change without navigation. Re-read the control in
+// the sender's isolated document before using a ticker absent from the URL.
+// This scope never grants access to a native order, account or saved draft.
+async function screenMarket(sender, url, context, symbol) {
+  if (!isOrderAsset(symbol) || !Number.isInteger(sender.tab.id) || !sender.documentId ||
+      !globalThis.PerpAtlasHistoryMarket.isTradingPage(url)) return null;
+  const [probe] = await chrome.scripting.executeScript({
+    target: { tabId:sender.tab.id, documentIds:[sender.documentId] }, world:'ISOLATED',
+    func: (venue, path, fallback) => location.pathname === path &&
+      globalThis.PerpAtlasHistoryMarket?.current(venue, location.href, fallback),
+    args: [context.venue, url.pathname, context.symbol ?? null],
+  });
+  if (probe?.documentId !== sender.documentId || probe.result !== symbol) return null;
+  const side = context.venue === 'jupiter' && /^\/perps\/(short|long)(?:\/|$)/.exec(url.pathname)?.[1];
+  return { ...context, symbol, ...(side && { side }) };
+}
+
 function openDashboard(context, section, bar, openerTabId) {
   const url = new URL(dashboardUrl(chrome.runtime.getURL('/'), context));
   if (bar) url.searchParams.set('bar', JSON.stringify(bar));
   if (section === 'market') url.searchParams.set('view', 'market');
   if (section === 'plans' || section === 'journal') url.hash = section;
-  return chrome.tabs.create({ url: url.href, ...(section === 'journal' && { openerTabId }) });
+  return chrome.tabs.create({ url: url.href, ...(['journal','plans'].includes(section) && { openerTabId }) });
 }
 
 const openings = new Map();
@@ -306,7 +323,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
   // estimate from another origin, another market or a previous document.
   // A native order can navigate immediately. Its old document still has to
   // invalidate observations for the account on which the action occurred.
-  if (message.type.startsWith('live-') && message.type !== 'live-guard-invalidate' &&
+  if ((message.type.startsWith('live-') || message.type === 'open-analysis') && message.type !== 'live-guard-invalidate' &&
       Number.isInteger(sender.tab.id) && chrome.tabs.get) {
     const tab = await chrome.tabs.get(sender.tab.id);
     if (tab.url) {
@@ -329,29 +346,35 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
     };
   }
   if (!context) throw new Error(tr('この画面は取引所の分析対象外です。', 'This page is not supported for exchange analysis.'));
+  const fromScreen = Object.hasOwn(message, 'screenSymbol');
+  let inspection = context;
+  if (fromScreen) {
+    inspection = await screenMarket(sender, url, context, message.screenSymbol);
+    if (!inspection) return { ok:false };
+    signal?.throwIfAborted();
+  }
   if (message.type === 'live-click-review' && Number.isInteger(sender.tab.id))
     return openClickReview(context.venue, message);
   if (['live-click-market', 'live-click-commentary'].includes(message.type) && Number.isInteger(sender.tab.id)) {
-    if (message.symbol !== marketSymbol(context, url)) return { ok: false };
+    if (message.symbol !== inspection.symbol || !isOrderAsset(message.symbol)) return { ok: false };
     const { venue } = context;
     if (message.type === 'live-click-commentary')
       return marketOverview.comment(sender.tab.id, sender.documentId, venue, message.symbol, message.token);
-    if (isOrderAsset(message.symbol))
-      return marketOverview.read(sender.tab.id, sender.documentId, venue, message.symbol, signal);
-    marketOverview.forget(sender.tab.id);
+    return marketOverview.read(sender.tab.id, sender.documentId, venue, message.symbol, signal);
   }
   if (clickRequests.has(message.type) && Number.isInteger(sender.tab.id))
     return clickAnalysis(context, url, message, venue => live.marketBars(venue, signal), fetcher);
   if (message.type === 'open-analysis') {
-    const bar = message.bar && chartBar(context.venue, message.bar, Date.now(), context.symbol);
-    if (message.bar && (!bar || !isOrderAsset(context.symbol))) throw Error(tr('選択足の市場または時刻を確認できません。', 'Cannot verify the selected candle’s market or time.'));
-    // A selected ticker may come from the rendered market selector. Use it
-    // only to label the originating tab's review, never for order operations.
-    const journal = message.section === 'journal' && globalThis.PerpAtlasHistoryMarket.isTradingPage(url);
-    const symbol = journal && (Object.hasOwn(message, 'historySymbol')
-      ? globalThis.PerpAtlasHistoryMarket.normalize(message.historySymbol)
-      : globalThis.PerpAtlasHistoryMarket.fromUrl(url));
-    await openDashboard(journal ? { ...context, symbol } : context, message.section, bar, sender.tab.id);
+    const bar = message.bar && chartBar(inspection.venue, message.bar, Date.now(), inspection.symbol);
+    if (message.bar && (!bar || !isOrderAsset(inspection.symbol))) throw Error(tr('選択足の市場または時刻を確認できません。', 'Cannot verify the selected candle’s market or time.'));
+    // A review or list of saved plans can have no selected market at all.
+    if (!bar && ['journal','plans'].includes(message.section) && globalThis.PerpAtlasHistoryMarket.isTradingPage(url)) {
+      const symbol = Object.hasOwn(message, 'historySymbol')
+        ? globalThis.PerpAtlasHistoryMarket.normalize(message.historySymbol)
+        : globalThis.PerpAtlasHistoryMarket.fromUrl(url);
+      inspection = { ...context, symbol };
+    }
+    await openDashboard(inspection, message.section, bar, sender.tab.id);
     return { opened: true };
   }
   if (message.type === 'live-auto-history') {
@@ -363,10 +386,8 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
     const symbol = route && route === message.historySymbol ? route : null;
     return autoHistory.read(sender, url, { venue:context.venue, symbol }, message.token);
   }
-  // Every live capture, guard and chart operation is scoped to the tab's
-  // verified market. Never use an asset supplied by a page as the authority.
-  if (!Number.isInteger(sender.tab.id) || !isOrderAsset(context.symbol) ||
-      globalThis.PerpAtlasHistoryMarket.nativeSymbol(url) !== context.symbol)
+  if (!Number.isInteger(sender.tab.id) || !isOrderAsset(inspection.symbol) ||
+      (!fromScreen && globalThis.PerpAtlasHistoryMarket.nativeSymbol(url) !== context.symbol))
     throw new Error(tr('この機能に対応する市場を取引所URLから確認できません。', 'Cannot confirm a supported market for this feature from the exchange URL.'));
   if (['live-entry-save', 'live-guard', 'live-account-snapshot', 'live-jupiter-submission', 'live-gmtrade-submission'].includes(message.type) &&
       !snapshotMarketId(context.venue, context.symbol))
@@ -382,20 +403,22 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
     return { opened: true };
   }
   if (message.type === 'live-candle-news') {
-    const bar = chartBar(context.venue, message.bar, Date.now(), context.symbol);
+    const bar = chartBar(inspection.venue, message.bar, Date.now(), inspection.symbol);
     if (!bar) return { status: 'unavailable' };
-    return readCandleNews(context.symbol, bar);
+    return readCandleNews(inspection.symbol, bar);
   }
   if (message.type === 'live-candle') {
-    const candle = await clickCandle(context.venue, message.bar, { tabId: sender.tab.id, documentId: sender.documentId, readCache: live.cachedBars, symbol:context.symbol, fetcher });
+    const { venue, symbol } = inspection;
+    const candle = await clickCandle(venue, message.bar, { tabId: sender.tab.id, documentId: sender.documentId, readCache: live.cachedBars, symbol, fetcher });
     // Read the journal only after verifying the public interval, so a deleted
     // import cannot linger across the network wait. No private fields leave it.
-    const activity = await clickCandleActivity(context.venue, message.bar.start, candle.end, context.symbol);
+    const activity = await clickCandleActivity(venue, message.bar.start, candle.end, symbol);
     return { ok: true, candle: { ...candle, volumeRatioLabel: formatVolumeRatio(candle.volumeRatio) }, activity };
   }
   if (message.type === 'live-chart' || message.type === 'live-chart-close') {
+    const { venue, symbol } = inspection;
     const closing = message.type === 'live-chart-close';
-    const expected = closing && observedChartBar(context.venue, message.bar, Date.now(), context.symbol);
+    const expected = closing && observedChartBar(venue, message.bar, Date.now(), symbol);
     if (typeof message.token !== 'string' || !/^[a-f0-9-]{36}$/.test(message.token) ||
         (closing && (!expected?.provisional || Date.now() < expected.start + expected.minutes * 60_000)))
       throw Error(tr('選択した足を確認できません。', 'Cannot verify the selected candle.'));
@@ -404,8 +427,8 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
     const [{ result } = {}] = await chrome.scripting.executeScript({
       target, world: 'MAIN', func: pickChartBar, args: [url.pathname, currentLanguage(), message.token, expected || null],
     });
-    const bar = closing ? chartBar(context.venue, result?.bar, Date.now(), context.symbol)
-      : observedChartBar(context.venue, result?.bar, Date.now(), context.symbol);
+    const bar = closing ? chartBar(venue, result?.bar, Date.now(), symbol)
+      : observedChartBar(venue, result?.bar, Date.now(), symbol);
     if (!bar) throw Error(result?.error || tr('選択した足の市場・時間足・四本値を特定できません。', 'Cannot identify the market, timeframe or OHLC prices of the selected candle.'));
     return { bar: bar.provisional ? { ...bar, token: message.token } : bar };
   }
@@ -413,7 +436,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
   const observed = account => snapshots.current(sender.tab.id,sender.documentId,context.venue,context.symbol,account);
   if (message.type === 'live-candle-replay') {
     const readDraft = message.id === undefined ? undefined : () => live.pendingDraft(scope, message.id, observed);
-    return candleReplay(context, message.bar, { fetcher, readDraft, signal });
+    return candleReplay(inspection, message.bar, { fetcher, readDraft, signal });
   }
   if (message.type === 'live-account-snapshot') {
     if (snapshotRequests.get(sender.tab.id) !== snapshotRequest) return { ok: false, error: 'account_changed' };
@@ -752,6 +775,11 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.id !== chrome.runtime.id || !sender.tab || sender.frameId !== 0 ||
       (!requests.has(message?.type) && !clickRequests.has(message?.type)))
     return;
+  if (Object.hasOwn(message, 'screenSymbol') &&
+      (!globalThis.PerpAtlasHistoryMarket.usesSelection(message.type, message) || message.id !== undefined)) {
+    respond({ ok:false });
+    return;
+  }
   let url;
   try {
     url = contentUrl(message, sender);

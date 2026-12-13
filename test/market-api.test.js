@@ -72,6 +72,28 @@ test('local reads discover the exact token and pool before sharing credentials w
   assert.equal(snapshot.data[0].value,'99');
 });
 
+test('a discovered wrapper can supply pool bars without sending null coin IDs for news or snapshots', async t => {
+  const pool = discoveredPool('WRAPPED');
+  const [base, quote] = pool.included.map(t => t.attributes);
+  const reads = [];
+  const request = await server(t, { fetcher: async url => {
+    if (url.host === 'api.geckoterminal.com') return response(pool);
+    reads.push(url.pathname);
+    return response({ meta: { base, quote }, data: { attributes: { ohlcv_list: [row(from), row(from + step)] } } });
+  } });
+  for (const id of ['asset:WRAPPED', 'gt:WRAPPED:eth:pool']) {
+    const root = '/v1/markets/' + id + '/';
+    for (const route of ['snapshot?quote=USD', 'materials?' + new URLSearchParams({ from, to, knownThrough: to })]) {
+      const result = await request(root + route);
+      assert.equal(result.status, 404);
+      assert.equal((await result.json()).code, 'unknown_market');
+    }
+  }
+  assert.deepEqual(reads, []);
+  assert.equal((await request(bars().replace('orca-sol-usdc', 'gt:WRAPPED:eth:pool'))).status, 200);
+  assert.deepEqual(reads, ['/api/v3/onchain/networks/eth/pools/pool/ohlcv/minute']);
+});
+
 test('refreshing a discovered pool preserves observed candle revisions at earlier cutoffs', async t => {
   let clock = to + 100, searches = 0, close = 99, unavailable = false, pool = 'pool';
   const tokens = [{ symbol:'TEST', address:'token', coingecko_coin_id:'test-coin' },

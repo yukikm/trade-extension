@@ -24,7 +24,7 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
       FUNDAMENTALS_EXTENSION_ORIGIN: extension, FUNDAMENTALS_PAIRING_CODE: searchCode,
       FUNDAMENTALS_SEARCH: '1', FUNDAMENTALS_AI: '1',
       FUNDAMENTALS_LICENSE: JSON.stringify({ scope:'local', provider:'cryptobriefing', historyDays:30,
-        id:'test', holder:'test', verifiedAt:1, symbols:'*', coinIds:{ '1000PEPE':'fixture-1000pepe' },
+        id:'test', holder:'test', verifiedAt:1,
         expiresAt:Date.now() + hour, rights:['fetch','process','store','display','externalAI','translate','derivatives','retention'],
         delayMs:0, retentionMs:300000, requestsPerDay:200, requestMicros:0, dailyMicros:0, searchLimit:12 }),
     };
@@ -42,9 +42,22 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     };
     const synthesis = { refs:['F1'],
       summary:'Payment adoption could support demand. CoinGecko prices and the spot pool both rose over different periods.' };
+    const tokens = [
+      { symbol:'1000PEPE', address:'asset', coingecko_coin_id:'pepe-contract' },
+      { symbol:'USDC', address:'quote', coingecko_coin_id:'usd-coin' },
+    ];
+    const discovery = { included:tokens.map(attributes => ({type:'token', id:'eth_' + attributes.address, attributes})),
+      data:[{id:'eth_sample', type:'pool', attributes:{address:'sample', reserve_in_usd:'50000'}, relationships:{
+        base_token:{data:{id:'eth_asset',type:'token'}}, quote_token:{data:{id:'eth_quote',type:'token'}},
+      }}] };
     const collection = openLocalCollection(fundamentalsEnv, ':memory:', {
       fetcher: async (url, init) => {
         const request = new URL(url), params = request.searchParams;
+        if (request.origin === 'https://api.geckoterminal.com') {
+          assert.equal(params.get('query'), '1000PEPE');
+          assert.equal(init.headers, undefined);
+          return Response.json(discovery);
+        }
         if (request.origin === 'https://api.coingecko.com') {
           assert.equal(request.pathname, '/api/v3/coins/solana/market_chart/range');
           assert.equal(init.headers['x-cg-demo-api-key'], 'market-fixture');
@@ -59,7 +72,7 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
         newsRequests.push(request.href);
         return Response.json([...news].reverse().flatMap(([time, story]) => {
           const symbol = story.id === 3 ? '1000PEPE' : 'SOL';
-          const public_id = symbol === 'SOL' ? 'cg:solana' : 'cg:fixture-1000pepe';
+          const public_id = symbol === 'SOL' ? 'cg:solana' : 'cg:pepe-contract';
           const date = new Date(time).toISOString().slice(0,10);
           if (params.get('public_id') !== public_id || date < params.get('from_date') || date > params.get('to_date')) return [];
           return [{ id:'abcd1234-1234-4321-9876-abcdef01234' + story.id, source_type:'article', version:1,
@@ -95,7 +108,7 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
-    await worker.evaluate(port => {
+    await worker.evaluate(({port, tokens, discovery}) => {
       const original = fetch;
       chrome.permissions.contains = async ({ origins }) => origins?.[0] === 'http://127.0.0.1/*';
       globalThis.fetch = async (target, init) => {
@@ -106,15 +119,8 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
         if (!spot && (url.hostname !== 'mainnet-api1.bulk.trade' || url.pathname !== '/api/v1/klines'))
           throw Error('Unknown fixture');
         const params = url.searchParams;
-        const tokens = [
-          { symbol:'1000PEPE', address:'asset', coingecko_coin_id:'pepe-contract' },
-          { symbol:'USDC', address:'quote', coingecko_coin_id:'usd-coin' },
-        ];
         if (spot && url.pathname.endsWith('/search/pools') && params.get('query') === '1000PEPE')
-          return Response.json({ included:tokens.map(attributes => ({type:'token', id:'eth_' + attributes.address, attributes})),
-            data:[{id:'eth_sample', type:'pool', attributes:{address:'sample', reserve_in_usd:'50000'}, relationships:{
-              base_token:{data:{id:'eth_asset',type:'token'}}, quote_token:{data:{id:'eth_quote',type:'token'}},
-            }}] });
+          return Response.json(discovery);
         const minute = spot ? params.get('aggregate') === '1' : params.get('interval') === '1m';
         const end = spot ? (+params.get('before_timestamp') + 1) * 1000 : +params.get('endTime') + 1;
         const bars = Array.from({length:80}, (_, i) => [
@@ -123,7 +129,7 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
         return Response.json(spot ? {data:{attributes:{ohlcv_list:bars}},
           ...(params.get('token') === 'asset' && {meta:{base:tokens[0],quote:tokens[1]}})} : bars);
       };
-    }, server.address().port);
+    }, {port:server.address().port, tokens, discovery});
     page = await browser.newPage();
     page.setDefaultTimeout(10000);
     page.on('pageerror', error => errors.push(error.message));
@@ -273,6 +279,50 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     await tab.close();
     await handoff.locator('.fund-submit').waitFor({state:'detached', timeout:8000});
     assert.equal(models.length, 2);
+    // No route ticker. Follow only the active heading, including when a
+    // switch to a different contract leaves the original tab URL unchanged.
+    const screen = await browser.newPage();
+    await screen.route('https://app.bulk.trade/**', route => route.fulfill({ contentType:'text/html',
+      body:'<h1>PEPE-USD</h1><div role="listbox"><h1>BTC-USD</h1></div>' }));
+    await screen.goto('https://app.bulk.trade/trade?symbol=SOL');
+    const live = await panelDriver(screen);
+    await live.click('#panel-market');
+    const ready = asset => pauseUntil(() => live.read((root, asset) =>
+      root.querySelector('.fund-intro strong')?.textContent.startsWith(asset + ' · ') &&
+      !!root.querySelector('.fund-search'), asset), 8000, 'selected market ' + asset);
+    await ready('PEPE');
+    await screen.locator('body > h1').evaluate(node => { node.textContent = '1000PEPE-USD'; });
+    await ready('1000PEPE');
+    assert.equal(await live.read(root => root.querySelector('#panel-order').hidden), true);
+    await live.click('Search English news');
+    await pauseUntil(() => live.read(root => !!root.querySelector('.fund-preview')), 8000, 'discovered market news');
+    assert.equal(queries.at(-1).asset, '1000PEPE');
+    assert.equal(new URL(newsRequests.at(-1)).searchParams.get('public_id'), 'cg:pepe-contract');
+    const [market] = await Promise.all([browser.waitForEvent('page', {timeout:8000}), live.click('#market-view')]);
+    await market.waitForURL(url => url.hostname === manifest.id && url.searchParams.get('view') === 'market');
+    assert.equal(new URL(market.url()).searchParams.get('symbol'), '1000PEPE');
+    await market.locator('#save:enabled').waitFor();
+    assert.equal(await market.locator('#asset').inputValue(), '1000PEPE');
+    await market.close();
+    await screen.bringToFront();
+    await live.click('#panel-review');
+    const verifyPlans = async symbol => {
+      const [plans] = await Promise.all([browser.waitForEvent('page', {timeout:8000}), live.click('#review-plans')]);
+      await plans.waitForURL(url => url.hostname === manifest.id && url.hash === '#plans');
+      assert.equal(new URL(plans.url()).searchParams.get('symbol'), symbol);
+      await plans.locator('#plans:visible').waitFor();
+      assert.equal(await plans.locator('#asset').inputValue(), symbol ?? '');
+      await plans.close();
+      await screen.bringToFront();
+    };
+    await verifyPlans('1000PEPE');
+    await live.click('#panel-market');
+    await ready('1000PEPE');
+    await screen.locator('body > h1').evaluate(node => node.after(Object.assign(document.createElement('h1'), {textContent:'BTC-USD'})));
+    await pauseUntil(() => live.read(root => root.querySelector('#panel-market').hidden &&
+      !root.querySelector('.fund-preview') && !root.querySelector('#market-view')), 8000, 'ambiguous selection');
+    await verifyPlans(null);
+    await screen.close();
     await page.goto(extension + '/dashboard.html?venue=bulk&symbol=1000PEPE');
     await page.locator('#save:enabled').waitFor();
     const fresh = await preview();

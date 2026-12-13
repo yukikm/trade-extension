@@ -81,8 +81,8 @@ async function check(browser, base, locale) {
   await page.evaluate(() => candidates.pop());
   await page.locator('#auto-review[data-status=screen]').waitFor({timeout:7500});
   assert.equal(await page.evaluate(() => calls.at(-1)[0]), 2);
-  requests.length = 0;
   for (const [venue, ticker] of [['bulk','1000PEPE'], ['bulk','new2027'], ['jupiter','SKY'], ['bulk',null]]) {
+    requests.length = 0;
     url.searchParams.set('venue',venue);
     if (ticker) url.searchParams.set('symbol', ticker);
     else url.searchParams.delete('symbol');
@@ -91,9 +91,9 @@ async function check(browser, base, locale) {
     const symbol = ticker?.toUpperCase() ?? null;
     assert.equal(await preview.getAttribute('data-status'), ticker === 'new2027' ? 'ready' : 'screen');
     assert.deepEqual(await page.evaluate(() => calls[0]), [3,{type:'read-auto-review',venue,symbol},{frameId:0}]);
-    assert.equal(await page.locator('#asset').inputValue(), '');
+    assert.equal(await page.locator('#asset').inputValue(), symbol ?? '');
     assert.equal(await page.locator('#save').isEnabled(), false);
-    assert.equal(await page.locator('#status').isVisible(), false);
+    if (!symbol) assert.equal(await page.locator('#status').isVisible(), false);
     const text = await preview.innerText();
     assert.ok(text.includes(symbol ?? '1000PEPE'));
     if (!symbol) assert.ok(text.includes('SKY'));
@@ -105,9 +105,10 @@ async function check(browser, base, locale) {
     await preview.getByText(ja ? /画面の約定履歴/ : /fills are visible/).waitFor();
     await page.locator('[data-page=analysis]').click();
     await page.locator('#status').waitFor();
-    assert.equal(await page.locator('#asset').inputValue(), '');
+    assert.equal(await page.locator('#asset').inputValue(), symbol ?? '');
+    if (!symbol) assert.deepEqual(requests, [], 'unidentified markets must not query a substitute asset');
+    else for (const request of requests) assert.ok(decodeURIComponent(request).includes(symbol), request);
   }
-  assert.deepEqual(requests, [], 'history-only markets must not query a substitute asset');
   url.searchParams.set('symbol','1000PEPE');
   url.searchParams.set('mode','demo');
   await page.goto(url.href);

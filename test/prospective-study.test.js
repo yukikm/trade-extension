@@ -14,6 +14,19 @@ function settled(r, n,extra={}) {
     evidence:'unique-direct-exchange-ledger',submittedAt:start+100,closedAt:start+13000,observed,gross:n===1?7:-1,
     fees:1,funding:0,borrow:0,network:0,...extra};
 }
+test('a new study market matches only its exact symbol and size unit',()=>{
+  const freeze=(symbol,unit=symbol)=>freezeProtocol({...config,conditions:[{...condition,symbol,unit}]},start-1);
+  const p=freeze('1000PEPE'), a=capture(p,1), b=capture(p,2);
+  const {id,...observed}=p.data.conditions[0];
+  const outcomes=[settled(a,1,{observed}),settled(b,2,{observed:{...observed,symbol:'PEPE'}})];
+  const group=evaluate(p,[a,b],outcomes,config.followupEnd).groups[0];
+  assert.equal(group.settled,1);
+  assert.deepEqual(group.excluded,{'condition-changed':1});
+  assert.throws(()=>freeze('1000PEPE','PEPE'));
+  for(const symbol of ['','DOGE/USD','ABC-PERP','A..B','123','A'.repeat(33),['BTC']])
+    assert.throws(()=>freeze(symbol,'USD'),/Invalid condition/);
+});
+
 test('fixed forecasts retain both signs, unpaid orders and missing cause; pooled outcomes never include a zero for no fill',()=>{
   const p=initialize(), a=capture(p,1), b=capture(p,2), c=capture(p,3,{mean:-2}), d=capture(p,4),
     h=captureForecast(p,{id:'T000005',participant:'P002',condition:'C01',consent:false,state:'held'},start+1);

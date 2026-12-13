@@ -178,9 +178,9 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
   }
 
   function save(query, result, owner, license) {
-    const { version, asset, window, coveredIntervals, gaps, fetchedAt, versions, exclusions, searchMode, coinGecko } = result;
+    const { version, asset, window, coveredIntervals, gaps, fetchedAt, versions, exclusions, searchMode, coinGecko, discoveredPool } = result;
     if (result.cursor != null || !Array.isArray(versions) || !Array.isArray(exclusions)) throw stale();
-    const meta = { version, asset, window, coveredIntervals, gaps, fetchedAt,
+    const meta = { version, asset, window, coveredIntervals, gaps, fetchedAt, ...(discoveredPool !== undefined && { discoveredPool }),
       ...(searchMode !== undefined && { searchMode }), ...(coinGecko !== undefined && { coinGecko }) };
     const snapshotId = random();
     // A deletion can arrive while a provider request is in flight. Recheck

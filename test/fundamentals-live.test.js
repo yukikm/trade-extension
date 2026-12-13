@@ -70,9 +70,9 @@ function setup(failure) {
   return { calls, reports, options };
 }
 
-test('paid CLI requires explicit authorization, a known asset and all three API keys before any lookup', async () => {
+test('paid CLI requires explicit authorization, a valid asset and all three API keys before any lookup', async () => {
   const { calls, options } = setup();
-  for (const args of [[], ['--confirm'], ['--confirm-paid', 'extra'], ['--confirm-paid', '--asset=FAKE']])
+  for (const args of [[], ['--confirm'], ['--confirm-paid', 'extra'], ['--confirm-paid', '--asset=../FAKE']])
     await assert.rejects(checkFundamentalsLive({ ...options, args }), /confirm-paid/);
   for (const key of Object.keys(env))
     await assert.rejects(checkFundamentalsLive({ ...options, env: { ...env, [key]: '' } }), /API/);
@@ -110,6 +110,16 @@ test('paid CLI checks only the requested asset when the default is overridden', 
   assert.equal(calls.length, 1);
   assert.equal(new URL(calls[0].url).searchParams.get('token'), knownSpotSeries.SOL.token);
   assert.equal(reports[0].asset, 'SOL');
+});
+
+test('paid CLI can look up a new ticker without substituting a known token or continuing after failed discovery', async () => {
+  const { calls, reports, options } = setup('api.geckoterminal.com');
+  assert.equal(await checkFundamentalsLive({ ...options, args: ['--confirm-paid', '--asset=1000PEPE'] }), false);
+  assert.equal(calls.length, 1);
+  const url = new URL(calls[0].url);
+  assert.equal(url.pathname, '/api/v2/search/pools');
+  assert.equal(url.searchParams.get('query'), '1000PEPE');
+  assert.equal(reports[0].asset, '1000PEPE');
 });
 
 test('paid CLI stops for missing evidence, never retries a charge and prints no raw failure body', async () => {

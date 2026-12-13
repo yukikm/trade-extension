@@ -36,6 +36,17 @@ const briefingArticle = {
   source_url: 'https://cryptobriefing.com/solana-test/', headline: story.headline,
   short_context: story.summary, long_context: 'Entire article. It must not reach the result.',
 };
+const dynamic = { ...input, asset: '1000PEPE' };
+function pools(symbol = dynamic.asset, coin = 'pepe-contract') {
+  const tokens = [{ symbol, address: 'base', coingecko_coin_id: coin },
+    { symbol: 'USDC', address: 'quote', coingecko_coin_id: 'usd-coin' }];
+  return {
+    included: tokens.map(attributes => ({ id: 'eth_' + attributes.address, type: 'token', attributes })),
+    data: [{ id: 'eth_pool', type: 'pool', attributes: { address: 'pool', reserve_in_usd: '3000' },
+      relationships: { base_token: { data: { id: 'eth_base', type: 'token' } },
+        quote_token: { data: { id: 'eth_quote', type: 'token' } } } }],
+  };
+}
 function setup(t, { path = ':memory:', config, feed = () => page() } = {}) {
   let clock = at;
   const env = environment(config), calls = [];
@@ -152,7 +163,7 @@ test('Crypto Briefing pages on actual UUIDs and withholds newer corrections from
 test('licensed asset scopes are exact and wildcard permission still queries one selected asset', async t => {
   for (const symbols of [null, [], 'HYPE', ['*'], ['HYPE', 'HYPE'], ['hype'], ['HYPE,ETH']])
     assert.equal(readFundamentalsLicense(environment({ symbols }), 'local', at), null);
-  const c = setup(t);
+  const c = setup(t, { config: { symbols: ['SOL'] } });
   await assert.rejects(c.search({ ...input, asset: 'HYPE' }), { status: 403, code: 'asset_unlicensed' });
   assert.equal(c.calls.length, 0);
   c.env.FUNDAMENTALS_LICENSE = environment({ symbols: '*' }).FUNDAMENTALS_LICENSE;
@@ -160,6 +171,86 @@ test('licensed asset scopes are exact and wildcard permission still queries one 
   const result = await c.search({ ...input, asset: 'NEW_COIN' });
   assert.equal(new URL(c.calls[0].url).searchParams.get('symbols'), 'NEW_COINUSD');
   assert.equal(result.versions.length, 1);
+});
+
+test('an unregistered ticker is resolved anew and the news and market requests share its exact coin ID', async t => {
+  const ticker = { symbol: dynamic.asset, asset_class: 'crypto', public_id: 'cg:pepe-contract' };
+  const item = { ...briefingArticle, tickers: [ticker], headline: '1000PEPE adopted for payments' };
+  const c = setup(t, { config: briefingRights, feed(n) {
+    if (n % 3 === 1) return Response.json(pools());
+    if (n % 3 === 2) return Response.json([item,
+      { ...item, tickers: [{ ...ticker, public_id: 'cg:pepe' }] },
+      { ...item, id: '562d5144-8978-44d2-8ca8-8de46576e491', tickers: [ticker, { ...ticker, public_id: 'cg:another' }] },
+      { ...item, tickers: [{ ...ticker, symbol: 'PEPE' }] }]);
+    return Response.json({ prices: [[at, 10]], market_caps: [[at, 100]], total_volumes: [[at, 20]] });
+  } });
+  c.env.CRYPTOBRIEFING_KEY = 'article-key';
+  c.env.COINGECKO_API_KEY = 'market-key';
+  assert.equal(readFundamentalsLicense(c.env, 'local', at).symbols, '*');
+  const result = await c.search(dynamic);
+  assert.equal(result.discoveredPool, 'gt:1000PEPE:eth:pool');
+  assert.equal(result.versions.length, 1);
+  assert.equal(result.versions[0].headline, item.headline);
+  assert.equal(result.coinGecko[0].priceUsd, 10);
+  const [discovery, news, history] = c.calls;
+  const url = new URL(discovery.url);
+  assert.equal(url.origin + url.pathname, 'https://api.geckoterminal.com/api/v2/search/pools');
+  assert.deepEqual(Object.fromEntries(url.searchParams), { query: dynamic.asset, include: 'base_token,quote_token' });
+  assert.equal(discovery.init.headers, undefined);
+  assert.equal(discovery.init.credentials, 'omit');
+  assert.equal(discovery.init.cache, 'no-store');
+  assert.equal(discovery.init.redirect, 'manual');
+  assert.equal(new URL(news.url).searchParams.get('public_id'), ticker.public_id);
+  assert.deepEqual(news.init.headers, { 'X-API-Key': 'article-key' });
+  assert.equal(new URL(history.url).pathname, '/api/v3/coins/pepe-contract/market_chart/range');
+  assert.deepEqual(history.init.headers, { 'x-cg-pro-api-key': 'market-key' });
+  await c.search(dynamic);
+  assert.equal(c.calls.length, 6);
+});
+
+test('only eligible searches without a configured or known coin ID need discovery', async t => {
+  const c = setup(t, { config: { ...briefingRights, symbols: ['HYPE', dynamic.asset],
+    coinIds: { HYPE: 'hyperliquid' } }, feed: () => Response.json([]) });
+  c.env.CRYPTOBRIEFING_KEY = 'article-key';
+  await assert.rejects(c.search({ ...input, asset: 'OTHER' }), { code: 'asset_unlicensed' });
+  await c.search({ ...dynamic, bucketEnd: dynamic.bucketEnd - 40 * 24 * hour });
+  assert.equal(c.calls.length, 0);
+  await c.search({ ...input, asset: 'HYPE' });
+  c.env.FUNDAMENTALS_LICENSE = environment({ ...briefingRights, coinIds: { [dynamic.asset]: 'manual-id' } }).FUNDAMENTALS_LICENSE;
+  await c.search(dynamic);
+  assert.deepEqual(c.calls.map(call => new URL(call.url).searchParams.get('public_id')), ['cg:hyperliquid', 'cg:manual-id']);
+});
+
+test('ambiguous, wrapped, mismatched and unavailable discoveries never reach the news API', async t => {
+  const ambiguous = pools();
+  ambiguous.included.push({ type: 'token', id: 'eth_other',
+    attributes: { symbol: dynamic.asset, address: 'other', coingecko_coin_id: 'other-coin' } });
+  for (const [response, code] of [
+    ...[ambiguous, pools('PEPE'), pools(dynamic.asset, 'wrapped-pepe'), { data: [], included: [] }]
+      .map(data => [Response.json(data), 'asset_unresolved']),
+    [new Response(null, { status: 429 }), 'rate_limited'],
+    [Response.redirect('https://example.com/'), 'source_unavailable'],
+    [Response.json({ ...pools(), padding: 'x'.repeat(1_048_576) }), 'source_unavailable'],
+  ]) {
+    const c = setup(t, { config: { ...briefingRights, symbols: '*' }, feed: () => response });
+    c.env.CRYPTOBRIEFING_KEY = 'article-key';
+    await assert.rejects(c.search(dynamic), { code });
+    assert.equal(c.calls.length, 1);
+  }
+});
+
+test('discovery checks cancellation and license changes before spending a news request', async t => {
+  for (const abort of [false, true]) {
+    const controller = new AbortController();
+    const c = setup(t, { config: briefingRights, feed() {
+      if (abort) controller.abort();
+      else c.env.FUNDAMENTALS_SEARCH = '0';
+      return Response.json(pools());
+    } });
+    c.env.CRYPTOBRIEFING_KEY = 'article-key';
+    await assert.rejects(c.search(dynamic, controller.signal), abort ? { name: 'AbortError' } : { code: 'fundamentals_disabled' });
+    assert.equal(c.calls.length, 1);
+  }
 });
 
 test('all upstream pages finish before return, exact duplicates collapse, unsuitable text is excluded', async t => {

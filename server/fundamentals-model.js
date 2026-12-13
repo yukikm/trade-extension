@@ -162,6 +162,7 @@ export async function prepareAnalysis(request, snapshot, now) {
   if (refs[0].relation !== 'before') throw invalid();
   validateMarket(market, asset, now);
   if (snapshot?.version !== 1 || snapshot.asset !== asset || snapshotId !== snapshot.snapshotId ||
+      (snapshot.discoveredPool !== undefined && snapshot.discoveredPool !== market.pool) ||
       ![undefined, 'on_demand'].includes(snapshot.searchMode) ||
       !(snapshot.expiresAt > now) || !Number.isSafeInteger(snapshot.fetchedAt) || snapshot.fetchedAt > now ||
       !snapshot.window || !Array.isArray(snapshot.versions) || !Array.isArray(snapshot.exclusions)) throw changed();

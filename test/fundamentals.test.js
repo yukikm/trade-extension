@@ -66,6 +66,26 @@ test('validate the entire fixed snapshot including continuation pages', () => {
   assert.equal(select({cursor:'continuation'}).reason, 'partial');
 });
 
+test('dynamic pool evidence stays bound across pages and cannot be combined with a different spot pool', () => {
+  const asset = 'NEW-COIN', discoveredPool = 'gt:NEW-COIN:test:pool';
+  const first = { ...page, asset, discoveredPool, searchMode: 'on_demand', coveredIntervals: [],
+    versions: [{ ...early, availabilityBasis: 'reported', symbols: [asset + 'USD'],
+      headline: 'NEW-COIN adopted for payments', summary: 'The payment network adopted the token.' }] };
+  const request = { ...query, asset }, context = { ...position, asset };
+  assert.ok(validPage(request, first, now));
+  assert.ok(validPage(request, { ...first, versions: [] }, now, first));
+  assert.equal(validPage(request, { ...first, discoveredPool: 'gt:OTHER:test:pool' }, now), false);
+  for (const replacement of [undefined, 'gt:NEW-COIN:test:newpool'])
+    assert.equal(validPage(request, { ...first, discoveredPool: replacement }, now, first), false);
+  assert.equal(selectEvidence(context, first, { ...market, pool: discoveredPool }).reason, null);
+  const missing = selectEvidence(context, first, null);
+  assert.equal(missing.reason, 'no_price');
+  assert.deepEqual(ids(missing), ['1']);
+  const changed = selectEvidence(context, first, { ...market, pool: 'gt:NEW-COIN:test:newpool' });
+  assert.equal(changed.reason, 'pool_changed');
+  assert.deepEqual(changed.refs, []);
+});
+
 test('CoinGecko uses only complete as-of pairs, with the same evidence across pages', () => {
   const point = at => ({at, priceUsd:100, marketCapUsd:2e12, volume24hUsd:0});
   const current = point(end - 30 * minute), previous = point(current.at - day - minute);

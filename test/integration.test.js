@@ -116,6 +116,34 @@ test('service worker binds the launcher to the top-level sender and an internal 
       base + 'dashboard.html?venue=jupiter&symbol=ETH&side=short',
       base + 'dashboard.html',
     ]);
+
+    const screen = { ...sender, documentId:'trading', url:'https://jup.ag/perps/short/USDC' };
+    const openMarket = {type:'open-analysis', path:'/perps/short/USDC', section:'market', screenSymbol:'1000PEPE'};
+    const request = (changes = {}, source = screen) => new Promise(resolve => {
+      handleMessage({...openMarket, ...changes}, source, resolve);
+    });
+    let probe = { documentId:'trading', result:'1000PEPE' };
+    let reads = 0;
+    chrome.scripting = { executeScript:async ({ target, world, args }) => {
+      reads++;
+      assert.equal(world, 'ISOLATED');
+      assert.deepEqual(target, {tabId:1, documentIds:['trading']});
+      assert.deepEqual(args, ['jupiter', openMarket.path, null]);
+      return [probe];
+    }};
+    for (const type of ['live-guard', 'live-estimate', 'live-account-permission', 'live-save', 'live-analysis'])
+      assert.deepEqual(await request({type}), {ok:false});
+    assert.deepEqual(await request({type:'live-candle-replay', id:'draft'}), {ok:false});
+    assert.deepEqual(await request({screenSymbol:'../other'}), {ok:false});
+    assert.deepEqual(await request({}, sender), {ok:false});
+    assert.equal(reads, 0);
+    assert.deepEqual(await request(), {opened:true});
+    assert.equal(tabs.pop(), base + 'dashboard.html?venue=jupiter&symbol=1000PEPE&side=short&view=market');
+    probe = { documentId:'different', result:'1000PEPE' };
+    assert.deepEqual(await request(), {ok:false});
+    probe = { documentId:'trading', result:'PEPE' };
+    assert.deepEqual(await request(), {ok:false});
+    assert.equal(tabs.length, 2);
   } finally {
     delete globalThis.chrome;
   }

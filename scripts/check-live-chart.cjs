@@ -88,9 +88,7 @@ async function changeResolution(frame, page, plot) {
   await setResolution(frame, next);
 }
 
-async function check(context, venue) {
-  const symbol = process.argv.find(arg => arg.startsWith('--symbol='))?.slice(9) ?? 'SOL';
-  assert.ok(['SOL','BTC','ETH'].includes(symbol));
+async function check(context, venue, symbol) {
   const market = venue === 'jupiter' && symbol !== 'SOL' ? 'SOL-' + symbol : symbol;
   const page = await context.newPage();
   try {
@@ -240,10 +238,13 @@ async function check(context, venue) {
 (async () => {
   const venue = process.argv[2] || 'bulk';
   if (!Object.hasOwn(venues, venue)) throw Error('Choose ' + Object.keys(venues).join(', '));
+  const { isMarketSymbol } = await import('../extension/markets.js');
+  const symbol = process.argv.find(arg => arg.startsWith('--symbol='))?.slice(9) ?? 'SOL';
+  assert.ok(isMarketSymbol(symbol), 'Invalid market symbol');
   const context = await chromium.launchPersistentContext('', launchOptions(true, true, journey ? 'en-US' : 'ja-JP'));
   try {
     const { manifest } = await workerInfo(context, 'ja');
     if (journey) console.log('Public chart and ticket', manifest.version, new Date().toISOString());
-    await check(context, venue);
+    await check(context, venue, symbol);
   } finally { await context.close(); }
 })().catch((error) => { console.error(error.message); process.exitCode = 1; });

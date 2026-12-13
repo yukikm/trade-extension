@@ -81,7 +81,7 @@ const query = requestedDemo ? new URLSearchParams() : params;
 const sourceVenue = query.get('venue');
 if (Object.hasOwn(venueNames, params.get('venue'))) $('venue').value = params.get('venue');
 const requestedSymbol = params.get('symbol');
-const sourceSymbol = requestedSymbol?.toUpperCase();
+const sourceSymbol = requestedSymbol?.toUpperCase() ?? null;
 function chooseAsset(symbol) {
   if (!isOrderAsset(symbol)) return false;
   const list = $('asset');
@@ -91,7 +91,7 @@ function chooseAsset(symbol) {
 }
 // An exchange can show fills even without a ticker in the URL. Preserve
 // that scope for review without selecting a different asset for analysis.
-const fromUnspecifiedMarket = !sourceSymbol && location.hash === '#journal' &&
+const fromUnspecifiedMarket = !sourceSymbol && ['#journal','#plans'].includes(location.hash) &&
   Object.hasOwn(venueNames, sourceVenue) && Number.isInteger((await globalThis.chrome?.tabs?.getCurrent?.())?.openerTabId);
 const historyOnly = !requestedDemo && !isOrderAsset(sourceSymbol) && (Boolean(sourceSymbol) || fromUnspecifiedMarket);
 if (isOrderAsset(sourceSymbol)) chooseAsset(sourceSymbol);
@@ -366,7 +366,7 @@ function renderPage({ preserveReview = false, marketArrived = false } = {}) {
   if ($('assistance-settings').open) void assistance.refresh();
   showReplayGuide();
   const symbol = selectedAsset();
-  $('status').hidden = page === 'journal' && !symbol && historyOnly && !missingOrder && !query.has('bar');
+  $('status').hidden = ['journal','plans'].includes(page) && !symbol && historyOnly && !missingOrder && !query.has('bar');
   $('asset-label').hidden = page !== 'analysis' && !(page === 'journal' && $('mode').value === 'demo');
   if ($('asset-label').hidden) closePicker();
   $('add-asset').hidden = $('asset-label').hidden || !$('asset-picker').hidden;
@@ -1098,8 +1098,8 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
   const routeNote =
     linkedMarket
       ? (sourceSymbol
-          ? tr('　取引所URLの銘柄 ', ' · Symbol from exchange URL: ') + sourceSymbol
-          : tr('　取引所URLから銘柄を判別できないため、手動選択の SOL を表示。', ' · Symbol not found in exchange URL. Showing manually selected SOL.')) +
+          ? tr('　取引所で選択した銘柄 ', ' · Selected exchange market · ') + sourceSymbol
+          : tr('　取引所の銘柄を判別できないため、手動選択の SOL を表示。', ' · Exchange market unknown. Showing manually selected SOL.')) +
         (sourceVenue === 'jupiter' && ['long', 'short'].includes(routeSide)
           ? tr('（方向の初期値はURLより取得）', ' · Initial direction from URL')
           : '')

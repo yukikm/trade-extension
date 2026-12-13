@@ -111,7 +111,7 @@ const labels = {
   '「パッケージ化されていない拡張機能を読み込む」で': 'Click Load unpacked and select',
   'を選びます。ZIPを使用する場合は展開し、': '. If you have a ZIP, extract it and select the folder containing ',
   'のあるフォルダーを選びます。': '.',
-  'SOL・BTC・ETHの先物を開き、パネルと同じ単位の数量欄を選びます。Phoenixでは「Order Size」を取引する銘柄の単位にしてください。': 'Open a SOL, BTC or ETH perpetual market. Select the size field that matches the unit in Perp Atlas. On Phoenix, set Order Size to the asset you are trading.',
+  '取引したい先物を開き、画面とパネルの銘柄が一致することを確認してから、パネルと同じ単位の数量欄を選びます。Phoenixでは「Order Size」を取引する銘柄の単位にしてください。': 'Open a perpetual market and check that the symbol on the exchange matches the panel. Select the size field that matches the unit in Perp Atlas. On Phoenix, set Order Size to the asset you are trading.',
   'BULK のSOL注文画面を開く ↗': 'Open BULK SOL ↗',
   'Pacifica のSOL注文画面を開く ↗': 'Open Pacifica SOL ↗',
   'Jupiter Perps のSOL注文画面を開く ↗': 'Open Jupiter Perps SOL ↗',
