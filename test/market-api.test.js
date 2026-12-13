@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createMarketServer } from '../server/market-api.js';
+import { marketDirectory } from '../server/market-data.js';
 
 const step = 300_000;
 const from = Date.UTC(2026, 11, 4);
@@ -22,6 +23,15 @@ const jsonPost = (body) => ({
   headers: { 'content-type': 'application/json' },
   body: JSON.stringify(body),
 });
+
+function discoveredPool(symbol) {
+  const attributes = {symbol, address:'token', coingecko_coin_id:'test-' + symbol.toLowerCase()};
+  const quote = {symbol:'USDC', address:'quote', coingecko_coin_id:'usd-coin'};
+  return {included:[attributes,quote].map(attributes => ({id:'eth_' + attributes.address, type:'token', attributes})),
+    data:[{id:'eth_pool', type:'pool', attributes:{address:'pool', reserve_in_usd:'3000'}, relationships:{
+      base_token:{data:{id:'eth_token',type:'token'}}, quote_token:{data:{id:'eth_quote',type:'token'}},
+    }}]};
+}
 
 test('local reads discover the exact token and pool before sharing credentials with the data API', async t => {
   const calls = [];
@@ -60,6 +70,128 @@ test('local reads discover the exact token and pool before sharing credentials w
   const snapshot = await (await request('/v1/markets/asset:1000PEPE/snapshot?quote=USD')).json();
   assert.equal(snapshot.market,'asset:1000PEPE');
   assert.equal(snapshot.data[0].value,'99');
+});
+
+test('refreshing a discovered pool preserves observed candle revisions at earlier cutoffs', async t => {
+  let clock = to + 100, searches = 0, close = 99, unavailable = false, pool = 'pool';
+  const tokens = [{ symbol:'TEST', address:'token', coingecko_coin_id:'test-coin' },
+    { symbol:'USDC', address:'quote', coingecko_coin_id:'usd-coin' }];
+  const request = await server(t, { now:() => clock, fetcher:async url => {
+    if (url.host === 'api.geckoterminal.com') {
+      searches++;
+      if (unavailable) return new Response(null, {status:503});
+      return response({ included:tokens.map(attributes => ({id:'eth_' + attributes.address, type:'token', attributes})),
+        data:[{id:'eth_' + pool, type:'pool', attributes:{address:pool, reserve_in_usd:'3000'}, relationships:{
+          base_token:{data:{id:'eth_token',type:'token'}}, quote_token:{data:{id:'eth_quote',type:'token'}},
+        }}] });
+    }
+    return response({meta:{base:tokens[0],quote:tokens[1]},data:{attributes:{ohlcv_list:[row(from,close),row(from+step)]}}});
+  } });
+  const route = cutoff => bars(cutoff).replace('orca-sol-usdc', 'gt:TEST:eth:pool');
+  await request(route(to));
+  clock += 300_001;
+  close = 103;
+  unavailable = true;
+  assert.equal((await request(route(to))).status, 503);
+  unavailable = false;
+  pool = 'another';
+  assert.equal((await request(route(to))).status, 404);
+  pool = 'pool';
+  const historical = await (await request(route(to))).json();
+  const current = await (await request(route(clock))).json();
+  assert.equal(searches, 4, 'expired identity is rechecked after failures without discarding observed history');
+  assert.deepEqual(historical.data.filter(x => x.startAt === from).map(x => x.close), ['99']);
+  const correction = current.data.find(x => x.revision === 'r2');
+  assert.equal(correction.close, '103');
+  assert.equal(correction.availabilityBasis, 'observed');
+  assert.equal(correction.availableAt, clock);
+});
+
+test('coin-level news keeps its revisions when discovery selects a different pool for the same coin', async t => {
+  let clock = to + 100, pool = 'first', title = 'Original';
+  const tokens = [{ symbol:'TEST', address:'token', coingecko_coin_id:'test-coin' },
+    { symbol:'USDC', address:'quote', coingecko_coin_id:'usd-coin' }];
+  const request = await server(t, { now:() => clock, fetcher:async url => {
+    if (url.host === 'api.geckoterminal.com') return response({
+      included:tokens.map(attributes => ({id:'eth_' + attributes.address, type:'token', attributes})),
+      data:[{id:'eth_' + pool, type:'pool', attributes:{address:pool, reserve_in_usd:'3000'}, relationships:{
+        base_token:{data:{id:'eth_token',type:'token'}}, quote_token:{data:{id:'eth_quote',type:'token'}},
+      }}],
+    });
+    assert.equal(url.pathname, '/api/v3/news');
+    assert.equal(url.searchParams.get('coin_id'), 'test-coin');
+    return response([{related_coin_ids:['test-coin'], type:'news', title, source_name:'Publisher',
+      url:'https://example.org/story', posted_at:new Date(from).toISOString(), updated_at:new Date(from).toISOString()}]);
+  } });
+  const route = cutoff => '/v1/markets/asset:TEST/materials?' + new URLSearchParams({from,to,knownThrough:cutoff});
+  await request(route(to));
+  clock += 300_001;
+  pool = 'second';
+  title = 'Corrected';
+  const historical = await (await request(route(to))).json();
+  assert.deepEqual(historical.data.map(article => article.title), ['Original']);
+  const current = await (await request(route(clock))).json();
+  assert.deepEqual(current.data.map(article => article.title), ['Corrected']);
+  assert.equal(current.data[0].versionAvailableAt, clock);
+  assert.equal(current.data[0].availabilityBasis, 'observed');
+});
+
+test('market capacity rejects new readers without evicting observed revisions and permits existing refreshes', async t => {
+  let clock = to + 100, close = 99, searches = 0;
+  const request = await server(t, {now:() => clock, fetcher:async url => {
+    if (url.host === 'api.geckoterminal.com') {
+      searches++;
+      return response(discoveredPool(url.searchParams.get('query')));
+    }
+    if (url.pathname.endsWith('/coins/markets')) return response([{id:url.searchParams.get('ids'),
+      current_price:1,total_volume:1,last_updated:new Date(clock).toISOString()}]);
+    return candles(row(from,close),row(from+step));
+  }});
+  for (let i = 0; i < 32; i++)
+    assert.equal((await request('/v1/markets/asset:INVALID' + i + '/snapshot?quote=EUR')).status, 422);
+  assert.equal(searches, 0, 'invalid requests cannot consume reader capacity or discover a pool');
+  await request(bars());
+  for (let i = 0; i < 31; i++)
+    assert.equal((await request('/v1/markets/asset:T' + i + '/snapshot?quote=USD')).status, 200);
+  const full = await request('/v1/markets/asset:NEW/snapshot?quote=USD');
+  assert.equal(full.status, 503);
+  assert.equal((await full.json()).code, 'market_capacity');
+  assert.equal(searches, 31, 'capacity is reserved before upstream discovery');
+  clock += 300_001;
+  close = 103;
+  assert.equal((await request('/v1/markets/asset:T0/snapshot?quote=USD')).status, 200);
+  assert.equal(searches, 32, 'an existing reader can refresh at capacity');
+  const historical = await (await request(bars())).json();
+  assert.deepEqual(historical.data.filter(x => x.startAt === from).map(x => x.close), ['99']);
+});
+
+test('32 concurrent failed discoveries release their reservations without losing existing history', async () => {
+  let clock = to + 100, close = 99, searches = 0, release;
+  const pendingSearch = new Promise(resolve => { release = resolve; });
+  const read = marketDirectory({now:() => clock, proKey:'test-key', fetcher:async url => {
+    if (url.host === 'api.geckoterminal.com') {
+      searches++;
+      await pendingSearch;
+      return new Response(null, {status:503});
+    }
+    return candles(row(from,close),row(from+step));
+  }});
+  const params = new URLSearchParams({from,to,knownThrough:to,quote:'USD',intervalMs:step});
+  await read('orca-sol-usdc','bars',params);
+  const attempts = Promise.allSettled(Array.from({length:32}, (_,i) =>
+    read('asset:T' + i,'snapshot',new URLSearchParams({quote:'USD'}))));
+  assert.equal(searches, 31);
+  release();
+  const results = await attempts;
+  assert.equal(results.filter(result => result.reason?.code === 'market_capacity').length, 1);
+  assert.equal(results.filter(result => result.reason?.code === 'source_unavailable').length, 31);
+  await assert.rejects(read('asset:NEW','snapshot',new URLSearchParams({quote:'USD'})),
+    error => error.code === 'source_unavailable');
+  assert.equal(searches, 32, 'failed initial discoveries return their capacity');
+  clock += 300_001;
+  close = 103;
+  const historical = await read('orca-sol-usdc','bars',params);
+  assert.deepEqual(historical.data.filter(x => x.startAt === from).map(x => x.close), ['99']);
 });
 
 test('the generic CoinGecko key uses the Pro API and explicit plan keys take precedence', async (t) => {

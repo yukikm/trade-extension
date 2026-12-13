@@ -20,7 +20,7 @@ export function publicMarketAllowed(id) {
 // discovery on the server before using its own upstream credentials.
 export function marketDirectory(config) {
   const readers = new Map(), { now = Date.now, fetcher = fetch } = config;
-  async function reader(id) {
+  async function reader(id, previous) {
     let registry = registries.get(id);
     if (!registry) {
       const symbol = id.split(':')[1];
@@ -31,25 +31,40 @@ export function marketDirectory(config) {
       if (!spec || (id.startsWith('gt:') && spec.market !== id)) throw new ApiError(404, 'unknown_market');
       registry = registryFor({ ...spec, market:id });
     }
-    return createMarketData(config, registry);
+    // Discovery expiry refreshes identity, not the already observed history.
+    // Resetting the reader for an unchanged pool would backdate a correction
+    // to candle close as though it were the initial historical backfill.
+    const prior = await previous?.read.catch(() => null);
+    // Asset aliases cannot read pool bars. Their news and aggregate price
+    // history belong to the coin, even when liquidity chooses another pool.
+    const identity = id.startsWith('asset:') ? ['symbol', 'aggregateCoin'] :
+      ['symbol', 'network', 'pool', 'token', 'coin', 'counter', 'counterCoin', 'aggregateCoin'];
+    if (prior && identity.every(key => prior.registry[key] === registry[key])) return prior;
+    return { registry, read:createMarketData(config, registry) };
   }
   return async (id, action, params) => {
     if (!publicMarketAllowed(id) || (action === 'bars' && id.startsWith('asset:')))
       throw new ApiError(404, 'unknown_market');
+    validateInput(action, params, now());
     let entry = readers.get(id);
+    const previous = entry;
     if (!entry || entry.expires <= now()) {
-      entry = { expires:registries.has(id) ? Infinity : now() + 300_000, read:reader(id) };
-      readers.delete(id);
-      if (readers.size >= 32) readers.delete(readers.keys().next().value);
+      // A reader owns observed revisions, not just a disposable response
+      // cache. Reserve capacity before discovery and never evict that history.
+      if (!entry && readers.size >= 32) throw new ApiError(503, 'market_capacity');
+      entry = { expires:registries.has(id) ? Infinity : now() + 300_000, read:reader(id, previous) };
       readers.set(id, entry);
     }
     let read;
     try { read = await entry.read; }
     catch (err) {
-      if (readers.get(id) === entry) readers.delete(id);
+      if (readers.get(id) === entry) {
+        if (previous && previous !== entry) readers.set(id, previous);
+        else readers.delete(id);
+      }
       throw failure(err);
     }
-    return read(action, params);
+    return read.read(action, params);
   };
 }
 const step = 300_000;

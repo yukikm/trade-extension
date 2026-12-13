@@ -79,6 +79,9 @@ async function localRequest(fetcher, route, options, lifetime) {
   }
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
+    if (error.code === 'market_capacity') throw new Error(tr(
+      'ローカル市場の保持上限に達しました。既に読み込んだ銘柄を選び直してください。',
+      'The local market capacity is full. Select a market already loaded.'));
     if (error.code === 'commentary_disabled') throw Object.assign(new Error(tr('ローカルサーバーの短評機能は無効です。', 'Commentary is disabled on the local server.')), { code: error.code });
     if (response.status === 429) throw Object.assign(new Error(tr('短評APIの利用上限に達しました。', 'Commentary API rate limit reached.')), { status: 429 });
     throw new Error(tr('ローカル市場APIの応答は HTTP ', 'Local market API returned HTTP ') + response.status + tr(' でした。', '.'));

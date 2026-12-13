@@ -46,6 +46,10 @@ async function getRows(url, source, fetcher, extract, signal, clock = Date.now) 
     throw new Error(source + tr(...marketNotes.network));
   }
   if (!response.ok) {
+    if (url.origin === 'http://127.0.0.1:8787' &&
+        (await response.json().catch(() => null))?.code === 'market_capacity')
+      throw new Error(tr('ローカル市場の保持上限に達しました。既に読み込んだ銘柄を選び直してください。',
+        'The local market capacity is full. Select a market already loaded.'));
     const after = response.headers?.get('Retry-After');
     const delay = after && (/^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now());
     throw Object.assign(new Error(source + tr(...marketHttpNote(response.status))), {
