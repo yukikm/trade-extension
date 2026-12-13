@@ -12,6 +12,12 @@ const plan = {id:'local-plan',venue:'pacifica',mode:'live',dataMode:'live-order'
 const row = {order_id:plan.entryReference,symbol:'SOL',side:'bid',order_type:'limit',reduce_only:false,created_at:120,updated_at:150,
   initial_amount:plan.capture.rawQuantity,filled_amount:'1.000000000000000001',cancelled_amount:'2',order_status:'cancelled'};
 const envelope = (data, more = false) => Response.json({data,success:true,has_more:more,next_cursor:more?'next':null});
+test('a newly listed market keeps its exact unit when checking an order receipt',async()=>{
+  const symbol='1000PEPE', target={...plan,symbol,inputUnit:symbol};
+  const lookup=asset=>pacificaOrderStatus(target,async()=>envelope([{...row,symbol:asset}]));
+  assert.equal((await lookup(symbol)).unit,symbol);
+  assert.equal((await lookup('PEPE')).state,'unknown');
+});
 test('registered order reads all account-scoped pages and preserves exact partial cancellation',async () => {
   const urls=[];
   const actual = await pacificaOrderStatus(plan,async (href,init) => {

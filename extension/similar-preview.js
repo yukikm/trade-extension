@@ -1,5 +1,4 @@
 import { similarEvidence, replaySimilarEvidence } from './plan-similar.js';
-import { reviewMarkets } from './review-markets.js';
 import { tr } from './i18n.js';
 import { numeric } from './decimal.js';
 import { journalBaseline, reviewHistory, reviewPositions, reviewAccountName } from './review-history.js';
@@ -281,7 +280,7 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
     backfill.textContent = tr('現物足の照会を中断', 'Stop loading spot candles');
     const total = windows.length;
     let completed = 0;
-    status.textContent = tr('CoinGecko（GeckoTerminal）の' + reviewMarkets[symbol].label + 'を照会中です。', 'Loading ' + reviewMarkets[symbol].label + ' from CoinGecko (GeckoTerminal)…');
+    status.textContent = tr('CoinGecko（GeckoTerminal）の' + cache.label(symbol) + 'を照会中です。', 'Loading ' + cache.label(symbol) + ' from CoinGecko (GeckoTerminal)…');
     const result = await backfillReviewSpot(windows, {
       signal: controller.signal, shareWindow:!demo,
       onRateLimit: ms => {

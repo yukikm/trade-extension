@@ -2,17 +2,15 @@
 // of model sessions. The upstream target and allowed GET parameters are fixed.
 import { DurableObject } from 'cloudflare:workers';
 import { createHash } from 'node:crypto';
-import { ApiError, createMarketData, registries } from '../market-data.js';
-import { spotSeries } from '../../extension/spot-series.js';
+import { ApiError, marketDirectory, publicMarketAllowed } from '../market-data.js';
 
 const invalid = () => new ApiError(400, 'invalid_request');
-const supported = new Set(Object.values(spotSeries).map(spec => spec.market));
 const newsPath = /^\/news\/v1\/markets\/([^/]+)\/materials$/;
 
 export async function serveCandleNews(request, env, origin, respond) {
   const url = new URL(request.url);
   const market = newsPath.exec(url.pathname)?.[1];
-  if (!market || !supported.has(market)) throw new ApiError(404, 'not_found');
+  if (!market || !publicMarketAllowed(market)) throw new ApiError(404, 'not_found');
   const method = request.method;
   if (method === 'OPTIONS') return respond(origin, 204);
   if (method !== 'GET') throw new ApiError(405, 'method_not_allowed');
@@ -45,7 +43,11 @@ export class CandleNews extends DurableObject {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.sql.exec('CREATE TABLE IF NOT EXISTS news_limits (invite TEXT PRIMARY KEY, expires INTEGER, count INTEGER)');
-    this.sources = new Map();
+    this.sources = marketDirectory({
+      proKey: env.NEWS_COINGECKO_PRO_API_KEY,
+      demoKey: env.NEWS_COINGECKO_DEMO_API_KEY,
+      fetcher: (target, options) => fetch(target, { ...options, redirect: 'manual' }),
+    });
   }
 
   async fetch(request) {
@@ -56,16 +58,7 @@ export class CandleNews extends DurableObject {
       request.headers.get('x-news-invite'), now + 60_000).one().count;
     if (count > 12) return Response.json({ code: 'rate_limited' }, { status: 429 });
     const url = new URL(request.url), market = url.pathname.slice(1);
-    const registry = registries.get(market);
-    if (!registry) return Response.json({ code: 'unknown_market' }, { status: 404 });
-    if (!this.sources.has(market)) this.sources.set(market, createMarketData({
-      proKey: this.env.NEWS_COINGECKO_PRO_API_KEY,
-      demoKey: this.env.NEWS_COINGECKO_DEMO_API_KEY,
-      // workerd implements manual redirects. A 3xx fails the shared source
-      // check, keeping market credentials on their configured origin.
-      fetcher: (target, options) => fetch(target, { ...options, redirect: 'manual' }),
-    }, registry));
-    try { return Response.json(await this.sources.get(market)('materials', url.searchParams)); }
+    try { return Response.json(await this.sources(market, 'materials', url.searchParams)); }
     catch (error) {
       return Response.json({ code: error.code || 'source_unavailable' }, { status: error.status || 503 });
     }

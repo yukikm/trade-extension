@@ -152,7 +152,7 @@ export async function loadVenueMetrics(venue, { fetcher = publicMarketFetch, sig
         lines: [tr('直近の決済済み資金調達率　', 'Last settled funding rate ') + format(p.rates[0].fundingRatePercentage) + '%'],
       };
     });
-  } else if (venue === 'jupiter') {
+  } else if (venue === 'jupiter' && Object.hasOwn(jupiterMints, symbol)) {
     add(tr('Jupiter SOL プール', 'Jupiter SOL pool'), jupiter + 'pool-info?mint=' + jupiterMints[symbol], (p) => {
       // The current pool endpoint omits identity. Reject any explicit contradiction.
       if ([p.mint, p.tokenMint].some(mint => mint != null && mint !== jupiterMints[symbol]) ||

@@ -1,6 +1,7 @@
 import { mountAutoReview } from './auto-review.js';
 import { mountFundamentals } from './fundamentals-page.js';
 import { positionContexts } from './fundamentals-position.js';
+import { isBulkMarket } from './bulk-history.js';
 import { updateBulkGaps, bulkGapPanel } from './bulk-gaps.js';
 import { costDetails } from './historical-cost-ui.js';
 import { fileImportFences, checkFileImport } from './account-erasure.js';
@@ -46,7 +47,7 @@ import { createGuardReplay } from './guard-replay-ui.js';
 import { replayExit } from './exit-replay.js';
 import { gapLabel, missingTimes } from './market-coverage.js';
 import { reviewSpotWindows, backfillReviewSpot, reviewSpotCache } from './review-spot.js';
-import { spotReferenceAsset, reviewMarkets } from './review-markets.js';
+import { spotReferenceAsset } from './review-markets.js';
 import { reviewAmounts, reviewUsd } from './review-money.js';
 import { formatVolumeRatio } from './spot-regime.js';
 import { savedSimilar } from './similar-preview.js';
@@ -843,7 +844,7 @@ export function renderReview(
     const tracked = (file.bulkOrders ?? []).flatMap(book => book.links
       .filter(l => reviewPlans.some(v => v.id === l.planId)).map(l => ({ ...l, account: book.account })));
     const rows = [...indexedOrders.values()].map(o=>o.reverse ?? o).filter((o) => o.position === p && o.fills.every((f) => !f.planId) &&
-      !(p.venue === 'bulk' && /^(SOL|BTC|ETH)-USD$/.test(p.symbol) && p.subaccount == null &&
+      !(p.venue === 'bulk' && isBulkMarket(p.symbol) && p.subaccount == null &&
         tracked.some(l => l.account === p.account && l.orderId === o.fills[0].orderId)));
     const existing = file.orderLinks.filter((link) => link.positionId === p.id);
     const version = file.revision;
@@ -1141,8 +1142,8 @@ export function renderReview(
         draw();
       }));
       if (assets.length) listing.append(el('small',
-        tr('CoinGecko（GeckoTerminal）参照プール　' + assets.map(k => reviewMarkets[k].label).join('、') +
-        '。開始前に閉じたUSD換算の5分足を照合し、足の確定時に利用可能と仮定します。', `CoinGecko (GeckoTerminal) pools · ${assets.map(k => reviewMarkets[k].label).join(', ')}. Uses USD 5-minute candles closed before entry, assumed available at candle close.`)));
+        tr('CoinGecko（GeckoTerminal）参照プール　' + assets.map(spotCache.label).join('、') +
+        '。開始前に閉じたUSD換算の5分足を照合し、足の確定時に利用可能と仮定します。', `CoinGecko (GeckoTerminal) pools · ${assets.map(spotCache.label).join(', ')}. Uses USD 5-minute candles closed before entry, assumed available at candle close.`)));
       const withoutSource = [...new Set(scoped.filter(p => !spotReferenceAsset(p)).map(p => p.symbol))];
       if (withoutSource.length) listing.append(el('p',
         tr('対応する現物参照系列が未登録の銘柄　' + withoutSource.slice(0, 10).join('、') +

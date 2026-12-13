@@ -224,7 +224,7 @@ export async function pacificaIntervalBar(selection, fetcher = publicMarketFetch
   const end = selection.start + selection.minutes * 60_000;
   const interval = selection.minutes >= 1440 ? '1d' : selection.minutes >= 60 && !(selection.minutes % 60)
     ? selection.minutes / 60 + 'h' : selection.minutes + 'm';
-  const symbol = selection.symbol ?? 'SOL';
+  const symbol = selection.symbol;
   if (!isOrderAsset(symbol)) throw Error(tr('銘柄を確認してください。', 'Check the market symbol.'));
   const url = new URL('https://api.pacifica.fi/api/v1/kline');
   url.search = new URLSearchParams({ symbol, interval, start_time: selection.start, end_time: end - 1 });
@@ -252,6 +252,9 @@ export async function pacificaIntervalBar(selection, fetcher = publicMarketFetch
 
 export async function matchChartSelection(selection, data, fetcher = publicMarketFetch) {
   if (selection.provisional) throw Error(tr('確定足を確認できません。', 'Cannot verify a closed candle.'));
+  if (data.symbol != null && (!isOrderAsset(data.symbol) || !Object.hasOwn(series, data.exchange) ||
+      series[data.exchange][1].replace('SOL', data.symbol) !== selection.symbol))
+    throw Error(tr('選択足と照合元の銘柄が一致しません。', 'The selected and reference symbols do not match.'));
   if (data.exchange !== 'pacifica' || selection.minutes <= 5) return matchChartBar(selection, data);
   const end = selection.start + selection.minutes * 60_000;
   const perp = aggregate(data.perp, selection.start, end) ??
@@ -285,7 +288,7 @@ export function matchChartBar(selection, data, venueInterval = null) {
   if ((data.intervalMs ?? step) !== interval) throw Error(tr('選択足と照合元の時間足が一致しません。', 'The selected and reference timeframes do not match.'));
   const perp = venueInterval ?? aggregate(data.perp, selection.start, end, interval);
   const agrees = (bar) => prices.every((k) => Number.isFinite(bar[k]) && bar[k] > 0 &&
-    Math.abs(bar[k] - selection[k]) <= 1e-9 * Math.max(1, bar[k]));
+    Math.abs(bar[k] - selection[k]) <= 1e-9 * bar[k]);
   let previousClose = null;
   if (!perp) throw Error(tr('選択区間の公開価格足が不足しています。', 'Some public candles are missing for this interval.'));
   if (perp.volume === 0 && data.exchange !== 'jupiter' && data.exchange !== 'gmtrade')

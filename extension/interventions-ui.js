@@ -27,8 +27,8 @@ export function showInterventions(container, venue) {
   const status = el('p', '', 'review-status'), body = el('div');
   status.setAttribute('role', 'status');
   details.append(summary, el('p', tr(
-    'この取引所で休止したSOL・BTC・ETH注文のクリックと自己申告です。約定・損益には含みません。口座ごとにこの端末に最新100件を保存します。',
-    'Paused SOL, BTC and ETH order clicks and self-reported decisions on this exchange. Excluded from fills and P&L. This device keeps the latest 100 per account.'
+    'この取引所で休止した注文のクリックと自己申告です。約定・損益には含みません。口座ごとにこの端末に最新100件を保存します。',
+    'Paused order clicks and self-reported decisions on this exchange. Excluded from fills and P&L. This device keeps the latest 100 per account.'
   )), status, body);
   container.append(details);
   container.hidden = false;

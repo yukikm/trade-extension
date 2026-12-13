@@ -1,9 +1,10 @@
 // Private search and generation share one authorization gate. The independent
 // collector never receives credentials, origin, position times or request IDs.
 import { createHash, randomBytes } from 'node:crypto';
+import { compareInstant, parseInstant, selectEvidence, validPage } from '../extension/fundamentals.js';
 import { ApiError } from './market-data.js';
 import { uuid } from './explanation-model.js';
-import { readFundamentalsLicense } from './fundamentals-collection.js';
+import { assertLicensedAsset, readFundamentalsLicense } from './fundamentals-collection.js';
 import { validateSearch, prepareAnalysis, runAnalysis, fundamentalsModel } from './fundamentals-model.js';
 
 const random = () => randomBytes(32).toString('base64url');
@@ -27,6 +28,53 @@ export function credentials(action, body, authorization) {
   const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(authorization)?.[1];
   if (!token) throw unauthorized();
   return digest(token);
+}
+
+// A valid hash proves which text was previewed, not that all the required
+// evidence was included. Replay the same selection against the complete
+// licensed snapshot before reserving a slot. Never ask for a fill timestamp.
+function compatibleSelection({ asset, market, refs }, snapshot) {
+  const { start, end } = market;
+  function matches(time, subMs = '') {
+    const selection = selectEvidence({ asset, start, end, time, subMs }, snapshot, market);
+    return !selection.reason && selection.refs.length === refs.length &&
+      selection.refs.every(({ articleId, versionHash }, i) =>
+        articleId === refs[i].articleId && versionHash === refs[i].versionHash);
+  }
+  if (end - start !== 300_000 || snapshot.window.to === end) return matches(end);
+
+  // Five-minute bars can describe a position at any T in [E, E+5m)
+  // inside the requested UTC hour. The selection changes only when a
+  // version becomes known, or a record or gap leaves the 24-hour window.
+  const day = 86_400_000, bucketStart = snapshot.window.to - 3_600_000;
+  const points = new Map();
+  let precision = 0;
+  function mark({ time, subMs = '' }, after = false) {
+    if (time < end || time >= end + 300_000 || time > snapshot.fetchedAt) return;
+    precision = Math.max(precision, subMs.length);
+    points.set(time + '.' + subMs + (after ? '+' : ''), { time, subMs, after });
+  }
+  mark({ time: end }, end === bucketStart);
+  for (const item of [...snapshot.versions, ...snapshot.exclusions]) {
+    const at = parseInstant(item.versionAvailableAt ?? item.knownAt);
+    mark(at);
+    mark({ ...at, time: at.time + day }, true);
+    if (item.updatedAt) {
+      const updated = parseInstant(item.updatedAt);
+      mark({ ...updated, time: updated.time + day }, true);
+    }
+  }
+  for (const gap of snapshot.gaps) mark({ time: gap.to + day });
+  for (const range of snapshot.coveredIntervals) mark({ time: range.from + day });
+  // The window includes both endpoints. Test its first instant after an
+  // expiry using one more fractional digit than any boundary in this bucket.
+  for (const point of [...points.values()].sort(compareInstant)) {
+    const { time, subMs, after } = point;
+    const tail = after ? subMs.padEnd(precision, '0') + '1' : subMs;
+    if ((time === bucketStart && !tail) || (time === snapshot.fetchedAt && tail)) continue;
+    if (matches(time, tail)) return true;
+  }
+  return false;
 }
 
 // Local SQLite lives in memory. The invite deployment uses the authentication
@@ -63,7 +111,8 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
       if (row.expires <= at || row.revision !== license?.revision || users?.get(row.code_hash) !== row.user_id)
         revoke(row.id);
     }
-    sql.exec('DELETE FROM fundamental_snapshots WHERE expires <= ?', at);
+    for (const row of rows('DELETE FROM fundamental_snapshots WHERE expires <= ? RETURNING id', at))
+      pending.get(row.id)?.abort();
     sql.exec('DELETE FROM fundamental_attempts WHERE at_ms <= ?', at - 60_000);
     sql.exec('DELETE FROM fundamental_reads WHERE at_ms <= ?', at - 60_000);
     return { license, users };
@@ -103,15 +152,22 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
     return { ...row, owner: session(row.session_id, origin) };
   }
 
-  function save(result, owner, license) {
-    const { versions, exclusions, ...meta } = result;
+  function save(query, result, owner, license) {
+    const { version, asset, window, coveredIntervals, gaps, fetchedAt, versions, exclusions } = result;
+    if (result.cursor != null || !Array.isArray(versions) || !Array.isArray(exclusions)) throw stale();
+    const meta = { version, asset, window, coveredIntervals, gaps, fetchedAt };
     const snapshotId = random();
-    // Every page shares the earliest retention deadline, including exclusions.
+    // The collection object and the gate can receive a deletion at different
+    // times. Reject the whole result before saving or returning its first page.
+    const deleted = new Set(license.deleted);
     let expiresAt = Math.min(now() + 300_000, owner.expires, license.expiresAt);
-    for (const version of versions)
-      expiresAt = Math.min(expiresAt, Date.parse(version.observedAt) + license.retentionMs);
-    for (const exclusion of exclusions)
-      expiresAt = Math.min(expiresAt, Date.parse(exclusion.knownAt) + license.retentionMs);
+    for (const [records, field] of [[versions, 'observedAt'], [exclusions, 'knownAt']]) {
+      for (const record of records) {
+        const at = parseInstant(record?.[field]);
+        if (!at || deleted.has(record.articleId)) throw stale();
+        expiresAt = Math.min(expiresAt, at.time + license.retentionMs);
+      }
+    }
     if (!(expiresAt > now())) throw stale();
     const model = license.ai && modelKey?.trim() && usage && canAnalyze(owner.user_id) ? fundamentalsModel : null;
     const pages = [];
@@ -120,8 +176,10 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
     for (let i = 0; i < count || !i; i += 50) {
       const start = Math.max(0, i - versions.length);
       const end = Math.max(0, i + 50 - versions.length);
-      pages.push({ ...meta, snapshotId, expiresAt, model, versions: versions.slice(i, i + 50),
-        exclusions: exclusions.slice(start, end), cursor: i + 50 < count ? random() : null });
+      const page = { ...meta, snapshotId, expiresAt, model, versions: versions.slice(i, i + 50),
+        exclusions: exclusions.slice(start, end), cursor: i + 50 < count ? random() : null };
+      if (!validPage(query, page, now())) throw stale();
+      pages.push(page);
     }
     transaction(() => {
       sql.exec('INSERT INTO fundamental_snapshots (id,session_id,expires,cursor) VALUES (?,?,?,?)',
@@ -144,6 +202,7 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
       sql.exec('UPDATE fundamental_snapshots SET cursor = ? WHERE id = ?', page.cursor, row.id);
       return page;
     }
+    assertLicensedAsset(license, input.asset);
     // Only a new search consumes a slot. Single-use cursors finish that search.
     if (first('SELECT count(*) n FROM fundamental_reads WHERE user_id = ?', owner.user_id).n >=
         license.searchLimit) throw limited();
@@ -152,7 +211,7 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
     signal.throwIfAborted();
     // Never resurrect a search revoked while waiting for the collection DO.
     const active = access();
-    const page = save(result, session(id, origin), active.license);
+    const page = save(input, result, session(id, origin), active.license);
     await schedule(page.expiresAt);
     access();
     session(id, origin);
@@ -164,9 +223,11 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
     if (typeof requestId !== 'string' || !uuid.test(requestId)) throw invalid();
     function check() {
       const { license } = access();
+      // The client keeps articles on AI-only errors. Check the search grant
+      // first so a simultaneous revocation also clears the displayed text.
+      const row = snapshot(input.snapshotId, origin);
       if (!license.ai || !modelKey?.trim() || !usage) throw new ApiError(403, 'feature_disabled');
       const ai = authenticate(id, origin);
-      const row = snapshot(input.snapshotId, origin);
       if (row.owner.user_id !== ai.user) throw new ApiError(403, 'forbidden');
       if (row.cursor) throw stale();
       return { ...row, ai };
@@ -175,8 +236,10 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
     const pages = rows('SELECT data FROM fundamental_pages WHERE snapshot_id = ? ORDER BY page', row.id)
       .map(page => JSON.parse(page.data));
     if (pages[0]?.model !== fundamentalsModel) throw stale();
-    const prepared = await prepareAnalysis(input, { ...pages[0],
-      versions: pages.flatMap(p => p.versions), exclusions: pages.flatMap(p => p.exclusions) }, now());
+    const archive = { ...pages[0], cursor: null,
+      versions: pages.flatMap(p => p.versions), exclusions: pages.flatMap(p => p.exclusions) };
+    const prepared = await prepareAnalysis(input, archive, now());
+    if (!compatibleSelection(input, archive)) throw stale();
     const { ai, session_id } = check();
     const controller = new AbortController();
     const abort = AbortSignal.any([signal, controller.signal, ...(ai.signal ? [ai.signal] : [])]);
@@ -188,8 +251,8 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
       sql.exec('UPDATE fundamental_snapshots SET consumed = 1 WHERE id = ?', row.id);
       return usage.reserve(ai.user, requestId, 'standard', prepared.ceiling);
     });
-    pending.set(id, controller);
-    pending.set(session_id, controller);
+    const keys = [id, session_id, row.id];
+    for (const key of keys) pending.set(key, controller);
     try {
       const analysis = await runAnalysis({ modelKey, fetcher }, prepared, abort, settle);
       abort.throwIfAborted();
@@ -202,9 +265,10 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
       // client to erase the articles even if a transport error arrives first.
       clean();
       if (now() >= row.expires || !first('SELECT 1 FROM fundamental_sessions WHERE id = ?', session_id)) throw stale();
+      authenticate(id, origin);
       throw error;
     } finally {
-      for (const key of [id, session_id]) if (pending.get(key) === controller) pending.delete(key);
+      for (const key of keys) if (pending.get(key) === controller) pending.delete(key);
     }
   }
 

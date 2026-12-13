@@ -63,7 +63,9 @@ test('market, version, source, synthetic metadata and UTF-8 size are validated b
     { venue: 'pacifica' }, { symbol: 'ETH' }, { synthetic: true }, { wallet: 'unexpected' }])
     assert.throws(() => parse(bad && !Array.isArray(bad) && Object.keys(bad).length ? { ...file, ...bad } : bad));
   for (const venue of ['gmtrade', 'jupiter', 'unknown']) assert.throws(() => parse({ ...file, venue }, venue));
-  assert.throws(() => parse({ ...file, symbol: 'DOGE' }, 'bulk', 'DOGE'));
+  assert.equal(parse({ ...file, symbol: 'DOGE' }, 'bulk', 'DOGE').symbol, 'DOGE');
+  assert.throws(() => parse({ ...file, symbol: 'DOGE' }, 'bulk', '1000DOGE'));
+  assert.throws(() => parse({ ...file, symbol: '../DOGE' }, 'bulk', '../DOGE'));
   assert.throws(() => parseExecutionEvidence('{', 'bulk', 'SOL'));
   assert.throws(() => parseExecutionEvidence('板'.repeat(Math.ceil(maxExecutionEvidenceBytes / 3)), 'bulk', 'SOL'), /8 MiB/);
   assert.throws(() => parse({ ...file, rows: Array(10001).fill(null) }), /10,000/);

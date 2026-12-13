@@ -36,7 +36,7 @@ function cachedMatch(data, venue, bar, now, symbol) {
   const spot = interval(data.spot, bar.start - 12 * width);
   const perp = interval(data.perp, bar.start - (venue === 'phoenix' ? step : 0), isOracle(venue));
   // Never let Pacifica's direct interval fallback turn a cache probe into a request.
-  const input = { exchange: venue, spot, perp };
+  const input = { exchange: venue, spot, perp, spotSpec:data.spotSpec };
   const match = matchChartBar(bar, input);
   return match.spot && Number.isFinite(match.volumeRatio) ? { match, input } : null;
 }
@@ -52,7 +52,7 @@ export async function clickCandle(venue, raw, { now = Date.now(), fetcher = publ
     try {
       const cached = await readCache(venue, symbol);
       const verified = cachedMatch(cached, venue, bar, now, symbol);
-      if (verified) return { ...verified.match, oracle, retrievedAt: cached.retrievedAt,
+      if (verified) return { ...verified.match, oracle, spotSource:cached.spotSpec?.label, retrievedAt: cached.retrievedAt,
         ...capture(verified.input, cached.retrievedAt) };
     } catch { /* A missing or conflicting cache entry needs an independent read. */ }
   }
@@ -64,6 +64,6 @@ export async function clickCandle(venue, raw, { now = Date.now(), fetcher = publ
     ? await loadChartMinute(venue, bar.start, { now: end, symbol, fetcher })
     : await loadMarket(venue, { now: end, symbol, fetcher, chartMinutes: bar.minutes, chartOnly: true, allowPerpOnly: true });
   const match = await matchChartSelection(bar, data, fetcher);
-  return { ...match, oracle, gaps: data.gaps, retrievedAt: data.retrievedAt,
+  return { ...match, oracle, spotSource:data.spotSpec?.label, gaps: data.gaps, retrievedAt: data.retrievedAt,
     ...capture(data, data.retrievedAt, match.perp), ...(data.spotError && { spotError: data.spotError }) };
 }

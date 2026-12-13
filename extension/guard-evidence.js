@@ -4,7 +4,7 @@ import { createPhoenixClock, phoenixStateDigest, digest } from './phoenix-guard-
 import { scopedMarketFetch, subscribe } from './public-market-reads.js';
 import { guardOrderLot } from './order-lots.js';
 import { tr, currentLanguage } from './i18n.js';
-import { isOrderAsset } from './markets.js';
+import { snapshotMarketId } from './account-snapshot.js';
 import {
   publicKey,
   request,
@@ -189,7 +189,7 @@ async function historyEvidence(venue, account, pdaIndex, subaccount, fetcher, cl
         rows.length === r.positions.length &&
         rows.every((p) => p.net != null),
       coverage:
-        tr('Jupiter JLPのSOL・BTC・ETHを対象に、公開履歴の損益から取引・借入・清算料を控除。ネットワーク費用と外部スワップ費用は対象外。照合済み決済 ', 'Jupiter JLP SOL, BTC and ETH P&L after trading, borrowing and liquidation fees. Excludes network and external swap fees. Verified closes: ') +
+        tr('Jupiter JLPのトークン照合済み市場を対象に、公開履歴の損益から取引・借入・清算料を控除。ネットワーク費用と外部スワップ費用は対象外。照合済み決済 ', 'Jupiter JLP P&L for verified tokens after trading, borrowing and liquidation fees. Excludes network and external swap fees. Verified closes: ') +
         rows.length +
         tr('件。', '.'),
     };
@@ -309,7 +309,7 @@ export function createGuardService({
     if (![pdaIndex, subaccount].every((n) => Number.isInteger(n) && n >= 0 && n <= 255))
       throw Error(tr('サブ口座の番号を確認してください。', 'Check the subaccount number.'));
     const { dailyLimit, lossThreshold, cooldownMs, timeZone, symbol = 'SOL' } = msg;
-    if (!isOrderAsset(symbol))
+    if (!snapshotMarketId(venue, symbol))
       throw Error(tr('休止対象の銘柄を確認してください。', 'Check the market for safeguards.'));
     const dailyOnly = msg.dailyOnly === true && !dailyLimit && !lossThreshold;
     const basis = dailyOnly ? 'posted-cashflows' : msg.dailyBasis;

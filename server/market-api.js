@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { ApiError, createMarketData, registries } from './market-data.js';
+import { ApiError, marketDirectory, publicMarketAllowed } from './market-data.js';
 import { localFundamentals } from './fundamentals-loopback.js';
 import { fundamentalsRoute } from './fundamentals-api.js';
 import { createExplanations } from './explanations.js';
@@ -22,7 +22,7 @@ function checkCommentary(body, now) {
   if (
     !object(body) ||
     Object.keys(body).length !== 3 ||
-    !registries.has(body.market) ||
+    !publicMarketAllowed(body.market) ||
     !Number.isSafeInteger(body.asOf) ||
     body.asOf < 0 ||
     body.asOf > now ||
@@ -135,7 +135,7 @@ export function createMarketServer(options = {}) {
   if (beta && (!isAbsolute(config.invitesFile || '') ||
       !origins.every(value => /^chrome-extension:\/\/[a-p]{32}$/.test(value))))
     throw Error('Set an absolute EXPLANATIONS_INVITES_FILE and exact EXPLANATIONS_EXTENSION_ORIGIN values together');
-  const marketData = new Map([...registries].map(([id, spec]) => [id, createMarketData(config, spec)]));
+  const marketData = marketDirectory(config);
   const explanations = createExplanations(config);
   const fundamentals = beta ? null : localFundamentals(config, explanations);
   const server = createServer(
@@ -200,9 +200,9 @@ export function createMarketServer(options = {}) {
         }
         const match = /^\/v1\/markets\/([^/]+)\/(snapshot|bars|materials)$/.exec(url.pathname);
         if (!match) throw new ApiError(404, 'not_found');
-        if (!marketData.has(match[1])) throw new ApiError(404, 'unknown_market');
+        if (!publicMarketAllowed(match[1])) throw new ApiError(404, 'unknown_market');
         if (req.method !== 'GET') throw new ApiError(405, 'method_not_allowed');
-        send(200, await marketData.get(match[1])(match[2], url.searchParams));
+        send(200, await marketData(match[1], match[2], url.searchParams));
       } catch (e) {
         const err =
           e instanceof ApiError

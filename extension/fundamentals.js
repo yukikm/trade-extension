@@ -1,7 +1,7 @@
 // Shared by the extension and the two servers. T and its fractional tail
 // never cross the search boundary: the server only sees query.
+import { isMarketSymbol } from './markets.js';
 const HOUR = 3_600_000, DAY = 24 * HOUR;
-const assets = ['SOL', 'BTC', 'ETH'];
 const stamp = n => Number.isSafeInteger(n) && n >= 0 && n < 8.64e15;
 const digits = value => typeof value === 'string' && /^(?:0|[1-9]\d*)$/.test(value);
 const exact = (o, keys) => o && typeof o === 'object' && !Array.isArray(o) &&
@@ -29,7 +29,7 @@ export function compareInstant(a, b) {
 }
 
 export function evidenceWindow({asset, start, end, time = end, subMs = '', afterMs = false}) {
-  if (!assets.includes(asset) || !stamp(start) || !stamp(end) || !stamp(time) || start >= end ||
+  if (!isMarketSymbol(asset) || !stamp(start) || !stamp(end) || !stamp(time) || start >= end ||
       end > time || typeof subMs !== 'string' || (subMs && !/^\d*[1-9]$/.test(subMs))) return null;
   const daily = end - start === DAY;
   if (daily && (end % DAY || time !== end || subMs)) return null;
@@ -94,28 +94,43 @@ export function articleURL(raw) {
   } catch { return null; }
 }
 
-const names = {SOL:/\b(?:Solana|SOL)\b/i, BTC:/\b(?:Bitcoin|BTC)\b/i, ETH:/\b(?:Ethereum|Ether|ETH)\b/i};
+// Names are optional synonyms. Preserve the exact tagged ticker including
+// multipliers and separators. For ordinary words like NEAR require capitals.
+const names = {SOL:/\bSolana\b/i, BTC:/\bBitcoin\b(?![- ](?:Cash|SV|Gold)\b)/i,
+  ETH:/\b(?:Ethereum(?![- ]Classic\b)|Ether)\b/i, HYPE:/\bHyperliquid\b/i, DOGE:/\bDogecoin\b/i, ZEC:/\bZcash\b/i,
+  BCH:/\bBitcoin[- ]Cash\b/i, ETC:/\bEthereum[- ]Classic\b/i};
+function mentions(asset, sentence) {
+  if (names[asset]?.test(sentence)) return true;
+  const tickers = sentence.match(/[\w]+(?:[.-][\w]+)*/g);
+  return !!tickers?.includes(asset);
+}
 const topics = [
   /\b(?:regulat\w+|legislation|lawsuits?|bans?|banned|SEC|ETFs?|exchange[- ]traded funds?)\b/i,
   /\b(?:institutions?|institutional|treasur(?:y|ies)|inflows?|outflows?|supply|issuance|burn(?:ed|s|ing)?|unlock\w*|halving)\b/i,
   /\b(?:adopt\w*|integrat\w+|settlements?|payments?|partnership|upgrad\w+|hard fork|outages?|downtime|disrupt\w+)\b/i,
-  /\b(?:restart\w*|restor\w+|resum\w+|halts?|halted|withdrawals?|deposits?|transfer restrictions?)\b/i,
+  /\b(?:restart\w*|restor\w+|resum\w+|halts?|halted|withdrawals?|deposits?|transfer restrictions?|block production|network congestion)\b/i,
 ];
 const promo = /\b(?:sponsored|advertisement|partner content|promoted|press release|price (?:predictions?|targets?|forecasts?|analysis|today)|technical analysis|buy now|presale|promo code)\b/i;
 const priceReport = /\b(?:price|rises?|falls?|soars?|tumbles?|surges?|rall(?:y|ies)|trades? (?:at|above|below)|predictions?|forecasts?)\b/i;
-export function articleTopic(asset, {headline, summary}) {
-  if (!assets.includes(asset) || promo.test(headline + ' ' + summary)) return false;
+export function articleTopic(asset, {headline, summary, symbols = []}) {
+  if (!isMarketSymbol(asset) || promo.test(headline + ' ' + summary)) return false;
+  const peers = new Set(Object.keys(names));
+  for (const tag of symbols) if (typeof tag === 'string' && tag.endsWith('USD') && isMarketSymbol(tag.slice(0, -3)))
+    peers.add(tag.slice(0, -3));
+  peers.delete(asset);
   // A ticker list or a price report mentioning a theme is not enough.
   // Require an unambiguous sentence about the tagged asset itself.
   return [headline, summary].some(text => typeof text === 'string' &&
-    text.split(/[.!?;]+(?:\s|$)/).some(sentence => names[asset].test(sentence) &&
-      !assets.some(other => other !== asset && names[other].test(sentence)) &&
+    text.split(/[.!?;]+(?:\s|$)/).some(sentence => mentions(asset, sentence) &&
+      ![...peers].some(other => mentions(other, sentence)) &&
       !priceReport.test(sentence) && topics.some(pattern => pattern.test(sentence))));
 }
 
 // Check both sides of the model boundary. Keep factual past-tense reports
 // (e.g. a fund closed a position) distinct from instructions to trade.
 const solicitations = [
+  /(?:^|[.!?,:;“"'—]|\b(?:please|must|should|now|immediately)\b)\s*(?:trade|short|long|hold)\s+\$[a-z0-9]/i,
+  /(?:^|[.!?,:;“"'—])\s*(?:[Tt]rade|[Ss]hort|[Ll]ong|[Hh]old)\s+[A-Z\d]+(?:[._-][A-Z\d]+)*(?:\s+(?:now|today|immediately))?(?=[.!?,;\s]|$)/,
   /(?:^|[.!?,:;“"'—]|\b(?:please|must|should|now|let['’]s|immediately|time to)\b)\s*(?:buy|sell|invest|purchase|accumulate|dump)\b/i,
   /\b(?:trade|short|long|hold)\s+\$?(?:sol|solana|btc|bitcoin|eth|ethereum|ether|now|today|your)\b/i,
   /\b(?:recommend|consider|suggest|start)\s+(?:buying|selling|investing|trading|purchasing|shorting|holding|going (?:long|short)|opening a position)\b/i,
@@ -161,7 +176,7 @@ const validExclusion = v => digits(v?.articleId) && parseInstant(v.knownAt) &&
   (v.detail === undefined || ['language', 'topic', 'source', 'version'].includes(v.detail));
 
 export function validPage(query, page, now = Date.now(), firstPage = page) {
-  if (page?.version !== 1 || page.asset !== query.asset || !assets.includes(query.asset) ||
+  if (page?.version !== 1 || page.asset !== query.asset || !isMarketSymbol(query.asset) ||
       page.window?.from !== query.bucketEnd - query.hours * HOUR || page.window?.to !== query.bucketEnd ||
       !token(page.snapshotId) || !(page.cursor === null || token(page.cursor)) ||
       !stamp(page.fetchedAt) || page.fetchedAt > now + 60_000 || !stamp(page.expiresAt) ||
@@ -243,6 +258,11 @@ export function selectEvidence(context, response, market) {
   const {asset, start, end} = context;
   const lower = {time:window.from, subMs:window.subMs}, upper = {time:window.to, subMs:window.subMs};
   const {latest, invalid} = latestVersions(response, asset, lower, upper);
+  // Compare only versions present in this search. A publication date alone
+  // cannot establish that the previous text was known at the opening fill.
+  const opened = context.phase === 'close' && stamp(context.openedAt) &&
+    {time:context.openedAt, subMs:context.openedSubMs ?? ''};
+  const opening = opened && latestVersions(response, asset, {...opened, time:opened.time - DAY}, opened).latest;
   result.unverified = invalid;
   result.gaps = gapsWithin(window, response);
   const exclude = key => { result.excluded[key] = (result.excluded[key] ?? 0) + 1; };
@@ -263,6 +283,14 @@ export function selectEvidence(context, response, market) {
   const priority = item => item.relation === 'before' ? 0 : 1;
   let before = 0, ineligible = false;
   for (const item of unique.sort((a, b) => priority(a) - priority(b) || byTime(b, a) || byId(a, b))) {
+    if (opened) {
+      const at = parseInstant(item.versionAvailableAt);
+      const ambiguous = context.openedAfterMs && !opened.subMs && at.time === opened.time;
+      const prior = opening.get(item.articleId);
+      item.newSinceOpen = !ambiguous && compareInstant(at, opened) > 0;
+      item.revisedSinceOpen = !!(item.newSinceOpen && prior && !prior.reason &&
+        prior.item.versionHash !== item.versionHash);
+    }
     const issue = sendIssue(item);
     if (!priority(item)) {
       before++;
@@ -306,6 +334,50 @@ function validSummary(text, locale) {
     locale === 'en' && /[a-z]/i.test(text) && !/[^\p{Script=Latin}\p{Script=Common}\p{M}]/u.test(text);
 }
 
+// Check only explicit statements. Negated decisions are not approvals or
+// rejections, and a mixed account cannot prove either stage on its own.
+function decisionClaims(text) {
+  const affirmative = text.replace(/\b(?:not|never)\s+(?:yet\s+)?(?:been\s+)?(?:approved|granted|rejected|denied)\b/gi, '');
+  return {
+    approved: /\b(?:approves|approved|granted|greenlit|cleared)\b|(?:承認|認可)(?:された|した|を受けた|済)/i.test(affirmative),
+    rejected: /\b(?:rejects|rejected|denies|denied)\b|(?:却下|否決)(?:された|した|を受けた|済)/i.test(affirmative),
+  };
+}
+
+// A valid enum can still turn a pending filing into a decision or a venue
+// restriction into a chain outage. Reject clear mismatches only. Never infer
+// the effect from keywords, or use the market to repair a model response.
+function consistentEvent(article, {channel, stage, summary, effect}) {
+  const source = article.headline + ' ' + article.summary;
+  const filing = /\b(?:files? for|filed|filing|submit(?:s|ted)?|application|seeks? approval)\b/i.test(source);
+  const pending = /\b(?:pending|under review|awaiting (?:a |the )?(?:decision|approval)|no decision|not (?:yet )?(?:been )?approved)\b/i.test(source);
+  if (filing || pending || /\bETFs?\b/i.test(source)) {
+    const stated = decisionClaims(source), claimed = decisionClaims(summary);
+    if (stated.approved && !stated.rejected && (stage === 'rejected' || claimed.rejected)) return false;
+    if (stated.rejected && !stated.approved && (stage === 'approved' || claimed.approved)) return false;
+    if ((filing || pending) && !stated.approved && !stated.rejected) {
+      if (['approved', 'rejected'].includes(stage) || claimed.approved || claimed.rejected) return false;
+      if (pending && /\b(?:ETF|application|proposal|filing)\b/i.test(source) && effect !== 'unknown') return false;
+    }
+  }
+
+  const transferPause = /\b(?:exchange|trading platform)\b/i.test(source) && /\b(?:withdrawals?|deposits?)\b/i.test(source) &&
+    /\b(?:paus(?:es?|ed)|suspend(?:s|ed)?|halt(?:s|ed)?|suspension)\b/i.test(source);
+  const chainOutage = /\b(?:outage|downtime|(?:network|chain|blockchain|protocol|block production) (?:is |remains? )?(?:down|offline|halted|stopped))\b/i;
+  if (transferPause && !chainOutage.test(source) && (channel === 'network' ||
+      chainOutage.test(summary) || /(?:ネットワーク|チェーン)(?:が|の)?(?:障害|停止)/.test(summary))) return false;
+
+  const ongoing = /\b(?:ongoing outage|(?:remains?|still) (?:offline|down|suspended|halted|paused)|not (?:yet )?(?:been )?(?:resolved|restored|resumed))\b/i.test(source);
+  const recovery = text => /\b(?:resolved|resumed|restored|recovered|restarted|back online|ended|lifted|fixed)\b|(?:復旧|再開|解消)(?:された|した|済)/i
+    .test(text.replace(/\bnot (?:yet )?(?:been )?(?:resolved|restored|resumed)\b/gi, ''));
+  if (ongoing && !recovery(source) && (stage === 'resolved' || recovery(summary))) return false;
+  if (channel === 'network' && chainOutage.test(source)) {
+    if (ongoing && !recovery(source) && effect === 'positive') return false;
+    if (!ongoing && recovery(source) && (stage === 'active' || effect === 'negative')) return false;
+  }
+  return true;
+}
+
 // Validate the strict schema again on receipt. Cross-field checks (including
 // the input's reference order) cannot be delegated to a JSON schema.
 export function validOutput(input, output) {
@@ -322,7 +394,8 @@ export function validOutput(input, output) {
         !['positive', 'negative', 'unknown'].includes(effect) ||
         !['none', 'unconfirmed', 'ambiguous', 'insufficient'].includes(uncertainty)) return false;
     const uncertain = channel === 'other' || ['proposal', 'filed', 'unclear'].includes(stage);
-    return (effect === 'unknown') === (uncertainty !== 'none') && (!uncertain || effect === 'unknown');
+    return (effect === 'unknown') === (uncertainty !== 'none') && (!uncertain || effect === 'unknown') &&
+      consistentEvent(input.articles[i], event);
   });
 }
 

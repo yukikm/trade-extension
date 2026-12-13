@@ -9,7 +9,7 @@ const urls = {
   jupiter: symbol => 'https://jup.ag/perps/long/SOL-' + symbol,
   gmtrade: symbol => 'https://gmtrade.xyz/trade/' + symbol + '-USD',
 };
-const prices = { BTC: 50000, ETH: 2000 };
+const prices = { BTC: 50000, ETH: 2000, '1000PEPE': 24 };
 
 function ticket(venue, symbol) {
   const forms = {
@@ -66,7 +66,7 @@ function ticket(venue, symbol) {
 
 async function fixture(route) {
   const url = new URL(route.request().url());
-  const symbol = /(?:BTC|ETH)/.exec(url.href)?.[0];
+  const symbol = Object.keys(prices).find(ticker => url.href.includes(ticker));
   if (!symbol) return route.abort();
   for (const [venue, build] of Object.entries(urls)) {
     if (url.href === build(symbol)) return route.fulfill({ contentType: 'text/html', body: ticket(venue, symbol) });
@@ -165,7 +165,7 @@ async function checkOrder(browser, venue, symbol, { chartPage, live = Boolean(ch
         if (venue !== 'jupiter') return value.quantity === next && value;
         const quote = await page.locator('button > [aria-live="polite"][aria-atomic="true"]:visible')
           .filter({hasText:'Long/Buy '}).innerText();
-        const match = /^Long\/Buy ([\d.,]+) (SOL|BTC|ETH)$/.exec(quote.trim());
+        const match = /^Long\/Buy ([\d.,]+) ([A-Z0-9._-]+)$/.exec(quote.trim());
         return match?.[2] === symbol && Number(match[1].replaceAll(',', '')) === value.quantity && value;
       }, 20000, 'updated order estimate');
       assert.ok(state.notional > original.notional && state.takeProfit > original.takeProfit);
@@ -248,7 +248,7 @@ async function checkOrder(browser, venue, symbol, { chartPage, live = Boolean(ch
         assert.match(await editor.locator('#context').textContent(), new RegExp('BULK · ' + symbol + '\\s'));
         await editor.close();
       }
-      await page.locator('#market').evaluate(node => { node.textContent = node.textContent.replace(/BTC|ETH/, 'SOL'); });
+      await page.locator('#market').evaluate((node, ticker) => { node.textContent = node.textContent.replace(ticker, 'SOL'); }, symbol);
       await pauseUntil(() => panel.read(root => root.getElementById('save').disabled &&
         root.getElementById('n1').textContent === '—'), 5000, 'stale ' + venue + ' ticket');
       assert.equal(await panel.read(root => root.querySelector('[data-change-value]') === null), true,
@@ -291,7 +291,7 @@ async function checkWindowStorage(browser) {
 module.exports = { checkOrder };
 if (require.main === module) (async () => {
   const live = process.argv.includes('--live');
-  const markets = live && process.argv.includes('--eth') ? ['ETH'] : ['BTC','ETH'];
+  const markets = live ? (process.argv.includes('--eth') ? ['ETH'] : ['BTC','ETH']) : Object.keys(prices);
   const requested = process.argv.filter(arg => Object.hasOwn(urls,arg));
   const venues = live && requested.length ? requested : Object.keys(urls);
   for (const symbol of markets) {

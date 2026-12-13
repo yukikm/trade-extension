@@ -45,7 +45,7 @@ function fixture(position = '1', symbol = 'SOL', oppositeUntil = null, accountPr
 }
 
 test('BULK requires the current ticket, modal and position all to match the selected market', () => {
-  for (const symbol of ['BTC','ETH']) {
+  for (const symbol of ['BTC','ETH','DOGE','1000PEPE','MARKET-NEW']) {
     const s = fixture('1',symbol);
     s.publicRisk.positions['SOL-USD'] = { quantity:-1 };
     assert.equal(s.ask(),true);
@@ -59,7 +59,7 @@ test('BULK requires the current ticket, modal and position all to match the sele
     s.location.pathname = '/trade/SOL-USD';
     assert.equal(s.ask(),false);
   }
-  assert.equal(fixture('1','DOGE').ask(),false);
+  assert.equal(fixture('1','DOGE-USD').ask(),false);
 });
 
 test('BULK returns the active order type only with a verified ticket', () => {

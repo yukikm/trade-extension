@@ -5,13 +5,15 @@
 export function installJupiterGuardIdentity(expected, channel, path, until, symbol = 'SOL', accountProbe) {
   const read = accountProbe === 'read';
   // Strip only the collateral prefix. A history ticker may itself contain a hyphen.
-  const market = read
-    ? /^\/perps\/(?:long|short)\/(SOL|[^/-]+-[^/]+)\/?$/.exec(path)?.[1]?.replace(/^[^-]+-/, '').toUpperCase()
-    : /^\/perps\/(?:long|short)\/(SOL|SOL-SOL|USDC-SOL|(?:SOL|BTC|ETH|USDC)-(?:BTC|ETH))\/?$/.exec(path)?.[1]?.split('-').at(-1);
+  const pair = /^\/perps\/(?:long|short)\/(SOL|[^/-]+-[^/]+)\/?$/.exec(path)?.[1];
+  const raw = pair?.replace(/^[^-]+-/, '');
+  const market = read ? raw?.toUpperCase() : raw;
   if (
     location.origin !== 'https://jup.ag' ||
     location.pathname !== path ||
     !market || market !== symbol ||
+    (!read && (!/^(?=.{1,32}$)(?=.*[A-Z])[A-Z0-9]+(?:[._-][A-Z0-9]+)*$/.test(market) ||
+      /-(?:USD|USDC|USDT|PERP)$/.test(market))) ||
     (read ? location.search || location.hash :
       !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(expected) || !/^[a-f0-9-]{36}$/.test(channel)) ||
     !Number.isSafeInteger(until) ||

@@ -140,7 +140,7 @@ function replayCosts(model, options, entryPrice, exitPrice, entryTime, exitTime,
 // The live form fixes base units even at a slipped entry. USD-sized simulations
 // instead keep the quote value fixed. Reuse this basis when reviewing fees.
 export function entryNotional(notional, unit, side, slippageBps) {
-  if (!isOrderAsset(unit)) return notional;
+  if (!isOrderAsset(unit) || ['USD', 'USDC', 'USDT'].includes(unit)) return notional;
   return notional * (1 + ((side === 'long' ? 1 : -1) * slippageBps) / 10_000);
 }
 

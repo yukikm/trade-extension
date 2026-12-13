@@ -1,3 +1,4 @@
+import { isMarketSymbol } from './markets.js';
 import { receiptTerms } from './order-intent.js';
 import { matchesPacificaOrder } from './pacifica-order-match.js';
 import { matchesPoolFill } from './pool-fill-reference.js';
@@ -20,7 +21,7 @@ const kinds = {
 export function referenceLabel(p) {
   if (!Object.hasOwn(kinds, p?.venue) || p.mode !== 'live' || p.dataMode !== 'live-order' ||
       !p.account || !Number.isSafeInteger(p.time) || !['open','increase','open-or-increase'].includes(receiptTerms(p)?.purpose) ||
-      !['long','short'].includes(p.side) || !['SOL','BTC','ETH'].includes(p.symbol)) return null;
+      !['long','short'].includes(p.side) || !isMarketSymbol(p.symbol)) return null;
   const [, ja, en] = kinds[p.venue];
   return tr(ja, en);
 }

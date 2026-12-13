@@ -1,9 +1,10 @@
+import { isOrderAsset } from './markets.js';
 // A reconciliation of supplied account statements. No venue liquidation rule
 // or mark-to-market PnL formula is inferred from an account balance.
 import { decimal, numeric, textAmount, UNIT } from './decimal.js';
 import { tr } from './i18n.js';
 
-export const crossMarket = (venue,symbol) => ['bulk','pacifica','phoenix'].includes(venue) && ['SOL','BTC','ETH'].includes(symbol);
+export const crossMarket = (venue,symbol) => ['bulk','pacifica','phoenix'].includes(venue) && isOrderAsset(symbol);
 const time = n => Number.isSafeInteger(n) && n > 0 && n <= 8.64e15;
 const ref = s => typeof s === 'string' && s.length > 0 && s.length <= 200 && s.trim() === s;
 const amount = s => typeof s === 'string' && /^-?(?:0|[1-9]\d{0,19})(?:\.\d{1,20})?$/.test(s) ? decimal(s) : null;

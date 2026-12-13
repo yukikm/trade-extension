@@ -33,7 +33,7 @@ const TICKER = { ...publicTradeQuotes, gmtrade: gmtradeTicker };
 const finite = (value) => typeof value === 'number' && Number.isFinite(value);
 
 export async function fetchTicker(venue, symbol, fetcher, clock) {
-  if (!Object.hasOwn(TICKER, venue) || (venue === 'gmtrade' && symbol !== 'SOL')) return null;
+  if (!isOrderAsset(symbol) || !Object.hasOwn(TICKER, venue) || (venue === 'gmtrade' && !gmtradeTicker.supports(symbol))) return null;
   const provider = TICKER[venue];
   const response = await fetcher(venue === 'gmtrade' ? provider.url : provider.url(symbol), {
     credentials: 'omit',
@@ -252,6 +252,7 @@ export function createLiveService({
               spot: data.spot,
               perp: data.perp,
               spotSource: data.spotSource,
+              spotSpec: data.spotSpec,
               perpSource: data.perpSource,
               priceBasis: data.priceBasis,
             }
@@ -322,7 +323,7 @@ export function createLiveService({
   }
 
   function marketTicker(venue, symbol, signal) {
-    if (!Object.hasOwn(TICKER, venue) || (venue === 'gmtrade' && symbol !== 'SOL')) return Promise.resolve(null);
+    if (!isOrderAsset(symbol) || !Object.hasOwn(TICKER, venue) || (venue === 'gmtrade' && !gmtradeTicker.supports(symbol))) return Promise.resolve(null);
     return cachedRead(requests, marketKey(venue, symbol) + '-ticker', clock,
       (quote, at) => Math.min(at + 15_000, quote.validUntil), lifetime =>
         fetchTicker(venue, symbol, scopedMarketFetch(fetcher, lifetime), clock), Infinity, signal);

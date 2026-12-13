@@ -16,7 +16,7 @@ const {launchOptions}=require('./extension-browser.cjs');
     await page.goto('https://app.pacifica.fi/trade/SOL');
     await page.addScriptTag({path:require.resolve('./guard-port-fixture.js')});
     await page.clock.setFixedTime(new Date('2026-01-01T12:00:00Z'));
-    for(const file of ['order-decision.js','pause-advice.js','live-guard-ui.js'])
+    for(const file of ['order-decision.js','history-market.js','pause-advice.js','live-guard-ui.js'])
       await page.addScriptTag({path:path.join(__dirname,'../extension',file)});
     await page.evaluate(()=>{
       const runtimeId='fixture',url='chrome-extension://fixture/dashboard.html';

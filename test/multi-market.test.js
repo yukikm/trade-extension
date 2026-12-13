@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loadMarket, loadExitDay } from '../extension/market.js';
+import { demoEntryPrice, demoMarket, loadChartMinute, loadMarket, loadExitDay, loadRecentPerp } from '../extension/market.js';
 import { candleContext } from '../extension/analysis.js';
 import { marketExplanation } from '../extension/pretrade-explanations.js';
 import { orderBook, priceAtSize } from '../extension/book-impact.js';
@@ -10,6 +10,8 @@ import { reviewSpotCache } from '../extension/review-spot.js';
 import { similarTrades, accountKey } from '../extension/similar-trades.js';
 import { createExitMarkets } from '../extension/exit-markets.js';
 import { jupiterMints } from '../extension/markets.js';
+import { matchChartSelection } from '../extension/live-chart.js';
+import { discoveredSpotSeries } from '../extension/spot-series.js';
 
 const now = Date.UTC(2026, 11, 5, 12), step = 300_000, time = now - step;
 const row = { t: time, o: '1000', h: '1100', l: '990', c: '1050', v: '3', i: '5m' };
@@ -90,7 +92,7 @@ for (const symbol of ['SOL', 'BTC', 'ETH']) {
 test('unsupported markets and unknown providers cannot cause cross-asset requests', async () => {
   let calls = 0;
   const fetcher = () => { calls++; };
-  for (const options of [{ symbol: 'BTC/ETH' }, { symbol: 'ETH', spotProvider: 'invalid' }, { symbol: 'NEAR' }])
+  for (const options of [{ symbol: 'BTC/ETH' }, { symbol: 'ETH', spotProvider: 'invalid' }, { symbol: 'NEAR-USD' }])
     await assert.rejects(loadMarket('bulk', { now, fetcher, ...options }), /銘柄/);
   assert.equal(calls, 0);
   for (const side of ['base', 'quote']) {
@@ -223,4 +225,127 @@ test('local BTC and ETH candles validate the market ID, freshness and series bef
     await assert.rejects(load({ seriesId: 'orca-sol-usdc:spot:usd:5m' }));
     await assert.rejects(load({ freshness: 'stale' }));
   }
+});
+
+const ticker = 'L2.TEST_V2';
+function searchResults() {
+  const token = (address, symbol, coin) => ({
+    type: 'token', id: 'test_' + address, attributes: { address, symbol, coingecko_coin_id: coin },
+  });
+  const pool = (address, reserve) => ({
+    id: 'test_' + address, type: 'pool', attributes: { address, reserve_in_usd: reserve },
+    relationships: {
+      base_token: { data: { type: 'token', id: 'test_payment' } },
+      quote_token: { data: { type: 'token', id: 'test_asset' } },
+    },
+  });
+  return { data: [pool('low', '100'), pool('high', '200')], included: [
+    token('asset', ticker, 'test-asset'), token('payment', 'USDC', 'usd-coin'),
+  ] };
+}
+
+test('dynamic references verify both token addresses and coin IDs and keep one pool across timeframes and replay', async () => {
+  const { validSpotMarket } = await import('../extension/spot-series.js');
+  const market = 'gt:' + ticker + ':test:high';
+  assert.ok(validSpotMarket(ticker, market));
+  assert.ok(!validSpotMarket('L2', market));
+  assert.ok(!validSpotMarket(ticker, market + '/x'));
+  let searches = 0, reads = 0, wrong = false;
+  const fetcher = async (href, options) => {
+    assert.equal(options.credentials, 'omit');
+    const url = new URL(href);
+    if (url.host === 'mainnet-api1.bulk.trade') {
+      assert.equal(url.searchParams.get('symbol'), ticker + '-USD');
+      return Response.json([{ ...row, s: ticker + '-USD', i: url.searchParams.get('interval') }]);
+    }
+    if (url.pathname === '/api/v2/search/pools') {
+      searches++;
+      assert.equal(url.searchParams.get('query'), ticker);
+      assert.equal(url.searchParams.get('include'), 'base_token,quote_token');
+      return Response.json(searchResults());
+    }
+    if (url.host === '127.0.0.1:8787') {
+      assert.equal(url.pathname, '/v1/markets/' + market + '/bars');
+      return Response.json({ market, quote: 'USD', priceKind: 'spot', intervalMs: step, freshness: 'fresh',
+        data: [{ closed: true, startAt: time, endAt: now, availableAt: now, open: 1, high: 2, low: 1, close: 2, volume: 20 }] });
+    }
+    reads++;
+    assert.equal(url.pathname, '/api/v2/networks/test/pools/high/ohlcv/minute');
+    assert.equal(url.searchParams.get('token'), 'asset');
+    const meta = { base: { address: 'asset', coingecko_coin_id: wrong ? 'other' : 'test-asset' },
+      quote: { address: 'payment', coingecko_coin_id: 'usd-coin' } };
+    return Response.json({ meta, data: { attributes: { ohlcv_list: [[time / 1000, 1, 2, 1, 2, 20]] } } });
+  };
+  const options = { now, fetcher, symbol: ticker, allowPerpOnly: false };
+  const data = await loadMarket('bulk', { ...options, chartMinutes: 1440 });
+  assert.equal(searches, 1);
+  assert.equal(reads, 4);
+  assert.equal(data.spotSpec.market, market);
+  assert.ok(data.spotSource.includes(ticker + '/USDC'));
+  assert.equal(data.spot[0].close, 2);
+  assert.equal((await loadChartMinute('bulk', time, options)).spotSpec.market, market);
+  assert.equal((await loadMarket('bulk', { ...options, spotProvider: 'local' })).spot[0].close, 2);
+  const cache = reviewSpotCache(ticker);
+  cache.setSource(data.spot);
+  assert.equal(cache.label(ticker), data.spotSpec.label);
+  assert.throws(() => cache.add(Object.assign([], { spotSpec: { market: market + '-other' } }), ticker, []));
+  wrong = true;
+  await assert.rejects(loadMarket('bulk', options), /形式/);
+  assert.equal((await loadRecentPerp('bulk', ticker, options))[0].close, 1050);
+});
+
+test('a missing or ambiguous ticker keeps the matching futures candle without borrowing any spot price', async () => {
+  const results = searchResults();
+  results.included.push({ ...results.included[0], id: 'test_other',
+    attributes: { address: 'other', symbol: ticker, coingecko_coin_id: 'another-coin' } });
+  for (const payload of [{}, results, { ...results, included: [] }]) {
+    let requests = 0;
+    const data = await loadMarket('bulk', { now, symbol: ticker, fetcher: async href => {
+      requests++;
+      return Response.json(href.includes('/search/pools') ? payload : [{ ...row, s: ticker + '-USD' }]);
+    } });
+    assert.equal(requests, 2);
+    assert.deepEqual(data.spot, []);
+    assert.equal(data.spotUrl, undefined);
+    assert.equal(data.perp[0].close, 1050);
+    assert.ok(data.historyError);
+  }
+});
+
+test('wrapped pool references keep their token identity separate from asset-level news', () => {
+  for (const coin of ['wrapped-asset', 'bridged-test', 'binance-peg-dogecoin', 'test-pegged-token']) {
+    const payload = searchResults();
+    payload.included[0].attributes.coingecko_coin_id = coin;
+    const spec = discoveredSpotSeries(ticker, payload);
+    assert.equal(spec.aggregateCoin, null);
+    assert.equal(spec.coin, coin);
+    assert.ok(spec.label.includes(coin));
+  }
+});
+
+test('bundled tickers are never inferred from the underlying, and sub-cent candles need relative price agreement', async () => {
+  const symbol = '1000' + ticker, amount = '0.0000000000135';
+  const data = await loadMarket('bulk', { now, symbol, fetcher: async href => {
+    const url = new URL(href);
+    if (url.pathname === '/api/v2/search/pools') {
+      assert.equal(url.searchParams.get('query'), symbol);
+      return Response.json(searchResults());
+    }
+    assert.equal(url.searchParams.get('symbol'), symbol + '-USD');
+    return Response.json([{ ...row, s: symbol + '-USD', o: amount, h: amount, l: amount, c: amount }]);
+  } });
+  assert.deepEqual(data.spot, []);
+  assert.equal(data.perp[0].close, Number(amount));
+  const selected = { ...data.perp[0], symbol: symbol + '-USD', exchange: 'BULK', start: time, minutes: 5 };
+  assert.equal((await matchChartSelection(selected, data)).perp.close, Number(amount));
+  await assert.rejects(matchChartSelection({ ...selected, close: Number(amount) / 1000 }, data), /一致しません/);
+});
+
+test('replay entry price is tied to the generated candle for every symbol', () => {
+  const prices = ['SOL', 'BTC', 'ETH', 'NEAR', ticker].map(symbol => {
+    const close = demoMarket('bulk', symbol).perp.find(bar => bar.availableAt === 1796637900000).close;
+    assert.equal(demoEntryPrice(symbol), Number(close.toFixed(8)));
+    return close;
+  });
+  assert.equal(new Set(prices).size, prices.length);
 });

@@ -4,7 +4,8 @@ import { quoteCurrency } from './historical-costs.js';
 import { chartBar, chartEvidence, matchChartSelection } from './live-chart.js';
 import { loadChartMinute, loadExitDay, loadMarket, loadSpotWindow } from './market.js';
 import { publicMarketFetch, recordedMarketReads, scopedMarketFetch } from './public-market-reads.js';
-import { spotSeries } from './spot-series.js';
+import { knownSpotSeries } from './spot-series.js';
+import { isMarketSymbol } from './markets.js';
 
 const STEP = 300_000;
 const oracle = venue => venue === 'jupiter' || venue === 'gmtrade';
@@ -34,7 +35,8 @@ function volumeRatio(spot, history) {
 function observation(selection, data, retrievedAt, direct = null) {
   const { asset, venue } = selection;
   const evidence = chartEvidence(selection, data);
-  if (!evidence?.spot || !Number.isSafeInteger(retrievedAt)) return { market:null };
+  const spec = data.spotSpec ?? data.spot?.spotSpec ?? knownSpotSeries[asset];
+  if (!evidence?.spot || !spec?.market || spec.symbol !== asset || !Number.isSafeInteger(retrievedAt)) return { market:null };
   const { spot, history } = evidence;
   const { start, end, basis, availableAt } = spot;
   const price = change(spot.close, spot.open);
@@ -45,7 +47,7 @@ function observation(selection, data, retrievedAt, direct = null) {
   const unit = quoteCurrency(venue);
   const venueChange = perp && (oracle(venue) || perp.volume !== 0) ? change(perp.close, perp.open) : null;
   const market = {
-    pool: spotSeries[asset].market, basis, start, end, price, volume:volumeRatio(spot, history),
+    pool: spec.market, basis, start, end, price, volume:volumeRatio(spot, history),
     venue: venueChange !== null ? {
       basis:oracle(venue) ? 'oracle' : 'trade', unit, change:venueChange,
       // An unverified USDC-to-USD conversion must never become parity.
@@ -53,13 +55,13 @@ function observation(selection, data, retrievedAt, direct = null) {
     } : null,
   };
   return { market, spot, history, perp:market.venue ? perp : null, retrievedAt, availableAt,
-    label:spotSeries[asset].label, venue };
+    label:spec.label, wrapped:!!spec.coin && spec.coin !== spec.aggregateCoin, venue };
 }
 
 // Register the selection before starting a read. A slow older operation
 // cannot replace a more recent receipt, even when the start time matches.
 export function capturePanelMarket(selection, tabId, documentId) {
-  if (!Number.isInteger(tabId) || !documentId || !Object.hasOwn(spotSeries, selection.asset)) return () => ({});
+  if (!Number.isInteger(tabId) || !documentId || !isMarketSymbol(selection.asset)) return () => ({});
   const key = selection.kind + '/' + tabId;
   const { kind, asset, venue, start, minutes } = selection;
   const receipt = { kind, asset, venue, start, minutes, documentId };
@@ -114,7 +116,7 @@ export async function verifiedMarket(selection, owner) {
   const { kind, asset, venue, start, minutes, token, mode } = selection;
   const now = owner.now ?? Date.now();
   const end = start + minutes * 60_000;
-  if (!['SOL', 'BTC', 'ETH'].includes(asset) ||
+  if (!isMarketSymbol(asset) ||
       !['bulk', 'pacifica', 'phoenix', 'jupiter', 'gmtrade'].includes(venue) ||
       !Number.isSafeInteger(start) || start < Date.UTC(2020, 0, 1) ||
       !Number.isSafeInteger(minutes) || minutes <= 0 || minutes > 1440 || (minutes !== 1 && minutes % 5) ||
@@ -130,6 +132,13 @@ export async function verifiedMarket(selection, owner) {
   }
   try {
     if (kind === 'dashboard') return await dashboardMarket(selection, owner);
+    if (kind === 'spot' && minutes === 5 && end === now - now % STEP) {
+      const { signal, fetcher = publicMarketFetch } = owner;
+      const spot = await loadSpotWindow(end, { asset, count:13, now, signal,
+        fetcher:scopedMarketFetch(fetcher, signal) }).catch(() => []);
+      signal?.throwIfAborted();
+      return observation(selection, { spot, perp:[] }, now);
+    }
     if (kind === 'position' && minutes === 5) return await positionMarket(selection, owner, now);
   } catch {
     owner.signal?.throwIfAborted();

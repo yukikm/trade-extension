@@ -6,6 +6,13 @@ const account = '11111111111111111111111111111111';
 const at = Date.UTC(2026, 11, 8, 13, 10);
 const config = { account, timeZone: 'UTC', lossThreshold: '1', cooldownMs: 60000 };
 const readHistory = async () => ({ closes: [{ time: at - 2000, pnl: '-1' }], closesComplete: true });
+test('unverified pool identifiers cannot trigger a private guard read', async () => {
+  let reads = 0;
+  const lookup = createGuardService({ readHistory: async () => { reads++; return readHistory(); } });
+  for (const venue of ['gmtrade','jupiter'])
+    await assert.rejects(lookup(venue, { ...config, symbol:'HYPE' }));
+  assert.equal(reads, 0);
+});
 test('guard caches one scope but samples current position on every read, expires during a delayed response', async () => {
   let now = at;
   const histories = [],
@@ -40,7 +47,7 @@ test('guard caches one scope but samples current position on every read, expires
   await assert.rejects(lookup('phoenix', { ...config, cooldownMs: 1 }));
 });
 test('guard history stays account-wide while current position and lot precision follow the order market', async () => {
-  const markets = ['SOL','BTC','ETH'], sizes = [2, -0.003, 0.05];
+  const markets = ['SOL','BTC','ETH','DOGE','1000PEPE'], sizes = [2, -0.003, 0.05, 2, 100];
   const amounts = markets.map((symbol,i) => ({symbol, size:sizes[i], price:100}));
   for (const venue of ['bulk','phoenix','pacifica']) {
     let histories = 0;
@@ -67,7 +74,7 @@ test('guard history stays account-wide while current position and lot precision 
     amounts[1].symbol = 'btc';
     assert.equal((await lookup(venue,{...config,symbol:'BTC'})).position,null);
     amounts[1].symbol = 'BTC';
-    await assert.rejects(lookup(venue, {...config,symbol:'DOGE'}));
+    await assert.rejects(lookup(venue, {...config,symbol:'DOGE-USD'}));
     assert.equal(histories,1);
   }
 });

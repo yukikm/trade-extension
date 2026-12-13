@@ -33,7 +33,14 @@ function history() {
     const network = [];
     const received = req => { if (/^https?:/.test(req.url())) network.push(req.url()); };
     page.on('request', received);
-    for (const symbol of ['BTC', 'ETH']) {
+    await page.locator('#add-asset').click();
+    await page.locator('#asset-code').fill('../DOGE');
+    await page.locator('#asset-code').press('Enter');
+    assert.equal(await page.locator('#asset').inputValue(), 'SOL');
+    await page.locator('#asset-code').fill('1000pepe');
+    await page.locator('#asset-code').press('Enter');
+    assert.equal(await page.locator('#asset').inputValue(), '1000PEPE');
+    for (const symbol of ['1000PEPE', 'BTC', 'ETH']) {
       await page.selectOption('#asset', symbol);
       await page.locator('#save:enabled').waitFor();
       assert.equal(await page.locator('#ticket-symbol').innerText(), symbol + '-PERP');
@@ -134,12 +141,18 @@ function history() {
       } });
       return route.abort();
     });
-    await page.goto(dashboard + '?venue=bulk&symbol=DOGE');
-    await page.locator('#status').filter({ hasText: 'Market data for DOGE is unavailable' }).waitFor();
+    await page.goto(dashboard + '?venue=bulk&symbol=DOGE%2F..');
+    await page.locator('#status').filter({ hasText: 'Invalid ticker' }).waitFor();
     assert.equal(await page.locator('#asset').inputValue(), '');
     assert.ok(await page.locator('#trade-tab').isHidden());
     assert.equal(await page.locator('#ticket-symbol').innerText(), '—');
     assert.equal(requests.length, 0, 'an unsupported market must not load a fallback asset');
+    await page.goto(dashboard + '?venue=bulk&symbol=DOGE');
+    await page.locator('#status').filter({ hasText: 'Could not load market data' }).waitFor();
+    assert.equal(await page.locator('#asset').inputValue(), 'DOGE');
+    assert.ok(requests.some(href => href.includes('symbol=DOGE-USD')));
+    assert.ok(!requests.some(href => href.includes('symbol=SOL-USD')));
+    assert.match(await page.locator('#fundamentals summary').innerText(), /DOGE/);
     await page.selectOption('#asset', 'SOL');
     await page.locator('#save:enabled').waitFor();
     assert.equal(await page.locator('#ticket-symbol').innerText(), 'SOL-PERP');

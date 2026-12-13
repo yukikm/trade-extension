@@ -166,7 +166,7 @@ test('a review fetch discloses only UTC buckets, and only the selected point con
     return fixtures(url);
   };
   const options = {...owner,fetcher,now:end+4_000_000};
-  for (const patch of [{asset:'NEAR'},{mode:'demo'},{mode:'archive'},{minutes:1},{start:start+step*20}])
+  for (const patch of [{asset:'NEAR/..'},{mode:'demo'},{mode:'archive'},{minutes:1},{start:start+step*20}])
     assert.equal(await verifiedMarket({...target,...patch},options),null);
   assert.equal(requests.length,0);
   const record = await verifiedMarket(target,options);
@@ -280,4 +280,36 @@ test('a daily receipt retains thirteen UTC days across pages and a manual 5m res
   assert.equal(manual.market.end,at+step);
   assert.equal(manual.market.price,'-2');
   assert.equal(requests,5);
+});
+
+test('dynamic pool AI evidence requires both the discovery and OHLCV worker receipts for this symbol', async t => {
+  const asset = 'OTHER', requests = [];
+  const token = (id, symbol, coin) => ({ id: 'test_' + id, type: 'token',
+    attributes: { symbol, address:id, coingecko_coin_id:coin } });
+  const included = [token('other', asset, 'other'), token('payment', 'USDC', 'usd-coin')];
+  const ref = ({ id, type }) => ({ data: { id, type } });
+  dashboard(t, url => {
+    requests.push(url);
+    if (url.includes('/search/pools')) return Response.json({ included, data: [{
+      id:'test_verified', type:'pool', attributes:{address:'verified',reserve_in_usd:'200'},
+      relationships:{base_token:ref(included[0]), quote_token:ref(included[1])},
+    }] });
+    if (url.includes('/pools/verified/')) return Response.json({
+      meta:{base:included[0].attributes, quote:included[1].attributes},
+      data:{attributes:{ohlcv_list:[[start/1000,100,103,98,101,2]]}},
+    });
+    return Response.json([[start,100,103,98,99,2]]);
+  });
+  const { fundamentalsReads:reads } = await loadMarket('bulk',{now:owner.now,symbol:asset});
+  assert.equal(reads.tokens.length, 3);
+  const target = { ...base, kind:'dashboard', mode:'live', until:end, asset, reads };
+  const verified = await verifiedMarket(target,owner);
+  assert.equal(verified.market.pool,'gt:OTHER:test:verified');
+  assert.equal(verified.market.price,'1');
+  for (const token of reads.tokens) {
+    const partial = { ...reads, tokens:reads.tokens.filter(t => t !== token) };
+    const missing = await verifiedMarket({ ...target, reads:partial, spotSpec:{symbol:asset,market:'forged'} },owner);
+    assert.ok(!missing?.market);
+  }
+  assert.equal(requests.length,3);
 });

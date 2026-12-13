@@ -85,15 +85,15 @@
         '[data-name="order-form"],[id^="ticket-content-"],[role="switch"],[role="checkbox"],tr,[role=row]')) return false;
     const gm = target.closest('.market-selector')?.querySelector('.token-symbol');
     if (gm && ['trade.gmtrade.xyz','gmtrade.xyz'].includes(location.hostname)) {
-      const base = /^([A-Z0-9]{1,16})\/USD(?:\[(?:USD|USDC)-(?:USD|USDC)\])?$/.exec(gm.innerText.replace(/\s/g, ''));
+      const base = /^([A-Z0-9._-]{1,32})\/USD(?:\[(?:USD|USDC)-(?:USD|USDC)\])?$/.exec(gm.innerText.replace(/\s/g, ''));
       return base?.[1] === current;
     }
-    const pair = new RegExp('^' + current + '(?:\\s*[-/]\\s*|\\s+)(?:USD[C]?|PERP)(?:-PERP)?$', 'i');
+    const pair = new RegExp('^' + current.replaceAll('.', '\\.') + '(?:\\s*[-/]\\s*|\\s+)(?:USD[C]?|PERP)(?:-PERP)?$', 'i');
     for (let node = target, i = 0; i < 4 && node; node = node.parentElement, i++) {
       if (node.matches('body,main,section,table,tr,[role="row"]')) break;
       const label = node.innerText?.trim();
       if (!label) continue;
-      if (label.length > 36) break;
+      if (label.length > 48) break;
       if (pair.test(label)) return !(location.hostname === 'app.pacifica.fi' && /USDC/i.test(label));
       if (label !== current) continue;
       if (node.closest('[data-testid="market-selector-controls"],[role="option"],[role="combobox"],' +
@@ -123,7 +123,7 @@
     };
     const chartSymbol = symbol || context.symbol;
     const historyOnly = historyPage && !editing;
-    const canPickCandle = editing && ['SOL','BTC','ETH'].includes(chartSymbol);
+    const canPickCandle = editing && !!chartSymbol && context.symbol === chartSymbol;
     const title = {
       order: tr('注文前', 'Order'), market: tr('銘柄', 'Market'),
       history: tr('取引履歴', 'History'), position: tr('保有中', 'Position'),

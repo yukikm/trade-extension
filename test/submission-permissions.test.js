@@ -20,6 +20,8 @@ test('Jupiter can request the submission RPC, while the indexer remains GMTrade-
   assert.equal(await request(jup,indexer),null);
   assert.equal(await request('https://app.pacifica.fi/trade/SOL',rpc),null);
   assert.equal(await request('https://gmtrade.xyz/trade/DOGE-USD',indexer),null);
+  assert.equal(await request('https://jup.ag/perps/long/USDC-DOGE',rpc),null);
+  assert.equal(await request('https://jup.ag/perps/long/USDC-btc',rpc),null);
   assert.deepEqual(grants,[]);
   for (const url of [jup,gm]) assert.deepEqual(await request(url,rpc),{ok:true});
   assert.deepEqual(await request(gm,indexer),{ok:true});

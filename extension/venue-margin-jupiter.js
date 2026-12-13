@@ -1,7 +1,7 @@
 // Reconcile the historical JLP liquidation-price example with independent
 // recorded prices. A matching example is not proof of a keeper execution.
 import { textAmount, UNIT } from './decimal.js';
-import { isOrderAsset } from './markets.js';
+import { jupiterMints } from './markets.js';
 
 const revision = '630cfd72cad499f45453a53383d7ac6d3e09e022';
 const custodies = {
@@ -21,7 +21,7 @@ const uint = (s,max=max64) => {
 };
 
 export function jupiterModel(a) {
-  return isOrderAsset(a.symbol) && a.program === 'PERPHjGBqRHArX4DySjwM6UJHiR3sWAatqfdBS2qQJu' &&
+  return Object.hasOwn(jupiterMints, a.symbol) && Object.hasOwn(custodies, a.symbol) && a.program === 'PERPHjGBqRHArX4DySjwM6UJHiR3sWAatqfdBS2qQJu' &&
     a.pool === '5BUwFW4nRbftYTDMbgxykoFWqWHPzahFSNAaaaJtVKsq' && a.custody === custodies[a.symbol] &&
     a.modelRevision === revision;
 }
@@ -30,7 +30,7 @@ export function jupiterModel(a) {
 // use integer micro-USD. Keep all fee and trigger calculations at this scale.
 export function jupiterSize(p,symbol) {
   const collateral = p.side === 'long' ? p.collateral === symbol : ['USDC','USDT'].includes(p.collateral);
-  if (!collateral || p.collateralCustody !== custodies[p.collateral] || !ref(p.position)) return null;
+  if (!collateral || !Object.hasOwn(custodies, p.collateral) || p.collateralCustody !== custodies[p.collateral] || !ref(p.position)) return null;
   return (uint(p.sizeUsd) ?? 0n) * 10n**14n;
 }
 

@@ -107,6 +107,7 @@ async function fixture(page) {
         return { ...await guard('bulk', msg), ruleRevision: msg.ruleRevision, identityChannel: channel };
       },
     };
+    await import('/history-market.js');
     await import('/live-binding.js');
     await import('/bulk-guard-form.js');
     await import('/guard-settings-ui.js');

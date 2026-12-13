@@ -1,3 +1,6 @@
+import './history-market.js';
+import { isOrderAsset, jupiterMints } from './markets.js';
+
 // Only the market encoded by a known route is carried into the dashboard.
 // In particular an amount, the selected chart candle and an account cannot be inferred from a URL.
 const venues = new Map([
@@ -29,20 +32,19 @@ export function contextFromUrl(value) {
   const path = url.pathname.replace(/\/$/, '');
   if (venue === 'jupiter' && !/^\/perps(?:\/|$)/.test(path)) return null;
   if (/^\/(?:learn|blog|docs|legal|careers)(?:\/|$)/.test(path)) return null;
-  // The Phoenix home page can show the last selected market on the same URL.
-  // Jupiter's first token is collateral. Bare BTC and ETH can display
-  // a SOL position, so only trust an explicit market suffix for those assets.
-  const marketRoute = {
-    bulk: /^\/trade\/([A-Za-z0-9]{1,16})-USD$/,
-    pacifica: /^\/trade\/([A-Za-z0-9]{1,16})$/,
-    phoenix: url.hostname === 'www.phoenix.trade' ? /^\/(SOL|BTC|ETH)$/ : null,
-    gmtrade: url.hostname === 'gmtrade.xyz' ? /^\/trade\/(SOL|BTC|ETH)-USD$/ : null,
-    jupiter: /^\/perps\/(?:long|short)\/(SOL|SOL-SOL|USDC-SOL|(?:SOL|BTC|ETH|USDC)-(?:BTC|ETH))$/,
-  }[venue];
-  const asset = marketRoute?.exec(path)?.[1];
-  const symbol = venue === 'jupiter' ? asset?.split('-').at(-1) : asset;
-  if (venue === 'jupiter' && symbol) return { venue, symbol, side: path.split('/')[2] };
-  return symbol ? { venue, symbol } : { venue };
+  // Use the same ticker on the launcher, panel and history. A trade URL
+  // identifies a market, never the contract or the native order's units.
+  const symbol = globalThis.PerpAtlasHistoryMarket.fromUrl(url);
+  if (!isOrderAsset(symbol) || (venue === 'phoenix' && url.hostname !== 'www.phoenix.trade') ||
+      (venue === 'gmtrade' && url.hostname !== 'gmtrade.xyz')) return { venue };
+  if (venue === 'jupiter') {
+    // The legacy bare SOL route is unambiguous. Check the collateral
+    // independently on explicit pairs, including tickers with hyphens.
+    const collateral = path.split('/')[3].split('-')[0];
+    if (collateral !== 'USDC' && (!Object.hasOwn(jupiterMints, collateral) ||
+        (symbol === 'SOL' && collateral !== symbol))) return { venue };
+  }
+  return venue === 'jupiter' ? { venue, symbol, side: path.split('/')[2] } : { venue, symbol };
 }
 
 export function dashboardUrl(base, context) {

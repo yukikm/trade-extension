@@ -121,7 +121,7 @@ async function check(context,id,venue,owner,reads,options) {
       assert.match(text,/BULK closed positions 1/);
       assert.match(text,/Avg. entry \$10 .* Avg. exit \$12/);
       await box.getByRole('button',{name:'View standard account orders and open orders'}).click();
-      await box.getByText('Standard orders (SOL, BTC, ETH) · 2',{exact:true}).waitFor();
+      await box.getByText('Standard orders · 2',{exact:true}).waitFor();
       assert.deepEqual(reads,['positions','fullAccount','openOrders','orderHistory','openOrders']);
       const open = box.locator('details').filter({hasText:'SOL · buy · open'});
       const ended = box.locator('details').filter({hasText:'SOL · buy · cancelledIoc'});

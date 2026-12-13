@@ -1,3 +1,4 @@
+import { isOrderAsset } from './markets.js';
 import { reviewUsd } from './review-money.js';
 import { decimal, displayValue, numeric, textAmount } from './decimal.js';
 import { historyKey, historyRevisionKey, loadStoredHistory, useCommittedHistory, reviewPositions } from './review-history.js';
@@ -13,7 +14,7 @@ const venues = new Set(['bulk', 'pacifica', 'phoenix', 'jupiter', 'gmtrade']);
 export function marketKey(venue, symbol) {
   if (!venues.has(venue) || typeof symbol !== 'string') return null;
   const base = venue === 'bulk' || venue === 'gmtrade' ? symbol.replace(/-USD$/, '') : symbol;
-  return /^[A-Z0-9]{1,16}$/.test(base) ? venue + '/' + base : null;
+  return isOrderAsset(base) ? venue + '/' + base : null;
 }
 
 // Keep only the fields needed to verify the clicked row in the worker projection.
@@ -80,7 +81,7 @@ function candleLegs(p, gmOrder) {
     if (e.type === 'usdFill') return filled({ price: e.price, sizeUsd: e.sizeUsd });
     if (e.type !== 'gmtrade' || e.action === '担保等の変更') return [];
     if (!e.quantitySol) {
-      if (!['BTC','ETH'].includes(p.symbol) || e.afterUsd == null || e.beforeUsd == null) return [];
+      if (!isOrderAsset(p.symbol) || p.symbol === 'SOL' || e.afterUsd == null || e.beforeUsd == null) return [];
       const delta = decimal(e.afterUsd) - decimal(e.beforeUsd);
       if (!delta) return [];
       return filled({ action: e.action === '最終決済' ? '決済' : e.action,
@@ -330,7 +331,7 @@ export async function clickHistory(venue, symbol, evidence = {}) {
 
 export async function clickReviewTarget(venue, { symbol, matchKey, evidence }) {
   if (typeof matchKey !== 'string' || !/^[a-f0-9]{64}$/.test(matchKey) ||
-      typeof symbol !== 'string' || !/^[A-Z0-9]{1,16}$/.test(symbol)) return null;
+      !isOrderAsset(symbol)) return null;
   const verified = evidence === undefined ? undefined : await reviewRowEvidence(evidence);
   return withMarketRows(venue, symbol, rows => {
     if (!rows?.length) return null;

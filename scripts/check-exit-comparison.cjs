@@ -138,7 +138,7 @@ async function imported(page, dashboard, errors) {
     const rows = [[15, 101], [30, 104], [60, 90], [135, 95], [150, 107]];
     return route.fulfill({ json: rows.map(([m, price]) => candle(start + m * minute, price)) });
   });
-  await page.goto(dashboard + '?venue=bulk#journal');
+  await page.goto(dashboard + '?venue=bulk&symbol=SOL#journal');
   await page.locator('#status').filter({ hasText: '公開市場 · BULK' }).waitFor();
   const body = page.locator('#review-body');
   await body.getByLabel('正規化済みの履歴JSON').setInputFiles({

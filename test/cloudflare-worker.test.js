@@ -227,12 +227,15 @@ test('fundamentals invite gate isolates search and model authorization, and cons
 
   // A historical article fixture replaces only the collection DO. Exercise the
   // deployed gate, its SQLite transaction and the model transport unchanged.
-  const at = new Date(end - 600000).toISOString();
+  const at = new Date(end - 1200000).toISOString();
   const article = { articleId: '2', versionHash: 'a'.repeat(64), source: 'benzinga', symbols: ['SOLUSD'],
     headline: 'Solana adoption', summary: 'A provider adopted Solana for payments.',
     url: 'https://www.benzinga.com/test', createdAt: at, updatedAt: at, observedAt: at,
     versionAvailableAt: at, availabilityBasis: 'observed' };
-  const sample = { asset: 'SOL', version: 1, versions: [article], exclusions: [],
+  const later = new Date(end - 360000).toISOString();
+  const second = { ...article, articleId: '3', versionHash: 'b'.repeat(64), url: article.url + '/3',
+    createdAt: later, updatedAt: later, observedAt: later, versionAvailableAt: later };
+  const sample = { asset: 'SOL', version: 1, versions: [article, second], exclusions: [],
     coveredIntervals: [{ from: end - 25 * 3600000, to: end + 1, reason: 'observed' }], gaps: [],
     window: { from: end - 25 * 3600000, to: end } };
   const fixture = `
@@ -242,7 +245,8 @@ test('fundamentals invite gate isolates search and model authorization, and cons
     }`;
   const output = { events: [{ ref: 'F1', summary: article.summary, channel: 'demand', stage: 'active',
     effect: 'positive', uncertainty: 'none' }], focus: 'price' };
-  const market = { pool: 'orca-sol-usdc', basis: 'assumed', start: end - 300000, end, price: '1', volume: null, venue: null };
+  const market = { pool: 'orca-sol-usdc', basis: 'assumed', start: end - 900000,
+    end: end - 600000, price: '1', volume: null, venue: null };
   const ref = { ref: 'F1', articleId: article.articleId, versionHash: article.versionHash, relation: 'before' };
   const preview = modelInput('SOL', 'en', market, [{ ...article, ...ref }]);
   const complete = input => {
@@ -267,6 +271,11 @@ test('fundamentals invite gate isolates search and model authorization, and cons
   const ask = (token, status, id = randomUUID()) => send(path + 'analyze', status, { token, id, body });
   await ask(owner.token, 401);
   await ask(stranger.token, 403);
+  // F2 can be outside the private selection for the earlier bar, but
+  // becomes mandatory for the last bar of the hour, even with a valid hash.
+  const lastBar = { ...market, start: end - 300000, end };
+  await send(path + 'analyze', 409, { token: user.token, id: randomUUID(),
+    body: { ...body, market: lastBar, inputHash: await canonicalHash({ ...preview, market: lastBar }) } });
   assert.equal(calls(), 0);
   const id = randomUUID();
   const result = await ask(user.token, 200, id);

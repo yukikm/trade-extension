@@ -15,15 +15,12 @@
     return [...root.querySelectorAll(selector)].filter(visible);
   }
 
-  function asset() {
-    const route = /^\/perps\/(?:long|short)\/(SOL|SOL-SOL|USDC-SOL|(?:SOL|BTC|ETH|USDC)-(?:BTC|ETH))\/?$/.exec(location.pathname);
-    return route?.[1].split('-').at(-1);
-  }
+  const asset = () => globalThis.PerpAtlasHistoryMarket.nativeSymbol();
 
   function positionSummary(ticket) {
     const summaries = shown(ticket, 'button > [aria-live="polite"][aria-atomic="true"]');
     if (summaries.length !== 1) return null;
-    return /^(Long\/Buy|Short\/Sell)\s+((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s+([A-Z0-9]+)$/.exec(
+    return /^(Long\/Buy|Short\/Sell)\s+((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s+([A-Z0-9._-]{1,32})$/.exec(
       summaries[0].innerText.trim()
     );
   }

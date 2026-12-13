@@ -160,7 +160,7 @@ test('only compatible traded-price series are indexed, once per contract, withou
   assert.deepEqual(near.perp, [{ time: start, close: 3 }]);
   assert.equal(marketFor(position('SOL', 'phoenix')), null);
   assert.equal(marketFor(position('SOL-PERP')), null);
-  assert.equal(marketFor(position('NEAR')), null);
+  assert.equal(marketFor(position('NEAR')), near);
   assert.equal(createExitMarkets({ venue: 'bulk', priceBasis: 'oracle', perp })(position('SOL')), null);
   for (const venue of ['jupiter', 'gmtrade']) {
     assert.equal(createExitMarkets({ venue, perp })(position('SOL', venue)), null);

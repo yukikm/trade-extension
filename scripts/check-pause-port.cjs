@@ -70,7 +70,7 @@ function prepare(folder) {
   const write=(name,body)=>fs.writeFileSync(path.join(folder,name),body);
   const manifest=JSON.parse(fs.readFileSync(path.join(folder,'manifest.json'),'utf8'));
   assert.ok(manifest.content_scripts[0].js.includes('pause-advice.js'));
-  manifest.content_scripts[0].js=['i18n-core.js','order-decision.js','pause-advice.js','live-guard-ui.js','port-fixture-ticket.js'];
+  manifest.content_scripts[0].js=['i18n-core.js','order-decision.js','history-market.js','pause-advice.js','live-guard-ui.js','port-fixture-ticket.js'];
   write('manifest.json',JSON.stringify(manifest));
   write('background.js',workerSource);
   write('port-fixture-ticket.js',ticketSource);

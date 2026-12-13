@@ -239,6 +239,21 @@ details > label {
 }
 .source label:hover { border-color: var(--action); }
 .source button { min-height: 37px; }
+#asset-picker:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#asset-code {
+  width: 13ch;
+  min-width: 0;
+  min-height: 35px;
+  border: 0;
+  text-transform: uppercase;
+}
+#market-asset, #ticket-symbol { overflow-wrap: anywhere; }
+.asset > * { min-width: 0; }
 .workspace {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(316px, 32%);
@@ -290,6 +305,11 @@ details > label {
 .solmark[data-asset="BTC"] { background: #8c4908; }
 .solmark[data-asset="ETH"] { background: #414e89; }
 .solmark:not([data-asset="SOL"]) b { display: none; }
+.solmark:not([data-asset="SOL"],[data-asset="BTC"],[data-asset="ETH"])::before {
+  content: attr(data-initial);
+  color: white;
+  font: bold 17px/1 system-ui, sans-serif;
+}
 .solmark[data-asset="BTC"]::before,
 .solmark[data-asset="ETH"]::before {
   color: white;

@@ -1,6 +1,7 @@
 import { tr } from './i18n.js';
 import { explanationOrigin } from './explanation-endpoint.js';
 import { example } from './fundamentals-demo.js';
+import { historyRevisionKey } from './review-history.js';
 import './fundamentals-ui.js';
 
 const { mount, errorText, portName } = globalThis.PerpAtlasFundamentals;
@@ -22,13 +23,24 @@ export function mountFundamentals(container, { context, closeContext, demo, vali
   controls.className = 'fund-actions';
   if (choices.length) host.append(controls);
   let dispose, selected;
+  // The journal publishes a pending marker before the new IndexedDB revision
+  // is visible. Check it synchronously too: storage events skip the writer.
+  function currentHistory() {
+    if (demo || !context?.owner) return true;
+    try { return localStorage.getItem(historyRevisionKey) === JSON.stringify(context.owner.history); }
+    catch { return false; }
+  }
+  function historyChanged(event) {
+    if ((event.key === null || event.key === historyRevisionKey) && !currentHistory()) select(selected);
+  }
+  if (!demo && context?.owner) window.addEventListener('storage', historyChanged);
   function select(key) {
     dispose?.();
     selected = key;
     for (const option of controls.children) option.setAttribute('aria-pressed', String(option.value === key));
     const settings = demo ? example(context?.asset, key) : { context: key === 'close' ? closeContext : context };
     dispose = mount(host, {
-      ...settings, embedded: true, valid: () => host.open && (!valid || valid(settings.context)),
+      ...settings, embedded: true, valid: () => host.open && currentHistory() && (!valid || valid(settings.context)),
     });
   }
   for (const key of choices) {
@@ -41,7 +53,11 @@ export function mountFundamentals(container, { context, closeContext, demo, vali
   select(demo && context?.kind !== 'position' ? 'candle' : choices.includes('open') ? 'open' : null);
   host.addEventListener('toggle', () => { if (!host.open) select(selected); });
   return {
-    dispose() { dispose(); host.remove(); },
+    dispose() {
+      window.removeEventListener('storage', historyChanged);
+      dispose();
+      host.remove();
+    },
     rebind(next) {
       ({ context, closeContext } = next);
       select(selected);

@@ -57,7 +57,8 @@ test('wrapped-token OHLC identity and cutoff are checked before matching a BULK 
   const {reviewMarkets,spotReferenceAsset} = await import('../extension/review-markets.js');
   assert.equal(spotReferenceAsset({venue:'bulk',symbol:'NEAR-USD'}), 'NEAR');
   assert.equal(spotReferenceAsset({venue:'other',symbol:'NEAR-USD'}), null);
-  assert.equal(spotReferenceAsset({venue:'bulk',symbol:'NVDA-USD'}), null);
+  assert.equal(spotReferenceAsset({venue:'bulk',symbol:'NVDA-USD'}), 'NVDA');
+  assert.equal(spotReferenceAsset({venue:'bulk',symbol:'NEAR/SOL'}), null);
   const token = reviewMarkets.NEAR;
   const meta = {base:{address:token.token,coingecko_coin_id:token.coin},
                 quote:{address:token.counter,coingecko_coin_id:token.counterCoin}};

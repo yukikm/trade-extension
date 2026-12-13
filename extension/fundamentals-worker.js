@@ -1,7 +1,8 @@
 import { evidenceWindow, selectEvidence, validPage, modelInput, canonicalHash, validOutput,
-  evaluateEvidence, compareInstant, parseInstant } from './fundamentals.js';
+  evaluateEvidence } from './fundamentals.js';
 import { verifiedMarket } from './fundamentals-market.js';
-import { readAccountFence } from './account-erasure.js';
+import { matchesPosition } from './fundamentals-position.js';
+import { erasureKey } from './account-erasure.js';
 import { database } from './storage.js';
 import { newsPermission } from './candle-news.js';
 import { explanationOrigin } from './explanation-endpoint.js';
@@ -17,18 +18,24 @@ const active = value => value?.origin === explanationOrigin && token(value.token
 const failed = (code, erase = false, revoke = false) => Object.assign(Error(), { code, erase: erase || revoke, revoke });
 const stale = () => failed('expired', true);
 
-async function checkAccount(owner) {
-  await readAccountFence(owner);
+async function checkAccount(owner, target) {
+  // Read the deletion marker, revision and position in the same transaction.
+  // An erasure must not slip between a separate fence read and the journal.
+  const marker = await erasureKey(owner);
   const db = await database();
-  const tx = db.transaction('journalMeta');
+  const tx = db.transaction(['journalMeta', 'journalDerived']);
   const store = tx.objectStore('journalMeta');
+  const deleting = store.get(marker);
   const accounts = store.get('accounts'), history = store.get('revision');
+  const derived = store.get('derivedRevision');
+  const position = tx.objectStore('journalDerived').get(['scope', owner.scope, 'position', owner.positionId]);
   await new Promise((resolve, reject) => {
     tx.oncomplete = resolve;
     tx.onabort = reject;
   });
-  if (accounts.result?.[JSON.stringify([owner.venue, owner.account])] !== owner.revision ||
-      history.result !== owner.history) throw stale();
+  if (deleting.result || derived.result !== history.result || !matchesPosition(target, position.result, {
+    accountRevisions: accounts.result, revision: history.result,
+  })) throw stale();
 }
 
 function validTarget(c, venue) {
@@ -42,7 +49,9 @@ function validTarget(c, venue) {
       o.account && Object.hasOwn(o, 'subaccount') && o.positionId && o.revision && o.history &&
       (c.phase === 'open' || (Number.isSafeInteger(c.openedAt) && c.openedAt <= c.time));
   }
-  if (c.time !== c.end || c.subMs || c.owner) return false;
+  if (c.time !== c.end || c.subMs || c.afterMs || c.owner) return false;
+  if (c.kind === 'spot') return !venue && c.mode === 'live' && c.minutes === 5 && !c.bar && !c.reads &&
+    c.end === Math.floor(Date.now() / 300_000) * 300_000;
   return venue ? c.venue === venue && ['overview','candle'].includes(c.kind) && c.token &&
     (c.kind !== 'overview' || c.minutes === 5) : c.kind === 'dashboard' && c.mode === 'live';
 }
@@ -96,6 +105,11 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
   function cancelWhere(matches) {
     for (const view of views) if (matches(view)) view.close();
   }
+  // A trading site can switch markets without replacing its document. An
+  // open port and the old panel receipt alone do not prove it is still shown.
+  api.tabs?.onUpdated?.addListener((id, change) => {
+    if (change.url || change.status === 'loading') cancelWhere(view => view.panelTab === id);
+  });
   api.storage?.onChanged?.addListener((changes, area) => {
     if (area === 'local' && changes['perp-atlas/language']) cancelWhere(() => true);
     if (area === 'session') {
@@ -121,7 +135,7 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
         (!dashboard && !handoff && !venue)) return port.disconnect();
 
     const control = new AbortController(), { signal } = control;
-    const view = { close };
+    const view = { close, panelTab: venue ? tabId : null };
     views.add(view);
     let stage = 'start', timer, transferred, preview;
     function close() {
@@ -185,7 +199,7 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       // A refresh can keep the same symbol and interval but change the data.
       if (view.source && !await market(view.context, { ...view.source, signal })) throw stale();
       if (view.context.owner) {
-        try { await account(view.context.owner); } catch { throw stale(); }
+        try { await account(view.context.owner, view.context); } catch { throw stale(); }
       }
       current();
     }
@@ -202,7 +216,7 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       view.locale = locale;
       view.search = await session(searchKey);
       if (!active(view.search)) throw failed('settings');
-      view.until = Math.min(view.search.expiresAt, context.kind === 'overview' ? context.end + 300_000 : Infinity);
+      view.until = Math.min(view.search.expiresAt, ['overview','spot'].includes(context.kind) ? context.end + 300_000 : Infinity);
       await check();
       const evidence = await market(context, { tabId, documentId, signal });
       if (!evidence) throw stale();
@@ -213,24 +227,23 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
         return sendRequest('search', signal, view.search.token, body);
       });
       const selection = selectEvidence(context, response, evidence?.market);
-      if (context.phase === 'close') {
-        const opened = { time: context.openedAt, subMs: context.openedSubMs };
-        for (const item of [...selection.articles, ...selection.omitted])
-          item.newSinceOpen = compareInstant(parseInstant(item.versionAvailableAt), opened) > 0;
-      }
       view.until = Math.min(view.until, response.expiresAt);
       view.snapshot = response.snapshotId;
       view.model = response.model;
-      view.articles = { op: 'articles', context, selection, evidence, fetchedAt: response.fetchedAt,
+      view.articles = { op: 'articles', context, selection, evidence, fetchedAt: response.fetchedAt, searchOnly: !view.model,
         expiresAt: view.until, ai: !!view.model && active(await session(aiKey)) };
       await check();
       showArticles();
     }
     async function claim(key) {
       const pending = transfers.get(key);
+      // A copied URL must not acquire or consume the intended tab's preview.
+      // The new document can connect before tabs.create resolves.
+      if (!pending || sender.url !== pending.url || (await pending.tab).id !== tabId ||
+          transfers.get(key) !== pending || pending.until <= Date.now() || pending.signal.aborted) throw stale();
+      signal.throwIfAborted();
       transfers.delete(key);
-      if (!pending || pending.until <= Date.now() || pending.source.signal.aborted) throw stale();
-      const source = pending.source.view;
+      const source = pending.view;
       source.child = view;
       for (const name of ['locale','context','search','snapshot','model','articles','until','source']) view[name] = source[name];
       await check();
@@ -257,8 +270,9 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
         refs: selection.refs, market: evidence.market, inputHash: preview.inputHash };
       await check();
       if (Date.now() >= preview.midnight) throw stale();
-      const { analysis, remaining } = await sendRequest('analyze', signal, view.ai.token, body, crypto.randomUUID());
+      const response = await sendRequest('analyze', signal, view.ai.token, body, crypto.randomUUID());
       await check();
+      const { analysis, remaining } = response ?? {};
       if (!validOutput(preview.input, analysis)) throw failed('invalid_output');
       reply({ op: 'result', output: analysis, evaluation: evaluateEvidence(preview.input, analysis), remaining });
     }
@@ -274,8 +288,11 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
         if (venue && op === 'handoff') {
           await check();
           transferred = crypto.randomUUID();
-          transfers.set(transferred, { source: { view, signal }, until: Date.now() + 60_000 });
-          await api.tabs.create({ url: api.runtime.getURL('fundamentals.html') + '#' + transferred });
+          const url = api.runtime.getURL('fundamentals.html') + '#' + transferred;
+          const tab = api.tabs.create({ url });
+          transfers.set(transferred, { view, signal, url, tab, until: Date.now() + 60_000 });
+          try { await tab; }
+          catch (err) { transfers.delete(transferred); throw err; }
           return reply({ op: 'opened' });
         }
         if (!venue && op === 'preview') return prepare();

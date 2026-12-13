@@ -1,7 +1,7 @@
 import { decimal, numeric, textAmount, UNIT } from './decimal.js';
 import { GMTRADE_POOLS, gmtradeSymbol } from './gmtrade-pools.js';
 import { jupiterMints } from './markets.js';
-import { spotSeries } from './spot-series.js';
+import { knownSpotSeries, spotSeries } from './spot-series.js';
 
 // The date bounds our evidence and does not claim an exchange listing date.
 // Preserve superseded rows, closing validTo at the first instant of the new spec.
@@ -24,11 +24,8 @@ const orderContracts = Object.values(spotSeries).flatMap(spot => {
       'USD', 'oracle', symbol === 'SOL' ? '0.000000001' : null, 'index atom'),
   ];
 });
-// Additional unit-conversion reference outside of the three chart markets.
-export const bonkSpot = Object.freeze({ symbol: 'BONK', aggregateCoin: 'bonk', network: 'solana',
-  token: 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263', pool: '8QaXeHBrShJTdtN1rWCccBxpSVvKksQ2PCu5nufb2zbk',
-  counter: spotSeries.SOL.counter, market: 'orca-bonk-usdc', label: 'Orca BONK/USDC',
-  coin: 'bonk', counterCoin: 'usd-coin' });
+// A spot listing alone never establishes an exchange multiplier.
+export const bonkSpot = knownSpotSeries.BONK;
 export const contracts = Object.freeze([...orderContracts,
   contract('pacifica', bonkSpot, ['kBONK'], 'USDC', 'trade', '1000', 'kBONK')]);
 

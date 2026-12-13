@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import schema from '../docs/detail/fundamentals-output.schema.json' with { type: 'json' };
-import { canonicalHash, modelInput } from '../extension/fundamentals.js';
+import { canonicalHash, evaluateEvidence, modelInput, validOutput } from '../extension/fundamentals.js';
 import { prepareAnalysis, runAnalysis, validateSearch } from '../server/fundamentals-model.js';
+import { checkFundamentalsLive } from '../scripts/check-fundamentals-live.js';
 
 const hour = 3_600_000;
 const end = Date.parse('2026-01-01T10:00:00Z');
@@ -21,7 +22,7 @@ function article(id, time, patch = {}) {
     createdAt: at, updatedAt: at, observedAt: at, versionAvailableAt: at, availabilityBasis: 'observed', ...patch };
 }
 
-async function fixture(versions = [article(1, end - hour)], metrics = market, bucket = end, hours = 25) {
+async function fixture(versions = [article(1, end - hour)], metrics = market, bucket = end, hours = 25, locale = 'en') {
   const snapshot = { version: 1, snapshotId, asset: 'SOL', window: { from: bucket - hours * hour, to: bucket },
     fetchedAt: now - 1000, expiresAt: now + 299_000, versions, exclusions: [] };
   const refs = versions.map(({ articleId, versionHash, versionAvailableAt }, i) => {
@@ -29,24 +30,59 @@ async function fixture(versions = [article(1, end - hour)], metrics = market, bu
     const relation = at < metrics.start ? 'before' : at < metrics.end ? 'inside' : 'after';
     return { ref: 'F' + (i + 1), articleId, versionHash, relation };
   });
-  const input = modelInput('SOL', 'en', metrics, versions.map((v, i) => ({ ...v, ...refs[i] })));
-  const request = { version: 1, asset: 'SOL', locale: 'en', snapshotId, market: metrics,
+  const input = modelInput('SOL', locale, metrics, versions.map((v, i) => ({ ...v, ...refs[i] })));
+  const request = { version: 1, asset: 'SOL', locale, snapshotId, market: metrics,
     inputHash: await canonicalHash(input), refs };
   return { request, snapshot, input };
 }
 
-test('search accepts only the three assets and coarse UTC windows, or an opaque continuation', () => {
+test('search accepts a market ticker and a coarse UTC window, or an opaque continuation', () => {
   const query = { version: 1, asset: 'SOL', bucketEnd: end + hour, hours: 25 };
   const next = { version: 1, snapshotId, cursor: 'b'.repeat(43) };
-  for (const asset of ['BTC', 'ETH', 'SOL']) validateSearch({ ...query, asset }, now);
+  for (const asset of ['BTC', 'ETH', 'SOL', 'HYPE', '1000PEPE', 'FUTURE.V2']) validateSearch({ ...query, asset }, now);
   validateSearch({ ...query, hours: 48, bucketEnd: Date.UTC(2026, 0, 1) }, now);
   validateSearch(next, now);
   for (const bad of [null, [], { ...next, cursor: 1 }, { ...next, asset: 'SOL' },
-    ...[{ asset: '__proto__' }, { asset: 'HYPE' }, { version: 2 }, { hours: '25' },
+    ...[{ asset: '__proto__' }, { asset: 'SOL&end=0' }, { version: 2 }, { hours: '25' },
       { bucketEnd: end + 1 }, { bucketEnd: end + 2 * hour }, { bucketEnd: 0 }, { hours: 48 },
       { openedAt: end }, { url: 'https://example.invalid' }].map(patch => ({ ...query, ...patch }))])
     assert.throws(() => validateSearch(bad, now), { status: 400 });
 });
+
+for (const locale of ['ja', 'en']) {
+  test(locale + ' five-article responses preserve filing, decision, withdrawal, outage and recovery distinctions', async () => {
+    const stories = [
+      ['Fund files for Solana ETF', 'The application is pending.', '運用会社がSolanaのETFを申請した。', 'regulation', 'filed', 'unknown'],
+      ['SEC approves Solana ETF', 'The regulator approved the pending application.', 'SolanaのETFが承認された。', 'regulation', 'approved', 'positive'],
+      ['Exchange pauses SOL withdrawals', 'The exchange suspended withdrawals for maintenance.', '取引所がSOLの出金を停止した。', 'liquidity', 'active', 'negative'],
+      ['Solana network outage', 'The network remains offline.', 'Solanaのネットワーク障害が続いている。', 'network', 'active', 'negative'],
+      ['Solana network outage resolved', 'The network is back online.', 'Solanaのネットワークが復旧した。', 'network', 'resolved', 'positive'],
+    ];
+    const versions = stories.map(([headline, summary], i) => article(i + 1, end - hour + i, { headline, summary }));
+    const { request, snapshot, input } = await fixture(versions, market, end, 25, locale);
+    const prepared = await prepareAnalysis(request, snapshot, now);
+    const events = stories.map(([, en, ja, channel, stage, effect], i) => ({
+      ref: 'F' + (i + 1), summary: locale === 'ja' ? ja : en,
+      channel, stage, effect, uncertainty: effect === 'unknown' ? 'unconfirmed' : 'none',
+    }));
+    const response = { events, focus: 'price' };
+    const run = value => runAnalysis({ modelKey: 'test', fetcher: async () => Response.json({
+      status: 'completed', output: [{ type: 'message', role: 'assistant', status: 'completed',
+        content: [{ type: 'output_text', text: JSON.stringify(value) }] }],
+    }) }, prepared, new AbortController().signal, () => {});
+    assert.deepEqual(await run(response), response);
+    assert.deepEqual(evaluateEvidence(input, response), {
+      verdict: 'withheld', support: ['F2', 'F5', 'M3'], counter: ['F3', 'F4'], unknown: ['F1'], neutral: [], background: [],
+    });
+    for (const [i, patch] of [[0, { stage: 'approved', effect: 'positive', uncertainty: 'none' }],
+      [2, { channel: 'network' }], [3, { stage: 'resolved' }]]) {
+      const invalid = structuredClone(response);
+      Object.assign(invalid.events[i], patch);
+      assert.equal(validOutput(input, invalid), false);
+      await assert.rejects(run(invalid), { status: 503, code: 'invalid_explanation' });
+    }
+  });
+}
 
 test('only consented model fields are sent, with the fixed schema, separate output cap and conservative reservation', async () => {
   const { request, snapshot, input } = await fixture();
@@ -172,4 +208,41 @@ test('cancellation after dispatch never displays delayed text, but still settles
   await assert.rejects(runAnalysis({ modelKey: 'test-key', fetcher }, prepared,
     controller.signal, cost => settled.push(cost)), { name: 'AbortError' });
   assert.deepEqual(settled, [600]);
+});
+
+test('paid check is opt-in, changes only locale and price, and reports failures without logging text or secrets', async () => {
+  const inputs = [], reports = [];
+  const options = { args: ['--confirm-paid'], modelKey: 'mock-secret', report: row => reports.push(row),
+    fetcher: async (url, init) => {
+      assert.equal(url, 'https://api.openai.com/v1/responses');
+      const body = JSON.parse(init.body);
+      assert.equal(body.store, false);
+      const input = JSON.parse(body.input);
+      inputs.push(input);
+      const events = [
+        ['regulation', 'approved', 'positive'], ['regulation', 'filed', 'unknown'],
+        ['liquidity', 'active', 'negative'], ['network', 'active', 'negative'], ['network', 'resolved', 'positive'],
+      ].map(([channel, stage, effect], i) => ({ channel, stage, effect, ref: 'F' + (i + 1),
+        summary: input.locale === 'en' ? 'Synthetic report.' : '架空の報道。', uncertainty: effect === 'unknown' ? 'unconfirmed' : 'none' }));
+      if (inputs.length === 5) events[0].effect = 'negative';
+      if (inputs.length === 6) return new Response(null, { status: 429 });
+      return Response.json({ status: 'completed', usage: { input_tokens: 100, output_tokens: 20 },
+        output: [{ type: 'message', role: 'assistant', status: 'completed',
+          content: [{ type: 'output_text', text: JSON.stringify({ events, focus: 'price' }) }] }] });
+    } };
+  for (const args of [[], ['--confirm'], ['--confirm-paid', 'extra']])
+    await assert.rejects(checkFundamentalsLive({ ...options, args }), /confirm-paid/);
+  await assert.rejects(checkFundamentalsLive({ ...options, modelKey: '' }), /OPENAI_API_KEY/);
+  assert.equal(inputs.length, 0);
+  assert.equal(await checkFundamentalsLive(options), true);
+  assert.equal(inputs.length, 4);
+  assert.equal(inputs[0].articles.length, 5);
+  for (const [i, input] of inputs.entries()) assert.deepEqual(input, { ...inputs[0],
+    locale: i < 2 ? 'ja' : 'en', market: { ...inputs[0].market, price: i % 2 ? '-0.42' : '0.42' } });
+  assert.equal(reports.at(-1).estimatedKnownUSD, '0.000800');
+  assert.equal(await checkFundamentalsLive(options), false);
+  assert.equal(reports.at(-1).completion, '3/4');
+  assert.equal(reports.at(-1).consistent, '2/4');
+  assert.equal(reports.at(-1).unknownUsage, 1);
+  assert.doesNotMatch(JSON.stringify(reports), /mock-secret|Solana|Synthetic report|架空/);
 });

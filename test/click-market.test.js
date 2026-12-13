@@ -132,9 +132,10 @@ test('invalid symbols and unsupported venues cannot initiate reads, and unavaila
   const fetcher = async () => { calls++; return new Response('', { status: 404 }); };
   for (const [venue, symbol] of [
     ['other', 'SOL'], ['bulk', 'BTC-USD'], ['phoenix', '../SOL'], ['pacifica', 'SOL?foo'],
-    ['gmtrade', 'eth'], ['bulk', ''], ['jupiter', 'NEAR'], ['phoenix', 'A'.repeat(17)],
+    ['gmtrade', 'eth'], ['bulk', ''], ['jupiter', 'NEAR/USD'], ['phoenix', 'A'.repeat(33)],
   ]) assert.equal(await clickMarket(venue, symbol, { now, fetcher, readSol: fetcher }), null);
   assert.equal(calls, 0);
-  assert.equal(await clickMarket('gmtrade', 'NEAR', { now, fetcher }), null);
-  assert.equal(calls, 1);
+  for (const [venue, symbol] of [['gmtrade', 'NEAR'], ['jupiter', 'NEAR'], ['phoenix', 'A'.repeat(32)]])
+    assert.equal(await clickMarket(venue, symbol, { now, fetcher }), null);
+  assert.equal(calls, 3);
 });

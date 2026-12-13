@@ -1,4 +1,4 @@
-import { spotSeries } from './spot-series.js';
+import { publicMarketId } from './spot-series.js';
 import { explanationOrigin } from './explanation-endpoint.js';
 
 export const newsSessionKey = 'perp-atlas/candle-news-access';
@@ -24,7 +24,8 @@ export function articleEvidence(item, start, end) {
 // The background validates the venue and the full selected bar. Only this
 // public market and its closed UTC interval may leave the extension.
 export async function readCandleNews(symbol, bar, { api = chrome, fetcher = fetch, origin = explanationOrigin } = {}) {
-  const { market } = spotSeries[symbol];
+  const market = publicMarketId(symbol);
+  if (!market) return { status: 'unavailable' };
   const from = bar.start, end = from + bar.minutes * 60_000;
   if (!await api.permissions.contains({ origins: [newsPermission(origin)] })) return { status: 'settings' };
   const beta = origin.startsWith('https:');

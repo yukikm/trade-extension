@@ -1,14 +1,57 @@
 import { candlePrices, parseCandles } from '../extension/candle-prices.js';
 import { timestampDigits } from '../extension/decimal.js';
-import { bonkSpot, contractVenues } from '../extension/contract-registry.js';
+import { contractVenues } from '../extension/contract-registry.js';
 import { derivativeSnapshot } from './derivatives.js';
-import { matchesSpotPair, spotSeries } from '../extension/spot-series.js';
+import { discoveredSpotSeries, knownSpotSeries, matchesSpotPair, publicMarketId,
+  spotSearchUrl, spotSeries, validSpotMarket } from '../extension/spot-series.js';
 
 // Each registered pool gets its own bounded cache and revision history.
 // Coin-level snapshots and news refer to the underlying asset.
-export const registries = new Map([...Object.values(spotSeries), bonkSpot].map(spec =>
-  [spec.market, Object.freeze({ ...spec, version: '1', quote: 'USD', volumeUnit: 'USD', intervalMs: 300_000 })]
-));
+const registryFor = spec => Object.freeze({ ...spec, version: '1', quote: 'USD', volumeUnit: 'USD', intervalMs: 300_000 });
+export const registries = new Map(Object.values(knownSpotSeries).map(spec => [spec.market, registryFor(spec)]));
+export function publicMarketAllowed(id) {
+  if (registries.has(id)) return true;
+  if (typeof id !== 'string') return false;
+  const [kind, symbol] = id.split(':');
+  return kind === 'asset' ? publicMarketId(symbol) === id : kind === 'gt' && validSpotMarket(symbol, id);
+}
+
+// The client can name a market, never an upstream URL or coin ID. Re-run
+// discovery on the server before using its own upstream credentials.
+export function marketDirectory(config) {
+  const readers = new Map(), { now = Date.now, fetcher = fetch } = config;
+  async function reader(id) {
+    let registry = registries.get(id);
+    if (!registry) {
+      const symbol = id.split(':')[1];
+      const result = await fetcher(spotSearchUrl(symbol), { credentials:'omit', redirect:'manual',
+        referrerPolicy:'no-referrer', signal:AbortSignal.timeout(6500) });
+      if (!result.ok) throw new ApiError(result.status === 429 ? 429 : 503, 'source_unavailable');
+      const spec = discoveredSpotSeries(symbol, await result.json());
+      if (!spec || (id.startsWith('gt:') && spec.market !== id)) throw new ApiError(404, 'unknown_market');
+      registry = registryFor({ ...spec, market:id });
+    }
+    return createMarketData(config, registry);
+  }
+  return async (id, action, params) => {
+    if (!publicMarketAllowed(id) || (action === 'bars' && id.startsWith('asset:')))
+      throw new ApiError(404, 'unknown_market');
+    let entry = readers.get(id);
+    if (!entry || entry.expires <= now()) {
+      entry = { expires:registries.has(id) ? Infinity : now() + 300_000, read:reader(id) };
+      readers.delete(id);
+      if (readers.size >= 32) readers.delete(readers.keys().next().value);
+      readers.set(id, entry);
+    }
+    let read;
+    try { read = await entry.read; }
+    catch (err) {
+      if (readers.get(id) === entry) readers.delete(id);
+      throw failure(err);
+    }
+    return read(action, params);
+  };
+}
 const step = 300_000;
 const decimalFormat = new Intl.NumberFormat('en-US', { useGrouping: false, maximumSignificantDigits: 21 });
 const dec = (value) => decimalFormat.format(value);

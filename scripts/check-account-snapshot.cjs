@@ -297,7 +297,10 @@ async function checkPage() {
       }
       return route.fulfill({ status: 503, body: 'offline' });
     });
-    await workerInfo(browser);
+    // The independent activity preview reads /positions too. Disable it
+    // here to measure only the ticket's explicit tracking consent.
+    const { worker } = await workerInfo(browser);
+    await worker.evaluate(() => chrome.storage.local.set({ 'perp-atlas/auto-history': false }));
     const page = await browser.newPage();
     await page.goto(venue);
     await page.locator('aside[aria-label="Perp Atlas"]').waitFor();

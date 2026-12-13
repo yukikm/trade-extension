@@ -6,14 +6,16 @@ import { isOrderAsset } from '../extension/markets.js';
 
 const { normalize, fromUrl, isTradingPage } = globalThis.PerpAtlasHistoryMarket;
 
-test('history labels follow newly listed markets without enabling unverified order features', () => {
-  for (const code of ['kPePe', '1000WIF', 'SPX.v2', 'PRE_MARKET', 'TICKER-NEW', 'A'.repeat(32)]) {
+test('newly listed tickers match across history, launcher and market selection', () => {
+  for (const code of ['kPePe', '1000PEPE', 'HYPE', '1000WIF', 'SPX.v2', 'PRE_MARKET', 'TICKER-NEW', 'A'.repeat(32)]) {
     for (const prefix of ['https://app.bulk.trade/trade/@-USD', 'https://app.pacifica.fi/trade/@',
       'https://www.phoenix.trade/@', 'https://jup.ag/perps/short/USDC-@', 'https://gmtrade.xyz/trade/@-USD']) {
       const url = prefix.replace('@', code) + '/?symbol=SOL#BTC';
       assert.equal(isTradingPage(url), true, url);
       assert.equal(fromUrl(url), code.toUpperCase(), url);
-      assert.equal(isOrderAsset(contextFromUrl(url)?.symbol), false, url);
+      assert.equal(contextFromUrl(url)?.symbol, code.toUpperCase(), url);
+      assert.equal(isOrderAsset(contextFromUrl(url)?.symbol), true, url);
+      assert.equal(globalThis.PerpAtlasHistoryMarket.nativeSymbol(url), code === code.toUpperCase() ? code : null);
     }
   }
 });

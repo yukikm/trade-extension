@@ -1,3 +1,4 @@
+import { isBulkMarket } from './bulk-history.js';
 import { decimal, positive, textAmount } from './decimal.js';
 import { orderKey } from './plan-link.js';
 import { tr } from './i18n.js';
@@ -64,7 +65,7 @@ export function updateBulkOrders(books, account, snapshot, plans, imported, orde
   const verified = new Map();
   for (const e of imported.events) {
     if (e.venue !== 'bulk' || e.account !== account || e.subaccount != null ||
-        !/^(SOL|BTC|ETH)-USD$/.test(e.symbol) || e.type !== 'fill') continue;
+        !isBulkMarket(e.symbol) || e.type !== 'fill') continue;
     if (!verified.has(e.orderId)) verified.set(e.orderId, []);
     verified.get(e.orderId).push(e);
   }

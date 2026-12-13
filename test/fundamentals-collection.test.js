@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { build } from 'esbuild';
 import { convertV4MiniflareOptions, Miniflare, Response as EdgeResponse } from 'miniflare';
 import { betaExtensionOrigin } from '../scripts/beta-identity.js';
-import { selectEvidence, validPage } from '../extension/fundamentals.js';
+import { evidenceWindow, selectEvidence, validPage } from '../extension/fundamentals.js';
 import { openLocalCollection, startFundamentalsCollection } from '../server/fundamentals-local.js';
 import { readFundamentalsLicense } from '../server/fundamentals-collection.js';
 
@@ -51,7 +51,7 @@ function setup(t, { path = ':memory:', config, feed = () => page() } = {}) {
   return {
     calls, env,
     poll(time, next) { clock = time; if (next) feed = next; return collection.poll(); },
-    search(query = input) { return collection.search(query); },
+    search(query = input, time = clock) { clock = time; return collection.search(query); },
     restart() { collection.close(); collection = openLocalCollection(env, path, options); },
   };
 }
@@ -72,6 +72,53 @@ test('collection is disabled without explicit delivery, distribution, deletion, 
   assert.equal(readFundamentalsLicense(env, 'local', at).ai, false);
   delete env.FUNDAMENTALS_SEARCH;
   assert.equal(readFundamentalsLicense(env, 'local', at), null);
+});
+
+test('licensed tickers round-trip exactly without extending older contracts or coverage', async t => {
+  for (const symbols of [null, [], 'HYPE', ['*'], ['HYPE', 'HYPE'], ['HYPE', ''], ['hype'], ['HYPE,ETH']])
+    assert.equal(readFundamentalsLicense(environment({ symbols }), 'local', at), null);
+  const c = setup(t);
+  assert.ok(await c.poll(at, () => page([story])));
+  const query = { ...input, asset: 'HYPE' };
+  assert.throws(() => c.search(query), { status: 403, code: 'asset_unlicensed' });
+  c.env.FUNDAMENTALS_LICENSE = environment({ symbols: ['HYPE','1000PEPE','SOL'] }).FUNDAMENTALS_LICENSE;
+  assert.deepEqual(c.search().coveredIntervals, []);
+  assert.deepEqual(c.search().versions, []);
+  const stories = ['HYPE','1000PEPE'].map((symbol, index) => ({ ...story, id: index + 1,
+    symbols: [symbol + 'USD'], headline: symbol + ' adopted for payments' }));
+  assert.ok(await c.poll(at + minute, () => page(stories)));
+  assert.equal(new URL(c.calls[1].url).searchParams.get('symbols'), '1000PEPEUSD,HYPEUSD,SOLUSD');
+  for (const [i, asset] of ['HYPE','1000PEPE'].entries()) {
+    const result = c.search({ ...input, asset });
+    assert.deepEqual(result.versions.map(v => v.articleId), [String(i + 1)]);
+    assert.ok(validPage({ ...input, asset }, { ...result, cursor: null, snapshotId: 'a'.repeat(43),
+      expiresAt: result.fetchedAt + minute }, result.fetchedAt));
+  }
+  assert.throws(() => c.search({ ...input, asset: 'PEPE' }), { status: 403, code: 'asset_unlicensed' });
+});
+
+test('explicit all-symbol feed tracks new crypto tags and their removal without storing unrelated articles', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'feed-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'fundamentals.db');
+  const c = setup(t, { config: { symbols: '*' }, path });
+  const query = { ...input, asset: 'NEW_COIN' };
+  const coin = { ...story, symbols: ['NEW_COINUSD'], headline: 'NEW_COIN adopted for payments' };
+  const stock = { ...story, id: 42, headline: 'Unrelated stock company', summary: 'This text must stay out of the archive.',
+    symbols: ['NEW_COIN', 'NEW_COINUSDT', 'new_coinUSD', 'USD'] };
+  assert.ok(await c.poll(at, () => page([stock, coin])));
+  assert.equal(new URL(c.calls[0].url).searchParams.has('symbols'), false);
+  assert.deepEqual(c.search(query).versions.map(v => v.articleId), [String(coin.id)]);
+  assert.deepEqual(c.search(query).exclusions, []);
+  assert.deepEqual(c.search({ ...input, asset: 'NEXT' }).versions, []);
+  assert.ok(await c.poll(at + minute, () => page([{ ...stock, id: coin.id, updated_at: iso(at + 1) }])));
+  assert.deepEqual(c.search(query).exclusions, [
+    { articleId: String(coin.id), knownAt: iso(at + minute), reason: 'retired' },
+  ]);
+  assert.equal(readFileSync(path).includes(stock.summary), false);
+  c.env.FUNDAMENTALS_LICENSE = environment({ symbols: ['NEXT'] }).FUNDAMENTALS_LICENSE;
+  assert.throws(() => c.search(query), { status: 403, code: 'asset_unlicensed' });
+  assert.equal(readFileSync(path).includes(coin.summary), false);
 });
 
 test('fixed pagination, precise timestamps, earliest validated observation and language/topic exclusions', async t => {
@@ -168,6 +215,108 @@ test('tag retirement survives a restart, including loss of all tags followed by 
   assert.equal(readFileSync(path).includes(story.summary), false);
 });
 
+test('different revisions first seen together withhold all affected tags, independent of page order', async t => {
+  const sol = { ...story, symbols: ['SOLUSD'] };
+  const eth = { ...story, symbols: ['ETHUSD'], headline: 'Ethereum adopted for payments', updated_at: iso(at + 1) };
+  const removed = { ...story, symbols: [], updated_at: iso(at + 2) };
+  for (const [first, second] of [[eth, removed], [removed, eth]]) {
+    const c = setup(t);
+    assert.ok(await c.poll(at, () => page([sol])));
+    assert.ok(await c.poll(at + minute, n => n === 2 ? page([first], 'more') : page([second])));
+    // Seeing the same versions again does not restore either of them.
+    assert.ok(await c.poll(at + 2 * minute, () => page([eth, removed])));
+    for (const asset of ['SOL', 'ETH']) {
+      const result = c.search({ ...input, asset });
+      assert.deepEqual(result.versions.map(row => row.observedAt), asset === 'SOL' ? [iso(at)] : []);
+      assert.deepEqual(result.exclusions, [
+        { articleId: String(story.id), knownAt: iso(at + minute), reason: 'unverified', detail: 'version' },
+      ]);
+    }
+    assert.equal(view(c.search(), at).articles.length, 1);
+    assert.equal(view(c.search(), at + minute).unverified, 1);
+    assert.ok(await c.poll(at + 3 * minute, () => page([{ ...sol, updated_at: iso(at + 3) }])));
+    assert.equal(view(c.search(), at + 3 * minute).articles.length, 1);
+  }
+});
+
+test('expiration of the oldest version cannot make the entire search snapshot expire on creation', async t => {
+  const c = setup(t, { config: { retentionMs: 5 * minute } });
+  assert.ok(await c.poll(at, () => page([story])));
+  assert.ok(await c.poll(at + minute, () => page([{ ...story, id: '2' }])));
+  assert.equal(c.search(input, at + 5 * minute - 1).versions.length, 2);
+  const result = c.search(input, at + 5 * minute);
+  assert.deepEqual(result.versions.map(v => v.articleId), ['2']);
+  assert.equal(result.coveredIntervals[0].from, at + minute);
+  assert.deepEqual(c.search({ ...input, asset: 'ETH' }).exclusions.map(e => e.articleId), ['2']);
+});
+
+test('overlapping polls cannot re-date expired versions or their exclusions after restart', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'feed-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'fundamentals.db');
+  const c = setup(t, { path, config: { retentionMs: 5 * minute } });
+  const first = { ...story, updated_at: iso(at) };
+  const revised = { ...story, updated_at: '2026-01-01T09:40:00.000000001Z',
+    summary: 'The company confirmed it will use the network for all merchant payments in the United States.' };
+  assert.ok(await c.poll(at, () => page([first])));
+  // A subsequent empty poll must not advance the cutoff for expired articles.
+  assert.ok(await c.poll(at + minute, () => page()));
+  assert.deepEqual(c.search(input, at + 5 * minute).versions, []);
+  c.restart();
+  assert.ok(await c.poll(at + 6 * minute, () => page([first])));
+  assert.equal(readFileSync(path).includes(first.summary), false);
+  assert.deepEqual(c.search().versions, []);
+  assert.deepEqual(c.search({ ...input, asset: 'ETH' }).exclusions, []);
+  assert.ok(await c.poll(at + 7 * minute, () => page([first, revised])));
+  assert.deepEqual(c.search().versions.map(v => v.summary), [revised.summary]);
+  assert.deepEqual(c.search().exclusions, []);
+});
+
+test('clock rollback observed by a search permanently breaks coverage before the next poll', async t => {
+  const c = setup(t);
+  assert.ok(await c.poll(at));
+  assert.deepEqual(c.search(input, at - 1).coveredIntervals, []);
+  assert.ok(await c.poll(at + minute));
+  assert.deepEqual(c.search().coveredIntervals.map(g => [g.from, g.to]), [
+    [at, at + 1], [at + minute, at + minute + 1],
+  ]);
+  // A rollback while a request is in flight cannot be erased by its commit.
+  const next = at + 2 * minute;
+  assert.equal(await c.poll(next, () => {
+    c.search(input, next - 1);
+    c.search(input, next);
+    return page([story]);
+  }), false);
+  assert.deepEqual(c.search().versions, []);
+});
+
+test('a correction may predate the poll window by creation only, with precise inclusive update boundaries', async t => {
+  const c = setup(t);
+  const old = { ...story, created_at: iso(at - 2 * hour) };
+  assert.ok(await c.poll(at, () => page([{ ...old, updated_at: iso(at - hour) }])));
+  assert.equal(await c.poll(at + minute, () => page([{ ...old, updated_at: '2026-01-01T08:40:59.999999999Z' }])), false);
+  assert.equal(await c.poll(at + 2 * minute, () => page([{ ...old, updated_at: '2026-01-01T09:42:00.000000001Z' }])), false);
+  assert.ok(await c.poll(at + 3 * minute, () => page([{ ...old, updated_at: iso(at + 3 * minute) }])));
+  assert.deepEqual(c.search().versions.map(v => v.observedAt), [iso(at), iso(at + 3 * minute)]);
+});
+
+test('daily analysis requires observed coverage across both UTC days, including the final boundary', async t => {
+  const end = Date.UTC(2026, 0, 3), start = end - 24 * hour;
+  const context = { asset: 'SOL', start, end };
+  const { from, query } = evidenceWindow(context);
+  const c = setup(t, { config: { retentionMs: 72 * hour } });
+  const selection = () => selectEvidence(context, { ...c.search(query), cursor: null }, { start, end, price: '0.02' });
+  for (let time = from; time <= end; time += minute) {
+    if (time === end) assert.equal(selection().reason, 'gap');
+    const news = [start - minute, start, end].includes(time) ? [{ ...story, id: String(time),
+      url: 'https://www.benzinga.com/crypto/' + time, created_at: iso(time), updated_at: iso(time) }] : [];
+    assert.ok(await c.poll(time, () => page(news)));
+  }
+  const ready = selection();
+  assert.equal(ready.reason, null);
+  assert.deepEqual(ready.articles.map(a => a.relation), ['before', 'inside', 'after']);
+});
+
 test('clock rollback, failed/empty rounds, delays and retention are permanent evidence boundaries', async t => {
   const c = setup(t, { config: { retentionMs: 5 * minute } });
   assert.ok(await c.poll(at, () => page([story])));
@@ -227,7 +376,7 @@ test('scheduled Worker collection and search share observed versions over a priv
     modules: true, script: outputFiles[0].text, cf: false,
     compatibilityDate: cfg.compatibility_date, compatibilityFlags: cfg.compatibility_flags,
     durableObjects: Object.fromEntries(cfg.durable_objects.bindings.map(b => [b.name, { className: b.class_name, useSQLite: true }])),
-    bindings: { ...environment({ scope: 'invite' }), FUNDAMENTALS_INVITE_HASHES: JSON.stringify([{ user, hash }]) },
+    bindings: { ...environment({ scope: 'invite', searchLimit: 1 }), FUNDAMENTALS_INVITE_HASHES: JSON.stringify([{ user, hash }]) },
     async outboundService(req) {
       requests.push(req.url);
       const ts = Date.parse(new URL(req.url).searchParams.get('end'));
@@ -237,16 +386,19 @@ test('scheduled Worker collection and search share observed versions over a priv
   t.after(() => mf.dispose());
   const worker = await mf.getWorker();
   assert.equal((await worker.scheduled()).outcome, 'ok');
-  const send = async (path, body, token) => {
+  const send = async (path, body, token, status = 200) => {
     const result = await mf.dispatchFetch('https://test.example/v2/fundamentals/' + path, {
       method: 'POST', body: JSON.stringify(body), headers: { origin: betaExtensionOrigin, 'content-type': 'application/json',
         ...(token ? { authorization: 'Bearer ' + token } : {}) },
     });
-    assert.equal(result.status, 200);
+    assert.equal(result.status, status);
     return result.json();
   };
   const { token } = await send('pair', { code });
   const query = { ...input, bucketEnd: Math.ceil(Date.now() / hour) * hour };
+  const denied = await send('search', { ...query, asset: 'HYPE' }, token, 403);
+  assert.equal(denied.code, 'asset_unlicensed');
+  // Contract rejection does not consume the one allowed search.
   const result = await send('search', query, token);
   assert.equal(requests.length, 1);
   assert.ok(validPage(query, result));
@@ -286,4 +438,22 @@ test('commit uses completion time, and expiry or revocation during pagination di
   assert.throws(() => c.search(input), { status: 403 });
   env.FUNDAMENTALS_SEARCH = '1';
   assert.equal(c.search(input).versions.length, 0);
+});
+
+test('revocation during a poll removes the existing archive before the next search', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'feed-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'fundamentals.db');
+  const c = setup(t, { path });
+  assert.ok(await c.poll(at, () => page([story])));
+  assert.ok(readFileSync(path).includes(story.summary));
+  assert.equal(await c.poll(at + minute, () => {
+    c.env.FUNDAMENTALS_SEARCH = '0';
+    return page([], 'more');
+  }), false);
+  assert.equal(c.calls.length, 2);
+  assert.equal(readFileSync(path).includes(story.summary), false);
+  c.env.FUNDAMENTALS_SEARCH = '1';
+  assert.deepEqual(c.search().versions, []);
+  assert.deepEqual(c.search().coveredIntervals, []);
 });

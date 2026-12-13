@@ -55,3 +55,14 @@ test('an exchange reference must match the exact venue market, without alias gue
     assert.equal(run(venue, { modify: (_, p) => p.symbol = 'SOL-PERP' }), false);
   }
 });
+
+test('verified ID links admit arbitrary tickers only when both sides match', () => {
+  for (const venue of ['pacifica','phoenix']) {
+    const linked = symbol => run(venue, { modify: (plan, p) => {
+      plan.inputUnit = plan.symbol = '1000PEPE';
+      p.symbol = symbol;
+    } });
+    assert.ok(linked('1000PEPE'));
+    assert.equal(linked('PEPE'), false);
+  }
+});

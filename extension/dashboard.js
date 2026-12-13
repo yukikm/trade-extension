@@ -80,13 +80,21 @@ const requestedDemo = replayOnly || params.get('mode') === 'demo';
 const query = requestedDemo ? new URLSearchParams() : params;
 const sourceVenue = query.get('venue');
 if (Object.hasOwn(venueNames, params.get('venue'))) $('venue').value = params.get('venue');
-const sourceSymbol = params.get('symbol');
+const requestedSymbol = params.get('symbol');
+const sourceSymbol = requestedSymbol?.toUpperCase();
+function chooseAsset(symbol) {
+  if (!isOrderAsset(symbol)) return false;
+  const list = $('asset');
+  if (![...list.options].some(option => option.value === symbol)) list.add(new Option(symbol, symbol));
+  list.value = symbol;
+  return true;
+}
 // An exchange can show fills even without a ticker in the URL. Preserve
 // that scope for review without selecting a different asset for analysis.
 const fromUnspecifiedMarket = !sourceSymbol && location.hash === '#journal' &&
   Object.hasOwn(venueNames, sourceVenue) && Number.isInteger((await globalThis.chrome?.tabs?.getCurrent?.())?.openerTabId);
 const historyOnly = !requestedDemo && !isOrderAsset(sourceSymbol) && (Boolean(sourceSymbol) || fromUnspecifiedMarket);
-if (isOrderAsset(sourceSymbol)) $('asset').value = sourceSymbol;
+if (isOrderAsset(sourceSymbol)) chooseAsset(sourceSymbol);
 else if (historyOnly) {
   // Leave every supported asset selectable, including the default SOL.
   const prompt = new Option(tr('銘柄を選択', 'Select an asset'), '');
@@ -360,6 +368,8 @@ function renderPage({ preserveReview = false, marketArrived = false } = {}) {
   const symbol = selectedAsset();
   $('status').hidden = page === 'journal' && !symbol && historyOnly && !missingOrder && !query.has('bar');
   $('asset-label').hidden = page !== 'analysis' && !(page === 'journal' && $('mode').value === 'demo');
+  if ($('asset-label').hidden) closePicker();
+  $('add-asset').hidden = $('asset-label').hidden || !$('asset-picker').hidden;
   mountAccountErasure($('account-erasure'), page === 'journal' && $('mode').value === 'live' ? $('venue').value : null);
   showInterventions($('interventions'), page === 'journal' && $('mode').value === 'live' ? $('venue').value : null);
   for (const name of Object.keys(pages)) $(name).hidden = name !== page;
@@ -993,6 +1003,7 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
   text('market-asset', symbol || '—');
   text('ticket-symbol', symbol ? symbol + '-PERP' : '—');
   document.querySelector('.solmark').dataset.asset = symbol;
+  document.querySelector('.solmark').dataset.initial = symbol.slice(0, 2);
   const fromChart = !chartReselected && linkedMarket && query.has('bar') &&
     (venue !== 'bulk' || $('window').value === 'latest');
   const fromMarket = linkedMarket && query.get('view') === 'market';
@@ -1080,8 +1091,7 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
     text(
       'status',
       !sourceSymbol ? tr('注文前分析には銘柄を選んでください。', 'Select a market for pre-trade analysis.')
-        : tr('取引所で選択中の ', 'Market data for ') + sourceSymbol +
-        tr(' は市場データ未対応です。注文前分析でSOL・BTC・ETHのいずれかを選んでください。', ' is unavailable. Select SOL, BTC or ETH in Pre-trade analysis.')
+        : tr('銘柄コードを確認できません。注文前分析で銘柄を入力してください。', 'Invalid ticker. Enter the market symbol in Pre-trade analysis.')
     );
     return;
   }
@@ -1120,6 +1130,7 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
       showMatch(minuteMatch);
       showFundamentals(marketTarget({ ...minuteData, mode, exchange: venue, symbol }, selectedBar.start, selectedBar));
       for (const [title, href] of [[tr('現物1分足（GeckoTerminal）', '1-minute spot candle (GeckoTerminal)'), minuteData.spotUrl], [tr('取引所の1分足', 'Exchange 1-minute candle'), minuteData.perpUrl]]) {
+        if (!href) continue;
         const link = el('a', title);
         link.href = href;
         link.rel = 'noreferrer';
@@ -1220,6 +1231,12 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
   } catch (err) {
     if (req !== revision) return;
     text('status', tr('市場データを取得できませんでした。', 'Could not load market data. ') + err.message);
+    // A missing venue feed must not hide licensed news for this asset. Use
+    // the last closed spot interval only when no specific bar was requested.
+    if (!fromChart && !historical && mode === 'live' && isOrderAsset(symbol) && !fundamentalTarget) {
+      const end = Math.floor(Date.now() / 300_000) * 300_000;
+      showFundamentals({ kind:'spot', mode, venue, asset:symbol, minutes:5, start:end - 300_000, end, time:end });
+    }
     if (lastPublicRead?.windowKey === windowKey) {
       const {at, close, candleEnd} = lastPublicRead;
       $('status').append(tr('　前回取得時の参考終値 ', ' · Previous close (reference only) ') + close +
@@ -1533,12 +1550,42 @@ function rememberReplayMarket() {
 }
 // Keep an ordinary Back navigation tied to the original market and draft.
 window.addEventListener('perp-language-reload', rememberReplayMarket);
+function closePicker() {
+  $('asset-picker').hidden = true;
+  $('add-asset').hidden = $('asset-label').hidden;
+  $('add-asset').setAttribute('aria-expanded', 'false');
+  $('asset-code').value = '';
+  $('asset-code').setCustomValidity('');
+}
+$('add-asset').onclick = () => {
+  $('add-asset').hidden = true;
+  $('add-asset').setAttribute('aria-expanded', 'true');
+  $('asset-picker').hidden = false;
+  $('asset-code').focus();
+};
+$('asset-cancel').onclick = () => { closePicker(); $('add-asset').focus(); };
+$('asset-code').oninput = event => event.target.setCustomValidity('');
+$('asset-code').onkeydown = event => { if (event.key === 'Escape') $('asset-cancel').click(); };
+$('asset-picker').onsubmit = event => {
+  event.preventDefault();
+  const code = $('asset-code'), entered = code.value.trim();
+  if (!/^[\x21-\x7e]+$/.test(entered) || !chooseAsset(entered.toUpperCase())) {
+    code.setCustomValidity(tr('取引所の銘柄コードを英数字と . _ - で32文字以内で入力してください。例 1000PEPE',
+      'Enter the exchange ticker in up to 32 letters, numbers, dots, dashes or underscores, e.g. 1000PEPE.'));
+    code.reportValidity();
+    return;
+  }
+  $('asset').dispatchEvent(new Event('change'));
+  $('asset').focus();
+};
 $('asset').onchange = () => {
+  closePicker();
   manualMarket = true;
   $('window').value = 'latest';
   $('provider').value = 'public';
   load();
 };
+$('add-asset').disabled = false;
 $('venue').onchange = load;
 $('mode').onchange = async () => {
   // Never turn a replay link into a live-data link on navigation or reload.

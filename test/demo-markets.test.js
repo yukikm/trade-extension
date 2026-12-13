@@ -9,7 +9,7 @@ import { compareExecution } from '../extension/plan-review.js';
 import { createExitMarkets, missingExitDays } from '../extension/exit-markets.js';
 import { compareExits } from '../extension/exit-comparison.js';
 
-for (const symbol of ['BTC', 'ETH']) {
+for (const symbol of ['BTC', 'ETH', '1000PEPE', 'HYPE', 'FUTURE.V2']) {
   test(symbol + ' replay covers five venues with symbol-specific plans, entries, spot matches and exits', () => {
     const other = symbol === 'BTC' ? 'ETH' : 'BTC';
     for (const venue of ['bulk','pacifica','phoenix','jupiter','gmtrade']) {
@@ -52,6 +52,6 @@ test('replay keeps separate market IDs and rejects unsupported input', () => {
     assert.equal(demoHistory(until,'bulk',[],symbol).events.every(e => e.symbol === symbol),true);
   }
   assert.equal(ids.size,48*4*3);
-  assert.throws(() => demoMarket('bulk','DOGE'),RangeError);
+  assert.throws(() => demoMarket('bulk','../DOGE'),RangeError);
   assert.throws(() => demoOrderPlan('bulk','__proto__'),RangeError);
 });

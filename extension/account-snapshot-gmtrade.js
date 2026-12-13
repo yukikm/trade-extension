@@ -1,3 +1,4 @@
+import { isOrderAsset } from './markets.js';
 import { publicKey } from './account.js';
 import { check, completePage, readJson, snapshotFailure } from './account-snapshot-read.js';
 import { textAmount, UNIT } from './decimal.js';
@@ -98,7 +99,7 @@ function openOrder(id, record, bank, now) {
 
 export async function loadSnapshot({ account, subaccount, symbol, marketId, fetcher = fetch, signal, now = Date.now() }) {
   try {
-    check(subaccount === 0 && ['SOL', 'BTC', 'ETH'].includes(symbol) && gmtradeSymbol(marketId) === symbol &&
+    check(subaccount === 0 && isOrderAsset(symbol) && gmtradeSymbol(marketId) === symbol &&
       publicKey(account) === account, 'unsupported_account_scope');
     const batch = [accountQuery(position, 1, account, marketId), accountQuery(order, 2, account, marketId)];
     const reply = await readJson(fetcher, rpc, { method: 'POST', headers: { 'Content-Type': 'application/json' },

@@ -4,7 +4,8 @@ export function installVenueGuardIdentity(account, channel, path, until, venue, 
   const phoenix = venue === 'phoenix';
   const read = accountProbe === 'read';
   const ticker = raw => read ? raw?.toUpperCase() : raw;
-  if ((!read && !['SOL','BTC','ETH'].includes(symbol)) ||
+  if ((!read && (typeof symbol !== 'string' ||
+      !/^(?=.{1,32}$)(?=.*[A-Z])[A-Z0-9]+(?:[._-][A-Z0-9]+)*$/.test(symbol) || /-(?:USD|USDC|USDT|PERP)$/.test(symbol))) ||
       !(phoenix ? location.origin === 'https://www.phoenix.trade' && ticker(/^\/([^/]+)\/?$/.exec(path)?.[1]) === symbol
       : venue === 'gmtrade' && location.origin === 'https://gmtrade.xyz' && ticker(/^\/trade\/([^/]+)\/?$/.exec(path)?.[1]) === symbol + '-USD') ||
       location.pathname !== path || pdaIndex !== 0 || subaccount !== 0 ||

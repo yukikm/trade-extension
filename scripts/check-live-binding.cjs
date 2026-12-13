@@ -49,6 +49,7 @@ async function main() {
       })
     );
     await page.goto('https://app.bulk.trade/trade/SOL-USD');
+    await page.addScriptTag({ path:path.resolve(__dirname, '../extension/history-market.js') });
     await page.addScriptTag({ path: path.join(__dirname, '../extension/live-binding.js') });
     await page.evaluate(() => {
       window.PerpAtlasDirection = { read: () => window.side || null };
@@ -249,6 +250,7 @@ async function main() {
     await page.evaluate(() => binding.destroy());
     async function reload(url = 'https://app.bulk.trade/trade/SOL-USD') {
       await page.goto(url);
+      await page.addScriptTag({ path:path.resolve(__dirname, '../extension/history-market.js') });
       await page.addScriptTag({ path: path.join(__dirname, '../extension/live-binding.js') });
       await page.evaluate(() => {
         window.binding = PerpAtlasBinding.create();
@@ -256,6 +258,20 @@ async function main() {
         input.id = 'privateClientIdentifier';
         input.setAttribute('aria-label', 'Order size privateExample');
       });
+    }
+    for (const ticker of ['1000PEPE', 'ABC-V2', 'XYZ.1', 'NEW_LISTING']) {
+      await reload('https://app.bulk.trade/trade/' + ticker + '-USD');
+      await page.evaluate(ticker => {
+        const heading = document.createElement('h1');
+        heading.textContent = ticker + '-USD';
+        document.querySelector('main').prepend(heading);
+        document.querySelector('#unit').textContent = ticker;
+      }, ticker);
+      await choose(ticker);
+      await field.click();
+      assert.equal((await value()).value, 1);
+      await page.locator('#unit').evaluate(el => { el.textContent = 'ABC'; });
+      assert.equal((await page.evaluate(() => binding.refresh())).status, 'lost');
     }
     const restore = () => page.evaluate(() => binding.restore('size'));
     await reload();
@@ -322,6 +338,7 @@ async function main() {
       </div></main>`,
     }));
     await page.goto('https://app.pacifica.fi/trade/SOL');
+    await page.addScriptTag({ path:path.resolve(__dirname, '../extension/history-market.js') });
     for (const file of ['live-direction.js', 'live-binding.js'])
       await page.addScriptTag({ path: path.resolve(__dirname, '../extension', file) });
     await page.evaluate(() => {
@@ -410,6 +427,7 @@ async function checkJupiter(page) {
       </section>`,
   }));
   await page.goto('https://jup.ag/perps/long/SOL');
+  await page.addScriptTag({ path:path.resolve(__dirname, '../extension/history-market.js') });
   for (const file of ['jupiter-binding.js', 'live-binding.js'])
     await page.addScriptTag({ path: path.join(__dirname, '../extension', file) });
   await page.evaluate(() => { window.binder = PerpAtlasBinding.create(); binder.pick('SOL'); });
@@ -513,6 +531,7 @@ async function checkPhoenix(page) {
       <input id="other" inputmode="decimal"></main>`,
   }));
   await page.goto('https://www.phoenix.trade/SOL');
+  await page.addScriptTag({ path:path.resolve(__dirname, '../extension/history-market.js') });
   for (const file of ['live-direction.js', 'live-binding.js'])
     await page.addScriptTag({ path: path.resolve(__dirname, '../extension', file) });
   await page.evaluate(() => {

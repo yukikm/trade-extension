@@ -101,7 +101,7 @@ async function main() {
         await page.locator('#status').filter({ hasText: '公開市場 · BULK' }).waitFor();
       };
       try {
-        if (action === 'exit') await page.goto(dashboard + '?venue=bulk#journal');
+        if (action === 'exit') await page.goto(dashboard + '?venue=bulk&symbol=SOL#journal');
         else await page.reload();
         await page.getByRole('button', { name: '2026-12-01 00:02' }).click();
         if (action !== 'exit' && action !== 'switch-hold') {

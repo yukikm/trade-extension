@@ -25,7 +25,7 @@
       const value = change(bar);
       return el('div', '', note(label), el('b', tone(value), pct(value)));
     };
-    function prices({ perp, spot, spotError, volumeRatio, volumeRatioLabel, previousClose, oracle }) {
+    function prices({ perp, spot, spotSource, spotError, volumeRatio, volumeRatioLabel, previousClose, oracle }) {
       const basis = oracle ? tr('オラクル', 'Oracle') : tr('先物', 'Perp');
       const table = el('table', 'results',
         el('thead', '', el('tr', '', ...[tr('価格', 'Price'), basis, tr('現物', 'Spot')].map(label => el('th', '', label)))));
@@ -49,7 +49,7 @@
           result.append(note(tr('出来高または比較元の中央値を確認できません。', 'Volume or its comparison median is unavailable.')));
       } else if (!spotError) result.append(note(tr('同じ時間帯の現物足が不足しています。', 'Spot candles are missing for this interval.')));
       if (spotError) result.append(note(spotError + tr('「選択足」で再取得できます。', ' Choose Candle to retry.')));
-      const pool = {SOL:'Orca SOL/USDC', BTC:'Orca cbBTC/USDC · Solana', ETH:'Uniswap v3 WETH/USDC · Ethereum'}[symbol];
+      const pool = spotSource ?? {SOL:'Orca SOL/USDC', BTC:'Orca cbBTC/USDC · Solana', ETH:'Uniswap v3 WETH/USDC · Ethereum'}[symbol] ?? symbol;
       result.append(note(tr('現物はCoinGecko（GeckoTerminal）の' + pool + '。騰落は始値から終値まで。', 'Spot data from CoinGecko (GeckoTerminal) · ' + pool + '. Moves are open to close.')));
       return result;
     }

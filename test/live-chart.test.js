@@ -143,6 +143,7 @@ test('Pacifica uses complete five-minute components before querying a native tim
   const data = { exchange: 'pacifica', perp: [five, second], spot: [] };
   const offline = async () => assert.fail('complete local bars must be sufficient');
   assert.equal((await matchChartSelection(selected, data, offline)).perp.close, 60);
+  await assert.rejects(matchChartSelection(selected, { ...data, symbol: '1000SOL', perp: [] }, offline), /銘柄/);
   await assert.rejects(matchChartSelection({ ...selected, high: 62 }, data, offline), /一致しません/);
   let requested = 0;
   const direct = async () => {

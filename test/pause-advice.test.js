@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../extension/order-decision.js';
+import '../extension/history-market.js';
 import '../extension/pause-advice.js';
 import { createGuardService } from '../extension/guard-evidence.js';
 import { assistanceInput } from '../extension/assistance-contract.js';
@@ -25,6 +26,15 @@ function fixture(venue='bulk',purpose='open') {
 function recommendation(source,focus='review_rule') {
   return {key:source.key,at:now,until:source.until,stopUntil:source.stopUntil,focus};
 }
+test('pause evidence preserves the exact ticker and order unit for new markets',()=>{
+  const input=fixture();
+  input.evidence.symbol=input.data.unit=input.symbol='1000PEPE';
+  assert.equal(snapshot(input,now).symbol,input.symbol);
+  input.data.unit='PEPE';
+  assert.equal(snapshot(input,now),null);
+  input.evidence.symbol=input.data.unit=input.symbol='PEPE/USDT';
+  assert.equal(snapshot(input,now),null);
+});
 for(const venue of venues) test(venue+' · only certified entries and increases qualify',()=>{
   for(const purpose of ['open','increase','open-or-increase','reduce','close','reduceOnly','takeProfit',
       'stopLoss','tp/sl','cancel','reverse','unknown',null]) {

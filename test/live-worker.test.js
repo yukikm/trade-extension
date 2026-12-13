@@ -456,9 +456,12 @@ test('toolbar installs the declared scripts once in a pre-install tab; SPA save/
     assert.equal(wrongChart.ok,false);
     assert.match(wrongChart.error,/確定足/);
     tab.url = 'https://app.bulk.trade/trade/DOGE-USD';
+    const doge = { ...msg, path:'/trade/DOGE-USD', draft:{...msg.draft, unit:'DOGE'} };
+    assert.equal((await send(doge)).estimate.notional, 202);
+    tab.url = 'https://app.bulk.trade/trade/DOGE-USD-USD';
     for (const type of ['live-entry-save', 'live-guard', 'live-guard-invalidate', 'live-guard-settings',
       'live-intervention', 'live-candle', 'live-chart']) {
-      const result = await send({ type, path: '/trade/DOGE-USD' });
+      const result = await send({ type, path: '/trade/DOGE-USD-USD' });
       assert.equal(result?.ok, false, type);
       assert.match(result.error, /市場/, type);
     }

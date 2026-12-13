@@ -92,7 +92,7 @@
 
   function pacificaOrder(input) {
     const scope = input.closest('#placeorder-section');
-    const asset = /^\/trade\/(SOL|BTC|ETH)\/?$/.exec(location.pathname)?.[1];
+    const asset = globalThis.PerpAtlasHistoryMarket.nativeSymbol();
     const unknown = { status: 'held', message: tr('Pacificaの注文欄で市場と売買方向を確認できません。', 'Could not verify the market and side on the Pacifica order form.') };
     if (!scope || location.origin !== 'https://app.pacifica.fi' || !asset)
       return unknown;
@@ -139,7 +139,7 @@
   }
 
   function phoenixOrder(input) {
-    const asset = /^\/(SOL|BTC|ETH)\/?$/.exec(location.pathname)?.[1];
+    const asset = globalThis.PerpAtlasHistoryMarket.nativeSymbol();
     const unknown = { status: 'held', message: tr('Phoenixの注文フォームと売買方向を一つに特定できません。', 'Could not identify a single order form and side on Phoenix.') };
     const panel = '[role="tabpanel"][id$="-content-orderEntry"]';
     const scope = input.closest(panel);

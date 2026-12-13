@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { nativeSolEntry, nativeScope, nativeSummaryGroups, phoenixReplayPosition } from '../extension/native-position-review.js';
+import { nativeEntry, nativeScope, nativeSpotSource, nativeSummaryGroups, phoenixReplayPosition } from '../extension/native-position-review.js';
 import { loadJupiterPositionReview, loadPhoenixPositions } from '../extension/account.js';
+import { jupiterMints } from '../extension/markets.js';
 import { loadExitDay } from '../extension/market.js';
 import { replayExit } from '../extension/exit-replay.js';
 
@@ -16,13 +17,28 @@ const trades = [
 ].map(([action,quantity,price,sizeAfter,fee],i) =>
   ({action,quantity,price,sizeAfter,fee,...key(i+1),time:i === 3 ? p.closedAt : t+i*1000}));
 
-test('native spot review requires Jupiter native opening time and SOL mint, or a complete Phoenix SOL position', () => {
+test('native spot review requires Jupiter opening time and the matching mint, or a complete Phoenix position', () => {
   const jup = {...p,mint:'So11111111111111111111111111111111111111112',verifiedOpening:true};
-  assert.equal(nativeSolEntry('jupiter',jup),true);
-  assert.equal(nativeSolEntry('jupiter',{...jup,mint:'SOL'}),false);
-  assert.equal(nativeSolEntry('jupiter',{...jup,verifiedOpening:false}),false);
-  assert.equal(nativeSolEntry('phoenix',{...p,complete:false}),false);
-  assert.equal(nativeSolEntry('phoenix',{...p,symbol:'JitoSOL'}),false);
+  assert.equal(nativeEntry('jupiter',jup),true);
+  assert.equal(nativeEntry('jupiter',{...jup,mint:'SOL'}),false);
+  assert.equal(nativeEntry('jupiter',{...jup,verifiedOpening:false}),false);
+  assert.equal(nativeEntry('phoenix',{...p,complete:false}),false);
+  assert.equal(nativeEntry('phoenix',{...p,symbol:'JitoSOL'}),false);
+  assert.equal(nativeEntry('jupiter',{...jup,symbol:'ETH',mint:jupiterMints.ETH}),true);
+  assert.equal(nativeEntry('jupiter',{...jup,symbol:'ETH'}),false);
+  assert.equal(nativeEntry('jupiter',{...jup,symbol:'UNKNOWN',mint:undefined}),false);
+});
+
+test('selected market scopes direct lookup, spot backfill and exit replay without a SOL substitution', () => {
+  const symbol = '1000PEPE', other = { ...p, symbol };
+  const reference = { move: 1, volumeRatio: 1 };
+  const selection = { symbol, cutoff: p.closedAt, side: p.side, reference };
+  const scope = nativeScope('phoenix',[p, other],true,selection,() => reference);
+  assert.deepEqual(scope.shown,[other]);
+  const source = nativeSpotSource([],selection);
+  assert.deepEqual(source.windows(scope.eligible).map(([, , asset]) => asset),[symbol]);
+  assert.equal(phoenixReplayPosition(other,trades).position.symbol,symbol);
+  assert.ok(phoenixReplayPosition(other,trades.map(t => ({ ...t, marketSymbol: 'PEPE' }))).reason);
 });
 
 test('Phoenix exit replay reconciles exact base sizes, short residuals, signed fees and both action keys', async () => {
@@ -43,7 +59,7 @@ test('Phoenix exit replay reconciles exact base sizes, short residuals, signed f
   assert.equal(result.status,'reference');
   assert.equal(result.quantity,3);
   assert.equal(result.entryFees,0.09);
-  for (const changed of [{closedAt:t},{openKey:key(3)},{symbol:'ETH'},{entrySize:'4'},{totalFees:'0.15'},{side:'long'}])
+  for (const changed of [{closedAt:t},{openKey:key(3)},{symbol:'ETH/USD'},{entrySize:'4'},{totalFees:'0.15'},{side:'long'}])
     assert.ok(phoenixReplayPosition({...p,...changed},trades).reason);
   for (const bad of [[...trades,trades[1]],trades.slice(1),trades.map((r,i)=>i===2?{...r,sizeAfter:'-2'}:r)])
     assert.ok(phoenixReplayPosition(p,bad).reason);

@@ -5,7 +5,7 @@ import { orderIndex, retainOrderLinks } from './plan-link.js';
 import { withNativeReferences } from './native-plan-link.js';
 import { keyedClickHistory, marketKey } from './click-history.js';
 
-const scopeKey = r => [r.venue, r.account, r.subaccount ?? [], r.symbol,
+export const scopeKey = r => [r.venue, r.account, r.subaccount ?? [], r.symbol,
   r.native ? r.market ?? r.symbol : r.symbol, r.native ? 'native' : r.importSource === 'file' ? 'file' : 'ledger'];
 
 function scopes(file) {

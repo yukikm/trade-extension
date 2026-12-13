@@ -67,7 +67,7 @@ const { extension, launchOptions, panelDriver } = require('./extension-browser.c
         return {};
       } };
     });
-    for (const file of ['order-decision', 'live-direction', 'live-binding', 'bulk-guard-form', 'pause-advice', 'live-guard-ui', 'content'])
+    for (const file of ['order-decision', 'live-direction', 'live-binding', 'bulk-guard-form', 'history-market', 'pause-advice', 'live-guard-ui', 'content'])
       await page.addScriptTag({ path: path.join(extension, file + '.js') });
     await page.locator('aside[aria-label="Perp Atlas"]').waitFor({ timeout: 5000 });
     const panel = await panelDriver(page);

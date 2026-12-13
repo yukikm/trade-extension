@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createMarketServer } from '../server/market-api.js';
-import { canonicalHash, modelInput } from '../extension/fundamentals.js';
+import { openLocalCollection } from '../server/fundamentals-local.js';
+import { canonicalHash, evaluateEvidence, evidenceWindow, modelInput, selectEvidence } from '../extension/fundamentals.js';
 
 const origin = 'chrome-extension://' + 'a'.repeat(32);
 const code = randomBytes(32).toString('base64url');
@@ -18,12 +19,13 @@ const article = { articleId: '11', versionHash: 'a'.repeat(64), source: 'benzing
   versionAvailableAt: t, availabilityBasis: 'observed' };
 const output = { events: [{ ref: 'F1', channel: 'demand', stage: 'active', uncertainty: 'none',
   effect: 'positive', summary: article.summary }], focus: 'price' };
-const success = () => Response.json({ status: 'completed',
+const completion = value => Response.json({ status: 'completed',
   output: [{ type: 'message', status: 'completed', role: 'assistant',
-    content: [{ type: 'output_text', text: JSON.stringify(output) }] }] });
+    content: [{ type: 'output_text', text: JSON.stringify(value) }] }] });
+const success = () => completion(output);
 
 async function start(test, { key = 'test', fetcher = success, versions = [article], exclusions = [],
-  license = {}, overrides = {} } = {}) {
+  gaps = [], coveredIntervals, license = {}, overrides = {}, feed } = {}) {
   const env = {
     FUNDAMENTALS_PAIRING_CODE: code, FUNDAMENTALS_EXTENSION_ORIGIN: origin,
     FUNDAMENTALS_SEARCH: '1', FUNDAMENTALS_AI: '1',
@@ -38,14 +40,17 @@ async function start(test, { key = 'test', fetcher = success, versions = [articl
   };
   const clock = { now: end + 5_000 };
   const calls = [], reads = [];
+  const collector = feed && openLocalCollection(env, ':memory:', { now: () => clock.now, fetcher: feed });
   const server = createMarketServer({
     now: () => clock.now, fundamentalsEnv: env, pairingCode: ai, modelKey: key, explanationsEnabled: true,
     fetcher(...args) { calls.push(args); return fetcher(...args); },
-    fundamentalsCollector: {
+    fundamentalsCollector: collector ?? {
       search(input) {
         reads.push(input);
-        return { version: 1, asset: 'SOL', window: { from: end - 25 * 3600000, to: end },
-          versions, exclusions, coveredIntervals: [], gaps: [], fetchedAt: clock.now };
+        const { asset, bucketEnd: to, hours } = input;
+        const from = to - hours * 3600000;
+        return { version: 1, asset, window: { from, to }, versions, exclusions, gaps, fetchedAt: clock.now,
+          coveredIntervals: coveredIntervals ?? [{ from, to: Math.min(clock.now, to) + 1, reason: 'observed' }] };
       },
       close() {},
     },
@@ -70,7 +75,7 @@ async function start(test, { key = 'test', fetcher = success, versions = [articl
   const remaining = async token => (await send('/quota', 200, undefined, token, { method: 'GET' })).remaining.standard;
   const read = token => send('search', 200, query, token);
   const ask = (token, input, status, id = randomUUID()) => send('analyze', status, input, token, { id });
-  return { env, calls, reads, clock, send, pair, model, remaining, read, ask };
+  return { env, calls, reads, clock, send, pair, model, remaining, read, ask, collector };
 }
 
 async function analysis({snapshotId}) {
@@ -78,6 +83,50 @@ async function analysis({snapshotId}) {
   const inputHash = await canonicalHash(modelInput('SOL', 'en', market, [{ ...article, ...item }]));
   return { version: 1, locale: 'en', asset: 'SOL', market, snapshotId, refs: [item], inputHash };
 }
+
+test('analysis of a newly observed ticker uses the original edition and keeps later news out of the verdict', async t => {
+  const minute = 60_000, asset = '1000PEPE';
+  const iso = offset => new Date(end - offset * minute).toISOString();
+  const first = { id: 11, source: 'benzinga', symbols: [asset + 'USD'], url: article.url,
+    created_at: iso(21), updated_at: iso(21), headline: '<b>1000PEPE</b> adopted for payments',
+    summary: 'The company said it will use the network for payments for all of its merchants in the United States.' };
+  const pause = { ...first, id: 12, created_at: iso(14), updated_at: iso(14), url: article.url + '/pause',
+    headline: '1000PEPE withdrawals suspended',
+    summary: 'The exchange said it had suspended withdrawals while it completed maintenance on its own systems.' };
+  const correction = { ...first, updated_at: iso(9), headline: '1000PEPE payments launch corrected',
+    summary: 'The company said it had made no plans to use the network for payments for any of its merchants in the United States.' };
+  const news = new Map([[iso(20), [first]], [iso(13), [first, pause]], [iso(8), [correction]]]);
+  const events = [
+    { ...output.events[0], summary: 'A company adopted the asset for payments.' },
+    { ...output.events[0], ref: 'F2', channel: 'liquidity', effect: 'negative', summary: 'An exchange paused withdrawals.' },
+  ];
+  const { clock, collector, pair, model, send, ask, calls } = await start(t, {
+    license: { symbols: [asset] }, overrides: { APCA_API_KEY_ID: 'offline', APCA_API_SECRET_KEY: 'offline' },
+    feed(url) { return Response.json({ news: news.get(new URL(url).searchParams.get('end')) ?? [] }); },
+    fetcher: () => completion({ events, focus: 'price' }),
+  });
+  for (clock.now = end - 25 * 3_600_000; clock.now <= end; clock.now += minute)
+    assert.ok(await collector.poll());
+
+  const metrics = { ...market, start: end - 15 * minute, end: end - 10 * minute, pool: 'gt:1000PEPE:solana:pool' };
+  const context = { asset, start: metrics.start, end: metrics.end, time: metrics.end + 1234 };
+  const snapshot = await send('search', 200, evidenceWindow(context).query, await pair());
+  assert.equal(snapshot.versions.length, 3);
+  const { reason, articles, refs } = selectEvidence(context, snapshot, metrics);
+  assert.equal(reason, null);
+  assert.deepEqual(articles.map(v => [v.headline, v.relation]), [
+    ['1000PEPE adopted for payments', 'before'], [pause.headline, 'inside'],
+  ]);
+  const input = modelInput(asset, 'en', metrics, articles);
+  const result = await ask(await model(), { version: 1, asset, locale: 'en', market: metrics,
+    snapshotId: snapshot.snapshotId, refs, inputHash: await canonicalHash(input) }, 200);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(JSON.parse(JSON.parse(calls[0][1].body).input), input);
+  assert.deepEqual(evaluateEvidence(input, result.analysis), {
+    verdict: 'aligned', support: ['F1'], counter: [], background: ['F2'], unknown: [], neutral: [],
+  });
+  assert.equal(result.remaining.standard, 9);
+});
 
 test('loopback search checks origin and its own session, supports read-only users and fixed pagination', async t => {
   const exclusions = Array.from({ length: 52 }, (_, i) => ({ articleId: String(i + 100), knownAt: new Date(end).toISOString(),
@@ -139,6 +188,107 @@ test('analysis validates the two sessions, immutable preview and snapshot before
   await ask(user, revoked, 409);
   assert.equal(calls.length, 2);
   assert.equal(await remaining(user), 8);
+});
+
+test('a deletion overrides an AI-only error and blocks stale records before any page is returned', async t => {
+  const exclusions = [];
+  const { env, model, pair, read, ask, calls, remaining, send } = await start(t, { exclusions });
+  const user = await model();
+  const request = await analysis(await read(await pair()));
+  env.FUNDAMENTALS_DELETIONS = '["11"]';
+  env.FUNDAMENTALS_AI = '0';
+  assert.equal((await ask(user, request, 409)).code, 'stale_snapshot');
+  // Even a newly paired client must not receive old data from a lagging feed.
+  await send('search', 409, query, await pair());
+  env.FUNDAMENTALS_DELETIONS = '["150"]';
+  for (let id = 101; id <= 150; id++) exclusions.push({ articleId: String(id),
+    knownAt: new Date(end).toISOString(), reason: 'out_of_scope' });
+  await send('search', 409, query, await pair());
+  env.FUNDAMENTALS_DELETIONS = '[]';
+  exclusions.length = 0;
+  const fresh = await read(await pair());
+  assert.equal(fresh.model, null);
+  assert.equal((await ask(user, await analysis(fresh), 403)).code, 'feature_disabled');
+  assert.equal(calls.length, 0);
+  assert.equal(await remaining(user), 10);
+});
+
+test('matching hashes cannot omit required evidence, ignore a gap or hide an unverified revision on the next page', async t => {
+  const other = { ...article, articleId: '12', versionHash: 'b'.repeat(64), url: article.url + '/2' };
+  const versions = [article, other], gaps = [], exclusions = [];
+  const coveredIntervals = [{ from: end - 86400000, to: end + 1, reason: 'observed' }];
+  const { model, send, pair, read, ask, calls, remaining } = await start(t, { versions, gaps, exclusions, coveredIntervals });
+  const user = await model(), token = await pair();
+  const reject = async () => ask(user, await analysis(await read(token)), 409);
+  await reject(); // F2 is missing even though the supplied hash matches F1.
+  versions[1] = { ...other, summary: 'a'.repeat(321) };
+  await reject(); // An ineligible preceding story blocks the whole request.
+  versions.pop();
+  coveredIntervals[0].from++;
+  await reject(); // Missing coverage cannot be treated as an empty, successful poll.
+  coveredIntervals[0].from--;
+  gaps.push({ from: end, to: end + 1, reason: 'interrupted' });
+  await reject();
+  gaps.pop();
+  for (let i = 0; i < 50; i++) exclusions.push({ articleId: String(100 + i), knownAt: new Date(end).toISOString(),
+    reason: i === 49 ? 'unverified' : 'out_of_scope' });
+  const { snapshotId, cursor } = await read(token);
+  const request = await analysis({ snapshotId });
+  await ask(user, request, 409);
+  await send('search', 200, { version: 1, snapshotId, cursor }, token);
+  await ask(user, request, 409);
+  assert.equal(calls.length, 0);
+  assert.equal(await remaining(user), 10);
+});
+
+test('a five-minute bar can match a private fill after the hour without admitting omitted evidence or future gaps', async t => {
+  const day = 86_400_000;
+  const updatedAt = new Date(end - day).toISOString().replace('.000Z', '.000001Z');
+  const observedAt = new Date(end - day + 1).toISOString();
+  const early = { ...article, articleId: '12', versionHash: 'b'.repeat(64), url: article.url + '/2',
+    createdAt: updatedAt, updatedAt, observedAt, versionAvailableAt: observedAt };
+  const versions = [early, article];
+  const exclusions = [{ articleId: '13', reason: 'unverified',
+    knownAt: new Date(end).toISOString().replace('.000Z', '.000002Z') }];
+  const gaps = [{ from: end + 1, to: end + 20, reason: 'interrupted' }];
+  const { model, send, pair, ask, calls, remaining } = await start(t, { versions, exclusions, gaps });
+  const user = await model(), token = await pair();
+  const request = async () => analysis(await send('search', 200, { ...query, bucketEnd: end + 3600000 }, token));
+  // Only a sub-millisecond interval exists after the early article expires
+  // and before the later exclusion becomes known.
+  await ask(user, await request(), 200);
+  exclusions[0].knownAt = new Date(end).toISOString().replace('.000Z', '.000001Z');
+  await ask(user, await request(), 409);
+  exclusions.pop();
+  gaps[0] = { from: end - day, to: end - day + 2, reason: 'interrupted' };
+  await ask(user, await request(), 200);
+  gaps[0] = { from: end - day, to: end - day + 300000, reason: 'interrupted' };
+  await ask(user, await request(), 409);
+  assert.equal(calls.length, 2);
+  assert.equal(await remaining(user), 8);
+});
+
+test('snapshot expiration and AI unpair abort in-flight analysis without refunding a dispatched request', async t => {
+  let started;
+  const { pair, model, read, ask, send, remaining, calls, clock } = await start(t, {
+    fetcher(url, { signal }) {
+      started.resolve();
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+    },
+  });
+  const token = await pair(), user = await model();
+  for (const expire of [true, false]) {
+    started = Promise.withResolvers();
+    const pending = ask(user, await analysis(await read(token)), expire ? 409 : 401);
+    await Promise.race([pending, started.promise]);
+    if (expire) {
+      clock.now += 300000;
+      await read(token);
+    } else await send('/unpair', 200, {}, user);
+    await pending;
+  }
+  assert.equal(calls.length, 2);
+  assert.equal(await remaining(await model()), 8);
 });
 
 test('consumed snapshots stay spent on upstream refusal and cancellation, even after re-pairing', async t => {

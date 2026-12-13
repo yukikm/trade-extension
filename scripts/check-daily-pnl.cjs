@@ -194,6 +194,7 @@ async function main() {
           throw Error(type);
         },
       };
+      await import('/history-market.js');
       await import('/live-binding.js');
       await import('/content.js');
     });

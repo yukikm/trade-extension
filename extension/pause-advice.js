@@ -20,7 +20,7 @@
   }
   function snapshot({venue,symbol,config:c,evidence:e,data:d,result:r}, now, target = 'both') {
     const day = e?.daily, observationUntil = observationDeadline(e);
-    if (!valid(now) || !venues.includes(venue) || !['SOL','BTC','ETH'].includes(symbol) ||
+    if (!valid(now) || !venues.includes(venue) || !globalThis.PerpAtlasHistoryMarket?.isMarketSymbol(symbol) ||
         !c || c.dailyOnly || !validPublicKey(c.account) || !c.ruleRevision || c.ruleRevision !== e?.ruleRevision ||
         (venue!=='bulk' && c.dailyBasis!=='posted-cashflows') ||
         e.ok !== true || e.account !== c.account || e.symbol !== symbol || e.positionsChanged || e.pdaConflicted ||

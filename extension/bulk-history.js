@@ -1,3 +1,4 @@
+import { isOrderAsset } from './markets.js';
 import { tr } from './i18n.js';
 import { distinctPageRows, pageBounds } from './history-pages.js';
 import { reconciliationMismatch, createSyncPoint, syncFailed, verifyRetained, watchCoverage } from './history-sync.js';
@@ -6,6 +7,10 @@ import { bulkReceipt, bulkReviewLane, bulkSubaccount, completeBulkPages, loadBul
 import { UNIT, decimal, numeric, textAmount } from './decimal.js';
 import { parseHistory, reconstructPositions } from './review.js';
 import { bulkDailyEvidence } from './bulk-daily.js';
+
+export function isBulkMarket(id) {
+  return typeof id === 'string' && id.endsWith('-USD') && isOrderAsset(id.slice(0, -4));
+}
 
 function signedCost(receipt) {
   return textAmount(-decimal(bulkReceipt(receipt)));
@@ -619,7 +624,7 @@ export async function loadBulkHistory(input, { fetcher = fetch, includeOpen = fa
   // a normal order click, including rows withheld from the saved ledger.
   const orderFills = new Map();
   if (includeOpen) for (const { event, unsupported, otherOrderId } of trades) {
-    if (event.subaccount != null || !/^(SOL|BTC|ETH)-USD$/.test(event.symbol)) continue;
+    if (event.subaccount != null || !isBulkMarket(event.symbol)) continue;
     if (otherOrderId) orderFills.set(otherOrderId, false);
     if (!event.orderId) continue;
     const verified = Boolean(fills.interval && !unsupported && allowed.has(scope(event)) && !reductions.has(scope(event)));

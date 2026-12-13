@@ -19,6 +19,24 @@ test('100 independent observed executions produce the planning example at both s
   assert.equal(a.periods.flatMap(p=>p.rows).length,100);
 });
 
+test('a new market must use the exact pool and token pair fixed in the registered rule',()=>{
+  const input=holdoutFixture(), symbol='1000PEPE';
+  const market='gt:'+symbol+':solana:ExamplePool';
+  const series={...input.rule.spotSeries,symbol,market,network:'solana',pool:'ExamplePool',base:'ExampleToken',
+    counter:'ExampleQuote',seriesId:market+':spot:usd:5m'};
+  input.rule.symbol=input.orders.symbol=symbol;
+  input.rule.spotSeries=series;
+  input.spotSource={...series};
+  for(const bar of input.spot) bar.seriesId=series.seriesId;
+  for(const receipt of input.settlements) receipt.symbol=symbol;
+  assert.equal(run(input).status,'eligible');
+  input.spotSource.counter='OtherQuote';
+  assert.throws(()=>run(input));
+  input.spotSource={...series,pool:'OtherPool'};
+  input.rule.spotSeries=input.spotSource;
+  assert.throws(()=>run(input));
+});
+
 test('late corrections and period-straddling receipts cannot reclassify earlier decisions or complete training or evaluation rows',()=>{
   const input=holdoutFixture();
   const first=input.spot[4], before=run(input);

@@ -6,7 +6,7 @@ import { contextFromUrl, dashboardUrl } from '../extension/venue-context.js';
 test('launcher transmits only the recognized venue and route market', () => {
   for (const [url, venue, symbol, side] of [
     ['https://app.bulk.trade/trade/SOL-USD?ref=abc', 'bulk', 'SOL'],
-    ['https://app.pacifica.fi/trade/kBONK/', 'pacifica', 'kBONK'],
+    ['https://app.pacifica.fi/trade/kBONK/', 'pacifica', 'KBONK'],
     ['https://jup.ag/perps/long/BTC', 'jupiter', undefined],
     ['https://jup.ag/perps/short/ETH', 'jupiter', undefined],
     ['https://jup.ag/perps/long/SOL-BTC', 'jupiter', 'BTC', 'long'],

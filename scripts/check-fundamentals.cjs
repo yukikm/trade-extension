@@ -88,9 +88,13 @@ async function exercise(browser, locale) {
       ['close', '-0.16', /Mixed|混在/], ['overview', '0.08', /Mixed|混在/],
     ];
     let index = 0;
+    await page.locator('#add-asset').click();
+    await page.locator('#asset-code').fill('1000pepe');
+    await page.locator('#asset-code').press('Enter');
+    await page.locator('#save:enabled').waitFor();
     for (const venue of ['bulk', 'pacifica', 'jupiter', 'gmtrade', 'phoenix']) {
       await page.selectOption('#venue', venue);
-      for (const asset of ['SOL', 'BTC', 'ETH']) {
+      for (const asset of ['SOL', 'BTC', 'ETH', '1000PEPE']) {
         const [view, price, verdict] = cases[index++ % cases.length];
         await page.selectOption('#asset', asset);
         await page.locator('#save:enabled').waitFor();
@@ -99,9 +103,13 @@ async function exercise(browser, locale) {
         await root.locator('.fund-search').press('Enter');
         const articles = root.locator('article');
         assert.equal(await articles.count(), view === 'open' ? 1 : 2);
+        const timing = await root.locator('.fund-timing').innerText();
+        assert.deepEqual(timing.match(/\d+/g), [view === 'open' || view === 'candle' ? '1' : '2',
+          view === 'candle' ? '1' : '0', '0']);
         assert.equal(await root.locator('a').count(), 0);
         if (view === 'close') assert.match(await root.innerText(), /新規後に判明|Learned after opening/);
         await root.locator('.fund-preview').click();
+        assert.doesNotMatch(await root.innerText(), /OpenAI|通常枠1回|1 standard use/);
         const input = JSON.parse(await root.locator('pre').innerText());
         assert.equal(input.market.price, price);
         assert.equal(input.locale, locale.slice(0, 2));
@@ -110,11 +118,23 @@ async function exercise(browser, locale) {
         assert.doesNotMatch(JSON.stringify(input), /owner|url|versionHash|openedAt|articleId/);
         await root.locator('.fund-submit').press('Enter');
         const output = root.locator('.fund-analysis');
+        assert.match(await output.locator('h3').innerText(), /架空例|Fictional analysis/);
         assert.match(await output.innerText(), verdict);
-        if (view === 'candle') assert.match(await output.innerText(), /順序は不明|timing within/);
+        const summary = await output.locator('.fund-synthesis').innerText();
+        assert.match(summary, /需要が増える|demand could rise/);
+        assert.ok(summary.includes(price.replace('-', '') + '%'));
+        if (view === 'candle') {
+          assert.match(await output.innerText(), /順序は不明|timing within/);
+          assert.doesNotMatch(summary, /F2|資金移動|liquidity/);
+          assert.doesNotMatch(await output.innerText(), /下落圧力|downward pressure/);
+        }
+        if (view === 'close') assert.match(summary, /資金移動が制限される|liquidity could deteriorate/);
         for (const ref of ['F1', 'M1']) {
-          await output.getByText('[' + ref + ']', { exact: true }).first().press('Enter');
+          const cite = output.getByText('[' + ref + ']', { exact: true }).first();
+          await cite.press('Enter');
           assert.equal(await page.evaluate(() => document.activeElement.dataset.evidence), ref);
+          await root.locator('.fund-return').press('Enter');
+          assert.ok(await cite.evaluate(node => node === document.activeElement));
         }
       }
     }
@@ -123,6 +143,20 @@ async function exercise(browser, locale) {
     await root.locator('.fund-partial').click();
     assert.match(await root.innerText(), /判断保留|Withheld/);
     assert.equal(await root.locator('.fund-preview').count(), 0);
+    await root.locator('[value="candle"]').click();
+    await root.locator('.fund-pending').press('Enter');
+    await root.locator('.fund-preview').press('Enter');
+    const pending = JSON.parse(await root.locator('pre').innerText());
+    assert.equal(pending.articles.length, 1);
+    assert.equal(pending.articles[0].relation, 'before');
+    await root.locator('.fund-submit').press('Enter');
+    const held = root.locator('.fund-analysis');
+    assert.match(await held.locator('h3').innerText(), /判断保留|Withheld/);
+    assert.match(await held.innerText(), /規制 · 申請 · 未確認|Regulation · Filed · Unconfirmed/);
+    assert.doesNotMatch(await held.innerText(), /上昇圧力|下落圧力|upward pressure|downward pressure/);
+    await held.locator('summary').press('Enter');
+    assert.equal(await held.locator('[lang=en]').innerText(),
+      pending.articles[0].headline + ' — ' + pending.articles[0].summary);
 
     // Reuse the synthetic input but require a real confirm/verify handshake.
     // Replacing the selection before verify must prevent sending.
@@ -172,6 +206,6 @@ async function exercise(browser, locale) {
   const browser = await chromium.launch(launchOptions(false));
   try {
     for (const locale of ['ja-JP', 'en-US']) await exercise(browser, locale);
-    console.log('PASS offline fundamentals · JA/EN · 5 venues × 3 assets · evidence, consent and invalidation');
+    console.log('PASS offline fundamentals · JA/EN · 5 venues × 4 assets · evidence, consent and invalidation');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

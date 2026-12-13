@@ -47,7 +47,11 @@ test('verified market scopes and guard comparison keep orders, missing and hedge
   assert.match(snapshotMarketId('gmtrade', 'SOL'), /^6UU9s/);
   assert.match(snapshotMarketId('jupiter', 'SOL'), /^So111/);
   assert.equal(snapshotMarketId('bulk', 'BTC'), 'BTC-USD');
-  assert.equal(snapshotMarketId('bulk', 'FAKE'), null);
+  assert.equal(snapshotMarketId('bulk', '1000PEPE'), '1000PEPE-USD');
+  assert.equal(snapshotMarketId('pacifica', 'HYPE'), 'HYPE');
+  assert.equal(snapshotMarketId('phoenix', 'NEW.V2'), 'NEW.V2');
+  assert.equal(snapshotMarketId('bulk', 'HYPE-USD'), null);
+  for (const venue of ['gmtrade', 'jupiter']) assert.equal(snapshotMarketId(venue, 'HYPE'), null);
   const base = { ...empty, symbol, positions: [{ side: 'short', quantity: '2.500', unit: symbol }] };
   assert.equal(consistentGuardPosition(base, '-2.50'), true);
   assert.equal(consistentGuardPosition({ ...empty, symbol }, '0'), true);

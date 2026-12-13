@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createGuardService } from '../extension/guard-evidence.js';
 import '../extension/order-decision.js';
+import '../extension/history-market.js';
 import '../extension/pause-advice.js';
 
 const { evaluateOrder } = globalThis.PerpAtlasOrderDecision;

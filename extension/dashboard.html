@@ -125,6 +125,13 @@
               <option>ETH</option>
             </select></label
           >
+          <button type="button" id="add-asset" disabled aria-controls="asset-picker" aria-expanded="false">＋ 銘柄を入力</button>
+          <form id="asset-picker" hidden>
+            <label>銘柄コード<input id="asset-code" type="text" required autocomplete="off" autocapitalize="characters"
+              spellcheck="false" placeholder="1000PEPE" /></label>
+            <button class="primary" type="submit">表示</button>
+            <button type="button" id="asset-cancel">キャンセル</button>
+          </form>
           <label
             >データ<select id="mode" autocomplete="off">
               <option value="demo">リプレイ</option>

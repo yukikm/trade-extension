@@ -362,7 +362,7 @@
   }
 
   function mount({ container, venue, symbol = 'SOL', active, getOrder, getEstimateSide, onEntry, onPause, onDaily, nativeActionsObserved = false }) {
-    if (!['SOL','BTC','ETH'].includes(symbol)) return;
+    if (!globalThis.PerpAtlasHistoryMarket.isMarketSymbol(symbol)) return;
     const make = (tag, text) => {
       const el = document.createElement(tag);
       if (text) el.textContent = text;
@@ -443,8 +443,8 @@
         '英語画面のCross（PDA 0・サブ口座0）で' + symbol + '数量の新規・同方向の増玉が対象です。ほかの口座は履歴の確認のみです。',
         'The rule covers new or same-side ' + symbol + ' orders on the English Cross form for PDA 0, subaccount 0. Other scopes show history only.'
       ) : tr(
-        '有効にすると公開アドレスをGMTradeインデクサーに送り、SOL・BTC・ETHの取引履歴を照会します。Solana RPCを許可済みの場合、注文アドレスで資金調達の受払も照合します。ビルダー料・スワップ・ネットワーク費用は対象外です。英語の' + symbol + '/USD［USDC-USDC］でSizeを' + symbol + 'にしてください。',
-        'Enabling sends your public address to the GMTrade indexer and reads the SOL, BTC and ETH trading history. If Solana RPC access is granted, order addresses are also used to check funding payments and receipts. Excludes builder, swap and network fees. On the English ' + symbol + '/USD [USDC-USDC] form, set Size to ' + symbol + '.'
+        '有効にすると公開アドレスをGMTradeインデクサーに送り、照合済みプールの取引履歴を照会します。Solana RPCを許可済みの場合、注文アドレスで資金調達の受払も照合します。ビルダー料・スワップ・ネットワーク費用は対象外です。英語の' + symbol + '/USD［USDC-USDC］でSizeを' + symbol + 'にしてください。',
+        'Enabling sends your public address to the GMTrade indexer and reads trading history for verified pools. If Solana RPC access is granted, order addresses are also used to check funding payments and receipts. Excludes builder, swap and network fees. On the English ' + symbol + '/USD [USDC-USDC] form, set Size to ' + symbol + '.'
       ));
       help.className = 'note';
       details.append(help);

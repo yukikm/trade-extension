@@ -54,7 +54,7 @@ test('1m, 5m, 15m and daily previews bound historical reads at the selected clos
     assert.equal(typeof gaps, 'string');
     assert.deepEqual(figures, { end, perp: { ...prices, volume: 20 * parts },
       spot: { open: 69, high: 71, low: 68, close: 70, volume: 8 * parts },
-      previousClose: null, volumeRatio: 2, oracle: false });
+      previousClose: null, volumeRatio: 2, oracle: false, spotSource: 'Orca SOL/USDC' });
     for (const { url, init } of requests) {
       assert.equal(init.credentials, 'omit');
       assert.equal(init.referrerPolicy, 'no-referrer');

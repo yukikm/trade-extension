@@ -1,4 +1,4 @@
-// Installed MV3 → loopback API → synthetic Responses API. A 1-minute rise
+// Synthetic news → SQLite → loopback API → installed MV3 → synthetic Responses API. A 1-minute rise
 // and the opposite 5-minute simulation price must never become interchangeable.
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
@@ -7,6 +7,7 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
 
 (async () => {
   const { createMarketServer } = await import('../server/market-api.js');
+  const { openLocalCollection } = await import('../server/fundamentals-local.js');
   const browser = await launchInstalled('en-US', ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']);
   const errors = [], models = [], queries = [];
   let server, page;
@@ -18,37 +19,62 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     const hour = 3600000, base = Math.floor(Date.now() / hour) * hour - hour;
     const bar = { exchange: 'BULK', symbol: 'SOL-USD', start: base + 120000,
       minutes: 1, open: 100, high: 101, low: 99, close: 101 };
-    const article = (id, time) => {
-      const iso = new Date(time).toISOString();
-      return { source: 'benzinga', articleId: id, symbols: ['SOLUSD'], versionHash: id.repeat(64),
-        headline: 'Solana adoption', summary: 'A provider adopted Solana for payments.',
-        createdAt: iso, updatedAt: iso, observedAt: iso, versionAvailableAt: iso, availabilityBasis: 'observed',
-        url: 'https://www.benzinga.com/fiction/' + id };
+    const fundamentalsEnv = {
+      APCA_API_KEY_ID: 'fixture', APCA_API_SECRET_KEY: 'fixture',
+      FUNDAMENTALS_EXTENSION_ORIGIN: extension, FUNDAMENTALS_PAIRING_CODE: searchCode,
+      FUNDAMENTALS_SEARCH: '1', FUNDAMENTALS_AI: '1',
+      FUNDAMENTALS_LICENSE: JSON.stringify({ scope:'local', id:'test', holder:'test', verifiedAt:1, symbols:'*',
+        expiresAt:Date.now() + hour, rights:['fetch','process','store','cache','display','externalAI','translate','derivatives','retention'],
+        deliveryVerified:true, correctionsVerified:true, deletionsVerified:true, delayMs:0,
+        retentionMs:48*hour, deletionMs:60000, requestsPerDay:7200, requestMicros:1, dailyMicros:7200, searchLimit:12 }),
     };
-    server = createMarketServer({ pairingCode, explanationsEnabled: true, modelKey: 'fixture',
-      fundamentalsEnv: {
-        FUNDAMENTALS_EXTENSION_ORIGIN: extension, FUNDAMENTALS_PAIRING_CODE: searchCode,
-        FUNDAMENTALS_SEARCH: '1', FUNDAMENTALS_AI: '1',
-        FUNDAMENTALS_LICENSE: JSON.stringify({ scope:'local', id:'test', holder:'test', verifiedAt:1,
-          expiresAt:Date.now() + hour, rights:['fetch','process','store','cache','display','externalAI','translate','derivatives','retention'],
-          deliveryVerified:true, correctionsVerified:true, deletionsVerified:true, delayMs:0,
-          retentionMs:48*hour, deletionMs:60000, requestsPerDay:7200, requestMicros:1, dailyMicros:7200, searchLimit:12 }),
+    let clock = base - 25 * hour - 60000;
+    const news = new Map([
+      [base - 900000, { id: 3, headline: 'Payments provider adds 1000PEPE support',
+        summary: 'A payments provider has added the token to its list of settlement options for merchants.' }],
+      [base - 600000, { id: 1, headline: '<b>Solana</b> adopted for payments',
+        summary: 'The company said it will use the network for payments for all of its merchants in the United States.' }],
+      [bar.start, { id: 2, headline: 'Exchange pauses Solana withdrawals',
+        summary: 'The exchange has temporarily suspended all withdrawals of Solana while it performs scheduled maintenance.' }],
+    ]);
+    const collection = openLocalCollection(fundamentalsEnv, ':memory:', {
+      now: () => clock,
+      fetcher: async url => {
+        assert.equal(new URL(url).origin, 'https://data.alpaca.markets');
+        const story = news.get(clock), iso = new Date(clock).toISOString();
+        return Response.json({ news: story ? [{ ...story, source:'benzinga', symbols:[story.id === 3 ? '1000PEPEUSD' : 'SOLUSD'],
+          created_at:iso, updated_at:iso, url:'https://www.benzinga.com/fiction/' + story.id }] : [] });
       },
+    });
+    // Include every empty round. The collector, not the fixture, must prove
+    // 24 hours of coverage and stamp both first observations.
+    async function catchUp() {
+      while (clock + 60000 <= Date.now()) {
+        clock += 60000;
+        assert.ok(await collection.poll());
+      }
+    }
+    await catchUp();
+    let contradict = false;
+    server = createMarketServer({ pairingCode, explanationsEnabled: true, modelKey: 'fixture', fundamentalsEnv,
       fundamentalsCollector: {
         search(query) {
           queries.push(query);
-          const to = query.bucketEnd, from = to - 25 * hour;
-          return { version:1, asset:'SOL', window:{ from, to }, fetchedAt:Date.now(),
-            coveredIntervals:[{ from, to:to + 1, reason:'observed' }], gaps:[], exclusions:[],
-            versions:[article('1', base - 600000), ...(to > base ? [article('2', bar.start)] : [])] };
-        }, close() {},
+          return collection.search(query);
+        }, close: collection.close,
       },
       fetcher: async (url, init) => {
         assert.equal(url, 'https://api.openai.com/v1/responses');
         const input = JSON.parse(JSON.parse(init.body).input);
         models.push(input);
-        const events = input.articles.map(({ ref }) => ({ ref, summary:'A provider added Solana payments.',
-          channel:'demand', stage:'active', effect:'positive', uncertainty:'none' }));
+        const events = input.articles.map(({ ref }) => ref === 'F1' ? { ref, summary:'A provider added token payments.',
+          channel:'demand', stage:'active', effect:'positive', uncertainty:'none' } :
+          { ref, summary:'An exchange paused Solana withdrawals.', channel:'liquidity',
+            stage:'active', effect:'negative', uncertainty:'none' });
+        if (contradict) {
+          events[1].channel = 'network';
+          events[1].summary = 'A network outage stopped withdrawals.';
+        }
         return Response.json({ status:'completed', output:[{ type:'message', role:'assistant', status:'completed',
           content:[{ type:'output_text', text:JSON.stringify({ events, focus:'price' }) }] }] });
       },
@@ -66,12 +92,22 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
         if (!spot && (url.hostname !== 'mainnet-api1.bulk.trade' || url.pathname !== '/api/v1/klines'))
           throw Error('Unknown fixture');
         const params = url.searchParams;
+        const tokens = [
+          { symbol:'1000PEPE', address:'asset', coingecko_coin_id:'pepe-contract' },
+          { symbol:'USDC', address:'quote', coingecko_coin_id:'usd-coin' },
+        ];
+        if (spot && url.pathname.endsWith('/search/pools') && params.get('query') === '1000PEPE')
+          return Response.json({ included:tokens.map(attributes => ({type:'token', id:'eth_' + attributes.address, attributes})),
+            data:[{id:'eth_sample', type:'pool', attributes:{address:'sample', reserve_in_usd:'50000'}, relationships:{
+              base_token:{data:{id:'eth_asset',type:'token'}}, quote_token:{data:{id:'eth_quote',type:'token'}},
+            }}] });
         const minute = spot ? params.get('aggregate') === '1' : params.get('interval') === '1m';
         const end = spot ? (+params.get('before_timestamp') + 1) * 1000 : +params.get('endTime') + 1;
         const bars = Array.from({length:80}, (_, i) => [
           (end - (80 - i) * (minute ? 60000 : 300000)) / (spot ? 1000 : 1), 100, 101, 99, minute ? 101 : 99, 10,
         ]);
-        return Response.json(spot ? {data:{attributes:{ohlcv_list:bars}}} : bars);
+        return Response.json(spot ? {data:{attributes:{ohlcv_list:bars}},
+          ...(params.get('token') === 'asset' && {meta:{base:tokens[0],quote:tokens[1]}})} : bars);
       };
     }, server.address().port);
     page = await browser.newPage();
@@ -113,10 +149,14 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     assert.equal(minute.market.start, bar.start);
     assert.equal(minute.market.price, '1');
     assert.deepEqual(minute.articles.map(a => a.relation), ['before','inside']);
+    assert.equal(minute.articles[0].headline, 'Solana adopted for payments');
     assert.equal(models.length, 0);
     await box.locator('.fund-submit').click();
     await box.locator('.fund-analysis').waitFor();
     assert.deepEqual(models, [minute]);
+    assert.match(await box.locator('.fund-analysis').innerText(), /Aligned/);
+    assert.doesNotMatch(await box.locator('.fund-synthesis').innerText(), /F2|liquidity/);
+    assert.doesNotMatch(await box.locator('.fund-analysis').innerText(), /downward pressure/);
     const chart = page.locator('#chart [role=slider]');
     await page.locator('#dailyPnl').evaluate(el => { el.closest('details').open = true; });
     await page.locator('#dailyPnl').fill('12');
@@ -130,6 +170,9 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     assert.equal(five.market.price, '-1');
     assert.equal(five.articles.length, 1);
     assert.deepEqual(queries.map(q => q.bucketEnd), [base + hour, base]);
+    await box.locator('pre').evaluate(node => { node.textContent = 'Changed after preview'; });
+    await box.locator('.fund-submit').click();
+    await box.getByText(/stale_snapshot/).waitFor();
     await chart.press('ArrowLeft');
     assert.equal(await box.locator('.fund-submit').count(), 0);
     assert.equal(models.length, 1);
@@ -141,6 +184,19 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
       time:base + (i ? 660123 : 60123), side, quantity:'1', fee:'0.01', price:'100',
     }));
     await require('./history-fixture.cjs').replaceJournal(page, { version:1, startsFlat:true, events });
+    const altered = await page.evaluate(async () => {
+      const { positionContexts } = await import('./fundamentals-position.js');
+      const { reviewPositions, loadStoredHistory } = await import('./review-history.js');
+      const file = await loadStoredHistory();
+      const { context } = positionContexts(reviewPositions(file).closed[0], file);
+      const port = chrome.runtime.connect({ name:'perp-fundamentals-v1' });
+      return new Promise(resolve => {
+        port.onMessage.addListener(resolve);
+        port.postMessage({ op:'search', locale:'en', context:{ ...context, time:context.time + 1 } });
+      });
+    });
+    assert.equal(altered.erase, true);
+    assert.equal(queries.length, 2);
     await page.locator('[data-page="journal"]').click();
     await page.locator('#review-body tr button[aria-expanded=false]').last().click();
     const selected = page.locator('#review-body .review-detail .fund-host');
@@ -157,6 +213,12 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
       assert.equal(input.market.end, base + (phase === 'open' ? 0 : 600000));
       assert.ok(!JSON.stringify(input).includes(account));
       assert.deepEqual(queries.at(-1), { version:1, asset:'SOL', hours:25, bucketEnd:base + hour });
+      if (phase === 'close') {
+        await selected.locator('.fund-submit').click();
+        await selected.locator('.fund-analysis').waitFor();
+        assert.match(await selected.locator('.fund-analysis').innerText(), /Mixed/);
+        assert.deepEqual(models, [minute, input]);
+      }
     }
     await page.evaluate(async account => {
       const { previewErasure, confirmErasure } = await import('./account-erasure.js');
@@ -164,7 +226,7 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
       await confirmErasure(scope, await previewErasure(scope), []);
     }, account);
     await selected.waitFor({state:'detached'});
-    assert.equal(models.length, 1);
+    assert.equal(models.length, 2);
 
     // The source selection continues to own the preview in the new tab.
     const tab = await browser.newPage();
@@ -175,6 +237,7 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     await tab.locator('aside[aria-label="Perp Atlas"]').waitFor();
     const panel = await panelDriver(tab);
     await tab.locator('h1').click();
+    await catchUp();
     await panel.click('Search English news');
     await pauseUntil(() => panel.read(root => !!root.querySelector('.fund-preview')), 8000, 'panel news');
     const [handoff] = await Promise.all([browser.waitForEvent('page', {timeout:8000}),
@@ -183,7 +246,35 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     assert.match(handoff.url(), /\/fundamentals\.html#[a-f0-9-]{36}$/);
     await tab.close();
     await handoff.locator('.fund-submit').waitFor({state:'detached', timeout:8000});
-    assert.equal(models.length, 1);
+    assert.equal(models.length, 2);
+    await page.goto(extension + '/dashboard.html?venue=bulk&symbol=1000PEPE');
+    await page.locator('#save:enabled').waitFor();
+    await catchUp();
+    const fresh = await preview();
+    assert.equal(fresh.asset, '1000PEPE');
+    assert.equal(fresh.market.pool, 'gt:1000PEPE:eth:sample');
+    assert.deepEqual(fresh.articles.map(a => a.headline), ['Payments provider adds 1000PEPE support']);
+    await box.locator('.fund-submit').click();
+    await box.locator('.fund-analysis').waitFor();
+    assert.deepEqual(models[2], fresh);
+    assert.match(await box.locator('.fund-analysis').innerText(), /Divergent/);
+    // A scheduled exchange pause is not evidence of a chain outage.
+    // Keep the verified search result, discard the model output and require a new preview.
+    await page.goto(extension + '/dashboard.html?venue=bulk&symbol=SOL&bar=' + encodeURIComponent(JSON.stringify(bar)));
+    await page.locator('#save:enabled').waitFor();
+    await catchUp();
+    assert.deepEqual(await preview(), minute);
+    contradict = true;
+    await box.locator('.fund-submit').click();
+    await box.locator('.fund-error').waitFor();
+    assert.match(await box.locator('.fund-error').innerText(), /Withheld.*1 standard use/);
+    assert.equal(await box.locator('article').count(), 2);
+    assert.equal(await box.locator('.fund-market').count(), 1);
+    assert.equal(await box.locator('.fund-submit,.fund-analysis').count(), 0);
+    assert.doesNotMatch(await box.innerText(), /A network outage/);
+    await box.getByRole('button', {name:'Back to search'}).press('Enter');
+    assert.equal(await box.locator('article').count(), 0);
+    assert.equal(models.length, 4);
     assert.deepEqual(errors, []);
     console.log('PASS installed fundamentals, independent pairing, matching preview, 1m selection and 5m reselection');
   } catch (error) {

@@ -17,7 +17,7 @@ export function jupiterBoundary(account, saved, snapshots) {
   for (const p of saved) {
     const snapshot = byPda.get(p.positionId);
     if (p.account !== account || p.venue !== 'jupiter' || p.native !== true || p.subaccount !== null ||
-        !snapshot || p.side !== snapshot.side || jupiterMints[p.symbol] !== snapshot.mint ||
+        !snapshot || p.side !== snapshot.side || !Object.hasOwn(jupiterMints, p.symbol) || jupiterMints[p.symbol] !== snapshot.mint ||
         !Number.isSafeInteger(p.openedAt) ||
         !Number.isSafeInteger(p.closedAt) || p.closedAt > snapshot.updatedAt ||
         (p.openedAt !== snapshot.openedAt && p.closedAt >= snapshot.openedAt)) syncFailed();

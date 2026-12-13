@@ -2,13 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { explanationOrigin } from '../extension/explanation-endpoint.js';
 import { installFundamentalsWorker } from '../extension/fundamentals-worker.js';
-import { positionContexts } from '../extension/fundamentals-position.js';
+import { matchesPosition, positionContexts } from '../extension/fundamentals-position.js';
 import { canonicalHash } from '../extension/fundamentals.js';
 import { prepareAnalysis } from '../server/fundamentals-model.js';
 
 const id = 'a'.repeat(32);
 const getURL = path => 'chrome-extension://' + id + '/' + path;
 const sender = { id, url: getURL('dashboard.html'), frameId: 0, tab: { id: 14 }, documentId: 'page' };
+const handoff = { tab: { id: 15 }, documentId: 'handoff' };
 const end = Date.UTC(2025, 0, 3, 10), start = end - 300_000;
 const position = { venue: 'bulk', account: 'wallet', id: 'private', symbol: 'SOL-USD', subaccount: 'one',
   openedAt: end + 222000, closedAt: end + 4200000, side: 'short', gross: 900n,
@@ -34,14 +35,17 @@ function fixture(t, hook = () => {}) {
     coveredIntervals: [{ from: end - 86400000, to: end + 3600001, reason: 'observed' }], gaps: [],
     snapshotId: 'P'.repeat(43), expiresAt: now + 300000, fetchedAt: now, versions: [version],
     exclusions: [], cursor: null, model: 'gpt-6.1-terra' };
-  let connect, change, revoke;
+  let connect, change, revoke, update;
   const api = {
     runtime: { id, getURL, onConnect: { addListener: f => { connect = f; } } },
     permissions: { contains: async () => true, onRemoved: { addListener: f => { revoke = f; } } },
     storage: { onChanged: { addListener: f => { change = f; } }, session: {
       get: async () => storage, set: async obj => Object.assign(storage, obj), remove: async key => { delete storage[key]; },
     } },
-    tabs: { create: async ({ url }) => urls.push(url) },
+    tabs: {
+      create: async ({ url }) => { urls.push(url); return handoff.tab; },
+      onUpdated: { addListener: f => { update = f; } },
+    },
   };
   const state = { calls, checks, urls, page, storage };
   t.mock.method(globalThis, 'fetch', async (url, options) => {
@@ -71,14 +75,36 @@ function fixture(t, hook = () => {}) {
     return { messages, get closed() { return closed; }, close() { disconnect(); },
       post: message => receive(message), send: message => new Promise(done => { resolve = done; receive(message); }) };
   }
-  return Object.assign(state, { open, erase, revoke, change });
+  return Object.assign(state, { open, erase, revoke, change, update });
 }
+
+test('bind each selection to the exact ledger position, phase and fractional time in its revision', () => {
+  for (const selected of [context, closeContext]) {
+    assert.ok(matchesPosition(selected, position, file));
+    const copy = structuredClone(selected);
+    assert.ok(matchesPosition(copy, position, file));
+    copy.owner.scope[3] = 'BTC-USD';
+    assert.equal(matchesPosition(copy, position, file), false);
+    assert.equal(matchesPosition(selected, undefined, file), false);
+    assert.equal(matchesPosition(selected, position, { ...file, revision: 'later' }), false);
+    for (const patch of [{ account: 'another' }, { subaccount: 'other' }, { id: 'another' }, { symbol: 'ETH-USD' },
+      { venue: 'pacifica' }, { openedAt: position.openedAt + 1 }, { openedSubMs: '004' }])
+      assert.equal(matchesPosition(selected, { ...position, ...patch }, file), false);
+  }
+  const active = { ...position, closedAt: null, events: position.events.slice(0, 1) };
+  assert.equal(matchesPosition(context, active, file), true);
+  assert.equal(matchesPosition(closeContext, active, file), false);
+  assert.equal(matchesPosition(closeContext, { ...position, closedSubMs: '9' }, file), false);
+  assert.equal(matchesPosition(closeContext, { ...position, openedAfterMs: true }, file), false);
+});
 
 test('a position search sends a common bucket, then only explicitly approved references and verified metrics', async t => {
   assert.equal(context.subMs, '003');
   assert.equal(closeContext.subMs, '8');
   assert.equal(positionContexts({ ...position, closedAt: null }, file).closeContext, undefined);
-  assert.equal(positionContexts({ ...position, symbol: 'NEAR-USD' }, file), null);
+  assert.equal(positionContexts({ ...position, symbol: 'NEAR-USD' }, file).context.asset, 'NEAR');
+  assert.equal(positionContexts({ ...position, symbol: '1000PEPE-USD' }, file).closeContext.asset, '1000PEPE');
+  assert.equal(positionContexts({ ...position, symbol: '../SOL' }, file), null);
   assert.doesNotMatch(JSON.stringify(context), /closedAt|gross|short|events/);
   const { calls, checks, open, page } = fixture(t);
   const port = open();
@@ -165,13 +191,62 @@ test('single-use panel handoff stays bound to the source document, with preview 
   const url = f.urls[0];
   assert.equal(url.split('#')[0], getURL('fundamentals.html'));
   const claim = { op: 'claim', token: url.split('#')[1] };
-  const receiver = f.open({ url, documentId: 'handoff' });
+  assert.ok((await f.open({ url, tab: { id: 16 } }).send(claim)).erase);
+  assert.ok((await f.open({ ...handoff, url: getURL('fundamentals.html') + '#other' }).send(claim)).erase);
+  const receiver = f.open({ ...handoff, url });
   assert.equal((await receiver.send(claim)).op, 'articles');
-  assert.ok((await f.open({ url }).send(claim)).erase);
+  assert.ok((await f.open({ ...handoff, url }).send(claim)).erase);
   assert.equal((await receiver.send({ op: 'preview' })).op, 'preview');
   source.close();
   assert.ok(receiver.closed);
   assert.equal(f.calls.filter(c => c.route === 'analyze').length, 0);
+});
+
+test('a handoff expires after one minute even while the search snapshot is still valid', async t => {
+  const now = Date.now();
+  let time = now;
+  t.mock.method(Date, 'now', () => time);
+  const f = fixture(t);
+  const { panel, request } = panelSearch(f);
+  const source = f.open(panel);
+  await source.send(request);
+  await source.send({ op: 'handoff' });
+  const url = f.urls[0];
+  time += 60_000;
+  const receiver = f.open({ ...handoff, url });
+  assert.deepEqual(await receiver.send({ op: 'claim', token: url.split('#')[1] }),
+    { op: 'error', code: 'expired', erase: true });
+  assert.ok(!source.closed && receiver.closed);
+  assert.deepEqual(f.calls.map(call => call.route), ['search']);
+});
+
+test('a market switch in the same document cancels its handoff and late quota response', async t => {
+  const started = Promise.withResolvers(), pending = Promise.withResolvers();
+  const f = fixture(t, call => {
+    if (call.route !== 'quota') return;
+    started.resolve();
+    return pending.promise;
+  });
+  const { panel, request } = panelSearch(f);
+  const source = f.open(panel);
+  await source.send(request);
+  await source.send({ op: 'handoff' });
+  const url = f.urls[0];
+  const receiver = f.open({ ...handoff, url });
+  await receiver.send({ op: 'claim', token: url.split('#')[1] });
+  receiver.post({ op: 'preview' });
+  await started.promise;
+  assert.equal(f.calls.at(-1).route, 'quota');
+  const change = { url: 'https://app.bulk.trade/trade/ETH-USD' };
+  f.update(24, change);
+  f.update(sender.tab.id, { status: 'complete' });
+  assert.ok(!source.closed && !receiver.closed);
+  f.update(sender.tab.id, change);
+  assert.ok(source.closed && receiver.closed && f.calls.at(-1).options.signal.aborted);
+  pending.resolve(Response.json({ remaining: { standard: 2, detail: 0 } }));
+  await new Promise(setImmediate);
+  assert.deepEqual(receiver.messages.map(message => message.op), ['articles']);
+  assert.deepEqual(f.calls.map(call => call.route), ['search', 'quota']);
 });
 
 for (const [status, code, erase] of [
@@ -188,7 +263,7 @@ for (const [status, code, erase] of [
   await source.send(request);
   await source.send({ op: 'handoff' });
   const url = f.urls[0];
-  const receiver = f.open({ url, documentId: 'handoff' });
+  const receiver = f.open({ ...handoff, url });
   await receiver.send({ op: 'claim', token: url.split('#')[1] });
   const { challenge } = await receiver.send({ op: 'preview' });
   await receiver.send({ op: 'confirm', challenge });

@@ -12,6 +12,20 @@ const pacRow = { symbol: 'SOL', instrument_type: 'perpetual', lot_size: '0.025',
 const phoenixRow = { symbol: 'SOL', marketStatus: 'active', baseLotsDecimals: 2 };
 const load = (params, body) => loadOrderLot({ ...params, fetcher: async () => Response.json(body) });
 
+test('new tickers need matching native increments and cannot borrow other assets’ lots', async () => {
+  const pairs = [
+    ['bulk', '1000PEPE', '1000PEPE-USD', [{ symbol:'1000PEPE-USD', sizeDecimals:1, sizeIncrement:0.1 }], '0.1'],
+    ['pacifica', 'HYPE', 'HYPE', info([{ ...pacRow, symbol:'HYPE' }]), '0.025'],
+    ['phoenix', 'TEST-V2', 'TEST-V2', [{ ...phoenixRow, symbol:'TEST-V2' }], '0.01'],
+  ];
+  for (const [venue,symbol,marketId,body,expected] of pairs) {
+    const lot = await load({venue,symbol,marketId},body);
+    assert.equal(lot.step, expected);
+    assert.equal(lot.unit, symbol);
+    assert.equal(await load({venue,symbol:'OTHER',marketId:venue === 'bulk' ? 'OTHER-USD' : 'OTHER'},body),null);
+  }
+});
+
 test('BULK quantity uses exchangeInfo in both deployed and published SDK schemas', async () => {
   const deployed = [{ symbol: 'SOL-USD', sizeDecimals: 5, sizeIncrement: 0.00001, tickSize: '20' }];
   const published = { symbols: ['SOL-USD'], markets: { 'SOL-USD': { symbol: 'SOL-USD', lotSize: '0.0250',
@@ -67,6 +81,8 @@ test('Jupiter and GMTrade orders use native USD increments for the selected cust
     source: 'Jupiter Perps sizeUsdDelta (micro-USD)' });
   assert.deepEqual(await loadOrderLot(gm), { step: '0.00000000000000000001', unit: 'USD', rounding: 'exact',
     source: 'GMTrade size_delta_usd (20 USD decimals)' });
+  for (const venue of ['jupiter','gmtrade'])
+    assert.equal(await loadOrderLot({ venue, symbol:'HYPE', fetcher }), null);
   for (const spec of [jup, gm, bulk, pacifica, phoenix]) {
     assert.equal(await loadOrderLot({ ...spec, symbol: 'ETH', fetcher }), null);
     assert.equal(await loadOrderLot({ ...spec, symbol: 'DOGE', fetcher }), null);

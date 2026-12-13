@@ -64,8 +64,13 @@ async function check(browser, [venue, url, symbol, header]) {
     });
     const runtime = {
       id, getURL: filename => new URL(filename,location.origin+'/').href,
-      onMessage: { addListener: fn => listeners.push(fn) },
-      sendMessage: message => send(message,{id,tab:tab(),url:location.href,frameId:0,documentId:'page'}),
+      onMessage: { addListener: fn => listeners.push(fn), removeListener: fn => {
+        const i = listeners.indexOf(fn);
+        if (i >= 0) listeners.splice(i,1);
+      } },
+      // Isolate the account and history fixture from the public price service.
+      sendMessage: message => ['live-market','live-click-market'].includes(message.type)
+        ? Promise.resolve({ok:false}) : send(message,{id,tab:tab(),url:location.href,frameId:0,documentId:'page'}),
     };
     Object.assign(chrome, {
       runtime, i18n:{getUILanguage:()=> 'ja-JP'},
@@ -79,6 +84,12 @@ async function check(browser, [venue, url, symbol, header]) {
     await import('/__panel__/background.js');
   });
   for (const file of scripts) await page.addScriptTag({path:path.join(extension,file)});
+  const editable = ['bulk', 'pacifica'].includes(venue) || venue === 'jupiter' && !!symbol;
+  if (editable) {
+    await pauseUntil(() => panel.read(root => root.querySelector('#panel-order')?.checkVisibility()), 5000, 'order tab');
+    assert.equal(await panel.read(root => root.querySelector('#unit').options[1].value), symbol);
+    await panel.click('#panel-review');
+  }
   const state = () => panel.read(root => {
     const section = root.querySelector('#auto-history');
     return {status:section?.dataset.status, visible:section?.checkVisibility(),
@@ -91,7 +102,8 @@ async function check(browser, [venue, url, symbol, header]) {
   };
   const expectAccount = venue === 'pacifica';
   const before = await until(s => s.status === (expectAccount?'ready':'screen'),url);
-  assert.ok(before.visible && before.hidden);
+  assert.equal(before.visible, true);
+  assert.equal(before.hidden, !editable);
   assert.ok(before.heading.includes(symbol || '全銘柄'));
   assert.equal(before.labels.some(t=>t.includes('TESTNEXT')), !symbol);
   if (expectAccount) assert.ok(before.labels.some(t=>t.includes('+$5.00')));
@@ -113,6 +125,10 @@ async function check(browser, [venue, url, symbol, header]) {
         history.pushState({},'', '/trade/TESTNEXT-USD');
       }
     },venue);
+    if (venue === 'bulk') {
+      await pauseUntil(() => panel.read(root => root.querySelector('#unit')?.options[1].value === 'TESTNEXT'), 5000, 'new order ticker');
+      await panel.click('#panel-review');
+    }
     const after = await until(s=>s.status==='screen' && s.heading.startsWith('TESTNEXT'),'selected market switch');
     assert.ok(after.labels.some(t=>t.includes('777 TESTNEXT')));
     assert.equal(after.labels.some(t=>t.includes(symbol)),false);

@@ -2,7 +2,7 @@
 // includes leverage. Margin and the percentage slider represent different units.
 (() => {
   const tr = globalThis.PerpAtlasI18n?.tr ?? ((ja) => ja);
-  const asset = () => /^\/trade\/(SOL|BTC|ETH)-USD\/?$/.exec(location.pathname)?.[1];
+  const asset = () => globalThis.PerpAtlasHistoryMarket.nativeSymbol();
   const formSelector = '.tradeBox-exchangeForm';
   // The exchange language is independent of the panel language. A ticket
   // midway through a locale change must not combine two sets of labels.

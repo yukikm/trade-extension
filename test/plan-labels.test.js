@@ -15,6 +15,13 @@ function language(value) {
   onChange({ 'perp-atlas/language': { newValue: value } }, 'local');
 }
 
+test('saved labels follow the exact ticker even outside the default suggestions', () => {
+  language('en');
+  const plan = { symbol:'1000PEPE', quote:{source:'BULK · 1000PEPE 無期限先物約定足・5分足終値'} };
+  assert.equal(planForDisplay(plan).quote.source,'BULK · 1000PEPE perpetual trade candles · 5-minute close');
+  assert.equal(planForDisplay({...plan,symbol:'PEPE'}).quote.source,plan.quote.source);
+});
+
 test('saved entry sources switch in both directions without replacing user text or quote data', () => {
   const labels = [
     ['注文画面の指値欄', 'Exchange limit price field'],

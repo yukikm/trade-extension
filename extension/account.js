@@ -3,7 +3,7 @@ import { receiptTerms } from './order-intent.js';
 import { pacificaFillTotal } from './pacifica-order-match.js';
 import { bulkGapPanel } from './bulk-gaps.js';
 import { jupiterBoundary, savedJupiter, verifyJupiterUpdate } from './jupiter-sync.js';
-import { jupiterMints } from './markets.js';
+import { isMarketSymbol, jupiterMints } from './markets.js';
 import { tr } from './i18n.js';
 import { journalBaseline } from './review-history.js';
 import { describeScan, distinctPageRows, openHistoryScan, pageBounds, scanProgress } from './history-pages.js';
@@ -235,7 +235,7 @@ export async function pacificaOrderStatus(plan, fetcher = fetch, signal, getHist
   const unknown = {state:'unknown'};
   const account = publicKey(plan.account), orderId = plan.entryReference;
   if (plan.venue !== 'pacifica' || plan.mode !== 'live' || plan.dataMode !== 'live-order' ||
-      !['SOL','BTC','ETH'].includes(plan.symbol) || !['long','short'].includes(plan.side) ||
+      !isMarketSymbol(plan.symbol) || !['long','short'].includes(plan.side) ||
       !['open','increase','open-or-increase'].includes(receiptTerms(plan)?.purpose) ||
       !Number.isSafeInteger(plan.time) || (plan.subaccount ?? 0) !== 0 ||
       typeof orderId !== 'string' || !/^[1-9]\d{0,19}$/.test(orderId)) return unknown;
@@ -954,7 +954,7 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
             if (!current()) return;
             const data = await loadBulkOrders(owner, {fetcher,signal:active});
             if (!current()) return;
-            list.replaceChildren(el('p',tr('通常注文（SOL・BTC・ETH）','Standard orders (SOL, BTC, ETH)')+' · '+data.orders.length));
+            list.replaceChildren(el('p',tr('通常注文','Standard orders')+' · '+data.orders.length));
             rowsByHundred(list,data.orders, o => nativeDetails((o.symbol ?? 'SOL')+' · '+o.side+' · '+o.status,
               [o.orderId, (o.status==='open' ? tr('作成 ', 'Created ') : tr('終了 ', 'Ended '))+iso(o.time),
                 tr('予定 / 成立 ', 'Ordered / filled ')+o.quantity+' / '+o.filled]));
@@ -1183,7 +1183,7 @@ export function renderAccount(container, { venue, getHistory, onHistory, onNativ
         if (active.aborted) return;
         output.append(el('p', tr('Phoenix 決済済み建玉 ', 'Phoenix closed positions ') + rows.length + tr('件 ｜ Trader PDA index ', ' · Trader PDA index ') + pdaIndex));
         updatePositions = nativePositionList(output, { venue, positions:rows, spot, signal:active, selection, spotCache, onSpotChange,
-          draw:(row) => showPhoenixPosition(account, pdaIndex, row, renderExit) });
+          draw:(row) => showPhoenixPosition(account, pdaIndex, row, renderExit, active) });
         if (!rows.length) await scan.finish();
         nativeImportControls(output, venue, rows, account, pdaIndex, active, onNativeImport, getHistory, atStart, scan, openNext);
         status.textContent = tr('取得しました。', 'History loaded.');
@@ -1683,8 +1683,8 @@ function showPhoenixPosition(account, index, row, renderExit, signal) {
   function held(message) {
     scenario.replaceChildren(el('h4',tr('実際の入口で出口を変える', 'Compare exits using actual entries')), el('p',tr('試算保留　', 'Estimate unavailable · ') + message));
   }
-  held(row.symbol === 'SOL' && row.complete ? tr('この建玉の約定を取得すると、全入口の数量・価格・手数料を照合します。', 'Load fills to verify quantities, prices and fees for all entries.') :
-    tr('開始から完全なSOL建玉が必要です。', 'A complete SOL position history from entry is required.'));
+  held(isMarketSymbol(row.symbol) && row.complete ? tr('この建玉の約定を取得すると、全入口の数量・価格・手数料を照合します。', 'Load fills to verify quantities, prices and fees for all entries.') :
+    tr('開始から完全な建玉履歴が必要です。', 'A complete position history from entry is required.'));
   button.type = 'button';
   output.setAttribute('role', 'status');
   button.addEventListener('click', async () => {

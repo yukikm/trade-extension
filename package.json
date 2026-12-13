@@ -18,6 +18,8 @@
     "test:explanations": "node scripts/check-explanations.cjs && node scripts/check-explanation-handoff.cjs && node scripts/check-review-explanations.cjs && node scripts/check-fundamentals-extension.cjs",
     "test:explanation-acceptance": "node scripts/check-explanation-matrix.cjs && node scripts/check-explanation-consent.cjs",
     "test:explanations-live": "node --env-file=.env scripts/check-explanations-live.js",
+    "test:fundamentals": "node --test test/fundamentals*.test.js test/cloudflare-worker.test.js && node scripts/check-fundamentals.cjs && node scripts/check-fundamentals-extension.cjs",
+    "test:fundamentals-live": "node --env-file=.env scripts/check-fundamentals-live.js",
     "test:beta-load": "node scripts/check-beta-load.mjs",
     "test:beta": "node scripts/check-beta.mjs",
     "test:confirmed-replay": "node scripts/check-confirmed-replay.cjs && node scripts/check-bulk-receipt.cjs --bridge-only",

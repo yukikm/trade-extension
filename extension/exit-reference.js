@@ -21,8 +21,8 @@ export function oracleNote(venue) {
     'Jupiterの各入口のUSD元本に、約定価格からPyth参照価格までの騰落率を掛けます。入口手数料は借入料を除き、担保移動は再現しません。原資産数量や実際の約定可能価格を示すものではありません。',
     'Each Jupiter entry uses its USD size and the return from the fill price to the Pyth reference price. Entry fees exclude borrowing. Collateral transfers are omitted. No base quantity or executable price is inferred.'
   ) : tr(
-    'GMTradeのSOLは約定数量と価格、BTC・ETHは各入口のUSD増加額と直前の確定5分足終値を使います。出口は参照価格です。実績は4費目控除後の取引純損益で、試算では入口の注文料だけを固定します。公開足は最新1,000本の範囲です。',
-    'GMTrade uses filled size and price for SOL. BTC and ETH use each USD increase and the preceding closed 5-minute candle’s close. Exits use reference prices. Actual trade net deducts four charges. Only the entry order fee is fixed in the simulation. The public feed covers the latest 1,000 candles.'
+    'GMTradeのSOLは約定数量と価格、他の銘柄は各入口のUSD増加額と直前の確定5分足終値を使います。出口は参照価格です。実績は4費目控除後の取引純損益で、試算では入口の注文料だけを固定します。公開足は最新1,000本の範囲です。',
+    'GMTrade uses filled size and price for SOL. Other markets use each USD increase and the preceding closed 5-minute candle’s close. Exits use reference prices. Actual trade net deducts four charges. Only the entry order fee is fixed in the simulation. The public feed covers the latest 1,000 candles.'
   );
 }
 

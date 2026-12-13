@@ -40,7 +40,7 @@ function screen(t, path, querySelectorAll) {
   return { page, calls, url, read };
 }
 
-test('Additional history markets never authorize a guard check or watch', () => {
+test('A history label never authorizes a guard check or watch for a different market', () => {
   for (const [func, path, extra] of [
     [installBulkGuardIdentity, 'app.bulk.trade/trade/DOGE-USD', [null]],
     [installJupiterGuardIdentity, 'jup.ag/perps/short/USDC-DOGE', []],
@@ -49,7 +49,7 @@ test('Additional history markets never authorize a guard check or watch', () => 
   ]) {
     const location = new URL('https://' + path);
     for (const mode of [undefined, 'check', 'watch']) {
-      const args = [owner, crypto.randomUUID(), location.pathname, Date.now() + 5000, ...extra, 'DOGE', mode];
+      const args = [owner, crypto.randomUUID(), location.pathname, Date.now() + 5000, ...extra, 'DOGE2', mode];
       // Rejection must precede any DOM inspection or listener registration.
       assert.equal(vm.runInNewContext('(' + func.toString() + ')(...args)', { location, args }), false);
     }

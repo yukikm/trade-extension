@@ -36,7 +36,8 @@ test('UTC selection shares only asset and coarse window, including sub-ms across
   assert.equal(evidenceWindow({...position, time:end}).query.bucketEnd, end);
   assert.equal(evidenceWindow({...position, time:end, subMs:'000001'}).query.bucketEnd, end + hour);
   assert.equal(evidenceWindow({...position, time:end, afterMs:true}).query.bucketEnd, end + hour);
-  assert.equal(evidenceWindow({...position, asset:'NEAR'}), null);
+  assert.equal(evidenceWindow({...position, asset:'NEAR'}).query.asset, 'NEAR');
+  assert.equal(evidenceWindow({...position, asset:'../SOL'}), null);
   assert.equal(evidenceWindow({...position, time:end - 1}), null);
   assert.equal(evidenceWindow({...position, subMs:true}), null);
   assert.equal(select({}, {...position, afterMs:true}).reason, 'boundary');
@@ -84,6 +85,25 @@ test('only direct Benzinga links, normalized text and explicit subject matches',
   for (const patch of [{symbols:['BTCUSD']}, {source:'external'}, {url:''}, {versionHash:'x'},
     {availabilityBasis:'assumed'}, {observedAt:iso(end)}, {updatedAt:iso(end)}])
     assert.equal(validVersion({...early, ...patch}, 'SOL'), false);
+});
+
+test('new tickers require an exact tag and an unambiguous mention including any multiplier', () => {
+  for (const asset of ['NEAR','HYPE','1000PEPE','NEW-LISTING','ABC.V2','NEW_ASSET']) {
+    const item = { ...early, headline: asset + ' adopted for payments', summary:'A payment network is adding support.',
+      symbols:[asset + 'USD'] };
+    assert.ok(validVersion(item, asset), asset);
+    assert.ok(!validVersion({ ...item, symbols:['BTCUSD'] }, asset));
+    assert.deepEqual(ids(select({versions:[item]}, {...position, asset})), ['1']);
+  }
+  assert.ok(!articleTopic('PEPE', {headline:'1000PEPE token burn'}));
+  assert.ok(!articleTopic('NEAR', {headline:'Payment provider near a settlement'}));
+  assert.ok(!articleTopic('NEW', {headline:'NEW-LISTING improves payments'}));
+  assert.ok(!articleTopic('DOGE', {headline:'DOGE and PEPE ETF approved', symbols:['DOGEUSD','PEPEUSD']}));
+  assert.ok(!articleTopic('BTC', {headline:'Bitcoin Cash halving completed'}));
+  assert.ok(!articleTopic('ETH', {headline:'Ethereum Classic upgrade approved'}));
+  assert.ok(articleTopic('BCH', {headline:'Bitcoin Cash halving completed'}));
+  assert.ok(articleTopic('ETC', {headline:'Ethereum Classic upgrade approved'}));
+  assert.ok(articleTopic('SOL', {headline:'Solana block production stops'}));
 });
 
 test('a historical revision needs proof of availability, and tags alone cannot establish ETH relevance', () => {
@@ -147,6 +167,26 @@ test('retirements, re-additions and conflicting corrections are resolved as of T
     article(4, start, {createdAt:old, updatedAt:old})]});
   assert.deepEqual(result.excluded, {stale:1});
   assert.equal(result.articles[0].updated, true);
+});
+
+test('a close distinguishes revisions known at entry from newly observed reports without leaking the entry time', () => {
+  const openedAt = end - 2 * minute;
+  const closing = {...position, phase:'close', openedAt, openedSubMs:'3'};
+  const atEntry = iso(openedAt).replace('Z', '3Z');
+  const afterEntry = iso(openedAt).replace('Z', '31Z');
+  const revision = article(1, afterEntry, {versionHash:'b'.repeat(64), createdAt:early.createdAt});
+  const versions = [early, article(2, atEntry), revision, article(3, afterEntry)];
+  const result = select({versions}, closing);
+  assert.deepEqual(result.articles.map(v => [v.articleId, v.newSinceOpen, v.revisedSinceOpen]), [
+    ['2',false,false], ['1',true,true], ['3',true,false],
+  ]);
+  assert.deepEqual(select({versions}, {...closing, openedAfterMs:true, openedSubMs:''})
+    .articles.map(v => v.newSinceOpen), [false, false, false]);
+  const input = modelInput('SOL', 'ja', market, result.articles);
+  assert.deepEqual(input, modelInput('SOL', 'ja', market, select({versions}).articles));
+  assert.deepEqual(result.refs, select({versions}).refs);
+  const retired = {articleId:'1', reason:'retired', knownAt:iso(openedAt - 1)};
+  assert.equal(select({versions, exclusions:[retired]}, closing).articles[1].revisedSinceOpen, false);
 });
 
 test('daily candles retain all 48 hours and distinguish the start and end instants', () => {
@@ -225,7 +265,8 @@ test('reject trade solicitations in article fields and model summaries without d
   for (const [locale, examples] of [
     ['en', ['Open a long position in SOL.', 'Take a short position on SOL.', 'Close your position now.',
       'Place a market order for SOL immediately.', 'Submit a limit sell order.', 'Buy SOL today.',
-      'Sell your SOL.', 'Please invest in SOL.', 'Consider shorting SOL.', 'Short $SOL.', 'SOL adoption rises. ＰＵＲＣＨＡＳＥ SOL!']],
+      'Sell your SOL.', 'Please invest in SOL.', 'Consider shorting SOL.', 'Short $SOL.', 'SOL adoption rises. ＰＵＲＣＨＡＳＥ SOL!',
+      'Trade NEW_COIN now.', 'Short $1000PEPE.', 'Long HYPE!']],
     ['ja', ['SOLを購入しましょう。', 'SOLを売却しよう。', 'SOLを買ってください。', 'SOLを売りましょう。',
       'SOLをロングしろ。', 'ショートポジションを建てよう。', '成行注文を出してください。', 'SOLを買って！']],
   ]) {
@@ -239,6 +280,36 @@ test('reject trade solicitations in article fields and model summaries without d
     ['en', 'Long-term supply grew.'], ['en', 'Short positions declined.'], ['ja', '企業がSOLを購入した。']]) {
     assert.equal(sendIssue({...early, summary}), null);
     assert.ok(valid(locale, summary));
+  }
+});
+
+test('clearly contradictory interpretations fail in either language, independent of market direction', () => {
+  const filing = {headline:'Fund files for Solana ETF', summary:'The regulator has not yet approved the application.'};
+  const pause = {headline:'Exchange pauses SOL withdrawals', summary:'The Solana network remains operational.'};
+  const outage = {headline:'Solana network outage', summary:'Block production remains halted.'};
+  const restored = {headline:'Solana network outage resolved', summary:'Block production has resumed.'};
+  for (const price of ['-0.42', '0.42']) {
+    function check(source, channel, stage, effect, summary) {
+      const locale = /[あ-ん]/.test(summary) ? 'ja' : 'en';
+      const input = modelInput('SOL', locale, {...market,price}, select({versions:[{...early,...source}]}).articles);
+      const event = {...interpretation('F1', summary, effect), channel, stage};
+      return validOutput(input, {events:[event],focus:'price'});
+    }
+    assert.ok(check(filing,'regulation','filed','unknown','The regulator has not yet approved the fund.'));
+    assert.ok(!check(filing,'regulation','active','positive','The application is pending.'));
+    assert.ok(!check(filing,'regulation','approved','positive','The regulator approved the fund.'));
+    assert.ok(!check(filing,'regulation','filed','unknown','当局が申請を承認した。'));
+    const rejection = {headline:'Regulator rejects Solana ETF', summary:'The application was denied.'};
+    assert.ok(!check(rejection,'regulation','approved','positive','The regulator approved the fund.'));
+    assert.ok(!check(rejection,'regulation','rejected','negative','当局が申請を承認した。'));
+    assert.ok(check(rejection,'regulation','rejected','negative','当局が申請を却下した。'));
+    assert.ok(!check(pause,'network','active','negative','A network outage stopped withdrawals.'));
+    assert.ok(!check(pause,'liquidity','active','negative','ネットワークが停止した。'));
+    assert.ok(check(pause,'liquidity','active','negative','An exchange paused withdrawals.'));
+    assert.ok(!check(outage,'network','active','positive','An outage has halted block production.'));
+    assert.ok(!check(outage,'network','active','negative','ネットワークが復旧した。'));
+    assert.ok(!check(restored,'network','active','negative','The network remains offline.'));
+    assert.ok(check(restored,'network','resolved','positive','The network is back online.'));
   }
 });
 

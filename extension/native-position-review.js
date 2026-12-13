@@ -4,13 +4,12 @@ import { closedBy, matchesSpotRegime } from './review.js';
 import { backfillReviewSpot, reviewSpotWindows, reviewSpotCache } from './review-spot.js';
 import { reviewUsd as money, reviewAmounts } from './review-money.js';
 import { summarizeTrades } from './similar-trades.js';
+import { isMarketSymbol, jupiterMints } from './markets.js';
 
-const SOL_MINT = 'So11111111111111111111111111111111111111112';
-
-export function nativeSolEntry(venue, p) {
-  if (p.symbol !== 'SOL' || !Number.isSafeInteger(p.openedAt)) return false;
+export function nativeEntry(venue, p) {
+  if (!isMarketSymbol(p.symbol) || !Number.isSafeInteger(p.openedAt)) return false;
   if (venue === 'phoenix' || venue === 'gmtrade') return p.complete === true;
-  return venue === 'jupiter' && p.mint === SOL_MINT && p.verifiedOpening === true;
+  return venue === 'jupiter' && Object.hasOwn(jupiterMints, p.symbol) && p.mint === jupiterMints[p.symbol] && p.verifiedOpening === true;
 }
 
 const element = (tag, text) => {
@@ -20,31 +19,30 @@ const element = (tag, text) => {
 };
 
 // The venue adapter supplies closed positions in newest-close-first order.
-export function nativeScope(venue, positions, recent, selection, context) {
+export function nativeScope(venue, positions, recent, selection, context, asset = selection?.symbol ?? 'SOL') {
   const beforeCutoff = selection ? positions.filter((p) => {
     if (venue === 'gmtrade') return p.closed && Number.isSafeInteger(p.lastAt) &&
       p.openedAt <= p.lastAt && p.lastAt <= selection.cutoff;
     return p.openedAt <= p.closedAt && closedBy(p, selection.cutoff);
   }) : positions;
   const scoped = recent ? beforeCutoff.slice(0,100) : beforeCutoff;
-  const eligible = scoped.filter((p) => nativeSolEntry(venue, p) && (!selection?.side || selection.side === p.side));
-  const shown = selection?.symbol && selection.symbol !== 'SOL' ? [] : selection ? eligible.filter((p) => matchesSpotRegime(selection.reference, context(p))) : scoped;
+  const eligible = scoped.filter((p) => p.symbol === asset && nativeEntry(venue, p) && (!selection?.side || selection.side === p.side));
+  const shown = selection ? eligible.filter((p) => matchesSpotRegime(selection.reference, context(p))) : scoped;
   return { scoped, eligible, shown };
 }
 
 // Only public candles are shared. Native accounts, fills and balances stay in
 // the requesting panel. A backfill may supply the reference's baseline too.
-export function nativeSpotSource(spot, selection, cache = reviewSpotCache()) {
-  // The direct lookup panel verifies SOL entries only. Other markets are
-  // compared after import in the shared review, never against a SOL baseline.
-  const decision = selection && { symbol: selection.symbol ?? 'SOL', openedAt: selection.cutoff };
+export function nativeSpotSource(spot, selection, cache = reviewSpotCache(selection?.symbol)) {
+  const asset = selection?.symbol ?? cache.sourceAsset;
+  const decision = selection && { symbol: asset, openedAt: selection.cutoff };
   cache.setSource(spot);
   const context = p => cache.context(spot)(p);
   return {
-    context,
-    selection: () => selection && { ...selection, reference: context(decision) },
+    context, asset, label: () => cache.label(asset),
+    selection: () => selection && { ...selection, symbol: asset, reference: context(decision) },
     windows: rows => reviewSpotWindows(decision && rows.length ? [decision, ...rows] : rows,
-      context, Date.now(), 'SOL', null, cache.checked.get('SOL')),
+      context, Date.now(), asset, null, cache.checked.get(asset)).map(([until, times]) => [until, times, asset]),
     add: cache.add,
     refresh(bars) {
       if (spot !== bars) cache.setSource(bars);
@@ -55,14 +53,12 @@ export function nativeSpotSource(spot, selection, cache = reviewSpotCache()) {
 
 export function selectionNote(selection, count) {
   if (!selection) return '';
-  if (selection.symbol && selection.symbol !== 'SOL')
-    return tr('直接照会の類似判定はSOLのみです。取り込み後に共通レビューで比較できます。',
-      'Direct lookup compares SOL only. Use Trade review after importing to compare other markets.');
+  const asset = selection.symbol ?? 'SOL';
   const side = selection.side === 'long' ? tr('ロング', 'long') : selection.side === 'short' ? tr('ショート', 'short') : tr('両方向', 'long and short');
   const cutoff = new Date(selection.cutoff).toISOString();
   return tr(
-    `選択時点 ${cutoff} までに決済した${side}のSOL建玉のうち、入口直前の現物5分足の騰落方向と出来高区分が一致 ${count}件。`,
-    `Among ${side} SOL positions closed by ${cutoff}, ${count} matched the direction and volume category of the 5-minute spot candle before entry. `
+    `選択時点 ${cutoff} までに決済した${side}の${asset}建玉のうち、入口直前の現物5分足の騰落方向と出来高区分が一致 ${count}件。`,
+    `Among ${side} ${asset} positions closed by ${cutoff}, ${count} matched the direction and volume category of the 5-minute spot candle before entry. `
   ) + (selection.reference?.volumeRatio == null ? tr('比較基準の現物足または出来高が不足しています。', 'Missing reference spot candle or volume.') : '');
 }
 
@@ -98,7 +94,7 @@ export function nativeSummaryGroups(venue, shown) {
   return [...groups].map(([key, rows]) => ({
     key,
     matched: rows.length,
-    stats: summarizeTrades(rows.filter(p => nativeSolEntry(venue, p)).map((p) => nativeAmounts(venue, p)).filter(Boolean)),
+    stats: summarizeTrades(rows.filter(p => nativeEntry(venue, p)).map((p) => nativeAmounts(venue, p)).filter(Boolean)),
   }));
 }
 
@@ -140,27 +136,27 @@ export function nativePositionList(root, { venue, positions, spot, signal, draw,
     scope.append(option);
   }
   label.append(scope);
-  const lookup = element('button',tr('過去のSOL現物足を取得', 'Load historical SOL spot candles')), next = element('button',tr('次の100件', 'Next 100'));
+  const source = nativeSpotSource(spot, selection, spotCache), labels = new Map();
+  const { context, asset, windows: missingWindows } = source;
+  const lookup = element('button',tr(`過去の${asset}現物足を取得`, `Load historical ${asset} spot candles`)), next = element('button',tr('次の100件', 'Next 100'));
   lookup.type = next.type = 'button';
   status.setAttribute('role','status');
   controls.append(label, lookup);
   const summary = element('div');
   summary.className = 'review-similar';
   root.append(controls, status, summary, list, next);
-  const source = nativeSpotSource(spot, selection, spotCache), labels = new Map();
-  const { context, windows: missingWindows } = source;
   let run, note = '', offset = 0;
-  const scopeRows = () => nativeScope(venue, positions, scope.value !== 'all', source.selection(), context);
+  const scopeRows = () => nativeScope(venue, positions, scope.value !== 'all', source.selection(), context, asset);
   function update() {
-    const {scoped, eligible:sol, shown} = scopeRows();
-    const matched = sol.map(context).filter(Boolean);
+    const {scoped, eligible, shown} = scopeRows();
+    const matched = eligible.map(p => context(p)).filter(Boolean);
     const volumes = matched.filter(c => c.volumeRatio != null).length;
     status.textContent = tr(
-      `表示対象 ${scoped.length} / 取得 ${positions.length}件　｜　入口を確認したSOL ${sol.length}件　｜　直前5分の現物足 ${matched.length}件・出来高中央値比 ${volumes}件。`,
-      `In scope ${scoped.length} of ${positions.length} loaded · Verified SOL entries ${sol.length} · Prior 5-minute spot candles ${matched.length} · Volume ratios ${volumes}. `
+      `表示対象 ${scoped.length} / 取得 ${positions.length}件　｜　入口を確認した${asset} ${eligible.length}件　｜　直前5分の現物足 ${matched.length}件・出来高中央値比 ${volumes}件。`,
+      `In scope ${scoped.length} of ${positions.length} loaded · Verified ${asset} entries ${eligible.length} · Prior 5-minute spot candles ${matched.length} · Volume ratios ${volumes}. `
     ) + selectionNote(source.selection(), shown.length) + note;
     if (selection) drawSummary(summary, venue, shown);
-    lookup.hidden = !missingWindows(sol).length;
+    lookup.hidden = !missingWindows(eligible).length;
     lookup.disabled = Boolean(run);
     for (const [position, { line: node }] of labels) {
       const c = context(position);
@@ -171,8 +167,8 @@ export function nativePositionList(root, { venue, positions, spot, signal, draw,
       const start = new Date(c.time).toISOString(), range = c.rangePct.toFixed(2);
       const ratio = c.volumeRatio == null ? tr('取得できず', 'unavailable') : c.volumeRatio.toFixed(2) + tr('倍', '×');
       node.textContent = tr(
-        `入口直前のOrca SOL/USDC現物足　${start}開始　値幅 ${range}%　出来高の直前12本中央値比 ${ratio}（確定時に利用可能と仮定）`,
-        `Orca SOL/USDC spot candle before entry · Start ${start} · Range ${range}% · Volume vs. median of prior 12 candles ${ratio} (assumed available at candle close)`
+        `入口直前の${source.label()}現物足　${start}開始　値幅 ${range}%　出来高の直前12本中央値比 ${ratio}（確定時に利用可能と仮定）`,
+        `${source.label()} spot candle before entry · Start ${start} · Range ${range}% · Volume vs. median of prior 12 candles ${ratio} (assumed available at candle close)`
       );
     }
   }
@@ -185,7 +181,7 @@ export function nativePositionList(root, { venue, positions, spot, signal, draw,
       const retained = previous?.get(p);
       const details = retained?.details ?? draw(p);
       if (retained) labels.set(p, retained);
-      else if (nativeSolEntry(venue, p)) {
+      else if (p.symbol === asset && nativeEntry(venue, p)) {
         const line = element('p');
         labels.set(p, { line, details });
         details.append(line);
@@ -216,7 +212,7 @@ export function nativePositionList(root, { venue, positions, spot, signal, draw,
     const controller = new AbortController();
     const active = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
     run = controller;
-    note = tr('CoinGeckoのOrca SOL/USDC現物5分足を照会しています。', 'Loading Orca SOL/USDC 5-minute spot candles from CoinGecko…');
+    note = tr(`CoinGeckoの${asset}現物5分足を照会しています。`, `Loading ${asset} 5-minute spot candles from CoinGecko…`);
     update();
     const result = await backfillReviewSpot(missingWindows(scopeRows().eligible), {
       signal:active, onWindow(bars, asset, times) {
@@ -320,7 +316,7 @@ export function verifyPhoenixFills(p, trades) {
   const open = tradeKey(p.openKey), close = tradeKey(p.closeKey);
   if (!open || !close || !positivePrice(p.entrySize) || !positivePrice(p.exitSize) ||
       !['long','short'].includes(p.side) || !trades.length ||
-      trades.some((t) => !tradeKey(t))) return {reason:incomplete};
+      trades.some((t) => !tradeKey(t) || (t.marketSymbol != null && t.marketSymbol !== p.symbol))) return {reason:incomplete};
   const records = trades.slice().sort((a,b) => compareKeys(tradeKey(a),tradeKey(b)));
   const last = records.at(-1);
   if (compareKeys(open,tradeKey(records[0])) || compareKeys(close,tradeKey(last)) ||
@@ -356,13 +352,13 @@ export function verifyPhoenixFills(p, trades) {
 }
 
 export function phoenixReplayPosition(p, trades) {
-  if (!nativeSolEntry('phoenix', p)) return { reason: tr('開始から完全なSOL建玉が必要です。', 'A complete SOL position history from entry is required.') };
+  if (!nativeEntry('phoenix', p)) return { reason: tr('開始から完全な建玉履歴が必要です。', 'A complete position history from entry is required.') };
   const { records, settlement, reason } = verifyPhoenixFills(p, trades);
   if (reason) return { reason };
   const events = records.filter(t => t.action === 'open' || t.action === 'increase').map(t => ({
     type:'fill', action:t.action === 'open' ? '新規' : '増玉', time:t.time,
     ...(t.subMs && {subMs:t.subMs}), quantity:t.quantity, price:t.price, fee:t.fee,
   }));
-  return { position:{ venue:'phoenix', symbol:'SOL', side:p.side, openedAt:p.openedAt,
+  return { position:{ venue:'phoenix', symbol:p.symbol, side:p.side, openedAt:p.openedAt,
     openedAfterMs:Boolean(p.openedSubMs), closedAfterMs:Boolean(p.closedSubMs), ...settlement, events } };
 }

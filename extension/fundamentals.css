@@ -74,6 +74,7 @@
   font: 12px/1.6 ui-monospace, monospace;
   white-space: pre-wrap;
   max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .fund-actions {
   display: flex;
@@ -106,6 +107,33 @@
 .fundamentals .fund-analysis .note {
   color: #d1deea;
 }
+.fundamentals .fund-analysis summary {
+  color: #ffdbad;
+}
+.fundamentals .fund-analysis details p {
+  color: var(--paper);
+  padding-top: 6px;
+  font-size: 14px;
+}
+.fundamentals .fund-timing {
+  font-weight: 600;
+}
+.fundamentals .fund-return {
+  justify-self: start;
+}
+.fundamentals .fund-synthesis {
+  padding-block-end: 10px;
+  border-block-end: 1px solid var(--muted);
+  line-height: 1.9;
+}
+.fund-actions button:focus-visible,
+.fundamentals :is(button, a, summary):focus-visible {
+  outline: 2px solid var(--action);
+  outline-offset: 3px;
+}
+.fundamentals .fund-analysis :focus-visible {
+  outline-color: var(--paper);
+}
 .fundamentals .fund-ref {
   min-height: 30px;
   border: none;
@@ -124,4 +152,13 @@
 #fundamentals-settings :is(input, button) {
   margin: 6px;
   max-width: 90%;
+}
+@media (pointer: coarse) {
+  .fund-host summary, .fund-actions button, .fundamentals :is(button, summary, a), #fundamentals-settings button {
+    min-height: 40px;
+    min-width: 40px;
+  }
+  .fund-actions {
+    gap: 8px;
+  }
 }

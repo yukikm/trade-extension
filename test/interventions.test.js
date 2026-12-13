@@ -30,13 +30,13 @@ const pause = {
   operation:'pause', side:'long', quantity:'1.000000000000000001', at:now, dailyUntil:now + 600000,
   cooldownUntil:now + 1500000, ruleVersion:2,
 };
-test('pause records keep the original market across symbols and reject unsupported tickers', async () => {
+test('pause records keep the original market across symbols and reject malformed tickers', async () => {
   const { write, list } = fixture();
   const { token } = await write({ operation:'start' });
-  for (const symbol of ['SOL','BTC','ETH']) await write({ ...pause, token, symbol });
-  await assert.rejects(write({ ...pause, token, symbol:'DOGE' }));
+  for (const symbol of ['SOL','BTC','ETH','DOGE','1000PEPE']) await write({ ...pause, token, symbol });
+  await assert.rejects(write({ ...pause, token, symbol:'DOGE/USDT' }));
   const [group] = await list();
-  assert.deepEqual(group.records.map(row => row.symbol), ['ETH','BTC','SOL']);
+  assert.deepEqual(group.records.map(row => row.symbol), ['1000PEPE','DOGE','ETH','BTC','SOL']);
 });
 
 test('journal only persists paused actions with prior tab consent and a minimal, language-independent record', async () => {

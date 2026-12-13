@@ -13,8 +13,11 @@ import { loadSnapshot as gmtrade } from './account-snapshot-gmtrade.js';
 const readers = { bulk, pacifica, phoenix, jupiter, gmtrade };
 export function snapshotMarketId(venue, symbol) {
   if (!isOrderAsset(symbol) || !Object.hasOwn(readers, venue)) return null;
-  if (venue === 'jupiter') return jupiterMints[symbol];
-  if (venue === 'gmtrade') return [...GMTRADE_POOLS].find(([, label]) => label === symbol + '/USD [USDC-USDC]')?.[0];
+  if (venue === 'jupiter') return jupiterMints[symbol] ?? null;
+  if (venue === 'gmtrade') {
+    const pools = [...GMTRADE_POOLS].filter(([, label]) => label === symbol + '/USD [USDC-USDC]');
+    return pools.length === 1 ? pools[0][0] : null;
+  }
   return venue === 'bulk' ? symbol + '-USD' : symbol;
 }
 

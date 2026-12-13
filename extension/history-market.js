@@ -1,9 +1,13 @@
-// Read-only history labels. A ticker never grants order, price or replay support.
+// A market label never establishes the native order units, lot or price.
 // Shared by the isolated panel, dashboard and extension service worker.
 (() => {
   function normalize(raw) {
     if (typeof raw !== 'string' || !/^(?=.{1,32}$)(?=.*[a-zA-Z])[a-zA-Z0-9]+(?:[._-][a-zA-Z0-9]+)*$/.test(raw)) return null;
     return raw.toUpperCase();
+  }
+
+  function isMarketSymbol(symbol) {
+    return typeof symbol === 'string' && normalize(symbol) === symbol && !/-(?:USD|USDC|USDT|PERP)$/.test(symbol);
   }
 
   // Empty string means a trading screen without a reliable ticker in its
@@ -44,6 +48,18 @@
       }
       default: return null;
     }
+  }
+
+  // An exact native route is required to bind a field. In particular a
+  // canonical history label cannot disambiguate case-sensitive market IDs.
+  function nativeSymbol(value = location.href) {
+    const symbol = route(value);
+    if (!isMarketSymbol(symbol) || ['USD', 'PRICE'].includes(symbol)) return null;
+    const { pathname, hostname } = new URL(value);
+    const pair = pathname.replace(/\/$/, '').split('/').at(-1);
+    const raw = hostname === 'jup.ag' ? pair.replace(/^[^-]+-/, '') :
+      hostname === 'app.bulk.trade' || hostname.endsWith('gmtrade.xyz') ? pair.replace(/-USD$/, '') : pair;
+    return raw === symbol ? symbol : null;
   }
 
   function visible(node) {
@@ -95,7 +111,7 @@
   }
 
   globalThis.PerpAtlasHistoryMarket = Object.freeze({
-    normalize, current, fromUrl: value => route(value) || null,
+    normalize, isMarketSymbol, nativeSymbol, current, fromUrl: value => route(value) || null,
     isTradingPage: value => route(value) !== null,
   });
 })();

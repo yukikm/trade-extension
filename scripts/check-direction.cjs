@@ -87,6 +87,7 @@ async function main() {
     </div>`;
     await page.route('https://app.pacifica.fi/**', (route) => route.fulfill({ body: pacificaTicket, contentType: 'text/html' }));
     await page.goto('https://app.pacifica.fi/trade/SOL');
+    await page.addScriptTag({ path:path.resolve(__dirname, '../extension/history-market.js') });
     await page.addScriptTag({ path: path.resolve(__dirname, '../extension/live-direction.js') });
     const order = () => page.evaluate(() => PerpAtlasDirection.pacificaOrder(document.querySelector('#qty')));
     assert.deepEqual(await order(), { status: 'bound', side: 'long', mode: 'Market' });

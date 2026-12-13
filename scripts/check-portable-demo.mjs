@@ -39,6 +39,20 @@ try {
   await page.locator('html[lang=en] #save:enabled').waitFor();
   assert.match(await page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute('content'), /connect-src 'none'/);
   assert.deepEqual(await page.locator('.overview strong').allTextContents(), ['$18.89', '-$11.09', '$3.22']);
+  const fundamentals = page.locator('#fundamentals');
+  await fundamentals.locator('.fund-host > summary').click();
+  await fundamentals.locator('[value=close]').click();
+  await fundamentals.locator('.fund-search').click();
+  await fundamentals.locator('.fund-preview').click();
+  await fundamentals.locator('.fund-submit').click();
+  assert.match(await fundamentals.locator('.fund-analysis').innerText(), /Mixed/);
+  assert.equal(await fundamentals.locator('a').count(), 0);
+  await page.locator('#add-asset').click();
+  await page.locator('#asset-code').fill('future.v2');
+  await page.locator('#asset-code').press('Enter');
+  await page.locator('#save:enabled').waitFor();
+  assert.equal(await page.locator('#ticket-symbol').innerText(), 'FUTURE.V2-PERP');
+  assert.equal(await fundamentals.locator('.fund-analysis').count(), 0);
   for (const venue of ['bulk', 'pacifica', 'phoenix', 'jupiter', 'gmtrade']) {
     await page.selectOption('#venue', venue);
     for (const asset of ['SOL', 'BTC', 'ETH']) {

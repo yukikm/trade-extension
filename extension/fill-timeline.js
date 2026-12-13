@@ -104,7 +104,7 @@ export function fillTimeline(p, { context, perp, venue, demo, historicalExits, p
     grouped.get(id).push(r);
   }
   const spotLabel = demo ? tr('合成現物', 'Synthetic spot') :
-    spotAsset ? 'GeckoTerminal · ' + reviewMarkets[spotAsset].label : tr('現物プール未特定', 'Spot pool unknown');
+    spotAsset ? 'GeckoTerminal · ' + (context?.poolLabel?.(spotAsset) ?? reviewMarkets[spotAsset]?.label ?? spotAsset) : tr('現物プール未特定', 'Spot pool unknown');
   const exchangeLabel = demo ? tr('合成先物', 'Synthetic perpetual') : venues[venue] + ' · ' +
     (oracle ? venue === 'jupiter' ? 'Pyth ' + base + '/USD' : base + '/USD ' + tr('参照価格', 'reference price')
       : base + ' ' + tr('先物約定足', 'perp trade candles'));

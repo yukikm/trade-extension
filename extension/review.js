@@ -4,6 +4,7 @@ import { cashTerms, convertedCost } from './cash-terms.js';
 import { tr } from './i18n.js';
 import { priceIndex, scenario } from './analysis.js';
 import { replayScale } from './markets.js';
+import { demoEntryPrice } from './market.js';
 import { spotFeatures } from './spot-regime.js';
 export { hasSpotRegime, matchesSpotRegime } from './spot-regime.js';
 // Linear, USD-settled positions. Quantities are base units and costs are signed USD.
@@ -501,7 +502,7 @@ const sampleEntryIds = new Set(['demo-47-1796638200000', 'demo-47-1796638800000'
 export function demoOrderPlan(venue, symbol = 'SOL') {
   const scale = replayScale(symbol);
   // Snapshot of the last closed synthetic bar known at the plan time.
-  const entryPrice = { SOL: 145.33356381, BTC: 72657.00130019, ETH: 2901.87970437 }[symbol];
+  const entryPrice = demoEntryPrice(symbol);
   const plan = {
     id: symbol === 'SOL' ? `demo-plan-${venue}-47` : `demo-plan-${venue}-${symbol}-47`,
     venue,

@@ -81,7 +81,7 @@ export async function loadSnapshot({ account, subaccount, pdaIndex, symbol, mark
   fetcher = fetch, signal, now = Date.now() }) {
   try {
     check(validAddress(account) && subaccount === 0 && pdaIndex === 0 && isOrderAsset(symbol) &&
-      marketId === jupiterMints[symbol] && Number.isSafeInteger(now), 'unsupported_account_scope');
+      Object.hasOwn(jupiterMints, symbol) && marketId === jupiterMints[symbol] && Number.isSafeInteger(now), 'unsupported_account_scope');
     const scope = { account, symbol, marketId, now };
     const get = path => {
       const url = new URL(path, api);

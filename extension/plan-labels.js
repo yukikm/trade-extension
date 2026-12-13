@@ -1,5 +1,5 @@
-import { orderAssets } from './markets.js';
-import { poolLabels } from './review-markets.js';
+import { isMarketSymbol } from './markets.js';
+import { poolLabels, reviewMarkets } from './review-markets.js';
 import { tr } from './i18n.js';
 
 // Older snapshots store system messages as text. Keep both renderings beside
@@ -91,16 +91,16 @@ export function marketHttpNote(status) {
 
 const tradeVenues = ['BULK', 'Pacifica', 'Phoenix Perp'];
 const marketSources = [
-  ...orderAssets.filter(asset => asset !== 'SOL').map(poolLabels),
+  ...Object.keys(reviewMarkets).map(symbol => poolLabels(symbol)),
   ...[...tradeVenues, 'Jupiter Perps', 'GMTrade', 'CoinGecko'].map(name => [name, name]),
 ];
-const entrySources = orderAssets.flatMap(symbol => [
+const entrySources = symbol => [
   ...Object.values(quoteLabels),
   ...[
     ...tradeVenues.map(name => candleLabels.trade.map(suffix => name + suffix)),
     candleLabels.jupiter, candleLabels.gmtrade,
   ].map(source => source.map((name, i) => name + candleLabels.close[i])),
-].map(pair => pair.map(label => label.replace('SOL', symbol))));
+].map(pair => pair.map(label => label.replace('SOL', symbol)));
 
 function knownLabel(value, pairs) {
   const match = pairs.find(pair => pair.includes(value));
@@ -109,8 +109,8 @@ function knownLabel(value, pairs) {
 
 // A replay may report several issues in one string. Match whole messages and
 // require a complete parse, so unrecognized notes survive verbatim.
-function historyLabel(value) {
-  for (const names of marketSources) {
+function historyLabel(value, symbol) {
+  for (const names of [poolLabels(symbol), ...marketSources]) {
     const source = names.find(name => value.startsWith(name + ' '));
     if (!source) continue;
     const note = value.slice(source.length);
@@ -136,8 +136,9 @@ function historyLabel(value) {
 // names, original evidence and every numerical value remain untouched.
 export function planForDisplay(plan) {
   const view = { ...plan };
+  const symbol = isMarketSymbol(plan.symbol) ? plan.symbol : 'SOL';
   if (plan.quote?.source) {
-    view.quote = { ...plan.quote, source: knownLabel(plan.quote.source, entrySources) };
+    view.quote = { ...plan.quote, source: knownLabel(plan.quote.source, entrySources(symbol)) };
   }
   if (plan.dailyProjection) {
     const daily = {...plan.dailyProjection};
@@ -151,7 +152,7 @@ export function planForDisplay(plan) {
     view.dailyProjection = daily;
   }
   if (typeof plan.historyReason === 'string' && plan.historyReason)
-    view.historyReason = historyLabel(plan.historyReason);
+    view.historyReason = historyLabel(plan.historyReason, symbol);
   // Early Phoenix chart plans used the same conversion without storing a note.
   if (plan.venue === 'phoenix' && plan.mode === 'live' && !plan.usdAssumption)
     view.usdAssumption = tr(...planNotes.phoenix);

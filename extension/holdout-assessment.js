@@ -4,7 +4,8 @@ import { decimal, numeric, textAmount, UNIT } from './decimal.js';
 import { parseOrderWindows, orderWindowOutcome } from './execution-orders.js';
 import { database } from './storage.js';
 import { tr } from './i18n.js';
-import { spotSeries } from './spot-series.js';
+import { isMarketSymbol } from './markets.js';
+import { knownSpotSeries, validSpotMarket } from './spot-series.js';
 
 const BAR = 300_000, HOUR = 3_600_000, OFFSET = 4 * BAR;
 export const maxAssessmentBytes = 8 * 1024 * 1024;
@@ -29,16 +30,24 @@ const ruleKeys = ['id','source','venue','symbol','side','notionals','thresholdPc
 function seriesTerms(s, symbol) {
   const keys=['symbol','market','network','pool','base','counter','priceKind','quote','intervalMs','seriesId','version'];
   fields(s,keys);
-  const expected=spotSeries[symbol];
-  requireValue(expected && s.symbol===symbol && s.market===expected.market && s.network===expected.network &&
-    s.pool===expected.pool && s.base===expected.token && s.counter===expected.counter && s.priceKind==='spot' &&
-    s.quote==='USD' && s.intervalMs===BAR && s.seriesId===expected.market+':spot:usd:5m' && s.version==='1');
+  const expected=knownSpotSeries[symbol];
+  requireValue(s.symbol===symbol && validSpotMarket(symbol,s.market) && s.priceKind==='spot' &&
+    s.quote==='USD' && s.intervalMs===BAR && s.seriesId===s.market+':spot:usd:5m' && s.version==='1');
+  if (expected) requireValue(s.network===expected.network && s.pool===expected.pool &&
+    s.base===expected.token && s.counter===expected.counter);
+  else {
+    // A discovered pool has to be frozen with both token identities before
+    // the evaluation. The uploaded evidence must match those exact terms.
+    requireValue([s.network,s.pool,s.base,s.counter].every(label) && !s.network.includes(':') &&
+      s.market==='gt:'+symbol+':'+s.network+':'+s.pool && s.base!==s.counter &&
+      [s.base,s.counter].every(id=>/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,119}$/.test(id)));
+  }
   return Object.fromEntries(keys.map(k=>[k,s[k]]));
 }
 function readRule(r,version) {
   const keys=version===2?[...ruleKeys,'spotSeries','orderSource','settlementSource']:ruleKeys;
   fields(r,keys);
-  requireValue([r.id,r.source].every(label) && Object.hasOwn(spotSeries,r.symbol) &&
+  requireValue([r.id,r.source].every(label) && isMarketSymbol(r.symbol) &&
     ['bulk','pacifica','phoenix'].includes(r.venue) && ['long','short'].includes(r.side) &&
     pair(r.notionals) && r.notionals.every(x=>decimal(x)>0n) && (version===1 || decimal(r.notionals[0])!==decimal(r.notionals[1])) && pair(r.maxGapUsd) &&
     value(r.thresholdPct) && decimal(r.thresholdPct) <= 100n*UNIT &&

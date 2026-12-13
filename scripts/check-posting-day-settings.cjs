@@ -25,7 +25,7 @@ async function checkVenue(browser, venue, service) {
     });
     async function open() {
       await page.goto(url);
-      for (const file of ['order-decision.js','guard-settings-ui.js','live-guard-ui.js'])
+      for (const file of ['history-market.js','order-decision.js','guard-settings-ui.js','live-guard-ui.js'])
         await page.addScriptTag({path:path.resolve(__dirname,'../extension',file)});
       await page.addScriptTag({path:require.resolve('./guard-port-fixture.js')});
       await page.evaluate(venue => {

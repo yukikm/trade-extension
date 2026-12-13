@@ -53,12 +53,12 @@ export function createMarketOverview({ permitted, clock = Date.now, fetcher = pu
     const previous = quotes.get(key);
     if (quote && (!previous || quote.observedAt >= previous.observedAt)) quotes.set(key, quote);
     return { ok: true, market, overview: {
-      ...capture({ spot:spotBars, perp:perp ? [perp] : [] }, clock()),
+      ...capture({ spot:spotBars, spotSpec:spotBars.spotSpec, perp:perp ? [perp] : [] }, clock()),
       previousQuote: !quote ? previous : null,
       retrievedAt: spot || perp ? clock() : null,
       gaps: candleCoverage(spotBars, perpRead.value || [], end - 13 * BAR, end, BAR),
       end, spot: spot && { close: spot.close, high: spot.high, low: spot.low, volume: spot.volume },
-      spotSource: tr(...poolLabels(symbol)), spotStatus: failure(spotRead),
+      spotSource: tr(...poolLabels(symbol, spotBars.spotSpec)), spotStatus: failure(spotRead),
       perpVolume: perp?.volume ?? null, perpStatus: failure(perpRead),
       quote, quoteStatus: failure(tick),
       // Book levels are fixed-point BigInts. Only formatted public lines cross the messaging boundary.

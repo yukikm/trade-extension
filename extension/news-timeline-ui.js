@@ -1,4 +1,5 @@
 import { tr } from './i18n.js';
+import { isMarketSymbol } from './markets.js';
 import { formatVolumeRatio } from './spot-regime.js';
 import { loadSpotWindow } from './market.js';
 import { readCandleNews } from './candle-news.js';
@@ -89,7 +90,7 @@ export function initNewsTimeline(root, {readNews = readCandleNews, readSpot = lo
     root.hidden = true;
     root.replaceChildren();
     if (data?.mode !== 'live' || !Number.isSafeInteger(cutoff) || cutoff > Date.now() ||
-        cutoff < Date.UTC(2020,0,1) + HOUR || !['SOL','BTC','ETH'].includes(data.symbol)) return;
+        cutoff < Date.UTC(2020,0,1) + HOUR || !isMarketSymbol(data.symbol)) return;
     const end = Math.floor(cutoff / HOUR) * HOUR;
     const label = data.symbol + ' · ' + utc(end-HOUR) + ' – ' + utc(end);
     const output = node('div',''), status = node('p','');

@@ -1,8 +1,8 @@
-import { spotSeries } from './spot-series.js';
+import { reviewMarkets, spotReferenceAsset } from './review-markets.js';
+import { tr } from './i18n.js';
 import { loadReviewWindows,storeReviewWindow } from './review-spot-history.js';
 import { spotContext } from './review.js';
 import { loadSpotWindow } from './market.js';
-import { spotReferenceAsset } from './review-markets.js';
 
 const BAR = 300000;
 const WINDOW = 864 * BAR;
@@ -79,14 +79,14 @@ export async function backfillReviewSpot(windows, { signal, onWindow, onRateLimi
         bars = await load(until, { signal, asset });
       }
       if (signal?.aborted) break;
-      if (shareWindow) await storeReviewWindow(asset,until,bars);
+      // A symbol-only persistent key is safe only for fixed pools. A newly
+      // discovered pool can change between sessions or between reads.
+      if (shareWindow && reviewMarkets[asset]) await storeReviewWindow(asset,until,bars);
       const wanted = new Set();
       for (const time of times) for (let offset = 0; offset <= 12; offset++) wanted.add(time - offset * BAR);
-      onWindow(
-        bars.filter((b) => wanted.has(b.time)),
-        asset,
-        times, bars
-      );
+      const selected = bars.filter((b) => wanted.has(b.time));
+      if (bars.spotSpec) Object.defineProperty(selected, 'spotSpec', { value: bars.spotSpec });
+      onWindow(selected, asset, times, bars);
       completed++;
     } catch (error) {
       if (signal?.aborted) break;
@@ -101,11 +101,14 @@ export async function backfillReviewSpot(windows, { signal, onWindow, onRateLimi
 // A single market load owns this cache. Share backfilled public bars between
 // the analysis and review pages, without changing the chart or replay input.
 export function reviewSpotCache(sourceAsset = 'SOL') {
-  const additional = new Map(), checked = new Map();
+  const additional = new Map(), checked = new Map(), pools = new Map();
+  const pool = asset => reviewMarkets[asset] ?? pools.get(asset);
+  const label = asset => pool(asset)?.label ?? asset + tr('（未照合）', ' (unverified)');
   let originalTimes = new Set(), indexed, context;
   return {
-    checked,
+    sourceAsset, checked, label,
     async restore(asset=sourceAsset,times) {
+      if (!reviewMarkets[asset]) return;
       for (const window of await loadReviewWindows(asset,times)) this.add(window.bars,asset,[]);
     },
     evidence(spot,asset,times,source) {
@@ -118,16 +121,24 @@ export function reviewSpotCache(sourceAsset = 'SOL') {
         }
       }
       const relevant=b=>wanted.has(b.time) && (b.availableAt??b.time+BAR)<=wanted.get(b.time);
-      return {version:1,asset,source,windowSource:'CoinGecko (GeckoTerminal)',windowSeries:spotSeries[asset]?.market,
+      return {version:1,asset,source,windowSource:'CoinGecko (GeckoTerminal)',windowSeries:pool(asset)?.market,
         chart:asset===sourceAsset?spot.filter(relevant):[],
         backfill:[...(additional.get(asset)?.values()??[])].filter(relevant)};
     },
     setSource(bars) {
       context = null;
+      if (bars.spotSpec && bars.spotSpec.market !== pool(sourceAsset)?.market) {
+        additional.delete(sourceAsset);
+        checked.delete(sourceAsset);
+        pools.set(sourceAsset, bars.spotSpec);
+      }
       originalTimes = new Set(bars.map((bar) => bar.time));
       for (const time of originalTimes) additional.get(sourceAsset)?.delete(time);
     },
     add(bars, asset, times) {
+      if (bars.spotSpec && pool(asset) && bars.spotSpec.market !== pool(asset).market)
+        throw Error(tr('現物プールが変わったため足の結合を保留しました。', 'Spot pool changed. Candles were kept separate.'));
+      if (bars.spotSpec) pools.set(asset, bars.spotSpec);
       context = null;
       if (!additional.has(asset)) additional.set(asset, new Map());
       // Don't replace an observed revision (including one published too late
@@ -148,6 +159,7 @@ export function reviewSpotCache(sourceAsset = 'SOL') {
       indexed = spot;
       context = (p, field) => lookups.get(spotReferenceAsset(p))?.(p, field) ?? null;
       const empty = spotContext([]);
+      context.poolLabel = label;
       context.missingTimes = p => (lookups.get(spotReferenceAsset(p)) ?? empty).missingTimes(p);
       return context;
     },

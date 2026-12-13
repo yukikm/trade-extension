@@ -1,5 +1,5 @@
 import { bulkSubaccount, publicKey, request } from './account.js';
-import { bulkMasterState } from './bulk-history.js';
+import { bulkMasterState, isBulkMarket } from './bulk-history.js';
 import { decimal, textAmount } from './decimal.js';
 import { tr } from './i18n.js';
 import { distinctPageRows, pageBounds } from './history-pages.js';
@@ -40,7 +40,7 @@ function readOrder(row, open, owner, seen, asOf) {
   const { time } = historyTimestamp(Number(nano / 1_000_000n));
   const subMs = String(nano % 1_000_000n).padStart(6, '0').replace(/0+$/, '');
   if (nano > BigInt(asOf) * 1_000_000n) invalid();
-  if (lane || !/^(SOL|BTC|ETH)-USD$/.test(row.symbol) || row.reduceOnly === true || row.trigger != null ||
+  if (lane || !isBulkMarket(row.symbol) || row.reduceOnly === true || row.trigger != null ||
       ['stop', 'stopLimit', 'takeProfit', 'range', 'trigger', 'trailing'].includes(row.orderType)) return null;
   if (!['market', 'limit'].includes(row.orderType) || row.reduceOnly !== false ||
       !(open ? live : terminal).has(row.status)) invalid();

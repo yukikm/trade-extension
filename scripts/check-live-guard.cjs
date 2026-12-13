@@ -26,6 +26,7 @@ async function pacifica(page,symbol) {
     })
   );
   await page.goto('https://app.pacifica.fi/trade/' + symbol);
+  await page.addScriptTag({ path:path.resolve(__dirname, '../extension/history-market.js') });
   await page.clock.install();
   for (const file of ['i18n-core.js','order-decision.js', 'live-direction.js', 'live-binding.js', 'live-guard-ui.js','account-snapshot-ui.js'])
     await page.addScriptTag({ path: path.resolve(__dirname, '../extension', file) });
@@ -167,6 +168,7 @@ async function bulkInvalidation(page,symbol) {
   await page.route('https://app.bulk.trade/**', route => route.fulfill({contentType:'text/html', body:
     '<main id="orderForm"><input id="quantity" value="2"><button>Buy / Long</button><button>Sell / Short</button></main><div id="mount"></div>'}));
   await page.goto('https://app.bulk.trade/trade/' + symbol + '-USD');
+  await page.addScriptTag({ path:path.resolve(__dirname, '../extension/history-market.js') });
   for (const file of ['order-decision.js','bulk-guard-form.js','live-guard-ui.js'])
     await page.addScriptTag({path:path.resolve(__dirname,'../extension',file)});
   await page.addScriptTag({path:require.resolve('./guard-port-fixture.js')});
@@ -406,6 +408,7 @@ async function jupiterIdentity(page, symbol) {
     })
   );
   await page.goto('https://jup.ag/perps/long/' + (symbol === 'SOL' ? symbol : 'SOL-' + symbol));
+  await page.addScriptTag({ path:path.resolve(__dirname, '../extension/history-market.js') });
   const { installJupiterGuardIdentity } = await import('../extension/jupiter-guard-identity.js');
   const channel = 'abcd1234-1111-1111-1111-111111111111';
   await page.addScriptTag({ content: installJupiterGuardIdentity.toString() });

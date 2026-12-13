@@ -88,7 +88,7 @@ export async function loadOrderLot({ venue, symbol, marketId, fetcher = fetch, n
   if (venue === 'jupiter') {
     // jup-ag/cli d8d73866, PerpsCommand.ts and NumberConverter.toMicroUsd:
     // sizeUsdDelta truncates the fractional part to six decimals.
-    return marketId === jupiterMints[symbol] ? { step: '0.000001', unit: 'USD', rounding: 'floor',
+    return Object.hasOwn(jupiterMints, symbol) && marketId === jupiterMints[symbol] ? { step: '0.000001', unit: 'USD', rounding: 'floor',
       source: 'Jupiter Perps sizeUsdDelta (micro-USD)' } : null;
   }
   if (venue === 'gmtrade') {
@@ -99,7 +99,6 @@ export async function loadOrderLot({ venue, symbol, marketId, fetcher = fetch, n
   }
   if (!Object.hasOwn(endpoints, venue) || marketId !== (venue === 'bulk' ? symbol + '-USD' : symbol) ||
       typeof fetcher !== 'function' || !Number.isSafeInteger(now) || now < 0) return null;
-  // There are only nine permitted public REST venue/market pairs per transport.
   // Bound freshness from read start, including in-flight reads. Failed reads
   // may retry immediately and older requests cannot replace newer entries.
   let cache = caches.get(fetcher);
@@ -113,6 +112,8 @@ export async function loadOrderLot({ venue, symbol, marketId, fetcher = fetch, n
       if (!lot || signal.aborted) { cache.delete(key); return null; }
       return lot;
     });
+  cache.delete(key);
+  if (cache.size >= 64) cache.delete(cache.keys().next().value);
   cache.set(key, entry);
   return entry.promise;
 }

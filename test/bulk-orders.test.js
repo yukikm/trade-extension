@@ -72,8 +72,9 @@ test('BULK keeps unfilled orders, cancellations, partial terminations and reject
   assert.equal((await load({ pages: [{ data: [], page: { ...page, startSlot: 0 } }] })).coveredFrom, 0);
 });
 
-test('BULK excludes other markets, reduce-only, triggered and isolated orders without hiding duplicate IDs', async () => {
-  const other = [{ symbol: 'NEAR-USD' }, { reduceOnly: true }, { trigger: { px: 120 } },
+test('BULK retains new markets and excludes other quote currencies, reduce-only, triggered and isolated orders without hiding duplicate IDs', async () => {
+  assert.equal((await load({ rows:[{ ...closed, symbol:'NEAR-USD' }], first:[] })).orders[0].symbol, 'NEAR');
+  const other = [{ symbol: 'NEAR-USDC' }, { reduceOnly: true }, { trigger: { px: 120 } },
     { orderType: 'stop' }, { iso: true, isoPubkey: key('Q') }];
   const rows = other.map((fields, i) => ({ ...closed, ...fields, sequence: 7 - i, orderId: key('GHJKL'[i]) }));
   assert.deepEqual((await load({ rows, first: [] })).orders, []);

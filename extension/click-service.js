@@ -1,23 +1,20 @@
+import { isOrderAsset } from './markets.js';
+import { contextFromUrl } from './venue-context.js';
 import { clickMarket } from './click-market.js';
 import { clickHistory } from './click-history.js';
 import { clickExits } from './click-exits.js';
 import { exitContract } from './market.js';
 
-// Market analysis can cover more contracts than the native order adapters.
-// Never widen order linking, chart selection or safeguards via this function.
 export function marketSymbol(context, url) {
-  let symbol = context.symbol;
-  if (context.venue === 'phoenix' && url.hostname === 'www.phoenix.trade')
-    symbol = /^\/([A-Z0-9]{1,16})\/?$/.exec(url.pathname)?.[1];
-  if (context.venue === 'gmtrade' && url.hostname === 'gmtrade.xyz')
-    symbol = /^\/trade\/([A-Z0-9]{1,16})-USD\/?$/.exec(url.pathname)?.[1];
-  return typeof symbol === 'string' && /^[A-Z0-9]{1,16}$/.test(symbol) ? symbol : null;
+  const route = contextFromUrl(url);
+  return route?.venue === context.venue && (!context.symbol || context.symbol === route.symbol)
+    ? route.symbol ?? null : null;
 }
 
 export async function clickAnalysis(context, url, message, readSol, fetcher) {
   const { venue } = context;
   const { symbol, type } = message;
-  if (typeof symbol !== 'string' || !/^[A-Z0-9]{1,16}$/.test(symbol)) return { ok: false };
+  if (!isOrderAsset(symbol)) return { ok: false };
   if (type === 'live-click-market') {
     // A native market menu can show unrelated assets. Do not send a row's
     // contents to a price provider. Wait for the actual market route.

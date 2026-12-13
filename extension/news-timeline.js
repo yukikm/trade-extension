@@ -3,11 +3,11 @@ import { priceIndex } from './analysis.js';
 import { articleEvidence } from './candle-news.js';
 import { decimal, displayValue, positive, UNIT } from './decimal.js';
 import { relativeVolume } from './spot-regime.js';
+import { isMarketSymbol, orderAssets } from './markets.js';
 
 const BAR = 300_000;
 export const HOUR = 12 * BAR;
-const assets = ['SOL','BTC','ETH'];
-export const peerAssets = symbol => assets.filter(s => s !== symbol);
+export const peerAssets = symbol => orderAssets.filter(s => s !== symbol).slice(0, 2);
 const stamp = n => Number.isSafeInteger(n) && n > 0 && n < 8.64e15;
 function price(bar, key) {
   const source = bar[key+'Exact'] === undefined ? bar[key] : bar[key+'Exact'];
@@ -81,7 +81,7 @@ function headlines(input, end, move) {
 }
 
 export function newsTimeline({symbol, end, spot, perp, priceBasis, news, peers = {}}) {
-  if (!assets.includes(symbol) || !stamp(end) || end % HOUR) throw RangeError('invalid_timeline');
+  if (!isMarketSymbol(symbol) || !stamp(end) || end % HOUR) throw RangeError('invalid_timeline');
   const cash = path(spot, end), contract = path(perp, end);
   const first = [cash?.move,contract?.move].filter(Boolean).sort((a,b) => a.start - b.start)[0];
   const market = peerAssets(symbol).map(asset => ({ asset, result:path(peers[asset],end) }));

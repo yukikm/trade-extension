@@ -245,7 +245,7 @@ export function createExitComparison({ venue, demo, historicalExits, getAsOf, on
     }
     if (rows.some(row => marketFor(row.position))) result.append(el('small', tr((demo ? '合成データ' : oracle ? '取引所の参照価格' : '取引所の先物約定足') +
       'を使用。指定時間以降、最初の確定5分足の始値で全量を決済すると仮定します。流動性・清算や後続取引への影響は含みません。', `Uses ${demo ? 'simulated data' : oracle ? 'reference prices from the exchange' : 'perp trade candles from the exchange'}. Assumes a full exit at the open of the first closed 5-minute candle starting at or after the selected time. Excludes liquidity, liquidation and effects on later trades.`)));
-    else result.append(el('small', oracle ? tr('参照価格での比較はSOL・BTC・ETHに対応しています。', 'Reference price comparisons support SOL, BTC and ETH.') : tr('公開足を使った比較にはBULKのUSD建て契約、Pacifica・PhoenixのSOL・BTC・ETH約定履歴が必要です。', 'Public candle comparisons require fills for BULK USD contracts or SOL, BTC or ETH on Pacifica or Phoenix.')));
+    else result.append(el('small', oracle ? tr('参照価格での比較には、銘柄と参照価格を照合できる履歴が必要です。', 'Reference price comparisons require a verified market and its reference price.') : tr('公開足を使った比較にはBULKのUSD建て契約、またはPacifica・Phoenixの同一銘柄の約定履歴が必要です。', 'Public candle comparisons require fills for BULK USD contracts or matching market fills on Pacifica or Phoenix.')));
     detail.section.hidden = false;
     detail.update(comparison, minutes, resetPage);
     resetPage = false;

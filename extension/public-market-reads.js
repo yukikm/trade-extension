@@ -1,13 +1,13 @@
 // Only public price sources participate. Account data, order actions, AI and
 // authenticated requests always use their caller's original transport.
 const routes = new Map([
-  ['https://api.geckoterminal.com', /^\/api\/v2\/networks\/[^/]+\/pools\/[^/]+\/ohlcv\/minute$/],
-  ['https://mainnet-api1.bulk.trade', /^\/api\/v1\/(?:klines|l2book|ticker\/[A-Z0-9-]+)$/],
+  ['https://api.geckoterminal.com', /^\/api\/v2\/(?:search\/pools|networks\/[^/]+\/pools\/[^/]+\/ohlcv\/minute)$/],
+  ['https://mainnet-api1.bulk.trade', /^\/api\/v1\/(?:klines|l2book|ticker\/[A-Z0-9._-]+)$/],
   ['https://api.pacifica.fi', /^\/api\/v1\/(?:kline(?:\/mark)?|book|trades|info\/prices)$/],
-  ['https://perp-api.phoenix.trade', /^\/v1\/(?:candles_v2\/[A-Z0-9-]+|trades\/[A-Z0-9-]+\/fills|view\/orderbook\/[A-Z0-9-]+|funding\/[A-Z0-9-]+\/rates)$/],
+  ['https://perp-api.phoenix.trade', /^\/v1\/(?:candles_v2\/[A-Z0-9._-]+|trades\/[A-Z0-9._-]+\/fills|view\/orderbook\/[A-Z0-9._-]+|funding\/[A-Z0-9._-]+\/rates)$/],
   ['https://perps-api.jup.ag', /^\/(?:v1\/pyth\/fixed_rate%40200ms\/history|v2\/pool-info)$/],
   ['https://gmtrade-web-backend.gmtrade.xyz', /^\/(?:v2\/cache\/prices\/candles|cache\/prices\/tickers)$/],
-  ['http://127.0.0.1:8787', /^\/v1\/markets\/[a-z0-9-]+\/bars$/],
+  ['http://127.0.0.1:8787', /^\/v1\/markets\/[a-zA-Z0-9._:-]+\/bars$/],
 ]);
 const channel = 'perp-atlas-public-market-get';
 const timeout = 12_000;
@@ -69,7 +69,7 @@ function rememberRead(sender, target, record) {
   const url = marketURL(target);
   if (!Number.isInteger(tabId) || !documentId || record.status !== 200 ||
       !record.body || record.body.length > 1_048_576 ||
-      !/\/(?:ohlcv|klines|kline|candles_v2|history|candles|bars)(?:\/|$)/.test(url.pathname)) return record;
+      !/\/(?:search|ohlcv|klines|kline|candles_v2|history|candles|bars)(?:\/|$)/.test(url.pathname)) return record;
   const token = crypto.randomUUID();
   receipts.set(token, { tabId, documentId, url:url.href, record, at:Date.now() });
   if (receipts.size > 64) receipts.delete(receipts.keys().next().value);

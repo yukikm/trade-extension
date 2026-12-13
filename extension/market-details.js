@@ -1,6 +1,6 @@
 import { articleEvidence } from './candle-news.js';
 import { tr } from './i18n.js';
-import { spotSeries } from './spot-series.js';
+import { publicMarketId } from './spot-series.js';
 const ROOT = 'http://127.0.0.1:8787/v1/';
 
 const INTERVAL = 300000;
@@ -21,7 +21,8 @@ const names = {
 // Build a fresh payload exclusively from the public market context. In
 // particular the user's journal, sizing and price levels are never serialized.
 export function commentaryInput(selectedTime, context, sim, interval = INTERVAL, symbol = 'SOL') {
-  if (!Object.hasOwn(spotSeries, symbol)) return null;
+  const market = publicMarketId(symbol);
+  if (!market) return null;
   const asOf = selectedTime + interval;
   if (
     !Number.isSafeInteger(selectedTime) ||
@@ -44,7 +45,7 @@ export function commentaryInput(selectedTime, context, sim, interval = INTERVAL,
   }
   if (Object.hasOwn(metrics, 'volumeVsMedianRatio')) metrics.baselineBarCount = 12;
   if (Number.isSafeInteger(sim?.evaluated) && sim.evaluated >= 0) metrics.evaluatedCount = sim.evaluated;
-  return Object.keys(metrics).length ? { market: spotSeries[symbol].market, asOf, metrics } : null;
+  return Object.keys(metrics).length ? { market, asOf, metrics } : null;
 }
 
 function validatedReply(reply, sent) {
@@ -102,7 +103,7 @@ function element(doc, tag, text) {
 
 function snapshotLines(doc, response, symbol, venue) {
   if (
-    response?.market !== spotSeries[symbol].market ||
+    response?.market !== publicMarketId(symbol) ||
     response.priceKind !== 'coin_aggregate' ||
     !Array.isArray(response.data)
   ) {
@@ -204,7 +205,7 @@ export function renderMarketDetails(
   container.hidden = !(
     provider === 'local' &&
     data?.mode === 'live' &&
-    Object.hasOwn(spotSeries, data.symbol) &&
+    publicMarketId(data.symbol) &&
     Number.isSafeInteger(selectedTime) &&
     selectedTime >= 0 &&
     selectedTime % INTERVAL === 0 &&
@@ -217,7 +218,7 @@ export function renderMarketDetails(
   const cutoff = nativeContext?.end ?? selectedTime + INTERVAL;
   const intervalStart = nativeContext?.start ?? selectedTime;
   const minutes = (cutoff - intervalStart) / 60_000;
-  const market = spotSeries[data.symbol].market;
+  const market = publicMarketId(data.symbol);
   const base = 'markets/' + market + '/';
   const create = (tag, text) => element(doc, tag, text);
   const section = create('details');

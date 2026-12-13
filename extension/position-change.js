@@ -47,7 +47,7 @@
   }
 
   function create({ symbol, overlay = false }) {
-    if (!['SOL','BTC','ETH'].includes(symbol)) throw new RangeError('Unknown position market');
+    if (!globalThis.PerpAtlasHistoryMarket.isMarketSymbol(symbol)) throw new RangeError('Unknown position market');
     const { tr } = globalThis.PerpAtlasI18n;
     const format = new Intl.NumberFormat(tr('ja-JP','en-US'), { maximumFractionDigits:18 });
     const usd = new Intl.NumberFormat('en-US', { style:'currency', currency:'USD' });

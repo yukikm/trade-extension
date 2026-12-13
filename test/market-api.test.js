@@ -23,6 +23,45 @@ const jsonPost = (body) => ({
   body: JSON.stringify(body),
 });
 
+test('local reads discover the exact token and pool before sharing credentials with the data API', async t => {
+  const calls = [];
+  const tokens = [{ symbol:'1000PEPE', address:'token', coingecko_coin_id:'pepe-contract' },
+    { symbol:'USDC', address:'quote', coingecko_coin_id:'usd-coin' }];
+  const request = await server(t, { fetcher: async (url, options) => {
+    calls.push(url.href);
+    if (url.host === 'api.geckoterminal.com') {
+      assert.equal(options.headers, undefined);
+      assert.equal(options.redirect, 'manual');
+      assert.equal(url.searchParams.get('query'), '1000PEPE');
+      return response({ included:tokens.map(attributes => ({id:'eth_' + attributes.address, type:'token', attributes})),
+        data:[{id:'eth_pool', type:'pool', attributes:{address:'pool', reserve_in_usd:'3000'}, relationships:{
+          base_token:{data:{id:'eth_token',type:'token'}}, quote_token:{data:{id:'eth_quote',type:'token'}},
+        }}] });
+    }
+    assert.equal(url.host, 'pro-api.coingecko.com');
+    assert.equal(options.headers['x-cg-pro-api-key'], 'test-key');
+    if (url.pathname.endsWith('/coins/markets')) {
+      assert.equal(url.searchParams.get('ids'), 'pepe-contract');
+      return response([{ id:'pepe-contract', current_price:99, total_volume:1, last_updated:new Date(0).toISOString() }]);
+    }
+    assert.equal(url.pathname, '/api/v3/onchain/networks/eth/pools/pool/ohlcv/minute');
+    return response({meta:{base:tokens[0],quote:tokens[1]},data:{attributes:{ohlcv_list:[row(from),row(from+step)]}}});
+  } });
+  const market = 'gt:1000PEPE:eth:pool';
+  const route = id => bars().replace('orca-sol-usdc', id);
+  assert.equal((await request(route('gt:1000PEPE:eth:pool%2Fextra'))).status, 404);
+  assert.equal((await request(route('asset:1000PEPE'))).status, 404);
+  assert.equal(calls.length, 0);
+  assert.equal((await request(route(market + '2'))).status, 404);
+  assert.equal(calls.length, 1);
+  const result = await (await request(route(market))).json();
+  assert.equal(result.market,market);
+  assert.equal(result.data.length,2);
+  const snapshot = await (await request('/v1/markets/asset:1000PEPE/snapshot?quote=USD')).json();
+  assert.equal(snapshot.market,'asset:1000PEPE');
+  assert.equal(snapshot.data[0].value,'99');
+});
+
 test('the generic CoinGecko key uses the Pro API and explicit plan keys take precedence', async (t) => {
   const names = ['COINGECKO_PRO_API_KEY', 'COINGECKO_DEMO_API_KEY', 'COINGECKO_API_KEY'];
   const saved = names.map((name) => process.env[name]);

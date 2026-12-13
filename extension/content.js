@@ -346,7 +346,7 @@
     shadow.append(el('section', { class: 'card', 'aria-label': tr('注文前分析', 'Pre-trade analysis') }, box('panel-head', bar), body));
   }
 
-  function createPanel(context, path, forceOpen, marketSymbol, changedMarket) {
+  function createPanel(context, path, forceOpen, marketSymbol, changedMarket, accountSupported = true) {
     const routeUrl = location.href;
     const host = document.createElement('aside');
     host.lang = globalThis.PerpAtlasI18n?.language || 'ja';
@@ -355,7 +355,7 @@
     host.toggleAttribute('data-right', dockRight);
     const shadow = host.attachShadow({ mode: 'closed' });
     const { symbol } = context;
-    const editing = ['SOL', 'BTC', 'ETH'].includes(symbol);
+    const editing = !!symbol && globalThis.PerpAtlasHistoryMarket.nativeSymbol(routeUrl) === symbol;
     // History can follow an exchange listing without granting order support.
     const historyPage = !!globalThis.PerpAtlasAutoHistory && globalThis.PerpAtlasHistoryMarket.isTradingPage(routeUrl);
     const historyOnly = historyPage && !editing;
@@ -619,16 +619,19 @@
       byId('daily-help').hidden = Boolean(automatic);
       updateEstimate();
     }
-    accountTracking = change && globalThis.PerpAtlasAccountSnapshot?.mount({
+    if (editing && !accountSupported) guardContainer.append(el('p', {class:'note'}, tr(
+      'この市場はプールまたはトークンを照合できないため、口座連携・注文の休止・送信結果の照合を利用できません。',
+      'Account linking, order pauses and submission checks require a verified pool or token for this market.')));
+    accountTracking = accountSupported && change ? globalThis.PerpAtlasAccountSnapshot?.mount({
       change, venue: context.venue, symbol, active, panelOpen: () => open, send, onChange:updateEstimate, getOrder: () => sizeBinder?.orderSnapshot(),
-    });
+    }) : null;
     let stopWatch;
     const watchButton=el('button',{id:'save-watch',type:'button',disabled:''},
       tr('計画を保存して次の送信結果を照合','Save plan and check next submission'));
     const stopButton=el('button',{id:'stop-watch',type:'button',hidden:''},tr('照合を中止','Stop checking'));
     const watchStatus=el('p',{class:'note',role:'status',id:'watch-status'});
     const usdField=el('input',{type:'text',inputmode:'decimal',autocomplete:'off',maxlength:'20'});
-    if (editing && context.venue!=='bulk' && globalThis.PerpAtlasSubmission) {
+    if (editing && accountSupported && context.venue!=='bulk' && globalThis.PerpAtlasSubmission) {
       const rpc=['jupiter','gmtrade'].includes(context.venue);
       const config=el('details',{id:'watch-options'},el('summary',{},tr('送信結果の自動照合','Automatic submission check')),
         el('p',{class:'note'},tr('注文口座をこのタブで取得し、数量と指値を連携してください。次の通常注文を操作した後、新しい通知に表示された公開IDだけを確認します。',
@@ -675,7 +678,7 @@
         setTimeout(()=>controller.abort(),60000);
       };
     }
-    const guard = editing ? globalThis.PerpAtlasGuard?.mount({
+    const guard = editing && accountSupported ? globalThis.PerpAtlasGuard?.mount({
       symbol,
       container:guardContainer, venue:context.venue, active, nativeActionsObserved:observingNativeActions,
       onDaily:displayBulkDaily,
@@ -1514,17 +1517,14 @@
           ? tr('この市場（' + context.symbol + '）の注文連携は未対応です。', 'Order linking is unavailable for ' + context.symbol + '.')
           : tr('このURLでは銘柄を特定できません。', 'Could not identify the market from this URL.')
       );
-      if (context.venue === 'jupiter' && /^\/perps\/(?:long|short)\/(?:BTC|ETH)\/?$/.test(path)) {
+      if (context.venue === 'jupiter' && /^\/perps\/(?:long|short)\/[^/-]+\/?$/.test(path)) {
         fixed(byId('unsupported'), tr(
           'このURLの銘柄は担保を表す場合があります。Jupiterの市場一覧で建玉の銘柄を選択してください。',
           'This URL may identify the collateral. Choose the position market from Jupiter’s market list.'
         ));
       }
       if (context.venue === 'phoenix' && path === '/') {
-        const link = document.createElement('a');
-        link.href = 'https://www.phoenix.trade/SOL';
-        link.textContent = tr('SOLの注文画面で連携する', 'Link fields on the SOL order page');
-        byId('unsupported').append(' ', link);
+        fixed(byId('unsupported'), tr('Phoenixで銘柄別の注文画面を開いてください。', 'Open the order page for your market on Phoenix.'));
       }
     }
     showSide(null);
@@ -1630,7 +1630,7 @@
       let fromPath;
       if (!lastMarket && document.referrer && performance.getEntriesByType('navigation')[0]?.type === 'navigate') {
         const from = new URL(document.referrer);
-        if (from.origin === location.origin && /^\/(?:(?:trade|perps\/(?:long|short))\/)?[A-Z0-9-]{1,24}\/?$/.test(from.pathname))
+        if (from.origin === location.origin && globalThis.PerpAtlasHistoryMarket.nativeSymbol(from))
           fromPath = from.pathname;
       }
       const result = await chrome.runtime.sendMessage({ type: 'read-venue', path, fromPath });
@@ -1649,7 +1649,7 @@
       const previous = lastMarket || result.previousMarket;
       const changedMarket = Boolean(symbol && previous && symbol !== previous);
       lastMarket = symbol;
-      panel = createPanel(result.context, path, forceOpen, symbol, changedMarket);
+      panel = createPanel(result.context, path, forceOpen, symbol, changedMarket, result.accountSupported);
     } catch {
       if (own === routeGeneration) panel?.destroy();
     }

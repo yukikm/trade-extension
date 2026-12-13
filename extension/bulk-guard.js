@@ -4,9 +4,10 @@ export function installBulkGuardIdentity(expectedAccount, channel, path, until, 
   const read = accountProbe === 'read';
   const instrument = symbol + '-USD';
   // Only history discovery receives a canonical ticker from history-market.js.
-  // Orders, snapshots and guard checks still require exact supported tickers.
+  // Orders, snapshots and guard checks require exact native ticker casing.
   const ticker = raw => read && typeof raw === 'string' ? raw.toUpperCase() : raw;
-  if (location.origin !== 'https://app.bulk.trade' || (!read && !['SOL','BTC','ETH'].includes(symbol)) ||
+  if (location.origin !== 'https://app.bulk.trade' || (!read && (typeof symbol !== 'string' ||
+      !/^(?=.{1,32}$)(?=.*[A-Z])[A-Z0-9]+(?:[._-][A-Z0-9]+)*$/.test(symbol) || /-(?:USD|USDC|USDT|PERP)$/.test(symbol))) ||
       ticker(/^\/trade\/([^/]+)\/?$/.exec(path)?.[1]) !== instrument || location.pathname !== path ||
       (!read && (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(expectedAccount) || !/^[a-zA-Z0-9-]{8,100}$/.test(channel))) ||
       !Number.isSafeInteger(until) || until <= Date.now() || until - Date.now() > 60_000) return false;

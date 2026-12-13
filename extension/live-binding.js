@@ -9,18 +9,16 @@
   const strictOrder = phoenix || pacifica || jupiter || gmtrade;
   // The SPA may reuse these scripts across markets. Resolve the active unit
   // on each read, and compare it to the independently checked order ticket.
-  const asset = () => /(?:^|[\/-])(SOL|BTC|ETH)(?:-USD)?\/?$/.exec(location.pathname)?.[1];
+  const asset = () => globalThis.PerpAtlasHistoryMarket.nativeSymbol();
   const quantity = symbol => tr('注文数量（' + symbol + '）', 'order size (' + symbol + ')');
   const units = {
-    get SOL() { return quantity('SOL'); },
-    get BTC() { return quantity('BTC'); },
-    get ETH() { return quantity('ETH'); },
     get USD() { return tr('注文の想定元本（USD）', 'order notional (USD)'); },
     get PRICE() {
       return phoenix ? tr('Limit Price（USDC / ' + asset() + '）', 'Limit Price (USDC / ' + asset() + ')')
         : tr('指値価格（USD / ' + asset() + '）', 'limit price (USD / ' + asset() + ')');
     },
   };
+  const unitName = unit => units[unit] ?? quantity(unit);
   const owners = new WeakMap();
   let cancelActivePicker = null;
   const pageKey = () => location.pathname + location.search + location.hash;
@@ -63,7 +61,7 @@
   }
 
   // Read attributes and local labels, never the contents of other form controls.
-  function fieldWords(input, displayedOnly = false) {
+  function fieldText(input, displayedOnly = false) {
     const labelledBy = (input.getAttribute('aria-labelledby') || '').split(/\s+/).slice(0, 4);
     const nearby = [];
     let node = input;
@@ -90,13 +88,27 @@
       ...labelledBy.map((id) => labelText(input.ownerDocument.getElementById(id))),
     ]
       .join(' ')
-      .slice(0, 1200)
+      .slice(0, 1200);
+  }
+
+  // Keep punctuation and case until units have been checked. In particular
+  // a market like ABC-V2 must not authorize a field denominated in ABC.
+  function labelUnits(text, symbol) {
+    return text.split(/[^A-Za-z0-9._-]+/).filter(token =>
+      token.toUpperCase() === symbol || /^(?:USD|USDC|USDT)$/i.test(token) ||
+      (globalThis.PerpAtlasHistoryMarket.isMarketSymbol(token) &&
+       !/^(?:SIZE|AMOUNT|QUANTITY|QTY|ORDER|PRICE|NOTIONAL|LIMIT|IN)$/.test(token))
+    ).map(token => token.toUpperCase());
+  }
+
+  function fieldWords(input) {
+    return fieldText(input)
       .replace(/([a-z])([A-Z])/g, '$1 $2')
       .replace(/[_-]/g, ' ')
       .toLowerCase();
   }
 
-  function badgeText(element, maxLength = 16) {
+  function badgeText(element, maxLength = 33) {
     // Inspect only tiny, badge-shaped elements. A wrapper can also sit beside
     // an entire account panel; traversing that text would inspect unrelated data.
     if (element.children.length > 2) return '';
@@ -163,7 +175,7 @@
     // A nearby standalone unit badge often changes while React retains the input.
     // Check only immediate siblings of the input/wrapper to avoid a page-wide guess.
     const bulk = location.hostname === 'app.bulk.trade';
-    const unitToken = /^(SOL|USD|USDC|USDT|BTC|ETH|%)$/;
+    const unitToken = token => token === '%' || globalThis.PerpAtlasHistoryMarket.isMarketSymbol(token);
     const seen = new Set();
     let menu = false;
     let node = input;
@@ -180,12 +192,12 @@
           menu = true;
           for (const trigger of triggers) {
             const token = displayedText(trigger).toUpperCase();
-            if (unitToken.test(token)) seen.add(token);
+            if (unitToken(token)) seen.add(token);
             else if (bulk) return { unit: null, menu }; // A label cannot override an unreadable selector.
           }
         } else if (badgeText(sibling)) {
-          const token = displayedText(sibling).toUpperCase();
-          if (unitToken.test(token)) seen.add(token);
+          const token = displayedText(sibling);
+          if (token === '%' || (unitToken(token.toUpperCase()) && labelUnits(token, asset()).length)) seen.add(token.toUpperCase());
         }
       }
       if (!bulk && seen.size) break;
@@ -234,7 +246,7 @@
     const isPrice = /\bprice\b|価格|指値/.test(words);
     const isAmount = /\b(size|amount|quantity|notional|qty)\b|数量|想定元本/.test(words);
     if ((unit !== 'PRICE' && isPrice) || (unit === 'PRICE' && isAmount))
-      return tr(units[unit] + ' の欄を選んでください。', 'Select the ' + units[unit] + ' field.');
+      return tr(unitName(unit) + ' の欄を選んでください。', 'Select the ' + unitName(unit) + ' field.');
     const numericControl =
       input.type === 'number' ||
       ['numeric', 'decimal'].includes(input.inputMode) ||
@@ -254,16 +266,12 @@
           (headings.length !== 1 || headings[0].innerText.trim() !== symbol + '-USD'))
         return tr('BULKの表示銘柄を確認して注文欄を選び直してください。', 'Check the displayed BULK market and reselect the order field.');
     }
-    const unitWords = bulkSize ? fieldWords(input, true) : words;
-    const labelUnits = unitWords.match(/\b(sol|usd|usdc|usdt|btc|eth)\b/g) || [];
-    if (unit !== 'PRICE' && labelUnits.some((word) => word.toUpperCase() !== unit)) {
+    const labels = labelUnits(fieldText(input, bulkSize), symbol);
+    if (unit !== 'PRICE' && labels.some(word => word !== unit)) {
       return tr('入力欄に記載された単位を確認してください。', 'Check the unit shown in the field.');
     }
-    if (
-      unit === 'PRICE' &&
-      labelUnits.length &&
-      (!labelUnits.includes('usd') || labelUnits.some((word) => word !== 'usd' && word.toUpperCase() !== symbol))
-    ) {
+    if (unit === 'PRICE' && labels.length &&
+        (!labels.includes('USD') || labels.some(word => word !== 'USD' && word !== symbol))) {
       return tr('USD / ' + symbol + ' 表示の指値価格を選んでください。', 'Select the limit price in USD / ' + symbol + '.');
     }
     const { unit: badge, menu } = location.hostname === 'app.bulk.trade'
@@ -276,7 +284,7 @@
     if (badge && badge !== expected)
       return tr('表示単位 ' + badge + ' と選択した単位 ' + expected + ' が一致しません。',
         'The displayed unit (' + badge + ') does not match the selected unit (' + expected + ').');
-    if (bulkSize && (badge === null || (!badge && !labelUnits.length)))
+    if (bulkSize && (badge === null || (!badge && !labels.length)))
       return tr('BULKの注文数量欄に表示されている単位を確認できません。', 'Could not verify the unit in the BULK order size field.');
     return '';
   }
@@ -305,7 +313,7 @@
     if (
       location.origin !== 'https://app.bulk.trade' ||
       !['size', 'price'].includes(kind) ||
-      !/^\/trade\/(SOL|BTC|ETH)-USD\/?$/.test(location.pathname) ||
+      !asset() ||
       location.search ||
       location.hash ||
       window !== window.top
@@ -353,10 +361,10 @@
     const priceName = /\bprice\b|指値|価格/i;
     if (!(unit === 'PRICE' ? priceName : amountName).test(label)) return null;
     const badge = denomination(input);
-    const labelUnits = [...new Set(shown.toUpperCase().match(/\b(SOL|USD|USDC|USDT|ETH|BTC)\b/g) || [])];
+    const shownUnits = labelUnits(shown, asset());
     const expected = unit === 'PRICE' ? 'USD' : unit;
-    if (badge !== expected && !labelUnits.includes(expected)) return null;
-    if (labelUnits.some((token) => token !== expected && !(unit === 'PRICE' && token === asset()))) return null;
+    if (badge !== expected && !shownUnits.includes(expected)) return null;
+    if (shownUnits.some(token => token !== expected && !(unit === 'PRICE' && token === asset()))) return null;
     return {
       identity,
       meaning: [
@@ -573,7 +581,7 @@
         unit,
         reducing ? null : value,
         reducing ? order?.message ?? tr('決済専用の注文です。', 'This is a reduce-only order.') : value === null ? tr('注文欄に正の数値を入力してください。', 'Enter a positive number in the order field.')
-          : tr(units[unit] + ' の入力に連動しています。', 'Linked to the ' + units[unit] + ' field.'),
+          : tr(unitName(unit) + ' の入力に連動しています。', 'Linked to the ' + unitName(unit) + ' field.'),
         side,
         displayedSize,
         { rawValue, positionOrder, mode: order?.mode ?? null, fieldDigits: digits }
@@ -581,15 +589,15 @@
     }
     function pick(selectedUnit) {
       epoch++;
-      if (!Object.hasOwn(units, selectedUnit)) throw new TypeError(tr('未知の単位です。', 'Unknown unit.'));
+      if (!Object.hasOwn(units, selectedUnit) && (!selectedUnit || selectedUnit !== asset())) throw new TypeError(tr('未知の単位です。', 'Unknown unit.'));
       if (consumed || window !== window.top) return;
       if (target && pageKey() !== originalScope) reset();
       cancelActivePicker?.();
       cancelActivePicker = cancelPick;
       originalScope = pageKey();
       picking = selectedUnit;
-      const prompt = tr('取引所の ' + units[selectedUnit] + ' 欄をクリックしてください。',
-        'Click the ' + units[selectedUnit] + ' field on the exchange.');
+      const prompt = tr('取引所の ' + unitName(selectedUnit) + ' 欄をクリックしてください。',
+        'Click the ' + unitName(selectedUnit) + ' field on the exchange.');
       publish('picking', selectedUnit, null, prompt);
       mark = document.createElement('aside');
       mark.lang = globalThis.PerpAtlasI18n?.language || 'ja';

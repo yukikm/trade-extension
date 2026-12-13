@@ -14,7 +14,7 @@ import { SOL_POOLS, GMTRADE_POOLS, gmtradeSymbol, gmtradeSettlement, sameGmtrade
   gmtradeScopeNote, gmtradeHoldReason, gmtradeRecordKey as recordKey } from './gmtrade-settlement.js';
 import { compareGmtradeEvents, gmtradeDisplayOrder } from './gmtrade-order.js';
 import { backfillReviewSpot } from './review-spot.js';
-import { nativeScope, nativeSpotSource, selectionNote } from './native-position-review.js';
+import { nativeEntry, nativeScope, nativeSpotSource, selectionNote } from './native-position-review.js';
 
 const TRADE_TAG = [228, 69, 165, 46, 81, 203, 154, 29, 189, 219, 127, 211, 78, 230, 97, 238];
 const RPC = 'https://api.mainnet-beta.solana.com';
@@ -761,8 +761,8 @@ function positionDetails(p, marketContext, labels) {
   outer.append(element('summary', stamp + ' UTC · ' + (p.side === 'long' ? tr('ロング', 'Long') : tr('ショート', 'Short')) +
     ' · ' + state + tr(' · 約定PnL ', ' · Fill P&L ') + (p.gross ?? tr('未確定', 'Unconfirmed')) + (p.gross === null ? '' : ' USD')));
   if (p.marketName) {
-    const label = element('p', p.symbol === 'SOL' ? marketLabel(p, marketContext) : p.marketName);
-    if (p.complete && p.symbol === 'SOL') labels.set(p, label);
+    const label = element('p', nativeEntry('gmtrade',p) ? marketLabel(p, marketContext) : p.marketName);
+    if (nativeEntry('gmtrade',p)) labels.set(p, label);
     outer.append(label);
   }
   appendTradeDetails(outer, p, p.closed && p.complete ? p.fees : null);
@@ -935,12 +935,12 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
   pager.hidden = true;
   const rows = element('div'),
     note = element('p', gmtradeScopeNote());
-  const spotButton = element('button', tr('GMTrade建玉の過去のSOL現物足を取得', 'Load historical SOL spot candles for GMTrade'));
+  const market = nativeSpotSource(spot, selection, spotCache), { context, asset } = market;
+  const spotButton = element('button', tr(`GMTrade建玉の過去の${asset}現物足を取得`, `Load historical ${asset} spot candles for GMTrade`));
   spotButton.type = 'button';
   spotButton.hidden = true;
   const matchStatus = element('p');
   matchStatus.setAttribute('role', 'status');
-  const market = nativeSpotSource(spot, selection, spotCache), { context } = market;
   const marketLabels = new Map();
   let spotController, spotNote = '', displayed = new Map();
   const resume = element('button', tr('保存位置から再開', 'Resume from saved page'));
@@ -1088,7 +1088,7 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
   signal?.addEventListener('abort', reset, { once: true });
   function positionScope() {
     const source = view.value === 'recent' ? positions.filter((p) => p.closed) : positions;
-    return nativeScope('gmtrade', source, view.value === 'recent', market.selection(), context);
+    return nativeScope('gmtrade', source, view.value === 'recent', market.selection(), context, asset);
   }
   function drawPage() {
     const { shown } = positionScope();
@@ -1101,7 +1101,7 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
     const page = items.slice(offset, offset + DISPLAY_PAGE);
     const previous = displayed;
     displayed = new Map(page.map((item) => [item, previous.get(item) ?? (view.value === 'events' ? eventDetails(item) :
-      positionDetails(item, item.complete && item.symbol === 'SOL' ? context(item) : null, marketLabels))]));
+      positionDetails(item, nativeEntry('gmtrade', item) ? context(item) : null, marketLabels))]));
     for (const p of marketLabels.keys()) if (!displayed.has(p)) marketLabels.delete(p);
     rows.replaceChildren(...displayed.values());
     range.textContent = tr(`${offset + 1}〜${offset + page.length}件目`, `${offset + 1}–${offset + page.length}`);
@@ -1109,9 +1109,6 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
     older.disabled = offset + DISPLAY_PAGE >= items.length;
     pager.hidden = items.length <= DISPLAY_PAGE;
     more.hidden = !next || !older.disabled;
-  }
-  function solPositions() {
-    return positionScope().eligible;
   }
   function refreshMarketLabels() {
     spotCoverage();
@@ -1128,12 +1125,12 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
       `Trade net P&L for ${qualified.length} of ${shown.length} matches with verified costs: ${total}. `);
   }
   function spotCoverage() {
-    const { eligible: sol, shown } = positionScope();
-    const windows = market.windows(sol);
+    const { eligible, shown } = positionScope();
+    const windows = market.windows(eligible);
     spotButton.hidden = !windows.length;
     spotButton.disabled = Boolean(spotController);
-    matchStatus.textContent = (sol.length ? tr('開始を確認できたSOL建玉 ', 'Verified SOL entries ') + sol.length + tr('件 · CoinGecko現物足照合 ', ' · CoinGecko spot matches ') +
-      sol.filter((item) => context(item)).length + tr('件（Orca SOL/USDC、5分足の確定時に利用可能と仮定）。', ' (Orca SOL/USDC, assumed available at each 5-minute close). ') : '') +
+    matchStatus.textContent = (eligible.length ? tr(`開始を確認できた${asset}建玉 `, `Verified ${asset} entries `) + eligible.length + tr('件 · CoinGecko現物足照合 ', ' · CoinGecko spot matches ') +
+      eligible.filter((item) => context(item)).length + tr(`件（${market.label()}、5分足の確定時に利用可能と仮定）。`, ` (${market.label()}, assumed available at each 5-minute close). `) : '') +
       selectionNote(market.selection(), shown.length) +
       (selection && shown.length ? matchedTradeNet(shown) : '') + spotNote;
   }
@@ -1141,9 +1138,9 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
     if (spotController || signal?.aborted) return;
     const controller = new AbortController();
     spotController = controller;
-    spotNote = tr(' SOL現物履歴を取得しています。', ' Loading SOL spot history…');
+    spotNote = tr(` ${asset}現物履歴を取得しています。`, ` Loading ${asset} spot history…`);
     spotCoverage();
-    const result = await backfillReviewSpot(market.windows(solPositions()), {
+    const result = await backfillReviewSpot(market.windows(positionScope().eligible), {
       signal: controller.signal, onWindow(bars, asset, times) {
         if (!container.isConnected) return controller.abort();
         market.add(bars, asset, times);

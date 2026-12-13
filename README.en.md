@@ -1,6 +1,6 @@
 # Perp Atlas for Chrome
 
-Perp Atlas adds a pre-trade P&L panel to supported SOL, BTC and ETH perpetual markets on BULK, Pacifica, Phoenix Perp, Jupiter Perps and GMTrade. Its built-in dashboard lets you replay setups, review trades and compare outcomes with saved plans. You can use the extension without running a server or connecting a wallet.
+Perp Atlas adds a pre-trade P&L panel to perpetual markets on BULK, Pacifica, Phoenix Perp, Jupiter Perps and GMTrade. Its built-in dashboard lets you replay setups, review trades and compare outcomes with saved plans. You can use the extension without running a server or connecting a wallet.
 
 [日本語の使い方](README.md)
 
@@ -37,9 +37,15 @@ In the extension’s public mode, CoinGecko’s GeckoTerminal supplies spot cand
 
 ## Fundamentals and market data
 
-In the source build, open **Replay → Pre-trade analysis → Fundamentals and sources**. Compare fictional English news at entry and exit, then follow the evidence references to the underlying articles and spot candles. Replay is offline and free.
+**Available in the v0.25.0 release candidate.** The v0.24.0 downloads above predate this feature. Run `npm run package:demo` to build the portable HTML. Replay uses fictional data and works offline without charges.
 
-Live collection, search and AI generation default to off. In a licensed, verified installation, configure a separate search code under **Fundamentals search**. A search discloses the asset and a rounded time window. For AI analysis, connect AI explanations and review the **English headlines, summaries and market metrics** before sending. Each generation uses one standard request. Gaps or uncertain versions block generation. See the [design](docs/detail/fundamentals.md) and [server setup](server/README.md).
+1. In **Replay → Pre-trade analysis**, open **Fundamentals and sources**. Use **+ Enter ticker** to try a new listing.
+2. Select **At open → Search English news → Preview evidence for AI → Analyze this evidence**. Follow [F1] to the article or [M1] to the spot move. Use **Back to analysis** to return to the citation.
+3. Repeat with **Candle** and **At close** to see why the verdict changes from Aligned to Divergent and Mixed. **Pending ETF example** keeps the summary and explains the uncertainty. **Partial coverage example** blocks submission because the record has gaps.
+
+**Live collection, search and AI generation default to off.** A licensed, verified server polls the [Alpaca News API](https://docs.alpaca.markets/us/reference/news-3) every minute for English Benzinga articles. The app matches the ticker and subject and selects versions observed over the preceding 24 hours (48 hours for daily candles). Reports first seen during or after the candle provide background only. At close, the app distinguishes newly observed reports from revisions to earlier ones.
+
+Configure a separate search code under **Fundamentals search** to read articles without AI. A search discloses the asset and a rounded time window. For AI analysis, connect AI explanations and confirm the **English headlines, summaries and market metrics** before sending. The request excludes accounts, quantities, P&L and exact fill times. Each submission uses one standard request. A failed verification never triggers an automatic retry. See the [design](docs/detail/fundamentals.md) and [server setup](server/README.md).
 
 ## Install the extension
 
@@ -83,9 +89,9 @@ The comparison uses all markets on the same account and subaccount to identify t
 
 ### Compare markets and sizes
 
-In **Pre-trade analysis**, choose **Public market**, then select SOL, BTC or ETH under **Asset**. On BULK, Pacifica and Phoenix, expand **Exchange market metrics** and request the latest data. Each size uses the same order book independently. When there is enough visible depth, you see the average price and impact relative to the best quote. This snapshot excludes fees and later book changes and does not affect historical results.
+In **Pre-trade analysis**, choose **Public market**, then select an **Asset** or choose **+ Enter ticker** and enter the exchange symbol. On BULK, Pacifica and Phoenix, expand **Exchange market metrics** and request the latest data. Each size uses the same order book independently. When there is enough visible depth, you see the average price and impact relative to the best quote. This snapshot excludes fees and later book changes and does not affect historical results.
 
-BTC uses Orca cbBTC/USDC on Solana as its spot reference. ETH uses Uniswap v3 WETH/USDC on Ethereum. Wrapped assets may diverge from the index. Missing bars stay missing. Jupiter and GMTrade use the latest closed five-minute reference price for BTC and ETH. On Jupiter, use an explicit market such as [BTC with SOL collateral](https://jup.ag/perps/long/SOL-BTC) and check the selected market. Exchange chart picking, safeguard simulations, synthetic Replay and the local spot API support SOL, BTC and ETH.
+BTC uses Orca cbBTC/USDC on Solana as its spot reference. ETH uses Uniswap v3 WETH/USDC on Ethereum. Wrapped assets may diverge from the index. Missing bars stay missing. Jupiter and GMTrade use the latest closed five-minute reference price for BTC and ETH. On Jupiter, use an explicit market such as [BTC with SOL collateral](https://jup.ag/perps/long/SOL-BTC) and check the selected market. Symbols can contain up to 32 letters and digits with internal dots, underscores or hyphens. At least one letter is required. Keep multipliers intact. For an unregistered pool the app searches GeckoTerminal by ticker and verifies token identities before using prices.
 
 **Replay safeguards on the confirmation-time ledger.** For an existing BULK order record, select the account in Trade review. Inspect the account-wide receipts, closes, local day and rules that were recorded at the click and still valid at submission. The matching accepted exchange response supplies the order ID and the time of its original post. Test the original settings or different thresholds against the same evidence. Later corrections update the outcome of attributed fills. Unallocated adds, older plans, click-only records and unverified confirmation routes show their hold reason. Simulated losses avoided and gains forgone are displayed separately from self-reported actions.
 
@@ -101,7 +107,7 @@ In tests with synthetic orders and a test freshness limit, **Record pauses in th
 
 **New listings appear automatically.** The extension reads the selected market, trading URL and instrument column in the exchange history. Screen reading requires no maintained list of coins. Contract multipliers matter, so 1000PEPE and PEPE remain separate. On Jupiter, the collateral can differ from the position asset. If the page does not identify one selected market, each visible record carries its own ticker.
 
-- The order panel shows the latest activity with details under **Review**. Other markets open directly in **Review**. Order linking, spot-based simulations and replay still support SOL, BTC and ETH.
+- The order panel shows the latest activity with details under **Review**. Other markets open directly in **Review**. You can select new listings in Replay and public mode. Each live feature checks its required evidence, including order units, contract identity and price history.
 - When the connected account and instrument match, the extension fetches recent activity from the exchange. Account checks use standard trading URLs without a query string or fragment. They cover BULK standard accounts, Pacifica in English, Phoenix in English (Cross, PDA 0, subaccount 0), Jupiter Perps and verified GMTrade USDC-USDC pools. BULK and Phoenix return closed positions.
 - If the account or instrument cannot be verified, or the API has no matching records, the extension can show identifiable rows from the visible history table, labelled **Account unverified**. It skips order books, public prints, unfilled orders and hidden rows. A missing table, unfamiliar layout or ambiguous ticker can prevent display.
 - While visible, the panel checks about every four seconds and reuses results for about 90 seconds. It shows up to 20 records from the first page of each API or the visible table. Automatic activity is temporary. Statistics and plan matching use separately imported history.
@@ -178,13 +184,13 @@ Click a market or a row in the exchange’s own interface, or use **Pick candle*
 
 **Review** shows win rate and net P&L for up to 100 recent closes when a single imported source and account match. It also shows the last plan manually saved in this panel. Actions marked **↗** open outside the panel. Full charts, trade details, all plans and AI confirmation use an extension tab. Manual realized P&L entry uses a private extension window.
 
-**News for a selected candle.** In the dashboard, open **News for selected candles** and grant access. The invite edition also requires a separate news code. Select a closed SOL, BTC or ETH candle on the exchange and choose **Find news for this candle** to see headlines, publisher links, UTC publication times and gaps in archive coverage. For the regular edition, start the local market API first.
+**News for a selected candle.** In the dashboard, open **News for selected candles** and grant access. The invite edition also requires a separate news code. Select a closed candle on the exchange and choose **Find news for this candle** to see headlines, publisher links, UTC publication times and gaps in archive coverage. For the regular edition, start the local market API first.
 
 | On the exchange | What appears in Perp Atlas |
 | --- | --- |
 | Select a closed candle | [Exchange and spot prices, volume and imported fills](docs/images/click-candle.png) for that interval. |
 | Click the current market name or switch markets | The latest closed five-minute price, 15-minute and one-hour changes, and the past hour’s range. Jupiter and GMTrade use oracle prices. When a single source and account match the market, verified net results include win rate and net P&L over up to 100 recent closes. |
-| Open order or trade history and click a row | The prices, size and P&L the row identifies. **Position details** opens the matching imported trade, including split fills. For a verified single entry and exit, **Compare 15, 30 and 60 min exits** checks available historical candles on BULK or on SOL, BTC and ETH markets at Pacifica and Phoenix. |
+| Open order or trade history and click a row | The prices, size and P&L the row identifies. **Position details** opens the matching imported trade, including split fills. For a verified single entry and exit, **Compare 15, 30 and 60 min exits** checks available historical candles on BULK or on verified markets at Pacifica and Phoenix. |
 | Open Positions and click a row | A snapshot of the selected position. Where available, see the distance from mark to liquidation. Type a hypothetical exit price or use **−1%** and **+1%** to change it without editing the exchange order. |
 | Return to a supported order field | Your pre-trade estimate and the settings for that market. The first link to a size field requires your selection. |
 

@@ -1,13 +1,16 @@
-// Only these full-size contracts have a spot reference and USD replay.
-// Keep the broader set of history-only symbols out of order analysis.
+import './history-market.js';
+
+// Quick picks for the dashboard, not an allowlist. A syntactically valid
+// ticker still needs independent market, contract and order evidence.
 export const orderAssets = Object.freeze(['SOL', 'BTC', 'ETH']);
-export const isOrderAsset = symbol => orderAssets.includes(symbol);
+export const { isMarketSymbol } = globalThis.PerpAtlasHistoryMarket;
+export const isOrderAsset = isMarketSymbol;
 
 // Synthetic USD price scale only. Inverse sizing keeps sample notionals
 // comparable across replays. These constants never value live orders.
 export function replayScale(symbol) {
   if (!isOrderAsset(symbol)) throw new RangeError('Unsupported replay asset');
-  return { SOL: 1, BTC: 500, ETH: 20 }[symbol];
+  return { BTC: 500, ETH: 20 }[symbol] ?? 1;
 }
 
 export const jupiterMints = Object.freeze({

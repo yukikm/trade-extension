@@ -58,6 +58,7 @@ async function check(browser,venue) {
       pick:unit=>onChange({status:'bound',side:'long',unit,value:1,rawValue:'1',fingerprint:'size'}),
       reset(){},refresh(){},destroy(){},tracks(){return false;}
     })};
+    await import('/history-market.js');
     await import('/live-guard-ui.js');
     await import('/content.js');
   },{venue,account});

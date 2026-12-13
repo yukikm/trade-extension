@@ -28,7 +28,7 @@ import { listPresets, savePreset } from './presets.js';
 import { guardOrderLot } from './order-lots.js';
 import { createGuardService, guardObservationMs } from './guard-evidence.js';
 import { isGuardScope, retireGuardObservations, withGuardHistoryRead, withGuardObservation } from './guard-history-update.js';
-import { createSnapshotService, consistentGuardPosition } from './account-snapshot.js';
+import { createSnapshotService, consistentGuardPosition, snapshotMarketId } from './account-snapshot.js';
 import { installBulkGuardIdentity } from './bulk-guard.js';
 import { createGuardSettings } from './guard-settings.js';
 import { writeIntervention } from './interventions.js';
@@ -222,13 +222,13 @@ async function notifyGuardTabs(venue, scope, exceptTab, signal) {
 }
 
 async function eraseNotice(scope) {
+  invalidateFundamentals(scope);
   autoHistory.invalidate(scope.venue, scope.account);
   for (const [id,item] of pendingResults)
     if (item.venue===scope.venue && item.account===scope.account) cancelResult(id,item);
   retireGuardObservations(scope.venue, scope.account);
   await guard.invalidateAccount(scope.venue, scope.account);
   invalidateExplanations(scope);
-  invalidateFundamentals(scope);
   for (const [id, p] of pendingBulk) if (scope.venue === 'bulk' && p.account === scope.account) pendingBulk.delete(id);
   for (const [id, pending] of snapshotRequests)
     if (pending.venue === scope.venue && pending.account === scope.account) snapshotRequests.delete(id);
@@ -322,7 +322,9 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
     const from = message.fromPath && contentUrl({ path: message.fromPath }, sender);
     const previous = from && contextFromUrl(from);
     return {
-      available: Boolean(context), context, marketSymbol: context && marketSymbol(context, url),
+      available: Boolean(context), context,
+      accountSupported: !!context && !!snapshotMarketId(context.venue, context.symbol),
+      marketSymbol: context && marketSymbol(context, url),
       previousMarket: previous && marketSymbol(previous, from),
     };
   }
@@ -363,8 +365,12 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
   }
   // Every live capture, guard and chart operation is scoped to the tab's
   // verified market. Never use an asset supplied by a page as the authority.
-  if (!Number.isInteger(sender.tab.id) || !isOrderAsset(context.symbol))
+  if (!Number.isInteger(sender.tab.id) || !isOrderAsset(context.symbol) ||
+      globalThis.PerpAtlasHistoryMarket.nativeSymbol(url) !== context.symbol)
     throw new Error(tr('この機能に対応する市場を取引所URLから確認できません。', 'Cannot confirm a supported market for this feature from the exchange URL.'));
+  if (['live-entry-save', 'live-guard', 'live-account-snapshot', 'live-jupiter-submission', 'live-gmtrade-submission'].includes(message.type) &&
+      !snapshotMarketId(context.venue, context.symbol))
+    throw Error(tr('市場の識別子を照合できないため口座連携を保留しています。','Account linking is on hold because the market ID is unverified.'));
   if (message.type === 'live-daily-editor') {
     if (typeof message.token !== 'string' || !/^[a-f0-9-]{36}$/.test(message.token))
       throw Error(tr('入力元の注文パネルを確認できません。', 'Cannot verify the originating order panel.'));
@@ -709,6 +715,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
 async function invalidateJournalGuards(scopes) {
   if (!Array.isArray(scopes) || !scopes.every(isGuardScope)) return { ok: false };
   for (const { venue, account } of scopes) {
+    invalidateFundamentals({ venue, account });
     retireGuardObservations(venue, account);
     guard.invalidateAccount(venue, account, {forgetPosition:false});
   }
@@ -755,13 +762,17 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   // Chrome drops the transient user gesture after an async tab lookup. A
   // trusted panel click may request this one optional host, never read data.
   if (message.type === 'live-account-permission') {
-    if (!['https://gmtrade.xyz','https://jup.ag'].includes(url.origin) || !isOrderAsset(contextFromUrl(url)?.symbol)) return;
+    const { venue, symbol } = contextFromUrl(url);
+    if (!['gmtrade','jupiter'].includes(venue) || !snapshotMarketId(venue, symbol) ||
+        globalThis.PerpAtlasHistoryMarket.nativeSymbol(url) !== symbol) return;
     chrome.permissions.request({ origins: ['https://api.mainnet-beta.solana.com/*'] })
       .then(ok => respond({ ok }), () => respond({ ok: false }));
     return true;
   }
   if (message.type === 'live-guard-settings' && message.operation === 'grant-indexer') {
-    if (url.origin !== 'https://gmtrade.xyz' || !isOrderAsset(contextFromUrl(url)?.symbol)) return;
+    const symbol = contextFromUrl(url)?.symbol;
+    if (url.origin !== 'https://gmtrade.xyz' || !snapshotMarketId('gmtrade', symbol) ||
+        globalThis.PerpAtlasHistoryMarket.nativeSymbol(url) !== symbol) return;
     chrome.permissions.request(gmtradeIndexer).then(ok => respond({ ok }), () => respond({ ok:false }));
     return true;
   }
@@ -830,7 +841,8 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     const scope = orderScope(tabId, sender.documentId, venue, url.pathname);
     const observed = account => snapshots.current(tabId, sender.documentId, venue, symbol, account);
     if (message.type === 'live-entry-prepare') {
-      if (!isOrderAsset(symbol) || !sender.documentId) { respond({ok:false}); return; }
+      if (!snapshotMarketId(venue, symbol) || !sender.documentId ||
+          globalThis.PerpAtlasHistoryMarket.nativeSymbol(url) !== symbol) { respond({ok:false}); return; }
       live.prepareConfirmation(venue,scope,action,observed);
       respond({ok:true});
       return;
