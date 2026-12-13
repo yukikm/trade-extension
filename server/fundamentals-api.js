@@ -154,11 +154,15 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
     return { ...row, owner: session(row.session_id, origin) };
   }
 
+  function modelFor(owner, license) {
+    return license.ai && modelKey?.trim() && usage && canAnalyze(owner.user_id) ? fundamentalsModel : null;
+  }
+
   function save(query, result, owner, license) {
-    const { version, asset, window, coveredIntervals, gaps, fetchedAt, versions, exclusions, searchMode } = result;
+    const { version, asset, window, coveredIntervals, gaps, fetchedAt, versions, exclusions, searchMode, coinGecko } = result;
     if (result.cursor != null || !Array.isArray(versions) || !Array.isArray(exclusions)) throw stale();
     const meta = { version, asset, window, coveredIntervals, gaps, fetchedAt,
-      ...(searchMode !== undefined && { searchMode }) };
+      ...(searchMode !== undefined && { searchMode }), ...(coinGecko !== undefined && { coinGecko }) };
     const snapshotId = random();
     // A deletion can arrive while a provider request is in flight. Recheck
     // before retaining the result for its one confirmation operation.
@@ -173,7 +177,7 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
       }
     }
     if (!(expiresAt > now())) throw stale();
-    const model = license.ai && modelKey?.trim() && usage && canAnalyze(owner.user_id) ? fundamentalsModel : null;
+    const model = modelFor(owner, license);
     const pages = [];
     const count = versions.length + exclusions.length;
     // Separate SQLite rows also avoid the per-row limit for larger histories.
@@ -219,7 +223,10 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
     try {
       const combined = AbortSignal.any([signal, controller.signal]);
       combined.throwIfAborted();
-      const result = await search(input, combined);
+      // validateSearch rejects client-supplied flags. Read-only sessions
+      // never spend an extra market request on an unavailable analysis.
+      const result = await search(license.provider === 'cryptobriefing' && !modelFor(owner, license)
+        ? { ...input, skipCoinGecko: true } : input, combined);
       combined.throwIfAborted();
       // Never resurrect access revoked while waiting for the provider.
       const active = access();

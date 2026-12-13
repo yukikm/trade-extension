@@ -21,7 +21,7 @@ function run(script, args, env = {}) {
   const childEnv = { ...process.env, ...env };
   for (const key of Object.keys(childEnv))
     if (/^(FUNDAMENTALS_|APCA_)/.test(key)) delete childEnv[key];
-  for (const key of ['OPENAI_API_KEY', 'COINGECKO_API_KEY', 'COINGECKO_PRO_API_KEY', 'COINGECKO_DEMO_API_KEY',
+  for (const key of ['OPENAI_API_KEY', 'CRYPTOBRIEFING_KEY', 'COINGECKO_API_KEY', 'COINGECKO_PRO_API_KEY', 'COINGECKO_DEMO_API_KEY',
     'NEWS_INVITE_HASHES', 'NEWS_COINGECKO_PRO_API_KEY', 'NEWS_COINGECKO_DEMO_API_KEY',
     'EXPLANATIONS_PAIRING_CODE', 'PERP_ATLAS_TEST_INVITE'])
     if (!(key in env)) delete childEnv[key];

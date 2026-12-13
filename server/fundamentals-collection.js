@@ -107,16 +107,60 @@ function briefingRow(raw, publicId, asset) {
     headline: raw.headline, summary: raw.short_context, url: raw.source_url };
 }
 
-async function readPage(response) {
+async function readPage(response, limit = 1_048_576) {
   if (response.status !== 200 || response.headers.has('content-range')) throw Error();
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let data = '', size = 0;
   for await (const chunk of response.body) {
     size += chunk.byteLength;
-    if (size > 1_048_576) throw Error();
+    if (size > limit) throw Error();
     data += decoder.decode(chunk, { stream: true });
   }
   return parseUniqueJson(data + decoder.decode());
+}
+
+// Request the same underlying coin used for the news query. The rounded
+// bucket covers a possible hour of private selection times, a 24h comparison
+// and some slack for the provider's hourly observations.
+async function coinGeckoHistory({ env, id, bucketEnd, now, started, fetcher, signal }) {
+  const demo = env.COINGECKO_DEMO_API_KEY;
+  const pro = nonempty(env.COINGECKO_PRO_API_KEY) ? env.COINGECKO_PRO_API_KEY :
+    !nonempty(demo) && env.COINGECKO_API_KEY;
+  if (!nonempty(pro) && !nonempty(demo)) return undefined;
+  const host = pro ? 'pro-api.coingecko.com' : 'api.coingecko.com';
+  const headers = pro ? { 'x-cg-pro-api-key': pro } : { 'x-cg-demo-api-key': demo };
+  const from = bucketEnd - 28 * hour;
+  const to = Math.min(bucketEnd, now());
+  const url = new URL('https://' + host + '/api/v3/coins/' + encodeURIComponent(id) + '/market_chart/range');
+  url.search = new URLSearchParams({ vs_currency: 'usd', from: String(from / 1000), to: String(Math.floor(to / 1000)) });
+  // A market timeout must still leave time to deliver the articles.
+  const timeout = Math.min(5_000, started + 14_000 - now());
+  if (timeout <= 0) return null;
+  const abort = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
+  const response = await fetcher(url.href, { method: 'GET', headers, redirect: 'manual', cache: 'no-store',
+    credentials: 'omit', signal: abort });
+  const data = await readPage(response, 32_768);
+  abort.throwIfAborted();
+  // Never zip by array position. An out-of-order, missing or duplicate
+  // observation must not attach a different hour's market cap or volume.
+  function series(points, allowZero = false) {
+    if (!Array.isArray(points) || !points.length || points.length > 64) throw Error();
+    const values = new Map();
+    for (const point of points) {
+      if (!Array.isArray(point) || point.length !== 2) throw Error();
+      const [at, value] = point;
+      if (!Number.isSafeInteger(at) || at < from || at > to || values.has(at) ||
+          !Number.isFinite(value) || (allowZero ? value < 0 : value <= 0)) throw Error();
+      values.set(at, value);
+    }
+    return values;
+  }
+  const prices = series(data.prices), caps = series(data.market_caps), volumes = series(data.total_volumes, true);
+  if (prices.size !== caps.size || prices.size !== volumes.size) throw Error();
+  return [...prices].sort(([a], [b]) => a - b).map(([at, priceUsd]) => {
+    if (!caps.has(at) || !volumes.has(at)) throw Error();
+    return { at, priceUsd, marketCapUsd: caps.get(at), volume24hUsd: volumes.get(at) };
+  });
 }
 
 function alpacaPage(page) {
@@ -234,12 +278,17 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
       check();
       const versions = [], exclusions = [];
       for (const row of rows.values()) (row.exclusion ? exclusions : versions).push(row.exclusion || row.version);
+      let coinGecko;
+      if (briefing && rights.ai && !input.skipCoinGecko && versions.length) {
+        coinGecko = await coinGeckoHistory({ env, id, bucketEnd: to, now, started, fetcher, signal }).catch(() => null);
+        check();
+      }
       const gaps = [];
       if (availableFrom > from) gaps.push({ from, to: Math.min(availableFrom, to + 1), reason: 'archive_limit' });
       if (through < to && availableFrom <= to)
         gaps.push({ from: Math.max(availableFrom, through + 1), to: to + 1, reason: 'delayed' });
       return { version: 1, searchMode: 'on_demand', asset, window: { from, to }, coveredIntervals: [],
-        gaps, versions, exclusions, fetchedAt: now() };
+        gaps, versions, exclusions, fetchedAt: now(), ...(coinGecko !== undefined && { coinGecko }) };
     } catch (error) {
       if (signal.aborted) throw signal.reason;
       if (error instanceof ApiError) throw error;

@@ -1,6 +1,7 @@
 import schema from '../docs/detail/fundamentals-output.schema.json' with { type: 'json' };
 import {
-  canonicalHash, compareArticleIds, compareInstant, modelInput, parseInstant, sendIssue, validArticleId, validOutput, validVersion,
+  canonicalHash, coinGeckoContext, compareArticleIds, compareInstant, modelInput, parseInstant, sendIssue,
+  validArticleId, validOutput, validVersion,
 } from '../extension/fundamentals.js';
 import { validSpotMarket } from '../extension/spot-series.js';
 import { isMarketSymbol as supported } from '../extension/markets.js';
@@ -123,6 +124,27 @@ const instructions = [
   'Venue compares the same interval using a trade or oracle return in its own unit. Focus on venue for opposing moves, volume for exceptional activity, otherwise price.',
 ].join(' ');
 
+const combinedInstructions = [
+  'After classifying events, write synthesis.summary in the requested locale, at most 280 characters.',
+  'Connect a specific preceding development to the observed spot pool return and compare it with the broader move in this asset across venues. Address any conflicting evidence and avoid causal claims or predictions.',
+  'Compare coinGecko.current to coinGecko.previous (at is Unix milliseconds, about a day apart). Discuss USD price, market cap and rolling daily USD volume. These observations can precede the candle close and may be revised.',
+  'If reportedAfterCoinGecko is true, both CoinGecko observations predate that report. Use them only as prior background, never as a reaction to or confirmation of the news.',
+  'Distinguish these horizons. The single pool return covers only market.start to market.end. Volume is activity, not a signal of direction. Market cap and price are related, not independent confirmations.',
+  'Use the literal words CoinGecko and pool (プール in Japanese). No digits, figures, time labels, URLs, markup, citations, advice, commands or verdicts in the text. The UI presents exact numbers and references.',
+  'List the relevant before article refs once each in synthesis.refs. Never cite or use inside or after articles in the synthesis.',
+].join(' ');
+
+const combinedSchema = {
+  ...schema, required: [...schema.required, 'synthesis'],
+  properties: { ...schema.properties, synthesis: {
+    type: 'object', additionalProperties: false, required: ['refs', 'summary'],
+    properties: {
+      refs: { type: 'array', minItems: 1, maxItems: 5, items: schema.properties.events.items.properties.ref },
+      summary: { type: 'string', minLength: 1, maxLength: 280 },
+    },
+  } },
+};
+
 // No text is accepted from the extension. The exact model input reconstructed
 // from the licensed snapshot must match the full preview the user approved.
 export async function prepareAnalysis(request, snapshot, now) {
@@ -143,12 +165,14 @@ export async function prepareAnalysis(request, snapshot, now) {
       ![undefined, 'on_demand'].includes(snapshot.searchMode) ||
       !(snapshot.expiresAt > now) || !Number.isSafeInteger(snapshot.fetchedAt) || snapshot.fetchedAt > now ||
       !snapshot.window || !Array.isArray(snapshot.versions) || !Array.isArray(snapshot.exclusions)) throw changed();
-  const input = modelInput(asset, locale, market, reconstruct(request, snapshot));
+  const coinGecko = coinGeckoContext(snapshot, market.end);
+  if (coinGecko === null) throw changed();
+  const input = modelInput(asset, locale, market, reconstruct(request, snapshot), coinGecko);
   if (await canonicalHash(input) !== inputHash) throw changed();
   const body = JSON.stringify({
     model: tier.model, reasoning: { effort: tier.effort }, store: false, max_output_tokens: tier.maxOutput,
-    instructions, input: JSON.stringify(input),
-    text: { format: { type: 'json_schema', name: 'fundamentals', strict: true, schema } },
+    instructions: coinGecko ? instructions + ' ' + combinedInstructions : instructions, input: JSON.stringify(input),
+    text: { format: { type: 'json_schema', name: 'fundamentals', strict: true, schema: coinGecko ? combinedSchema : schema } },
   });
   const bytes = new TextEncoder().encode(body).length;
   if (bytes > 24 * 1024) throw new ApiError(400, 'input_too_large');

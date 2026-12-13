@@ -35,6 +35,8 @@
     background_only: ['足に先行する記事がありません。', 'No article preceded the candle.'],
     too_many: ['先行記事が5件を超えました。', 'More than five articles preceded the candle.'],
     ineligible: ['送信できない先行記事があります。', 'A preceding article cannot be sent.'],
+    coin_gecko: ['対象期間のCoinGeckoの市場データを2時点分確認できません。記事は閲覧できます。',
+      'Two verified CoinGecko observations are unavailable for this period. You can still read the articles.'],
     no_price: ['現物足を確認できません。', 'No verified spot candle.'],
     flat: ['現物の騰落率がゼロです。', 'Spot was flat.'],
     limit: ['上限超過', 'Article limit'], headline: ['見出しの長さ', 'Headline length'],
@@ -100,8 +102,8 @@
       note(tr('対象期間　', 'Evidence window · ') + interval(time - (daily ? 48 : 24) * hour, time, subMs)),
       note(tr('検索依頼　', 'Search window · ') + interval(bucket - (daily ? 48 : 25) * hour, bucket)),
       note(demo ? tr('英語記事の架空例', 'Fictional English articles') : tr('英語の配信記事', 'English-language articles')));
-    if (!demo) area.append(note(tr('検索するたびに、指定した銘柄と期間の記事をAPIへ問い合わせます。',
-      'Each search requests articles for this asset and period from the API.')));
+    if (!demo) area.append(note(tr('検索ごとに指定した銘柄と期間の記事をAPIへ問い合わせます。市場データの取得時にはCoinGeckoに同じ銘柄と、検索枠の末尾からさかのぼって最大28時間の範囲を伝えます。',
+      'Each search requests articles for this asset and period. Market data requests share the same asset and up to 28 hours ending at the rounded search boundary with CoinGecko.')));
     if (context.afterMs && !subMs) area.append(note(word(reasons, 'boundary')));
     if (!demo) area.append(note(tr(
       '検索先に銘柄と上記の検索枠が伝わり、閲覧時間帯を推測できます。AI送信時は足の終了から約5分の取引時間帯が推測される場合があります。口座、注文、約定時刻は送りません。',
@@ -247,6 +249,36 @@
     return area;
   }
 
+  function coinGeckoView({ coinGecko: { previous, current }, articles }, targets) {
+    const area = el('section', '', 'block fund-market');
+    refTarget(area, 'M4', targets);
+    area.append(el('h3', tr('M4 · CoinGecko 複数市場の集計（USD）', 'M4 · CoinGecko across markets (USD)')),
+      note(tr('足の終了時刻以前の直近値と、その約24時間前の値です。各時点の出来高は直前24時間の合計です。',
+        'Latest observation at or before the candle close and one about a day earlier. Volume covers the 24 hours ending at each observation.')));
+    const later = articles.filter(a => a.relation === 'before' && a.reportedAfterCoinGecko).map(a => a.ref);
+    if (later.length) area.append(note(tr('直近の集計より後の報道　', 'Reported after the latest observation · ') +
+      later.join(', ') + tr('。両時点の数値は報道前の市場状況を示します。',
+        '. Both observations describe market conditions before that news.')));
+    const amounts = new Intl.NumberFormat('en-US', { maximumFractionDigits: 30 });
+    const observations = el('div', '', 'fund-observations');
+    for (const point of [previous, current]) {
+      const group = el('div');
+      group.append(el('strong', stamp(point.at)));
+      const values = el('dl');
+      for (const [label, value] of [
+        [tr('価格', 'Price'), point.priceUsd],
+        [tr('時価総額', 'Market cap'), point.marketCapUsd],
+        [tr('24時間出来高', '24h volume'), point.volume24hUsd],
+      ]) values.append(el('dt', label), el('dd', amounts.format(value)));
+      group.append(values);
+      observations.append(group);
+    }
+    area.append(observations, note(tr(
+      '単一の現物プールの足とは対象市場と集計期間が異なります。過去の数値は取得時点のもので、後から修正される場合があります。',
+      'The single-pool spot candle has its own interval and coverage. Historical figures reflect this lookup and may be revised.')));
+    return area;
+  }
+
   const verdicts = {
     aligned: ['整合', 'Aligned'], divergent: ['逆行', 'Divergent'], mixed: ['混在', 'Mixed'], withheld: ['判断保留', 'Withheld'],
   };
@@ -301,9 +333,10 @@
   }
   function analysis(reply, result, targets, demo) {
     const { output, evaluation } = reply, { market } = result.evidence;
+    const reading = result.selection.coinGecko && output.synthesis;
     const region = el('section', '', 'block fund-analysis');
     region.append(el('h3', (demo ? tr('総合分析の架空例', 'Fictional analysis') : tr('AI総合分析', 'AI analysis')) +
-      ' · ' + word(verdicts, evaluation.verdict)));
+      (reading ? '' : ' · ' + word(verdicts, evaluation.verdict))));
     if (result.searchMode === 'on_demand') region.append(note(tr(
       '今回取得した記事と配信元の更新日時による参考分析です。当時の本文を再現するものではありません。',
       'Reference analysis uses articles retrieved now and publisher-reported update times. It does not reconstruct the text available then.')));
@@ -321,6 +354,14 @@
         target.scrollIntoView({ block: 'center' });
       }, 'fund-ref');
       return link;
+    }
+    if (reading) {
+      const references = el('p', tr('先行記事と市場データ　', 'Preceding reports and market data '));
+      for (const ref of [...reading.refs, 'M1', 'M4']) references.append(cite(ref), ' ');
+      region.append(el('p', reading.summary, 'fund-reading'), references,
+        note(tr('CoinGeckoの約24時間の変化と現物足の動きを比較しています。報道と値動きの因果関係は判断できません。',
+          'The comparison uses CoinGecko observations about a day apart and the selected spot candle. It cannot establish that the news caused the move.')),
+        el('strong', tr('現物との照合（端末で判定）', 'Spot comparison (calculated locally)') + ' · ' + word(verdicts, evaluation.verdict)));
     }
     region.append(synthesis(output.events, evaluation, market, cite));
     const { price, volume, venue } = market;
@@ -389,6 +430,9 @@
     if (reply.input.evidenceBasis === 'reported_dates') region.append(note(tr(
       '今回取得した記事による参考分析です。配信元の更新日時を使い、当時の本文が確認済みとは扱いません。',
       'This reference analysis uses articles retrieved now and reported update times, without treating their past text as verified.')));
+    if (reply.input.coinGecko) region.append(note(tr(
+      '現物足の指標に加え、CoinGeckoの2時点の価格・時価総額・24時間出来高（USD）と各時刻をOpenAIに送ります。',
+      'Along with the spot candle metrics, OpenAI receives two CoinGecko timestamps and the price, market cap and 24h volume in USD at each time.')));
     if (!demo) region.append(
       note(tr('英語見出し・配信要旨と市場情報を送ります。銘柄や足の終了から約5分の取引時間帯が推測される場合があります。口座、数量、損益、約定時刻、記事URLは送りません。',
         'The English headlines, wire summaries and market data may reveal a roughly five-minute trading window. No accounts, quantities, P&L, exact fill times or article URLs are sent.')),
@@ -518,6 +562,7 @@
         if (reply.expiresAt) expiry = setTimeout(() => reset('expired'), Math.max(0, reply.expiresAt - Date.now()));
         if (claim) info.replaceChildren(targetInfo(reply.context, false));
         articles.replaceChildren(sources(reply, demo, targets), marketView(reply.evidence, targets));
+        if (reply.selection.coinGecko) articles.append(coinGeckoView(reply.selection, targets));
         status.textContent = tr('検索結果', 'Search results');
         if (claim && !result.selection.reason && result.ai) send({ op: 'preview' });
         else showAI();
@@ -532,7 +577,8 @@
         ai.scrollIntoView({ block: 'start' });
       } else if (reply.op === 'result' && !panel) {
         ai.replaceChildren(analysis(reply, result, targets, demo));
-        status.textContent = tr('分析結果', 'Analysis complete') + ' · ' + word(verdicts, reply.evaluation.verdict);
+        status.textContent = reply.output.synthesis ? tr('AI総合分析が完了しました', 'AI analysis complete') :
+          tr('分析結果', 'Analysis complete') + ' · ' + word(verdicts, reply.evaluation.verdict);
         const heading = ai.querySelector('h3');
         heading.tabIndex = -1;
         heading.focus({ preventScroll: true });

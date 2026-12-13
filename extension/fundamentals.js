@@ -183,6 +183,30 @@ const validExclusion = v => validArticleId(v?.articleId) && parseInstant(v.known
   ['unverified', 'retired', 'out_of_scope'].includes(v.reason) &&
   (v.detail === undefined || ['language', 'topic', 'source', 'version'].includes(v.detail));
 
+// A search knows only the rounded bucket. The extension and server independently
+// select the same two complete samples once the candle end is known.
+function validSeries(rows, bucketEnd, fetchedAt) {
+  return Array.isArray(rows) && rows.length > 0 && rows.length <= 64 && rows.every((row, i) =>
+    exact(row, ['at', 'priceUsd', 'marketCapUsd', 'volume24hUsd']) &&
+    stamp(row.at) && row.at >= bucketEnd - 28 * HOUR && row.at <= Math.min(bucketEnd, fetchedAt) &&
+    (!i || row.at > rows[i - 1].at) &&
+    Number.isFinite(row.priceUsd) && row.priceUsd > 0 &&
+    Number.isFinite(row.marketCapUsd) && row.marketCapUsd > 0 &&
+    Number.isFinite(row.volume24hUsd) && row.volume24hUsd >= 0);
+}
+
+export function coinGeckoContext(snapshot, end) {
+  const {coinGecko, window, fetchedAt} = snapshot;
+  if (coinGecko === undefined) return undefined;
+  if (!validSeries(coinGecko, window?.to, fetchedAt)) return null;
+  const atOrBefore = time => coinGecko.findLast(row => row.at <= time && time - row.at <= 90 * 60_000);
+  const current = atOrBefore(end);
+  const previous = current && atOrBefore(current.at - DAY);
+  return previous ? {current, previous} : null;
+}
+
+const afterObservation = (date, pair) => compareInstant(parseInstant(date), {time:pair.current.at}) > 0;
+
 export function validPage(query, page, now = Date.now(), firstPage = page) {
   if (page?.version !== 1 || page.asset !== query.asset || !isMarketSymbol(query.asset) ||
       page.window?.from !== query.bucketEnd - query.hours * HOUR || page.window?.to !== query.bucketEnd ||
@@ -191,6 +215,9 @@ export function validPage(query, page, now = Date.now(), firstPage = page) {
       page.expiresAt <= Math.max(now, page.fetchedAt) || page.expiresAt > now + 360_000 ||
       ![undefined, null, 'gpt-6.1-terra'].includes(page.model) ||
       ![undefined, 'on_demand'].includes(page.searchMode) ||
+      (page.coinGecko != null && !validSeries(page.coinGecko, query.bucketEnd, page.fetchedAt)) ||
+      (page !== firstPage && (page.coinGecko === undefined || firstPage.coinGecko === undefined ?
+        page.coinGecko !== firstPage.coinGecko : canonical(page.coinGecko) !== canonical(firstPage.coinGecko))) ||
       !Array.isArray(page.versions) || !Array.isArray(page.exclusions) ||
       page.versions.length + page.exclusions.length > 50) return false;
   const {from, to} = page.window;
@@ -269,6 +296,7 @@ export function selectEvidence(context, response, market) {
   if (!window || !['versions', 'exclusions', 'coveredIntervals', 'gaps'].every(k => Array.isArray(response?.[k])))
     return {...result, reason:window ? 'partial' : 'boundary'};
   const {asset, start, end} = context;
+  if (response.coinGecko !== undefined) result.coinGecko = coinGeckoContext(response, end);
   const lower = {time:window.from, subMs:window.subMs}, upper = {time:window.to, subMs:window.subMs};
   const {latest, invalid} = latestVersions(response, asset, lower, upper);
   // Compare only versions present in this search. A publication date alone
@@ -314,6 +342,7 @@ export function selectEvidence(context, response, market) {
   }
   result.articles.sort((a, b) => byTime(a, b) || byId(a, b)).forEach((item, index) => {
     item.ref = 'F' + (index + 1);
+    if (result.coinGecko) item.reportedAfterCoinGecko = afterObservation(item.versionAvailableAt, result.coinGecko);
     const {ref, articleId, versionHash, relation} = item;
     result.refs.push({ref, articleId, versionHash, relation});
   });
@@ -328,21 +357,23 @@ export function selectEvidence(context, response, market) {
   else if (!market?.price || !Number.isFinite(Number(market.price)) || market.start !== start || market.end !== end)
     result.reason = 'no_price';
   else if (Number(market.price) === 0) result.reason = 'flat';
+  else if (result.coinGecko === null) result.reason = 'coin_gecko';
   return result;
 }
 
 // Construct an allowlisted model object, not the snapshot or UI projection.
-export function modelInput(asset, locale, market, articles) {
+export function modelInput(asset, locale, market, articles, coinGecko) {
   const {pool, basis, start, end, price, volume, venue} = market;
-  return {asset, locale, ...(articles.length && articles.every(v => v.availabilityBasis === 'reported') &&
+  return {asset, locale, ...(coinGecko && {coinGecko}), ...(articles.length && articles.every(v => v.availabilityBasis === 'reported') &&
     {evidenceBasis:'reported_dates'}), market:{pool, basis, start, end, price, volume, venue:venue && {
     basis:venue.basis, unit:venue.unit, change:venue.change, spread:venue.spread,
   }}, articles:articles.map(({ref, source, headline, summary, versionAvailableAt, relation}) =>
-    ({ref, source, headline, summary, availableAt:versionAvailableAt, relation}))};
+    ({ref, source, headline, summary, availableAt:versionAvailableAt, relation,
+      ...(coinGecko && {reportedAfterCoinGecko:afterObservation(versionAvailableAt, coinGecko)})}))};
 }
 
-function validSummary(text, locale) {
-  if (typeof text !== 'string' || !text.trim() || [...text].length > 100 || unsafe(text) ||
+function validSummary(text, locale, limit = 100) {
+  if (typeof text !== 'string' || !text.trim() || [...text].length > limit || unsafe(text) ||
       /[\p{N}\[\]{}]|\b(?:buy|sell|invest|recommended|recommendation|aligned|divergent|verdict|price target)\b|今すぐ|目標価格|整合|逆行|判断保留/iu.test(text)) return false;
   return locale === 'ja' ? /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(text) :
     locale === 'en' && /[a-z]/i.test(text) && !/[^\p{Script=Latin}\p{Script=Common}\p{M}]/u.test(text);
@@ -395,9 +426,17 @@ function consistentEvent(article, {channel, stage, summary, effect}) {
 // Validate the strict schema again on receipt. Cross-field checks (including
 // the input's reference order) cannot be delegated to a JSON schema.
 export function validOutput(input, output) {
-  if (!exact(output, ['events', 'focus']) || !Array.isArray(output.events) ||
+  if (!exact(output, input.coinGecko ? ['events', 'focus', 'synthesis'] : ['events', 'focus']) || !Array.isArray(output.events) ||
       output.events.length < 1 || output.events.length > 5 || output.events.length !== input.articles.length ||
       !['price', 'volume', 'venue'].includes(output.focus) || input.market[output.focus] == null) return false;
+  if (input.coinGecko) {
+    if (!exact(output.synthesis, ['refs', 'summary'])) return false;
+    const {refs, summary} = output.synthesis;
+    if (!Array.isArray(refs) || refs.length < 1 || refs.length > 5 || new Set(refs).size !== refs.length ||
+        !refs.every(ref => input.articles.some(a => a.ref === ref && a.relation === 'before')) ||
+        !validSummary(summary, input.locale, 280) || !summary.includes('CoinGecko') ||
+        !/(?:\bpool\b|プール)/iu.test(summary)) return false;
+  }
   return output.events.every((event, i) => {
     if (!exact(event, ['ref', 'summary', 'channel', 'stage', 'effect', 'uncertainty'])) return false;
     const {ref, summary, channel, stage, effect, uncertainty} = event;

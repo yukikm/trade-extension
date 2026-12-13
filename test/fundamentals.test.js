@@ -66,6 +66,36 @@ test('validate the entire fixed snapshot including continuation pages', () => {
   assert.equal(select({cursor:'continuation'}).reason, 'partial');
 });
 
+test('CoinGecko uses only complete as-of pairs, with the same evidence across pages', () => {
+  const point = at => ({at, priceUsd:100, marketCapUsd:2e12, volume24hUsd:0});
+  const current = point(end - 30 * minute), previous = point(current.at - day - minute);
+  const series = [previous, point(current.at - day + 1), current, point(end + 1)];
+  const first = {...page, coinGecko:series};
+  assert.ok(validPage(query, first, now));
+  assert.ok(validPage(query, structuredClone(first), now, first));
+  const selection = select({coinGecko:series});
+  assert.equal(selection.reason, null);
+  assert.deepEqual(selection.coinGecko, {current, previous});
+  const input = modelInput(position.asset, 'ja', market, selection.articles, selection.coinGecko);
+  assert.deepEqual(input.coinGecko, {current, previous});
+  assert.equal(input.articles[0].reportedAfterCoinGecko, false);
+  const later = select({coinGecko:series, versions:[article(1, iso(current.at).replace('.000Z', '.000001Z'))]});
+  assert.equal(later.articles[0].reportedAfterCoinGecko, true);
+  assert.equal(modelInput('SOL', 'ja', market, later.articles, later.coinGecko).articles[0].reportedAfterCoinGecko, true);
+  for (const coinGecko of [null, [current], [previous, point(end + 1)],
+    [point(end - day - 91 * minute), point(end)], [previous, point(end - 91 * minute)]]) {
+    const skipped = select({coinGecko});
+    assert.equal(skipped.reason, 'coin_gecko');
+    assert.deepEqual(ids(skipped), ['1']);
+  }
+  for (const coinGecko of [null, undefined, [previous, current], [previous, {...current, priceUsd:101}]])
+    assert.equal(validPage(query, {...page, coinGecko}, now, first), false);
+  for (const coinGecko of [[], [current, current], [current, previous], [point(now + 1)], [point(now - 28 * hour - 1)],
+    [{...current, secret:'extra'}], [{...current, priceUsd:'100'}], [{...current, priceUsd:Infinity}],
+    [{...current, marketCapUsd:0}], [{...current, volume24hUsd:-1}]])
+    assert.equal(validPage(query, {...page, coinGecko}, now), false);
+});
+
 test('on-demand pages use reported dates consistently without claiming historical coverage', () => {
   const reported = {...early, availabilityBasis:'reported', observedAt:iso(now)};
   const response = {...page, searchMode:'on_demand', coveredIntervals:[], versions:[reported]};

@@ -118,6 +118,25 @@
 .fundamentals .fund-timing {
   font-weight: 600;
 }
+.fundamentals .fund-observations {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
+  gap: 12px 24px;
+}
+.fundamentals .fund-observations dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 8px;
+  margin: 6px 0 0;
+}
+.fundamentals .fund-observations dd {
+  margin: 0;
+  text-align: end;
+}
+.fundamentals .fund-reading {
+  font-size: 15px;
+  line-height: 1.8;
+}
 .fundamentals .fund-return {
   justify-self: start;
 }

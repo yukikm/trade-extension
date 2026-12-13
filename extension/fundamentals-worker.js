@@ -253,7 +253,7 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       view.ai = await session(aiKey);
       if (!active(view.ai)) throw failed('unauthorized');
       const { selection, evidence, context } = view.articles;
-      const input = modelInput(context.asset, view.locale, evidence.market, selection.articles);
+      const input = modelInput(context.asset, view.locale, evidence.market, selection.articles, selection.coinGecko);
       const inputHash = await canonicalHash(input);
       await check();
       const midnight = (Math.floor(Date.now() / 86_400_000) + 1) * 86_400_000;

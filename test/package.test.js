@@ -128,13 +128,13 @@ test('code-only Worker updates preserve remote secrets and ambiguous local invit
   // Only this stub is installed in the disposable project. No Cloudflare credentials or network.
   writeFileSync(join(root, 'node_modules/wrangler/bin/wrangler.js'), `
     console.log(JSON.stringify({ args: process.argv.slice(2),
-      inherited: Object.keys(process.env).filter(k => /^(OPENAI_|COINGECKO_|PERP_ATLAS_|EXPLANATIONS_|FUNDAMENTALS_|APCA_)/.test(k)) }));
+      inherited: Object.keys(process.env).filter(k => /^(OPENAI_|CRYPTOBRIEFING_|COINGECKO_|PERP_ATLAS_|EXPLANATIONS_|FUNDAMENTALS_|APCA_)/.test(k)) }));
   `);
   const home = join(root, 'home');
   const run = (...args) => spawnSync(process.execPath, [join(root, 'scripts/worker.mjs'), ...args], {
     cwd: home, encoding: 'utf8', env: { HOME: home, USERPROFILE: home, OPENAI_API_KEY: 'test-only',
       COINGECKO_PRO_API_KEY: 'test-only', COINGECKO_DEMO_API_KEY: 'test-only', EXPLANATIONS_PAIRING_CODE: 'test-only',
-      APCA_API_SECRET_KEY: 'test-only', FUNDAMENTALS_PAIRING_CODE: 'test-only' },
+      APCA_API_SECRET_KEY: 'test-only', CRYPTOBRIEFING_KEY: 'test-only', FUNDAMENTALS_PAIRING_CODE: 'test-only' },
   });
   const deployed = run('deploy-code');
   assert.equal(deployed.status, 0, deployed.stderr);

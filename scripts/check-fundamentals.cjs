@@ -67,6 +67,72 @@ async function checkRetainedPosition(page) {
   assert.deepEqual(next, { ...first, history: revision });
 }
 
+async function checkCoinGeckoView(page, locale) {
+  const ja = locale.startsWith('ja');
+  const coinGecko = {
+    previous: { at: Date.parse('2026-09-17T10:22:10Z'), priceUsd: 0.00000031, marketCapUsd: 1234567, volume24hUsd: 0 },
+    current: { at: Date.parse('2026-09-18T10:24:30Z'), priceUsd: 0.00000039, marketCapUsd: 1500000, volume24hUsd: 4567.89 },
+  };
+  const summary = ja ? '決済の採用は需要を支えうる。CoinGeckoの集計価格と現物プールの動きは異なる。' :
+    'Payment adoption could support demand. CoinGecko prices and the spot pool moved in different directions.';
+  await page.evaluate(async ({ coinGecko, summary }) => {
+    const { example } = await import('./fundamentals-demo.js');
+    const { canonicalHash } = await import('./fundamentals.js');
+    const { context, openPort } = example('SOL', 'candle');
+    for (const available of [true, false]) {
+      const host = document.createElement('div');
+      host.id = available ? 'market-lookup' : 'missing-lookup';
+      host.style.maxWidth = '310px';
+      document.body.append(host);
+      PerpAtlasFundamentals.mount(host, { context, openPort() {
+        const port = openPort();
+        return { ...port, onMessage: { addListener(fn) {
+          port.onMessage.addListener(async reply => {
+            if (reply.op === 'articles') {
+              if (available) reply.selection.coinGecko = coinGecko;
+              else reply.selection.reason = 'coin_gecko';
+            } else if (reply.op === 'preview') {
+              reply.input = { ...reply.input, coinGecko };
+              reply.inputHash = await canonicalHash(reply.input);
+            } else if (reply.op === 'result') reply.output.synthesis = { summary, refs: ['F1'] };
+            fn({ ...reply, model: 'example', remaining: { standard: 8 } });
+          });
+        } } };
+      } });
+    }
+  }, { coinGecko, summary });
+
+  const host = page.locator('#market-lookup');
+  await host.locator('.fund-search').click();
+  const market = host.locator('[data-evidence="M4"]');
+  const evidence = await market.innerText();
+  assert.match(evidence, ja ? /CoinGecko 複数市場の集計（USD）/ : /CoinGecko across markets \(USD\)/);
+  assert.match(evidence, /2026-09-17 10:22:10 UTC/);
+  assert.match(evidence, /2026-09-18 10:24:30 UTC/);
+  assert.deepEqual(await market.locator('dd').allInnerTexts(),
+    ['0.00000031', '1,234,567', '0', '0.00000039', '1,500,000', '4,567.89']);
+  assert.ok(await market.evaluate(node => node.scrollWidth <= node.clientWidth));
+  await host.locator('.fund-preview').click();
+  assert.match(await host.innerText(), ja ? /2時点の価格・時価総額・24時間出来高/ : /two CoinGecko timestamps/);
+  assert.deepEqual(JSON.parse(await host.locator('pre').innerText()).coinGecko, coinGecko);
+  await host.locator('.fund-submit').click();
+  const output = host.locator('.fund-analysis');
+  assert.equal(await output.locator('.fund-reading').innerText(), summary);
+  assert.match(await output.innerText(), ja ? /現物との照合（端末で判定）/ : /Spot comparison \(calculated locally\)/);
+  const references = output.locator('.fund-reading + p .fund-ref');
+  assert.deepEqual(await references.allInnerTexts(), ['[F1]', '[M1]', '[M4]']);
+  await references.last().press('Enter');
+  assert.ok(await market.evaluate(node => node === document.activeElement));
+  await host.locator('.fund-return').press('Enter');
+  assert.ok(await references.last().evaluate(node => node === document.activeElement));
+
+  const unavailable = page.locator('#missing-lookup');
+  await unavailable.locator('.fund-search').click();
+  await unavailable.locator('article').first().waitFor();
+  assert.match(await unavailable.innerText(), ja ? /2時点分確認できません/ : /Two verified CoinGecko observations are unavailable/);
+  assert.equal(await unavailable.locator('.fund-preview, [data-evidence="M4"]').count(), 0);
+}
+
 async function exercise(browser, locale) {
   const page = await browser.newPage({ locale, offline: true });
   const errors = [];
@@ -201,6 +267,7 @@ async function exercise(browser, locale) {
     assert.deepEqual(await page.evaluate(() => flow.calls), ['search', 'preview', 'confirm']);
     assert.ok(await page.evaluate(() => flow.disconnected));
     assert.equal(await host.locator('article').count(), 0);
+    await checkCoinGeckoView(page, locale);
     await checkRetainedPosition(page);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }

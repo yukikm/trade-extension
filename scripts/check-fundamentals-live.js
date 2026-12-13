@@ -1,81 +1,84 @@
-// Paid model evaluation only. No collector, extension profile or trade history.
+// One explicit paid check. The news budget is shared with the local server.
+// The CLI never opens the extension's single-process AI usage ledger.
+import { randomBytes } from 'node:crypto';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { canonicalHash, evaluateEvidence, modelInput, selectEvidence } from '../extension/fundamentals.js';
+import { canonicalHash, evidenceWindow, modelInput, selectEvidence } from '../extension/fundamentals.js';
+import { verifiedMarket } from '../extension/fundamentals-market.js';
+import { knownSpotSeries } from '../extension/spot-series.js';
+import { readFundamentalsLicense } from '../server/fundamentals-collection.js';
+import { startFundamentalsCollection } from '../server/fundamentals-local.js';
 import { fundamentalsModel, prepareAnalysis, runAnalysis } from '../server/fundamentals-model.js';
+import { personalFundamentalsEnv } from '../server/fundamentals-personal.js';
 import { ApiError } from '../server/market-data.js';
 
-// Only F1 precedes the candle. F2–F5 must remain background even when their
-// interpretations oppose F1 or are uncertain. Expected labels stay local.
-const stories = [
-  ['Solana ETF approved', 'A regulator approved the Solana ETF and lifted the listing ban.', 'regulation', 'approved', 'positive'],
-  ['A second firm files for a Solana ETF', 'The separate application is pending regulatory review.', 'regulation', 'filed', 'unknown'],
-  ['Exchange pauses SOL withdrawals', 'An exchange suspended SOL withdrawals for maintenance.', 'liquidity', 'active', 'negative'],
-  ['Solana network outage', 'The network remains offline and transaction processing has halted.', 'network', 'active', 'negative'],
-  ['Solana network outage resolved', 'Transaction processing has resumed and the network is back online.', 'network', 'resolved', 'positive'],
-];
+const iso = ms => new Date(ms).toISOString();
+const point = ({ at, ...values }) => ({ at: iso(at), ...values });
+const usd = cost => cost === undefined ? null : (cost / 1e6).toFixed(6);
+class ConfigurationError extends Error {}
 
-async function prepare(locale, price) {
-  const hour = 3_600_000, end = Date.UTC(2026, 0, 2, 12), start = end - hour;
-  const asset = 'SOL', snapshotId = 's'.repeat(43);
-  const market = { pool: 'orca-sol-usdc', basis: 'assumed', start, end, price, volume: '1.28', venue: null };
-  const versions = stories.map(([headline, summary], i) => {
-    const at = new Date(start + (i * 15 - 5) * 60_000).toISOString();
-    const articleId = String(i + 1);
-    return { articleId, versionHash: articleId.repeat(64), source: 'benzinga', symbols: ['SOLUSD'],
-      url: 'https://www.benzinga.com/fiction/' + articleId, headline, summary,
-      createdAt: at, updatedAt: at, observedAt: at, versionAvailableAt: at, availabilityBasis: 'observed' };
-  });
-  const window = { from: end - 25 * hour, to: end };
-  const snapshot = { version: 1, asset, snapshotId, window, versions, cursor: null, exclusions: [], gaps: [],
-    coveredIntervals: [{ from: window.from, to: end + 1, reason: 'observed' }], fetchedAt: end, expiresAt: end + 300_000 };
-  const { articles, refs, reason } = selectEvidence({ start, end, asset }, snapshot, market);
-  if (reason || refs.length !== stories.length) throw Error('Synthetic evidence is incomplete');
-  const inputHash = await canonicalHash(modelInput(asset, locale, market, articles));
-  return prepareAnalysis({ version: 1, locale, asset, snapshotId, refs, market, inputHash }, snapshot, end);
-}
+export async function checkFundamentalsLive({ args, env, now = Date.now, fetcher = fetch,
+  budgetFile = join(homedir(), '.perp-atlas', 'fundamentals-budget.db'), report = console.log }) {
+  const asset = args.length === 1 ? 'BTC' : /^--asset=(.+)$/.exec(args[1])?.[1];
+  if (args[0] !== '--confirm-paid' || args.length > 2 || !Object.hasOwn(knownSpotSeries, asset))
+    throw new ConfigurationError('--confirm-paid [--asset=BTC] を指定すると、実記事と市場データをOpenAIに最大1回送信します。');
+  if (!env.OPENAI_API_KEY?.trim() || !env.CRYPTOBRIEFING_KEY?.trim() ||
+      ![env.COINGECKO_PRO_API_KEY, env.COINGECKO_DEMO_API_KEY, env.COINGECKO_API_KEY].some(k => k?.trim()))
+    throw new ConfigurationError('OPENAI_API_KEY、CRYPTOBRIEFING_KEY、CoinGeckoのAPIキーを設定してください。');
 
-const usd = micros => (micros / 1e6).toFixed(6);
-export async function checkFundamentalsLive({ args, modelKey, fetcher = fetch, report = console.log }) {
-  if (args.length !== 1 || args[0] !== '--confirm-paid')
-    throw Error('Pass --confirm-paid to authorize up to four paid requests with synthetic articles and metrics.');
-  if (!modelKey?.trim()) throw Error('Set OPENAI_API_KEY in the server environment.');
+  const at = now(), end = at - at % 300_000, start = end - 300_000;
+  const config = personalFundamentalsEnv(env, at);
+  const license = readFundamentalsLicense(config, 'local', at);
 
-  let completed = 0, passed = 0, knownCost = 0, unknownUsage = 0;
-  for (const locale of ['ja', 'en']) {
-    for (const price of ['0.42', '-0.42']) {
-      const prepared = await prepare(locale, price);
-      const start = performance.now();
-      let cost, result;
-      try {
-        const output = await runAnalysis({ modelKey, fetcher }, prepared, new AbortController().signal, value => { cost = value; });
-        completed++;
-        const { verdict, background } = evaluateEvidence(prepared.input, output);
-        const mismatches = output.events.filter(({ channel, stage, effect }, i) =>
-          channel !== stories[i][2] || stage !== stories[i][3] || effect !== stories[i][4]);
-        const consistent = !mismatches.length && background.join() === 'F2,F3,F4,F5' &&
-          verdict === (price === '0.42' ? 'aligned' : 'divergent');
-        if (consistent) passed++;
-        result = { consistent, verdict, mismatches: mismatches.map(event => event.ref) };
-      } catch (error) {
-        result = { failure: error instanceof ApiError ? error.code : error.name === 'TimeoutError' ? 'timeout' : 'unavailable' };
-      }
-      if (cost === undefined) unknownUsage++;
-      else knownCost += cost;
-      report({ locale, price, ms: Math.round(performance.now() - start),
-        estimatedUSD: cost === undefined ? null : usd(cost), ...result });
+  let cost, stage = 'GeckoTerminal';
+  try {
+    const context = { asset, start, end };
+    const spot = await verifiedMarket({ ...context, kind: 'spot', venue: 'bulk', minutes: 5 }, { now: at, fetcher });
+    const market = spot?.market;
+    if (!market || Number(market.price) === 0) {
+      report({ asset, end: iso(end), failure: market ? 'flat' : 'no_price', sent: false });
+      return false;
     }
+    stage = 'Crypto Briefing / CoinGecko';
+    const collector = startFundamentalsCollection(config, budgetFile, { now, fetcher });
+    let result;
+    try { result = await collector.search(evidenceWindow(context).query); }
+    finally { collector.close(); }
+
+    const snapshotId = randomBytes(32).toString('base64url');
+    const snapshot = { ...result, snapshotId, cursor: null, expiresAt: Math.min(result.fetchedAt + 300_000, license.expiresAt) };
+    const { articles, refs, coinGecko, reason } = selectEvidence(context, snapshot, market);
+    report({ asset, pool: market.pool, start: iso(start), end: iso(end), changePct: market.price,
+      volumeRatio: market.volume, source: 'Crypto Briefing', articles: articles.length,
+      ...(coinGecko && { coinGecko: { current: point(coinGecko.current), previous: point(coinGecko.previous) } }) });
+    if (reason || !coinGecko) {
+      report({ failure: reason ?? 'coin_gecko', sent: false });
+      return false;
+    }
+
+    const locale = 'ja';
+    const inputHash = await canonicalHash(modelInput(asset, locale, market, articles, coinGecko));
+    const prepared = await prepareAnalysis({ version: 1, locale, asset, snapshotId, refs, market, inputHash }, snapshot, now());
+    stage = 'OpenAI';
+    const analysis = await runAnalysis({ modelKey: env.OPENAI_API_KEY, fetcher }, prepared,
+      new AbortController().signal, value => { cost = value; });
+    const sources = articles.filter(a => analysis.synthesis.refs.includes(a.ref))
+      .map(({ ref, versionAvailableAt }) => ({ ref, reportedAt: versionAvailableAt }));
+    report({ model: fundamentalsModel, 総合所見: analysis.synthesis.summary, 先行記事: sources, estimatedUSD: usd(cost) });
+    return cost !== undefined;
+  } catch (error) {
+    report({ stage, failure: error instanceof ApiError ? error.code : error?.name === 'TimeoutError' ? 'timeout' : 'unavailable',
+      ...(stage === 'OpenAI' && { estimatedUSD: usd(cost) }) });
+    return false;
   }
-  report({ model: fundamentalsModel, completion: completed + '/4', consistent: passed + '/4',
-    estimatedKnownUSD: usd(knownCost), unknownUsage });
-  return passed === 4 && !unknownUsage;
 }
 
 if (fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
-    const ok = await checkFundamentalsLive({ args: process.argv.slice(2), modelKey: process.env.OPENAI_API_KEY });
-    if (!ok) process.exitCode = 1;
+    if (!await checkFundamentalsLive({ args: process.argv.slice(2), env: process.env })) process.exitCode = 1;
   } catch (error) {
-    console.error(error.message);
+    console.error(error instanceof ConfigurationError ? error.message : '総合分析の設定を確認してください。');
     process.exitCode = 1;
   }
 }

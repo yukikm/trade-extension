@@ -146,6 +146,10 @@ node --input-type=module -e '
 
 ### ローカル個人用
 
+個人用の総合分析には、[3つのキー](fundamentals-collection.md#個人用の起動)を設定してターミナルで `npm run fundamentals` を実行する。記事検索とAI解説の接続コードは起動時に別々に発行する。標準の `extension/` を読み込んだChromeから `127.0.0.1:8787` に接続する。
+
+通常起動で個別に設定する場合は以下を使う。
+
 - `FUNDAMENTALS_EXTENSION_ORIGIN` に実際の `chrome-extension://` と拡張IDを連結したOriginを設定する。末尾のスラッシュは不要。接続元はループバックに限り、Node.jsの招待プロキシではこの経路を公開しない。
 - `FUNDAMENTALS_PAIRING_CODE` は `openssl rand -hex 32` などで生成した専用の乱数を使う。32～128文字の英数字、ハイフン、アンダースコアを受け付ける。AI解説用のコードとは別に生成する。
 - `FUNDAMENTALS_SEARCH=1` とローカル用の配信契約を設定して起動する。検索と解除にはOpenAIのキーは不要。照会回数・費用だけを `~/.perp-atlas/fundamentals-budget.db` に保存する。記事は確認用にメモリ内で最長5分だけ保持し、検索セッションとともにプロセス終了時に破棄する。
@@ -169,4 +173,4 @@ node --input-type=module -e '
 
 - `npm run test:fundamentals` で都度検索・ローカルAPI・招待Worker・拡張の回帰試験を実行する。実配信と実モデルには接続しない。
 - `python3 docs/studies/verify-benzinga.py` は Alpaca の固定版の公開資料を照会する。`--live` は契約に従い `APCA_API_KEY_ID` と `APCA_API_SECRET_KEY` を環境に設定したうえで行う実配信の調査。検証対象は3銘柄で、最大50リクエスト。初版の検討用。AlpacaによるBenzinga配信の終了に伴い、現在のCrypto Briefingの受入には使わない。
-- `npm run test:fundamentals-live -- --confirm-paid` は `.env` の `OPENAI_API_KEY` を使う**有料の開発者向け試験**。架空の英語記事5件で日英・現物騰落の正負を組み合わせ、OpenAI に最大4回直接送信する。実記事、口座、通常の利用台帳は使わない。完了数、段階・方向と判定の整合、待ち時間、使用量を確認できた分の推定費用を出力する。実配信の権利やモデルの要約精度は別途確認する。
+- `npm run test:fundamentals-live -- --confirm-paid` は直近のBTCの確定5分足、Crypto Briefingの記事、CoinGeckoの履歴を実際に取得する。末尾に `--asset=ETH` などを追加して銘柄を指定できる。根拠がそろえばOpenAIに最大1回送信し、日本語の総合所見、参照記事の報告時刻、使用量に基づく推定費用を出す。記事の照会回数はローカルサーバーと共通。**OpenAIの費用は拡張の利用台帳・通常枠とは別に発生する。** 自動再送は行わない。

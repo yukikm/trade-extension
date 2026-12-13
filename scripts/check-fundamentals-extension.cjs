@@ -36,9 +36,23 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
       [bar.start, { id: 2, headline: 'Exchange pauses Solana withdrawals',
         summary: 'The exchange has temporarily suspended all withdrawals of Solana while it performs scheduled maintenance.' }],
     ]);
+    const comparison = {
+      previous: { at:base - 24 * hour, priceUsd:98, marketCapUsd:980000, volume24hUsd:50000 },
+      current: { at:base, priceUsd:102, marketCapUsd:1020000, volume24hUsd:65000 },
+    };
+    const synthesis = { refs:['F1'],
+      summary:'Payment adoption could support demand. CoinGecko prices and the spot pool both rose over different periods.' };
     const collection = openLocalCollection(fundamentalsEnv, ':memory:', {
       fetcher: async (url, init) => {
         const request = new URL(url), params = request.searchParams;
+        if (request.origin === 'https://api.coingecko.com') {
+          assert.equal(request.pathname, '/api/v3/coins/solana/market_chart/range');
+          assert.equal(init.headers['x-cg-demo-api-key'], 'market-fixture');
+          const series = key => Object.values(comparison).map(point => [point.at, point[key]])
+            .concat([[base + hour, 999]]);
+          return Response.json({ prices:series('priceUsd'), market_caps:series('marketCapUsd'),
+            total_volumes:series('volume24hUsd') });
+        }
         assert.equal(request.origin, 'https://api.cryptobriefing.com');
         assert.equal(init.headers['X-API-Key'], 'fixture');
         assert.equal(params.get('source'), 'articles');
@@ -74,8 +88,9 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
           events[1].channel = 'network';
           events[1].summary = 'A network outage stopped withdrawals.';
         }
+        const output = { events, focus:'price', ...(input.coinGecko && { synthesis }) };
         return Response.json({ status:'completed', output:[{ type:'message', role:'assistant', status:'completed',
-          content:[{ type:'output_text', text:JSON.stringify({ events, focus:'price' }) }] }] });
+          content:[{ type:'output_text', text:JSON.stringify(output) }] }] });
       },
     });
     server.listen(0, '127.0.0.1');
@@ -144,7 +159,12 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
       await box.locator('.fund-preview').click();
       return JSON.parse(await box.locator('pre').innerText());
     }
+    // A newer sample inside the rounded search bucket must stay out of
+    // both the reviewed data and the request sent for this specific candle.
+    fundamentalsEnv.COINGECKO_DEMO_API_KEY = 'market-fixture';
     const minute = await preview();
+    assert.deepEqual(minute.coinGecko, comparison);
+    assert.match(await box.locator('[data-evidence="M4"]').innerText(), /1,020,000/);
     assert.equal(minute.market.start, bar.start);
     assert.equal(minute.market.price, '1');
     assert.deepEqual(minute.articles.map(a => a.relation), ['before','inside']);
@@ -156,9 +176,13 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     await box.locator('.fund-submit').click();
     await box.locator('.fund-analysis').waitFor();
     assert.deepEqual(models, [minute]);
+    assert.equal(await box.locator('.fund-reading').innerText(), synthesis.summary);
+    assert.deepEqual(await box.locator('.fund-reading + p .fund-ref').allInnerTexts(), ['[F1]', '[M1]', '[M4]']);
     assert.match(await box.locator('.fund-analysis').innerText(), /Aligned/);
     assert.doesNotMatch(await box.locator('.fund-synthesis').innerText(), /F2|liquidity/);
     assert.doesNotMatch(await box.locator('.fund-analysis').innerText(), /downward pressure/);
+    // Keep exercising the original, spot-only contract when no key is set.
+    delete fundamentalsEnv.COINGECKO_DEMO_API_KEY;
     const chart = page.locator('#chart [role=slider]');
     await page.locator('#dailyPnl').evaluate(el => { el.closest('details').open = true; });
     await page.locator('#dailyPnl').fill('12');
@@ -168,6 +192,7 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     await chart.press('End');
     assert.equal(await box.locator('.fund-analysis').count(), 0);
     const five = await preview();
+    assert.ok(!Object.hasOwn(five, 'coinGecko'));
     assert.equal(five.market.end, base);
     assert.equal(five.market.price, '-1');
     assert.equal(five.articles.length, 1);
@@ -262,13 +287,14 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     // Keep the verified search result, discard the model output and require a new preview.
     await page.goto(extension + '/dashboard.html?venue=bulk&symbol=SOL&bar=' + encodeURIComponent(JSON.stringify(bar)));
     await page.locator('#save:enabled').waitFor();
+    fundamentalsEnv.COINGECKO_DEMO_API_KEY = 'market-fixture';
     assert.deepEqual(await preview(), minute);
     contradict = true;
     await box.locator('.fund-submit').click();
     await box.locator('.fund-error').waitFor();
     assert.match(await box.locator('.fund-error').innerText(), /Withheld.*1 standard use/);
     assert.equal(await box.locator('article').count(), 2);
-    assert.equal(await box.locator('.fund-market').count(), 1);
+    assert.equal(await box.locator('.fund-market').count(), 2);
     assert.equal(await box.locator('.fund-submit,.fund-analysis').count(), 0);
     assert.doesNotMatch(await box.innerText(), /A network outage/);
     await box.getByRole('button', {name:'Back to search'}).press('Enter');

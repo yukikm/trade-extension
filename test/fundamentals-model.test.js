@@ -3,7 +3,6 @@ import test from 'node:test';
 import schema from '../docs/detail/fundamentals-output.schema.json' with { type: 'json' };
 import { canonicalHash, evaluateEvidence, modelInput, validOutput } from '../extension/fundamentals.js';
 import { prepareAnalysis, runAnalysis, validateSearch } from '../server/fundamentals-model.js';
-import { checkFundamentalsLive } from '../scripts/check-fundamentals-live.js';
 
 const hour = 3_600_000;
 const end = Date.parse('2026-01-01T10:00:00Z');
@@ -119,6 +118,35 @@ test('on-demand analysis identifies reported dates as retrospective evidence and
   await assert.rejects(prepareAnalysis(observed.request, observed.snapshot, now), { status: 409 });
 });
 
+test('consented CoinGecko context comes from the snapshot and requires a grounded synthesis', async () => {
+  const { request, snapshot, input } = await fixture([article(1, end - hour), article(2, end - 1)]);
+  const current = { at: end, priceUsd: 101, marketCapUsd: 1e12, volume24hUsd: 100 };
+  const previous = { ...current, at: end - 24 * hour, priceUsd: 99 };
+  snapshot.coinGecko = [previous, current];
+  await assert.rejects(prepareAnalysis(request, snapshot, now), { status: 409 });
+  input.coinGecko = { previous, current };
+  for (const item of input.articles) item.reportedAfterCoinGecko = false;
+  request.inputHash = await canonicalHash(input);
+  const prepared = await prepareAnalysis(request, snapshot, now);
+  const body = JSON.parse(prepared.body);
+  assert.deepEqual(JSON.parse(body.input), input);
+  assert.ok(body.text.format.schema.required.includes('synthesis'));
+  assert.match(body.instructions, /rolling daily USD volume/);
+  for (const coinGecko of [undefined, null, [previous], [previous, { ...current, marketCapUsd: 1.1e12 }]])
+    await assert.rejects(prepareAnalysis(request, { ...snapshot, coinGecko }, now), { status: 409 });
+  await assert.rejects(prepareAnalysis({ ...request, coinGecko: input.coinGecko }, snapshot, now), { status: 400 });
+  const events = [...output.events, { ...output.events[0], ref: 'F2' }];
+  const summary = 'The adoption report preceded a rise in the spot pool. CoinGecko also shows a higher price, with little change in activity.';
+  const synthesis = { refs: ['F1'], summary };
+  const valid = patch => validOutput(input, { events, focus: 'price', synthesis: { ...synthesis, ...patch } });
+  assert.ok(valid());
+  assert.equal(validOutput(input, { events, focus: 'price' }), false);
+  for (const refs of [[], ['F2'], ['M1'], ['F1', 'F1'], ['F1', 'F3']]) assert.equal(valid({ refs }), false);
+  for (const s of ['Spot pool rose.', 'CoinGecko prices rose.', summary + ' Buy now!', summary + ' 18%',
+    summary + ' https://example.com', summary.repeat(3)]) assert.equal(valid({ summary: s }), false);
+  assert.equal(valid({ verdict: 'aligned' }), false);
+});
+
 test('invalid or mismatched requests, editions, pools, metrics and eligibility fail before reservation', async () => {
   const { request, snapshot } = await fixture();
   const ref = request.refs[0];
@@ -224,41 +252,4 @@ test('cancellation after dispatch never displays delayed text, but still settles
   await assert.rejects(runAnalysis({ modelKey: 'test-key', fetcher }, prepared,
     controller.signal, cost => settled.push(cost)), { name: 'AbortError' });
   assert.deepEqual(settled, [600]);
-});
-
-test('paid check is opt-in, changes only locale and price, and reports failures without logging text or secrets', async () => {
-  const inputs = [], reports = [];
-  const options = { args: ['--confirm-paid'], modelKey: 'mock-secret', report: row => reports.push(row),
-    fetcher: async (url, init) => {
-      assert.equal(url, 'https://api.openai.com/v1/responses');
-      const body = JSON.parse(init.body);
-      assert.equal(body.store, false);
-      const input = JSON.parse(body.input);
-      inputs.push(input);
-      const events = [
-        ['regulation', 'approved', 'positive'], ['regulation', 'filed', 'unknown'],
-        ['liquidity', 'active', 'negative'], ['network', 'active', 'negative'], ['network', 'resolved', 'positive'],
-      ].map(([channel, stage, effect], i) => ({ channel, stage, effect, ref: 'F' + (i + 1),
-        summary: input.locale === 'en' ? 'Synthetic report.' : '架空の報道。', uncertainty: effect === 'unknown' ? 'unconfirmed' : 'none' }));
-      if (inputs.length === 5) events[0].effect = 'negative';
-      if (inputs.length === 6) return new Response(null, { status: 429 });
-      return Response.json({ status: 'completed', usage: { input_tokens: 100, output_tokens: 20 },
-        output: [{ type: 'message', role: 'assistant', status: 'completed',
-          content: [{ type: 'output_text', text: JSON.stringify({ events, focus: 'price' }) }] }] });
-    } };
-  for (const args of [[], ['--confirm'], ['--confirm-paid', 'extra']])
-    await assert.rejects(checkFundamentalsLive({ ...options, args }), /confirm-paid/);
-  await assert.rejects(checkFundamentalsLive({ ...options, modelKey: '' }), /OPENAI_API_KEY/);
-  assert.equal(inputs.length, 0);
-  assert.equal(await checkFundamentalsLive(options), true);
-  assert.equal(inputs.length, 4);
-  assert.equal(inputs[0].articles.length, 5);
-  for (const [i, input] of inputs.entries()) assert.deepEqual(input, { ...inputs[0],
-    locale: i < 2 ? 'ja' : 'en', market: { ...inputs[0].market, price: i % 2 ? '-0.42' : '0.42' } });
-  assert.equal(reports.at(-1).estimatedKnownUSD, '0.000800');
-  assert.equal(await checkFundamentalsLive(options), false);
-  assert.equal(reports.at(-1).completion, '3/4');
-  assert.equal(reports.at(-1).consistent, '2/4');
-  assert.equal(reports.at(-1).unknownUsage, 1);
-  assert.doesNotMatch(JSON.stringify(reports), /mock-secret|Solana|Synthetic report|架空/);
 });

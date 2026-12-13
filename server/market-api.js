@@ -5,6 +5,7 @@ import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ApiError, marketDirectory, publicMarketAllowed } from './market-data.js';
 import { localFundamentals } from './fundamentals-loopback.js';
+import { personalFundamentalsEnv } from './fundamentals-personal.js';
 import { fundamentalsRoute } from './fundamentals-api.js';
 import { createExplanations } from './explanations.js';
 
@@ -224,19 +225,27 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const port = Number(process.env.PORT ?? 8787);
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535)
     throw new Error('PORT must be between 1 and 65535');
-  const enabled = process.env.EXPLANATIONS_ENABLED === '1' && !!process.env.OPENAI_API_KEY?.trim();
+  const personal = process.argv.includes('--personal-fundamentals');
+  if (personal && port !== 8787) throw Error('Set PORT=8787 for the local extension.');
+  const fundamentalsEnv = personal ? personalFundamentalsEnv(process.env) : process.env;
+  const enabled = personal || (process.env.EXPLANATIONS_ENABLED === '1' && !!process.env.OPENAI_API_KEY?.trim());
   const beta = !!(process.env.EXPLANATIONS_INVITES_FILE || process.env.EXPLANATIONS_EXTENSION_ORIGIN);
   const generate = enabled && !beta && !process.env.EXPLANATIONS_PAIRING_CODE && process.stdout.isTTY;
   const pairingCode = generate ? randomBytes(16).toString('hex') : process.env.EXPLANATIONS_PAIRING_CODE;
-  if (enabled && !beta && !/^[!-~]{16,128}$/.test(pairingCode || ''))
+  if (enabled && !beta && (!/^[!-~]{16,128}$/.test(pairingCode || '') || (personal && /^sk-/i.test(pairingCode))))
     throw Error('Set EXPLANATIONS_PAIRING_CODE to 16–128 printable non-space ASCII characters');
+  const generateSearch = personal && !fundamentalsEnv.FUNDAMENTALS_PAIRING_CODE && process.stdout.isTTY;
+  if (generateSearch) fundamentalsEnv.FUNDAMENTALS_PAIRING_CODE = randomBytes(16).toString('hex');
+  if (personal && (!/^[A-Za-z0-9_-]{32,128}$/.test(fundamentalsEnv.FUNDAMENTALS_PAIRING_CODE || '') ||
+      /^sk-/i.test(fundamentalsEnv.FUNDAMENTALS_PAIRING_CODE) || fundamentalsEnv.FUNDAMENTALS_PAIRING_CODE === pairingCode))
+    throw Error('Set a separate FUNDAMENTALS_PAIRING_CODE or run interactively.');
   createMarketServer({
-    pairingCode,
-    fundamentalsEnv: process.env,
+    pairingCode, explanationsEnabled: enabled, fundamentalsEnv,
     fundamentalsFile: join(homedir(), '.perp-atlas', 'fundamentals-budget.db'),
     usageFile: join(homedir(), '.perp-atlas', beta ? 'explanations-beta-usage.json' : 'explanations-usage.json'),
   }).listen(port, '127.0.0.1', () => {
     console.log('Perp Atlas market API listening on http://127.0.0.1:' + port);
-    if (generate) console.log('Perp Atlas pairing code for this process: ' + pairingCode);
+    if (generateSearch) console.log('ファンダメンタル記事の検索  ' + fundamentalsEnv.FUNDAMENTALS_PAIRING_CODE);
+    if (generate) console.log((personal ? 'AI解説  ' : 'Perp Atlas pairing code for this process: ') + pairingCode);
   });
 }
