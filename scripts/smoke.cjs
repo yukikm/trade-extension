@@ -32,6 +32,20 @@ async function dashboard(process) {
 
 async function demo(page) {
   await page.waitForSelector('#save:enabled');
+  const original = page.viewportSize();
+  await page.setViewportSize({ width: 1366, height: 768 });
+  for (const id of ['top-profit', 'top-loss', 'top-mean', 'selected', 'volume', 'notional', 'compareNotional']) {
+    const rect = await page.locator('#' + id).boundingBox();
+    assert.ok(rect && rect.y >= 0 && rect.y + rect.height <= 768, id + ' should be visible before scrolling');
+  }
+  await page.setViewportSize({ width: 320, height: 760 });
+  const print = await page.locator('.landscape').boundingBox();
+  const status = await page.locator('#status').boundingBox();
+  assert.ok(status.y >= print.y + print.height, 'The replay notice needs a clear background on narrow screens');
+  await clickNav(page, 'plans');
+  await page.locator('#plan-list a[href="#analysis"]').click();
+  await page.locator('#replay-guide').waitFor();
+  await page.setViewportSize(original);
   const slider = page.getByRole('slider', { name: /先物5分足/ });
   const before = await slider.getAttribute('aria-valuenow');
   const time = await text(page, '#selected');

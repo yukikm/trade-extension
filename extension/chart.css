@@ -1,10 +1,10 @@
 .mc-chart {
-  --mc-ink: #23433c;
-  --mc-muted: #5c716a;
-  --mc-grid: #dde5df;
-  --mc-rise: #208671;
-  --mc-fall: #c67864;
-  --mc-spot: #a18142;
+  --mc-ink: #172e41;
+  --mc-muted: #526372;
+  --mc-grid: #d5dce0;
+  --mc-rise: #098570;
+  --mc-fall: #ce5145;
+  --mc-spot: #996311;
   min-width: 0;
   color: var(--mc-ink);
   font: inherit;
@@ -56,9 +56,9 @@
 }
 .mc-intervals {
   padding: 2px;
-  border: 1px solid #dce3dd;
+  border: 1px solid var(--mc-grid);
   border-radius: 7px;
-  background: #f1f4ef;
+  background: #f0f2f3;
 }
 .mc-chart button {
   box-sizing: border-box;
@@ -70,10 +70,10 @@
   color: var(--mc-muted);
 }
 .mc-chart .mc-interval {
-  width: 32px;
-  height: 25px;
+  width: 36px;
+  height: 27px;
   padding: 2px 5px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 650;
   line-height: 18px;
   border-radius: 4px;
@@ -81,18 +81,17 @@
   background: transparent;
 }
 .mc-chart .mc-interval[aria-pressed='true'] {
-  border-color: #d6dfd8;
-  background: #fffefa;
-  color: var(--mc-ink);
-  box-shadow: 0 1px 2px #25423712;
+  border-color: var(--mc-ink);
+  background: var(--mc-ink);
+  color: #fff;
 }
-.mc-chart button:hover:enabled {
-  color: #174b40;
-  background-color: #e4efe7;
+.mc-chart button:hover:enabled:not([aria-pressed=true]) {
+  color: var(--mc-ink);
+  background-color: #dae3ea;
 }
 .mc-chart button:focus-visible,
 .mc-surface:focus-visible {
-  outline: 2px solid #19775f;
+  outline: 2px solid #286fa1;
   outline-offset: 2px;
 }
 .mc-surface {
@@ -107,12 +106,13 @@
 }
 .mc-tick,
 .mc-tag-text {
-  font-family: inherit;
+  font-family: system-ui, sans-serif;
   font-size: 10px;
   font-variant-numeric: tabular-nums;
 }
 .mc-tick {
-  fill: #64786f;
+  font-size: 11px;
+  fill: var(--mc-muted);
 }
 .mc-tag-text {
   fill: #fffefa;
@@ -128,15 +128,15 @@
   stroke-width: 1;
 }
 .mc-band {
-  fill: #2c765710;
+  fill: #234d6915;
 }
 .mc-cursor {
-  stroke: #719686;
+  stroke: #617b8d;
   stroke-width: 0.9;
   stroke-dasharray: 3 4;
 }
 .mc-guide {
-  stroke: #426a59;
+  stroke: var(--mc-ink);
   stroke-width: 0.9;
   stroke-dasharray: 3 4;
   opacity: 0.65;
@@ -161,11 +161,11 @@
   stroke: var(--mc-fall);
 }
 .mc-volume {
-  opacity: 0.42;
+  opacity: 0.5;
 }
 .mc-price-tag,
 .mc-point {
-  fill: #285a49;
+  fill: var(--mc-ink);
 }
 .mc-point {
   stroke: #fffefa;
@@ -182,18 +182,18 @@
 .mc-chart .mc-arrow {
   display: inline-grid;
   place-content: center;
-  width: 30px;
-  height: 25px;
+  width: 34px;
+  height: 28px;
   padding: 0;
   border-radius: 5px;
-  border: 1px solid #dce3dd;
+  border: 1px solid var(--mc-grid);
   background: transparent;
   font:
     20px/1 system-ui,
     sans-serif;
 }
 .mc-chart .mc-arrow:disabled {
-  color: #b5c3ba;
+  color: #a0b0be;
   cursor: default;
 }
 .mc-empty {

@@ -14,7 +14,7 @@
 .review-tools label {
   display: grid;
   gap: 0.3rem;
-  font-size: 0.8rem;
+  font-size: 0.875rem;
 }
 .review-tools input[type='file'] {
   max-width: 100%;
@@ -28,37 +28,46 @@
 .review-table {
   border-collapse: collapse;
   width: 100%;
-  font-size: 0.85rem;
+  font-size: 0.925rem;
   font-variant-numeric: tabular-nums;
 }
 .review-table th,
 .review-table td {
   padding: 0.55rem 0.7rem;
   text-align: left;
-  border-bottom: 1px solid #d9d9ce;
+  border-bottom: 1px solid var(--rule);
   white-space: nowrap;
 }
 .review-table th {
-  color: #525d55;
+  color: var(--muted);
   font-weight: 600;
 }
+.review-table thead { background: var(--soft); }
+.review-table tbody tr:hover { background: #f8f6ef; }
+.review-totals {
+  border-block: 1px solid var(--rule);
+  padding-block: 8px;
+}
+.review-totals th, .review-totals td { border: 0; padding-block: 3px; }
+.review-totals thead { background: transparent; }
+.review-totals td { font-size: 1.4rem; font-weight: 650; }
 .review-table td button {
   border: 0;
   background: transparent;
-  color: #006e60;
+  color: var(--action);
   text-decoration: underline;
   text-underline-offset: 3px;
   padding: 0.25rem 0;
   cursor: pointer;
 }
 .review-positive {
-  color: #12695d;
+  color: var(--green);
 }
 .review-negative {
-  color: #ac4639;
+  color: var(--red);
 }
 .review-detail {
-  border-left: 3px solid #34877d;
+  border-left: 3px solid var(--action);
   padding: 0.1rem 1rem;
   margin: 1rem 0;
 }
@@ -122,7 +131,7 @@
   font-variant-numeric: tabular-nums;
 }
 :is(.exit-comparison, .review-streaks, .guard-replay) > summary {
-  color: var(--green);
+  color: var(--action);
   font-size: 1rem;
 }
 .guard-replay small,
@@ -146,7 +155,7 @@
   border: 0;
 }
 .exit-inputs legend {
-  font-size: 0.8rem;
+  font-size: 0.875rem;
   padding: 0;
 }
 .exit-inputs fieldset label {
@@ -162,7 +171,7 @@
   width: 1.1rem;
   height: 1.1rem;
   margin: 0;
-  accent-color: var(--green);
+  accent-color: var(--action);
 }
 .exit-inputs .review-tools { margin: 0; }
 .exit-inputs input[type='number'] {
@@ -339,7 +348,7 @@
 #auto-review:is([data-status='ready'], [data-status='screen']) ~ div .review-empty { display: none; }
 .review-stored .review-tools, .review-stored p { margin: 0; }
 .review-stored .review-source { font-weight: 600; }
-.review-stored button { padding: 0.4rem 0.6rem; color: var(--muted); font-size: 0.8rem; }
+.review-stored button { padding: 0.4rem 0.6rem; color: var(--muted); font-size: 0.875rem; }
 .review-imports { margin-block: 0.75rem; }
 .review-imports details { padding-block: 0.65rem; }
 .review-imports .review-file-source input { display: block; margin-top: 0.4rem; max-width: 100%; }

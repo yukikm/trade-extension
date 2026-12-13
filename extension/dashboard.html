@@ -12,19 +12,100 @@
   <body hidden>
     <header class="mast">
       <div class="mast-inner">
-        <a href="#analysis" class="brand"><span class="brandmark" aria-hidden="true">◩</span> Perp Atlas</a>
+        <a href="#analysis" class="brand"><span class="brandmark" aria-hidden="true"></span> Perp Atlas</a>
         <nav aria-label="ワークスペース">
-          <button class="nav active" data-page="analysis">注文前分析</button
-          ><button class="nav" data-page="journal">取引レビュー</button
-          ><button class="nav" data-page="plans">保存した計画</button>
+          <button class="nav active" data-page="analysis"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3v4m0 9v5M3 7h4v9H3zM12 3v2m0 7v8M10 5h4v7h-4zM19 4v6m0 7v4m-2-11h4v7h-4z"/></svg>注文前分析</button
+          ><button class="nav" data-page="journal"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-5v6l4 2"/></svg>取引レビュー</button
+          ><button class="nav" data-page="plans"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg>保存した計画</button>
         </nav>
-        <span class="terminal"><i></i> 端末内に保存</span>
+        <span class="terminal"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18v12H3zM8 21h8m-4-4v4"/></svg> 端末内に保存</span>
         <button type="button" id="language"></button>
       </div>
     </header>
     <main>
       <div class="page-head">
-        <div><h1 id="title">注文前分析</h1></div>
+        <!-- The entire landscape travels with the offline replay. -->
+        <svg class="landscape" viewBox="0 0 900 160" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
+          <defs>
+            <filter id="cut" x="-3%" y="-5%" width="106%" height="110%">
+              <feTurbulence type="fractalNoise" baseFrequency=".14 .38" numOctaves="3" result="grain"/>
+              <feDisplacementMap in="SourceGraphic" in2="grain" scale="5" xChannelSelector="R" yChannelSelector="G"/>
+            </filter>
+            <filter id="paper">
+              <feTurbulence baseFrequency=".68" numOctaves="3" stitchTiles="stitch"/>
+              <feColorMatrix type="saturate" values="0"/>
+            </filter>
+            <path id="pine" d="M0 0l-2 9 1-1-3 6 2-1-4 8 3-2-5 9 4-2-5 8 4-1-6 8 5-1-5 6 10-2v8h2v-8l10 2-6-7 5 2-6-9 4 2-5-9 4 2-5-9 3 2-4-8 2 1-3-7 1 1z"/>
+            <g id="stand">
+              <use href="#pine" transform="translate(0 14) scale(.65)"/>
+              <use href="#pine" transform="translate(10 22) scale(.5)"/>
+              <use href="#pine" transform="translate(18 2) scale(.9)"/>
+              <use href="#pine" transform="translate(27 15) scale(.7)"/>
+              <use href="#pine" transform="translate(39 21) scale(.6)"/>
+              <use href="#pine" transform="translate(46 8) scale(.8)"/>
+            </g>
+            <g id="forest">
+              <use href="#stand"/>
+              <use href="#stand" transform="translate(49 10) scale(.8)"/>
+              <use href="#stand" transform="translate(91 5) scale(.9)"/>
+              <path d="M-3 40h139v40H-3z"/>
+            </g>
+          </defs>
+          <circle cx="409" cy="78" r="56" fill="#e45c36"/>
+          <g fill="#f7f4eb">
+            <path d="M295 54h77l27 1-44 1h-60zm7 5h69v1h-69zm122 18 86-3v6h-60v-1zm-7-6h63v1h-63z"/>
+          </g>
+          <g fill="none" stroke="#b3b6ac" stroke-linecap="round">
+            <path d="M180 86h90m-19-5h63m-26 9h45m370-63h100m-78 5h43m-11 4h106m-262-18h63m-33 4h66"/>
+          </g>
+          <g fill="#273d4b">
+            <path d="M293 40q7-2 11 2 2-6 12-8-8 4-11 11-5-4-12-5zm-26 19q4-3 9 0 4-6 9-5-5 2-8 7-6-3-10-2zm52-1q6-2 10 0 2-4 8-5-5 3-7 7-6-2-11-2z"/>
+          </g>
+          <g filter="url(#cut)">
+            <!-- Distant passes and the snow line. -->
+            <path fill="#c5c9bf" d="M0 121l147-29 24 3 33-8 18 8 17-2 37 14 56-9 51 10 83-24 30 6 83-8 79-15 31 6 25-10 9 2 23-10 10 5 17-6 53 10 76-19v92H0z"/>
+            <path fill="#91a5a6" d="M0 127l118-25 31 6 28-3 113 21 34-13 23-4 32-15 15 5 13-2 64 10 89 13 118-37 42 10 66-22 15 4 32-13 72 17v60H0z"/>
+            <path fill="#48697a" d="M287 140l72-20 70-23 29-14 21-5 14-9 16-5 12-8 10 1 42-30 6 1 9-9 11 5 6-1 21 18 10 4 14 13 12 2 9 10 23 8 15 8 23 3 83 39v15z"/>
+            <path fill="#faf7ec" d="M373 117l55-21 31-13 20-5 13-9 16-5 13-8 10 1 42-31 6 2 9-10 11 5 6-1 21 18 10 4 14 13 12 2 9 10 23 8-19-3-26-10 9 1-22-11 12 12-30-15 4 8-19-19-7-1-10-11-2 13-8-6-6 15-1-10-27 35 9-18-25 19-10 1-25 14 31-24-18 6 4-5-20 8-19 14 4-6-24 8-8 6-13 1z"/>
+            <path fill="#b1c1bf" d="M588 20l11 5 6-2 16 16-19-9 16 19-12-10-9-3 5 15-9-10 2 15-12-7 8-15zm-14 10-16 21-23 13 20-17zM542 77l-54 27 27-18 11-2 31-24zm-22-2-32 22-45 16 32-16 14-2z"/>
+            <path fill="#253f54" d="M592 29l48 51-23-14 39 38-22-10 34 24 44-8-14-11 46 9-33-21-31-8 19 11-24-6-26-16 4 10-28-17 5 10-19-21 2 8zm-6 18 4 13-6-4 11 20-14-9 2 8-26 20 14-7-30 24 54-22 31 19-28-24 21 10-18-19 11 6z"/>
+            <path fill="#edf0e7" d="M580 49l-23 34 6-4-24 15 18-18zm-5 22-17 25-22 10 18-12zm22-20 19 25-12-11zm-7 32 9 16-7-5-22 9zM496 86l-45 21-38 9 42-13zm153-16 37 25-21-10z"/>
+            <path fill="#738f98" d="M299 143l103-24 37-5 32-10 21 3 23-6 16 2 12-4 14 3 30-8 41 13 42 2 75 26-32 15z"/>
+            <path fill="#375567" d="M400 147l49-14 26 2 50-17 26-4 18-7 10 2 18-5 114 14-34 32z"/>
+            <path fill="#f7f4eb" d="M177 130l284-5-69 4 112 1-48 3-245 1zm237-11 139-3-64 5zm198-26 175-5-27 6zm-2 6 130-2v3z"/>
+            <path fill="#607e89" d="M-4 103l95 9 47-8 52 6 35-2 26 7 15-2 71 20 81 8-10 6H-4z"/>
+            <path fill="#304d5e" d="M549 142l78-25 32-2 28-10 12 1 59-26 17-3 19-11 26 6 87-28v113H549z"/>
+            <path fill="#1e374a" d="M-4 123l57-8 36 7 19-1 33 10 38 1 69 15 46 2 48 12H-4zm492 40 85-19 79-8 86-20 74-37 95-10v95z"/>
+          </g>
+          <!-- Strips of mist on the water and pines in silhouette. -->
+          <path fill="#f7f4eb" d="M206 140l374-2-57 5 92 2-125 6 22 2 30 8H319l-81-10h108z"/>
+          <path fill="none" stroke="#8da1a5" d="M254 142h155m-35 3h83m-22 3h123m-258 0h81m-29 6h98m-69 4h51m23-16h31"/>
+          <path fill="none" stroke="#df6745" d="M390 142h41m-30 3h23m-34 3h34m-26 3h21m-12 3h18"/>
+          <g fill="#304d5e">
+            <use href="#forest" transform="translate(687 90) scale(.35)"/>
+            <use href="#forest" transform="translate(729 73) scale(.48)"/>
+            <use href="#forest" transform="translate(792 57) scale(.63)"/>
+          </g>
+          <g fill="#1e374a">
+            <use href="#forest" transform="translate(572 132) scale(.28)"/>
+            <use href="#forest" transform="translate(609 124) scale(.35)"/>
+            <use href="#forest" transform="translate(654 110) scale(.48)"/>
+            <use href="#forest" transform="translate(718 89) scale(.65)"/>
+            <use href="#forest" transform="translate(803 65) scale(.84)"/>
+            <use href="#forest" transform="translate(100 107) scale(.65)"/>
+            <use href="#forest" transform="translate(184 125) scale(.45)"/>
+            <use href="#forest" transform="translate(243 140) scale(.3)"/>
+          </g>
+          <g fill="#122b3a">
+            <path d="M655 164l148-45 112-38v90z"/>
+            <use href="#stand" transform="translate(725 107) scale(.9)"/>
+            <use href="#stand" transform="translate(775 69) scale(1.3)"/>
+            <use href="#stand" transform="translate(837 14) scale(2)"/>
+          </g>
+          <rect width="900" height="160" filter="url(#paper)" opacity=".24" style="mix-blend-mode:multiply"/>
+        </svg>
+        <h1 id="title">注文前分析</h1>
+        <p id="status" role="status"></p>
         <!-- A history traversal can restore controls after the initial calculation
              without firing input/change. Keep the market and draft in sync. -->
         <div class="source">
@@ -63,10 +144,19 @@
           ><button id="reload" hidden>再取得</button>
         </div>
       </div>
-      <details id="candle-news-settings" hidden></details>
-      <details id="fundamentals-settings" class="ai-comparison" hidden></details>
-      <details id="ai-settings" hidden></details>
-      <details id="assistance-settings" class="ai-comparison"></details>
+      <div class="utilities">
+        <div id="replay-guide" hidden>
+          <strong><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M10 8v8l6-4z" fill="currentColor"/></svg>3分リプレイ</strong>
+          <button type="button" id="replay-candle">1. ローソク足を選ぶ</button>
+          <button type="button" id="replay-review">2. 類似取引を見る</button>
+          <span id="replay-origin" hidden></span>
+          <button type="button" id="replay-compare">3. 選択足に似た局面で元本を比較</button>
+        </div>
+        <details id="candle-news-settings" hidden></details>
+        <details id="fundamentals-settings" class="ai-comparison" hidden></details>
+        <details id="ai-settings" hidden></details>
+        <details id="assistance-settings" class="ai-comparison"></details>
+      </div>
       <div id="native-entry" class="native-entry" hidden>
         <a
           id="trade-tab"
@@ -78,14 +168,6 @@
         >
         <span>注文欄と連動する試算は、取引所のタブで拡張アイコンを押して開きます。</span>
       </div>
-      <p id="status" role="status"></p>
-      <div id="replay-guide" hidden>
-        <strong>3分リプレイ</strong>
-        <button type="button" id="replay-candle">1. ローソク足を選ぶ</button>
-        <button type="button" id="replay-review">2. 類似取引を見る</button>
-        <span id="replay-origin" hidden></span>
-        <button type="button" id="replay-compare">3. 選択足に似た局面で元本を比較</button>
-      </div>
       <div id="archive-import" hidden>
         <label
           >企画書の照合コマンドで保存した相場JSONを選択
@@ -93,17 +175,17 @@
         /></label>
       </div>
       <section id="analysis">
-        <div class="overview" aria-label="今回の元本での条件付き損益">
-          <div><span>利確価格での損益</span><strong id="top-profit">—</strong></div>
-          <div><span>損切価格での損益</span><strong id="top-loss">—</strong></div>
-          <div>
-            <span><span id="replay-label">市場再生の1回平均</span> <small>参考</small></span
-            ><strong id="top-mean">—</strong>
-          </div>
-        </div>
         <div class="workspace">
           <div class="market-column">
             <section class="panel market">
+              <div class="overview" aria-label="今回の元本での条件付き損益">
+                <div><span><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg>利確価格での損益</span><strong id="top-profit">—</strong></div>
+                <div><span><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM9 11h6"/></svg>損切価格での損益</span><strong id="top-loss">—</strong></div>
+                <div>
+                  <span><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg><span id="replay-label">市場再生の1回平均</span> <small>参考</small></span
+                  ><strong id="top-mean">—</strong>
+                </div>
+              </div>
               <div class="market-head">
                 <div class="asset">
                   <span class="solmark" aria-hidden="true"><b></b><b></b><b></b></span>
@@ -116,14 +198,14 @@
               </div>
               <div id="venue-candle" class="candle-foot" hidden></div>
               <div id="chart"></div>
-              <details id="news-timeline" class="ai-comparison" hidden></details>
-              <div id="fundamentals"></div>
               <div class="candle-foot">
                 <b id="selected">選択足</b>
                 <div><span>現物騰落</span><strong id="spot-change">—</strong></div>
                 <div><span>先物騰落</span><strong id="perp-change">—</strong></div>
                 <div><span>現物出来高比</span><strong id="volume">—</strong></div>
               </div>
+              <details id="news-timeline" class="ai-comparison" hidden></details>
+              <div id="fundamentals"></div>
               <section id="similar-preview" aria-labelledby="similar-heading" hidden>
                 <div class="row">
                   <h2 id="similar-heading">似た局面の取引</h2>
@@ -184,7 +266,7 @@
           </div>
           <aside class="panel ticket">
             <div class="row">
-              <h2>注文の試算</h2>
+              <h2><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></svg>注文の試算</h2>
               <span class="ticket-symbol" id="ticket-symbol">SOL-PERP</span>
             </div>
             <form id="draft" autocomplete="off">
@@ -195,28 +277,30 @@
                   ><label><input type="radio" name="side" value="short" /><span>↘ ショート</span></label>
                 </div>
               </fieldset>
-              <label
-                >想定元本 <span>USD</span
-                ><input
-                  required
-                  id="notional"
-                  type="number"
-                  step="any"
-                  min="0.00000001"
-                  max="1000000000"
-                  value="1000"
-              /></label>
-              <label
-                >比較する元本 <span>USD</span
-                ><input
-                  required
-                  id="compareNotional"
-                  type="number"
-                  step="any"
-                  min="0.00000001"
-                  max="1000000000"
-                  value="500"
-              /></label>
+              <div class="two notionals">
+                <label
+                  >想定元本 <span>USD</span
+                  ><input
+                    required
+                    id="notional"
+                    type="number"
+                    step="any"
+                    min="0.00000001"
+                    max="1000000000"
+                    value="1000"
+                /></label>
+                <label
+                  >比較する元本 <span>USD</span
+                  ><input
+                    required
+                    id="compareNotional"
+                    type="number"
+                    step="any"
+                    min="0.00000001"
+                    max="1000000000"
+                    value="500"
+                /></label>
+              </div>
               <div id="replay-result" hidden>
                 <div role="status"></div>
                 <button type="button" id="replay-table">サイズ別の損益表を見る</button>

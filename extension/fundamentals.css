@@ -13,7 +13,7 @@
 }
 .fund-host > summary {
   font-weight: 650;
-  color: var(--green);
+  color: var(--action);
 }
 .fund-host[open] > summary {
   margin-bottom: 12px;
@@ -59,10 +59,10 @@
 .fundamentals .fund-card > strong,
 .fundamentals a,
 .fundamentals summary {
-  color: var(--green);
+  color: var(--action);
 }
 .fundamentals .fund-intro {
-  background: #eff3ec;
+  background: var(--soft);
   gap: 4px;
 }
 .fundamentals details {
@@ -92,25 +92,25 @@
 .fundamentals .fund-search,
 .fundamentals .fund-preview,
 .fundamentals .fund-submit {
-  background: var(--green);
-  border-color: var(--green);
+  background: var(--action);
+  border-color: var(--action);
   color: #fff;
 }
 .fundamentals .fund-analysis {
-  background: #173d33;
+  background: var(--ink);
   color: var(--paper);
 }
 .fundamentals .fund-analysis :is(h3, strong) {
-  color: #dded9c;
+  color: #ffdbad;
 }
 .fundamentals .fund-analysis .note {
-  color: #dfebdb;
+  color: #d1deea;
 }
 .fundamentals .fund-ref {
   min-height: 30px;
   border: none;
-  color: #dded9c;
-  background: #345c50;
+  color: #ffdbad;
+  background: #345168;
   padding: 4px 8px;
   font-weight: 650;
 }
@@ -118,7 +118,7 @@
   scroll-margin: 16px;
 }
 .fundamentals [data-evidence]:focus {
-  outline: 3px solid var(--green);
+  outline: 3px solid var(--action);
   outline-offset: 3px;
 }
 #fundamentals-settings :is(input, button) {

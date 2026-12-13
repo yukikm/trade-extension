@@ -425,8 +425,13 @@ function renderPlans() {
   list.replaceChildren();
   const shown = contextPlans().sort((a, b) => b.time - a.time);
   text('plan-count', shown.length + tr(' 件', shown.length === 1 ? ' plan' : ' plans'));
-  if (!shown.length)
-    list.append(el('p', tr('この取引所・データモードの計画はまだありません。注文前分析から保存できます。', 'No plans for this exchange and mode yet. Save one in Pre-trade analysis.')));
+  if (!shown.length) {
+    const empty = el('div', undefined, 'plans-empty');
+    const link = el('a', tr('注文前分析を開く →', 'Open pre-trade analysis →'));
+    link.href = '#analysis';
+    empty.append(el('p', tr('この取引所・データモードの計画はまだありません。', 'No plans for this exchange and mode yet.')), link);
+    list.append(empty);
+  }
   let destinations;
   if (shown.length && $('mode').value === 'live' && !(!manualMarket && missingOrder && $('venue').value === sourceVenue)) {
     try {

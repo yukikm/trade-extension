@@ -6,73 +6,73 @@
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(`
     .compact #context-nav,.compact #insight,.card[data-insight] #body {display:none}
-    #context-nav {display:flex;gap:3px;padding:6px 9px;background:#0b1e1b}
+    #context-nav {display:flex;gap:2px;padding:0 8px;background:#0e1f2e;border-bottom:1px solid #32485b}
     .card[data-market]:not(.compact) {height:min(800px,calc(100vh - 24px))}
-    #insight a {color:#c7e99b}
-    #insight .replay-table thead {background:#1b372f}
+    #insight a {color:#fdd4a5}
+    #insight .replay-table thead {background:#213b50}
     #insight .replay-table th,#insight .replay-table td {padding:6px 4px}
     #insight .replay-table tbody tr:first-child {font-weight:650}
-    #insight .replay-table tbody tr:nth-child(5) {border-top:2px solid #517168}
+    #insight .replay-table tbody tr:nth-child(5) {border-top:2px solid #6f8698}
     #insight .comparison-nav {display:flex;gap:8px}
     #insight .comparison-nav button {flex:1}
-    #insight .comparison-nav [aria-pressed=true] {color:#1d362c;background:#d3e79f;border-color:#d3e79f;font-weight:650}
+    #insight .comparison-nav [aria-pressed=true] {color:#142638;background:#fae6c4;border-color:#fae6c4;font-weight:650}
     #insight .replay-table th:first-child {width:37%}
-    #insight .back {text-align:left;color:#d3e79f;background:transparent;border:none;padding:0;justify-self:start}
+    #insight .back {text-align:left;color:#fae6c4;background:transparent;border:none;padding:0;justify-self:start}
     #insight :focus-visible {outline-offset:1px}
     #insight .block:empty {display:none}
     .card[data-insight]:has(#auto-history) {height:auto}
-    #auto-history-line {display:flex;gap:7px;align-items:center;font-size:11px;background:#182f29;border-color:#365449;color:#c7dacd}
+    #auto-history-line {display:flex;gap:7px;align-items:center;font-size:11px;background:#1c3449;border-color:#40586c;color:#b8cbd9}
     #auto-history-line b {flex:1;font-weight:500;text-align:right;overflow-wrap:anywhere}
     #auto-history-line > span:last-child {font-size:17px;line-height:1}
     #auto-history-line .activity-preview {flex:1;min-width:0;display:grid;gap:4px}
     #auto-history-line .activity-title,#auto-history-line .activity-latest {display:flex;align-items:baseline;justify-content:space-between;gap:4px}
-    #auto-history-line .activity-title > span {color:#d3e79f}
-    #auto-history-line .activity-latest {color:#f3fff9;flex-wrap:wrap;font-size:12px}
+    #auto-history-line .activity-title > span {color:#fae6c4}
+    #auto-history-line .activity-latest {color:#fffcf6;flex-wrap:wrap;font-size:12px}
     #auto-history-line .activity-latest b {flex:auto}
     #auto-history-line .activity-latest b:first-child {text-align:left}
     #auto-history-line[data-status=ready] .activity-title > span::before, #auto-history[data-status=ready] .note[role=status]::before {
-      content:"";display:inline-block;vertical-align:2px;width:6px;height:6px;margin-right:6px;background:#b4e589;border-radius:50%
+      content:"";display:inline-block;vertical-align:2px;width:6px;height:6px;margin-right:6px;background:#67d0f3;border-radius:50%
     }
-    #auto-history {background:#19352e;border-radius:9px;padding:10px 12px}
+    #auto-history {background:#1a3045;border-radius:9px;padding:10px 12px}
     #auto-history .activity-list {gap:0}
     #auto-history .topline h3 {overflow-wrap:anywhere;min-width:0}
     #auto-history-toggle {flex-shrink:0}
-    #auto-history-toggle {font-size:11px;color:#c7dacd;border:none;background:none;text-decoration:underline;text-underline-offset:3px;min-height:26px;padding:3px}
-    #auto-history .activity {display:grid;gap:4px;border-top:1px solid #46665a;padding:10px 0;font-size:12px}
+    #auto-history-toggle {font-size:11px;color:#b8cbd9;border:none;background:none;text-decoration:underline;text-underline-offset:3px;min-height:26px;padding:3px}
+    #auto-history .activity {display:grid;gap:4px;border-top:1px solid #495f73;padding:10px 0;font-size:12px}
     #auto-history .activity b {text-align:left}
-    #auto-history .activity .topline:first-child b:last-child {font-size:11px;color:#c7dacd;font-weight:400}
+    #auto-history .activity .topline:first-child b:last-child {font-size:11px;color:#b8cbd9;font-weight:400}
     #auto-history .activity > b {font-weight:400}
-    #auto-history .activity .fee {font-weight:400;color:#c7dacd}
+    #auto-history .activity .fee {font-weight:400;color:#b8cbd9}
     #auto-history .activity .topline:first-child b:first-child {font-size:13px}
     #auto-history .note:not([role]) {text-wrap:pretty}
     #auto-history .note b {font-weight:inherit}
-    #context-nav button {flex:1;min-width:0;background:none;color:#c1d6cc;border:1px solid transparent;font:600 12px system-ui}
-    #context-nav button {padding-inline:4px;overflow-wrap:anywhere}
+    #context-nav button {flex:1;min-width:0;background:none;color:#bbcbd8;border:0;border-bottom:3px solid transparent;border-radius:0;min-height:38px;font:600 12px system-ui}
+    #context-nav button {padding:7px 3px 5px;overflow-wrap:anywhere}
     #candle-metrics th:first-child {width:22%}
     #candle-metrics td {white-space:nowrap}
-    #insight .fill-line {font-size:12px;padding-bottom:7px;border-bottom:1px solid #304b40}
+    #insight .fill-line {font-size:12px;padding-bottom:7px;border-bottom:1px solid #32485b}
     #insight .fill-line button {font-size:11px;min-height:28px;padding:4px 7px}
     .compact #inspect-status,#inspect-status:empty {display:none}
     #inspect-status {padding:8px 13px 0}
-    #context-nav button:hover {border-color:#75978d}
-    #context-nav [aria-pressed=true] {color:#ebffd2;background:#26483e;border-color:#54776b}
+    #context-nav button:hover {background:#20374c}
+    #context-nav [aria-pressed=true] {color:#fffaf2;background:#1d354a;border-color:#ff7949}
     #insight {font-variant-numeric:tabular-nums;overflow-wrap:anywhere;gap:12px}
-    #insight .fundamentals .fund-card {border-top:1px solid #47655d;padding-top:8px}
+    #insight .fundamentals .fund-card {border-top:1px solid #506579;padding-top:8px}
     #insight .fundamentals h4 {font-size:14px;margin:0}
     #insight h2,#insight h3,#insight p {margin:0}
-    #insight h2 {font:650 18px/1.3 system-ui}
+    #insight h2 {font:700 20px/1.3 system-ui}
     #insight h3 {font:600 13px/1.4 system-ui}
     #insight .topline,#insight .pair {display:flex;align-items:baseline;justify-content:space-between;gap:8px}
-    #insight .pair {border-bottom:1px solid #304b40;padding:5px 0;color:#c5d9cf;font-size:12px}
+    #insight .pair {border-bottom:1px solid #32485b;padding:5px 0;color:#c5d3dd;font-size:12px}
     #insight b {font-weight:600;text-align:right;font-variant-numeric:tabular-nums}
-    #insight .numbers {display:grid;grid-template-columns:1fr 1fr;gap:10px;background:#1b372f;padding:11px;border-radius:8px}
-    #insight .numbers b {display:block;text-align:left;font-size:16px}
+    #insight .numbers {display:grid;grid-template-columns:1fr 1fr;gap:10px;background:#213b50;padding:11px;border-radius:6px}
+    #insight .numbers b {display:block;text-align:left;font-size:18px}
     #insight .block {display:grid;gap:7px;min-width:0}
-    #insight .scenario {border-top:1px solid #47655d;padding-top:10px}
+    #insight .scenario {border-top:1px solid #506579;padding-top:10px}
     #insight input {width:100%;font-variant-numeric:tabular-nums;font-size:14px}
-    #insight .range {height:5px;background:#46665a;border-radius:3px;position:relative;margin:2px 4px}
-    #insight .range i {position:absolute;top:-3px;width:3px;height:11px;background:#dbefa5;border-radius:2px}
-    #insight .note {line-height:1.5}
+    #insight .range {height:5px;background:#495f73;border-radius:3px;position:relative;margin:2px 4px}
+    #insight .range i {position:absolute;top:-3px;width:3px;height:11px;background:#ffad6a;border-radius:2px}
+    #insight .note {line-height:1.55}
     #insight .results {table-layout:fixed}
     #insight .results th {vertical-align:bottom}
     @media (pointer:coarse) {#context-nav button,#insight button {min-height:40px}}

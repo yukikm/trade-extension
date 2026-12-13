@@ -596,7 +596,7 @@
       const shadow = mark.attachShadow({ mode: 'closed' });
       const style = document.createElement('style');
       style.textContent =
-        ':host{all:initial;position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483647;max-width:calc(100vw - 24px)}.tip{display:flex;align-items:center;gap:12px;background:#153d35;color:#fff;border:1px solid #b5d7bf;border-radius:8px;padding:9px 12px;box-shadow:0 2px 10px #0003;font:600 13px/1.5 system-ui,sans-serif}button{font:inherit;cursor:pointer;color:white;background:transparent;border:1px solid #b5d7bf;border-radius:4px;padding:3px 8px;white-space:nowrap}';
+        ':host{all:initial;position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483647;max-width:calc(100vw - 24px)}.tip{display:flex;align-items:center;gap:12px;background:#142638;color:#fff;border:1px solid #98b1c5;border-radius:8px;padding:9px 12px;box-shadow:0 2px 10px #0003;font:600 13px/1.5 system-ui,sans-serif}button{font:inherit;cursor:pointer;color:white;background:transparent;border:1px solid #98b1c5;border-radius:4px;padding:3px 8px;white-space:nowrap}';
       const tip = document.createElement('div');
       tip.className = 'tip';
       instruction = document.createElement('span');

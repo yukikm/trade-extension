@@ -1209,6 +1209,20 @@ export function renderReview(
       const selectedCandidates=(comparison?.eligibleRows ?? scoped).filter(matchesSelection);
       const matched=selectedCandidates.filter(p=>contexts.get(p)).length;
       const withVolume=selectedCandidates.filter(p=>contexts.get(p)?.volumeRatio!=null).length;
+      const average = similar ? stats?.mean : stats?.average;
+      const totals = gmtradeNative ? gmtradeSummary(rows) : table(
+        [tr('該当', 'Matches'), tr('純損益合計', 'Total net P&L'), tr('1回平均', 'Avg. per trade'), tr('最も低い損益', 'Lowest P&L'), tr('費用合計', 'Total costs')],
+        [
+          [
+            tr(`${stats.count}件`, String(stats.count)),
+            el('span', money(stats.total), sign(stats.total)),
+            el('span', money(average), sign(average)),
+            el('span', money(stats.worst), sign(stats.worst)),
+            money(stats.cost),
+          ],
+        ]
+      );
+      if (!gmtradeNative) totals.classList.add('review-totals');
       listing.append(
         el(
           'p',
@@ -1216,18 +1230,7 @@ export function renderReview(
             `Closed ${historical.length} · In scope ${selectedCandidates.length} · Spot matched ${matched} · Volume compared ${withVolume}`) +
             (native ? tr(' ／ 取込済みの決済のみ', ' · Imported closes only') : tr(` ／ 保有中 ${open}件`, ` · Open ${open}`))
         ),
-        gmtradeNative ? gmtradeSummary(rows) : table(
-          [tr('該当', 'Matches'), tr('純損益合計', 'Total net P&L'), tr('1回平均', 'Avg. per trade'), tr('最も低い損益', 'Lowest P&L'), tr('費用合計', 'Total costs')],
-          [
-            [
-              tr(`${stats.count}件`, String(stats.count)),
-              el('span', money(stats.total), sign(stats.total)),
-              money(similar ? stats.mean : stats.average),
-              money(stats.worst),
-              money(stats.cost),
-            ],
-          ]
-        )
+        totals
       );
       listing.append(reviewBreakdown({file, account:sourceAccount, stored:[...all,...active], history:historical,asset,
         candidates:selectedCandidates, matches:rows, contexts,
