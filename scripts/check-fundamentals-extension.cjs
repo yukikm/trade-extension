@@ -20,13 +20,13 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     const bar = { exchange: 'BULK', symbol: 'SOL-USD', start: base + 120000,
       minutes: 1, open: 100, high: 101, low: 99, close: 101 };
     const fundamentalsEnv = {
-      APCA_API_KEY_ID: 'fixture', APCA_API_SECRET_KEY: 'fixture',
+      CRYPTOBRIEFING_KEY: 'fixture',
       FUNDAMENTALS_EXTENSION_ORIGIN: extension, FUNDAMENTALS_PAIRING_CODE: searchCode,
       FUNDAMENTALS_SEARCH: '1', FUNDAMENTALS_AI: '1',
-      FUNDAMENTALS_LICENSE: JSON.stringify({ scope:'local', id:'test', holder:'test', verifiedAt:1, symbols:'*',
-        expiresAt:Date.now() + hour, rights:['fetch','process','store','cache','display','externalAI','translate','derivatives','retention'],
-        deliveryVerified:true, correctionsVerified:true, deletionsVerified:true, delayMs:0,
-        retentionMs:48*hour, deletionMs:60000, requestsPerDay:7200, requestMicros:1, dailyMicros:7200, searchLimit:12 }),
+      FUNDAMENTALS_LICENSE: JSON.stringify({ scope:'local', provider:'cryptobriefing', historyDays:30,
+        id:'test', holder:'test', verifiedAt:1, symbols:'*', coinIds:{ '1000PEPE':'fixture-1000pepe' },
+        expiresAt:Date.now() + hour, rights:['fetch','process','store','display','externalAI','translate','derivatives','retention'],
+        delayMs:0, retentionMs:300000, requestsPerDay:200, requestMicros:0, dailyMicros:0, searchLimit:12 }),
     };
     const news = new Map([
       [base - 900000, { id: 3, headline: 'Payments provider adds 1000PEPE support',
@@ -37,17 +37,21 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
         summary: 'The exchange has temporarily suspended all withdrawals of Solana while it performs scheduled maintenance.' }],
     ]);
     const collection = openLocalCollection(fundamentalsEnv, ':memory:', {
-      fetcher: async url => {
+      fetcher: async (url, init) => {
         const request = new URL(url), params = request.searchParams;
-        assert.equal(request.origin, 'https://data.alpaca.markets');
+        assert.equal(request.origin, 'https://api.cryptobriefing.com');
+        assert.equal(init.headers['X-API-Key'], 'fixture');
+        assert.equal(params.get('source'), 'articles');
         newsRequests.push(request.href);
-        return Response.json({ news: [...news].filter(([time, story]) =>
-          time >= Date.parse(params.get('start')) && time <= Date.parse(params.get('end')) &&
-          params.get('symbols') === (story.id === 3 ? '1000PEPEUSD' : 'SOLUSD')).map(([time, story]) => {
-          const iso = new Date(time).toISOString();
-          return { ...story, source:'benzinga', symbols:[story.id === 3 ? '1000PEPEUSD' : 'SOLUSD'],
-            created_at:iso, updated_at:iso, url:'https://www.benzinga.com/fiction/' + story.id };
-        }) });
+        return Response.json([...news].reverse().flatMap(([time, story]) => {
+          const symbol = story.id === 3 ? '1000PEPE' : 'SOL';
+          const public_id = symbol === 'SOL' ? 'cg:solana' : 'cg:fixture-1000pepe';
+          const date = new Date(time).toISOString().slice(0,10);
+          if (params.get('public_id') !== public_id || date < params.get('from_date') || date > params.get('to_date')) return [];
+          return [{ id:'abcd1234-1234-4321-9876-abcdef01234' + story.id, source_type:'article', version:1,
+            timestamp:time / 1000, corrected_at:null, tickers:[{ symbol, public_id, asset_class:'crypto' }],
+            headline:story.headline, short_context:story.summary, source_url:'https://cryptobriefing.com/fixture/' + story.id }];
+        }));
       },
     });
     let contradict = false;
@@ -145,6 +149,9 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     assert.equal(minute.market.price, '1');
     assert.deepEqual(minute.articles.map(a => a.relation), ['before','inside']);
     assert.equal(minute.articles[0].headline, 'Solana adopted for payments');
+    assert.equal(minute.articles[0].source, 'cryptobriefing');
+    assert.equal(await box.getByRole('link', { name:'Crypto Briefing original ↗' }).first().getAttribute('href'),
+      'https://cryptobriefing.com/fixture/2');
     assert.equal(models.length, 0);
     await box.locator('.fund-submit').click();
     await box.locator('.fund-analysis').waitFor();

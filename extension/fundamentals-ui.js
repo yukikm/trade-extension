@@ -46,6 +46,7 @@
     missing: ['記録なし', 'Missing records'], unobserved: ['収録期間外', 'Outside recorded coverage'],
     interrupted: ['収集の中断', 'Collection interrupted'], deleted: ['記事削除', 'Article deleted'],
     delayed: ['配信遅延', 'Delivery delay'], future: ['まだ到達していない時刻', 'Future time'],
+    archive_limit: ['配信プランの検索範囲外', 'Outside the provider plan’s history'],
     ai: ['「AI解説」に接続してから再検索してください。', 'Connect AI explanations and search again.'],
     search_only: ['この接続では記事の閲覧のみ可能です。', 'This connection only supports reading articles.'],
   };
@@ -98,7 +99,7 @@
       note(tr('分析の基準時刻　', 'As of · ') + utc(time, subMs) + ' UTC'),
       note(tr('対象期間　', 'Evidence window · ') + interval(time - (daily ? 48 : 24) * hour, time, subMs)),
       note(tr('検索依頼　', 'Search window · ') + interval(bucket - (daily ? 48 : 25) * hour, bucket)),
-      note('Benzinga · Alpaca News API · ' + tr('英語版', 'English edition')));
+      note(demo ? tr('英語記事の架空例', 'Fictional English articles') : tr('英語の配信記事', 'English-language articles')));
     if (!demo) area.append(note(tr('検索するたびに、指定した銘柄と期間の記事をAPIへ問い合わせます。',
       'Each search requests articles for this asset and period from the API.')));
     if (context.afterMs && !subMs) area.append(note(word(reasons, 'boundary')));
@@ -134,6 +135,7 @@
   }
   function articleCard(item, demo, targets) {
     const reported = item.availabilityBasis === 'reported';
+    const publisher = item.source === 'cryptobriefing' ? 'Crypto Briefing' : 'Benzinga';
     const card = el('article', '', 'block fund-card');
     const heading = word({
       before: ['足の前', 'Before candle'], inside: ['足の中・背景のみ', 'Within candle · background only'],
@@ -152,13 +154,13 @@
     copy.append(summary);
     card.append(headline, copy);
     // The worker has already checked and normalized this exact source URL.
-    if (!demo && /^https:\/\/(?:www\.)?benzinga\.com\//i.test(item.url)) {
-      const link = el('a', tr('Benzinga 原文 ↗', 'Benzinga original ↗'));
+    if (!demo && /^https:\/\/(?:www\.)?(?:benzinga\.com|cryptobriefing\.com)\//i.test(item.url)) {
+      const link = el('a', publisher + tr(' 原文 ↗', ' original ↗'));
       link.href = item.url;
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
       card.append(link);
-    } else card.append(note('Benzinga'));
+    } else card.append(note(publisher));
     card.append(note(tr('作成 ', 'Created ') + stamp(item.createdAt) + tr(' · 更新 ', ' · Updated ') + stamp(item.updatedAt)),
       details((reported ? tr('配信元の更新日時 ', 'Reported update time ') :
         tr('この版の利用可能時刻 ', 'Version available ')) + stamp(item.versionAvailableAt),

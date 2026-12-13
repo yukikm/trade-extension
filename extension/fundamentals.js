@@ -4,6 +4,9 @@ import { isMarketSymbol } from './markets.js';
 const HOUR = 3_600_000, DAY = 24 * HOUR;
 const stamp = n => Number.isSafeInteger(n) && n >= 0 && n < 8.64e15;
 const digits = value => typeof value === 'string' && /^(?:0|[1-9]\d*)$/.test(value);
+export const articleUuid = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
+export const validArticleId = value => digits(value) || articleUuid(value);
+export const compareArticleIds = (a, b) => a.length - b.length || (a < b ? -1 : a === b ? 0 : 1);
 const exact = (o, keys) => o && typeof o === 'object' && !Array.isArray(o) &&
   Object.keys(o).length === keys.length && keys.every(k => Object.hasOwn(o, k));
 
@@ -74,11 +77,14 @@ export function articleText(html) {
     }).replace(controls, ' ').normalize('NFC').replace(/\s+/gu, ' ').trim();
 }
 
-export function articleURL(raw) {
-  if (typeof raw !== 'string' || !/^https:\/\/(?:www\.)?benzinga\.com(?::443)?\//i.test(raw) ||
-      /[\\\s\p{Cc}\p{Cf}]/u.test(raw)) return null;
+export function articleURL(raw, source = 'benzinga') {
+  const host = source === 'benzinga' ? 'benzinga.com' : source === 'cryptobriefing' ? 'cryptobriefing.com' : null;
+  if (!host || typeof raw !== 'string' || /[\\\s\p{Cc}\p{Cf}]/u.test(raw)) return null;
+  const authority = /^https:\/\/([^/?#]+)\//i.exec(raw)?.[1].toLowerCase().replace(/:443$/, '');
+  if (authority !== host && authority !== 'www.' + host) return null;
   try {
     const url = new URL(raw);
+    if (url.username || url.password || url.port || (url.hostname !== host && url.hostname !== 'www.' + host)) return null;
     url.hash = '';
     // Reject forwarding endpoints and embedded targets, even in encoded
     // form. Only direct publisher links may be rendered.
@@ -157,9 +163,10 @@ export function sendIssue({headline, summary, fragmentOnly}) {
 }
 
 export function validVersion(v, asset) {
-  if (!digits(v?.articleId) || typeof v.versionHash !== 'string' || !/^[a-f0-9]{64}$/.test(v.versionHash) ||
-      v.source !== 'benzinga' || !Array.isArray(v.symbols) || !v.symbols.includes(asset + 'USD') ||
-      !v.symbols.every(s => typeof s === 'string') || !articleURL(v.url) || !v.headline ||
+  if (!(v?.source === 'benzinga' ? digits(v.articleId) : v?.source === 'cryptobriefing' && articleUuid(v.articleId)) ||
+      typeof v.versionHash !== 'string' || !/^[a-f0-9]{64}$/.test(v.versionHash) ||
+      !Array.isArray(v.symbols) || !v.symbols.includes(asset + 'USD') ||
+      !v.symbols.every(s => typeof s === 'string') || !articleURL(v.url, v.source) || !v.headline ||
       ![v.headline, v.summary].every(text => typeof text === 'string' && text === articleText(text)) ||
       !articleTopic(asset, v) || (v.fragmentOnly !== undefined && typeof v.fragmentOnly !== 'boolean')) return false;
   const created = parseInstant(v.createdAt), updated = parseInstant(v.updatedAt);
@@ -172,7 +179,7 @@ export function validVersion(v, asset) {
 }
 
 const token = id => typeof id === 'string' && /^[a-zA-Z0-9_-]{43}$/.test(id);
-const validExclusion = v => digits(v?.articleId) && parseInstant(v.knownAt) &&
+const validExclusion = v => validArticleId(v?.articleId) && parseInstant(v.knownAt) &&
   ['unverified', 'retired', 'out_of_scope'].includes(v.reason) &&
   (v.detail === undefined || ['language', 'topic', 'source', 'version'].includes(v.detail));
 
@@ -220,8 +227,7 @@ function gapsWithin({from, to}, {coveredIntervals, gaps, searchMode}) {
   return result.sort((a, b) => a.from - b.from);
 }
 
-const byId = (a, b) => a.articleId.length - b.articleId.length ||
-  (a.articleId < b.articleId ? -1 : a.articleId === b.articleId ? 0 : 1);
+const byId = (a, b) => compareArticleIds(a.articleId, b.articleId);
 const byTime = (a, b) => compareInstant(parseInstant(a.versionAvailableAt), parseInstant(b.versionAvailableAt));
 
 // Treat a missing or conflicting revision as an event, never as permission
@@ -277,7 +283,7 @@ export function selectEvidence(context, response, market) {
   for (const {item, at, reason, updated} of latest.values()) {
     if (reason === 'unverified') result.unverified++;
     else if (reason) exclude(reason);
-    else candidates.push({...item, url:articleURL(item.url), updated:compareInstant(parseInstant(item.createdAt), updated) < 0,
+    else candidates.push({...item, url:articleURL(item.url, item.source), updated:compareInstant(parseInstant(item.createdAt), updated) < 0,
       relation:at.time < start ? 'before' : at.time < end ? 'inside' : 'after'});
   }
   // Deduplicate the T-specific active set, keeping the earliest appearance.

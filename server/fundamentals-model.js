@@ -1,6 +1,6 @@
 import schema from '../docs/detail/fundamentals-output.schema.json' with { type: 'json' };
 import {
-  canonicalHash, compareInstant, modelInput, parseInstant, sendIssue, validOutput, validVersion,
+  canonicalHash, compareArticleIds, compareInstant, modelInput, parseInstant, sendIssue, validArticleId, validOutput, validVersion,
 } from '../extension/fundamentals.js';
 import { validSpotMarket } from '../extension/spot-series.js';
 import { isMarketSymbol as supported } from '../extension/markets.js';
@@ -78,7 +78,7 @@ function reconstruct({ asset, refs, market }, snapshot) {
     if (compareInstant(at, knownThrough) > 0) knownThrough = at;
     if (previous) {
       const order = compareInstant(previous.at, at);
-      if (order > 0 || (order === 0 && BigInt(previous.id) >= BigInt(articleId))) throw changed();
+      if (order > 0 || (order === 0 && compareArticleIds(previous.id, articleId) >= 0)) throw changed();
     }
     previous = { id: articleId, at };
     return { ...version, ref, relation };
@@ -133,7 +133,7 @@ export async function prepareAnalysis(request, snapshot, now) {
   const seen = new Set();
   for (const [index, item] of refs.entries()) {
     if (!keys(item, ['ref', 'articleId', 'versionHash', 'relation']) || item.ref !== 'F' + (index + 1) ||
-        typeof item.articleId !== 'string' || !/^(?:0|[1-9]\d*)$/.test(item.articleId) || seen.has(item.articleId) ||
+        !validArticleId(item.articleId) || seen.has(item.articleId) ||
         !digest(item.versionHash) || !['before', 'inside', 'after'].includes(item.relation)) throw invalid();
     seen.add(item.articleId);
   }

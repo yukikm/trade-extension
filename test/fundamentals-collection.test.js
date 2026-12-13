@@ -29,6 +29,13 @@ const story = {
 };
 const page = (news = [], next_page_token = null) => Response.json({ news, next_page_token });
 const input = { version: 1, asset: 'SOL', bucketEnd: at + 20 * minute, hours: 25 };
+const briefingRights = { provider: 'cryptobriefing', historyDays: 30 };
+const briefingArticle = {
+  id: '562d5144-8978-44d2-8ca8-8de46576e490', source_type: 'article', version: 1, corrected_at: null,
+  timestamp: (at - minute) / 1000, tickers: [{ symbol:'SOL', asset_class:'crypto', public_id:'cg:solana' }],
+  source_url: 'https://cryptobriefing.com/solana-test/', headline: story.headline,
+  short_context: story.summary, long_context: 'Entire article. It must not reach the result.',
+};
 function setup(t, { path = ':memory:', config, feed = () => page() } = {}) {
   let clock = at;
   const env = environment(config), calls = [];
@@ -92,6 +99,54 @@ test('each search fetches only its asset/window immediately and never reuses a p
   assert.equal(c.calls.length, 2);
   assert.deepEqual(second.versions, []);
   assert.equal(second.exclusions.length, 0);
+});
+
+test('Crypto Briefing uses currency identity and UTC dates, then checks the exact hour and source', async t => {
+  const otherId = n => '562d5144-8978-44d2-8ca8-' + String(n).padStart(12, '0');
+  const c = setup(t, { config: briefingRights, feed: () => Response.json([
+    briefingArticle,
+    { ...briefingArticle, id: otherId(1), tickers: [{ symbol:'SOL', asset_class:'crypto', public_id:'cg:solayer' }] },
+    { ...briefingArticle, id: otherId(2), timestamp: (at - 26 * hour) / 1000 },
+    { ...briefingArticle, id: otherId(3), source_url: 'https://www.benzinga.com/foreign/' },
+  ]) });
+  c.env.CRYPTOBRIEFING_KEY = 'offline-briefing';
+  const result = await c.search();
+  const { url, init } = c.calls[0];
+  assert.equal(new URL(url).origin, 'https://api.cryptobriefing.com');
+  assert.deepEqual(Object.fromEntries(new URL(url).searchParams), {
+    public_id:'cg:solana', source:'articles', from_date:'2025-12-31', to_date:'2026-01-01', limit:'25',
+  });
+  assert.deepEqual(init.headers, { 'X-API-Key':'offline-briefing' });
+  assert.equal(init.cache, 'no-store');
+  assert.deepEqual(result.versions.map(v => [v.articleId, v.source, v.url, v.summary]), [
+    [briefingArticle.id, 'cryptobriefing', briefingArticle.source_url, briefingArticle.short_context],
+  ]);
+  assert.equal('long_context' in result.versions[0], false);
+  assert.equal(result.exclusions[0].reason, 'unverified');
+  assert.equal(result.exclusions[0].articleId, otherId(3));
+});
+
+test('Crypto Briefing pages on actual UUIDs and withholds newer corrections from earlier searches', async t => {
+  const previousHour = at - 40 * minute;
+  const corrected = { ...briefingArticle, timestamp: (previousHour - minute) / 1000,
+    version: 2, corrected_at: iso(at - minute) };
+  const extra = Array.from({length: 24}, (_, i) => ({ ...briefingArticle,
+    id:'562d5144-8978-44d2-8ca8-' + String(i).padStart(12, '0'), timestamp: corrected.timestamp - i - 1,
+  }));
+  const c = setup(t, { config: briefingRights, feed: i => Response.json(i === 1 ? [corrected, ...extra] : []) });
+  c.env.CRYPTOBRIEFING_KEY = 'offline-briefing';
+  const result = await c.search({ ...input, bucketEnd: previousHour });
+  assert.equal(c.calls.length, 2);
+  assert.equal(new URL(c.calls[1].url).searchParams.get('after'), extra.at(-1).id);
+  assert.equal(result.versions.length, 24);
+  assert.deepEqual(result.exclusions, [{ articleId: corrected.id, knownAt: iso(previousHour - minute),
+    reason: 'unverified', detail: 'version' }]);
+  c.setFeed(() => Response.json([{ ...corrected, corrected_at: null }]));
+  await assert.rejects(c.search(), { status:503, code:'partial' });
+  const before = c.calls.length;
+  const old = await c.search({ ...input, bucketEnd: previousHour - 35 * 24 * hour });
+  assert.equal(c.calls.length, before);
+  assert.deepEqual(old.gaps, [{ ...old.window, to: old.window.to + 1, reason:'archive_limit' }]);
 });
 
 test('licensed asset scopes are exact and wildcard permission still queries one selected asset', async t => {

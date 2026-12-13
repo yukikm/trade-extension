@@ -1,8 +1,9 @@
 // Fetch only for an authenticated search. SQLite holds request/cost counters,
 // never articles or a reusable search result.
 import { createHash } from 'node:crypto';
-import { articleText, articleTopic, articleURL, parseInstant, compareInstant } from '../extension/fundamentals.js';
+import { articleText, articleTopic, articleURL, articleUuid, parseInstant, compareInstant } from '../extension/fundamentals.js';
 import { isMarketSymbol } from '../extension/markets.js';
+import { knownSpotSeries } from '../extension/spot-series.js';
 import { parseUniqueJson } from './explanation-model.js';
 import { ApiError } from './market-data.js';
 
@@ -11,14 +12,17 @@ const minute = 60_000, hour = 60 * minute, day = 24 * hour;
 const sha = s => createHash('sha256').update(s).digest('hex');
 const instant = n => new Date(n).toISOString();
 const positive = n => Number.isSafeInteger(n) && n > 0;
-const articleId = id => typeof id === 'string' && /^[1-9]\d{0,29}$/.test(id);
+const alpacaId = id => typeof id === 'string' && /^[1-9]\d{0,29}$/.test(id);
 const nonempty = s => typeof s === 'string' && !!s.trim();
+const coinId = id => typeof id === 'string' && /^[a-z0-9][a-z0-9._-]{0,127}$/.test(id);
 
 export function readFundamentalsLicense(env, scope, at = Date.now()) {
   if (env.FUNDAMENTALS_SEARCH !== '1') return null;
   try {
     const license = parseUniqueJson(env.FUNDAMENTALS_LICENSE);
     const deleted = parseUniqueJson(env.FUNDAMENTALS_DELETIONS ?? '[]');
+    const provider = license.provider ?? 'alpaca';
+    const coinIds = license.coinIds ?? {};
     const symbols = Object.hasOwn(license, 'symbols') ? license.symbols : legacySymbols;
     if (symbols !== '*' && (!Array.isArray(symbols) || !symbols.length ||
         !symbols.every(isMarketSymbol) || new Set(symbols).size !== symbols.length)) return null;
@@ -33,9 +37,13 @@ export function readFundamentalsLicense(env, scope, at = Date.now()) {
         !positive(license.searchLimit) || !positive(license.requestsPerDay) ||
         !Number.isSafeInteger(license.requestMicros) || license.requestMicros < 0 ||
         !Number.isSafeInteger(license.dailyMicros) || license.dailyMicros < license.requestMicros ||
-        !Array.isArray(deleted) || !deleted.every(articleId)) return null;
+        !Array.isArray(deleted) || !deleted.every(id => alpacaId(id) || articleUuid(id)) ||
+        !['alpaca', 'cryptobriefing'].includes(provider)) return null;
+    if (provider === 'cryptobriefing' && (!positive(license.historyDays) || license.historyDays > 3650 ||
+        typeof coinIds !== 'object' || Array.isArray(coinIds) || !Object.entries(coinIds).every(([symbol, id]) =>
+          isMarketSymbol(symbol) && coinId(id) && (!knownSpotSeries[symbol] || id === knownSpotSeries[symbol].aggregateCoin)))) return null;
     const ai = env.FUNDAMENTALS_AI === '1' && has('externalAI','translate','derivatives','retention');
-    return { ...license, ai, symbols: symbols === '*' ? '*' : [...symbols].sort(),
+    return { ...license, provider, coinIds, ai, symbols: symbols === '*' ? '*' : [...symbols].sort(),
       searchLimit: Math.min(12, license.searchLimit), deleted,
       revision: sha(JSON.stringify([license, deleted, ai])) };
   } catch { return null; }
@@ -46,10 +54,10 @@ export function assertLicensedAsset(license, asset) {
   if (license.symbols !== '*' && !license.symbols.includes(asset)) throw new ApiError(403, 'asset_unlicensed');
 }
 
-function inspect(raw, asset, from, through, observed, identifyLanguage) {
+function inspect(raw, asset, source, from, through, observed, identifyLanguage) {
   const id = Number.isSafeInteger(raw?.id) ? String(raw.id) : raw?.id;
   const created = parseInstant(raw?.created_at), updated = parseInstant(raw?.updated_at);
-  if (!articleId(id) || !created || !updated || compareInstant(created, updated) > 0 ||
+  if (!(source === 'cryptobriefing' ? articleUuid(id) : alpacaId(id)) || !created || !updated || compareInstant(created, updated) > 0 ||
       compareInstant(updated, { time: observed }) > 0 ||
       !Array.isArray(raw.symbols) || !raw.symbols.every(nonempty)) throw Error();
   const symbols = [...new Set(raw.symbols)].sort();
@@ -64,10 +72,10 @@ function inspect(raw, asset, from, through, observed, identifyLanguage) {
   const versionHash = sha(JSON.stringify([id, symbols, raw.created_at, raw.updated_at, raw.source,
     raw.headline, raw.summary, raw.url]));
   let exclusion;
-  if (nonempty(raw.source) && raw.source !== 'benzinga') exclusion = { reason: 'out_of_scope', detail: 'source' };
+  if (nonempty(raw.source) && raw.source !== source) exclusion = { reason: 'out_of_scope', detail: 'source' };
   const headline = typeof raw.headline === 'string' ? articleText(raw.headline) : '';
   const summary = typeof raw.summary === 'string' ? articleText(raw.summary) : '';
-  const url = typeof raw.url === 'string' && articleURL(raw.url);
+  const url = typeof raw.url === 'string' && articleURL(raw.url, source);
   const version = { articleId: id, versionHash, symbols, createdAt: raw.created_at, updatedAt: raw.updated_at,
     source: raw.source, headline, summary, url, versionAvailableAt: raw.updated_at,
     observedAt: instant(observed), availabilityBasis: 'reported' };
@@ -83,6 +91,22 @@ function inspect(raw, asset, from, through, observed, identifyLanguage) {
     exclusion: exclusion && { articleId: id, knownAt: raw.updated_at, ...exclusion } };
 }
 
+function briefingRow(raw, publicId, asset) {
+  if (!raw || raw.source_type !== 'article' || !articleUuid(raw.id) || !Array.isArray(raw.tickers) ||
+      !Number.isSafeInteger(raw.timestamp) || !positive(raw.timestamp) || raw.timestamp >= 8.64e12) throw Error();
+  const matches = raw.tickers.some(tag => tag?.public_id === publicId && tag.asset_class === 'crypto' && tag.symbol === asset);
+  if (!matches) return null;
+  const created = instant(raw.timestamp * 1000);
+  // A correction replaces the returned text. Never assign the original date
+  // to a later version whose correction time is missing or invalid.
+  const updated = raw.corrected_at ?? created;
+  if (!positive(raw.version) || (raw.version > 1 && raw.corrected_at == null)) throw Error();
+  const symbols = raw.tickers.filter(tag => tag?.asset_class === 'crypto' && isMarketSymbol(tag.symbol))
+    .map(tag => tag.symbol + 'USD');
+  return { id: raw.id, source: 'cryptobriefing', symbols, created_at: created, updated_at: updated,
+    headline: raw.headline, summary: raw.short_context, url: raw.source_url };
+}
+
 async function readPage(response) {
   if (response.status !== 200 || response.headers.has('content-range')) throw Error();
   const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -92,7 +116,10 @@ async function readPage(response) {
     if (size > 1_048_576) throw Error();
     data += decoder.decode(chunk, { stream: true });
   }
-  const page = parseUniqueJson(data + decoder.decode());
+  return parseUniqueJson(data + decoder.decode());
+}
+
+function alpacaPage(page) {
   if (!Array.isArray(page.news) || page.news.length > 50 ||
       (page.news.length === 50 && !Object.hasOwn(page, 'next_page_token'))) throw Error();
   return page;
@@ -132,7 +159,13 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
     if (input.version !== 1 || ![25, 48].includes(hours) || !Number.isSafeInteger(to) ||
         to < Date.UTC(2020, 0, 1) || to > Math.ceil(started / hour) * hour ||
         to % (hours === 48 ? day : hour)) throw new ApiError(400, 'invalid_request');
-    const headers = { 'APCA-API-KEY-ID': env.APCA_API_KEY_ID, 'APCA-API-SECRET-KEY': env.APCA_API_SECRET_KEY };
+    const briefing = rights.provider === 'cryptobriefing';
+    const id = briefing && (knownSpotSeries[asset]?.aggregateCoin ?? rights.coinIds[asset]);
+    if (briefing && !id) throw new ApiError(403, 'asset_unlicensed');
+    const publicId = id && 'cg:' + id;
+    const source = briefing ? 'cryptobriefing' : 'benzinga';
+    const headers = briefing ? { 'X-API-Key': env.CRYPTOBRIEFING_KEY } :
+      { 'APCA-API-KEY-ID': env.APCA_API_KEY_ID, 'APCA-API-SECRET-KEY': env.APCA_API_SECRET_KEY };
     if (!Object.values(headers).every(nonempty)) throw new ApiError(503, 'source_unavailable');
     const controller = new AbortController();
     controllers.add(controller);
@@ -144,13 +177,18 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
         throw new ApiError(503, 'fundamentals_disabled');
     };
     const through = Math.min(to, started - rights.delayMs);
+    const availableFrom = briefing ? Math.max(from, (Math.floor(started / day) - rights.historyDays + 1) * day) : from;
     const rows = new Map();
     try {
       check();
-      if (through >= from) {
-        const url = new URL('https://data.alpaca.markets/v1beta1/news');
-        url.search = new URLSearchParams({ symbols: asset + 'USD', start: instant(from), end: instant(through),
-          sort: 'asc', limit: '50', include_content: 'false' });
+      if (through >= availableFrom) {
+        const url = new URL(briefing ? 'https://api.cryptobriefing.com/news' : 'https://data.alpaca.markets/v1beta1/news');
+        const limit = briefing ? 25 : 50;
+        url.search = new URLSearchParams(briefing ? {
+          public_id: publicId, source: 'articles', from_date: instant(availableFrom).slice(0, 10),
+          to_date: instant(through).slice(0, 10), limit: String(limit),
+        } : { symbols: asset + 'USD', start: instant(from), end: instant(through),
+          sort: 'asc', limit: String(limit), include_content: 'false' });
         const { default: identifyLanguage } = await import('lande');
         const tokens = new Set();
         for (let page = 0; ; page++) {
@@ -169,11 +207,19 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
             sql.exec('UPDATE fundamental_search_budget SET retry=max(retry,?) WHERE singleton=1', retryAt);
             throw new ApiError(429, 'rate_limited');
           }
-          const { news, next_page_token: token } = await readPage(response);
+          if (response.status === 401 || response.status === 403) throw new ApiError(503, 'source_unavailable');
+          const payload = await readPage(response);
+          let news, token;
+          if (briefing) {
+            if (!Array.isArray(payload) || payload.length > limit) throw Error();
+            token = payload.length === limit ? payload.at(-1)?.id : null;
+            if (payload.length === limit && !articleUuid(token)) throw Error();
+            news = payload.map(item => briefingRow(item, publicId, asset)).filter(Boolean);
+          } else ({ news, next_page_token: token } = alpacaPage(payload));
           check();
           const observed = now();
           for (const raw of news) {
-            const row = inspect(raw, asset, from, through, observed, identifyLanguage);
+            const row = inspect(raw, asset, source, availableFrom, through, observed, identifyLanguage);
             if (!row || rights.deleted.includes(row.id)) continue;
             const old = rows.get(row.id);
             if (old && old.versionHash !== row.versionHash) throw Error();
@@ -182,15 +228,18 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
           if (token == null) break;
           if (!nonempty(token) || token.length > 2048 || tokens.has(token)) throw Error();
           tokens.add(token);
-          url.searchParams.set('page_token', token);
+          url.searchParams.set(briefing ? 'after' : 'page_token', token);
         }
       }
       check();
       const versions = [], exclusions = [];
       for (const row of rows.values()) (row.exclusion ? exclusions : versions).push(row.exclusion || row.version);
+      const gaps = [];
+      if (availableFrom > from) gaps.push({ from, to: Math.min(availableFrom, to + 1), reason: 'archive_limit' });
+      if (through < to && availableFrom <= to)
+        gaps.push({ from: Math.max(availableFrom, through + 1), to: to + 1, reason: 'delayed' });
       return { version: 1, searchMode: 'on_demand', asset, window: { from, to }, coveredIntervals: [],
-        gaps: through < to ? [{ from: Math.max(from, through + 1), to: to + 1, reason: 'delayed' }] : [],
-        versions, exclusions, fetchedAt: now() };
+        gaps, versions, exclusions, fetchedAt: now() };
     } catch (error) {
       if (signal.aborted) throw signal.reason;
       if (error instanceof ApiError) throw error;

@@ -1,12 +1,12 @@
 # 総合分析の記事検索
 
-分析したいときに、選んだ銘柄と期間を [Alpaca News API](https://docs.alpaca.markets/us/reference/news-3) に問い合わせる。起動時・定期実行での記事収集、記事履歴の蓄積、検索結果の共有キャッシュは行わない。同じ条件でも新しい検索は毎回APIを照会する。[設計](../docs/detail/fundamentals.md)と[認証設定](README.md)も参照。
+分析したいときに、選んだ銘柄と期間を [Crypto Briefing News API](https://cryptobriefing.com/api/docs/) に問い合わせる。起動時・定期実行での記事収集、記事履歴の蓄積、検索結果の共有キャッシュは行わない。同じ条件でも新しい検索は毎回APIを照会する。[設計](../docs/detail/fundamentals.md)と[認証設定](README.md)も参照。
 
-記事は検索時点で配信元が返す内容であり、過去時点の本文の再現を保証しない。`created_at` と `updated_at` は配信元の報告日時、`observedAt` は今回の取得日時。記事の更新日時で選択時点より後の内容を除き、参考分析として表示する。24時間分の事前収集は不要。
+記事は検索時点で配信元が返す内容であり、過去時点の本文の再現を保証しない。作成・更新日時は配信元の報告日時、`observedAt` は今回の取得日時。記事の更新日時で選択時点より後の内容を除き、参考分析として表示する。24時間分の事前収集は不要。
 
 ## 設定
 
-ローカルは Node.js 22.13 以降で `npm ci` を実行する。上流の認証情報 `APCA_API_KEY_ID` と `APCA_API_SECRET_KEY` はサーバーの環境変数、またはWorkerのシークレットに置く。拡張やリポジトリには置かない。
+ローカルは Node.js 22.13 以降で `npm ci` を実行する。発行した `CRYPTOBRIEFING_KEY` はサーバーの環境変数、またはWorkerのシークレットに置く。拡張やリポジトリには置かない。
 
 検索とAI生成は初期無効。実際の利用範囲を確認した `FUNDAMENTALS_LICENSE` をJSON文字列で指定し、検索は `FUNDAMENTALS_SEARCH=1`、AIは別途 `FUNDAMENTALS_AI=1` で有効化する。認証情報・許諾・実配信・実モデルの確認は、自動テストの成功だけでは完了しない。
 
@@ -14,6 +14,8 @@
 | --- | --- |
 | `id`, `holder` | 契約参照番号と権利者名 |
 | `scope` | 個人用は `local`、招待配布用は `invite` |
+| `provider`, `historyDays` | Crypto Briefingは `provider:"cryptobriefing"`。`historyDays` は契約上さかのぼれる日数（Freeは30）。履歴上限より古い範囲は未取得として表示する |
+| `coinIds` | 標準の現物定義にない銘柄の CoinGecko ID を `{"TICKER":"coin-id"}` で指定。銘柄名や類似ティッカーで代用しない |
 | `symbols` | 許諾銘柄の原資産ティッカー配列。`"*"` は全銘柄への照会を許すが、実際のAPI要求は選択銘柄だけ。省略時はBTC・ETH・SOL |
 | `verifiedAt`, `expiresAt` | 利用開始と失効のUTCミリ秒。失効時刻は含まない |
 | `rights` | 検索には `fetch`（取得）、`process`（処理）、`store`（同意までの一時保持）、`display`（原見出し・配信要旨・出典表示）が必要。検索結果を再利用する `cache` 権は不要 |
@@ -25,10 +27,14 @@
 
 ## 1回の検索
 
-1. 対象銘柄に `USD` を付け、丸めた25時間（日足48時間）の範囲を照会する。`1000PEPEUSD` と `PEPEUSD` は別銘柄。契約外は403 `asset_unlicensed`。
-2. `sort=asc`、`limit=50`、`include_content=false` でページトークンをたどる。最大5ページ。繰り返すトークン、上限超過、途中の障害は503 `partial` とし、不完全な結果からAI生成しない。429では指定された再開時刻まで照会を止める。取消は取得中の通信と後続ページを止める。
-3. Benzinga・対象タグ・原文URL・英語・主題を検証する。配信元更新日時を範囲と照合し、後日訂正された現在の本文を古い版に戻して扱わない。英語判定は固定版 `lande@1.0.10`、確率0.90以上。
-4. `searchMode:'on_demand'`、`availabilityBasis:'reported'` を付ける。`coveredIntervals:[]` は過去の観測記録を持たないことを表す。全ページ取得の成功は、全報道の網羅や過去の完全性の証明ではない。
+1. 選んだ銘柄のCoinGecko IDを `public_id=cg:…` で指定し、`source=articles` で原文リンクのあるCrypto Briefing自身の記事を取得する。UTCの日付を `from_date`・`to_date` で指定し、応答を丸めた25時間（日足48時間）の正確な時刻で絞る。
+2. 1ページ25件、最大5ページ。満杯のページでは末尾の記事IDを `after` に渡す。反復カーソル、上限超過、途中の障害では不完全な候補を返さない。429では再開時刻まで待機する。
+3. 銘柄のID・ティッカー・資産種別、配信元、同社ドメインの原文リンク、英語、主題を検証する。見出しと `short_context` を使い、取得応答に含まれる全文は検索結果やモデル入力に含めない。英語判定は固定版 `lande@1.0.10`、確率0.90以上。
+4. 訂正時刻があればその時刻で現在の要旨を扱う。`searchMode:'on_demand'`、`availabilityBasis:'reported'` を付ける。全ページ取得の成功は、過去の報道の網羅や当時の本文を保証しない。
+
+Crypto BriefingのFreeは個人・開発検証用。配布や外部AIへの送信は確認した利用範囲に応じて別に設定する。[API利用規約](https://newsapi.cryptobriefing.com/terms)
+
+旧設定（`provider` 未指定または `alpaca`）は既存のAlpaca契約との互換用。`APCA_API_KEY_ID`・`APCA_API_SECRET_KEY` とBenzinga配信を前提とする。Alpacaの通常配信で確認した `fiscal.ai` の記事は対象外。
 
 ## 一時保持と保存先
 
@@ -37,6 +43,6 @@
 - ローカルの記事・検索セッションはメモリ内のSQLiteで保持し、期限・解除・終了で破棄する。`~/.perp-atlas/fundamentals-budget.db` には照会回数・費用・待機期限だけを保存する。
 - 招待版の `FundamentalsCollection` はAPI照会と予算を担当する。定期実行はない。`ExplanationGate` が利用者別の一時結果を保持し、期限削除のalarmを維持する。保存条件にはこの短期記録と基盤のバックアップも含める。
 - 旧方式の `fundamentals.db` と既存Durable Objectの記事履歴は検索に使わず、新しい記事を追記しない。移行で既存データを自動削除しないため、旧方式を運用していた場合の削除は既存の契約・運用に従って別途行う。
-- `FUNDAMENTALS_DELETIONS` に削除対象の記事IDを十進文字列のJSON配列で指定すると、取得結果から除外する。設定・権限変更は以前の検索セッションと確認結果を失効させる。外部モデルへ送信済みの内容は取り消せない。
+- `FUNDAMENTALS_DELETIONS` に削除対象の記事IDを文字列のJSON配列で指定（Crypto BriefingはUUID、Alpacaは十進文字列）すると、取得結果から除外する。設定・権限変更は以前の検索セッションと確認結果を失効させる。外部モデルへ送信済みの内容は取り消せない。
 
 `node --test test/fundamentals-collection.test.js` はAPI契約・ページ取得・取消・上限の回帰テスト。実配信や実モデルの動作確認は含まない。
