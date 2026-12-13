@@ -41,7 +41,7 @@ Node.js 22.13以降で `npm ci` を済ませ、記事の個人利用・外部分
 
 ## 1回の検索
 
-サーバーは画面で選んだ銘柄のコードを受け取る。標準の現物定義にも `coinIds` にも登録がない場合、検索ごとにGeckoTerminalへそのコードだけを送る。APIキーや取引時刻は送らない。チャートと[同じ照合処理](../extension/spot-series.js)で原資産のCoinGecko IDを一意に特定できなければ、記事を照会せず `asset_unresolved` を返す。倍率を含むコードはそのまま使い、同じコードに複数のIDがある場合やラップ資産のIDから原資産を特定できない場合は推測しない。
+サーバーは画面で選んだ銘柄のコードを受け取る。標準の現物定義にも `coinIds` にも登録がない場合、検索ごとに選択した銘柄コードで現物プールを検索する。公開ベータ版は[CoinGeckoのプール検索](https://docs.coingecko.com/reference/search-pools)を使い、サーバーのキーを対応するProまたは[Demo](https://docs.coingecko.com/demo/reference/search-pools)のホストにだけ送る。プール検索は不成立でも1回と数え、ニュースのページ照会とは別に、全体でUTC日次 `requestsPerDay` 回までとする。ローカル版・招待版では認証不要のGeckoTerminalを使う。取引時刻や口座はプール検索に送らない。チャートと[同じ照合処理](../extension/spot-series.js)で原資産のCoinGecko IDを一意に特定できなければ、記事を照会せず `asset_unresolved` を返す。倍率を含むコードはそのまま使い、同じコードに複数のIDがある場合やラップ資産のIDから原資産を特定できない場合は推測しない。
 
 この照合で決まったプールは検索結果の `discoveredPool` に保持する。チャートの現物プールと異なるときはAI分析を保留する。現物足を取得できない場合も、一意に特定した銘柄の記事は閲覧できる。
 

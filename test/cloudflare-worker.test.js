@@ -30,7 +30,7 @@ async function start(t, { invites = [invite], persist = false, onCall, news, fun
       calls++;
       if (news) return news.upstream(req);
       if (fundamentals?.upstream && ['https://data.alpaca.markets', 'https://api.cryptobriefing.com',
-        'https://pro-api.coingecko.com', 'https://api.geckoterminal.com'].includes(new URL(req.url).origin))
+        'https://pro-api.coingecko.com', 'https://api.coingecko.com'].includes(new URL(req.url).origin))
         return fundamentals.upstream(req);
       assert.equal(req.url, 'https://api.openai.com/v1/responses');
       assert.equal(req.headers.get('authorization'), 'Bearer offline-model');
@@ -348,7 +348,7 @@ const operation = () => randomBytes(32).toString('base64url');
 const ip = '192.0.2.10', otherIp = '192.0.2.11';
 
 // Exercise both production Durable Objects. Only the external services are offline.
-async function publicApp(t, { env = {}, policy = {}, count = 1, onSearch, asset = 'SOL', ...options } = {}) {
+async function publicApp(t, { env = {}, policy = {}, count = 1, onSearch, asset = 'SOL', noMatch = false, ...options } = {}) {
   const end = Math.floor(Date.now() / 3600000) * 3600000;
   const query = { version: 1, asset, bucketEnd: end, hours: 25 };
   const coin = asset === 'SOL' ? 'solana' : 'new-coin';
@@ -371,10 +371,14 @@ async function publicApp(t, { env = {}, policy = {}, count = 1, onSearch, asset 
       assert.equal(req.headers.get('authorization'), null);
       assert.equal(req.headers.get('cf-connecting-ip'), null);
       const url = new URL(req.url);
-      if (url.origin + url.pathname === 'https://api.geckoterminal.com/api/v2/search/pools') {
+      const demo = Boolean(env.COINGECKO_DEMO_API_KEY);
+      const coinGecko = demo ? 'https://api.coingecko.com' : 'https://pro-api.coingecko.com';
+      if (url.origin + url.pathname === coinGecko + '/api/v3/onchain/search/pools') {
         assert.equal(req.headers.get('x-api-key'), null);
-        assert.equal(req.headers.get('x-cg-pro-api-key'), null);
-        assert.equal(url.searchParams.get('query'), asset);
+        assert.equal(req.headers.get('x-cg-pro-api-key'), demo ? null : 'offline-market');
+        assert.equal(req.headers.get('x-cg-demo-api-key'), demo ? 'offline-demo' : null);
+        assert.deepEqual(Object.fromEntries(url.searchParams), { query:asset, include:'base_token,quote_token' });
+        if (noMatch) return EdgeResponse.json({ data:[], included:[] });
         const tokens = [{ symbol: asset, address: 'base', coingecko_coin_id: coin },
           { symbol: 'USDC', address: 'quote', coingecko_coin_id: 'usd-coin' }];
         return EdgeResponse.json({
@@ -385,6 +389,8 @@ async function publicApp(t, { env = {}, policy = {}, count = 1, onSearch, asset 
         });
       }
       if (url.origin + url.pathname === 'https://api.cryptobriefing.com/news') {
+        assert.equal(req.headers.get('x-cg-pro-api-key'), null);
+        assert.equal(req.headers.get('x-cg-demo-api-key'), null);
         await onSearch?.();
         assert.equal(url.searchParams.get('public_id'), 'cg:' + coin);
         assert.equal(req.headers.get('x-api-key'), 'offline-briefing');
@@ -397,8 +403,9 @@ async function publicApp(t, { env = {}, policy = {}, count = 1, onSearch, asset 
           short_context: 'The company said it will use the network for payments for all of its merchants in the United States.',
         })));
       }
-      assert.equal(url.origin + url.pathname, 'https://pro-api.coingecko.com/api/v3/coins/' + coin + '/market_chart/range');
-      assert.equal(req.headers.get('x-cg-pro-api-key'), 'offline-market');
+      assert.equal(url.origin + url.pathname, coinGecko + '/api/v3/coins/' + coin + '/market_chart/range');
+      assert.equal(req.headers.get('x-cg-pro-api-key'), demo ? null : 'offline-market');
+      assert.equal(req.headers.get('x-cg-demo-api-key'), demo ? 'offline-demo' : null);
       const values = n => [[end - 86400000, n], [end, n + 1]];
       return EdgeResponse.json({ prices: values(100), market_caps: values(5000), total_volumes: values(2000) });
     },
@@ -438,6 +445,18 @@ test('public fundamentals binds a newly discovered ticker to one spot pool befor
   assert.equal(calls(), 3);
   await request('analyze', 200, token, body, { id: randomUUID() });
   assert.deepEqual(inputs, [input]);
+});
+
+test('public discovery uses the demo host when configured and bounds unresolved lookups across IPs', async t => {
+  const options = { asset:'NEWCOIN', env:{ COINGECKO_DEMO_API_KEY:'offline-demo' }, policy:{requestsPerDay:1} };
+  const success = await publicApp(t, options);
+  const page = await success.request('search', 200, operation(), success.query);
+  assert.equal(page.discoveredPool, 'gt:NEWCOIN:eth:pool');
+  assert.equal(success.calls(), 3);
+  const missing = await publicApp(t, { ...options, noMatch:true });
+  assert.equal((await missing.request('search', 422, operation(), missing.query)).code, 'asset_unresolved');
+  assert.equal((await missing.request('search', 429, operation(), missing.query, {ip:otherIp})).code, 'rate_limited');
+  assert.equal(missing.calls(), 1);
 });
 
 test('public fundamentals requires its own license and budget, with no client pairing or arbitrary inputs', async t => {

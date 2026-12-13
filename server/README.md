@@ -142,7 +142,7 @@ node --input-type=module -e '
 
 ## ファンダメンタル・出典とAI総合分析
 
-検索操作ごとに、サーバーが選択銘柄と期間をニュースAPIに問い合わせる。Crypto Briefingでは原文リンク付きの英語記事を取得する。常時収集、記事履歴の蓄積、別の検索への結果の使い回しはしない。`FUNDAMENTALS_LICENSE` の `symbols` を省略するか `"*"` にすると全銘柄が対象になる。配信契約で対象が限られる場合は許諾銘柄の配列を指定する。未登録銘柄はGeckoTerminalで選択したコードを照合し、原資産のCoinGecko IDを一意に特定できた場合に記事を照会する。検索・AI生成は初期無効。**[検索と許諾の設定](fundamentals-collection.md)** を確認し、`npm ci` を実行して起動する。
+検索操作ごとに、サーバーが選択銘柄と期間をニュースAPIに問い合わせる。Crypto Briefingでは原文リンク付きの英語記事を取得する。常時収集、記事履歴の蓄積、別の検索への結果の使い回しはしない。`FUNDAMENTALS_LICENSE` の `symbols` を省略するか `"*"` にすると全銘柄が対象になる。配信契約で対象が限られる場合は許諾銘柄の配列を指定する。未登録銘柄は現物プール検索（公開ベータ版ではCoinGecko、それ以外ではGeckoTerminal）で選択したコードを照合し、原資産のCoinGecko IDを一意に特定できた場合に記事を照会する。検索・AI生成は初期無効。**[検索と許諾の設定](fundamentals-collection.md)** を確認し、`npm ci` を実行して起動する。
 
 ### Cloudflare接続のベータ版
 

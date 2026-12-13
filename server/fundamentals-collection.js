@@ -120,12 +120,23 @@ async function readPage(response, limit = 1_048_576) {
   return parseUniqueJson(data + decoder.decode());
 }
 
-// Independently resolve the selected ticker using the same rules as the
-// chart. Never forward credentials or accept a coin ID from the client.
-async function discoverPool(asset, fetcher, signal) {
+function coinGeckoAccess(env) {
+  const demo = env.COINGECKO_DEMO_API_KEY;
+  const pro = nonempty(env.COINGECKO_PRO_API_KEY) ? env.COINGECKO_PRO_API_KEY :
+    !nonempty(demo) && env.COINGECKO_API_KEY;
+  if (nonempty(pro)) return { host:'pro-api.coingecko.com', headers:{ 'x-cg-pro-api-key': pro } };
+  if (nonempty(demo)) return { host:'api.coingecko.com', headers:{ 'x-cg-demo-api-key': demo } };
+}
+
+// The public Worker shares outbound addresses with other tenants. Use its
+// authenticated CoinGecko endpoint for the same on-chain search as the chart.
+async function discoverPool(asset, fetcher, signal, access) {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
+  const search = spotSearchUrl(asset);
+  const url = access ? 'https://' + access.host + '/api/v3/onchain/search/pools' + search.search : search.href;
   try {
-    const response = await fetcher(spotSearchUrl(asset).href, {
+    const response = await fetcher(url, {
+      ...(access && { headers:access.headers }),
       method: 'GET', credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'manual',
       cache: 'no-store', signal: deadline,
     });
@@ -145,12 +156,9 @@ async function discoverPool(asset, fetcher, signal) {
 // bucket covers a possible hour of private selection times, a 24h comparison
 // and some slack for the provider's hourly observations.
 async function coinGeckoHistory({ env, id, bucketEnd, now, started, fetcher, signal }) {
-  const demo = env.COINGECKO_DEMO_API_KEY;
-  const pro = nonempty(env.COINGECKO_PRO_API_KEY) ? env.COINGECKO_PRO_API_KEY :
-    !nonempty(demo) && env.COINGECKO_API_KEY;
-  if (!nonempty(pro) && !nonempty(demo)) return undefined;
-  const host = pro ? 'pro-api.coingecko.com' : 'api.coingecko.com';
-  const headers = pro ? { 'x-cg-pro-api-key': pro } : { 'x-cg-demo-api-key': demo };
+  const access = coinGeckoAccess(env);
+  if (!access) return undefined;
+  const { host, headers } = access;
   const from = bucketEnd - 28 * hour;
   const to = Math.min(bucketEnd, now());
   const url = new URL('https://' + host + '/api/v3/coins/' + encodeURIComponent(id) + '/market_chart/range');
@@ -197,12 +205,14 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
   sql.exec(`CREATE TABLE IF NOT EXISTS fundamental_search_budget (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1), day INTEGER NOT NULL,
     requests INTEGER NOT NULL, micros INTEGER NOT NULL, retry INTEGER NOT NULL)`);
+  if (scope === 'public') sql.exec(`CREATE TABLE IF NOT EXISTS fundamental_pool_budget (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), day INTEGER NOT NULL, requests INTEGER NOT NULL)`);
   const read = (query, ...args) => sql.exec(query, ...args).toArray();
   const license = () => readFundamentalsLicense(env, scope, now());
   const controllers = new Set();
   let stopped = false;
 
-  function reserve(rights) {
+  function reserve(rights, poolSearch = false) {
     const at = now(), currentDay = Math.floor(at / day);
     transaction(() => {
       const [prior] = read('SELECT * FROM fundamental_search_budget WHERE singleton=1');
@@ -211,6 +221,15 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
       const micros = prior?.day === currentDay ? prior.micros : 0;
       if (requests >= rights.requestsPerDay || rights.requestMicros > rights.dailyMicros - micros)
         throw new ApiError(429, 'rate_limited');
+      // Bound even unsuccessful ticker lookups without charging the news
+      // page budget for searches that never reach the article provider.
+      if (poolSearch) {
+        const [pool] = read('SELECT * FROM fundamental_pool_budget WHERE singleton=1');
+        const count = pool?.day === currentDay ? pool.requests : 0;
+        if (pool?.day > currentDay || count >= rights.requestsPerDay) throw new ApiError(429, 'rate_limited');
+        sql.exec('INSERT OR REPLACE INTO fundamental_pool_budget VALUES (1,?,?)', currentDay, count + 1);
+        return;
+      }
       sql.exec('INSERT OR REPLACE INTO fundamental_search_budget VALUES (1,?,?,?,?)',
         currentDay, requests + 1, micros + rights.requestMicros, prior?.retry ?? 0);
     });
@@ -248,7 +267,13 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
       check();
       if (through >= availableFrom) {
         if (briefing && !id) {
-          const spec = await discoverPool(asset, fetcher, signal);
+          let access;
+          if (scope === 'public') {
+            access = coinGeckoAccess(env);
+            if (!access) throw new ApiError(503, 'source_unavailable');
+            reserve(rights, true);
+          }
+          const spec = await discoverPool(asset, fetcher, signal, access);
           check();
           if (!spec?.aggregateCoin) throw new ApiError(422, 'asset_unresolved');
           id = spec.aggregateCoin;
