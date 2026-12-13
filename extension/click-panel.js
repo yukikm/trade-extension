@@ -6,7 +6,20 @@
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(`
     .compact #context-nav,.compact #insight,.card[data-insight] #body {display:none}
-    #context-nav {display:flex;gap:3px;margin:9px 13px 0;padding:3px;border-radius:8px;background:#0b1e1b}
+    #context-nav {display:flex;gap:3px;padding:6px 9px;background:#0b1e1b}
+    .card[data-market]:not(.compact) {height:min(800px,calc(100vh - 24px))}
+    #insight a {color:#c7e99b}
+    #insight .replay-table thead {background:#1b372f}
+    #insight .replay-table th,#insight .replay-table td {padding:6px 4px}
+    #insight .replay-table tbody tr:first-child {font-weight:650}
+    #insight .replay-table tbody tr:nth-child(5) {border-top:2px solid #517168}
+    #insight .comparison-nav {display:flex;gap:8px}
+    #insight .comparison-nav button {flex:1}
+    #insight .comparison-nav [aria-pressed=true] {color:#1d362c;background:#d3e79f;border-color:#d3e79f;font-weight:650}
+    #insight .replay-table th:first-child {width:37%}
+    #insight .back {text-align:left;color:#d3e79f;background:transparent;border:none;padding:0;justify-self:start}
+    #insight :focus-visible {outline-offset:1px}
+    #insight .block:empty {display:none}
     #context-nav button {flex:1;min-width:0;background:none;color:#c1d6cc;border:1px solid transparent;font:600 12px system-ui}
     #context-nav button {padding-inline:4px;overflow-wrap:anywhere}
     #candle-metrics th:first-child {width:22%}
@@ -66,7 +79,7 @@
     return false;
   }
 
-  function mount({ shadow, context, symbol, name, send, active, reveal, editing, bound, picking, amount, priceFormat, utc, linkedOrder, openCandle, selectCandle, cancelCandle, stopPublicReads }) {
+  function mount({ shadow, context, symbol, name, send, active, reveal, editing, bound, picking, amount, priceFormat, utc, linkedOrder, openCandle, checkOrder, selectCandle, cancelCandle, stopPublicReads }) {
     const card = shadow.querySelector('.card');
     shadow.adoptedStyleSheets = [...shadow.adoptedStyleSheets, sheet];
     const el = (tag, cls, ...children) => {
@@ -87,6 +100,8 @@
     const title = {
       order: tr('注文前', 'Order'), market: tr('銘柄', 'Market'),
       history: tr('取引履歴', 'History'), position: tr('保有中', 'Position'),
+      review: tr('取引レビュー', 'Trade review'), analysis: tr('バックテスト', 'Backtest'),
+      similar: tr('類似取引', 'Similar trades'),
     };
     const nav = el('nav');
     nav.id = 'context-nav';
@@ -95,9 +110,16 @@
     view.id = 'insight';
     view.hidden = true;
     const body = shadow.getElementById('body');
-    body.before(nav);
+    if (editing) card.setAttribute('data-market', '');
+    shadow.querySelector('.panel-head').append(nav);
     body.after(view);
     const order = button(title.order, () => show({ kind: 'order' }));
+    order.id = 'panel-order';
+    const review = button(tr('レビュー', 'Review'), () => show({kind:'review'}));
+    review.id = 'panel-review';
+    review.hidden = !editing;
+    review.setAttribute('aria-label', tr('取引レビュー', 'Trade review'));
+    review.setAttribute('aria-pressed', 'false');
     const market = button(title.market, () => show({ kind: 'market', symbol: chartSymbol }));
     const selected = button('', () => show(lastRow));
     selected.hidden = true;
@@ -116,9 +138,10 @@
     feedback.hidden = true;
     feedback.setAttribute('role', 'status');
     nav.after(feedback);
-    nav.append(order, market, inspect, candle, selected);
+    nav.append(order, market, inspect, candle, review, selected);
     nav.hidden = !chartSymbol;
     const controller = new AbortController();
+    let orderScroll = 0, lastPlan;
     let current = 'order', lastRow, lastCandle, formingWatch, revision = 0;
     const small = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 4 });
     const number = value => positive(value)
@@ -154,15 +177,15 @@
       open.className = 'open-position-review';
       return open;
     }
+    const replayUI = globalThis.PerpAtlasReplayUI.create({el, note, pair, stats, metric, figure, amount, money, sideText, date});
     const renderCandle = globalThis.PerpAtlasCandle.create({
+      replay: replayUI.replay,
       el, note, button, sideText, number, pct, figure, tone, reviewButton, send, linkedOrder, openCandle, amount, symbol:chartSymbol, venue:context.venue,
     });
 
-    // Share the native one-shot picker with the dashboard shortcut. A late
-    // selection must not overwrite a different view or a newly mounted market.
+    // A late selection must not overwrite a different view or a newly mounted market.
     async function inspectCandle() {
-      const direct = shadow.getElementById('pick-chart');
-      if (!canPickCandle || direct.disabled) return;
+      if (!canPickCandle || inspect.disabled) return;
       if (current === 'candle') {
         stopPublicReads?.('inspection');
         ++revision;
@@ -173,10 +196,16 @@
         view.replaceChildren();
       }
       feedback.hidden = false;
-      card.scrollTop = 0;
       const own = revision;
       const bar = await selectCandle(feedback);
-      if (bar && active() && revision === own) show({ kind: 'candle', bar });
+      if (!active() || revision !== own) return;
+      if (bar) show({ kind: 'candle', bar });
+      else if (current === 'candle') {
+        const message = feedback.textContent;
+        show({kind:'order'});
+        feedback.hidden = false;
+        feedback.textContent = message;
+      }
     }
 
     function stopForming() {
@@ -185,7 +214,7 @@
       formingWatch = null;
       lastCandle = null;
       candle.hidden = true;
-      inspect.hidden = !canPickCandle || current === 'market';
+      inspect.hidden = !canPickCandle;
     }
 
     function formingCandle(bar, again) {
@@ -374,6 +403,74 @@
       }
     }
 
+    function detailButton(label, id, section, valid, estimateId) {
+      const link = button(label, async () => {
+        if (!valid() || link.disabled) return;
+        link.disabled = true;
+        try {
+          if (estimateId) checkOrder(estimateId);
+          const reply = estimateId ? await send('live-analysis', {id:estimateId, section})
+            : await send('open-analysis', {section});
+          if (!reply?.opened) throw Error(reply?.error || tr('拡張を再読み込みしてください。', 'Reload the extension.'));
+        } catch (error) {
+          if (valid()) {
+            const alert = note(error.message);
+            alert.setAttribute('role', 'alert');
+            link.replaceWith(alert);
+          }
+        } finally { link.disabled = false; }
+      });
+      link.id = id;
+      link.className = 'external';
+      return link;
+    }
+
+    function reviewView(valid) {
+      const block = el('div', 'block', note(tr('履歴を照合中…', 'Checking imported history…')));
+      block.id = 'review-summary';
+      block.setAttribute('role', 'status');
+      view.append(block, note(tr('取引所の履歴で行を選ぶと、ここで明細と決済価格を確認できます。',
+        'Select a trade in the exchange history to inspect it and try another exit here.')));
+      void imported(block, { kind:'history', tab:true, symbol:chartSymbol }, valid);
+      if (lastPlan) {
+        view.append(el('section', 'block scenario',
+          el('h3', '', tr('このパネルで最後に保存した計画', 'Last plan saved in this panel')),
+          pair(sideText(lastPlan.side) + ' · ' + tr('想定元本', 'Notional'), amount(lastPlan.notional)),
+          pair(tr('入口価格', 'Entry price'), number(lastPlan.entryPrice)),
+          pair(tr('利確 / 損切価格', 'Target / stop price'), number(lastPlan.takeProfitPrice) + ' / ' + number(lastPlan.stopLossPrice))));
+      }
+      view.append(detailButton(tr('取引レビューを別タブで開く ↗', 'Trade review in new tab ↗'), 'dashboard', 'journal', valid),
+        detailButton(tr('全計画を別タブで開く ↗', 'All plans in new tab ↗'), 'review-plans', 'plans', valid));
+    }
+
+    function comparisonView(kind, estimate, valid) {
+      const back = button(tr('← 注文条件に戻る', '← Back to order'), () => {
+        show({kind:'order'});
+        shadow.getElementById(kind === 'analysis' ? 'order-analysis' : 'order-history').focus({preventScroll:true});
+      });
+      back.className = 'back';
+      const tabs = el('div', 'comparison-nav');
+      for (const section of ['analysis', 'similar']) {
+        const tab = button(title[section], () => {
+          if (valid() && section !== kind) show({kind:section, estimate});
+        });
+        tab.setAttribute('aria-pressed', String(section === kind));
+        tabs.append(tab);
+      }
+      view.append(el('div', 'topline', back, note(name + ' · ' + chartSymbol)), tabs,
+        kind === 'analysis' ? replayUI.replay(estimate) : replayUI.similar(estimate));
+      if (kind === 'analysis') {
+        view.append(detailButton(tr('詳細な検証を別タブで開く ↗', 'Full backtest in new tab ↗'),
+          'analysis-dashboard', 'analysis', valid, estimate.id),
+        detailButton(tr('AI解説を別タブで確認 ↗', 'Review AI explanation in new tab ↗'),
+          'order-explain', 'explain', valid, estimate.id));
+      } else {
+        view.append(detailButton(tr('類似取引の明細を別タブで開く ↗', 'Matching trades in new tab ↗'),
+          'similar-dashboard', 'similar', valid, estimate.id));
+      }
+      tabs.querySelector('[aria-pressed=true]').focus({preventScroll:true});
+    }
+
     function show(pick) {
       if (!pick || !active()) return;
       const returning = formingWatch && pick === lastCandle;
@@ -386,10 +483,11 @@
       const own = ++revision;
       const valid = () => active() && own === revision;
       cancelCandle();
+      if (current === 'order' && pick.kind !== 'order') orderScroll = card.scrollTop;
       current = pick.kind;
       feedback.hidden = true;
       if (current === 'candle') lastCandle = pick;
-      inspect.hidden = !canPickCandle || Boolean(lastCandle) || current === 'market';
+      inspect.hidden = !canPickCandle || Boolean(lastCandle);
       candle.hidden = !lastCandle;
       const isRow = current === 'history' || current === 'position';
       if (isRow) {
@@ -402,13 +500,23 @@
       card.toggleAttribute('data-insight', analysis);
       card.setAttribute('aria-label', analysis ? title[current] ?? candle.textContent : tr('注文前分析', 'Pre-trade analysis'));
       nav.hidden = !chartSymbol && !lastRow;
-      for (const [node, pressed] of [[order, !analysis], [market, current === 'market'], [selected, isRow], [candle, current === 'candle']])
+      const comparing = current === 'analysis' || current === 'similar';
+      for (const [node, pressed] of [[order, !analysis || comparing], [market, current === 'market'],
+        [selected, isRow], [candle, current === 'candle'], [review, current === 'review']])
         node.setAttribute('aria-pressed', String(pressed));
       view.hidden = !analysis;
       view.replaceChildren();
       reveal();
-      card.scrollTop = 0;
+      card.scrollTop = analysis ? 0 : orderScroll;
       if (!analysis) return;
+      if (comparing || current === 'review') {
+        if (comparing) comparisonView(current, pick.estimate, valid);
+        else {
+          view.append(el('div', 'topline', el('h2', '', title[current]), note(name + ' · ' + chartSymbol)));
+          reviewView(valid);
+        }
+        return;
+      }
       if (current === 'candle') {
         const again = button(tr('別の足を選択', 'Pick another candle'), inspectCandle);
         again.id = 'candle-again';
@@ -446,16 +554,18 @@
         void imported(block, { ...pick, symbol: asset }, valid);
       }
       if (context.venue === 'phoenix') view.append(note(tr('1 USDC＝1 USDと仮定。', 'Assumes 1 USDC = 1 USD.')));
-      if (current === 'market' && canPickCandle) {
-        const pickBar = button(tr('チャートの足を選択', 'Pick a chart candle'), inspectCandle);
+      if (current === 'market' && canPickCandle && lastCandle) {
+        const pickBar = button(tr('別の足を選択', 'Pick another candle'), inspectCandle);
         pickBar.id = 'inspect-market-candle';
-        view.append(pickBar);
+        view.prepend(pickBar);
       }
-      if (current === 'market') view.append(button(tr('更新', 'Refresh snapshot'), () => show({ kind: 'market', symbol: asset })));
-      if (current !== 'position') view.append(button(tr('取引レビューを開く ↗', 'Trade review ↗'), async () => {
-        const result = await send('open-analysis', { section: 'journal' }).catch(() => null);
-        if (valid() && !result?.opened) view.append(note(tr('拡張を再読み込みしてください。', 'Reload the extension.')));
-      }));
+      if (current === 'market') {
+        view.append(button(tr('更新', 'Refresh snapshot'), () => show({ kind: 'market', symbol: asset })));
+        if (editing) view.append(detailButton(tr('市況チャートを別タブで開く ↗', 'Market chart in new tab ↗'),
+          'market-view', 'market', valid));
+      }
+      if (!editing && current !== 'position') view.append(detailButton(tr('取引レビューを別タブで開く ↗', 'Trade review in new tab ↗'),
+        'market-review', 'journal', valid));
     }
 
     function observe(e) {
@@ -494,17 +604,28 @@
       const affects = symbol => !Array.isArray(markets) || markets.includes(context.venue + '/' + symbol);
       const resetRow = lastRow && affects(lastRow.tab ? chartSymbol : lastRow.symbol);
       const resetCandle = lastCandle && affects(chartSymbol);
-      if (resetRow || resetCandle || (current === 'market' && affects(chartSymbol))) {
-        const showing = (resetRow && ['history','position'].includes(current)) || (resetCandle && current === 'candle') ||
-          (current === 'market' && affects(chartSymbol));
+      // Both comparison sections reference the same estimate, even while
+      // only its public backtest is visible.
+      const resetView = ['review','similar','analysis','market'].includes(current) && affects(chartSymbol);
+      if (affects(chartSymbol)) lastPlan = null;
+      if (resetRow || resetCandle || resetView) {
+        const showing = (resetRow && ['history','position'].includes(current)) || (resetCandle && current === 'candle') || resetView;
         if (resetRow) { lastRow = null; selected.hidden = true; }
-        if (resetCandle) { stopForming(); lastCandle = null; candle.hidden = true; }
+        if (resetCandle) {
+          stopForming();
+          lastCandle = null;
+          candle.hidden = true;
+          inspect.hidden = !canPickCandle;
+        }
         if (showing) show({kind:'order'});
       }
     }
     return {
       eraseMarkets,
-      candle: bar => show({ kind: 'candle', bar }),
+      compare: (kind, estimate) => show({kind, estimate}),
+      saved({terms, entryPrice, takeProfitPrice, stopLossPrice}) {
+        lastPlan = { side:terms.side, notional:terms.notional, entryPrice, takeProfitPrice, stopLossPrice };
+      },
       order: () => show({ kind: 'order' }),
       market: () => chartSymbol && show({ kind: 'market', symbol: chartSymbol }),
       destroy: () => { ++revision; stopForming(); controller.abort(); },

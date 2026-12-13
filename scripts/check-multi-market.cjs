@@ -115,7 +115,9 @@ async function checkOrder(browser, venue, symbol, { chartPage, live = Boolean(ch
         await page.locator('.item-select--sizeUnit:visible').filter({ hasText: /^USD$/ }).waitFor();
       }
     }
-    assert.equal(await panel.read(root => !root.getElementById('inspect-candle').hidden && !root.getElementById('pick-chart').hidden), true);
+    assert.ok(await panel.read(root => !root.getElementById('pick-chart') &&
+      root.querySelectorAll('#inspect-candle:not([hidden]),#last-candle:not([hidden])').length === 1),
+    'one chart entry point per market');
     const unit = ['bulk', 'gmtrade'].includes(venue) ? 'USD' : symbol;
     const quantity = unit === 'USD' ? '120' : venue === 'jupiter' ? '1' : '0.05';
     if (!live && venue === 'bulk') {
@@ -228,11 +230,20 @@ async function checkOrder(browser, venue, symbol, { chartPage, live = Boolean(ch
     }
     await plans.close();
     if (!live) {
+      const tabs = browser.pages().length;
+      await panel.click('#order-analysis');
+      assert.ok(await panel.read(root => root.getElementById('analysis-dashboard')?.checkVisibility()));
+      assert.equal(browser.pages().length, tabs, 'no new tab for the in-panel estimate');
       if (venue === 'bulk') {
-        const [analysis] = await Promise.all([browser.waitForEvent('page'), panel.click('#order-analysis')]);
+        const [analysis] = await Promise.all([browser.waitForEvent('page'), panel.click('#analysis-dashboard')]);
         await analysis.waitForFunction(({ symbol, expected }) => document.getElementById('asset')?.value === symbol &&
           document.getElementById('notional')?.valueAsNumber === expected, { symbol, expected });
         await analysis.close();
+      }
+      await panel.click('#panel-order');
+      assert.equal(await field.inputValue(), quantity);
+      assert.equal((await panel.observation()).notional, state.notional);
+      if (venue === 'bulk') {
         const editor = await openDailyEditor(page, panel);
         assert.match(await editor.locator('#context').textContent(), new RegExp('BULK · ' + symbol + '\\s'));
         await editor.close();

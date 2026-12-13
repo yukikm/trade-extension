@@ -8,7 +8,7 @@
   const range = (start, end) => date(start) + ' – ' +
     (date(start).slice(0, 10) === date(end).slice(0, 10) ? date(end).slice(11) : date(end)) + ' UTC';
 
-  function create({ el, note, button, sideText, number, pct, figure, tone, reviewButton, send, linkedOrder, openCandle, amount, venue, symbol = 'SOL' }) {
+  function create({ el, note, button, sideText, number, pct, figure, tone, reviewButton, send, linkedOrder, openCandle, replay, amount, venue, symbol = 'SOL' }) {
     const actions = {
       '新規': tr('新規', 'Open'), '増玉': tr('増玉', 'Add'),
       '部分決済': tr('部分決済', 'Reduce'), '決済': tr('決済', 'Close'),
@@ -172,16 +172,46 @@
         kind: 'candle', asset: symbol, venue, start: bar.start, end, time: end, minutes: bar.minutes,
         token: reply.candle.fundamentalsToken,
       } });
-      // Pin the displayed order. An expired or replaced estimate must never
-      // silently open the dashboard with a different notional or side.
+      // Both actions are pinned to the displayed order. A replaced estimate
+      // must never silently select a new size or the unlinked defaults.
       const order = linkedOrder();
-      const label = order ? tr('注文条件でバックテスト ↗', 'Backtest with order settings ↗') :
-        tr('この足でバックテスト ↗', 'Backtest this candle ↗');
+      const label = order ? tr('注文条件でバックテスト', 'Backtest with order settings') :
+        tr('この足でバックテスト', 'Backtest this candle');
       const status = note('');
       status.setAttribute('role', 'status');
       status.hidden = true;
-      const dashboard = button(label, async () => {
-        if (!valid()) return;
+      const output = el('div', 'block');
+      output.id = 'candle-replay-output';
+      const run = button(label, async () => {
+        if (!valid() || run.disabled) return;
+        if (output.childElementCount) {
+          output.hidden = !output.hidden;
+          run.setAttribute('aria-expanded', String(!output.hidden));
+          run.textContent = output.hidden ? label : tr('バックテストを閉じる', 'Hide backtest');
+          return;
+        }
+        run.disabled = true;
+        status.hidden = false;
+        status.textContent = tr('選択時点までの市場データを照合中…', 'Checking market data up to the selected close…');
+        try {
+          const result = await openCandle(bar, order?.id, true);
+          if (!valid()) return;
+          if (!result?.ok) throw Error(result?.error || tr('試算できませんでした。', 'Backtest unavailable.'));
+          output.replaceChildren(replay(result));
+          status.hidden = true;
+          run.setAttribute('aria-expanded', 'true');
+          run.textContent = tr('バックテストを閉じる', 'Hide backtest');
+          run.scrollIntoView({ block:'start' });
+        } catch (error) {
+          if (valid()) status.textContent = error.message;
+        } finally { run.disabled = false; }
+      });
+      run.id = 'candle-replay';
+      run.className = 'primary';
+      run.setAttribute('aria-controls', output.id);
+      run.setAttribute('aria-expanded', 'false');
+      const dashboard = button(tr('詳細な検証を別タブで開く ↗', 'Full backtest in new tab ↗'), async () => {
+        if (!valid() || dashboard.disabled) return;
         dashboard.disabled = true;
         status.hidden = true;
         try { await openCandle(bar, order?.id); }
@@ -192,12 +222,12 @@
         } finally { dashboard.disabled = false; }
       });
       dashboard.id = 'candle-dashboard';
-      dashboard.className = 'primary';
+      dashboard.className = 'external';
+      const orderInfo = order ? el('div', 'pair', el('span', '', tr('連携中の注文', 'Linked order')),
+        figure(sideText(order.side) + ' · ' + amount(order.notional))) :
+        note(tr('注文未連携 · 初期設定の元本 $1,000 と $500 で比較します。', 'No linked order · Comparing default sizes of $1,000 and $500.'));
+      metrics.after(el('section', 'block', orderInfo, run, status, output, dashboard));
       again.before(trades(reply.activity, valid));
-      if (order) again.before(el('div', 'pair', el('span', '', tr('連携中の注文', 'Linked order')),
-        figure(sideText(order.side) + ' · ' + amount(order.notional))));
-      else again.before(note(tr('注文条件を引き継がずに開きます。', 'Opens without linked order settings.')));
-      again.before(dashboard, status);
       return true;
     }
     render.forming = function(view, bar, again) {

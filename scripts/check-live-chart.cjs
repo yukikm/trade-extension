@@ -147,7 +147,7 @@ async function check(context, venue) {
     for (const left of (oneMinute ? [0.7] : [0.6, 0.7])) {
       await pauseUntil(() => selector(left).catch(() => null), 25000, 'venue candle');
       const tabs = context.pages().length;
-      await panel.click(inline ? (left === 0.6 || oneMinute ? '#inspect-candle' : '#candle-again') : '#pick-chart');
+      await panel.click(left === 0.6 || oneMinute ? '#inspect-candle' : '#candle-again');
       await page.waitForTimeout(350);
       const box = await plot.boundingBox();
       const { x, y, expected, pointer } = await hoverCandle(page, frame, box, left,
@@ -155,30 +155,30 @@ async function check(context, venue) {
       await pointer.check();
       await page.mouse.click(x, y);
       await pointer.dispose();
+      const actual = await pauseUntil(async () => {
+        const state = await panel.read(root => ({
+          feedback: root.querySelector('#inspect-status:not([hidden])')?.innerText,
+          prices: root.querySelector('#candle-metrics')?.innerText,
+          interval: root.querySelector('#insight h2')?.nextElementSibling?.innerText,
+          verified: Boolean(root.querySelector('#candle-metrics table')),
+        }));
+        if (state.feedback && !/30秒|30 seconds/.test(state.feedback)) throw Error(state.feedback);
+        if (state.prices && !state.verified && !/照合中|Checking public candles/.test(state.prices)) throw Error(state.prices);
+        return state.verified && !state.feedback && state;
+      }, 35000, 'inline OHLC check');
+      const time = Date.parse(actual.interval.slice(0, 16).replace(' ', 'T') + ':00Z') / 1000;
+      assert.ok(expected.wall === time || expected.wall === time + expected.offset / 1000, actual.interval);
+      assert.equal(context.pages().length, tabs);
       if (inline) {
-        const actual = await pauseUntil(async () => {
-          const state = await panel.read(root => ({
-            feedback: root.querySelector('#inspect-status:not([hidden])')?.innerText,
-            prices: root.querySelector('#candle-metrics')?.innerText,
-            interval: root.querySelector('#insight h2')?.nextElementSibling?.innerText,
-            verified: Boolean(root.querySelector('#candle-metrics table')),
-          }));
-          if (state.feedback && !/30秒|30 seconds/.test(state.feedback)) throw Error(state.feedback);
-          if (state.prices && !state.verified && !/照合中|Checking public candles/.test(state.prices)) throw Error(state.prices);
-          return state.verified && !state.feedback && state;
-        }, 35000, 'inline OHLC check');
-        const time = Date.parse(actual.interval.slice(0, 16).replace(' ', 'T') + ':00Z') / 1000;
-        assert.ok(expected.wall === time || expected.wall === time + expected.offset / 1000, actual.interval);
-        assert.equal(context.pages().length, tabs);
         console.log(venue, symbol, actual.interval, actual.prices.replaceAll('\n', ' '));
         if (left === 0.6) await changeResolution(frame, page, plot);
         continue;
       }
-      const analysis = await pauseUntil(async () => {
-        const feedback = await panel.read((root) => root.getElementById('chart-status').textContent);
-        if (feedback && !/30秒|分析を開きました/.test(feedback)) throw Error(feedback);
-        return context.pages().find((p) => p.url().startsWith('chrome-extension:') && p.url().includes('bar='));
-      }, 7000, 'selected candle in dashboard');
+      const [analysis] = await Promise.all([
+        context.waitForEvent('page', { timeout: 10000 }),
+        panel.click('#candle-dashboard'),
+      ]);
+      await analysis.waitForURL(url => url.protocol === 'chrome-extension:' && url.searchParams.has('bar'));
       assert.equal(new URL(analysis.url()).searchParams.get('symbol'),symbol);
       const packet = JSON.parse(new URL(analysis.url()).searchParams.get('bar'));
       if (order) {
@@ -224,6 +224,7 @@ async function check(context, venue) {
     }
     if (journey) {
       await page.bringToFront();
+      await panel.click('#panel-order');
       await require('./check-multi-market.cjs').checkOrder(context, venue, symbol, { chartPage:page });
     }
   } catch (error) {

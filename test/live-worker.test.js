@@ -627,6 +627,8 @@ test('live replay separates entry modes in the cache and freezes the reference a
   assert.equal(plan.thresholdPct, 0.5);
   assert.deepEqual(plan.reference, similar.reference);
   assert.equal(plan.results.evaluated, similar.evaluated);
+  assert.equal(similar.asOf, until);
+  assert.deepEqual(similar.results, plan.results);
   assert.equal(plan.results.cases, undefined);
   for (const segment of Object.values(plan.results.split)) {
     assert.ok(segment.count > 0);
@@ -639,6 +641,28 @@ test('live replay separates entry modes in the cache and freezes the reference a
   const latest = await calculate({ signalMode: 'similar' });
   await assert.rejects(calculate({ signalMode: 'unknown' }), /入口条件/);
   await assert.rejects(service.save(scope, latest.id), /更新/);
+});
+
+test('the inline comparison only receives aggregate evidence, without account or trade identifiers', async () => {
+  const until = Math.floor(start / barMs) * barMs;
+  const service = createLiveService({
+    clock: () => start, fetcher: fixture().fetcher, load: async () => replayWindow(until),
+    readSimilar: async () => ({
+      similarSnapshot: {
+        matchedRows: [{ id: 'private-trade', account: 'private-account' }],
+        stats: { count: 1, wins: 1, exact: { total: '9.805', mean: '9.805', tailMean: '9.805' } },
+        coverage: { eligible: 5, available: 4, matched: 1 },
+        tradeOnly: true,
+      },
+    }),
+  });
+  await service.refresh('bulk', 'tab');
+  const { estimate } = await service.estimate('bulk', 'tab', draft);
+  assert.deepEqual(estimate.similar, {
+    count: 1, wins: 1, tradeOnly: true, total: '+$9.81', mean: '+$9.81', tail: '+$9.81',
+    eligible: 5, available: 4, matched: 1,
+  });
+  assert.doesNotMatch(JSON.stringify(estimate), /private-account|private-trade/);
 });
 
 test('half-cent replay means agree across the order panel and saved periods; daily downside needs matched settlements', async () => {

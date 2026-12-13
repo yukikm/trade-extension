@@ -22,9 +22,10 @@ async function checkEnglish(panel) {
   assert.equal(display.lang, 'en');
   assert.ok(display.labels.includes('Pre-trade analysis'));
   assert.ok(display.labels.includes('Close analysis panel'));
+  assert.ok(display.labels.includes('Trade review'));
   assert.doesNotMatch([display.text, ...display.labels].join(' '), /[ぁ-んァ-ヶ一-龥]/);
   for (const label of ['Backtest this size', 'Daily P&L after downside',
-    'Order safeguards', 'Save plan', 'Trade review', 'Saved plans']) assert.ok(display.text.includes(label), label);
+    'Order safeguards', 'Save plan', 'Review', 'Saved plans']) assert.ok(display.text.includes(label), label);
 }
 
 async function editorCheck(page, panel) {
@@ -127,7 +128,7 @@ async function editorCheck(page, panel) {
     await panel.click('Save plan');
     await pauseUntil(() => panel.read(root => root.getElementById('status').textContent.includes('Plan saved on this device')));
     await checkEnglish(panel);
-    const [plans] = await Promise.all([context.waitForEvent('page'), panel.click('Saved plans ↗')]);
+    const [plans] = await Promise.all([context.waitForEvent('page'), panel.click('Saved plans in new tab ↗')]);
     await plans.locator('.plan-item').filter({ hasText: '127.45' }).waitFor();
     const [saved] = await plans.evaluate(async () => (await import('./storage.js')).allPlans());
     assert.deepEqual([saved.side, saved.inputValue, saved.notional, saved.quote.priceKind, saved.dailyProjection.baseline],

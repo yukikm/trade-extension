@@ -47,7 +47,7 @@
     :host { all:initial; position:fixed; z-index:2147483646; left:12px; bottom:12px; color-scheme:dark; }
     :host([data-right]) {left:auto;right:12px}
     * {box-sizing:border-box}
-    .card {width:min(358px,calc(100vw - 24px));max-height:calc(100vh - 24px);overflow:auto;scroll-padding-top:52px;
+    .card {width:min(358px,calc(100vw - 24px));max-height:calc(100vh - 24px);overflow:auto;overscroll-behavior:contain;scroll-padding-top:104px;
       border:1px solid #50766c;border-radius:13px;background:#112723;color:#eef7f1;box-shadow:0 8px 34px #0006;
       font:13px/1.48 system-ui,-apple-system,sans-serif;scrollbar-width:thin}
     [hidden] {display:none!important}
@@ -57,11 +57,12 @@
     button:disabled {opacity:.55;cursor:default}
     button:hover:not(:disabled), select:hover {border-color:#a0c5a2}
     :focus-visible {outline:2px solid #d3ed9b;outline-offset:2px}
-    .bar {position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;background:#16342c}
+    .panel-head {position:sticky;top:0;z-index:1;background:#112723}
+    .bar {display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;background:#16342c}
     .brand {font-size:14px;font-weight:720;display:flex;gap:7px;align-items:center}
     .mark {width:12px;height:12px;display:inline-block;background:linear-gradient(135deg,#d7eda3 53%,#6fa88f 54%);border-radius:2px}
     .tools {display:flex;gap:3px}.tools button {padding:4px 7px;min-height:27px;font-size:11px;white-space:nowrap}
-    .main {display:grid;gap:10px;padding:11px 13px}
+    .main {display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:11px 13px}
     fieldset {margin:0;padding:0;border:0;min-width:0}
     label {display:grid;gap:3px;color:#c5d9cf;font-size:11px}
     input,select {width:100%;min-width:0;font-size:13px}
@@ -83,7 +84,12 @@
     thead th {color:#d9e8de;font-weight:600}
     .up {color:#bde8ae}.down {color:#ffb6a8}
     .status {font-size:12px;line-height:1.45;margin:0;color:#e0edcf;overflow-wrap:anywhere}
-    .cta button {font-size:12px}.primary {color:#1d362c;background:#d3e79f;border-color:#d3e79f;font-weight:650}
+    .cta button {font-size:12px;align-self:stretch}
+    .bar .symbol {font-size:11px;font-weight:600;color:#c8dfaf}
+    .compact .symbol {display:none}
+    .external {font-size:12px;color:#c5d9cf;background:transparent}
+    @media(max-width:380px){.bar .symbol {display:none}.bar {flex-wrap:wrap;gap:4px}.tools button {padding:3px 5px}}
+    .primary {color:#1d362c;background:#d3e79f;border-color:#d3e79f;font-weight:650}
     .compact {width:auto;min-width:190px}.compact .bar {border-radius:13px}
     .position-change .position-line {display:flex;justify-content:space-between;gap:8px;font-size:12px;overflow-wrap:anywhere}
     .position-change .position-line b {text-align:right;min-width:0}
@@ -172,6 +178,9 @@
         id: 'manual-ui',
         hidden: '',
       }),
+      box('row cta',
+        button('order-analysis',tr('この数量でバックテスト', 'Backtest this size'),{disabled:''}),
+        button('order-history',tr('この方向の類似取引', 'Similar trades on this side'),{disabled:''})),
       el(
         'details',
         {},
@@ -291,15 +300,13 @@
       el('p', { id: 'daily-status', class: 'note', role: 'status', hidden: '' }),
       p('basis', 'note'),
       el('p', { id: 'signal-status', class: 'note', hidden: '' }),
-      box('row',button('order-history',tr('この方向の類似取引 ↗', 'Similar trades on this side ↗'),{disabled:''}),
-        button('order-analysis',tr('この数量でバックテスト ↗', 'Backtest this size ↗'),{disabled:''})),
-      button('order-explain',tr('比較の根拠を見る ↗', 'See comparison evidence ↗'),{disabled:''}),
       el('p', { id: 'status', role: 'status', class: 'status' })
     );
     const bar = el(
       'header',
       { class: 'bar' },
-      el('span', { class: 'brand' }, el('i', { class: 'mark', 'aria-hidden': 'true' }), 'Perp Atlas'),
+      el('span', { class: 'brand' }, el('i', { class: 'mark', 'aria-hidden': 'true' }), 'Perp Atlas',
+        el('span', { class:'symbol' }, symbol)),
       box(
         'tools',
         button('dock', tr('右へ移動', 'Move right')),
@@ -311,19 +318,17 @@
       'div',
       { class: 'main', id: 'body' },
       el('p', { id: 'unsupported', class: 'unsupported', hidden: '' }),
-      box('row', button('market-view', tr(symbol + ' の市況 ↗', symbol + ' market ↗')), button('pick-chart', tr('足を選んで検証 ↗', 'Backtest a candle ↗'))),
-      p('chart-status', 'note'),
       form,
       box(
         'row cta',
         button('save', tr('計画を保存', 'Save plan'), { class: 'primary', disabled: '' }),
-        button('dashboard', tr('取引レビューを開く ↗', 'Trade review ↗'))
+        ...(!symbol ? [button('dashboard', tr('取引レビューを別タブで開く ↗', 'Trade review in new tab ↗'))] : [])
       ),
-      button('saved-plans', tr('保存した計画を見る ↗', 'Saved plans ↗'), { hidden: '' }),
+      button('saved-plans', tr('全計画を別タブで開く ↗', 'Saved plans in new tab ↗'), { hidden: '', class:'external' }),
       button('jupiter-result', tr('この計画の送信結果リンクを選ぶ', 'Select the submission result link for this plan'), { hidden: '' }),
       button('gm-result', tr('この計画の送信結果リンクを選ぶ','Select submission link for this plan'), {hidden:''})
     );
-    shadow.append(el('section', { class: 'card', 'aria-label': tr('注文前分析', 'Pre-trade analysis') }, bar, body));
+    shadow.append(el('section', { class: 'card', 'aria-label': tr('注文前分析', 'Pre-trade analysis') }, box('panel-head', bar), body));
   }
 
   function createPanel(context, path, forceOpen, marketSymbol, changedMarket) {
@@ -335,7 +340,7 @@
     const shadow = host.attachShadow({ mode: 'closed' });
     const { symbol } = context;
     const editing = ['SOL', 'BTC', 'ETH'].includes(symbol);
-    buildPanel(shadow, editing ? symbol : 'SOL');
+    buildPanel(shadow, editing ? symbol : '');
     // Keep panel edits and keyboard shortcuts out of the venue's bubbling handlers.
     for (const type of ['keydown', 'keyup', 'keypress', 'input', 'change', 'click']) {
       shadow.addEventListener(type, (event) => event.stopPropagation());
@@ -475,7 +480,7 @@
       if (['open-analysis', 'live-analysis', 'live-daily-editor', 'live-click-review'].includes(type))
         cancelCandle();
       const lane = type === 'live-market' ? 'order' :
-        ['live-click-market','live-candle','live-click-exits'].includes(type) ? 'inspection' : null;
+        ['live-click-market','live-candle','live-candle-replay','live-click-exits'].includes(type) ? 'inspection' : null;
       if (!lane) return chrome.runtime.sendMessage({ type, path, ...more });
       stopPublicReads(lane);
       const token = crypto.randomUUID();
@@ -487,7 +492,7 @@
     function clearOutputs(text) {
       clearTimeout(estimateTimer);
       estimate = null;
-      for (const id of ['order-history','order-analysis','order-explain','store-rule']) byId(id).disabled = true;
+      for (const id of ['order-history','order-analysis','store-rule']) byId(id).disabled = true;
       byId('save').disabled = watchButton.disabled = true;
       dailyRow.hidden = dailyStatus.hidden = true;
       fixed(dailyStatus, '');
@@ -922,7 +927,7 @@
             appliedRuleId = null;
             ruleStatus(tr('保存版と条件が一致しないため、手動設定で試算しました。', 'Inputs differ from the saved version. This estimate uses manual settings.'));
           }
-          for (const id of ['order-history','order-analysis','order-explain','store-rule']) byId(id).disabled = false;
+          for (const id of ['order-history','order-analysis','store-rule']) byId(id).disabled = false;
           const { current, comparison, dailyProjection: daily } = estimate;
           if (daily) {
             dailyRow.hidden = dailyStatus.hidden = false;
@@ -1124,18 +1129,7 @@
       hiddenPath = path;
       controller.destroy();
     };
-    byId('market-view').hidden = !editing;
-    byId('pick-chart').hidden = !editing;
-    byId('market-view').onclick = async (e) => {
-      if (!e.isTrusted || !active()) return;
-      try {
-        const reply = await send('open-analysis', { section: 'market' });
-        if (!reply?.opened) throw Error();
-      } catch { if (active()) fixed(byId('chart-status'), tr('市況を開けませんでした。', 'Could not open the market view.')); }
-    };
-    // The inline view and the direct backtest share one selection. Switching
-    // context releases it immediately, even if the MAIN-world script is still
-    // starting or awaiting exportData. Ignore late replies from prior picks.
+    // Changing view cancels the picker, including a queued MAIN-world injection.
     let selection;
     function cancelCandle(message = '', keepPreview = false) {
       if (!selection) return;
@@ -1155,7 +1149,7 @@
         fixed(feedback, tr('先に注文欄の選択を終了してください。', 'Finish selecting the order field first.'));
         return;
       }
-      const controls = [...shadow.querySelectorAll('#pick-chart,#inspect-candle,#inspect-market-candle,#candle-again')];
+      const controls = [...shadow.querySelectorAll('#inspect-candle,#inspect-market-candle,#candle-again')];
       const token = crypto.randomUUID();
       const listeners = new AbortController();
       const end = () => cancelCandle(tr('足の選択を終了しました。', 'Candle selection ended.'));
@@ -1181,32 +1175,25 @@
         result?.bar?.provisional === true);
       return result?.bar;
     }
-    async function openCandle(bar, estimateId) {
+    function checkOrder(estimateId) {
       sizeBinder?.refresh();
       if (byId('source').value === 'field') priceBinder?.refresh();
-      if (estimateId && estimate?.id !== estimateId)
-        throw Error(tr('選択中に注文試算が変わりました。現在の数量と足を確認して選び直してください。', 'The estimate changed during selection. Check the current size and select the candle again.'));
+      if (estimateId && (estimate?.id !== estimateId || estimate.validUntil <= Date.now() || estimate.orderIdentity !== orderIdentity()))
+        throw Error(tr('注文試算が変わりました。数量と条件を確認して選び直してください。', 'The estimate changed. Check the size and settings, then select again.'));
+    }
+    async function openCandle(bar, estimateId, inline = false) {
+      checkOrder(estimateId);
+      if (inline) {
+        const reply = await send('live-candle-replay', { bar, id: estimateId });
+        if (active()) checkOrder(estimateId);
+        return reply;
+      }
       const result = estimateId
         ? await send('live-analysis', { id: estimateId, section: 'analysis', bar })
         : await send('open-analysis', { bar });
       if (!result?.opened) throw Error(result?.error || tr('選択足を開けませんでした。', 'Could not open the selected candle.'));
     }
-    byId('pick-chart').onclick = async (e) => {
-      const button = byId('pick-chart'), feedback = byId('chart-status');
-      if (!e.isTrusted || !active() || button.disabled) return;
-      try {
-        const estimateId = estimate?.id;
-        const bar = await selectCandle(feedback);
-        if (!bar) return;
-        if (bar.provisional) {
-          insights.candle(bar);
-          return;
-        }
-        await openCandle(bar, estimateId);
-        if (active()) fixed(feedback, tr('選択した足の分析を開きました。', 'Opened analysis for the selected candle.'));
-      } catch (err) { if (active()) fixed(feedback, err.message || tr('足を選び直してください。', 'Select the candle again.')); }
-    };
-    byId('dashboard').onclick = async (e) => {
+    if (!editing) byId('dashboard').onclick = async (e) => {
       if (!e.isTrusted || !active()) return;
       try {
         const result = await send('open-analysis', { section: 'journal' });
@@ -1218,7 +1205,8 @@
     byId('saved-plans').onclick = async (e) => {
       if (!e.isTrusted || !active()) return;
       try {
-        await send('open-analysis', { section: 'plans' });
+        const reply = await send('open-analysis', { section: 'plans' });
+        if (!reply?.opened) throw Error();
       } catch {
         fixed(byId('status'), tr('保存済み計画を開けませんでした。', 'Could not open saved plans.'));
       }
@@ -1256,6 +1244,7 @@
           return;
         }
         savedId = id;
+        insights?.saved(estimate);
         if (watch && result.token) {
           stopWatch=globalThis.PerpAtlasSubmission.watch({
             venue:context.venue,id,validUntil,token:result.token,active:()=>active() && open,send,
@@ -1274,7 +1263,7 @@
           });
         } else if (watch) fixed(watchStatus,tr('保存のみ完了。自動照合の条件を確認できません。','Saved only. Automatic checking is unavailable.'));
         byId('saved-plans').hidden = false;
-        fixed(byId('status'), tr('この端末に注文計画を保存しました。', 'Plan saved on this device.'));
+        fixed(byId('status'), tr('この端末に注文計画を保存しました。「レビュー」で確認できます。', 'Plan saved on this device. See Review for a summary.'));
       } catch {
         if (active() && own === generation) fixed(byId('status'), tr('注文計画を保存できませんでした。', 'Could not save the plan.'));
       } finally {
@@ -1285,16 +1274,13 @@
         }
       }
     };
-    for (const [id,section] of [['order-history','similar'],['order-analysis','analysis'],['order-explain','explain']]) {
-      byId(id).onclick = async (event) => {
-        if (!event.isTrusted || !active()) return;
-        sizeBinder?.refresh();
-        if (byId('source').value === 'field') priceBinder?.refresh();
-        if (!estimate) return;
+    for (const [id,section] of [['order-history','similar'],['order-analysis','analysis']]) {
+      byId(id).onclick = event => {
+        if (!event.isTrusted || !active() || !estimate) return;
         try {
-          const result = await send('live-analysis',{id:estimate.id,section});
-          if (!result?.opened) throw Error(result?.error || tr('分析画面を開けませんでした。', 'Could not open the analysis view.'));
-        } catch (err) { if (active()) fixed(byId('status'),err.message); }
+          checkOrder(estimate.id);
+          insights?.compare(section, estimate);
+        } catch (err) { fixed(byId('status'), err.message); }
       };
     }
     let savedRules = [];
@@ -1422,7 +1408,7 @@
     document.addEventListener('visibilitychange', visible);
     const insights = globalThis.PerpAtlasClick?.mount({
       shadow, context, symbol: marketSymbol, name: names[context.venue], send, active, editing, amount, priceFormat, utc,
-      openCandle, selectCandle, cancelCandle, stopPublicReads,
+      openCandle, selectCandle, cancelCandle, stopPublicReads, checkOrder,
       linkedOrder: () => estimate && estimate.validUntil > Date.now()
         ? { id: estimate.id, notional: estimate.notional, side: byId('side').value } : null,
       bound: input => sizeBinder?.tracks(input) || priceBinder?.tracks(input),
@@ -1436,6 +1422,7 @@
         stopWatch?.();
         accountTracking?.eraseAccount(message.account);
         guard?.eraseAccount(message.account);
+        if (estimate) delete estimate.similar;
         insights?.eraseMarkets(message.markets);
         if (automatic?.account === message.account) displayBulkDaily(null);
       },

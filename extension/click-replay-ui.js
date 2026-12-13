@@ -1,0 +1,78 @@
+// Display aggregate evidence only. Shared by the live estimate and an explicit
+// historical candle replay. Neither path needs an account or execution IDs.
+(() => {
+  const { tr } = globalThis.PerpAtlasI18n;
+  function create({ el, note, pair, stats, metric, figure, amount, money, sideText, date }) {
+    function replay({ terms, asOf, current, comparison, results, historyReason, assumptions, usdAssumption }) {
+      const { side, holdMinutes, notional, compareNotional, thresholdPct, signalMode } = terms;
+      const area = el('section', 'block',
+        el('div', 'topline', el('h3', '', tr('仮想損益 · 全量新規', 'Simulated P&L · new exposure')), note(date(asOf))),
+        note([sideText(side), holdMinutes + tr('分', ' min'),
+          signalMode === 'similar' ? tr('類似する現物5分足', 'Similar 5-minute spot candles')
+            : tr('現物15分変動幅 ', '15-minute spot move ') + thresholdPct + '%'].join(' · ')));
+      if (results?.evaluated) {
+        const { evaluated, signals, split, missingSpot, missingPerp, pending } = results;
+        area.append(stats(
+          metric(tr('評価した局面', 'Setups evaluated'), String(evaluated)),
+          metric(tr('入口条件に一致', 'Entry signals'), String(signals))));
+        const table = el('table', 'results replay-table',
+          el('thead', '', el('tr', '', el('th', '', tr('想定元本', 'Notional')),
+            el('th', '', figure(amount(notional))), el('th', '', figure(amount(compareNotional))))));
+        const rows = el('tbody');
+        function row(label, a, b) {
+          const cell = n => el('td', '', figure(money(n), n));
+          rows.append(el('tr', '', el('th', '', label), cell(a), cell(b)));
+        }
+        row(tr('1回平均', 'Average'), current.mean, comparison.mean);
+        row(tr('下位10%平均', 'Worst 10% avg.'), current.worstDecileMean, comparison.worstDecileMean);
+        row(tr('利益時平均', 'Average win'), current.winMean, comparison.winMean);
+        row(tr('損失時平均', 'Average loss'), current.lossMean, comparison.lossMean);
+        for (const [label, period] of [[tr('前半70%', 'First 70%'), split.earlier], [tr('後半30%', 'Last 30%'), split.later]]) {
+          row(label + ' (' + period.count + ')', period.mean, period.comparisonMean);
+        }
+        table.append(rows);
+        area.append(table, note(tr('期間別は1回平均。括弧内は件数。', 'Period averages with sample counts in parentheses.')),
+          note(tr('現物不足 ', 'Missing spot ') + missingSpot + tr(' · 先物不足 ', ' · Missing perp ') +
+            missingPerp + tr(' · 未決済 ', ' · Pending ') + pending));
+      } else {
+        area.append(pair(tr('想定元本', 'Notionals'), amount(notional) + ' / ' + amount(compareNotional)),
+          el('h3', 'no-setups', tr('試算できる局面がありません', 'No setups to evaluate')));
+        if (results) area.append(note(results.signals
+          ? tr('入口条件に一致した局面の決済を確認できません。', 'The matching setups have no verified exits.')
+          : tr('対象期間の入口条件と価格データを確認してください。', 'Check the entry conditions and price coverage for this period.')));
+      }
+      if (historyReason) area.append(note(historyReason));
+      if (usdAssumption) area.append(note(usdAssumption));
+      if (assumptions?.length) area.append(el('details', '',
+        el('summary', '', tr('比較の根拠・費用の仮定', 'Method and cost assumptions')),
+        el('div', 'block', ...assumptions.map(note))));
+      return area;
+    }
+
+    function similar({ terms, asOf, similar: s, similarEvidenceState }) {
+      const area = el('section', 'block',
+        el('div', 'topline', el('h3', '', tr('取込履歴 · ', 'Imported · ') + sideText(terms.side)), note(date(asOf))),
+        note(tr('直近100件の決済から同じ銘柄・方向を選び、新規時の現物5分足の騰落方向と出来高区分を比較します。',
+          'From the last 100 closes, match this asset and side, then compare spot direction and volume range at entry.')));
+      if (!s) {
+        area.append(note(similarEvidenceState === 'ambiguous'
+          ? tr('口座を一つに絞れません。取引レビューで口座を選んでください。', 'Multiple accounts found. Choose one in Trade review.')
+          : tr('取込履歴または比較する現物足を確認できません。履歴と公開価格を更新してください。',
+            'History or spot candles are unavailable. Refresh imported trades and public prices.')));
+        return area;
+      }
+      area.append(pair(tr('現物足を確認 / 同じ銘柄・方向', 'Spot available / same asset and side'), s.available + ' / ' + s.eligible),
+        pair(tr('損益を確認 / 類似取引', 'Verified P&L / matches'), s.count + ' / ' + s.matched));
+      if (s.count) {
+        area.append(stats(metric(tr('勝率', 'Win rate'), (100 * s.wins / s.count).toFixed(1) + '%'),
+          metric(s.tradeOnly ? tr('取引純損益', 'Trade net P&L') : tr('純損益', 'Net P&L'), s.total)),
+          pair(tr('1回平均', 'Average'), s.mean), pair(tr('下位10%平均', 'Worst 10% average'), s.tail));
+        if (s.tradeOnly) area.append(note(tr('取引費用を照合した決済のみ。ウォレットの受払とは異なります。',
+          'Only closes with verified trading costs. Wallet cash flows may differ.')));
+      } else area.append(note(tr('損益まで確認できた類似取引はありません。', 'No matches with verified P&L.')));
+      return area;
+    }
+    return { replay, similar };
+  }
+  globalThis.PerpAtlasReplayUI = Object.freeze({ create });
+})();

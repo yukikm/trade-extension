@@ -69,6 +69,10 @@ async function handoff(context, worker) {
   await panel.read(root => { root.getElementById('signal-mode').closest('details').open = true; });
   await panel.select('signal-mode', 'similar');
   await pauseUntil(() => panel.read(root => root.getElementById('signal-status').textContent.includes('31件')));
+  const tabs = context.pages().length;
+  await panel.click('#order-analysis');
+  assert.ok(await panel.read(root => root.querySelector('#insight .replay-table')?.checkVisibility()));
+  assert.equal(context.pages().length, tabs, 'viewing comparison evidence stays in the panel');
   const [dashboard] = await Promise.all([context.waitForEvent('page'), panel.click('#order-explain')]);
   const question = dashboard.locator('#explain-size .ai-question');
   // Wait for the local assessment lookup and its final render.

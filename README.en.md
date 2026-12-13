@@ -164,7 +164,9 @@ Similar-trade statistics from direct GMTrade imports are not saved with a plan. 
 
 ## Explore a market, a trade or an open position
 
-Click a market or a row in the exchange’s own interface, or use **Pick candle** to inspect the exchange chart. Perp Atlas changes the analysis in the same panel. If the panel covers a tab, use **Move right**. You can also switch between **Order**, **Market** and your last selected row in the panel.
+Click a market or a row in the exchange’s own interface, or use **Pick candle** to inspect the exchange chart. Perp Atlas changes the analysis in the same panel. If the panel covers a tab, use **Move right**. In the source build, use **Order**, **Market**, **Pick candle** and **Review** without leaving the exchange. Returning to **Order** restores the controls and scroll position for the same market. Editing the exchange size updates the estimate.
+
+**Review** shows win rate and net P&L for up to 100 recent closes when a single imported source and account match. It also shows the last plan manually saved in this panel. Actions marked **↗** open outside the panel. Full charts, trade details, all plans and AI confirmation use an extension tab. Manual realized P&L entry uses a private extension window.
 
 **News for a selected candle.** In the dashboard, open **News for selected candles** and grant access. The invite edition also requires a separate news code. Select a closed SOL, BTC or ETH candle on the exchange and choose **Find news for this candle** to see headlines, publisher links, UTC publication times and gaps in archive coverage. For the regular edition, start the local market API first.
 
@@ -191,7 +193,7 @@ These examples use synthetic data.
 1. On a supported chart, click **Pick candle** and select a closed, standard candlestick within 30 seconds. Press Esc to cancel. Ordinary chart clicks leave the panel alone.
 2. Check the UTC interval and the exchange prices alongside CoinGecko (GeckoTerminal) spot prices for the selected reference pool. Each move runs from open to close. **Close vs. spot** measures the closing price difference as a percentage of the spot close. Volume compares with the median of the preceding 12 equal intervals. Missing values appear as dashes.
 3. When the exchange prices match and a single imported source and account match, see its first 12 execution legs in that interval. Fills exactly at the end belong to the next candle. A reversal has two legs. Where verified, net P&L covers every position fully closed in that candle, including those outside the 12 displayed legs. Direct Jupiter imports show USD sizes. For direct GMTrade imports, **Trade net P&L** shows the total and the number of closes with verified costs out of all closes in the candle.
-4. Use **Pick another candle** to change the interval, or **Candle** to return after checking your order. **Backtest with order settings** carries the displayed side and notional into the dashboard. If the order changed, check **Order** again. **Backtest a candle** in the Order view goes straight to the dashboard after you pick a candle.
+4. Use **Pick another candle** to change the interval, or **Candle** to return after checking your order. **Backtest with order settings** runs a replay in the panel through the selected close using the displayed side and sizes. Without a linked order, **Backtest this candle** compares $1,000 with $500. If the order changed, check **Order** and select **Candle** again.
 
 If the spot feed returns HTTP 429, wait a moment and click **Candle** to retry the same interval. You can still inspect imported fills when the exchange prices match.
 
@@ -201,7 +203,7 @@ Choose **Position details** on a closing leg or a matched exchange history row t
 
 1. Open a supported order screen, for example [BULK SOL-USD](https://app.bulk.trade/trade/SOL-USD). Look for the panel in the lower left. Click the extension icon to reopen it.
 2. Match the unit to the exchange, click **Select order size field**, then click the exchange’s size input. On GMTrade, select **Size** (サイズ in Japanese). The Japanese form supports estimates and manual saves. Only the English form is a candidate for automatic recording and pauses. With no measured freshness limit in this version, orders go through and plans are not saved automatically in either language. On Jupiter, select the collateral **Amount** field instead. The extension reads the resulting position size shown on the order button.
-3. Check the direction, size, price source and timestamp. Change the comparison size, exit prices or estimated costs to see how they affect P&L. **Backtest this size** opens the dashboard with the current settings.
+3. Check the direction, size, price source and timestamp. Change the comparison size, exit prices or estimated costs to see how they affect P&L. **Backtest this size** compares the two sizes in the panel. Check **Method and cost assumptions**, or switch to **Similar trades** to see imported results for the same asset, side, spot direction and volume range.
 
 ![English order panel in a simulated BULK tab with synthetic prices](docs/images/english-panel.png)
 

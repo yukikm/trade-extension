@@ -194,7 +194,24 @@ async function order(context) {
   await ready();
   assert.equal(await panel.read(root => root.getElementById('signal-mode').value), 'similar');
   assert.notEqual(await mean(), '—');
-  const [dashboard] = await Promise.all([context.waitForEvent('page'), panel.click('#order-analysis')]);
+  const tabs = context.pages().length;
+  await panel.click('#order-analysis');
+  const preview = await panel.read(root => {
+    const table = root.querySelector('#insight .replay-table');
+    return {
+      headers: [...table.querySelectorAll('thead [aria-label]')].map(n => n.getAttribute('aria-label')),
+      means: [...table.querySelectorAll('tbody tr:first-child [aria-label]')].map(n => n.getAttribute('aria-label')),
+      periods: table.innerText,
+      overflow: root.querySelector('.card').scrollWidth - root.querySelector('.card').clientWidth,
+    };
+  });
+  assert.deepEqual(preview.headers, ['$202.00', '$101.00']);
+  assert.equal(preview.means[0].replace(/^\+/, ''), await mean());
+  assert.match(preview.periods, /70%.*\(20\)/);
+  assert.match(preview.periods, /30%.*\(7\)/);
+  assert.ok(preview.overflow <= 1);
+  assert.equal(context.pages().length, tabs);
+  const [dashboard] = await Promise.all([context.waitForEvent('page'), panel.click('#analysis-dashboard')]);
   await dashboard.locator('#sample').filter({ hasText: '評価' }).waitFor();
   await dashboard.locator('#save:enabled').waitFor();
   assert.equal(await dashboard.locator('#signalMode').inputValue(), 'similar');
@@ -202,6 +219,8 @@ async function order(context) {
   await assertCount(dashboard, 31);
   assert.match(await dashboard.locator('#presets [role="status"]').textContent(), /SOL replay v1/);
   await page.bringToFront();
+  await panel.click('#panel-order');
+  assert.equal(await panel.read(root => root.getElementById('signal-mode').value), 'similar');
   await panel.click('#save');
   await pauseUntil(() => panel.read(root => root.getElementById('status').textContent.includes('保存しました')));
   const plan = await saved(dashboard, 'live');

@@ -31,7 +31,12 @@ function chromeFixture({ language, clock }) {
       });
     },
   };
-  const area = { get: async () => ({ 'perp-atlas/language': language }), set: async () => {}, remove: async () => {} };
+  const storage = { 'perp-atlas/language': language };
+  const area = {
+    get: async key => structuredClone(key == null ? storage : { [key]:storage[key] }),
+    set: async items => Object.assign(storage, structuredClone(items)),
+    remove: async key => { delete storage[key]; },
+  };
   Object.assign(window.chrome, { runtime, i18n: { getMessage: () => language }, storage: { local: area, session: area },
     tabs: { get: async () => ({ url: location.href }) }, permissions: { contains: async () => false },
     scripting: { executeScript: async ({ func, args }) => [{ documentId: 'test-document', result: await func(...args) }] },
@@ -85,6 +90,83 @@ async function routeFeed(route) {
   return route.fulfill({ headers, json: spot ? { data: { attributes: { ohlcv_list: rows } } } : rows });
 }
 
+// Keep both languages and actual trusted clicks on the same mounted panel.
+async function checkPanel(page, panel, language) {
+  async function screen(name) {
+    assert.ok(await panel.read(root => {
+      const card = root.querySelector('.card');
+      return card.scrollWidth <= card.clientWidth + 1;
+    }), name + ' fits the panel');
+    if (process.env.PANEL_SCREENSHOTS)
+      await page.locator('aside[aria-label="Perp Atlas"]').screenshot({
+        path:path.join(process.env.PANEL_SCREENSHOTS, language + '-' + name + '.png'),
+      });
+  }
+  const cardScroll = () => panel.read(root => root.querySelector('.card').scrollTop);
+  await screen('candle');
+  await panel.click('#candle-replay');
+  await pauseUntil(() => panel.read(root => root.querySelector('#candle-replay-output :is(.replay-table,.no-setups)')?.checkVisibility()),
+    6000, 'inline replay');
+  await screen('candle-replay');
+  await panel.click('#candle-replay');
+  assert.ok(await panel.read(root => root.getElementById('candle-replay-output').hidden));
+  await panel.click('#panel-order');
+  await page.evaluate(async start => {
+    const { writeReviewHistory } = await import('/extension/click-history.js');
+    const entry = { type:'fill', account:'fixture-wallet', venue:'bulk', symbol:'SOL-USD',
+      quantity:'2', fee:'0.10', side:'buy', price:'100', time:start - 3600000, id:'entry-id' };
+    await writeReviewHistory({ version:1, startsFlat:true, events:[entry,
+      { ...entry, id:'exit-id', time:start - 1800000, side:'sell', price:'105' }] });
+  }, start);
+  await panel.setUnit('SOL');
+  await panel.select('side', 'long');
+  await panel.click('#pick-size');
+  await page.locator('#quantity').click();
+  await pauseUntil(async () => (await panel.observation())?.ready, 5000, 'linked estimate');
+  await panel.read(root => { root.getElementById('signal-mode').closest('details').open = true; });
+  await panel.select('signal-mode', 'similar');
+  await pauseUntil(async () => (await panel.observation())?.ready, 5000, 'similar replay');
+  const viewport = page.viewportSize();
+  await page.setViewportSize({width:330, height:520});
+  await screen('narrow-order');
+  await page.setViewportSize(viewport);
+  await screen('order');
+  await panel.click('#save');
+  await pauseUntil(() => panel.read(root => !root.getElementById('saved-plans').hidden), 5000, 'saved plan');
+  await panel.read(root => root.getElementById('order-analysis').scrollIntoView({ block:'center' }));
+  const scroll = await cardScroll();
+  await panel.click('#order-analysis');
+  assert.ok(await panel.read(root => root.querySelector('#insight .replay-table')?.checkVisibility()));
+  await screen('backtest');
+  await panel.click(language === 'ja' ? '類似取引' : 'Similar trades');
+  assert.ok(await panel.read(root => root.getElementById('similar-dashboard')?.checkVisibility()));
+  await panel.click(language === 'ja' ? '← 注文条件に戻る' : '← Back to order');
+  assert.ok(Math.abs(await cardScroll() - scroll) < 2, 'return to the same order controls');
+  await panel.click('#order-history');
+  const history = await panel.read(root => {
+    const view = root.getElementById('insight');
+    return { text:view.textContent, amounts:[...view.querySelectorAll('[aria-label]')].map(n => n.getAttribute('aria-label')) };
+  });
+  assert.ok(history.amounts.includes('+$9.80'), JSON.stringify(history));
+  assert.doesNotMatch(history.text, /fixture-wallet|entry-id|exit-id|9\.80/);
+  await screen('similar');
+  await panel.click('#panel-review');
+  await pauseUntil(() => panel.read(root => /最後に保存|Last plan saved/.test(root.getElementById('insight').innerText)));
+  await screen('review');
+  await panel.click('#last-candle');
+  await panel.click('#candle-replay');
+  await pauseUntil(() => panel.read(root => root.querySelector('#candle-replay-output .replay-table')?.checkVisibility()),
+    6000, 'linked candle uses the selected similar-candle condition');
+  assert.deepEqual(await panel.read(root => [...root.querySelectorAll('#candle-replay-output thead [aria-label]')]
+    .map(n => n.getAttribute('aria-label'))), ['$228.00', '$114.00']);
+  await screen('linked-candle');
+  await panel.click('#panel-order');
+  assert.ok(await panel.read(root => root.getElementById('signal-mode').value === 'similar' &&
+    root.getElementById('signal-mode').closest('details').open));
+  assert.equal(await page.locator('#quantity').inputValue(), '2');
+  assert.equal(await page.evaluate(() => window.messages.some(m => ['live-analysis','open-analysis'].includes(m.type))), false);
+}
+
 async function check(language, scenario) {
   const browser = await chromium.launchPersistentContext('', launchOptions(false, true, language === 'ja' ? 'ja-JP' : 'en-US'));
   try {
@@ -105,11 +187,12 @@ async function check(language, scenario) {
     await page.locator('aside[aria-label="Perp Atlas"]').waitFor();
     const panel = await panelDriver(page);
     const frame = page.frame({ url: origin + '/widget' });
-    await panel.click(language === 'ja' ? '#pick-chart' : '#inspect-candle');
+    await panel.click('#inspect-candle');
     await frame.waitForFunction(() => window.reads > 0);
     await frame.locator('canvas').click();
     const status = () => panel.read(root => ({ text: root.getElementById('insight').innerText,
       analysis: !!root.getElementById('candle-dashboard')?.checkVisibility(),
+      replay: !!root.getElementById('candle-replay')?.checkVisibility(),
       selected: root.getElementById('last-candle').checkVisibility(),
       metrics: root.getElementById('candle-metrics')?.innerText || '' }));
     const forming = language === 'ja' ? /形成中/ : /forming/i;
@@ -121,6 +204,7 @@ async function check(language, scenario) {
     assert.match(preview.text, /12:00:57/);
     assert.match(preview.text, /UTC/);
     assert.equal(preview.analysis, false);
+    assert.equal(preview.replay, false);
     const count = type => page.evaluate(kind => window.messages.filter(m => m.type === kind).length, type);
     assert.equal(await count('live-candle'), 0, 'before close the selection cannot reach public verification or analysis');
     if (scenario === 'scroll') {
@@ -146,6 +230,7 @@ async function check(language, scenario) {
       await frame.evaluate(() => { window.visibleStart += 60; });
       await pauseUntil(async () => (await status()).analysis, 6000, 'verified closed candle');
       const result = await status();
+      assert.equal(result.replay, true);
       assert.match(result.metrics, /114/);
       assert.match(result.metrics, /116/);
       assert.doesNotMatch(result.metrics, /107/);
@@ -155,6 +240,7 @@ async function check(language, scenario) {
       assert.equal(verification[0].bar.close, 114);
       assert.equal(verification[0].bar.provisional, undefined);
       assert.deepEqual(await frame.evaluate(() => window.exportsSeen), [start / 1000, start / 1000]);
+      if (scenario === 'closed') await checkPanel(page, panel, language);
       if (scenario === 'range-after') {
         await frame.evaluate(() => { window.visibleStart += 86400; });
         await pauseUntil(async () => !(await status()).selected, 3500, 'discard verified candle after chart API scroll');

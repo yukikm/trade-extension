@@ -303,8 +303,7 @@ async function main() {
         const send = chrome.runtime.sendMessage.bind(chrome.runtime);
         window.fieldEstimates = [];
         chrome.runtime.sendMessage = async message => {
-          if (message.type === 'live-chart') return {bar:{time:Date.now()}};
-          if (message.type === 'live-analysis' && message.bar) return {ok:false, error:'注文試算の有効期限切れ'};
+          if (message.type === 'live-analysis' && message.section === 'analysis') return {ok:false, error:'注文試算の有効期限切れ'};
           const reply = await send(message);
           if (message.type === 'live-estimate' && message.draft.entrySource === 'limit-field' && reply?.ok) {
             fieldEstimates.push(reply.estimate.id);
@@ -316,10 +315,13 @@ async function main() {
       await quantity.fill('1.5');
       await venue.waitForFunction(() => new Set(window.fieldEstimates).size >= 2);
       await output(1.5, 130);
-      const beforeChart = launched.length;
-      await panel.click('#pick-chart');
-      await pauseUntil(() => panel.read(root => root.getElementById('chart-status').textContent === '注文試算の有効期限切れ'));
-      assert.equal(launched.length, beforeChart, 'an expired order must not open a default-size chart');
+      const beforeAnalysis = launched.length;
+      await panel.click('#order-analysis');
+      assert.equal(launched.length, beforeAnalysis);
+      await panel.click('#analysis-dashboard');
+      await pauseUntil(() => panel.read(root => root.getElementById('insight').innerText.includes('注文試算の有効期限切れ')));
+      assert.equal(launched.length, beforeAnalysis, 'an expired order must not open a default-size chart');
+      await panel.click('#panel-order');
       await quantity.fill('2');
       await panel.select('source', 'market');
       await output(2, 101);
@@ -391,9 +393,11 @@ async function main() {
       await panel.select('side','short');
       await quantity.fill('4');
       await output(4,130);
-      const opening = context.waitForEvent('page');
+      const tabs = context.pages().length;
       await panel.click('#order-analysis');
-      const dashboard = await opening;
+      assert.ok(await panel.read(root => root.getElementById('analysis-dashboard')?.checkVisibility()));
+      assert.equal(context.pages().length, tabs, 'backtesting stays in the panel');
+      const [dashboard] = await Promise.all([context.waitForEvent('page'), panel.click('#analysis-dashboard')]);
       await dashboard.waitForURL('chrome-extension://**/dashboard.html*');
       const handoff = new URL(dashboard.url());
       assert.match(handoff.searchParams.get('order'), /^[a-f0-9-]{36}$/);
@@ -414,9 +418,11 @@ async function main() {
       assert.equal(new URL(missing.url()).searchParams.has('order'), false);
       await missing.close();
       await venue.bringToFront();
-      const openingJournal = context.waitForEvent('page');
+      await panel.click('#panel-order');
       await panel.click('#order-history');
-      const journal = await openingJournal;
+      assert.ok(await panel.read(root => root.getElementById('similar-dashboard')?.checkVisibility()));
+      assert.equal(context.pages().length, tabs + 1, 'only the explicitly opened dashboard exists');
+      const [journal] = await Promise.all([context.waitForEvent('page'), panel.click('#similar-dashboard')]);
       await journal.waitForURL('chrome-extension://**/dashboard.html*#journal');
       await journal.waitForFunction(() => document.getElementById('status').textContent.includes('取得できませんでした'));
       await journal.getByRole('button', {name:'全履歴を表示'}).click();
@@ -424,6 +430,8 @@ async function main() {
       await journal.close();
       handoffDashboard = dashboard;
       await venue.bringToFront();
+      await panel.click('#panel-order');
+      await output(4,130);
       await panel.click('#save');
       await pauseUntil(() => panel.read(root=>root.getElementById('status').textContent.includes('保存しました')));
       const [saved] = await dashboard.evaluate(async ()=>(await import('./storage.js')).allPlans());
@@ -474,8 +482,15 @@ async function main() {
 
     async function review(expected) {
       if (await panel.read((root) => root.querySelector('#body').hidden)) await panel.click('#toggle');
-      const opened = installed ? context.waitForEvent('page') : null;
       const count = launched.length;
+      if (await panel.read(root => !root.getElementById('trade').hidden)) {
+        const tabs = context.pages().length;
+        await panel.click('#panel-review');
+        assert.ok(await panel.read(root => root.getElementById('dashboard')?.checkVisibility()));
+        assert.equal(context.pages().length, tabs);
+        assert.equal(launched.length, count);
+      }
+      const opened = installed ? context.waitForEvent('page') : null;
       await panel.click('#dashboard');
       let url;
       if (opened) {

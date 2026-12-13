@@ -98,6 +98,12 @@ async function check(locale) {
     await page.locator('#qty').click();
     await pauseUntil(async () => (await panel.observation())?.ready);
     await screen('order');
+    const tabs = browser.pages().length;
+    await panel.click('#panel-review');
+    const review = await until(s => s.amounts.includes('+$9.80'), 'review in the same panel');
+    assert.ok(review.amounts.includes('100.0%'));
+    assert.doesNotMatch(review.labels, /fixture-wallet|order-A|order-B|9\.80/);
+    assert.equal(browser.pages().length, tabs);
     await page.locator('#sol').click();
     const market = await until(s => s.amounts.includes('100.0%') && s.labels.includes('$108.75'), 'market');
     assert.ok(market.amounts.includes('+$9.80'));

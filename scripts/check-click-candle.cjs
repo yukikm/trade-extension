@@ -116,6 +116,7 @@ async function check(locale) {
       const trades = root.getElementById('candle-trades');
       return {
         metrics: root.getElementById('candle-metrics')?.innerText || '',
+        replay: !!root.querySelector('#candle-replay-output :is(.replay-table,.no-setups)')?.checkVisibility(),
         trades: [...trades?.querySelectorAll('[aria-label]') || []].map(n => n.getAttribute('aria-label')).join(' '),
         review: trades?.querySelector('.open-position-review')?.textContent.trim(),
         labels: area.innerText, order: area.hidden, overflow: area.scrollWidth - area.clientWidth,
@@ -131,25 +132,16 @@ async function check(locale) {
         window.selection = values;
         return window.reads;
       }, { start, minutes:5, high:104, close:103, ...change });
-      if (button === '#inspect-market-candle') {
-        // Asynchronous market cards can move the picker between hit testing
-        // and mouse down. Use trusted keyboard activation on the same button.
-        await pauseUntil(() => panel.read(root => {
-          const node = root.getElementById('inspect-market-candle');
-          if (!node?.checkVisibility() || node.disabled) return false;
-          node.focus();
-          return root.activeElement === node;
-        }), 5000, 'focus market candle picker');
-        await page.keyboard.press('Enter');
-      } else await panel.click(button);
+      await panel.click(button);
       await frame.waitForFunction(reads => window.reads > reads, before);
     };
     const select = async (button, change) => {
       await arm(button, change);
       await canvas.click();
     };
-    const verifyDashboard = async (action, notional) => {
-      const [opened] = await Promise.all([browser.waitForEvent('page'), action()]);
+    const verifyDashboard = async notional => {
+      assert.equal(browser.pages().length, tabs, 'only the explicit dashboard action opens a tab');
+      const [opened] = await Promise.all([browser.waitForEvent('page'), panel.click('#candle-dashboard')]);
       await opened.waitForURL(url => url.hostname === manifest.id && url.searchParams.has('bar'));
       assert.deepEqual(JSON.parse(new URL(opened.url()).searchParams.get('bar')),
         { exchange:'BULK', symbol:'SOL-USD', start, minutes:5, open:100, high:104, low:99, close:103 });
@@ -200,40 +192,45 @@ async function check(locale) {
     assert.equal(await frame.evaluate(() => window.reads), 0, 'a canceled injection must not read the chart');
     await panel.setUnit('SOL');
     await panel.click('#pick-size');
-    await panel.click('#pick-chart');
-    assert.match(await panel.read(root => root.getElementById('chart-status').textContent), /order field first|注文欄の選択を終了/);
+    await panel.click('#inspect-candle');
+    assert.match(await panel.read(root => root.getElementById('inspect-status').textContent), /order field first|注文欄の選択を終了/);
     await page.keyboard.press('Escape');
     assert.equal(await frame.evaluate(() => window.reads), 0, 'order field and chart pickers are mutually exclusive');
-    await verifyDashboard(() => select('#pick-chart'));
+    await select('#inspect-candle');
+    await until(s => s.metrics.includes('2.50×'), 'first selection opens in the panel');
+    await verifyDashboard();
     const exportsBefore = await frame.evaluate(() => {
       window.holdExport = Promise.withResolvers();
       return window.exportsStarted;
     });
-    await select('#pick-chart');
+    await select('#candle-again');
     await frame.waitForFunction(n => window.exportsStarted > n, exportsBefore);
     await canvas.click();
     await page.keyboard.press('Escape');
-    await pauseUntil(() => panel.read(root => /selection ended|選択を終了/.test(root.getElementById('chart-status').textContent)),
+    await pauseUntil(() => panel.read(root => /selection ended|選択を終了/.test(root.getElementById('inspect-status').textContent)),
       3000, 'Escape while exporting chart data');
     assert.equal(await frame.evaluate(() => { window.holdExport.resolve(); return window.exportsStarted; }), exportsBefore + 1);
-    await arm('#pick-chart');
+    await panel.click('#panel-order');
+    await arm('#inspect-candle');
+    await panel.click('#panel-review');
+    await pauseUntil(() => panel.read(root => root.getElementById('dashboard')?.checkVisibility()), 5000, 'inline review');
+    assert.equal(browser.pages().length, tabs, 'opening review stays in the panel');
+    assert.equal(await panel.read(root => root.getElementById('inspect-candle').disabled), false);
+    await canvas.click();
+    assert.equal(await frame.evaluate(() => window.exportsStarted), exportsBefore + 1, 'opening review cancels the pick');
     const [journal] = await Promise.all([browser.waitForEvent('page'), panel.click('#dashboard')]);
     await journal.waitForURL(url => url.hostname === manifest.id && url.hash === '#journal');
     await journal.close();
     await page.bringToFront();
-    assert.equal(await panel.read(root => root.getElementById('pick-chart').disabled), false);
-    await canvas.click();
-    assert.equal(await frame.evaluate(() => window.exportsStarted), exportsBefore + 1, 'opening another view cancels the pick');
-    // Switching away while the native picker is waiting cancels both modes.
-    // A stale canvas click must not open an analysis tab or change the view.
-    for (const picker of ['#pick-chart', '#inspect-candle']) {
-      await arm(picker);
-      await panel.click(locale === 'en-US' ? 'Market' : '銘柄');
-      await arm('#inspect-market-candle');
-      await page.locator('#quantity').click();
-      await until(s => s.order, 'order field cancels pending selection');
-      assert.equal(await panel.read(root => root.getElementById('pick-chart').disabled), false);
-    }
+    await panel.click('#panel-order');
+    // Switching to Market releases the picker. Clicking a venue input
+    // cancels a new selection started from the market view as well.
+    await arm('#inspect-candle');
+    await panel.click(locale === 'en-US' ? 'Market' : '銘柄');
+    await arm('#inspect-candle');
+    await page.locator('#quantity').click();
+    await until(s => s.order, 'order field cancels pending selection');
+    assert.equal(await panel.read(root => root.getElementById('inspect-candle').disabled), false);
     await arm('#inspect-candle');
     await canvas.evaluate(node => node.click());
     await page.keyboard.press('Escape');
@@ -253,7 +250,10 @@ async function check(locale) {
     assert.equal(browser.pages().length, tabs, 'inline analysis must not open a dashboard tab');
     if (locale === 'en-US' && process.env.PANEL_SCREENSHOTS)
       await card.screenshot({ path:path.join(process.env.PANEL_SCREENSHOTS, 'candle.png') });
-    await verifyDashboard(() => panel.click('#candle-dashboard'));
+    await panel.click('#candle-replay');
+    const replay = await until(s => s.replay && s.trades.includes('101'), 'inline replay alongside the selected candle');
+    assert.ok(replay.overflow <= 1);
+    await verifyDashboard();
 
     // The next candle's close is now known. Its position link may become
     // available on the entry leg, but its price and P&L still belong only to
@@ -363,7 +363,7 @@ async function check(locale) {
       receipt = await shortReceipt();
     }
     assert.deepEqual([receipt.venue, receipt.symbol, receipt.side, receipt.notional], ['bulk','SOL','short',309]);
-    await verifyDashboard(() => panel.click('#candle-dashboard'), 309);
+    await verifyDashboard(309);
     await page.bringToFront();
     // A venue can update its form without a trusted user click.
     await page.locator('#quantity').evaluate(input => {

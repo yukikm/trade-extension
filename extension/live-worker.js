@@ -13,6 +13,8 @@ import { loadMarket, phoenixAssumption } from './market.js';
 import { currentCandleWindow } from './click-candle.js';
 import { entryNotional, priceIndex, replay, scenario } from './analysis.js';
 import { hasSpotRegime, spotFeatures } from './spot-regime.js';
+import { replayTerms } from './candle-replay.js';
+import { reviewUsd } from './review-money.js';
 import { replaySummary } from './replay-summary.js';
 import { publicTradeQuotes } from './public-trade-quotes.js';
 import { gmtradeTicker } from './gmtrade-live-market.js';
@@ -622,6 +624,22 @@ export function createLiveService({
     if (draft.revision != null && revisions.get(scope) !== draft.revision) throw Error(tr('注文入力が更新されました。','Order inputs have changed.'));
     if (snapshot && (observed(link.account) !== snapshot || clock() >= validUntil)) throw stale();
     await write('pending', scope, record, validUntil);
+    // Share only the aggregate for this estimate. The journal, account and
+    // per-trade evidence stay in the extension worker.
+    result.asOf = cutoff;
+    result.terms = replayTerms(record);
+    result.results = record.results;
+    result.assumptions = sim?.assumptions;
+    const similarSnapshot = record.similarSnapshot;
+    if (similarSnapshot) {
+      const { stats, coverage, tradeOnly } = similarSnapshot;
+      result.similar = {
+        count: stats.count, wins: stats.wins, tradeOnly: Boolean(tradeOnly),
+        total: reviewUsd(stats.exact.total), mean: reviewUsd(stats.exact.mean),
+        tail: reviewUsd(stats.exact.tailMean),
+        eligible: coverage.eligible, available: coverage.available, matched: coverage.matched,
+      };
+    } else result.similarEvidenceState = record.similarEvidenceState;
     return { ok: true, estimate: result };
   }
 

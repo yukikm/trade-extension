@@ -16,6 +16,7 @@ import { replaceEntryReference, attachBulkReceipt, getPlan, replaceGmSubmission,
 import { gmPickerEligible, gmRpc, gmSignature, gmSubmission } from './gmtrade-submission.js';
 import { openClickReview } from './click-review.js';
 import { clickCandle } from './click-candle.js';
+import { candleReplay, replayTerms } from './candle-replay.js';
 import { formatVolumeRatio } from './spot-regime.js';
 import { clickCandleActivity } from './click-history.js';
 import { clickAnalysis, marketSymbol } from './click-service.js';
@@ -39,7 +40,7 @@ const invalidateExplanations = installExplanationWorker(chrome);
 installPublicReads(chrome.runtime);
 const live = createLiveService();
 const publicRequests = new Map();
-const readTypes = new Set(['live-market','live-candle','live-click-market','live-click-exits']);
+const readTypes = new Set(['live-market','live-candle','live-candle-replay','live-click-market','live-click-exits']);
 
 function cancelTabReads(tabId) {
   cancelResult(tabId);
@@ -97,7 +98,7 @@ chrome.tabs.onRemoved?.addListener((tabId) => {
   snapshotRequests.delete(tabId);
   void live.closeTab(tabId);
 });
-const requests = new Set(['live-public-stop', 'read-venue', 'open-analysis', 'live-chart', 'live-chart-close', 'live-candle', 'live-candle-news', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-result', 'live-result-abort', 'live-entry-prepare', 'live-entry-save', 'live-bulk-receipt', 'live-jupiter-submission', 'live-gmtrade-submission', 'live-guard', 'live-account-snapshot', 'live-account-permission', 'live-account-stop', 'live-account-changed', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
+const requests = new Set(['live-public-stop', 'read-venue', 'open-analysis', 'live-chart', 'live-chart-close', 'live-candle', 'live-candle-replay', 'live-candle-news', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-result', 'live-result-abort', 'live-entry-prepare', 'live-entry-save', 'live-bulk-receipt', 'live-jupiter-submission', 'live-gmtrade-submission', 'live-guard', 'live-account-snapshot', 'live-account-permission', 'live-account-stop', 'live-account-changed', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
 const clickRequests = new Set(['live-click-market', 'live-click-commentary', 'live-click-history', 'live-click-exits']);
 
 function openDashboard(context, section, bar) {
@@ -361,6 +362,10 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
   }
   const scope = orderScope(sender.tab.id, sender.documentId, context.venue, url.pathname);
   const observed = account => snapshots.current(sender.tab.id,sender.documentId,context.venue,context.symbol,account);
+  if (message.type === 'live-candle-replay') {
+    const readDraft = message.id === undefined ? undefined : () => live.pendingDraft(scope, message.id, observed);
+    return candleReplay(context, message.bar, { fetcher, readDraft, signal });
+  }
   if (message.type === 'live-account-snapshot') {
     if (snapshotRequests.get(sender.tab.id) !== snapshotRequest) return { ok: false, error: 'account_changed' };
     const owner = {venue:context.venue,account:message.account};
@@ -491,8 +496,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
     const token = crypto.randomUUID();
     const key = orderViewPrefix + token;
     await discardExpiredOrderViews(chrome.storage.session);
-    const fields = ['side','notional','compareNotional','signalMode','thresholdPct','holdMinutes','feeBps','slippageBps','carryBpsPerHour','targetPct','stopPct','exitMode'];
-    const values = Object.fromEntries(fields.map(key=>[key,draft[key]]));
+    const values = replayTerms(draft);
     const similar = message.section === 'similar';
     const explain = message.section === 'explain';
     const expires = draft.validUntil ?? draft.quote.validUntil;
