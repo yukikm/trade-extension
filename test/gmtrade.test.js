@@ -168,7 +168,9 @@ function mountGmtrade(t, options) {
 test('GMTrade keeps expanded positions and fills when market data arrives late', async (t) => {
   const { container, refresh } = mountGmtrade(t);
   const [, , controls, , , rows] = container.children;
-  const file = controls.children[4].children[0];
+  const fileOptions = controls.children.find(item => item.className === 'review-file-source');
+  assert.equal(fileOptions.tag, 'details');
+  const file = fileOptions.children[1].children[0];
   const open = tx({ id: 1, beforeId: 0, before: 0, after: 8, slot: 510 });
   const close = tx({ id: 3, beforeId: 2, before: 6, after: 0, slot: 515 });
   file.files = [new File([JSON.stringify([open, tx(), close])], 'history.json')];
@@ -222,13 +224,13 @@ test('GMTrade shows events beyond the first hundred for both saved files and old
     return Response.json({ jsonrpc: '2.0', id: 1, result: signatures.slice(start, start + params[1].limit).map((signature) => ({ signature, err: null })) });
   });
   const [, , controls, status, pager, rows] = container.children;
-  const [sourceLabel, field, load, more, fileLabel, viewLabel] = controls.children;
+  const [sourceLabel, field, load, more, fileOptions, viewLabel] = controls.children;
   viewLabel.children[0].value = 'events';
   viewLabel.children[0].onchange();
   sourceLabel.children[0].value = 'position';
   sourceLabel.children[0].onchange();
   const [newer, range, older] = pager.children;
-  const file = fileLabel.children[0];
+  const file = fileOptions.children[1].children[0];
   const visibleSignatures = () => rows.children.map((row) => row.children.at(-1).href.split('/').at(-1));
   file.files = [new File([JSON.stringify(transactions)], 'history.json')];
   await file.onchange();

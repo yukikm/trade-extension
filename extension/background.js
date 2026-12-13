@@ -1,3 +1,5 @@
+import './history-market.js';
+import { createAutoHistory } from './auto-history-worker.js';
 import { installFundamentalsWorker } from './fundamentals-worker.js';
 import { installPublicReads, publicMarketFetch, scopedMarketFetch } from './public-market-reads.js';
 import { readCandleNews, newsPermission, newsSessionKey } from './candle-news.js';
@@ -40,9 +42,15 @@ const invalidateExplanations = installExplanationWorker(chrome);
 installPublicReads(chrome.runtime);
 const live = createLiveService();
 const publicRequests = new Map();
+const autoHistory = createAutoHistory();
+chrome.storage?.onChanged?.addListener((changes, area) => {
+  if (area === 'local' && changes['perp-atlas/auto-history']) autoHistory.invalidate();
+});
+chrome.permissions?.onRemoved?.addListener(() => autoHistory.invalidate());
 const readTypes = new Set(['live-market','live-candle','live-candle-replay','live-click-market','live-click-exits']);
 
 function cancelTabReads(tabId) {
+  autoHistory.forget(tabId);
   cancelResult(tabId);
   const reads = publicRequests.get(tabId);
   if (reads) for (const entry of reads.values()) entry.controller.abort();
@@ -98,15 +106,15 @@ chrome.tabs.onRemoved?.addListener((tabId) => {
   snapshotRequests.delete(tabId);
   void live.closeTab(tabId);
 });
-const requests = new Set(['live-public-stop', 'read-venue', 'open-analysis', 'live-chart', 'live-chart-close', 'live-candle', 'live-candle-replay', 'live-candle-news', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-result', 'live-result-abort', 'live-entry-prepare', 'live-entry-save', 'live-bulk-receipt', 'live-jupiter-submission', 'live-gmtrade-submission', 'live-guard', 'live-account-snapshot', 'live-account-permission', 'live-account-stop', 'live-account-changed', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
+const requests = new Set(['live-auto-history', 'live-public-stop', 'read-venue', 'open-analysis', 'live-chart', 'live-chart-close', 'live-candle', 'live-candle-replay', 'live-candle-news', 'live-click-review', 'live-market', 'live-estimate', 'live-save', 'live-result', 'live-result-abort', 'live-entry-prepare', 'live-entry-save', 'live-bulk-receipt', 'live-jupiter-submission', 'live-gmtrade-submission', 'live-guard', 'live-account-snapshot', 'live-account-permission', 'live-account-stop', 'live-account-changed', 'live-intervention', 'live-guard-settings', 'live-guard-invalidate', 'live-rules', 'live-rule-save', 'live-analysis', 'live-daily-editor']);
 const clickRequests = new Set(['live-click-market', 'live-click-commentary', 'live-click-history', 'live-click-exits']);
 
-function openDashboard(context, section, bar) {
+function openDashboard(context, section, bar, openerTabId) {
   const url = new URL(dashboardUrl(chrome.runtime.getURL('/'), context));
   if (bar) url.searchParams.set('bar', JSON.stringify(bar));
   if (section === 'market') url.searchParams.set('view', 'market');
   if (section === 'plans' || section === 'journal') url.hash = section;
-  return chrome.tabs.create({ url: url.href });
+  return chrome.tabs.create({ url: url.href, ...(section === 'journal' && { openerTabId }) });
 }
 
 const openings = new Map();
@@ -134,6 +142,25 @@ async function showInTab(tab) {
     await chrome.tabs.sendMessage(tab.id, message, target);
   }
 }
+
+// Enabling the extension does not replay document_idle in existing tabs.
+// Check the isolated world first, so restarting the worker never reopens a
+// dismissed panel. Pin injection to the document we just checked.
+async function attachTradingTabs() {
+  const scripts = chrome.runtime.getManifest?.().content_scripts?.find(s => s.js.includes('content.js'));
+  if (!scripts || !chrome.tabs.query || !chrome.scripting?.executeScript) return;
+  const tabs = await chrome.tabs.query({ status: 'complete', url: scripts.matches });
+  await Promise.allSettled(tabs.map(async tab => {
+    if (tab.discarded || !globalThis.PerpAtlasHistoryMarket.isTradingPage(tab.url)) return;
+    const [probe] = await chrome.scripting.executeScript({
+      target: { tabId:tab.id, frameIds:[0] },
+      func: () => !globalThis.PerpAtlasPanelInstalled,
+    });
+    if (probe?.result && probe.documentId)
+      await chrome.scripting.executeScript({ target: { tabId:tab.id, documentIds:[probe.documentId] }, files:scripts.js });
+  }));
+}
+void attachTradingTabs().catch(() => { /* Normal document_idle injection is still available. */ });
 
 chrome.action.onClicked.addListener(async (tab) => {
   const context = contextFromUrl(tab.url);
@@ -195,6 +222,7 @@ async function notifyGuardTabs(venue, scope, exceptTab, signal) {
 }
 
 async function eraseNotice(scope) {
+  autoHistory.invalidate(scope.venue, scope.account);
   for (const [id,item] of pendingResults)
     if (item.venue===scope.venue && item.account===scope.account) cancelResult(id,item);
   retireGuardObservations(scope.venue, scope.account);
@@ -315,8 +343,23 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
   if (message.type === 'open-analysis') {
     const bar = message.bar && chartBar(context.venue, message.bar, Date.now(), context.symbol);
     if (message.bar && (!bar || !isOrderAsset(context.symbol))) throw Error(tr('選択足の市場または時刻を確認できません。', 'Cannot verify the selected candle’s market or time.'));
-    await openDashboard(context, message.section, bar);
+    // A selected ticker may come from the rendered market selector. Use it
+    // only to label the originating tab's review, never for order operations.
+    const journal = message.section === 'journal' && globalThis.PerpAtlasHistoryMarket.isTradingPage(url);
+    const symbol = journal && (Object.hasOwn(message, 'historySymbol')
+      ? globalThis.PerpAtlasHistoryMarket.normalize(message.historySymbol)
+      : globalThis.PerpAtlasHistoryMarket.fromUrl(url));
+    await openDashboard(journal ? { ...context, symbol } : context, message.section, bar, sender.tab.id);
     return { opened: true };
+  }
+  if (message.type === 'live-auto-history') {
+    const history = globalThis.PerpAtlasHistoryMarket;
+    if (!Number.isInteger(sender.tab.id) || !history.isTradingPage(url)) return { ok: false };
+    // The page may have changed its selector before replacing the route.
+    // An address lookup requires agreement. Otherwise use local rows only.
+    const route = history.fromUrl(url);
+    const symbol = route && route === message.historySymbol ? route : null;
+    return autoHistory.read(sender, url, { venue:context.venue, symbol }, message.token);
   }
   // Every live capture, guard and chart operation is scoped to the tab's
   // verified market. Never use an asset supplied by a page as the authority.
@@ -754,6 +797,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   }
   if (message.type === 'live-account-changed') {
     const { venue } = contextFromUrl(url);
+    autoHistory.invalidate(venue);
     for (const [id,item] of pendingResults) if (id!==tabId && item.venue===venue) cancelResult(id,item);
     for (const [id, pending] of snapshotRequests) if (pending.venue === venue) snapshotRequests.delete(id);
     if (venue==='gmtrade') pendingGmTrade.clear();

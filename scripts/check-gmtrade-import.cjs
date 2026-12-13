@@ -19,6 +19,10 @@ const { tx, unit, program, indexedEvents } = require('./gmtrade-rpc-fixture.cjs'
     const save = body.locator('[data-native-import="gmtrade"]');
     const records = [tx(1, 0, 2, 100), tx(2, 2, 1, 104, 4n * unit), tx(3, 1, 0, 102, 2n * unit + 1n), tx(4, 0, 2, 110)];
     const stored = () => readJournal(page);
+    const manual = body.locator('.gmtrade-history > summary');
+    await manual.click();
+    assert.equal(await body.getByLabel('取引JSONを読み込む').isVisible(), false);
+    await body.locator('.gmtrade-history .review-file-source > summary').click();
     await body.getByLabel('取引JSONを読み込む').setInputFiles({
       name: 'gmtrade.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(records)),
     });
@@ -89,6 +93,7 @@ const { tx, unit, program, indexedEvents } = require('./gmtrade-rpc-fixture.cjs'
     }, { records, position: p.position });
     const panel = save.locator('..');
     const preview = panel.getByRole('button',{name:'View history without saving',exact:true});
+    await manual.click();
     await preview.waitFor();
     await panel.locator('select').first().selectOption('position');
     assert.equal(await preview.count(),0);
@@ -150,6 +155,7 @@ const { tx, unit, program, indexedEvents } = require('./gmtrade-rpc-fixture.cjs'
           .toReversed().slice(0,100)}});
       };
     },indexedEvents(102).map(e=>({...e,feesClaimableFundingFeeShortTokenAmount:'7'})));
+    await manual.click();
     const owner = panel.getByLabel('公開口座アドレス');
     const viewOnly = panel.getByRole('button',{name:'保存せずに履歴を見る',exact:true});
     await owner.fill(program);
@@ -188,6 +194,7 @@ const { tx, unit, program, indexedEvents } = require('./gmtrade-rpc-fixture.cjs'
         return Response.json({ data: { tradeEvents: events.reverse() } });
       };
     }, { program, initial:indexedEvents(2), updated:indexedEvents(4) });
+    await manual.click();
     await panel.getByLabel('公開口座アドレス').fill(program);
     const changes = panel.getByRole('button', { name: '新しい決済を照会', exact: true });
     assert.equal(await changes.isVisible(), false);

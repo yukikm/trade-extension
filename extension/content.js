@@ -1,6 +1,10 @@
 (async () => {
   if (globalThis.PerpAtlasPanelInstalled) return;
   globalThis.PerpAtlasPanelInstalled = true;
+  // The previous isolated world may have been torn down by a disable/update
+  // without a pagehide. Replace only a host created by this extension.
+  for (const old of document.querySelectorAll('html > aside[aria-label="Perp Atlas"][data-perp-atlas-panel]'))
+    old.remove();
   if (globalThis.PerpAtlasI18n) await globalThis.PerpAtlasI18n.ready;
   const tr = globalThis.PerpAtlasI18n?.tr ?? ((ja) => ja);
   const locale = tr('ja-JP', 'en-US');
@@ -106,7 +110,7 @@
     node.append(...children);
     return node;
   }
-  function buildPanel(shadow, symbol) {
+  function buildPanel(shadow, symbol, historyOnly) {
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(panelCss);
     shadow.adoptedStyleSheets = [sheet];
@@ -322,7 +326,7 @@
       box(
         'row cta',
         button('save', tr('計画を保存', 'Save plan'), { class: 'primary', disabled: '' }),
-        ...(!symbol ? [button('dashboard', tr('取引レビューを別タブで開く ↗', 'Trade review in new tab ↗'))] : [])
+        ...(!symbol && !historyOnly ? [button('dashboard', tr('取引レビューを別タブで開く ↗', 'Trade review in new tab ↗'))] : [])
       ),
       button('saved-plans', tr('全計画を別タブで開く ↗', 'Saved plans in new tab ↗'), { hidden: '', class:'external' }),
       button('jupiter-result', tr('この計画の送信結果リンクを選ぶ', 'Select the submission result link for this plan'), { hidden: '' }),
@@ -336,11 +340,15 @@
     const host = document.createElement('aside');
     host.lang = globalThis.PerpAtlasI18n?.language || 'ja';
     host.setAttribute('aria-label', 'Perp Atlas');
+    host.setAttribute('data-perp-atlas-panel', '');
     host.toggleAttribute('data-right', dockRight);
     const shadow = host.attachShadow({ mode: 'closed' });
     const { symbol } = context;
     const editing = ['SOL', 'BTC', 'ETH'].includes(symbol);
-    buildPanel(shadow, editing ? symbol : '');
+    // History can follow an exchange listing without granting order support.
+    const historyPage = !!globalThis.PerpAtlasAutoHistory && globalThis.PerpAtlasHistoryMarket.isTradingPage(routeUrl);
+    const historyOnly = historyPage && !editing;
+    buildPanel(shadow, editing ? symbol : '', historyOnly);
     // Keep panel edits and keyboard shortcuts out of the venue's bubbling handlers.
     for (const type of ['keydown', 'keyup', 'keypress', 'input', 'change', 'click']) {
       shadow.addEventListener(type, (event) => event.stopPropagation());
@@ -1107,9 +1115,11 @@
       if (!value) { stopWatch?.(); cancelCandle(); stopPublicReads(); }
       open = value;
       if (!value) accountTracking?.pause();
+      insights?.auto?.setVisible(value);
       byId('body').hidden = !value;
       shadow.querySelector('.card').classList.toggle('compact', !value);
-      byId('toggle').textContent = value ? tr('畳む', 'Collapse') : tr('注文前分析', 'Pre-trade analysis');
+      byId('toggle').textContent = value ? tr('畳む', 'Collapse') :
+        historyOnly ? tr('取引レビュー', 'Trade review') : tr('注文前分析', 'Pre-trade analysis');
       byId('toggle').setAttribute('aria-expanded', String(value));
       byId('dock').hidden = !value;
       if (value && editing && hasPublic && byId('source').value === 'market' && !market && !document.hidden)
@@ -1193,7 +1203,7 @@
         : await send('open-analysis', { bar });
       if (!result?.opened) throw Error(result?.error || tr('選択足を開けませんでした。', 'Could not open the selected candle.'));
     }
-    if (!editing) byId('dashboard').onclick = async (e) => {
+    if (!editing && !historyOnly) byId('dashboard').onclick = async (e) => {
       if (!e.isTrusted || !active()) return;
       try {
         const result = await send('open-analysis', { section: 'journal' });
@@ -1407,7 +1417,7 @@
     };
     document.addEventListener('visibilitychange', visible);
     const insights = globalThis.PerpAtlasClick?.mount({
-      shadow, context, symbol: marketSymbol, name: names[context.venue], send, active, editing, amount, priceFormat, utc,
+      shadow, context, symbol: marketSymbol, name: names[context.venue], send, active, editing, historyPage, amount, priceFormat, utc,
       openCandle, selectCandle, cancelCandle, stopPublicReads, checkOrder,
       linkedOrder: () => estimate && estimate.validUntil > Date.now()
         ? { id: estimate.id, notional: estimate.notional, side: byId('side').value } : null,
@@ -1416,13 +1426,21 @@
       reveal: () => { if (!open) setOpen(true); },
     });
     const controller = {
-      afterOrder() { accountTracking?.afterOrder(); },
+      afterOrder() {
+        accountTracking?.afterOrder();
+        insights?.auto?.reset(2000);
+      },
+      autoReview(message) {
+        if (active() && message.venue === context.venue && message.symbol === insights?.auto?.symbol)
+          return insights?.auto?.snapshot(message.symbol);
+      },
       eraseAccount(message) {
         if (message.venue !== context.venue) return;
         stopWatch?.();
         accountTracking?.eraseAccount(message.account);
         guard?.eraseAccount(message.account);
         if (estimate) delete estimate.similar;
+        insights?.auto?.reset();
         insights?.eraseMarkets(message.markets);
         if (automatic?.account === message.account) displayBulkDaily(null);
       },
@@ -1477,8 +1495,8 @@
     };
     byId('trade').hidden = !editing;
     byId('save').hidden = !editing;
-    byId('unsupported').hidden = editing;
-    if (!editing) {
+    byId('unsupported').hidden = editing || historyOnly;
+    if (!editing && !historyOnly) {
       fixed(
         byId('unsupported'),
         context.symbol
@@ -1504,8 +1522,9 @@
       byId('source').options[0].disabled = true;
     }
     place();
-    setOpen(editing || forceOpen || (context.venue === 'phoenix' && path === '/'));
-    if (changedMarket) insights?.market();
+    setOpen(editing || historyOnly || forceOpen || (context.venue === 'phoenix' && path === '/'));
+    if (historyOnly) insights?.review();
+    else if (changedMarket) insights?.market();
     if (editing) sourceChanged();
     if (
       editing &&
@@ -1626,6 +1645,11 @@
   }
   chrome.runtime.onMessage?.addListener((message, sender, reply) => {
     if (sender.id !== chrome.runtime.id) return;
+    if (message?.type === 'read-auto-review') {
+      if (sender.url?.split(/[?#]/)[0] !== chrome.runtime.getURL('dashboard.html') || sender.frameId !== 0) return;
+      Promise.resolve(panel?.autoReview(message)).then(value => reply(value ?? null), () => reply(null));
+      return true;
+    }
     if (message?.type === 'account-erased') {
       panel?.eraseAccount(message);
       reply({invalidated:true});

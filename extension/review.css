@@ -291,3 +291,84 @@
 .review-fill-timeline td div + div {
   margin-top: 0.2rem;
 }
+
+/* The active DEX and the saved journal are independent data sources. */
+#auto-review:not(:empty) {
+  padding-bottom: 1.2rem;
+  border-bottom: 1px solid var(--rule);
+  margin-bottom: 1.2rem;
+}
+#auto-review header,
+.review-stored {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: center;
+}
+#auto-review h2 { overflow-wrap: anywhere; }
+#auto-review header span {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+#auto-review:is([data-status='ready'], [data-status='screen']) header span {
+  color: var(--green);
+  background: var(--soft);
+  padding: 0.3rem 0.7rem;
+  font-weight: 600;
+  border-radius: 1rem;
+}
+#auto-review p {
+  margin: 0.5rem 0 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+  line-height: 1.6;
+}
+#auto-review .review-scroll {
+  max-height: 18rem;
+  margin: 1rem 0 0;
+}
+#auto-review th {
+  position: sticky;
+  top: 0;
+  background: var(--soft);
+}
+@media (min-width: 681px) {
+  #auto-review :is(th, td):nth-child(n+3) { text-align: right; }
+}
+#auto-review:is([data-status='ready'], [data-status='screen']) ~ div .review-empty { display: none; }
+.review-stored .review-tools, .review-stored p { margin: 0; }
+.review-stored .review-source { font-weight: 600; }
+.review-stored button { padding: 0.4rem 0.6rem; color: var(--muted); font-size: 0.8rem; }
+.review-imports { margin-block: 0.75rem; }
+.review-imports details { padding-block: 0.65rem; }
+.review-imports .review-file-source input { display: block; margin-top: 0.4rem; max-width: 100%; }
+#journal > :is(#interventions, #account-erasure) { margin-top: 1rem; }
+#account-erasure details { padding-top: 0; border-top: 0; }
+@media (max-width: 680px) {
+  #auto-review .review-scroll { max-height: 24rem; }
+  #auto-review thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  #auto-review :is(table, tbody) { display: block; }
+  #auto-review tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.55rem;
+    padding-block: 0.8rem;
+    border-top: 1px solid var(--rule);
+  }
+  #auto-review tbody tr td {
+    padding: 0;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    border: none;
+    font-weight: 600;
+  }
+  #auto-review td::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--muted);
+    font-size: 0.75rem;
+    font-weight: 400;
+  }
+}

@@ -81,8 +81,13 @@ const query = requestedDemo ? new URLSearchParams() : params;
 const sourceVenue = query.get('venue');
 if (Object.hasOwn(venueNames, params.get('venue'))) $('venue').value = params.get('venue');
 const sourceSymbol = params.get('symbol');
+// An exchange can show fills even without a ticker in the URL. Preserve
+// that scope for review without selecting a different asset for analysis.
+const fromUnspecifiedMarket = !sourceSymbol && location.hash === '#journal' &&
+  Object.hasOwn(venueNames, sourceVenue) && Number.isInteger((await globalThis.chrome?.tabs?.getCurrent?.())?.openerTabId);
+const historyOnly = !requestedDemo && !isOrderAsset(sourceSymbol) && (Boolean(sourceSymbol) || fromUnspecifiedMarket);
 if (isOrderAsset(sourceSymbol)) $('asset').value = sourceSymbol;
-else if (sourceSymbol && !requestedDemo) {
+else if (historyOnly) {
   // Leave every supported asset selectable, including the default SOL.
   const prompt = new Option(tr('銘柄を選択', 'Select an asset'), '');
   prompt.disabled = true;
@@ -353,6 +358,7 @@ function renderPage({ preserveReview = false, marketArrived = false } = {}) {
   if ($('assistance-settings').open) void assistance.refresh();
   showReplayGuide();
   const symbol = selectedAsset();
+  $('status').hidden = page === 'journal' && !symbol && historyOnly && !missingOrder && !query.has('bar');
   $('asset-label').hidden = page !== 'analysis' && !(page === 'journal' && $('mode').value === 'demo');
   mountAccountErasure($('account-erasure'), page === 'journal' && $('mode').value === 'live' ? $('venue').value : null);
   showInterventions($('interventions'), page === 'journal' && $('mode').value === 'live' ? $('venue').value : null);
@@ -384,7 +390,7 @@ function renderPage({ preserveReview = false, marketArrived = false } = {}) {
       spot: data?.spot || [],
       perp: data?.perp || [],
       selection: reviewSelection,
-      spotCache, sourceSymbol: symbol,
+      spotCache, sourceSymbol: symbol, activitySymbol: symbol || sourceSymbol,
       focusPlan, focusTrade,
       preserveView: preserveReview,
       demo: $('mode').value === 'demo',
@@ -974,7 +980,7 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
   const preserveReview = refreshMarket && reviewLink && page === 'journal' &&
     mode === 'live' && venue === sourceVenue && !reviewSelection;
   const linkedMarket = !manualMarket && mode === 'live' && venue === sourceVenue;
-  const unsupported = linkedMarket && sourceSymbol && !isOrderAsset(sourceSymbol);
+  const unsupported = linkedMarket && historyOnly;
   if (unsupported) $('asset').value = '';
   else if (!$('asset').value) $('asset').value = 'SOL';
   const symbol = selectedAsset();
@@ -1068,8 +1074,8 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
   if (unsupported) {
     text(
       'status',
-      tr('取引所で選択中の ', 'Market data for ') +
-        sourceSymbol +
+      !sourceSymbol ? tr('注文前分析には銘柄を選んでください。', 'Select a market for pre-trade analysis.')
+        : tr('取引所で選択中の ', 'Market data for ') + sourceSymbol +
         tr(' は市場データ未対応です。注文前分析でSOL・BTC・ETHのいずれかを選んでください。', ' is unavailable. Select SOL, BTC or ETH in Pre-trade analysis.')
     );
     return;
@@ -1208,7 +1214,7 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
     }
   } catch (err) {
     if (req !== revision) return;
-    text('status', tr('取得できませんでした。', 'Could not load market data. ') + err.message);
+    text('status', tr('市場データを取得できませんでした。', 'Could not load market data. ') + err.message);
     if (lastPublicRead?.windowKey === windowKey) {
       const {at, close, candleEnd} = lastPublicRead;
       $('status').append(tr('　前回取得時の参考終値 ', ' · Previous close (reference only) ') + close +

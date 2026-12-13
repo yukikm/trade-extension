@@ -1,3 +1,4 @@
+import { mountAutoReview } from './auto-review.js';
 import { mountFundamentals } from './fundamentals-page.js';
 import { positionContexts } from './fundamentals-position.js';
 import { updateBulkGaps, bulkGapPanel } from './bulk-gaps.js';
@@ -554,12 +555,13 @@ export function disposeReview(container) {
 export function renderReview(
   container,
   { plans = [], spot = [], perp = [], venue = '', demo = false, selection = null, focusPlan = null, focusTrade = null,
-    sourceSymbol = 'SOL', spotCache = reviewSpotCache(sourceSymbol), preserveView = false, previewChat } = {}
+    sourceSymbol = 'SOL', activitySymbol = sourceSymbol, spotCache = reviewSpotCache(sourceSymbol), preserveView = false, previewChat } = {}
 ) {
   // A delayed market or plan read should preserve what is open now, including
   // a manual close or a switch to a different account after following a plan.
   const previous = preserveView && activeViews.get(container);
-  if (previous && previous.demo === demo && previous.sourceSymbol === sourceSymbol && !focusPlan && !focusTrade && previous.venue === venue &&
+  if (previous && previous.demo === demo && previous.sourceSymbol === sourceSymbol &&
+      previous.activitySymbol === activitySymbol && !focusPlan && !focusTrade && previous.venue === venue &&
       previous.selection === selection && (!demo || previous.perp === perp)) {
     previous.refresh(plans, spot, perp);
     return;
@@ -575,7 +577,7 @@ export function renderReview(
     side = selection?.side ?? '', regime = '', planFilter = '', page = 0, selected = selection?.positionId ?? '';
   const breakdownState = {open:false, dimension:'all'};
   let detailDraft, updateAccountSpot, updateGmtradeSpot;
-  activeViews.set(container, { token, venue, demo, selection, refresh, perp, sourceSymbol });
+  activeViews.set(container, { token, venue, demo, selection, refresh, perp, sourceSymbol, activitySymbol });
   const groupName = demo ? tr('デモ口座 · 架空の約定', 'Demo account · simulated fills') : tr('端末に保存した口座履歴', 'Account history on this device');
   const source = el('p', groupName, 'review-source');
   const status = el('p', null, 'review-status');
@@ -929,6 +931,7 @@ export function renderReview(
   function draw() {
     // Empty and open-position views must also stop pending comparisons.
     drawListing();
+    toolbar.hidden = !group || demo;
     if (!listing.contains(comparisonPanel.panel)) comparisonPanel.update([], []);
     if (gmtradeBehaviorPanel && !listing.contains(gmtradeBehaviorPanel.panel)) gmtradeBehaviorPanel.update([],[]);
     if (!listing.contains(streakPanel.panel)) streakPanel.update([], []);
@@ -969,7 +972,7 @@ export function renderReview(
     if (group === undefined) group = groups.keys().next().value;
     if (!groups.size) {
       if (group !== undefined) group = '';
-      listing.append(el('p', tr('この取引所の履歴はまだありません。', 'No history for this exchange yet.')));
+      listing.append(el('p', tr('この取引所の履歴はまだありません。', 'No history for this exchange yet.'), 'review-empty'));
       return;
     }
     if (!groups.has(group)) group = '';
@@ -1369,8 +1372,15 @@ export function renderReview(
     }
   }
 
-  container.append(source, toolbar, status, account, controls, listing);
+  if (!demo && !selection && !focusTrade && !focusPlan) mountAutoReview(container, venue, activitySymbol, token.signal);
+  const stored = el('div', null, 'review-stored');
+  stored.append(source, toolbar);
+  const imports = el('div', null, 'review-imports');
+  imports.append(account);
+  toolbar.hidden = true;
+  container.append(stored, status, controls, listing);
   if (!demo) {
+    stored.after(imports);
     const input = el('input');
     input.type = 'file';
     input.accept = '.json,application/json';
@@ -1391,8 +1401,10 @@ export function renderReview(
     });
     const label = el('label', tr('履歴JSONを取り込む', 'Import history JSON'));
     label.append(input);
+    const fileOptions = el('details', null, 'review-file-source');
+    fileOptions.append(el('summary', tr('ファイルから取り込む', 'Import from file')), label, importHelp());
+    imports.append(fileOptions);
     toolbar.append(
-      label,
       button(tr('表示口座の履歴を消去', 'Delete this account’s history'), async () => {
         if (!group || !confirm(tr('表示中の口座の取込履歴をこの端末から削除しますか？', 'Delete the selected account’s imported history from this device?'))) return;
         const target = group;
@@ -1429,14 +1441,13 @@ export function renderReview(
         }
       })
     );
-    container.append(importHelp());
     let accountInquiry;
     function mountAccount() {
       accountInquiry?.abort();
       accountInquiry = new AbortController();
       const signal = AbortSignal.any([token.signal, accountInquiry.signal]);
       updateAccountSpot = null;
-      const panel = el('div');
+      const panel = venue === 'gmtrade' ? el('details', null, 'gmtrade-history') : el('div');
       account.replaceChildren(panel);
       const accountVersion = importVersion;
       if (venue === 'gmtrade') {

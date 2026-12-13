@@ -102,7 +102,24 @@ export async function request(fetcher, url, init = {}, amountFields, rawFields) 
   }
 }
 
-async function collectPages(readPage, decode, keepRow, { scan, stream, getTime, identity } = {}) {
+// Only this read-only path can stop at a page boundary. Keep the option
+// private so normal loads, scans and risk checks always follow every cursor.
+const previewOnly = Symbol('first history page');
+export async function loadFirstHistoryPage(venue, account, fetcher) {
+  const page = { partial: false, limit: venue === 'bulk' || venue === 'pacifica' ? 200 : 100 };
+  const options = { fetcher, [previewOnly]: page };
+  let data;
+  switch (venue) {
+    case 'bulk': data = await loadBulkPositions(account, options); break;
+    case 'phoenix': data = await loadPhoenixPositions(account, 0, options); break;
+    case 'pacifica': data = await loadPacificaHistory(account, options); break;
+    case 'jupiter': data = await loadJupiterTrades(account, options); break;
+    default: throw Error('Unsupported history venue');
+  }
+  return { data, partial: page.partial };
+}
+
+async function collectPages(readPage, decode, keepRow, { scan, stream, getTime, identity, preview } = {}) {
   const rows = [], cursors = new Set();
   const previous = new Map();
   let cursor = null;
@@ -112,7 +129,7 @@ async function collectPages(readPage, decode, keepRow, { scan, stream, getTime, 
       const decoded = decode(body);
       next = decoded.next;
       const data = decoded.data;
-      if (!Array.isArray(data)) fail(tr('履歴ページの明細が欠けています。', 'A history page is missing records.'));
+      if (!Array.isArray(data) || (preview && data.length > preview.limit)) fail(tr('履歴ページの明細が欠けています。', 'A history page is missing records.'));
       if (next != null && (!data.length || typeof next !== 'string' || !next || cursors.has(next)))
         fail(tr('履歴のページ送りを完了できません。', 'Could not load all history pages.'));
       const selected = keepRow ? data.filter(keepRow) : data;
@@ -131,6 +148,10 @@ async function collectPages(readPage, decode, keepRow, { scan, stream, getTime, 
     }
     else accept(await readPage(cursor));
     if (next == null) return rows;
+    if (preview) {
+      preview.partial = true;
+      return rows;
+    }
     cursor = next;
     cursors.add(next);
   }
@@ -302,7 +323,7 @@ function positions(envelope, account) {
   return values;
 }
 
-function normalizePacifica(account, fills, funding, balance, prefix = [], staged = false) {
+function pacificaRecords(account, fills, funding, prefix = [], staged = false) {
   if (!staged && fills.length + funding.length + prefix.length > MAX_ROWS) fail(tr('履歴が取込上限を超えています。', 'History exceeds the import limit.'));
   const records = [],
     ids = new Set();
@@ -348,6 +369,11 @@ function normalizePacifica(account, fills, funding, balance, prefix = [], staged
     });
   }
   records.sort((a, b) => a.event.time - b.event.time || (BigInt(a.event.id) < BigInt(b.event.id) ? -1 : 1));
+  return records;
+}
+
+function normalizePacifica(account, fills, funding, balance, prefix, staged) {
+  const records = pacificaRecords(account, fills, funding, prefix, staged);
   const held = new Map(),
     last = new Map();
   for (const { event: e, qty, opening } of records) {
@@ -373,7 +399,7 @@ function normalizePacifica(account, fills, funding, balance, prefix = [], staged
   return { version: 1, startsFlat: true, events: records.map((record) => record.event) };
 }
 
-export async function loadPacificaHistory(input, { fetcher = globalThis.fetch, withRiskEvidence = false, refresh, scan } = {}) {
+export async function loadPacificaHistory(input, { fetcher = globalThis.fetch, withRiskEvidence = false, refresh, scan, [previewOnly]: preview } = {}) {
   const account = publicKey(input);
   if (refresh && (withRiskEvidence || refresh.point.venue !== 'pacifica' || refresh.point.account !== account)) syncFailed();
   const coverage = watchCoverage(fetcher);
@@ -401,9 +427,9 @@ export async function loadPacificaHistory(input, { fetcher = globalThis.fetch, w
   };
   const [fills, funding] = await Promise.all([
     collectPages((cursor) => get('trades/history', cursor, true), body => pacificaPage(body,account), isPerpetual,
-      { scan, stream: 'fills', getTime: row => timestamp(row.created_at), identity: row => bigint(row.history_id).toString() }),
+      { scan, preview, stream: 'fills', getTime: row => timestamp(row.created_at), identity: row => bigint(row.history_id).toString() }),
     collectPages((cursor) => get('funding/history', cursor, true), body => pacificaPage(body,account), null,
-      { scan, stream: 'funding', getTime: row => timestamp(row.created_at), identity: row => bigint(row.history_id).toString() }),
+      { scan, preview, stream: 'funding', getTime: row => timestamp(row.created_at), identity: row => bigint(row.history_id).toString() }),
   ]);
   const after = positions(await get('positions'), account);
   if (coverage.partial) fail(tr('Pacificaの応答が一部しか届いていません。再取得してください。', 'Partial Pacifica response. Reload the history.'));
@@ -414,6 +440,9 @@ export async function loadPacificaHistory(input, { fetcher = globalThis.fetch, w
       fail(tr('取得中に建玉が更新されました。再取得してください。', 'Positions changed during the request. Reload the history.'));
   }
   if (refresh && fills.some(row => timestamp(row.created_at) < refresh.boundary)) syncFailed();
+  // Missing earlier fills preclude a flat start and funding allocation.
+  // Expose only individually checked fills, in a non-journal shape.
+  if (preview?.partial) return { fills: pacificaRecords(account, fills, []) };
   const prefix = refresh?.events.filter(e => e.type === 'fill' && e.time < refresh.boundary);
   if (prefix?.some(e => types.get(e.symbol) !== 'perpetual')) syncFailed();
   const history = normalizePacifica(account, fills, funding, after, prefix, Boolean(scan));
@@ -467,7 +496,7 @@ export function completeBulkPages(fetcher) {
   };
 }
 
-export async function loadBulkPositions(input, { fetcher = globalThis.fetch, scan, stream = 'settlements', allowUnknownScope = false } = {}) {
+export async function loadBulkPositions(input, { fetcher = globalThis.fetch, scan, stream = 'settlements', allowUnknownScope = false, [previewOnly]: preview } = {}) {
   const account = publicKey(input);
   let coverage, interval;
   const rows = await collectPages(
@@ -498,7 +527,7 @@ export async function loadBulkPositions(input, { fetcher = globalThis.fetch, sca
       coverage = p.coverage;
       interval = range;
       return { data: body.data, next: nextCursor(p.hasMore, p.nextCursor), missing: p.coverage !== 'complete' || end !== asOf,sourceRange:{unit:'slot',from:String(start),to:String(asOf)} };
-    }, null, { scan, stream, getTime: row => bulkTime(row.closeTime)[0],
+    }, null, { scan, preview, stream, getTime: row => bulkTime(row.closeTime)[0],
       identity: row => JSON.stringify([row.owner, bulkReviewLane(row, account, {}, allowUnknownScope), row.symbol, row.closeSlot ?? row.closeTime, row.sequence ?? row.openTime]) }
   );
   const seen = new Set();
@@ -1220,7 +1249,7 @@ function jupiterRequest(fetcher, url, fields) {
 // jup-ag/cli d8d7386, PerpsClient.getTrades and PerpsCommand.history.
 // size and price are both in USD. The per-fill ledger preserves reported PnL
 // and costs, since base exposure and annualized borrow cannot be inferred from size alone.
-export async function loadJupiterTrades(input, { fetcher = globalThis.fetch, now = Date.now(), from, scan } = {}) {
+export async function loadJupiterTrades(input, { fetcher = globalThis.fetch, now = Date.now(), from, scan, [previewOnly]: preview } = {}) {
   const account = publicKey(input);
   const rows = [],
     ids = new Set(), boundary = new Map();
@@ -1243,7 +1272,7 @@ export async function loadJupiterTrades(input, { fetcher = globalThis.fetch, now
         !Array.isArray(body?.dataList) ||
         !Number.isSafeInteger(body.count) ||
         body.count < 0 ||
-        (!scan && body.count > MAX_ROWS) ||
+        (preview ? body.dataList.length > preview.limit : !scan && body.count > MAX_ROWS) ||
         (total != null && total !== body.count)
       )
         fail(tr('Jupiterの取引件数が一致しません。', 'Jupiter trade counts do not match.'));
@@ -1320,20 +1349,46 @@ export async function loadJupiterTrades(input, { fetcher = globalThis.fetch, now
     }
     if (scan) await scan.read('trades', start || null, load, accept);
     else accept(await load());
+    if (preview) {
+      preview.partial = rows.length < total;
+      break;
+    }
   } while (rows.length < total);
   return rows.sort((a, b) => b.time - a.time);
 }
 
 // /positions returns one latest record per PDA even when the same PDA was
 // previously closed and reopened. sizeUsd is in micro-USD, /trades.size in USD.
-async function jupiterSnapshots(account, fetcher) {
+async function jupiterPositionRows(account, fetcher) {
   const url = new URL('https://perps-api.jup.ag/v2/positions');
   url.search = new URLSearchParams({ walletAddress: account, includeClosedPositions: 'true' });
   const data = await jupiterRequest(fetcher, url);
   if (!completePage(data) || (data.walletAddress != null && data.walletAddress !== account) || !Array.isArray(data?.dataList) || data.count !== data.dataList.length || data.count > MAX_ROWS)
     fail(tr('Jupiterの建玉一覧の件数が一致しません。', 'Jupiter position counts do not match.'));
+  return data.dataList;
+}
+
+// The trade endpoint identifies a market by mint only. For newly listed
+// markets use Jupiter's own position metadata, strictly for display. Never
+// extend MINTS or use these rows as reconciliation or risk evidence.
+export async function loadJupiterPreviewMarkets(input, fetcher) {
+  const account = publicKey(input);
+  const rows = await jupiterPositionRows(account, fetcher);
+  if (rows.length > 100) throw Error('Jupiter preview limit exceeded');
   const ids = new Set();
-  return data.dataList.map((r) => {
+  return rows.map(r => {
+    if (!jupiterId(r?.positionPubkey) || ids.has(r.positionPubkey) ||
+        !globalThis.PerpAtlasOrderDecision.validPublicKey(r.assetMint) || !['long', 'short'].includes(r.side) ||
+        (r.owner != null && r.owner !== account)) throw Error('Invalid Jupiter preview market');
+    ids.add(r.positionPubkey);
+    return { id: r.positionPubkey, symbol: r.asset, mint: r.assetMint, side: r.side, updatedAt: jupiterTime(r.updatedTime) };
+  });
+}
+
+async function jupiterSnapshots(account, fetcher) {
+  const rows = await jupiterPositionRows(account, fetcher);
+  const ids = new Set();
+  return rows.map((r) => {
     if (!jupiterId(r?.positionPubkey) || ids.has(r.positionPubkey) || !jupiterId(r.assetMint) ||
         !Object.hasOwn(MINTS, r.assetMint) || MINTS[r.assetMint] !== r.asset || !['long', 'short'].includes(r.side) ||
         !/^\d{1,32}$/.test(r.sizeUsd) || typeof r.sizeUsd !== 'string' ||
@@ -1446,7 +1501,7 @@ function dateValue(str) {
 }
 
 // @ellipsis-labs/rise 0.14.1 src/api/positions/client.ts and types.ts.
-export async function phoenixPages(input, index, suffix, params, fetcher, signal, scan) {
+export async function phoenixPages(input, index, suffix, params, fetcher, signal, scan, { [previewOnly]: preview } = {}) {
   const account = publicKey(input);
   if (!Number.isInteger(index) || index < 0 || index > 255) fail(tr('Trader PDA index は0〜255の整数です。', 'Trader PDA index must be an integer from 0 to 255.'));
   const read = async (url, options) => {
@@ -1469,7 +1524,7 @@ export async function phoenixPages(input, index, suffix, params, fetcher, signal
       return request(read, url, {}, phoenixAmounts);
     },
     (body) => ({ data: body?.data, next: nextCursor(body?.hasMore, body?.nextCursor) }), null,
-    { scan, stream: 'positions' + suffix, getTime: row => Date.parse(row.closedAt ?? row.timestamp),
+    { scan, preview, stream: 'positions' + suffix, getTime: row => Date.parse(row.closedAt ?? row.timestamp),
       identity: row => suffix.endsWith('/events') ? row.eventId : suffix ? JSON.stringify([row.slot, row.slotIndex, row.eventIndex]) : row.positionId }
   );
 }
@@ -1485,12 +1540,13 @@ export async function phoenixState(account, index, fetcher) {
   return {...data.snapshot,slot:data.slot,slotIndex:data.slotIndex};
 }
 
-export async function loadPhoenixPositions(input, index = 0, { fetcher = globalThis.fetch, signal, scan } = {}) {
+export async function loadPhoenixPositions(input, index = 0, options = {}) {
+  const { fetcher = globalThis.fetch, signal, scan } = options;
   const account = publicKey(input),
     ids = new Set();
   let rows;
   try {
-    rows = await phoenixPages(account, index, '', { status: 'closed' }, fetcher, signal, scan);
+    rows = await phoenixPages(account, index, '', { status: 'closed' }, fetcher, signal, scan, options);
   } catch (error) {
     if (!error.phoenixUserMissing) throw error;
     const state = await phoenixState(account, index, fetcher);

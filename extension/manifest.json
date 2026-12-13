@@ -72,11 +72,13 @@
         "position-proof.js",
         "position-cap-ui.js",
         "account-snapshot-ui.js",
+        "history-market.js",
         "click-rows.js",
         "fundamentals-ui.js",
         "click-replay-ui.js",
         "click-candle-ui.js",
         "click-market-ui.js",
+        "auto-history-ui.js",
         "click-panel.js",
         "submission-notice.js",
         "content.js"

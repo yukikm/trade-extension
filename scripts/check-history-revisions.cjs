@@ -18,6 +18,7 @@ async function run() {
     await page.route(/^https:/, route => route.abort());
     await page.goto(url);
     const file = page.getByLabel('Normalized history JSON');
+    await page.getByText('Import from file', { exact:true }).click();
     await file.waitFor();
     const scope = { venue: 'bulk', account: 'revision-fixture', symbol: 'SOL' };
     const day = Date.UTC(2026, 11, 1), nextDay = day + 86400000;
@@ -93,6 +94,7 @@ async function run() {
     await upload([initial[0], { ...partial, sourceOrder: 1 }, ...initial.slice(2), { ...tied, sourceOrder: 2 }], undefined, 4);
     assert.equal((await read()).versions.find(row => row.action === 'reinstate').previousVersion, 3);
     await page.reload();
+    await page.getByText('Import from file', { exact:true }).click();
     await file.waitFor();
     result = await read();
     assert.deepEqual(pnl(result), ['-1', '23']);

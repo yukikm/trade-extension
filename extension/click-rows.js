@@ -1,5 +1,5 @@
-// Only read the clicked table and its local column headers. Never read account
-// state, form inputs or hidden data attributes, or change a venue control.
+// Read a clicked row or a visible exchange history table and its local headers.
+// Never read account state, form inputs or change a venue control.
 (() => {
   const venues = new Set(['bulk', 'pacifica', 'phoenix', 'jupiter', 'gmtrade']);
   const tables = 'table,[role=table],[role=grid],[role=treegrid]';
@@ -42,7 +42,7 @@
   function column(value) {
     const label = clean(value).replace(/[↑↓▲▼]/g, '').trim().replace(/[\s.]/g, '').toLowerCase()
       .replace(/[（]/g, '(').replace(/[）]/g, ')').replace(/[-_]/g, '')
-      .replace(/\((?:usd|usdc|usd\/[a-z0-9]+|[a-z0-9]{1,16}|roi%|roe%|%)\)$/i, '');
+      .replace(/\((?:usd\/[a-z0-9]+|[a-z0-9]{1,32}|roi%|roe%|%)\)$/i, '');
     for (const [key, regex] of columns) if (regex.test(label)) return key;
     return null;
   }
@@ -70,15 +70,19 @@
     ['time', /^(?:(?:order|trade|fill|execution|close|closed)?time|datetime|date\/time|timestamp|date|時間|日付|(?:取引|注文|約定|決済)?(?:日時|時刻))$/],
   ];
 
-  function semantic(row, table) {
-    const cells = children(row);
-    if (cells.some(c => !c.matches('td,[role=cell],[role=gridcell],[role=rowheader]'))) return null;
+  function semanticHeaders(table) {
     const first = table.rows?.[0];
     const heads = table.tHead ? children(table.tHead) : first?.querySelector(':scope > th') ? [first] :
       Array.from(table.querySelectorAll('[role=columnheader]')).map(h => h.closest('[role=row]'));
     const unique = [...new Set(heads.filter(h => visible(h) && h.closest(tables) === table))];
-    if (unique.length !== 1 || unique[0] === row) return null;
-    return { root: table, cells, headers: children(unique[0]) };
+    return unique.length === 1 ? children(unique[0]) : null;
+  }
+
+  function semantic(row, table, headers = semanticHeaders(table)) {
+    if (!headers?.length || headers[0].parentElement === row) return null;
+    const cells = children(row);
+    if (cells.some(c => !c.matches('td,[role=cell],[role=gridcell],[role=rowheader]'))) return null;
+    return { root: table, cells, headers };
   }
 
   // Div grids can split their headers and virtualized body into separate
@@ -105,23 +109,60 @@
     return null;
   }
 
-  function context(root) {
+  // Some venues label the selected tab but leave its neighbouring grid
+  // unlabelled. A generic "Trades" tab must belong to the trading controls.
+  function activeTab(bar, panel, venue) {
+    if (!bar || !visible(bar)) return null;
+    // BULK also uses a local strip of plain buttons in individual wrappers.
+    const controls = venue === 'bulk' && !bar.matches('[role=tablist]') ?
+      ':scope > button,:scope > div > button' : '[role=tab],button,.Exchange-list-tabs > div';
+    const tabs = Array.from(bar.querySelectorAll(controls)).filter(visible);
+    if (tabs.length > 24 || !tabs.some(t => kind(text(t)) === 'position' ||
+        /^(?:open orders|未約定注文)$/i.test(tabName(text(t))))) return null;
+    const selected = tabs.filter(t => !t.matches('[aria-selected=false],[aria-pressed=false]') &&
+      (t.matches('[aria-selected=true],[aria-pressed=true],[data-state=active],.active,.selected') ||
+        (venue === 'gmtrade' && t.matches('.Exchange-list-tabs > .Exchange-list-tab-selected'))));
+    if (selected.length !== 1) return null;
+    const target = selected[0].getAttribute('aria-controls');
+    return !target || target === panel.id ? tabName(text(selected[0])) : null;
+  }
+
+  function context(root, venue) {
+    const automatic = !!venue;
+    let history = false, fills = false;
     for (let el = root, i = 0; el && i < 5 && !el.matches('body,html,main'); el = el.parentElement, i++) {
-      const label = el.getAttribute('aria-labelledby');
+      const id = el.getAttribute('aria-labelledby');
+      const label = id ? document.getElementById(id) : null;
+      if (automatic && label && label.matches('[role=tab][aria-selected=false]')) return 'ignore';
       const heading = el.previousElementSibling;
-      const names = [el.getAttribute('aria-label'), text(el.caption),
-        label && text(document.getElementById(label)),
+      const names = [el.getAttribute('aria-label'), (!automatic || visible(el.caption)) && text(el.caption),
+        (!automatic || visible(label)) && text(label),
         heading?.matches('h1,h2,h3,h4,h5,h6,[role=heading]') && visible(heading) ? text(heading) : ''];
+      if (automatic) {
+        const bars = '[role=tablist],.Exchange-list-tabs';
+        const sibling = heading?.matches(bars) || (venue === 'bulk' && heading?.matches('div,nav') && heading.childElementCount <= 24);
+        const active = activeTab(label?.closest(bars) || (sibling && heading), el, venue);
+        if (active) {
+          names.push(active);
+          if (/^(?:history|履歴|trades|約定)$/i.test(active)) history = true;
+        }
+      }
       const results = new Set();
       for (const name of names.filter(Boolean)) {
         if (/\bspot\b|現物/i.test(name) ||
             /^(?:open orders|order book|funding history|account history|recent trades|market trades|未約定注文|注文板|市場取引)$/i.test(tabName(name))) return 'ignore';
-        const type = kind(name) || (/^(?:history|履歴)$/i.test(tabName(name)) && el.matches('[role=tabpanel]') ? 'history' : null);
+        if (automatic) {
+          if (/^(?:order history|past orders|orders|all trades|public trades|market history|注文履歴|注文|全取引|市場の約定)$/i.test(tabName(name)) ||
+              kind(name) === 'position') return 'ignore';
+          if (/^(?:my trades|my fills|fills|executions|(?:fill|execution) history|自分の取引|自分の約定|約定履歴)$/i.test(tabName(name))) fills = true;
+        }
+        const type = kind(name) || (!automatic && /^(?:history|履歴)$/i.test(tabName(name)) && el.matches('[role=tabpanel]') ? 'history' : null);
         if (type) results.add(type);
       }
-      if (results.size) return results.size === 1 ? [...results][0] : 'ignore';
+      if (automatic) history ||= results.has('history');
+      else if (results.size) return results.size === 1 ? [...results][0] : 'ignore';
     }
-    return null;
+    return fills ? 'fills' : history ? 'history' : null;
   }
 
   function direction(value) {
@@ -130,21 +171,40 @@
     return long === short ? null : long ? 'long' : 'short';
   }
 
-  function symbolOf(value) {
-    const symbol = clean(value.replace(/\b(?:long|short|cross|isolated|\d+(?:\.\d+)?x)\b|ロング|ショート|[↑↓]/gi, ''))
-      .replace(/\s*\[(?:USDC|USD)-(?:USDC|USD)\]$/i, '').replace(/\s*[-/]\s*/g, '-');
-    const match = /^([A-Za-z0-9]{1,16})(?:[- ](?:USD|USDC))?(?:[- ]PERP)?$/i.exec(symbol);
-    if (!match || !/[a-z]/i.test(match[1]) || /^(?:usd|usdc|usdt|long|short|buy|sell|market|limit|none|nan)$/i.test(match[1])) return null;
-    return match[1].toUpperCase();
+  function ticker(value) {
+    if (globalThis.PerpAtlasHistoryMarket) return globalThis.PerpAtlasHistoryMarket.normalize(value);
+    // The standalone click reader can run without the history panel.
+    return typeof value === 'string' && value.length <= 32 && /[a-z]/i.test(value) &&
+      /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/i.test(value) ? value.toUpperCase() : null;
+  }
+
+  function marketOf(value, venue) {
+    // Only standalone annotations describe the position. LONG.X and
+    // SHORT-COIN are tickers, and a buy or sell alone gives no position side.
+    const pair = venue === 'gmtrade'
+      ? value.replace(/\[\s*[a-z0-9._]+\s*-\s*[a-z0-9._]+\s*\]/gi, '')
+      : value.replace(/\[(?:USDC|USD)-(?:USDC|USD)\]/gi, '');
+    const parts = clean(pair.replace(/[↑↓]/g, '').replace(/ロング|ショート/g, ' $& ')).split(' ');
+    const label = part => /^(?:long|short|ロング|ショート|cross|isolated)$/i.test(part) ||
+      (parts.length > 1 && /^\d+(?:\.\d+)?x$/i.test(part));
+    const sides = parts.filter(label).map(direction).filter(Boolean);
+    const market = parts.filter(part => !label(part)).join(' ').replace(/\s*([/_-])\s*/g, '$1');
+    // Pacifica also lists USDC spot pairs alongside its perp fills.
+    if (venue === 'pacifica' && /[-/_. ]USDC(?:$|[-/_. ])/i.test(market)) return null;
+    const base = market.replace(/[-/_. ]PERPS?$/i, '').replace(/[-/_. ](?:USD|USDC)$/i, '');
+    if (/(?:^|[-/_. ])(?:spot|usdt|usdc|usd)(?:$|[-/_. ])/i.test(base) ||
+        /^(?:buy|sell|market|limit|none|nan)$/i.test(base)) return null;
+    const symbol = ticker(base);
+    return symbol ? { symbol, sides } : null;
   }
 
   // Require the entire value to parse, including any denominating unit.
   // Compact K/M amounts, percentages alone and multi-price cells stay unknown.
   function amount(value, heading) {
     const raw = clean(value).replace(/−/g, '-').replace(/\s*\([+-]?[\d.,]+\s*%\)$/, '');
-    const match = /^([+-]?)\s*(\$?)\s*([+-]?)((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*([A-Za-z0-9]{1,16})?$/.exec(raw);
+    const match = /^([+-]?)\s*(\$?)\s*([+-]?)((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*([A-Za-z0-9._-]{1,32})?$/.exec(raw);
     if (!match || (match[1] && match[3])) return null;
-    const headerUnit = /[（(]\s*([A-Z0-9]{1,16})\s*[)）]$/.exec(heading)?.[1];
+    const headerUnit = /[（(]\s*([A-Za-z0-9._-]{1,32})\s*[)）]$/.exec(heading)?.[1].toUpperCase();
     const unit = match[5]?.toUpperCase() || headerUnit || (match[2] ? 'USD' : null);
     if ((headerUnit && unit !== headerUnit) || (match[2] && !['USD', 'USDC'].includes(unit))) return null;
     const number = Number((match[1] || match[3]) + match[4].replaceAll(',', ''));
@@ -153,7 +213,7 @@
 
   function timestamp(cell, heading) {
     const dates = cell.querySelectorAll('time[datetime]');
-    if (dates.length > 1) return null;
+    if (dates.length > 1 || (dates.length && !visible(dates[0]))) return null;
     const raw = dates[0]?.dateTime || text(cell);
     if (/^\d{13}$/.test(raw)) return Number(raw);
     const zoned = /(?:\(UTC\)|（UTC）|\sUTC)$/i.test(heading) && !/Z$| UTC$|[+-]\d\d:\d\d$/i.test(raw) ? raw + 'Z' : raw;
@@ -163,36 +223,36 @@
     return Number.isFinite(millis) && new Date(day).toISOString().startsWith(day) ? millis : null;
   }
 
-  function parse({ root, cells, headers }, venue) {
+  function parse({ root, cells, headers }, venue, previewColumns, fills = false) {
     if (cells.length !== headers.length || cells.length < 3 || cells.length > 32) return null;
     const fields = new Map();
     for (let i = 0; i < cells.length; i++) {
       const cell = cells[i], header = headers[i];
       if ([cell, header].some(el => el.colSpan > 1 || el.rowSpan > 1 || el.hasAttribute('aria-colspan') ||
           el.hasAttribute('aria-rowspan')) || cell.getAttribute('aria-colindex') !== header.getAttribute('aria-colindex')) return null;
-      const heading = text(header);
-      const key = column(heading);
+      const heading = previewColumns ? previewColumns[i].heading : text(header);
+      const key = previewColumns ? previewColumns[i].key : column(heading);
       if (!key || (key === 'id' && /transaction|tx\s*hash/i.test(heading) && !['jupiter', 'gmtrade'].includes(venue))) continue;
       if (fields.has(key)) return null;
       fields.set(key, { cell, heading });
     }
     const get = key => text(fields.get(key)?.cell);
     const has = key => fields.has(key);
-    const hint = context(root);
+    const hint = previewColumns ? 'history' : context(root);
     if (hint === 'ignore') return null;
     const open = (has('entry') || has('entryMark') || has('entryBreak')) &&
       (has('mark') || has('entryMark') || has('liquidation') || has('unrealized'));
     const history = has('time') && (has('id') || has('realized') || has('side') && (has('fee') || has('price') && has('pnl'))) ||
       has('action') && has('realized') && has('fee') || has('entry') && has('exit') && has('realized');
     if ((open && history) || (hint === 'position' && history) || (hint === 'history' && open)) return null;
+    if (previewColumns && has('status') &&
+        !/^(?:filled|executed|closed|completed|success(?:ful)?|liquidated|約定済み?|成立|決済済み?|完了|清算済み?)$/i.test(get('status'))) return null;
     const type = hint || (open ? 'position' : history ? 'history' : null);
     if (!type || !has('symbol') || fields.size < 3) return null;
-    const market = get('symbol');
-    // Pacifica also lists spot fills, identified by their USDC quote.
-    if (venue === 'pacifica' && /[-/\s]USDC\b/i.test(market)) return null;
-    const symbol = symbolOf(market);
-    if (!symbol) return null;
-    const sides = new Set([market, get('side'), get('action')].map(direction).filter(Boolean));
+    const market = marketOf(get('symbol'), venue);
+    if (!market) return null;
+    const { symbol } = market;
+    const sides = new Set([...market.sides, direction(get('side')), direction(get('action'))].filter(Boolean));
     if (sides.size > 1) return null;
     const read = key => fields.has(key) ? amount(get(key), fields.get(key).heading) : null;
     const dollars = value => value && (value.unit === 'USD' || value.unit === 'USDC') ? value.number : null;
@@ -207,19 +267,30 @@
     const id = /^(?:[a-z0-9_-]{1,96}|\d{1,36}:\d{1,36}|\d{1,20}\/\d{1,10}\/\d{1,10}|[1-9A-HJ-NP-Za-km-z]{64,90}\/\d{1,10}\.\d{1,10})$/i.test(get('id')) ? get('id') : null;
     const unfilled = has('filled') && size?.number === 0 ||
       /cancel|expired|rejected|failed|unfilled|pending|取消|キャンセル|拒否|失効|未約定/i.test(get('status'));
+    if (previewColumns && unfilled) return null;
     const row = {
       kind: type, symbol, side: [...sides][0] ?? null,
       quantity: size?.unit === symbol && size.number !== 0 ? Math.abs(size.number) : null,
       notional: dollars(read('notional')) ?? dollars(size),
       entry: price(read('entry')) ?? parts[0] ?? null, exit: price(read('exit')),
-      mark: price(read('mark')) ?? (has('entryMark') ? parts[1] ?? null : null),
-      liquidation: price(read('liquidation')), price: price(read('price')),
+      ...(!previewColumns && { mark: price(read('mark')) ?? (has('entryMark') ? parts[1] ?? null : null),
+        liquidation: price(read('liquidation')), id }),
+      price: price(read('price')),
       pnl, pnlKind: pnl != null && pnlKey !== 'pnl' ? pnlKey : 'unknown', fee: dollars(read('fee')),
       time: has('time') ? timestamp(fields.get('time').cell, fields.get('time').heading) : null,
-      id,
       ...(get('id') && { idKind: /order|注文/i.test(fields.get('id').heading) ? 'order' : 'fill' }),
       ...(unfilled && { unfilled: true }),
     };
+    if (previewColumns) {
+      const closed = row.entry != null && row.exit != null;
+      // A buy can close a short or open a long. Only show the execution
+      // when there is fill evidence, without inventing a position side.
+      const execution = (row.quantity > 0 || row.notional > 0) &&
+        (fills || has('filled') || (has('realized') && has('fee')) || /fill|execution|executed|約定/i.test(fields.get('price')?.heading) ||
+          /^(?:filled|executed|約定済み?)$/i.test(get('status')));
+      const fill = row.price != null && (row.side || row.pnl != null || row.fee != null || execution);
+      return closed || fill ? row : null;
+    }
     if (type === 'history' && ['gmtrade', 'jupiter'].includes(venue)) {
       const amounts = {};
       for (const field of [has('filled') ? 'filled' : 'size', 'notional', 'price', 'fee', pnlKey]) {
@@ -245,5 +316,62 @@
     const structure = table ? semantic(row, table) : grid(target);
     return structure ? parse(structure, venue) : null;
   }
-  globalThis.PerpAtlasRows = Object.freeze({ read });
+
+  // Hide identifiers from the parser before it reads any record values.
+  function previewColumns(headers) {
+    if (headers.length > 32) return null;
+    const columns = headers.map(header => {
+      const heading = text(header), key = column(heading);
+      return { heading, key: key === 'id' || key === 'positionAddress' ? null : key };
+    });
+    if (!columns.some(c => c.key === 'symbol') || columns.some(({ heading, key }) =>
+      /order price|注文価格/i.test(heading) || ['mark', 'entryMark', 'liquidation', 'unrealized'].includes(key))) return null;
+    return columns;
+  }
+
+  // An explicitly labelled history plus trade evidence is required here.
+  // Generic price/size rows can be public prints. Keep only one table so
+  // responsive duplicates and unrelated account views cannot be pooled.
+  function visibleHistory(venue, symbol) {
+    const selected = symbol === null ? null : ticker(symbol);
+    if (!venues.has(venue) || (symbol !== null && !selected)) return [];
+    const rows = [];
+    const editing = 'form,input,select,textarea,[contenteditable],[role=textbox]';
+    const excluded = editing + ',dialog,[role=dialog],aside[aria-label="Perp Atlas"]';
+    const panels = '[role=tabpanel],section[aria-label],[role=tablist] + *,.Exchange-list-tabs + *';
+    for (const table of document.querySelectorAll(tables + ',' + panels)) {
+      if (!visible(table) || table.closest(excluded)) continue;
+      const scope = context(table, venue);
+      if (scope !== 'history' && scope !== 'fills') continue;
+      // Some venues render a labelled panel with separate div grids for
+      // the headings and each virtual row. Require the same local header.
+      const loose = !table.matches(tables);
+      if (loose && (table.closest(tables) || table.querySelector(tables))) continue;
+      let headers = loose ? null : semanticHeaders(table);
+      let columns = headers && previewColumns(headers);
+      if (!loose && !columns) continue;
+      let scanned = 0;
+      for (const row of table.querySelectorAll(loose ? 'div.grid,[role=row]' : 'tr,[role=row]')) {
+        if (++scanned > 200) break;
+        if ((!loose && row.closest(tables) !== table) || row.closest('thead,tfoot,' + excluded) ||
+            !visible(row) || row.querySelector(editing + ',' + tables)) continue;
+        const structure = loose ? grid(row) : semantic(row, table, headers);
+        if (!structure) continue;
+        if (loose) {
+          if (!table.contains(structure.root) || structure.cells[0]?.parentElement !== row ||
+              context(structure.root, venue) !== scope) continue;
+          if (!headers) {
+            headers = structure.headers;
+            columns = previewColumns(headers);
+            if (!columns) break;
+          } else if (headers[0] !== structure.headers[0]) continue;
+        }
+        const trade = parse(structure, venue, columns, scope === 'fills');
+        if (trade && (!selected || trade.symbol === selected)) rows.push(trade);
+      }
+      if (rows.length) break;
+    }
+    return rows.sort((a, b) => (b.time ?? 0) - (a.time ?? 0)).slice(0, 20);
+  }
+  globalThis.PerpAtlasRows = Object.freeze({ read, visibleHistory });
 })();

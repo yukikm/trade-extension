@@ -1,12 +1,14 @@
-// This function is serialized into the opted-in tab. Compare public data from
+// This function is serialized into one tab. Compare public data from
 // the committed order button render. Never call a venue, wallet or store method.
 export function installVenueGuardIdentity(account, channel, path, until, venue, pdaIndex, subaccount, symbol = 'SOL', accountProbe) {
   const phoenix = venue === 'phoenix';
-  if (!['SOL','BTC','ETH'].includes(symbol) ||
-      !(phoenix ? location.origin === 'https://www.phoenix.trade' && path.replace(/\/$/, '') === '/' + symbol
-      : venue === 'gmtrade' && location.origin === 'https://gmtrade.xyz' && path.replace(/\/$/, '') === '/trade/' + symbol + '-USD') ||
-      location.pathname !== path || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(account) ||
-      !/^[a-f0-9-]{36}$/.test(channel) || pdaIndex !== 0 || subaccount !== 0 ||
+  const read = accountProbe === 'read';
+  const ticker = raw => read ? raw?.toUpperCase() : raw;
+  if ((!read && !['SOL','BTC','ETH'].includes(symbol)) ||
+      !(phoenix ? location.origin === 'https://www.phoenix.trade' && ticker(/^\/([^/]+)\/?$/.exec(path)?.[1]) === symbol
+      : venue === 'gmtrade' && location.origin === 'https://gmtrade.xyz' && ticker(/^\/trade\/([^/]+)\/?$/.exec(path)?.[1]) === symbol + '-USD') ||
+      location.pathname !== path || pdaIndex !== 0 || subaccount !== 0 ||
+      (!read && (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(account) || !/^[a-f0-9-]{36}$/.test(channel))) ||
       !Number.isSafeInteger(until) || until <= Date.now() || until > Date.now() + 6000) return false;
 
   const only = items => items.length === 1 ? items[0] : null;
@@ -24,6 +26,13 @@ export function installVenueGuardIdentity(account, channel, path, until, venue, 
     return null;
   }
 
+  // A discovery read has no expected address. Both committed sources must
+  // agree before we return the full address to the worker.
+  function sameOwner(owner) {
+    if (typeof owner !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(owner)) return false;
+    if (read && account === null) account = owner;
+    return owner === account;
+  }
   function phoenixMatches(node, side) {
     // Only the standard cross action uses PDA 0, subaccount 0. The button's
     // rendered model distinguishes submission from sign-in, view-only, TWAP,
@@ -33,17 +42,18 @@ export function installVenueGuardIdentity(account, channel, path, until, venue, 
     if (model?.type !== 'submit-order' || model.submitState !== 'placeOrder' ||
         model.isSubmissionSupported !== true || model.isTwapReplacement !== false ||
         model.isTrading !== false || typeof model.onClick !== 'function' ||
-        model.tradingSide !== (side === 'long' ? 'buy' : 'sell')) return false;
+        (read ? !['buy', 'sell'].includes(model.tradingSide) :
+          model.tradingSide !== (side === 'long' ? 'buy' : 'sell'))) return false;
     let authority = 0, history = 0;
     for (let i = 0; node && i < 320; i++, node = node.return) {
       const props = node.memoizedProps;
       if (props && Object.hasOwn(props, 'activeAuthority') && Object.hasOwn(props, 'initialState')) {
-        if (props.activeAuthority !== account) return false;
+        if (!sameOwner(props.activeAuthority)) return false;
         authority++;
       }
       const value = props?.value;
       if (value?.projectionStore && value.activeAuthorityRef) {
-        if (value.activeAuthorityRef.current !== account) return false;
+        if (!sameOwner(value.activeAuthorityRef.current)) return false;
         history++;
       }
     }
@@ -56,15 +66,21 @@ export function installVenueGuardIdentity(account, channel, path, until, venue, 
     const bn = key?._bn;
     if (!bn || bn.negative !== 0 || !Array.isArray(bn.words) || !Number.isInteger(bn.length) ||
         bn.length < 1 || bn.length > 10 || bn.length > bn.words.length) return false;
-    let actual = 0n, expected = 0n;
+    let actual = 0n;
     for (let i = bn.length - 1; i >= 0; i--) {
       const limb = bn.words[i];
       if (!Number.isInteger(limb) || limb < 0 || limb >= 2 ** 26) return false;
       actual = (actual << 26n) + BigInt(limb);
     }
     const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
-    for (const c of account) expected = expected * 58n + BigInt(alphabet.indexOf(c));
-    return actual === expected;
+    if (actual >= 1n << 256n) return false;
+    const bytes = actual ? Math.ceil(actual.toString(2).length / 8) : 0;
+    let address = '';
+    while (actual) {
+      address = alphabet[Number(actual % 58n)] + address;
+      actual /= 58n;
+    }
+    return sameOwner('1'.repeat(32 - bytes) + address);
   }
   function gmtradeMatches(node, side, mode) {
     // GMTrade's normal Market/Limit entry component reads both the connected
@@ -90,8 +106,11 @@ export function installVenueGuardIdentity(account, channel, path, until, venue, 
     for (let i = 0; hook && i < 512; i++, hook = hook.next) {
       const value = hook.memoizedState;
       if (!value || !Object.hasOwn(value, 'marketDirection') || !Object.hasOwn(value, 'marketType')) continue;
-      if (value.marketDirection !== (side === 'long' ? 'Long' : 'Short') || value.marketType !== mode ||
-          value.btnDisabled !== false || value.isForbiddenTrade === true) return false;
+      if (value.isForbiddenTrade === true) return false;
+      if (read) {
+        if (!['Long', 'Short'].includes(value.marketDirection) || !['Market', 'Limit'].includes(value.marketType)) return false;
+      } else if (value.marketDirection !== (side === 'long' ? 'Long' : 'Short') ||
+          value.marketType !== mode || value.btnDisabled !== false) return false;
       order++;
     }
     return !hook && !dep && !!wallet && !!owner && !!order;
@@ -100,7 +119,7 @@ export function installVenueGuardIdentity(account, channel, path, until, venue, 
   const name = 'perp-atlas-' + venue + '-wallet-' + channel;
   function matches(side, mode) {
       if (location.pathname !== path || location.search || location.hash || Date.now() >= until) return false;
-      if (!['long', 'short'].includes(side) || !['Market', 'Limit'].includes(mode)) return;
+      if (!read && (!['long', 'short'].includes(side) || !['Market', 'Limit'].includes(mode))) return;
       const selector = phoenix ? '[role="tabpanel"][id$="-content-orderEntry"][data-state="active"]'
         : '.tradeBox-exchangeForm';
       const scope = only([...document.querySelectorAll(selector)].filter(visible));
@@ -112,15 +131,17 @@ export function installVenueGuardIdentity(account, channel, path, until, venue, 
       }
       if (accountProbe && !phoenix) {
         const market = only([...document.querySelectorAll('.trade-header .market-selector .token-info .token-symbol')].filter(visible));
-        if (market?.innerText.replace(/\s/g, '') !== symbol + '/USD[USDC-USDC]') return false;
+        if (ticker(market?.innerText.replace(/\s/g, '')) !== symbol + '/USD[USDC-USDC]') return false;
       }
       const button = only([...scope.querySelectorAll(phoenix ? 'button' :
         ':scope > .tradeBox-exchangeForm-buttonDiv > button[type="submit"][data-qa="confirm-trade-button"]')]
         .filter(b => visible(b) && (!phoenix || b.innerText.trim() === 'Place Order')));
-      if (!button || button.disabled || button.closest('[aria-disabled="true"]')) return;
+      // The submit button may be disabled while the quantity is still empty.
+      if (!button || (!read && (button.disabled || button.closest('[aria-disabled="true"]')))) return;
       const node = currentButton(button);
       return !!node && (phoenix ? phoenixMatches(node, side) : gmtradeMatches(node, side, mode));
   }
+  if (read) return matches() ? account : null;
   const current = () => ['long', 'short'].some(side => ['Market', 'Limit'].some(mode => matches(side, mode)));
   if (accountProbe && !current()) return false;
   if (accountProbe === 'check') return true;

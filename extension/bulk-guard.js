@@ -1,13 +1,18 @@
 // Serialized into the venue's MAIN world. Inspect only public order/risk render
 // fields and compare callbacks by identity; never invoke a venue callback.
 export function installBulkGuardIdentity(expectedAccount, channel, path, until, position, symbol = 'SOL', accountProbe, oppositeUntil) {
+  const read = accountProbe === 'read';
   const instrument = symbol + '-USD';
-  if (location.origin !== 'https://app.bulk.trade' || !['SOL','BTC','ETH'].includes(symbol) ||
-      path.replace(/\/$/, '') !== '/trade/' + instrument || location.pathname !== path ||
-      !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(expectedAccount) || !/^[a-zA-Z0-9-]{8,100}$/.test(channel) ||
+  // Only history discovery receives a canonical ticker from history-market.js.
+  // Orders, snapshots and guard checks still require exact supported tickers.
+  const ticker = raw => read && typeof raw === 'string' ? raw.toUpperCase() : raw;
+  if (location.origin !== 'https://app.bulk.trade' || (!read && !['SOL','BTC','ETH'].includes(symbol)) ||
+      ticker(/^\/trade\/([^/]+)\/?$/.exec(path)?.[1]) !== instrument || location.pathname !== path ||
+      (!read && (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(expectedAccount) || !/^[a-zA-Z0-9-]{8,100}$/.test(channel))) ||
       !Number.isSafeInteger(until) || until <= Date.now() || until - Date.now() > 60_000) return false;
   const labels = { long: ['Buy / Long', '買い / ロング'], short: ['Sell / Short', '売り / ショート'] };
-  const seen = (el) => el?.isConnected && el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+  const seen = (el) => el?.isConnected && el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
+    (!read || !el.closest('[hidden],[inert],[aria-hidden="true"]'));
   const single = (list) => list.length === 1 ? list[0] : null;
   function reactField(el, prefix) {
     const key = single(Object.getOwnPropertyNames(el).filter((k) => k.startsWith(prefix)));
@@ -30,7 +35,7 @@ export function installBulkGuardIdentity(expectedAccount, channel, path, until, 
     let fiber = committed(reactField(buy, '__reactFiber$')), order, tab;
     for (let depth = 0; fiber && depth < 60 && fiber.stateNode !== scope; depth++, fiber = fiber.return) {
       const p = fiber.memoizedProps;
-      if (p?.symbol === instrument && p.baseSymbol === symbol && p.onBuy === buyClick && p.onSell === sellClick &&
+      if (ticker(p?.symbol) === instrument && ticker(p.baseSymbol) === symbol && p.onBuy === buyClick && p.onSell === sellClick &&
           p.isMobileView === false && p.authenticated === true && p.reduceOnly === false &&
           p.tpslEnabled === false && p.isLoading === loading) order = p;
       if (order && p?.activeTab && Array.isArray(p.tabs)) tab = p.activeTab;
@@ -47,14 +52,16 @@ export function installBulkGuardIdentity(expectedAccount, channel, path, until, 
         }
       }
       if (!risk) continue;
-      if (risk.crossAccountRisk.owner !== expectedAccount || risk.accountRisk.owner !== expectedAccount) return null;
+      const owner = risk.crossAccountRisk.owner;
+      if (risk.accountRisk.owner !== owner || (read ? typeof owner !== 'string' ||
+          !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(owner) : owner !== expectedAccount)) return null;
       const stack = [fiber.child];
       let modal;
       for (let i = 0; stack.length && i < 2000; i++) {
         const node = stack.pop();
         if (!node) continue;
         const props = node.memoizedProps;
-        if (props?.instrumentId === instrument && Object.hasOwn(props, 'subaccountAddress') &&
+        if (ticker(props?.instrumentId) === instrument && Object.hasOwn(props, 'subaccountAddress') &&
             Object.hasOwn(props, 'isOrderConfirmationOpen') && Object.hasOwn(props, 'pendingOrder')) {
           if (modal) return null;
           modal = props;
@@ -64,7 +71,7 @@ export function installBulkGuardIdentity(expectedAccount, channel, path, until, 
       }
       if (stack.length || !modal || modal.subaccountAddress !== null || modal.pendingOrder != null ||
           modal.isOrderConfirmationOpen !== false) return null;
-      return { order, risk: risk.crossAccountRisk, tab };
+      return { order, risk: risk.crossAccountRisk, owner, tab };
     }
     return null;
   }
@@ -161,6 +168,7 @@ export function installBulkGuardIdentity(expectedAccount, channel, path, until, 
     if (!buy || !sell || buy.form || sell.form) return false;
     const binding = readTicket(buy, sell, scope);
     if (!binding) return false;
+    if (read) return binding.owner;
     if (detail == null) return true;
     // During an opted-in position observation, expose only whether the
     // verified ticket is a market order. A limit tab can use the same fields.
@@ -193,6 +201,8 @@ export function installBulkGuardIdentity(expectedAccount, channel, path, until, 
     candidate = { scope, buy, sell, tab: binding.tab, quantity: order.size, price: order.price };
     return binding.tab;
   }
+  // Discovery is a single read. It never installs order or receipt listeners.
+  if (read) return matches(null);
   const name = 'perp-atlas-bulk-wallet-' + channel;
   if (accountProbe) {
     if (!matches(null)) return false;

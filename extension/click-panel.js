@@ -20,6 +20,32 @@
     #insight .back {text-align:left;color:#d3e79f;background:transparent;border:none;padding:0;justify-self:start}
     #insight :focus-visible {outline-offset:1px}
     #insight .block:empty {display:none}
+    .card[data-insight]:has(#auto-history) {height:auto}
+    #auto-history-line {display:flex;gap:7px;align-items:center;font-size:11px;background:#182f29;border-color:#365449;color:#c7dacd}
+    #auto-history-line b {flex:1;font-weight:500;text-align:right;overflow-wrap:anywhere}
+    #auto-history-line > span:last-child {font-size:17px;line-height:1}
+    #auto-history-line .activity-preview {flex:1;min-width:0;display:grid;gap:4px}
+    #auto-history-line .activity-title,#auto-history-line .activity-latest {display:flex;align-items:baseline;justify-content:space-between;gap:4px}
+    #auto-history-line .activity-title > span {color:#d3e79f}
+    #auto-history-line .activity-latest {color:#f3fff9;flex-wrap:wrap;font-size:12px}
+    #auto-history-line .activity-latest b {flex:auto}
+    #auto-history-line .activity-latest b:first-child {text-align:left}
+    #auto-history-line[data-status=ready] .activity-title > span::before, #auto-history[data-status=ready] .note[role=status]::before {
+      content:"";display:inline-block;vertical-align:2px;width:6px;height:6px;margin-right:6px;background:#b4e589;border-radius:50%
+    }
+    #auto-history {background:#19352e;border-radius:9px;padding:10px 12px}
+    #auto-history .activity-list {gap:0}
+    #auto-history .topline h3 {overflow-wrap:anywhere;min-width:0}
+    #auto-history-toggle {flex-shrink:0}
+    #auto-history-toggle {font-size:11px;color:#c7dacd;border:none;background:none;text-decoration:underline;text-underline-offset:3px;min-height:26px;padding:3px}
+    #auto-history .activity {display:grid;gap:4px;border-top:1px solid #46665a;padding:10px 0;font-size:12px}
+    #auto-history .activity b {text-align:left}
+    #auto-history .activity .topline:first-child b:last-child {font-size:11px;color:#c7dacd;font-weight:400}
+    #auto-history .activity > b {font-weight:400}
+    #auto-history .activity .fee {font-weight:400;color:#c7dacd}
+    #auto-history .activity .topline:first-child b:first-child {font-size:13px}
+    #auto-history .note:not([role]) {text-wrap:pretty}
+    #auto-history .note b {font-weight:inherit}
     #context-nav button {flex:1;min-width:0;background:none;color:#c1d6cc;border:1px solid transparent;font:600 12px system-ui}
     #context-nav button {padding-inline:4px;overflow-wrap:anywhere}
     #candle-metrics th:first-child {width:22%}
@@ -79,7 +105,7 @@
     return false;
   }
 
-  function mount({ shadow, context, symbol, name, send, active, reveal, editing, bound, picking, amount, priceFormat, utc, linkedOrder, openCandle, checkOrder, selectCandle, cancelCandle, stopPublicReads }) {
+  function mount({ shadow, context, symbol, name, send, active, reveal, editing, historyPage, bound, picking, amount, priceFormat, utc, linkedOrder, openCandle, checkOrder, selectCandle, cancelCandle, stopPublicReads }) {
     const card = shadow.querySelector('.card');
     shadow.adoptedStyleSheets = [...shadow.adoptedStyleSheets, sheet];
     const el = (tag, cls, ...children) => {
@@ -96,6 +122,7 @@
       return node;
     };
     const chartSymbol = symbol || context.symbol;
+    const historyOnly = historyPage && !editing;
     const canPickCandle = editing && ['SOL','BTC','ETH'].includes(chartSymbol);
     const title = {
       order: tr('注文前', 'Order'), market: tr('銘柄', 'Market'),
@@ -117,7 +144,7 @@
     order.id = 'panel-order';
     const review = button(tr('レビュー', 'Review'), () => show({kind:'review'}));
     review.id = 'panel-review';
-    review.hidden = !editing;
+    review.hidden = !historyPage && !editing;
     review.setAttribute('aria-label', tr('取引レビュー', 'Trade review'));
     review.setAttribute('aria-pressed', 'false');
     const market = button(title.market, () => show({ kind: 'market', symbol: chartSymbol }));
@@ -398,7 +425,7 @@
           summary.count === 1 ? 'Imported history · 1 close' : 'Imported history · Last ' + summary.count + ' closes')),
           stats(metric(tr('勝率', 'Win rate'), (summary.wins * 100 / summary.count).toFixed(1) + '%'),
             metric(tr('純損益', 'Net P&L'), summary.netLabel ?? money(summary.net), summary.net)));
-      } else {
+      } else if (!auto || !pick.tab) {
         block.append(note(tr('この銘柄の取込履歴がないか、口座を一つに絞れません。', 'No imported closes for this market, or multiple accounts found.')));
       }
     }
@@ -410,7 +437,7 @@
         try {
           if (estimateId) checkOrder(estimateId);
           const reply = estimateId ? await send('live-analysis', {id:estimateId, section})
-            : await send('open-analysis', {section});
+            : await send('open-analysis', { section, ...(section === 'journal' && auto && { historySymbol:auto.symbol }) });
           if (!reply?.opened) throw Error(reply?.error || tr('拡張を再読み込みしてください。', 'Reload the extension.'));
         } catch (error) {
           if (valid()) {
@@ -425,13 +452,23 @@
       return link;
     }
 
+    const auto = historyPage ? globalThis.PerpAtlasAutoHistory?.mount({
+      venue:context.venue, body, send, active, signal:controller.signal,
+      openReview: () => show({kind:'review'}), el, note, button, figure, sideText, number, money, amount, utc,
+    }) : null;
+
     function reviewView(valid) {
-      const block = el('div', 'block', note(tr('履歴を照合中…', 'Checking imported history…')));
-      block.id = 'review-summary';
-      block.setAttribute('role', 'status');
-      view.append(block, note(tr('取引所の履歴で行を選ぶと、ここで明細と決済価格を確認できます。',
-        'Select a trade in the exchange history to inspect it and try another exit here.')));
-      void imported(block, { kind:'history', tab:true, symbol:chartSymbol }, valid);
+      if (auto) {
+        view.append(auto.section);
+        void auto.refresh();
+      }
+      if (chartSymbol && (!auto || chartSymbol === auto.symbol)) {
+        const block = el('div', 'block', note(tr('履歴を照合中…', 'Checking imported history…')));
+        block.id = 'review-summary';
+        block.setAttribute('role', 'status');
+        view.append(block);
+        void imported(block, { kind:'history', tab:true, symbol:chartSymbol }, valid);
+      }
       if (lastPlan) {
         view.append(el('section', 'block scenario',
           el('h3', '', tr('このパネルで最後に保存した計画', 'Last plan saved in this panel')),
@@ -512,7 +549,7 @@
       if (comparing || current === 'review') {
         if (comparing) comparisonView(current, pick.estimate, valid);
         else {
-          view.append(el('div', 'topline', el('h2', '', title[current]), note(name + ' · ' + chartSymbol)));
+          view.append(el('div', 'topline', el('h2', '', title[current]), note(name)));
           reviewView(valid);
         }
         return;
@@ -535,7 +572,13 @@
         view.append(note(current === 'history'
           ? tr('取引所の履歴から明細行を選ぶと、その取引を確認できます。', 'Select a history row on the exchange to review that trade.')
           : tr('取引所の保有建玉の行を選ぶと、決済価格を試せます。', 'Select an open position on the exchange to try exit prices.')));
-        if (asset && current === 'history') view.append(el('h3', '', asset + tr(' · 表示中の市場', ' · Current market')));
+        if (current === 'history') {
+          if (asset && !auto) view.append(el('h3', '', asset + tr(' · 表示中の市場', ' · Current market')));
+          if (auto) {
+            view.append(auto.section);
+            void auto.refresh();
+          }
+        }
       } else if (current === 'market') {
         const block = el('div', 'block', note(tr('市場データを取得中…', 'Loading market data…')));
         block.id = 'market-metrics';
@@ -617,16 +660,17 @@
           candle.hidden = true;
           inspect.hidden = !canPickCandle;
         }
-        if (showing) show({kind:'order'});
+        if (showing) show({kind:historyOnly ? 'review' : 'order'});
       }
     }
     return {
-      eraseMarkets,
+      eraseMarkets, auto,
       compare: (kind, estimate) => show({kind, estimate}),
       saved({terms, entryPrice, takeProfitPrice, stopLossPrice}) {
         lastPlan = { side:terms.side, notional:terms.notional, entryPrice, takeProfitPrice, stopLossPrice };
       },
       order: () => show({ kind: 'order' }),
+      review: () => show({ kind: 'review' }),
       market: () => chartSymbol && show({ kind: 'market', symbol: chartSymbol }),
       destroy: () => { ++revision; stopForming(); controller.abort(); },
     };

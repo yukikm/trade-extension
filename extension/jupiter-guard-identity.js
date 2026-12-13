@@ -1,15 +1,19 @@
-// Serialized by chrome.scripting into a single opted-in order document.
+// Serialized by chrome.scripting into a single order document.
 // Jupiter's desktop app header passes the active address to its connected
 // wallet button. Read only the committed host button's displayed address
 // component. An abbreviated label alone cannot establish which wallet it is.
 export function installJupiterGuardIdentity(expected, channel, path, until, symbol = 'SOL', accountProbe) {
-  const market = /^\/perps\/(?:long|short)\/(SOL|SOL-SOL|USDC-SOL|(?:SOL|BTC|ETH|USDC)-(?:BTC|ETH))\/?$/.exec(path)?.[1];
+  const read = accountProbe === 'read';
+  // Strip only the collateral prefix. A history ticker may itself contain a hyphen.
+  const market = read
+    ? /^\/perps\/(?:long|short)\/(SOL|[^/-]+-[^/]+)\/?$/.exec(path)?.[1]?.replace(/^[^-]+-/, '').toUpperCase()
+    : /^\/perps\/(?:long|short)\/(SOL|SOL-SOL|USDC-SOL|(?:SOL|BTC|ETH|USDC)-(?:BTC|ETH))\/?$/.exec(path)?.[1]?.split('-').at(-1);
   if (
     location.origin !== 'https://jup.ag' ||
     location.pathname !== path ||
-    !market || market.split('-').at(-1) !== symbol ||
-    !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(expected) ||
-    !/^[a-f0-9-]{36}$/.test(channel) ||
+    !market || market !== symbol ||
+    (read ? location.search || location.hash :
+      !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(expected) || !/^[a-f0-9-]{36}$/.test(channel)) ||
     !Number.isSafeInteger(until) ||
     until <= Date.now()
   )
@@ -47,17 +51,22 @@ export function installJupiterGuardIdentity(expected, channel, path, until, symb
     )
       return;
     const props = pair[0]?.props?.children?.props;
-    if (!props || props.address !== expected || props.charsStart !== 2 || props.charsEnd !== 2) return;
+    const address = props?.address;
+    if (typeof address !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address) ||
+        (!read && address !== expected) || props.charsStart !== 2 || props.charsEnd !== 2) return;
     const visible = button.querySelectorAll(
       ':scope > div.ml-2.flex.items-center > span > span[translate="no"]'
     );
     if (
       visible.length === 1 &&
-      visible[0].innerText.trim() === expected.slice(0, 2) + '…' + expected.slice(-2)
+      (!read || (visible[0].checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
+        visible[0].getClientRects().length && !visible[0].closest('[hidden],[inert],[aria-hidden="true"]'))) &&
+      visible[0].innerText.trim() === address.slice(0, 2) + '…' + address.slice(-2)
     )
-      return true;
+      return read ? address : true;
     return false;
   }
+  if (read) return matches();
   if (accountProbe && !matches()) return false;
   if (accountProbe === 'check') return true;
   const check = event => { if (event.target === window && matches()) event.preventDefault(); };

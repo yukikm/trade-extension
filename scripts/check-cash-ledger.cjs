@@ -87,7 +87,8 @@ const { launchOptions, pauseUntil } = require('./extension-browser.cjs');
     }), previous);
     await migrated.route(/^https:/, route => route.abort());
     await migrated.goto(url.href);
-    await migrated.getByLabel('Normalized history JSON').waitFor();
+    await migrated.getByText('Import from file', { exact:true }).waitFor();
+    assert.equal(await migrated.getByLabel('Normalized history JSON').isVisible(), false);
     await pauseUntil(() => migrated.evaluate(async scope => {
       const { readDerivedRows } = await import('./derived-history.js');
       const result = await readDerivedRows(scope);

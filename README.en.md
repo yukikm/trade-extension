@@ -6,7 +6,7 @@ Perp Atlas adds a pre-trade P&L panel to supported SOL, BTC and ETH perpetual ma
 
 **[Download the Chrome extension ZIP (v0.24.0)](https://github.com/yukikm/trade-extension/releases/download/v0.24.0/perp-atlas-0.24.0.zip)** · [Installation instructions](#install-the-extension) · [Release notes](https://github.com/yukikm/trade-extension/releases/tag/v0.24.0) · [Release source](https://github.com/yukikm/trade-extension/tree/ed0c853f18a5f745bac6ba5621f507eb88034cb1) · [SHA-256](https://github.com/yukikm/trade-extension/releases/download/v0.24.0/perp-atlas-0.24.0-SHA256SUMS-public.txt)
 
-**Building from source** · This branch contains the v0.25.0 release candidate. The published v0.24.0 download above predates history previews, order search from saved plans and the fixes for quote refresh, Japanese GMTrade forms and matching plans across tabs.
+**Building from source** · This branch contains the v0.25.0 release candidate. The published v0.24.0 download above predates automatic activity, history previews, order search from saved plans and the fixes for quote refresh, Japanese GMTrade forms and matching plans across tabs.
 
 The current portable demo uses synthetic trades. A separate offline HTML can be prepared from actual executions after participant consent, market redistribution rights, a re-identification review and independent checks have been verified for that dataset. [Approved replay preparation](docs/detail/approved-replay.md)
 
@@ -46,7 +46,7 @@ Live collection, search and AI generation default to off. In a licensed, verifie
 1. For the hosted beta, unzip `perp-atlas-0.24.0-beta.zip`. For the local edition, unzip `perp-atlas-0.24.0.zip` into a folder you can keep. If you have the source code, use the `extension/` folder directly.
 2. In desktop Chrome, open `chrome://extensions` and turn on **Developer mode**.
 3. Click **Load unpacked** and select the folder containing `manifest.json`. Pin **Perp Atlas** from Chrome’s Extensions menu for quick access.
-4. Reload any exchange tabs you already had open.
+4. Open the trading page for the market you want to review. The v0.25.0 extension also picks up tabs that are already open. For v0.24.0, reload those tabs.
 
 To update an unpacked installation, keep the same folder path, replace its contents with the new version and click **Reload** on the extension card. Removing the extension can erase its local data.
 
@@ -97,7 +97,17 @@ In tests with synthetic orders and a test freshness limit, **Record pauses in th
 
 ## View history without saving (v0.25.0 release candidate)
 
-In **Public market**, select an exchange, open **Trade review**, enter the public address and choose **View history without saving**. All five exchanges support this path without a downloaded file. Phoenix also requires the trader PDA index. The address goes to the exchange API or, with your permission, the GMTrade indexer. Previewing saves no history or resume pages on this device. For ongoing analysis, follow the import steps below.
+**Enable the extension and open your usual trading page.** This also works on already open trading tabs for BULK, Pacifica, Phoenix, Jupiter Perps and GMTrade. You can skip field linking, address entry and file selection.
+
+**New listings appear automatically.** The extension reads the selected market, trading URL and instrument column in the exchange history. Screen reading requires no maintained list of coins. Contract multipliers matter, so 1000PEPE and PEPE remain separate. On Jupiter, the collateral can differ from the position asset. If the page does not identify one selected market, each visible record carries its own ticker.
+
+- The order panel shows the latest activity with details under **Review**. Other markets open directly in **Review**. Order linking, spot-based simulations and replay still support SOL, BTC and ETH.
+- When the connected account and instrument match, the extension fetches recent activity from the exchange. Account checks use standard trading URLs without a query string or fragment. They cover BULK standard accounts, Pacifica in English, Phoenix in English (Cross, PDA 0, subaccount 0), Jupiter Perps and verified GMTrade USDC-USDC pools. BULK and Phoenix return closed positions.
+- If the account or instrument cannot be verified, or the API has no matching records, the extension can show identifiable rows from the visible history table, labelled **Account unverified**. It skips order books, public prints, unfilled orders and hidden rows. A missing table, unfamiliar layout or ambiguous ticker can prevent display.
+- While visible, the panel checks about every four seconds and reuses results for about 90 seconds. It shows up to 20 records from the first page of each API or the visible table. Automatic activity is temporary. Statistics and plan matching use separately imported history.
+- Account lookups send the connected public address to the exchange API. The GMTrade history indexer is used only if access was already granted. Automatic activity never requests a signature or additional permission. Choose **Review** → **Turn off auto view** to disable it across tabs.
+
+**To look up a different account or older activity**, choose **Public market** → **Trade review** → **Look up history by public address**. Enter the address and choose **View history without saving**. Phoenix also requires the trader PDA index. Use **Import from file** for an existing JSON file.
 
 To compare a trade with your original plan on Pacifica, Phoenix, Jupiter or GMTrade, link the size field and, for a limit order, the limit price. Choose **Track in this tab** under positions and open orders. Check the account and direction, then choose **Save plan** before submitting. Saving is optional. Fills alone cannot recover the original plan.
 
@@ -120,7 +130,7 @@ For AI pause suggestions, choose new entries, increases or both. Changing the se
 
 ## Import history into Trade review
 
-1. In the dashboard, select **Public market**, choose the exchange and open **Trade review**. Enter your public Solana address and choose **Load history**. For Phoenix, set the **Trader PDA index** as well. GMTrade also accepts a position address for Solana RPC lookup or a local transaction JSON file.
+1. In the dashboard, select **Public market**, choose the exchange and open **Trade review** → **Look up history by public address**. Enter your public Solana address and choose **Load history**. For Phoenix, set the **Trader PDA index** as well. GMTrade also accepts a position address for Solana RPC lookup or a local transaction JSON file.
 2. For BULK, choose **Verify fills and funding, then import into Trade review**. Pacifica saves verified fills and funding when loaded. For Phoenix, Jupiter and GMTrade, review the results, click **Import into Trade review**, then **View saved history**.
 3. Under **Account**, select the source and subaccount. Filter by period, symbol and direction. Click a date to inspect the position. Repeat the lookup and import to refresh the history.
 
@@ -264,7 +274,7 @@ Perp Atlas does not modify outgoing requests, sign transactions or place orders.
 
 The interface opens in English unless Chrome’s display language is Japanese. To switch, save any unfinished plan, click **English** or **日本語** at the top right of the dashboard, confirm and refresh existing exchange tabs. The choice is saved in that Chrome profile. Exchange controls, custom rule names and imported text keep their original language. The extension listing and toolbar tooltip follow Chrome’s own language.
 
-Plans, rules and imported history stay in the browser. Replay and public-market plans are separate. Live prices use public data providers. Account lookups send the selected public address to the relevant data provider. The optional local API is only needed for additional market context, on-demand commentary and optional local AI explanations.
+Plans, rules and imported history stay in the browser. Replay and public-market plans are separate. Live prices use public data providers. Automatic activity is enabled by default. Automatic and manual lookups send the public address to the relevant data provider. The optional local API is only needed for additional market context, on-demand commentary and optional local AI explanations.
 
 ## Build and verify a release
 
@@ -276,6 +286,7 @@ npx playwright install chromium
 npm run test:beta
 npm run test:worker
 npm run test:demo
+npm run test:auto-history
 npm run package:release
 ```
 

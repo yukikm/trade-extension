@@ -57,6 +57,7 @@
     "test:streaks": "node scripts/check-streaks.cjs",
     "test:english": "node scripts/check-english.cjs && node scripts/check-english-panel.cjs",
     "test:candle": "node scripts/check-click-candle.cjs",
+    "test:auto-history": "node scripts/check-visible-history.cjs && node scripts/check-dynamic-history.cjs && node scripts/check-auto-history.cjs && node scripts/check-auto-review.cjs",
     "test:clicks": "node scripts/check-click-rows.cjs && node scripts/check-click-panel.cjs && node scripts/check-click-review.cjs",
     "worker": "node scripts/worker.mjs",
     "test:worker": "node --test test/fundamentals*.test.js test/cloudflare-worker.test.js test/worker-usage.test.js test/explanations-api.test.js test/package.test.js && node scripts/check-beta-explanations.mjs",

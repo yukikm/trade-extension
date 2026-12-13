@@ -33,6 +33,7 @@ async function checkOwnerDeletion(context, url) {
   async function lookup(position, resume = false) {
     const page = await context.newPage();
     await page.goto(url);
+    await page.locator('.gmtrade-history > summary').click();
     await page.locator('select').filter({ has: page.locator('option[value=position]') }).selectOption('position');
     await page.getByLabel('Position address', { exact: true }).fill(position);
     await page.getByRole('button', { name: resume ? 'Resume from saved page' : 'Load history', exact: true }).click();
@@ -105,6 +106,7 @@ async function run() {
     async function openReview() {
       const page = await context.newPage();
       await page.goto(url);
+      await page.locator('.gmtrade-history > summary').click();
       const source = page.locator('select').filter({ has: page.locator('option[value=position]') });
       await source.selectOption('position');
       await page.getByLabel('Position address', { exact: true }).fill(address);

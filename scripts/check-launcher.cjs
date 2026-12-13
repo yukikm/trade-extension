@@ -573,19 +573,17 @@ async function main() {
     await held('SOL');
     await venue.evaluate(() => history.pushState({}, '', '/?symbol=SOL'));
     await pauseUntil(() => panel.read((root) => root.getElementById('trade').hidden));
-    assert.equal(await panel.read((root) => root.querySelector('#unsupported a').href), 'https://www.phoenix.trade/SOL');
+    // A bare Phoenix route follows the active selector, not a query parameter
+    // or a link hard-coded to the old default market.
+    assert.equal(await panel.read(root => root.getElementById('unsupported').hidden), true);
+    assert.ok(await panel.read(root => root.querySelector('#auto-history h3')?.textContent.includes('BTC')));
     assert.equal(await panel.read(root => root.getElementById('body').hidden), false);
     await panel.click('#toggle');
     assert.equal(await panel.read(root => root.getElementById('body').hidden), true);
     // Repeated pageshow must reuse the controller even when no market is selected.
     await venue.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow')));
-    await review('?venue=phoenix');
+    await review('?venue=phoenix&symbol=BTC');
     assert.equal(await host.count(), 1, 'one panel after pageshow on Phoenix /');
-    await Promise.all([
-      venue.waitForURL('https://www.phoenix.trade/SOL'),
-      panel.click('SOLの注文画面で連携する'),
-    ]);
-    if (installed) await pauseUntil(() => panel.read((root) => !root.getElementById('trade').hidden));
     await navigate('https://gmtrade.xyz/trade/SOL-USD');
     await host.waitFor();
     assert.equal(await venue.locator('.tabSelected').innerText(), 'ロング');

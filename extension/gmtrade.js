@@ -866,7 +866,7 @@ export function gmtradeReviewDetails(p) {
 }
 
 export function renderGmtrade(container, { spot = [], selection, spotCache, onSpotChange, signal, onNativeImport, getHistory } = {}) {
-  const headline = element('h3', tr('GMTrade 約定イベント', 'GMTrade fill events'));
+  const headline = element('summary', tr('GMTrade 公開アドレスで履歴を読む', 'GMTrade · Look up history by public address'));
   const help = element(
     'p',
     tr('公開口座はGMTradeのインデクサーに、建玉アドレスと資金調達の確認に使う注文アドレスはSolana RPCに照会します。「保存せずに履歴を見る」では公開口座の履歴をこの画面だけに表示します。ファイルは不要です。通常の照会では再開用のページを端末に保存します。決済済みの建玉を開くと新規・増玉・部分決済と費用を確認できます。', 'Public account lookups use the GMTrade indexer. Solana RPC receives position addresses and order addresses used to verify funding. “View history without saving” keeps public account history on this screen only. No file is needed. Regular lookups store pages on this device for resuming. Expand a closed position to see entries, additions, reductions and costs.')
@@ -910,7 +910,9 @@ export function renderGmtrade(container, { spot = [], selection, spotCache, onSp
   preview.setAttribute('data-history-preview', '');
   const allPages = element('button', tr('口座の全期間を照会', 'Load all account history'));
   preview.type = allPages.type = 'button';
-  controls.append(sourceLabel, field, load, more, fileLabel, viewLabel, preview, allPages);
+  const fileOptions = element('details', undefined, 'review-file-source');
+  fileOptions.append(element('summary', tr('GMTradeの取引ファイルを使う', 'Use a GMTrade transaction file')), fileLabel);
+  controls.append(sourceLabel, field, load, more, fileOptions, viewLabel, preview, allPages);
   const receiptsButton = element('button', tr('注文の資金調達の受払をSolana RPCで照合', 'Check order funding payments and receipts on Solana RPC'));
   receiptsButton.type = 'button';
   receiptsButton.hidden = true;

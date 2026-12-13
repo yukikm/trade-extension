@@ -46,6 +46,7 @@ async function checkGmtradeScope(context, origin) {
     };
   });
   const body = lookup.locator('#review-body'), save = body.locator('[data-native-import="gmtrade"]');
+  await body.locator('.gmtrade-history > summary').click();
   await body.getByLabel(t('公開口座アドレス','Public account address'), {exact:true}).fill(program);
   await body.getByRole('button', {name:t('履歴を照会','Load history'), exact:true}).click();
   await save.click();
@@ -54,6 +55,8 @@ async function checkGmtradeScope(context, origin) {
   await lookup.waitForFunction(() => !!window.releaseNewCloses);
   const before = await readJournal(lookup);
   assert.equal(before.nativePositions.filter(p => p.account === program).length, 1);
+  await uploader.locator('.gmtrade-history > summary').click();
+  await uploader.locator('.gmtrade-history .review-file-source > summary').click();
   await uploader.getByLabel(t('取引JSONを読み込む','Import transaction JSON')).setInputFiles({ name:'old.json', mimeType:'application/json',
     buffer:Buffer.from(JSON.stringify([tx(1,0,1,100),tx(2,1,0,101)])) });
   await uploader.waitForFunction(() => !!window.releaseRaw);
@@ -105,6 +108,7 @@ async function checkGmtradePermission(context, origin) {
       return route.fulfill({json:{ jsonrpc: '2.0', id: 1, result:transactions.find(t => t.transaction.signatures[0] === params[0])}});
     });
     const box = page.locator('#review-body');
+    await box.locator('.gmtrade-history > summary').click();
     await box.locator('select').filter({has:page.locator('option[value=position]')}).selectOption('position');
     await box.getByLabel(t('建玉アドレス','Position address'), {exact:true}).fill(address);
     await box.getByRole('button', {name:t('履歴を照会','Load history'),exact:true}).click();
