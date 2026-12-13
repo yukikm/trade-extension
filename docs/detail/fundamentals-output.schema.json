@@ -1,0 +1,26 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["events", "focus"],
+  "properties": {
+    "events": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ref", "summary", "channel", "stage", "effect", "uncertainty"],
+        "properties": {
+          "ref": {"type": "string", "enum": ["F1", "F2", "F3", "F4", "F5"]},
+          "summary": {"type": "string", "minLength": 1, "maxLength": 100},
+          "channel": {"type": "string", "enum": ["demand", "supply", "liquidity", "network", "regulation", "other"]},
+          "stage": {"type": "string", "enum": ["proposal", "filed", "approved", "rejected", "active", "resolved", "unclear"]},
+          "effect": {"type": "string", "enum": ["positive", "negative", "unknown"]},
+          "uncertainty": {"type": "string", "enum": ["none", "unconfirmed", "ambiguous", "insufficient"]}
+        }
+      }
+    },
+    "focus": {"type": "string", "enum": ["price", "volume", "venue"]}
+  }
+}

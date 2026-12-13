@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>ファンダメンタル分析の画面案 ｜ Perp Atlas</title>
+<style>
+:root{color-scheme:light;--ink:#182e29;--muted:#55685e;--rule:#d7ded3;--paper:#fffefa;--green:#176450;--mast:#173d33;--soft:#e6eee5;--lime:#dded9c;font:14px/1.65 Inter,"Noto Sans CJK JP",system-ui,sans-serif;color:var(--ink);background:#f4f5ed;font-variant-numeric:tabular-nums}
+*{box-sizing:border-box}
+body,h1,h2,h3,p,dl,dd{margin:0}
+header{background:var(--mast);color:var(--paper)}
+.wrap,main{margin:auto;max-width:1160px;padding:0 clamp(14px,4vw,54px)}
+.wrap,.nav,.head,.line,.tag,.switch,.picks{display:flex;align-items:center;gap:12px}
+.wrap{min-height:66px;gap:52px}
+.brand{font:700 24px Georgia,serif;letter-spacing:-.8px;white-space:nowrap}
+.brand b{color:var(--lime);font-size:27px;vertical-align:-1px}
+.nav{align-self:stretch;align-items:stretch;gap:24px}
+label{font-weight:600;cursor:pointer}
+.nav label{display:grid;align-items:center;color:#c9dace;border-bottom:3px solid transparent;padding:5px 0 2px}
+.nav label:hover{color:white}
+.tag{margin-left:auto;color:var(--lime);font-size:12px}
+.tag::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+input{position:absolute;clip-path:inset(50%);width:1px;height:1px}
+body:has(#coin:checked) [for=coin],body:has(#bar:checked) [for=bar],body:has(#trade:checked) [for=trade]{border-color:var(--lime);color:white}
+body:has(#coin:focus-visible) [for=coin],body:has(#bar:focus-visible) [for=bar],body:has(#trade:focus-visible) [for=trade],body:has(#entry:focus-visible) [for=entry],body:has(#exit:focus-visible) [for=exit],summary:focus-visible{outline:3px solid #81b8a0;outline-offset:2px}
+body:not(:has(#trade:checked)) .switch{display:none}
+.head{justify-content:space-between;margin:28px 0 17px;align-items:end;flex-wrap:wrap}
+.overline{font:600 11px ui-monospace,monospace;letter-spacing:1.25px;color:var(--muted);margin-bottom:6px}
+h1{font-size:clamp(24px,3.2vw,33px);line-height:1.35;letter-spacing:-.8px}
+h1 small{font-size:16px;font-weight:500;margin-left:10px}
+.switch{gap:0;border:1px solid #bbccbf;border-radius:7px;background:var(--paper);padding:3px}
+.switch label{padding:6px 12px;color:var(--muted);border-radius:5px;font-size:13px}
+body:has(#entry:checked) [for=entry],body:has(#exit:checked) [for=exit]{background:var(--green);color:white}
+body:not(:has(#trade:checked)) .switch input{display:none}
+.coin,.bar,.entry,.exit,.later{display:none}
+body:has(#coin:checked) .coin,body:has(#bar:checked) .bar,body:has(#trade:checked):has(#entry:checked) .entry,body:has(#trade:checked):has(#exit:checked) .exit,body:not(:has(#trade:checked)) .later,body:has(#exit:checked) .later{display:revert}
+.grid{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);align-items:start;gap:18px}
+.card{border:1px solid var(--rule);background:var(--paper);border-radius:10px;padding:20px 23px}
+.card+.card{margin-top:16px}.card.confirm{margin-top:0}
+h2{font-size:18px;letter-spacing:-.35px}
+.line{justify-content:space-between;gap:6px;flex-wrap:wrap}
+small,.info,summary{font-size:12px;color:var(--muted)}
+.info{margin-top:4px}
+article{margin-top:18px;padding-top:16px;border-top:1px solid var(--rule)}
+article .line{font-size:12px;color:var(--muted)}
+.picks{gap:8px;font-weight:600;color:var(--green)}
+.id{display:inline-block;font:600 12px/1.7 ui-monospace,monospace;color:var(--green);background:var(--soft);padding:0 6px;border-radius:4px}
+.link{color:var(--green);text-decoration:underline;text-underline-offset:3px}
+h3{font:600 21px/1.26 Georgia,serif;letter-spacing:-.3px;margin:9px 0 4px}
+dl{display:grid;grid-template-columns:auto 1fr;gap:6px 15px;margin:12px 0 0}
+dt{font-size:12px;color:var(--muted);padding-top:2px}
+.ai{background:var(--mast);color:var(--paper);border-color:var(--mast)}
+.ai h2{color:var(--lime)}
+.ai h3{font-weight:600;line-height:1.55;font-family:inherit;font-size:18px;margin:16px 0 8px}
+.ai .id{background:#345c50;color:var(--lime)}
+.ai p{line-height:1.75;color:#f3f7ec}
+.ai .note{border-top:1px solid #416759;margin-top:15px;padding-top:13px;font-size:13px;color:#d7e5d9}
+.ai .note b{color:var(--lime);margin-right:8px}
+.metrics{display:grid;grid-template-columns:1fr 1fr;margin:12px 0;gap:12px}
+.metrics strong{font-size:23px;color:var(--green);letter-spacing:-.6px;line-height:1.4}
+.metrics small{display:block}.metrics strong.down{color:#a14838}
+.market .info:last-child{border-top:1px solid var(--rule);padding-top:10px}
+details{border-top:1px solid var(--rule);padding-top:12px;margin-top:18px}
+summary{cursor:pointer;color:var(--green);font-weight:600}
+footer{padding:16px 0 32px;line-height:1.75;color:var(--muted);font-size:12px}
+@media(max-width:830px){.grid{grid-template-columns:1fr}.wrap{gap:24px}.head{margin-top:18px}.card{padding:17px}.ai h3{margin-top:10px}}
+@media(max-width:640px){.wrap{flex-wrap:wrap;gap:0;padding-top:10px}.nav{order:3;width:100%;height:46px;justify-content:space-around;gap:10px}.tag{font-size:11px}.switch{width:100%}.switch label{flex:1;padding:6px 2px;text-align:center}.brand{font-size:21px}.card{padding:15px}.head{align-items:start}.head small{display:block;margin:4px 0 0;font-size:14px}h3{font-size:20px}dl{gap:6px 10px}.grid{gap:12px}.card+.card{margin-top:12px}}
+:target{outline:2px solid var(--green);outline-offset:4px;scroll-margin:16px}
+.steps{display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin:0 0 18px;padding:5px;border:1px solid #cdd8cb;background:#eef1e8;border-radius:9px}
+.steps label{flex:1;white-space:nowrap;padding:7px 11px;border-radius:5px;text-align:center;color:var(--muted);font-size:13px}
+.steps label:hover{background:white}
+.steps input:focus-visible+label{outline:3px solid #498c7e;outline-offset:2px}
+.steps input:checked+label{background:var(--green);color:white}
+.steps #partial:checked+label{background:#87551c}
+.steps label b{font:600 11px ui-monospace,monospace;margin-right:8px;opacity:.85}
+body:not(:has(#before:checked)) .before,body:not(:has(#found:checked)) .found,body:not(:has(#confirm:checked)) .confirm,body:not(:has(#generated:checked)) .generated,body:not(:has(#partial:checked)) .partial,
+body:has(#before:checked) .results,body:has(#partial:checked) .complete,body:has(#confirm:checked) .local,body:has(#confirm:checked) .sources{display:none}
+.info,.id,small{overflow-wrap:anywhere}
+h3{font-size:20px}
+.source-note{margin-top:12px;background:#f1f5ee;border-radius:6px;padding:10px 12px;font-size:13px}
+.source-note strong{color:var(--green)}
+.warning{border:1px solid #e3d0ad;background:#fff6e6;color:#744b19}
+.warning strong,.warning h2{color:#744b19}
+.wire{font-size:14px;color:#32483e;line-height:1.5;margin:6px 0 9px}
+
+.timeline{font-size:12px;color:var(--muted);line-height:1.8;display:flex;align-items:center;gap:2px 12px;flex-wrap:wrap}
+.mark{color:var(--green);font-weight:600}
+dl{background:#f1f5ee;border-radius:6px;gap:6px 10px;padding:10px 13px;line-height:1.55;font-size:13px}
+.negative{color:#984735;font-weight:600}
+section .action{display:inline-block;border-radius:6px;background:var(--green);color:white;padding:9px 14px;margin-top:14px;text-align:center;font-size:13px}
+.action:hover{background:var(--mast)}
+.action.secondary{color:var(--green);background:var(--soft)}
+.cta{display:flex;gap:6px;flex-wrap:wrap}
+.copy{margin-top:10px;font-size:13px}
+.privacy{margin-top:12px;border-left:3px solid #a2ba96;padding-left:11px;font-size:13px}
+.preview-list{border-top:1px solid var(--rule);margin-top:15px;padding-top:10px}
+.preview-list p{margin-top:4px;font-size:13px}
+.card .small-title{font-weight:600;font-family:inherit;font-size:14px;line-height:1.5}
+.card.info-box{background:#eef4ea}
+.market .metric-missing{margin-bottom:10px;color:var(--muted);font-size:13px}
+@media(max-width:640px){.steps label{padding:6px;font-size:12px}.steps label b{margin-right:4px}.steps{gap:2px;margin-bottom:12px}.head{margin:16px 0 12px}.timeline{gap:1px 8px}.card h2{font-size:16px}section .action{display:block;flex-grow:1}.wire{font-size:13px}dl{padding:9px;gap:5px 8px}}
+</style>
+<body>
+<header><div class="wrap">
+<div class="brand"><b aria-hidden="true">◩</b> Perp Atlas</div>
+<nav class="nav" aria-label="分析対象">
+<input type="radio" name="view" id="coin" checked><label for="coin">通貨</label>
+<input type="radio" name="view" id="bar"><label for="bar">確定足</label>
+<input type="radio" name="view" id="trade"><label for="trade">取引レビュー</label>
+</nav>
+<span class="tag">画面案・架空データ</span>
+</div></header>
+<main>
+<div class="head">
+<div>
+<div class="overline">2026.09.18　/　UTC</div>
+<h1>SOL <small><span class="coin">直近の確定足　11:30 時点</span><span class="bar">選択した5分足　10:20 – 10:25</span><span class="entry">新規約定　10:03:42 時点</span><span class="exit">決済約定　11:15:20 時点</span></small></h1>
+</div>
+<div class="switch" role="group" aria-label="分析時点">
+<input type="radio" name="point" id="entry" checked><label for="entry">新規　10:03:42</label>
+<input type="radio" name="point" id="exit"><label for="exit">決済　11:15:20</label>
+</div>
+</div>
+<div class="steps" role="group" aria-label="画面例を切り替える">
+<input type="radio" name="stage" id="before"><label for="before"><b>01</b>検索前</label>
+<input type="radio" name="stage" id="found"><label for="found"><b>02</b>検索結果</label>
+<input type="radio" name="stage" id="confirm"><label for="confirm"><b>03</b>AI送信前</label>
+<input type="radio" name="stage" id="generated" checked><label for="generated"><b>04</b>分析結果</label>
+<input type="radio" name="stage" id="partial"><label for="partial">部分取得・保留</label>
+</div>
+<div class="grid">
+<section class="card sources">
+<div class="line"><h2>ファンダメンタル・出典</h2><small class="results">採用 <span class="entry">1</span><span class="later">2</span> 件　·　上限 5 件</small></div>
+<p class="info">Benzinga 英語版　／　Alpaca News API 経由</p>
+<p class="info">対象期間　9/17 <span class="coin">11:30 – 9/18 11:30</span><span class="bar">10:25 – 9/18 10:25</span><span class="entry">10:03:42 – 9/18 10:03:42</span><span class="exit">11:15:20 – 9/18 11:15:20</span> UTC</p>
+<div class="before">
+<div class="source-note">
+<strong>検索先に伝わる情報</strong>
+<p>銘柄 SOL と、基準時刻を UTC の正時に切り上げた時点までの25時間を検索サーバーに送ります。サーバーは定期収集した版を検索します。配信元が過去の版を証明できる場合だけ、Alpaca に履歴を照会します。</p>
+<p class="copy"><b>依頼する範囲</b>　9/17 <span class="coin">11:00 – 9/18 12:00</span><span class="bar">10:00 – 9/18 11:00</span><span class="entry">10:00 – 9/18 11:00</span><span class="exit">11:00 – 9/18 12:00</span> UTC</p>
+</div>
+<p class="copy">端末で選択時点までの24時間に絞り、当時確認できた版だけを表示します。検索時点でまだ配信されていない期間は含めません。</p>
+<p class="privacy">口座、注文、正確な約定時刻は送りません。検索で閲覧時間帯が、AI送信時は足の終了時刻から約5分の取引時間帯が推測される場合があります。市場データの補完が必要な場合は、公開プールと足の期間を照会します。</p>
+<label class="action" for="found">英語記事を検索</label>
+<p class="info">検索のみならAI設定は不要です。OpenAI への送信はありません。</p>
+</div>
+<div class="results">
+<div class="source-note complete"><strong>対象24時間を確認済み</strong>　価格実況 1 件を除外。版の未確認 0 件、上限による省略 0 件。</div>
+<div class="source-note warning partial"><strong>部分取得</strong>　9/18 10:02 – 10:03 UTC の記録が欠けています。価格実況 1 件を除外。版の未確認 1 件、上限による省略 0 件。</div>
+<article id="F2" class="later">
+<div class="line"><div class="picks"><span class="id">F2</span><span class="bar">足の中・背景のみ</span><span class="exit">足の前・新規後に判明</span><span class="coin">足の前</span></div><span class="link" role="link" aria-disabled="true">Benzinga 原文 ↗</span></div>
+<h3 lang="en">Exchange Temporarily Pauses Solana Withdrawals for Maintenance</h3>
+<p class="wire"><small>配信要旨　</small><span lang="en">An exchange has suspended SOL withdrawals while it performs maintenance.</span></p>
+<p class="timeline"><span>9/18 作成 10:20</span><span>更新 10:22</span><span class="mark">この版の初回観測 10:23 UTC</span></p>
+<dl class="generated">
+<dt>AI要約</dt><dd>ある取引所が保守のため、SOL の出金を一時停止した。</dd>
+<dt>影響の仮説</dt><dd><span class="negative">マイナス</span>　送金の制約で市場間の資金移動が難しくなり、流動性が低下する可能性がある。<span class="bar">足の途中に確認したため、方向判定から除外。</span></dd>
+</dl>
+</article>
+<article id="F1">
+<div class="line"><div class="picks"><span class="id">F1</span>足の前</div><span class="link" role="link" aria-disabled="true">Benzinga 原文 ↗</span></div>
+<h3 lang="en">Payments Provider Adds Solana Support for Merchant Settlements</h3>
+<p class="wire"><small>配信要旨　</small><span lang="en">A payments provider has added Solana as a settlement option for merchants.</span></p>
+<p class="timeline"><span>9/18 作成 08:40</span><span>更新 08:47</span><span class="mark">この版の初回観測 08:48 UTC</span></p>
+<dl class="generated">
+<dt>AI要約</dt><dd>決済事業者が加盟店向けの精算に Solana を採用した。</dd>
+<dt>影響の仮説</dt><dd><span class="mark">プラス</span>　利用が広がれば手数料に使う SOL の需要が増えうる。利用件数は不明。</dd>
+</dl>
+</article>
+<details><summary>収録状況・除外理由・時刻の見方</summary>
+<p class="info">取得日時　9/18 11:32 UTC。検索依頼　9/17 <span class="coin">11:00 – 9/18 12:00</span><span class="bar">10:00 – 9/18 11:00</span><span class="entry">10:00 – 9/18 11:00</span><span class="exit">11:00 – 9/18 12:00</span> UTC の25時間。対象24時間の範囲外は件数にも判定にも含めません。9/18 09:15 の価格実況を除外しました。</p>
+<p class="info partial">9/18 09:50 作成の1件は当時の版を確認できないため除外しました。</p>
+<p class="info">作成・更新は配信記録の時刻です。版の利用可能時刻には、このサービスが同じ文面を初めて観測した時刻を使用しています。出来事の発生時刻は不明です。原文リンク先には後の訂正が反映される場合があります。</p>
+</details>
+</div>
+</section>
+<section class="card confirm">
+<div class="line"><h2>OpenAI に送る記事</h2><small><span class="entry">1</span><span class="later">2</span> 件　·　上限 5 件</small></div>
+<p class="info">Benzinga 英語版　·　SOL　·　2026/09/18 UTC</p>
+<p class="copy">英語の見出し（最大180文字）と配信要旨（最大320文字）は表示した文面で送信します。時刻にはこの版の初回観測時刻を使います。</p>
+<article class="later">
+<div class="picks"><span class="id">F2</span>10:23 UTC　<span class="bar">足の中・背景のみ</span><span class="exit">足の前</span><span class="coin">足の前</span></div>
+<h3 lang="en">Exchange Temporarily Pauses Solana Withdrawals for Maintenance</h3>
+<p class="wire" lang="en">An exchange has suspended SOL withdrawals while it performs maintenance.</p>
+</article>
+<article>
+<div class="picks"><span class="id">F1</span>08:48 UTC　足の前</div>
+<h3 lang="en">Payments Provider Adds Solana Support for Merchant Settlements</h3>
+<p class="wire" lang="en">A payments provider has added Solana as a settlement option for merchants.</p>
+</article>
+<div class="preview-list">
+<h3 class="small-title">送信する市場情報</h3>
+<p>SOL · 現物・確定5分足 · 2026/09/18 <span class="coin">11:25 – 11:30</span><span class="bar">10:20 – 10:25</span><span class="entry">09:55 – 10:00</span><span class="exit">11:10 – 11:15</span> UTC</p>
+<p>CoinGecko（GeckoTerminal）· Orca SOL/USDC</p>
+<p>現物足は終了時点で利用可能と仮定（assumed）</p>
+<p><span class="id">M1</span> 始値比 <span class="coin">+0.08%</span><span class="bar">−0.74%</span><span class="entry">+0.42%</span><span class="exit">−0.16%</span>　<span class="id">M2</span> 出来高の直前12本の中央値比 <span class="coin">0.91倍</span><span class="bar">2.14倍</span><span class="entry">1.28倍</span><span class="exit">1.06倍</span></p>
+<p><span class="id">M3</span> 比較先なし　·　出力言語 日本語（ja）</p>
+</div>
+</section>
+<div>
+<section class="card market local">
+<h2>現物市場</h2>
+<p class="info">Orca SOL/USDC　·　確定5分足 <span class="coin">11:25 – 11:30</span><span class="bar">10:20 – 10:25</span><span class="entry">09:55 – 10:00</span><span class="exit">11:10 – 11:15</span></p>
+<div class="metrics"><div><small id="M1"><span class="id">M1</span> 騰落率</small><strong class="coin">+0.08%</strong><strong class="bar down">−0.74%</strong><strong class="entry">+0.42%</strong><strong class="exit down">−0.16%</strong></div>
+<div><small id="M2"><span class="id">M2</span> 出来高比</small><strong class="coin">0.91倍</strong><strong class="bar">2.14倍</strong><strong class="entry">1.28倍</strong><strong class="exit">1.06倍</strong></div></div>
+<p class="metric-missing" id="M3"><span class="id">M3</span> 比較先なし　·　乖離率は不明</p>
+<p class="info">CoinGecko（GeckoTerminal）<br>騰落率は始値比。出来高は直前12本の中央値比。足は終了時点で利用可能と仮定しています。</p>
+</section>
+<section class="card info-box found">
+<h2>AI 総合分析</h2>
+<p class="copy">記事の見出しと配信要旨を現物市場の指標と照合します。AI への送信はまだ行っていません。</p>
+<label class="action" for="confirm">AIに送る根拠を確認</label>
+<p class="info">確認画面を開いても利用枠は消費しません。</p>
+</section>
+<section class="card confirm">
+<h2>送信前の確認</h2>
+<p class="copy">解説サーバーを経由して OpenAI（GPT-6.1 Terra）に、ここに示した記事と市場情報を送ります。<b>通常枠を1回</b>使います。現在の残りは通常枠 8 回です。</p>
+<p class="privacy">銘柄、足の終了時刻、記事の時刻から約5分の取引時間帯が推測される場合があります。正確な約定時刻、口座、数量、損益、メモ、記事URLは送りません。</p>
+<p class="copy">OpenAI は不正利用の監視のため、送信内容と応答を通常最長30日間保持する場合があります。送信後は取り消せません。</p>
+<div class="cta"><label class="action" for="generated">この内容で総合分析</label><label class="action secondary" for="found">戻る</label></div>
+<p class="info">対象や記事の版が変わった場合は再確認が必要です。画面案では送信・課金は発生しません。</p>
+</section>
+<section class="card warning partial">
+<h2>AI 総合分析　·　判断保留</h2>
+<p class="copy">対象期間の一部に配信の欠測があり、当時の版を確認できない記事もあります。確認できた記事と市場指標のみ表示します。</p>
+<p class="copy">OpenAI への送信はありません。通常枠の消費は 0 回です。</p>
+<label class="action" for="before">検索条件に戻る</label>
+</section>
+<section class="card ai generated">
+<div class="line"><h2>AI 総合分析</h2><span class="id"><span class="entry">整合</span><span class="exit">混在</span><span class="coin">混在</span><span class="bar">逆行</span></span></div>
+<div class="coin"><h3>利用拡大への期待と送金の制約が混在</h3><p>決済への採用 <a class="id" href="#F1">F1</a> は需要増、出金停止 <a class="id" href="#F2">F2</a> は流動性低下につながる可能性がある。現物は小幅高 <a class="id" href="#M1">M1</a> で、出来高は中央値を下回った <a class="id" href="#M2">M2</a>。</p><p class="note"><b>判断の限界</b>このプールの値動きだけでは、実際の需要増や市場全体の流動性低下は確認できない。</p></div>
+<div class="bar"><h3>需要増への期待に反して現物は下落</h3><p>決済サービスへの採用報道 <a class="id" href="#F1">F1</a> が先行したが、現物は下落 <a class="id" href="#M1">M1</a>。出来高は中央値の2倍を超えた <a class="id" href="#M2">M2</a>。</p><p class="note"><b>背景のみ</b>出金停止 <a class="id" href="#F2">F2</a> の版を確認したのは足の途中。下落との前後関係は不明で、判定には含めていない。</p></div>
+<div class="entry"><h3>利用拡大の報道後に現物が上昇</h3><p>決済への採用 <a class="id" href="#F1">F1</a> が先行し、現物は上昇 <a class="id" href="#M1">M1</a>。需要拡大への期待と方向が一致した。出来高は中央値を上回った <a class="id" href="#M2">M2</a>。</p><p class="note"><b>判断の限界</b>利用件数は不明。手数料需要の増加が原因とは断定できない。新規約定後の情報は含めていない。</p></div>
+<div class="exit"><h3>保有中に出金制限の報道が加わった</h3><p>決済への採用 <a class="id" href="#F1">F1</a> による需要増への期待と、出金停止 <a class="id" href="#F2">F2</a> による流動性低下への懸念が混在。現物は小幅安 <a class="id" href="#M1">M1</a> で、出来高は中央値に近い <a class="id" href="#M2">M2</a>。</p><p class="note"><b>判断の限界</b>出来高だけでは売買の偏りを判断できない。出金制限が価格を押し下げたとは断定できない。</p></div>
+</section>
+</div>
+</div>
+<footer>切り替え式の画面案です。見出し、配信要旨、観測記録、取引、数値、分析結果はすべて架空です。原文リンクは表示例で、外部通信・課金はありません。</footer>
+</main>
+</body>
+</html>
