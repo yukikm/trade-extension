@@ -70,5 +70,14 @@ async function start({ view, href, tabId }) {
   if (view === 'fundamentals') {
     await import('./fundamentals-handoff.js');
     notify('ready');
-  } else await import('./page-language.js');
+  } else {
+    await import('./page-language.js');
+    if (view === 'dashboard' && url.searchParams.get('view') === 'connections') {
+      const search = document.getElementById('fundamentals-settings');
+      document.querySelector('.panel-settings').open = true;
+      search.open = true;
+      document.getElementById('ai-settings').open = true;
+      search.scrollIntoView({block:'start'});
+    }
+  }
 }

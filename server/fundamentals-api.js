@@ -1,7 +1,7 @@
 // Search and generation share one authorization gate. Each new search
 // queries the provider. Its result belongs only to that confirmation operation.
 import { createHash, randomBytes } from 'node:crypto';
-import { compareInstant, parseInstant, selectEvidence, validPage } from '../extension/fundamentals.js';
+import { compareInstant, parseInstant, reviewSpan, selectEvidence, validPage } from '../extension/fundamentals.js';
 import { ApiError } from './market-data.js';
 import { uuid } from './explanation-model.js';
 import { assertLicensedAsset, readFundamentalsLicense } from './fundamentals-collection.js';
@@ -33,20 +33,22 @@ export function credentials(action, body, authorization) {
 // A valid hash proves which text was previewed, not that all the required
 // evidence was included. Replay the same selection against the complete
 // licensed snapshot before reserving a slot. Never ask for a fill timestamp.
-function compatibleSelection({ asset, market, refs }, snapshot) {
+function compatibleSelection({ asset, market, refs, review }, snapshot) {
   const { start, end } = market;
   function matches(time, subMs = '') {
-    const selection = selectEvidence({ asset, start, end, time, subMs }, snapshot, market);
+    const selection = selectEvidence({ asset, start, end, time, subMs, review }, snapshot, market);
     return !selection.reason && selection.refs.length === refs.length &&
       selection.refs.every(({ articleId, versionHash }, i) =>
         articleId === refs[i].articleId && versionHash === refs[i].versionHash);
   }
-  if (end - start !== 300_000 || snapshot.window.to === end) return matches(end);
+  const span = review ? reviewSpan : 86_400_000;
+  const bucketEnd = snapshot.window.to - (review ? span : 0);
+  if (end - start !== 300_000 || bucketEnd === end || review?.kind === 'candle') return matches(end);
 
   // Five-minute bars can describe a position at any T in [E, E+5m).
   // For on-demand searches these boundaries are provider-reported dates,
   // not proof that the current text was observable at that past instant.
-  const day = 86_400_000, bucketStart = snapshot.window.to - 3_600_000;
+  const bucketStart = bucketEnd - 3_600_000;
   const points = new Map();
   let precision = 0;
   function mark({ time, subMs = '' }, after = false) {
@@ -58,14 +60,14 @@ function compatibleSelection({ asset, market, refs }, snapshot) {
   for (const item of [...snapshot.versions, ...snapshot.exclusions]) {
     const at = parseInstant(item.versionAvailableAt ?? item.knownAt);
     mark(at);
-    mark({ ...at, time: at.time + day }, true);
+    mark({ ...at, time: at.time + span }, true);
     if (item.updatedAt) {
       const updated = parseInstant(item.updatedAt);
-      mark({ ...updated, time: updated.time + day }, true);
+      mark({ ...updated, time: updated.time + span }, true);
     }
   }
-  for (const gap of snapshot.gaps) mark({ time: gap.to + day });
-  for (const range of snapshot.coveredIntervals) mark({ time: range.from + day });
+  for (const gap of snapshot.gaps) mark({ time: gap.to + span });
+  for (const range of snapshot.coveredIntervals) mark({ time: range.from + span });
   // The window includes both endpoints. Test its first instant after an
   // expiry using one more fractional digit than any boundary in this bucket.
   for (const point of [...points.values()].sort(compareInstant)) {
@@ -180,7 +182,8 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
   function save(query, result, owner, license) {
     const { version, asset, window, coveredIntervals, gaps, fetchedAt, versions, exclusions, searchMode, coinGecko, discoveredPool } = result;
     if (result.cursor != null || !Array.isArray(versions) || !Array.isArray(exclusions)) throw stale();
-    const meta = { version, asset, window, coveredIntervals, gaps, fetchedAt, ...(discoveredPool !== undefined && { discoveredPool }),
+    const meta = { version, asset, window, coveredIntervals, gaps, fetchedAt, ...(query.reviewVersion === 1 && { reviewVersion: 1 }),
+      ...(discoveredPool !== undefined && { discoveredPool }),
       ...(searchMode !== undefined && { searchMode }), ...(coinGecko !== undefined && { coinGecko }) };
     const snapshotId = random();
     // A deletion can arrive while a provider request is in flight. Recheck
@@ -249,9 +252,8 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
     try {
       const combined = AbortSignal.any([signal, controller.signal]);
       combined.throwIfAborted();
-      // validateSearch rejects client-supplied flags. Read-only sessions
-      // never spend an extra market request on an unavailable analysis.
-      const result = await search(license.provider === 'cryptobriefing' && !modelFor(owner, license)
+      // The review shows the aggregate independently of AI availability.
+      const result = await search(input.reviewVersion !== 1 && license.provider === 'cryptobriefing' && !modelFor(owner, license)
         ? { ...input, skipCoinGecko: true } : input, combined);
       combined.throwIfAborted();
       // Never resurrect access revoked while waiting for the provider.

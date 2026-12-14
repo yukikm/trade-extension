@@ -186,8 +186,8 @@ export function initExplanationSettings() {
     'ファンダメンタル分析は接続コードなしで使えます。以下は比較のAI解説用です。',
     'Fundamentals works without a code. This connection is for AI comparisons.')));
   panel.append(el('p', tr(
-    explanationOrigin + ' の解説サーバーで発行したコードを使います。APIキーは入力しないでください。送信は質問ごとに確認します。',
-    'Use the code from the explanation server at ' + explanationOrigin + '. Never enter an API key. You review each request before sending.')), actions, status);
+    explanationOrigin + ' の解説サーバーで発行したコードを使います。APIキーは入力しないでください。講評は、送信時に1回限りか自動かを選べます。',
+    'Use the code from the explanation server at ' + explanationOrigin + '. Never enter an API key. For market and trade reviews, choose a single request or automatic reviews.')), actions, status);
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'session' && changes[sessionKey]) {
       invalidate();

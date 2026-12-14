@@ -3,14 +3,14 @@
 (() => {
   const preference = 'perp-atlas/auto-history';
   const { tr } = globalThis.PerpAtlasI18n;
-  function mount({ venue, body, send, active, openReview, signal,
+  function mount({ venue, body, send, active, openReview, openTrade, signal,
     el, note, button, figure, sideText, number, money, amount, utc }) {
     const selectedMarket = () => globalThis.PerpAtlasHistoryMarket.current(venue);
     let symbol = selectedMarket();
     const line = button('', openReview);
     line.id = 'auto-history-line';
     line.hidden = true;
-    body.prepend(line);
+    body.append(line);
     const section = el('section', 'block');
     section.id = 'auto-history';
     const toggle = button('', async () => {
@@ -55,7 +55,13 @@
     const prices = row => [row.entry, row.exit ?? row.price].filter(n => n > 0).map(n => '$' + number(n)).join(' → ');
     function activity(row) {
       const time = timestamp(row);
-      const item = el('div', 'activity');
+      const selectable = openTrade && row.kind !== 'funding' && (symbol || row.symbol);
+      const item = selectable ? button('', () => {
+        if (!live() || symbol !== selectedMarket() || !state.rows?.includes(row)) return;
+        openTrade({ ...row, symbol:row.symbol || symbol, kind:'history', activity:row.kind,
+          pnlKind:state.status === 'screen' ? row.pnlKind : 'gross' });
+      }) : el('div');
+      item.className = 'activity';
       item.append(el('div', 'topline', figure(describe(row)), figure(time)));
       const detail = [size(row), prices(row)].filter(Boolean).join('  ·  ');
       if (detail) item.append(figure(detail));
@@ -69,6 +75,7 @@
         costs.append(fee);
       }
       if (costs.childElementCount) item.append(costs);
+      if (selectable) item.append(el('span','review-hint',tr('この取引を振り返る ›','Review trade ›')));
       return item;
     }
 

@@ -281,6 +281,13 @@
       ...(get('id') && { idKind: /order|注文/i.test(fields.get('id').heading) ? 'order' : 'fill' }),
       ...(unfilled && { unfilled: true }),
     };
+    if (type === 'history') {
+      const action = get('action') || get('side');
+      if (/\b(?:reduce|decrease)\b|部分決済|縮小/i.test(action)) row.action = 'reduce';
+      else if (/\b(?:open|opened)\b|新規/i.test(action)) row.action = 'open';
+      else if (/\b(?:increase|add)\b|増玉/i.test(action)) row.action = 'add';
+      else if (/\b(?:close|closed)\b|決済/i.test(action)) row.action = 'close';
+    }
     if (previewColumns) {
       const closed = row.entry != null && row.exit != null;
       // A buy can close a short or open a long. Only show the execution

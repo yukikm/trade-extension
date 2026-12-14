@@ -96,7 +96,7 @@ async function dashboardMarket(selection, owner) {
 // Only the selected point is backfilled. The pool sees the same UTC hour
 // bucket as search (25 bars cover the 13 required bars even when the fill
 // is just past the hour). The venue sees a UTC day or rolling oracle request.
-async function positionMarket(selection, { signal, fetcher = publicMarketFetch }, now) {
+async function positionMarket(selection, { signal, fetcher = publicMarketFetch, spotOnly }, now) {
   const { asset, venue, start } = selection;
   const window = evidenceWindow({ ...selection, end:start + STEP });
   if (!window || window.to >= start + 2 * STEP || window.to > now) return null;
@@ -104,7 +104,7 @@ async function positionMarket(selection, { signal, fetcher = publicMarketFetch }
   const options = { now, fetcher:scopedMarketFetch(fetcher, signal), signal };
   const [spot, perp] = await Promise.all([
     loadSpotWindow(until, { ...options, asset, count:25 }).catch(() => []),
-    loadExitDay(venue, asset, start, { ...options, priceBasis: oracle(venue) ? 'oracle' : 'trade' }).catch(() => []),
+    spotOnly ? [] : loadExitDay(venue, asset, start, { ...options, priceBasis: oracle(venue) ? 'oracle' : 'trade' }).catch(() => []),
   ]);
   signal?.throwIfAborted();
   return observation(selection, { spot, perp }, Date.now());
@@ -139,7 +139,8 @@ export async function verifiedMarket(selection, owner) {
       signal?.throwIfAborted();
       return observation(selection, { spot, perp:[] }, now);
     }
-    if (kind === 'position' && minutes === 5) return await positionMarket(selection, owner, now);
+    if ((kind === 'position' || kind === 'trade') && minutes === 5)
+      return await positionMarket(selection, owner, now);
   } catch {
     owner.signal?.throwIfAborted();
     // A failed public read cannot be substituted with a supplied or earlier bar.

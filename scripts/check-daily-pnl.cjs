@@ -213,6 +213,7 @@ async function main() {
       };
       await import('/history-market.js');
       await import('/live-binding.js');
+      await import('/panel-layout.js');
       await import('/content.js');
     });
     await page.locator('aside[aria-label="Perp Atlas"]').waitFor();

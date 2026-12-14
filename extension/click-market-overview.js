@@ -18,7 +18,7 @@ const failure = result => result.status === 'rejected' && result.reason?.status 
 // receipt binds the explicit commentary request to the numbers the user saw.
 export function createMarketOverview({ permitted, clock = Date.now, fetcher = publicMarketFetch }) {
   const previews = new Map(), quotes = new Map();
-  async function read(tabId, documentId, venue, symbol, signal) {
+  async function read(tabId, documentId, venue, symbol, signal, brief = false) {
     const selectedFetch = scopedMarketFetch(fetcher, signal);
     const receipt = { documentId, venue, symbol };
     previews.set(tabId, receipt);
@@ -35,15 +35,19 @@ export function createMarketOverview({ permitted, clock = Date.now, fetcher = pu
     const [perpRead, spotRead, tick, metrics, permission] = await Promise.allSettled([
       loadRecentPerp(venue, symbol, { now, fetcher: selectedFetch }),
       loadSpotWindow(end, { now, fetcher: selectedFetch, asset: symbol, count: 13 }),
-      fetchTicker(venue, symbol, snapshotGet, clock),
-      loadVenueMetrics(venue, { symbol, fetcher: snapshotGet }),
-      permitted(),
+      ...(brief ? [] : [fetchTicker(venue, symbol, snapshotGet, clock),
+        loadVenueMetrics(venue, { symbol, fetcher: snapshotGet }), permitted()]),
     ]);
     signal?.throwIfAborted();
     const market = summarizeMarket(perpRead.value, end, oracle);
     const perp = market ? priceIndex(perpRead.value, end).get(start, end) : null;
     const spotBars = spotRead.value || [];
     const spot = priceIndex(spotBars, end).get(start, end);
+    if (brief) return { ok:true, overview:{
+      ...capture({ spot:spotBars, spotSpec:spotBars.spotSpec, perp:perp ? [perp] : [] }, clock()),
+      end, asOf:now, spot:spot && {open:spot.open, close:spot.close, volume:spot.volume},
+      spotSource:tr(...poolLabels(symbol, spotBars.spotSpec)), spotStatus:failure(spotRead),
+    } };
     const context = candleContext({ spot: spotBars, perp: perp ? [perp] : [], venue, time: start, asOf: end });
     const input = commentaryInput(start, oracle ? { ...context, perpChangePct:null } : context, null, BAR, symbol);
     if (input && permission.value && previews.get(tabId) === receipt) {

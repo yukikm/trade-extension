@@ -411,7 +411,8 @@ async function publicApp(t, { env = {}, policy = {}, count = 1, onSearch, asset 
     },
     complete(input) {
       inputs.push(input);
-      const result = { focus: 'price', events: [{ ref: 'F1', summary: 'A provider adopted the asset for payments.',
+      const result = input.review ? {synthesis:{refs:['F1'],summary:'The adoption report preceded a rise in price.'}} :
+        { focus: 'price', events: [{ ref: 'F1', summary: 'A provider adopted the asset for payments.',
         channel: 'demand', stage: 'active', effect: 'positive', uncertainty: 'none' }],
         synthesis: { refs: ['F1'], summary: 'The payment report preceded a spot pool rise. CoinGecko also shows a higher price.' } };
       return EdgeResponse.json({ status: 'completed', usage: { input_tokens: 150, output_tokens: 50 },
@@ -432,6 +433,28 @@ async function publicApp(t, { env = {}, policy = {}, count = 1, onSearch, asset 
   }
   return { ...app, inputs, query, preview, request: send };
 }
+
+test('a public candle review keeps its selected interval, separate sources and single-use model charge', async t => {
+  const {request,query,inputs,calls} = await publicApp(t);
+  const token = operation(), search = {...query,reviewVersion:1};
+  const page = await request('search',200,token,search);
+  assert.ok(validPage(search,page));
+  assert.equal(calls(),2);
+  const market = {start:query.bucketEnd - 60_000,end:query.bucketEnd};
+  const review = {kind:'candle'};
+  const selected = selectEvidence({...market,review,asset:query.asset},page,market);
+  assert.equal(selected.reason,null);
+  assert.equal(selected.articles.length,1);
+  assert.equal(selected.coinGecko.current.at,query.bucketEnd);
+  const input = modelInput(query.asset,'en',market,selected.articles,selected.coinGecko,review);
+  const body = {version:1,locale:'en',asset:query.asset,market,review,refs:selected.refs,
+    snapshotId:page.snapshotId,inputHash:await canonicalHash(input)};
+  const result = await request('analyze',200,token,body,{id:randomUUID()});
+  assert.deepEqual(inputs,[input]);
+  assert.deepEqual(result.analysis.synthesis.refs,['F1']);
+  await request('analyze',409,token,body,{id:randomUUID()});
+  assert.equal(calls(),3);
+});
 
 test('public fundamentals binds a newly discovered ticker to one spot pool before charging for analysis', async t => {
   const { request, query, preview, inputs, calls } = await publicApp(t, { asset: 'NEWCOIN' });

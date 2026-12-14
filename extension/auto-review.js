@@ -4,6 +4,7 @@ import { el, pnl, table } from './review-elements.js';
 import { reviewUsd } from './review-money.js';
 import { localHistoryChanges } from './review-history.js';
 import { contextFromUrl, venueTabPatterns } from './venue-context.js';
+import { mountFundamentals } from './fundamentals-page.js';
 
 const market = globalThis.PerpAtlasHistoryMarket;
 const names = { bulk: 'BULK', pacifica: 'Pacifica', phoenix: 'Phoenix', jupiter: 'Jupiter Perps', gmtrade: 'GMTrade' };
@@ -13,7 +14,7 @@ const units = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 10 });
 const price = value => value > 0 ? '$' + units.format(value) : '—';
 const timestamp = time => Number.isFinite(time) ? new Date(time).toISOString().slice(0, 19).replace('T', ' ') : '—';
 
-function tradeList(rows, symbol, screen) {
+function tradeList(rows, symbol, screen, select) {
   const actions = {
     open: tr('新規', 'Open'), increase: tr('増加', 'Increase'), decrease: tr('縮小', 'Decrease'),
     close: tr('決済', 'Close'), funding: tr('資金調達', 'Funding'), history: tr('約定', 'Fill'),
@@ -28,8 +29,14 @@ function tradeList(rows, symbol, screen) {
   const grid = table(labels, rows.map(row => {
     const side = row.side === 'long' ? tr('ロング', 'Long') : row.side === 'short' ? tr('ショート', 'Short') : '';
     const kind = row.kind === 'history' && row.exit != null ? 'close' : row.kind;
+    const date = timestamp(row.time);
+    const open = row.time && kind !== 'funding' && globalThis.chrome?.runtime?.id && el('button', date);
+    if (open) {
+      open.type = 'button';
+      open.onclick = event => { if (event.isTrusted) select(row); };
+    }
     return [
-      timestamp(row.time), [!symbol && row.symbol, side, actions[kind]].filter(Boolean).join(' · '),
+      open || date, [!symbol && row.symbol, side, actions[kind]].filter(Boolean).join(' · '),
       row.quantity != null ? units.format(row.quantity) + ' ' + (symbol ?? row.symbol) : reviewUsd(row.notional, false),
       ...(entry ? [price(row.entry)] : []), price(row.exit ?? row.price),
       ...(costs ? [reviewUsd(row.fee, false)] : []), pnl(row.pnl),
@@ -84,7 +91,21 @@ function display(host, data, venue, symbol) {
     tr('保存なし', 'Not saved'),
   ];
   host.append(el('p', labels.filter(Boolean).join(' · ')));
-  if (rows.length) host.append(tradeList(rows, symbol, screen));
+  if (rows.length) {
+    const region = el('div');
+    let current;
+    host.append(tradeList(rows, symbol, screen, row => {
+      const context = globalThis.PerpAtlasFundamentals.tradeContext(venue, symbol || row.symbol, row);
+      current?.dispose();
+      if (!context) {
+        region.textContent = tr('取引日時を確認できません。', 'Could not verify the trade time.');
+        return;
+      }
+      region.replaceChildren(el('h3', context.asset + ' · ' + timestamp(row.time) + ' UTC'));
+      current = mountFundamentals(region, { context, selectedByUser:true, valid:() => region.isConnected });
+      region.scrollIntoView({block:'nearest'});
+    }), region);
+  }
   else host.append(el('p', tr('この銘柄の取引は取得範囲にありません。', 'No trades for this market in the available history.')));
 }
 

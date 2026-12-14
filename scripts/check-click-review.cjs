@@ -81,6 +81,7 @@ async function check(locale) {
     const review = await panel.openDetail(open);
     const details = review.locator('.review-detail');
     await details.waitFor();
+    await details.locator('.fund-host[open] .fund-brief').waitFor();
     const url = new URL(review.url());
     assert.equal(url.hash, '#journal');
     assert.deepEqual(Object.fromEntries(url.searchParams), { venue:'bulk', symbol:'BTC', openedTrade:'1' });

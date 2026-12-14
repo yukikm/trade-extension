@@ -21,7 +21,7 @@ const { extension, launchOptions } = require('./extension-browser.cjs');
       `<table aria-label="${label}"><thead><tr><th>Time</th><th>Symbol</th><th>Side</th>
       <th>Filled Size</th><th>Price</th><th>Realized PnL</th><th>Fees</th><th>Status</th>
       <th>Trade ID</th><th>Position address</th></tr></thead><tbody>${rows}</tbody></table>`;
-    const expected = i => ({ kind:'history', symbol:'SOL', side:'long', time:at + i, price:140,
+    const expected = (i, close = true) => ({ kind:'history', ...(close && {action:'close'}), symbol:'SOL', side:'long', time:at + i, price:140,
       quantity:2, notional:null, entry:null, exit:null, pnl:-2, pnlKind:'realized', fee:0.1 });
 
     await page.setContent(table(fill(1) + fill(2) + fill(4,'Filled','BTC') + fill(3,'Filled','SOL-USDC')));
@@ -47,7 +47,7 @@ const { extension, launchOptions } = require('./extension-browser.cjs');
       fill(i, 'Filled', ticker + ['-PERP', '/USD', ' USD', '_USD_PERP', ' / USD [USDC-USDC]', '-USD'][i])
         .replace('2 SOL', '2 ' + ticker).replace('Close Long', 'Buy'));
     await page.setContent(table(listed.join('')));
-    const all = tickers.map((symbol, i) => ({ ...expected(i), symbol:symbol.toUpperCase(), side:null }));
+    const all = tickers.map((symbol, i) => ({ ...expected(i, false), symbol:symbol.toUpperCase(), side:null }));
     assert.deepEqual(await read('gmtrade', null), all.slice().reverse());
     for (const [i, ticker] of tickers.entries()) {
       assert.deepEqual(await read('bulk', ticker.toLowerCase()), [all[i]]);

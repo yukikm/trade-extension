@@ -20,9 +20,12 @@ class ConfigurationError extends Error {}
 
 export async function checkFundamentalsLive({ args, env, now = Date.now, fetcher = fetch,
   budgetFile = join(homedir(), '.perp-atlas', 'fundamentals-budget.db'), report = console.log }) {
-  const asset = args.length === 1 ? 'BTC' : /^--asset=(.+)$/.exec(args[1])?.[1];
-  if (args[0] !== '--confirm-paid' || args.length > 2 || !isMarketSymbol(asset))
-    throw new ConfigurationError('--confirm-paid [--asset=BTC] を指定すると、実記事と市場データをOpenAIに最大1回送信します。');
+  const review = args.includes('--review') ? {kind:'market'} : undefined;
+  const options = args.filter(arg => arg !== '--review');
+  const asset = options.length === 1 ? 'BTC' : /^--asset=(.+)$/.exec(options[1])?.[1];
+  if (options[0] !== '--confirm-paid' || options.length > 2 || !isMarketSymbol(asset) ||
+      args.length - options.length > 1)
+    throw new ConfigurationError('--confirm-paid [--review] [--asset=BTC] を指定すると、取得した記事や市場データをOpenAIに最大1回送信します。');
   if (!env.OPENAI_API_KEY?.trim() || !env.CRYPTOBRIEFING_KEY?.trim() ||
       ![env.COINGECKO_PRO_API_KEY, env.COINGECKO_DEMO_API_KEY, env.COINGECKO_API_KEY].some(k => k?.trim()))
     throw new ConfigurationError('OPENAI_API_KEY、CRYPTOBRIEFING_KEY、CoinGeckoのAPIキーを設定してください。');
@@ -33,33 +36,36 @@ export async function checkFundamentalsLive({ args, env, now = Date.now, fetcher
 
   let cost, stage = 'GeckoTerminal';
   try {
-    const context = { asset, start, end };
+    const context = { asset, start, end, ...(review && {time:at, review}) };
     const spot = await verifiedMarket({ ...context, kind: 'spot', venue: 'bulk', minutes: 5 }, { now: at, fetcher });
-    const market = spot?.market;
-    if (!market || Number(market.price) === 0) {
+    const market = spot?.market ?? (review && {start, end});
+    if (!review && (!market || Number(market.price) === 0)) {
       report({ asset, end: iso(end), failure: market ? 'flat' : 'no_price', sent: false });
       return false;
     }
     stage = 'Crypto Briefing / CoinGecko';
     const collector = startFundamentalsCollection(config, budgetFile, { now, fetcher });
     let result;
-    try { result = await collector.search(evidenceWindow(context).query); }
+    try { result = await collector.search({ ...evidenceWindow(context).query, ...(review && {reviewVersion:1}) }); }
     finally { collector.close(); }
 
     const snapshotId = randomBytes(32).toString('base64url');
     const snapshot = { ...result, snapshotId, cursor: null, expiresAt: Math.min(result.fetchedAt + 300_000, license.expiresAt) };
-    const { articles, refs, coinGecko, reason } = selectEvidence(context, snapshot, market);
+    const { articles, refs, coinGecko, reason, warning } = selectEvidence(context, snapshot, market);
     report({ asset, pool: market.pool, start: iso(start), end: iso(end), changePct: market.price,
       volumeRatio: market.volume, source: 'Crypto Briefing', articles: articles.length,
-      ...(coinGecko && { coinGecko: { current: point(coinGecko.current), previous: point(coinGecko.previous) } }) });
-    if (reason || !coinGecko) {
+      ...(review && {reviewVersion:1, asOf:iso(at), warning:warning ?? null}),
+      ...(coinGecko && { coinGecko: { current: point(coinGecko.current),
+        previous: coinGecko.previous ? point(coinGecko.previous) : null } }) });
+    if (reason || (!review && !coinGecko)) {
       report({ failure: reason ?? 'coin_gecko', sent: false });
       return false;
     }
 
     const locale = 'ja';
-    const inputHash = await canonicalHash(modelInput(asset, locale, market, articles, coinGecko));
-    const prepared = await prepareAnalysis({ version: 1, locale, asset, snapshotId, refs, market, inputHash }, snapshot, now());
+    const inputHash = await canonicalHash(modelInput(asset, locale, market, articles, coinGecko, review));
+    const prepared = await prepareAnalysis({ version: 1, locale, asset, snapshotId, refs, market, inputHash,
+      ...(review && {review}) }, snapshot, now());
     stage = 'OpenAI';
     const analysis = await runAnalysis({ modelKey: env.OPENAI_API_KEY, fetcher }, prepared,
       new AbortController().signal, value => { cost = value; });

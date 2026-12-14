@@ -121,9 +121,9 @@ test('service worker binds the launcher to the top-level sender and an internal 
     assert.deepEqual(tabs, [base + 'dashboard.html']);
 
     const screen = { ...sender, documentId:'trading', url:'https://jup.ag/perps/short/USDC' };
-    const openMarket = {type:'open-analysis', path:'/perps/short/USDC', section:'market', screenSymbol:'1000PEPE'};
+    const openConnections = {type:'open-analysis', path:'/perps/short/USDC', section:'connections', screenSymbol:'1000PEPE'};
     const request = (changes = {}, source = screen) => new Promise(resolve => {
-      handleMessage({...openMarket, ...changes}, source, resolve);
+      handleMessage({...openConnections, ...changes}, source, resolve);
     });
     let probe = { documentId:'trading', result:'1000PEPE' };
     let reads = 0;
@@ -131,7 +131,7 @@ test('service worker binds the launcher to the top-level sender and an internal 
       reads++;
       assert.equal(world, 'ISOLATED');
       assert.deepEqual(target, {tabId:1, documentIds:['trading']});
-      assert.deepEqual(args, ['jupiter', openMarket.path, null]);
+      assert.deepEqual(args, ['jupiter', openConnections.path, null]);
       return [probe];
     }};
     for (const type of ['live-guard', 'live-estimate', 'live-account-permission', 'live-save', 'live-analysis'])
@@ -141,7 +141,7 @@ test('service worker binds the launcher to the top-level sender and an internal 
     assert.deepEqual(await request({}, sender), {ok:false});
     assert.equal(reads, 0);
     assert.deepEqual(await request(), {opened:true,
-      url:base + 'dashboard.html?venue=jupiter&symbol=1000PEPE&side=short&view=market'});
+      url:base + 'dashboard.html?venue=jupiter&symbol=1000PEPE&side=short&view=connections'});
     probe = { documentId:'different', result:'1000PEPE' };
     assert.deepEqual(await request(), {ok:false});
     probe = { documentId:'trading', result:'PEPE' };

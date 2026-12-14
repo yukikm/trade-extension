@@ -1,5 +1,5 @@
 import { evidenceWindow, selectEvidence, validPage, modelInput, canonicalHash, validOutput,
-  evaluateEvidence } from './fundamentals.js';
+  evaluateEvidence, validReview } from './fundamentals.js';
 import { verifiedMarket } from './fundamentals-market.js';
 import { matchesPosition } from './fundamentals-position.js';
 import { erasureKey } from './account-erasure.js';
@@ -53,6 +53,17 @@ function validTarget(c, venue) {
   if (!c || !evidenceWindow(c) || !Number.isSafeInteger(c.minutes) || c.minutes < 1 || c.minutes > 1440 ||
       (c.minutes !== 1 && c.minutes % 5) || c.end - c.start !== c.minutes * 60_000 ||
       c.start % (c.end - c.start) || c.start < Date.UTC(2020, 0, 1) || c.time > Date.now()) return false;
+  if (c.review) {
+    const kind = ['position','trade'].includes(c.kind) ? 'trade' :
+      ['overview','spot'].includes(c.kind) ? 'market' : 'candle';
+    if (!validReview(c.review) || c.review.kind !== kind ||
+        (c.kind === 'position' && c.review.action !== c.phase)) return false;
+  }
+  // A screen row provides a timestamp, never market observations or a wallet.
+  // The worker independently loads the last fully closed bar at that instant.
+  if (c.kind === 'trade') return !!c.review && c.mode === 'live' && (!venue || c.venue === venue) &&
+    c.minutes === 5 && c.time < c.end + 300_000 && !c.owner && !c.reads && !c.bar &&
+    !c.phase && !c.afterMs && !c.subMs;
   if (c.kind === 'position') {
     const o = c.owner;
     return !venue && c.mode === 'live' && c.minutes === 5 && c.time < c.end + 300_000 &&
@@ -60,7 +71,8 @@ function validTarget(c, venue) {
       o.account && Object.hasOwn(o, 'subaccount') && o.positionId && o.revision && o.history &&
       (c.phase === 'open' || (Number.isSafeInteger(c.openedAt) && c.openedAt <= c.time));
   }
-  if (c.time !== c.end || c.subMs || c.afterMs || c.owner) return false;
+  if ((c.time !== c.end && !(c.review && c.kind === 'overview' && c.time < c.end + 300_000)) ||
+      c.subMs || c.afterMs || c.owner) return false;
   if (c.kind === 'spot') return !venue && c.mode === 'live' && c.minutes === 5 && !c.bar && !c.reads &&
     c.end === Math.floor(Date.now() / 300_000) * 300_000;
   return venue ? c.venue === venue && ['overview','candle'].includes(c.kind) && c.token &&
@@ -113,6 +125,15 @@ async function loadSearch(query, read) {
 export function installFundamentalsWorker(api, { market = verifiedMarket, account = checkAccount,
   publicMode = publicFundamentals, sendRequest = request.bind(null, publicMode) } = {}) {
   const views = new Set(), transfers = new Map();
+  // Grants are issued only by the authenticated extension preview. Scope them
+  // to the source document, so a navigation cannot transfer approval.
+  const grantPrefix = 'perp-atlas/auto-commentary/';
+  const grantKey = id => grantPrefix + id;
+  async function clearGrants() {
+    const keys = Object.keys(await api.storage.session.get(null)).filter(key => key.startsWith(grantPrefix));
+    if (keys.length) await api.storage.session.remove(keys);
+  }
+  api.tabs?.onRemoved?.addListener(id => void api.storage.session.remove(grantKey(id)));
   let changing = false;
   function cancelWhere(matches) {
     for (const view of views) if (matches(view)) view.close();
@@ -125,6 +146,7 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
   api.storage?.onChanged?.addListener((changes, area) => {
     if (area === 'local' && changes['perp-atlas/language']) cancelWhere(() => true);
     if (!publicMode && area === 'session') {
+      if (changes[searchKey] || changes[aiKey]) void clearGrants();
       if (changes[searchKey]) cancelWhere(view => !!view.context);
       if (changes[aiKey]) cancelWhere(view => !!view.ai);
     }
@@ -132,6 +154,7 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
   api.permissions?.onRemoved?.addListener(({ origins }) => {
     if (origins?.includes(permission)) {
       cancelWhere(() => true);
+      void clearGrants();
       if (!publicMode) void api.storage.session.remove(searchKey);
     }
   });
@@ -166,6 +189,19 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
     }
     async function session(key) {
       return (await api.storage.session.get(key))[key];
+    }
+    async function pairing() {
+      // Public access rotates on every query. Private approval belongs to
+      // one pairing, even if the worker slept through its replacement.
+      if (publicMode) return 'public';
+      const ai = view.ai ?? await session(aiKey);
+      return active(ai) ? canonicalHash([view.search.token, ai.token]) : null;
+    }
+    async function autoEnabled() {
+      if (!view.review || !view.grant) return false;
+      const saved = await session(grantKey(tabId));
+      return saved?.documentId === view.grant && saved.until > Date.now() &&
+        saved.locale === view.locale && saved.model === view.model && saved.origin === explanationOrigin && saved.pairing === await pairing();
     }
     async function permitted() {
       if (!await api.permissions.contains({ origins: [permission] })) throw failed('permission', true);
@@ -228,22 +264,50 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       view.context = context;
       view.locale = locale;
       view.search = publicMode ? publicOperation() : await session(searchKey);
-      if (!active(view.search)) throw failed('settings');
+      if (!active(view.search)) {
+        // The public spot lookup is independent of the two local codes.
+        // Do not ask the venue for an execution day just to show spot.
+        if (context.review && ['position','trade','dashboard'].includes(context.kind)) {
+          const owner = context.owner;
+          if (owner) await account(owner, context);
+          const data = await market(context, {tabId, documentId, signal, spotOnly:true}).catch(() => null);
+          if (owner) await account(owner, context);
+          if (data?.spot && data.market?.start === context.start && data.market.end === context.end) {
+            const { open, close, volume } = data.spot;
+            return reply({op:'error', code:'settings', fallback:{spot:{open, close, volume}, spotSource:data.label}});
+          }
+        }
+        throw failed('settings');
+      }
       view.until = Math.min(view.search.expiresAt, ['overview','spot'].includes(context.kind) ? context.end + 300_000 : Infinity);
       await check();
       const evidence = await market(context, { tabId, documentId, signal });
       if (!evidence) throw stale();
-      if (venue) view.source = { tabId, documentId };
+      if (venue && context.kind !== 'trade') view.source = { tabId, documentId };
       if (evidence?.market && (evidence.market.start !== context.start || evidence.market.end !== context.end)) throw stale();
-      const response = await loadSearch(evidenceWindow(context).query, async body => {
+      const { query } = evidenceWindow(context);
+      const read = async body => {
         await check();
         return sendRequest('search', signal, view.search.token, body);
-      });
-      const selection = selectEvidence(context, response, evidence?.market);
+      };
+      let response;
+      try {
+        response = await loadSearch(context.review ? { ...query, reviewVersion:1 } : query, read);
+      } catch (error) {
+        // The previous hosted worker only accepts the shorter search. Never
+        // retry network errors, permission failures or a model invocation.
+        if (!context.review || error.code !== 'invalid_request') throw error;
+        response = await loadSearch(query, read);
+      }
+      view.review = response.reviewVersion === 1 ? context.review : undefined;
+      view.grant = documentId;
+      const metrics = evidence.market ?? (view.review ? {start:context.start, end:context.end} : null);
+      const selection = selectEvidence({ ...context, review:view.review }, response, metrics);
       view.until = Math.min(view.until, response.expiresAt);
       view.snapshot = response.snapshotId;
       view.model = response.model;
-      view.articles = { op: 'articles', context, selection, evidence, fetchedAt: response.fetchedAt, searchOnly: !view.model,
+      view.articles = { op: 'articles', context, selection, evidence:{ ...evidence, market:metrics },
+        review:!!view.review, automatic:await autoEnabled(), fetchedAt: response.fetchedAt, searchOnly: !view.model,
         searchMode: response.searchMode, expiresAt: view.until, ai: !!view.model && (publicMode || active(await session(aiKey))) };
       await check();
       showArticles();
@@ -258,15 +322,16 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       const source = pending.view;
       source.child = view;
       view.submitted = pending.submitted;
-      for (const name of ['locale','context','search','snapshot','model','articles','until','source']) view[name] = source[name];
+      view.finish = pending.finish;
+      for (const name of ['locale','context','search','snapshot','model','articles','until','source','review','grant']) view[name] = source[name];
       await check();
       showArticles();
     }
-    async function prepare() {
+    async function prepare(automatic = false) {
       view.ai = publicMode ? view.search : await session(aiKey);
       if (!active(view.ai)) throw failed('unauthorized');
       const { selection, evidence, context } = view.articles;
-      const input = modelInput(context.asset, view.locale, evidence.market, selection.articles, selection.coinGecko);
+      const input = modelInput(context.asset, view.locale, evidence.market, selection.articles, selection.coinGecko, view.review);
       const inputHash = await canonicalHash(input);
       await check();
       const midnight = (Math.floor(Date.now() / 86_400_000) + 1) * 86_400_000;
@@ -274,21 +339,36 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       await check();
       if (Date.now() >= midnight) throw stale();
       if (!Number.isSafeInteger(remaining?.standard) || remaining.standard <= 0) throw failed('quota_exceeded');
-      preview = { challenge: crypto.randomUUID(), input, inputHash, midnight };
+      preview = { challenge: crypto.randomUUID(), input, inputHash, midnight, automatic };
+      if (automatic) return reply({ op:'verify', challenge:preview.challenge }, 'verify');
       reply({ op: 'preview', challenge: preview.challenge, input, inputHash, model: view.model, remaining }, 'preview');
     }
     async function analyze() {
       const { selection, evidence } = view.articles;
       const body = { version: 1, locale: view.locale, asset: view.context.asset, snapshotId: view.snapshot,
-        refs: selection.refs, market: evidence.market, inputHash: preview.inputHash };
+        refs: selection.refs, market: evidence.market, inputHash: preview.inputHash,
+        ...(view.review && { review:view.review }) };
+      if (preview.automatic && !await autoEnabled()) throw stale();
       await check();
       if (Date.now() >= preview.midnight) throw stale();
+      view.sent = true;
       view.submitted?.();
       const response = await sendRequest('analyze', signal, view.ai.token, body, crypto.randomUUID());
       await check();
       const { analysis, remaining } = response ?? {};
       if (!validOutput(preview.input, analysis)) throw failed('invalid_output');
-      reply({ op: 'result', output: analysis, evaluation: evaluateEvidence(preview.input, analysis), remaining });
+      const result = { op: 'result', output: analysis, evaluation: evaluateEvidence(preview.input, analysis), remaining };
+      if (view.context.review) {
+        if (preview.enable) {
+          const scope = await pairing();
+          signal.throwIfAborted();
+          if (scope) await api.storage.session.set({ [grantKey(tabId)]:{ documentId:view.grant, locale:view.locale,
+            origin:explanationOrigin, model:view.model, pairing:scope, until:Date.now() + 3_600_000 } });
+        }
+        result.automatic = await autoEnabled();
+        view.finish?.(result);
+      }
+      reply(result);
     }
     async function handle(message) {
       const prior = stage, { op } = message;
@@ -299,6 +379,7 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
         if (!handoff && op === 'search') return search(message);
       }
       if (prior === 'articles' && view.articles.ai && !view.articles.selection.reason) {
+        if (op === 'auto' && !handoff && view.articles.automatic && await autoEnabled()) return prepare(true);
         if (venue && op === 'handoff') {
           // Returning from a preview leaves the original articles available.
           // Reopening always invalidates the previous receipt and challenge.
@@ -308,13 +389,18 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
           transferred = crypto.randomUUID();
           const url = api.runtime.getURL('fundamentals.html') + '#' + transferred;
           transfers.set(transferred, { view, signal, until: Date.now() + 60_000,
-            submitted: () => reply({ op: 'submitted' }) });
+            submitted: () => reply({ op: 'submitted' }), finish: result => reply(result) });
           return reply({ op: 'opened', url }, 'articles');
         }
         if (!venue && op === 'preview') return prepare();
       }
-      if (!venue && preview && message.challenge === preview.challenge) {
-        if (prior === 'preview' && op === 'confirm') {
+      if (prior === 'preview' && dashboard && op === 'cancel') {
+        preview = null;
+        return reply({op:'cancelled'}, 'articles');
+      }
+      if (preview && message.challenge === preview.challenge) {
+        if (!venue && prior === 'preview' && op === 'confirm') {
+          preview.enable = !!view.review && message.enable === true;
           await check();
           return reply({ op: 'verify', challenge: preview.challenge }, 'verify');
         }
@@ -323,11 +409,17 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       throw failed('invalid_request');
     }
     port.onMessage.addListener(message => {
+      if (message.op === 'disable-auto' && !handoff && view.grant) {
+        void api.storage.session.remove(grantKey(tabId));
+        return;
+      }
       if (['busy','done'].includes(stage)) return;
       handle(message).catch(async err => {
         if (signal.aborted) return;
         const code = err.name === 'TimeoutError' ? 'source_timeout' : typeof err.code === 'string' ? err.code : 'offline';
-        reply({ op: 'error', code, erase: !!err.erase });
+        const failure = { op: 'error', code, erase: !!err.erase };
+        if (view.context?.review && view.sent) view.finish?.(failure);
+        reply(failure);
         if (err.revoke) {
           // A rejected search credential invalidates all its snapshots,
           // including views already handed off to extension pages.

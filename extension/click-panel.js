@@ -7,7 +7,7 @@
   sheet.replaceSync(`
     .compact #context-nav,.compact #insight,.card[data-insight] #body {display:none}
     #context-nav {display:flex;gap:2px;padding:0 8px;background:#0e1f2e;border-bottom:1px solid #32485b}
-    .card[data-market]:not(.compact, [data-detail]) {height:min(800px,calc(100vh - 24px))}
+    .card[data-market]:not(.compact, [data-detail]) {height:var(--panel-height,min(800px,calc(100vh - 24px)))}
     #insight a {color:#fdd4a5}
     #insight .replay-table thead {background:#213b50}
     #insight .replay-table th,#insight .replay-table td {padding:6px 4px}
@@ -20,7 +20,7 @@
     #insight .back {text-align:left;color:#fae6c4;background:transparent;border:none;padding:0;justify-self:start}
     #insight :focus-visible {outline-offset:1px}
     #insight .block:empty {display:none}
-    .card[data-insight]:not([data-detail]):has(#auto-history) {height:auto}
+    .card[data-insight]:not(.compact,[data-detail]):has(#auto-history) {height:var(--panel-height,auto)}
     #auto-history-line {display:flex;gap:7px;align-items:center;font-size:11px;background:#1c3449;border-color:#40586c;color:#b8cbd9}
     #auto-history-line b {flex:1;font-weight:500;text-align:right;overflow-wrap:anywhere}
     #auto-history-line > span:last-child {font-size:17px;line-height:1}
@@ -35,10 +35,15 @@
     }
     #auto-history {background:#1a3045;border-radius:9px;padding:10px 12px}
     #auto-history .activity-list {gap:0}
+    #insight .recent-close {display:grid;grid-template-columns:1fr auto auto;align-items:center;text-align:left;gap:7px;font-size:12px}
+    #insight .recent-close b:first-child {font-weight:500}
     #auto-history .topline h3 {overflow-wrap:anywhere;min-width:0}
     #auto-history-toggle {flex-shrink:0}
     #auto-history-toggle {font-size:11px;color:#b8cbd9;border:none;background:none;text-decoration:underline;text-underline-offset:3px;min-height:26px;padding:3px}
     #auto-history .activity {display:grid;gap:4px;border-top:1px solid #495f73;padding:10px 0;font-size:12px}
+    #auto-history button.activity {width:100%;text-align:left;background:none;border:0;border-top:1px solid #495f73;border-radius:0}
+    #auto-history .activity .review-hint {color:#fdd4a5;justify-self:end}
+    #auto-history button.activity:hover {background:#213b50}
     #auto-history .activity b {text-align:left}
     #auto-history .activity .topline:first-child b:last-child {font-size:11px;color:#b8cbd9;font-weight:400}
     #auto-history .activity > b {font-weight:400}
@@ -58,6 +63,23 @@
     #context-nav [aria-pressed=true] {color:#fffaf2;background:#1d354a;border-color:#ff7949}
     #insight {font-variant-numeric:tabular-nums;overflow-wrap:anywhere;gap:12px}
     #insight .fundamentals .fund-card {border-top:1px solid #506579;padding-top:8px}
+    #insight .fund-brief {gap:16px}
+    #insight .fund-brief > section:first-child {background:#213b50;border-radius:8px;padding:12px}
+    #insight .fund-brief > section > h3 {font-size:15px;color:#fffaf2}
+    #insight .fund-brief :is(p,div):empty {display:none}
+    #insight .fund-brief .fund-actions {display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+    #insight .fund-brief .fund-actions button {font-size:12px;padding:5px 10px}
+    #insight .fund-brief .fund-reading {font-size:14px;line-height:1.6}
+    #insight .fund-prices {gap:4px}
+    #insight .fund-prices b {font:600 13px/1.4 ui-monospace,monospace;font-variant-numeric:tabular-nums}
+    #insight .fund-prices a {justify-self:start}
+    #insight .fund-card {gap:4px;line-height:1.45}
+    #insight .fund-card a {color:#ffdbad;font-weight:550;text-underline-offset:3px}
+    #insight .fund-card p[lang] {font-size:12px}
+    #insight .fund-brief details {padding:0;border:0}
+    #insight .fund-brief summary {color:#c5d3dd}
+    #insight .fund-brief .fund-later {border-top:1px solid #506579;padding-top:8px}
+    #insight :is(button,summary,a):focus-visible {outline:2px solid #ffdbad;outline-offset:2px}
     #insight .fundamentals h4 {font-size:14px;margin:0}
     #insight h2,#insight h3,#insight p {margin:0}
     #insight h2 {font:700 20px/1.3 system-ui}
@@ -162,7 +184,7 @@
     const candle = button(tr('選択足', 'Candle'), () => show(lastCandle));
     candle.id = 'last-candle';
     candle.hidden = true;
-    const feedback = note('');
+    const feedback = el('div', 'note');
     feedback.id = 'inspect-status';
     feedback.hidden = true;
     feedback.setAttribute('role', 'status');
@@ -207,8 +229,16 @@
       return open;
     }
     const replayUI = globalThis.PerpAtlasReplayUI.create({el, note, pair, stats, metric, figure, amount, money, sideText, date});
+    async function openConnections() {
+      const response = await send('open-analysis', {section:'connections'}).catch(() => null);
+      if (active() && !response?.opened) {
+        feedback.textContent = tr('接続設定を開けませんでした。拡張を再読み込みしてください。',
+          'Could not open connections. Reload the extension.');
+        feedback.hidden = false;
+      }
+    }
     const candleRenderer = () => globalThis.PerpAtlasCandle.create({
-      replay: replayUI.replay,
+      replay: replayUI.replay, defaultSide:context.side, settings:openConnections, refresh:() => lastCandle && show(lastCandle),
       el, note, button, sideText, number, pct, figure, tone, reviewButton, send, linkedOrder, openCandle, amount, symbol:chartSymbol, venue:context.venue,
     });
     let renderCandle = candleRenderer();
@@ -225,17 +255,22 @@
         inspect.hidden = false;
         view.replaceChildren();
       }
+      const hint = note(tr('足を選ぶと、確定時点の市況と関連記事を確認し、似た局面の損益を試算できます。',
+        'Pick a candle to review the market and news at its close, then test returns in similar conditions.'));
+      const status = note('');
+      feedback.replaceChildren(hint, status);
       feedback.hidden = false;
+      card.scrollTop = 0;
       const own = revision;
-      const bar = await selectCandle(feedback);
+      const bar = await selectCandle(status);
       if (!active() || revision !== own || displayedMarket() !== chartSymbol) return;
       if (bar) show({ kind: 'candle', bar });
       else if (current === 'candle') {
-        const message = feedback.textContent;
+        const message = status.textContent;
         show({kind:historyOnly ? 'review' : 'order'});
         feedback.hidden = false;
         feedback.textContent = message;
-      }
+      } else feedback.textContent = status.textContent;
     }
 
     function stopForming() {
@@ -366,7 +401,7 @@
     }
 
     const marketDetails = globalThis.PerpAtlasMarket.create({
-      el, note, pair, stats, metric, button, number, pct, send, name, venue: context.venue,
+      note, button, send, venue:context.venue, settings:openConnections,
     });
 
     function compareButton(block, query, trade, valid) {
@@ -401,18 +436,19 @@
       block.append(compare);
     }
 
-    async function imported(block, pick, valid) {
+    async function imported(block, pick, valid, result) {
       const isTrade = pick.kind === 'history' && !pick.tab;
       const { symbol, id, idKind, time, side, quantity, entry, exit, price, pnl } = pick;
       const query = { symbol, evidence: isTrade ? { id, idKind, time, side, quantity, entry, exit, price, pnl, nativeAmounts: pick.nativeAmounts, positionAddress: pick.positionAddress } : {} };
-      const reply = await send('live-click-history', query).catch(() => null);
+      if (pick.selected) delete query.evidence;
+      const reply = await send('live-click-history', { ...query, recent:pick.tab, selected:pick.selected }).catch(() => null);
       if (!valid()) return;
       const summary = reply?.summary, trade = summary?.matched;
       block.replaceChildren();
       if (isTrade && trade) {
+        result.append(pair(Object.hasOwn(trade, 'tradeNet') ? tr('取引純損益', 'Trade net P&L') : tr('純損益', 'Net P&L'),
+          summary.matchedNetLabel ?? money(trade.net), trade.tradeNet ?? trade.net));
         block.append(el('h3', '', tr('取込履歴と一致', 'Matched to imported history')),
-          pair(Object.hasOwn(trade, 'tradeNet') ? tr('取引純損益', 'Trade net P&L') : tr('純損益', 'Net P&L'),
-            summary.matchedNetLabel ?? money(trade.net), trade.tradeNet ?? trade.net),
           pair(tr('保有時間', 'Held for'), priceFormat.format((trade.closedAt - trade.openedAt) / 60000) + tr('分', ' min')));
         if (summary.matchKey) {
           query.matchKey = summary.matchKey;
@@ -422,15 +458,62 @@
         if (trade.simple && !(positive(entry) && positive(exit) && positive(quantity) && side))
           block.append(scenario({ ...trade, kind: 'history' }, trade.exit));
       } else if (isTrade) {
-        block.append(note(tr('取込履歴から該当する決済を一意に照合できません。', 'No unique match in imported closed trades.')));
+        if (!pick.time) block.append(note(tr('取込履歴から該当する決済を一意に照合できません。', 'No unique match in imported closed trades.')));
       } else if (summary?.count) {
         block.append(el('h3', '', tr('取込履歴 · 直近' + summary.count + '件の決済',
           summary.count === 1 ? 'Imported history · 1 close' : 'Imported history · Last ' + summary.count + ' closes')),
           stats(metric(tr('勝率', 'Win rate'), (summary.wins * 100 / summary.count).toFixed(1) + '%'),
             metric(tr('純損益', 'Net P&L'), summary.netLabel ?? money(summary.net), summary.net)));
+        for (const [index, item] of (summary.recent ?? []).entries()) {
+          const open = button('', () => {
+            if (valid()) show({kind:'history', symbol, side:item.side, selected:item.matchKey});
+          });
+          open.id = 'recent-close-' + index;
+          open.className = 'recent-close topline';
+          open.append(figure(date(item.closedAt) + ' · ' + sideText(item.side)), figure(item.netLabel, item.net), el('span', '', '›'));
+          block.append(open);
+        }
       } else if (!auto || !pick.tab) {
         block.append(note(tr('この銘柄の取込履歴がないか、口座を一つに絞れません。', 'No imported closes for this market, or multiple accounts found.')));
       }
+      return trade && { ...trade, fillTime:summary.fillTime };
+    }
+
+    async function historyView(pick, valid) {
+      const selectedTime = el('div', 'block');
+      const block = el('div', 'block');
+      const details = el('div','block');
+      details.id = 'imported-metrics';
+      const brief = el('div', 'block', note(tr('取引日時を確認中…', 'Checking trade time…')));
+      const more = el('details', '', el('summary', '', tr('取引の明細', 'Trade details')), rowDetails(pick));
+      more.hidden = !!pick.selected;
+      details.append(selectedTime, brief, block, more);
+      view.append(details);
+      if (positive(pick.entry) && positive(pick.exit) && positive(pick.quantity) && pick.side)
+        more.append(scenario(pick, pick.exit));
+      const trade = await imported(block, pick, valid, selectedTime);
+      if (!valid()) return;
+      const row = { ...pick, side:pick.side ?? trade?.side, time:pick.time ?? trade?.fillTime };
+      if (trade && !row.action && trade.openedAt !== trade.closedAt) {
+        if (row.time === trade.closedAt) row.action = 'close';
+        else if (row.time === trade.openedAt) row.action = 'open';
+      }
+      if (row.time) selectedTime.prepend(pair(tr('取引日時', 'Trade time'),
+        new Date(row.time).toISOString().slice(0,19).replace('T',' ') + ' UTC'));
+      if (!trade && Number.isFinite(pick.pnl)) selectedTime.append(pair(pick.pnlKind === 'gross'
+        ? tr('費用前損益','Gross P&L') : tr('表示損益','Reported P&L'), money(pick.pnl), pick.pnl));
+      else if (!trade && positive(pick.entry) && positive(pick.exit) && positive(pick.quantity) && row.side) {
+        const gross = (pick.exit - pick.entry) * pick.quantity * (row.side === 'long' ? 1 : -1);
+        selectedTime.append(pair(tr('費用前の試算','Estimated gross P&L'), money(gross), gross));
+      }
+      const target = globalThis.PerpAtlasFundamentals.tradeContext(context.venue, pick.symbol, row);
+      if (!target) {
+        brief.replaceChildren(note(tr('約定日時を確認できません。日時付きの明細を選ぶか、履歴を取り込んでください。',
+          'Fill time unavailable. Choose a dated fill or import your trade history.')));
+        return;
+      }
+      brief.replaceChildren();
+      globalThis.PerpAtlasFundamentals.mount(brief, {panel:true, auto:true, context:target, valid, settings:openConnections});
     }
 
     function detailButton(label, id, section, valid, estimateId) {
@@ -457,23 +540,25 @@
 
     const auto = historyPage ? globalThis.PerpAtlasAutoHistory?.mount({
       venue:context.venue, body, send, active, signal:controller.signal,
-      openReview: () => show({kind:'review'}), el, note, button, figure, sideText, number, money, amount, utc,
+      openReview: () => show({kind:'review'}), openTrade:row => show(row), el, note, button, figure, sideText, number, money, amount, utc,
     }) : null;
 
     function reviewView(valid) {
+      view.append(note(tr('取引を選ぶと、損益と当時の市況・記事に基づく講評を確認できます。',
+        'Select a trade to see P&L and review the market and news at that time.')));
       view.append(el('div', 'detail-actions',
         detailButton(tr('取引レビューの詳細', 'Full trade review'), 'dashboard', 'journal', valid),
         detailButton(tr('保存した計画', 'Saved plans'), 'review-plans', 'plans', valid)));
-      if (auto) {
-        view.append(auto.section);
-        void auto.refresh();
-      }
       if (chartSymbol && (!auto || chartSymbol === auto.symbol)) {
         const block = el('div', 'block', note(tr('履歴を照合中…', 'Checking imported history…')));
         block.id = 'review-summary';
         block.setAttribute('role', 'status');
         view.append(block);
         void imported(block, { kind:'history', tab:true, symbol:chartSymbol }, valid);
+      }
+      if (auto) {
+        view.append(auto.section);
+        void auto.refresh();
       }
       if (lastPlan && chartSymbol === context.symbol) {
         view.append(el('section', 'block scenario',
@@ -534,6 +619,13 @@
       if (current === 'candle') lastCandle = pick;
       inspect.hidden = !canPickCandle() || Boolean(lastCandle);
       candle.hidden = !lastCandle;
+      nav.querySelector('#inspect-market-candle')?.remove();
+      if (current === 'market' && canPickCandle() && lastCandle) {
+        const another = button(tr('足を選択', 'Pick candle'), inspectCandle);
+        another.id = 'inspect-market-candle';
+        candle.before(another);
+        candle.hidden = true;
+      }
       const isRow = current === 'history' || current === 'position';
       if (isRow) {
         lastRow = pick;
@@ -569,13 +661,12 @@
         if (returning) formingWatch.refresh();
         else if (pick.bar.provisional) formingCandle(pick.bar, again);
         else void renderCandle(view, pick.bar, valid, again);
-        if (context.venue === 'phoenix') view.append(note(tr('1 USDC＝1 USDと仮定。', 'Assumes 1 USDC = 1 USD.')));
         return;
       }
       const headline = pick.tab ? title[current] : [asset, sideText(pick.side)].filter(Boolean).join(' · ');
       const heading = el('h2', '', headline);
       heading.setAttribute('aria-live', 'polite');
-      view.append(el('div', 'topline', heading, note(name + ' · ' + utc(pick.observedAt || Date.now()))));
+      view.append(el('div', 'topline', heading, note(current === 'history' ? name : name + ' · ' + utc(pick.observedAt || Date.now()))));
       if (pick.tab) {
         view.append(note(current === 'history'
           ? tr('取引所の履歴から明細行を選ぶと、その取引を確認できます。', 'Select a history row on the exchange to review that trade.')
@@ -592,6 +683,10 @@
         block.id = 'market-metrics';
         view.append(block);
         void marketDetails(block, pick, valid);
+        return;
+      } else if (current === 'history' && !pick.unfilled) {
+        void historyView(pick, valid);
+        return;
       } else {
         view.append(note(tr('選択時点の表示値です。行を選び直すと更新します。', 'Snapshot of the selected row. Select it again to refresh.')), rowDetails(pick));
         if (pick.unfilled) view.append(note(tr('約定を確認できないため決済比較の対象外です。', 'No confirmed fill for exit comparison.')));
@@ -605,16 +700,6 @@
         void imported(block, { ...pick, symbol: asset }, valid);
       }
       if (context.venue === 'phoenix') view.append(note(tr('1 USDC＝1 USDと仮定。', 'Assumes 1 USDC = 1 USD.')));
-      if (current === 'market' && canPickCandle() && lastCandle) {
-        const pickBar = button(tr('別の足を選択', 'Pick another candle'), inspectCandle);
-        pickBar.id = 'inspect-market-candle';
-        view.prepend(pickBar);
-      }
-      if (current === 'market') {
-        heading.parentElement.after(el('div', 'detail-actions',
-          detailButton(tr('市況分析', 'Market analysis'), 'market-view', 'market', valid),
-          button(tr('更新', 'Refresh snapshot'), () => show({ kind: 'market', symbol: asset }))));
-      }
       if (!editing && current !== 'position') view.append(detailButton(tr('取引レビューの詳細', 'Full trade review'),
         'market-review', 'journal', valid));
     }
@@ -678,6 +763,7 @@
         stopForming();
         lastRow = lastCandle = lastPlan = null;
         selected.hidden = candle.hidden = feedback.hidden = true;
+        nav.querySelector('#inspect-market-candle')?.remove();
         chartSymbol = next;
         badge.textContent = next || '';
         market.hidden = !next;

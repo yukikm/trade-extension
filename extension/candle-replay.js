@@ -4,10 +4,11 @@ import { chartBar, matchChartBar, matchChartSelection, simulationBar } from './l
 import { loadChartMinute, loadMarket } from './market.js';
 import { replaySummary } from './replay-summary.js';
 
-// Match the dashboard's initial form. The same allowlist applies to an order
-// handoff and an inline replay. Never expose the underlying account or draft.
+// The unlinked candle and its dashboard use the same reference: the latest
+// closed five-minute spot candle as of the selection. A linked order keeps
+// its own signal and sizing. Never expose the underlying account or draft.
 const defaults = {
-  side: 'long', notional: 1000, compareNotional: 500, signalMode: 'threshold',
+  side: 'long', notional: 1000, compareNotional: 500, signalMode: 'similar',
   thresholdPct: 0.5, holdMinutes: 15, feeBps: 3.5, slippageBps: 2,
   carryBpsPerHour: 0, targetPct: 2, stopPct: 1, exitMode: 'time',
 };
@@ -16,8 +17,8 @@ export function replayTerms(draft) {
   return Object.fromEntries(Object.keys(defaults).map(key => [key, draft[key]]));
 }
 
-function averages({ mean, winMean, lossMean, worstDecileMean }) {
-  return { mean, winMean, lossMean, worstDecileMean };
+function averages({ wins, mean, winMean, lossMean, worstDecileMean }) {
+  return { wins, mean, winMean, lossMean, worstDecileMean };
 }
 
 export async function candleReplay({ venue, symbol, side }, raw, { now = Date.now(), fetcher, readDraft, signal } = {}) {
@@ -32,7 +33,9 @@ export async function candleReplay({ venue, symbol, side }, raw, { now = Date.no
     const minute = await loadChartMinute(venue, bar.start, { now, symbol, fetcher });
     matchChartBar(bar, minute);
   }
-  const data = await loadMarket(venue, { now, symbol, fetcher, endTime: asOf, chartMinutes: bar.minutes, allowPerpOnly: true });
+  // The preview already queried relative volume for the native timeframe.
+  // The backtest only needs the three-day 5m window, even for a daily bar.
+  const data = await loadMarket(venue, { now, symbol, fetcher, endTime: asOf, allowPerpOnly: true });
   if (bar.minutes !== 1) await matchChartSelection(bar, data, fetcher);
   signal?.throwIfAborted();
   if (simulationBar(bar, data.perp) == null)
@@ -44,5 +47,6 @@ export async function candleReplay({ venue, symbol, side }, raw, { now = Date.no
   return {
     ok: true, asOf, terms, results: replaySummary(sim), current: averages(sim.current),
     comparison: averages(sim.comparison), historyReason: sim.reason, assumptions: sim.assumptions,
+    usdAssumption: data.usdAssumption, priceBasis: data.priceBasis,
   };
 }

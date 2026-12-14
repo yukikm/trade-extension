@@ -125,3 +125,20 @@ test('aggregate the latest 100 exact closes, checking ID uniqueness against the 
   assert.deepEqual(clickSummary(rows, { idKind: 'order', id: 'reused' }, now), { count: 100, wins: 100, net: 10, netLabel: '+$10.00' });
   assert.equal(clickSummary(rows, { idKind: 'fill', id: 'e0' }, now).matched.net, -2.2);
 });
+
+test('reviews resolve the specific fill and recheck the selected imported close', () => {
+  const rows = market();
+  const key = 'c'.repeat(64);
+  rows[0].matchKey = key;
+  const review = (evidence, options) => clickSummary(rows, evidence, now, { review:true, ...options });
+  assert.equal(review({idKind:'fill', id:'open-1'}).fillTime, openedAt);
+  assert.equal(review({idKind:'order', id:'order-B'}).fillTime, closedAt);
+  assert.deepEqual(review({}, {recent:true}).recent, [
+    {matchKey:key, side:'long', closedAt, net:9.8, netLabel:'+$9.80'},
+  ]);
+  assert.equal(review({}, {selected:key}).fillTime, closedAt);
+  assert.equal(review({}, {selected:'d'.repeat(64)}).matched, undefined);
+  const add = {...entry, id:'add', time:openedAt + 100};
+  const multi = market([entry, add, {...exit, quantity:'4'}]);
+  assert.equal(clickSummary(multi, {idKind:'order', id:'order-A'}, now, {review:true}).fillTime, null);
+});

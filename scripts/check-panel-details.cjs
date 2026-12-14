@@ -4,6 +4,104 @@ const assert = require('node:assert/strict');
 const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./extension-browser.cjs');
 
 const venue = 'https://app.bulk.trade/trade/SOL-USD';
+const ticket = '<h1 data-market-selector>SOL-USD</h1><form><input id="quantity" type="number" value="2.75"></form>';
+
+async function checkPanelLayout(context, locale) {
+  const { worker } = await workerInfo(context, locale);
+  const page = await context.newPage();
+  try {
+    // Use a separate origin so fast pointer movement can cross a process boundary.
+    await page.route(venue, route => route.fulfill({contentType:'text/html',
+      body:ticket + '<iframe src="https://chart.invalid/" width="1360" height="780"></iframe>'}));
+    await page.route('https://chart.invalid/', route => route.fulfill({contentType:'text/html',
+      body:'<canvas width="1300" height="740" onclick="this.dataset.clicked=1"></canvas>'}));
+    await page.goto(venue);
+    const panel = await panelDriver(page);
+    const host = page.locator('aside[data-perp-atlas-panel]');
+    const bounds = () => host.boundingBox();
+    const center = selector => panel.read((root, selector) => {
+      const { x, y, width, height } = root.querySelector(selector).getBoundingClientRect();
+      return [x + width / 2, y + height / 2];
+    }, selector);
+    async function drag(selector, dx, dy, cancel = false) {
+      const [x, y] = await center(selector);
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + dx, y + dy, { steps: 6 });
+      if (cancel) await page.keyboard.press('Escape');
+      await page.mouse.up();
+    }
+    async function expectLayout(expected, label) {
+      await pauseUntil(async () => {
+        const box = await bounds();
+        return box && Object.keys(expected).every(key => Math.abs(box[key] - expected[key]) < 2);
+      }, 3000, label);
+    }
+    await host.waitFor();
+    const initial = await bounds();
+    await drag('#panel-resize', 120, -220);
+    await expectLayout({ ...initial, width: initial.width + 120, height: initial.height - 220 }, 'resize over the chart');
+    const resized = await bounds();
+    await drag('#panel-move', 310, -80);
+    const moved = await bounds();
+    assert.ok(moved.x > resized.x && moved.y < resized.y, 'move both axes');
+    const chart = page.frameLocator('iframe').locator('canvas');
+    assert.equal(await chart.getAttribute('data-clicked'), null);
+    await chart.click({position:{x:60, y:170}});
+    assert.equal(await chart.getAttribute('data-clicked'), '1', 'the exposed chart remains interactive');
+    await panel.click('#toggle');
+    assert.ok((await bounds()).height < moved.height);
+    assert.equal(await panel.read(root => root.getElementById('panel-resize').checkVisibility()), false);
+    await panel.click('#toggle');
+    await expectLayout(moved, 'expand with the chosen layout');
+    await page.reload();
+    await expectLayout(moved, 'restore after reload');
+    const viewport = page.viewportSize();
+    await page.setViewportSize({ width: 375, height: 440 });
+    await pauseUntil(() => panel.read(root => {
+      const { x, y, right, bottom } = root.host.getBoundingClientRect();
+      return x >= 0 && y >= 0 && right <= innerWidth && bottom <= innerHeight;
+    }), 3000, 'fit the smaller viewport');
+    await page.setViewportSize(viewport);
+    await expectLayout(moved, 'restore after viewport expansion');
+    await panel.read(root => root.getElementById('panel-move').focus());
+    await page.keyboard.press('ArrowLeft');
+    assert.ok((await bounds()).x < moved.x, 'move with the keyboard');
+    await panel.read(root => root.getElementById('panel-resize').focus());
+    await page.keyboard.press('ArrowDown');
+    assert.ok((await bounds()).height > moved.height, 'resize with the keyboard');
+    await panel.click('#panel-review');
+    const detail = await panel.openDetail('#dashboard');
+    const before = await bounds();
+    await drag('#panel-move', 110, 0);
+    assert.ok((await bounds()).x > before.x && !detail.isDetached(), 'move without replacing the detail frame');
+    const placed = await bounds();
+    await drag('#panel-resize-nw', 60, 60, true);
+    await expectLayout(placed, 'Escape cancels the resize and keeps the detail open');
+    await drag('#panel-resize', -250, -120);
+    const narrow = await bounds();
+    assert.ok(narrow.width < before.width && narrow.height < before.height && !detail.isDetached());
+    assert.ok(await panel.read(root => {
+      const card = root.querySelector('.card');
+      return card.scrollWidth <= card.clientWidth && root.querySelector('#dismiss').getBoundingClientRect().right <= card.getBoundingClientRect().right;
+    }), 'detail frame and header tools fit at minimum width');
+    assert.ok(await detail.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await panel.click('#detail-resize');
+    assert.ok((await bounds()).width > narrow.width);
+    await panel.click('#detail-resize');
+    await expectLayout(narrow, 'Narrow restores the manually chosen width');
+    await panel.closeDetail(detail);
+    await panel.click('#panel-order');
+    await page.mouse.dblclick(...await center('.brand'));
+    await expectLayout(initial, 'reset the position and size');
+    await page.reload();
+    await expectLayout(initial, 'reset survives reload');
+    assert.equal(await page.locator('#quantity').inputValue(), '2.75');
+  } finally {
+    await page.close();
+    await worker.evaluate(() => chrome.storage.local.remove('perp-atlas/panel-layout/bulk'));
+  }
+}
 
 async function checkComparisonChart(detail, locale) {
   const toggle = detail.locator('details#comparison-chart > summary');
@@ -146,12 +244,13 @@ async function check(context, locale) {
       const request = route.request();
       if (request.url() === venue) return route.fulfill({contentType:'text/html',
         headers:{'Content-Security-Policy':"default-src 'self'; frame-src 'none'; require-trusted-types-for 'script'"},
-        body:'<h1 data-market-selector>SOL-USD</h1><form><input id="quantity" type="number" value="2.75"></form>'});
+        body:ticket});
       if (request.url().startsWith('https://example.org/')) errors.push('Source navigation');
       return route.fulfill({status:503,body:'Offline'});
     });
+    for (const locale of ['ja','en']) await checkPanelLayout(context,locale);
     for (const locale of ['ja','en']) await check(context,locale);
     assert.deepEqual(errors,[]);
-    console.log('PASS installed in-panel review, optional comparison chart, spread, width, source links, cancel/delete, focus, history, market switch · JA/EN');
+    console.log('PASS panel drag, resize, restore, reset, in-panel review, optional comparison chart, spread, width, source links, cancel/delete, focus, history, market switch · JA/EN');
   } finally {await context.close();}
 })().catch(e => {console.error(e); process.exitCode=1;});

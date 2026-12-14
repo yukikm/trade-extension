@@ -77,7 +77,13 @@ async function editorCheck(page, panel) {
     const panel = await panelDriver(page);
     await pauseUntil(() => panel.read(root => root.getElementById('market-info').textContent.includes('Use a limit price')));
     await checkEnglish(panel);
+    assert.ok(await panel.read(root => {
+      const visible = id => root.getElementById(id).checkVisibility();
+      return root.getElementById('order-intro').innerText.includes('never places orders') &&
+        visible('pick-size') && !visible('target') && !visible('order-pnl') && !visible('n1') && !visible('save');
+    }), 'show the next setup step instead of an empty P&L table');
     await panel.setUnit('SOL');
+    assert.match(await panel.read(root => root.getElementById('status').innerText), /click the size field/);
     await panel.click('Select order size field');
     const size = page.locator('#quantity');
     await size.click();
@@ -91,6 +97,17 @@ async function editorCheck(page, panel) {
       const state = await panel.observation();
       return state.ready && state.notional === 120 && state.side === 'long';
     });
+    const outcomes = () => panel.read(root => {
+      const get = id => root.getElementById(id);
+      return { visible:get('order-pnl').checkVisibility(), target:get('order-target').textContent,
+        stop:get('order-stop').textContent, expanded:get('t1').checkVisibility() };
+    });
+    assert.deepEqual(await outcomes(), { visible:true, target:'+$2.27', stop:'-$1.33', expanded:false });
+    await panel.read(root => root.querySelector('#order-breakdown > summary').focus());
+    await page.keyboard.press('Enter');
+    assert.ok((await outcomes()).expanded);
+    await page.keyboard.press('Space');
+    assert.equal((await outcomes()).expanded, false);
     assert.ok(await panel.read(root =>
       getComputedStyle(root.getElementById('n1')).color === getComputedStyle(root.querySelector('.card')).color),
     'neutral amounts should inherit the panel foreground');
@@ -118,6 +135,8 @@ async function editorCheck(page, panel) {
     await page.locator('#reduce').check();
     await pauseUntil(() => panel.read(root => root.getElementById('save').disabled &&
       root.getElementById('status').textContent.includes('reduce-only')));
+    assert.deepEqual(await outcomes(), { visible:false, target:'', stop:'', expanded:false },
+      'reduce-only cannot leave a new position estimate on screen');
     assert.equal(await panel.read(root => root.getElementById('change-order').value), '');
     assert.equal(await panel.read(root => root.querySelector('[data-change-value]') === null), true);
     await page.locator('#reduce').uncheck();
@@ -146,6 +165,7 @@ async function editorCheck(page, panel) {
     await other.locator('aside[aria-label="Perp Atlas"][lang="ja"]').waitFor();
     const jp = await panelDriver(other);
     assert.equal(await jp.read(root => root.getElementById('pick-size').textContent), '注文数量欄を選択');
+    assert.match(await jp.read(root => root.getElementById('order-intro').innerText), /損益.*発注はしません/);
     assert.equal(await jp.read(root => root.querySelector('#position-change summary').textContent), '縮小・決済・反転を試算');
     assert.equal(await jp.read(root => root.querySelector('.card').getAttribute('aria-label')), '注文前分析');
     // The worker briefly caches failed reads. Its previous English failure

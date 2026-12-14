@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createMarketServer } from '../server/market-api.js';
 import { openLocalCollection } from '../server/fundamentals-local.js';
-import { canonicalHash, evaluateEvidence, evidenceWindow, modelInput, selectEvidence } from '../extension/fundamentals.js';
+import { canonicalHash, evaluateEvidence, evidenceWindow, modelInput, selectEvidence,
+  validOutput, validPage } from '../extension/fundamentals.js';
 
 const origin = 'chrome-extension://' + 'a'.repeat(32);
 const code = randomBytes(32).toString('base64url');
@@ -84,6 +85,157 @@ async function analysis({snapshotId}) {
   const inputHash = await canonicalHash(modelInput('SOL', 'en', market, [{ ...article, ...item }]));
   return { version: 1, locale: 'en', asset: 'SOL', market, snapshotId, refs: [item], inputHash };
 }
+
+const day = 86_400_000, hour = 3_600_000;
+const reviewConfig = {
+  license: { provider:'cryptobriefing', historyDays:30 },
+  overrides: { CRYPTOBRIEFING_KEY:'news', COINGECKO_API_KEY:'prices' },
+};
+function item(id, time, type = 'article', patch = {}) {
+  return { id:'562d5144-8978-44d2-8ca8-' + String(id).padStart(12,'0'), version:1,
+    source_type:type, timestamp:time / 1000, tickers:[{ symbol:'SOL', public_id:'cg:solana', asset_class:'crypto' }],
+    headline:'Solana Foundation announces accelerator',
+    short_context:'The foundation opened applications for its next early stage developer program.',
+    long_context:'Never include this full article in any response.',
+    ...(type === 'article' && {source_url:'https://cryptobriefing.com/article-' + id + '/'}),
+    ...patch };
+}
+
+test('a trade uses parallel feeds, exact weeks on each side, and only as-of reports in one verified assessment', async t => {
+  const close = end - 8 * day, at = close + 120_000;
+  const metrics = {start:close - 300_000, end:close};
+  const review = {kind:'trade', action:'close', side:'short'};
+  const context = {...metrics, asset:'SOL', time:at, review};
+  const target = {...evidenceWindow(context).query, reviewVersion:1};
+  const rows = [
+    item(1, at - 7 * day - 1000), item(2, at - 7 * day),
+    item(3, at, 'official', {headline:'The Solana team launches a program for developers'}),
+    item(4, at + 1000, 'article', {headline:'Solana developer program expands across the country'}),
+    item(5, at - 600_000, 'story', {headline:'The team announces the final award',
+      story:{updated_at:new Date(at + 7 * day).toISOString()}}),
+    item(6, at + 7 * day + 1000),
+    item(7, at - 60_000, 'story', {story:{updated_at:null}}),
+    item(8, at - 60_000, 'article', {source_url:'https://cryptobriefing.com.evil.example/news'}),
+    item(9, at - 60_000, 'article', {tickers:[{symbol:'SOL',asset_class:'crypto',public_id:'cg:wrong'}]}),
+  ];
+  const ready = Promise.withResolvers(), lookups = [];
+  const timeout = setTimeout(ready.resolve, 1000);
+  t.after(() => clearTimeout(timeout));
+  let overlapping;
+  const synthesis = {refs:['F2'],summary:'The short exit reduced exposure as the developer program expanded. The price had already moved higher.'};
+  const app = await start(t, {
+    ...reviewConfig, fetcher:() => completion({synthesis}),
+    async feed(url) {
+      const request = new URL(url);
+      lookups.push(request);
+      if (lookups.length === 2) ready.resolve();
+      await ready.promise;
+      overlapping ??= lookups.length === 2;
+      if (request.hostname === 'api.cryptobriefing.com') return Response.json(rows);
+      return Response.json({prices:[[close - day,90],[close,100],[at + 1000,999]],
+        market_caps:[[close,0]], total_volumes:[[close - 1,50]]});
+    },
+  });
+  const token = await app.pair(), aiToken = await app.model();
+  const page = await app.send('search', 200, target, token);
+  assert.ok(validPage(target, page, app.clock.now));
+  assert.equal(lookups.length, 2);
+  assert.ok(overlapping);
+  const news = lookups.find(url => url.hostname === 'api.cryptobriefing.com');
+  assert.equal(news.searchParams.get('from_date'), new Date(close - 7 * day).toISOString().slice(0,10));
+  assert.equal(news.searchParams.get('to_date'), new Date(close + 7 * day).toISOString().slice(0,10));
+  assert.equal(news.searchParams.get('public_id'),'cg:solana');
+  assert.equal(news.searchParams.has('source'),false);
+  assert.equal(lookups.find(url => url !== news).searchParams.get('to'), String((close + hour) / 1000));
+  const s = selectEvidence(context, page, metrics);
+  assert.equal(s.reason,null);
+  assert.deepEqual(s.articles.map(a => a.type),['article','official']);
+  assert.equal(s.articles[0].url, rows[1].source_url);
+  assert.equal(s.articles[1].url,null);
+  assert.deepEqual(s.followUp.map(a => a.headline), [rows[3].headline,rows[4].headline]);
+  assert.equal(s.coinGecko.current.priceUsd,100);
+  assert.equal(s.coinGecko.current.marketCapUsd,null);
+  assert.equal(s.coinGecko.current.volume24hUsd,null);
+  assert.equal(s.coinGecko.previous.priceUsd,90);
+  const input = modelInput('SOL','en',metrics,s.articles,s.coinGecko,review);
+  const request = {version:1, locale:'en', asset:'SOL', market:metrics, review, refs:s.refs,
+    snapshotId:page.snapshotId, inputHash:await canonicalHash(input)};
+  for (const patch of [{review:{...review,amount:123}}, {review:{...review,action:'execute'}},
+    {market:{...metrics,start:close - 1}}, {market:{...metrics,account:'private'}}])
+    await app.ask(aiToken,{...request,...patch},400);
+  await app.ask(aiToken,{...request,review:{...review,side:'long'}},409);
+  assert.equal(app.calls.length,0);
+  assert.deepEqual((await app.ask(aiToken,request,200)).analysis,{synthesis});
+  const body = JSON.parse(app.calls[0][1].body);
+  assert.deepEqual(JSON.parse(body.input),input);
+  assert.doesNotMatch(body.input,/across the country|final award|Never include|https:|999|562d5144/);
+  assert.ok(!body.input.includes(String(at)));
+  assert.equal(validOutput(input, {synthesis:{...synthesis,refs:['F3']}}),false);
+  assert.equal(validOutput(input, {synthesis:{...synthesis,summary:'Buy now!'}}),false);
+  assert.equal(validOutput(input, {synthesis:{...synthesis,summary:'Guaranteed profit from this trade.'}}),false);
+  assert.equal(app.calls.length,1);
+});
+
+test('review snapshots preserve each available source when no spot candle or comparison sample exists', async t => {
+  for (const failure of ['news','market','empty','both']) {
+    const metrics = {start:market.start,end};
+    const review = {kind:'market'};
+    const newsMissing = failure !== 'market';
+    const synthesis = {refs:newsMissing ? [] : ['F1'], summary:newsMissing
+      ? 'No relevant reports were supplied. A single observation cannot establish direction.'
+      : 'The developer program could attract new applications. Market data is unavailable.'};
+    const app = await start(t, {
+      ...reviewConfig, fetcher:() => completion({synthesis}),
+      feed(url) {
+        const news = new URL(url).hostname === 'api.cryptobriefing.com';
+        if (failure === 'both' || failure === (news ? 'news' : 'market')) return new Response(null,{status:429});
+        return Response.json(news ? failure === 'empty' ? [] : [item(1,end - 1000)] : {prices:[[end,100]]});
+      },
+    });
+    const page = await app.send('search',200,{...query,reviewVersion:1},await app.pair());
+    const selection = selectEvidence({...metrics,asset:'SOL',review},page,metrics);
+    const {articles,coinGecko,refs,reason,warning} = selection;
+    if (failure === 'both') {
+      assert.equal(reason,'no_price');
+      assert.equal(app.calls.length,0);
+      continue;
+    }
+    assert.equal(reason,null);
+    assert.equal(warning, failure === 'empty' ? 'no_articles' : newsMissing ? 'gap' : 'coin_gecko');
+    assert.equal(articles.length,newsMissing ? 0 : 1);
+    if (newsMissing) assert.equal(coinGecko.previous,null);
+    else assert.equal(coinGecko,null);
+    const input = modelInput('SOL','en',metrics,articles,coinGecko,review);
+    const result = await app.ask(await app.model(),{version:1,asset:'SOL',locale:'en',market:metrics,review,
+      snapshotId:page.snapshotId,refs,inputHash:await canonicalHash(input)},200);
+    assert.deepEqual(result.analysis,{synthesis});
+  }
+});
+
+test('fractional Crypto Briefing timestamps preserve the exact cutoff within a millisecond', async t => {
+  const metrics = {start:market.start,end};
+  const review = {kind:'trade',side:'long',action:'open'};
+  const context = {asset:'SOL',...metrics,time:end + 347,subMs:'277',review};
+  const target = {...evidenceWindow(context).query,reviewVersion:1};
+  const reports = [
+    item(1,end - 30_000),
+    item(2,end,'story',{timestamp:end / 1000 + 0.347277,
+      story:{updated_at:new Date(end).toISOString().replace('.000Z','.347277Z')}}),
+    item(3,end,'official',{timestamp:end / 1000 + 0.347278}),
+  ];
+  const app = await start(t, {
+    ...reviewConfig, feed:url => Response.json(new URL(url).hostname === 'api.cryptobriefing.com'
+      ? reports : {prices:[[end,100]]}),
+  });
+  const page = await app.send('search',200,target,await app.pair());
+  assert.ok(validPage(target,page,app.clock.now));
+  const s = selectEvidence(context,page,metrics);
+  assert.equal(s.reason,null);
+  assert.deepEqual(s.articles.map(a => a.type),['article','story']);
+  assert.match(s.articles[1].createdAt,/\.347277Z$/);
+  assert.deepEqual(s.followUp.map(a => a.type),['official']);
+  assert.match(s.followUp[0].createdAt,/\.347278Z$/);
+});
 
 test('on-demand searches query the selected ticker afresh and analyze the confirmed reported edition', async t => {
   const minute = 60_000, asset = '1000PEPE';
@@ -439,3 +591,30 @@ for (const revoke of ['unpair', 'pair']) {
     assert.equal(aborted, 2);
   });
 }
+
+test('the selected candle is the exchange return even when spot moves the other way', async t => {
+  const review = {kind:'candle'};
+  const target = {...query, reviewVersion:1};
+  const synthesis = {refs:['F1'],summary:'The perpetual candle fell while spot rose.'};
+  const app = await start(t, {
+    ...reviewConfig, fetcher:() => completion({synthesis}),
+    feed:url => Response.json(new URL(url).hostname === 'api.cryptobriefing.com'
+      ? [item(1,end-60000)] : {prices:[[end,100]]}),
+  });
+  const search = await app.pair(), ai = await app.model();
+  for (const [venue, expected] of [
+    [{basis:'trade', unit:'USD', change:'-0.06', spread:'-0.14'}, /selected perpetual candle .* fell/],
+    [{basis:'oracle', unit:'USD', change:'0', spread:null}, /selected oracle candle .* was flat/],
+    [null, /exchange candle return is unknown/],
+  ]) {
+    const metrics = {...market, venue, price:'0.06'};
+    const page = await app.send('search',200,target,search);
+    const {articles, coinGecko, refs} = selectEvidence({asset:'SOL',...metrics,review},page,metrics);
+    const input = modelInput('SOL','en',metrics,articles,coinGecko,review);
+    await app.ask(ai,{version:1,asset:'SOL',locale:'en',market:metrics,review,
+      snapshotId:page.snapshotId,refs,inputHash:await canonicalHash(input)},200);
+    const prompt = JSON.parse(app.calls.at(-1)[1].body).instructions;
+    assert.match(prompt,expected);
+    assert.match(prompt,/separate spot pool rose/);
+  }
+});

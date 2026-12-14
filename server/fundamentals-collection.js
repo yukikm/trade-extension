@@ -1,7 +1,7 @@
 // Fetch only for an authenticated search. SQLite holds request/cost counters,
 // never articles or a reusable search result.
 import { createHash } from 'node:crypto';
-import { articleText, articleTopic, articleURL, articleUuid, parseInstant, compareInstant } from '../extension/fundamentals.js';
+import { articleText, articleTopic, articleURL, articleUuid, parseInstant, compareInstant, searchWindow } from '../extension/fundamentals.js';
 import { isMarketSymbol } from '../extension/markets.js';
 import { discoveredSpotSeries, knownSpotSeries, spotSearchUrl } from '../extension/spot-series.js';
 import { parseUniqueJson } from './explanation-model.js';
@@ -69,17 +69,19 @@ function inspect(raw, asset, source, from, through, observed, identifyLanguage) 
       { id, exclusion: { articleId: id, knownAt: raw.created_at, reason: 'unverified', detail: 'version' } } : null;
   }
   if (compareInstant(updated, { time: from }) < 0) return null;
+  const type = source === 'cryptobriefing' && raw.type;
+  const bulletin = type && type !== 'article';
   const versionHash = sha(JSON.stringify([id, symbols, raw.created_at, raw.updated_at, raw.source,
-    raw.headline, raw.summary, raw.url]));
+    raw.headline, raw.summary, raw.url, ...(type ? [type] : [])]));
   let exclusion;
   if (nonempty(raw.source) && raw.source !== source) exclusion = { reason: 'out_of_scope', detail: 'source' };
   const headline = typeof raw.headline === 'string' ? articleText(raw.headline) : '';
   const summary = typeof raw.summary === 'string' ? articleText(raw.summary) : '';
-  const url = typeof raw.url === 'string' && articleURL(raw.url, source);
+  const url = bulletin ? null : typeof raw.url === 'string' && articleURL(raw.url, source);
   const version = { articleId: id, versionHash, symbols, createdAt: raw.created_at, updatedAt: raw.updated_at,
-    source: raw.source, headline, summary, url, versionAvailableAt: raw.updated_at,
+    source: raw.source, ...(type && { type }), headline, summary, url, versionAvailableAt: raw.updated_at,
     observedAt: instant(observed), availabilityBasis: 'reported' };
-  if (!exclusion && (!headline || !url || !nonempty(raw.source) ||
+  if (!exclusion && (!headline || (!bulletin && !url) || !nonempty(raw.source) ||
       headline !== articleText(headline) || summary !== articleText(summary)))
     exclusion = { reason: 'unverified', detail: 'version' };
   if (!exclusion) {
@@ -91,20 +93,32 @@ function inspect(raw, asset, source, from, through, observed, identifyLanguage) 
     exclusion: exclusion && { articleId: id, knownAt: raw.updated_at, ...exclusion } };
 }
 
-function briefingRow(raw, publicId, asset) {
-  if (!raw || raw.source_type !== 'article' || !articleUuid(raw.id) || !Array.isArray(raw.tickers) ||
-      !Number.isSafeInteger(raw.timestamp) || !positive(raw.timestamp) || raw.timestamp >= 8.64e12) throw Error();
+function briefingRow(raw, publicId, asset, review) {
+  if (review && (!['article','story','official','news'].includes(raw?.source_type) || raw.official_kind === 'promo')) return null;
+  if (!raw || (!review && raw.source_type !== 'article') || !articleUuid(raw.id) || !Array.isArray(raw.tickers) ||
+      !Number.isFinite(raw.timestamp) || raw.timestamp < 1 || raw.timestamp >= 8.64e12) throw Error();
   // Reject conflicting identities before reducing the tags to ticker strings.
   const matches = raw.tickers.filter(tag => tag?.asset_class === 'crypto' && tag.symbol === asset);
   if (!matches.length || matches.some(tag => tag.public_id !== publicId)) return null;
-  const created = instant(raw.timestamp * 1000);
+  // Stories and official announcements include fractional Unix seconds.
+  // Preserve the decimal suffix so a report just after a fill cannot
+  // round back to that fill's millisecond and enter its assessment.
+  const [seconds, fraction = ''] = String(raw.timestamp).split('.');
+  const created = instant(Number(seconds) * 1000).replace('.000Z', '.' + fraction.padEnd(3, '0') + 'Z');
   // A correction replaces the returned text. Never assign the original date
   // to a later version whose correction time is missing or invalid.
-  const updated = raw.corrected_at ?? created;
+  let updated = raw.corrected_at ?? created;
   if (!positive(raw.version) || (raw.version > 1 && raw.corrected_at == null)) throw Error();
+  // A story is edited in place; its original timestamp does not change.
+  // Use the latest reported revision, or omit it if it cannot be dated.
+  if (raw.source_type === 'story') {
+    const revision = parseInstant(raw.story?.updated_at);
+    if (!revision || !parseInstant(updated)) return null;
+    if (compareInstant(revision, parseInstant(updated)) > 0) updated = raw.story.updated_at;
+  }
   const symbols = raw.tickers.filter(tag => tag?.asset_class === 'crypto' && isMarketSymbol(tag.symbol))
     .map(tag => tag.symbol + 'USD');
-  return { id: raw.id, source: 'cryptobriefing', symbols, created_at: created, updated_at: updated,
+  return { id: raw.id, source: 'cryptobriefing', ...(review && { type:raw.source_type }), symbols, created_at: created, updated_at: updated,
     headline: raw.headline, summary: raw.short_context, url: raw.source_url };
 }
 
@@ -155,14 +169,15 @@ async function discoverPool(asset, fetcher, signal, access) {
 // Request the same underlying coin used for the news query. The rounded
 // bucket covers a possible hour of private selection times, a 24h comparison
 // and some slack for the provider's hourly observations.
-async function coinGeckoHistory({ env, id, bucketEnd, now, started, fetcher, signal }) {
+async function coinGeckoHistory({ env, id, bucketEnd, now, started, fetcher, signal, review }) {
   const access = coinGeckoAccess(env);
   if (!access) return undefined;
   const { host, headers } = access;
   const from = bucketEnd - 28 * hour;
   const to = Math.min(bucketEnd, now());
   const url = new URL('https://' + host + '/api/v3/coins/' + encodeURIComponent(id) + '/market_chart/range');
-  url.search = new URLSearchParams({ vs_currency: 'usd', from: String(from / 1000), to: String(Math.floor(to / 1000)) });
+  url.search = new URLSearchParams({ vs_currency: 'usd', from: String(from / 1000), to: String(Math.floor(to / 1000)),
+    ...(review && {interval:'hourly'}) });
   // A market timeout must still leave time to deliver the articles.
   const timeout = Math.min(5_000, started + 14_000 - now());
   if (timeout <= 0) return null;
@@ -179,17 +194,25 @@ async function coinGeckoHistory({ env, id, bucketEnd, now, started, fetcher, sig
     for (const point of points) {
       if (!Array.isArray(point) || point.length !== 2) throw Error();
       const [at, value] = point;
+      // A trailing observation after the requested cutoff cannot be used.
+      // Keep the earlier values if a live feed rolls over during the call.
+      if (review && Number.isSafeInteger(at) && (at < from || at > to)) continue;
       if (!Number.isSafeInteger(at) || at < from || at > to || values.has(at) ||
           !Number.isFinite(value) || (allowZero ? value < 0 : value <= 0)) throw Error();
       values.set(at, value);
     }
     return values;
   }
-  const prices = series(data.prices), caps = series(data.market_caps), volumes = series(data.total_volumes, true);
-  if (prices.size !== caps.size || prices.size !== volumes.size) throw Error();
+  function optional(points) {
+    if (!review) return series(points, true);
+    try { return series(points, true); } catch { return new Map(); }
+  }
+  const prices = series(data.prices), caps = optional(data.market_caps), volumes = optional(data.total_volumes);
+  if (!prices.size) throw Error();
+  if (!review && (prices.size !== caps.size || prices.size !== volumes.size)) throw Error();
   return [...prices].sort(([a], [b]) => a - b).map(([at, priceUsd]) => {
-    if (!caps.has(at) || !volumes.has(at)) throw Error();
-    return { at, priceUsd, marketCapUsd: caps.get(at), volume24hUsd: volumes.get(at) };
+    if (!review && (!caps.get(at) || !volumes.has(at))) throw Error();
+    return { at, priceUsd, marketCapUsd: caps.get(at) || null, volume24hUsd: volumes.get(at) ?? null };
   });
 }
 
@@ -211,6 +234,21 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
   const license = () => readFundamentalsLicense(env, scope, now());
   const controllers = new Set();
   let stopped = false;
+
+  // Market-only reviews (including dates outside the article archive)
+  // must still be bounded even when there is no news page to reserve.
+  function reserveHistory(rights) {
+    const currentDay = Math.floor(now() / day);
+    return transaction(() => {
+      sql.exec(`CREATE TABLE IF NOT EXISTS fundamental_history_budget (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), day INTEGER NOT NULL, requests INTEGER NOT NULL)`);
+      const [prior] = read('SELECT * FROM fundamental_history_budget WHERE singleton=1');
+      const count = prior?.day === currentDay ? prior.requests : 0;
+      if (prior?.day > currentDay || count >= rights.requestsPerDay) return false;
+      sql.exec('INSERT OR REPLACE INTO fundamental_history_budget VALUES (1,?,?)', currentDay, count + 1);
+      return true;
+    });
+  }
 
   function reserve(rights, poolSearch = false) {
     const at = now(), currentDay = Math.floor(at / day);
@@ -236,21 +274,23 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
   }
 
   async function search(input, externalSignal) {
-    const { asset, bucketEnd: to, hours } = input;
-    const started = now(), from = to - hours * hour;
+    const { asset, bucketEnd, hours } = input;
+    const review = input.reviewVersion === 1;
+    const started = now(), {from, to} = searchWindow(input);
     const rights = license();
     if (!rights) throw new ApiError(403, 'fundamentals_disabled');
     assertLicensedAsset(rights, asset);
-    if (input.version !== 1 || ![25, 48].includes(hours) || !Number.isSafeInteger(to) ||
-        to < Date.UTC(2020, 0, 1) || to > Math.ceil(started / hour) * hour ||
-        to % (hours === 48 ? day : hour)) throw new ApiError(400, 'invalid_request');
+    if (input.version !== 1 || ![undefined,1].includes(input.reviewVersion) || ![25, 48].includes(hours) || !Number.isSafeInteger(bucketEnd) ||
+        bucketEnd < Date.UTC(2020, 0, 1) || bucketEnd > Math.ceil(started / hour) * hour ||
+        bucketEnd % (hours === 48 ? day : hour)) throw new ApiError(400, 'invalid_request');
     const briefing = rights.provider === 'cryptobriefing';
-    let id = briefing && (knownSpotSeries[asset]?.aggregateCoin ?? rights.coinIds[asset]);
+    let id = (briefing || review) && (knownSpotSeries[asset]?.aggregateCoin ?? rights.coinIds[asset]);
     let discoveredPool;
     const source = briefing ? 'cryptobriefing' : 'benzinga';
     const headers = briefing ? { 'X-API-Key': env.CRYPTOBRIEFING_KEY } :
       { 'APCA-API-KEY-ID': env.APCA_API_KEY_ID, 'APCA-API-SECRET-KEY': env.APCA_API_SECRET_KEY };
-    if (!Object.values(headers).every(nonempty)) throw new ApiError(503, 'source_unavailable');
+    const newsEnabled = Object.values(headers).every(nonempty);
+    if (!review && !newsEnabled) throw new ApiError(503, 'source_unavailable');
     const controller = new AbortController();
     controllers.add(controller);
     const signal = AbortSignal.any([controller.signal, ...(externalSignal ? [externalSignal] : []),
@@ -263,27 +303,16 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
     const through = Math.min(to, started - rights.delayMs);
     const availableFrom = briefing ? Math.max(from, (Math.floor(started / day) - rights.historyDays + 1) * day) : from;
     const rows = new Map();
-    try {
-      check();
+    const gaps = [];
+    async function readNews() {
       if (through >= availableFrom) {
-        if (briefing && !id) {
-          let access;
-          if (scope === 'public') {
-            access = coinGeckoAccess(env);
-            if (!access) throw new ApiError(503, 'source_unavailable');
-            reserve(rights, true);
-          }
-          const spec = await discoverPool(asset, fetcher, signal, access);
-          check();
-          if (!spec?.aggregateCoin) throw new ApiError(422, 'asset_unresolved');
-          id = spec.aggregateCoin;
-          discoveredPool = spec.market;
-        }
+        if (!newsEnabled) throw new ApiError(503, 'source_unavailable');
+        const newsSignal = review ? AbortSignal.any([signal, AbortSignal.timeout(9_000)]) : signal;
         const publicId = id && 'cg:' + id;
         const url = new URL(briefing ? 'https://api.cryptobriefing.com/news' : 'https://data.alpaca.markets/v1beta1/news');
-        const limit = briefing ? 25 : 50;
+        const limit = briefing ? review ? 100 : 25 : 50;
         url.search = new URLSearchParams(briefing ? {
-          public_id: publicId, source: 'articles', from_date: instant(availableFrom).slice(0, 10),
+          public_id: publicId, ...(!review && { source: 'articles' }), from_date: instant(availableFrom).slice(0, 10),
           to_date: instant(through).slice(0, 10), limit: String(limit),
         } : { symbols: asset + 'USD', start: instant(from), end: instant(through),
           sort: 'asc', limit: String(limit), include_content: 'false' });
@@ -291,11 +320,12 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
         const tokens = new Set();
         for (let page = 0; ; page++) {
           check();
+          newsSignal.throwIfAborted();
           // Never return a truncated page set as a completed search.
           if (page === 5) throw Error();
           reserve(rights);
           const response = await fetcher(url.href, { method: 'GET', headers, redirect: 'manual', cache: 'no-store',
-            credentials: 'omit', signal });
+            credentials: 'omit', signal:newsSignal });
           check();
           if (response.status === 429) {
             const retry = response.headers.get('retry-after') || '';
@@ -306,13 +336,23 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
             throw new ApiError(429, 'rate_limited');
           }
           if (response.status === 401 || response.status === 403) throw new ApiError(503, 'source_unavailable');
-          const payload = await readPage(response);
+          const payload = await readPage(response, review ? 4_194_304 : undefined);
+          newsSignal.throwIfAborted();
           let news, token;
           if (briefing) {
             if (!Array.isArray(payload) || payload.length > limit) throw Error();
             token = payload.length === limit ? payload.at(-1)?.id : null;
             if (payload.length === limit && !articleUuid(token)) throw Error();
-            news = payload.map(item => briefingRow(item, publicId, asset)).filter(Boolean);
+            // Dense mixed feeds can fill all five pages with only the days
+            // AFTER a historical selection. If the first full page covers
+            // less than a fifth of the interval, spend the remaining pages
+            // on linked articles whose primary subject is this asset.
+            if (review && !page && token && payload.at(-1).timestamp * 1000 > through - (through - availableFrom) / 5) {
+              url.searchParams.set('source', 'articles');
+              url.searchParams.set('primary', 'true');
+              continue;
+            }
+            news = payload.map(item => briefingRow(item, publicId, asset, review)).filter(Boolean);
           } else ({ news, next_page_token: token } = alpacaPage(payload));
           check();
           const observed = now();
@@ -325,23 +365,57 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
           }
           if (token == null) break;
           if (!nonempty(token) || token.length > 2048 || tokens.has(token)) throw Error();
+          if (review && briefing && page === 4) {
+            // Keep the validated results, but mark the unsearched tail of
+            // the provider's newest-first feed as incomplete.
+            const oldest = Math.ceil(payload.at(-1).timestamp * 1000);
+            if (!Number.isSafeInteger(oldest)) throw Error();
+            if (oldest >= availableFrom) gaps.push({from:availableFrom, to:Math.min(through, oldest) + 1, reason:'page_limit'});
+            break;
+          }
           tokens.add(token);
           url.searchParams.set(briefing ? 'after' : 'page_token', token);
         }
       }
+    }
+    try {
+      check();
+      if (briefing && !id && (through >= availableFrom || review)) {
+        let access;
+        if (scope === 'public') {
+          access = coinGeckoAccess(env);
+          if (!access) throw new ApiError(503, 'source_unavailable');
+          reserve(rights, true);
+        }
+        const spec = await discoverPool(asset, fetcher, signal, access);
+        check();
+        if (!spec?.aggregateCoin) throw new ApiError(422, 'asset_unresolved');
+        id = spec.aggregateCoin;
+        discoveredPool = spec.market;
+      }
+      const history = () => coinGeckoHistory({ env, id, bucketEnd, now, started, fetcher, signal, review }).catch(() => null);
+      // A review needs the market even when the article feed is empty or
+      // inaccessible. A failed page invalidates the entire article set.
+      const marketRead = review && id && coinGeckoAccess(env) && reserveHistory(rights) ? history() : null;
+      let newsFailure;
+      try { await readNews(); }
+      catch (error) {
+        check();
+        if (!review) throw error;
+        rows.clear();
+        newsFailure = error.code === 'rate_limited' ? 'rate_limited' : 'news_unavailable';
+      }
       check();
       const versions = [], exclusions = [];
       for (const row of rows.values()) (row.exclusion ? exclusions : versions).push(row.exclusion || row.version);
-      let coinGecko;
-      if (briefing && rights.ai && !input.skipCoinGecko && versions.length) {
-        coinGecko = await coinGeckoHistory({ env, id, bucketEnd: to, now, started, fetcher, signal }).catch(() => null);
-        check();
-      }
-      const gaps = [];
+      const coinGecko = review ? await marketRead :
+        briefing && rights.ai && !input.skipCoinGecko && versions.length ? await history() : undefined;
+      check();
+      if (newsFailure) gaps.push({ from:availableFrom, to:through + 1, reason:newsFailure });
       if (availableFrom > from) gaps.push({ from, to: Math.min(availableFrom, to + 1), reason: 'archive_limit' });
       if (through < to && availableFrom <= to)
         gaps.push({ from: Math.max(availableFrom, through + 1), to: to + 1, reason: 'delayed' });
-      return { version: 1, searchMode: 'on_demand', asset, window: { from, to }, coveredIntervals: [],
+      return { version: 1, ...(review && { reviewVersion:1 }), searchMode: 'on_demand', asset, window: { from, to }, coveredIntervals: [],
         gaps, versions, exclusions, fetchedAt: now(), ...(discoveredPool && { discoveredPool }),
         ...(coinGecko !== undefined && { coinGecko }) };
     } catch (error) {

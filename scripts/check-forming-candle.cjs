@@ -194,7 +194,7 @@ async function check(language, scenario) {
       analysis: !!root.getElementById('candle-dashboard')?.checkVisibility(),
       replay: !!root.getElementById('candle-replay')?.checkVisibility(),
       selected: root.getElementById('last-candle').checkVisibility(),
-      metrics: root.getElementById('candle-metrics')?.innerText || '' }));
+      metrics: root.getElementById('candle-metrics')?.textContent || '' }));
     const forming = language === 'ja' ? /形成中/ : /forming/i;
     const preview = await pauseUntil(async () => { const s = await status(); return forming.test(s.text) && s.text.includes('107') && s; }, 3500, 'provisional candle');
     assert.match(preview.text, /SOL/);

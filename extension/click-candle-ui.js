@@ -8,7 +8,8 @@
   const range = (start, end) => date(start) + ' – ' +
     (date(start).slice(0, 10) === date(end).slice(0, 10) ? date(end).slice(11) : date(end)) + ' UTC';
 
-  function create({ el, note, button, sideText, number, pct, figure, tone, reviewButton, send, linkedOrder, openCandle, replay, amount, venue, symbol = 'SOL' }) {
+  function create({ el, note, button, sideText, number, pct, figure, tone, reviewButton, send, linkedOrder,
+    openCandle, replay, amount, venue, symbol = 'SOL', defaultSide = 'long', settings, refresh }) {
     const actions = {
       '新規': tr('新規', 'Open'), '増玉': tr('増玉', 'Add'),
       '部分決済': tr('部分決済', 'Reduce'), '決済': tr('決済', 'Close'),
@@ -23,10 +24,14 @@
     };
     const price = n => Number.isFinite(n) && n > 0 ? '$' + number(n) : '—';
     const row = (label, value) => el('div', 'pair', el('span', '', label), el('b', '', value));
-    const metric = (label, bar) => {
-      const value = change(bar);
-      return el('div', '', note(label), el('b', tone(value), pct(value)));
-    };
+    function moves({perp, spot, oracle}) {
+      const area = el('div', 'topline');
+      const label = oracle ? tr('オラクル', 'Oracle') : tr('先物', 'Perp');
+      for (const [name, bar] of [[label, perp], [tr('現物', 'Spot'), spot]]) {
+        if (bar) area.append(el('b', tone(change(bar)), name + ' ' + pct(change(bar))));
+      }
+      return area;
+    }
     function prices({ perp, spot, spotSource, spotError, volumeRatio, volumeRatioLabel, previousClose, oracle }) {
       const basis = oracle ? tr('オラクル', 'Oracle') : tr('先物', 'Perp');
       const table = el('table', 'results',
@@ -37,9 +42,7 @@
         body.append(el('tr', '', el('th', '', label), cell(perp[key], true), cell(spot?.[key])));
       }
       table.append(body);
-      const result = el('div', 'block',
-        el('div', 'numbers', metric(basis + tr('の騰落', ' move'), perp), metric(tr('現物の騰落', 'Spot move'), spot)),
-        table);
+      const result = el('div', 'block', table);
       if (previousClose != null) result.append(note(tr('チャートは前の終値から描画。表は約定足の始値を使用。', 'The chart starts at the previous close. The table uses the first trade.')));
       if (spot) {
         if (usdc) result.append(row(tr('先物と現物の騰落率差', 'Perp minus spot return'),
@@ -60,47 +63,42 @@
     function trades(activity, valid) {
       const result = el('div', 'block scenario', el('h3', '', tr('この足での約定（取込履歴）', 'Imported fills in this candle')));
       result.id = 'candle-trades';
-      if (!activity) {
-        result.append(note(tr('この銘柄の取込口座を特定できません。更新後は「公開市場」で取引レビューを一度開いてください。',
-          'No unique imported account. After an upgrade, open Trade review in Public market once.')));
-      } else if (!activity.count) {
-        result.append(note(tr('取込履歴にこの時間帯の約定はありません。', 'No imported fills in this interval.')));
-      } else {
-        if (activity.closes) result.append(el('div', 'pair',
-          el('span', '', tr('決済した建玉の純損益', 'Net on positions closed')), figure(activity.netLabel, activity.net)));
-        if (activity.tradeCloses) {
-          const verified = activity.tradeCloses + ' / ' + (activity.tradeCloses + activity.tradeGrossOnly);
-          result.append(el('div', 'pair', el('span', '', tr('取引純損益 ', 'Trade net P&L ') + verified),
-            figure(activity.tradeNetLabel, activity.tradeNet)),
-            note(tr('費用を照合した決済のみ。最低オラクル価格で換算し、ビルダー料・スワップ・ネットワーク費用は除外。',
-              'Verified closes only, at minimum oracle prices. Excludes builder, swap and network fees.')));
-        }
-        for (const item of activity.items) {
-          const line = el('div', 'block fill-line',
-            el('div', 'topline', el('span', '', actions[item.action] + ' · ' + sideText(item.side)), figure(time(item.time) + ' UTC')),
-            el('div', 'topline', figure(item.sizeUsd != null ? number(item.sizeUsd) + ' USD' : number(item.quantity) + ' ' + symbol), figure(price(item.price))));
-          if (Number.isFinite(item.tradeNet)) {
-            const link = item.matchKey ? reviewButton({symbol, matchKey: item.matchKey}, valid)
-              : note(tr('取引純損益', 'Trade net P&L'));
-            line.append(el('div', 'topline', link, figure(item.tradeNetLabel, item.tradeNet)));
-          } else if (item.unverifiedNet) {
-            line.append(note(tr('純損益は未確定です。', 'Net P&L is unverified.')));
-            if (item.matchKey) line.append(reviewButton({symbol, matchKey: item.matchKey}, valid));
-          } else if (Number.isFinite(item.net)) {
-            const link = item.matchKey ? reviewButton({symbol, matchKey: item.matchKey}, valid)
-              : note(tr('純損益', 'Net P&L'));
-            line.append(el('div', 'topline', link, figure(item.netLabel, item.net)));
-          } else if (item.matchKey) line.append(reviewButton({symbol, matchKey:item.matchKey},valid));
-          result.append(line);
-        }
-        if (activity.count > activity.items.length)
-          result.append(figure(tr('全' + activity.count + '件中、先頭12件を表示', 'Showing first 12 of ' + activity.count + ' legs')));
-        result.append(note(tr('終了時刻の約定は次の足に含めます。反転時は決済と新規を分けて表示します。',
-          'Fills at the end time belong to the next candle. Reversals show both legs.')));
+      if (activity.closes) result.append(el('div', 'pair',
+        el('span', '', tr('決済した建玉の純損益', 'Net on positions closed')), figure(activity.netLabel, activity.net)));
+      if (activity.tradeCloses) {
+        const verified = activity.tradeCloses + ' / ' + (activity.tradeCloses + activity.tradeGrossOnly);
+        result.append(el('div', 'pair', el('span', '', tr('取引純損益 ', 'Trade net P&L ') + verified),
+          figure(activity.tradeNetLabel, activity.tradeNet)),
+          note(tr('費用を照合した決済のみ。最低オラクル価格で換算し、ビルダー料・スワップ・ネットワーク費用は除外。',
+            'Verified closes only, at minimum oracle prices. Excludes builder, swap and network fees.')));
       }
+      for (const item of activity.items) {
+        const line = el('div', 'block fill-line',
+          el('div', 'topline', el('span', '', actions[item.action] + ' · ' + sideText(item.side)), figure(time(item.time) + ' UTC')),
+          el('div', 'topline', figure(item.sizeUsd != null ? number(item.sizeUsd) + ' USD' : number(item.quantity) + ' ' + symbol), figure(price(item.price))));
+        if (Number.isFinite(item.tradeNet)) {
+          const link = item.matchKey ? reviewButton({symbol, matchKey: item.matchKey}, valid)
+            : note(tr('取引純損益', 'Trade net P&L'));
+          line.append(el('div', 'topline', link, figure(item.tradeNetLabel, item.tradeNet)));
+        } else if (item.unverifiedNet) {
+          line.append(note(tr('純損益は未確定です。', 'Net P&L is unverified.')));
+          if (item.matchKey) line.append(reviewButton({symbol, matchKey: item.matchKey}, valid));
+        } else if (Number.isFinite(item.net)) {
+          const link = item.matchKey ? reviewButton({symbol, matchKey: item.matchKey}, valid)
+            : note(tr('純損益', 'Net P&L'));
+          line.append(el('div', 'topline', link, figure(item.netLabel, item.net)));
+        } else if (item.matchKey) line.append(reviewButton({symbol, matchKey:item.matchKey},valid));
+        result.append(line);
+      }
+      if (activity.count > activity.items.length)
+        result.append(figure(tr('全' + activity.count + '件中、先頭12件を表示', 'Showing first 12 of ' + activity.count + ' legs')));
+      result.append(note(tr('終了時刻の約定は次の足に含めます。反転時は決済と新規を分けて表示します。',
+        'Fills at the end time belong to the next candle. Reversals show both legs.')));
       return result;
     }
 
+    // If the exchange cannot verify OHLC, no evidence receipt exists. Keep
+    // the time-only news search available without implying verified prices.
     function publications(bar, valid) {
       const area = el('div', 'block');
       const output = el('div', 'block');
@@ -157,24 +155,22 @@
       const metrics = el('div', 'block', note(tr('公開価格と照合中…', 'Checking public candles…')));
       metrics.id = 'candle-metrics';
       metrics.setAttribute('role', 'status');
-      view.append(el('div', 'block', el('h2', '', symbol + ' · ' + duration), note(range(bar.start, bar.start + bar.minutes * 60_000))), metrics, publications(bar, valid), again);
+      const end = bar.start + bar.minutes * 60_000;
+      view.append(el('div', 'topline', el('div', 'block',
+        el('h2', '', symbol + ' · ' + duration), note(range(bar.start, end))), again),
+        note(tr('足の確定時点の市況を確認し、それ以前の値動きで損益を試算できます。',
+          'Review the market at this close and test P&L using earlier prices.')), metrics);
       const reply = await send('live-candle', { bar }).catch(() => null);
       if (!valid()) return;
       if (!reply?.ok) {
         metrics.replaceChildren(note(reply?.error || tr('足を確認できませんでした。選び直してください。', 'Could not verify this candle. Select it again.')));
+        view.append(publications(bar, valid));
         return;
       }
       metrics.replaceChildren(prices(reply.candle));
       if (Number.isFinite(reply.candle.retrievedAt)) metrics.append(note(tr('最終取得 ', 'Last retrieved ') +
         new Date(reply.candle.retrievedAt).toISOString()));
       if (reply.candle.gaps) metrics.append(note(reply.candle.gaps));
-      const end = bar.start + bar.minutes * 60_000;
-      const fundamentals = el('div', 'block');
-      metrics.after(fundamentals);
-      globalThis.PerpAtlasFundamentals?.mount(fundamentals, { panel: true, valid, context: {
-        kind: 'candle', asset: symbol, venue, start: bar.start, end, time: end, minutes: bar.minutes,
-        token: reply.candle.fundamentalsToken,
-      } });
       // Both actions are pinned to the displayed order. A replaced estimate
       // must never silently select a new size or the unlinked defaults.
       const order = linkedOrder();
@@ -185,29 +181,42 @@
       status.hidden = true;
       const output = el('div', 'block');
       output.id = 'candle-replay-output';
+      output.hidden = true;
+      output.setAttribute('aria-live', 'polite');
+      const hide = tr('バックテストを閉じる', 'Hide backtest');
       const run = button(label, async () => {
         if (!valid() || run.disabled) return;
+        status.hidden = true;
         if (output.childElementCount) {
           output.hidden = !output.hidden;
           run.setAttribute('aria-expanded', String(!output.hidden));
-          run.textContent = output.hidden ? label : tr('バックテストを閉じる', 'Hide backtest');
+          run.textContent = output.hidden ? label : hide;
           return;
         }
-        run.disabled = true;
+        run.disabled = dashboard.disabled = true;
+        run.setAttribute('aria-busy', 'true');
+        run.textContent = tr('試算中…', 'Running backtest…');
         status.hidden = false;
         status.textContent = tr('選択時点までの市場データを照合中…', 'Checking market data up to the selected close…');
         try {
           const result = await openCandle(bar, order?.id, true);
           if (!valid()) return;
           if (!result?.ok) throw Error(result?.error || tr('試算できませんでした。', 'Backtest unavailable.'));
-          output.replaceChildren(replay(result));
+          output.replaceChildren(replay(result, { candle:true }));
+          output.hidden = false;
           status.hidden = true;
           run.setAttribute('aria-expanded', 'true');
-          run.textContent = tr('バックテストを閉じる', 'Hide backtest');
-          run.scrollIntoView({ block:'start' });
+          run.textContent = hide;
+          output.scrollIntoView({ block:'nearest', container:'nearest' });
         } catch (error) {
-          if (valid()) status.textContent = error.message;
-        } finally { run.disabled = false; }
+          if (!valid()) return;
+          run.textContent = tr('バックテストを再試行', 'Retry backtest');
+          status.textContent = error.message || tr('試算できませんでした。', 'Backtest unavailable.');
+          status.scrollIntoView({ block:'nearest', container:'nearest' });
+        } finally {
+          run.disabled = dashboard.disabled = false;
+          run.removeAttribute('aria-busy');
+        }
       });
       run.id = 'candle-replay';
       run.className = 'primary';
@@ -215,31 +224,42 @@
       run.setAttribute('aria-expanded', 'false');
       const dashboard = button(tr('バックテストの詳細', 'Backtest details'), async () => {
         if (!valid() || dashboard.disabled) return;
-        dashboard.disabled = true;
+        dashboard.disabled = run.disabled = true;
         status.hidden = true;
         try { await openCandle(bar, order?.id); }
         catch (error) {
           if (!valid()) return;
           status.textContent = error.message || tr('拡張を再読み込みしてください。', 'Reload the extension.');
           status.hidden = false;
-        } finally { dashboard.disabled = false; }
+        } finally { dashboard.disabled = run.disabled = false; }
       });
       dashboard.id = 'candle-dashboard';
       dashboard.className = 'detail-action';
       const orderInfo = order ? el('div', 'pair', el('span', '', tr('連携中の注文', 'Linked order')),
         figure(sideText(order.side) + ' · ' + amount(order.notional))) :
-        note(tr('注文未連携 · 初期設定の元本 $1,000 と $500 で比較します。', 'No linked order · Comparing default sizes of $1,000 and $500.'));
-      metrics.after(el('section', 'block', orderInfo, run, status, output, dashboard));
-      again.before(trades(reply.activity, valid));
+        note(sideText(defaultSide) + tr('を15分保有 · $1,000と$500で比較', ' · 15 min hold · $1,000 vs. $500'));
+      const fundamentals = el('div', 'block');
+      const controls = el('section', 'block', orderInfo, el('div', 'detail-actions', run, dashboard), status, output);
+      const details = el('details', '', el('summary', '', tr('取引所と現物の四本値', 'Exchange and spot prices')));
+      metrics.replaceWith(moves(reply.candle), controls, fundamentals, details);
+      details.append(metrics);
+      if (reply.activity?.count) view.append(trades(reply.activity, valid));
+      const { spot, spotSource, volumeRatioLabel, fundamentalsToken } = reply.candle;
+      globalThis.PerpAtlasFundamentals?.mount(fundamentals, {
+        panel:true, auto:true, valid, settings, refresh, fallback:{ spot, spotSource, relativeVolume:volumeRatioLabel },
+        context:{ kind:'candle', asset:symbol, venue, start:bar.start, end, time:end, minutes:bar.minutes,
+          token:fundamentalsToken },
+      });
       return true;
     }
     render.forming = function(view, bar, again) {
       const observed = new Date(bar.observedAt).toISOString().replace('T', ' ').replace('Z', ' UTC');
       const end = bar.start + bar.minutes * 60_000;
       const block = el('div', 'block', el('h2', '', tr('形成中の足', 'Forming candle') + ' · ' + bar.exchange + ' ' + bar.symbol),
+        note(tr('足が確定すると当時の市況と関連記事を取得し、バックテストが使えます。',
+          'When the candle closes, we’ll load its market data and related news and enable the backtest.')),
         note(tr('開始・終了予定 ', 'Start and scheduled close ') + range(bar.start, end)),
-        note(tr('観測時刻 ', 'Observed at ') + observed),
-        note(tr('チャートの暫定値。終了時に公開価格足と照合します。', 'Provisional chart values. The close will be checked against public candles.')));
+        note(tr('観測時刻 ', 'Observed at ') + observed));
       block.id = 'forming-candle';
       block.append(note(['GMX','Jupiter Perps'].includes(bar.exchange)
         ? tr('照合元　取引所のオラクル価格足', 'Reference series · exchange oracle candles')
@@ -248,8 +268,6 @@
         ['low', tr('安値', 'Low')], ['close', tr('暫定終値', 'Provisional close')]]) {
         block.append(row(label, price(bar[key])));
       }
-      block.append(note(tr('ファンダメンタル・出典は足の確定後に確認できます。',
-        'Fundamentals and sources are available after the candle closes.')));
       view.append(block, again);
     };
     return render;

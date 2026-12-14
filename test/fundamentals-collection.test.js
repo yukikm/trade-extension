@@ -160,6 +160,42 @@ test('Crypto Briefing pages on actual UUIDs and withholds newer corrections from
   assert.deepEqual(old.gaps, [{ ...old.window, to: old.window.to + 1, reason:'archive_limit' }]);
 });
 
+test('dense reviews prioritize linked articles, cap page costs and stop on repeated cursors', async t => {
+  const target = {...input,reviewVersion:1};
+  const dense = page => Array.from({length:100},(_,i) => ({
+    ...briefingArticle,
+    id:'562d5144-8978-44d2-8ca8-' + String(100 * page + i).padStart(12,'0'),
+    timestamp:at / 1000 - 100 * page - i,
+    tickers:i ? [] : briefingArticle.tickers,
+  }));
+  const setupReview = feed => {
+    const c = setup(t,{config:briefingRights,feed});
+    c.env.CRYPTOBRIEFING_KEY = 'news';
+    return c;
+  };
+  const complete = setupReview(n => Response.json(n === 1 ? dense(n) : [briefingArticle]));
+  const linked = await complete.search(target);
+  assert.equal(complete.calls.length,2);
+  const narrowed = new URL(complete.calls[1].url).searchParams;
+  assert.equal(narrowed.get('primary'),'true');
+  assert.equal(narrowed.get('source'),'articles');
+  assert.equal(narrowed.has('after'),false);
+  assert.deepEqual(linked.versions.map(v => v.articleId),[briefingArticle.id]);
+
+  const repeated = setupReview(() => Response.json(dense(1)));
+  const failed = await repeated.search(target);
+  assert.equal(repeated.calls.length,3);
+  assert.deepEqual(failed.versions,[]);
+  assert.equal(failed.gaps[0].reason,'news_unavailable');
+
+  const capped = setupReview(n => Response.json(dense(n)));
+  const partial = await capped.search(target);
+  assert.equal(capped.calls.length,5);
+  assert.equal(partial.versions.length,4);
+  assert.equal(partial.gaps[0].reason,'page_limit');
+  assert.equal(partial.gaps[0].to,at - 599000 + 1);
+});
+
 test('licensed asset scopes are exact and wildcard permission still queries one selected asset', async t => {
   for (const symbols of [null, [], 'HYPE', ['*'], ['HYPE', 'HYPE'], ['hype'], ['HYPE,ETH']])
     assert.equal(readFundamentalsLicense(environment({ symbols }), 'local', at), null);

@@ -3,16 +3,23 @@
 (() => {
   const { tr } = globalThis.PerpAtlasI18n;
   function create({ el, note, pair, stats, metric, figure, amount, money, sideText, date }) {
-    function replay({ terms, asOf, current, comparison, results, historyReason, assumptions, usdAssumption }) {
+    function replay({ terms, asOf, current, comparison, results, historyReason, assumptions, usdAssumption, priceBasis },
+      { candle = false } = {}) {
       const { side, holdMinutes, notional, compareNotional, thresholdPct, signalMode } = terms;
-      const area = el('section', 'block',
-        el('div', 'topline', el('h3', '', tr('仮想損益 · 全量新規', 'Simulated P&L · new exposure')), note(date(asOf))),
-        note([sideText(side), holdMinutes + tr('分', ' min'),
-          signalMode === 'similar' ? tr('類似する現物5分足', 'Similar 5-minute spot candles')
-            : tr('現物15分変動幅 ', '15-minute spot move ') + thresholdPct + '%'].join(' · ')));
+      const area = el('section', 'block');
+      const method = el('div', 'block');
+      const description = [sideText(side), holdMinutes + tr('分', ' min'),
+        signalMode === 'similar' ? tr('類似する現物5分足', 'Similar 5-minute spot candles')
+          : tr('現物15分変動幅 ', '15-minute spot move ') + thresholdPct + '%'];
+      if (candle) {
+        area.append(el('h3', '', tr('費用込みの仮想損益', 'Simulated net P&L')), note(description.join(' · ')));
+        area.append(note(tr('選択時点までの最大3日間。', 'Up to 3 days through the selected close.') +
+          (priceBasis === 'oracle' ? tr(' オラクル価格で試算。', ' Uses oracle prices.') : '')));
+      } else area.append(el('div', 'topline', el('h3', '', tr('仮想損益 · 全量新規', 'Simulated P&L · new exposure')),
+        note(date(asOf))), note(description.join(' · ')));
       if (results?.evaluated) {
         const { evaluated, signals, split, missingSpot, missingPerp, pending } = results;
-        area.append(stats(
+        if (!candle) area.append(stats(
           metric(tr('評価した局面', 'Setups evaluated'), String(evaluated)),
           metric(tr('入口条件に一致', 'Entry signals'), String(signals))));
         const table = el('table', 'results replay-table',
@@ -25,27 +32,34 @@
         }
         row(tr('1回平均', 'Average'), current.mean, comparison.mean);
         row(tr('下位10%平均', 'Worst 10% avg.'), current.worstDecileMean, comparison.worstDecileMean);
-        row(tr('利益時平均', 'Average win'), current.winMean, comparison.winMean);
-        row(tr('損失時平均', 'Average loss'), current.lossMean, comparison.lossMean);
-        for (const [label, period] of [[tr('前半70%', 'First 70%'), split.earlier], [tr('後半30%', 'Last 30%'), split.later]]) {
-          row(label + ' (' + period.count + ')', period.mean, period.comparisonMean);
+        if (candle) {
+          rows.append(el('tr', '', el('th', '', tr('利益あり / 全件', 'Wins / total')),
+            ...[current, comparison].map(x => el('td', '', figure(x.wins + ' / ' + evaluated)))));
+        } else {
+          row(tr('利益時平均', 'Average win'), current.winMean, comparison.winMean);
+          row(tr('損失時平均', 'Average loss'), current.lossMean, comparison.lossMean);
+          for (const [label, period] of [[tr('前半70%', 'First 70%'), split.earlier], [tr('後半30%', 'Last 30%'), split.later]]) {
+            row(label + ' (' + period.count + ')', period.mean, period.comparisonMean);
+          }
         }
         table.append(rows);
-        area.append(table, note(tr('期間別は1回平均。括弧内は件数。', 'Period averages with sample counts in parentheses.')),
-          note(tr('現物不足 ', 'Missing spot ') + missingSpot + tr(' · 先物不足 ', ' · Missing perp ') +
+        area.append(table);
+        if (!candle) area.append(note(tr('期間別は1回平均。括弧内は件数。', 'Period averages with sample counts in parentheses.')));
+        (candle ? method : area).append(note(tr('現物不足 ', 'Missing spot ') + missingSpot + tr(' · 先物不足 ', ' · Missing perp ') +
             missingPerp + tr(' · 未決済 ', ' · Pending ') + pending));
       } else {
         area.append(pair(tr('想定元本', 'Notionals'), amount(notional) + ' / ' + amount(compareNotional)),
           el('h3', 'no-setups', tr('試算できる局面がありません', 'No setups to evaluate')));
-        if (results) area.append(note(results.signals
+        if (results && (!candle || signalMode !== 'similar')) area.append(note(results.signals
           ? tr('入口条件に一致した局面の決済を確認できません。', 'The matching setups have no verified exits.')
           : tr('対象期間の入口条件と価格データを確認してください。', 'Check the entry conditions and price coverage for this period.')));
+        if (candle) area.append(note(tr('別の足を選ぶか、詳細で条件を変更してください。', 'Pick another candle or change the settings in Details.')));
       }
-      if (historyReason) area.append(note(historyReason));
+      if (historyReason) (candle && results?.evaluated ? method : area).append(note(historyReason));
       if (usdAssumption) area.append(note(usdAssumption));
-      if (assumptions?.length) area.append(el('details', '',
-        el('summary', '', tr('比較の根拠・費用の仮定', 'Method and cost assumptions')),
-        el('div', 'block', ...assumptions.map(note))));
+      if (assumptions?.length) method.append(...assumptions.map(note));
+      if (method.childElementCount) area.append(el('details', '',
+        el('summary', '', tr('比較の根拠・費用の仮定', 'Method and cost assumptions')), method));
       return area;
     }
 

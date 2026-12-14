@@ -131,7 +131,7 @@ async function screenMarket(sender, url, context, symbol) {
 function dashboardView(context, section, bar) {
   const url = new URL(dashboardUrl(chrome.runtime.getURL('/'), context));
   if (bar) url.searchParams.set('bar', JSON.stringify(bar));
-  if (section === 'market') url.searchParams.set('view', 'market');
+  if (section === 'connections') url.searchParams.set('view', 'connections');
   if (section === 'plans' || section === 'journal') url.hash = section;
   return { opened:true, url:url.href };
 }
@@ -365,7 +365,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
     const { venue } = context;
     if (message.type === 'live-click-commentary')
       return marketOverview.comment(sender.tab.id, sender.documentId, venue, message.symbol, message.token);
-    return marketOverview.read(sender.tab.id, sender.documentId, venue, message.symbol, signal);
+    return marketOverview.read(sender.tab.id, sender.documentId, venue, message.symbol, signal, message.brief === true);
   }
   if (clickRequests.has(message.type) && Number.isInteger(sender.tab.id))
     return clickAnalysis(context, url, message, venue => live.marketBars(venue, signal), fetcher);

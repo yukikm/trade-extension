@@ -182,6 +182,13 @@ function nativeMatch(row, evidence, fills) {
   return matching.length === 1 ? row : undefined;
 }
 
+function sameIdentifier(e, evidence) {
+  const { idKind, id } = evidence;
+  if (e.idHash) return idKind === 'order' ? e.orderHash != null && evidence.idHash === e.orderHash :
+    evidence.idHash === e.idHash || (e.scopedTradeHash != null && evidence.scopedTradeHash === e.scopedTradeHash);
+  return id === (idKind === 'order' ? e.orderId : e.id);
+}
+
 function matchPosition(rows, evidence, now) {
   const { id, idKind, time, side, entry, exit, price, quantity, pnl } = evidence;
   // Order and fill sequences can overlap. Never reinterpret an identifier
@@ -197,11 +204,7 @@ function matchPosition(rows, evidence, now) {
   const corroborated = Number.isFinite(entry) && Number.isFinite(exit) ||
     Number.isFinite(quantity) && [price, entry, exit].some(Number.isFinite);
   if (id == null && (time == null || side == null || (!corroborated && !evidence.nativeAmounts))) return;
-  const identifier = e => {
-    if (e.idHash) return idKind === 'order' ? e.orderHash != null && evidence.idHash === e.orderHash :
-      evidence.idHash === e.idHash || (e.scopedTradeHash != null && evidence.scopedTradeHash === e.scopedTradeHash);
-    return id === (idKind === 'order' ? e.orderId : e.id);
-  };
+  const identifier = e => sameIdentifier(e, evidence);
   let candidate;
   for (const row of rows) {
     const matches = row.fills.some(e => (evidence.positionAddress == null ||
@@ -249,21 +252,36 @@ function publicTrade(p) {
   };
 }
 
-export function clickSummary(rows, evidence = {}, now = Date.now()) {
+// A clicked order can contain several fills. Recover a missing timestamp
+// only when all matching legs agree. An entry must never inherit its exit.
+function fillTime(row, evidence) {
+  if (evidence.time != null || evidence.id == null) return null;
+  const times = new Set(row.fills.filter(e => sameIdentifier(e, evidence)).map(e => e.time));
+  return times.size === 1 ? [...times][0] : null;
+}
+
+export function clickSummary(rows, evidence = {}, now = Date.now(), { recent, selected, review } = {}) {
   if (!rows?.length) return null;
+  const latest = [];
   let count = 0, wins = 0, net = 0n;
   // The journal emits newest closes first. Exact IDs can refer to an older
   // position, so uniqueness must still be checked against all imported fills.
   for (const row of rows) {
     if (!closedBy(row, now) || row.net == null) continue;
+    if (recent && latest.length < 3 && row.matchKey) latest.push({
+      matchKey:row.matchKey, side:row.side, closedAt:row.closedAt, net:Number(row.net), netLabel:reviewUsd(row.net),
+    });
     const amount = decimal(row.net);
     if (amount > 0n) wins++;
     net += amount;
     if (++count === 100) break;
   }
-  const row = matchPosition(rows, evidence ?? {}, now);
+  const row = selected ? rows.find(p => p.matchKey === selected && closedBy(p, now)) :
+    matchPosition(rows, evidence ?? {}, now);
   if (!count && !row) return null;
   return { count, wins, net: displayValue(net), netLabel: reviewUsd(textAmount(net)), ...(row && { matched: publicTrade(row) }),
+    ...(recent && {recent:latest}),
+    ...(review && row && {fillTime:selected ? row.closedAt : fillTime(row, evidence)}),
     ...(row?.matchKey && { matchKey: row.matchKey, matchedNetLabel: reviewUsd(row.tradeNet ?? row.net) }) };
 }
 
@@ -324,9 +342,9 @@ export async function reviewRowEvidence(evidence) {
   return { ...evidence, idHash, positionHash, scopedTradeHash };
 }
 
-export async function clickHistory(venue, symbol, evidence = {}) {
+export async function clickHistory(venue, symbol, evidence = {}, options) {
   const verified = await reviewRowEvidence(evidence);
-  return withMarketRows(venue, symbol, rows => clickSummary(rows, verified));
+  return withMarketRows(venue, symbol, rows => clickSummary(rows, verified, Date.now(), options));
 }
 
 export async function clickReviewTarget(venue, { symbol, matchKey, evidence }) {

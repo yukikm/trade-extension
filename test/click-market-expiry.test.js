@@ -3,31 +3,34 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
-test('a displayed quote becomes timestamped reference data at expiry or immediately on tab resume', async () => {
+test('Market binds its three sections to the selected time and ignores late responses after switching tickers', async () => {
   const source = readFileSync(new URL('../extension/click-market-ui.js', import.meta.url), 'utf8');
-  for (const wake of ['timer', 'visibilitychange', 'pageshow']) {
-    const page = new EventTarget();
-    page.defaultView = new EventTarget();
-    let now = Date.UTC(2026, 0, 2), callback;
-    const scope = { PerpAtlasI18n: { tr: (_, en) => en }, Date: class extends Date { static now() { return now; } },
-      setTimeout: (fn, ms) => { assert.equal(ms, 1000); callback = fn; return 1; }, clearTimeout() {} };
-    vm.runInNewContext(source, scope);
-    const el = (tag, _cls, ...children) => ({ tag, children, ownerDocument: page, isConnected: true,
-      append(...nodes) { this.children.push(...nodes); }, replaceChildren(...nodes) { this.children = nodes; } });
-    const quote = { price: 105, observedAt: now - 10_000, fetchedAt: now, validUntil: now + 1000,
-      source: 'Public ticker', priceKind: 'last-trade' };
-    const note = text => el('p', '', text), pair = (label, value) => el('p', '', label, value);
-    const render = scope.PerpAtlasMarket.create({ el, note, pair, button: note, number: String, venue: 'bulk',
-      send: async () => ({ overview: { quote, spotSource: 'pool', end: now, rows: [] } }) });
-    const root = el('div', '');
-    await render(root, { symbol: 'SOL' }, () => true);
-    const flatten = node => typeof node === 'string' ? node : node.children.map(flatten).join(' ');
-    const contents = () => flatten(root.children.find(n => n.id === 'market-quote'));
-    assert.match(contents(), /Last trade 105 USD/);
-    now += 1000;
-    if (wake === 'timer') callback();
-    else (wake === 'pageshow' ? page.defaultView : page).dispatchEvent(new Event(wake));
-    assert.doesNotMatch(contents(), /Last trade|Latest quoted price/);
-    assert.match(contents(), /Previous quote \(reference only\) 105 USD · 2026-01-02 00:00:00 UTC/);
-  }
+  const requests = [], mounted = [];
+  const scope = { PerpAtlasI18n:{tr:(_, en) => en}, PerpAtlasFundamentals:{mount:(_, options) => mounted.push(options)} };
+  vm.runInNewContext(source, scope);
+  const end = Date.UTC(2026, 0, 2);
+  const render = scope.PerpAtlasMarket.create({ note:String, button:String, venue:'bulk',
+    send:async (op, request) => {
+      assert.equal(op, 'live-click-market');
+      assert.equal(request.brief, true);
+      return new Promise(resolve => requests.push(resolve));
+    } });
+  const block = { replaceChildren(...nodes) { this.nodes = nodes; } };
+  let active = true;
+  const stale = render(block, {symbol:'SOL'}, () => active);
+  active = false;
+  const current = render(block, {symbol:'ETH'}, () => true);
+  requests[1]({overview:{end, asOf:end + 5000, fundamentalsToken:'new'}});
+  await current;
+  requests[0]({overview:{end, asOf:end + 1000, fundamentalsToken:'old'}});
+  await stale;
+  assert.equal(mounted.length, 1);
+  assert.equal(mounted[0].auto, true);
+  assert.deepEqual({...mounted[0].context}, {kind:'overview', venue:'bulk', asset:'ETH', end,
+    time:end + 5000, start:end - 300000, minutes:5, token:'new'});
+  const retry = mounted[0].refresh();
+  requests[2]({overview:{end, quote:{price:105, validUntil:end - 1}}});
+  await retry;
+  assert.equal(mounted.length, 1);
+  assert.deepEqual(block.nodes, ['Could not verify the market and time.', 'Refresh']);
 });

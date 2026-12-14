@@ -156,7 +156,7 @@ async function check(context, venue, symbol) {
       const actual = await pauseUntil(async () => {
         const state = await panel.read(root => ({
           feedback: root.querySelector('#inspect-status:not([hidden])')?.innerText,
-          prices: root.querySelector('#candle-metrics')?.innerText,
+          prices: root.querySelector('#candle-metrics')?.textContent,
           interval: root.querySelector('#insight h2')?.nextElementSibling?.innerText,
           verified: Boolean(root.querySelector('#candle-metrics table')),
         }));

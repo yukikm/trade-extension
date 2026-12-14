@@ -5,7 +5,7 @@ const path = require('node:path');
 const {chromium} = require('playwright');
 const {extension,launchOptions,panelDriver,pauseUntil} = require('./extension-browser.cjs');
 const venues = {bulk:'https://app.bulk.trade/trade/SOL-USD',pacifica:'https://app.pacifica.fi/trade/SOL',
-  phoenix:'https://www.phoenix.trade/trade/SOL',jupiter:'https://jup.ag/perps/long/SOL',gmtrade:'https://gmtrade.xyz/trade/SOL-USD'};
+  phoenix:'https://www.phoenix.trade/SOL',jupiter:'https://jup.ag/perps/long/SOL',gmtrade:'https://gmtrade.xyz/trade/SOL-USD'};
 const account = '11111111111111111111111111111111';
 
 async function check(browser,venue) {
@@ -20,6 +20,7 @@ async function check(browser,venue) {
     return route.abort();
   });
   await page.goto(url.href);
+  await page.addScriptTag({path:require.resolve('./guard-port-fixture.js')});
   await page.clock.setFixedTime(new Date('2026-12-07T12:00Z'));
   await page.evaluate(async ({venue,account})=>{
     await import('/i18n-core.js');
@@ -42,7 +43,7 @@ async function check(browser,venue) {
       savePlan:async p=>data.saved.push(p),load:async()=>({until:now,perpFetchedAt:now,retrievedAt:now,perpSource:venue,
         spot:bars.map((t,i)=>candle(t,i===3?100.5:100)),perp:bars.map((t,i)=>candle(t,i===8?70:100))})});
     await live.refresh(venue,'tab');
-    chrome.runtime={onMessage:{addListener(){},removeListener(){}},sendMessage:async msg=>{
+    chrome.runtime={connect:window.fixtureGuardConnect,onMessage:{addListener(){},removeListener(){}},sendMessage:async msg=>{
       if(msg.type==='read-venue') return {available:true,context:{venue,symbol:'SOL'}};
       if(msg.type==='live-market') return live.refresh(venue,'tab');
       if(msg.type==='live-estimate') return live.estimate(venue,'tab',msg.draft);
@@ -60,6 +61,7 @@ async function check(browser,venue) {
     })};
     await import('/history-market.js');
     await import('/live-guard-ui.js');
+    await import('/panel-layout.js');
     await import('/content.js');
   },{venue,account});
   const panel=await panelDriver(page);

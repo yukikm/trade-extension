@@ -10,10 +10,12 @@ const make = (tag, text) => Object.assign(document.createElement(tag), { textCon
 const installed = () => location.protocol === 'chrome-extension:' && !!globalThis.chrome?.runtime?.id &&
   (window === window.top || document.documentElement.dataset.view === 'dashboard');
 
-export function mountFundamentals(container, { context, closeContext, demo, valid }) {
+export function mountFundamentals(container, { context, closeContext, demo, valid, side, selectedByUser = false }) {
+  const live = !demo && installed();
   const host = make('details', '');
   host.className = 'fund-host';
-  container.append(host);
+  if (live && context.kind === 'position' && container.children[1]) container.children[1].after(host);
+  else container.append(host);
   host.append(make('summary', tr('ファンダメンタル・出典', 'Fundamentals and sources') +
     (demo ? tr(' · 架空データの操作例（通信・課金なし）', ' · Fictional example (offline and free)') : ' · ' + context.asset)));
   const choices = demo ? ['overview', 'candle', 'open', 'close'] : context.kind === 'position' ?
@@ -38,11 +40,16 @@ export function mountFundamentals(container, { context, closeContext, demo, vali
   if (!demo && context?.owner) window.addEventListener('storage', historyChanged);
   function select(key) {
     dispose?.();
+    dispose = null;
     selected = key;
     for (const option of controls.children) option.setAttribute('aria-pressed', String(option.value === key));
+    if (live && (!host.open || !currentHistory())) return;
     const settings = demo ? example(context?.asset, key) : { context: key === 'close' ? closeContext : context };
+    if (live && settings.context.kind === 'position') settings.context = { ...settings.context,
+      review:{kind:'trade', action:key, side:side ?? null} };
     dispose = mount(host, {
-      ...settings, embedded: true, valid: () => host.open && currentHistory() && (!valid || valid(settings.context)),
+      ...settings, embedded:true, auto:live, settings:openConnections,
+      valid: () => host.open && currentHistory() && (!valid || valid(settings.context)),
     });
   }
   for (const key of choices) {
@@ -52,12 +59,13 @@ export function mountFundamentals(container, { context, closeContext, demo, vali
     option.onclick = event => { if (event.isTrusted && option.getAttribute('aria-pressed') !== 'true') select(key); };
     controls.append(option);
   }
-  select(demo && context?.kind !== 'position' ? 'candle' : choices.includes('open') ? 'open' : null);
-  host.addEventListener('toggle', () => { if (!host.open) select(selected); });
+  select(live && closeContext ? 'close' : demo && context?.kind !== 'position' ? 'candle' : choices.includes('open') ? 'open' : null);
+  host.addEventListener('toggle', () => { if (!host.open || (live && !dispose)) select(selected); });
+  if (live && selectedByUser) host.open = true;
   return {
     dispose() {
       window.removeEventListener('storage', historyChanged);
-      dispose();
+      dispose?.();
       host.remove();
     },
     rebind(next) {
@@ -65,6 +73,15 @@ export function mountFundamentals(container, { context, closeContext, demo, vali
       select(selected);
     },
   };
+}
+
+function openConnections() {
+  const search = document.getElementById('fundamentals-settings');
+  const ai = document.getElementById('ai-settings');
+  for (const field of [search, ai]) if (field && !field.hidden) field.open = true;
+  const wrapper = search?.closest('.panel-settings');
+  if (wrapper) wrapper.open = true;
+  (search?.hidden ? ai : search)?.scrollIntoView({block:'start'});
 }
 
 export function initFundamentalsSettings(panel) {

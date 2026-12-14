@@ -44,12 +44,83 @@ const chart = {
 window.tradingViewApi = { activeChart: () => { window.reads++; return chart; } };
 </script>`;
 
+// The worker still builds and rechecks the real candle receipt. Only the
+// loopback service is simulated, with observations on both sides of close.
+async function connectedCandle(worker, panel, locale) {
+  const headline = 'Solana added to payment network';
+  const summary = locale === 'ja-JP' ? '決済への採用と現物の上昇が重なりました。' :
+    'Payment adoption coincided with a rise in spot prices.';
+  const { searchWindow } = await import('../extension/fundamentals.js');
+  const query = { version:1, asset:'SOL', bucketEnd:start + 60 * minute, hours:25, reviewVersion:1 };
+  const window = searchWindow(query);
+  await worker.evaluate(async ({start, headline, summary, window}) => {
+    const origin = 'http://127.0.0.1:8787';
+    const original = fetch, permitted = chrome.permissions.contains;
+    const calls = globalThis.candleCalls = [];
+    const sessions = {
+      'perp-atlas/fundamentals-session':{origin, expiresAt:Date.now() + 300000, token:'s'.repeat(43)},
+      'perp-atlas/explanation-session':{origin, expiresAt:Date.now() + 300000, token:'a'.repeat(43)},
+    };
+    await chrome.storage.session.set(sessions);
+    chrome.permissions.contains = async request => request.origins?.[0] === 'http://127.0.0.1/*' || permitted(request);
+    globalThis.restoreCandleSession = async () => {
+      globalThis.fetch = original;
+      chrome.permissions.contains = permitted;
+      await chrome.storage.session.remove(Object.keys(sessions));
+      return calls;
+    };
+    globalThis.fetch = async (url, init) => {
+      if (!String(url).startsWith(origin + '/v2/')) return original(url, init);
+      const route = String(url).split('/').at(-1);
+      calls.push({route, body:init.body && JSON.parse(init.body)});
+      const fetchedAt = Date.now();
+      const remaining = { standard:3, detail:0 };
+      if (route === 'quota') return Response.json({remaining});
+      if (route === 'analyze') return Response.json({remaining, analysis:{synthesis:{refs:['F1'], summary}}});
+      const versions = [start, start + 300001].map((time, i) => {
+        const when = new Date(time).toISOString();
+        return {articleId:String(i + 1), versionHash:String(i + 1).repeat(64), symbols:['SOLUSD'], source:'benzinga',
+          headline:i ? 'Solana outage reported' : headline, summary:'The payment network added Solana.',
+          url:'https://www.benzinga.com/fixture/' + i, createdAt:when, updatedAt:when, versionAvailableAt:when,
+          observedAt:new Date(fetchedAt).toISOString(), availabilityBasis:'reported'};
+      });
+      const coinGecko = [start, start + 300001].map((at, i) =>
+        ({at, priceUsd:i ? 999 : 101, marketCapUsd:1010000, volume24hUsd:50000}));
+      return Response.json({version:1, reviewVersion:1, asset:'SOL', model:'gpt-6.1-terra', window,
+        snapshotId:'P'.repeat(43), fetchedAt, expiresAt:fetchedAt + 300000, searchMode:'on_demand',
+        versions, coinGecko, coveredIntervals:[], gaps:[], exclusions:[], cursor:null});
+    };
+  }, {start, headline, summary, window});
+  await panel.click('#last-candle');
+  await pauseUntil(() => panel.read(root => root.querySelector('.fund-preview')?.checkVisibility()), 5000, 'automatic candle lookup');
+  assert.deepEqual(await worker.evaluate(() => globalThis.candleCalls), [{route:'search', body:query}]);
+  const preview = await panel.openDetail(locale === 'ja-JP' ? '講評を依頼' : 'Get AI review', '.fund-enable');
+  const approved = JSON.parse(await preview.locator('pre').textContent());
+  assert.deepEqual(approved.review, {kind:'candle'});
+  assert.deepEqual(approved.articles.map(a => a.headline), [headline]);
+  assert.equal(approved.coinGecko.current.priceUsd, 101);
+  assert.equal(approved.market.end, start + 5 * minute);
+  assert.equal(approved.market.price, '2');
+  await preview.locator('.fund-enable').click();
+  await panel.waitForClose(preview);
+  const reviewed = () => pauseUntil(() => panel.read((root, summary) =>
+    root.querySelector('.fund-reading')?.textContent === summary, summary), 5000, 'candle review');
+  await reviewed();
+  assert.doesNotMatch(await panel.read(root => root.querySelector('.fund-brief').innerText), /999|outage/);
+  await panel.click('#last-candle');
+  await reviewed();
+  await panel.click(locale === 'ja-JP' ? '自動講評をオフ' : 'Turn off auto review');
+  const calls = await worker.evaluate(() => globalThis.restoreCandleSession());
+  assert.deepEqual(calls.map(c => c.route), ['search','quota','analyze','search','quota','analyze']);
+  assert.doesNotMatch(JSON.stringify(calls), /fixture-wallet|fixture-A|fixture-B|first-leg|next-candle/);
+}
+
 async function check(locale) {
   const browser = await launchInstalled(locale, ['--host-resolver-rules=MAP * ~NOTFOUND']);
   const errors = [], requests = [];
   const slowEnd = start + 15 * minute;
   const release = Promise.withResolvers();
-  let rateLimited = false;
+  let rateLimited = false, failReplay = false;
   try {
     browser.setDefaultTimeout(browserTimeout);
     browser.on('weberror', event => errors.push(event.error().message));
@@ -67,6 +138,7 @@ async function check(locale) {
       const query = url.searchParams;
       const until = spot ? (Number(query.get('before_timestamp')) + 1) * 1000 : Number(query.get('endTime')) + 1;
       if (spot && rateLimited) return route.fulfill({ status:429, body:'' });
+      if (spot && failReplay && query.get('limit') === '864') return route.fulfill({ status:503, body:'' });
       if (!spot && until === slowEnd) await release.promise;
       const step = parseInt(query.get(spot ? 'aggregate' : 'interval'), 10) * minute;
       const count = Number(query.get('limit'));
@@ -116,8 +188,9 @@ async function check(locale) {
       const area = root.getElementById('insight');
       const trades = root.getElementById('candle-trades');
       return {
-        metrics: root.getElementById('candle-metrics')?.innerText || '',
-        replay: !!root.querySelector('#candle-replay-output :is(.replay-table,.no-setups)')?.checkVisibility(),
+        metrics: root.getElementById('candle-metrics')?.textContent || '',
+        replay: !!root.querySelector('#candle-replay-output .replay-table')?.checkVisibility(),
+        replayValues: [...root.querySelectorAll('#candle-replay-output tbody [aria-label]')].map(el => el.getAttribute('aria-label')),
         trades: [...trades?.querySelectorAll('[aria-label]') || []].map(n => n.getAttribute('aria-label')).join(' '),
         review: trades?.querySelector('.open-position-review')?.textContent.trim(),
         labels: area.innerText, order: area.hidden, overflow: area.scrollWidth - area.clientWidth,
@@ -162,6 +235,7 @@ async function check(locale) {
         throw error;
       }
       assert.equal(new URL(opened.url()).searchParams.has('order'), notional != null);
+      if (notional == null) assert.equal(await opened.locator('#signalMode').inputValue(), 'similar');
       // The exchange chart remains primary. Show the linked candle's comparison
       // directly from the matched closes (103 perp, 102 spot), without a chart.
       await opened.locator('#spot-spread').filter({hasText:/^\+0\.98%$/}).waitFor();
@@ -190,6 +264,7 @@ async function check(locale) {
       };
     });
     await panel.click('#inspect-candle');
+    assert.match(await panel.read(root => root.getElementById('inspect-status').innerText), /market and news|市況と関連記事/);
     await pauseUntil(() => worker.evaluate(() => globalThis.injectionQueued), 3000, 'queued chart picker');
     await canvas.click(); // Escape now goes to the iframe, before MAIN-world injection.
     await page.keyboard.press('Escape');
@@ -204,6 +279,9 @@ async function check(locale) {
     assert.equal(await frame.evaluate(() => window.reads), 0, 'order field and chart pickers are mutually exclusive');
     await select('#inspect-candle');
     await until(s => s.metrics.includes('2.50×'), 'first selection opens in the panel');
+    assert.deepEqual(await panel.read(root => [...root.querySelectorAll('.fund-brief > section > h3')].map(h => h.innerText)),
+      locale === 'ja-JP' ? ['AIの講評','CoinGecko','関連記事'] : ['AI review','CoinGecko','Related news']);
+    await connectedCandle(worker, panel, locale);
     await verifyDashboard();
     const exportsBefore = await frame.evaluate(() => {
       window.holdExport = Promise.withResolvers();
@@ -246,19 +324,30 @@ async function check(locale) {
     await select('#inspect-candle');
     const result = await until(s => s.metrics.includes('2.50×') && s.trades.includes('101'), 'verified candle and imported fill');
     assert.ok(result.overflow <= 1);
-    assert.match(result.metrics, /\+3\.00%/);
-    assert.match(result.metrics, /\+2\.00%/);
+    assert.match(result.labels, /(?:先物|Perp) \+3\.00%/);
+    assert.match(result.labels, /(?:現物|Spot) \+2\.00%/);
     assert.match(result.metrics, /\+0\.98%/);
     for (const price of ['100','104','99','103']) assert.ok(result.metrics.includes(price), 'OHLC ' + price);
     assert.match(result.labels, /2026-12-02 12:00/);
     assert.ok(!result.trades.includes('107'), 'a fill at the next open must not be shown');
     assert.ok(!result.review && !result.trades.includes('11.80'), 'future position results must stay hidden');
     assert.equal(browser.pages().length, tabs, 'inline analysis must not open a dashboard tab');
+    assert.ok(await panel.read(root => !root.getElementById('candle-news') &&
+      !root.getElementById('candle-metrics').closest('details').open),
+      'verified candles have a single fundamentals panel and secondary price details are folded');
     if (locale === 'en-US' && process.env.PANEL_SCREENSHOTS)
       await card.screenshot({ path:path.join(process.env.PANEL_SCREENSHOTS, 'candle.png') });
+    failReplay = true;
+    await panel.click('#candle-replay');
+    await until(s => /Retry backtest|バックテストを再試行/.test(s.labels) && /503/.test(s.labels) &&
+      s.trades.includes('101') && !s.replay, 'failed backtest retains the candle and offers retry');
+    failReplay = false;
     await panel.click('#candle-replay');
     const replay = await until(s => s.replay && s.trades.includes('101'), 'inline replay alongside the selected candle');
     assert.ok(replay.overflow <= 1);
+    assert.match(replay.labels, /Simulated net P&L|費用込みの仮想損益/);
+    assert.match(replay.replayValues[0], /^-\$1\.10$/, 'mean result includes round-trip simulated costs');
+    assert.match(replay.replayValues.at(-1), /^0 \/ [1-9]\d*$/, 'wins and sample size are visible even when all setups lost money');
     await verifyDashboard();
 
     // The next candle's close is now known. Its position link may become
@@ -284,7 +373,7 @@ async function check(locale) {
     await select('#inspect-market-candle', { start:start + minute, minutes:1 });
     const single = await until(s => s.metrics.includes('<1.00×'), 'a 0.995 ratio must stay below the median');
     assert.match(single.labels, /12:01/);
-    assert.match(single.labels, /No imported fills|この時間帯の約定はありません/);
+    assert.equal(single.trades, '', 'an empty fills section is omitted');
     assert.ok(!single.trades.includes('101') && !single.trades.includes('107'));
     assert.ok(requests.some(url => url.includes('interval=1m')));
     assert.ok(requests.some(url => url.includes('aggregate=1')));

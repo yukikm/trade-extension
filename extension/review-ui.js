@@ -941,7 +941,7 @@ export function renderReview(
     if (!listing.contains(lossPanel.panel)) lossPanel.update([], []);
   }
 
-  let fundamentals;
+  let fundamentals, reviewRequested = focusDetail;
   token.signal.addEventListener('abort', () => fundamentals?.dispose(), { once: true });
   function drawListing() {
     fundamentals?.dispose();
@@ -1290,8 +1290,10 @@ export function renderReview(
         const c = contexts.get(p);
         const action = button(day(showingOpen ? p.openedAt : p.closedAt), () => {
           selected = selected === p.id ? '' : p.id;
+          reviewRequested = !!selected;
           draw();
-          if (selected) listing.querySelector('.review-detail')?.scrollIntoView({ block: 'nearest' });
+          reviewRequested = false;
+          if (selected) listing.querySelector('.review-detail')?.scrollIntoView({ block: 'start' });
         });
         action.setAttribute('aria-expanded', String(selected === p.id));
         const linked = demo && p.events.some((e) => e.planId === reviewPlans[0].id);
@@ -1362,9 +1364,11 @@ export function renderReview(
       const scope = group;
       if (targets && host) {
         const widget = mountFundamentals(host, {
-          ...targets, demo, valid: target => current() && group === scope && selected === pos.id &&
+          ...targets, demo, side:pos.side, selectedByUser:reviewRequested,
+          valid: target => current() && group === scope && selected === pos.id &&
             (demo || file.revision === target.owner.history) && identity(pos) === group && host.isConnected,
         });
+        reviewRequested = false;
         fundamentals = { dispose: widget.dispose, rebind: () => widget.rebind(positionContexts(pos, file)) };
       }
     }

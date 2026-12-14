@@ -454,16 +454,176 @@
     return region;
   }
 
-  function mount(container, { context, valid = () => true, panel = false, embedded = false, claim, demo, openPort }) {
+  // Market, selected candles and individual fills share the same three
+  // sections. The demo below keeps its step-by-step evidence walkthrough.
+  function tradeContext(venue, asset, row) {
+    const { time, side } = row;
+    if (!asset || !Number.isSafeInteger(time) || time < Date.UTC(2020, 0, 1) + 300_000 ||
+        time > Date.now() || row.unfilled || row.kind === 'funding') return null;
+    const end = time - time % 300_000;
+    const action = ({open:'open', increase:'add', decrease:'reduce', close:'close'})[row.activity ?? row.kind] ??
+      row.action ?? (row.exit > 0 ? 'close' : null);
+    return { kind:'trade', venue, asset, mode:'live', start:end - 300_000, end, time, minutes:5,
+      review:{kind:'trade', side:side ?? null, action} };
+  }
+
+  function headline(item, cited = false) {
+    const publisher = item.source === 'cryptobriefing' ? 'Crypto Briefing' : 'Benzinga';
+    const card = el('article', '', 'block fund-card');
+    const date = utc(Date.parse(item.versionAvailableAt)).slice(0, 16) + ' UTC';
+    const label = [publisher, date, item.updated && tr('更新', 'Updated'), cited && tr('講評で引用', 'Cited')].filter(Boolean);
+    const link = /^https:\/\/(?:www\.)?(?:benzinga\.com|cryptobriefing\.com)\//i.test(item.url);
+    const title = el(link ? 'a' : 'strong', item.headline);
+    title.lang = 'en';
+    if (link) {
+      title.href = item.url;
+      title.target = '_blank';
+      title.rel = 'noopener noreferrer';
+      if (globalThis.PerpAtlasDetails || globalThis.PerpAtlasDetail)
+        title.title = tr('出典URLを表示', 'Show source URL');
+    }
+    card.append(note(label.join(' · ')), title);
+    if (item.summary && item.summary !== item.headline) {
+      const summary = el('p', item.summary);
+      summary.lang = 'en';
+      card.append(details(tr('要旨', 'Summary'), summary));
+    }
+    return card;
+  }
+
+  function briefNews(area, result, cited = []) {
+    const { articles, omitted, followUp = [], gaps, unverified, reason } = result.selection;
+    const items = [...articles, ...omitted].sort((a,b) => Date.parse(b.versionAvailableAt) - Date.parse(a.versionAvailableAt));
+    const historical = !['overview','spot'].includes(result.context.kind);
+    const window = result.review ? (historical ? tr('直前7日間', 'Prior 7 days') : tr('直近7日間', 'Last 7 days')) :
+      tr('旧サーバーの検索範囲', 'Limited search window on the previous server');
+    area.replaceChildren(note(window + tr(' · 配信元の更新日時順', ' · By reported update time')));
+    const missing = gaps.find(g => ['rate_limited','news_unavailable','archive_limit'].includes(g.reason));
+    if (missing) area.append(note(word({
+      rate_limited:['記事APIの利用上限に達しました。時間を置いて再取得してください。','News rate limit reached. Try again later.'],
+      news_unavailable:['記事APIが応答しませんでした。再取得してください。','News feed unavailable. Try again.'],
+      archive_limit:reasons.archive_limit,
+    }, missing.reason)));
+    else if (gaps.length || unverified || ['partial','gap','boundary'].includes(reason))
+      area.append(note(tr('取得できた範囲を表示しています。', 'Only part of this period could be verified.')));
+    if (!items.length && !missing) area.append(note(reason === 'pool_changed' ? word(reasons, reason) :
+      tr('この期間に確認できた関連記事はありません。', 'No matching reports were verified for this period.')));
+    const cards = items.map(item => headline(item, !!item.ref && cited.includes(item.ref)));
+    area.append(...cards.slice(0, 3));
+    if (cards.length > 3) area.append(details(tr('ほか' + (cards.length - 3) + '件', 'More (' + (cards.length - 3) + ')'), ...cards.slice(3)));
+    if (historical && result.review) {
+      const later = details(tr('その後7日間の報道', 'Following 7 days') + ' (' + followUp.length + ')',
+        note(tr('現在までの取得分です。当時の講評には含めていません。',
+          'Through today. Excluded from the assessment at the selected time.')), ...followUp.map(item => headline(item)));
+      later.className = 'fund-later';
+      area.append(later);
+    }
+  }
+
+  const priceFormat = new Intl.NumberFormat('en-US', { maximumSignificantDigits:7 });
+  const compactUsd = new Intl.NumberFormat('en-US', { style:'currency', currency:'USD',
+    notation:'compact', maximumFractionDigits:2 });
+  const percent = new Intl.NumberFormat('en-US', { signDisplay:'exceptZero', maximumFractionDigits:2 });
+  const shortTime = time => utc(time).slice(0, 16) + ' UTC';
+  function briefMarket(area, context, fallback, result) {
+    const { current, previous } = result?.selection.coinGecko ?? {};
+    const { spot, market, label } = result?.evidence ?? {};
+    const bar = spot ?? fallback?.spot;
+    area.replaceChildren();
+    function line(name, value, type) {
+      if (value == null || !Number.isFinite(Number(value))) return;
+      const number = Number(value);
+      const raw = priceFormat.format(number);
+      const tiny = type === 'price' && /^0\.(0{3,})([1-9]\d*)$/.exec(raw);
+      const text = type === 'change' ? (number && Math.abs(number) < 0.005 ? (number < 0 ? '−' : '+') + '<0.01' : percent.format(number)) + '%' :
+        type === 'usd' ? (number > 0 && number < 0.005 ? '<$0.01' : compactUsd.format(number)) :
+        tiny ? '$0.0' + String(tiny[1].length).replace(/\d/g, n => '₀₁₂₃₄₅₆₇₈₉'[n]) + tiny[2].slice(0,4) : '$' + raw;
+      const pair = el('div', '', 'pair');
+      const amount = el('b', text, type === 'change' ? number > 0 ? 'up' : number < 0 ? 'down' : '' : '');
+      if (type !== 'change') amount.title = '$' + raw;
+      if (tiny) amount.setAttribute('aria-label', '$' + raw);
+      pair.append(el('span', name), amount);
+      area.append(pair);
+    }
+    if (current) {
+      area.append(note(shortTime(current.at)));
+      line(tr('現物価格', 'Spot price'), current.priceUsd, 'price');
+      if (previous) line(tr('約24時間の騰落率', 'Change · ~24h'), (current.priceUsd / previous.priceUsd - 1) * 100, 'change');
+      line(tr('24時間出来高', '24h volume'), current.volume24hUsd, 'usd');
+      line(tr('時価総額', 'Market cap'), current.marketCapUsd, 'usd');
+    }
+    if (bar) {
+      const provider = label || fallback?.spotSource || 'GeckoTerminal';
+      area.append(note(provider + ' · ' + shortTime(context.end)));
+      const width = context.minutes + tr('分足', ' min');
+      line(width + tr('の終値', ' close'), bar.close, 'price');
+      line(width + tr('の騰落率', ' change'), market?.price ?? (bar.open > 0 ? (bar.close / bar.open - 1) * 100 : null), 'change');
+      if (!current) line(width + tr('の出来高', ' volume'), bar.volume, 'usd');
+    }
+    if (result?.review && !current && bar) area.append(note(tr('CoinGeckoの集計値は取得できませんでした。現物プールのデータを表示しています。',
+      'CoinGecko totals unavailable. Showing spot pool data.')));
+    if (!current && !bar) area.append(note(tr('対象時点の価格を取得できませんでした。', 'Price unavailable for this time.')));
+    if (current || bar) {
+      const source = el('a', 'Data provided by CoinGecko', 'note');
+      source.href = 'https://www.coingecko.com/';
+      source.target = '_blank';
+      source.rel = 'noopener noreferrer';
+      area.append(source);
+    }
+  }
+
+  function reviewConsent(reply, submit, cancel) {
+    const { input, inputHash, remaining } = reply;
+    const region = el('div', '', 'block fund-card');
+    const approved = JSON.stringify(input, null, 2);
+    const payload = el('pre', approved);
+    const trade = input.review?.kind === 'trade';
+    region.append(el('h3', input.asset + ' · ' + shortTime(input.market.end)),
+      note(tr('OpenAIに市況と対象時点までの記事を送ります。', 'Send market data and reports available by the selected time to OpenAI.')),
+      ...(trade ? [note(tr('方向と新規・決済などの区分を含みます。口座、数量、損益、正確な約定時刻は送りません。',
+        'Includes direction and action. Accounts, sizes, P&L and exact fill times stay on this device.'))] : []),
+      note(tr('1回につき通常枠を1回使用します。残り', 'Each review uses one standard request. Remaining ') + remaining.standard),
+      details(tr('送信内容を確認', 'Review what will be sent'), payload, note('SHA-256 · ' + inputHash),
+        note(reply.model + ' · ' + tr('送信後は取り消せません。応答がない場合も1回分を使用します。OpenAIが不正利用監視のため通常最長30日間保持する場合があります。',
+          'Sending is irreversible and counts even without a response. OpenAI may retain data for abuse monitoring for up to 30 days by default.'))));
+    function run(enable) {
+      if (!region.contains(payload) || payload.textContent !== approved) return cancel('stale_snapshot');
+      submit(enable);
+    }
+    region.append(button(trade ? tr('この取引だけ講評', 'Review this trade once') :
+      tr('今回だけ講評', 'Review once'), () => run(false), 'primary fund-submit'));
+    if (input.review) region.append(button(tr('このタブで自動講評を開始', 'Enable automatic reviews in this tab'), () => run(true), 'fund-enable'),
+      note(tr('今から1時間、銘柄・足・取引を選ぶたびに1回分を使用します。再読み込みで終了します。',
+        'For one hour, each selected market, candle or trade uses one request. Reload to stop.')));
+    region.append(button(tr('取り消す', 'Cancel'), cancel));
+    return region;
+  }
+
+  function mount(container, { context, valid = () => true, panel = false, embedded = false, claim, demo, openPort,
+    auto = false, fallback, settings, refresh }) {
+    if (auto && !context.review) context = { ...context, review:{
+      kind:['overview','spot'].includes(context.kind) ? 'market' : 'candle',
+    } };
     const root = el('section', '', 'fundamentals block scenario');
     const info = el('div', '', 'block'), articles = el('div', '', 'block'), ai = el('div', '', 'block');
     const status = note(''), actions = el('div', '', 'fund-actions');
     status.setAttribute('role', 'status');
-    if (!embedded) root.append(el('h3', tr('ファンダメンタル・出典', 'Fundamentals and sources')));
-    root.append(info, status, actions, articles, ai);
+    const prices = el('div', '', 'block fund-prices');
+    function group(title, ...nodes) {
+      const group = el('section', '', 'block');
+      group.append(el('h3', title), ...nodes);
+      return group;
+    }
+    if (auto) {
+      root.className = 'fundamentals block fund-brief';
+      root.append(group(tr('AIの講評', 'AI review'), status, ai, actions),
+        group('CoinGecko', prices), group(tr('関連記事', 'Related news'), articles));
+    } else if (claim) root.append(status, ai);
+    else if (!embedded) root.append(el('h3', tr('ファンダメンタル・出典', 'Fundamentals and sources')));
+    if (!auto && !claim) root.append(info, status, actions, articles, ai);
     container.append(root);
     const locale = globalThis.PerpAtlasI18n.language;
-    let port, result, expiry, pending, challenge;
+    let port, result, expiry, pending, challenge, delayed;
     const targets = new Map();
     function current() {
       return root.isConnected && !root.closest('[hidden]') && valid();
@@ -473,6 +633,7 @@
       port = null;
       old?.disconnect();
       clearTimeout(expiry);
+      clearTimeout(delayed);
       watcher.disconnect();
       window.removeEventListener('pagehide', reset);
       pending = null;
@@ -487,6 +648,22 @@
       else reset();
     }
     const watcher = new MutationObserver(() => { if (!current()) reset(); });
+    function retry() {
+      if (refresh) return refresh();
+      reset();
+      start({ op:'search', context, locale });
+    }
+    function controls(code) {
+      actions.replaceChildren();
+      if (settings && ['settings','permission','unauthorized','ai'].includes(code))
+        actions.append(button(tr('記事・AIの接続設定', 'Connect news and AI'), settings, 'detail-action'));
+      if (!claim) actions.append(button(tr('再取得', 'Refresh'), retry, 'fund-search'));
+      if (result?.automatic) actions.append(button(tr('自動講評をオフ', 'Turn off auto review'), () => {
+        port?.postMessage({op:'disable-auto'});
+        result.automatic = false;
+        controls();
+      }, 'fund-disable'));
+    }
     function reset(error) {
       detach();
       status.textContent = typeof error === 'string' ? errorText(error) : '';
@@ -496,6 +673,17 @@
       info.replaceChildren();
       if (claim) {
         if (!error || typeof error !== 'string') status.textContent = errorText('expired');
+        return;
+      }
+      if (auto) {
+        if (error) {
+          if (error === 'settings') status.textContent = tr('記事検索とAIを接続すると講評が表示されます。',
+            'Connect news search and AI to see a review.');
+          briefMarket(prices, context, fallback);
+          articles.append(note(error === 'settings' ? tr('記事検索が未接続です。', 'News search is not connected.') :
+            tr('記事を取得できませんでした。', 'News unavailable.')));
+          controls(error);
+        }
         return;
       }
       if (!context.asset) {
@@ -520,6 +708,13 @@
     }
     function showAI() {
       const reason = result.selection.reason || (!result.ai && (result.searchOnly ? 'search_only' : 'ai'));
+      if (auto) {
+        if (reason) ai.replaceChildren(note(word(reasons, reason)));
+        else ai.replaceChildren(button(tr('講評を依頼', 'Get AI review'),
+          () => send({ op:panel ? 'handoff' : 'preview' }), 'primary fund-preview'));
+        controls(reason);
+        return;
+      }
       ai.replaceChildren(el('h3', tr('AI総合分析', 'AI analysis')));
       if (reason) {
         ai.append(note(word(verdicts, 'withheld') + ' · ' + word(reasons, reason)),
@@ -537,13 +732,25 @@
       challenge = request.challenge;
       status.textContent = request.op === 'search' ? tr('記事を検索中…', 'Searching…') :
         request.op === 'confirm' ? tr('分析中…', 'Analyzing…') : tr('根拠を確認中…', 'Checking evidence…');
-      actions.replaceChildren(button(tr('取り消す', 'Cancel'), close));
+      if (auto || claim) {
+        actions.replaceChildren();
+        if (request.op === 'search') {
+          status.textContent = tr('市況と記事を取得中…', 'Loading market data and news…');
+          if (fallback?.spot) briefMarket(prices, context, fallback);
+          else prices.replaceChildren(note(tr('価格を取得中…', 'Loading prices…')));
+          articles.replaceChildren(note(tr('関連記事を検索中…', 'Searching for relevant reports…')));
+        } else if (['auto','confirm'].includes(request.op)) status.textContent = tr('AIが講評中…', 'Preparing AI review…');
+      } else actions.replaceChildren(button(tr('取り消す', 'Cancel'), close));
       if (request.op !== 'handoff') ai.replaceChildren();
       try { port.postMessage(request); } catch { reset('expired'); }
     }
     function onReply(reply) {
       if (!current() || (result?.expiresAt && Date.now() >= result.expiresAt)) return reset('expired');
       if (reply.op === 'verify') {
+        if (pending === 'auto' && result?.automatic) {
+          if (document.hidden || root.closest('.compact')) return reset('expired');
+          return port.postMessage({ op:'verified', challenge:reply.challenge });
+        }
         if (pending !== 'confirm' || !challenge || reply.challenge !== challenge) return reset('stale_snapshot');
         challenge = null;
         port.postMessage({ op: 'verified', challenge: reply.challenge });
@@ -553,8 +760,9 @@
       pending = null;
       ai.removeAttribute('aria-busy');
       status.textContent = '';
-      actions.replaceChildren(button(tr('閉じる', 'Close'), close));
+      if (!auto && !claim) actions.replaceChildren(button(tr('閉じる', 'Close'), close));
       if (reply.op === 'error') {
+        if (auto && reply.code === 'settings' && reply.fallback) fallback = reply.fallback;
         if (reply.erase || !result) return reset(reply.code);
         // Keep the licensed originals visible and put the failure where
         // the preview was. The consumed challenge must never be retried.
@@ -562,7 +770,8 @@
         failure.setAttribute('role', 'alert');
         failure.tabIndex = -1;
         ai.replaceChildren(failure);
-        if (!claim) ai.append(button(tr('検索条件に戻る', 'Back to search'), () => {
+        if (auto) controls(reply.code);
+        else if (!claim) ai.append(button(tr('検索条件に戻る', 'Back to search'), () => {
           reset();
           actions.querySelector('.fund-search')?.focus();
         }));
@@ -572,26 +781,58 @@
       if (reply.op === 'articles') {
         result = reply;
         if (reply.expiresAt) expiry = setTimeout(() => reset('expired'), Math.max(0, reply.expiresAt - Date.now()));
-        if (claim) info.replaceChildren(targetInfo(reply.context, false));
+        if (auto) {
+          briefMarket(prices, context, fallback, result);
+          briefNews(articles, result);
+          if (result.automatic && result.ai && !result.selection.reason && !document.hidden && !root.closest('.compact'))
+            return send({op:'auto'});
+          return showAI();
+        }
+        if (claim && reply.context.review) return send({op:'preview'});
+        if (claim) root.append(articles);
         articles.replaceChildren(sources(reply, demo, targets), marketView(reply.evidence, targets));
         if (reply.selection.coinGecko) articles.append(coinGeckoView(reply.selection, targets));
+        if (claim) return send({op:'preview'});
         status.textContent = tr('検索結果', 'Search results');
-        if (claim && !result.selection.reason && result.ai) send({ op: 'preview' });
-        else showAI();
+        showAI();
+      } else if (reply.op === 'cancelled' && auto) {
+        showAI();
       } else if (reply.op === 'opened' && panel && operation === 'handoff') {
-        status.textContent = tr('検索結果', 'Search results');
+        if (auto) showAI();
+        else status.textContent = tr('検索結果', 'Search results');
         // A different detail may have opened while the worker rechecked the source.
         if (!root.closest('[data-detail]')) globalThis.PerpAtlasDetails.open(reply.url);
       } else if (reply.op === 'submitted' && panel) {
+        if (auto) {
+          status.textContent = tr('AIが講評中…', 'Preparing AI review…');
+          actions.replaceChildren();
+          ai.replaceChildren();
+          return;
+        }
         ai.replaceChildren(note(tr('送信済みです。もう一度分析するには再検索してください。',
           'Sent. Search again for a new analysis.')), button(tr('検索条件に戻る', 'Back to search'), close));
       } else if (reply.op === 'preview' && !panel) {
+        if (auto || claim) {
+          ai.replaceChildren(reviewConsent(reply,
+            enable => send({op:'confirm', challenge:reply.challenge, enable}),
+            reason => reason ? reset(reason) : claim ? close() : send({op:'cancel'})));
+          ai.querySelector('button')?.focus({preventScroll:true});
+          return;
+        }
         ai.replaceChildren(confirmation(reply, demo,
           () => send({ op: 'confirm', challenge: reply.challenge }), reason => reason ? reset(reason) : close()));
         const heading = ai.querySelector('h3');
         heading.tabIndex = -1;
         heading.focus({ preventScroll: true });
         ai.scrollIntoView({ block: 'start' });
+      } else if (reply.op === 'result' && (auto || (claim && result.context.review))) {
+        if (claim) return close();
+        const reading = reply.output.synthesis;
+        const summary = reading?.summary || reply.output.events.map(event => event.summary).join(' ');
+        ai.replaceChildren(el('p', summary, 'fund-reading'));
+        briefNews(articles, result, reading?.refs);
+        result.automatic = reply.automatic;
+        controls();
       } else if (reply.op === 'result' && !panel) {
         ai.replaceChildren(analysis(reply, result, targets, demo));
         status.textContent = reply.output.synthesis ? tr('AI総合分析が完了しました', 'AI analysis complete') :
@@ -619,8 +860,14 @@
       } catch { reset('offline'); }
     }
     if (claim) start({ op: 'claim', token: claim });
+    else if (auto) {
+      // Moving across chart bars or changing a market in quick succession
+      // should only request the selection the user settles on.
+      status.textContent = tr('市況と記事を取得中…', 'Loading market data and news…');
+      delayed = setTimeout(() => start({ op:'search', context, locale }), 220);
+    }
     else reset();
     return dispose;
   }
-  globalThis.PerpAtlasFundamentals = Object.freeze({ mount, errorText, portName });
+  globalThis.PerpAtlasFundamentals = Object.freeze({ mount, errorText, portName, tradeContext });
 })();

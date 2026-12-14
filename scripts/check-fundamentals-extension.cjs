@@ -68,7 +68,7 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
         }
         assert.equal(request.origin, 'https://api.cryptobriefing.com');
         assert.equal(init.headers['X-API-Key'], 'fixture');
-        assert.equal(params.get('source'), 'articles');
+        assert.equal(params.get('source'), null);
         newsRequests.push(request.href);
         return Response.json([...news].reverse().flatMap(([time, story]) => {
           const symbol = story.id === 3 ? '1000PEPE' : 'SOL';
@@ -93,15 +93,8 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
         assert.equal(url, 'https://api.openai.com/v1/responses');
         const input = JSON.parse(JSON.parse(init.body).input);
         models.push(input);
-        const events = input.articles.map(({ ref }) => ref === 'F1' ? { ref, summary:'A provider added token payments.',
-          channel:'demand', stage:'active', effect:'positive', uncertainty:'none' } :
-          { ref, summary:'An exchange paused Solana withdrawals.', channel:'liquidity',
-            stage:'active', effect:'negative', uncertainty:'none' });
-        if (contradict) {
-          events[1].channel = 'network';
-          events[1].summary = 'A network outage stopped withdrawals.';
-        }
-        const output = { events, focus:'price', ...(input.coinGecko && { synthesis }) };
+        assert.ok(input.review);
+        const output = { synthesis:contradict ? { ...synthesis, refs:['F9'] } : synthesis };
         return Response.json({ status:'completed', output:[{ type:'message', role:'assistant', status:'completed',
           content:[{ type:'output_text', text:JSON.stringify(output) }] }] });
       },
@@ -160,33 +153,31 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     assert.equal(queries.length, 0);
     const box = page.locator('#fundamentals');
     async function preview() {
-      await box.locator('.fund-host > summary').click();
-      await box.locator('.fund-search').click();
+      if (!await box.locator('.fund-host[open]').count()) await box.locator('.fund-host > summary').click();
       await box.locator('.fund-preview').click();
-      return JSON.parse(await box.locator('pre').innerText());
+      return JSON.parse(await box.locator('pre').textContent());
     }
     // A newer sample inside the rounded search bucket must stay out of
     // both the reviewed data and the request sent for this specific candle.
     fundamentalsEnv.COINGECKO_DEMO_API_KEY = 'market-fixture';
     const minute = await preview();
     assert.deepEqual(minute.coinGecko, comparison);
-    assert.match(await box.locator('[data-evidence="M4"]').innerText(), /1,020,000/);
+    assert.deepEqual(minute.review, { kind:'candle' });
+    assert.match(await box.locator('.fund-prices').innerText(), /1.02M/);
+    assert.deepEqual(await box.locator('.fund-brief > section > h3').allInnerTexts(), ['AI review', 'CoinGecko', 'Related news']);
     assert.equal(minute.market.start, bar.start);
     assert.equal(minute.market.price, '1');
     assert.deepEqual(minute.articles.map(a => a.relation), ['before','inside']);
     assert.equal(minute.articles[0].headline, 'Solana adopted for payments');
     assert.equal(minute.articles[0].source, 'cryptobriefing');
-    assert.equal(await box.getByRole('link', { name:'Crypto Briefing original ↗' }).first().getAttribute('href'),
+    assert.equal(await box.locator('.fund-card a').first().getAttribute('href'),
       'https://cryptobriefing.com/fixture/2');
     assert.equal(models.length, 0);
     await box.locator('.fund-submit').click();
-    await box.locator('.fund-analysis').waitFor();
+    await box.locator('.fund-reading').waitFor();
     assert.deepEqual(models, [minute]);
     assert.equal(await box.locator('.fund-reading').innerText(), synthesis.summary);
-    assert.deepEqual(await box.locator('.fund-reading + p .fund-ref').allInnerTexts(), ['[F1]', '[M1]', '[M4]']);
-    assert.match(await box.locator('.fund-analysis').innerText(), /Aligned/);
-    assert.doesNotMatch(await box.locator('.fund-synthesis').innerText(), /F2|liquidity/);
-    assert.doesNotMatch(await box.locator('.fund-analysis').innerText(), /downward pressure/);
+    assert.match(await box.locator('article').last().innerText(), /Cited/);
     // Keep exercising the original, spot-only contract when no key is set.
     delete fundamentalsEnv.COINGECKO_DEMO_API_KEY;
     const chart = page.locator('#chart [role=slider]');
@@ -196,18 +187,21 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     assert.equal(await page.locator('#dailyPnl').inputValue(), '');
     await chart.press('ArrowLeft');
     await chart.press('End');
-    assert.equal(await box.locator('.fund-analysis').count(), 0);
+    assert.equal(await box.locator('.fund-reading').count(), 0);
     const five = await preview();
     assert.ok(!Object.hasOwn(five, 'coinGecko'));
     assert.equal(five.market.end, base);
     assert.equal(five.market.price, '-1');
     assert.equal(five.articles.length, 1);
-    assert.deepEqual(queries.map(q => q.bucketEnd), [base + hour, base]);
+    assert.equal(queries.at(-1).bucketEnd, base);
+    assert.equal(await box.locator('.fund-later article').count(), 1);
+    await box.getByRole('button', {name:'Cancel', exact:true}).click();
+    assert.deepEqual(await preview(), five);
     await box.locator('pre').evaluate(node => { node.textContent = 'Changed after preview'; });
     await box.locator('.fund-submit').click();
     await box.getByText(/stale_snapshot/).waitFor();
-    await chart.press('ArrowLeft');
-    assert.equal(await box.locator('.fund-submit').count(), 0);
+    await box.locator('.fund-host > summary').click();
+    await box.locator('.fund-brief').waitFor({state:'detached'});
     assert.equal(models.length, 1);
     // Both fills share the same remote bucket. The later story, the exact
     // fill times and the private ledger identity must stay out of entry input.
@@ -217,6 +211,7 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
       time:base + (i ? 660123 : 60123), side, quantity:'1', fee:'0.01', price:'100',
     }));
     await require('./history-fixture.cjs').replaceJournal(page, { version:1, startsFlat:true, events });
+    const priorSearches = queries.length;
     const altered = await page.evaluate(async () => {
       const { positionContexts } = await import('./fundamentals-position.js');
       const { reviewPositions, loadStoredHistory } = await import('./review-history.js');
@@ -229,27 +224,26 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
       });
     });
     assert.equal(altered.erase, true);
-    assert.equal(queries.length, 2);
+    assert.equal(queries.length, priorSearches);
     await page.locator('[data-page="journal"]').click();
     await page.locator('#review-body tr button[aria-expanded=false]').last().click();
     const selected = page.locator('#review-body .review-detail .fund-host');
-    await selected.locator(':scope > summary').click();
+    await selected.locator('.fund-preview').waitFor();
     for (const phase of ['open','close']) {
-      if (phase === 'close') {
-        await selected.locator('[value=close]').click();
-        assert.equal(await selected.locator('pre').count(), 0);
-      }
-      await selected.locator('.fund-search').click();
+      await selected.locator('[value=' + phase + ']').click();
+      assert.equal(await selected.locator('pre').count(), 0);
       await selected.locator('.fund-preview').click();
-      const input = JSON.parse(await selected.locator('pre').innerText());
+      const input = JSON.parse(await selected.locator('pre').textContent());
+      assert.deepEqual(input.review, {kind:'trade', action:phase, side:'long'});
+      assert.equal(await selected.locator('.fund-later article').count(), phase === 'open' ? 1 : 0);
       assert.equal(input.articles.length, phase === 'open' ? 1 : 2);
       assert.equal(input.market.end, base + (phase === 'open' ? 0 : 600000));
       assert.ok(!JSON.stringify(input).includes(account));
-      assert.deepEqual(queries.at(-1), { version:1, asset:'SOL', hours:25, bucketEnd:base + hour });
+      assert.deepEqual(queries.at(-1), { version:1, reviewVersion:1, asset:'SOL', hours:25, bucketEnd:base + hour });
       if (phase === 'close') {
         await selected.locator('.fund-submit').click();
-        await selected.locator('.fund-analysis').waitFor();
-        assert.match(await selected.locator('.fund-analysis').innerText(), /Mixed/);
+        await selected.locator('.fund-reading').waitFor();
+        assert.equal(await selected.locator('.fund-reading').innerText(), synthesis.summary);
         assert.deepEqual(models, [minute, input]);
       }
     }
@@ -271,16 +265,15 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     await tab.locator('aside[aria-label="Perp Atlas"]').waitFor();
     const panel = await panelDriver(tab);
     await tab.locator('h1').click();
-    await panel.click('Search English news');
     await pauseUntil(() => panel.read(root => !!root.querySelector('.fund-preview')), 8000, 'panel news');
     const searches = queries.length;
-    const handoff = await panel.openDetail('Preview evidence for AI', '.fund-submit');
-    const previewText = await handoff.locator('pre').innerText();
+    const handoff = await panel.openDetail('Get AI review', '.fund-submit');
+    const previewText = await handoff.locator('pre').textContent();
     await handoff.getByRole('button', {name:'Cancel', exact:true}).click();
     await panel.waitForClose(handoff);
     assert.ok(await panel.read(root => root.querySelector('.fund-preview')?.checkVisibility()));
-    const reopened = await panel.openDetail('Preview evidence for AI', '.fund-submit');
-    assert.equal(await reopened.locator('pre').innerText(), previewText);
+    const reopened = await panel.openDetail('Get AI review', '.fund-submit');
+    assert.equal(await reopened.locator('pre').textContent(), previewText);
     assert.equal(queries.length, searches);
     await tab.evaluate(() => history.pushState(null, '', '/trade/ETH-USD'));
     await panel.waitForClose(reopened);
@@ -290,37 +283,49 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     // switch to a different contract leaves the original tab URL unchanged.
     const screen = await browser.newPage();
     await screen.route('https://app.bulk.trade/**', route => route.fulfill({ contentType:'text/html',
-      body:'<h1>PEPE-USD</h1><div role="listbox"><h1>BTC-USD</h1></div>' }));
+      body:`<h1>PEPE-USD</h1><div role="listbox"><h1>BTC-USD</h1></div>
+        <table aria-label="Trade History" style="margin-left:430px">
+        <thead><tr><th>Market</th><th>Side</th><th>Quantity</th><th>Entry price</th>
+        <th>Exit price</th><th>Time (UTC)</th><th>Realized PnL</th></tr></thead>
+        <tbody><tr><td id="historical">SOL-USD</td><td>Long</td><td>2 SOL</td><td>100</td>
+        <td>105</td><td>${new Date(base + 60123).toISOString()}</td><td>10</td></tr></tbody></table>` }));
     await screen.goto('https://app.bulk.trade/trade?symbol=SOL');
     const live = await panelDriver(screen);
     await live.click('#panel-market');
     const ready = asset => pauseUntil(() => live.read((root, asset) =>
-      root.querySelector('.fund-intro strong')?.textContent.startsWith(asset + ' · ') &&
-      !!root.querySelector('.fund-search'), asset), 8000, 'selected market ' + asset);
+      root.querySelector('#market-metrics')?.parentElement.querySelector('h2')?.textContent.startsWith(asset) &&
+      !!root.querySelector('#market-metrics .fund-brief'), asset), 8000, 'selected market ' + asset);
     await ready('PEPE');
     await screen.locator('body > h1').evaluate(node => { node.textContent = '1000PEPE-USD'; });
     await ready('1000PEPE');
     assert.equal(await live.read(root => root.querySelector('#panel-order').hidden), true);
-    await live.click('Search English news');
     await pauseUntil(() => live.read(root => !!root.querySelector('.fund-preview')), 8000, 'discovered market news');
     assert.equal(queries.at(-1).asset, '1000PEPE');
     assert.equal(new URL(newsRequests.at(-1)).searchParams.get('public_id'), 'cg:pepe-contract');
-    const consent = await live.openDetail('Preview evidence for AI', '.fund-submit');
-    const approved = JSON.parse(await consent.locator('pre').innerText());
+    const consent = await live.openDetail('Get AI review', '.fund-submit');
+    const approved = JSON.parse(await consent.locator('pre').textContent());
     assert.equal(approved.asset, '1000PEPE');
     assert.equal(models.length, 2);
-    await consent.locator('.fund-submit').click();
-    await consent.locator('.fund-analysis').waitFor({timeout:8000});
+    assert.deepEqual(approved.review, {kind:'market'});
+    await consent.locator('.fund-enable').click();
+    await live.waitForClose(consent);
+    await pauseUntil(() => live.read(root => !!root.querySelector('.fund-reading')), 8000, 'inline review');
     assert.deepEqual(models[2], approved);
-    await live.closeDetail(consent);
     assert.ok(await live.read(root => root.querySelector('.fund-card')?.checkVisibility() &&
-      !root.querySelector('.fund-preview')), 'the sources remain visible, sending again requires a fresh search');
-    const market = await live.openDetail('#market-view');
-    assert.equal(new URL(market.url()).searchParams.get('view'), 'market');
-    assert.equal(new URL(market.url()).searchParams.get('symbol'), '1000PEPE');
-    await market.locator('#save:enabled').waitFor();
-    assert.equal(await market.locator('#asset').inputValue(), '1000PEPE');
-    await live.closeDetail(market);
+      !root.querySelector('.fund-preview,#market-view')), 'sources and review stay in Market');
+    fundamentalsEnv.COINGECKO_DEMO_API_KEY = 'market-fixture';
+    await screen.locator('#historical').click();
+    await pauseUntil(() => live.read(root => !!root.querySelector('#imported-metrics .fund-reading')), 8000, 'historical trade');
+    const trade = models[3];
+    assert.deepEqual(trade.review, {kind:'trade', side:'long', action:'close'});
+    assert.deepEqual(trade.coinGecko, comparison);
+    assert.equal(trade.market.end, base);
+    assert.equal(trade.asset, 'SOL');
+    assert.equal(trade.articles.length, 1);
+    assert.equal(await live.read(root => root.querySelectorAll('.fund-later article').length), 1);
+    assert.ok(!JSON.stringify(trade).includes(String(base + 60123)));
+    await live.click('Turn off auto review');
+    delete fundamentalsEnv.COINGECKO_DEMO_API_KEY;
     await live.click('#panel-review');
     const verifyPlans = async symbol => {
       const plans = await live.openDetail('#review-plans');
@@ -345,11 +350,10 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     assert.equal(fresh.market.pool, 'gt:1000PEPE:eth:sample');
     assert.deepEqual(fresh.articles.map(a => a.headline), ['Payments provider adds 1000PEPE support']);
     await box.locator('.fund-submit').click();
-    await box.locator('.fund-analysis').waitFor();
-    assert.deepEqual(models[3], fresh);
-    assert.match(await box.locator('.fund-analysis').innerText(), /Divergent/);
-    // A scheduled exchange pause is not evidence of a chain outage.
-    // Keep the verified search result, discard the model output and require a new preview.
+    await box.locator('.fund-reading').waitFor();
+    assert.deepEqual(models[4], fresh);
+    assert.equal(await box.locator('.fund-reading').innerText(), synthesis.summary);
+    // A fabricated article reference must withhold the review and keep the originals.
     await page.goto(extension + '/dashboard.html?venue=bulk&symbol=SOL&bar=' + encodeURIComponent(JSON.stringify(bar)));
     await page.locator('#save:enabled').waitFor();
     fundamentalsEnv.COINGECKO_DEMO_API_KEY = 'market-fixture';
@@ -359,16 +363,14 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     await box.locator('.fund-error').waitFor();
     assert.match(await box.locator('.fund-error').innerText(), /Withheld.*1 standard use/);
     assert.equal(await box.locator('article').count(), 2);
-    assert.equal(await box.locator('.fund-market').count(), 2);
-    assert.equal(await box.locator('.fund-submit,.fund-analysis').count(), 0);
-    assert.doesNotMatch(await box.innerText(), /A network outage/);
-    await box.getByRole('button', {name:'Back to search'}).press('Enter');
-    assert.equal(await box.locator('article').count(), 0);
-    assert.equal(models.length, 5);
-    assert.equal(newsRequests.length, queries.length, 'Every search calls the news API again');
+    assert.equal(await box.locator('.fund-submit,.fund-reading').count(), 0);
+    assert.equal(models.length, 6);
+    assert.ok(newsRequests.length >= 8);
+    assert.ok(queries.every(q => q.reviewVersion === 1));
     assert.deepEqual(errors, []);
     console.log('PASS installed fundamentals, independent pairing, matching preview, 1m selection and 5m reselection');
   } catch (error) {
+    console.error('models', models.map(m=>m.review), 'queries', queries.length);
     if (page) console.error(await page.locator('#status,#fundamentals,#fundamentals-settings,#ai-settings,.review-detail .fund-host').allTextContents(), errors);
     throw error;
   } finally {

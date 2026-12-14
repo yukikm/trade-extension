@@ -45,13 +45,12 @@
     hiddenPath,
     routeGeneration = 0,
     draftRevision = 0;
-  let dockRight = false;
 
   const panelCss = `
-    :host { all:initial; position:fixed; z-index:2147483646; left:12px; bottom:12px; color-scheme:dark; }
-    :host([data-right]) {left:auto;right:12px}
+    :host { all:initial; position:fixed; z-index:2147483646; left:0; top:0; color-scheme:dark; }
     * {box-sizing:border-box}
-    .card {width:min(358px,calc(100vw - 24px));max-height:calc(100vh - 24px);overflow:auto;overscroll-behavior:contain;scroll-padding-top:110px;
+    .card {--panel-width:initial;--panel-height:initial;width:var(--panel-width,358px);height:var(--panel-height,auto);
+      max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);overflow:auto;overscroll-behavior:contain;scroll-padding-top:110px;
       border:1px solid #52687b;border-radius:10px;background:#142638;color:#f6f6ef;box-shadow:0 8px 34px #0006;
       font:13px/1.48 system-ui,-apple-system,"Noto Sans CJK JP",sans-serif;font-variant-numeric:tabular-nums;scrollbar-width:thin;scrollbar-color:#536a7d transparent}
     [hidden] {display:none!important}
@@ -62,13 +61,13 @@
     button:hover:not(:disabled), select:hover {border-color:#94bed8}
     :focus-visible {outline:2px solid #ffc580;outline-offset:2px}
     .panel-head {position:sticky;top:0;z-index:1;background:#142638}
-    .bar {display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;background:#1d354a}
-    .brand {font-size:15px;letter-spacing:-.4px;font-weight:750;display:flex;gap:6px;align-items:center;white-space:nowrap}
+    .bar {display:flex;align-items:center;gap:4px;padding:9px 8px;background:#1d354a}
+    .brand {font-size:15px;letter-spacing:-.4px;font-weight:750;display:flex;gap:6px;align-items:center;white-space:nowrap;min-width:0}
     .mark {width:24px;height:18px;position:relative;flex:none}
     .mark::before,.mark::after {content:"";position:absolute}
     .mark::before {width:7px;height:7px;right:2px;border-radius:50%;background:#ff7949}
     .mark::after {inset:0;background:currentColor;clip-path: polygon(0 94%, 44% 6%, 69% 55%, 76% 42%, 100% 94%, 82% 94%, 76% 79%, 69% 94%, 44% 44%, 37% 59%, 55% 94%, 35% 94%, 28% 79%, 20% 94%);}
-    .tools {display:flex;gap:3px}
+    .tools {display:flex;gap:3px;margin-left:auto}
     .tools button {padding:4px 6px;min-height:29px;font-size:11px;white-space:nowrap;background:transparent}
     .tools #dismiss {font-size:17px;line-height:1;min-width:29px;border-color:transparent}
     .tools button:hover {background:#36536c}
@@ -78,10 +77,33 @@
     input,select {width:100%;min-width:0;font-size:13px;color:#f6f6ef}
     input[type=checkbox] {width:18px;min-height:18px;margin:0;accent-color:#ffc580}
     .row {display:flex;align-items:end;gap:8px}.row>* {flex:1;min-width:0}
-    .chosen {border:1px solid #52687b;border-radius:8px;padding:9px;background:#1a3045}
-    .chosen strong {font-size:18px;font-weight:650;overflow-wrap:anywhere}
-    .chosen button {display:block;width:100%;margin-top:7px;background:#f7f1e7;color:#142638;font-weight:650}
+    #order-intro {margin:0;color:#dce6ef;font-size:12px;text-wrap:pretty}
+    #order-intro strong {display:block;color:#f6f6ef;font-size:16px;margin-bottom:2px}
+    #trade select:disabled {appearance:none;cursor:default;opacity:1;background:#1a3045;border-color:#32485b;color:#dce6ef}
+    #trade #status:empty,#trade #position-estimate:empty,#trade #order-assessment:empty {display:none}
+    .chosen {display:grid;gap:5px}
+    .chosen .row {align-items:center}
+    .chosen .row .note {flex:2}
+    .chosen strong {font-size:16px;font-weight:650;text-align:right;overflow-wrap:anywhere}
+    .chosen button {width:100%;background:#f7f1e7;color:#142638;font-weight:650}
+    .chosen[data-linked] button {color:#dce6ef;background:transparent;min-height:28px;padding:4px;font-size:12px;font-weight:500}
+    #order-pnl {background:#213b50;border-radius:8px;padding:10px;display:grid;gap:6px;overflow-wrap:anywhere}
+    #order-pnl h3 {margin:0;font-size:13px}
+    #order-pnl .row {flex-wrap:wrap;align-items:start}
+    #order-pnl .row > div {flex:1 1 125px}
+    #order-pnl b {display:block;font:650 18px/1.4 ui-monospace,monospace;font-variant-numeric:tabular-nums}
+    #order-pnl .note {color:#c5d3dd}
+    #order-breakdown {overflow-wrap:anywhere}
+    #order-breakdown p {margin:5px 0}
+    #position-estimate {overflow-wrap:anywhere}
+    #position-estimate small {display:block;color:#c5d3dd}
+    #position-estimate > div {margin-top:5px}
+    #trade summary {padding-block:5px}
+    #trade #order-settings[open] {padding-bottom:7px;border-bottom:1px solid #32485b}
+    #trade #order-settings input:invalid {border-color:#ff9283}
+    @media (pointer:coarse) {#trade :is(button,summary,select,input:not([type=checkbox])) {min-height:40px}}
     .chosen button:enabled:hover,.primary:enabled:hover {background:#ffdbad}
+    .chosen[data-linked] button:enabled:hover {background:#20374c}
     .quote,.note {font-size:11px;color:#b8cbd9;margin:0;overflow-wrap:anywhere;text-wrap:pretty}
     .private-amount::after {content:attr(aria-label);font-variant-numeric:tabular-nums;user-select:none}
     .quote-line {display:flex;gap:6px;align-items:center}
@@ -99,19 +121,23 @@
     .up {color:#64dfbe}.down {color:#ff9283}
     .status {font-size:12px;line-height:1.45;margin:0;color:#f6e4c5;overflow-wrap:anywhere}
     .cta button {font-size:12px;align-self:stretch}
-    .bar .symbol {font-size:11px;font-weight:600;color:#c7d5df;letter-spacing:.04em}
+    .bar .symbol {font-size:11px;font-weight:600;color:#c7d5df;letter-spacing:.04em;overflow:hidden;text-overflow:ellipsis}
+    .card:not(.compact) {container-type:inline-size}
     .compact .symbol {display:none}
     .external {font-size:12px;color:#c5d3dd;background:transparent}
-    @media(max-width:405px){.bar .symbol {display:none}.bar {flex-wrap:wrap;gap:4px;padding-inline:8px}.tools button {padding:3px 5px}}
-    @media(max-width:345px){.brand{font-size:13px}.tools button{padding-inline:3px}.card{scroll-padding-top:145px}}
+    @container (max-width:340px) {
+      .brand {font-size:13px}
+      .tools button {padding-inline:4px}
+    }
+    @media(max-width:345px){.bar {flex-wrap:wrap}.card{scroll-padding-top:145px}}
     .primary {color:#142638;background:#fae6c4;border-color:#fae6c4;font-weight:650}
-    .compact {width:auto;min-width:190px}.compact .bar {border-radius:10px}
+    .compact {width:auto;height:auto;min-width:190px}.compact .bar {border-radius:10px}
     .position-change .position-line {display:flex;justify-content:space-between;gap:8px;font-size:12px;overflow-wrap:anywhere}
     .position-change .position-line b {text-align:right;min-width:0}
     .position-change button {font-size:11px}
     .unsupported {font-size:12px;margin:0}
     .unsupported a {color:inherit}
-    @media(max-height:560px){.card{max-height:calc(100vh - 12px)}:host{bottom:6px}}
+    @media(max-height:560px){.card{max-height:calc(100vh - 12px)}}
 `;
 
   // Build elements directly. DEX pages can require Trusted Types and disallow inline style tags.
@@ -140,15 +166,21 @@
         max,
         value,
         inputmode: 'decimal',
+        autocomplete: 'off',
       });
     const quantityPicker = box(
       'chosen',
-      el('div', { class: 'note', id: 'bound-label' }, tr('取引所の注文数量', 'Order size on exchange')),
-      el('strong', { id: 'size' }, tr('未連携', 'Not linked')),
-      button('pick-size', tr('注文数量欄を選択', 'Select order size field'))
+      el('div', { class: 'row', id: 'size-line', hidden: '' },
+        el('div', { class: 'note', id: 'bound-label' }),
+        el('strong', { id: 'size' }, tr('未連携', 'Not linked'))),
+      button('pick-size', tr('注文数量欄を選択', 'Select order size field'), { 'aria-describedby': 'status' })
     );
     const form = box(
       'fields',
+      el('p', { id: 'order-intro' },
+        el('strong', {}, tr('注文前の損益シミュレーション', 'Estimate your profit or loss')),
+        tr('取引所の注文数量で、費用を引いた損益を試算します。発注はしません。',
+          'Use the size on your exchange to see P&L after costs. This panel never places orders.')),
       box(
         'row',
         label(
@@ -169,8 +201,9 @@
         )
       ),
       quantityPicker,
+      el('p', { id: 'status', role: 'status', class: 'status' }),
       label(
-        tr('試算の入口価格', 'Entry price source'),
+        tr('試算に使う価格', 'Entry price source'),
         choice('source', [
           ['market', tr('公開市場の価格', 'Public market price')],
           ['field', tr('取引所の指値欄', 'Exchange limit price field')],
@@ -193,21 +226,18 @@
         id: 'manual-ui',
         hidden: '',
       }),
-      box('row cta',
-        button('order-analysis',tr('この数量でバックテスト', 'Backtest this size'),{disabled:''}),
-        button('order-history',tr('この方向の類似取引', 'Similar trades on this side'),{disabled:''})),
       el(
         'details',
-        {},
-        el('summary', {}, tr('出口・比較サイズ・費用', 'Exits, comparison size and costs')),
+        { id: 'order-settings' },
+        el('summary', {}, tr('利確・損切・費用・バックテスト設定', 'Target, stop, costs and backtest settings')),
         box(
           'fields',
           box(
             'row',
             label(tr('利確幅 (%)', 'Take profit (%)'), numeric('target', '0.000001', '99.99', '2')),
-            label(tr('損切幅 (%)', 'Stop loss (%)'), numeric('stop', '0.000001', '99.99', '1')),
-            label(tr('比較元本 (%)', 'Compare (%)'), numeric('ratio', '0.1', '1000', '50'))
+            label(tr('損切幅 (%)', 'Stop loss (%)'), numeric('stop', '0.000001', '99.99', '1'))
           ),
+          el('p', { class: 'note' }, tr('どちらもエントリー価格からの値幅です。', 'Both are percentages of the entry price.')),
           box(
             'row',
             label(tr('手数料 (片道 bp)', 'Fee per side (bp)'), numeric('fee', '0', '100', '3.5')),
@@ -217,6 +247,9 @@
             label(tr('保有時間（分）', 'Hold time (min)'), choice('hold', [['5','5'],['15','15'],['30','30'],['60','60']])),
             label(tr('保有費用（bp / 時間）', 'Holding cost (bp/hour)'), numeric('carry', '0', '100', '0'))
           ),
+          el('p', { class: 'note' }, tr('費用は指定値を仮定します。1 bp = 0.01%。', 'Estimates use the costs entered above. 1 bp = 0.01%.')),
+          el('strong', {}, tr('比較・バックテスト', 'Size comparison and backtest')),
+          label(tr('比較する数量（注文数量の何％か）', 'Comparison size (% of order)'), numeric('ratio', '0.1', '1000', '50')),
           label(tr('過去の局面の入口条件', 'Backtest entry condition'), choice('signal-mode', [
             ['threshold', tr('直近15分の現物変動幅', '15-minute spot move')], ['similar', tr('直近の現物5分足に似た局面', 'Similar to latest 5-minute spot candle')]
           ])),
@@ -229,8 +262,7 @@
           button('refresh-history', tr('現物・先物の足を再取得', 'Refresh spot and perp candles'), { hidden: '' }),
           label(tr('過去の局面の出口', 'Backtest exit'), choice('exit-mode', [
             ['time', tr('保有時間で決済', 'Exit after hold time')], ['bracket', tr('利確・損切または保有期限', 'Take profit, stop loss or time limit')]
-          ])),
-          el('p', { class: 'note' }, tr('費用は指定値を仮定します。1 bp = 0.01%。', 'Estimates use the costs entered above. 1 bp = 0.01%.'))
+          ]))
         )
       )
     );
@@ -275,7 +307,7 @@
         'Adds the worst 10% mean of matched same-day independent settlements and costs. Other positions stay fixed. Reported P&L is excluded from safeguards.'
       ))
     );
-    form.append(remembered, rules, daily);
+    form.querySelector('#order-settings').append(rules, remembered);
     form.id = 'trade';
     const cells = [
       [tr('想定元本', 'Notional'), 'n1', 'n2'],
@@ -287,9 +319,8 @@
       [tr('下位10%の平均', 'Bottom 10% average'), 'l1', 'l2'],
       [tr('下振れ後の当日損益', 'Daily P&L after downside'), 'd1', 'd2'],
     ];
-    form.append(
-      el('section',{id:'position-estimate','aria-live':'polite'}),
-      el('section',{id:'order-assessment','aria-live':'polite'}),
+    const breakdown = el('details', { id: 'order-breakdown', hidden: '' },
+      el('summary', {}, tr('注文サイズ別の損益と過去の成績', 'Compare sizes and past results')),
       el(
         'table',
         { class: 'results' },
@@ -313,9 +344,24 @@
         )
       ),
       el('p', { id: 'daily-status', class: 'note', role: 'status', hidden: '' }),
-      p('basis', 'note'),
       el('p', { id: 'signal-status', class: 'note', hidden: '' }),
-      el('p', { id: 'status', role: 'status', class: 'status' })
+      p('history-status', 'note')
+    );
+    const outcome = id => box('', p(id + '-label', 'note'), el('b', { id }));
+    form.append(
+      el('section', { id: 'position-estimate', 'aria-live': 'polite' }),
+      el('section', { id: 'order-pnl', 'aria-live': 'polite', hidden: '' },
+        el('h3', {}, tr('全量を新規で建てた場合の純損益', 'New position · P&L after costs')),
+        box('row', outcome('order-target'), outcome('order-stop')),
+        p('basis', 'note')),
+      el('section', { id: 'order-assessment', 'aria-live': 'polite' }),
+      breakdown,
+      el('div', { id: 'order-actions', class: 'fields', hidden: '' },
+        box('row cta',
+          button('order-analysis', tr('この数量でバックテスト', 'Backtest this size'), { disabled: '' }),
+          button('order-history', tr('類似取引を見る', 'View similar trades'), { disabled: '' })),
+        button('save', tr('計画を保存', 'Save plan'), { class: 'primary', disabled: '' })),
+      daily
     );
     const bar = el(
       'header',
@@ -334,11 +380,7 @@
       { class: 'main', id: 'body' },
       el('p', { id: 'unsupported', class: 'unsupported', hidden: '' }),
       form,
-      box(
-        'row cta',
-        button('save', tr('計画を保存', 'Save plan'), { class: 'primary', disabled: '' }),
-        ...(!symbol && !historyOnly ? [button('dashboard', tr('取引レビューの詳細', 'Full trade review'))] : [])
-      ),
+      ...(!symbol && !historyOnly ? [button('dashboard', tr('取引レビューの詳細', 'Full trade review'))] : []),
       button('saved-plans', tr('保存した計画', 'Saved plans'), { hidden: '', class:'detail-action' }),
       button('jupiter-result', tr('この計画の送信結果リンクを選ぶ', 'Select the submission result link for this plan'), { hidden: '' }),
       button('gm-result', tr('この計画の送信結果リンクを選ぶ','Select submission link for this plan'), {hidden:''})
@@ -346,13 +388,12 @@
     shadow.append(el('section', { class: 'card', 'aria-label': tr('注文前分析', 'Pre-trade analysis') }, box('panel-head', bar), body));
   }
 
-  function createPanel(context, path, forceOpen, marketSymbol, changedMarket, accountSupported = true) {
+  function createPanel(context, path, forceOpen, marketSymbol, changedMarket, layout, accountSupported = true) {
     const routeUrl = location.href;
     const host = document.createElement('aside');
     host.lang = globalThis.PerpAtlasI18n?.language || 'ja';
     host.setAttribute('aria-label', 'Perp Atlas');
     host.setAttribute('data-perp-atlas-panel', '');
-    host.toggleAttribute('data-right', dockRight);
     const shadow = host.attachShadow({ mode: 'closed' });
     const { symbol } = context;
     const editing = !!symbol && globalThis.PerpAtlasHistoryMarket.nativeSymbol(routeUrl) === symbol;
@@ -449,7 +490,8 @@
       if (known) side.value = known;
       else if (venueSideRequired || side.disabled || resetManual) side.value = '';
       side.disabled = Boolean(known) || venueSideRequired;
-      let label = venueSideRequired ? tr('取引所の方向（確認待ち）', 'Side (checking)') : tr('試算方向（手動）', 'Side (manual)');
+      if (venueSideRequired) side.options[0].textContent = tr('数量連携で取得', 'Link size first');
+      let label = venueSideRequired ? tr('取引所の方向', 'Side on exchange') : tr('売買方向', 'Side');
       if (!venueSideRequired && context.side) label = tr('方向（取引所URL）', 'Side (exchange URL)');
       if (detected) label = tr('取引所の方向', 'Side on exchange');
       fixed(byId('side-source'), label);
@@ -501,10 +543,11 @@
       shadow, name:names[context.venue], active:() => active() && open && displayedMarket() === viewSymbol,
       onClose(view) { if (view === 'daily-editor') editor = null; },
     });
+    globalThis.PerpAtlasPanelLayout.mount({ shadow, tr, layout, setWide: details?.setWide });
     function send(type, more = {}) {
       const toDetail = ['open-analysis', 'live-analysis', 'live-daily-editor', 'live-click-review'].includes(type);
       if (toDetail) cancelCandle();
-      if (globalThis.PerpAtlasHistoryMarket.usesSelection(type, more)) {
+      if (globalThis.PerpAtlasHistoryMarket.usesSelection(type, more) && (viewSymbol || more.section !== 'connections')) {
         if (!active() || !viewSymbol || viewSymbol !== displayedMarket()) return Promise.resolve({ok:false});
         if (viewSymbol !== symbol || !editing) more = { ...more, screenSymbol:viewSymbol };
       } else if (type === 'open-analysis' && historyPage && ['journal','plans'].includes(more.section)) {
@@ -534,7 +577,8 @@
       }
       byId('position-estimate')?.replaceChildren();
       byId('order-assessment')?.replaceChildren();
-      shadow.querySelector('.results').hidden = false;
+      byId('order-actions').hidden = byId('order-pnl').hidden = byId('order-breakdown').hidden = true;
+      for (const id of ['order-target', 'order-stop', 'history-status']) fixed(byId(id), '');
       fixed(byId('basis'), '');
       byId('signal-status').hidden = true;
       fixed(byId('signal-status'), '');
@@ -567,7 +611,9 @@
             ? priceFormat.format(sizeValue(state)) + ' ' + state.unit
             : null;
         fixed(byId('size'), value || sizeLabels[state.status] || sizeLabels.idle);
-        fixed(byId('bound-label'), tr('取引所の注文数量 · ', 'Order size on exchange · ') + (names[context.venue] || context.venue) + ' ' + symbol);
+        byId('size-line').hidden = state.status === 'idle';
+        byId('pick-size').parentElement.toggleAttribute('data-linked', linkedSize(state));
+        fixed(byId('bound-label'), (names[context.venue] || context.venue) + tr(' の注文数量', ' order size'));
         fixed(byId('pick-size'), context.venue === 'jupiter' ? tr('Amount（担保）欄を選択', 'Select Amount (collateral) field') : state.status === 'bound' ? tr('注文数量欄を選び直す', 'Reselect order size field') : tr('注文数量欄を選択', 'Select order size field'));
       } else {
         price = state;
@@ -834,6 +880,10 @@
     function showAssessment({ assessment, assessmentNote, assessmentExclusions }) {
       const section = byId('order-assessment');
       section.replaceChildren();
+      // Keep the eligibility explanation with the comparison it describes.
+      // A qualified independent estimate is useful alongside the exit amounts.
+      if (assessment?.status === 'eligible') byId('order-breakdown').before(section);
+      else byId('order-breakdown').append(section);
       if (assessment?.status !== 'eligible') {
         section.append(el('p', {class:'note'}, tr('期待損益は推定保留。', 'Expected P&L withheld. ') + (assessmentNote ?? '')));
       } else {
@@ -876,6 +926,27 @@
       if (area === 'local' && Object.hasOwn(changes, 'holdoutAssessmentRevision')) updateEstimate();
     };
     chrome.storage?.onChanged?.addListener(changedAssessment);
+    function showOrderOutcomes(estimate, draft) {
+      const position = estimate.positionComparison;
+      const purpose = position?.current?.purpose;
+      const reducing = closingSize(size) || ['reduce', 'close', 'reverse'].includes(purpose);
+      // A full-size opening scenario is not the result of reducing an existing
+      // position. Use the verified position calculation for those orders.
+      if (position && position.current?.reason !== 'snapshot')
+        globalThis.PerpAtlasPositionEstimateUI?.render(byId('position-estimate'), position, { privateValues: true });
+      byId('order-actions').hidden = false;
+      byId('order-breakdown').hidden = closingSize(size);
+      if (reducing) return;
+      byId('order-pnl').hidden = false;
+      for (const [id, label, pct, value] of [
+        ['order-target', tr('利確時', 'At target'), draft.targetPct, estimate.current.takeProfit],
+        ['order-stop', tr('損切時', 'At stop'), draft.stopPct, estimate.current.stopLoss],
+      ]) {
+        fixed(byId(id + '-label'), label + ' · ' + priceFormat.format(pct) + '%');
+        fixed(byId(id), (value > 0 ? '+' : '') + amount(value));
+        byId(id).className = value > 0 ? 'up' : value < 0 ? 'down' : '';
+      }
+    }
     function updateEstimate() {
       const own = ++generation;
       clearTimeout(debounceTimer);
@@ -893,7 +964,12 @@
       if (!matchesMarket) return status(tr(
         '画面の市場と注文URLの' + symbol + 'が一致するまで試算を保留します。',
         'Estimates paused until the displayed market matches ' + symbol + ' in the order URL.'));
-      if (!byId('unit').value) return status(tr('数量欄に表示されている単位を選んでください。', 'Choose the unit shown in the size field.'));
+      if (!byId('unit').value) return status(tr('取引所の数量欄と同じ単位を選んでください。', 'Choose the unit shown in the size field.'));
+      if (size.status === 'idle') return status(context.venue === 'jupiter'
+        ? tr('「Amount（担保）欄を選択」を押し、取引所のAmount欄をクリックしてください。',
+          'Select the button above, then click Amount on Jupiter.')
+        : tr('「注文数量欄を選択」を押し、取引所の数量欄をクリックしてください。',
+          'Select the button above, then click the size field on the exchange.'));
       if (closingSize(size) && !accountTracking?.observation())
         return status(tr('決済専用注文の対象建玉を確認するため、口座の自動取得を有効にしてください。','Track the order account to verify the target of this reduce-only order.'));
       if (!linkedSize(size) || !Number.isFinite(sizeValue(size)) || sizeValue(size) <= 0)
@@ -955,10 +1031,9 @@
           if (orderIdentity() !== draftIdentity) return updateEstimate();
           estimate = result.estimate;
           estimate.orderIdentity = draftIdentity;
-          shadow.querySelector('.results').hidden = closingSize(size);
-          globalThis.PerpAtlasPositionEstimateUI?.render(byId('position-estimate'),estimate.positionComparison,{privateValues:true});
-          showAssessment(estimate);
           if (estimate.validUntil <= Date.now()) return updateEstimate();
+          showOrderOutcomes(estimate, draft);
+          showAssessment(estimate);
           if ((source !== 'market' || estimate.validUntil < market?.validUntil) && Number.isFinite(estimate.validUntil)) {
             estimateTimer = setTimeout(() => {
               if (!active() || own !== generation) return;
@@ -1036,7 +1111,8 @@
             '過去平均 ' + estimate.evaluated + '件 · 現物15分変動幅 ' + draft.thresholdPct + '%、',
             'Historical sample: ' + estimate.evaluated + ' · 15-minute spot move ' + draft.thresholdPct + '% · '
           );
-          status(estimate.evaluated > 0
+          status('');
+          fixed(byId('history-status'), estimate.evaluated > 0
             ? selection + tr('保有上限 ' + draft.holdMinutes + '分での市場再生。', 'Market replay with a ' + draft.holdMinutes + '-minute hold limit.') +
               (estimate.priceBasis === 'oracle' ? tr('オラクル参照価格での仮想約定。先物出来高は未取得。', ' Simulated fills use oracle prices. Perp volume is unavailable.') : '')
             : estimate.historyReason || tr('市場履歴の平均は未取得です。', 'Historical average unavailable.'));
@@ -1156,19 +1232,12 @@
       byId('toggle').textContent = value ? tr('畳む', 'Collapse') :
         historyOnly ? tr('取引レビュー', 'Trade review') : tr('注文前分析', 'Pre-trade analysis');
       byId('toggle').setAttribute('aria-expanded', String(value));
+      byId('toggle').title = byId('toggle').textContent;
       byId('dock').hidden = !value;
       if (value && editing && hasPublic && byId('source').value === 'market' && !market && !document.hidden)
         refreshMarket();
       updateEstimate();
     }
-    function place() {
-      host.toggleAttribute('data-right', dockRight);
-      byId('dock').textContent = dockRight ? tr('左へ移動', 'Move left') : tr('右へ移動', 'Move right');
-    }
-    byId('dock').onclick = () => {
-      dockRight = !dockRight;
-      place();
-    };
     byId('toggle').onclick = () => setOpen(!open);
     byId('dismiss').onclick = () => {
       hiddenPath = path;
@@ -1584,7 +1653,6 @@
       byId('source').value = 'field';
       byId('source').options[0].disabled = true;
     }
-    place();
     setOpen(editing || historyOnly || forceOpen || (context.venue === 'phoenix' && path === '/'));
     if (historyOnly) insights?.review();
     else if (changedMarket) insights?.market();
@@ -1688,6 +1756,8 @@
       const result = await chrome.runtime.sendMessage({ type: 'read-venue', path, fromPath });
       if (own !== routeGeneration || routeUrl !== location.href || !result?.available || !result.context)
         return;
+      const layout = await globalThis.PerpAtlasPanelLayout.read(result.context.venue);
+      if (own !== routeGeneration || routeUrl !== location.href) return;
       if (!observingNativeActions && globalThis.PerpAtlasAccountSnapshot) {
         observingNativeActions = true;
         globalThis.PerpAtlasAccountSnapshot.observeNativeActions(result.context.venue, () => {
@@ -1701,7 +1771,7 @@
       const previous = lastMarket || result.previousMarket;
       const changedMarket = Boolean(symbol && previous && symbol !== previous);
       lastMarket = symbol;
-      panel = createPanel(result.context, path, forceOpen, symbol, changedMarket, result.accountSupported);
+      panel = createPanel(result.context, path, forceOpen, symbol, changedMarket, layout, result.accountSupported);
     } catch {
       if (own === routeGeneration) panel?.destroy();
     }

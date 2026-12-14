@@ -395,6 +395,7 @@ async function main() {
     }
     if (installed) {
       await panel.read(root => {
+        root.getElementById('order-settings').open = true;
         root.getElementById('order-rules').open = true;
         root.getElementById('rule-name').value = 'SOL test';
       });

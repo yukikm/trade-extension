@@ -115,6 +115,36 @@ test('no additional market request without a key, AI access or articles', async 
   }
 });
 
+test('review history is independent of news availability and model access, and still respects the daily cap', async t => {
+  const old = at - 40 * 86_400_000;
+  const target = {...query, reviewVersion:1, bucketEnd:end - 40 * 86_400_000};
+  const {session,calls} = setup(t, {
+    overrides:{FUNDAMENTALS_LICENSE:JSON.stringify({...license, requestsPerDay:1})},
+    read:() => Response.json({prices:[[old,10]], market_caps:[[old,100]], total_volumes:[[old,0]]}),
+  });
+  const search = await session({modelKey:''});
+  const page = await search(target);
+  assert.equal(page.model,null);
+  assert.equal(page.gaps[0].reason,'archive_limit');
+  assert.deepEqual(page.coinGecko,[{at:old,priceUsd:10,marketCapUsd:100,volume24hUsd:0}]);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].url.hostname,'pro-api.coingecko.com');
+  assert.equal((await search(target)).coinGecko,null);
+  assert.equal(calls.length,1);
+});
+
+test('a live review clips news at today and never includes reports after retrieval', async t => {
+  const {session,calls} = setup(t, {count:0});
+  const search = await session();
+  const page = await search({...query,reviewVersion:1});
+  assert.deepEqual(page.coinGecko,expected);
+  assert.equal(calls.length,2);
+  const news = calls.find(c => c.url.hostname === 'api.cryptobriefing.com').url;
+  assert.equal(news.searchParams.get('to_date'),new Date(at).toISOString().slice(0,10));
+  assert.equal(news.searchParams.get('from_date'),new Date(end - 169 * hour).toISOString().slice(0,10));
+  assert.equal(page.gaps[0].from,at + 1);
+});
+
 test('market failure or inconsistent observations preserve the articles and mark history unavailable', async t => {
   const invalid = [
     { prices: [] }, { prices: [[past, 1], [past, 2]] }, { prices: [[at + 1, 5], [past, 2]] },

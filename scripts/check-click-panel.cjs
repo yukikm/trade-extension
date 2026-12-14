@@ -33,8 +33,10 @@ document.querySelector('#btc').onclick=()=>{
 </script></html>`;
 
 async function check(locale) {
+  const { spotSeries } = await import('../extension/spot-series.js');
   const browser = await launchInstalled(locale, ['--host-resolver-rules=MAP * ~NOTFOUND']);
   const lang = locale.startsWith('en') ? 'en' : 'ja';
+  const headings = lang === 'en' ? ['AI review', 'CoinGecko', 'Related news'] : ['AIの講評', 'CoinGecko', '関連記事'];
   const errors = [], requests = [];
   try {
     browser.setDefaultTimeout(7000);
@@ -52,12 +54,18 @@ async function check(locale) {
         Number(url.searchParams.get('endTime')) + 1;
       if (Number(url.searchParams.get('startTime')) === start)
         return route.fulfill({ json:[3,6,12].map(i => [start + bar*i,100+i,120,99,105,4]) });
-      const base = url.searchParams.get('symbol') === 'BTC-USD' ? 90000 : 100;
+      const spec = spot && Object.values(spotSeries).find(market => url.pathname.includes(market.pool));
+      if (spot && !spec) return route.abort();
+      const symbol = spot ? spec.symbol : url.searchParams.get('symbol')?.split('-')[0];
+      const base = ({ SOL:100, BTC:90000, ETH:3000 }[symbol] ?? 100) + (spot ? 20 : 0);
       const rows = Array.from({length:36},(_,i)=>{
         const price = base + i * 0.25;
         return [(before - bar * (36-i))/(spot?1000:1),price,price+1,price-1,price,6];
       });
-      return route.fulfill({ json:spot ? {data:{attributes:{ohlcv_list:rows}}} : rows });
+      return route.fulfill({ json:spot ? {meta:{
+        base:{address:spec.token,coingecko_coin_id:spec.coin},
+        quote:{address:spec.counter,coingecko_coin_id:spec.counterCoin},
+      },data:{attributes:{ohlcv_list:rows}}} : rows });
     });
     const { manifest } = await workerInfo(browser, locale);
     const dashboard = await browser.newPage();
@@ -75,10 +83,15 @@ async function check(locale) {
     const panel = await panelDriver(page);
     const display = () => panel.read(root => {
       const area = root.getElementById('insight');
+      const groups = [...area.querySelectorAll('.fund-brief > section')];
       return {
         active: root.querySelector('#context-nav [aria-pressed=true]')?.textContent,
         headline: area.querySelector('h2')?.textContent,
         labels: area.innerText,
+        headings: groups.map(group => group.querySelector('h3')?.innerText),
+        spot: groups[1]?.innerText || '',
+        news: groups[2]?.innerText || '',
+        extras: !!area.querySelector('#market-view, #market-quote, #market-venue, #imported-metrics, #review-summary'),
         amounts: [...area.querySelectorAll('b[aria-label]')].map(n=>n.getAttribute('aria-label')),
         scenario: [...area.querySelectorAll('#scenario-output b')].map(n=>n.getAttribute('aria-label')),
         overflow: area.scrollWidth - area.clientWidth,
@@ -95,6 +108,15 @@ async function check(locale) {
       if (lang === 'en' && process.env.PANEL_SCREENSHOTS)
         await card.screenshot({ path: path.join(process.env.PANEL_SCREENSHOTS, label + '.png') });
     };
+    const marketFor = async (symbol, price) => {
+      const state = await until(s => s.headline === symbol && s.spot.includes(price) &&
+        /not connected|未接続/i.test(s.news), symbol + ' market');
+      assert.deepEqual(state.headings, headings);
+      assert.equal(state.extras, false);
+      assert.doesNotMatch(state.labels, /9\.80|100\.0%|Win rate|勝率|fixture-wallet|order-B/);
+      assert.deepEqual(state.amounts, [], 'No private trade metrics in Market');
+      return state;
+    };
     assert.equal((await display()).active, lang === 'en' ? 'Order' : '注文前');
     await panel.setUnit('SOL');
     await panel.select('side','long');
@@ -108,14 +130,22 @@ async function check(locale) {
     assert.ok(review.amounts.includes('100.0%'));
     assert.doesNotMatch(review.labels, /fixture-wallet|order-A|order-B|9\.80/);
     assert.equal(browser.pages().length, tabs);
+    await panel.click('#recent-close-0');
+    await until(s => s.amounts.includes('2026-12-02 00:15:00 UTC') && s.amounts.includes('+$9.80') &&
+      /not connected|未接続/i.test(s.news), 'Review opens an imported close and its dated analysis');
     await page.locator('#sol').click();
-    const market = await until(s => s.amounts.includes('100.0%') && s.labels.includes('$108.75'), 'market');
-    assert.ok(market.amounts.includes('+$9.80'));
+    const market = await marketFor('SOL', '$128.75');
     await screen('market');
     await page.locator('#close').click();
     await page.locator('#search').click();
     await page.locator('#other').evaluate(el => el.click());
     assert.deepEqual(await display(), market, 'actions, unrelated inputs and script clicks must not switch views');
+    const settings = await panel.openDetail(lang === 'en' ? 'Connect news and AI' : '記事・AIの接続設定',
+      '#fundamentals-settings[open]');
+    assert.equal(new URL(settings.url()).searchParams.get('view'), 'connections');
+    await settings.locator('.panel-settings[open] #ai-settings[open]').waitFor();
+    await panel.closeDetail(settings);
+    await marketFor('SOL', '$128.75');
     await page.locator('#positions').click();
     await until(s => s.labels.match(/Select an open position|保有建玉/), 'positions tab');
     await page.locator('#open').click();
@@ -133,14 +163,22 @@ async function check(locale) {
     await page.locator('#history').click();
     await until(s => s.labels.match(/Select a history row|履歴から明細/), 'history tab');
     await page.locator('#closed').click();
-    await until(s => s.labels.match(/Matched to imported|取込履歴と一致/), 'matching imported round trip');
+    const trade = await until(s => s.labels.match(/Matched to imported|取込履歴と一致/) &&
+      /not connected|未接続/i.test(s.news), 'matching imported round trip');
+    assert.deepEqual(trade.headings, headings);
+    assert.match(trade.spot, /126[.]5/, 'dated public spot remains available without a news code');
+    assert.ok(trade.amounts.includes('2026-12-02 00:15:00 UTC'));
+    assert.ok(trade.amounts.includes('+$9.80'));
     assert.equal(requests.some(url => url.includes('startTime=' + start)), false);
     await panel.click('#compare-exits');
     const comparison = await until(s => s.rows === 3, 'exit scenarios');
     for (const change of ['-$4.00','+$2.00','+$14.00']) assert.ok(comparison.amounts.includes(change), change);
     await screen('history');
     await page.locator('#other').click();
-    await until(s => s.headline.includes('ETH') && !s.rows && s.labels.match(/No unique|一意に/), 'other market');
+    const unmatched = await until(s => s.headline.includes('ETH') && !s.rows && s.labels.match(/No unique|一意に/), 'other market');
+    assert.match(unmatched.labels, /Fill time unavailable|約定日時を確認できません/);
+    assert.deepEqual(unmatched.headings, []);
+    assert.ok(!unmatched.amounts.includes('+$9.80'));
     await page.locator('#qty').click();
     await page.locator('#qty').fill('3');
     await until(s => s.active === (lang === 'en' ? 'Order' : '注文前'), 'return to order');
@@ -151,8 +189,7 @@ async function check(locale) {
     await panel.click('#compare-exits');
     await until(s => !s.rows && s.labels.match(/No verified|照合できる取引/), 'deletion before request');
     await page.locator('#btc').click();
-    const btc = await until(s => s.headline === 'BTC' && s.labels.includes('90,008.75'), 'SPA market switch');
-    assert.ok(!btc.amounts.includes('+$9.80'));
+    await marketFor('BTC', '$90,028.75');
     assert.deepEqual(await card.count(), 1);
     assert.equal(await page.locator('#qty').inputValue(), '3');
     const seen = await page.evaluate(() => window.seen);
@@ -161,7 +198,7 @@ async function check(locale) {
     await page.locator('#eth').click();
     await page.waitForURL(origin + '/trade/ETH-USD');
     await card.waitFor();
-    await until(s => s.headline === 'ETH' && s.labels.includes('$108.75'), 'full document market switch');
+    await marketFor('ETH', '$3,028.75');
     assert.equal(requests.some(url => /order-B|fixture-wallet|close-1|order-A/.test(url)),false);
     assert.deepEqual(errors, []);
     console.log('PASS '+lang+' market, trade match, exits, position, order restore and SPA navigation');

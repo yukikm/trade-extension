@@ -11,6 +11,21 @@ export const compareArticleIds = (a, b) => a.length - b.length || (a < b ? -1 : 
 const exact = (o, keys) => o && typeof o === 'object' && !Array.isArray(o) &&
   Object.keys(o).length === keys.length && keys.every(k => Object.hasOwn(o, k));
 
+// Only the direction and type of execution can accompany a trade review.
+// The exact fill time, account, prices, quantities and outcome stay local.
+export function validReview(review) {
+  return (exact(review, ['kind']) && ['market', 'candle'].includes(review.kind)) ||
+    (exact(review, ['kind','side','action']) && review.kind === 'trade' &&
+      [null,'long','short'].includes(review.side) && [null,'open','add','reduce','close'].includes(review.action));
+}
+
+export const reviewSpan = 7 * DAY;
+// A review includes two independent weeks. Widen the lower bound by the
+// rounding interval to cover every private time within the selected hour.
+export const searchWindow = ({bucketEnd, hours, reviewVersion}) => reviewVersion === 1
+  ? {from:bucketEnd - reviewSpan - HOUR, to:bucketEnd + reviewSpan}
+  : {from:bucketEnd - hours * HOUR, to:bucketEnd};
+
 export function parseInstant(rfc) {
   if (typeof rfc !== 'string') return null;
   const parts = /^(\d{4}-\d\d-\d\d)T((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(?:\.(\d+))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.exec(rfc);
@@ -32,13 +47,13 @@ export function compareInstant(a, b) {
   return a.time - b.time || (left === right ? 0 : left < right ? -1 : 1);
 }
 
-export function evidenceWindow({asset, start, end, time = end, subMs = '', afterMs = false}) {
+export function evidenceWindow({asset, start, end, time = end, subMs = '', afterMs = false, review}) {
   if (!isMarketSymbol(asset) || !stamp(start) || !stamp(end) || !stamp(time) || start >= end ||
       end > time || typeof subMs !== 'string' || (subMs && !/^\d*[1-9]$/.test(subMs))) return null;
   const daily = end - start === DAY;
   if (daily && (end % DAY || time !== end || subMs)) return null;
   const bucketEnd = Math.ceil((time + (subMs || afterMs ? 1 : 0)) / HOUR) * HOUR;
-  return {from:(daily ? start : time) - DAY, to:time, subMs,
+  return {from:review ? time - reviewSpan : (daily ? start : time) - DAY, to:time, subMs,
     query:{version:1, asset, bucketEnd, hours:daily ? 48 : 25}};
 }
 
@@ -119,8 +134,13 @@ const topics = [
 ];
 const promo = /\b(?:sponsored|advertisement|partner content|promoted|press release|price (?:predictions?|targets?|forecasts?|analysis|today)|technical analysis|buy now|presale|promo code)\b/i;
 const priceReport = /\b(?:price|rises?|falls?|soars?|tumbles?|surges?|rall(?:y|ies)|trades? (?:at|above|below)|predictions?|forecasts?)\b/i;
-export function articleTopic(asset, {headline, summary, symbols = []}) {
+export function articleTopic(asset, {headline, summary, symbols = [], type, source}) {
   if (!isMarketSymbol(asset) || promo.test(headline + ' ' + summary)) return false;
+  // In the review feed Crypto Briefing tags subjects by exact CoinGecko
+  // ID. Mentions have a separate field. Keep tagged reports (including
+  // announcements without the ticker) even outside our keyword taxonomy.
+  if (source === 'cryptobriefing' && ['article','official','story','news'].includes(type))
+    return symbols.includes(asset + 'USD');
   const peers = new Set(Object.keys(names));
   for (const tag of symbols) if (typeof tag === 'string' && tag.endsWith('USD') && isMarketSymbol(tag.slice(0, -3)))
     peers.add(tag.slice(0, -3));
@@ -155,19 +175,21 @@ function unsafe(raw) {
     solicitations.some(pattern => pattern.test(text));
 }
 
-export function sendIssue({headline, summary, fragmentOnly}) {
+export function sendIssue({headline, summary, fragmentOnly}, review = false) {
   if (fragmentOnly) return 'fragment';
   if (typeof headline !== 'string' || !headline.trim() || [...headline].length > 180) return 'headline';
-  if (typeof summary !== 'string' || !summary.trim() || [...summary].length > 320) return 'summary';
+  if (typeof summary !== 'string' || !summary.trim() || [...summary].length > (review ? 1000 : 320)) return 'summary';
   if (unsafe(headline) || unsafe(summary)) return 'unsafe';
   return null;
 }
 
 export function validVersion(v, asset) {
+  const bulletin = v?.source === 'cryptobriefing' && ['official','story','news'].includes(v.type);
   if (!(v?.source === 'benzinga' ? digits(v.articleId) : v?.source === 'cryptobriefing' && articleUuid(v.articleId)) ||
       typeof v.versionHash !== 'string' || !/^[a-f0-9]{64}$/.test(v.versionHash) ||
       !Array.isArray(v.symbols) || !v.symbols.includes(asset + 'USD') ||
-      !v.symbols.every(s => typeof s === 'string') || !articleURL(v.url, v.source) || !v.headline ||
+      !v.symbols.every(s => typeof s === 'string') || (bulletin ? v.url !== null : !articleURL(v.url, v.source)) || !v.headline ||
+      (v.type !== undefined && !bulletin && !(v.type === 'article' && v.source === 'cryptobriefing')) ||
       ![v.headline, v.summary].every(text => typeof text === 'string' && text === articleText(text)) ||
       !articleTopic(asset, v) || (v.fragmentOnly !== undefined && typeof v.fragmentOnly !== 'boolean')) return false;
   const created = parseInstant(v.createdAt), updated = parseInstant(v.updatedAt);
@@ -184,40 +206,43 @@ const validExclusion = v => validArticleId(v?.articleId) && parseInstant(v.known
   ['unverified', 'retired', 'out_of_scope'].includes(v.reason) &&
   (v.detail === undefined || ['language', 'topic', 'source', 'version'].includes(v.detail));
 
-// A search knows only the rounded bucket. The extension and server independently
-// select the same two complete samples once the candle end is known.
-function validSeries(rows, bucketEnd, fetchedAt) {
+// A review can show a price without a contemporaneous cap or volume.
+// Missing measurements are explicit and never borrowed from another hour.
+function validSeries(rows, bucketEnd, fetchedAt, review = false) {
   return Array.isArray(rows) && rows.length > 0 && rows.length <= 64 && rows.every((row, i) =>
     exact(row, ['at', 'priceUsd', 'marketCapUsd', 'volume24hUsd']) &&
     stamp(row.at) && row.at >= bucketEnd - 28 * HOUR && row.at <= Math.min(bucketEnd, fetchedAt) &&
     (!i || row.at > rows[i - 1].at) &&
     Number.isFinite(row.priceUsd) && row.priceUsd > 0 &&
-    Number.isFinite(row.marketCapUsd) && row.marketCapUsd > 0 &&
-    Number.isFinite(row.volume24hUsd) && row.volume24hUsd >= 0);
+    ((review && row.marketCapUsd === null) || (Number.isFinite(row.marketCapUsd) && row.marketCapUsd > 0)) &&
+    ((review && row.volume24hUsd === null) || (Number.isFinite(row.volume24hUsd) && row.volume24hUsd >= 0)));
 }
 
 export function coinGeckoContext(snapshot, end) {
   const {coinGecko, window, fetchedAt} = snapshot;
   if (coinGecko === undefined) return undefined;
-  if (!validSeries(coinGecko, window?.to, fetchedAt)) return null;
+  const review = snapshot.reviewVersion === 1;
+  if (!validSeries(coinGecko, window?.to - (review ? reviewSpan : 0), fetchedAt, review)) return null;
   const atOrBefore = time => coinGecko.findLast(row => row.at <= time && time - row.at <= 90 * 60_000);
   const current = atOrBefore(end);
   const previous = current && atOrBefore(current.at - DAY);
-  return previous ? {current, previous} : null;
+  return current && (previous || review) ? {current, previous:previous ?? null} : null;
 }
 
 const afterObservation = (date, pair) => compareInstant(parseInstant(date), {time:pair.current.at}) > 0;
 
 export function validPage(query, page, now = Date.now(), firstPage = page) {
+  const expected = searchWindow(query);
   if (page?.version !== 1 || page.asset !== query.asset || !isMarketSymbol(query.asset) ||
-      page.window?.from !== query.bucketEnd - query.hours * HOUR || page.window?.to !== query.bucketEnd ||
+      ![undefined,1].includes(query.reviewVersion) || page.reviewVersion !== query.reviewVersion ||
+      page.window?.from !== expected.from || page.window?.to !== expected.to ||
       !token(page.snapshotId) || !(page.cursor === null || token(page.cursor)) ||
       !stamp(page.fetchedAt) || page.fetchedAt > now + 60_000 || !stamp(page.expiresAt) ||
       page.expiresAt <= Math.max(now, page.fetchedAt) || page.expiresAt > now + 360_000 ||
       ![undefined, null, 'gpt-6.1-terra'].includes(page.model) ||
       ![undefined, 'on_demand'].includes(page.searchMode) ||
       (page.discoveredPool !== undefined && !validSpotMarket(query.asset, page.discoveredPool)) ||
-      (page.coinGecko != null && !validSeries(page.coinGecko, query.bucketEnd, page.fetchedAt)) ||
+      (page.coinGecko != null && !validSeries(page.coinGecko, query.bucketEnd, page.fetchedAt, page.reviewVersion === 1)) ||
       (page !== firstPage && (page.coinGecko === undefined || firstPage.coinGecko === undefined ?
         page.coinGecko !== firstPage.coinGecko : canonical(page.coinGecko) !== canonical(firstPage.coinGecko))) ||
       !Array.isArray(page.versions) || !Array.isArray(page.exclusions) ||
@@ -227,11 +252,11 @@ export function validPage(query, page, now = Date.now(), firstPage = page) {
     compareInstant(at, {time:Math.min(to, page.fetchedAt)}) <= 0;
   const interval = g => exact(g, ['from', 'to', 'reason']) && stamp(g.from) && stamp(g.to) && g.from >= from &&
     g.from < g.to && g.to <= to + 1 && typeof g.reason === 'string' && /^[a-z_]{1,64}$/.test(g.reason);
-  return ['snapshotId', 'fetchedAt', 'expiresAt', 'model', 'searchMode', 'discoveredPool'].every(key => page[key] === firstPage[key]) &&
+  return ['snapshotId', 'fetchedAt', 'expiresAt', 'model', 'searchMode', 'discoveredPool', 'reviewVersion'].every(key => page[key] === firstPage[key]) &&
     ['coveredIntervals', 'gaps'].every(key => Array.isArray(page[key]) && page[key].every(interval) &&
       (page === firstPage || canonical(page[key]) === canonical(firstPage[key]))) &&
     (page.searchMode !== 'on_demand' || page.coveredIntervals.length === 0) &&
-    page.versions.every(v => validVersion(v, query.asset) &&
+    page.versions.every(v => validVersion(v, query.asset) && (v.type === undefined || page.reviewVersion === 1) &&
       (v.availabilityBasis === 'reported') === (page.searchMode === 'on_demand') && inBounds(parseInstant(v.versionAvailableAt)) &&
       compareInstant(parseInstant(v.observedAt), {time:page.fetchedAt}) <= 0) &&
     page.exclusions.every(v => validExclusion(v) && inBounds(parseInstant(v.knownAt)));
@@ -297,14 +322,28 @@ export function selectEvidence(context, response, market) {
   const result = {articles:[], refs:[], omitted:[], excluded:{}, unverified:0, gaps:[], reason:null};
   if (!window || !['versions', 'exclusions', 'coveredIntervals', 'gaps'].every(k => Array.isArray(response?.[k])))
     return {...result, reason:window ? 'partial' : 'boundary'};
-  const {asset, start, end} = context;
+  const {asset, start, end, review} = context;
+  if (review && (!validReview(review) || response.reviewVersion !== 1 ||
+      (review.kind === 'candle' && (window.to !== end || window.subMs))))
+    return {...result, reason:'boundary'};
   // The chart and news search resolve the ticker at different instants.
   // Keep article-only searches available when there is no spot candle.
-  if (market && response.discoveredPool !== undefined && response.discoveredPool !== market.pool)
+  if (market?.pool && response.discoveredPool !== undefined && response.discoveredPool !== market.pool)
     return {...result, reason:'pool_changed'};
   if (response.coinGecko !== undefined) result.coinGecko = coinGeckoContext(response, end);
   const lower = {time:window.from, subMs:window.subMs}, upper = {time:window.to, subMs:window.subMs};
   const {latest, invalid} = latestVersions(response, asset, lower, upper);
+  if (review) {
+    // Later reports are useful for hindsight, but must never influence the
+    // as-of sample, its references, warnings, or the model input hash.
+    const until = {time:upper.time + reviewSpan, subMs:upper.subMs};
+    const later = latestVersions(response, asset, upper, until).latest;
+    result.followUp = [...later.values()].filter(({at, reason}) => !reason && compareInstant(at, upper) > 0 &&
+      compareInstant(at, {time:response.fetchedAt}) <= 0)
+      .map(({item}) => ({...item, url:articleURL(item.url, item.source), updated:
+        compareInstant(parseInstant(item.createdAt), parseInstant(item.updatedAt)) < 0}))
+      .sort((a, b) => byTime(a, b) || byId(a, b));
+  }
   // Compare only versions present in this search. A publication date alone
   // cannot establish that the previous text was known at the opening fill.
   const opened = context.phase === 'close' && stamp(context.openedAt) &&
@@ -327,7 +366,7 @@ export function selectEvidence(context, response, market) {
     if (seen.has(key)) exclude('duplicate');
     else { seen.add(key); unique.push(item); }
   }
-  const priority = item => item.relation === 'before' ? 0 : 1;
+  const priority = item => !review && item.relation !== 'before' ? 1 : 0;
   let before = 0, ineligible = false;
   for (const item of unique.sort((a, b) => priority(a) - priority(b) || byTime(b, a) || byId(a, b))) {
     if (opened) {
@@ -338,8 +377,8 @@ export function selectEvidence(context, response, market) {
       item.revisedSinceOpen = !!(item.newSinceOpen && prior && !prior.reason &&
         prior.item.versionHash !== item.versionHash);
     }
-    const issue = sendIssue(item);
-    if (!priority(item)) {
+    const issue = sendIssue(item, !!review);
+    if (item.relation === 'before') {
       before++;
       if (issue) ineligible = true;
     }
@@ -354,7 +393,15 @@ export function selectEvidence(context, response, market) {
   });
   if (context.afterMs && !window.subMs) result.reason = 'boundary';
   else if (response.cursor !== null) result.reason = 'partial';
-  else if (result.gaps.length) result.reason = 'gap';
+  else if (review) {
+    if (!market || market.start !== start || market.end !== end ||
+        (!market.price && !result.coinGecko && !result.articles.length)) result.reason = 'no_price';
+    if (result.gaps.length) result.warning = 'gap';
+    else if (result.unverified) result.warning = 'unverified';
+    else if (!unique.length) result.warning = 'no_articles';
+    else if (!result.articles.length) result.warning = 'ineligible';
+    else if (!result.coinGecko) result.warning = 'coin_gecko';
+  } else if (result.gaps.length) result.reason = 'gap';
   else if (result.unverified) result.reason = 'unverified';
   else if (!unique.length) result.reason = 'no_articles';
   else if (!before) result.reason = 'background_only';
@@ -368,19 +415,24 @@ export function selectEvidence(context, response, market) {
 }
 
 // Construct an allowlisted model object, not the snapshot or UI projection.
-export function modelInput(asset, locale, market, articles, coinGecko) {
+export function modelInput(asset, locale, market, articles, coinGecko, review) {
   const {pool, basis, start, end, price, volume, venue} = market;
-  return {asset, locale, ...(coinGecko && {coinGecko}), ...(articles.length && articles.every(v => v.availabilityBasis === 'reported') &&
-    {evidenceBasis:'reported_dates'}), market:{pool, basis, start, end, price, volume, venue:venue && {
+  if (review !== undefined && !validReview(review)) throw new TypeError('Invalid review');
+  return {asset, locale, ...(review && {review}), ...(coinGecko && {coinGecko}), ...(articles.length && articles.every(v => v.availabilityBasis === 'reported') &&
+    {evidenceBasis:'reported_dates'}), market:review && !pool ? {start, end} : {pool, basis, start, end, price, volume, venue:venue && {
     basis:venue.basis, unit:venue.unit, change:venue.change, spread:venue.spread,
-  }}, articles:articles.map(({ref, source, headline, summary, versionAvailableAt, relation}) =>
-    ({ref, source, headline, summary, availableAt:versionAvailableAt, relation,
+  }}, articles:articles.map(({ref, source, type, headline, summary, versionAvailableAt, relation}) =>
+    ({ref, source, ...(review && type && {type}), headline, summary, availableAt:versionAvailableAt, relation,
       ...(coinGecko && {reportedAfterCoinGecko:afterObservation(versionAvailableAt, coinGecko)})}))};
 }
 
-function validSummary(text, locale, limit = 100) {
+function validSummary(text, locale, limit = 100, review = false) {
   if (typeof text !== 'string' || !text.trim() || [...text].length > limit || unsafe(text) ||
-      /[\p{N}\[\]{}]|\b(?:buy|sell|invest|recommended|recommendation|aligned|divergent|verdict|price target)\b|今すぐ|目標価格|整合|逆行|判断保留/iu.test(text)) return false;
+      /[\p{N}\[\]{}]|\b(?:buy|sell|invest|recommended|recommendation|verdict|price target)\b|今すぐ|目標価格/iu.test(text) ||
+      /\b(?:guaranteed profits?|risk[- ]free returns?|sure win)\b|必ず(?:儲かる|勝つ|利益)|利益を保証/iu.test(text)) return false;
+  // In the older event classifier only the local table may assign a
+  // verdict. In a review the assessment itself can discuss alignment.
+  if (!review && /\b(?:aligned|divergent)\b|整合|逆行|判断保留/iu.test(text)) return false;
   return locale === 'ja' ? /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(text) :
     locale === 'en' && /[a-z]/i.test(text) && !/[^\p{Script=Latin}\p{Script=Common}\p{M}]/u.test(text);
 }
@@ -432,6 +484,13 @@ function consistentEvent(article, {channel, stage, summary, effect}) {
 // Validate the strict schema again on receipt. Cross-field checks (including
 // the input's reference order) cannot be delegated to a JSON schema.
 export function validOutput(input, output) {
+  if (input.review) {
+    if (!exact(output, ['synthesis']) || !exact(output.synthesis, ['refs','summary'])) return false;
+    const {refs, summary} = output.synthesis;
+    return Array.isArray(refs) && (!input.articles.length || refs.length > 0) &&
+      new Set(refs).size === refs.length && refs.every(ref => input.articles.some(article => article.ref === ref)) &&
+      validSummary(summary, input.locale, 400, true);
+  }
   if (!exact(output, input.coinGecko ? ['events', 'focus', 'synthesis'] : ['events', 'focus']) || !Array.isArray(output.events) ||
       output.events.length < 1 || output.events.length > 5 || output.events.length !== input.articles.length ||
       !['price', 'volume', 'venue'].includes(output.focus) || input.market[output.focus] == null) return false;
@@ -463,7 +522,7 @@ export function validOutput(input, output) {
 export function evaluateEvidence(input, output) {
   const result = {verdict:'withheld', support:[], counter:[], unknown:[], background:[], neutral:[]};
   const spot = Math.sign(Number(input.market.price));
-  if (!spot || !validOutput(input, output)) return result;
+  if (input.review || !spot || !validOutput(input, output)) return result;
   for (const [i, {ref, effect}] of output.events.entries()) {
     if (input.articles[i].relation !== 'before') result.background.push(ref);
     else if (effect === 'unknown') result.unknown.push(ref);

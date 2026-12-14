@@ -685,14 +685,14 @@ function defaults() {
 // A matched exchange interval can exist without a usable simulation bar.
 // Keep its public read receipts and lifetime independent of the trade form.
 let fundamentalTarget, fundamentals, chartReselected = false;
-function showFundamentals(target) {
+function showFundamentals(target, selectedByUser = false) {
   fundamentals?.dispose();
   fundamentals = null;
   fundamentalTarget = target;
   if (!target || page !== 'analysis') return;
   const generation = revision;
   fundamentals = mountFundamentals($('fundamentals'), {
-    context: target, demo: target.mode === 'demo',
+    context: target, demo: target.mode === 'demo', selectedByUser,
     valid: () => generation === revision && fundamentalTarget === target && page === 'analysis' &&
       $('mode').value === target.mode && selectedAsset() === target.asset && $('venue').value === target.venue,
   });
@@ -758,7 +758,7 @@ function selectTime(time) {
   chartReselected = true;
   if (time !== selectedTime || selectedCutoff() !== time + 300_000) $('dailyPnl').value = '';
   nativeContext = null;
-  showFundamentals(marketTarget(data, time));
+  showFundamentals(marketTarget(data, time), true);
   selectedTime = time;
   defaults();
   drawMarket();
@@ -825,6 +825,11 @@ function updateSignalControls() {
     ? tr('現物5分足の騰落方向と出来高区分が一致したら、5分後に入ります。', 'Enter 5 minutes after a match on spot candle direction and relative volume.')
     : tr('UTC毎時20分に、売買方向への変動幅を判定します。', 'At 20 minutes past each UTC hour, check the move in the selected direction.'));
   text('replay-label', similar ? tr('類似局面の仮想損益平均', 'Avg. P&L for similar setups') : tr('市場再生の1回平均', 'Avg. replay P&L'));
+}
+// Keep a candle opened without an order in sync with its inline backtest.
+if (linkedBar && !orderToken) {
+  $('signalMode').value = 'similar';
+  updateSignalControls();
 }
 function updateExitControls() {
   const disabled = $('exitMode').value !== 'bracket';

@@ -21,10 +21,13 @@ export async function clickAnalysis(context, url, message, readSol, fetcher) {
     if (symbol !== marketSymbol(context, url)) return { ok: false };
     return { ok: true, market: await clickMarket(venue, symbol, { readSol, fetcher }) };
   }
-  const summary = await clickHistory(venue, symbol, message.evidence ?? {});
+  const options = type === 'live-click-history' ? {
+    recent:message.recent === true, review:true, selected:message.selected,
+  } : undefined;
+  const summary = await clickHistory(venue, symbol, message.evidence ?? {}, options);
   const trade = summary?.matched;
   const contract = venue === 'bulk' ? symbol + '-USD' : symbol;
-  const canCompare = Boolean(summary?.matchKey && trade?.simple && exitContract(venue, contract));
+  const canCompare = Boolean(!message.selected && summary?.matchKey && trade?.simple && exitContract(venue, contract));
   if (type === 'live-click-exits') {
     // Re-match after the explicit request. The account may have changed or
     // been deleted while the panel was open. Never trust prices from the DOM.

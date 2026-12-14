@@ -56,9 +56,12 @@ function setup(failure) {
           return Response.json({ prices: [[previous, 90], [end, 100]], market_caps: [[previous, 900], [end, 1000]],
             total_volumes: [[previous, 40], [end, 50]] });
         case 'api.openai.com': {
-          const analysis = { focus: 'price', events: [{ ref: 'F1', summary: '決済へのビットコインの採用。',
+          const input = JSON.parse(JSON.parse(init.body).input);
+          const synthesis = {refs:failure === 'ref' ? ['F2'] : input.articles.length ? ['F1'] : [],
+            summary:input.articles.length ? summary : '記事がなく、市場の動きだけでは背景を判断できない。'};
+          const analysis = input.review ? {synthesis} : { focus: 'price', events: [{ ref: 'F1', summary: '決済へのビットコインの採用。',
             stage: 'active', channel: 'demand', effect: 'positive', uncertainty: 'none' }],
-            synthesis: { refs: [failure === 'ref' ? 'F2' : 'F1'], summary } };
+            synthesis };
           return Response.json({ status: 'completed', usage: { input_tokens: 100, output_tokens: 20 },
             output: [{ type: 'message', role: 'assistant', status: 'completed',
               content: [{ type: 'output_text', text: JSON.stringify(analysis) }] }] });
@@ -72,11 +75,48 @@ function setup(failure) {
 
 test('paid CLI requires explicit authorization, a valid asset and all three API keys before any lookup', async () => {
   const { calls, options } = setup();
-  for (const args of [[], ['--confirm'], ['--confirm-paid', 'extra'], ['--confirm-paid', '--asset=../FAKE']])
+  for (const args of [[], ['--confirm'], ['--confirm-paid', 'extra'], ['--confirm-paid', '--asset=../FAKE'],
+    ['--review'], ['--review','--asset=BTC'], ['--confirm-paid','--review','--review'],
+    ['--confirm-paid','--review','--action=open'], ['--confirm-paid','--review','--asset=BTC','--asset=ETH']])
     await assert.rejects(checkFundamentalsLive({ ...options, args }), /confirm-paid/);
   for (const key of Object.keys(env))
     await assert.rejects(checkFundamentalsLive({ ...options, env: { ...env, [key]: '' } }), /API/);
   assert.equal(calls.length, 0);
+});
+
+test('paid review CLI uses the current market, weekly feed and exactly one validated assessment', async () => {
+  const { calls, reports, options } = setup();
+  const args = ['--confirm-paid','--review','--asset=BTC'];
+  assert.equal(await checkFundamentalsLive({...options,args}),true);
+  const news = new URL(calls.find(c => c.hostname === 'api.cryptobriefing.com').url);
+  assert.equal(news.searchParams.get('public_id'),'cg:bitcoin');
+  assert.equal(news.searchParams.get('from_date'),'2025-12-26');
+  assert.equal(news.searchParams.get('to_date'),'2026-01-02');
+  const model = calls.filter(c => c.hostname === 'api.openai.com');
+  assert.equal(model.length,1);
+  const body = JSON.parse(model[0].init.body), input = JSON.parse(body.input);
+  assert.deepEqual(input.review,{kind:'market'});
+  assert.equal(input.asset,'BTC');
+  assert.equal(input.market.end,end);
+  assert.equal(input.coinGecko.current.priceUsd,100);
+  assert.equal(input.articles[0].ref,'F1');
+  assert.deepEqual(body.text.format.schema.required,['synthesis']);
+  assert.equal(reports[0].reviewVersion,1);
+  assert.equal(reports[0].asOf,new Date(end + 1000).toISOString());
+  assert.equal(reports.at(-1).総合所見,summary);
+  assert.doesNotMatch(JSON.stringify(reports),/private-|Bitcoin adopted|source_url/);
+});
+
+test('review CLI preserves available evidence, never retries failed transport or invalid citations', async () => {
+  for (const failure of ['api.geckoterminal.com','empty','ref','api.openai.com']) {
+    const { calls, reports, options } = setup(failure);
+    const ok = await checkFundamentalsLive({...options,args:['--review','--confirm-paid']});
+    assert.equal(ok,failure === 'api.geckoterminal.com' || failure === 'empty');
+    assert.equal(calls.filter(c => c.hostname === 'api.openai.com').length,1);
+    if (failure === 'empty') assert.equal(reports[0].warning,'no_articles');
+    if (!ok) assert.ok(reports.at(-1).failure);
+    assert.doesNotMatch(JSON.stringify(reports),/private-/);
+  }
 });
 
 test('paid CLI joins verified spot, real API response formats and a single validated synthesis', async () => {

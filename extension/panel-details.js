@@ -8,18 +8,18 @@
     .card[data-detail] #body, .card[data-detail] #insight,
     .card.compact #panel-detail {display:none}
     .card[data-detail]:not(.compact) {
-      width:min(clamp(374px,29vw,442px),calc(100vw - 24px));
-      height:min(880px,calc(100dvh - 24px));overflow:hidden;
-      display:grid;grid-template-rows:auto minmax(0,1fr)
+      width:var(--panel-width,clamp(374px,29vw,442px));
+      height:var(--panel-height,min(880px,calc(100dvh - 24px)));overflow:hidden;
+      display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)
     }
-    .card[data-detail="daily-editor"]:not(.compact) {height:min(468px,calc(100dvh - 24px));width:min(396px,calc(100vw - 24px))}
+    .card[data-detail="daily-editor"]:not(.compact) {height:var(--panel-height,min(468px,calc(100dvh - 24px)));width:var(--panel-width,396px)}
     @media(min-width:960px) {
-      .card[data-detail][data-wide]:not(.compact,[data-detail="daily-editor"]) {width:min(640px,48vw)}
+      .card[data-detail][data-wide]:not(.compact,[data-detail="daily-editor"]) {width:max(min(640px,48vw),calc(var(--panel-width,0px) + 120px))}
     }
     @media(max-width:959px){#detail-resize {display:none}}
     .card[data-detail] .brand,.card[data-detail="daily-editor"] #detail-resize {display:none}
     .card[data-detail] .bar {gap:4px;padding:6px 8px;flex-wrap:nowrap}
-    #panel-detail {display:grid;grid-template-rows:minmax(0,1fr);min-height:0;background:#142638}
+    #panel-detail {display:grid;grid-template:minmax(0,1fr) / minmax(0,1fr);min-height:0;background:#142638}
     #detail-head {display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;color:#c5d3dd}
     #detail-label {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
     #detail-back {background:transparent;border-color:transparent;color:#fae6c4;font-weight:600;white-space:nowrap;padding-inline:4px}
@@ -122,7 +122,7 @@
       card.dataset.detail = view;
       box.replaceChildren(loading,frame);
       if (!box.isConnected) {
-        card.querySelector('.bar').prepend(bar);
+        card.querySelector('.brand').before(bar);
         card.querySelector('.tools').prepend(resize);
         card.append(box);
       }
@@ -147,7 +147,7 @@
       if (op === 'replace' && state.view === 'dashboard') open(href);
     }
     const instance = {
-      open, close, receive,
+      open, close, receive, setWide:width,
       owns(sender, view, key) {
         return state?.view === view && state.documentId && sender?.id === chrome.runtime.id &&
           sender.url?.split(/[?#]/)[0] === chrome.runtime.getURL('panel.html') &&

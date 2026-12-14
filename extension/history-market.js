@@ -137,7 +137,7 @@
   // Only public analysis can use a screen-only selection. A linked draft
   // or an order operation must always use the native order route.
   function usesSelection(type, message) {
-    if (type === 'open-analysis') return !!message.bar || message.section === 'market';
+    if (type === 'open-analysis') return !!message.bar || message.section === 'connections';
     return ['live-click-market','live-click-commentary','live-chart','live-chart-close','live-candle',
       'live-candle-news','live-candle-replay'].includes(type);
   }

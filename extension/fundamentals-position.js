@@ -30,7 +30,7 @@ export function positionContexts(position, file) {
 // The worker reads a single derived position. Compare only the selected
 // phase: neither the outcome nor a later close belongs to the opening view.
 export function matchesPosition(target, position, file) {
-  if (!position) return false;
+  if (!position || (target.review && target.review.side !== (position.side ?? null))) return false;
   const pair = positionContexts(position, file);
   const saved = target.phase === 'open' ? pair?.context : pair?.closeContext;
   return !!saved && ['asset', 'venue', 'phase', 'time', 'subMs', 'afterMs', 'openedAt', 'openedSubMs', 'openedAfterMs']

@@ -112,6 +112,7 @@ async function fixture(page) {
     await import('/bulk-guard-form.js');
     await import('/guard-settings-ui.js');
     await import('/live-guard-ui.js');
+    await import('/panel-layout.js');
     await import('/content.js');
   }, account);
   await page.locator('aside[aria-label="Perp Atlas"]').waitFor();
