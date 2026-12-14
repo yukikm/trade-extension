@@ -101,7 +101,7 @@ function item(id, time, type = 'article', patch = {}) {
     ...patch };
 }
 
-test('a trade uses parallel feeds, exact weeks on each side, and only as-of reports in one verified assessment', async t => {
+test('legacy trade clients still use exact weeks and only as-of reports in one verified assessment', async t => {
   const close = end - 8 * day, at = close + 120_000;
   const metrics = {start:close - 300_000, end:close};
   const review = {kind:'trade', action:'close', side:'short'};
@@ -152,8 +152,9 @@ test('a trade uses parallel feeds, exact weeks on each side, and only as-of repo
   assert.equal(news.searchParams.get('to_date'), new Date(close + 7 * day).toISOString().slice(0,10));
   assert.equal(news.searchParams.get('public_id'),'cg:solana');
   assert.equal(news.searchParams.has('source'),false);
-  assert.equal(lookups.find(url => url !== news).searchParams.get('to'), String((close + hour) / 1000));
-  const s = selectEvidence(context, page, metrics);
+  assert.equal(lookups.find(url => url !== news).searchParams.get('to'), String((close + hour + 7 * day) / 1000));
+  assert.equal(page.tradeReview,true);
+  const s = selectEvidence(context, {...page,tradeReview:undefined}, metrics);
   assert.equal(s.reason,null);
   assert.deepEqual(s.articles.map(a => a.type),['article','official']);
   assert.equal(s.articles[0].url, rows[1].source_url);
@@ -180,6 +181,51 @@ test('a trade uses parallel feeds, exact weeks on each side, and only as-of repo
   assert.equal(validOutput(input, {synthesis:{...synthesis,summary:'Buy now!'}}),false);
   assert.equal(validOutput(input, {synthesis:{...synthesis,summary:'Guaranteed profit from this trade.'}}),false);
   assert.equal(app.calls.length,1);
+});
+
+test('a trade assessment binds both periods to the saved search and generates a separate retrospective once', async t => {
+  const close = end - 8 * day, time = close + 123_456;
+  const market = {start:close - 300_000, end:close};
+  const review = {kind:'trade', action:'open', side:'long'};
+  const context = {...market,asset:'SOL',time,review};
+  const query = {...evidenceWindow(context).query,reviewVersion:1};
+  const reports = [item(1,close - hour),
+    item(2,close + 2 * hour,'article',{headline:'Solana developer grant applications have closed',
+      short_context:'The foundation said it would no longer take applications this year and would choose a winner within two months.'})];
+  const prices = [[close - day,90],[close,100],[close + day,110],[close + 7 * day,95]];
+  const synthesis = {
+    refs:['F1'],summary:'The developer program offered support for the long entry alongside rising prices.',
+    retrospective:{refs:['L1'],summary:'Applications closed later. The initial price rise reversed.'},
+  };
+  const app = await start(t,{
+    ...reviewConfig,fetcher:() => completion({synthesis}),
+    feed:url => Response.json(new URL(url).hostname === 'api.cryptobriefing.com' ? reports : {prices}),
+  });
+  const page = await app.send('search',200,query,await app.pair());
+  assert.ok(validPage(query,page,app.clock.now));
+  assert.equal(page.tradeReview,true);
+  assert.deepEqual(page.coinGeckoAfter.map(row => row.priceUsd),[110,95]);
+  const s = selectEvidence(context,page,market);
+  assert.equal(s.reason,null);
+  const input = modelInput('SOL','en',market,s.articles,s.coinGecko,review,s.archive,s.retrospective);
+  assert.deepEqual(input.articles.map(a => a.headline),[reports[0].headline]);
+  assert.deepEqual(input.retrospective.articles.map(a => a.headline),[reports[1].headline]);
+  assert.deepEqual(input.retrospective.coinGecko,page.coinGeckoAfter);
+  const request = {version:1,locale:'en',asset:'SOL',market,review,tradeReview:true,refs:s.refs,
+    snapshotId:page.snapshotId,inputHash:await canonicalHash(input)};
+  const ai = await app.model();
+  await app.ask(ai,{...request,coinGeckoAfter:page.coinGeckoAfter},400);
+  const missing = modelInput('SOL','en',market,[],s.coinGecko,review,s.archive,s.retrospective);
+  await app.ask(ai,{...request,refs:[],inputHash:await canonicalHash(missing)},409);
+  const altered = {...input,retrospective:{...input.retrospective,coinGecko:null}};
+  await app.ask(ai,{...request,inputHash:await canonicalHash(altered)},409);
+  assert.equal(app.calls.length,0);
+  assert.deepEqual((await app.ask(ai,request,200)).analysis,{synthesis});
+  assert.equal(app.calls.length,1);
+  const body = JSON.parse(app.calls[0][1].body);
+  assert.deepEqual(JSON.parse(body.input),input);
+  assert.ok(!body.input.includes(String(time)));
+  assert.doesNotMatch(body.input,/Never include|https:|562d5144/);
 });
 
 test('review snapshots preserve each available source when no spot candle or comparison sample exists', async t => {
@@ -218,7 +264,7 @@ test('review snapshots preserve each available source when no spot candle or com
   }
 });
 
-test('fractional Crypto Briefing timestamps preserve the exact cutoff within a millisecond', async t => {
+test('legacy trade selection preserves fractional Crypto Briefing timestamps within a millisecond', async t => {
   const metrics = {start:market.start,end};
   const review = {kind:'trade',side:'long',action:'open'};
   const context = {asset:'SOL',...metrics,time:end + 347,subMs:'277',review};
@@ -235,7 +281,7 @@ test('fractional Crypto Briefing timestamps preserve the exact cutoff within a m
   });
   const page = await app.send('search',200,target,await app.pair());
   assert.ok(validPage(target,page,app.clock.now));
-  const s = selectEvidence(context,page,metrics);
+  const s = selectEvidence(context,{...page,tradeReview:undefined},metrics);
   assert.equal(s.reason,null);
   assert.deepEqual(s.articles.map(a => a.type),['article','story']);
   assert.match(s.articles[1].createdAt,/\.347277Z$/);

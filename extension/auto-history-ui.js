@@ -29,15 +29,15 @@
     const privacy = note(venue === 'gmtrade'
       ? tr('許可済みのインデクサーに公開アドレスを照会します。履歴は保存しません。', 'Uses your public address with the permitted indexer. History is not saved.')
       : tr('取引所に公開アドレスを照会。履歴は保存しません。', 'Checks your connected public address with this exchange. History is not saved.'));
-    section.append(el('div', 'topline', heading, toggle), info, list, privacy);
+    section.append(el('div', 'topline', heading, toggle), list, info, privacy);
 
     const labels = {
       open: tr('新規', 'Open'), close: tr('決済', 'Close'), increase: tr('増加', 'Increase'),
       decrease: tr('縮小', 'Decrease'), funding: tr('資金調達', 'Funding'), history: tr('約定', 'Fill'),
     };
     const notices = {
-      waiting: tr('接続口座または画面の取引履歴を確認できると、自動で表示します。',
-        'Activity appears automatically when the connected account or trade history is visible.'),
+      waiting: tr('取引所の「取引履歴」を開き、日時のある約定行を選んでください。',
+        'Open the exchange’s trade history and select a dated fill.'),
       loading: tr('取引履歴を確認中…', 'Checking activity…'),
       unmapped: tr('画面の約定履歴を確認できると、自動で表示します。','Fills appear automatically when visible on the exchange.'),
       permission: tr('画面に表示された履歴のみ読み取ります。GMTradeの照会権限は未許可です。',
@@ -48,21 +48,27 @@
     };
     let state = { status: 'loading' }, token, timer, pending, revision = 0, visible = true;
     const live = () => !signal.aborted && active() && !!chrome.runtime?.id;
-    const describe = row => [!symbol && row.symbol, sideText(row.side), labels[row.kind === 'history' && row.exit ? 'close' : row.kind]].filter(Boolean).join(' · ');
+    const describe = row => [!symbol && row.symbol, sideText(row.side),
+      row.kind === 'history' ? globalThis.PerpAtlasFundamentals.tradeActionLabel(row.action ?? (row.exit ? 'close' : null))
+        : labels[row.kind]].filter(Boolean).join(' · ');
     const size = row => row.quantity > 0 ? number(row.quantity) + ' ' + (symbol || row.symbol) :
       row.notional > 0 ? amount(row.notional) : '';
-    const timestamp = row => row.time == null ? '' : new Date(row.time).toISOString().slice(5,16).replace('T',' ') + ' UTC';
+    const timestamp = row => {
+      const time = row.time ?? row.bulkClock?.times[0];
+      return time == null ? '' : new Date(time).toISOString().slice(5,19).replace('T',' ') +
+        (row.time == null ? ' BULK' : ' UTC');
+    };
     const prices = row => [row.entry, row.exit ?? row.price].filter(n => n > 0).map(n => '$' + number(n)).join(' → ');
     function activity(row) {
       const time = timestamp(row);
-      const selectable = openTrade && row.kind !== 'funding' && (symbol || row.symbol);
+      const selectable = openTrade && (row.bulkClock || globalThis.PerpAtlasFundamentals.tradeContext(venue, symbol || row.symbol, row));
       const item = selectable ? button('', () => {
         if (!live() || symbol !== selectedMarket() || !state.rows?.includes(row)) return;
         openTrade({ ...row, symbol:row.symbol || symbol, kind:'history', activity:row.kind,
-          pnlKind:state.status === 'screen' ? row.pnlKind : 'gross' });
+          pnlKind:state.status === 'screen' ? row.pnlKind : 'gross' }, item);
       }) : el('div');
       item.className = 'activity';
-      item.append(el('div', 'topline', figure(describe(row)), figure(time)));
+      item.append(el('div', 'topline', figure(describe(row)), figure(time || tr('日時不明', 'Time unknown'))));
       const detail = [size(row), prices(row)].filter(Boolean).join('  ·  ');
       if (detail) item.append(figure(detail));
       const costs = el('div', 'topline');
@@ -75,7 +81,9 @@
         costs.append(fee);
       }
       if (costs.childElementCount) item.append(costs);
-      if (selectable) item.append(el('span','review-hint',tr('この取引を振り返る ›','Review trade ›')));
+      if (selectable) item.append(el('span','review-hint',tr('AI講評を見る ›','View AI review ›')));
+      else if (row.kind !== 'funding') item.append(note(tr('日時を確認できる履歴を取り込むと講評を読めます。',
+        'Import a dated fill to review this trade.')));
       return item;
     }
 
@@ -84,7 +92,7 @@
       const screen = status === 'screen';
       section.dataset.status = line.dataset.status = status;
       const off = status === 'off';
-      toggle.textContent = off ? tr('自動表示をオン', 'Enable auto view') : tr('自動表示をオフ', 'Turn off auto view');
+      toggle.textContent = off ? tr('履歴の自動取得をオン', 'Enable auto view') : tr('履歴の自動取得をオフ', 'Turn off auto view');
       privacy.hidden = off || status === 'erased' || status === 'permission' || status === 'unmapped' || screen || !symbol;
       line.hidden = off || status === 'erased';
       const first = rows[0];

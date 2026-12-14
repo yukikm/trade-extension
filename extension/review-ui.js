@@ -1,5 +1,5 @@
 import { confirmAction } from './confirm-action.js';
-import { mountAutoReview } from './auto-review.js';
+import { enableTradeRows, mountAutoReview, tradeButton } from './auto-review.js';
 import { mountFundamentals } from './fundamentals-page.js';
 import { positionContexts } from './fundamentals-position.js';
 import { isBulkMarket } from './bulk-history.js';
@@ -67,6 +67,7 @@ const pageSize = 20;
 const activeViews = new WeakMap();
 const direction = (side) => (side === 'long' ? tr('ロング', 'Long') : tr('ショート', 'Short'));
 const day = (t) => new Date(t).toISOString().slice(0, 16).replace('T', ' ');
+const tradeTime = t => t % 60_000 ? new Date(t).toISOString().slice(0, 19).replace('T', ' ') : day(t);
 const sign = (n) => (n < 0 ? 'review-negative' : n > 0 ? 'review-positive' : '');
 const market = (p) => JSON.stringify([identity(p), p.symbol]);
 
@@ -350,7 +351,7 @@ function detail(p, context, claims, mode, perp, venue, historicalExits, draft, p
   const section = el('div', null, 'review-detail');
   section.append(
     el('h4', `${p.symbol} · ${direction(p.side)}`),
-    el('p', day(p.openedAt) + ' UTC → ' + (p.closedAt == null ? tr('保有中（取込時点）', 'Open at import') : day(p.closedAt) + ' UTC') +
+    el('p', tradeTime(p.openedAt) + ' UTC → ' + (p.closedAt == null ? tr('保有中（取込時点）', 'Open at import') : tradeTime(p.closedAt) + ' UTC') +
       tr('　', ' · ') + accountName(p))
   );
   section.append(fillTimeline(p, { context, perp, venue, demo: mode === 'demo', historicalExits, peers, draft }));
@@ -932,7 +933,12 @@ export function renderReview(
 
   function draw() {
     // Empty and open-position views must also stop pending comparisons.
+    const focused = document.activeElement;
     drawListing();
+    if (fundamentals && !fundamentals.node.isConnected) {
+      fundamentals.dispose();
+      fundamentals = null;
+    } else if (fundamentals?.node.contains(focused)) focused.focus({preventScroll:true});
     toolbar.hidden = !group || demo;
     if (!listing.contains(comparisonPanel.panel)) comparisonPanel.update([], []);
     if (gmtradeBehaviorPanel && !listing.contains(gmtradeBehaviorPanel.panel)) gmtradeBehaviorPanel.update([],[]);
@@ -944,8 +950,6 @@ export function renderReview(
   let fundamentals, reviewRequested = focusDetail;
   token.signal.addEventListener('abort', () => fundamentals?.dispose(), { once: true });
   function drawListing() {
-    fundamentals?.dispose();
-    fundamentals = null;
     closeReviewChat(container);
     source.textContent = groupName;
     if (similar) source.append(tr(' ／ 選択足 ' + day(selection.start) + ' UTC開始、決済締切 ' + day(cutoff) +
@@ -1284,18 +1288,24 @@ export function renderReview(
     page = Math.min(page, Math.floor((rows.length - 1) / pageSize));
     const visible = rows.slice(page * pageSize, (page + 1) * pageSize);
     const tradeNet = gmtradeNative && rows.some(p => p.tradeNetExact != null);
+    const live = !demo && !!globalThis.chrome?.runtime?.id;
+    const history = el('section', null, 'trade-history');
+    // Show actionable history before diagnostics and secondary analyses.
+    // A comparison or replay still starts with its aggregate results.
+    if (live && !similar) listing.prepend(history);
+    else listing.append(history);
+    history.append(el('h3', showingOpen ? tr('保有中の取引', 'Open positions') : tr('決済済みの取引', 'Closed positions')));
+    if (live && visible.some(p => positionContexts(p, file))) history.append(el('p', showingOpen ? tr(
+      '取引を選ぶと、新規時のAI講評と約定前後の市況・関連記事を確認できます。',
+      'Select a trade for an AI review at entry, with market data and news before and after the fill.') : tr(
+      '取引を選ぶと決済時のAI講評が開きます。新規時の講評にも切り替えられます。',
+      'Select a trade for an AI review at close. Switch to At open to review the entry.'), 'trade-guide'));
     const grid = table(
       [showingOpen ? tr('開始 UTC', 'Opened (UTC)') : tr('決済 UTC', 'Closed (UTC)'), tr('銘柄・方向', 'Market and side'), showingOpen ? tr('保有数量', 'Open quantity') : gmtradeNative ? tr('費用前損益', 'Gross P&L') : tr('純損益', 'Net P&L'), ...(tradeNet ? [tr('取引純損益', 'Trade net P&L')] : []), ...(native ? [tr('明細数', 'Events')] : []), tr('注文計画', 'Order plan'), tr('直前値幅', 'Prior range'), tr('出来高¹', 'Volume¹')],
       visible.map((p) => {
         const c = contexts.get(p);
-        const action = button(day(showingOpen ? p.openedAt : p.closedAt), () => {
-          selected = selected === p.id ? '' : p.id;
-          reviewRequested = !!selected;
-          draw();
-          reviewRequested = false;
-          if (selected) listing.querySelector('.review-detail')?.scrollIntoView({ block: 'start' });
-        });
-        action.setAttribute('aria-expanded', String(selected === p.id));
+        const action = tradeButton(tradeTime(showingOpen ? p.openedAt : p.closedAt), selected === p.id,
+          live && !!positionContexts(p, file));
         const linked = demo && p.events.some((e) => e.planId === reviewPlans[0].id);
         return [
           action,
@@ -1309,9 +1319,19 @@ export function renderReview(
         ];
       })
     );
-    listing.append(
+    function toggleTrade(i) {
+      const p = visible[i];
+      selected = selected === p.id ? '' : p.id;
+      reviewRequested = !!selected;
+      draw();
+      reviewRequested = false;
+      if (selected) focusSection(listing.querySelector('.trade-history > .review-detail'), 'start');
+      else listing.querySelectorAll('.trade-rows tbody button')[i]?.focus();
+    }
+    enableTradeRows(grid, toggleTrade);
+    history.append(
       grid,
-      el('small', tr('¹ 開始前の確定5分足の出来高 ÷ 直前12本の中央値。日時を選ぶと実約定と費用が開きます。', '¹ Volume of the last closed 5-minute candle before entry divided by the median of the previous 12. Select a time to view fills and costs.'))
+      el('small', tr('¹ 開始前の確定5分足の出来高 ÷ 直前12本の中央値。', '¹ Volume of the last closed 5-minute candle before entry divided by the median of the previous 12.'))
     );
     if (rows.length > pageSize) {
       const pager = el('div', null, 'review-tools');
@@ -1328,7 +1348,7 @@ export function renderReview(
       prev.disabled = page === 0;
       next.disabled = (page + 1) * pageSize >= rows.length;
       pager.append(prev, el('span', `${page + 1} / ${Math.ceil(rows.length / pageSize)}`), next);
-      listing.append(pager);
+      history.append(pager);
     }
     if (!showingOpen && !gmtradeNative) {
       const behavior = el('div');
@@ -1343,41 +1363,42 @@ export function renderReview(
         });
     }
     const pos = visible.find((p) => p.id === selected);
-    if (pos)
-      listing.append(
-        detail(
-          pos,
-          context,
-          linkedPlans.get(pos),
-          demo ? 'demo' : 'live',
-          perp,
-          venue,
-          historicalExits,
-          detailDraft,
-          [...all, ...active],
-          unallocatedReceipts(pos,file.events)
-        )
-      );
     if (pos) {
+      const host = detail(pos, context, linkedPlans.get(pos), demo ? 'demo' : 'live', perp, venue,
+        historicalExits, detailDraft, [...all, ...active], unallocatedReceipts(pos,file.events));
+      history.append(host);
       const targets = positionContexts(pos, file);
-      const host = listing.querySelector('.review-detail');
       const scope = group;
-      if (targets && host) {
-        const widget = mountFundamentals(host, {
-          ...targets, demo, side:pos.side, selectedByUser:reviewRequested,
-          valid: target => current() && group === scope && selected === pos.id &&
-            (demo || file.revision === target.owner.history) && identity(pos) === group && host.isConnected,
-        });
+      const heading = host.firstElementChild;
+      heading.classList.add('trade-heading');
+      heading.append(button(tr('取引履歴に戻る', 'Back to history'), event => {
+        if (event.isTrusted && heading.isConnected) toggleTrade(visible.indexOf(pos));
+      }));
+      if (targets) {
+        // A delayed plan or market response redraws the journal. Keep the
+        // selection and its single review session only for the same ledger.
+        const key = () => JSON.stringify([scope, pos.id, file.revision, pos.side, pos.openedAt, pos.closedAt]);
+        if (!demo && fundamentals?.key === key()) host.children[1].after(fundamentals.node);
+        else {
+          fundamentals?.dispose();
+          const widget = mountFundamentals(host, {
+            ...targets, demo, side:pos.side, selectedByUser:reviewRequested,
+            valid: target => current() && group === scope && selected === pos.id &&
+              (demo || file.revision === target.owner.history) && identity(pos) === group,
+          });
+          fundamentals = { key:key(), node:host.querySelector('.fund-host'), dispose:widget.dispose,
+            rebind() {
+              this.key = key();
+              widget.rebind(positionContexts(pos, file));
+            } };
+        }
         reviewRequested = false;
-        fundamentals = { dispose: widget.dispose, rebind: () => widget.rebind(positionContexts(pos, file)) };
       }
-    }
-    if (pos && !demo) {
-      const detail=listing.querySelector('.review-detail');
-      detail?.append(planLinkControls(pos, detailDraft));
-      const scope=group;
-      mountReviewChat(container,{detail,position:pos,file,asOf:exitTime(),preview:previewChat,
-        current:()=>current() && group===scope && identity(pos)===group && selected===pos.id});
+      if (!demo) {
+        host.append(planLinkControls(pos, detailDraft));
+        mountReviewChat(container,{detail:host,position:pos,file,asOf:exitTime(),preview:previewChat,
+          current:()=>current() && group===scope && identity(pos)===group && selected===pos.id});
+      }
     }
   }
 

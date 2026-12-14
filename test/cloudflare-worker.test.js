@@ -359,7 +359,7 @@ const ip = '192.0.2.10', otherIp = '192.0.2.11';
 const publicRemaining = { standard: 1, detail: 2, standardDailyLimit: null };
 
 // Exercise both production Durable Objects. Only the external services are offline.
-async function publicApp(t, { env = {}, policy = {}, bulletins, publisher, count = bulletins?.length ?? 1,
+async function publicApp(t, { env = {}, policy = {}, bulletins, publisher, prices, count = bulletins?.length ?? 1,
   onSearch, asset = 'SOL', noMatch = false, ...options } = {}) {
   const end = Math.floor(Date.now() / 3600000) * 3600000;
   const query = { version: 1, asset, bucketEnd: end, hours: 25 };
@@ -427,6 +427,7 @@ async function publicApp(t, { env = {}, policy = {}, bulletins, publisher, count
       assert.equal(url.origin + url.pathname, coinGecko + '/api/v3/coins/' + coin + '/market_chart/range');
       assert.equal(req.headers.get('x-cg-pro-api-key'), demo ? null : 'offline-market');
       assert.equal(req.headers.get('x-cg-demo-api-key'), demo ? 'offline-demo' : null);
+      if (prices) return EdgeResponse.json({prices});
       const values = n => [[end - 86400000, n], [end, n + 1]];
       return EdgeResponse.json({ prices: values(100), market_caps: values(5000), total_volumes: values(2000) });
     },
@@ -435,6 +436,7 @@ async function publicApp(t, { env = {}, policy = {}, bulletins, publisher, count
       const review = input.archive?.length ? {refs:['A1'], summary:'A network upgrade was discussed before the candle.'} :
         input.articles.length ? {refs:['F1'], summary:'The adoption report preceded a rise in price.'} :
           {refs:[], summary:'Spot rose during the selected candle.'};
+      if (input.retrospective) review.retrospective = {refs:['B1'],summary:'Later reports discussed network activity.'};
       const result = input.review ? {synthesis:review} :
         { focus: 'price', events: [{ ref: 'F1', summary: 'A provider adopted the asset for payments.',
         channel: 'demand', stage: 'active', effect: 'positive', uncertainty: 'none' }],
@@ -526,6 +528,39 @@ test('a public daily candle can cite pre-close archive topics without sending ti
   assert.deepEqual(oldResult.analysis.synthesis.refs,[]);
   assert.deepEqual(app.inputs[1],legacy);
   assert.equal(app.inputs[1].archive,undefined);
+});
+
+test('a historical public trade review separates archived topics and prices in a single generation', async t => {
+  const day = 86_400_000, hour = 3_600_000;
+  const end = (Math.floor(Date.now() / day) - 90) * day;
+  const report = (time, title) => {
+    const date = new Date(time).toISOString().slice(0,19);
+    return {date_gmt:date, modified_gmt:date, title:{rendered:title},
+      link:'https://crypto.news/' + title.toLowerCase().replaceAll(' ','-') + '/'};
+  };
+  const app = await publicApp(t,{asset:'ZEC', prices:[[end - day,90],[end,100],[end + day,110]],
+    publisher:() => EdgeResponse.json([
+      report(end - day,'Zcash researchers discuss a network upgrade'),
+      report(end + day,'Zcash research group reports on active addresses'),
+    ])});
+  const token = operation(), query = {...app.query,bucketEnd:end + hour,reviewVersion:1};
+  const page = await app.request('search',200,token,query);
+  assert.ok(validPage(query,page));
+  const review = {kind:'trade',side:'long',action:'open'}, market = {start:end - 300_000,end};
+  const context = {...market,asset:'ZEC',review,time:end + 123_456};
+  const s = selectEvidence(context,page,market);
+  const input = modelInput('ZEC','en',market,s.articles,s.coinGecko,review,s.archive,s.retrospective);
+  assert.deepEqual(input.archive[0].topics,['network upgrade']);
+  assert.deepEqual(input.retrospective.archive[0].topics,['network activity']);
+  assert.equal(input.coinGecko.current.priceUsd,100);
+  assert.equal(input.retrospective.coinGecko[0].priceUsd,110);
+  const body = {version:1,locale:'en',asset:'ZEC',market,review,refs:s.refs,tradeReview:true,archiveReview:true,
+    snapshotId:page.snapshotId,inputHash:await canonicalHash(input)};
+  const {analysis} = await app.request('analyze',200,token,body,{id:randomUUID()});
+  assert.deepEqual(analysis.synthesis.refs,['A1']);
+  assert.deepEqual(analysis.synthesis.retrospective.refs,['B1']);
+  assert.deepEqual(app.inputs,[input]);
+  assert.doesNotMatch(JSON.stringify(input),/zcash|research|addresses|https:|crypto\.news/i);
 });
 
 test('a public candle review keeps its selected interval, separate sources and single-use model charge', async t => {

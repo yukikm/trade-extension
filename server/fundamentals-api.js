@@ -35,8 +35,11 @@ export function credentials(action, body, authorization) {
 // licensed snapshot before reserving a slot. Never ask for a fill timestamp.
 function compatibleSelection({ asset, market, refs, review }, snapshot) {
   const { start, end } = market;
+  // Earlier clients do not opt in to an assessment of later evidence.
+  // They select the prior reports at the precise, private execution time.
+  const source = review?.kind === 'trade' && snapshot.tradeReview ? { ...snapshot, tradeReview:undefined } : snapshot;
   function matches(time, subMs = '') {
-    const selection = selectEvidence({ asset, start, end, time, subMs, review }, snapshot, market);
+    const selection = selectEvidence({ asset, start, end, time, subMs, review }, source, market);
     return !selection.reason && selection.refs.length === refs.length &&
       selection.refs.every(({ articleId, versionHash }, i) =>
         articleId === refs[i].articleId && versionHash === refs[i].versionHash);
@@ -181,7 +184,7 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
 
   function save(query, result, owner, license) {
     const { version, asset, window, coveredIntervals, gaps, fetchedAt, versions, exclusions, searchMode,
-      coinGecko, coinGeckoWeek, geckoNews, archiveNews, discoveredPool } = result;
+      coinGecko, coinGeckoWeek, coinGeckoAfter, geckoNews, archiveNews, discoveredPool } = result;
     if (result.cursor != null || !Array.isArray(versions) || !Array.isArray(exclusions)) throw stale();
     const meta = { version, asset, window, coveredIntervals, gaps, fetchedAt, ...(query.reviewVersion === 1 && { reviewVersion: 1, reviewDetail: true }),
       ...(discoveredPool !== undefined && { discoveredPool }),
@@ -208,6 +211,8 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
       const start = Math.max(0, i - versions.length);
       const end = Math.max(0, i + 50 - versions.length);
       const page = { ...meta, snapshotId, expiresAt, model,
+        ...(!i && query.reviewVersion === 1 && query.hours === 25 && { tradeReview:true }),
+        ...(!i && coinGeckoAfter && { coinGeckoAfter }),
         ...(!i && coinGeckoWeek && { coinGeckoWeek }), ...(!i && geckoNews !== undefined && { geckoNews }),
         ...(!i && archiveNews !== undefined && { archiveNews }),
         ...(!i && isPublic && query.reviewVersion === 1 && archiveNews?.length && { archiveReview:true }),
@@ -303,7 +308,9 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
     const archive = { ...pages[0], cursor: null,
       versions: pages.flatMap(p => p.versions), exclusions: pages.flatMap(p => p.exclusions) };
     const prepared = await prepareAnalysis(input, archive, now());
-    if (!compatibleSelection(input, archive)) throw stale();
+    // prepareAnalysis already replays the full deterministic trade selection
+    // for both periods. Other requests may have a private cutoff to resolve.
+    if (!input.tradeReview && !compatibleSelection(input, archive)) throw stale();
     const { ai, session_id } = check();
     const spender = isPublic ? source : ai.user;
     const controller = new AbortController();

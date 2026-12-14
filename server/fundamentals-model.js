@@ -150,17 +150,25 @@ const combinedSchema = {
   } },
 };
 
-// One completion for the entire review. Both formats share the same set of
-// sources from before the cutoff, including the case with no usable articles.
-function reviewSchema(articles, detailed) {
-  const refs = articles.length
-    ? { type:'array', minItems:1, maxItems:articles.length, items:{ type:'string', enum:articles.map(a => a.ref) } }
+function reviewRefs({articles, archive = []}) {
+  const sources = [...articles, ...archive];
+  return sources.length
+    ? { type:'array', minItems:1, maxItems:sources.length, items:{ type:'string', enum:sources.map(a => a.ref) } }
     : { type:'array', maxItems:0, items:{ type:'string' } };
+}
+
+// One completion, with disjoint citation sets for the assessment at the
+// selected time and the optional retrospective on what happened afterward.
+function reviewSchema(input, detailed) {
   const paragraph = { type:'string', minLength:1, maxLength:reviewTextLimit };
-  const properties = { refs, summary:paragraph };
+  const properties = { refs:reviewRefs(input), summary:paragraph };
   if (detailed) properties.detail = {
     type:'object', additionalProperties:false, required:reviewSections,
     properties:Object.fromEntries(reviewSections.map(key => [key, paragraph])),
+  };
+  if (input.retrospective) properties.retrospective = {
+    type:'object', additionalProperties:false, required:['refs','summary'],
+    properties:{ refs:reviewRefs(input.retrospective), summary:paragraph },
   };
   return {
     type:'object', additionalProperties:false, required:['synthesis'], properties:{
@@ -187,13 +195,29 @@ const detailInstructions = [
   'In market, compare the short move with the broader price and volume context where available. Explain what activity adds. Volume alone has no direction and market cap can track price.',
   'In news, explain which reported development matters, who it affects and why. Compare its timing with the market observations. Where reportedAfterCoinGecko is true the observations predate the report.',
   'In risks, weigh the strongest conflicting evidence or alternative reading and explain what remains uncertain for this particular selection.',
-  'If a section lacks evidence, explain the specific gap and its impact briefly. List all reports used in synthesis.refs. In prose omit digits even in names and time spans. Use plain sentences without headings, advice or commands.',
+  'If a section lacks evidence, explain the specific gap and its impact briefly. List all reports used for these details in synthesis.refs. In prose omit digits even in names and time spans. Use plain sentences without headings, advice or commands.',
 ].join(' ');
 
-// The chart selection is the venue candle. The pool often moves in the
-// opposite direction. Derive directions only from validated numeric fields.
-function reviewPrompt({review, market, archive}) {
+function reviewPrompt({review, market, archive, retrospective, priorObservations}) {
+  if (review.kind === 'trade') return [reviewInstructions,
+    'Write in plain language. Describe the price move that helped or hurt the position. In Japanese prefer simple wording such as 反発で損失が広がるリスク over jargon such as エクスポージャー. Do not assume an actual loss or gain.',
+    'Lead with what the side and action meant in the conditions then. For a close or reduction weigh the risk avoided against exposure given up. For an entry or addition weigh the thesis against the strongest contrary signal. Use neutral terms if the action or side is unknown.',
+    'market.end is the last closed bar before the fill. The execution price, holding period, account outcome and intent are unknown. If there is no preceding evidence say so.',
+    ...(priorObservations ? [
+      'Compare coinGecko.current with earlier CoinGecko priorObservations to assess momentum versus the broader trend. These are available samples near one hour, six hours or a week before current. Use at in Unix milliseconds to distinguish horizons. Do not assume missing samples.',
+    ] : []),
+    ...(archive?.length || retrospective?.archive.length ? [
+      'Archive entries are topics inferred from headline dates and labels, not verified facts. Use availableAt for edits. Respect uncertainty, forecasts and denials. Never reconstruct titles. Use and cite at least one archive topic per period where present.',
+    ] : []),
+    ...(retrospective ? [
+      'In synthesis.summary, synthesis.detail and synthesis.refs use ONLY evidence outside retrospective (F and A refs). Never use later evidence to judge the original decision.',
+      'Only in synthesis.retrospective.summary, explain in two sentences how the later CoinGecko observations and reports strengthen or challenge that reading. Compare to the earlier observation when possible. Relate the change to the specified side and action without inferring profit, causation or what the trader knew.',
+      'Compare timestamps (at in Unix milliseconds) without printing them. A rolling volume change is not order flow. Mention gaps briefly and never assume a full week was observed. List only later reports used in synthesis.retrospective.refs (L and B refs).',
+    ] : []),
+  ].join(' ');
   if (review.kind !== 'candle') return reviewInstructions;
+  // The chart selection is the venue candle. The pool often moves in the
+  // opposite direction. Derive directions only from validated numeric fields.
   const movement = value => Number(value) > 0 ? 'rose' : Number(value) < 0 ? 'fell' : 'was flat';
   const spot = market.price != null ? 'The separate spot pool ' + movement(market.price) + '.' :
     'Omit the individual spot pool. Distinguish any CoinGecko daily comparison from an exchange candle.';
@@ -219,10 +243,12 @@ function reviewPrompt({review, market, archive}) {
 export async function prepareAnalysis(request, snapshot, now) {
   const review = request?.review;
   const detailed = !!review && request.detail === true;
-  const useArchive = review?.kind === 'candle' && request.archiveReview === true;
+  const trade = review?.kind === 'trade' && request.tradeReview === true;
+  const useArchive = (review?.kind === 'candle' || trade) && request.archiveReview === true;
   if ((review !== undefined && !validReview(review)) ||
       !keys(request, ['version', 'locale', 'asset', 'snapshotId', 'refs', 'market', 'inputHash',
-        ...(review ? ['review'] : []), ...(detailed ? ['detail'] : []), ...(useArchive ? ['archiveReview'] : [])])) throw invalid();
+        ...(review ? ['review'] : []), ...(detailed ? ['detail'] : []), ...(useArchive ? ['archiveReview'] : []),
+        ...(trade ? ['tradeReview'] : [])])) throw invalid();
   const { version, locale, asset, snapshotId, refs, market, inputHash } = request;
   if (version !== 1 || !['ja', 'en'].includes(locale) || !supported(asset) || !token(snapshotId) ||
       !digest(inputHash) || !Array.isArray(refs) || (!review && refs.length < 1) || refs.length > 5) throw invalid();
@@ -236,7 +262,7 @@ export async function prepareAnalysis(request, snapshot, now) {
   if (!review && refs[0].relation !== 'before') throw invalid();
   validateMarket(market, asset, now, review);
   if (snapshot?.version !== 1 || snapshot.asset !== asset || snapshotId !== snapshot.snapshotId ||
-      snapshot.reviewVersion !== (review ? 1 : undefined) ||
+      snapshot.reviewVersion !== (review ? 1 : undefined) || (trade && snapshot.tradeReview !== true) ||
       (market.pool && snapshot.discoveredPool !== undefined && snapshot.discoveredPool !== market.pool) ||
       ![undefined, 'on_demand'].includes(snapshot.searchMode) ||
       !(snapshot.expiresAt > now) || !Number.isSafeInteger(snapshot.fetchedAt) || snapshot.fetchedAt > now ||
@@ -244,10 +270,15 @@ export async function prepareAnalysis(request, snapshot, now) {
   const coinGecko = coinGeckoContext(snapshot, market.end);
   // Older clients omit the flag and retain their original preview hash.
   // New clients cannot supply archive text, topics, dates or references.
-  const archive = useArchive && selectEvidence({asset, start:market.start, end:market.end, review}, snapshot, market).archive;
-  if (useArchive && !archive?.length) throw changed();
-  if (review ? (!coinGecko && !market.price && !refs.length && !archive) : coinGecko === null) throw changed();
-  const input = modelInput(asset, locale, market, reconstruct(request, snapshot), coinGecko, review, archive);
+  const articles = reconstruct(request, snapshot);
+  const selected = useArchive || trade ?
+    selectEvidence({asset, start:market.start, end:market.end, review}, snapshot, market) : {};
+  if (useArchive && !selected.archive?.length) throw changed();
+  if (trade && (selected.reason || !!selected.archive !== useArchive || selected.refs.length !== refs.length ||
+      selected.refs.some((ref, i) => ref.articleId !== refs[i].articleId || ref.versionHash !== refs[i].versionHash)))
+    throw changed();
+  if (review ? (!trade && !coinGecko && !market.price && !refs.length && !useArchive) : coinGecko === null) throw changed();
+  const input = modelInput(asset, locale, market, articles, coinGecko, review, selected.archive, selected.retrospective);
   if (await canonicalHash(input) !== inputHash) throw changed();
   const maxOutput = review ? 1024 : tier.maxOutput;
   const body = JSON.stringify({
@@ -256,7 +287,7 @@ export async function prepareAnalysis(request, snapshot, now) {
       coinGecko ? instructions + ' ' + combinedInstructions : instructions,
     input: JSON.stringify(input),
     text: { format: { type: 'json_schema', name: 'fundamentals', strict: true,
-      schema: review ? reviewSchema([...input.articles, ...(input.archive ?? [])], detailed) : coinGecko ? combinedSchema : schema } },
+      schema: review ? reviewSchema(input, detailed) : coinGecko ? combinedSchema : schema } },
   });
   const bytes = new TextEncoder().encode(body).length;
   if (bytes > 24 * 1024) throw new ApiError(400, 'input_too_large');

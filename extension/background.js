@@ -1,6 +1,7 @@
 import './history-market.js';
 import { installPanelBridge, isDashboard } from './panel-sender.js';
 import { createAutoHistory } from './auto-history-worker.js';
+import { estimateBulkTime } from './bulk-time.js';
 import { installFundamentalsWorker } from './fundamentals-worker.js';
 import { installPublicReads, publicMarketFetch, scopedMarketFetch } from './public-market-reads.js';
 import { readCandleNews, newsPermission, newsSessionKey } from './candle-news.js';
@@ -388,6 +389,11 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
     // An address lookup requires agreement. Otherwise use local rows only.
     const route = history.fromUrl(url);
     const symbol = route && route === message.historySymbol ? route : null;
+    if (Object.hasOwn(message, 'bulkFill')) {
+      if (!symbol || context.venue !== 'bulk') return null;
+      const verified = await autoHistory.resolveBulkTime(sender, url, { venue:context.venue, symbol }, message.bulkFill);
+      return verified ?? estimateBulkTime(message.bulkFill);
+    }
     return autoHistory.read(sender, url, { venue:context.venue, symbol }, message.token);
   }
   if (!Number.isInteger(sender.tab.id) || !isOrderAsset(inspection.symbol) ||

@@ -2,11 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createAutoHistory } from '../extension/auto-history-worker.js';
 
-function setup() {
+function setup(fetcher) {
   const calls = [];
   const settings = { account: '1'.repeat(32), enabled: true, indexer: false, time: 0 };
   const result = { rows: [{ time: 123, kind: 'close', price: 110 }], count: 1 };
   const worker = createAutoHistory({
+    fetcher,
     identify: () => settings.account, enabled: () => settings.enabled, indexer: () => settings.indexer,
     fence: () => settings.erasure, clock: () => settings.time,
     load: async args => {
@@ -21,6 +22,61 @@ function setup() {
   const read = token => worker.read(sender, null, route, token);
   return { settings, calls, result, read, worker, route, sender };
 }
+
+const time = Date.UTC(2025,10,10);
+const evidence = {symbol:'ZEC', side:'long', action:'close', price:110, quantity:2, times:[time]};
+const fills = account => Response.json({
+  page:{coverage:'complete',startSlot:1,endSlot:2,asOfSlot:2,hasMore:false},
+  data:[{symbol:'ZEC-USD',iso:false,slot:1,sequence:2,timestamp:String(BigInt(time)*1_000_000n),
+    maker:account,isBuy:false,price:110,amount:2,fee:0,reasonCode:0}],
+});
+
+test('BULK row time uses an existing chart account, even for a fill in another market', async () => {
+  let requests = 0;
+  const {worker,settings,sender,route,read} = setup((_,init) => {
+    requests++;
+    assert.equal(JSON.parse(init.body).user,settings.account);
+    return fills(settings.account);
+  });
+  const resolve = () => worker.resolveBulkTime(sender,null,route,evidence);
+  assert.equal(await resolve(),null);
+  await read();
+  assert.equal(await worker.resolveBulkTime({...sender,documentId:'other'},null,route,evidence),null);
+  assert.equal(await worker.resolveBulkTime(sender,null,{...route,venue:'pacifica'},evidence),null);
+  assert.equal(await worker.resolveBulkTime(sender,null,{...route,symbol:'ZEC'},evidence),null);
+  settings.enabled = false;
+  assert.equal(await resolve(),null);
+  settings.enabled = true;
+  settings.erasure = 'deleted';
+  assert.equal(await resolve(),null);
+  settings.erasure = null;
+  assert.equal(requests,0);
+  assert.deepEqual(await resolve(),{time});
+  settings.account = '1'.repeat(31) + '2';
+  assert.equal(await resolve(),null);
+  assert.equal(requests,1);
+});
+
+test('BULK discards late time matches on account, preference, fence or document changes', async () => {
+  for (const change of ['account','opt-out','fence','invalidate','navigation']) {
+    const started = Promise.withResolvers(), response = Promise.withResolvers();
+    const {worker,settings,sender,route,read} = setup((_,init) => {
+      started.resolve(init.signal);
+      return response.promise;
+    });
+    await read();
+    const pending = worker.resolveBulkTime(sender,null,route,evidence);
+    const signal = await started.promise, owner = settings.account;
+    if (change === 'account') settings.account = null;
+    if (change === 'opt-out') settings.enabled = false;
+    if (change === 'fence') settings.erasure = 'erased';
+    if (change === 'invalidate') worker.invalidate('bulk',owner);
+    if (change === 'navigation') worker.forget(sender.tab.id);
+    assert.equal(signal.aborted,['invalidate','navigation'].includes(change));
+    response.resolve(fills(owner));
+    assert.equal(await pending,null);
+  }
+});
 
 test('auto view rechecks the account and document, coalesces lookups, and limits retries', async () => {
   const { settings, calls, read, result, sender, route } = setup();

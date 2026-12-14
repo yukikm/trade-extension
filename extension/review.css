@@ -301,8 +301,62 @@
   margin-top: 0.2rem;
 }
 
+.trade-history {
+  margin-block: 1rem;
+  container-type: inline-size;
+}
+.trade-history > h3 {
+  margin: 0;
+  font-size: 1.12rem;
+}
+.trade-guide {
+  margin: 0.4rem 0;
+  font-size: 0.95rem;
+  line-height: 1.6;
+}
+.trade-rows .trade-selectable { cursor: pointer; }
+.trade-rows .trade-selectable:is(:hover, :focus-within, :has([aria-expanded=true])) {
+  background: var(--soft);
+}
+.trade-rows .trade-selectable:has([aria-expanded=true]) {
+  box-shadow: inset 3px 0 var(--action);
+}
+.trade-rows .trade-selectable td button {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.2rem 0.8rem;
+  min-height: 40px;
+  text-align: left;
+  text-decoration: none;
+  font-weight: 600;
+}
+.trade-rows .trade-selectable td button span {
+  color: var(--action);
+  font-size: 0.85rem;
+  white-space: nowrap;
+}
+.trade-rows button span::after { content: ' ›'; }
+.trade-rows button[aria-expanded=true] span::after { content: ' −'; }
+.trade-rows .trade-selectable:is(:hover, :focus-within) button span { text-decoration: underline; }
+.trade-rows .trade-selectable td { padding-block: 0.2rem; }
+.trade-review:empty { display: none; }
+.trade-review, .trade-history > .review-detail { scroll-margin-top: 1rem; }
+.trade-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  font-size: 1.1rem;
+  margin: 1rem 0 0.6rem;
+}
+.trade-heading button { font-size: 0.9rem; font-weight: 500; min-height: 40px; }
+.trade-history > .review-detail > p:first-of-type { margin-top: 0; font-size: 0.9rem; }
+
 /* The active DEX and the saved journal are independent data sources. */
 #auto-review:not(:empty) {
+  container-type: inline-size;
   padding-bottom: 1.2rem;
   border-bottom: 1px solid var(--rule);
   margin-bottom: 1.2rem;
@@ -327,45 +381,52 @@
   font-weight: 600;
   border-radius: 1rem;
 }
-#auto-review p {
+#auto-review > p:not(.trade-guide) {
   margin: 0.5rem 0 0;
   color: var(--muted);
   font-size: 0.9rem;
   line-height: 1.6;
 }
-#auto-review .review-scroll {
+#auto-review:not(.review-checking) .trade-check { display: none; }
+#auto-review.review-checking > :not(header, .trade-check) { visibility: hidden; }
+#auto-review .trade-rows {
   max-height: 18rem;
   margin: 1rem 0 0;
 }
-#auto-review th {
+#auto-review .trade-rows th {
   position: sticky;
   top: 0;
   background: var(--soft);
 }
-@media (min-width: 681px) {
-  #auto-review :is(th, td):nth-child(n+3) { text-align: right; }
+@container (min-width: 55rem) {
+  .trade-rows :is(th, td):nth-child(n+3) { text-align: right; }
 }
 #auto-review:is([data-status='ready'], [data-status='screen']) ~ div .review-empty { display: none; }
 .review-stored .review-tools, .review-stored p { margin: 0; }
-.review-stored .review-source { font-weight: 600; }
+.review-stored .review-source { font-weight: 600; font-size: 1rem; }
 .review-stored button { padding: 0.4rem 0.6rem; color: var(--muted); font-size: 0.875rem; }
 .review-imports { margin-block: 0.75rem; }
+.review-imports:not(:has(details[open])) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1.5rem;
+}
 .review-imports details { padding-block: 0.65rem; }
 .review-imports .review-file-source input { display: block; margin-top: 0.4rem; max-width: 100%; }
 #journal > :is(#interventions, #account-erasure) { margin-top: 1rem; }
 #account-erasure details { padding-top: 0; border-top: 0; }
-@media (max-width: 680px) {
-  #auto-review .review-scroll { max-height: 24rem; }
-  #auto-review thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
-  #auto-review :is(table, tbody) { display: block; }
-  #auto-review tr {
+@container (width < 55rem) {
+  #auto-review .trade-rows { max-height: 24rem; }
+  .trade-rows thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .trade-rows :is(table, tbody) { display: block; }
+  .trade-rows tr {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0.55rem;
-    padding-block: 0.8rem;
+    padding: 0.65rem;
     border-top: 1px solid var(--rule);
   }
-  #auto-review tbody tr td {
+  .trade-rows tbody tr td {
     padding: 0;
     text-align: left;
     white-space: normal;
@@ -373,11 +434,15 @@
     border: none;
     font-weight: 600;
   }
-  #auto-review td::before {
+  .trade-rows td:first-child { grid-column: 1 / -1; }
+  .trade-rows td button { width: 100%; justify-content: space-between; }
+  .trade-rows td::before {
     content: attr(data-label);
     display: block;
     color: var(--muted);
     font-size: 0.75rem;
     font-weight: 400;
   }
+  :is(.trade-history, #auto-review) .fund-host { padding-inline: 0; }
+  .trade-history > .review-detail { padding-inline: 0.8rem 0; }
 }

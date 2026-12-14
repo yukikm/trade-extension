@@ -461,6 +461,11 @@
 
   // Market, selected candles and individual fills share the same three
   // sections. The demo below keeps its step-by-step evidence walkthrough.
+  function tradeActionLabel(action) {
+    return ({ open:tr('新規', 'Open'), add:tr('増玉', 'Add'), reduce:tr('縮小', 'Reduce'),
+      close:tr('決済', 'Close') })[action] ?? tr('約定', 'Fill');
+  }
+
   function tradeContext(venue, asset, row) {
     const { time, side } = row;
     if (!asset || !Number.isSafeInteger(time) || time < Date.UTC(2020, 0, 1) + 300_000 ||
@@ -501,14 +506,15 @@
   }
 
   function briefNews(area, result) {
-    const { articles, omitted, followUp = [], gaps, unverified, reason } = result.selection;
+    const { articles, omitted, followUp = [], gaps, unverified, reason, retrospective } = result.selection;
     const items = [...articles, ...omitted].sort((a,b) => Date.parse(b.versionAvailableAt) - Date.parse(a.versionAvailableAt));
     const indexed = (result.geckoNews ?? []).filter(row => !items.some(item =>
       item.url === row.url || item.originalUrl === row.url || item.headline === row.title));
     const archived = result.archiveNews ?? [];
     const historical = !['overview','spot'].includes(result.context.kind);
     const laterCount = historical && result.review ? followUp.length + (result.archiveFollowUp?.length ?? 0) : 0;
-    const period = result.review ? (historical ? tr('直前7日間', 'Prior 7 days') : tr('直近7日間', 'Last 7 days')) :
+    const period = retrospective ? tr('約定前7日間', 'Prior 7 days') :
+      result.review ? (historical ? tr('直前7日間', 'Prior 7 days') : tr('直近7日間', 'Last 7 days')) :
       tr('旧サーバーの検索範囲', 'Limited search window on the previous server');
     area.replaceChildren();
     const count = items.length + indexed.length + archived.length;
@@ -532,9 +538,9 @@
       result.geckoNews === null ? tr('該当する報道はなく、CoinGeckoの追加検索も利用できませんでした。',
         'No matching reports. CoinGecko news was unavailable.') :
       tr('この期間に確認できた関連記事はありません。', 'No matching reports were verified for this period.')));
-    function list(cards) {
-      area.append(...cards.slice(0, 3));
-      if (cards.length > 3) area.append(details(tr('ほか' + (cards.length - 3) + '件', 'More (' + (cards.length - 3) + ')'), ...cards.slice(3)));
+    function list(cards, parent = area) {
+      parent.append(...cards.slice(0, 3));
+      if (cards.length > 3) parent.append(details(tr('ほか' + (cards.length - 3) + '件', 'More (' + (cards.length - 3) + ')'), ...cards.slice(3)));
     }
     list(items.map(item => headline(item)));
     if (indexed.length) {
@@ -547,7 +553,14 @@
         ? tr('過去記事', 'Archive') : tr('過去記事（閲覧用）', 'Archive · For reading only')));
       list(archived.map(item => headline(item, true)));
     }
-    if (historical && result.review) {
+    if (retrospective) {
+      const later = el('section', '', 'block fund-later');
+      later.append(el('h4', tr('約定後7日間まで · ' + laterCount + '件',
+        'Up to 7 days after · ' + laterCount + (laterCount === 1 ? ' report' : ' reports'))));
+      list([...followUp.map(item => headline(item)), ...(result.archiveFollowUp ?? []).map(item => headline(item, true))], later);
+      if (!laterCount) later.append(note(tr('約定後の記事は確認できませんでした。', 'No later reports were verified.')));
+      area.append(later);
+    } else if (historical && result.review) {
       const later = details(tr('その後7日間の報道', 'Following 7 days') + ' (' + laterCount + ')',
         note(tr('現在までの取得分です。当時の講評には含めていません。',
           'Through today. Excluded from the assessment at the selected time.')), ...followUp.map(item => headline(item)),
@@ -559,12 +572,22 @@
     return count + laterCount;
   }
 
-  function briefReview(ai, articles, output) {
-    const { summary, detail, refs } = output.synthesis ?? {};
-    ai.replaceChildren(el('h4', tr('概要', 'Overview'), 'fund-overview'),
+  function briefReview(ai, articles, output, result) {
+    const { summary, detail, refs, retrospective } = output.synthesis ?? {};
+    const trade = result.context.review?.kind === 'trade';
+    ai.replaceChildren(el('h4', trade ? tr('約定時の判断', 'Decision at the fill') : tr('概要', 'Overview'), 'fund-overview'),
       el('p', summary || output.events.map(event => event.summary).join(' '), 'fund-reading'));
+    if (trade) {
+      const after = el('div', '', 'block fund-hindsight');
+      after.append(el('h4', tr('約定後の検証', 'What followed')),
+        retrospective ? el('p', retrospective.summary, 'fund-outcome') : note(result.selection.retrospective
+          ? tr('まだ検証に使える市況や記事がありません。時間をおいて更新してください。',
+            'No later observations or eligible reports yet. Refresh later to check again.')
+          : tr('この接続では約定時の講評のみ利用できます。', 'This server only supports the assessment at the fill.')));
+      ai.append(after);
+    }
     if (detail) {
-      const more = details(tr('詳細', 'Details'),
+      const more = details(trade ? tr('約定時の判断を詳しく見る', 'Decision details') : tr('詳細', 'Details'),
         el('h4', tr('価格と出来高', 'Price and volume')), el('p', detail.market),
         el('h4', tr('記事の背景', 'News context')), el('p', detail.news),
         el('h4', tr('リスクと不確実性', 'Risks and uncertainty')), el('p', detail.risks));
@@ -575,6 +598,7 @@
     // Mark references in place without replacing the news or losing focus.
     for (const byline of articles.querySelectorAll('[data-fund-ref]')) {
       if (refs?.includes(byline.dataset.fundRef)) byline.append(tr(' · 講評で引用', ' · Cited'));
+      if (retrospective?.refs.includes(byline.dataset.fundRef)) byline.append(tr(' · 約定後の検証で引用', ' · Cited in follow-up'));
     }
   }
 
@@ -623,6 +647,34 @@
     line.setAttribute('fill', 'none');
     chart.append(line);
     return chart;
+  }
+
+  function laterMarket(observations, current) {
+    const section = el('section', '', 'block fund-follow-prices');
+    section.append(el('h4', tr('約定後の市況', 'Market after the fill')));
+    if (!observations.length) {
+      section.append(note(tr('約定後の価格はまだ確認できません。', 'No later price observations available.')));
+      return section;
+    }
+    const table = el('table');
+    const header = table.createTHead().insertRow();
+    for (const name of [tr('日時 UTC', 'Time UTC'), tr('現物価格', 'Spot'), ...(current ? [tr('約定前比', 'Change')] : []),
+      tr('24h出来高', '24h vol.')]) header.append(el('th', name));
+    const body = table.createTBody();
+    for (const point of observations) {
+      const row = body.insertRow();
+      const at = el('time', utc(point.at).slice(5, 16));
+      at.dateTime = new Date(point.at).toISOString();
+      at.title = shortTime(point.at);
+      row.insertCell().append(at);
+      row.insertCell().append(metric(point.priceUsd, 'price'));
+      if (current) row.insertCell().append(metric(delta(point.priceUsd, current.priceUsd), 'change'));
+      row.insertCell().append(metric(point.volume24hUsd, 'usd') ?? '—');
+    }
+    section.append(table);
+    if (current) section.append(note(tr('約定前の現物価格からの変化です。取引の損益とは異なります。',
+      'Change from the spot price before the fill. This is separate from your P&L.')));
+    return section;
   }
 
   function briefMarket(area, context, fallback, result) {
@@ -686,6 +738,7 @@
       }
     }
     if (grid.childElementCount) area.append(grid);
+    if (result?.selection.retrospective) area.append(laterMarket(result.selection.retrospective.coinGecko, current));
     if (extra.childElementCount) {
       const more = details(tr('市況の詳細', 'Market details'), extra);
       more.className = 'fund-more-market';
@@ -699,7 +752,7 @@
     }
     if (result?.review && !current && bar) area.append(note(tr('CoinGeckoの集計値は取得できませんでした。現物プールのデータを表示しています。',
       'CoinGecko totals unavailable. Showing spot pool data.')));
-    if (!current && !bar) area.append(note(tr('対象時点の価格を取得できませんでした。', 'Price unavailable for this time.')));
+    if (!current && !bar) area.prepend(note(tr('対象時点の価格を取得できませんでした。', 'Price unavailable for this time.')));
   }
 
   function reviewConsent(reply, submit, cancel) {
@@ -709,8 +762,9 @@
     const payload = el('pre', approved);
     const trade = input.review?.kind === 'trade';
     region.append(el('h3', input.asset + ' · ' + shortTime(input.market.end)),
-      note(input.archive?.length ? tr('OpenAIに市況と報道の情報を送ります。crypto.newsの過去記事から送るのは、話題の分類と日時だけです。',
+      note(input.archive?.length || input.retrospective?.archive.length ? tr('OpenAIに市況と報道の情報を送ります。crypto.newsの過去記事から送るのは、話題の分類と日時だけです。',
         'Send market and news data to OpenAI. For archived crypto.news articles, only topic categories and timestamps are shared.') :
+        input.retrospective ? tr('約定前後の市況と報道をOpenAIに送ります。', 'Send market data and reports around the fill to OpenAI.') :
         tr('OpenAIに市況と対象時点までの記事を送ります。', 'Send market data and reports available by the selected time to OpenAI.')),
       ...(trade ? [note(tr('方向と新規・決済などの区分を含みます。口座、数量、損益、正確な約定時刻は送りません。',
         'Includes direction and action. Accounts, sizes, P&L and exact fill times stay on this device.'))] : []),
@@ -1060,7 +1114,8 @@
           if (Number.isFinite(reply.fetchedAt))
             info.append(note(tr('取得 ', 'Fetched ') + utc(reply.fetchedAt).slice(0, 19) + ' UTC'));
           const observation = result.selection.coinGecko?.current;
-          priceTime.textContent = observation ? shortTime(observation.at) : '';
+          priceTime.textContent = observation ? (result.selection.retrospective ? tr('約定前 · ', 'Before · ') : '') +
+            shortTime(observation.at) : '';
           briefMarket(prices, context, fallback, result);
           const count = briefNews(articles, result);
           if (count) jump.textContent = tr('関連記事 ' + count + '件 ↓', 'Related news (' + count + ') ↓');
@@ -1109,7 +1164,7 @@
         ai.scrollIntoView({ block: 'start' });
       } else if (reply.op === 'result' && (auto || (claim && result.context.review))) {
         if (claim) return close();
-        briefReview(ai, articles, reply.output);
+        briefReview(ai, articles, reply.output, result);
         updatePreference(reply.automatic);
         if (operation === 'auto') actions.querySelector('.fund-search').disabled = false;
         else controls();
@@ -1160,5 +1215,5 @@
     else reset();
     return dispose;
   }
-  globalThis.PerpAtlasFundamentals = Object.freeze({ mount, errorText, portName, tradeContext });
+  globalThis.PerpAtlasFundamentals = Object.freeze({ mount, errorText, portName, tradeContext, tradeActionLabel });
 })();

@@ -34,16 +34,25 @@
       content:"";display:inline-block;vertical-align:2px;width:6px;height:6px;margin-right:6px;background:#67d0f3;border-radius:50%
     }
     #auto-history {background:#1a3045;border-radius:9px;padding:10px 12px}
+    #insight .review-intro {line-height:1.6;color:#dce6ef}
+    #insight .trade-back {min-height:32px;font-size:13px}
+    #insight .trade-title {font-size:18px}
+    #insight .trade-title b {font-weight:650}
+    #insight .trade-facts {gap:2px}
+    #insight .trade-facts .pair {padding:2px 0;border:0}
+    #insight .trade-facts b {font-size:13px}
     #auto-history .activity-list {gap:0}
-    #insight .recent-close {display:grid;grid-template-columns:1fr auto auto;align-items:center;text-align:left;gap:7px;font-size:12px}
+    #insight .recent-close {display:grid;grid-template-columns:1fr auto;align-items:center;text-align:left;gap:4px 8px;font-size:12px}
+    #insight .recent-close .review-hint {grid-column:1/-1}
     #insight .recent-close b:first-child {font-weight:500}
     #auto-history .topline h3 {overflow-wrap:anywhere;min-width:0}
     #auto-history-toggle {flex-shrink:0}
     #auto-history-toggle {font-size:11px;color:#b8cbd9;border:none;background:none;text-decoration:underline;text-underline-offset:3px;min-height:26px;padding:3px}
     #auto-history .activity {display:grid;gap:4px;border-top:1px solid #495f73;padding:10px 0;font-size:12px}
-    #auto-history button.activity {width:100%;text-align:left;background:none;border:0;border-top:1px solid #495f73;border-radius:0}
-    #auto-history .activity .review-hint {color:#fdd4a5;justify-self:end}
-    #auto-history button.activity:hover {background:#213b50}
+    #auto-history button.activity {width:100%;text-align:left;margin:0 0 8px;background:#20374c;border:1px solid #506579;padding:10px}
+    #insight .review-hint {color:#ffdbad;justify-self:end;font-weight:600}
+    #insight :is(button.activity,.recent-close):is(:hover,:focus-visible) {background:#28465e;border-color:#ffdbad}
+    #auto-history details > summary {cursor:pointer;color:#ffdbad;padding:6px 0}
     #auto-history .activity b {text-align:left}
     #auto-history .activity .topline:first-child b:last-child {font-size:11px;color:#b8cbd9;font-weight:400}
     #auto-history .activity > b {font-weight:400}
@@ -73,7 +82,14 @@
     #insight .fund-brief :is(p,div):empty {display:none}
     #insight .fund-brief .fund-actions {display:flex;flex-wrap:wrap;align-items:center;gap:8px}
     #insight .fund-brief .fund-actions button {font-size:12px;padding:5px 10px}
-    #insight .fund-brief .fund-reading {font-size:14px;line-height:1.6}
+    #insight .fund-brief :is(.fund-reading,.fund-outcome) {font-size:14px;line-height:1.65}
+    #insight .fund-brief .fund-hindsight {border-top:1px solid #506579;padding-top:8px}
+    #insight .fund-brief:has(.fund-hindsight) :is(.fund-overview,.fund-hindsight h4) {color:#ffdbad;font-size:13px}
+    #insight .fund-brief .fund-follow-prices {padding:8px 0;gap:4px}
+    #insight .fund-follow-prices table {width:100%;color:inherit;border-collapse:collapse;font-size:11px}
+    #insight .fund-follow-prices td:first-child {text-align:left}
+    #insight .fund-follow-prices td b {font-size:12px}
+    #insight .fund-brief .fund-follow-prices h4,#insight .fund-brief .fund-later h4 {font-size:13px;color:#dce6ef}
     #insight .fund-brief .fund-jump {color:#ffdbad;border-color:#829bad}
     #insight .fund-brief .fund-news {grid-template-columns:1fr auto;align-items:baseline}
     #insight .fund-brief .fund-news > .block {grid-column:1/-1}
@@ -187,10 +203,10 @@
     body.after(view);
     const order = button(title.order, () => show({ kind: 'order' }));
     order.id = 'panel-order';
-    const review = button(tr('レビュー', 'Review'), () => show({kind:'review'}));
+    const review = button(tr('取引履歴', 'Review'), () => show({kind:'review'}));
     review.id = 'panel-review';
     review.hidden = !historyPage && !editing;
-    review.setAttribute('aria-label', tr('取引レビュー', 'Trade review'));
+    review.setAttribute('aria-label', tr('取引履歴とAI講評', 'Trade review'));
     review.setAttribute('aria-pressed', 'false');
     const market = button(title.market, () => show({ kind: 'market', symbol: chartSymbol }));
     market.id = 'panel-market';
@@ -483,26 +499,27 @@
         if (!pick.time) block.append(note(tr('取込履歴から該当する決済を一意に照合できません。', 'No unique match in imported closed trades.')));
       } else if (summary?.count) {
         block.append(el('h3', '', tr('取込履歴 · 直近' + summary.count + '件の決済',
-          summary.count === 1 ? 'Imported history · 1 close' : 'Imported history · Last ' + summary.count + ' closes')),
-          stats(metric(tr('勝率', 'Win rate'), (summary.wins * 100 / summary.count).toFixed(1) + '%'),
-            metric(tr('純損益', 'Net P&L'), summary.netLabel ?? money(summary.net), summary.net)));
+          summary.count === 1 ? 'Imported history · 1 close' : 'Imported history · Last ' + summary.count + ' closes')));
         for (const [index, item] of (summary.recent ?? []).entries()) {
           const open = button('', () => {
-            if (valid()) show({kind:'history', symbol, side:item.side, selected:item.matchKey});
+            if (valid()) show({kind:'history', symbol, side:item.side, selected:item.matchKey, action:'close'}, true, open);
           });
           open.id = 'recent-close-' + index;
           open.className = 'recent-close topline';
-          open.append(figure(date(item.closedAt) + ' · ' + sideText(item.side)), figure(item.netLabel, item.net), el('span', '', '›'));
+          open.append(figure(date(item.closedAt) + ' · ' + sideText(item.side)), figure(item.netLabel, item.net),
+            el('span', 'review-hint', tr('AI講評を見る ›', 'View AI review ›')));
           block.append(open);
         }
+        block.append(stats(metric(tr('勝率', 'Win rate'), (summary.wins * 100 / summary.count).toFixed(1) + '%'),
+          metric(tr('純損益', 'Net P&L'), summary.netLabel ?? money(summary.net), summary.net)));
       } else if (!auto || !pick.tab) {
         block.append(note(tr('この銘柄の取込履歴がないか、口座を一つに絞れません。', 'No imported closes for this market, or multiple accounts found.')));
       }
       return trade && { ...trade, fillTime:summary.fillTime };
     }
 
-    async function historyView(pick, valid) {
-      const selectedTime = el('div', 'block');
+    async function historyView(pick, valid, heading) {
+      const selectedTime = el('div', 'block trade-facts');
       const block = el('div', 'block');
       const details = el('div','block');
       details.id = 'imported-metrics';
@@ -513,7 +530,43 @@
       view.append(details);
       if (positive(pick.entry) && positive(pick.exit) && positive(pick.quantity) && pick.side)
         more.append(scenario(pick, pick.exit));
-      const trade = await imported(block, pick, valid, selectedTime);
+      if (positive(pick.price) && positive(pick.quantity))
+        selectedTime.append(pair(tr('価格・数量', 'Price & size'), '$' + number(pick.price) + ' · ' + number(pick.quantity) + ' ' + pick.symbol));
+      if (context.venue === 'bulk' && pick.bulkClock && !pick.time) {
+        const {symbol, side, action, price, quantity, bulkClock} = pick;
+        const reply = pick.chooseZone ? null : await send('live-auto-history', { historySymbol:auto?.symbol,
+          bulkFill:{symbol, side, action, price, quantity, ...bulkClock} }).catch(() => null);
+        if (!valid()) return;
+        const { times } = bulkClock;
+        if (!times.includes(reply?.time)) {
+          brief.replaceChildren(el('h3','',tr('取引時刻の確認','Confirm trade time')),
+            pair(tr('BULKの表示','Shown on BULK'),new Date(times[0]).toISOString().slice(0,19).replace('T',' ')),
+            note(tr('BULKの表示時刻に合うタイムゾーンを選ぶと、AIが講評します。',
+              'Choose the time zone shown on BULK to review this trade.')));
+          for (const [index, time] of times.entries()) {
+            const zone = index ? Intl.DateTimeFormat().resolvedOptions().timeZone : 'UTC';
+            const choice = button(tr(zone + ' として見る', 'Use ' + zone), () => {
+              if (valid()) show({ ...pick, time });
+            });
+            choice.id = index ? 'bulk-time-local-' + index : 'bulk-time-utc';
+            if (index) choice.append(' · ', figure(new Date(time).toISOString().slice(5,19).replace('T',' ') + ' UTC'));
+            brief.append(choice);
+          }
+          return;
+        }
+        if (reply.estimated) {
+          const change = button(tr('時刻を変更','Change time zone'), () => {
+            if (valid()) show({ ...pick, time:null, estimated:false, chooseZone:true });
+          });
+          change.className = 'back';
+          change.id = 'bulk-time-change';
+          selectedTime.append(el('div', 'topline', note(tr('BULKの1分足から時刻を推定',
+            'Time estimated from BULK 1m candles')), change));
+        }
+        pick = { ...pick, time:reply.time, estimated:reply.estimated };
+      }
+      // A price range can help date a review, never link a saved trade.
+      const trade = pick.estimated ? null : await imported(block, pick, valid, selectedTime);
       if (!valid()) return;
       const row = { ...pick, side:pick.side ?? trade?.side, time:pick.time ?? trade?.fillTime };
       if (trade && !row.action && trade.openedAt !== trade.closedAt) {
@@ -531,9 +584,11 @@
       const target = globalThis.PerpAtlasFundamentals.tradeContext(context.venue, pick.symbol, row);
       if (!target) {
         brief.replaceChildren(note(tr('約定日時を確認できません。日時付きの明細を選ぶか、履歴を取り込んでください。',
-          'Fill time unavailable. Choose a dated fill or import your trade history.')));
+          'Fill time unavailable. Choose a dated fill or import your trade history.')),
+          detailButton(tr('履歴を取り込む', 'Import history'), 'history-import', 'journal', valid));
         return;
       }
+      heading.append(' · ', figure(globalThis.PerpAtlasFundamentals.tradeActionLabel(target.review.action)));
       brief.replaceChildren();
       globalThis.PerpAtlasFundamentals.mount(brief, {panel:true, auto:true, context:target, valid, settings:openConnections});
     }
@@ -562,15 +617,16 @@
 
     const auto = historyPage ? globalThis.PerpAtlasAutoHistory?.mount({
       venue:context.venue, body, send, active, signal:controller.signal,
-      openReview: () => show({kind:'review'}), openTrade:row => show(row), el, note, button, figure, sideText, number, money, amount, utc,
+      openReview: () => show({kind:'review'}), openTrade:(row, item) => show(row, true, item), el, note, button, figure, sideText, number, money, amount, utc,
     }) : null;
 
     function reviewView(valid) {
-      view.append(note(tr('取引を選ぶと、損益と当時の市況・記事に基づく講評を確認できます。',
-        'Select a trade to see P&L and review the market and news at that time.')));
-      view.append(el('div', 'detail-actions',
-        detailButton(tr('取引レビューの詳細', 'Full trade review'), 'dashboard', 'journal', valid),
-        detailButton(tr('保存した計画', 'Saved plans'), 'review-plans', 'plans', valid)));
+      view.append(el('p', 'review-intro', tr('取引を選ぶと、AIが約定前後のCoinGeckoの市況と関連記事から、当時の判断とその後の値動きを講評します。',
+        'Select a trade for an AI review of the decision and what followed, using CoinGecko data and news around the fill.')));
+      if (auto) {
+        view.append(auto.section);
+        void auto.refresh();
+      }
       if (chartSymbol && (!auto || chartSymbol === auto.symbol)) {
         const block = el('div', 'block', note(tr('履歴を照合中…', 'Checking imported history…')));
         block.id = 'review-summary';
@@ -578,10 +634,9 @@
         view.append(block);
         void imported(block, { kind:'history', tab:true, symbol:chartSymbol }, valid);
       }
-      if (auto) {
-        view.append(auto.section);
-        void auto.refresh();
-      }
+      view.append(el('div', 'detail-actions',
+        detailButton(tr('履歴の取込・一覧', 'Full trade review'), 'dashboard', 'journal', valid),
+        detailButton(tr('保存した計画', 'Saved plans'), 'review-plans', 'plans', valid)));
       if (lastPlan && chartSymbol === context.symbol) {
         view.append(el('section', 'block scenario',
           el('h3', '', tr('このパネルで最後に保存した計画', 'Last plan saved in this panel')),
@@ -619,7 +674,7 @@
       tabs.querySelector('[aria-pressed=true]').focus({preventScroll:true});
     }
 
-    function show(pick, expand = true) {
+    function show(pick, expand = true, trigger) {
       if (!pick || !active()) return;
       const followsMarket = pick.kind === 'market' || pick.kind === 'candle';
       if (followsMarket && (!chartSymbol || displayedMarket() !== chartSymbol ||
@@ -648,7 +703,12 @@
         candle.before(another);
         candle.hidden = true;
       }
-      const isRow = current === 'history' || current === 'position';
+      const isRow = current === 'position';
+      const history = current === 'history';
+      if (history) {
+        lastRow = pick;
+        selected.hidden = true;
+      }
       if (isRow) {
         lastRow = pick;
         selected.hidden = false;
@@ -656,12 +716,13 @@
       }
       const analysis = current !== 'order';
       const asset = pick.tab ? chartSymbol : pick.symbol;
+      badge.textContent = (history ? asset : chartSymbol) || '';
       card.toggleAttribute('data-insight', analysis);
       card.setAttribute('aria-label', analysis ? title[current] ?? candle.textContent : tr('注文前分析', 'Pre-trade analysis'));
       nav.hidden = !chartSymbol && !lastRow && !editing;
       const comparing = current === 'analysis' || current === 'similar';
       for (const [node, pressed] of [[order, !analysis || comparing], [market, current === 'market'],
-        [selected, isRow], [candle, current === 'candle'], [review, current === 'review']])
+        [selected, isRow], [candle, current === 'candle'], [review, current === 'review' || history]])
         node.setAttribute('aria-pressed', String(pressed));
       view.hidden = !analysis;
       view.replaceChildren();
@@ -685,22 +746,24 @@
         else void renderCandle(view, pick.bar, valid, again);
         return;
       }
+      if (history && !pick.tab) {
+        const back = button(tr('← 取引履歴に戻る', '← Back to trade history'), () => {
+          if (!valid()) return;
+          show({kind:'review'});
+          (trigger?.isConnected ? trigger : review).focus();
+        });
+        back.className = 'back trade-back';
+        view.append(back);
+        if (trigger) back.focus({preventScroll:true});
+      }
       const headline = pick.tab ? title[current] : [asset, sideText(pick.side)].filter(Boolean).join(' · ');
       const heading = el('h2', '', headline);
       heading.setAttribute('aria-live', 'polite');
       const venueTime = note(current === 'history' ? name : name + ' · ' + utc(pick.observedAt || Date.now()));
       view.append(el('div', 'topline', heading, venueTime));
       if (pick.tab) {
-        view.append(note(current === 'history'
-          ? tr('取引所の履歴から明細行を選ぶと、その取引を確認できます。', 'Select a history row on the exchange to review that trade.')
-          : tr('取引所の保有建玉の行を選ぶと、決済価格を試せます。', 'Select an open position on the exchange to try exit prices.')));
-        if (current === 'history') {
-          if (asset && !auto) view.append(el('h3', '', asset + tr(' · 表示中の市場', ' · Current market')));
-          if (auto) {
-            view.append(auto.section);
-            void auto.refresh();
-          }
-        }
+        if (history) return reviewView(valid);
+        view.append(note(tr('取引所の保有建玉の行を選ぶと、決済価格を試せます。', 'Select an open position on the exchange to try exit prices.')));
       } else if (current === 'market') {
         const block = el('div', 'block', note(tr('市場データを取得中…', 'Loading market data…')));
         block.id = 'market-metrics';
@@ -708,7 +771,8 @@
         void marketDetails(block, pick, valid, time => { venueTime.textContent = name + ' · ' + utc(time); });
         return;
       } else if (current === 'history' && !pick.unfilled) {
-        void historyView(pick, valid);
+        heading.className = 'trade-title';
+        void historyView(pick, valid, heading);
         return;
       } else {
         view.append(note(tr('選択時点の表示値です。行を選び直すと更新します。', 'Snapshot of the selected row. Select it again to refresh.')), rowDetails(pick));

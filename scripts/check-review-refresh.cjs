@@ -103,7 +103,15 @@ async function main() {
       try {
         if (action === 'exit') await page.goto(dashboard + '?venue=bulk&symbol=SOL#journal');
         else await page.reload();
-        await page.getByRole('button', { name: '2026-12-01 00:02' }).click();
+        const entry = page.getByRole('button', { name: '2026-12-01 00:02' });
+        const review = page.locator('.trade-history .review-detail .fund-host[open] .fund-brief');
+        if (action === 'exit') {
+          await entry.evaluate(button => button.click());
+          assert.equal(await review.count(), 0);
+          await entry.locator('xpath=ancestor::tr').locator('td').nth(1).click();
+        } else await entry.click();
+        await review.waitFor();
+        const widget = await review.elementHandle();
         if (action !== 'exit' && action !== 'switch-hold') {
           await saveWhileLocked(page, action, finishMarket);
           continue;
@@ -116,10 +124,15 @@ async function main() {
         // One day response can also supply a different horizon selected in flight.
         if (action === 'switch-hold') await hold.selectOption('30');
         await finishMarket();
+        assert.ok(await widget.evaluate(node => node.isConnected), 'market refresh discarded the selected trade review');
+        assert.equal(await entry.getAttribute('aria-expanded'), 'true');
         exits.resolve();
         await page.getByRole('columnheader', { name: '仮想の純損益' }).waitFor();
         assert.equal(await page.getByLabel('出口を試す保有時間').inputValue(), '30');
         assert.equal(exitReads, action === 'exit' ? 1 : 2);
+        await page.getByRole('button', { name: '取引履歴に戻る' }).click();
+        assert.equal(await review.count(), 0);
+        assert.ok(await entry.evaluate(button => button === document.activeElement));
       } finally {
         market.resolve();
         exits.resolve();

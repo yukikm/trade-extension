@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadAutoHistory } from '../extension/auto-history.js';
+import { loadAutoHistory, loadBulkFillTime } from '../extension/auto-history.js';
 import { loadBulkPositions, loadJupiterTrades, loadPacificaHistory, loadPhoenixPositions } from '../extension/account.js';
 import { jupiterMints } from '../extension/markets.js';
 import { indexedEvents } from '../scripts/gmtrade-rpc-fixture.cjs';
@@ -14,6 +14,70 @@ const bulk = { owner: account, iso: false, symbol: 'SOL-USD', openTime: ns(0), c
 function bulkResponse(data, init) {
   return Response.json({ page: { coverage: 'partial', startSlot: 0, endSlot: 2, asOfSlot: 2, hasMore: false }, data }, init);
 }
+
+const offset = 9 * 3_600_000;
+const evidence = {symbol:'ZEC', side:'short', action:'open', price:123.45, quantity:1.2,
+  priceDigits:2, quantityDigits:2, times:[t + offset, t]};
+const fill = {symbol:'ZEC-USD', iso:false, slot:1, sequence:0, timestamp:ns(999), maker:null, taker:account,
+  isBuy:false, price:'123.445', amount:'1.204999999999999999', fee:'-0.01', takerFee:'-0.01', reasonCode:0};
+
+test('BULK resolves unzoned fills locally from one page and exposes only the matching second', async () => {
+  for (const side of ['long','short']) for (const action of ['open','close']) {
+    let calls = 0;
+    const isBuy = (side === 'long') === (action === 'open');
+    const result = await loadBulkFillTime({account,evidence:{...evidence,side,action},fetcher(url,init) {
+      calls++;
+      assert.equal(url,'https://mainnet-api1.bulk.trade/api/v1/account');
+      assert.deepEqual(JSON.parse(init.body),{type:'fills',user:account,limit:500});
+      assert.equal(init.cache,'no-store');
+      assert.equal(init.credentials,'omit');
+      assert.equal(init.redirect,'error');
+      const data = [{...fill,isBuy},{...fill,isBuy,sequence:1,timestamp:ns(1),maker:account,taker:null,makerFee:'-0.01'},
+        {...fill,isBuy:!isBuy,sequence:2,timestamp:ns(offset)}];
+      return Response.json({page:{coverage:'complete',startSlot:0,endSlot:2,asOfSlot:2,hasMore:true,nextCursor:'older'},data});
+    }});
+    assert.equal(calls,1);
+    assert.deepEqual(result,{time:t});
+  }
+});
+
+test('BULK never guesses between plausible seconds, mismatched amounts, markets or unverified receipts', async () => {
+  const resolve = (rows,options = {},init) => loadBulkFillTime({account,evidence:{...evidence,...options},
+    fetcher:() => bulkResponse(rows,init)});
+  assert.equal(await resolve([fill,{...fill,slot:2,timestamp:ns(offset)}]),null);
+  assert.equal(await resolve([fill,{...fill,slot:2,symbol:'zec-USD'}]),null);
+  assert.equal(await resolve([fill,fill]),null);
+  assert.equal(await loadBulkFillTime({account,evidence, fetcher:() => Response.json({
+    page:{coverage:'complete',startSlot:0,endSlot:2,asOfSlot:2,hasMore:true,nextCursor:'more'},
+    data:[{...fill,timestamp:ns(offset)}],
+  })}),null);
+  assert.equal(await resolve([fill],{},{status:206}),null);
+  assert.equal(await resolve([fill],{priceDigits:undefined,quantityDigits:undefined}),null);
+  assert.deepEqual(await resolve([{...fill,price:123.45,amount:1.2}],{priceDigits:undefined,quantityDigits:undefined}),{time:t});
+  for (const patch of [{symbol:'ZEC-USDC'},{symbol:'1000ZEC-USD'},{isBuy:true},{isBuy:0},
+    {price:'123.455'},{amount:'1.205'},{price:'123.444999999999999999'},{amount:'1.1949'},
+    {iso:true,isoPubkey:jupiterMints.SOL},{iso:undefined},{owner:jupiterMints.SOL},{taker:jupiterMints.SOL},
+    {maker:account},{reasonCode:1},{reason:'liquidation'},{fee:'0.02'},{takerFee:'bad'},
+    {slot:3},{sequence:-1},{timestamp:ns(1000)},{timestamp:ns(-1)},{timestamp:'18446744073709551616'}])
+    assert.equal(await resolve([{...fill,...patch}]),null,JSON.stringify(patch));
+});
+
+test('BULK rejects invalid evidence and cancellation before or during the single optional lookup', async () => {
+  let calls = 0;
+  const read = (patch,options) => loadBulkFillTime({account,evidence:{...evidence,...patch},
+    fetcher:() => { calls++; return bulkResponse([fill]); }, ...options});
+  for (const patch of [{symbol:'ZEC-USD'},{side:'buy'},{action:'reduce'},{account},{price:0},{price:'123.45'},
+    {priceDigits:1},{quantityDigits:-1},{quantityDigits:19},{quantity:Infinity},{times:[]},{times:[t,t]},
+    {times:[t,t+1]},{times:[t,t+27*3_600_000]},{times:[t,t+1000,t+2000,t+3000]}])
+    assert.equal(await read(patch),null);
+  assert.equal(await read({},{signal:AbortSignal.abort()}),null);
+  assert.equal(calls,0);
+  const controller = new AbortController();
+  assert.equal(await read({},{signal:controller.signal,fetcher:() => {
+    controller.abort();
+    return bulkResponse([fill]);
+  }}),null);
+});
 
 test('BULK returns only the active standard market and flags limited coverage', async () => {
   const lookup = await read('bulk', (url, init) => {

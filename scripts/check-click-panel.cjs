@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { launchInstalled, workerInfo, pauseUntil, panelDriver } = require('./extension-browser.cjs');
+const { bulkHistory } = require('./check-click-rows.cjs');
 const origin = 'https://app.bulk.trade';
 const start = Date.UTC(2026, 11, 2), bar = 300_000;
 const leg = { type: 'fill', account: 'fixture-wallet', venue: 'bulk', symbol: 'SOL-USD', quantity: '2', fee: '0.10' };
@@ -38,6 +39,7 @@ async function check(locale) {
   const lang = locale.startsWith('en') ? 'en' : 'ja';
   const headings = lang === 'en' ? ['AI review', 'CoinGecko', 'Related news'] : ['AIの講評', 'CoinGecko', '関連記事'];
   const errors = [], requests = [];
+  let distinctMinutes = false;
   try {
     browser.setDefaultTimeout(7000);
     browser.on('weberror', e => errors.push(e.error().message));
@@ -50,6 +52,13 @@ async function check(locale) {
       const spot = url.hostname === 'api.geckoterminal.com';
       if (!spot && (url.hostname !== 'mainnet-api1.bulk.trade' || url.pathname !== '/api/v1/klines'))
         return route.abort();
+      if (!spot && url.searchParams.get('interval') === '1m') {
+        const minutes = [Date.UTC(2026,11,3,1,15), Date.UTC(2026,11,3,10,15)];
+        return route.fulfill({ json: minutes.map((t,i) => {
+          const p = i && distinctMinutes ? 110 : 100;
+          return {t,T:t+60000,o:p,h:p+1,l:p-1,c:p,v:3,n:8};
+        }) });
+      }
       const before = spot ? (Number(url.searchParams.get('before_timestamp')) + 1) * 1000 :
         Number(url.searchParams.get('endTime')) + 1;
       if (Number(url.searchParams.get('startTime')) === start)
@@ -77,6 +86,9 @@ async function check(locale) {
     }, file);
     await write(ledger);
     const page = await browser.newPage();
+    const timezoneId = lang === 'ja' ? 'Asia/Tokyo' : 'UTC';
+    const session = await browser.newCDPSession(page);
+    await session.send('Emulation.setTimezoneOverride', {timezoneId});
     await page.goto(origin + '/trade/SOL-USD');
     const card = page.locator('aside[aria-label="Perp Atlas"]');
     await card.waitFor();
@@ -161,7 +173,7 @@ async function check(locale) {
     });
     assert.match((await display()).labels, /liquidation level|清算価格/);
     await page.locator('#history').click();
-    await until(s => s.labels.match(/Select a history row|履歴から明細/), 'history tab');
+    await until(s => s.labels.match(/Select a trade|取引を選ぶと/), 'history tab');
     await page.locator('#closed').click();
     const trade = await until(s => s.labels.match(/Matched to imported|取込履歴と一致/) &&
       /not connected|未接続/i.test(s.news), 'matching imported round trip');
@@ -188,6 +200,51 @@ async function check(locale) {
     await write({version:1,startsFlat:true,events:[]});
     await panel.click('#compare-exits');
     await until(s => !s.rows && s.labels.match(/No verified|照合できる取引/), 'deletion before request');
+    // No connected wallet or imported history can resolve this unzoned
+    // virtual fill. An ambiguous clock must never silently pick a market.
+    await page.evaluate(html => {
+      document.querySelector('table[aria-label="Trade History"]').remove();
+      document.body.insertAdjacentHTML('beforeend', html);
+    }, bulkHistory());
+    await page.locator('#bulk-close > div:nth-child(4)').click();
+    if (timezoneId === 'Asia/Tokyo') {
+      await pauseUntil(() => panel.read(root => root.querySelector('#bulk-time-utc')?.checkVisibility()),
+        5000, 'BULK time zone choice');
+      assert.deepEqual((await display()).headings, [], 'wait for the user before reviewing an ambiguous timestamp');
+      await panel.click('#bulk-time-utc');
+    }
+    const fill = await until(s => /Trade time|取引日時/.test(s.labels) &&
+      s.amounts.includes('2026-12-03 10:15:42 UTC') && /not connected|未接続/i.test(s.news),
+      'BULK virtual fill in ' + timezoneId);
+    assert.deepEqual(fill.headings, headings);
+    assert.match(fill.spot, /126[.]5/, 'show spot data for this fill without a news code');
+    assert.ok(fill.amounts.includes('-$2.00'));
+    assert.equal(await panel.read(root => !!root.querySelector('#bulk-time-utc')), false);
+    await screen('bulk-fill');
+    if (timezoneId === 'Asia/Tokyo') {
+      await page.locator('#bulk-close span:last-child').click();
+      await panel.click('#bulk-time-local-1');
+      const local = await until(s => s.amounts.includes('2026-12-03 01:15:42 UTC') &&
+        /not connected|未接続/i.test(s.news), 'BULK local time converted to UTC');
+      assert.ok(!local.amounts.includes('2026-12-03 10:15:42 UTC'));
+      assert.deepEqual(local.headings, headings);
+      // Use a different symbol so the public request is not a cached result.
+      distinctMinutes = true;
+      await page.evaluate(() => {
+        document.querySelector('#bulk-close > div:nth-child(4)').textContent = '$99.00';
+        document.querySelector('#bulk-close > div:nth-child(2)').textContent = 'ETH-USD';
+        document.querySelector('#bulk-close > div:nth-child(5)').innerHTML = '1.23<br>ETH';
+      });
+      await page.locator('#bulk-close > div:nth-child(4)').click();
+      const estimated = await until(s => s.labels.includes('BULKの1分足から時刻を推定') &&
+        s.amounts.includes('2026-12-03 01:15:42 UTC') && s.headings.length === 3, 'one-click time estimate');
+      assert.ok(!estimated.labels.includes('取込履歴と一致'));
+      assert.ok(estimated.overflow <= 1);
+      await panel.click('#bulk-time-change');
+      await pauseUntil(() => panel.read(root => root.querySelector('#bulk-time-utc')?.checkVisibility()),
+        5000, 'correcting the estimated time');
+      assert.deepEqual((await display()).headings, []);
+    }
     await page.locator('#btc').click();
     await marketFor('BTC', '$90,028.75');
     assert.deepEqual(await card.count(), 1);
@@ -201,7 +258,7 @@ async function check(locale) {
     await marketFor('ETH', '$3,028.75');
     assert.equal(requests.some(url => /order-B|fixture-wallet|close-1|order-A/.test(url)),false);
     assert.deepEqual(errors, []);
-    console.log('PASS '+lang+' market, trade match, exits, position, order restore and SPA navigation');
+    console.log('PASS '+lang+' market, trade match, BULK virtual fill in '+timezoneId+', exits, position, order restore and SPA navigation');
   } finally { await browser.close(); }
 }
 (async () => { for (const locale of ['en-US','ja-JP']) await check(locale); })()

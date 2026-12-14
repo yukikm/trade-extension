@@ -5,7 +5,68 @@ const { chromium } = require('playwright');
 const path = require('node:path');
 const { extension, launchOptions } = require('./extension-browser.cjs');
 
-(async () => {
+// BULK renders a sticky header and virtual rows in separate wrappers,
+// without table roles, fill IDs or a time zone on the two-part clock.
+function bulkHistory() {
+  const headers = ['時間','マーケット','方向','価格','サイズ','価値','手数料','ステータス','実現利益'];
+  const fill = (id, time, symbol, side) => {
+    const cells = ['<span>2026-12-03</span><span>' + time + '</span>', symbol + '-USD', side, '$100.00',
+      '1.23<br>' + symbol, '$123.00', '-$0.03', '—', '-$2.00'];
+    return '<div class="group flex" id="' + id + '">' + cells.map(value => '<div>' + value + '</div>').join('') + '</div>';
+  };
+  return '<style>.w-full .flex{display:flex;gap:12px}.group.flex > div:first-child{display:flex;flex-direction:column}</style>' +
+    '<div class="w-full"><div class="sticky"><div><div class="flex">' +
+    headers.map(name => '<div><div><h3>' + name + '</h3></div></div>').join('') + '</div></div></div>' +
+    '<div><div><div><div>' + fill('bulk-close','10:15:42','SOL','ショートクローズ') +
+    fill('bulk-open','08:10:11','ETH','ロングオープン') + '</div></div></div></div></div>';
+}
+module.exports = { bulkHistory };
+
+async function checkBulkGrid(browser, timezoneId) {
+  const page = await browser.newPage({timezoneId});
+  try {
+    await page.setContent(bulkHistory());
+    await page.addScriptTag({path:path.join(extension,'click-rows.js')});
+    const read = (selector, venue = 'bulk') =>
+      page.locator(selector).evaluate((node, venue) => PerpAtlasRows.read(node, venue), venue);
+    const preview = venue => page.evaluate(venue => PerpAtlasRows.visibleHistory(venue, 'SOL'), venue);
+    const close = await read('#bulk-close > div:nth-child(4)');
+    assert.ok(close, 'BULK fill in a virtualized row');
+    assert.deepEqual([close.kind,close.symbol,close.side,close.action,close.price,close.quantity,close.notional,close.fee,close.pnl],
+      ['history','SOL','short','close',100,1.23,123,-0.03,-2]);
+    const open = await read('#bulk-open span:first-child');
+    assert.deepEqual([open.symbol,open.side,open.action], ['ETH','long','open']);
+    const rows = await preview('bulk');
+    assert.equal(rows.length, 1, 'only SOL fills are visible in the SOL preview');
+    assert.deepEqual([rows[0].symbol,rows[0].side,rows[0].action,rows[0].time],
+      ['SOL','short','close',close.time]);
+    const utc = Date.UTC(2026,11,3,10,15,42);
+    if (timezoneId === 'Asia/Tokyo') {
+      assert.equal(close.time, null, 'do not assume UTC or local time');
+      assert.deepEqual(close.bulkClock, {times:[utc,Date.UTC(2026,11,3,1,15,42)],priceDigits:2,quantityDigits:2});
+      assert.deepEqual(rows[0].bulkClock, close.bulkClock);
+    } else assert.equal(close.time, utc);
+    assert.equal(await read('.sticky .flex > div:nth-child(4) h3'), null, 'a header is not a trade');
+    for (const venue of ['pacifica','phoenix','jupiter','gmtrade']) {
+      assert.equal(await read('#bulk-close', venue), null, venue);
+      assert.deepEqual(await preview(venue), []);
+    }
+    const status = page.locator('#bulk-close > div:nth-child(8)');
+    await status.evaluate(cell => { cell.textContent = 'キャンセル'; });
+    const cancelled = await read('#bulk-close');
+    assert.ok(cancelled.unfilled && !cancelled.bulkClock && !cancelled.time);
+    assert.deepEqual(await preview('bulk'), []);
+    await status.evaluate(cell => { cell.textContent = '—'; });
+    await page.locator('#bulk-close span:first-child').evaluate(cell => { cell.textContent = '2026-02-30'; });
+    const invalid = await read('#bulk-close');
+    assert.ok(!invalid.time && !invalid.bulkClock, 'a rolled-over date is not a valid trading clock');
+    await page.locator('.sticky .flex > div:nth-child(5) h3').evaluate(h => { h.textContent = '価格'; });
+    assert.equal(await read('#bulk-close'), null, 'misaligned or duplicated columns must not be guessed');
+    assert.deepEqual(await preview('bulk'), []);
+  } finally { await page.close(); }
+}
+
+if (require.main === module) (async () => {
   const browser = await chromium.launch(launchOptions(false));
   try {
     const page = await browser.newPage();
@@ -132,7 +193,8 @@ const { extension, launchOptions } = require('./extension-browser.cjs');
       await table(headers, cells, label);
       assert.equal(await read('bulk'), null, headers.join('/'));
     }
-    console.log('PASS history and position tabs, venue row signatures, direction, units, timestamps and ambiguous controls');
+    for (const timezone of ['Asia/Tokyo','UTC']) await checkBulkGrid(browser, timezone);
+    console.log('PASS history and position tabs, venue rows, BULK virtual fills, directions, units, clocks and ambiguous controls');
   } finally {
     await browser.close();
   }

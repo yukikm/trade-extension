@@ -187,7 +187,14 @@
 .fund-brief .pair b { font: 600 14px/1.4 ui-monospace, monospace; font-variant-numeric: tabular-nums; }
 .fund-brief .fund-card { padding: 8px 0; border: none; background: none; }
 .fund-brief .fund-card a { font-weight: 600; text-underline-offset: 3px; }
-.fund-brief .fund-reading { font-size: 15px; line-height: 1.6; }
+.fund-brief :is(.fund-reading, .fund-outcome) { font-size: 15px; line-height: 1.65; }
+.fund-brief .fund-hindsight { border-top: 1px solid var(--rule); padding-top: 10px; }
+.fund-brief:has(.fund-hindsight) :is(.fund-overview, .fund-hindsight h4) { color: var(--action); font-size: 14px; }
+.fund-brief .fund-follow-prices { margin-top: 8px; gap: 6px; }
+.fund-brief .fund-follow-prices table { width: 100%; min-width: 0; border-collapse: collapse; font-size: 12px; }
+.fund-brief .fund-follow-prices :is(td, th) { text-align: right; white-space: normal; padding: 6px 2px; }
+.fund-brief .fund-follow-prices tr > :first-child { text-align: left; }
+.fund-brief :is(.fund-follow-prices, .fund-later) h4 { font-size: 14px; }
 .fund-brief > section:has(> .fund-auto) { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .fund-brief .fund-auto { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
 .fund-brief .fund-auto input { margin: 0; width: 16px; height: 16px; min-height: 16px; padding: 0; cursor: pointer; }

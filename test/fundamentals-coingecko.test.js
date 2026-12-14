@@ -105,6 +105,46 @@ test('historical searches never extend beyond the selected UTC bucket even when 
   assert.equal((await late.search(query)).coinGecko, null);
 });
 
+test('one hourly review read covers both weeks and isolates later observations on the first page', async t => {
+  const bucketEnd = end - 8 * 24 * hour;
+  const target = {...query, bucketEnd, reviewVersion:1};
+  const prices = Array.from({length:343}, (_, i) => [bucketEnd + (169 - i) * hour, 500 - i]);
+  const lastAt = bucketEnd + 168 * hour;
+  const {session, calls} = setup(t, { count:51,
+    report:i => ({...article(i),timestamp:(bucketEnd - hour) / 1000 - i}),
+    read:() => Response.json({prices,market_caps:[[lastAt,1000]],total_volumes:[[lastAt - 1,999],[lastAt,0]]}),
+  });
+  const search = await session();
+  const page = await search(target);
+  assert.equal(page.tradeReview,true);
+  assert.equal(page.coinGeckoWeek.length,144);
+  assert.equal(page.coinGecko.length,29);
+  assert.equal(page.coinGecko.at(-1).at,bucketEnd);
+  assert.equal(page.coinGeckoAfter.length,168);
+  assert.deepEqual(page.coinGeckoAfter[0],{at:bucketEnd + hour,priceUsd:332,marketCapUsd:null,volume24hUsd:null});
+  assert.deepEqual(page.coinGeckoAfter.at(-1),{at:lastAt,priceUsd:499,marketCapUsd:1000,volume24hUsd:0});
+  const last = await search({version:1,snapshotId:page.snapshotId,cursor:page.cursor});
+  assert.equal(last.tradeReview,undefined);
+  assert.equal(last.coinGeckoAfter,undefined);
+  assert.deepEqual(last.coinGecko,page.coinGecko);
+  assert.equal(calls.length,2);
+  assert.deepEqual(Object.fromEntries(calls[0].url.searchParams),{vs_currency:'usd', interval:'hourly',
+    from:String((bucketEnd - 172 * hour)/1000),to:String(lastAt/1000)});
+});
+
+test('unfinished review windows stop at retrieval and corrupt later rows leave prior prices intact', async t => {
+  const now = () => end + 60_000;
+  for (const corrupt of [false,true]) {
+    const {session,calls} = setup(t,{now,read:() => Response.json({...data,
+      prices:[...data.prices,[now(),210],[now() + 1,999],...(corrupt ? [[now(),211]] : [])]})});
+    const page = await (await session())({...query,reviewVersion:1});
+    assert.equal(calls[0].url.searchParams.get('to'),String(now()/1000));
+    assert.deepEqual(page.coinGecko,expected);
+    assert.deepEqual(page.coinGeckoAfter,corrupt ? undefined : [
+      {at:now(),priceUsd:210,marketCapUsd:null,volume24hUsd:null}]);
+  }
+});
+
 test('no additional market request without a key, AI access or articles', async t => {
   for (const options of [{ overrides: { COINGECKO_API_KEY: '' } }, { overrides: { FUNDAMENTALS_AI: '0' } },
     { count: 0 }, { eligible: false }, { modelKey: '' }]) {

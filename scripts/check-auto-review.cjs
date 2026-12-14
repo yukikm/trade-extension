@@ -3,7 +3,151 @@ const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
-const { launchOptions } = require('./extension-browser.cjs');
+const { launchInstalled, launchOptions, panelDriver, workerInfo } = require('./extension-browser.cjs');
+const { bulkHistory } = require('./check-click-rows.cjs');
+
+async function checkBulkClock(browser) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8000);
+  const url = 'https://app.bulk.trade/trade/SOL-USD';
+  const candles = 'https://mainnet-api1.bulk.trade/api/v1/klines*';
+  const queries = [];
+  let unique = false;
+  await browser.route(candles, route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('interval') !== '1m') return route.abort();
+    queries.push(Object.fromEntries(params));
+    return route.fulfill({json:[1,10].map(hour => {
+      const t = Date.UTC(2026,11,3,hour,15);
+      const price = unique && hour === 10 ? 300 : 100;
+      return {t,T:t+60_000,o:price,h:price+1,l:price-1,c:price,v:15,n:3};
+    })});
+  });
+  await page.route(url, route => route.fulfill({contentType:'text/html',
+    body:'<!doctype html><meta charset="utf-8"><h1>SOL-USD</h1>' + bulkHistory()}));
+  await page.goto(url);
+  await page.locator('aside[aria-label="Perp Atlas"]').waitFor();
+  const panel = await panelDriver(page);
+  await panel.click('#panel-review');
+  const dashboard = await panel.openDetail('#dashboard', '#auto-review[data-status=screen]');
+  const preview = dashboard.locator('#auto-review');
+  const row = preview.locator('tbody tr');
+  const review = preview.locator('.trade-review');
+  assert.match(await row.innerText(), /2026-12-03 10:15:42 BULK/);
+  assert.doesNotMatch(await preview.locator('thead').innerText(), /UTC/);
+  await row.locator('button').evaluate(node => node.click());
+  assert.deepEqual(queries, [], 'rendering and synthetic events never trigger a time lookup');
+  for (const [zone, time] of [['UTC','10:15:42'], ['Asia/Tokyo','01:15:42']]) {
+    await row.locator('td').last().click();
+    const choice = review.getByRole('button', {name:new RegExp('^' + zone + ' ')});
+    await choice.evaluate(node => node.click());
+    assert.equal(await review.locator('.fund-host,input').count(), 0, 'require a trusted time-zone choice');
+    await choice.click();
+    await review.locator('.fund-host[open] .fund-brief').waitFor();
+    assert.ok((await review.locator('.trade-heading').innerText()).includes('2026-12-03 ' + time + ' UTC'));
+    await review.getByRole('button', {name:'取引履歴に戻る'}).click();
+  }
+  assert.equal(queries.length, 2, 'both plausible prices require a time-zone choice');
+  unique = true;
+  await row.locator('button').click();
+  await review.getByText('BULKの1分足から時刻を推定', {exact:true}).waitFor();
+  const automatic = review.locator('.fund-host[open] .fund-brief');
+  await automatic.waitFor();
+  assert.match(await review.locator('.trade-heading').innerText(), /2026-12-03 01:15:42 UTC/);
+  await review.getByRole('button', {name:'時刻を変更'}).click();
+  assert.equal(await automatic.count(), 0, 'discard the estimated review when correcting the time');
+  await review.getByRole('button', {name:/^UTC /}).click();
+  await automatic.waitFor();
+  assert.match(await review.locator('.trade-heading').innerText(), /2026-12-03 10:15:42 UTC/);
+  assert.doesNotMatch(await review.innerText(), /時刻を推定/);
+  assert.equal(queries.length, 3, 'a manual correction does not rerun the estimate');
+  await panel.closeDetail(dashboard);
+  await page.close();
+  await browser.unroute(candles);
+}
+
+async function selectRecentTrade() {
+  // The exchange and its cross-origin extension frame must agree on the
+  // local clock even on UTC CI hosts. A page override only covers the DEX.
+  const previous = process.env.TZ;
+  process.env.TZ = 'Asia/Tokyo';
+  const browser = await launchInstalled('ja-JP', [], {offline:true}).finally(() => {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  });
+  try {
+    const { manifest } = await workerInfo(browser, 'ja-JP');
+    await checkBulkClock(browser);
+    const page = await browser.newPage(), errors = [];
+    page.setDefaultTimeout(6000);
+    page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(() => {
+      window.reply = { status:'ready', suffix:'bcdef', checkedAt:Date.UTC(2026,10,9), rows:[
+        { kind:'funding', time:Date.UTC(2026,10,8), fee:1 },
+        { kind:'close', side:'short', time:Date.UTC(2026,10,7,12,30,20), quantity:3, pnl:12, price:125 },
+        { kind:'increase', side:'long', time:Date.UTC(2026,10,6), quantity:1, price:150 },
+        { kind:'history', side:'long', quantity:2, price:100 },
+      ] };
+      chrome.tabs.getCurrent = async () => ({ windowId:1, openerTabId:3 });
+      chrome.tabs.query = async () => [{ id:3, url:'https://app.bulk.trade/trade/SOL-USD' }];
+      chrome.tabs.sendMessage = async () => reply;
+      const connect = chrome.runtime.connect.bind(chrome.runtime);
+      window.searches = [];
+      chrome.runtime.connect = options => {
+        const port = connect(options);
+        const send = port.postMessage.bind(port);
+        port.postMessage = request => {
+          if (request.op === 'search') searches.push(request.context);
+          send(request);
+        };
+        return port;
+      };
+    });
+    await page.goto('chrome-extension://' + manifest.id + '/dashboard.html?venue=bulk&symbol=SOL#journal');
+    const preview = page.locator('#auto-review');
+    const rows = preview.locator('tbody tr');
+    const detail = preview.locator('.trade-review');
+    const review = detail.locator('.fund-host[open] .fund-brief');
+    await rows.nth(3).waitFor();
+    assert.equal(await rows.locator('button').count(), 2);
+    assert.match(await rows.nth(1).innerText(), /AI講評/);
+    for (const width of [375,768,1280]) {
+      await page.setViewportSize({width, height:780});
+      assert.ok(await preview.locator('.trade-rows').evaluate(grid => grid.scrollWidth <= grid.clientWidth));
+    }
+    await rows.nth(1).locator('button').evaluate(button => button.click());
+    assert.equal(await review.count(), 0, 'synthetic events cannot start a review');
+    await rows.nth(1).locator('td').last().click();
+    await review.waitFor();
+    assert.match(await detail.innerText(), /SOL · ショート · 決済 · 2026-11-07 12:30:20 UTC/);
+    await page.waitForFunction(() => searches.length === 1);
+    const first = await page.evaluate(() => searches[0]);
+    assert.deepEqual(first.review, {kind:'trade',side:'short',action:'close'});
+    assert.equal(first.time, Date.UTC(2026,10,7,12,30,20));
+    assert.ok(!('pnl' in first || 'quantity' in first || 'account' in first));
+    const original = await review.elementHandle();
+    await page.evaluate(() => {
+      reply.checkedAt += 60000;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await preview.getByText(/取得 00:01:00/).waitFor();
+    assert.ok(await original.evaluate(node => node.isConnected));
+    await detail.getByRole('button',{name:'取引履歴に戻る'}).click();
+    assert.equal(await review.count(), 0);
+    assert.ok(await rows.nth(1).locator('button').evaluate(button => document.activeElement === button));
+    await rows.nth(2).locator('button').press('Enter');
+    await review.waitFor();
+    await page.waitForFunction(() => searches.length === 2);
+    assert.deepEqual(await page.evaluate(() => searches[1].review), {kind:'trade',side:'long',action:'add'});
+    await page.evaluate(() => {
+      reply.suffix = 'other';
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await preview.getByText(/…other/).waitFor();
+    assert.equal(await review.count(), 0, 'a changed account invalidates the old review');
+    assert.deepEqual(errors, []);
+  } finally { await browser.close(); }
+}
 
 async function check(browser, base, locale) {
   const page = await browser.newPage({ locale });
@@ -132,6 +276,7 @@ async function check(browser, base, locale) {
     const base = String(line).trim().split(' ').at(-1);
     browser = await chromium.launch(launchOptions(false));
     await Promise.all(['ja-JP','en-US'].map(locale => check(browser,base,locale)));
+    await selectRecentTrade();
     console.log('PASS automatic review, new and ambiguous tickers, source tab isolation, screen fallback, no journal writes, replay isolation and responsive layout');
   } finally { server.kill(); await browser?.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -243,10 +243,11 @@ const validExclusion = v => validArticleId(v?.articleId) && parseInstant(v.known
 
 // A review can show a price without a contemporaneous cap or volume.
 // Missing measurements are explicit and never borrowed from another hour.
-function validSeries(rows, bucketEnd, fetchedAt, review = false, older = false) {
-  const from = bucketEnd - (older ? 172 : 28) * HOUR;
-  const through = Math.min(older ? bucketEnd - 28 * HOUR - 1 : bucketEnd, fetchedAt);
-  return Array.isArray(rows) && rows.length > 0 && rows.length <= (older ? 192 : 64) && rows.every((row, i) =>
+function validSeries(rows, bucketEnd, fetchedAt, review = false, period = 'current') {
+  const from = period === 'after' ? bucketEnd + 1 : bucketEnd - (period === 'week' ? 172 : 28) * HOUR;
+  const to = period === 'after' ? bucketEnd + reviewSpan : period === 'week' ? bucketEnd - 28 * HOUR - 1 : bucketEnd;
+  const through = Math.min(to, fetchedAt);
+  return Array.isArray(rows) && rows.length > 0 && rows.length <= (period === 'current' ? 64 : 192) && rows.every((row, i) =>
     exact(row, ['at', 'priceUsd', 'marketCapUsd', 'volume24hUsd']) &&
     stamp(row.at) && row.at >= from && row.at <= through &&
     (!i || row.at > rows[i - 1].at) &&
@@ -266,10 +267,57 @@ export function coinGeckoContext(snapshot, end) {
   return current && (previous || review) ? {current, previous:previous ?? null} : null;
 }
 
+// Both parties know the last closed bar, but only the extension knows the
+// fill in [end, end + 5m). Use the common part of every possible week on
+// each side. Never label an article in the fill's unfinished bar as later.
+const tradeBar = 300_000;
+function reviewWindow(context, snapshot) {
+  const window = evidenceWindow(context);
+  if (!window || context.review?.kind !== 'trade' || snapshot?.tradeReview !== true) return window;
+  if (context.end - context.start !== tradeBar || window.to >= context.end + tradeBar) return null;
+  return {from:context.end + tradeBar - reviewSpan, to:context.end, subMs:'', trade:true};
+}
+
+// The chart and the trade input use the same measurements relative to the
+// last verified pre-fill observation. The daily baseline stays in its pair.
+function trendSamples(snapshot, end, current) {
+  if (!current || current.at > end) return null;
+  const {coinGeckoWeek, fetchedAt} = snapshot;
+  const week = validSeries(coinGeckoWeek, snapshot.window?.to - reviewSpan, fetchedAt, true, 'week') ?
+    coinGeckoWeek : [];
+  const prices = [...week, ...snapshot.coinGecko].filter(row => row.at <= current.at);
+  const near = hours => {
+    const target = current.at - hours * HOUR;
+    return prices.find(row => Math.abs(row.at - target) <= HOUR / 3);
+  };
+  return {prices, hour:near(1), sixHours:near(6), week:near(168)};
+}
+
+function laterPrices(snapshot, end) {
+  const bucketEnd = snapshot.window?.to - reviewSpan;
+  const rows = [];
+  for (const [period, series] of [['current', snapshot.coinGecko], ['after', snapshot.coinGeckoAfter]]) {
+    if (validSeries(series, bucketEnd, snapshot.fetchedAt, true, period))
+      rows.push(...series.filter(row => row.at >= end + tradeBar && row.at <= end + reviewSpan));
+  }
+  // Hourly samples need not be on the hour. Keep their actual timestamps,
+  // including the latest available observation for a recent trade.
+  if (rows.length <= 4) return rows;
+  const points = new Set();
+  for (const hours of [1, 6, 24]) {
+    const target = end + hours * HOUR;
+    const near = rows.reduce((a,b) => Math.abs(a.at - target) <= Math.abs(b.at - target) ? a : b);
+    if (Math.abs(near.at - target) <= HOUR) points.add(near);
+  }
+  if (!points.size) points.add(rows[0]);
+  points.add(rows.at(-1));
+  return [...points];
+}
+
 // Use the same date filters, duplicates and ordering for links and citations.
 // Only fixed topic labels and dates can enter the model's archive array.
 function reviewNews(snapshot, context, selection, window) {
-  const display = {}, archive = [];
+  const display = {}, archive = [], laterArchive = [];
   if (window && snapshot.geckoNews !== undefined) {
     display.geckoNews = snapshot.geckoNews?.filter(item =>
       validGeckoHeadline(item, window.from + (window.subMs ? 1 : 0), Math.min(window.to, snapshot.fetchedAt))) ?? null;
@@ -282,6 +330,7 @@ function reviewNews(snapshot, context, selection, window) {
     const through = Math.min(window.to + reviewSpan, snapshot.fetchedAt);
     for (const item of snapshot.archiveNews ?? []) {
       const before = item.publishedAt <= window.to;
+      if (window.trade && !before && item.publishedAt < window.to + tradeBar) continue;
       if (validArchiveHeadline(item, from, before ? Math.min(window.to, through) : through) &&
           mentions(context.asset, item.title))
         (before ? prior : later).push(item);
@@ -300,39 +349,37 @@ function reviewNews(snapshot, context, selection, window) {
     for (const row of [...selection.articles, ...selection.omitted, ...(display.geckoNews ?? [])]) unique(row);
     display.archiveNews = snapshot.archiveNews === null ? null :
       prior.sort((a,b) => b.publishedAt - a.publishedAt).filter(unique).slice(0, 20);
-    if (snapshot.archiveReview === true && context.review.kind === 'candle' && display.archiveNews) {
-      display.archiveNews = display.archiveNews.map(item => {
-        const at = item.revisedAt ?? item.publishedAt;
-        if (at >= context.end || unsafe(item.title)) return item;
-        const topics = archiveTopics(item.title);
-        if (!topics.length) return item;
-        const ref = 'A' + (archive.length + 1);
-        archive.push({ref, topics, publishedAt:new Date(item.publishedAt).toISOString(),
-          availableAt:new Date(at).toISOString(), relation:at < context.start ? 'before' : 'inside',
-          ...(selection.coinGecko && {reportedAfterCoinGecko:at > selection.coinGecko.current.at})});
-        return {...item, ref};
-      });
-    }
     for (const row of selection.followUp ?? []) unique(row);
     display.archiveFollowUp = later.sort((a,b) => a.publishedAt - b.publishedAt).filter(unique).slice(0, 20);
+    if (snapshot.archiveReview === true && (context.review.kind === 'candle' || window.trade) && display.archiveNews) {
+      function classify(item, target, following) {
+        const at = item.revisedAt ?? item.publishedAt;
+        if ((!following && at >= context.end) || (window.trade && target.length >= 10) || unsafe(item.title)) return item;
+        const topics = archiveTopics(item.title);
+        if (!topics.length) return item;
+        const ref = (following ? 'B' : 'A') + (target.length + 1);
+        target.push({ref, topics, publishedAt:new Date(item.publishedAt).toISOString(),
+          availableAt:new Date(at).toISOString(), relation:following ? 'later' : at < context.start ? 'before' : 'inside',
+          ...(!following && selection.coinGecko && {reportedAfterCoinGecko:at > selection.coinGecko.current.at})});
+        return {...item, ref};
+      }
+      display.archiveNews = display.archiveNews.map(item => classify(item, archive, false));
+      if (window.trade) display.archiveFollowUp = display.archiveFollowUp.map(item => classify(item, laterArchive, true));
+    }
   }
-  return {display, archive};
+  return {display, archive, laterArchive};
 }
 
 // The server sees a rounded hour, so neither the graph nor comparisons
 // may use the rest of that hour after the selected close.
 export function reviewDisplay(snapshot, context, selection) {
   if (!context.review || snapshot.reviewVersion !== 1 || selection.reason === 'pool_changed') return {};
-  const {display} = reviewNews(snapshot, context, selection, evidenceWindow(context));
+  const {display} = reviewNews(snapshot, context, selection, reviewWindow(context, snapshot));
   const current = selection.coinGecko?.current;
-  if (!current || current.at > context.end) return display;
-  const prices = [...(snapshot.coinGeckoWeek ?? []), ...snapshot.coinGecko].filter(row => row.at <= current.at);
-  const near = hours => {
-    const target = current.at - hours * HOUR;
-    const point = prices.find(row => Math.abs(row.at - target) <= HOUR / 3);
-    return point?.priceUsd;
-  };
-  display.trend = { hour:near(1), sixHours:near(6), week:near(168) };
+  const samples = trendSamples(snapshot, context.end, current);
+  if (!samples) return display;
+  const {prices, hour, sixHours, week} = samples;
+  display.trend = { hour:hour?.priceUsd, sixHours:sixHours?.priceUsd, week:week?.priceUsd };
   const day = prices.filter(row => current.at - row.at <= DAY + HOUR / 3);
   // A gap must not look like an uninterrupted path or a full day's range.
   if (day[0]?.at === selection.coinGecko.previous?.at && day.length > 1 && day.every((row, i) =>
@@ -364,11 +411,14 @@ export function validPage(query, page, now = Date.now(), firstPage = page) {
   const {from, to} = page.window;
   // Supplemental data travels only on the first review page.
   if (page.coinGeckoWeek !== undefined || page.geckoNews !== undefined || page.archiveNews !== undefined ||
-      page.archiveReview !== undefined) {
+      page.archiveReview !== undefined || page.tradeReview !== undefined || page.coinGeckoAfter !== undefined) {
     if (page !== firstPage || query.reviewVersion !== 1 ||
+        (page.tradeReview !== undefined && (page.tradeReview !== true || query.hours !== 25)) ||
+        (page.coinGeckoAfter !== undefined && (page.tradeReview !== true ||
+          !validSeries(page.coinGeckoAfter, query.bucketEnd, page.fetchedAt, true, 'after'))) ||
         (page.archiveReview !== undefined && (page.archiveReview !== true || !page.archiveNews?.length)) ||
         (page.coinGeckoWeek !== undefined && (!page.coinGecko ||
-          !validSeries(page.coinGeckoWeek, query.bucketEnd, page.fetchedAt, true, true))) ||
+          !validSeries(page.coinGeckoWeek, query.bucketEnd, page.fetchedAt, true, 'week'))) ||
         (page.geckoNews != null && (!Array.isArray(page.geckoNews) || page.geckoNews.length > 20 ||
           !page.geckoNews.every(item => validGeckoHeadline(item, from, Math.min(to, page.fetchedAt))))) ||
         (page.archiveNews != null && (!Array.isArray(page.archiveNews) || page.archiveNews.length > 40 ||
@@ -444,7 +494,7 @@ function latestVersions({versions, exclusions}, asset, lower, upper) {
 }
 
 export function selectEvidence(context, response, market) {
-  const window = evidenceWindow(context);
+  const window = reviewWindow(context, response);
   const result = {articles:[], refs:[], omitted:[], excluded:{}, unverified:0, gaps:[], reason:null};
   if (!window || !['versions', 'exclusions', 'coveredIntervals', 'gaps'].every(k => Array.isArray(response?.[k])))
     return {...result, reason:window ? 'partial' : 'boundary'};
@@ -460,15 +510,32 @@ export function selectEvidence(context, response, market) {
   const lower = {time:window.from, subMs:window.subMs}, upper = {time:window.to, subMs:window.subMs};
   const {latest, invalid} = latestVersions(response, asset, lower, upper);
   if (review) {
-    // Later reports are useful for hindsight, but must never influence the
-    // as-of sample, its references, warnings, or the model input hash.
+    // Hindsight has its own references. Later changes cannot withdraw or
+    // rewrite earlier evidence, or enter market and candle assessments.
     const until = {time:upper.time + reviewSpan, subMs:upper.subMs};
-    const later = latestVersions(response, asset, upper, until).latest;
+    const later = latestVersions(response, asset, window.trade ? {time:end + tradeBar} : upper, until).latest;
     result.followUp = [...later.values()].filter(({at, reason}) => !reason && compareInstant(at, upper) > 0 &&
       compareInstant(at, {time:response.fetchedAt}) <= 0)
       .map(({item}) => ({...item, url:articleURL(item.url, item.source), updated:
         compareInstant(parseInstant(item.createdAt), parseInstant(item.updatedAt)) < 0}))
       .sort((a, b) => byTime(a, b) || byId(a, b));
+    if (window.trade) {
+      const articles = [], seen = new Set();
+      for (const item of result.followUp) {
+        if (item.source !== 'cryptobriefing' || parseInstant(item.createdAt).time < end + tradeBar ||
+            sendIssue(item, true) || seen.has(item.headline)) continue;
+        seen.add(item.headline);
+        item.ref = 'L' + (articles.length + 1);
+        articles.push(item);
+        if (articles.length === 2) break;
+      }
+      result.retrospective = {coinGecko:laterPrices(response, end), articles, archive:[]};
+      const samples = trendSamples(response, end, result.coinGecko?.current);
+      if (samples) {
+        const prior = [samples.week, samples.sixHours, samples.hour].filter(Boolean);
+        if (prior.length) result.retrospective.priorObservations = prior;
+      }
+    }
   }
   // Compare only versions present in this search. A publication date alone
   // cannot establish that the previous text was known at the opening fill.
@@ -508,7 +575,9 @@ export function selectEvidence(context, response, market) {
       before++;
       if (issue) ineligible = true;
     }
-    if (issue || result.articles.length >= 5) result.omitted.push({...item, reason:issue ?? 'limit'});
+    // Reserve two of the five summaries for later developments in a trade
+    // review. The earlier sample is independent of their availability.
+    if (issue || result.articles.length >= (window.trade ? 3 : 5)) result.omitted.push({...item, reason:issue ?? 'limit'});
     else result.articles.push(item);
   }
   result.articles.sort((a, b) => byTime(a, b) || byId(a, b)).forEach((item, index) => {
@@ -517,15 +586,17 @@ export function selectEvidence(context, response, market) {
     const {ref, articleId, versionHash, relation} = item;
     result.refs.push({ref, articleId, versionHash, relation});
   });
-  if (context.afterMs && !window.subMs) result.reason = 'boundary';
+  if (context.afterMs && !context.subMs) result.reason = 'boundary';
   else if (response.cursor !== null) result.reason = 'partial';
   else if (review) {
-    if (review.kind === 'candle' && response.archiveReview === true) {
-      const {archive} = reviewNews(response, context, result, window);
+    if ((review.kind === 'candle' || window.trade) && response.archiveReview === true) {
+      const {archive, laterArchive} = reviewNews(response, context, result, window);
       if (archive.length) result.archive = archive;
+      if (window.trade) result.retrospective.archive = laterArchive;
     }
     if (!market || market.start !== start || market.end !== end ||
-        (!market.price && !result.coinGecko && !result.articles.length && !result.archive)) result.reason = 'no_price';
+        (!market.price && !result.coinGecko && !result.articles.length && !result.archive &&
+          !hasLaterEvidence(result.retrospective))) result.reason = 'no_price';
     if (result.gaps.length) result.warning = 'gap';
     else if (result.unverified) result.warning = 'unverified';
     else if (!unique.length && !result.archive) result.warning = 'no_articles';
@@ -544,17 +615,34 @@ export function selectEvidence(context, response, market) {
   return result;
 }
 
+function hasLaterEvidence(later) {
+  return later && (later.coinGecko.length || later.articles.length || later.archive.length);
+}
+
 // Construct an allowlisted model object, not the snapshot or UI projection.
-export function modelInput(asset, locale, market, articles, coinGecko, review, archive) {
+export function modelInput(asset, locale, market, articles, coinGecko, review, archive, retrospective) {
   const {pool, basis, start, end, price, volume, venue} = market;
   if (review !== undefined && !validReview(review)) throw new TypeError('Invalid review');
-  const useArchive = review?.kind === 'candle' && archive?.length;
+  const trade = review?.kind === 'trade' && !!retrospective;
+  const useArchive = (review?.kind === 'candle' || trade) && archive?.length;
+  const reports = trade ? [...articles, ...retrospective.articles] : articles;
+  const reported = (reports.length || useArchive || (trade && retrospective.archive.length)) &&
+    reports.every(v => v.availabilityBasis === 'reported');
+  const topic = ({ref, topics, publishedAt, availableAt, relation}) =>
+    ({ref, topics, publishedAt, availableAt, relation,
+      ...(relation !== 'later' && coinGecko && {reportedAfterCoinGecko:afterObservation(availableAt, coinGecko)})});
+  const observation = ({at, priceUsd, marketCapUsd, volume24hUsd}) => ({at, priceUsd, marketCapUsd, volume24hUsd});
   return {asset, locale, ...(review && {review}), ...(coinGecko && {coinGecko}),
-    ...(useArchive && {archive:archive.map(({ref, topics, publishedAt, availableAt, relation}) =>
-      ({ref, topics, publishedAt, availableAt, relation,
-        ...(coinGecko && {reportedAfterCoinGecko:afterObservation(availableAt, coinGecko)})}))}),
-    ...((articles.length || useArchive) && articles.every(v => v.availabilityBasis === 'reported') &&
-    {evidenceBasis:'reported_dates'}), market:review && !pool ? {start, end} : {pool, basis, start, end, price, volume, venue:venue && {
+    ...(useArchive && {archive:archive.map(topic)}),
+    ...(trade && retrospective.priorObservations?.length && {priorObservations:retrospective.priorObservations.map(observation)}),
+    ...(trade && hasLaterEvidence(retrospective) && {retrospective:{
+      coinGecko:retrospective.coinGecko.map(observation),
+      articles:retrospective.articles.map(({ref, source, type, headline, summary, createdAt, versionAvailableAt}) =>
+        ({ref, source, ...(type && {type}), headline, summary, publishedAt:createdAt, availableAt:versionAvailableAt})),
+      archive:retrospective.archive.map(topic),
+    }}),
+    ...(reported && {evidenceBasis:'reported_dates'}),
+    market:review && !pool ? {start, end} : {pool, basis, start, end, price, volume, venue:venue && {
     basis:venue.basis, unit:venue.unit, change:venue.change, spread:venue.spread,
   }}, articles:articles.map(({ref, source, type, headline, summary, versionAvailableAt, relation}) =>
     ({ref, source, ...(review && type && {type}), headline, summary, availableAt:versionAvailableAt, relation,
@@ -619,27 +707,35 @@ function consistentEvent(article, {channel, stage, summary, effect}) {
 export const reviewSections = Object.freeze(['market', 'news', 'risks']);
 export const reviewTextLimit = 400;
 
+function reviewRefs(refs, {articles, archive = []}) {
+  const allowed = new Set([...articles, ...archive].map(article => article.ref));
+  return Array.isArray(refs) && (!allowed.size || refs.length > 0) &&
+    (!archive.length || archive.some(article => refs.includes(article.ref))) &&
+    new Set(refs).size === refs.length && refs.every(ref => allowed.has(ref));
+}
+
 // Validate the strict schema again on receipt. Callers that know which format
 // they requested must reject a missing detail or an unsolicited one.
 export function validOutput(input, output, expectDetail) {
   if (input.review) {
     if (!exact(output, ['synthesis'])) return false;
     const detailed = expectDetail ?? Object.hasOwn(output.synthesis ?? {}, 'detail');
-    if (!exact(output.synthesis, detailed ? ['refs','summary','detail'] : ['refs','summary'])) return false;
-    const {refs, summary, detail} = output.synthesis;
-    const safeText = text => validSummary(text, input.locale, reviewTextLimit, true);
-    if (!safeText(summary)) return false;
+    if (!exact(output.synthesis, ['refs','summary', ...(detailed ? ['detail'] : []),
+      ...(input.retrospective ? ['retrospective'] : [])])) return false;
+    const {refs, summary, detail, retrospective} = output.synthesis;
+    if (!reviewRefs(refs, input)) return false;
+    const paragraphs = [summary];
     if (detailed) {
       if (!exact(detail, reviewSections)) return false;
-      const paragraphs = reviewSections.map(key => detail[key]);
-      if (!paragraphs.every(safeText) ||
-          new Set([summary, ...paragraphs].map(text => text.trim())).size !== paragraphs.length + 1) return false;
+      paragraphs.push(...reviewSections.map(key => detail[key]));
     }
-    const archive = input.archive ?? [];
-    const allowed = new Set([...input.articles, ...archive].map(article => article.ref));
-    return Array.isArray(refs) && (!allowed.size || refs.length > 0) &&
-      (!archive.length || archive.some(article => refs.includes(article.ref))) &&
-      new Set(refs).size === refs.length && refs.every(ref => allowed.has(ref));
+    if (input.retrospective) {
+      if (input.review.kind !== 'trade' || !exact(retrospective, ['refs','summary']) ||
+          !reviewRefs(retrospective.refs, input.retrospective)) return false;
+      paragraphs.push(retrospective.summary);
+    }
+    return paragraphs.every(text => validSummary(text, input.locale, reviewTextLimit, true)) &&
+      new Set(paragraphs.map(text => text.trim())).size === paragraphs.length;
   }
   if (expectDetail) return false;
   if (!exact(output, input.coinGecko ? ['events', 'focus', 'synthesis'] : ['events', 'focus']) || !Array.isArray(output.events) ||

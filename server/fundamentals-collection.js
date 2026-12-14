@@ -160,13 +160,14 @@ async function discoverPool(asset, fetcher, signal, access) {
 
 // Request the same underlying coin used for the news query. The rounded
 // bucket covers a possible hour of private selection times and some slack
-// for hourly observations. One read covers both the daily and weekly views.
-async function coinGeckoHistory({ env, id, bucketEnd, now, started, fetcher, signal, review }) {
+// for hourly observations. One read covers both sides of a potential trade,
+// without disclosing the selection type or the exact fill time to CoinGecko.
+async function coinGeckoHistory({ env, id, bucketEnd, now, started, fetcher, signal, review, hours }) {
   const access = coinGeckoAccess(env);
   if (!access) return undefined;
   const { host, headers } = access;
   const from = bucketEnd - (review ? 172 : 28) * hour;
-  const to = Math.min(bucketEnd, now());
+  const to = Math.min(bucketEnd + (review && hours === 25 ? reviewSpan : 0), now());
   const url = new URL('https://' + host + '/api/v3/coins/' + encodeURIComponent(id) + '/market_chart/range');
   url.search = new URLSearchParams({ vs_currency: 'usd', from: String(from / 1000), to: String(Math.floor(to / 1000)),
     ...(review && {interval:'hourly'}) });
@@ -178,10 +179,20 @@ async function coinGeckoHistory({ env, id, bucketEnd, now, started, fetcher, sig
     credentials: 'omit', signal: abort });
   const data = await readPage(response, review ? 65_536 : 32_768);
   abort.throwIfAborted();
+  // Validate the periods independently. A duplicate or broken observation
+  // in the following week must not erase the original as-of series.
+  const read = (first, last) => {
+    try { return historySeries(data, first, last, review); }
+    catch { return null; }
+  };
+  return { prior:read(from, Math.min(bucketEnd, to)), after:to > bucketEnd ? read(bucketEnd + 1, to) : null };
+}
+
+function historySeries(data, from, to, review) {
   // Never zip by array position. An out-of-order, missing or duplicate
   // observation must not attach a different hour's market cap or volume.
   function series(points, allowZero = false) {
-    if (!Array.isArray(points) || !points.length || points.length > (review ? 192 : 64)) throw Error();
+    if (!Array.isArray(points) || !points.length || points.length > (review ? 384 : 64)) throw Error();
     const values = new Map();
     for (const point of points) {
       if (!Array.isArray(point) || point.length !== 2) throw Error();
@@ -193,6 +204,7 @@ async function coinGeckoHistory({ env, id, bucketEnd, now, started, fetcher, sig
           !Number.isFinite(value) || (allowZero ? value < 0 : value <= 0)) throw Error();
       values.set(at, value);
     }
+    if (review && values.size > 192) throw Error();
     return values;
   }
   function optional(points) {
@@ -409,7 +421,7 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
         id = spec.aggregateCoin;
         discoveredPool = spec.market;
       }
-      const history = () => coinGeckoHistory({ env, id, bucketEnd, now, started, fetcher, signal, review }).catch(() => null);
+      const history = () => coinGeckoHistory({ env, id, bucketEnd, now, started, fetcher, signal, review, hours }).catch(() => null);
       // A review needs the market even when the article feed is empty or
       // inaccessible. Only complete Crypto Briefing pages can stand alone.
       const marketRead = review && id && coinGeckoAccess(env) && reserveHistory(rights) ? history() : null;
@@ -431,10 +443,11 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
       for (const row of rows.values()) (row.exclusion ? exclusions : versions).push(row.exclusion || row.version);
       const links = review && addLinks && !rights.deleted.length ?
         addLinks(versions, signal, Math.min(started + 13_500, rights.expiresAt - 500) - now()).catch(() => {}) : null;
-      const historyRows = review ? await marketRead :
+      const marketData = review ? await marketRead :
         briefing && rights.ai && !input.skipCoinGecko && versions.length ? await history() : undefined;
       check();
       // Older clients and the model still use the same 28h series.
+      const historyRows = marketData && marketData.prior;
       let coinGecko = historyRows, coinGeckoWeek;
       if (review && historyRows) {
         const split = historyRows.findIndex(row => row.at >= bucketEnd - 28 * hour);
@@ -472,6 +485,7 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
       return { version: 1, ...(review && { reviewVersion:1 }), searchMode: 'on_demand', asset, window: { from, to }, coveredIntervals: [],
         gaps, versions, exclusions, fetchedAt: now(), ...(discoveredPool && { discoveredPool }),
         ...(coinGecko !== undefined && { coinGecko }), ...(coinGeckoWeek && { coinGeckoWeek }),
+        ...(marketData?.after && { coinGeckoAfter:marketData.after }),
         ...(geckoNews !== undefined && { geckoNews }), ...(archiveNews !== undefined && { archiveNews }) };
     } catch (error) {
       if (signal.aborted) throw signal.reason;

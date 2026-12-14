@@ -13,11 +13,13 @@ const installed = () => location.protocol === 'chrome-extension:' && !!globalThi
 
 export function mountFundamentals(container, { context, closeContext, demo, valid, side, selectedByUser = false }) {
   const live = !demo && installed();
+  const trade = live && ['trade', 'position'].includes(context.kind);
   const host = make('details', '');
   host.className = 'fund-host';
   if (live && context.kind === 'position' && container.children[1]) container.children[1].after(host);
   else container.append(host);
-  host.append(make('summary', tr('ファンダメンタル・出典', 'Fundamentals and sources') +
+  host.append(make('summary', (trade ? tr('取引のAI講評と根拠', 'AI trade review and evidence') :
+    tr('ファンダメンタル・出典', 'Fundamentals and sources')) +
     (demo ? tr(' · 架空データの操作例（通信・課金なし）', ' · Fictional example (offline and free)') : ' · ' + context.asset)));
   const choices = demo ? ['overview', 'candle', 'open', 'close'] : context.kind === 'position' ?
     (closeContext ? ['open', 'close'] : ['open']) : [];
@@ -56,7 +58,7 @@ export function mountFundamentals(container, { context, closeContext, demo, vali
       review:{kind:'trade', action:key, side:side ?? null} };
     dispose = mount(host, {
       ...settings, embedded:true, auto:live, settings:openConnections,
-      valid: () => host.open && currentHistory() && (!valid || valid(settings.context)),
+      valid: () => (trade || host.open) && currentHistory() && (!valid || valid(settings.context)),
     });
   }
   for (const key of choices) {
@@ -67,7 +69,9 @@ export function mountFundamentals(container, { context, closeContext, demo, vali
     controls.append(option);
   }
   select(live && closeContext ? 'close' : demo && context?.kind !== 'position' ? 'candle' : choices.includes('open') ? 'open' : null);
-  host.addEventListener('toggle', () => { if (!host.open || (live && !dispose)) select(selected); });
+  // A collapsed trade keeps its result. The visibility gate in mount()
+  // defers a pending automatic submission until it is visible again.
+  host.addEventListener('toggle', () => { if ((!host.open && !trade) || (live && !dispose)) select(selected); });
   if (live && selectedByUser) host.open = true;
   return {
     dispose() {
@@ -102,11 +106,11 @@ function reviewSettings(panel, mode) {
   status.setAttribute('role', 'status');
   label.append(input, tr('自動講評', 'Auto review'));
   host.append(make('summary', tr('AIの講評', 'AI review')), label, make('p', tr(
-    '銘柄・確定足・取引を選ぶと、市況と記事の見出し・要旨をOpenAIに送信します。取引の方向と区分も使いますが、口座、数量、損益、正確な約定時刻は送りません。概要と詳細は一度に生成します。設定は全タブで共有されます。',
-    'Selecting a market, closed candle or trade sends market data, headlines and summaries to OpenAI. Trade reviews include side and action. Accounts, size, P&L and exact fill times stay local. Overview and Details use one request. This setting applies across tabs.')));
+    '銘柄・確定足・取引を選ぶと、市況と記事の見出し・要旨をOpenAIに送信します。取引は約定前後それぞれ最大7日間を対象に、方向と新規・決済などの区分も使います。口座、数量、損益、正確な約定時刻は送りません。講評と詳細は一度に生成します。設定は全タブで共有されます。',
+    'Selecting a market, closed candle or trade sends market data, headlines and summaries to OpenAI. Trade reviews cover up to seven days before and after a fill and include side and action. Accounts, size, P&L and exact fill times stay local. Each review and its details use one request. This setting applies across tabs.')));
   if (publicFundamentals) host.append(make('p', tr(
-    'crypto.newsの過去記事は確定足の講評でのみ使います。直前7日間に公開され、最終更新も確定前の記事を最大20件選び、話題の分類と日時だけを送ります。',
-    'Only candle reviews use the crypto.news archive. They share topic categories and timestamps for up to 20 articles published in the preceding week. The latest edit must also precede the close.')));
+    'crypto.newsの過去記事は、話題の分類と日時だけを送ります。確定足は直前7日間から最大20件、取引は約定前後から各最大10件を選びます。',
+    'For crypto.news articles only topic categories and timestamps are shared. Candle reviews use up to 20 articles from the preceding week. Trade reviews use up to 10 before and 10 after the fill.')));
   host.append(status);
   panel.before(host);
   const show = () => { host.hidden = mode.value !== 'live'; };

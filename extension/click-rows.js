@@ -47,13 +47,13 @@
     return null;
   }
   const columns = [
-    ['symbol', /^(?:symbol|market|asset|pair|contract|coin|token|instrument|position|銘柄|通貨ペア|シンボル|市場|ポジション|建玉)$/],
+    ['symbol', /^(?:symbol|market|asset|pair|contract|coin|token|instrument|position|銘柄|通貨ペア|シンボル|市場|マーケット|ポジション|建玉)$/],
     ['positionAddress', /^(?:position(?:address|pda)|建玉アドレス|建玉pda)$/],
     ['side', /^(?:(?:position|trade|order)?side|direction|(?:建玉)?方向|売買(?:方向)?|ロング\/ショート|売買区分)$/],
     ['action', /^(?:action|操作|取引区分)$/],
     ['size', /^(?:(?:position|trade|order)?size|qty|quantity|amount|(?:取引|建玉|保有|注文)?数量|サイズ|ポジションサイズ)$/],
     ['filled', /^(?:filled(?:size|qty|amount|quantity)?|executed(?:size|qty|amount|quantity)|約定数量|約定済み数量)$/],
-    ['notional', /^(?:notional(?:value)?|(?:position|trade|order)value|想定元本|建玉金額|取引金額|約定代金)$/],
+    ['notional', /^(?:notional(?:value)?|(?:position|trade|order)?value|価値|想定元本|建玉金額|取引金額|約定代金)$/],
     ['entryMark', /^(?:entry\/markprice|建値\/マーク価格)$/],
     ['entryBreak', /^entry\/breakevenprice$/],
     ['entry', /^(?:(?:avg|average)?(?:entry|open)(?:price)?|(?:平均)?(?:建値|建玉価格|エントリー価格|新規価格))$/],
@@ -61,7 +61,7 @@
     ['exit', /^(?:(?:avg|average)?(?:exit|close)(?:price)?|(?:平均)?(?:決済価格|決済値|出口価格))$/],
     ['liquidation', /^(?:(?:est)?liq(?:uidation)?(?:price)?|(?:推定|強制)?清算価格|ロスカット価格)$/],
     ['price', /^(?:(?:avg|average)?(?:fill(?:ed)?|trade|execution|executed|order)?price|価格|(?:平均)?約定価格|注文価格)$/],
-    ['realized', /^(?:rpnl|realizedp(?:n|&)l|closedp(?:n|&)l|(?:確定|実現|決済)損益)$/],
+    ['realized', /^(?:rpnl|realizedp(?:n|&)l|closedp(?:n|&)l|(?:確定|実現|決済)損益|実現利益)$/],
     ['unrealized', /^(?:upnl|unrealizedp(?:n|&)l|含み損益|未実現損益|評価損益)$/],
     ['pnl', /^(?:p(?:n|&)l|netp(?:n|&)l|純損益|損益)$/],
     ['fee', /^(?:(?:trading|trade|execution)?fees?|(?:取引|約定)?手数料)$/],
@@ -87,13 +87,14 @@
 
   // Div grids can split their headers and virtualized body into separate
   // wrappers. Only consider a preceding, locally aligned row of column names.
-  function grid(target) {
+  const bulkColumns = 'time,symbol,side,price,size,notional,fee,status,realized';
+  function grid(target, venue) {
     for (let row = target, n = 0; row && n < 5; n++, row = row.parentElement) {
       if (!row.matches('div,[role=row]') || row.childElementCount < 3 || row.childElementCount > 32) continue;
       const cells = children(row);
       if (cells.some(c => c.matches('[role=columnheader]'))) return null;
       let node = row;
-      for (let i = 0; i < 4 && node?.parentElement; i++, node = node.parentElement) {
+      for (let i = 0; i < (venue === 'bulk' ? 5 : 4) && node?.parentElement; i++, node = node.parentElement) {
         const root = node.parentElement;
         if (root.matches('main,body,html,form')) break;
         let header = root.firstElementChild;
@@ -102,6 +103,7 @@
         if (!visible(header) || header.childElementCount !== row.childElementCount) continue;
         const headers = children(header);
         const keys = headers.map(h => column(text(h))).filter(Boolean);
+        if (i === 4 && (headers.length !== 9 || keys.join() !== bulkColumns)) continue;
         if (keys.length >= 3 && keys.includes('symbol') && headers.length === cells.length)
           return { root, cells, headers };
       }
@@ -223,6 +225,24 @@
     return Number.isFinite(millis) && new Date(day).toISOString().startsWith(day) ? millis : null;
   }
 
+  // BULK displays two spans without a zone. A wall time may occur twice on
+  // a DST transition. Keep every valid local interpretation alongside UTC.
+  function bulkTimes(cell) {
+    if (cell.querySelector('time[datetime]')) return [];
+    const parts = children(cell);
+    const wall = (parts.length === 2 ? parts.map(text).join(' ') : text(cell)).replace(' ', 'T');
+    if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$/.test(wall)) return [];
+    const utc = Date.parse(wall + 'Z');
+    if (!Number.isFinite(utc) || !new Date(utc).toISOString().startsWith(wall)) return [];
+    const times = new Set([utc]);
+    for (const delta of [-86400000, 86400000]) {
+      const offset = new Date(utc + delta).getTimezoneOffset();
+      const time = utc + offset * 60000;
+      if (new Date(time).getTimezoneOffset() === offset) times.add(time);
+    }
+    return [...times];
+  }
+
   function parse({ root, cells, headers }, venue, previewColumns, fills = false) {
     if (cells.length !== headers.length || cells.length < 3 || cells.length > 32) return null;
     const fields = new Map();
@@ -245,7 +265,8 @@
     const history = has('time') && (has('id') || has('realized') || has('side') && (has('fee') || has('price') && has('pnl'))) ||
       has('action') && has('realized') && has('fee') || has('entry') && has('exit') && has('realized');
     if ((open && history) || (hint === 'position' && history) || (hint === 'history' && open)) return null;
-    if (previewColumns && has('status') &&
+    const bulkFill = venue === 'bulk' && headers.length === 9 && [...fields.keys()].join() === bulkColumns;
+    if (previewColumns && has('status') && !(bulkFill && get('status') === '—') &&
         !/^(?:filled|executed|closed|completed|success(?:ful)?|liquidated|約定済み?|成立|決済済み?|完了|清算済み?)$/i.test(get('status'))) return null;
     const type = hint || (open ? 'position' : history ? 'history' : null);
     if (!type || !has('symbol') || fields.size < 3) return null;
@@ -284,9 +305,16 @@
     if (type === 'history') {
       const action = get('action') || get('side');
       if (/\b(?:reduce|decrease)\b|部分決済|縮小/i.test(action)) row.action = 'reduce';
-      else if (/\b(?:open|opened)\b|新規/i.test(action)) row.action = 'open';
+      else if (/\b(?:open|opened)\b|新規|オープン/i.test(action)) row.action = 'open';
       else if (/\b(?:increase|add)\b|増玉/i.test(action)) row.action = 'add';
-      else if (/\b(?:close|closed)\b|決済/i.test(action)) row.action = 'close';
+      else if (/\b(?:close|closed)\b|決済|クローズ/i.test(action)) row.action = 'close';
+      if (bulkFill && !unfilled && !row.time && row.price && row.quantity && row.side && row.action) {
+        const times = bulkTimes(fields.get('time').cell);
+        const digits = value => value.exact.split('.')[1]?.length || 0;
+        if (times.length > 1)
+          row.bulkClock = { times, priceDigits:digits(read('price')), quantityDigits:digits(size) };
+        else if (times.length && new Date(times[0]).getTimezoneOffset() === 0) row.time = times[0];
+      }
     }
     if (previewColumns) {
       const closed = row.entry != null && row.exit != null;
@@ -320,7 +348,7 @@
     if (target.closest(controls + ',[role=tab],[role=tablist],thead,tfoot')) return null;
     const row = target.closest('tr,[role=row]');
     const table = row?.closest(tables);
-    const structure = table ? semantic(row, table) : grid(target);
+    const structure = table ? semantic(row, table) : grid(target, venue);
     return structure ? parse(structure, venue) : null;
   }
 
@@ -362,7 +390,7 @@
         if (++scanned > 200) break;
         if ((!loose && row.closest(tables) !== table) || row.closest('thead,tfoot,' + excluded) ||
             !visible(row) || row.querySelector(editing + ',' + tables)) continue;
-        const structure = loose ? grid(row) : semantic(row, table, headers);
+        const structure = loose ? grid(row, venue) : semantic(row, table, headers);
         if (!structure) continue;
         if (loose) {
           if (!table.contains(structure.root) || structure.cells[0]?.parentElement !== row ||
@@ -377,6 +405,28 @@
         if (trade && (!selected || trade.symbol === selected)) rows.push(trade);
       }
       if (rows.length) break;
+    }
+    // BULK's unlabelled, virtualized list has neither table nor tab roles.
+    // Require its complete fill header before inspecting the adjacent body.
+    if (!rows.length && venue === 'bulk') {
+      for (const h of document.querySelectorAll('div > div > h3')) {
+        if (column(text(h)) !== 'time' || !visible(h) || h.closest(excluded + ',' + tables)) continue;
+        const header = h.parentElement.parentElement.parentElement;
+        const root = header?.parentElement?.parentElement?.parentElement;
+        if (!root || header.childElementCount !== 9 || context(root, venue) === 'ignore') continue;
+        const headers = children(header), columns = previewColumns(headers);
+        if (columns?.map(c => c.key).join() !== bulkColumns) continue;
+        const body = root.children[1]?.querySelector(':scope > div > div > div');
+        if (!body || !visible(body) || body.closest(excluded)) continue;
+        for (const row of Array.from(body.children).slice(0, 200)) {
+          if (!visible(row) || row.matches(excluded) || row.querySelector(editing + ',' + tables)) continue;
+          const structure = grid(row, venue);
+          if (structure?.headers[0] !== headers[0] || structure.cells[0]?.parentElement !== row) continue;
+          const trade = parse(structure, venue, columns, true);
+          if (trade && (!selected || trade.symbol === selected)) rows.push(trade);
+        }
+        if (rows.length) break;
+      }
     }
     return rows.sort((a, b) => (b.time ?? 0) - (a.time ?? 0)).slice(0, 20);
   }

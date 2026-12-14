@@ -67,7 +67,7 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
           assert.equal(request.pathname, '/api/v3/coins/solana/market_chart/range');
           assert.equal(init.headers['x-cg-demo-api-key'], 'market-fixture');
           const series = key => Object.values(comparison).map(point => [point.at, point[key]])
-            .concat([[base + hour, 999]]);
+            .concat([[base + hour, ({priceUsd:99,marketCapUsd:990000,volume24hUsd:72000})[key]]]);
           return Response.json({ prices:series('priceUsd'), market_caps:series('marketCapUsd'),
             total_volumes:series('volume24hUsd') });
         }
@@ -105,6 +105,14 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
         assert.ok(request.text.format.schema.properties.synthesis.required.includes('detail'));
         if (models.length === 1) await firstReview.promise;
         const output = { synthesis:contradict ? { ...synthesis, refs:['F9'] } : synthesis };
+        if (input.retrospective) {
+          assert.equal(input.review.kind, 'trade');
+          assert.ok(request.text.format.schema.properties.synthesis.required.includes('retrospective'));
+          output.synthesis = { ...synthesis, retrospective:{
+            summary:'Withdrawal restrictions added uncertainty. Spot prices subsequently fell, but the report alone cannot explain the decline.',
+            refs:input.retrospective.articles.map(row => row.ref),
+          }};
+        }
         return Response.json({ status:'completed', output:[{ type:'message', role:'assistant', status:'completed',
           content:[{ type:'output_text', text:JSON.stringify(output) }] }] });
       },
@@ -176,7 +184,8 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
       await host.locator('.fund-reading').waitFor();
       assert.equal(models.length, count);
       assert.equal(await host.locator('.fund-preview,.fund-submit,.fund-enable').count(), 0);
-      assert.equal(await host.locator('.fund-overview').innerText(), 'Overview');
+      assert.equal(await host.locator('.fund-overview').innerText(), models.at(-1).review.kind === 'trade'
+        ? 'Decision at the fill' : 'Overview');
       assert.equal(await host.locator('.fund-reading').innerText(), synthesis.summary);
       assert.equal(await host.locator('.fund-auto input').isChecked(), true);
       const review = await host.locator('.fund-brief > section:first-child').innerText();
@@ -242,8 +251,12 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     await box.locator('.fund-host > summary').click();
     await box.locator('.fund-brief').waitFor({state:'detached'});
     assert.equal(models.length, 2);
-    // Both fills share the same remote bucket. The later story, the exact
-    // fill times and the private ledger identity must stay out of entry input.
+    // Both fills share the same remote bucket. A report in the entry's
+    // uncertain five-minute interval is excluded. A subsequent update can
+    // enter the follow-up at entry and the prior evidence at close.
+    const update = { id:4, headline:'Solana withdrawal restrictions extended',
+      summary:'An exchange extended the maintenance window on Solana withdrawals.' };
+    news.set(base + 420000, update);
     const account = 'fixture-private-wallet';
     const events = ['buy','sell'].map((side, i) => ({
       type:'fill', venue:'bulk', account, id:account + i, symbol:'SOL-USD',
@@ -273,7 +286,18 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
       assert.equal(await selected.locator('pre').count(), 0);
       assert.deepEqual(input.review, {kind:'trade', action:phase, side:'long'});
       assert.equal(await selected.locator('.fund-later article').count(), phase === 'open' ? 1 : 0);
-      assert.equal(input.articles.length, phase === 'open' ? 1 : 2);
+      assert.equal(input.articles.length, phase === 'open' ? 1 : 3);
+      if (phase === 'open') {
+        assert.deepEqual(input.retrospective.articles.map(a => a.headline), [update.headline]);
+        assert.match(await selected.locator('.fund-later').innerText(), /Cited in follow-up/);
+        await selected.locator(':scope > summary').click();
+        await selected.locator(':scope > summary').click();
+        assert.ok(await selected.locator('.fund-outcome').isVisible());
+        assert.equal(models.length, 4);
+      } else {
+        assert.equal(input.retrospective, undefined);
+        assert.match(await selected.locator('.fund-hindsight').innerText(), /No later observations/);
+      }
       assert.equal(input.market.end, base + (phase === 'open' ? 0 : 600000));
       assert.doesNotMatch(JSON.stringify(input), /fixture-private-wallet|quantity|fee|pnl/i);
       for (const fill of events) assert.ok(!JSON.stringify(input).includes(String(fill.time)));
@@ -286,6 +310,7 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     }, account);
     await selected.waitFor({state:'detached'});
     assert.equal(models.length, 4);
+    news.delete(base + 420000);
 
     // A market search can finish while the panel is collapsed. Only
     // reopening the panel should send it to the model, exactly once.
@@ -380,6 +405,7 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     await live.click('Related news (1) ↓');
     assert.equal(await live.read(root => root.activeElement?.textContent), 'Related news');
     fundamentalsEnv.COINGECKO_DEMO_API_KEY = 'market-fixture';
+    news.set(base + 420000, update);
     await screen.locator('#historical').click();
     await pauseUntil(() => live.read(root => !!root.querySelector('#imported-metrics .fund-reading')), 8000, 'historical trade');
     assert.equal(models.length, 7);
@@ -391,8 +417,20 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     assert.equal(trade.market.end, base);
     assert.equal(trade.asset, 'SOL');
     assert.equal(trade.articles.length, 1);
+    assert.deepEqual(trade.retrospective.articles.map(a => a.headline), [update.headline]);
+    assert.deepEqual(trade.retrospective.coinGecko.map(p => p.priceUsd), [99]);
+    assert.ok(await live.read(root => {
+      const review = root.querySelector('#imported-metrics');
+      return review.querySelector('.fund-outcome')?.innerText.includes('Withdrawal restrictions') &&
+        review.querySelector('.fund-follow-prices')?.innerText.includes('-2.94%') &&
+        review.querySelector('.fund-later')?.innerText.includes('Cited in follow-up') &&
+        review.scrollWidth <= review.clientWidth + 1;
+    }), 'the retrospective, post-fill prices and later citations are visible in the same panel');
+    if (process.env.PANEL_SCREENSHOTS)
+      await screen.locator('aside[aria-label="Perp Atlas"]').screenshot({path:require('node:path').join(process.env.PANEL_SCREENSHOTS, 'trade-en.png')});
     assert.equal(await live.read(root => root.querySelectorAll('.fund-later article').length), 1);
     assert.ok(!JSON.stringify(trade).includes(String(base + 60123)));
+    news.delete(base + 420000);
     const toggle = await live.read(root => {
       const input = root.querySelector('.fund-auto input:checked:enabled');
       input.scrollIntoView({block:'center'});
