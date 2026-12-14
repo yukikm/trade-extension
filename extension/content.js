@@ -541,7 +541,10 @@
     }
     const details = globalThis.PerpAtlasDetails?.mount({
       shadow, name:names[context.venue], active:() => active() && open && displayedMarket() === viewSymbol,
-      onClose(view) { if (view === 'daily-editor') editor = null; },
+      onClose(view) {
+        if (view === 'daily-editor') editor = null;
+        if (view === 'dashboard' && byId('panel-review')?.disabled) insights?.auto?.reset();
+      },
     });
     globalThis.PerpAtlasPanelLayout.mount({ shadow, tr, layout, setWide: details?.setWide });
     function send(type, more = {}) {

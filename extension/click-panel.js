@@ -83,7 +83,11 @@
     #insight .fill-line button {font-size:11px;min-height:28px;padding:4px 7px}
     .compact #inspect-status,#inspect-status:empty {display:none}
     #inspect-status {padding:8px 13px 0}
-    #context-nav button:hover {background:#20374c}
+    #context-nav button:enabled:hover {background:#20374c}
+    #context-nav button:disabled {color:#90a4b6;opacity:.82;cursor:not-allowed}
+    .compact #review-availability,.card[data-detail] #review-availability {display:none}
+    #review-availability {padding:6px 12px;background:#142638;line-height:1.5}
+    .card[data-review-unavailable] #insight :is(.review-intro,#auto-history,#review-summary) {display:none}
     #context-nav [aria-pressed=true] {color:#fffaf2;background:#1d354a;border-color:#ff7949}
     #insight {font-variant-numeric:tabular-nums;overflow-wrap:anywhere;gap:12px}
     #insight .fundamentals .fund-card {border-top:1px solid #506579;padding-top:8px}
@@ -223,6 +227,11 @@
     review.hidden = !historyPage && !editing;
     review.setAttribute('aria-label', tr('取引履歴とAI講評', 'Trade review'));
     review.setAttribute('aria-pressed', 'false');
+    const availabilityNote = note('');
+    availabilityNote.id = 'review-availability';
+    availabilityNote.hidden = true;
+    availabilityNote.setAttribute('role', 'status');
+    nav.after(availabilityNote);
     const market = button(title.market, () => show({ kind: 'market', symbol: chartSymbol }));
     market.id = 'panel-market';
     const selected = button('', () => show(lastRow));
@@ -639,10 +648,39 @@
       return link;
     }
 
+    // Preserve access to saved records without asking the user to import
+    // anything just to get past an empty review tab.
+    const shortcuts = el('div', 'detail-actions',
+      detailButton(tr('履歴の取込・一覧', 'Full trade review'), 'history-journal', 'journal', active),
+      detailButton(tr('保存した計画', 'Saved plans'), 'history-plans', 'plans', active));
+    shortcuts.hidden = true;
+    function availability(reason) {
+      if (availabilityNote.textContent === reason) return;
+      review.disabled = !!reason;
+      card.toggleAttribute('data-review-unavailable', !!reason);
+      availabilityNote.textContent = reason;
+      availabilityNote.hidden = !reason;
+      shortcuts.hidden = !reason;
+      review.setAttribute('aria-pressed', String(!reason && (current === 'review' || current === 'history')));
+      if (reason) {
+        review.title = reason;
+        review.setAttribute('aria-describedby', availabilityNote.id);
+        // If the list lost its source, return to the order form. Leave an
+        // individual review or an open dashboard in place.
+        if (editing && !card.hasAttribute('data-detail') &&
+            (current === 'review' || (current === 'history' && lastRow?.tab)))
+          show({kind:'order'}, false);
+      } else {
+        review.removeAttribute('title');
+        review.removeAttribute('aria-describedby');
+      }
+    }
     const auto = historyPage ? globalThis.PerpAtlasAutoHistory?.mount({
       venue:context.venue, body, send, active, signal:controller.signal, settings:openConnections,
+      availability,
       openReview: () => show({kind:'review'}), openTrade:(row, item) => show(row, true, item), el, note, button, figure, sideText, number, money, amount, utc,
     }) : null;
+    if (auto && editing) body.append(shortcuts);
 
     function reviewView(valid) {
       view.append(el('p', 'review-intro', tr('取引を選ぶと、AIが約定前後のCoinGeckoの市況と関連記事から、当時の判断とその後の値動きを講評します。',
@@ -700,6 +738,8 @@
 
     function show(pick, expand = true, trigger) {
       if (!pick || !active()) return;
+      if (review.disabled && pick.kind === 'history' && (pick.tab || (!pick.time && !pick.bulkClock && !pick.selected))) return;
+      if (review.disabled && editing && pick.kind === 'review') pick = {kind:'order'};
       const followsMarket = pick.kind === 'market' || pick.kind === 'candle';
       if (followsMarket && (!chartSymbol || displayedMarket() !== chartSymbol ||
           (pick.kind === 'market' && pick.symbol !== chartSymbol))) return;
@@ -748,7 +788,7 @@
       nav.hidden = !chartSymbol && !lastRow && !editing;
       const comparing = current === 'analysis' || current === 'similar';
       for (const [node, pressed] of [[order, !analysis || comparing], [market, current === 'market'],
-        [selected, isRow], [candle, current === 'candle'], [review, current === 'review' || history]])
+        [selected, isRow], [candle, current === 'candle'], [review, !review.disabled && (current === 'review' || history)]])
         node.setAttribute('aria-pressed', String(pressed));
       view.hidden = !analysis;
       view.replaceChildren();
@@ -776,7 +816,7 @@
         const back = button(tr('← 取引履歴に戻る', '← Back to trade history'), () => {
           if (!valid()) return;
           show({kind:'review'});
-          (trigger?.isConnected ? trigger : review).focus();
+          (current === 'order' ? order : trigger?.isConnected ? trigger : review).focus();
         });
         back.className = 'back trade-back';
         view.append(back);

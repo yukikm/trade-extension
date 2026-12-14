@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { clickSummary, keyedClickHistory, resolveClickPosition } from '../extension/click-history.js';
+import { clickAnalysis } from '../extension/click-service.js';
 import { takeClickReview } from '../extension/click-review.js';
 import { parseHistory, reconstructPositions } from '../extension/review.js';
 
@@ -41,6 +42,47 @@ test('a stable match key verifies exact split fills even after an unrelated impo
   assert.equal(await resolveClickPosition(file, record, closedAt - 1), null);
   for (const change of [{ venue: 'phoenix' }, { symbol: 'BTC' }, { openedAt: openedAt + 1 }, { closedAt: closedAt - 1 }])
     assert.equal(await resolveClickPosition(file, { ...record, ...change }), null);
+});
+
+test('history availability returns just a flag for a reviewable import in a unique market scope', async t => {
+  let index = await keyedClickHistory(history());
+  const db = { close() {}, transaction() {
+    const tx = { objectStore: name => ({ get: key => ({
+      result: name === 'journalMeta' ? 'current' : index.get(key[1]),
+    }) }) };
+    queueMicrotask(() => tx.oncomplete());
+    return tx;
+  } };
+  const globals = {
+    location: { protocol:'chrome-extension:' }, chrome: { runtime:{ id:'fixture' } },
+    navigator: { locks:{ request: (key, options, read) => read() } },
+    indexedDB: { open() {
+      const request = { result:db };
+      queueMicrotask(() => request.onsuccess());
+      return request;
+    } },
+  };
+  for (const [key, value] of Object.entries(globals)) {
+    const old = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable:true, value });
+    t.after(() => old ? Object.defineProperty(globalThis, key, old) : delete globalThis[key]);
+  }
+  t.after(() => db.onversionchange?.());
+  const read = (symbol = 'SOL', availabilityOnly = true) => clickAnalysis({venue:'bulk'}, null,
+    {type:'live-click-history', symbol, availabilityOnly, recent:true, evidence});
+  const yes = {ok:true, available:true}, no = {ok:true, available:false};
+  assert.deepEqual(await read(), yes);
+  assert.deepEqual(await read('BTC'), no);
+  assert.equal((await read('SOL', 'true')).summary.matched.closedAt, closedAt);
+  const row = {...index.get('bulk/SOL')[0], net:null};
+  index.set('bulk/SOL', [row, {...row, closedAt:Date.now() + 60_000}]);
+  assert.deepEqual(await read(), no);
+  index.set('bulk/SOL', [row, {...row, closedAt:closedAt - 1}]);
+  assert.deepEqual(await read(), yes);
+  index = await keyedClickHistory(history([entry]));
+  assert.deepEqual(await read(), no);
+  index = await keyedClickHistory(history([...events, {...entry, account:'another'}]));
+  assert.deepEqual(await read(), no);
 });
 
 test('a used key never selects a matching-looking position on a different account or revised ledger', async () => {

@@ -20,12 +20,13 @@ const examples = [
   ['jupiter','https://jup.ag/perps/long/USDC', null, ''],
 ];
 function pageData(code, header) {
-  const trade = (symbol, qty) => '<tr><td>'+symbol+'</td><td>Long</td><td>'+qty+' '+symbol+'</td>' +
-    '<td>$0.0025</td><td>$0.003</td><td>+$'+(qty*0.0005).toFixed(2)+'</td></tr>';
+  const trade = (symbol, qty, time) => '<tr><td>'+symbol+'</td><td>Long</td><td>'+qty+' '+symbol+'</td>' +
+    '<td>$0.0025</td><td>$0.003</td><td>+$'+(qty*0.0005).toFixed(2)+'</td><td>'+time+'</td></tr>';
   return '<!doctype html><meta charset="utf-8"><body style="margin-left:420px">'+header+
     '<table aria-label="Trade History"><thead><tr><th>Market</th><th>Side</th><th>Quantity</th>' +
-    '<th>Entry</th><th>Exit</th><th>Realized PnL</th></tr></thead><tbody>' +
-    trade(code || 'ALPHA_42', 1000) + trade('TESTNEXT', 777) + '</tbody></table>';
+    '<th>Entry</th><th>Exit</th><th>Realized PnL</th><th>Time</th></tr></thead><tbody>' +
+    trade(code || 'ALPHA_42', 1000, '2025-06-05T00:23:00Z') +
+    trade('TESTNEXT', 777, '2025-06-05T00:22:00Z') + '</tbody></table>';
 }
 async function check(browser, [venue, url, symbol, header]) {
   const page = await browser.newPage({locale:'ja-JP'});

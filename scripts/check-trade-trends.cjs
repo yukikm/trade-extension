@@ -48,39 +48,153 @@ async function mockEndpoint(worker) {
   }, output);
 }
 
-async function checkPanel(context, worker) {
+async function reviewScreen(context, worker, url, body, count) {
+  await worker.evaluate(() => { requests.length = 0; });
   const page = await context.newPage();
-  const url = 'https://app.bulk.trade/trade/SOL-USD';
-  const row = time => '<tr><td>' + time + '</td><td>SOL</td><td>Close Long</td>' +
-    '<td>2 SOL</td><td>$140</td><td>−$2</td><td>Filled</td></tr>';
   await page.route(url, route => route.fulfill({contentType:'text/html',
-    body:'<!doctype html><meta charset="utf-8"><h1>SOL-USD</h1>' +
-      '<table aria-label="Trade History"><thead><tr><th>Time</th><th>Symbol</th><th>Side</th>' +
-      '<th>Filled Size</th><th>Price</th><th>PnL</th><th>Status</th></tr></thead><tbody>' +
-      row(Date.UTC(2025,5,4)) + row(Date.UTC(2025,5,5)) + '</tbody></table>'}));
+    body:'<!doctype html><meta charset="utf-8">' + body}));
   await page.goto(url);
   await page.locator('aside[aria-label="Perp Atlas"]').waitFor();
   const panel = await panelDriver(page);
   await panel.click('#panel-review');
   const label = await pauseUntil(() => panel.read(root =>
-    root.querySelector('#auto-history .trend-run')?.textContent), 6000, 'two visible trades');
-  assert.match(label, /2件/);
+    root.querySelector('#auto-history .trend-run')?.textContent), 6000, 'screen trades on ' + url);
+  assert.ok(label.includes(count + '件'), url + ' ' + label);
   assert.deepEqual(await worker.evaluate(() => requests), []);
   await panel.click(label);
   await pauseUntil(() => panel.read((root, text) =>
-    root.querySelector('#auto-history .trend-result')?.innerText.includes(text), output.ja.summary), 6000, 'panel review');
-  assert.ok(await panel.read(root => {
+    root.querySelector('#auto-history .trend-result')?.innerText.includes(text), output.ja.summary), 6000, 'panel review on ' + url);
+  const review = await panel.read(root => {
     const el = root.querySelector('#auto-history .trade-trends');
-    return el.scrollWidth <= el.clientWidth + 1 && root.querySelectorAll('#auto-history button.activity').length === 2;
-  }));
-  const [request] = await worker.evaluate(() => requests);
+    return {fits:el.scrollWidth <= el.clientWidth + 1, rows:root.querySelectorAll('#auto-history button.activity').length,
+      text:el.querySelector('.trend-result').innerText, dates:el.querySelector('.trend-result details').textContent};
+  });
+  assert.ok(review.fits, url);
+  assert.equal(review.rows, count, url);
+  for (const text of Object.values(output.ja)) assert.ok(review.text.includes(text), url);
+  const calls = await worker.evaluate(() => requests);
+  assert.equal(calls.length, 1, url);
+  const [request] = calls;
   assert.equal(request.locale, 'ja');
   assert.equal(request.stats.source, 'screen');
-  assert.equal(request.stats.total.count, 2);
-  assert.equal(request.stats.basis, 'none', 'a generic P&L column does not establish realized results');
-  assert.equal(request.marketContext.covered, 2);
-  assert.equal(request.marketContext.exits.withMove, 2);
+  assert.equal(request.stats.total.count, count, url);
+  assert.equal(request.marketContext.covered, count, url);
+  assert.equal(request.marketContext.exits.withMove, count, url);
+  assert.doesNotMatch(JSON.stringify(request), /\d+\.\d+|"pnl"|"fee"|"price"|"quantity"|"time"|"points"|private-id/i);
   await page.close();
+  return {stats:request.stats, ...review};
+}
+
+async function checkPanel(context, worker) {
+  const row = time => '<tr><td>' + time + '</td><td>SOL</td><td>Close Long</td>' +
+    '<td>2 SOL</td><td>$140</td><td>−$2</td><td>Filled</td></tr>';
+  const {stats} = await reviewScreen(context, worker, 'https://app.bulk.trade/trade/SOL-USD',
+    '<h1>SOL-USD</h1><table aria-label="Trade History"><thead><tr><th>Time</th><th>Symbol</th><th>Side</th>' +
+    '<th>Filled Size</th><th>Price</th><th>PnL</th><th>Status</th></tr></thead><tbody>' +
+    row(Date.UTC(2025,5,4)) + row(Date.UTC(2025,5,5)) + '</tbody></table>', 2);
+  assert.equal(stats.basis, 'none', 'a generic P&L column does not establish realized results');
+}
+
+const gmUrl = 'https://gmtrade.xyz/trade/SOL-USD';
+const gmHeader = '<div class="trade-header"><div class="market-selector">' +
+  '<span class="token-symbol">SOL/USD [ USDC-USDC ]</span></div></div>' +
+  '<div class="Exchange-list-tabs"><div>Positions</div><div class="active">Trades</div></div>';
+const gmColumns = ['ACTION','MARKET','SIZE','PRICE','RPNL','FEES','MINT GT'];
+const gmRow = ['Sell','SOL/USD','$350','$140','+2 SOL','0.1%','0'];
+const table = (labels, rows) => '<table><thead><tr><th>' + labels.join('</th><th>') + '</th></tr></thead><tbody>' +
+  rows.map(cells => '<tr><td>' + cells.join('</td><td>') + '</td></tr>').join('') + '</tbody></table>';
+
+// The seven-column GMTrade example has no execution time or connected
+// account. A synthetic dated row later makes an individual review possible.
+async function checkUndatedTrades(context, worker) {
+  await worker.evaluate(() => { requests.length = 0; });
+  const page = await context.newPage();
+  await page.route(gmUrl, route => route.fulfill({contentType:'text/html',
+    body:'<!doctype html><meta charset="utf-8"><body style="margin-left:420px">' + gmHeader + table(gmColumns, [gmRow])}));
+  await page.goto(gmUrl);
+  await page.locator('aside[aria-label="Perp Atlas"]').waitFor();
+  const panel = await panelDriver(page);
+  const state = () => panel.read(root => {
+    const tab = root.querySelector('#panel-review');
+    const line = root.querySelector('#auto-history-line');
+    return {disabled:tab.disabled, pressed:tab.getAttribute('aria-pressed'), visible:tab.checkVisibility(),
+      status:line?.dataset.status, lineDisabled:line?.disabled, journal:root.querySelector('#history-journal')?.checkVisibility()};
+  });
+  await pauseUntil(async () => (await state())?.status === 'screen', 6000, 'undated GMTrade rows');
+  const inactive = {disabled:true, pressed:'false', visible:true, status:'screen', lineDisabled:true, journal:true};
+  assert.deepEqual(await state(), inactive, 'manual import alone must not enable the review tab');
+  assert.ok(await panel.read(root => {
+    const reason = root.getElementById(root.querySelector('#panel-review').getAttribute('aria-describedby'));
+    return reason?.checkVisibility() && reason.textContent.includes('日時');
+  }), 'unavailable history should explain the missing execution time');
+  await page.locator('.Exchange-list-tabs .active').click();
+  assert.deepEqual(await state(), inactive, 'clicking the venue tab must not open an unavailable review');
+  await page.locator('tbody td').first().click();
+  assert.ok(await panel.read(root => root.querySelector('#panel-order').getAttribute('aria-pressed') === 'true' &&
+    !root.querySelector('#insight').checkVisibility()), 'an undated row cannot bypass the disabled tab');
+  await page.evaluate(() => {
+    const table = document.querySelector('table');
+    const head = document.createElement('th');
+    head.textContent = 'TIME';
+    table.tHead.rows[0].append(head);
+    table.tBodies[0].rows[0].insertCell().textContent = '2025-06-05T00:23:00Z';
+  });
+  await pauseUntil(async () => (await state())?.disabled === false, 8000, 'review enabled after a dated trade appears');
+  assert.equal((await state()).lineDisabled, false);
+  await panel.click('#panel-review');
+  assert.equal((await state()).pressed, 'true');
+  assert.ok(await panel.read(root => root.querySelectorAll('#auto-history button.activity').length === 1 &&
+    !root.querySelector('#auto-history .trend-run')));
+  await page.locator('tbody td').last().evaluate(cell => { cell.textContent = '—'; });
+  await pauseUntil(async () => (await state())?.disabled, 8000, 'disable the open list after losing the only dated row');
+  assert.deepEqual(await state(), inactive);
+  assert.equal(await panel.read(root => root.querySelector('#panel-order').getAttribute('aria-pressed')), 'true');
+  assert.deepEqual(await worker.evaluate(() => requests), []);
+  await page.close();
+}
+
+// Synthetic pages adapted from check-click-rows, check-visible-history and
+// check-screen-symbol. These test supported formats, not current exchange DOMs.
+async function checkOtherVenues(context, worker) {
+  const trades = Array.from({length:52}, (_,i) => ({
+    i, iso:new Date(Date.UTC(2025,5,5,0,i)).toISOString(), exit:i%2 ? '152.45' : '147.63',
+    pnl:i%2 ? '+$2.45' : '−$2.37',
+  }));
+  const grid = (role, cells) => '<div role="row">' +
+    cells.map(value => '<div role="' + role + '">' + value + '</div>').join('') + '</div>';
+  const screens = [
+    ['https://app.pacifica.fi/trade/SOL',
+      '<button aria-label="Select market" aria-haspopup="menu">SOL</button><section aria-label="Trade History">' +
+      table(['Time','Token','Side','Order Type','Size','Price','Trade Value','Fees','Realized PnL'],
+        trades.map(({iso,exit,pnl}) => ['<time datetime="' + iso + '">Today</time>', 'SOL', 'Close Long',
+          'Market', '1 SOL', exit, exit + ' USD', '0.06 USDC', pnl])) + '</section>'],
+    ['https://www.phoenix.trade/SOL',
+      '<div data-testid="market-selector-controls"><button role="combobox">SOL 10x</button></div>' +
+      '<div role="tablist"><button role="tab">Positions</button><button role="tab" aria-selected="true">History</button></div>' +
+      table(['Market','Side','Entry Price','Exit Price','Realized P&L','Quantity','Time','Trade ID'],
+        trades.map(({i,iso,exit,pnl}) => ['SOL-PERP','Long','150',exit,pnl,'1 SOL',iso,'private-id-' + i]))],
+    ['https://jup.ag/perps/long/USDC-SOL',
+      '<aside id="perps-market-sidebar"><button aria-current="true" aria-label="Select SOL market">Trade</button></aside>' +
+      '<button role="tab" id="past">決済履歴</button><div role="tabpanel" aria-labelledby="past"><div role="grid">' +
+      grid('columnheader', ['銘柄','方向','建値','決済価格','確定損益 (USD)','決済日時 (UTC)']) +
+      trades.map(({iso,exit,pnl}) => grid('gridcell', ['SOL-PERP','ロング','$150','$' + exit,
+        pnl.replace('$',''),iso.slice(0,19).replace('T',' ')])).join('') + '</div></div>'],
+    // The existing GMTrade sample has no timestamp. Exercise dated reductions
+    // separately; a token-denominated RPNL cannot be counted as a USD outcome.
+    [gmUrl, gmHeader + table([...gmColumns,'TIME'], [[...gmRow,'—'],
+          ...trades.map(({i,iso,exit,pnl}) => ['Decrease Long','SOL/USD','$350','$' + exit,
+            i === 51 ? '+2 SOL' : pnl,'0.1%','0',iso])]), 'reduce'],
+  ];
+  for (const [url,body,action = 'close'] of screens) {
+    const {stats, text, dates} = await reviewScreen(context, worker, url, body, 50);
+    const reduction = action === 'reduce';
+    assert.equal(stats.basis, 'realized', url);
+    assert.deepEqual(stats.total, {count:50, wins:reduction ? 24 : 25, losses:25, flat:0}, url);
+    assert.deepEqual(stats.long, stats.total, url);
+    assert.deepEqual(stats[action], stats.total, url);
+    assert.match(text, reduction ? /決済・縮小50件中49件で実現損益/ : /決済50件中50件で実現損益/, url);
+    assert.match(dates, /2025-06-05 00:02 – 2025-06-05 00:51 UTC/, url);
+  }
 }
 
 async function checkBulkRealized(context, worker) {
@@ -276,9 +390,11 @@ async function checkImported(page, worker) {
     await mockEndpoint(worker);
     await checkPanel(context, worker);
     await checkBulkRealized(context, worker);
+    await checkUndatedTrades(context, worker);
+    await checkOtherVenues(context, worker);
     await checkDashboard(context, worker, id);
     assert.deepEqual(errors, []);
-    console.log('PASS manual trend review in panel and dashboard, BULK realized results, 2–50 trades, retry, privacy, scope and responsive layout');
+    console.log('PASS offline trend review with simulated BULK, Pacifica, Phoenix, Jupiter and GMTrade histories, 2–50 trades, retry, privacy, scope and responsive layout');
   } finally {
     await context?.close();
     await fs.rm(copy, {recursive:true, force:true});

@@ -13,8 +13,8 @@ const fixture = `<!doctype html><meta charset="utf-8"><body style="margin-left:4
 <section id="placeorder-section"><div role="group" data-segmented-control="direction">
 <button aria-pressed="true">Buy SOL</button><button aria-pressed="false">Sell SOL</button></div>
 <input placeholder="Amount"></section>
-<table hidden aria-label="Trade History"><thead><tr><th>Market</th><th>Side</th><th>Quantity</th><th>Entry</th><th>Exit</th><th>Realized PnL</th></tr></thead>
-<tbody><tr><td>SOL</td><td>Short</td><td>2 SOL</td><td>150</td><td>149</td><td>$1.98</td></tr></tbody></table>`;
+<table hidden aria-label="Trade History"><thead><tr><th>Market</th><th>Side</th><th>Quantity</th><th>Entry</th><th>Exit</th><th>Realized PnL</th><th>Time</th></tr></thead>
+<tbody><tr><td>SOL</td><td>Short</td><td>2 SOL</td><td>150</td><td>149</td><td>$1.98</td><td>2025-06-05T10:15:00Z</td></tr></tbody></table>`;
 
 async function check(lang) {
   const browser = await chromium.launch(launchOptions(false));

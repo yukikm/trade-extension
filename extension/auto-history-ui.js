@@ -3,7 +3,7 @@
 (() => {
   const preference = 'perp-atlas/auto-history';
   const { tr } = globalThis.PerpAtlasI18n;
-  function mount({ venue, body, send, active, openReview, openTrade, signal, settings,
+  function mount({ venue, body, send, active, openReview, openTrade, signal, settings, availability,
     el, note, button, figure, sideText, number, money, amount, utc }) {
     const selectedMarket = () => globalThis.PerpAtlasHistoryMarket.current(venue);
     let symbol = selectedMarket();
@@ -48,6 +48,7 @@
       off: tr('履歴の自動表示はオフです。', 'Automatic activity is off.'),
     };
     let state = { status: 'loading' }, token, timer, pending, revision = 0, visible = true;
+    let imported;
     const live = () => !signal.aborted && active() && !!chrome.runtime?.id;
     const describe = row => [!symbol && row.symbol, sideText(row.side),
       row.kind === 'history' ? globalThis.PerpAtlasFundamentals.tradeActionLabel(row.action ?? (row.exit ? 'close' : null))
@@ -60,9 +61,10 @@
         (row.time == null ? ' BULK' : ' UTC');
     };
     const prices = row => [row.entry, row.exit ?? row.price].filter(n => n > 0).map(n => '$' + number(n)).join(' → ');
+    const reviewable = row => row.bulkClock || globalThis.PerpAtlasFundamentals.tradeContext(venue, symbol || row.symbol, row);
     function activity(row) {
       const time = timestamp(row);
-      const selectable = openTrade && (row.bulkClock || globalThis.PerpAtlasFundamentals.tradeContext(venue, symbol || row.symbol, row));
+      const selectable = openTrade && reviewable(row);
       const item = selectable ? button('', () => {
         if (!live() || symbol !== selectedMarket() || !state.rows?.includes(row)) return;
         openTrade({ ...row, symbol:row.symbol || symbol, kind:'history', activity:row.kind,
@@ -88,6 +90,19 @@
       return item;
     }
 
+    function unavailable({status, rows}) {
+      // The native GMTrade Trades table has no timestamp column. A verified
+      // owner feed or a dated screen row can make the same market usable.
+      if (status === 'screen' && !rows.some(reviewable))
+        return tr('取引日時を確認できないため、取引履歴は利用できません。',
+          'Trade review is unavailable because the fill times could not be verified.');
+      if (venue === 'gmtrade' && ['waiting','permission','unmapped'].includes(status))
+        return status === 'permission'
+          ? tr('取引履歴の自動取得にはGMTradeの照会権限が必要です。', 'Automatic review needs GMTrade indexer access.')
+          : tr('GMTradeの約定日時を取得すると、取引履歴が有効になります。',
+            'Review will unlock when GMTrade provides dated fills.');
+      return '';
+    }
     function render() {
       const { status, rows = [], checkedAt, suffix, count, partial } = state;
       const screen = status === 'screen';
@@ -95,7 +110,12 @@
       const off = status === 'off';
       toggle.textContent = off ? tr('履歴の自動取得をオン', 'Enable auto view') : tr('履歴の自動取得をオフ', 'Turn off auto view');
       privacy.hidden = off || status === 'erased' || status === 'permission' || status === 'unmapped' || screen || !symbol;
-      line.hidden = off || status === 'erased';
+      if (status !== 'loading') {
+        const reason = imported ? '' : unavailable(state);
+        line.disabled = !!reason;
+        availability?.(reason);
+      }
+      line.hidden = off || status === 'erased' || line.disabled;
       const first = rows[0];
       const label = screen ? tr('画面の履歴', 'On screen') : tr('取引履歴', 'Activity');
       const summary = first ? [describe(first), size(first)].filter(Boolean).join(' · ') :
@@ -148,6 +168,7 @@
       if (symbol !== selected) {
         symbol = selected;
         token = undefined;
+        imported = undefined;
         state = { status:'loading' };
         render();
       }
@@ -175,6 +196,13 @@
         const rows = globalThis.PerpAtlasRows.visibleHistory(venue, symbol);
         if (rows.length) reply = { status: 'screen', rows, count: rows.length };
       }
+      // A prior import can already provide usable reviews. Ask only for a
+      // boolean, once per scope, and never combine the two record sources.
+      if (availability && symbol && unavailable(reply) && imported === undefined) {
+        const local = await send('live-click-history', {symbol, availabilityOnly:true}).catch(() => null);
+        if (!current()) return;
+        imported = local?.available === true;
+      }
       update(reply);
     }
     function refresh() {
@@ -195,6 +223,7 @@
     function reset(delay = 0) {
       ++revision;
       pending = null;
+      imported = undefined;
       clearTimeout(timer);
       if (!live()) return;
       update({ status: 'loading' });

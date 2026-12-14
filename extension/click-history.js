@@ -352,6 +352,20 @@ export async function clickHistory(venue, symbol, evidence = {}, options) {
   return withMarketRows(venue, symbol, rows => clickSummary(rows, verified, Date.now(), { ...options, symbol }));
 }
 
+export async function clickHistoryAvailable(venue, symbol) {
+  return Boolean(await withMarketRows(venue, symbol, rows => {
+    // A recent close with verified net P&L opens an individual review. Two
+    // dated closes support trends even while their net P&L is unsettled.
+    const now = Date.now(), earliest = Date.UTC(2020, 0, 1) + 300_000;
+    let dated = 0;
+    for (const row of rows ?? []) {
+      if (!closedBy(row, now) || row.closedAt < earliest) continue;
+      if ((row.matchKey && row.net != null) || ++dated >= 2) return true;
+    }
+    return false;
+  }));
+}
+
 export async function clickReviewTarget(venue, { symbol, matchKey, evidence }) {
   if (typeof matchKey !== 'string' || !/^[a-f0-9]{64}$/.test(matchKey) ||
       !isOrderAsset(symbol)) return null;

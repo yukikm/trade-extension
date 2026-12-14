@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { loadAutoHistory, loadBulkFillTime } from '../extension/auto-history.js';
 import { loadBulkPositions, loadJupiterTrades, loadPacificaHistory, loadPhoenixPositions } from '../extension/account.js';
 import { jupiterMints } from '../extension/markets.js';
-import { indexedEvents } from '../scripts/gmtrade-rpc-fixture.cjs';
+import { validTrendInput } from '../extension/trend-review.js';
+import { validTrendPoints } from '../extension/trend-context.js';
+import { indexedEvents, unit } from '../scripts/gmtrade-rpc-fixture.cjs';
 
 const account = '11111111111111111111111111111111';
 const t = Date.UTC(2025, 1, 1);
@@ -11,6 +13,28 @@ const read = (venue, fetcher, extra) => loadAutoHistory({ venue, account, symbol
 const ns = ms => String(BigInt(t + ms) * 1000000n);
 const bulk = { owner: account, iso: false, symbol: 'SOL-USD', openTime: ns(0), closeTime: ns(1), closeSlot: 1,
   sequence: 1, quantity: '-0.5', avgOpenPrice: 12, avgClosePrice: 10, realizedPnl: 1, fees: '-0.02', funding: '0' };
+const { summarize, validStats } = globalThis.PerpAtlasTradeTrends;
+const trendTime = Date.UTC(2026, 11, 3);
+const gross = index => [1, 1, -1, -1, 0][index % 5];
+
+// Feed the real preview projections to the same validation gates as the panel.
+// The only upstream input is the synthetic API response for each exchange.
+function checkTrends(rows, side, actions, outcomes) {
+  const { stats, points } = summarize(rows, {source:'auto', symbol:'SOL', now:trendTime});
+  assert.equal(validStats(stats), true);
+  assert.equal(validTrendInput({version:1, locale:'ja', stats}), true);
+  assert.equal(validTrendPoints(points, stats, trendTime), true);
+  assert.equal(stats.source, 'auto');
+  assert.equal(stats.basis, outcomes ? 'gross' : 'none');
+  const [wins, losses, flat] = outcomes ?? [0, 0, 0];
+  assert.deepEqual(stats.total, {count:50, wins, losses, flat});
+  assert.deepEqual(stats[side], stats.total);
+  assert.deepEqual([stats.open.count, stats.add.count, stats.reduce.count, stats.close.count], actions);
+  assert.equal(points.length, 50);
+  assert.ok(points.every(p => p.asset === 'SOL' && p.side === side));
+  return points;
+}
+
 function bulkResponse(data, init) {
   return Response.json({ page: { coverage: 'partial', startSlot: 0, endSlot: 2, asOfSlot: 2, hasMore: false }, data }, init);
 }
@@ -111,6 +135,14 @@ test('BULK automatic lookup stops at the first cursor, full lookup reads the nex
   assert.equal(calls, 3);
 });
 
+test('BULK trend review counts gross outcomes on the latest 50 standard closes', async () => {
+  const data = Array.from({length:52}, (_, i) => ({ ...bulk, sequence:i+1,
+    openTime:ns(2*i), closeTime:ns(2*i+1), avgClosePrice:12 - 2*gross(i), realizedPnl:gross(i) }));
+  const { rows } = await read('bulk', () => bulkResponse(data));
+  const points = checkTrends(rows, 'short', [0, 0, 0, 50], [20, 20, 10]);
+  assert.equal(points.at(-1).time, t + 5);
+});
+
 test('Pacifica uses position direction and preserves the funding sign and reported gross', async () => {
   const fill = { account, symbol: 'SOL', price: '10', amount: '1', fee: '0.01', order_id: '19460' };
   const data = {
@@ -134,13 +166,13 @@ test('Pacifica uses position direction and preserves the funding sign and report
   ] });
 });
 
-test('Pacifica funding does not reduce the window of 50 trade observations', async () => {
+test('Pacifica trend review keeps 50 fills and counts only exit outcomes, excluding funding', async () => {
   const data = { positions:[], info:[{symbol:'SOL', instrument_type:'perpetual'}], 'trades/history':[], 'funding/history':[] };
   for (let i = 0; i < 26; i++) {
     const n = i * 3;
     const base = { account, symbol:'SOL', amount:'1', price:'10', fee:'0' };
-    data['trades/history'].push({ ...base, side:'open_long', history_id:n+1, created_at:t+n+1 },
-      { ...base, side:'close_long', history_id:n+3, created_at:t+n+3, pnl:'0' });
+    data['trades/history'].push({ ...base, side:'open_long', history_id:n+1, created_at:t+n+1, pnl:'0' },
+      { ...base, side:'close_long', history_id:n+3, created_at:t+n+3, price:String(10+gross(i)), pnl:String(gross(i)) });
     data['funding/history'].push({ ...base, side:'bid', history_id:n+2, created_at:t+n+2, payout:'0.1' });
   }
   const { count, rows } = await read('pacifica', url =>
@@ -149,6 +181,17 @@ test('Pacifica funding does not reduce the window of 50 trade observations', asy
   assert.equal(rows.filter(row => row.kind !== 'funding').length, 50);
   assert.equal(rows.filter(row => row.kind === 'funding').length, 25);
   assert.equal(rows.at(-1).time, t + 4);
+  checkTrends(rows, 'long', [25, 0, 0, 25], [10, 10, 5]);
+
+  // A partial first page can establish increases and reductions, but
+  // cannot distinguish an initial entry or final exit from a partial fill.
+  const partial = await read('pacifica', url => {
+    const path = url.pathname.slice('/api/v1/'.length);
+    const more = path === 'trades/history';
+    return Response.json({success:true, data:data[path], has_more:more, next_cursor:more ? 'older' : null});
+  });
+  assert.equal(partial.partial, true);
+  checkTrends(partial.rows, 'long', [0, 25, 25, 0], [10, 10, 5]);
 });
 
 test('Pacifica never promotes paged fill previews to a flat-start history', async () => {
@@ -178,11 +221,11 @@ test('Pacifica never promotes paged fill previews to a flat-start history', asyn
   await assert.rejects(read('pacifica', fetcher));
 });
 
+const position = { userPubkey: account, traderPdaIndex: 0, subaccountIndex: 0, complete: true, positionId: 'first',
+  status: 'closed', side: 'long', marketSymbol: 'SOL', openedAt: new Date(t).toISOString(),
+  closedAt: new Date(t + 1).toISOString(), avgEntryPrice: 10, avgExitPrice: 12, exitSize: 1, fees: 0.1,
+  realizedPnl: 2, netPnl: 1.9, fundingPayment: 0 };
 test('Phoenix stays on PDA 0 / subaccount 0 and excludes incomplete closes', async () => {
-  const position = { userPubkey: account, traderPdaIndex: 0, subaccountIndex: 0, complete: true, positionId: 'first',
-    status: 'closed', side: 'long', marketSymbol: 'SOL', openedAt: new Date(t).toISOString(),
-    closedAt: new Date(t + 1).toISOString(), avgEntryPrice: 10, avgExitPrice: 12, exitSize: 1, fees: 0.1,
-    realizedPnl: 2, netPnl: 1.9, fundingPayment: 0 };
   const lookup = await read('phoenix', url => {
     assert.equal(url.origin, 'https://perp-api.phoenix.trade');
     assert.equal(url.searchParams.get('traderPdaIndex'), '0');
@@ -205,6 +248,15 @@ test('Phoenix stays on PDA 0 / subaccount 0 and excludes incomplete closes', asy
   assert.equal(calls, 3);
 });
 
+test('Phoenix trend review uses reported gross outcomes, including flat closes with negative net', async () => {
+  const data = Array.from({length:52}, (_, i) => ({ ...position, positionId:String(i),
+    openedAt:new Date(t + i*2).toISOString(), closedAt:new Date(t + i*2 + 1).toISOString(),
+    avgExitPrice:10+gross(i), realizedPnl:gross(i), netPnl:gross(i)-position.fees }));
+  const { rows } = await read('phoenix', () => Response.json({data, hasMore:false}));
+  const points = checkTrends(rows, 'long', [0, 0, 0, 50], [20, 20, 10]);
+  assert.equal(points.at(-1).time, t + 5);
+});
+
 const jupiter = { owner: account, positionPubkey: 'pos', mint: jupiterMints.SOL, side: 'short',
   action: 'Decrease', createdTime: t / 1000, size: '100', price: '20', fee: '0.1', borrowFee: '0.01', pnl: null };
 test('Jupiter projects the latest 50 fills, excludes collateral and checks the exact mint', async () => {
@@ -221,6 +273,27 @@ test('Jupiter projects the latest 50 fills, excludes collateral and checks the e
   assert.equal(lookup.rows.length, 50);
   assert.deepEqual(lookup.rows[0], { kind: 'decrease', side: 'short', time: t + 50_000, notional: 100, price: 20, fee: 0.1 });
   assert.equal(lookup.rows.at(-1).time, t + 1000);
+  checkTrends(lookup.rows, 'short', [0, 0, 50, 0], null);
+});
+
+test('Jupiter trend review counts only reductions with reported outcomes', async () => {
+  const dataList = Array.from({length:52}, (_, i) => ({ ...jupiter, txHash:'tx'+i, createdTime:t/1000+i,
+    action:i%2 ? 'Decrease' : 'Increase', pnl:i%2 ? String(gross((i-1)/2)) : '0' }));
+  const { rows } = await read('jupiter', () => Response.json({count:dataList.length, dataList}));
+  const points = checkTrends(rows, 'short', [0, 25, 25, 0], [10, 10, 5]);
+  assert.equal(points.at(-1).time, t + 2_000);
+});
+
+test('GMTrade trend review uses gross results on exits from the owner indexer without RPC', async () => {
+  const events = indexedEvents(52);
+  for (let i = 1; i < events.length; i += 2) {
+    const pnl = String(BigInt(gross((i-1)/2)) * unit);
+    events[i].pnlPnl = events[i].pnlUncappedPnl = pnl;
+  }
+  const { rows } = await read('gmtrade', () => Response.json({data:{tradeEvents:events.toReversed()}}),
+    {account:events[0].user});
+  const points = checkTrends(rows, 'long', [25, 0, 0, 25], [10, 10, 5]);
+  assert.equal(points.at(-1).time, Date.parse(events[2].ts));
 });
 
 test('GMTrade reads one owner page without RPC, filters pools and retains only verified units', async () => {

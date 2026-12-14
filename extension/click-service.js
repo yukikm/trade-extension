@@ -1,7 +1,7 @@
 import { isOrderAsset } from './markets.js';
 import { contextFromUrl } from './venue-context.js';
 import { clickMarket } from './click-market.js';
-import { clickHistory } from './click-history.js';
+import { clickHistory, clickHistoryAvailable } from './click-history.js';
 import { clickExits } from './click-exits.js';
 import { exitContract } from './market.js';
 
@@ -15,6 +15,8 @@ export async function clickAnalysis(context, url, message, readSol, fetcher) {
   const { venue } = context;
   const { symbol, type } = message;
   if (!isOrderAsset(symbol)) return { ok: false };
+  if (type === 'live-click-history' && message.availabilityOnly === true)
+    return { ok: true, available: await clickHistoryAvailable(venue, symbol) };
   if (type === 'live-click-market') {
     // A native market menu can show unrelated assets. Do not send a row's
     // contents to a price provider. Wait for the actual market route.
