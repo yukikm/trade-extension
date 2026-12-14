@@ -1,57 +1,65 @@
-# Perp Atlas 市場API
+# Perp Atlas market API
 
-Node.js 22.13 以降でリポジトリのルートから起動する。既定の設定では追加パッケージは不要。
+Run the API on the same machine as your browser. From the repository root, use Node.js 22.13 or later. The default setup needs no additional packages.
 
 ```sh
 node server/market-api.js
 ```
 
-既定の待受先は `http://127.0.0.1:8787`。利用するブラウザと同じマシンで実行する。拡張の「公開市場」でローカルAPIを選ぶ際には既定ポートを使う。API単体で使う場合は環境変数 `PORT` で変更できる。
+The server listens on `http://127.0.0.1:8787`. Keep the default port when selecting the local API in the extension’s **Public market** view. For standalone use, set `PORT` to change it.
 
-### 認証
+## Authentication
 
-`COINGECKO_PRO_API_KEY` があれば Pro のホストと認証ヘッダーを使う。Demo のキーは `COINGECKO_DEMO_API_KEY` で指定する。どちらも未指定の場合は `COINGECKO_API_KEY` を Pro キーとして使う。全て省略すると公開ホストへ匿名で照会する。契約プランによってニュースや履歴の参照可能範囲が異なる。キーはサーバーのプロセスに渡す。環境変数ファイルを使う場合は `node --env-file=.env server/market-api.js` で起動できる。
+Set `COINGECKO_PRO_API_KEY` to use the Pro host and authentication header or `COINGECKO_DEMO_API_KEY` for Demo. If neither is set, the server treats `COINGECKO_API_KEY` as a Pro key. With no keys, it queries the public host anonymously. News and historical coverage vary by plan. Pass keys to the server process. To load an environment file, run `node --env-file=.env server/market-api.js`.
 
-### REST
+## REST API
 
-登録済みの現物プールに加え、未登録の銘柄は GeckoTerminal の検索結果で対象トークンを確認する。動的な足の市場IDは `gt:銘柄:ネットワーク:プール` で、サーバーでも再検索し、同じプールの場合だけ利用する。通貨別のスナップショットと公開記事には `asset:銘柄` も使用できる。時刻は UTC Unix ミリ秒。価格・出来高には USD を使う。下のリクエスト例の市場IDを差し替えると、同じ操作を別の市場でも試せる。
+For tickers outside the spot pool registry, the server checks the target token against GeckoTerminal search results. Dynamic candle market IDs use `gt:<ticker>:<network>:<pool>`. The server repeats the search and accepts only the same pool. Asset snapshots and public articles also accept `asset:<ticker>`. Timestamps are UTC Unix milliseconds. Prices and volume are in USD. Replace the market ID in the examples to query another market.
 
-| 市場ID | 5分足（プール） | 集計価格・出来高・記事の対象 |
+| Market ID | Pool for five-minute candles | Asset for aggregate prices, volume and articles |
 | --- | --- | --- |
-| `orca-sol-usdc` | SolanaのOrca SOL/USDC | Solana |
-| `orca-cbbtc-usdc` | SolanaのOrca cbBTC/USDC | Bitcoin |
-| `uniswap-weth-usdc` | EthereumのUniswap v3 WETH/USDC | Ethereum |
-| `orca-bonk-usdc` | SolanaのOrca BONK/USDC | Bonk |
+| `orca-sol-usdc` | Orca SOL/USDC on Solana | Solana |
+| `orca-cbbtc-usdc` | Orca cbBTC/USDC on Solana | Bitcoin |
+| `uniswap-weth-usdc` | Uniswap v3 WETH/USDC on Ethereum | Ethereum |
+| `orca-bonk-usdc` | Orca BONK/USDC on Solana | Bonk |
 
-BTC・ETHの5分足はラップ資産のUSD換算値であり、原資産の集計価格や取引所の指数とは異なる場合がある。トークンと相手通貨のアドレス、CoinGecko IDを照合できない足は使わない。市場ごとにキャッシュと訂正履歴を分ける。
+BTC and ETH candles use USD values of wrapped assets. They may differ from aggregate prices of the underlying assets or exchange indices. The server skips candles if it cannot verify the token and quote addresses and CoinGecko ID. Each market has its own cache and correction history.
 
-| 操作 | リクエスト |
+| Operation | Request |
 | --- | --- |
-| 集計現物価格・24時間の集計出来高 | `GET /v1/markets/orca-sol-usdc/snapshot?quote=USD` |
-| 現物と指定契約の先物指標 | `GET /v1/markets/orca-sol-usdc/snapshot?quote=USD&venue=pacifica` |
-| Orcaの5分足 | `GET /v1/markets/orca-sol-usdc/bars?quote=USD&intervalMs=300000&from=1796516700000&to=1796517300000&knownThrough=1796517310000` |
-| SOLに関連する公開記事 | `GET /v1/markets/orca-sol-usdc/materials?from=1796516700000&to=1796517000001&knownThrough=1796517000000` |
-| 市場指標の短評 | `POST /v1/commentaries` |
+| Aggregate spot price and 24-hour volume | `GET /v1/markets/orca-sol-usdc/snapshot?quote=USD` |
+| Spot and perpetual metrics for a specific contract | `GET /v1/markets/orca-sol-usdc/snapshot?quote=USD&venue=pacifica` |
+| Five-minute Orca candles | `GET /v1/markets/orca-sol-usdc/bars?quote=USD&intervalMs=300000&from=1796516700000&to=1796517300000&knownThrough=1796517310000` |
+| Public articles about SOL | `GET /v1/markets/orca-sol-usdc/materials?from=1796516700000&to=1796517000001&knownThrough=1796517000000` |
+| Market commentary | `POST /v1/commentaries` |
 
-足を取得する期間 `[from,to)` は5分境界で、1回最大1,000区間。サーバーは指定市場のネットワーク・プール・トークンアドレスを共通の[銘柄台帳](../extension/spot-series.js)から取得して照会する。現物価格・出来高の取得元と単位は各応答に含まれる。
+The candle interval `[from,to)` must start and end on five-minute boundaries and span at most 1,000 intervals per request. The server looks up the network, pool and token address in the shared [asset registry](../extension/spot-series.js). Each response identifies the sources and units for spot prices and volume.
 
-`snapshot` の `venue` には `bulk`、`pacifica`、`phoenix`、`jupiter`、`gmtrade` を指定できる。省略時は現物のみを返す。指定時の `contract` に契約版、適用期間、現物プール、取引所の市場ID、建値、数量単位と倍率が入る。適用開始日は台帳で保証する期間の始点を表す。過去の約定への遡及適用はしない。[契約台帳](../extension/contract-registry.js)
+### Contracts and units
 
-取引所サイトとCoinGeckoの取引所レコードを照合し、個別ティッカーの基礎資産・建値・無期限契約を検証する。そのティッカーと `/derivatives` の市場・シンボル・指数が一意に一致し、取引所の公開約定も確認できる場合、各取得元の最終価格、単位、対象時刻と取得時刻を返す。`pricePerUnderlying` は原資産1単位あたりの値。PacificaのkBONKは1単位1,000 BONKで、価格を1,000で割り数量を1,000倍する。ドル建ての現物とUSDC建ての約定は別の単位で表示する。[CoinGecko API仕様](https://github.com/coingecko/coingecko-api-oas/blob/c48b4b2299bc74a4c9135438ddfb87aa968027e3/pro-api.json#L4872)・[Pacificaの契約仕様](https://docs.pacifica.fi/trading-on-pacifica/contract-specifications/market-specifications)・[Pacificaの単位を確認した記録](https://github.com/nemanull/arbitrage-observatory/blob/ea99d6df18a145a2fa906ce049f80e5484902e02/docs/profiles/pacifica/rest.md#L90)
+For `snapshot`, set `venue` to `bulk`, `pacifica`, `phoenix`, `jupiter` or `gmtrade`. Omit it for spot data alone. When supplied, the `contract` field includes the contract version, effective period, spot pool, exchange market ID, quote currency, size unit and multiplier. The effective start date marks the beginning of verified [contract registry](../extension/contract-registry.js) coverage. The server does not apply the contract to earlier fills.
 
-同名市場・未掲載・契約版の境界・未確認の倍率には `gaps` を返す。JupiterのUSD元本、GMTradeのプール未指定やBTC・ETHの指数数量の桁が未確認の場合は、枚数換算を保留する。CoinGeckoの資金調達率は適用期間・単位を特定できないため、取得できた約定価格と別に欠損理由を示す。[GMTrade市場別の数量単位](../docs/gmtrade-history.md)
+The server matches the exchange site to CoinGecko’s exchange record and verifies the underlying asset, quote currency and perpetual contract for each ticker. A unique match on market, symbol and index in `/derivatives` and a verified public trade on the exchange are required. The response then reports the last price, unit, event time and retrieval time from each source.
 
-ローカルの足取得では、拡張が同一市場・同一区間の同時照会を `knownThrough=latest` の1回にまとめます。APIは取得時点で保持する版を返し、拡張は元の照会時刻ごとに利用可能な版・収録範囲を選びます。数値の `knownThrough` を指定したAPI呼び出しはサーバー側で同様に絞り込みます。
+`pricePerUnderlying` gives the price per unit of the underlying asset. One Pacifica kBONK represents 1,000 BONK. Divide its price by 1,000 and multiply its quantity by 1,000. The response distinguishes USD spot prices from USDC fills. See the [CoinGecko API specification](https://github.com/coingecko/coingecko-api-oas/blob/c48b4b2299bc74a4c9135438ddfb87aa968027e3/pro-api.json#L4872), [Pacifica contract specifications](https://docs.pacifica.fi/trading-on-pacifica/contract-specifications/market-specifications) and [Pacifica unit checks](https://github.com/nemanull/arbitrage-observatory/blob/ea99d6df18a145a2fa906ce049f80e5484902e02/docs/profiles/pacifica/rest.md#L90).
 
-最初に取得した確定足には「終了時点に終値を利用できた」とする仮定と版を付ける。以降に観測した変化には実際の観測時刻を付け、`knownThrough` より後の版を除く。保持範囲は市場ごとにプロセス内の直近12,000足・各16版まで。動的プールの5分ごとの再照合でも、同じ対象の観測履歴は維持する。プロセス内で保持する市場IDは、`asset:銘柄` の別名を含め32件まで。上限では既存履歴を消さず、新しい市場IDの照会を HTTP 503（`market_capacity`）で拒否する。既存IDの再照合・更新は続けられ、初回探索の失敗は枠を消費しない。再起動すると観測履歴と保持枠は失われ、再取得した確定足は初回バックフィルの `assumed` 扱いとなる。
+The server reports `gaps` for ambiguous names, missing listings, contract version boundaries and unverified multipliers. It defers conversion to contract counts for Jupiter USD notionals, unspecified GMTrade pools and unverified BTC or ETH index quantity precision. CoinGecko funding rates lack a verified period and unit, so the server reports the missing rate separately from any fill price it could verify. See [GMTrade units by market](../docs/gmtrade-history.md).
 
-ニュースの見出しには、配信元が示すその版の更新日時か、サービスがその版を初めて観測した時刻を使う。再起動後も同じ条件で判定する。公開時刻が対象範囲でも当時の見出しを確認できない場合は `headline_version_unavailable` を返す。新着フィードをさかのぼれた範囲より古い期間には `archive_unverified` を付ける。取得上限または通信障害でページの途中までしか確認できた場合は、最古の取得記事と同じ時刻も未確認の範囲に含む。
+### Timing, revisions and coverage
 
-同じ取得先・引数の実行中の照会をまとめ、snapshot は30秒、bars と materials は60秒間再利用する。これらはローカル側の再照会間隔。値の収録時刻、`coverage` と `gaps` で各区間の状態を確認する。再照会に失敗して前回値を返した場合は `freshness=stale` となり、元の取得時刻を維持する。前回値がなく制限を受けた場合は HTTP 429、取得障害は503、タイムアウトは504。キーや上流の生のエラー本文は応答に含めない。
+The extension combines concurrent local candle requests for the same market and interval into one request with `knownThrough=latest`. The API returns its current set of revisions. The extension selects the available revisions and coverage for each original query time. For numeric `knownThrough` values, the API filters on the server.
 
-### 短評
+The first backfill of a closed candle records the revision and assumes the close was available at the end of the interval. Subsequent changes carry their actual observation times. Revisions after `knownThrough` are excluded.
 
-サーバー起動時に `COMMENTARY_ENABLED=1` と `OPENAI_API_KEY` を指定し、利用者が呼び出すと、許可された数値と時刻だけを `gpt-4.1-mini` に渡す。短評はキャッシュしない。アプリケーションは入出力をログに書き込まない。既定では無効。
+Each process keeps the latest 12,000 candles per market and up to 16 revisions per candle. Revalidating dynamic pools every five minutes preserves history for the same pool. A process holds up to 32 market IDs, including `asset:<ticker>` aliases. At capacity, new IDs return HTTP 503 (`market_capacity`). Existing histories remain available for revalidation and updates. Failed initial lookups consume no slots. Restarting clears the history and frees all slots. The next backfill marks closed candles as `assumed`.
+
+For each headline version, the server uses the publisher’s update time or the first time the service observed that version. The same rule applies after a restart. A publication time in range with no verifiable headline at the time yields `headline_version_unavailable`. Periods older than the accessible feed get `archive_unverified`. If a retrieval limit or network failure interrupts pagination, the unverified range includes the timestamp of the oldest article retrieved.
+
+The server combines in-flight requests with the same destination and parameters. It reuses `snapshot` responses for 30 seconds and `bars` and `materials` responses for 60 seconds. These intervals govern local refreshes. Check the observation times, `coverage` and `gaps` for each interval. If a refresh fails and a previous value exists, the server returns it with `freshness=stale` and the original retrieval time. Without a previous value, rate limits return HTTP 429, retrieval failures 503 and timeouts 504. Responses omit keys and raw upstream error bodies.
+
+## Market commentary
+
+Commentary is off by default. Start the server with `COMMENTARY_ENABLED=1` and `OPENAI_API_KEY`. When a user requests commentary, the server sends only approved numbers and timestamps to `gpt-4.1-mini`. It does not cache commentary or log inputs or outputs.
 
 ```sh
 curl -sS http://127.0.0.1:8787/v1/commentaries \
@@ -59,54 +67,72 @@ curl -sS http://127.0.0.1:8787/v1/commentaries \
   -d '{"market":"orca-sol-usdc","asOf":1796517002000,"metrics":{"spotReturnPct":"0.43","volumeVsMedianRatio":"1.16","baselineBarCount":12}}'
 ```
 
-### 比較のAI解説（v2）
+## AI comparison explanations (v2)
 
-市場データや短評の設定とは独立している。既定は無効。個人利用では `.env` の `OPENAI_API_KEY` を設定し、ターミナルで次を実行する。
+This feature is off by default and runs independently of market data and commentary. For personal use, set `OPENAI_API_KEY` in `.env` and run the following command.
 
 ```sh
 EXPLANATIONS_ENABLED=1 node --env-file=.env server/market-api.js
 ```
 
-拡張のダッシュボードでローカル接続を許可し、ターミナルに表示されたペアリングコードを入力する。OpenAIのキーは入力しない。コードは対話端末で起動時に自動生成する。固定する場合や対話端末がない場合は `openssl rand -hex 16` などで作った推測困難なコードを `EXPLANATIONS_PAIRING_CODE` に設定する（空白を除く半角英数字・記号16〜128文字）。コードや `.env` を共有しない。個人用サーバーは同じPCのループバックだけで使い、1プロセスに限る。
+Allow the local connection in the extension dashboard and enter the pairing code printed in the terminal. Keep the OpenAI key on the server. An interactive terminal generates a code at startup. For a fixed code or a noninteractive session, set `EXPLANATIONS_PAIRING_CODE` to an unpredictable value such as the output of `openssl rand -hex 16`. Use 16–128 printable ASCII characters without spaces. Keep the code and `.env` private. Run only one personal server process over loopback on the same computer.
 
-| 操作 | 契約 |
+| Endpoint | Contract |
 | --- | --- |
-| `POST /v2/pair` | JSON `{"code":"…"}` を照合し、`token`、`expiresAt`（UTC Unix ms）、`remaining`（`standard` と `detail` の残回数）を返す。セッションは1時間有効。サーバー再起動でも失効する |
-| `GET /v2/quota` | 現在の `remaining` を返す。モデル呼び出しなし |
-| `POST /v2/explanations` | `X-Request-Id` に毎回新しい UUID v4 を指定する。[許可された分類](../extension/explanation-contract.js)だけを含む4 KiB以下のJSONに対して `explanation` と `remaining` を返す |
-| `POST /v2/unpair` | セッションを失効させ、処理中の応答待ちを打ち切る。すでに送信した情報は取り消せない |
+| `POST /v2/pair` | Checks the JSON body `{"code":"…"}` and returns `token`, `expiresAt` (UTC Unix ms) and `remaining` (the `standard` and `detail` counts). Sessions expire after one hour or on server restart. |
+| `GET /v2/quota` | Returns the current `remaining` counts without calling the model. |
+| `POST /v2/explanations` | Use a new UUID v4 for `X-Request-Id` on each request. Send up to 4 KiB of JSON containing only [allowed classifications](../extension/explanation-contract.js). Returns `explanation` and `remaining`. |
+| `POST /v2/unpair` | Revokes the session and stops waiting for pending responses. Data already sent cannot be recalled. |
 
-ペアリング以外は `Authorization: Bearer <token>` を要求する。通常はサイズ差、計画差、市場比較、類似取引、休止再生の5問で `gpt-6.1-terra`（推論なし、15秒、出力上限400トークン）を使う。連敗後の詳細比較は別操作で `gpt-6.2-sol`（推論low、15秒、同600トークン）を使う。OpenAIのResponses APIには分類と固定の指示・スキーマだけを送る。結果は根拠との整合性を検証し、拒否、未完了、不整合は表示しない。モデルの切り替えと再試行は自動では行わない。
+All endpoints except pairing require `Authorization: Bearer <token>`. The five standard questions cover size differences, plan deviations, market comparisons, similar trades and pause replay. They use `gpt-6.1-terra` with reasoning disabled, a 15-second timeout and up to 400 output tokens. The separate detailed comparison after a losing streak uses `gpt-6.2-sol` with low reasoning, a 15-second timeout and up to 600 output tokens.
 
-同じ端末の全セッションで1日（UTC）通常10回、詳細2回、同時1件を共有する。直近7日間の合計予算は10米ドル。[設計の通常料金](../docs/detail/ai-explanations.md)で、送信バイト数に余裕を加えた入力トークン見積もりと最大出力から事前予約し、応答の実トークン数で精算する。割引や税は含まない。通信中断などで費用不明の場合は予約を維持し、同じ要求IDを再送してもモデルを呼ばない。認証失敗は401、重複は409、枠・同時実行制限や上流の利用制限は429、無効・不正応答・接続失敗は503、時間切れは504。
+The OpenAI Responses API receives only classifications, fixed instructions and a schema. The server checks results against the evidence and suppresses refusals, incomplete results and inconsistencies. It never switches models or retries automatically.
 
-CLIは `~/.perp-atlas/explanations-usage.json` に端末共通の利用枠名、要求IDのハッシュ、受付時刻、通常・詳細の区分、費用（百万分の1米ドル）だけを保存する。次の予約時に7日を過ぎた記録を除く。入出力や認証情報は保存しない。OpenAIへの要求は `store: false`。不正利用監視などの[OpenAI側の保持条件](https://developers.openai.com/api/docs/guides/your-data)が別途適用される。
+All sessions on a device share 10 standard requests and two detailed requests per UTC day, with one request in flight at a time. The rolling seven-day budget is USD 10. Using the [standard rates in the design](../docs/detail/ai-explanations.md), the server reserves the cost of a conservative input token estimate based on bytes sent plus the maximum output. It reconciles the reservation against actual token usage, excluding discounts and taxes. When the cost is unknown, as after a connection failure, the reservation remains. Resubmitting the same request ID cannot trigger another model call.
 
-### Cloudflare Workersでの比較解説（招待制）
+| HTTP status | Reason |
+| --- | --- |
+| 401 | Authentication failed |
+| 409 | Duplicate request |
+| 429 | Quota, concurrency or upstream rate limit |
+| 503 | Disabled feature, invalid response or connection failure |
+| 504 | Timeout |
 
-2026年12月10日、`perp-atlas-explanations.perp-atlas.workers.dev` に配布用の比較解説APIを公開した。比較解説に加え、許諾と設定に応じて下記の専用経路も受け付ける。トップページや市場データ・短評の `/v1/` は404になる。拡張にはこのホストだけを追加し、[公開鍵から決まる拡張ID](../scripts/beta-identity.js)を固定する。拡張IDは認証情報ではない。各人の招待コードは個別に渡す。
+The CLI stores only the device-wide quota name, request ID hash, acceptance time, standard or detailed classification and cost in millionths of a US dollar in `~/.perp-atlas/explanations-usage.json`. The next reservation removes records older than seven days. The ledger excludes inputs, outputs and credentials. OpenAI requests specify `store: false`. [OpenAI’s data retention rules](https://developers.openai.com/api/docs/guides/your-data), including abuse monitoring, apply separately.
 
-1. 管理するPCで `npm ci` と `npx wrangler login` を実行する。対象のアカウントとサブドメインを確認する。プロジェクトのルートにある `.env` の `OPENAI_API_KEY` だけが必要。
-2. 新しい利用者には `npm run worker -- invite beta01` のように重複しない管理用ラベルを指定する。本人のPCで `~/.perp-atlas/worker-invites/` を作る必要はない。管理者だけがこのディレクトリにある `.json` ファイル（権限0600）を保管する。上書きはしない。
-3. 初回公開と招待・キーの更新には `npm run worker -- deploy` を使う。そのPCにある全招待ファイルから作った許可リストとAPIキーをWorkerのSecretsに設定する。別のPCから実行すると、そのPCにない招待は失効する。名前や元のコードはアップロードせず、ランダムな利用者IDとコードのSHA-256だけを登録する。招待が0件なら接続を停止する。**公開済みのコードだけを更新する場合は `npm run worker -- deploy-code` を使う。** 招待ファイルの読み込みやSecretsの再登録を行わず、[既存の設定を維持する](https://developers.cloudflare.com/workers/wrangler/commands/workers/)。
-4. `npm run worker -- check beta01` で接続と解除を確認する。モデルは呼ばない。招待を失効させるには対象のファイルを `.json.disabled` に改名して再デプロイし、他に招待が残る場合、反映後に旧コード・旧セッションが401、他の利用者の照会が200になることを確認する。最後の招待なら発行・残枠照会・生成は503（`explanations_disabled`）。セッションの自己解除は残存中なら200、解除後は401になる。同じ人へ再発行する際は無効ファイルをそのままにして `npm run worker -- reissue LABEL` の後で `deploy` する。新コードだけが有効ファイルに現れ、利用者IDと利用枠は引き継がれる。設定が反映されるまで旧セッションが有効な場合がある。既存コードを再利用しない。
-5. `npm run worker -- package` で `dist/perp-atlas-0.26.1-beta.zip` を作る。比較解説の利用者には当人専用ファイルの `code` の値だけをZIPと別に渡す。アカウントやホストを変える場合は [管理スクリプト](../scripts/worker.mjs) の接続先も変更し、ZIPを作り直す。
+## Invite-only comparisons on Cloudflare Workers
 
-[Worker](worker/index.js) はSQLiteを使う単一のDurable Objectに認証と利用量の確認を集約する。拡張のセッションは1時間。認証失敗は送信元別に1分の区切りで8回まで。アプリケーションは送信元のIPやセッショントークンを平文で保存しない。上記の日次回数は招待ごと、7日間の10米ドルの予算は全員で共有する。リクエストを送る前に上限額を押さえ、結果が不明ならその額を残す。障害で処理が中断した場合、同時実行を防ぐロックは30秒で切れる。Workerの再起動後も利用量と有効なセッションは維持する。予算はアプリ側の推計であり、請求の保証ではない。
+The comparison API launched at `perp-atlas-explanations.perp-atlas.workers.dev` on December 10, 2026. The dedicated routes below also depend on licensing and configuration. The root page and the `/v1/` market and commentary routes return 404. The extension adds only this host and pins its [ID derived from the public key](../scripts/beta-identity.js). The extension ID is public. Give each user their own invitation code privately.
 
-`npm run test:worker` は実モデルを使わず、Miniflare上のWorker、SQLite、ローカルAPI、ZIPとChromeでの表示を検証する。`npm run worker -- preview beta01` は作成済みの接続版ZIPと公開先で、接続、利用枠、送信前の確認画面、解除までを試す。解説の生成リクエストは遮断する。公開先での有料試験には専用の招待を用意する。`npm run worker -- live beta01` は合成例6件を送信し、`npm run worker -- browser beta01` は作成済みのZIPから合成したサイズ比較を1回送る。Chromeの権限ダイアログは試験で模擬する。
+### Manage the Worker
 
-20人の集中・15市場分散と招待の失効・再発行、予算枯渇や障害からの復旧は、外部への接続なしで再試験できる。コマンド、取得元別の測定値、費用と切戻しは[ベータ負荷試験](../docs/detail/beta-load.md)を参照。
+1. On the administrator’s computer, run `npm ci` and `npx wrangler login`. Verify the account and subdomain. For comparisons, only `OPENAI_API_KEY` is needed from the project’s root `.env` file.
+2. Use a unique administrative label for each new user, as in `npm run worker -- invite beta01`. Only the administrator keeps `~/.perp-atlas/worker-invites/` and its `.json` files (mode `0600`). Existing files are never overwritten.
+3. Run `npm run worker -- deploy` for the first deployment and to update invites or keys. It sets the API key and an allowlist built from all invite files on that machine in Worker Secrets. **Deploying from another machine revokes any invitations absent there.** The command uploads random user IDs and SHA-256 hashes of the codes. Names and raw codes stay local. An empty list disables connections. **For code-only updates, use `npm run worker -- deploy-code`.** This [preserves existing settings](https://developers.cloudflare.com/workers/wrangler/commands/workers/) and skips reading invites or updating secrets.
+4. Run `npm run worker -- check beta01` to test pairing and unpairing without calling the model. To revoke an invite, rename its file to end in `.json.disabled` and redeploy. If other invites remain, verify that the old code and sessions return 401 and other users’ quota requests return 200 once changes propagate. Revoking the last invite makes pairing, quota checks and generation return 503 (`explanations_disabled`). A still-valid session can unpair with 200, then receives 401. To reissue, keep the disabled file, run `npm run worker -- reissue LABEL` and then `deploy`. The active file holds only the new code. The user ID and quota carry over. Old sessions may still work until the change propagates. Never reuse a code.
+5. Run `npm run worker -- package` to build `dist/perp-atlas-0.26.1-beta.zip`. Send each comparison user only their file’s `code` value, separately from the ZIP. If the account or host changes, update the endpoint in the [management script](../scripts/worker.mjs) and rebuild the ZIP.
 
-### Node.jsのサーバーを自前で公開する場合
+The [Worker](worker/index.js) centralizes authentication and usage checks in a single SQLite-backed Durable Object. Sessions last one hour. Each source can have up to eight authentication failures per fixed minute. The application does not store raw IP addresses or session tokens in plaintext.
 
-この構成には専用のHTTPSホストとTLS終端用リバースプロキシを別途用意する。サーバー自体の待受は `127.0.0.1` のまま。専用プロセス1つを起動し、次の環境変数をサーバーだけに設定する。
+Each invitation has the daily limits above. All users share the seven-day USD 10 budget. The Worker reserves the maximum cost before sending a request and retains the reservation if the result is unknown. If processing stops unexpectedly, the concurrency lock expires after 30 seconds. Usage and active sessions survive Worker restarts. Actual charges may differ from the application’s estimate.
 
-- `EXPLANATIONS_ENABLED=1` と `OPENAI_API_KEY` でモデルを有効にする。
-- `EXPLANATIONS_INVITES_FILE` はリポジトリ・配布物の外にある非公開JSONファイルの絶対パス。64 KiB以下の通常ファイルを所有者だけが読み書きできるようにする（`0600`）。シンボリックリンクは使えない。
-- `EXPLANATIONS_EXTENSION_ORIGIN` に許可する `chrome-extension://` と32文字の拡張IDを連結した値を設定する。複数のIDはカンマで区切る。HTTPS版ZIPの固定IDを `chrome://extensions/` で確認する。ワイルドカードは使えない。
+### Test the Worker
 
-招待ファイルは `user`（利用者を識別するUUID v4）と `code`（英数字・ハイフン・アンダースコア32〜128文字）の組の配列。同じIDやコードの重複は不可。次は非公開のディレクトリに初回用の1件を作成する例。既存ファイルは上書きしない。
+- `npm run test:worker` checks the Worker in Miniflare, SQLite, the local API, ZIP and Chrome UI without a live model.
+- `npm run worker -- preview beta01` uses the existing hosted ZIP and deployed service to test pairing, quota checks, the confirmation preview and unpairing. It blocks generation requests.
+- **Paid live tests require a dedicated invitation.** `npm run worker -- live beta01` sends six synthetic examples. `npm run worker -- browser beta01` sends one synthetic size comparison from the existing ZIP. The test simulates Chrome permission prompts.
+
+You can reproduce load from 20 users on one market or across 15 markets, invite revocation and reissue, budget exhaustion and failure recovery offline. See the [beta load tests](../docs/detail/beta-load.md) for commands, measurements by source, cost and rollback.
+
+## Self-host the Node.js service
+
+Use a dedicated HTTPS host with a reverse proxy for TLS termination. Keep the server bound to `127.0.0.1`. Run one dedicated process and configure the following variables on the server only.
+
+- Set `EXPLANATIONS_ENABLED=1` and `OPENAI_API_KEY` to enable the model.
+- Set `EXPLANATIONS_INVITES_FILE` to the absolute path of a private JSON file outside the repository and distribution. Use a regular file of at most 64 KiB with owner-only read and write permissions (`0600`). Symlinks are rejected.
+- Set `EXPLANATIONS_EXTENSION_ORIGIN` to `chrome-extension://` followed by the 32-character extension ID. Separate multiple origins with commas. Confirm the pinned ID for the HTTPS ZIP in `chrome://extensions/`. Wildcards are rejected.
+
+The invite file is an array of `user` and `code` pairs. Each `user` is a UUID v4. Each `code` uses 32–128 letters, digits, hyphens or underscores. Both fields must be unique. This command creates one initial entry in a private directory and refuses to overwrite an existing file.
 
 ```sh
 node --input-type=module -e '
@@ -117,69 +143,76 @@ node --input-type=module -e '
 '
 ```
 
-参加者ごとに新しい乱数を使い、該当するコードだけを本人に渡す。コード更新時は同じ `user` の `code` を差し替え、失効時は行を除く。ファイルは一時ファイルからの置き換えで更新する。各要求の認証時とモデル応答の返却前に再読込し、削除・変更された招待の既存セッションも失効させる。ファイル欠落・形式不正・権限不備は全員の接続を止める。個人用コードへの切り替えは行わない。各人の1日あたりの回数と同時1件の制限は再接続やコード変更後も引き継ぎ、7日間の予算は全員で共有する。台帳は `~/.perp-atlas/explanations-beta-usage.json` に分け、利用者の識別には `user` だけを使う。
+Generate fresh randomness for each participant and give them only their code. Rotate a code by replacing `code` for the same `user`. Revoke access by removing the entry. Update the file by replacing it with a temporary file. The server rereads it during authentication and before returning each model response. Deleted or changed invitations invalidate existing sessions. A missing file, invalid format or incorrect permissions disable all access without falling back to the personal code.
 
-プロキシが転送するのは上記の4つの `/v2/` ルートとそのプリフライトだけとする。転送先の `Host` は `127.0.0.1:8787`（変更した場合は指定ポート）にし、`Origin`、`Authorization`、`X-Request-Id` を保持する。自動再送、キャッシュ、本文・認証・クエリのログ出力を無効にし、接続元ごとのレート制限を設ける。招待制モードではサーバー側でも `/v1/` を拒否する。拡張の配布用ZIPは専用ホストを指定して `npm run package -- --explanation-origin=https://ai.example.org` で作る。実運用では例のホストを自分のHTTPSホストに置き換える。
+Per-user daily limits and the one-request concurrency limit persist across reconnections and code changes. The seven-day budget is shared. A separate ledger at `~/.perp-atlas/explanations-beta-usage.json` identifies each participant only by `user`.
 
-### 検証
+Forward only the four `/v2/` routes above and their preflight requests. Set the upstream `Host` to `127.0.0.1:8787` or the configured port. Preserve `Origin`, `Authorization` and `X-Request-Id`. Disable automatic retries, caching and logging of bodies, credentials and queries. Rate-limit each source. In invite mode the server also rejects `/v1/`. Build the extension with `npm run package -- --explanation-origin=https://ai.example.org`, replacing the example host with your dedicated HTTPS host.
 
-`node --test test/market-api.test.js` はループバックのHTTPサーバーを起動する。CoinGeckoおよびモデルからの応答には固定データを使い、版、欠損、同時要求、公開時点、キャッシュ失効後の障害を再現する。契約の詳細は [公開市場データと任意の短評のAPI](../docs/detail/market-api.md) に記載。
+## Verify the APIs
 
-`node --test test/explanations-api.test.js` は固定応答で認証、全6ケースの契約、拒否・未完了、重複、利用枠、再起動後の精算状態、招待の更新・失効、複数人の同時予約を確認する。実モデルの評価は別途 `node --env-file=.env scripts/check-explanations-live.js` で行う。これは合成例6件をOpenAIへ送る**有料の開発者向け試験**で、拡張の取引履歴や通常利用の台帳は使わない。
+- `node --test test/market-api.test.js` starts a loopback HTTP server with fixed CoinGecko and model responses. It covers revisions, gaps, concurrent requests, publication timing and failures after cache expiry. See the [market data and optional commentary contract](../docs/detail/market-api.md).
+- `node --test test/explanations-api.test.js` uses fixtures for authentication, all six contracts, refusals, incomplete responses, duplicates, quotas, cost reconciliation across restarts, invite rotation and revocation, and concurrent reservations by several users.
+- `node --env-file=.env scripts/check-explanations-live.js` is a **paid developer test** that sends six synthetic examples to OpenAI. It uses neither extension trade history nor the normal usage ledger.
 
+## News for a selected candle in the invitation build
 
-## 招待版の選択足の記事照会
+The same host accepts `GET /news/v1/markets/{market}/materials` for the UTC interval of one closed candle on a verified asset. The device sends only the market ID, start and end times and a news-specific code. Trade and AI explanation data stay out of this request. Each invitation permits 12 requests in the 60 seconds starting with the first request. CoinGecko may also limit requests.
 
-同じ招待版配布ホストの専用経路 `GET /news/v1/markets/{market}/materials` が、照合した銘柄の確定足1本の UTC 区間を受け付けます。端末から送るのは市場ID、開始時刻、終了時刻と記事専用コードです。取引やAI解説のデータを送信する処理はありません。上限は招待1件につき最初の照会から60秒で12回です。CoinGeckoでも利用制限が発生する場合があります。
+Run `npm run worker -- news-invite LABEL` to create a news invitation. The local `~/.perp-atlas/news-invites/LABEL.json` is for the designated user. After deploying the code to the approved host, run `npm run worker -- deploy-news-access` to update the list of active news code hashes. Set `NEWS_COINGECKO_PRO_API_KEY` or `NEWS_COINGECKO_DEMO_API_KEY` in the deployment environment according to your plan. The Worker keeps the market data key in its secrets. This setup also supports a news-only deployment.
 
-運営者は `npm run worker -- news-invite LABEL` で記事専用の招待を作成します。ローカルの `~/.perp-atlas/news-invites/LABEL.json` は本人への提供用です。承認済みの配布先へのコード更新後、`npm run worker -- deploy-news-access` で有効な記事専用コードのハッシュ一覧を反映します。契約に応じて `NEWS_COINGECKO_PRO_API_KEY` または `NEWS_COINGECKO_DEMO_API_KEY` をこの操作の環境に設定します。市場データ用のキーはWorkerのシークレットに保持します。記事照会だけを運用する場合もこの設定を使用できます。
+To revoke a code, rename its file to end in `.json.disabled` and update the list again. Use `news-rotate LABEL` to rotate an active code or `news-reissue LABEL` to reissue a revoked invite. Users can select **Remove news code** in the analysis view to remove the saved code on their device.
 
-招待を失効させるには対象ファイルの拡張子を `.json.disabled` に変更して一覧を再反映します。`news-rotate LABEL` は有効なコードを更新し、`news-reissue LABEL` は失効済みの招待を再発行します。端末では分析画面の「記事コードを削除」から保存した記事用コードを取り除けます。
+### Optional feature permissions
 
-### 追加機能ごとの許可
+On the local server and invitation Worker, set `ASSISTANCE_FEATURES` to a comma-separated subset of `direction,size,behavior,news,chat,pause`. All are disabled by default. `POST /v2/assistance` validates the request contract for each feature. Existing comparison explanations use `POST /v2/explanations`. Users must also grant permission for each enabled feature and confirm each submission on the device. See [request fields and cost limits](../docs/detail/ai-explanations.md).
 
-ローカルサーバーおよび招待Workerの設定 `ASSISTANCE_FEATURES` は、追加機能のうち許可する名前をカンマで区切って指定する。候補は `direction,size,behavior,news,chat,pause`。未設定では全機能を無効にする。追加機能の `POST /v2/assistance` は個別の送信仕様を検証し、従来の比較解説は `POST /v2/explanations` を使う。配布済み環境で機能を有効にするには端末側でも機能別の許可と今回の送信確認が必要になる。[各機能の送信項目と費用上限](../docs/detail/ai-explanations.md)
+## Fundamentals, sources and AI analysis
 
-## ファンダメンタル・出典とAI総合分析
+Each search queries the news API for the selected asset and period. Crypto Briefing provides English articles with links to the originals. Searches run on demand. The service neither builds an article archive nor reuses results across searches.
 
-検索操作ごとに、サーバーが選択銘柄と期間をニュースAPIに問い合わせる。Crypto Briefingでは原文リンク付きの英語記事を取得する。常時収集、記事履歴の蓄積、別の検索への結果の使い回しはしない。`FUNDAMENTALS_LICENSE` の `symbols` を省略するか `"*"` にすると全銘柄が対象になる。配信契約で対象が限られる場合は許諾銘柄の配列を指定する。未登録銘柄は現物プール検索（公開ベータ版ではCoinGecko、それ以外ではGeckoTerminal）で選択したコードを照合し、原資産のCoinGecko IDを一意に特定できた場合に記事を照会する。検索・AI生成は初期無効。**[検索と許諾の設定](fundamentals-collection.md)** を確認し、`npm ci` を実行して起動する。
+Omit `symbols` in `FUNDAMENTALS_LICENSE` or set it to `"*"` to cover all symbols. If the feed license limits coverage, supply an array of authorized symbols. For unregistered tickers the server verifies the selected symbol through spot pool search using CoinGecko in the public beta and GeckoTerminal elsewhere. It requests articles only when the underlying asset maps to a unique CoinGecko ID. Search and AI generation are disabled by default. Review the [search and licensing settings](fundamentals-collection.md) and run `npm ci` before starting.
 
-### Cloudflare接続のベータ版
+### Cloudflare public beta
 
-`npm run worker -- package` で作るZIPは接続先と拡張IDを固定し、インストール時にそのHTTPSホストへの接続権限を付ける。利用者は接続コードを入力しない。検索ボタンを押すまでファンダメンタルAPIには接続しない。
+The ZIP built with `npm run worker -- package` pins the endpoint and extension ID. Installation grants access to that HTTPS host. Users do not enter a pairing code. The extension contacts the fundamentals API only after a user starts a search.
 
-- 公開用の経路は `POST /v2/public/fundamentals/{search,quota,analyze}` のみ。新規検索ごとに拡張workerが生成する32バイトの乱数を、その操作だけのBearerとして使う。初回検索、続きのページ、残枠照会（空オブジェクト）、生成で同じ値を使い、拡張ストレージに保存しない。確認画面の入力ハッシュ、単回消費、最長5分の期限は共通。
-- 接続元IPはCloudflareから取得し、UTC日付と組み合わせてサーバー秘密鍵でHMAC化する。同じIPの別操作は利用枠だけを共有する。IPは検索結果の所有権に使わず、平文で保存しない。IP変更やUTC日付変更時は再検索が必要。固定Originはユーザー認証にはならないため、検索・生成ともに上限を検査する。
-- 公開用のゲートと配信取得は専用のDurable Objectインスタンスを使用する。比較解説・招待検索とは認証と予算を分離する。公開用のOpenAI枠は同じIPごとにUTC日次10回、全体の直近7日予算はマイクロ米ドル単位で指定。送信前に上限額を予約し、使用量が分かれば精算する。アプリ上の見積もりで、外部の請求額を保証しない。
-- 管理者は既存のシークレットを維持して `npm run worker -- deploy-code` を実行する。CloudflareのSecretsに `OPENAI_API_KEY`、`CRYPTOBRIEFING_KEY`、CoinGeckoキー、`FUNDAMENTALS_PUBLIC_SALT`（32バイト以上の乱数をbase64url化）、`FUNDAMENTALS_PUBLIC_BUDGET_MICROS`（正の整数）、`FUNDAMENTALS_PUBLIC_LICENSE`（[設定項目](fundamentals-collection.md)に沿った `scope: "public"`・Crypto Briefing・AI用のJSON）を設定し、`FUNDAMENTALS_PUBLIC=1` で有効化する。個人用・招待用の設定は引き継がない。終了時は `FUNDAMENTALS_PUBLIC` を `0` に変更する。招待機能は影響を受けない。
+- The only public routes are `POST /v2/public/fundamentals/{search,quota,analyze}`. The extension worker generates a random 32-byte bearer for each new search. The initial search, subsequent pages, quota check (empty object) and generation share this value. The extension never writes it to storage. The preview input hash, single-use rule and five-minute maximum lifetime apply throughout.
+- The server uses a secret key to compute an HMAC over the source IP from Cloudflare and the UTC date. Separate operations from the same IP share only quota. The IP does not establish ownership of results and is never stored in plaintext. A change in IP or UTC date requires a new search. A fixed origin cannot authenticate a user, so both search and generation enforce limits.
+- Dedicated Durable Object instances handle public access and feed retrieval. They have separate authentication and budgets from comparison explanations and invite-only searches. The public OpenAI limit is 10 requests per IP per UTC day. The shared rolling seven-day budget is specified in millionths of a US dollar. The service reserves the maximum cost before sending and reconciles it when usage is known. Actual charges may differ from this estimate.
+- Administrators run `npm run worker -- deploy-code` to preserve existing secrets. Set the Cloudflare secrets `OPENAI_API_KEY`, `CRYPTOBRIEFING_KEY`, the CoinGecko key, `FUNDAMENTALS_PUBLIC_SALT` (at least 32 random bytes encoded as base64url), `FUNDAMENTALS_PUBLIC_BUDGET_MICROS` (a positive integer) and `FUNDAMENTALS_PUBLIC_LICENSE` (JSON covering `scope: "public"`, Crypto Briefing and AI under the [license settings](fundamentals-collection.md)). Set `FUNDAMENTALS_PUBLIC=1` to enable the service. The public service does not inherit personal or invite-only settings. Set `FUNDAMENTALS_PUBLIC` to `0` to stop it without affecting invitation features.
 
-### ローカル個人用
+### Personal local setup
 
-個人用の総合分析には、[3つのキー](fundamentals-collection.md#個人用の起動)を設定してターミナルで `npm run fundamentals` を実行する。記事検索とAI解説の接続コードは起動時に別々に発行する。標準の `extension/` を読み込んだChromeから `127.0.0.1:8787` に接続する。
+Configure the [three keys](fundamentals-collection.md#%E5%80%8B%E4%BA%BA%E7%94%A8%E3%81%AE%E8%B5%B7%E5%8B%95) and run `npm run fundamentals` in a terminal. Startup issues distinct pairing codes for article search and AI explanations. Load the standard `extension/` directory in Chrome and connect to `127.0.0.1:8787`.
 
-通常起動で個別に設定する場合は以下を使う。
+To configure these features individually at normal server startup, use the following settings.
 
-- `FUNDAMENTALS_EXTENSION_ORIGIN` に実際の `chrome-extension://` と拡張IDを連結したOriginを設定する。末尾のスラッシュは不要。接続元はループバックに限り、Node.jsの招待プロキシではこの経路を公開しない。
-- `FUNDAMENTALS_PAIRING_CODE` は `openssl rand -hex 32` などで生成した専用の乱数を使う。32～128文字の英数字、ハイフン、アンダースコアを受け付ける。AI解説用のコードとは別に生成する。
-- `FUNDAMENTALS_SEARCH=1` とローカル用の配信契約を設定して起動する。検索と解除にはOpenAIのキーは不要。照会回数・費用だけを `~/.perp-atlas/fundamentals-budget.db` に保存する。記事は確認用にメモリ内で最長5分だけ保持し、検索セッションとともにプロセス終了時に破棄する。
-- AIの外部送信と派生物表示も許諾された場合だけ `FUNDAMENTALS_AI=1` と[比較のAI解説](#比較のai解説v2)の設定を併用する。検索とAI解説の両方のペアリングを拡張側で行う。
+- Set `FUNDAMENTALS_EXTENSION_ORIGIN` to `chrome-extension://` followed by the actual extension ID, without a trailing slash. Only loopback clients can connect. Keep this route private when using the Node.js invitation proxy.
+- Generate a dedicated random `FUNDAMENTALS_PAIRING_CODE` with a command such as `openssl rand -hex 32`. Use 32–128 letters, digits, hyphens or underscores. Generate the AI explanation code separately.
+- Set `FUNDAMENTALS_SEARCH=1` and configure the local feed license. Search and unpairing work without an OpenAI key. Only query counts and costs go into `~/.perp-atlas/fundamentals-budget.db`. Articles stay in memory for review for up to five minutes. Exiting the process discards them and the search sessions.
+- Only enable `FUNDAMENTALS_AI=1` with the [AI comparison settings](#ai-comparison-explanations-v2) if the license also permits external AI processing and display of derivative works. Pair both search and AI explanations in the extension.
 
-### 旧バージョン向けの招待Worker
+### Invitation Worker for earlier versions
 
-検索だけの利用者には `npm run worker -- fundamentals-reader LABEL` で専用招待を作る。既存のAI解説の利用者には `npm run worker -- fundamentals-invite LABEL` で同じ管理ラベルのAI招待から利用者IDだけを引き継ぐ。検索コードは `~/.perp-atlas/fundamentals-invites/LABEL.json` の `code` を本人だけに渡す。
+Use `npm run worker -- fundamentals-reader LABEL` to create an invitation for a search-only user. For existing AI explanation users, `npm run worker -- fundamentals-invite LABEL` copies only the user ID from the AI invitation with the same label. Share the `code` from `~/.perp-atlas/fundamentals-invites/LABEL.json` only with its intended recipient.
 
-- `fundamentals-rotate LABEL` でコードを更新する。失効させる場合は該当ファイルを `.json.disabled` に改名し、再発行は `fundamentals-reissue LABEL` で行う。
-- 管理PCで `npm run worker -- deploy-fundamentals-access` を実行すると、有効な全検索招待の利用者IDとSHA-256ハッシュがWorkerの `FUNDAMENTALS_INVITE_HASHES` に反映される。登録・更新・失効の都度反映が必要。配信契約、上流のAPIキー、機能の有効化はこのコマンドでは変更しない。
-- 認証と短期の送信候補は `ExplanationGate`、検索時のAPI照会と予算管理は `FundamentalsCollection` が担当する。定期実行はなく、API照会には個人のコードやAIセッションを渡さない。運用開始前に各契約の保存・削除条件がSQLiteのバックアップを含む運用と両立することも確認する。
+- Rotate codes with `fundamentals-rotate LABEL`. To revoke, rename the file to end in `.json.disabled`. To reissue, run `fundamentals-reissue LABEL`.
+- After each addition, rotation or revocation, run `npm run worker -- deploy-fundamentals-access` from the administrator’s computer. This updates `FUNDAMENTALS_INVITE_HASHES` with the user IDs and SHA-256 hashes of all active search invites. Feed licenses, upstream API keys and feature flags remain unchanged.
+- `ExplanationGate` handles authentication and temporary material for review. `FundamentalsCollection` handles API calls and budgets at search time. Searches run only on demand and exclude personal codes and AI sessions from upstream requests. Before launch, check license terms for retention and deletion against your operations, including SQLite backups.
 
-### API契約と費用
+### API contract and costs
 
-ローカル版・従来の招待版は許可した拡張Originの `POST /v2/fundamentals/{pair,search,analyze,unpair}` とプリフライトに限る。リクエストはUTF-8のJSONで最大4 KiB。検索コードで取得するBearerは最長1時間。利用者ごとに同時に有効な検索セッションは1つで、再発行・解除により送信候補も失効する。新規検索は利用者ごとに直近60秒で最大12回、契約の上限が低ければその回数まで。同じ検索の続きは、各ページのカーソルを1回だけ使って検索枠を消費せずに取得できる。
+Local and legacy invite-only deployments accept only `POST /v2/fundamentals/{pair,search,analyze,unpair}` and preflight requests from an allowed extension origin. Send UTF-8 JSON up to 4 KiB. Search codes yield bearer tokens valid for at most one hour. Each user may have one active search session. Reissuing or unpairing invalidates pending material. Each user can start up to 12 searches per rolling 60 seconds, subject to lower license limits. A cursor retrieves the next page once without consuming another search.
 
-新規検索は丸めた時間範囲を毎回APIへ照会する。上流は配信元ごとのページサイズで最大5ページ取得し、完了した候補を1ページ最大50件で返す。取得時点の内容と配信元の更新日時による参考分析であり、過去の本文の完全再現は保証しない。送信候補は今回の取得から最長5分で失効し、続きのページと確認後の送信だけに使う。再検索への使い回しはしない。AIに送る際は同じ利用者のAI用Bearer、UUID v4の `X-Request-Id`、全ページ取得済みの送信候補、確認したモデル入力のハッシュが必要。既存の通常枠を1回分予約し、送信後の失敗・中断も使用回数に含める。再実行には再検索・再確認が必要。入力や応答の原文を利用台帳には記録しない。[時間範囲と送信項目の仕様](../docs/detail/fundamentals.md)
+Every new search queries the API for a rounded time range. The server retrieves up to five pages using the provider’s page size and returns completed results in pages of up to 50 items. Historical analysis uses the content available at retrieval and the provider’s update timestamps. Original text from the selected time may differ. Material expires within five minutes of retrieval and is available only for pagination and submission after confirmation. A new search fetches fresh material.
 
-サーバーは送信前に全ページに対して記事の選択を再現する。必須記事の欠落、時刻の矛盾、欠測があれば費用予約前に拒否する。正確な約定時刻は端末だけに残す。
+AI submissions require the same user’s AI bearer, a UUID v4 `X-Request-Id`, material from all pages and the confirmed model input hash. Each submission reserves one standard request. Failures and interruptions after dispatch count toward usage. To try again, repeat the search and confirmation. The usage ledger excludes raw inputs and responses. See [time windows and submitted fields](../docs/detail/fundamentals.md).
 
-- `npm run test:fundamentals` で都度検索・ローカルAPI・招待Worker・拡張の回帰試験を実行する。実配信と実モデルには接続しない。
-- `python3 docs/studies/verify-benzinga.py` は Alpaca の固定版の公開資料を照会する。`--live` は契約に従い `APCA_API_KEY_ID` と `APCA_API_SECRET_KEY` を環境に設定したうえで行う実配信の調査。検証対象は3銘柄で、最大50リクエスト。初版の検討用。AlpacaによるBenzinga配信の終了に伴い、現在のCrypto Briefingの受入には使わない。
-- `npm run test:fundamentals-live -- --confirm-paid` は直近のBTCの確定5分足、Crypto Briefingの記事、CoinGeckoの履歴を実際に取得する。末尾に `--asset=ETH` などを追加して銘柄を指定できる。根拠がそろえばOpenAIに最大1回送信し、日本語の総合所見、参照記事の報告時刻、使用量に基づく推定費用を出す。記事の照会回数はローカルサーバーと共通。**OpenAIの費用は拡張の利用台帳・通常枠とは別に発生する。** 自動再送は行わない。
+Before sending, the server reproduces the article selection across all pages. Missing required articles, inconsistent timestamps or gaps cause rejection before any cost reservation. Exact fill times stay on the device.
+
+### Verify fundamentals
+
+- `npm run test:fundamentals` runs regression tests for on-demand search, the local API, the invitation Worker and the extension. It uses no live feeds or models.
+- `python3 docs/studies/verify-benzinga.py` queries a pinned version of Alpaca’s public documentation. For a live feed check within your license, set `APCA_API_KEY_ID` and `APCA_API_SECRET_KEY` and pass `--live`. This early study covers three assets and up to 50 requests. Alpaca has stopped distributing Benzinga, so the study is outside the current Crypto Briefing acceptance checks.
+- `npm run test:fundamentals-live -- --confirm-paid` fetches a recent closed five-minute BTC candle, Crypto Briefing articles and CoinGecko history. Append an option such as `--asset=ETH` to select another asset. With sufficient evidence, the test sends at most one request to OpenAI and reports a Japanese analysis, the cited articles’ reporting times and estimated cost based on usage. Article queries share the local server’s allowance. **OpenAI charges accrue separately from the extension’s usage ledger and standard quota.** The test never retries automatically.
