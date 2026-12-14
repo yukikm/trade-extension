@@ -292,6 +292,49 @@ for (const publicMode of [true, false])
     }
   });
 
+test('a verified market keeps its original time across the next bar without starting another search', async t => {
+  const now = end + 299_000;
+  t.mock.timers.enable({ apis:['Date','setTimeout'], now });
+  const f = reviewFixture(t, { publicMode:true });
+  const source = f.open(panel);
+  const selection = { ...trade, kind:'overview', time:now, token:'current', review:{kind:'market'} };
+  const articles = await source.send({ ...tradeSearch, context:selection });
+  assert.equal(articles.expiresAt, now + 300_000);
+  const verify = await source.send({ op:'auto' });
+  t.mock.timers.tick(2_000);
+  const review = await source.send({ op:'verified', challenge:verify.challenge });
+  assert.equal(review.op, 'result');
+  assert.equal(f.calls.at(-1).body.market.end, end);
+  t.mock.timers.tick(298_000);
+  assert.equal(source.messages.at(-1).op, 'reading');
+  assert.deepEqual(f.calls.map(c => c.route), ['search','quota','analyze']);
+});
+
+test('reading mode retires dispatch while keeping preferences and explicit invalidation active', async t => {
+  t.mock.timers.enable({ apis:['Date','setTimeout'], now:Date.now() });
+  const f = reviewFixture(t, { publicMode:true });
+  const source = f.open(panel);
+  const { expiresAt } = await source.send(tradeSearch);
+  const verify = await source.send({ op:'auto' });
+  assert.equal(verify.op, 'verify');
+  t.mock.timers.tick(expiresAt - Date.now());
+  assert.deepEqual(source.messages.at(-1), { op:'reading' });
+  assert.ok(!source.closed);
+  source.post({ op:'verified', challenge:verify.challenge });
+  source.post({ op:'auto' });
+  source.post(tradeSearch);
+  await new Promise(setImmediate);
+  assert.deepEqual(source.messages.map(m => m.op), ['articles','verify','reading']);
+  assert.deepEqual(await source.send({ op:'disable-auto' }), { op:'auto-setting', automatic:false, userAction:true });
+  assert.equal(f.local[reviewPreference], false);
+  assert.deepEqual(await source.send({ op:'enable-auto' }), { op:'auto-setting', automatic:true, userAction:true });
+  assert.equal(f.local[reviewPreference], true);
+  assert.deepEqual(f.calls.map(c => c.route), ['search','quota']);
+  f.revoke({ origins:['http://127.0.0.1/*'] });
+  assert.deepEqual(source.messages.at(-1), { op:'invalidate' });
+  assert.ok(source.closed);
+});
+
 test('opting out persists across documents, revokes pending dispatch and preserves the news', async t => {
   const f = reviewFixture(t);
   const source = f.open(panel), other = f.open({...panel, tab:{id:16}});

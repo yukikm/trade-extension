@@ -127,7 +127,7 @@ export async function verifiedMarket(selection, owner) {
     const item = panels.get(kind + '/' + owner.tabId);
     if (!item?.token || item.token !== token || item.documentId !== owner.documentId ||
         item.asset !== asset || item.venue !== venue || item.start !== start || item.minutes !== minutes ||
-        (kind === 'overview' && now >= end + STEP)) return null;
+        (kind === 'overview' && !owner.selected && now >= end + STEP)) return null;
     return item.record;
   }
   try {

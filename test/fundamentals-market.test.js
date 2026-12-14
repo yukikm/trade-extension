@@ -81,6 +81,23 @@ test('overview has an independent worker receipt without commentary and expires 
   assert.equal(await verifiedMarket(target,owner),null);
 });
 
+test('only the already selected overview receipt can be rechecked across a bar boundary', async () => {
+  const target = { ...base, kind:'overview' };
+  const capture = () => capturePanelMarket(target, owner.tabId, owner.documentId)({ spot:bars(), perp:[] }, owner.now);
+  const selection = { ...target, token:capture().fundamentalsToken };
+  const original = await verifiedMarket(selection, owner);
+  assert.equal(original.market.start, start);
+  const later = { ...owner, now:end + step };
+  const recheck = { ...later, selected:true };
+  assert.equal(await verifiedMarket(selection, later), null);
+  assert.equal(await verifiedMarket({ ...selection, selected:true }, later), null);
+  assert.equal(await verifiedMarket(selection, recheck), original);
+  assert.equal(await verifiedMarket({ ...selection, token:crypto.randomUUID() }, recheck), null);
+  assert.equal(await verifiedMarket(selection, { ...recheck, documentId:'other' }), null);
+  capture();
+  assert.equal(await verifiedMarket(selection, recheck), null);
+});
+
 function pool(spot) {
   return Response.json({data:{attributes:{ohlcv_list:spot.map(b=>[
     b.time/1000,b.open,b.high,b.low,b.close,b.volume,

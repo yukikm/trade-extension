@@ -46,6 +46,12 @@ export function mountFundamentals(container, { context, closeContext, demo, vali
     for (const option of controls.children) option.setAttribute('aria-pressed', String(option.value === key));
     if (live && (!host.open || !currentHistory())) return;
     const settings = demo ? example(context?.asset, key) : { context: key === 'close' ? closeContext : context };
+    if (live && settings.context.kind === 'spot') {
+      // This fallback represents the latest spot bar, never a historical pick.
+      const end = Math.floor(Date.now() / 300_000) * 300_000;
+      settings.context = { ...settings.context, start:end - 300_000, end, time:end };
+      settings.refresh = () => select(key);
+    }
     if (live && settings.context.kind === 'position') settings.context = { ...settings.context,
       review:{kind:'trade', action:key, side:side ?? null} };
     dispose = mount(host, {

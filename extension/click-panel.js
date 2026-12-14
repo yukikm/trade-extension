@@ -687,7 +687,8 @@
       const headline = pick.tab ? title[current] : [asset, sideText(pick.side)].filter(Boolean).join(' · ');
       const heading = el('h2', '', headline);
       heading.setAttribute('aria-live', 'polite');
-      view.append(el('div', 'topline', heading, note(current === 'history' ? name : name + ' · ' + utc(pick.observedAt || Date.now()))));
+      const venueTime = note(current === 'history' ? name : name + ' · ' + utc(pick.observedAt || Date.now()));
+      view.append(el('div', 'topline', heading, venueTime));
       if (pick.tab) {
         view.append(note(current === 'history'
           ? tr('取引所の履歴から明細行を選ぶと、その取引を確認できます。', 'Select a history row on the exchange to review that trade.')
@@ -703,7 +704,7 @@
         const block = el('div', 'block', note(tr('市場データを取得中…', 'Loading market data…')));
         block.id = 'market-metrics';
         view.append(block);
-        void marketDetails(block, pick, valid);
+        void marketDetails(block, pick, valid, time => { venueTime.textContent = name + ' · ' + utc(time); });
         return;
       } else if (current === 'history' && !pick.unfilled) {
         void historyView(pick, valid);

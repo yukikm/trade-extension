@@ -6,7 +6,7 @@ Perp Atlas supports **BULK, Pacifica, Phoenix Perp, Jupiter Perps and GMTrade on
 
 ## Install the extension
 
-1. Download and unzip the [v0.28.0 public beta](https://github.com/yukikm/trade-extension/releases/download/v0.28.0-beta/perp-atlas-0.28.0-beta.zip). Keep the extracted folder. If you are working from a source checkout, use its `extension/` folder directly.
+1. Download and unzip the [v0.28.1 public beta](https://github.com/yukikm/trade-extension/releases/download/v0.28.1-beta/perp-atlas-0.28.1-beta.zip). Keep the extracted folder. If you are working from a source checkout, use its `extension/` folder directly.
 2. Open `chrome://extensions` in desktop Chrome. Enable **Developer mode**, choose **Load unpacked** and select the folder that directly contains `manifest.json`.
 3. Pin Perp Atlas in Chrome’s Extensions menu and open a [supported market](README.md#supported-exchanges). If the panel is closed, click the extension icon. The dashboard opens on other sites.
 
@@ -23,7 +23,7 @@ To update an unpacked installation, replace the contents of the same folder, cli
 
 ## Use the local panel
 
-The [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.28.0-beta) includes hosted market and news reviews. You can skip this setup when using the beta.
+The [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.28.1-beta) includes hosted market and news reviews. You can skip this setup when using the beta.
 
 For a source checkout, load the `extension/` folder. To add article search and AI reviews, follow the [personal server setup](server/README.md#personal-local-setup) and run `npm run fundamentals`. In **Market → Connect news and AI**, enter the two separate codes from the terminal. Return to the panel and select **Refresh**.
 
@@ -40,7 +40,7 @@ When you request missing spot candles, the data provider receives the pool and t
 
 ## Fundamentals and market data
 
-In the [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.28.0-beta), select **Market**, a closed candle or a dated trade. The extension requests CoinGecko data and English reports from [Crypto Briefing](server/fundamentals-collection.md) for that asset and time. The hosted service runs on Cloudflare and requires no personal API key or invitation for these reviews. The [source build](#use-the-local-panel) uses the local API.
+In the [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.28.1-beta), select **Market**, a closed candle or a dated trade. The extension requests CoinGecko data and English reports from [Crypto Briefing](server/fundamentals-collection.md) for that asset and time. The hosted service runs on Cloudflare and requires no personal API key or invitation for these reviews. The [source build](#use-the-local-panel) uses the local API.
 
 1. **AI review** assesses the available market data and reports. The **Overview** appears automatically. Expand **Details** for the price and volume comparison, the context and timing of the news, and risks or conflicting signals. Opening the section uses the same response and never makes another request.
 2. **CoinGecko** shows the spot price, changes over about 1 hour, 6 hours, 24 hours and 7 days, daily volume and its change from the previous day, and market cap. The 24-hour graph and range use hourly observations. They can miss intrahour extremes. Open **Market details** for the change in market cap, volume as a share of market cap, pool volume compared with the median of the prior 12 candles and, where available, the exchange move and USD close premium or discount. Check the UTC timestamps. The market snapshot and pool candle may differ in time. Missing comparisons are omitted.
@@ -50,7 +50,7 @@ In the [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.2
 
 **Auto review is on by default.** Selecting a market, closed candle or trade can send the evidence above to OpenAI. To disable it before your first selection, open Perp Atlas on a non-exchange tab and clear **Public market → AI review → Auto review**. You can also clear **Auto review** in the panel. The setting applies across tabs and survives reloads. You can still read the news and prices. Requests already sent cannot be cancelled. Each AI submission uses one standard request, including requests that fail after dispatch. The public beta allows up to 10 requests per IP address per UTC day, subject to a shared service budget. [Comparison explanations](#optional-explanations) require a separate invitation.
 
-**If data is missing**, check the coverage message. An AI review can use the available source when the other is missing. If both are unavailable, no review runs. Search results expire within five minutes. **Refresh** requests fresh data and can start another AI review when automatic reviews are enabled. See the [design](docs/detail/fundamentals.md) and [server setup](server/README.md#fundamentals-sources-and-ai-analysis).
+**If data is missing**, check the coverage message. An AI review can use the available source when the other is missing. If both are unavailable, no review runs. The review, prices and reports stay visible while you keep that selection open. Check the UTC retrieval time to see how old the data is. **Refresh** reloads the latest market or keeps the selected candle or trade time. A new review uses another request when auto review is on. Leaving the panel open uses no extra requests. See the [design](docs/detail/fundamentals.md) and [server setup](server/README.md#fundamentals-sources-and-ai-analysis).
 
 The source build uses the [local API](server/README.md#personal-local-setup). For optional local market context, run `node server/market-api.js` on the same machine as Chrome and choose the local API as the spot source. To supply server credentials, follow [.env.example](.env.example) and run `node --env-file=.env server/market-api.js`. Keep credentials out of the extension.
 
@@ -288,7 +288,7 @@ npx playwright install chromium
 npm run package
 ```
 
-The build creates `dist/perp-atlas-0.28.0.zip` with `manifest.json` at the archive root. This is the local edition. Use the public beta download for hosted news analysis.
+The build creates `dist/perp-atlas-0.28.1.zip` with `manifest.json` at the archive root. This is the local edition. Use the public beta download for hosted news analysis.
 
 For release checks, run `npm run package:release` to build and verify the local ZIP, hosted beta ZIP and offline demo. Run `npm run check:release -- --browser` to test both packaged editions and the demo in Chromium. Packaging leaves the hosted service unchanged.
 

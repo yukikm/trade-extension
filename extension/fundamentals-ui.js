@@ -791,6 +791,7 @@
       else resumeReview();
     });
     function retry() {
+      if (!current() || pending) return;
       if (refresh) return refresh();
       reset();
       start({ op:'search', context, locale });
@@ -800,7 +801,7 @@
       if (result && jump.textContent) actions.append(jump);
       if (settings && ['settings','permission','unauthorized','ai'].includes(code))
         actions.append(button(tr('記事・AIの接続設定', 'Connect news and AI'), settings, 'detail-action'));
-      if (!claim) actions.append(button(tr('再取得', 'Refresh'), retry, 'fund-search'));
+      if (!claim) actions.append(button(tr('更新', 'Refresh'), retry, 'fund-search'));
       if (result?.automatic && !result.autoDefault) actions.append(button(tr('自動講評をオフ', 'Turn off auto review'), () => {
         port?.postMessage({op:'disable-auto'});
         result.automatic = false;
@@ -816,7 +817,7 @@
         if (!event.isTrusted || !current() || pending || !port || toggle.disabled) return;
         toggle.disabled = true;
         try { port.postMessage({op:toggle.checked ? 'enable-auto' : 'disable-auto'}); }
-        catch { reset('expired'); }
+        catch { disconnected(); }
       };
       label.append(toggle, tr('自動講評', 'Auto review'));
       status.before(label);
@@ -842,10 +843,35 @@
       }
       resumeReview();
     }
+    // The deadline applies to sending evidence. Leave the rendered view in
+    // place, including focus, open disclosures and the user's scroll position.
+    function readingOnly() {
+      if (!current()) return reset();
+      if (!auto || !result?.autoDefault) return reset('expired');
+      if (result.readOnly) return;
+      clearTimeout(expiry);
+      if (pending === 'auto' || reviewState === 'waiting')
+        status.textContent = tr('講評を取得するには「更新」を押してください。', 'Refresh to request a review.');
+      pending = challenge = reviewState = null;
+      ai.removeAttribute('aria-busy');
+      if (toggle) toggle.disabled = !port;
+      const refreshButton = actions.querySelector('.fund-search');
+      if (refreshButton) refreshButton.disabled = false;
+      result = { autoDefault:true, automatic:result.automatic, readOnly:true };
+    }
+    function disconnected() {
+      port = null;
+      readingOnly();
+      if (toggle) {
+        toggle.checked = result.automatic;
+        toggle.disabled = true;
+        toggle.title = tr('更新すると設定を変更できます。', 'Refresh to change this setting.');
+      }
+    }
     function resumeReview() {
       const verify = pending === 'auto' && challenge;
       if (reviewState !== 'waiting' && !verify) return;
-      if (!current() || Date.now() >= result.expiresAt) return reset('expired');
+      if (!current() || Date.now() >= result.expiresAt) return readingOnly();
       if (verify && !result.automatic) {
         challenge = null;
         return port.postMessage({op:'cancel-auto', challenge:verify});
@@ -867,6 +893,7 @@
       articles.parentElement?.querySelector('.fund-period')?.remove();
       status.textContent = typeof error === 'string' ? errorText(error) : '';
       articles.replaceChildren();
+      prices.replaceChildren();
       ai.replaceChildren();
       actions.replaceChildren();
       info.replaceChildren();
@@ -876,14 +903,15 @@
       }
       if (auto) {
         if (error) {
+          if (['expired','stale_snapshot'].includes(error)) status.textContent =
+            tr('データを確認できませんでした。「更新」を押してください。', 'Could not verify the data. Choose Refresh to try again.');
           if (error === 'settings') status.textContent = tr('記事検索とAIを接続すると講評が表示されます。',
             'Connect news search and AI to see a review.');
           briefMarket(prices, context, fallback);
           const message = error === 'settings' ? tr('記事検索が未接続です。「記事・AIの接続設定」で検索を接続してください。',
             'News search is not connected. Choose Connect news and AI to enable search.') :
             error === 'rate_limited' ? tr('検索上限です。時間を置いて再取得してください。', 'Search limit reached. Try again later.') :
-            ['expired','stale_snapshot'].includes(error) ? tr('記事の表示期限が切れました。再取得してください。',
-              'Reports expired. Refresh to retrieve them again.') :
+            ['expired','stale_snapshot'].includes(error) ? tr('記事を取得できませんでした。', 'Reports unavailable.') :
             tr('記事を取得できませんでした。上の接続状況をご確認ください。', 'News unavailable. Check the status above.');
           articles.append(note(message));
           controls(error);
@@ -935,7 +963,8 @@
     }
     function send(request) {
       if (pending || !port) return;
-      if (!current() || (result?.expiresAt && Date.now() >= result.expiresAt)) return reset('expired');
+      if (result?.readOnly) return;
+      if (!current() || (result?.expiresAt && Date.now() >= result.expiresAt)) return readingOnly();
       pending = request.op;
       ai.setAttribute('aria-busy', 'true');
       challenge = request.challenge;
@@ -954,10 +983,16 @@
         } else if (['auto','confirm'].includes(request.op)) status.textContent = tr('AIが講評中…', 'Preparing AI review…');
       } else actions.replaceChildren(button(tr('取り消す', 'Cancel'), close));
       if (request.op !== 'handoff') ai.replaceChildren();
-      try { port.postMessage(request); } catch { reset('expired'); }
+      try { port.postMessage(request); } catch { disconnected(); }
     }
     function onReply(reply) {
-      if (!current() || (result?.expiresAt && Date.now() >= result.expiresAt)) return reset('expired');
+      if (!current() || reply.op === 'invalidate') return reset();
+      if (reply.op === 'reading') return readingOnly();
+      if (reply.op === 'error' && reply.erase) return reset(reply.code);
+      if (result?.expiresAt && Date.now() >= result.expiresAt) {
+        readingOnly();
+        if (!result) return;
+      }
       if (reply.op === 'auto-setting') {
         if (!auto || !result?.autoDefault) return;
         if (reply.failed) {
@@ -967,9 +1002,13 @@
           return;
         }
         updatePreference(reply.automatic, reply.userAction);
-        if (!reviewState && !pending) status.textContent = '';
+        if (result.readOnly && !ai.childElementCount) status.textContent = reply.automatic ?
+          tr('次の更新から自動で講評します。', 'Auto review starts with the next refresh.') :
+          tr('自動講評はオフです。', 'Auto review is off.');
+        else if (!reviewState && !pending) status.textContent = '';
         return;
       }
+      if (result?.readOnly) return;
       if (reply.op === 'verify') {
         if (pending === 'auto') {
           challenge = reply.challenge;
@@ -988,7 +1027,7 @@
       if (!auto && !claim) actions.replaceChildren(button(tr('閉じる', 'Close'), close));
       if (reply.op === 'error') {
         if (auto && reply.code === 'settings' && reply.fallback) fallback = reply.fallback;
-        if (reply.erase || !result) return reset(reply.code);
+        if (!result) return reset(reply.code);
         // Keep the licensed originals visible and put the failure where
         // the preview was. The consumed challenge must never be retried.
         const failure = el('p', errorText(reply.code, operation), 'fund-error');
@@ -1005,8 +1044,10 @@
       }
       if (reply.op === 'articles') {
         result = reply;
-        if (reply.expiresAt) expiry = setTimeout(() => reset('expired'), Math.max(0, reply.expiresAt - Date.now()));
+        if (reply.expiresAt) expiry = setTimeout(readingOnly, Math.max(0, reply.expiresAt - Date.now()));
         if (auto) {
+          if (Number.isFinite(reply.fetchedAt))
+            info.append(note(tr('取得 ', 'Fetched ') + utc(reply.fetchedAt).slice(0, 19) + ' UTC'));
           briefMarket(prices, context, fallback, result);
           const count = briefNews(articles, result);
           if (count) jump.textContent = tr('関連記事 ' + count + '件 ↓', 'Related news (' + count + ') ↓');
@@ -1075,7 +1116,7 @@
         const session = openPort ? openPort() : chrome.runtime.connect({ name: portName });
         port = session;
         session.onMessage.addListener(reply => { if (port === session) onReply(reply); });
-        session.onDisconnect.addListener(() => { if (port === session) reset('expired'); });
+        session.onDisconnect.addListener(() => { if (port === session) disconnected(); });
         // Watch the ancestry including the shadow host, without monitoring
         // all unrelated updates to the exchange order book.
         for (let node = root; node; node = node.parentNode || node.host) {

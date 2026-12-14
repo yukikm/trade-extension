@@ -50,6 +50,8 @@ async function connectedCandle(worker, panel, page, locale) {
   const headline = 'Solana added to payment network';
   const summary = locale === 'ja-JP' ? '決済への採用と現物の上昇が重なりました。' :
     'Payment adoption coincided with a rise in spot prices.';
+  const revised = locale === 'ja-JP' ? '決済網の発表後も利用状況は不明です。' :
+    'Merchant usage remains unclear after the announcement.';
   const detail = locale === 'ja-JP' ? {
     market:'先物と現物がともに上昇し、現物の出来高も通常を上回りました。',
     news:'決済網の対応でソラナの利用機会が広がる可能性があります。',
@@ -62,7 +64,7 @@ async function connectedCandle(worker, panel, page, locale) {
   const { searchWindow, canonicalHash, modelInput } = await import('../extension/fundamentals.js');
   const query = { version:1, asset:'SOL', bucketEnd:start + 60 * minute, hours:25, reviewVersion:1 };
   const window = searchWindow(query);
-  await worker.evaluate(async ({start, headline, summary, detail, window}) => {
+  await worker.evaluate(async ({start, headline, summary, revised, detail, window}) => {
     const origin = 'http://127.0.0.1:8787';
     const original = fetch, permitted = chrome.permissions.contains;
     const calls = globalThis.candleCalls = [];
@@ -85,7 +87,8 @@ async function connectedCandle(worker, panel, page, locale) {
       const fetchedAt = Date.now();
       const remaining = { standard:2 - calls.filter(call => call.route === 'analyze').length, detail:0 };
       if (route === 'quota') return Response.json({remaining});
-      if (route === 'analyze') return Response.json({remaining, analysis:{synthesis:{refs:['F1'], summary, detail}}});
+      if (route === 'analyze') return Response.json({remaining,
+        analysis:{synthesis:{refs:['F1'], summary:remaining.standard ? summary : revised, detail}}});
       const versions = [start, start + 300001].map((time, i) => {
         const when = new Date(time).toISOString();
         return {articleId:String(i + 1), versionHash:String(i + 1).repeat(64), symbols:['SOLUSD'], source:'benzinga',
@@ -95,15 +98,18 @@ async function connectedCandle(worker, panel, page, locale) {
       });
       const coinGecko = [start, start + 300001].map((at, i) =>
         ({at, priceUsd:i ? 999 : 101, marketCapUsd:1010000, volume24hUsd:50000}));
+      const number = calls.filter(call => call.route === 'search').length;
+      // Shorten only this fixture's search lifetime. Pairing remains valid.
+      const expiresAt = globalThis.candleExpiry = fetchedAt + 2000;
       return Response.json({version:1, reviewVersion:1, reviewDetail:true, asset:'SOL', model:'gpt-6.1-terra', window,
-        snapshotId:'P'.repeat(43), fetchedAt, expiresAt:fetchedAt + 300000, searchMode:'on_demand',
+        snapshotId:'P'.repeat(42) + number, fetchedAt, expiresAt, searchMode:'on_demand',
         versions, coinGecko, coveredIntervals:[], gaps:[], exclusions:[], cursor:null});
     };
-  }, {start, headline, summary, detail, window});
+  }, {start, headline, summary, revised, detail, window});
   await panel.click('#last-candle');
-  const reviewed = () => pauseUntil(() => panel.read((root, summary) =>
-    root.querySelector('.fund-reading')?.textContent === summary, summary), 5000, 'candle review');
-  await reviewed();
+  const reviewed = expected => pauseUntil(() => panel.read((root, expected) =>
+    root.querySelector('.fund-reading')?.textContent === expected, expected), 5000, 'candle review');
+  await reviewed(summary);
   const first = await worker.evaluate(() => globalThis.candleCalls);
   assert.deepEqual(first.map(c => c.route), ['search','quota','analyze']);
   assert.deepEqual(first[0].body, query);
@@ -121,30 +127,64 @@ async function connectedCandle(worker, panel, page, locale) {
   }], {current:{at:start, priceUsd:101, marketCapUsd:1010000, volume24hUsd:50000}, previous:null}, body.review);
   assert.equal(body.inputHash, await canonicalHash(input));
   assert.doesNotMatch(await panel.read(root => root.querySelector('.fund-brief').innerText), /999|outage/);
-  const label = locale === 'ja-JP' ? '詳細' : 'Details';
-  const point = await panel.read((root, label) => {
-    const disclosure = root.querySelector('.fund-review-detail:not([open]) > summary');
-    if (disclosure?.textContent !== label || root.querySelector('.fund-preview,.fund-submit,.fund-enable')) return null;
-    disclosure.scrollIntoView({block:'center'});
-    const rect = disclosure.getBoundingClientRect();
-    return [rect.x + rect.width / 2, rect.y + rect.height / 2];
-  }, label);
-  assert.ok(point, 'the automatic review starts with the details collapsed');
-  await page.mouse.click(...point);
+  async function click(selector, label = '') {
+    const point = await panel.read((root, selector, label) => {
+      const control = root.querySelector(selector);
+      if (!control?.checkVisibility() || (label && control.textContent !== label)) return null;
+      control.scrollIntoView({block:'center'});
+      const rect = control.getBoundingClientRect();
+      return [rect.x + rect.width / 2, rect.y + rect.height / 2];
+    }, selector, label);
+    assert.ok(point, selector + ' ' + label);
+    await page.mouse.click(...point);
+  }
+  async function keepThroughExpiry() {
+    const expiresAt = await worker.evaluate(() => globalThis.candleExpiry);
+    const displayed = () => panel.read(root => ({
+      summary:root.querySelector('.fund-reading')?.textContent,
+      detail:root.querySelector('.fund-review-detail[open]')?.innerText,
+      prices:root.querySelector('.fund-prices')?.innerText,
+      news:root.querySelector('.fund-card')?.innerText,
+      articleOpen:root.querySelector('.fund-card details')?.open,
+    }));
+    const before = await displayed();
+    assert.ok(before.prices && before.news?.includes(headline));
+    assert.ok(Date.now() < expiresAt, 'the selection must be rendered before the snapshot expires');
+    await pauseUntil(() => Date.now() > expiresAt + 200, 4000, 'natural expiry of the search snapshot');
+    assert.deepEqual(await displayed(), before, 'expiry preserves the selection and disclosure state');
+  }
+  assert.ok(await panel.read(root => !root.querySelector('.fund-preview,.fund-submit,.fund-enable')));
+  await click('.fund-review-detail:not([open]) > summary', locale === 'ja-JP' ? '詳細' : 'Details');
   assert.deepEqual(await panel.read(root =>
     Array.from(root.querySelectorAll('details.fund-review-detail[open] p'), p => p.innerText)), Object.values(detail));
+  await keepThroughExpiry();
   await page.keyboard.press('Enter');
   assert.equal(await panel.read(root => root.querySelector('details.fund-review-detail').open), false);
   assert.deepEqual(await worker.evaluate(() => globalThis.candleCalls), first);
-  await panel.click('#last-candle');
-  await reviewed();
+  await click('.fund-search:enabled', locale === 'ja-JP' ? '更新' : 'Refresh');
+  await reviewed(revised);
+  const refreshed = await worker.evaluate(() => globalThis.candleCalls);
+  assert.deepEqual(refreshed.map(c => c.route), ['search','quota','analyze','search','quota','analyze']);
+  assert.deepEqual(refreshed[3].body, query);
+  assert.notEqual(refreshed[5].body.snapshotId, first[2].body.snapshotId);
   await panel.click('#last-candle');
   await pauseUntil(() => panel.read(root => root.querySelector('.fund-error')?.innerText.includes('quota_exceeded')),
     5000, 'no allowance left');
   assert.ok(await panel.read(root => !root.querySelector('.fund-reading,.fund-review-detail') &&
     !!root.querySelector('.fund-prices')?.innerText && !!root.querySelector('.fund-news .fund-card')));
+  await click('.fund-auto input:checked:enabled');
+  await pauseUntil(() => panel.read(root => !!root.querySelector('.fund-auto input:enabled:not(:checked)')),
+    5000, 'automatic reviews off');
+  await panel.click('#last-candle');
+  await pauseUntil(() => panel.read(root => !!root.querySelector('.fund-news .fund-card') &&
+    !root.querySelector('.fund-reading,.fund-error,.fund-auto input:checked')), 5000, 'news only');
+  await click('.fund-card details > summary');
+  assert.ok(await panel.read(root => root.querySelector('.fund-card details').open));
+  await keepThroughExpiry();
   const calls = await worker.evaluate(() => globalThis.restoreCandleSession());
-  assert.deepEqual(calls.map(c => c.route), ['search','quota','analyze','search','quota','analyze','search','quota']);
+  await pauseUntil(() => panel.read(root => !root.querySelector('.fund-card,.fund-reading,.fund-review-detail')),
+    5000, 'revoking the session clears retained news');
+  assert.deepEqual(calls.map(c => c.route), ['search','quota','analyze','search','quota','analyze','search','quota','search']);
   assert.doesNotMatch(JSON.stringify(calls), /fixture-wallet|fixture-A|fixture-B|first-leg|next-candle/);
 }
 

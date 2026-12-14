@@ -137,7 +137,12 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
   }
   let changing = false;
   function cancelWhere(matches) {
-    for (const view of views) if (matches(view)) view.close();
+    for (const view of views) if (matches(view)) {
+      // Navigation, account deletion and loss of access really do invalidate
+      // the display. An idle MV3 service worker disconnect does not.
+      if (view.articles?.autoDefault) view.notify?.({ op:'invalidate' });
+      view.close();
+    }
   }
   // A trading site can switch markets without replacing its document. An
   // open port and the old panel receipt alone do not prove it is still shown.
@@ -174,9 +179,10 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
     const control = new AbortController(), { signal } = control;
     const view = { close, panelTab: venue ? tabId : null };
     views.add(view);
-    let stage = 'start', timer, transferred, preview;
+    let stage = 'start', timer, transferred, preview, closed = false;
     function close() {
-      if (signal.aborted) return;
+      if (closed) return;
+      closed = true;
       control.abort();
       views.delete(view);
       clearTimeout(timer);
@@ -197,7 +203,7 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       return !!view.review && await automaticReviews(api);
     }
     async function setAutomatic(enabled) {
-      if (handoff || !view.articles?.autoDefault || signal.aborted) return;
+      if (handoff || !view.articles?.autoDefault || closed) return;
       try {
         await api.storage.local.set({ [reviewPreference]:enabled });
         notifyPreference(enabled, view);
@@ -259,9 +265,24 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       }
       current();
     }
+    function retire() {
+      if (closed || stage === 'reading') return;
+      if (handoff || !view.articles?.autoDefault) return close();
+      // Keep only the channel for preference changes and invalidations.
+      // No payload, credential or challenge may be reused after this point.
+      stage = 'reading';
+      control.abort();
+      clearTimeout(timer);
+      if (transferred) transfers.delete(transferred);
+      view.child?.close();
+      view.articles = { autoDefault:true, automatic:view.articles.automatic };
+      view.context = { owner:view.context.owner };
+      view.source = view.snapshot = view.search = view.ai = preview = null;
+      view.notify({ op:'reading' });
+    }
     function showArticles() {
       current();
-      timer = setTimeout(close, view.until - Date.now());
+      timer = setTimeout(retire, view.until - Date.now());
       timer.unref?.();
       reply(view.articles, 'articles');
     }
@@ -287,11 +308,16 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
         }
         throw failed('settings');
       }
-      view.until = Math.min(view.search.expiresAt, ['overview','spot'].includes(context.kind) ? context.end + 300_000 : Infinity);
+      const latest = ['overview','spot'].includes(context.kind);
+      view.until = Math.min(view.search.expiresAt, latest ? context.end + 300_000 : Infinity);
       await check();
       const evidence = await market(context, { tabId, documentId, signal });
       if (!evidence) throw stale();
-      if (venue && context.kind !== 'trade') view.source = { tabId, documentId };
+      // A verified selection is identified by its original timestamp. A new
+      // bar must not discard a review started while this one was current.
+      if (context.review && latest) view.until = view.search.expiresAt;
+      if (venue && context.kind !== 'trade') view.source = { tabId, documentId,
+        ...(context.review && latest && { selected:true }) };
       if (evidence?.market && (evidence.market.start !== context.start || evidence.market.end !== context.end)) throw stale();
       const { query } = evidenceWindow(context);
       const read = async body => {
@@ -322,7 +348,8 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
         searchMode: response.searchMode, expiresAt: view.until, ai: !!view.model && (publicMode || active(await session(aiKey))) };
       await check();
       view.notify = message => {
-        if (!signal.aborted) port.postMessage(message);
+        if (closed) return;
+        try { port.postMessage(message); } catch { close(); }
       };
       showArticles();
     }
@@ -426,10 +453,13 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
         void setAutomatic(message.op === 'enable-auto');
         return;
       }
+      if (stage === 'reading') return;
+      if (!handoff && view.articles?.autoDefault && Date.now() >= view.until) return retire();
       if (['busy','done'].includes(stage)) return;
       handle(message).catch(async err => {
         if (signal.aborted) return;
         const code = err.name === 'TimeoutError' ? 'source_timeout' : typeof err.code === 'string' ? err.code : 'offline';
+        if (code === 'expired' && !handoff && view.articles?.autoDefault && Date.now() >= view.until) return retire();
         const failure = { op: 'error', code, erase: !!err.erase };
         if (view.context?.review && view.sent) view.finish?.(failure);
         reply(failure);
