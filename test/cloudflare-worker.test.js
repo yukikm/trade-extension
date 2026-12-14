@@ -298,6 +298,14 @@ test('fundamentals invite gate isolates search and model authorization, and cons
   // A rejected duplicate must roll back the consumption marker in the same transaction.
   assert.equal((await ask(user.token, 200)).remaining.standard, 8);
   assert.equal(calls(), 2);
+  // Invite-only requests retain their own daily limit.
+  for (let left = 7; left >= 0; left--) {
+    body.snapshotId = (await send(path + 'search', 200, { token: owner.token, body: query })).snapshotId;
+    assert.equal((await ask(user.token, 200)).remaining.standard, left);
+  }
+  body.snapshotId = (await send(path + 'search', 200, { token: owner.token, body: query })).snapshotId;
+  assert.equal((await ask(user.token, 429)).code, 'quota_exceeded');
+  assert.equal(calls(), 10);
 });
 
 // This runs the real search Durable Object against an offline upstream. It
@@ -348,6 +356,7 @@ test('on-demand Worker fetches each new search, bounds pages and shares request 
 const publicPath = 'public/fundamentals/';
 const operation = () => randomBytes(32).toString('base64url');
 const ip = '192.0.2.10', otherIp = '192.0.2.11';
+const publicRemaining = { standard: 1, detail: 2, standardDailyLimit: null };
 
 // Exercise both production Durable Objects. Only the external services are offline.
 async function publicApp(t, { env = {}, policy = {}, bulletins, publisher, count = bulletins?.length ?? 1,
@@ -584,7 +593,7 @@ test('public confirmation and usage are bound to the operation and connection, i
   await request('search', 409, a, query);
   await request('quota', 401, a, {}, { ip: otherIp });
   await request('quota', 400, a, { user: 'other' });
-  assert.equal((await request('quota', 200, a)).remaining.standard, 10);
+  assert.deepEqual((await request('quota', 200, a)).remaining, publicRemaining);
   await send('quota', 401, { token: a });
   const member = await pair();
   await request('quota', 401, member.token);
@@ -597,7 +606,7 @@ test('public confirmation and usage are bound to the operation and connection, i
   assert.deepEqual(result.analysis.synthesis.refs, ['F1']);
   assert.deepEqual(inputs, [input]);
   await request('analyze', 409, a, body, { id: randomUUID() });
-  assert.equal((await request('quota', 200, b)).remaining.standard, 9);
+  assert.deepEqual((await request('quota', 200, b)).remaining, publicRemaining);
   assert.equal((await send('quota', 200, { token: member.token })).remaining.standard, 10);
   assert.equal(calls(), 5);
 });
@@ -628,7 +637,7 @@ test('public model budget refuses the charge before contacting OpenAI', async t 
   const { body } = await preview(await request('search', 200, token, query));
   const rejected = await request('analyze', 429, token, body, { id: randomUUID() });
   assert.equal(rejected.code, 'budget_exceeded');
-  assert.equal((await request('quota', 200, token)).remaining.standard, 10);
+  assert.deepEqual((await request('quota', 200, token)).remaining, publicRemaining);
   assert.equal(calls(), 2);
 });
 
@@ -653,27 +662,39 @@ test('public operation cannot be replayed while fetching or used after the polic
   assert.equal(changed.calls(), 0);
 });
 
-test('new operations and Worker restarts cannot reset the public allowance for one connection', async t => {
+test('the same IP can request an eleventh public review after a Worker restart', async t => {
   const persist = mkdtempSync(join(tmpdir(), 'perp-atlas-public-'));
   t.after(() => rmSync(persist, { recursive: true, force: true }));
   const options = { invites: [], persist };
   const app = await publicApp(t, options);
+  const { asset, bucketEnd: end } = app.query;
+  const market = { start: end - 300_000, end }, review = { kind: 'market' };
+  const firstId = randomUUID();
+  async function prepare(token) {
+    const page = await app.request('search', 200, token, { ...app.query, reviewVersion: 1 });
+    const { articles, refs, coinGecko } = selectEvidence({ ...market, asset, review }, page, market);
+    const input = modelInput(asset, 'en', market, articles, coinGecko, review);
+    return { version: 1, locale: 'en', asset, market, review, refs,
+      snapshotId: page.snapshotId, inputHash: await canonicalHash(input) };
+  }
   for (let i = 0; i < 10; i++) {
     const token = operation();
-    const { body } = await app.preview(await app.request('search', 200, token, app.query));
-    const result = await app.request('analyze', 200, token, body, { id: randomUUID() });
-    assert.equal(result.remaining.standard, 9 - i);
+    const body = await prepare(token);
+    const result = await app.request('analyze', 200, token, body, { id: i === 0 ? firstId : randomUUID() });
+    assert.deepEqual(result.remaining, publicRemaining);
   }
+  assert.equal(app.inputs.length, 10);
   const token = operation();
-  const { body } = await app.preview(await app.request('search', 200, token, app.query));
+  const body = await prepare(token);
   await app.stop();
   const restarted = await publicApp(t, options);
-  assert.equal((await restarted.request('quota', 200, token)).remaining.standard, 0);
-  assert.equal((await restarted.request('analyze', 429, token, body, { id: randomUUID() })).code, 'quota_exceeded');
-  assert.equal(restarted.calls(), 0);
-  const other = operation();
-  await restarted.request('search', 200, other, app.query, { ip: otherIp });
-  assert.equal((await restarted.request('quota', 200, other, {}, { ip: otherIp })).remaining.standard, 10);
+  assert.deepEqual((await restarted.request('quota', 200, token)).remaining, publicRemaining);
+  const duplicate = await restarted.request('analyze', 409, token, body, { id: firstId });
+  assert.equal(duplicate.code, 'duplicate_request');
+  const result = await restarted.request('analyze', 200, token, body, { id: randomUUID() });
+  assert.deepEqual(result.remaining, publicRemaining);
+  await restarted.request('analyze', 409, token, body, { id: randomUUID() });
+  assert.equal(restarted.inputs.length, 1);
 });
 
 test('Worker revocation cancels a pending upstream fetch and prevents later page requests', async t => {

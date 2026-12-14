@@ -151,7 +151,7 @@ export class ExplanationGate extends DurableObject {
     this.sql = ctx.storage.sql;
     this.isPublic = ctx.id.toString() === env.GATE.idFromName(publicGate).toString();
     const budgetMicros = this.isPublic ? publicFundamentalsEnv(env).budgetMicros ?? 0 : undefined;
-    this.usage = createWorkerUsage({ sql: this.sql, budgetMicros });
+    this.usage = createWorkerUsage({ sql: this.sql, budgetMicros, publicReviews: this.isPublic });
     this.pending = new Map();
     this.sql.exec(`CREATE TABLE IF NOT EXISTS sessions (
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL, code_hash TEXT NOT NULL, expires INTEGER NOT NULL
