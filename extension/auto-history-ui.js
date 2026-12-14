@@ -3,7 +3,7 @@
 (() => {
   const preference = 'perp-atlas/auto-history';
   const { tr } = globalThis.PerpAtlasI18n;
-  function mount({ venue, body, send, active, openReview, openTrade, signal,
+  function mount({ venue, body, send, active, openReview, openTrade, signal, settings,
     el, note, button, figure, sideText, number, money, amount, utc }) {
     const selectedMarket = () => globalThis.PerpAtlasHistoryMarket.current(venue);
     let symbol = selectedMarket();
@@ -29,7 +29,8 @@
     const privacy = note(venue === 'gmtrade'
       ? tr('許可済みのインデクサーに公開アドレスを照会します。履歴は保存しません。', 'Uses your public address with the permitted indexer. History is not saved.')
       : tr('取引所に公開アドレスを照会。履歴は保存しません。', 'Checks your connected public address with this exchange. History is not saved.'));
-    section.append(el('div', 'topline', heading, toggle), list, info, privacy);
+    const trends = globalThis.PerpAtlasTrendUI.create({valid:() => live() && symbol === selectedMarket(), settings});
+    section.append(el('div', 'topline', heading, toggle), trends.node, list, info, privacy);
 
     const labels = {
       open: tr('新規', 'Open'), close: tr('決済', 'Close'), increase: tr('増加', 'Increase'),
@@ -121,6 +122,9 @@
           'Visible rows only. Account unverified. Not saved.');
       } else info.textContent = notices[status];
       heading.textContent = symbol || tr('画面内の全銘柄', 'All visible markets');
+      if (status === 'loading') trends.node.hidden = true;
+      else if (first) trends.update({rows, source:screen ? 'screen' : 'auto', symbol, venue, scope:[token, suffix]});
+      else trends.dispose();
       if (first) {
         const total = count > rows.length ? rows.length + '/' + count : String(count);
         heading.append(' · ', figure(tr(total + '件', total + (count === 1 ? ' record' : ' records'))));
@@ -209,6 +213,7 @@
     }, { signal });
     signal.addEventListener('abort', () => {
       clearTimeout(timer);
+      trends.dispose();
       chrome.storage?.onChanged?.removeListener(changed);
     }, { once: true });
     render();

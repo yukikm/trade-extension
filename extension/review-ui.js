@@ -939,6 +939,8 @@ export function renderReview(
       fundamentals.dispose();
       fundamentals = null;
     } else if (fundamentals?.node.contains(focused)) focused.focus({preventScroll:true});
+    if (trends && !trends.node.isConnected) trends.dispose();
+    else if (trends?.node.contains(focused)) focused.focus({preventScroll:true});
     toolbar.hidden = !group || demo;
     if (!listing.contains(comparisonPanel.panel)) comparisonPanel.update([], []);
     if (gmtradeBehaviorPanel && !listing.contains(gmtradeBehaviorPanel.panel)) gmtradeBehaviorPanel.update([],[]);
@@ -947,8 +949,8 @@ export function renderReview(
     if (!listing.contains(lossPanel.panel)) lossPanel.update([], []);
   }
 
-  let fundamentals, reviewRequested = focusDetail;
-  token.signal.addEventListener('abort', () => fundamentals?.dispose(), { once: true });
+  let fundamentals, trends, reviewRequested = focusDetail;
+  token.signal.addEventListener('abort', () => { fundamentals?.dispose(); trends?.dispose(); }, { once: true });
   function drawListing() {
     closeReviewChat(container);
     source.textContent = groupName;
@@ -1300,6 +1302,13 @@ export function renderReview(
       'Select a trade for an AI review at entry, with market data and news before and after the fill.') : tr(
       '取引を選ぶと決済時のAI講評が開きます。新規時の講評にも切り替えられます。',
       'Select a trade for an AI review at close. Switch to At open to review the entry.'), 'trade-guide'));
+    if (live && !showingOpen && !similar) {
+      // Analyze the filtered account history before pagination, independently
+      // of the live exchange preview and the selected individual position.
+      trends ??= globalThis.PerpAtlasTrendUI.create({valid:current});
+      trends.update({rows, source:'import', scope:[group, file.revision]});
+      history.append(trends.node);
+    }
     const grid = table(
       [showingOpen ? tr('開始 UTC', 'Opened (UTC)') : tr('決済 UTC', 'Closed (UTC)'), tr('銘柄・方向', 'Market and side'), showingOpen ? tr('保有数量', 'Open quantity') : gmtradeNative ? tr('費用前損益', 'Gross P&L') : tr('純損益', 'Net P&L'), ...(tradeNet ? [tr('取引純損益', 'Trade net P&L')] : []), ...(native ? [tr('明細数', 'Events')] : []), tr('注文計画', 'Order plan'), tr('直前値幅', 'Prior range'), tr('出来高¹', 'Volume¹')],
       visible.map((p) => {

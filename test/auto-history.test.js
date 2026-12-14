@@ -134,6 +134,23 @@ test('Pacifica uses position direction and preserves the funding sign and report
   ] });
 });
 
+test('Pacifica funding does not reduce the window of 50 trade observations', async () => {
+  const data = { positions:[], info:[{symbol:'SOL', instrument_type:'perpetual'}], 'trades/history':[], 'funding/history':[] };
+  for (let i = 0; i < 26; i++) {
+    const n = i * 3;
+    const base = { account, symbol:'SOL', amount:'1', price:'10', fee:'0' };
+    data['trades/history'].push({ ...base, side:'open_long', history_id:n+1, created_at:t+n+1 },
+      { ...base, side:'close_long', history_id:n+3, created_at:t+n+3, pnl:'0' });
+    data['funding/history'].push({ ...base, side:'bid', history_id:n+2, created_at:t+n+2, payout:'0.1' });
+  }
+  const { count, rows } = await read('pacifica', url =>
+    Response.json({success:true, data:data[url.pathname.slice('/api/v1/'.length)], has_more:false}));
+  assert.equal(count, 78);
+  assert.equal(rows.filter(row => row.kind !== 'funding').length, 50);
+  assert.equal(rows.filter(row => row.kind === 'funding').length, 25);
+  assert.equal(rows.at(-1).time, t + 4);
+});
+
 test('Pacifica never promotes paged fill previews to a flat-start history', async () => {
   const fill = { account, symbol: 'SOL', price: '10', amount: '1', fee: '0.01', history_id: 2, created_at: t, side: 'close_short' };
   let requests = 0;
@@ -190,19 +207,19 @@ test('Phoenix stays on PDA 0 / subaccount 0 and excludes incomplete closes', asy
 
 const jupiter = { owner: account, positionPubkey: 'pos', mint: jupiterMints.SOL, side: 'short',
   action: 'Decrease', createdTime: t / 1000, size: '100', price: '20', fee: '0.1', borrowFee: '0.01', pnl: null };
-test('Jupiter projects the latest 20 fills, excludes collateral and checks the exact mint', async () => {
-  const dataList = Array.from({ length: 23 }, (_, i) => ({ ...jupiter, txHash: 'tx' + i, createdTime: t / 1000 + i }));
-  dataList[22].size = '0';
-  dataList[22].collateralUsdDelta = '-100';
-  dataList[21].mint = 'SOL';
+test('Jupiter projects the latest 50 fills, excludes collateral and checks the exact mint', async () => {
+  const dataList = Array.from({ length: 53 }, (_, i) => ({ ...jupiter, txHash: 'tx' + i, createdTime: t / 1000 + i }));
+  dataList[52].size = '0';
+  dataList[52].collateralUsdDelta = '-100';
+  dataList[51].mint = 'SOL';
   const lookup = await read('jupiter', url => {
     assert.equal(url.origin, 'https://perps-api.jup.ag');
     assert.equal(url.searchParams.get('walletAddress'), account);
     return Response.json({ count: dataList.length, dataList });
   });
-  assert.equal(lookup.count, 21);
-  assert.equal(lookup.rows.length, 20);
-  assert.deepEqual(lookup.rows[0], { kind: 'decrease', side: 'short', time: t + 20_000, notional: 100, price: 20, fee: 0.1 });
+  assert.equal(lookup.count, 51);
+  assert.equal(lookup.rows.length, 50);
+  assert.deepEqual(lookup.rows[0], { kind: 'decrease', side: 'short', time: t + 50_000, notional: 100, price: 20, fee: 0.1 });
   assert.equal(lookup.rows.at(-1).time, t + 1000);
 });
 

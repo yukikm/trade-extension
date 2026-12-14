@@ -41,6 +41,21 @@
     #insight .trade-facts {gap:2px}
     #insight .trade-facts .pair {padding:2px 0;border:0}
     #insight .trade-facts b {font-size:13px}
+    #insight .trade-trends {display:grid;gap:6px;min-width:0}
+    #insight .trend-controls {display:flex;gap:8px;flex-wrap:wrap}
+    #insight .trend-controls > button:first-of-type:not([hidden]),#insight .trend-toggle[hidden] + button {flex:1}
+    #insight .trend-run,#insight .trend-toggle {min-height:40px;font-weight:650}
+    #insight .trend-toggle[hidden] + .trend-run,#insight .trade-trends > .trend-run {background:#fae6c4;border-color:#fae6c4;color:#142638}
+    #insight .trade-trends .trend-run:enabled:hover {background:#ffdbad;color:#142638}
+    #insight .trend-status {color:#ffdbad;font-size:12px}
+    #insight .trend-status:empty {display:none}
+    #insight .trend-result {line-height:1.65;font-size:14px;padding:4px 2px 8px}
+    #insight .trend-result h4 {font-size:13px;color:#ffdbad;margin:0 0 3px}
+    #insight .trend-result section {border-top:1px solid #506579;padding:8px 0 0;margin:8px 0 0}
+    #insight .trend-result .note {margin:6px 0}
+    #insight .trend-result summary {cursor:pointer;color:#ffdbad;font-size:12px;padding:6px 0}
+    #insight .trend-pair {font-size:12px;display:flex;gap:4px 10px;flex-wrap:wrap;justify-content:space-between}
+    @media (pointer:coarse) {#insight .trend-result summary {min-height:40px}}
     #auto-history .activity-list {gap:0}
     #insight .recent-close {display:grid;grid-template-columns:1fr auto;align-items:center;text-align:left;gap:4px 8px;font-size:12px}
     #insight .recent-close .review-hint {grid-column:1/-1}
@@ -474,6 +489,7 @@
       block.append(compare);
     }
 
+    let importedTrends;
     async function imported(block, pick, valid, result) {
       const isTrade = pick.kind === 'history' && !pick.tab;
       const { symbol, id, idKind, time, side, quantity, entry, exit, price, pnl } = pick;
@@ -497,9 +513,15 @@
           block.append(scenario({ ...trade, kind: 'history' }, trade.exit));
       } else if (isTrade) {
         if (!pick.time) block.append(note(tr('取込履歴から該当する決済を一意に照合できません。', 'No unique match in imported closed trades.')));
-      } else if (summary?.count) {
-        block.append(el('h3', '', tr('取込履歴 · 直近' + summary.count + '件の決済',
-          summary.count === 1 ? 'Imported history · 1 close' : 'Imported history · Last ' + summary.count + ' closes')));
+      } else if (summary?.count || summary?.trends) {
+        const n = Math.max(summary.count, summary.trends?.points.length ?? 0);
+        block.append(el('h3', '', tr('取込履歴 · 直近' + n + '件の決済',
+          n === 1 ? 'Imported history · 1 close' : 'Imported history · Last ' + n + ' closes')));
+        if (pick.tab && summary.trends) {
+          importedTrends = globalThis.PerpAtlasTrendUI.create({valid, settings:openConnections});
+          importedTrends.update({sample:summary.trends});
+          block.append(importedTrends.node);
+        }
         for (const [index, item] of (summary.recent ?? []).entries()) {
           const open = button('', () => {
             if (valid()) show({kind:'history', symbol, side:item.side, selected:item.matchKey, action:'close'}, true, open);
@@ -510,7 +532,9 @@
             el('span', 'review-hint', tr('AI講評を見る ›', 'View AI review ›')));
           block.append(open);
         }
-        block.append(stats(metric(tr('勝率', 'Win rate'), (summary.wins * 100 / summary.count).toFixed(1) + '%'),
+        if (summary.count && summary.count < n) block.append(note(tr('純損益を確認できた' + summary.count + '件の集計',
+          'Based on ' + summary.count + ' closes with net P&L')));
+        if (summary.count) block.append(stats(metric(tr('勝率', 'Win rate'), (summary.wins * 100 / summary.count).toFixed(1) + '%'),
           metric(tr('純損益', 'Net P&L'), summary.netLabel ?? money(summary.net), summary.net)));
       } else if (!auto || !pick.tab) {
         block.append(note(tr('この銘柄の取込履歴がないか、口座を一つに絞れません。', 'No imported closes for this market, or multiple accounts found.')));
@@ -616,7 +640,7 @@
     }
 
     const auto = historyPage ? globalThis.PerpAtlasAutoHistory?.mount({
-      venue:context.venue, body, send, active, signal:controller.signal,
+      venue:context.venue, body, send, active, signal:controller.signal, settings:openConnections,
       openReview: () => show({kind:'review'}), openTrade:(row, item) => show(row, true, item), el, note, button, figure, sideText, number, money, amount, utc,
     }) : null;
 
@@ -715,6 +739,8 @@
         selected.textContent = title[current];
       }
       const analysis = current !== 'order';
+      importedTrends?.dispose();
+      importedTrends = null;
       const asset = pick.tab ? chartSymbol : pick.symbol;
       badge.textContent = (history ? asset : chartSymbol) || '';
       card.toggleAttribute('data-insight', analysis);
@@ -870,7 +896,7 @@
       order: () => show({ kind: 'order' }),
       review: () => show({ kind: 'review' }),
       market: () => chartSymbol && show({ kind: 'market', symbol: chartSymbol }),
-      destroy: () => { ++revision; stopForming(); controller.abort(); },
+      destroy: () => { ++revision; stopForming(); importedTrends?.dispose(); controller.abort(); },
     };
   }
   globalThis.PerpAtlasClick = Object.freeze({ mount });

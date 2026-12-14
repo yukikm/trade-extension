@@ -1,5 +1,5 @@
 import { matchesSpotPair, knownSpotSeries } from './spot-series.js';
-import { isMarketSymbol } from './markets.js';
+import './history-market.js';
 import { tr } from './i18n.js';
 
 export const reviewMarkets = {
@@ -12,12 +12,7 @@ export const reviewMarkets = {
   },
 };
 
-export function spotReferenceAsset(position) {
-  if (typeof position?.symbol !== 'string') return null;
-  if (position.venue && !['bulk','phoenix','pacifica','jupiter','gmtrade'].includes(position.venue)) return null;
-  const symbol = position.symbol.replace(/(?:[-/](?:USD|USDC|USDT|PERP))+$/i, '').toUpperCase();
-  return isMarketSymbol(symbol) ? symbol : null;
-}
+export const { spotReferenceAsset } = globalThis.PerpAtlasHistoryMarket;
 
 export function poolLabels(asset, spec) {
   const label = spec?.label ?? reviewMarkets[asset]?.label ?? asset;

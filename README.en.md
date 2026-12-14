@@ -6,7 +6,7 @@ Perp Atlas supports **BULK, Pacifica, Phoenix Perp, Jupiter Perps and GMTrade on
 
 ## Install the extension
 
-1. Download and unzip the [v0.29.0 public beta](https://github.com/yukikm/trade-extension/releases/download/v0.29.0-beta/perp-atlas-0.29.0-beta.zip). Keep the extracted folder. If you are working from a source checkout, use its `extension/` folder directly.
+1. Download and unzip the [v0.30.0 public beta](https://github.com/yukikm/trade-extension/releases/download/v0.30.0-beta/perp-atlas-0.30.0-beta.zip). Keep the extracted folder. If you are working from a source checkout, use its `extension/` folder directly.
 2. Open `chrome://extensions` in desktop Chrome. Enable **Developer mode**, choose **Load unpacked** and select the folder that directly contains `manifest.json`.
 3. Pin Perp Atlas in Chrome’s Extensions menu and open a [supported market](README.md#supported-exchanges). If the panel is closed, click the extension icon. The dashboard opens on other sites.
 
@@ -19,11 +19,12 @@ To update an unpacked installation, replace the contents of the same folder, cli
 | What is happening now? | **Market** loads the current symbol’s prices and reports. Read the [automatic review](#fundamentals-and-market-data) or expand **Details**. |
 | How did similar trades turn out? | **[Pick candle](#inspect-a-candle-without-leaving-the-exchange)** lets you select a closed candle. Run **Backtest this candle** to see wins, average P&L after costs and downside. |
 | How did my trade go? | Click a dated fill in the exchange’s history or select a trade in **Review**. [Check the decision and what followed](#review-a-trade) against CoinGecko data and related news. |
+| Which patterns keep recurring? | In **Review**, choose **Analyze last 50 with AI** to [compare your recent trades](#review-recent-trading-patterns). The button shows the number available. |
 | What could I gain or lose? | **[Order](#estimate-an-order-before-placing-it)** estimates P&L after costs if a new position hits your take-profit or stop level. Perp Atlas never places the order. |
 
 ## Use the local panel
 
-The [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.29.0-beta) includes hosted market and news reviews. You can skip this setup when using the beta.
+The [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.30.0-beta) includes hosted market and news reviews. You can skip this setup when using the beta.
 
 For a source checkout, load the `extension/` folder. To add article search and AI reviews, follow the [personal server setup](server/README.md#personal-local-setup) and run `npm run fundamentals`. In **Market → Connect news and AI**, enter the two separate codes from the terminal. Return to the panel and select **Refresh**.
 
@@ -40,7 +41,7 @@ When you request missing spot candles, the data provider receives the pool and t
 
 ## Fundamentals and market data
 
-In the [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.29.0-beta), select **Market**, a closed candle or a dated trade. The extension requests CoinGecko data and English reports from [Crypto Briefing](server/fundamentals-collection.md) for that asset and time. The hosted service runs on Cloudflare and requires no personal API key or invitation for these reviews. The [source build](#use-the-local-panel) uses the local API.
+In the [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.30.0-beta), select **Market**, a closed candle or a dated trade. The extension requests CoinGecko data and English reports from [Crypto Briefing](server/fundamentals-collection.md) for that asset and time. The hosted service runs on Cloudflare and requires no personal API key or invitation for these reviews. The [source build](#use-the-local-panel) uses the local API.
 
 1. **AI review** assesses the available market data and reports. Markets and candles open with an **Overview**. Trades show **Decision at the fill** and **What followed**. Expand **Details** or **Decision details** for price and volume, the timing of reports and conflicting signals. Expanding the review uses the same response.
 2. **CoinGecko** shows the spot price, changes over about 1 hour, 6 hours, 24 hours and 7 days, daily volume and its change from the previous day, and market cap. The 24-hour graph and range use hourly observations. They can miss intrahour extremes. Open **Market details** for the change in market cap, volume as a share of market cap, pool volume compared with the median of the prior 12 candles and, where available, the exchange move and USD close premium or discount. Check the UTC timestamps. The market snapshot and pool candle may differ in time. Missing comparisons are omitted.
@@ -52,7 +53,7 @@ In the [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.2
 
 **Auto review is on by default.** Selecting a market, closed candle or trade can send the evidence above to OpenAI. To disable it before your first selection, open Perp Atlas on a non-exchange tab and clear **Public market → AI review → Auto review**. You can also clear **Auto review** in the panel. The setting applies across tabs and survives reloads. You can still read the news and prices. Requests already sent cannot be cancelled. The public beta has no daily review count limit. Reviews share a service budget, and requests that fail after dispatch can still count toward it. Only one review can run at a time from the same IP address. [Comparison explanations](#optional-explanations) require a separate invitation.
 
-**If data is missing**, check the coverage message. An AI review can use the available source when the other is missing. If both are unavailable, no review runs. The review, prices and reports stay visible while you keep that selection open. Check the UTC retrieval time to see how old the data is. **Refresh** reloads the latest market or keeps the selected candle or trade time. A new review uses another request when auto review is on. Leaving the panel open uses no extra requests. See the [design](docs/detail/fundamentals.md) and [server setup](server/README.md#fundamentals-sources-and-ai-analysis).
+**If data is missing**, check the coverage message. A market, candle or individual trade review needs at least one source. The separate [review of recent trading patterns](#review-recent-trading-patterns) can use history alone. The review, prices and reports stay visible while you keep that selection open. Check the UTC retrieval time to see how old the data is. **Refresh** reloads the latest market or keeps the selected candle or trade time. A new review uses another request when auto review is on. Leaving the panel open uses no extra requests. See the [design](docs/detail/fundamentals.md) and [server setup](server/README.md#fundamentals-sources-and-ai-analysis).
 
 The source build uses the [local API](server/README.md#personal-local-setup). For optional local market context, run `node server/market-api.js` on the same machine as Chrome and choose the local API as the spot source. To supply server credentials, follow [.env.example](.env.example) and run `node --env-file=.env server/market-api.js`. Keep credentials out of the extension.
 
@@ -108,6 +109,22 @@ Click a dated fill in the exchange’s trade history. You can also open **Review
 
 The review checks up to seven days on each side of the fill, through the latest available data. For a fill at 10:03 UTC, the assessment uses observations through 10:00 and the follow-up starts at 10:05. This keeps the exact fill time private. If no later evidence is available yet, choose **Refresh** later. Select **Back to trade history** to review another fill.
 
+## Review recent trading patterns
+
+In **Review**, choose **Analyze last 50 with AI** above the history you want to examine. The button shows the actual sample size, from 2 to 50 dated records. When BULK omits the time zone, choose the button matching the exchange clock. Opening the list never starts a group review, even when **Auto review** is on.
+
+| History | What counts as one record | What the outcome counts mean |
+| --- | --- | --- |
+| Exchange activity | A closed position on BULK or Phoenix, or a fill on the other exchanges. Several fills can belong to one position. | Reported gross results on closes and reductions, before costs. |
+| On-screen history | An eligible row from the visible exchange table. | The account is unverified, so the review excludes displayed P&L. |
+| Imported history | A closed position. In **Full trade review**, the selected account and filters apply across pages. | Known net results or [GMTrade trade net results](#gmtrade-fees-and-trade-net-pl). |
+
+Each review uses the newest eligible records from one list. It skips funding payments and unfilled orders. Missing outcomes stay unknown. Open **Counts and date range** to compare the earlier and later halves, long and short positions, actions and known holding times. Closely spaced records and repeated directions refer to adjacent records in the same market. They can reflect split fills.
+
+**Trading patterns**, **What worked**, **What to improve** and **Next time** come from one standard AI request. Hiding and showing the result uses no further allowance. **Analyze again** starts a new request.
+
+**Market coverage and privacy.** The extension can search up to three market windows using the asset and a rounded hour. It compares roughly hourly CoinGecko moves before and after the fill, excluding the five-minute interval containing it, and counts trades with eligible reports in the preceding or following 24 hours. Check the coverage line to see how many records matched. If none matched, the review uses history alone. OpenAI receives aggregate counts, including known wins, losses and break-even results, along with the source type and outcome basis. Account details, raw trades, amounts, exact times and article text stay out of this request.
+
 ## View history without saving
 
 **Enable the extension and open your usual trading page.** This also works on already open trading tabs for BULK, Pacifica, Phoenix, Jupiter Perps and GMTrade. You can skip field linking, address entry and file selection.
@@ -117,7 +134,7 @@ The review checks up to seven days on each side of the fill, through the latest 
 - The order panel shows the latest activity with details under **Review**. Other markets open directly in **Review**. Select a market in **Public market** to inspect its data. Each live feature checks its required evidence, including order units, contract identity and price history.
 - When the connected account and instrument match, the extension fetches recent activity from the exchange. Account checks use standard trading URLs without a query string or fragment. They cover BULK standard accounts, Pacifica in English, Phoenix in English (Cross, PDA 0, subaccount 0), Jupiter Perps and verified GMTrade USDC-USDC pools. BULK and Phoenix return closed positions.
 - If the account or instrument cannot be verified, or the API has no matching records, the extension can show identifiable rows from the visible history table, labelled **Account unverified**. It skips order books, public prints, unfilled orders and hidden rows. A missing table, unfamiliar layout or ambiguous ticker can prevent display.
-- While visible, the panel checks about every four seconds and reuses results for about 90 seconds. It shows up to 20 records from the first page of each API or the visible table. Automatic activity is temporary. Statistics and plan matching use separately imported history.
+- While visible, the panel checks about every four seconds and reuses results for about 90 seconds. It shows up to 50 trades from the first API page or visible table. Pacifica can also show up to 50 funding records alongside fills. Automatic activity is temporary. [Trend reviews](#review-recent-trading-patterns) can use this preview. Journal totals and plan matching use separately imported history.
 - Account lookups send the connected public address to the exchange API. The GMTrade history indexer is used only if access was already granted. Automatic activity never requests a signature or additional permission. Choose **Review** → **Turn off auto view** to disable it across tabs.
 - When a BULK row omits the time zone, the panel can check up to 500 recent fills in one additional lookup. This requires an identified account and automatic activity enabled. If there is no match, selecting the row can fetch public BULK minute candles for the market and a window rounded to whole hours. The extension checks UTC and local time against the price range and volume on your device. A single plausible time is labelled as an estimate. Use **Change time zone** to correct it. If the time remains ambiguous, choose the time zone used by the exchange display. If a row has no usable date, select a dated fill or import your history.
 
@@ -304,7 +321,7 @@ npx playwright install chromium
 npm run package
 ```
 
-The build creates `dist/perp-atlas-0.29.0.zip` with `manifest.json` at the archive root. This is the local edition. Use the public beta download for hosted news analysis.
+The build creates `dist/perp-atlas-0.30.0.zip` with `manifest.json` at the archive root. This is the local edition. Use the public beta download for hosted news analysis.
 
 For release checks, run `npm run package:release` to build and verify the local ZIP, hosted beta ZIP and offline demo. Run `npm run check:release -- --browser` to test both packaged editions and the demo in Chromium. Packaging leaves the hosted service unchanged.
 

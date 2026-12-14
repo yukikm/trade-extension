@@ -124,6 +124,21 @@ test('aggregate the latest 100 exact closes, checking ID uniqueness against the 
   const rows = market(events);
   assert.deepEqual(clickSummary(rows, { idKind: 'order', id: 'reused' }, now), { count: 100, wins: 100, net: 10, netLabel: '+$10.00' });
   assert.equal(clickSummary(rows, { idKind: 'fill', id: 'e0' }, now).matched.net, -2.2);
+  const tab = clickSummary(rows, {}, now, { recent:true, symbol:'SOL' });
+  assert.equal(tab.count, 100);
+  assert.equal(tab.trends.stats.total.count, 50);
+  assert.equal(tab.trends.points.length, 50);
+  assert.deepEqual(tab.trends.points.at(-1), { time:openedAt + 103, side:'long', asset:'SOL', action:'close' });
+  assert.equal(clickSummary(rows, {}, now, { symbol:'SOL' }).trends, undefined);
+});
+
+test('the history tab can review execution patterns when account P&L is unsettled', () => {
+  const rows = [{ ...market()[0], net:null, tradeNet:'1.2' }];
+  const tab = clickSummary(rows, {}, now, { recent:true, symbol:'SOL' });
+  assert.equal(tab.count, 0);
+  assert.equal(tab.trends.stats.basis, 'tradeNet');
+  assert.equal(tab.trends.stats.total.wins, 1);
+  assert.equal(clickSummary(rows, {}, now), null);
 });
 
 test('reviews resolve the specific fill and recheck the selected imported close', () => {

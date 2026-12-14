@@ -108,6 +108,9 @@ function reviewSettings(panel, mode) {
   host.append(make('summary', tr('AIの講評', 'AI review')), label, make('p', tr(
     '銘柄・確定足・取引を選ぶと、市況と記事の見出し・要旨をOpenAIに送信します。取引は約定前後それぞれ最大7日間を対象に、方向と新規・決済などの区分も使います。口座、数量、損益、正確な約定時刻は送りません。講評と詳細は一度に生成します。設定は全タブで共有されます。',
     'Selecting a market, closed candle or trade sends market data, headlines and summaries to OpenAI. Trade reviews cover up to seven days before and after a fill and include side and action. Accounts, size, P&L and exact fill times stay local. Each review and its details use one request. This setting applies across tabs.')));
+  host.append(make('p', tr(
+    '取引の傾向分析はボタンを押したときだけ実行します。最大50件から方向・区分・勝敗・保有時間帯などを集計し、照合できた市況・報道の件数とともにOpenAIに送ります。市況の検索には銘柄と時間単位に丸めた日時を使います。個別の金額や明細は送りません。',
+    'Trend reviews run only on request. OpenAI receives counts for up to 50 trades, including sides, actions, outcomes, holding periods and matched market or news observations. Market lookups use the symbol and an hour-rounded time. Individual records and amounts stay local.')));
   if (publicFundamentals) host.append(make('p', tr(
     'crypto.newsの過去記事は、話題の分類と日時だけを送ります。確定足は直前7日間から最大20件、取引は約定前後から各最大10件を選びます。',
     'For crypto.news articles only topic categories and timestamps are shared. Candle reviews use up to 20 articles from the preceding week. Trade reviews use up to 10 before and 10 after the fill.')));

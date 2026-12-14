@@ -4,6 +4,7 @@ import {
   reviewSections, reviewSpan, reviewTextLimit, selectEvidence, validArticleId, validOutput, validReview, validVersion,
 } from '../extension/fundamentals.js';
 import { validSpotMarket } from '../extension/spot-series.js';
+import { trendSections, validTrendInput, validTrendOutput } from '../extension/trend-review.js';
 import { isMarketSymbol as supported } from '../extension/markets.js';
 import { requestCompletion, standardTier } from './explanation-model.js';
 import { ApiError } from './market-data.js';
@@ -318,8 +319,48 @@ export async function prepareAnalysis(request, snapshot, now) {
   return { body, input, detailed, ceiling: (bytes + 1024) * tier.input + maxOutput * tier.output };
 }
 
+// Aggregate reviews have no article or fill fields. The counts include
+// overlapping groups and separate coverage for pre- and post-fill evidence.
+export function prepareTrendAnalysis(input) {
+  if (!validTrendInput(input)) throw invalid();
+  const { stats, marketContext } = input;
+  const instructions = [
+    'Reflect on patterns across recent trading activity using only these aggregate counts. Write in the requested locale, natural Japanese for ja or English for en. Use distinct short paragraphs of one to three sentences each.',
+    'Use summary for one recurring contrast. Use strengths for a separate pattern worth keeping and the evidence for it. Use weaknesses for a specific recurring risk or inconsistency worth investigating. Never just restate the summary as separate wins and losses. Find a second dimension when the data allows, such as a change between halves, the timing of exits or outcomes after quick successive fills. Give each paragraph a different job.',
+    'In next give ONE brief practical check tied to the weakness. Name what to compare and two competing explanations it could distinguish, for example entering against a move versus giving back gains before the exit. Questions about unobserved causes must be framed as hypotheses to verify. Do not merely propose comparing before and after or keeping records.',
+    'Anchor the review in concrete counts from the input, including denominators where available. Only print counts explicitly present in the data and the specified durations. No percentages, sums, monetary amounts, timestamps, markdown, links, scores, lectures, orders, predictions, advice or recommended trades.',
+    'Prefer meaningful contrasts such as newer versus older records, direction, action, duration, closely spaced fills or market conditions. Account for different sample sizes. Do not infer joint patterns across groups without joint counts. A small or one-off observation cannot establish a habit. If evidence is insufficient for praise or criticism, say what is missing instead of inventing it.',
+    'Wins, losses and flat count positive, negative and unchanged outcomes only where recorded. Missing outcomes are unknown. Close and reduce can realize a result. Open or add does not imply one. Counts do not establish overall profitability, intent, strategy, decision quality or causation.',
+    'Groups overlap. newer and older split by recency. under15m, from15mTo1h and atLeast1h are known holding durations. within5m and sameSide count newer records in adjacent same-market pairs close in time or on the same side respectively. Neither proves re-entry or impulsive behavior. Mention limitations only when material to the pattern and only once.',
+    stats.source === 'screen' ? 'Visible exchange rows only. Account and completeness are unverified.' :
+      stats.source === 'import' ? 'The sample is imported closed positions.' : 'The sample is exchange activity from available history. Partial fills can belong to the same position.',
+    stats.basis === 'none' ? 'Outcomes are unavailable. Discuss observable behavior and data gaps only.' :
+      stats.basis === 'gross' ? 'Outcomes are before costs.' :
+      stats.basis === 'tradeNet' ? 'Trade outcome counts may exclude some costs.' : 'The outcome counts use recorded net results.',
+    ...(marketContext ? [
+      'Use the available CoinGecko comparisons and news coverage when informative. covered counts rows with any context. priorNews and laterNews count rows with relevant reports in the preceding and following day, not articles. No article content or evidence the trader saw it. Do not infer sentiment, facts or a news reaction.',
+      'entries are opens and additions, exits are reductions and closes. withMove, againstMove and flat compare position side to the preceding roughly hourly spot price move. favorable, adverse and unchanged measure the later roughly hourly move relative to the SAME original side. Coverage may differ and be partial.',
+      'Only alignedLaterFavorable and alignedLaterAdverse link withMove to later moves. Only opposedLaterFavorable and opposedLaterAdverse link againstMove to later moves. If there are several paired observations, use at least one such contrast in strengths or weaknesses. Do not associate these counts with a particular side or outcome. Distinguish evidence before the action from hindsight. Later adverse moves after exits may be consistent with risk removed. Later favorable moves may suggest missed upside. Neither proves actual returns or that the decision was right or wrong.',
+    ] : ['No market or news comparison is available. Never infer the surrounding market or give reasons for price moves.']),
+    input.locale === 'ja' ? '日本語で簡潔に。各欄は原則二文以内、結論を先に書く。「利用可能な取引履歴では」「多く見えます」「対照です」などの回りくどい表現や、件数の大小を言い換えただけの説明は避ける。価格の動きは「決済前は含み益が増える方向に動き、決済後は反転」のように平易に表し、実際の含み損益は推測しない。最後は「次回は、〜と〜を比べると、〜なのか〜なのかを切り分けやすくなります」のように一つの短い確認方法を伝える。命令調や「ましょう」「ください」「すべき」は避ける。' :
+      'Use conversational English. Avoid commands and words like buy, sell, follow, repeat, should, and must.',
+  ].join(' ');
+  const schema = {
+    type:'object', required:trendSections, additionalProperties:false,
+    properties:Object.fromEntries(trendSections.map(name => [name, { type:'string', minLength:1, maxLength:reviewTextLimit }])),
+  };
+  const maxOutput = 1024;
+  const body = JSON.stringify({
+    model:tier.model, reasoning:{ effort:tier.effort }, store:false, max_output_tokens:maxOutput,
+    instructions, input:JSON.stringify(input),
+    text:{ format:{ type:'json_schema', name:'trade_trends', strict:true, schema } },
+  });
+  const bytes = new TextEncoder().encode(body).length;
+  return { body, input, validate:validTrendOutput, ceiling:(bytes + 1024) * tier.input + maxOutput * tier.output };
+}
+
 export function runAnalysis(config, prepared, signal, settle) {
   const abort = AbortSignal.any([signal, AbortSignal.timeout(tier.timeout)]);
-  const validate = (input, output) => validOutput(input, output, prepared.detailed);
+  const validate = prepared.validate ?? ((input, output) => validOutput(input, output, prepared.detailed));
   return requestCompletion(config, { ...prepared, tier, validate }, abort, settle);
 }

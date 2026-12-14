@@ -314,6 +314,44 @@
   font-size: 0.95rem;
   line-height: 1.6;
 }
+.trade-trends {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin: 0.75rem 0;
+  overflow-wrap: anywhere;
+  font-size: 1rem;
+}
+.trade-trends p, .trade-trends h4 { margin: 0; }
+.trade-trends .note { color: var(--muted); font-size: 0.9rem; }
+.trade-trends button { min-height: 40px; }
+.trend-controls { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+.trend-toggle[hidden] + .trend-run, .trade-trends > .trend-run {
+  background: var(--action);
+  color: var(--paper);
+  border-color: var(--action);
+  font-weight: 600;
+}
+.trend-toggle[hidden] + .trend-run:enabled:hover, .trade-trends > .trend-run:enabled:hover { background: var(--ink); }
+.trend-status:empty { display: none; }
+.trend-status { color: var(--action); }
+.trend-result {
+  width: 100%;
+  line-height: 1.7;
+  background: var(--soft);
+  border-radius: 6px;
+  padding: 1rem;
+}
+.trend-result h4 { font-size: 1rem; color: var(--action); }
+.trend-result p { max-width: 76ch; }
+.trend-result p:not(.note) { font-size: 1rem; line-height: 1.7; }
+.trend-result section { margin: 0.8rem 0; }
+.trend-result details { margin-top: 0.5rem; font-size: 0.92rem; }
+.trend-result summary { color: var(--action); font-weight: 600; padding-block: 0.4rem; }
+.trend-pair { display: flex; flex-wrap: wrap; gap: 0.2rem 1rem; justify-content: space-between; max-width: 38rem; }
+.trend-pair b { font-variant-numeric: tabular-nums; }
+@media (pointer:coarse) { .trend-result summary { min-height: 40px; } }
 .trade-rows .trade-selectable { cursor: pointer; }
 .trade-rows .trade-selectable:is(:hover, :focus-within, :has([aria-expanded=true])) {
   background: var(--soft);

@@ -649,7 +649,7 @@ export function modelInput(asset, locale, market, articles, coinGecko, review, a
       ...(coinGecko && {reportedAfterCoinGecko:afterObservation(versionAvailableAt, coinGecko)})}))};
 }
 
-function validSummary(text, locale, limit = 100, review = false) {
+export function validSummary(text, locale, limit = 100, review = false) {
   if (typeof text !== 'string' || !text.trim() || [...text].length > limit || unsafe(text) ||
       /[\p{N}\[\]{}]|\b(?:buy|sell|invest|recommended|recommendation|verdict|price target)\b|今すぐ|目標価格/iu.test(text) ||
       /\b(?:guaranteed profits?|risk[- ]free returns?|sure win)\b|必ず(?:儲かる|勝つ|利益)|利益を保証/iu.test(text)) return false;

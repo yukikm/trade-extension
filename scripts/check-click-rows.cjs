@@ -26,6 +26,7 @@ async function checkBulkGrid(browser, timezoneId) {
   const page = await browser.newPage({timezoneId});
   try {
     await page.setContent(bulkHistory());
+    await page.addScriptTag({path:path.join(extension,'trade-trends.js')});
     await page.addScriptTag({path:path.join(extension,'click-rows.js')});
     const read = (selector, venue = 'bulk') =>
       page.locator(selector).evaluate((node, venue) => PerpAtlasRows.read(node, venue), venue);

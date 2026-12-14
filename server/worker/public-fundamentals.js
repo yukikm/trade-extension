@@ -4,7 +4,7 @@ import { createHmac } from 'node:crypto';
 // instance identity also establishes the scope on eviction and alarm wakeup.
 export const publicGate = 'public-fundamentals-v1';
 export const publicFeed = 'public-feed';
-export const publicRoute = /^\/v2\/public\/fundamentals\/(search|quota|analyze)$/;
+export const publicRoute = /^\/v2\/public\/fundamentals\/(search|quota|analyze|trends)$/;
 
 const nonempty = value => typeof value === 'string' && !!value.trim();
 

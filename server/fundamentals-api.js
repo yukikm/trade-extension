@@ -5,7 +5,7 @@ import { compareInstant, parseInstant, reviewSpan, selectEvidence, validPage } f
 import { ApiError } from './market-data.js';
 import { uuid } from './explanation-model.js';
 import { assertLicensedAsset, readFundamentalsLicense } from './fundamentals-collection.js';
-import { validateSearch, prepareAnalysis, runAnalysis, fundamentalsModel } from './fundamentals-model.js';
+import { validateSearch, prepareAnalysis, prepareTrendAnalysis, runAnalysis, fundamentalsModel } from './fundamentals-model.js';
 
 const random = () => randomBytes(32).toString('base64url');
 export const digest = value => createHash('sha256').update(value).digest('hex');
@@ -14,7 +14,7 @@ const unauthorized = () => new ApiError(401, 'unauthorized');
 const stale = () => new ApiError(409, 'stale_snapshot');
 const limited = () => new ApiError(429, 'rate_limited');
 export const unavailable = () => new ApiError(503, 'fundamentals_disabled');
-export const fundamentalsRoute = /^\/v2\/fundamentals\/(pair|unpair|search|analyze)$/;
+export const fundamentalsRoute = /^\/v2\/fundamentals\/(pair|unpair|search|analyze|trends)$/;
 
 // Perform the same outer checks on both transports. Forward only digests of
 // credentials and never pass through cookies, the client IP or other headers.
@@ -234,6 +234,11 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
     return pages[0];
   }
 
+  function takeSlot(reader, limit) {
+    if (first('SELECT count(*) n FROM fundamental_reads WHERE user_id = ?', reader).n >= limit) throw limited();
+    sql.exec('INSERT INTO fundamental_reads VALUES (?, ?)', reader, now());
+  }
+
   async function read({ id, origin, input, signal, source }) {
     const { license } = access();
     const owner = isPublic && !input?.snapshotId ?
@@ -250,10 +255,7 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
     assertLicensedAsset(license, input.asset);
     if (isPublic && (searches.has(id) || first('SELECT id FROM fundamental_sessions WHERE id = ?', id))) throw stale();
     // Only a new search consumes a slot. Single-use cursors finish that search.
-    const reader = isPublic ? source : owner.user_id;
-    if (first('SELECT count(*) n FROM fundamental_reads WHERE user_id = ?', reader).n >=
-        license.searchLimit) throw limited();
-    sql.exec('INSERT INTO fundamental_reads VALUES (?, ?)', reader, now());
+    takeSlot(isPublic ? source : owner.user_id, license.searchLimit);
     const controller = new AbortController(), key = 'fundamentals-search:' + random();
     const controllers = searches.get(id) ?? new Set();
     searches.set(id, controllers);
@@ -344,6 +346,42 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
     }
   }
 
+  // A trend review receives only closed-vocabulary aggregate counts. It has
+  // no article text or snapshot IDs, and consumes a single standard slot
+  // even when several market windows contributed to the counts.
+  async function trends({ id, origin, input, requestId, signal, source }) {
+    if (typeof requestId !== 'string' || !uuid.test(requestId)) throw invalid();
+    const authorize = () => {
+      const { license, users } = access();
+      if (!license.ai || !modelKey?.trim() || !usage) throw new ApiError(403, 'feature_disabled');
+      const ai = isPublic ? { user:source } : authenticate(id, origin);
+      if (!isPublic && ![...users.values()].includes(ai.user)) throw new ApiError(403, 'forbidden');
+      return { license, ai };
+    };
+    const { license, ai } = authorize();
+    const prepared = prepareTrendAnalysis(input);
+    const controller = new AbortController();
+    const abort = AbortSignal.any([signal, controller.signal, ...(ai.signal ? [ai.signal] : [])]);
+    abort.throwIfAborted();
+    // No prior search is required for a counts-only review. Rate-limit new
+    // public operations by connection independently of optional searches.
+    const settle = transaction(() => {
+      if (isPublic) takeSlot('trends:' + source, license.searchLimit);
+      return usage.reserve(ai.user, requestId, 'standard', prepared.ceiling);
+    });
+    const key = isPublic ? 'trends:' + source : id;
+    pending.set(key, controller);
+    try {
+      const analysis = await runAnalysis({ modelKey, fetcher }, prepared, abort, settle);
+      abort.throwIfAborted();
+      const current = authorize();
+      if (current.license.revision !== license.revision || current.ai.user !== ai.user) throw stale();
+      return { analysis, remaining:usage.remaining(ai.user) };
+    } finally {
+      if (pending.get(key) === controller) pending.delete(key);
+    }
+  }
+
   async function handle(request) {
     const { action, id, source, origin } = request;
     if (isPublic && (!/^[a-f0-9]{64}$/.test(source || '') || !/^[a-f0-9]{64}$/.test(id || ''))) throw unauthorized();
@@ -360,6 +398,7 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
     }
     if (action === 'search') return read(request);
     if (action === 'analyze') return analyze(request);
+    if (action === 'trends') return trends(request);
     throw invalid();
   }
   return { handle, clean };

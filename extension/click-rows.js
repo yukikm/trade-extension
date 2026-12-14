@@ -428,7 +428,10 @@
         if (rows.length) break;
       }
     }
-    return rows.sort((a, b) => (b.time ?? 0) - (a.time ?? 0)).slice(0, 20);
+    // Unzoned BULK rows can be ordered by their displayed wall clock
+    // relative to one another, but not against a verified UTC timestamp.
+    return rows.sort((a, b) => (b.time ?? 0) - (a.time ?? 0) ||
+      (b.bulkClock?.times[0] ?? 0) - (a.bulkClock?.times[0] ?? 0)).slice(0, globalThis.PerpAtlasTradeTrends.limit);
   }
   globalThis.PerpAtlasRows = Object.freeze({ read, visibleHistory });
 })();

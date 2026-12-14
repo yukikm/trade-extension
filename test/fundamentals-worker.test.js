@@ -6,7 +6,8 @@ import { installFundamentalsWorker } from '../extension/fundamentals-worker.js';
 import { installPanelBridge } from '../extension/panel-sender.js';
 import { matchesPosition, positionContexts } from '../extension/fundamentals-position.js';
 import { canonicalHash, reviewSpan, searchWindow, selectEvidence, validOutput, validPage } from '../extension/fundamentals.js';
-import { prepareAnalysis } from '../server/fundamentals-model.js';
+import { prepareAnalysis, prepareTrendAnalysis } from '../server/fundamentals-model.js';
+import { stats, points, trendJapanese } from './fixtures/trend-review.js';
 
 const id = 'a'.repeat(32);
 const getURL = path => 'chrome-extension://' + id + '/' + path;
@@ -131,6 +132,85 @@ function reviewFixture(t, options) {
     coinGecko: [point, { ...point, at: end + 1, priceUsd: 999 }] });
   return f;
 }
+
+const trends = { op:'trends', locale:'ja', stats, points };
+
+test('manual trend review reuses a rounded market window and sends only aggregate evidence to the model', async t => {
+  const f = fixture(t, ({route}) => route === 'trends' ?
+    Response.json({analysis:trendJapanese, remaining:publicRemaining}) : undefined, {publicMode:true});
+  const window = searchWindow(reviewQuery);
+  Object.assign(f.page, { reviewVersion:1, tradeReview:true, window,
+    coveredIntervals:[{...window, to:window.to+1, reason:'observed'}] });
+  const port = f.open(panel);
+  const verify = await port.send(trends);
+  assert.equal(verify.op, 'verify');
+  assert.equal(f.calls.length, 0);
+  const result = await port.send({ op:'verified', challenge:verify.challenge });
+  assert.deepEqual(result.output, trendJapanese);
+  assert.equal(result.marketContext?.priorNews, 8);
+  assert.deepEqual(f.calls.map(c => c.route), ['search','trends']);
+  assert.deepEqual(f.calls[0].body, reviewQuery);
+  assert.deepEqual(f.calls[1].body, {version:1, locale:'ja', stats, marketContext:result.marketContext});
+  const model = JSON.parse(prepareTrendAnalysis(f.calls[1].body).body);
+  assert.deepEqual(JSON.parse(model.input), f.calls[1].body);
+  assert.match(model.instructions, /alignedLaterFavorable/);
+  assert.notEqual(f.calls[0].options.headers.Authorization, f.calls[1].options.headers.Authorization);
+  assert.match(f.calls[1].url, /\/v2\/public\/fundamentals\/trends$/);
+  assert.equal(f.sessionAccess.length, 0);
+});
+
+test('leaving the trade list while fetching trend context cancels before sending any aggregates', async t => {
+  let started;
+  const fetching = new Promise(resolve => { started = resolve; });
+  const f = fixture(t, ({route, options}) => {
+    if (route !== 'search') return;
+    started();
+    return new Promise((resolve, reject) => {
+      options.signal.addEventListener('abort', () => reject(options.signal.reason), {once:true});
+    });
+  }, {publicMode:true});
+  const port = f.open(panel);
+  const { challenge } = await port.send(trends);
+  port.post({op:'verified', challenge});
+  await fetching;
+  port.close();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.calls[0].options.signal.aborted, true);
+  assert.deepEqual(f.calls.map(c => c.route), ['search']);
+  assert.deepEqual(port.messages.map(m => m.op), ['verify']);
+});
+
+test('trend review validates scope, challenge, quota and prose even without market evidence', async t => {
+  const f = fixture(t, ({route}, state) => {
+    if (route === 'quota' && state.noQuota) return Response.json({remaining:{standard:0}});
+    if (route === 'trends') return Response.json({analysis:state.invalid ? {} : trendJapanese, remaining:{standard:1}});
+  });
+  assert.equal((await f.open().send({...trends, stats:{...stats, account:'wallet'}})).code, 'invalid_request');
+  assert.equal((await f.open().send({...trends, points:points.slice(1)})).code, 'invalid_request');
+  const preview = f.open();
+  await preview.send(trends);
+  assert.equal((await preview.send({op:'verified', challenge:'old'})).code, 'invalid_request');
+  assert.equal(f.calls.length, 0);
+  async function ask() {
+    const port = f.open();
+    const { challenge } = await port.send(trends);
+    return port.send({op:'verified', challenge});
+  }
+  f.noQuota = true;
+  assert.equal((await ask()).code, 'quota_exceeded');
+  assert.deepEqual(f.calls.map(c => c.route), ['quota']);
+  f.noQuota = false;
+  delete f.storage[searchKey];
+  assert.deepEqual((await ask()).output, trendJapanese);
+  assert.deepEqual(f.calls.at(-1).body, { version:1, locale:'ja', stats });
+  assert.match(f.calls.at(-1).url, /8787\/v2\/fundamentals\/trends$/);
+  f.invalid = true;
+  assert.equal((await ask()).code, 'invalid_output');
+  const pending = f.open();
+  await pending.send(trends);
+  f.erase({venue:'bulk', account:'wallet'});
+  assert.ok(pending.closed);
+});
 
 async function reviewPanel(f) {
   await f.attach(handoff);

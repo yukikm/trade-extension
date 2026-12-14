@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { betaExtensionOrigin as origin } from '../scripts/beta-identity.js';
 import { canonicalHash, modelInput, reviewDisplay, selectEvidence, validPage } from '../extension/fundamentals.js';
 import { exampleRequests, explanationSpec, validExplanation } from '../extension/explanation-contract.js';
+import { trendInput, trendOutput } from './fixtures/trend-review.js';
 
 const config = JSON.parse(readFileSync(new URL('../server/worker/wrangler.jsonc', import.meta.url)));
 const code = randomBytes(32).toString('base64url');
@@ -281,6 +282,8 @@ test('fundamentals invite gate isolates search and model authorization, and cons
   const ask = (token, status, id = randomUUID()) => send(path + 'analyze', status, { token, id, body });
   await ask(owner.token, 401);
   await ask(stranger.token, 403);
+  await send(path + 'trends', 401, { token:owner.token, id:randomUUID(), body:trendInput });
+  await send(path + 'trends', 403, { token:stranger.token, id:randomUUID(), body:trendInput });
   // F2 can be outside the private selection for the earlier bar, but
   // becomes mandatory for the last bar of the hour, even with a valid hash.
   const lastBar = { ...market, start: end - 300000, end };
@@ -305,6 +308,8 @@ test('fundamentals invite gate isolates search and model authorization, and cons
   }
   body.snapshotId = (await send(path + 'search', 200, { token: owner.token, body: query })).snapshotId;
   assert.equal((await ask(user.token, 429)).code, 'quota_exceeded');
+  assert.equal((await send(path + 'trends', 429,
+    { token:user.token, id:randomUUID(), body:trendInput })).code, 'quota_exceeded');
   assert.equal(calls(), 10);
 });
 
@@ -434,10 +439,10 @@ async function publicApp(t, { env = {}, policy = {}, bulletins, publisher, price
     complete(input) {
       inputs.push(input);
       const review = input.archive?.length ? {refs:['A1'], summary:'A network upgrade was discussed before the candle.'} :
-        input.articles.length ? {refs:['F1'], summary:'The adoption report preceded a rise in price.'} :
+        input.articles?.length ? {refs:['F1'], summary:'The adoption report preceded a rise in price.'} :
           {refs:[], summary:'Spot rose during the selected candle.'};
       if (input.retrospective) review.retrospective = {refs:['B1'],summary:'Later reports discussed network activity.'};
-      const result = input.review ? {synthesis:review} :
+      const result = input.stats ? trendOutput : input.review ? {synthesis:review} :
         { focus: 'price', events: [{ ref: 'F1', summary: 'A provider adopted the asset for payments.',
         channel: 'demand', stage: 'active', effect: 'positive', uncertainty: 'none' }],
         synthesis: { refs: ['F1'], summary: 'The payment report preceded a spot pool rise. CoinGecko also shows a higher price.' } };
@@ -637,6 +642,28 @@ test('public reviews retain a matching Unchained link for display only, without 
     refs:selected.refs, snapshotId:page.snapshotId, inputHash:await canonicalHash(input) }, {id:randomUUID()});
   assert.deepEqual(inputs, [input]);
   assert.doesNotMatch(JSON.stringify(inputs), /originalUrl|unchainedcrypto\.com/);
+});
+
+test('public aggregate trends enforce caller, request, budget and connection limits without search sessions', async t => {
+  const { request, inputs, calls } = await publicApp(t, { policy:{searchLimit:2}, invites:[] });
+  const id = randomUUID();
+  await request('trends', 401, undefined, trendInput, {id});
+  await request('trends', 403, operation(), trendInput, {id, from:null});
+  await request('trends', 400, operation(), trendInput);
+  await request('trends', 400, operation(), {...trendInput, account:'private'}, {id});
+  assert.equal(calls(), 0);
+  const result = await request('trends', 200, operation(), trendInput, {id});
+  assert.deepEqual(result.analysis, trendOutput);
+  assert.deepEqual(result.remaining, publicRemaining);
+  assert.deepEqual(inputs, [trendInput]);
+  await request('trends', 409, operation(), trendInput, {id});
+  await request('trends', 200, operation(), trendInput, {id:randomUUID()});
+  await request('trends', 429, operation(), trendInput, {id:randomUUID()});
+  await request('trends', 200, operation(), trendInput, {id, ip:otherIp});
+  assert.equal(calls(), 3);
+  const blocked = await publicApp(t, {env:{FUNDAMENTALS_PUBLIC_BUDGET_MICROS:'1'}});
+  assert.equal((await blocked.request('trends', 429, operation(), trendInput, {id})).code, 'budget_exceeded');
+  assert.equal(blocked.calls(), 0);
 });
 
 test('public fundamentals binds a newly discovered ticker to one spot pool before charging for analysis', async t => {

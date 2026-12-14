@@ -10,6 +10,15 @@
     return typeof symbol === 'string' && normalize(symbol) === symbol && !/-(?:USD|USDC|USDT|PERP)$/.test(symbol);
   }
 
+  // Both individual position reviews and the recent sample use the same
+  // public reference asset. This never determines order sizing or identity.
+  function spotReferenceAsset(position) {
+    if (typeof position?.symbol !== 'string') return null;
+    if (position.venue && !['bulk','phoenix','pacifica','jupiter','gmtrade'].includes(position.venue)) return null;
+    const symbol = position.symbol.replace(/(?:[-/](?:USD|USDC|USDT|PERP))+$/i, '').toUpperCase();
+    return isMarketSymbol(symbol) ? symbol : null;
+  }
+
   const venues = Object.freeze({
     'app.bulk.trade': 'bulk',
     'app.pacifica.fi': 'pacifica',
@@ -143,7 +152,7 @@
   }
 
   globalThis.PerpAtlasHistoryMarket = Object.freeze({
-    venues, normalize, isMarketSymbol, nativeSymbol, selected, current, fromUrl, usesSelection,
+    venues, normalize, isMarketSymbol, spotReferenceAsset, nativeSymbol, selected, current, fromUrl, usesSelection,
     isTradingPage: value => route(value) !== null,
   });
 })();

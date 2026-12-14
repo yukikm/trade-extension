@@ -7,6 +7,7 @@ import { initializeDerived, readClickProjection } from './derived-history.js';
 import { tr } from './i18n.js';
 import { closedBy, fileLane } from './review.js';
 import { gmtradeDisplayOrder } from './gmtrade-order.js';
+import './trade-trends.js';
 
 // Never join across quote currencies or match symbol prefixes. The BULK and
 // GMTrade routes use BASE-USD while the extension passes the base symbol.
@@ -260,7 +261,7 @@ function fillTime(row, evidence) {
   return times.size === 1 ? [...times][0] : null;
 }
 
-export function clickSummary(rows, evidence = {}, now = Date.now(), { recent, selected, review } = {}) {
+export function clickSummary(rows, evidence = {}, now = Date.now(), { recent, selected, review, symbol } = {}) {
   if (!rows?.length) return null;
   const latest = [];
   let count = 0, wins = 0, net = 0n;
@@ -278,9 +279,13 @@ export function clickSummary(rows, evidence = {}, now = Date.now(), { recent, se
   }
   const row = selected ? rows.find(p => p.matchKey === selected && closedBy(p, now)) :
     matchPosition(rows, evidence ?? {}, now);
-  if (!count && !row) return null;
+  // Closed positions without settled net P&L still provide timing and
+  // direction evidence. Keep the existing net totals and row links intact.
+  const trends = recent && globalThis.PerpAtlasTradeTrends.summarize(rows, { source:'import', symbol, now });
+  if (!count && !row && !trends) return null;
   return { count, wins, net: displayValue(net), netLabel: reviewUsd(textAmount(net)), ...(row && { matched: publicTrade(row) }),
     ...(recent && {recent:latest}),
+    ...(trends && {trends}),
     ...(review && row && {fillTime:selected ? row.closedAt : fillTime(row, evidence)}),
     ...(row?.matchKey && { matchKey: row.matchKey, matchedNetLabel: reviewUsd(row.tradeNet ?? row.net) }) };
 }
@@ -344,7 +349,7 @@ export async function reviewRowEvidence(evidence) {
 
 export async function clickHistory(venue, symbol, evidence = {}, options) {
   const verified = await reviewRowEvidence(evidence);
-  return withMarketRows(venue, symbol, rows => clickSummary(rows, verified, Date.now(), options));
+  return withMarketRows(venue, symbol, rows => clickSummary(rows, verified, Date.now(), { ...options, symbol }));
 }
 
 export async function clickReviewTarget(venue, { symbol, matchKey, evidence }) {

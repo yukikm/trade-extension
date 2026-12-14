@@ -73,10 +73,11 @@ async function fundamentalsRequest(request, env, origin, action, path, isPublic)
     headers.set('x-source-hash', publicSource(env, address));
   }
   if (action === 'pair') headers.set('x-source-hash', hash(request.headers.get('cf-connecting-ip') || 'local'));
-  if (action === 'analyze') headers.set('x-request-id', request.headers.get('x-request-id') || '');
+  const model = action === 'analyze' || action === 'trends';
+  if (model) headers.set('x-request-id', request.headers.get('x-request-id') || '');
   return env.GATE.getByName(isPublic ? publicGate : 'beta-v1').fetch('https://gate.internal' + path, {
     method: 'POST', headers, signal: request.signal,
-    body: action === 'search' || action === 'analyze' ? JSON.stringify(body) : undefined,
+    body: action === 'search' || model ? JSON.stringify(body) : undefined,
   });
 }
 

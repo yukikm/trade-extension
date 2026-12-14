@@ -1,4 +1,5 @@
 import './history-market.js';
+import './trade-trends.js';
 import { bulkSubaccount, completeBulkPages, loadFirstHistoryPage, loadJupiterPreviewMarkets, publicKey, request } from './account.js';
 import { decimal, displayValue, numeric, UNIT } from './decimal.js';
 import { gmtradeOwnerPage } from './gmtrade.js';
@@ -9,7 +10,7 @@ import { reconstructPositions } from './review.js';
 // A display-only projection of the exchange's records. Never return raw wallet,
 // order or transaction IDs, or use these rounded amounts for the journal.
 // P&L is reported gross, fees are positive costs (negative for credits).
-const limit = 20;
+const { limit } = globalThis.PerpAtlasTradeTrends;
 const { normalize } = globalThis.PerpAtlasHistoryMarket;
 const action = { 新規: 'open', 増玉: 'increase', 部分決済: 'decrease', 決済: 'close', 最終決済: 'close' };
 function recent(records, project, partial = false) {
@@ -126,14 +127,19 @@ function pacificaRows(history, symbol, partial) {
   if (!events) return { unmapped: true };
   const { open, closed } = reconstructPositions({ events });
   const rows = [];
+  let fills = 0, funding = 0;
   for (const position of [...open, ...closed]) {
-    const needed = limit - rows.length;
-    if (!needed) break;
+    if (fills === limit) break;
     const side = position.side;
-    for (const e of position.events.slice(-needed).reverse()) {
-      rows.push(e.type === 'funding'
-        ? { time: e.time, side, kind: 'funding', fee: Number(e.amount) }
-        : pacificaFill(e, side, action[e.action]));
+    // Funding is displayed alongside fills, but never uses a trade slot.
+    for (let i = position.events.length - 1; i >= 0 && fills < limit; i--) {
+      const e = position.events[i];
+      if (e.type === 'funding') {
+        if (funding++ < limit) rows.push({ time: e.time, side, kind:'funding', fee: Number(e.amount) });
+      } else {
+        rows.push(pacificaFill(e, side, action[e.action]));
+        fills++;
+      }
     }
   }
   return { count: events.length, rows, partial: false };

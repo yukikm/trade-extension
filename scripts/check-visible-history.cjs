@@ -10,6 +10,7 @@ const { extension, launchOptions } = require('./extension-browser.cjs');
   try {
     const page = await browser.newPage();
     await page.addScriptTag({ path: path.join(extension, 'history-market.js') });
+    await page.addScriptTag({ path: path.join(extension, 'trade-trends.js') });
     await page.addScriptTag({ path: path.join(extension, 'click-rows.js') });
     const read = (venue = 'pacifica', symbol = 'SOL') => page.evaluate(
       args => PerpAtlasRows.visibleHistory(...args), [venue, symbol]);
@@ -38,9 +39,9 @@ const { extension, launchOptions } = require('./extension-browser.cjs');
     assert.deepEqual(await read(), [expected(7)]);
     await page.locator('table').last().evaluate(el => el.remove());
     assert.deepEqual(await read(), []);
-    await page.setContent(table(Array.from({ length: 25 }, (_, i) => fill(i)).join('')));
-    assert.deepEqual(await read(), Array.from({ length: 20 }, (_, i) => expected(24 - i)));
-    assert.deepEqual(await read('bulk', null), Array.from({ length: 20 }, (_, i) => expected(24 - i)));
+    await page.setContent(table(Array.from({ length: 55 }, (_, i) => fill(i)).join('')));
+    assert.deepEqual(await read(), Array.from({ length: 50 }, (_, i) => expected(54 - i)));
+    assert.deepEqual(await read('bulk', null), Array.from({ length: 50 }, (_, i) => expected(54 - i)));
 
     const tickers = ['kBONK', '1000PEPE', 'XAU.v2', 'DOGE_FUT', 'LONG-COIN', 'A'.repeat(32)];
     const listed = tickers.map((ticker, i) =>

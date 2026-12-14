@@ -6,6 +6,8 @@ import { reviewUsd } from './review-money.js';
 import { localHistoryChanges } from './review-history.js';
 import { contextFromUrl, venueTabPatterns } from './venue-context.js';
 import { mountFundamentals } from './fundamentals-page.js';
+import './trade-trends.js';
+import './trade-trends-ui.js';
 
 const market = globalThis.PerpAtlasHistoryMarket;
 const names = { bulk: 'BULK', pacifica: 'Pacifica', phoenix: 'Phoenix', jupiter: 'Jupiter Perps', gmtrade: 'GMTrade' };
@@ -146,7 +148,7 @@ function display(host, data, venue, symbol) {
   const info = el('p', labels.filter(Boolean).join(' · '));
   info.append(checked);
   host.append(info);
-  let current;
+  let current, trends;
   if (rows.length) {
     const targets = rows.map(row => tradeTarget(row, venue, symbol, screen));
     const region = el('section', null, 'trade-review');
@@ -231,10 +233,15 @@ function display(host, data, venue, symbol) {
     else if (globalThis.chrome?.runtime?.id && rows.some(row => row.kind !== 'funding')) host.append(el('p', tr(
       '約定日時を確認できません。日時のある履歴を取引所で開くか、下から取り込んでください。',
       'No verified fill time. Open dated fills on the exchange or import history below.')));
+    if (globalThis.chrome?.runtime?.id) {
+      trends = globalThis.PerpAtlasTrendUI.create({valid:() => host.isConnected && !host.classList.contains('review-checking')});
+      trends.update({rows, source:screen ? 'screen' : 'auto', symbol, venue});
+      host.append(trends.node);
+    }
     host.append(grid, region);
   }
   else host.append(el('p', tr('この銘柄の取引は取得範囲にありません。', 'No trades for this market in the available history.')));
-  return { verify, dispose:() => current?.dispose() };
+  return { verify, dispose() { current?.dispose(); trends?.dispose(); } };
 }
 
 // Keep the live preview separate from the journal, its stats and plan matching.

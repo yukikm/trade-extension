@@ -11,6 +11,8 @@ import { contextFromUrl } from './venue-context.js';
 import { automaticReviews, reviewPreference } from './review-preference.js';
 import { ready, currentLanguage } from './i18n.js';
 import { isDashboard, isPanelSender } from './panel-sender.js';
+import { collectTrendContext, validTrendPoints } from './trend-context.js';
+import { validTrendInput, validTrendOutput } from './trend-review.js';
 
 const searchKey = 'perp-atlas/fundamentals-session';
 const aiKey = 'perp-atlas/explanation-session';
@@ -96,7 +98,7 @@ async function request(publicMode, route, signal, bearer, body, id) {
     const code = /^[a-z_]{1,48}$/.test(data?.code ?? '') ? data.code : 'source_unavailable';
     // The public capability covers all stages. Paired searches have a
     // separate AI license, so losing that license needn't erase the news.
-    const aiOnly = (!publicMode && route === 'quota') || (route === 'analyze' &&
+    const aiOnly = (!publicMode && route === 'quota') || (['analyze','trends'].includes(route) &&
       (code === 'feature_disabled' || code === 'duplicate_request'));
     const revoke = code === 'fundamentals_disabled' || ((publicMode || route === 'search') && res.status === 401);
     throw failed(code, !aiOnly && [403,409].includes(res.status), revoke);
@@ -156,7 +158,7 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       notifyPreference(newValue === undefined || newValue === true);
     }
     if (!publicMode && area === 'session') {
-      if (changes[searchKey]) cancelWhere(view => !!view.context);
+      if (changes[searchKey]) cancelWhere(view => !!view.context || view.trends);
       if (changes[aiKey]) cancelWhere(view => !!view.ai || !!view.review);
     }
   });
@@ -286,6 +288,56 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       timer.unref?.();
       reply(view.articles, 'articles');
     }
+    // A trend review is always manual. Nothing is looked up until the source
+    // panel has confirmed that the selected history is still on screen.
+    async function prepareTrends({ locale, stats, points }) {
+      view.trends = true;
+      await ready;
+      const input = { version:1, locale, stats };
+      if (locale !== currentLanguage() || !validTrendInput(input) || !validTrendPoints(points, stats))
+        throw failed('invalid_request');
+      view.locale = locale;
+      await permitted();
+      view.ai = publicMode ? publicOperation() : await session(aiKey);
+      if (!active(view.ai)) throw failed('settings');
+      view.search = publicMode ? null : await session(searchKey);
+      view.until = Math.min(view.ai.expiresAt, (Math.floor(Date.now() / 86_400_000) + 1) * 86_400_000);
+      preview = { challenge:crypto.randomUUID(), input, points };
+      reply({ op:'verify', challenge:preview.challenge }, 'verify-trends');
+    }
+    async function analyzeTrends() {
+      async function checkTrends() {
+        await permitted();
+        if (!publicMode && (await session(aiKey))?.token !== view.ai.token) throw failed('unauthorized');
+        signal.throwIfAborted();
+        if (!active(view.ai) || currentLanguage() !== view.locale || Date.now() >= view.until) throw stale();
+      }
+      const { input, points } = preview;
+      await checkTrends();
+      if (!publicMode) {
+        const { remaining } = await sendRequest('quota', signal, view.ai.token);
+        if (!Number.isSafeInteger(remaining?.standard) || remaining.standard <= 0) throw failed('quota_exceeded');
+      }
+      if (publicMode || active(view.search)) {
+        const marketContext = await collectTrendContext(points, query => {
+          // Each lookup owns its own snapshot and continuation chain. Only
+          // the rounded market query ever leaves the extension here.
+          const search = publicMode ? publicOperation() : view.search;
+          return loadSearch(query, async body => {
+            await checkTrends();
+            if (!active(search) || (!publicMode && (await session(searchKey))?.token !== search.token)) throw stale();
+            return sendRequest('search', signal, search.token, body);
+          });
+        }, signal);
+        if (marketContext) input.marketContext = marketContext;
+      }
+      await checkTrends();
+      if (!validTrendInput(input)) throw failed('invalid_request');
+      const { analysis, remaining } = await sendRequest('trends', signal, view.ai.token, input, crypto.randomUUID());
+      await checkTrends();
+      if (!validTrendOutput(input, analysis)) throw failed('invalid_output');
+      reply({ op:'result', output:analysis, remaining, marketContext:input.marketContext });
+    }
     async function search({ context, locale }) {
       await ready;
       if (!validTarget(context, venue) || locale !== currentLanguage()) throw failed('invalid_request');
@@ -414,10 +466,13 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       const prior = stage, { op } = message;
       stage = 'busy';
       if (prior === 'start') {
+        if (!handoff && op === 'trends') return prepareTrends(message);
         if (dashboard && !publicMode && ['pair','unpair','status'].includes(op)) return settings(message);
         if (handoff && op === 'claim') return claim(message.token);
         if (!handoff && op === 'search') return search(message);
       }
+      if (prior === 'verify-trends' && op === 'verified' && message.challenge === preview.challenge)
+        return analyzeTrends();
       if (prior === 'articles' && view.articles.ai && !view.articles.selection.reason) {
         if (op === 'auto' && !handoff && view.review) {
           if (!view.articles.automatic || !await autoEnabled()) return cancelAutomatic();
@@ -481,6 +536,8 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       });
     });
   });
-  return ({ venue, account }) => cancelWhere(({ context }) => context?.owner?.venue === venue &&
-    context.owner.account === account);
+  // Trend inputs deliberately have no account identifiers. Cancel all active
+  // trend requests on erasure instead of trying to match an anonymous set.
+  return ({ venue, account }) => cancelWhere(({ context, trends }) => trends ||
+    context?.owner?.venue === venue && context.owner.account === account);
 }

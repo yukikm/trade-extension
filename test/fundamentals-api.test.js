@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createMarketServer } from '../server/market-api.js';
 import { openLocalCollection } from '../server/fundamentals-local.js';
+import { trendInput, trendOutput, points } from './fixtures/trend-review.js';
 import { canonicalHash, evaluateEvidence, evidenceWindow, modelInput, selectEvidence,
   validOutput, validPage } from '../extension/fundamentals.js';
 
@@ -79,6 +80,42 @@ async function start(test, { key = 'test', fetcher = success, versions = [articl
   const ask = (token, input, status, id = randomUUID()) => send('analyze', status, input, token, { id });
   return { env, calls, reads, clock, send, pair, model, remaining, read, ask, collector };
 }
+
+test('recent-trade trends send aggregate counts once, reject private fields and share the model quota', async t => {
+  const { send, calls, reads, pair, model, remaining } = await start(t, {
+    fetcher:() => completion(trendOutput),
+  });
+  const token = await model(), id = randomUUID();
+  const ask = (body, status) => send('trends', status, body, token, {id});
+  await send('trends', 401, trendInput, await pair(), {id});
+  await send('trends', 400, trendInput, token);
+  await ask({...trendInput, points}, 400);
+  await ask({...trendInput, stats:{...trendInput.stats, account:'private'}}, 400);
+  await ask({...trendInput, marketContext:{covered:8, asset:'SOL'}}, 400);
+  assert.equal(calls.length, 0);
+  assert.equal(await remaining(token), 10);
+  assert.deepEqual((await ask(trendInput, 200)).analysis, trendOutput);
+  assert.equal(await remaining(token), 9);
+  await ask(trendInput, 409);
+  assert.equal(calls.length, 1);
+  assert.equal(reads.length, 0);
+  const modelRequest = JSON.parse(calls[0][1].body);
+  assert.equal(modelRequest.store, false);
+  assert.equal(modelRequest.text.format.strict, true);
+  assert.deepEqual(JSON.parse(modelRequest.input), trendInput);
+  assert.match(modelRequest.instructions, /No market or news comparison/);
+});
+
+test('trends reject unsupported counts, instructions and missing sections in the model reply', async t => {
+  let output;
+  const { send, model } = await start(t, { fetcher:() => completion(output) });
+  const token = await model();
+  for (const next of ['There were 999 trades.', 'Buy now.', 'The loss was $4.', null]) {
+    output = { ...trendOutput, next };
+    const result = await send('trends', 503, trendInput, token, {id:randomUUID()});
+    assert.equal(result.code, 'invalid_explanation');
+  }
+});
 
 async function analysis({snapshotId}) {
   const item = { ref: 'F1', articleId: article.articleId, versionHash: article.versionHash, relation: 'before' };
