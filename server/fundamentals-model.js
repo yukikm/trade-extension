@@ -1,7 +1,7 @@
 import schema from '../docs/detail/fundamentals-output.schema.json' with { type: 'json' };
 import {
   canonicalHash, coinGeckoContext, compareArticleIds, compareInstant, modelInput, parseInstant, sendIssue,
-  reviewSections, reviewSpan, reviewTextLimit, validArticleId, validOutput, validReview, validVersion,
+  reviewSections, reviewSpan, reviewTextLimit, selectEvidence, validArticleId, validOutput, validReview, validVersion,
 } from '../extension/fundamentals.js';
 import { validSpotMarket } from '../extension/spot-series.js';
 import { isMarketSymbol as supported } from '../extension/markets.js';
@@ -192,7 +192,7 @@ const detailInstructions = [
 
 // The chart selection is the venue candle. The pool often moves in the
 // opposite direction. Derive directions only from validated numeric fields.
-function reviewPrompt({review, market}) {
+function reviewPrompt({review, market, archive}) {
   if (review.kind !== 'candle') return reviewInstructions;
   const movement = value => Number(value) > 0 ? 'rose' : Number(value) < 0 ? 'fell' : 'was flat';
   const spot = market.price != null ? 'The separate spot pool ' + movement(market.price) + '.' : 'Spot movement is unavailable.';
@@ -201,6 +201,11 @@ function reviewPrompt({review, market}) {
     ? 'The selected ' + venue + ' candle (market.venue.change) ' + movement(market.venue.change) + '.'
     : 'The selected exchange candle return is unknown. Do not infer it from the pool or daily prices.';
   return [reviewInstructions, selected, spot,
+    ...(archive?.length ? [
+      'Archive entries (A refs) are topics inferred from headlines and publisher dates. They are not full reports or verified events. Use availableAt for the latest version.',
+      'Include a specific archive topic in the summary and explain its relevance and timing in the news section if requested. Include its A ref in synthesis.refs. Consider all entries and cite only those used.',
+      'Treat forecasts, chart patterns and targets as commentary. Respect denials and pending status. Do not infer a direction, outcome, cause, speaker or other facts missing from the labels. Do not quote or reconstruct titles. Avoid the English words buy, sell and price target in prose.',
+    ] : []),
     'Identify each available move by its own name in the first sentence. Volume relative to the median refers only to the spot pool.',
     'Use 先物 for perpetual, オラクル for oracle and 現物 for spot in Japanese.'].join(' ');
 }
@@ -210,9 +215,10 @@ function reviewPrompt({review, market}) {
 export async function prepareAnalysis(request, snapshot, now) {
   const review = request?.review;
   const detailed = !!review && request.detail === true;
+  const useArchive = review?.kind === 'candle' && request.archiveReview === true;
   if ((review !== undefined && !validReview(review)) ||
       !keys(request, ['version', 'locale', 'asset', 'snapshotId', 'refs', 'market', 'inputHash',
-        ...(review ? ['review'] : []), ...(detailed ? ['detail'] : [])])) throw invalid();
+        ...(review ? ['review'] : []), ...(detailed ? ['detail'] : []), ...(useArchive ? ['archiveReview'] : [])])) throw invalid();
   const { version, locale, asset, snapshotId, refs, market, inputHash } = request;
   if (version !== 1 || !['ja', 'en'].includes(locale) || !supported(asset) || !token(snapshotId) ||
       !digest(inputHash) || !Array.isArray(refs) || (!review && refs.length < 1) || refs.length > 5) throw invalid();
@@ -232,8 +238,12 @@ export async function prepareAnalysis(request, snapshot, now) {
       !(snapshot.expiresAt > now) || !Number.isSafeInteger(snapshot.fetchedAt) || snapshot.fetchedAt > now ||
       !snapshot.window || !Array.isArray(snapshot.versions) || !Array.isArray(snapshot.exclusions)) throw changed();
   const coinGecko = coinGeckoContext(snapshot, market.end);
-  if (review ? (!coinGecko && !market.price && !refs.length) : coinGecko === null) throw changed();
-  const input = modelInput(asset, locale, market, reconstruct(request, snapshot), coinGecko, review);
+  // Older clients omit the flag and retain their original preview hash.
+  // New clients cannot supply archive text, topics, dates or references.
+  const archive = useArchive && selectEvidence({asset, start:market.start, end:market.end, review}, snapshot, market).archive;
+  if (useArchive && !archive?.length) throw changed();
+  if (review ? (!coinGecko && !market.price && !refs.length && !archive) : coinGecko === null) throw changed();
+  const input = modelInput(asset, locale, market, reconstruct(request, snapshot), coinGecko, review, archive);
   if (await canonicalHash(input) !== inputHash) throw changed();
   const maxOutput = review ? 1024 : tier.maxOutput;
   const body = JSON.stringify({
@@ -242,7 +252,7 @@ export async function prepareAnalysis(request, snapshot, now) {
       coinGecko ? instructions + ' ' + combinedInstructions : instructions,
     input: JSON.stringify(input),
     text: { format: { type: 'json_schema', name: 'fundamentals', strict: true,
-      schema: review ? reviewSchema(input.articles, detailed) : coinGecko ? combinedSchema : schema } },
+      schema: review ? reviewSchema([...input.articles, ...(input.archive ?? [])], detailed) : coinGecko ? combinedSchema : schema } },
   });
   const bytes = new TextEncoder().encode(body).length;
   if (bytes > 24 * 1024) throw new ApiError(400, 'input_too_large');

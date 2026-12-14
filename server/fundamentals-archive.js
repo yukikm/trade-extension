@@ -1,5 +1,6 @@
 // Only the UTC date range goes to this publisher. Match symbols locally.
-// An archive entry is a link for the reader, never evidence for the model.
+// Article text and URLs stay outside AI requests. For closed candles the
+// shared selector derives fixed topic labels and dates from this index.
 import { articleText, mentions, parseInstant, validArchiveHeadline } from '../extension/fundamentals.js';
 import { readPage } from './fundamentals-json.js';
 

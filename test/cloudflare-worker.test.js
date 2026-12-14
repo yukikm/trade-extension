@@ -432,7 +432,10 @@ async function publicApp(t, { env = {}, policy = {}, bulletins, publisher, count
     },
     complete(input) {
       inputs.push(input);
-      const result = input.review ? {synthesis:{refs:['F1'],summary:'The adoption report preceded a rise in price.'}} :
+      const review = input.archive?.length ? {refs:['A1'], summary:'A network upgrade was discussed before the candle.'} :
+        input.articles.length ? {refs:['F1'], summary:'The adoption report preceded a rise in price.'} :
+          {refs:[], summary:'Spot rose during the selected candle.'};
+      const result = input.review ? {synthesis:review} :
         { focus: 'price', events: [{ ref: 'F1', summary: 'A provider adopted the asset for payments.',
         channel: 'demand', stage: 'active', effect: 'positive', uncertainty: 'none' }],
         synthesis: { refs: ['F1'], summary: 'The payment report preceded a spot pool rise. CoinGecko also shows a higher price.' } };
@@ -455,22 +458,27 @@ async function publicApp(t, { env = {}, policy = {}, bulletins, publisher, count
   return { ...app, inputs, query, preview, request: send };
 }
 
-test('a public daily candle outside the briefing archive receives dated links, isolated from model evidence', async t => {
+test('a public daily candle can cite pre-close archive topics without sending titles, links or later reports', async t => {
   const day = 86_400_000;
   const end = (Math.floor(Date.now() / day) - 90) * day;
+  const published = end - 2 * day, edited = published + 3_600_000;
+  const iso = time => new Date(time).toISOString();
+  const gmt = time => iso(time).slice(0,19);
   const contacted = [];
   const app = await publicApp(t, { asset:'ZEC', publisher(req) {
     contacted.push(req);
-    return EdgeResponse.json([-1,1].map(n => {
-      const published = new Date(end + n * day).toISOString().slice(0,19);
-      return { title:{rendered:'Zcash network report ' + n}, date_gmt:published, modified_gmt:published,
-        link:'https://crypto.news/zcash-network-' + (n < 0 ? 'earlier' : 'later') + '/' };
-    }));
+    return EdgeResponse.json([
+      { title:{rendered:'Zcash researchers discuss a network upgrade'}, date_gmt:gmt(published),
+        modified_gmt:gmt(edited), link:'https://crypto.news/zcash-network-upgrade/' },
+      { title:{rendered:'Zcash rally faces criticism'}, date_gmt:gmt(end + day),
+        modified_gmt:gmt(end + day), link:'https://crypto.news/zcash-rally-debate/' },
+    ]);
   } });
   const query = { ...app.query, hours:48, bucketEnd:end, reviewVersion:1 };
   const token = operation();
   const page = await app.request('search',200,token,query);
   assert.ok(validPage(query,page));
+  assert.equal(page.archiveReview, true);
   assert.deepEqual(page.gaps.map(g => g.reason), ['archive_limit']);
   assert.equal(contacted.length,1);
   const req = contacted[0];
@@ -482,11 +490,42 @@ test('a public daily candle outside the briefing archive receives dated links, i
   const context = { ...market,asset:'ZEC',review:{kind:'candle'} };
   const selected = selectEvidence(context,page,market);
   const display = reviewDisplay(page,context,selected);
-  assert.equal(display.archiveNews[0].publishedAt,end - day);
+  assert.equal(display.archiveNews[0].publishedAt,published);
+  assert.equal(display.archiveNews[0].ref,'A1');
   assert.equal(display.archiveFollowUp[0].publishedAt,end + day);
+  assert.equal(display.archiveFollowUp[0].ref,undefined);
   assert.deepEqual(selected.articles, []);
   assert.deepEqual(selected.refs, []);
+  const expected = [{ ref:'A1', topics:['network upgrade'], publishedAt:iso(published), availableAt:iso(edited),
+    relation:'before' }];
+  assert.equal(selected.reason,null);
+  assert.deepEqual(selected.archive, expected);
   assert.deepEqual((await app.request('quota',200,token)).remaining, publicRemaining);
+  const { asset, review } = context;
+  const input = modelInput(asset,'en',market,selected.articles,selected.coinGecko,review,selected.archive);
+  assert.deepEqual(input.archive, expected);
+  const base = {version:1, locale:'en', asset, review, refs:selected.refs};
+  const body = { ...base, market, archiveReview:true, snapshotId:page.snapshotId, inputHash:await canonicalHash(input) };
+  // Clients cannot submit archive text or substitute a different topic at the model boundary.
+  await app.request('analyze',400,token,{ ...body, archive:page.archiveNews },{id:randomUUID()});
+  const altered = { ...input, archive:[{ ...expected[0], topics:['price rally'] }] };
+  await app.request('analyze',409,token,{ ...body, inputHash:await canonicalHash(altered) },{id:randomUUID()});
+  assert.equal(app.inputs.length,0);
+  const result = await app.request('analyze',200,token,body,{id:randomUUID()});
+  assert.deepEqual(result.analysis.synthesis.refs,['A1']);
+  assert.deepEqual(app.inputs,[input]);
+  assert.doesNotMatch(JSON.stringify(app.inputs), /zcash|researchers|https:|crypto\.news|rally|criticism/i);
+
+  // Existing clients omit the new capability and still hash only the selected price evidence.
+  const oldToken = operation();
+  const oldPage = await app.request('search',200,oldToken,query);
+  const priced = { ...market, pool:'aerodrome-cbzec-usdc', basis:'assumed', price:'1', volume:null, venue:null };
+  const legacy = modelInput(asset,'en',priced,[],null,review);
+  const oldResult = await app.request('analyze',200,oldToken,{ ...base, market:priced,
+    snapshotId:oldPage.snapshotId, inputHash:await canonicalHash(legacy) },{id:randomUUID()});
+  assert.deepEqual(oldResult.analysis.synthesis.refs,[]);
+  assert.deepEqual(app.inputs[1],legacy);
+  assert.equal(app.inputs[1].archive,undefined);
 });
 
 test('a public candle review keeps its selected interval, separate sources and single-use model charge', async t => {

@@ -102,8 +102,12 @@ function reviewSettings(panel, mode) {
   status.setAttribute('role', 'status');
   label.append(input, tr('自動講評', 'Auto review'));
   host.append(make('summary', tr('AIの講評', 'AI review')), label, make('p', tr(
-    '銘柄・確定足・取引を選ぶと市況と記事をOpenAIに送信します。取引の方向と区分も使いますが、口座、数量、損益、正確な約定時刻は送りません。概要と詳細で通常枠を1回使用します。設定はこのブラウザで共有されます。',
-    'Selecting a market, closed candle or trade sends market data and reports to OpenAI. Trade reviews include side and action. Accounts, size, P&L and exact fill times stay local. Overview and Details use one standard request together. This setting applies across tabs.')), status);
+    '銘柄・確定足・取引を選ぶと、市況と記事の見出し・要旨をOpenAIに送信します。取引の方向と区分も使いますが、口座、数量、損益、正確な約定時刻は送りません。概要と詳細は一度に生成します。設定は全タブで共有されます。',
+    'Selecting a market, closed candle or trade sends market data, headlines and summaries to OpenAI. Trade reviews include side and action. Accounts, size, P&L and exact fill times stay local. Overview and Details use one request. This setting applies across tabs.')));
+  if (publicFundamentals) host.append(make('p', tr(
+    'crypto.newsの過去記事は確定足の講評でのみ使います。直前7日間に公開され、最終更新も確定前の記事を最大20件選び、話題の分類と日時だけを送ります。',
+    'Only candle reviews use the crypto.news archive. They share topic categories and timestamps for up to 20 articles published in the preceding week. The latest edit must also precede the close.')));
+  host.append(status);
   panel.before(host);
   const show = () => { host.hidden = mode.value !== 'live'; };
   show();

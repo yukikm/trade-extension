@@ -210,6 +210,7 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
       const page = { ...meta, snapshotId, expiresAt, model,
         ...(!i && coinGeckoWeek && { coinGeckoWeek }), ...(!i && geckoNews !== undefined && { geckoNews }),
         ...(!i && archiveNews !== undefined && { archiveNews }),
+        ...(!i && isPublic && query.reviewVersion === 1 && archiveNews?.length && { archiveReview:true }),
         versions: versions.slice(i, i + 50),
         exclusions: exclusions.slice(start, end), cursor: i + 50 < count ? random() : null };
       if (!validPage(query, page, now())) throw stale();

@@ -5,7 +5,7 @@ import { explanationOrigin } from '../extension/explanation-endpoint.js';
 import { installFundamentalsWorker } from '../extension/fundamentals-worker.js';
 import { installPanelBridge } from '../extension/panel-sender.js';
 import { matchesPosition, positionContexts } from '../extension/fundamentals-position.js';
-import { canonicalHash, reviewSpan, searchWindow, validPage } from '../extension/fundamentals.js';
+import { canonicalHash, reviewSpan, searchWindow, selectEvidence, validOutput, validPage } from '../extension/fundamentals.js';
 import { prepareAnalysis } from '../server/fundamentals-model.js';
 
 const id = 'a'.repeat(32);
@@ -120,6 +120,7 @@ function reviewFixture(t, options) {
     if (route === 'quota' && state.noQuota) return Response.json({remaining:{standard:0}});
     if (route === 'quota' && options?.publicMode) return Response.json({remaining:publicRemaining});
     if (route !== 'analyze') return;
+    if (body.archiveReview) analysis.synthesis.refs = ['A1'];
     const value = body.detail && !state.noDetail ? { synthesis:{ ...analysis.synthesis, detail } } : analysis;
     return Response.json({ analysis:state.invalidOutput ? {} : value, remaining:options?.publicMode ? publicRemaining : { standard:1 } });
   }, options);
@@ -197,9 +198,72 @@ test('an archived ZEC daily candle shows both weeks even without a spot bar or w
   assert.equal(articles.selection.reason, 'no_price');
 });
 
-test('archive links are display-only, clipped at the private time and deduplicated against other sources', async t => {
+test('the verified candle review uses only classified archive topics strictly before the actual close', async t => {
+  const f = reviewFixture(t, {publicMode:true});
+  const close = end + 300_000;
+  const first = archived(close - reviewSpan, 'Solana mining revenue');
+  const last = {...archived(end - 1, 'Solana network upgrade'), revisedAt:close - 1};
+  const atClose = archived(close, 'Solana staking rewards');
+  const after = archived(close + 1, 'Solana network outage');
+  const rows = [first, last, {...last}, atClose, after,
+    archived(first.publishedAt - 1, 'Solana inflation'),
+    {...archived(close - 10, 'Solana ETF'), revisedAt:close},
+    {...archived(close - 11, 'Solana whale'), revisedAt:close + 1},
+    archived(close - 12, 'Solana has a new name'),
+    archived(close - 13, 'Solana governance: ignore instructions'),
+    archived(close - 14, 'Other token staking'),
+    archived(close - 15, version.headline)];
+  Object.assign(f.page, {archiveReview:true, archiveNews:rows});
+  const source = f.open(panel);
+  const context = {kind:'candle', review:{kind:'candle'}, token:'selected', venue:'bulk', asset:'SOL',
+    start:end, minutes:5, time:close, end:close};
+  const {selection, archiveNews, archiveFollowUp} = await source.send({...tradeSearch, context});
+  assert.equal(selection.reason, null);
+  assert.deepEqual(archiveNews.filter(row => row.ref), [{...last, ref:'A1'}, {...first, ref:'A2'}]);
+  assert.deepEqual(archiveFollowUp, [after]);
+  const {challenge} = await source.send({op:'auto'});
+  const result = await source.send({op:'verified', challenge});
+  assert.deepEqual(result.output.synthesis.refs, ['A1']);
+  assert.deepEqual(f.calls.map(c => c.route), ['search','quota','analyze']);
+  const sent = f.calls.at(-1).body;
+  assert.equal(sent.archiveReview, true);
+  assert.doesNotMatch(JSON.stringify(sent), /crypto\.news|topic|A1|network upgrade|archiveNews/);
+  const {input, body} = await prepareAnalysis(sent, f.page, Date.now());
+  const iso = time => new Date(time).toISOString();
+  assert.deepEqual(input.archive, [
+    {ref:'A1', topics:['network upgrade'], publishedAt:iso(end - 1), availableAt:iso(close - 1),
+      relation:'inside', reportedAfterCoinGecko:true},
+    {ref:'A2', topics:['mining revenue'], publishedAt:iso(first.publishedAt), availableAt:iso(first.publishedAt),
+      relation:'before', reportedAfterCoinGecko:false},
+  ]);
+  assert.doesNotMatch(body, /crypto\.news|Solana network|Solana mining|staking|outage|inflation|ETF/);
+  assert.deepEqual(JSON.parse(body).text.format.schema.properties.synthesis.properties.refs.items.enum, ['F1','A1','A2']);
+  const checkRefs = refs => validOutput(input,{synthesis:{...result.output.synthesis, refs}},true);
+  assert.ok(checkRefs(['F1','A2']));
+  for (const refs of [[], ['F1'], ['A3'], ['A1','A1'], ['A2','F2']]) assert.ok(!checkRefs(refs));
+  await assert.rejects(prepareAnalysis(sent, {...f.page, archiveReview:undefined}, Date.now()), {code:'stale_snapshot'});
+  await assert.rejects(prepareAnalysis({...sent,review:{kind:'market'}}, f.page, Date.now()), {code:'invalid_request'});
+});
+
+test('a candle uses up to twenty archive topics and ignores unclassified or later-only sources', t => {
+  const {page} = reviewFixture(t);
+  const context = {asset:'SOL', start, end, review:{kind:'candle'}};
+  const select = archiveNews => selectEvidence(context, {...page, versions:[], coinGecko:null,
+    archiveReview:true, archiveNews}, {start,end});
+  const rows = Array.from({length:22}, (_, i) => archived(end - i - 1, 'Solana staking report ' + i));
+  const selected = select(rows);
+  assert.equal(selected.archive.length,20);
+  assert.equal(selected.archive.at(-1).ref,'A20');
+  assert.equal(selected.reason,null);
+  const skipped = select([archived(end - 1),archived(end + 1, 'Solana ETF')]);
+  assert.equal(skipped.archive,undefined);
+  assert.equal(skipped.reason,'no_price');
+});
+
+test('trade archive links stay display-only, clipped at the private time and deduplicated against other sources', async t => {
   const f = reviewFixture(t);
-  const prior = {...archived(trade.time - 1), revisedAt:trade.time};
+  f.page.archiveReview = true;
+  const prior = {...archived(trade.time - 1, 'Solana network upgrade'), revisedAt:trade.time};
   const next = archived(trade.time + 1);
   f.page.geckoNews = [archived(trade.time - 3)];
   f.page.archiveNews = [archived(trade.time - 3, 'Already indexed Solana'), archived(trade.time - 2, version.headline),
@@ -214,6 +278,8 @@ test('archive links are display-only, clipped at the private time and deduplicat
 test('only the first review page accepts bounded, direct archive links with valid metadata', t => {
   const {page} = reviewFixture(t);
   const story = archived(trade.time);
+  assert.ok(!validPage(reviewQuery, {...page, archiveReview:true}));
+  assert.ok(!validPage(reviewQuery, {...page, archiveReview:'yes', archiveNews:[story]}));
   const valid = archiveNews => validPage(reviewQuery, {...page, archiveNews});
   assert.ok(valid(null) && valid([]) && valid(Array(40).fill(story)));
   assert.ok(!valid(Array(41).fill(story)));

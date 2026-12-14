@@ -6,7 +6,7 @@
   "name": "Perp Atlas",
   "default_locale": "en",
   "description": "__MSG_description__",
-  "version": "0.28.3",
+  "version": "0.28.4",
   "permissions": [
     "activeTab",
     "scripting",

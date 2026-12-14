@@ -543,7 +543,8 @@
       list(indexed.map(item => headline(item, true)));
     }
     if (archived.length) {
-      if (items.length || indexed.length) area.append(note(tr('過去記事（閲覧用）', 'Archive · For reading only')));
+      if (items.length || indexed.length) area.append(note(archived.some(item => item.ref)
+        ? tr('過去記事', 'Archive') : tr('過去記事（閲覧用）', 'Archive · For reading only')));
       list(archived.map(item => headline(item, true)));
     }
     if (historical && result.review) {
@@ -708,7 +709,9 @@
     const payload = el('pre', approved);
     const trade = input.review?.kind === 'trade';
     region.append(el('h3', input.asset + ' · ' + shortTime(input.market.end)),
-      note(tr('OpenAIに市況と対象時点までの記事を送ります。', 'Send market data and reports available by the selected time to OpenAI.')),
+      note(input.archive?.length ? tr('OpenAIに市況と報道の情報を送ります。crypto.newsの過去記事から送るのは、話題の分類と日時だけです。',
+        'Send market and news data to OpenAI. For archived crypto.news articles, only topic categories and timestamps are shared.') :
+        tr('OpenAIに市況と対象時点までの記事を送ります。', 'Send market data and reports available by the selected time to OpenAI.')),
       ...(trade ? [note(tr('方向と新規・決済などの区分を含みます。口座、数量、損益、正確な約定時刻は送りません。',
         'Includes direction and action. Accounts, sizes, P&L and exact fill times stay on this device.'))] : []),
       ...(remaining.standardDailyLimit === null ? [] : [

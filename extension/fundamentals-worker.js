@@ -372,7 +372,8 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       view.ai = publicMode ? view.search : await session(aiKey);
       if (!active(view.ai)) throw failed('unauthorized');
       const { selection, evidence, context } = view.articles;
-      const input = modelInput(context.asset, view.locale, evidence.market, selection.articles, selection.coinGecko, view.review);
+      const input = modelInput(context.asset, view.locale, evidence.market, selection.articles, selection.coinGecko,
+        view.review, selection.archive);
       const inputHash = await canonicalHash(input);
       await check();
       const midnight = (Math.floor(Date.now() / 86_400_000) + 1) * 86_400_000;
@@ -389,7 +390,8 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       const { selection, evidence } = view.articles;
       const body = { version: 1, locale: view.locale, asset: view.context.asset, snapshotId: view.snapshot,
         refs: selection.refs, market: evidence.market, inputHash: preview.inputHash,
-        ...(view.review && { review:view.review }), ...(view.detail && { detail:true }) };
+        ...(view.review && { review:view.review }), ...(view.detail && { detail:true }),
+        ...(selection.archive && { archiveReview:true }) };
       await check();
       if (preview.automatic && !await autoEnabled()) return cancelAutomatic();
       current();

@@ -6,7 +6,7 @@ Perp Atlas supports **BULK, Pacifica, Phoenix Perp, Jupiter Perps and GMTrade on
 
 ## Install the extension
 
-1. Download and unzip the [v0.28.3 public beta](https://github.com/yukikm/trade-extension/releases/download/v0.28.3-beta/perp-atlas-0.28.3-beta.zip). Keep the extracted folder. If you are working from a source checkout, use its `extension/` folder directly.
+1. Download and unzip the [v0.28.4 public beta](https://github.com/yukikm/trade-extension/releases/download/v0.28.4-beta/perp-atlas-0.28.4-beta.zip). Keep the extracted folder. If you are working from a source checkout, use its `extension/` folder directly.
 2. Open `chrome://extensions` in desktop Chrome. Enable **Developer mode**, choose **Load unpacked** and select the folder that directly contains `manifest.json`.
 3. Pin Perp Atlas in Chrome’s Extensions menu and open a [supported market](README.md#supported-exchanges). If the panel is closed, click the extension icon. The dashboard opens on other sites.
 
@@ -23,7 +23,7 @@ To update an unpacked installation, replace the contents of the same folder, cli
 
 ## Use the local panel
 
-The [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.28.3-beta) includes hosted market and news reviews. You can skip this setup when using the beta.
+The [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.28.4-beta) includes hosted market and news reviews. You can skip this setup when using the beta.
 
 For a source checkout, load the `extension/` folder. To add article search and AI reviews, follow the [personal server setup](server/README.md#personal-local-setup) and run `npm run fundamentals`. In **Market → Connect news and AI**, enter the two separate codes from the terminal. Return to the panel and select **Refresh**.
 
@@ -40,13 +40,15 @@ When you request missing spot candles, the data provider receives the pool and t
 
 ## Fundamentals and market data
 
-In the [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.28.3-beta), select **Market**, a closed candle or a dated trade. The extension requests CoinGecko data and English reports from [Crypto Briefing](server/fundamentals-collection.md) for that asset and time. The hosted service runs on Cloudflare and requires no personal API key or invitation for these reviews. The [source build](#use-the-local-panel) uses the local API.
+In the [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.28.4-beta), select **Market**, a closed candle or a dated trade. The extension requests CoinGecko data and English reports from [Crypto Briefing](server/fundamentals-collection.md) for that asset and time. The hosted service runs on Cloudflare and requires no personal API key or invitation for these reviews. The [source build](#use-the-local-panel) uses the local API.
 
 1. **AI review** assesses the available market data and reports. The **Overview** appears automatically. Expand **Details** for the price and volume comparison, the context and timing of the news, and risks or conflicting signals. Opening the section uses the same response and never makes another request.
 2. **CoinGecko** shows the spot price, changes over about 1 hour, 6 hours, 24 hours and 7 days, daily volume and its change from the previous day, and market cap. The 24-hour graph and range use hourly observations. They can miss intrahour extremes. Open **Market details** for the change in market cap, volume as a share of market cap, pool volume compared with the median of the prior 12 candles and, where available, the exchange move and USD close premium or discount. Check the UTC timestamps. The market snapshot and pool candle may differ in time. Missing comparisons are omitted.
-3. **Related news** lists reports from the seven days leading up to the selection, ordered by the publisher’s update time. Click the report count near **Refresh** to jump there. When a feed stops partway through, verified pages stay visible with a coverage warning. When coverage is sparse, the panel also checks recent headlines indexed by CoinGecko. These separate, publication-dated headlines are excluded from the AI review because their original text cannot be verified. Select a linked headline to open the original in a new tab. **Summary** expands in place. For reports without a source URL, the public beta checks [publisher indexes](server/fundamentals-collection.md) for a unique match. Unmatched titles remain plain text. For dates outside the Crypto Briefing history, the public beta checks the [crypto.news archive](https://crypto.news/) by UTC date range and matches titles on the server. These links are for reading only. For a past candle or trade, **Following 7 days** shows later reports separately and opens automatically when there are no earlier reports.
+3. **Related news** lists reports from the seven days leading up to the selection. Click the report count near **Refresh** to jump there. When a feed stops partway through, verified pages stay visible with a coverage warning. When coverage is sparse, the panel also checks recent headlines indexed by CoinGecko. These separate, publication-dated headlines are excluded from the AI review because their original text cannot be verified. Select a linked headline to open the original in a new tab. **Summary** expands in place. For reports without a source URL, the public beta checks [publisher indexes](server/fundamentals-collection.md) for a unique match. Unmatched titles remain plain text. For dates outside the Crypto Briefing history, the public beta checks the [crypto.news archive](https://crypto.news/) by UTC date range and matches titles on the server. For a past candle or trade, **Following 7 days** shows later reports separately and opens automatically when there are no earlier reports.
 
-**What the AI sees.** The review uses available prices and up to five eligible reports from the preceding week through the selected time. Later reports stay out of the assessment. For a trade, the input may include direction and action, such as opening a long position. It excludes accounts, size, P&L and exact fill times. The search service receives the asset and a rounded time window. Historical results use the text available today and reported update times. Earlier versions may differ.
+**What the AI sees.** The review uses available prices and up to five eligible Crypto Briefing headlines and summaries from the preceding week through the selected time. Later reports stay out of the assessment. For a trade, the input may include direction and action, such as opening a long position. It excludes accounts, size, P&L and exact fill times. The search service receives the asset and a rounded time window. Historical results use the text available today and reported update times. Earlier versions may differ.
+
+**Archived articles in candle reviews.** The public beta can also use up to 20 crypto.news articles published in the seven days before the candle closed. Both publication and the latest edit must precede the close. The service classifies each headline using a fixed list of topics. Unclassified articles remain available to read. OpenAI receives the categories and timing for these articles. It receives no archived headlines, summaries, article text or links. **Cited** marks the sources the review used. Market and trade reviews exclude the archive.
 
 **Auto review is on by default.** Selecting a market, closed candle or trade can send the evidence above to OpenAI. To disable it before your first selection, open Perp Atlas on a non-exchange tab and clear **Public market → AI review → Auto review**. You can also clear **Auto review** in the panel. The setting applies across tabs and survives reloads. You can still read the news and prices. Requests already sent cannot be cancelled. The public beta has no daily review count limit. Reviews share a service budget, and requests that fail after dispatch can still count toward it. Only one review can run at a time from the same IP address. [Comparison explanations](#optional-explanations) require a separate invitation.
 
@@ -288,7 +290,7 @@ npx playwright install chromium
 npm run package
 ```
 
-The build creates `dist/perp-atlas-0.28.3.zip` with `manifest.json` at the archive root. This is the local edition. Use the public beta download for hosted news analysis.
+The build creates `dist/perp-atlas-0.28.4.zip` with `manifest.json` at the archive root. This is the local edition. Use the public beta download for hosted news analysis.
 
 For release checks, run `npm run package:release` to build and verify the local ZIP, hosted beta ZIP and offline demo. Run `npm run check:release -- --browser` to test both packaged editions and the demo in Chromium. Packaging leaves the hosted service unchanged.
 
