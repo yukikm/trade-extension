@@ -195,15 +195,19 @@ const detailInstructions = [
 function reviewPrompt({review, market, archive}) {
   if (review.kind !== 'candle') return reviewInstructions;
   const movement = value => Number(value) > 0 ? 'rose' : Number(value) < 0 ? 'fell' : 'was flat';
-  const spot = market.price != null ? 'The separate spot pool ' + movement(market.price) + '.' : 'Spot movement is unavailable.';
+  const spot = market.price != null ? 'The separate spot pool ' + movement(market.price) + '.' :
+    'Omit the individual spot pool. Distinguish any CoinGecko daily comparison from an exchange candle.';
   const venue = market.venue?.basis === 'oracle' ? 'oracle' : 'perpetual';
+  // The panel can verify an exchange candle even when a gap prevents the
+  // paired spot and venue metrics from entering the approved model input.
   const selected = market.venue
     ? 'The selected ' + venue + ' candle (market.venue.change) ' + movement(market.venue.change) + '.'
-    : 'The selected exchange candle return is unknown. Do not infer it from the pool or daily prices.';
+    : 'The chart can show an exchange return outside this input. Omit any discussion of the exchange return or its availability. Never infer it from the pool or daily prices.';
   return [reviewInstructions, selected, spot,
     ...(archive?.length ? [
       'Archive entries (A refs) are topics inferred from headlines and publisher dates. They are not full reports or verified events. Use availableAt for the latest version.',
       'Include a specific archive topic in the summary and explain its relevance and timing in the news section if requested. Include its A ref in synthesis.refs. Consider all entries and cite only those used.',
+      'When several themes are available, compare the strongest contrasting reports with the supplied market observations. Explain which question the reports leave open for this asset. Focus on their substance, avoiding a list of missing fields.',
       'Treat forecasts, chart patterns and targets as commentary. Respect denials and pending status. Do not infer a direction, outcome, cause, speaker or other facts missing from the labels. Do not quote or reconstruct titles. Avoid the English words buy, sell and price target in prose.',
     ] : []),
     'Identify each available move by its own name in the first sentence. Volume relative to the median refers only to the spot pool.',

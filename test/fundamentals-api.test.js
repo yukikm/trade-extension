@@ -611,7 +611,7 @@ test('the selected candle is the exchange return even when spot moves the other 
   for (const [venue, expected] of [
     [{basis:'trade', unit:'USD', change:'-0.06', spread:'-0.14'}, /selected perpetual candle .* fell/],
     [{basis:'oracle', unit:'USD', change:'0', spread:null}, /selected oracle candle .* was flat/],
-    [null, /exchange candle return is unknown/],
+    [null, /Omit any discussion of the exchange return or its availability/],
   ]) {
     const metrics = {...market, venue, price:'0.06'};
     const page = await app.send('search',200,target,search);

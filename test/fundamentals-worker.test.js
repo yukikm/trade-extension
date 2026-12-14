@@ -238,6 +238,8 @@ test('the verified candle review uses only classified archive topics strictly be
   ]);
   assert.doesNotMatch(body, /crypto\.news|Solana network|Solana mining|staking|outage|inflation|ETF/);
   assert.deepEqual(JSON.parse(body).text.format.schema.properties.synthesis.properties.refs.items.enum, ['F1','A1','A2']);
+  assert.match(JSON.parse(body).instructions, /compare the strongest contrasting reports/);
+  assert.match(JSON.parse(body).instructions, /Omit any discussion of the exchange return/);
   const checkRefs = refs => validOutput(input,{synthesis:{...result.output.synthesis, refs}},true);
   assert.ok(checkRefs(['F1','A2']));
   for (const refs of [[], ['F1'], ['A3'], ['A1','A1'], ['A2','F2']]) assert.ok(!checkRefs(refs));
