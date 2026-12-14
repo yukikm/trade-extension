@@ -2,6 +2,7 @@ import { publicMarketFetch, scopedMarketFetch } from './public-market-reads.js';
 import { capturePanelMarket } from './fundamentals-market.js';
 import { candleCoverage } from './market-coverage.js';
 import { candleContext, priceIndex } from './analysis.js';
+import { formatVolumeRatio } from './spot-regime.js';
 import { summarizeMarket } from './click-market.js';
 import { loadRecentPerp, loadSpotWindow } from './market.js';
 import { commentaryInput, requestCommentary } from './market-details.js';
@@ -43,8 +44,8 @@ export function createMarketOverview({ permitted, clock = Date.now, fetcher = pu
     const perp = market ? priceIndex(perpRead.value, end).get(start, end) : null;
     const spotBars = spotRead.value || [];
     const spot = priceIndex(spotBars, end).get(start, end);
-    const context = candleContext({ spot: spotBars, perp: !oracle && perp ? [perp] : [], time: start, asOf: end });
-    const input = commentaryInput(start, context, null, BAR, symbol);
+    const context = candleContext({ spot: spotBars, perp: perp ? [perp] : [], venue, time: start, asOf: end });
+    const input = commentaryInput(start, oracle ? { ...context, perpChangePct:null } : context, null, BAR, symbol);
     if (input && permission.value && previews.get(tabId) === receipt) {
       Object.assign(receipt, { input, token: crypto.randomUUID(), expires: end + BAR });
     }
@@ -58,6 +59,8 @@ export function createMarketOverview({ permitted, clock = Date.now, fetcher = pu
       retrievedAt: spot || perp ? clock() : null,
       gaps: candleCoverage(spotBars, perpRead.value || [], end - 13 * BAR, end, BAR),
       end, spot: spot && { close: spot.close, high: spot.high, low: spot.low, volume: spot.volume },
+      spotSpreadPct: context.spotSpreadPct,
+      relativeVolume: Number.isFinite(context.volumeRatio) ? formatVolumeRatio(context.volumeRatio) : null,
       spotSource: tr(...poolLabels(symbol, spotBars.spotSpec)), spotStatus: failure(spotRead),
       perpVolume: perp?.volume ?? null, perpStatus: failure(perpRead),
       quote, quoteStatus: failure(tick),

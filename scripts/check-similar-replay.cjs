@@ -211,18 +211,20 @@ async function order(context) {
   assert.match(preview.periods, /30%.*\(7\)/);
   assert.ok(preview.overflow <= 1);
   assert.equal(context.pages().length, tabs);
-  const [dashboard] = await Promise.all([context.waitForEvent('page'), panel.click('#analysis-dashboard')]);
+  let dashboard = await panel.openDetail('#analysis-dashboard');
   await dashboard.locator('#sample').filter({ hasText: '評価' }).waitFor();
   await dashboard.locator('#save:enabled').waitFor();
   assert.equal(await dashboard.locator('#signalMode').inputValue(), 'similar');
   assert.ok(await dashboard.locator('#thresholdPct').isDisabled());
   await assertCount(dashboard, 31);
   assert.match(await dashboard.locator('#presets [role="status"]').textContent(), /SOL replay v1/);
-  await page.bringToFront();
+  await panel.closeDetail(dashboard);
   await panel.click('#panel-order');
   assert.equal(await panel.read(root => root.getElementById('signal-mode').value), 'similar');
   await panel.click('#save');
   await pauseUntil(() => panel.read(root => root.getElementById('status').textContent.includes('保存しました')));
+  await panel.click('#order-analysis');
+  dashboard = await panel.openDetail('#analysis-dashboard', '#save:enabled');
   const plan = await saved(dashboard, 'live');
   assert.equal(plan.signalMode, 'similar');
   assert.equal(plan.preset.conditions.signalMode, 'similar');
@@ -246,6 +248,7 @@ async function order(context) {
   await presets.getByRole('button', { name: '選択した版を適用' }).click();
   const reapplied = await activeRule(dashboard);
   assert.equal(reapplied.id, plan.preset.id, 'time-based panel rule remains active after dashboard reapplication');
+  await dashboard.locator('.panel-settings > summary').click();
   const reload = async () => {
     await dashboard.locator('#reload').click();
     await dashboard.locator('#save:enabled').waitFor();
@@ -264,9 +267,9 @@ async function order(context) {
   await reload();
   assert.equal(await activeRule(dashboard), null, 'reloading cannot certify edited panel exit widths');
 
-  await panel.read(root => { root.getElementById('order-rules').open = false; });
   await presets.locator('summary').click();
   // Both valid endpoints can fall outside the panel's range after conversion to a percentage.
+  const ratios = [];
   for (const [amount, comparison, percent] of [['0.11', '1.1', '1000'], ['0.07', '0.00007', '0.1']]) {
     const name = 'Ratio ' + percent;
     await dashboard.locator('#notional').fill(amount);
@@ -274,15 +277,7 @@ async function order(context) {
     await presets.getByLabel('ルール名').fill(name);
     await presets.getByRole('button', { name: '条件を新しい版として保存' }).click();
     await presets.getByRole('status').filter({ hasText: name + ' v1' }).waitFor();
-    const rule = await activeRule(dashboard);
-    await panel.read(root => { root.getElementById('order-rules').open = true; });
-    await pauseUntil(() => panel.read((root, id) =>
-      [...root.getElementById('rule-list').options].some(opt => opt.value === id), rule.id));
-    await panel.select('rule-list', rule.id);
-    await panel.click('#apply-rule');
-    assert.equal(await panel.read(root => root.getElementById('ratio').value), percent);
-    await ready();
-    await panel.read(root => { root.getElementById('order-rules').open = false; });
+    ratios.push({ rule: await activeRule(dashboard), percent });
   }
   await dashboard.locator('#mode').selectOption('demo');
   assert.equal(await activeRule(dashboard), null, 'a live rule cannot tag a replay plan');
@@ -293,6 +288,19 @@ async function order(context) {
   assert.ok(await activeRule(dashboard));
   await dashboard.locator('#venue').selectOption('pacifica');
   assert.equal(await activeRule(dashboard), null, 'a BULK rule cannot tag a Pacifica plan');
+  await panel.closeDetail(dashboard);
+  await panel.click('#panel-order');
+  await panel.read(root => { root.getElementById('order-rules').open = false; });
+  for (const { rule, percent } of ratios) {
+    await panel.read(root => { root.getElementById('order-rules').open = true; });
+    await pauseUntil(() => panel.read((root, id) =>
+      [...root.getElementById('rule-list').options].some(opt => opt.value === id), rule.id));
+    await panel.select('rule-list', rule.id);
+    await panel.click('#apply-rule');
+    assert.equal(await panel.read(root => root.getElementById('ratio').value), percent);
+    await ready();
+    await panel.read(root => { root.getElementById('order-rules').open = false; });
+  }
 }
 
 async function main() {

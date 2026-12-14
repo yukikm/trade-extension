@@ -25,13 +25,7 @@ export async function openClickReview(venue, message) {
   url.searchParams.set('review', token);
   url.hash = 'journal';
   await storage.set({ [key]: { ...target, until: Date.now() + lifetime } });
-  try {
-    await chrome.tabs.create({ url: url.href });
-    return { opened: true };
-  } catch (error) {
-    await storage.remove(key);
-    throw error;
-  }
+  return { opened:true, url:url.href };
 }
 
 export async function takeClickReview(token, venue, symbol, {

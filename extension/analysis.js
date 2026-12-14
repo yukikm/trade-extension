@@ -47,21 +47,27 @@ export function priceIndex(candles, asOf) {
   };
 }
 
-export function candleContext({ spot, perp, time, asOf = Date.now() }) {
+export function candleContext({ spot, perp, time, venue, mode, asOf = Date.now() }) {
   const spotIndex = priceIndex(spot, asOf);
   const spotBar = spotIndex.get(time);
   const perpBar = priceIndex(perp, asOf).get(time);
   const volumeRatio = spotFeatures(spotIndex, time, asOf)?.volumeRatio ?? null;
-  function change(bar) {
-    if (!bar) return null;
+  function change(bar, reference = bar, field = 'open') {
+    if (!bar || !reference) return null;
     // The chart's numeric open and close may be equal even when the source
     // supplies different decimal prices. Subtract before converting to Number.
-    const open = bar.openExact ?? bar.open, close = bar.closeExact ?? bar.close;
+    const open = reference[field + 'Exact'] ?? reference[field], close = bar.closeExact ?? bar.close;
     if (!positivePrice(open) || !positivePrice(close) ||
-        Number(open) !== Number(bar.open) || Number(close) !== Number(bar.close)) return null;
+        Number(open) !== Number(reference[field]) || Number(close) !== Number(bar.close)) return null;
     return displayValue(decimal(close) - decimal(open)) / Number(open) * 100;
   }
-  return { time, spotChangePct: change(spotBar), perpChangePct: change(perpBar), volumeRatio };
+  // Compare closes of the same confirmed interval, never the latest available
+  // spot point. USDC prices require a conversion before comparison with USD.
+  const sameUnit = mode === 'demo' || (venue && quoteCurrency(venue) === 'USD');
+  const traded = perpBar?.volume == null || Number(perpBar.volume) > 0;
+  const spotSpreadPct = sameUnit && traded && perpBar?.isFinal !== false && spotBar?.isFinal !== false
+    ? change(perpBar, spotBar, 'close') : null;
+  return { time, spotChangePct: change(spotBar), perpChangePct: change(perpBar), volumeRatio, spotSpreadPct };
 }
 
 function tradeModel({

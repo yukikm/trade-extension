@@ -81,7 +81,7 @@ async function checkPage() {
       window.receivers = new Set();
       window.chrome = { runtime: { onMessage: { addListener: fn => receivers.add(fn), removeListener: fn => receivers.delete(fn) } } };
     });
-    for (const file of ['i18n-core', 'order-decision', 'live-direction', 'jupiter-binding',
+    for (const file of ['i18n-core', 'history-market', 'order-decision', 'live-direction', 'jupiter-binding',
       'position-change', 'live-guard-ui', 'position-cap', 'position-cap-ui', 'account-snapshot-ui'])
       await page.addScriptTag({ path: require('node:path').join(__dirname, '../extension/' + file + '.js') });
     await page.evaluate(({ exchange, account }) => {

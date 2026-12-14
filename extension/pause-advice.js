@@ -190,17 +190,24 @@
       send(port,{op:'source',id,venue,account,symbol,values,side,until:pending.until,mode});
     }
     function connect(port) {
-      if(port.name!=='perp-pause-source-v1') return;
+      const [channel, panelKey] = port.name.split('/');
+      if (channel !== 'perp-pause-source-v1') return;
       const sender=port.sender;
       // Chrome's tabs.connect omits tab and frameId even on the top-level
       // dashboard. Never infer top-level status from missing fields alone.
-      // A framed dashboard must be impossible in the installed extension.
-      const policy=api.runtime.getManifest?.()?.content_security_policy?.extension_pages;
-      const ancestors=policy?.split(';').find(rule=>/^\s*frame-ancestors\b/i.test(rule));
+      // Only the bootstrap is web-accessible. The private standalone page
+      // also rejects framing before starting any dashboard code.
+      const manifest = api.runtime.getManifest?.();
+      const ancestors = manifest?.content_security_policy?.extension_pages?.split(';')
+        .find(rule => /^\s*frame-ancestors\b/i.test(rule))?.trim().split(/\s+/).slice(1);
+      const restricted = ancestors?.length && ancestors.every(origin => origin === "'none'" ||
+        manifest.content_scripts?.some(script => script.matches.includes(origin + '/*') && /^https:\/\/[a-z.]+$/.test(origin)));
+      const standalone = restricted && !manifest.web_accessible_resources?.some(entry =>
+        entry.resources.some(resource => resource !== 'panel.html')) &&
+        sender?.url?.split(/[?#]/)[0]===api.runtime.getURL('dashboard.html') &&
+        (sender.frameId===undefined || sender.frameId===0);
       if(sender?.id!==api.runtime.id || sender.origin!==api.runtime.getURL('').slice(0,-1) ||
-          sender.url?.split(/[?#]/)[0]!==api.runtime.getURL('dashboard.html') ||
-          !/^\s*frame-ancestors\s+'none'\s*$/i.test(ancestors) ||
-          sender.frameId!==undefined && sender.frameId!==0 ||
+          (!standalone && !globalThis.PerpAtlasDetails?.owns(sender, 'dashboard', panelKey)) ||
           sender.tab!==undefined && !Number.isInteger(sender.tab?.id)) { port.disconnect(); return; }
       clients.add(port);
       port.onDisconnect.addListener(()=>{

@@ -214,6 +214,25 @@ test('選択足の値幅と直前12本の出来高中央値を別々に照合す
   assert.equal(candleContext({ spot, perp, time, asOf: time + MINUTE }).spotChangePct, null);
 });
 
+test('終値乖離は同一時刻の確定価格を同じ通貨で比較する', () => {
+  const time = HOUR, asOf = time + 5 * MINUTE;
+  const spot = [bar(time, 80), { ...bar(time, 85), availableAt:asOf + 1 }, bar(asOf, 94)];
+  const input = { time, asOf, spot, perp:[bar(time, 82)], venue:'bulk' };
+  const spread = changes => candleContext({ ...input, ...changes }).spotSpreadPct;
+  assert.equal(spread(), 2.5);
+  assert.equal(spread({ perp:[bar(time, 78)] }), -2.5);
+  assert.equal(spread({ venue:'jupiter', perp:[bar(time, 82, null)] }), 2.5);
+  assert.equal(spread({ venue:'phoenix' }), null);
+  assert.equal(spread({ venue:'pacifica' }), null);
+  assert.equal(spread({ venue:'pacifica', mode:'demo' }), 2.5);
+  assert.equal(spread({ asOf:asOf - 1 }), null);
+  assert.equal(spread({ spot:spot.slice(1) }), null);
+  assert.equal(spread({ perp:[bar(time, 82, 0)] }), null);
+  assert.equal(spread({ perp:[{ ...bar(time, 82), isFinal:false }] }), null);
+  assert.equal(spread({ spot:[bar(time, 80), bar(time, 81)] }), null);
+  assert.equal(spread({ perp:[{ ...bar(time, 80), closeExact:'80.000000000000001' }] }) > 0, true);
+});
+
 test('出口幅は各局面の入口に適用し、到達確認後の始値で手仕舞う', () => {
   const inputs = { ...series([10]), exitMode: 'bracket', targetPct: 2, stopPct: 1, carryBpsPerHour: 12 };
   inputs.perp[5].high = 102;

@@ -62,7 +62,7 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     'review-chat', 'pause-advice', 'bulk-pause-advice', 'pause-port', 'assistance-settings', 'assistance-matrix',
     'history-preview', 'order-history-picker', 'guard-observation', 'pool-quotes', 'venue-margin',
     'jupiter-receipt', 'phoenix-orders', 'fundamentals', 'fundamentals-extension',
-    'reversal-guard', 'account-snapshot', 'account-snapshot --page', 'submission-notice',
+    'reversal-guard', 'account-snapshot', 'account-snapshot --page', 'submission-notice', 'panel-details',
   ];
   if (total > checks.length) throw Error('More shards than browser checks');
   const selected = checks.filter((_, i) => i % total === index - 1);

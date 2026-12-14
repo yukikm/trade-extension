@@ -37,7 +37,7 @@ async function editorCheck(page, panel) {
   await editor.getByRole('alert').filter({ hasText: 'billion' }).waitFor();
   assert.doesNotMatch(await editor.locator('body').innerText(), /[ぁ-んァ-ヶ一-龥]/);
   await amount.fill('-127.45');
-  await Promise.all([editor.waitForEvent('close'), editor.keyboard.press('Enter')]);
+  await Promise.all([panel.waitForClose(editor), editor.locator('#baseline').press('Enter')]);
   await page.bringToFront();
   await pauseUntil(() => panel.read(root =>
     root.querySelector('#daily-status .private-amount')?.getAttribute('aria-label') === '-$127.45'));
@@ -50,8 +50,12 @@ async function editorCheck(page, panel) {
     context.setDefaultTimeout(8000);
     const errors = [];
     context.on('weberror', event => errors.push(event.error().message));
+    const startup = new Set(context.pages());
     await context.route(/^https?:/, route => {
       const request = route.request(), url = new URL(request.url());
+      // macOS Chromium may treat the AppleLanguages argument as a startup URL.
+      if (process.platform === 'darwin' && url.hostname === '(en-us)' && request.isNavigationRequest() &&
+          startup.has(request.frame().page())) return route.abort();
       if (request.url() === venue) return route.fulfill({ contentType: 'text/html; charset=utf-8', body: fixture });
       if (request.method() !== 'GET' || !['mainnet-api1.bulk.trade', 'api.geckoterminal.com'].includes(url.hostname))
         errors.push(request.method() + ' ' + url.hostname);
@@ -128,7 +132,7 @@ async function editorCheck(page, panel) {
     await panel.click('Save plan');
     await pauseUntil(() => panel.read(root => root.getElementById('status').textContent.includes('Plan saved on this device')));
     await checkEnglish(panel);
-    const [plans] = await Promise.all([context.waitForEvent('page'), panel.click('Saved plans in new tab ↗')]);
+    const plans = await panel.openDetail('#saved-plans');
     await plans.locator('.plan-item').filter({ hasText: '127.45' }).waitFor();
     const [saved] = await plans.evaluate(async () => (await import('./storage.js')).allPlans());
     assert.deepEqual([saved.side, saved.inputValue, saved.notional, saved.quote.priceKind, saved.dailyProjection.baseline],

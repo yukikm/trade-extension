@@ -41,11 +41,10 @@ async function pickSize(panel, amount) {
   await amount.click();
 }
 
-async function verifySavedPlan(context, panel, state) {
+async function verifySavedPlan(panel, state) {
   await panel.click('#save');
   await pauseUntil(() => panel.read((root) => root.getElementById('status').textContent.includes('保存しました')));
-  const [dashboard] = await Promise.all([context.waitForEvent('page'), panel.click('#saved-plans')]);
-  await dashboard.waitForURL('chrome-extension://**/dashboard.html*');
+  const dashboard = await panel.openDetail('#saved-plans');
   const plan = dashboard.locator('.plan-item');
   await plan.waitFor();
   const text = await plan.innerText();
@@ -157,7 +156,7 @@ async function main() {
     assert.equal(await exits.getAttribute('aria-checked'), 'false');
     await price.click();
     state = await estimate(panel, 2, 'short', 'field', 60);
-    await verifySavedPlan(context, panel, state);
+    await verifySavedPlan(panel, state);
     console.log('Limit', JSON.stringify(state));
     console.log('PASS Phoenix SOL 本番・拡張 v' + manifest.version + '：成行・指値、売買方向、USDC切替、TP/SL、計画の保存と再表示を確認。');
   } finally {

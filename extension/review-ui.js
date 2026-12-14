@@ -1,3 +1,4 @@
+import { confirmAction } from './confirm-action.js';
 import { mountAutoReview } from './auto-review.js';
 import { mountFundamentals } from './fundamentals-page.js';
 import { positionContexts } from './fundamentals-position.js';
@@ -1410,8 +1411,8 @@ export function renderReview(
     imports.append(fileOptions);
     toolbar.append(
       button(tr('表示口座の履歴を消去', 'Delete this account’s history'), async () => {
-        if (!group || !confirm(tr('表示中の口座の取込履歴をこの端末から削除しますか？', 'Delete the selected account’s imported history from this device?'))) return;
         const target = group;
+        if (!target || !await confirmAction(tr('表示中の口座の取込履歴をこの端末から削除しますか？', 'Delete the selected account’s imported history from this device?')) || target !== group || token.signal.aborted) return;
         const [selectedVenue, account, subaccount, ...lanes] = JSON.parse(target);
         const positions = new Set(file.nativePositions?.filter(p => identity(p) === target).map(p => p.position));
         const deleteRpc = selectedVenue === 'gmtrade' && !lanes.includes('file');

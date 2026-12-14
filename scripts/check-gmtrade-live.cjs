@@ -68,8 +68,7 @@ async function main() {
     await estimate('SOL', 2, 'short', 'field');
     await panel.click('#save');
     await pauseUntil(() => panel.read((root) => root.getElementById('status').textContent.includes('保存しました')));
-    const [dashboard] = await Promise.all([context.waitForEvent('page'), panel.click('#saved-plans')]);
-    await dashboard.waitForURL('chrome-extension://**/dashboard.html*');
+    const dashboard = await panel.openDetail('#saved-plans');
     const saved = dashboard.locator('.plan-item').first();
     await saved.waitFor();
     assert.match(await saved.innerText(), /GMTrade · SOL ショート/);

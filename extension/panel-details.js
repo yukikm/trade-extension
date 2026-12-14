@@ -1,0 +1,172 @@
+// Keep one view inside the existing closed shadow root. The iframe contains
+// extension-owned controls so venue capture listeners never see their input.
+(() => {
+  const tr = globalThis.PerpAtlasI18n.tr;
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(`
+    .card[data-detail] #context-nav, .card[data-detail] #inspect-status,
+    .card[data-detail] #body, .card[data-detail] #insight,
+    .card.compact #panel-detail {display:none}
+    .card[data-detail]:not(.compact) {
+      width:min(clamp(374px,29vw,442px),calc(100vw - 24px));
+      height:min(880px,calc(100dvh - 24px));overflow:hidden;
+      display:grid;grid-template-rows:auto minmax(0,1fr)
+    }
+    .card[data-detail="daily-editor"]:not(.compact) {height:min(468px,calc(100dvh - 24px));width:min(396px,calc(100vw - 24px))}
+    @media(min-width:960px) {
+      .card[data-detail][data-wide]:not(.compact,[data-detail="daily-editor"]) {width:min(640px,48vw)}
+    }
+    @media(max-width:959px){#detail-resize {display:none}}
+    .card[data-detail] .brand,.card[data-detail="daily-editor"] #detail-resize {display:none}
+    .card[data-detail] .bar {gap:4px;padding:6px 8px;flex-wrap:nowrap}
+    #panel-detail {display:grid;grid-template-rows:minmax(0,1fr);min-height:0;background:#142638}
+    #detail-head {display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;color:#c5d3dd}
+    #detail-label {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+    #detail-back {background:transparent;border-color:transparent;color:#fae6c4;font-weight:600;white-space:nowrap;padding-inline:4px}
+    .card[data-detail] .tools {flex:none}
+    .detail-actions {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+    .detail-actions button {min-width:0;overflow-wrap:anywhere}
+    #detail-back:hover {background:#20374c}
+    #panel-detail iframe,#detail-loading {grid-area:1/1;width:100%;height:100%;border:none;min-height:0}
+    #detail-loading {padding:20px 16px;color:#c5d3dd;background:#142638;z-index:1}
+    #detail-loading:empty {display:none}
+    #detail-loading[role=status]::after {display:block;content:"";margin-top:16px;border-radius:6px;
+      height:76px;background:#20374c;box-shadow:0 88px #1a3045}
+    .card .detail-action {display:flex;align-items:center;justify-content:space-between;gap:8px;
+      background:#1c3449;color:#e8eff4;text-align:left;padding:8px 11px;font-size:12px;font-weight:550}
+    .card .detail-action::after {content:"";width:6px;height:6px;flex:none;border-right:2px solid #a2b7ca;
+      border-top:2px solid #a2b7ca;transform:rotate(45deg);margin-right:3px}
+
+    .panel-source {display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-block:6px;min-width:0}
+    .panel-source input {flex-basis:100%;width:100%;min-width:0}
+    @media(pointer:coarse){#detail-back,.detail-action {min-height:40px}}
+  `);
+
+  let current;
+  function mount({shadow, active, name, onClose}) {
+    globalThis.PerpAtlasLinks.install(shadow);
+    const card = shadow.querySelector('.card');
+    shadow.adoptedStyleSheets = [...shadow.adoptedStyleSheets, sheet];
+    const el = (tag, id, text = '') => Object.assign(document.createElement(tag), {id,textContent:text});
+    const box = el('section','panel-detail');
+    const bar = el('div','detail-head');
+    const back = el('button','detail-back',tr('← 戻る','← Back'));
+    back.type = 'button';
+    const label = el('span','detail-label');
+    bar.append(back,label);
+    const resize = el('button','detail-resize');
+    resize.type = 'button';
+    function width(wide) {
+      card.toggleAttribute('data-wide', wide);
+      resize.textContent = wide ? tr('幅を戻す','Narrow') : tr('広げる','Widen');
+      resize.setAttribute('aria-controls', box.id);
+    }
+    width(false);
+    resize.onclick = () => width(!card.hasAttribute('data-wide'));
+    const loading = el('div','detail-loading');
+    let state, timer, lastFocus, revision = 0;
+    // Detail launchers disable themselves while the worker validates the
+    // selection. Keep the original trigger across the resulting blur.
+    shadow.addEventListener('focusin', event => {
+      if (!state) lastFocus = event.target;
+    });
+    function close(restore = true) {
+      revision++;
+      if (!state) return;
+      clearTimeout(timer);
+      const previous = state;
+      state = null;
+      bar.remove();
+      resize.remove();
+      box.remove();
+      box.replaceChildren();
+      card.removeAttribute('data-detail');
+      card.scrollTop = previous.scroll;
+      if (restore && previous.focus?.isConnected) previous.focus.focus({preventScroll:true});
+      onClose(previous.view);
+    }
+    back.onclick = () => close();
+    shadow.addEventListener('keydown', e => {
+      if (state && e.key === 'Escape' && !e.isComposing && !e.defaultPrevented) {
+        e.preventDefault();
+        close();
+      }
+    });
+    function error() {
+      clearTimeout(timer);
+      loading.setAttribute('role','alert');
+      loading.textContent = tr('詳細を読み込めません。戻ってもう一度お試しください。',
+        'Cannot load details. Go back and try again.');
+      state?.frame.remove();
+    }
+    function open(href) {
+      if (!active()) return false;
+      const url = new URL(href);
+      const view = ['dashboard','daily-editor','fundamentals'].find(page =>
+        url.href.split(/[?#]/)[0] === chrome.runtime.getURL(page + '.html'));
+      if (!view) return false;
+      const frame = document.createElement('iframe');
+      const key = crypto.randomUUID();
+      frame.referrerPolicy = 'no-referrer';
+      frame.title = view === 'daily-editor' ? tr('当日の確定損益','Realized P&L') :
+        view === 'fundamentals' ? tr('AI総合分析','AI analysis') : tr('分析と取引レビュー','Analysis and trade review');
+      frame.src = chrome.runtime.getURL('panel.html') + '#' + key;
+      clearTimeout(timer);
+      state = {view, href, key, frame, scroll:state?.scroll ?? card.scrollTop, focus:state?.focus ?? shadow.activeElement ?? lastFocus};
+      revision++;
+      label.textContent = [name, url.searchParams.get('symbol') ?? shadow.querySelector('.bar .symbol')?.textContent]
+        .filter(Boolean).join(' · ');
+      label.title = label.textContent;
+      loading.setAttribute('role','status');
+      loading.textContent = tr('読み込み中…','Loading…');
+      card.dataset.detail = view;
+      box.replaceChildren(loading,frame);
+      if (!box.isConnected) {
+        card.querySelector('.bar').prepend(bar);
+        card.querySelector('.tools').prepend(resize);
+        card.append(box);
+      }
+      card.scrollTop = 0;
+      back.focus({preventScroll:true});
+      timer = setTimeout(error, 12000);
+      return true;
+    }
+    function receive({op, key, documentId, href}) {
+      if (!state || !active() || !documentId) return;
+      if (op === 'attach' && state.key === key && (!state.documentId || state.documentId === documentId)) {
+        state.documentId = documentId;
+        return {view:state.view, href:state.href};
+      }
+      if (state.documentId !== documentId) return;
+      if (op === 'close') close();
+      if (op === 'error') error();
+      if (op === 'ready') {
+        clearTimeout(timer);
+        loading.textContent = '';
+      }
+      if (op === 'replace' && state.view === 'dashboard') open(href);
+    }
+    const instance = {
+      open, close, receive,
+      owns(sender, view, key) {
+        return state?.view === view && state.documentId && sender?.id === chrome.runtime.id &&
+          sender.url?.split(/[?#]/)[0] === chrome.runtime.getURL('panel.html') &&
+          // tabs.sendMessage/connect may omit documentId and report the
+          // current (sanitized) URL instead of the original document URL.
+          (sender.documentId ? sender.documentId === state.documentId : key === state.key);
+      },
+      async request(message) {
+        const own = ++revision;
+        const reply = await chrome.runtime.sendMessage(message);
+        if (own !== revision || !active()) return {opened:false};
+        if (reply?.url && !open(reply.url)) return {opened:false};
+        return reply;
+      },
+      destroy() { close(false); if (current === instance) current = null; },
+    };
+    current = instance;
+    return instance;
+  }
+  globalThis.PerpAtlasDetails = Object.freeze({mount, open: url => current?.open(url),
+    owns: (sender, view, key) => current?.owns(sender, view, key)});
+})();

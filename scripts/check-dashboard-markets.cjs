@@ -218,14 +218,17 @@ function history() {
     const pending = browser.waitForEvent('request', request => request.url().includes('symbol=SOL-USD'));
     await page.selectOption('#asset', 'SOL');
     const staleRequest = await pending;
+    // Subscribe before switching markets. Waiting for response() after the
+    // worker cancelled an intercepted request can hang indefinitely.
+    const settled = Promise.race(['requestfinished', 'requestfailed'].map(event =>
+      browser.waitForEvent(event, request => request === staleRequest)));
     assert.ok(await page.locator('#save').isDisabled());
     await page.selectOption('#asset', 'ETH');
     await ready('ETH');
     assert.equal(await position.locator('#change-held').inputValue(), '');
     assert.equal(await position.locator('#change-basis').inputValue(), '');
-    const response = staleRequest.response();
     release();
-    await response;
+    await settled;
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await ready('ETH');
     assert.equal(await book.count(), 0);

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { explanationOrigin } from '../extension/explanation-endpoint.js';
 import { installFundamentalsWorker } from '../extension/fundamentals-worker.js';
+import { installPanelBridge } from '../extension/panel-sender.js';
 import { matchesPosition, positionContexts } from '../extension/fundamentals-position.js';
 import { canonicalHash } from '../extension/fundamentals.js';
 import { prepareAnalysis } from '../server/fundamentals-model.js';
@@ -9,7 +10,7 @@ import { prepareAnalysis } from '../server/fundamentals-model.js';
 const id = 'a'.repeat(32);
 const getURL = path => 'chrome-extension://' + id + '/' + path;
 const sender = { id, url: getURL('dashboard.html'), frameId: 0, tab: { id: 14 }, documentId: 'page' };
-const handoff = { tab: { id: 15 }, documentId: 'handoff' };
+const handoff = { url: getURL('panel.html'), frameId: 7, documentId: 'handoff' };
 const end = Date.UTC(2025, 0, 3, 10), start = end - 300_000;
 const position = { venue: 'bulk', account: 'wallet', id: 'private', symbol: 'SOL-USD', subaccount: 'one',
   openedAt: end + 222000, closedAt: end + 4200000, side: 'short', gross: 900n,
@@ -29,7 +30,7 @@ const aiKey = 'perp-atlas/explanation-session', searchKey = 'perp-atlas/fundamen
 function fixture(t, hook = () => {}, { publicMode = false } = {}) {
   const saved = { origin: explanationOrigin, expiresAt: Date.now() + 500_000 };
   const storage = { [searchKey]: { ...saved, token: 's'.repeat(43) }, [aiKey]: { ...saved, token: 'a'.repeat(43) } };
-  const calls = [], checks = [], urls = [], sessionAccess = [];
+  const calls = [], checks = [], sessionAccess = [];
   const now = Date.now();
   const page = { version: 1, asset: 'SOL', window: { from: end - 86400000, to: end + 3600000 },
     coveredIntervals: [{ from: end - 86400000, to: end + 3600001, reason: 'observed' }], gaps: [],
@@ -45,11 +46,11 @@ function fixture(t, hook = () => {}, { publicMode = false } = {}) {
       remove: async key => { sessionAccess.push(key); delete storage[key]; },
     } },
     tabs: {
-      create: async ({ url }) => { urls.push(url); return handoff.tab; },
+      sendMessage: async () => ({ view: 'fundamentals' }),
       onUpdated: { addListener: f => { update = f; } },
     },
   };
-  const state = { calls, checks, urls, page, storage, sessionAccess };
+  const state = { calls, checks, page, storage, sessionAccess };
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     const route = url.split('/').at(-1);
     const call = { route, url, options, body: options.body && JSON.parse(options.body) };
@@ -62,6 +63,18 @@ function fixture(t, hook = () => {}, { publicMode = false } = {}) {
     if (route === 'search') return Response.json(page);
     return Response.json({ analysis: output, remaining });
   });
+  installPanelBridge(api);
+  const bridge = connect;
+  function attach(frame) {
+    return new Promise((resolve, reject) => {
+      let receive;
+      bridge({ name:'perp-panel-detail', sender:{ ...sender, ...frame },
+        onMessage: { addListener: f => { receive = f; } },
+        onDisconnect: { addListener: f => t.after(f) },
+        postMessage: resolve, disconnect: reject });
+      receive({ op:'attach', key:'fixture' });
+    });
+  }
   const erase = installFundamentalsWorker(api, {
     publicMode,
     market: async target => ({ market: { ...market, start: target.start, end: target.end } }),
@@ -78,7 +91,7 @@ function fixture(t, hook = () => {}, { publicMode = false } = {}) {
     return { messages, get closed() { return closed; }, close() { disconnect(); },
       post: message => receive(message), send: message => new Promise(done => { resolve = done; receive(message); }) };
   }
-  return Object.assign(state, { open, erase, revoke, change, update });
+  return Object.assign(state, { attach, open, erase, revoke, change, update });
 }
 
 test('bind each selection to the exact ledger position, phase and fractional time in its revision', () => {
@@ -206,7 +219,8 @@ test('no search on archive, replay, unverified position, wrong sender or expired
   assert.equal(f.calls.length, 0);
 });
 
-function panelSearch(f) {
+async function panelSearch(f) {
+  await f.attach(handoff);
   const panel = { url: 'https://app.bulk.trade/trade/SOL-USD' };
   const request = { ...search, context: { kind: 'candle', asset: 'SOL', venue: 'bulk',
     start, end, time: end, minutes: 5, token: 'receipt' } };
@@ -282,14 +296,13 @@ for (const [status, code] of [[401, 'unauthorized'], [503, 'fundamentals_disable
       Response.json({ code }, { status }), { publicMode: true });
     const other = f.open();
     await other.send(search);
-    const { panel, request } = panelSearch(f);
+    const { panel, request } = await panelSearch(f);
     f.page.snapshotId = 'Q'.repeat(43);
     const source = f.open(panel);
     await source.send(request);
     const auth = f.calls.at(-1).options.headers.Authorization;
-    await source.send({ op: 'handoff' });
-    const url = f.urls[0];
-    const receiver = f.open({ ...handoff, url });
+    const { url } = await source.send({ op: 'handoff' });
+    const receiver = f.open(handoff);
     assert.equal((await receiver.send({ op: 'claim', token: url.split('#')[1] })).op, 'articles');
     const error = await receiver.send({ op: 'preview' });
     assert.deepEqual(error, { op: 'error', code, erase: true });
@@ -303,25 +316,56 @@ for (const [status, code] of [[401, 'unauthorized'], [503, 'fundamentals_disable
 
 test('single-use panel handoff stays bound to the source document, with preview only in the extension', async t => {
   const f = fixture(t);
-  const { panel, request } = panelSearch(f);
+  const { panel, request } = await panelSearch(f);
   const invalid = f.open(panel);
   await invalid.send(request);
   assert.equal((await invalid.send({ op: 'preview' })).op, 'error');
   const source = f.open(panel);
   await source.send(request);
-  await source.send({ op: 'handoff' });
-  const url = f.urls[0];
+  const { url } = await source.send({ op: 'handoff' });
   assert.equal(url.split('#')[0], getURL('fundamentals.html'));
   const claim = { op: 'claim', token: url.split('#')[1] };
-  assert.ok((await f.open({ url, tab: { id: 16 } }).send(claim)).erase);
-  assert.ok((await f.open({ ...handoff, url: getURL('fundamentals.html') + '#other' }).send(claim)).erase);
-  const receiver = f.open({ ...handoff, url });
+  assert.ok(f.open({ url }).closed, 'a top-level copy of the private route cannot claim');
+  assert.ok(f.open({ ...handoff, documentId: 'other' }).closed, 'an unauthenticated frame cannot claim');
+  const other = { ...handoff, tab: { id: 16 }, documentId: 'second-tab' };
+  await f.attach(other);
+  assert.ok((await f.open(other).send(claim)).erase, 'different tab');
+  assert.ok((await f.open(handoff).send({ op: 'claim', token: 'other' })).erase);
+  const receiver = f.open(handoff);
   assert.equal((await receiver.send(claim)).op, 'articles');
-  assert.ok((await f.open({ ...handoff, url }).send(claim)).erase);
+  assert.ok((await f.open(handoff).send(claim)).erase);
   assert.equal((await receiver.send({ op: 'preview' })).op, 'preview');
   source.close();
   assert.ok(receiver.closed);
   assert.equal(f.calls.filter(c => c.route === 'analyze').length, 0);
+});
+
+test('returning to the original news preserves articles but revokes old previews before reopening', async t => {
+  const f = fixture(t);
+  const { panel, request } = await panelSearch(f);
+  const source = f.open(panel);
+  await source.send(request);
+  async function openPreview() {
+    const { op, url } = await source.send({ op: 'handoff' });
+    assert.equal(op, 'opened');
+    const child = f.open(handoff);
+    assert.equal((await child.send({ op: 'claim', token: url.split('#')[1] })).op, 'articles');
+    return { child, url, preview: await child.send({ op: 'preview' }) };
+  }
+  const first = await openPreview();
+  const next = await openPreview();
+  assert.ok(first.child.closed);
+  assert.notEqual(next.url, first.url);
+  assert.notEqual(next.preview.challenge, first.preview.challenge);
+  assert.deepEqual(next.preview.input, first.preview.input);
+  assert.deepEqual(f.calls.map(call => call.route), ['search', 'quota', 'quota']);
+  const { challenge } = next.preview;
+  assert.equal((await next.child.send({ op: 'confirm', challenge })).op, 'verify');
+  assert.equal((await next.child.send({ op: 'verified', challenge })).op, 'result');
+  assert.equal(source.messages.at(-1).op, 'submitted');
+  source.post({ op: 'handoff' });
+  await new Promise(setImmediate);
+  assert.equal(source.messages.at(-1).op, 'submitted', 'a sent request requires a fresh search');
 });
 
 test('a handoff expires after one minute even while the search snapshot is still valid', async t => {
@@ -329,13 +373,12 @@ test('a handoff expires after one minute even while the search snapshot is still
   let time = now;
   t.mock.method(Date, 'now', () => time);
   const f = fixture(t);
-  const { panel, request } = panelSearch(f);
+  const { panel, request } = await panelSearch(f);
   const source = f.open(panel);
   await source.send(request);
-  await source.send({ op: 'handoff' });
-  const url = f.urls[0];
+  const { url } = await source.send({ op: 'handoff' });
   time += 60_000;
-  const receiver = f.open({ ...handoff, url });
+  const receiver = f.open(handoff);
   assert.deepEqual(await receiver.send({ op: 'claim', token: url.split('#')[1] }),
     { op: 'error', code: 'expired', erase: true });
   assert.ok(!source.closed && receiver.closed);
@@ -349,12 +392,11 @@ test('a market switch in the same document cancels its handoff and late quota re
     started.resolve();
     return pending.promise;
   });
-  const { panel, request } = panelSearch(f);
+  const { panel, request } = await panelSearch(f);
   const source = f.open(panel);
   await source.send(request);
-  await source.send({ op: 'handoff' });
-  const url = f.urls[0];
-  const receiver = f.open({ ...handoff, url });
+  const { url } = await source.send({ op: 'handoff' });
+  const receiver = f.open(handoff);
   await receiver.send({ op: 'claim', token: url.split('#')[1] });
   receiver.post({ op: 'preview' });
   await started.promise;
@@ -380,12 +422,11 @@ for (const [status, code, erase] of [
   const other = f.open();
   assert.equal((await other.send(search)).op, 'articles');
   f.page.snapshotId = 'Q'.repeat(43);
-  const { panel, request } = panelSearch(f);
+  const { panel, request } = await panelSearch(f);
   const source = f.open(panel);
   await source.send(request);
-  await source.send({ op: 'handoff' });
-  const url = f.urls[0];
-  const receiver = f.open({ ...handoff, url });
+  const { url } = await source.send({ op: 'handoff' });
+  const receiver = f.open(handoff);
   await receiver.send({ op: 'claim', token: url.split('#')[1] });
   const { challenge } = await receiver.send({ op: 'preview' });
   await receiver.send({ op: 'confirm', challenge });

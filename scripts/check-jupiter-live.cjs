@@ -106,8 +106,7 @@ async function check(context, side) {
     await pauseUntil(() =>
       panel.read((root) => root.getElementById('status').textContent.includes('保存しました'))
     );
-    const [dashboard] = await Promise.all([context.waitForEvent('page'), panel.click('#saved-plans')]);
-    await dashboard.waitForURL('chrome-extension://**/dashboard.html*');
+    const dashboard = await panel.openDetail('#saved-plans');
     const record = dashboard
       .locator('.plan-item')
       .filter({ hasText: 'SOL ' + (side === 'long' ? 'ロング' : 'ショート') })
@@ -121,7 +120,7 @@ async function check(context, side) {
       [leveraged.takeProfit, leveraged.compareTakeProfit],
       [leveraged.stopLoss, leveraged.compareStopLoss],
     ]);
-    await dashboard.close();
+    await panel.closeDetail(dashboard);
     await page.bringToFront();
     const limit = page.getByRole('tab', { name: 'Limit', exact: true });
     if (await limit.isEnabled()) {

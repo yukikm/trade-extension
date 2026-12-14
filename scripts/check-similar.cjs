@@ -119,7 +119,9 @@ async function live(page, dashboard) {
   const other = await page.context().newPage();
   await other.goto(dashboard + '?mode=demo');
   await replaceJournal(other, history());
-  await page.goto(dashboard + '?venue=bulk');
+  // The fixture ledger uses SOL. Preserve that market when reloading #plans,
+  // where a venue-only URL can intentionally mean all markets.
+  await page.goto(dashboard + '?venue=bulk&symbol=SOL');
   await page.locator('#save:enabled').waitFor();
   const group = page.locator('#similar-account');
   await page.setViewportSize({ width: 375, height: 850 });
@@ -256,7 +258,7 @@ async function missingBaseline(page, dashboard) {
   // Use a fresh profile so the reference candle really lacks its baseline.
   await page.goto(dashboard + '?mode=demo');
   await replaceJournal(page, history());
-  await page.goto(dashboard + '?venue=bulk');
+  await page.goto(dashboard + '?venue=bulk&symbol=SOL');
   await page.locator('#save:enabled').waitFor();
   await selectEarlyCandle(page);
   assert.match(await page.locator('#similar-coverage').innerText(), /不足/);

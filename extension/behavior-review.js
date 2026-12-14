@@ -1,3 +1,4 @@
+import { confirmAction } from './confirm-action.js';
 import { tr } from './i18n.js';
 import { el, table, button, choice } from './review-elements.js';
 import { accountWrite, readAccountFence } from './account-erasure.js';
@@ -144,8 +145,8 @@ export function behaviorReview({positions,sample,selected,demo,revision,planned,
       }
       if (saved) tools.append(button(changed ? tr('以前の回答を削除','Delete previous answer') :
         tr('この回答を削除','Delete this answer'),e=>{if(e.isTrusted) void save(null);}));
-      if (records.length) tools.append(button(tr('この口座の回答を全削除','Clear this account’s answers'),e=>{
-        if(e.isTrusted && confirm(tr('この取引所・口座の全回答を削除しますか？','Delete all answers for this exchange account?'))) void save('clear');
+      if (records.length) tools.append(button(tr('この口座の回答を全削除','Clear this account’s answers'),async e=>{
+        if(e.isTrusted && await confirmAction(tr('この取引所・口座の全回答を削除しますか？','Delete all answers for this exchange account?'))) void save('clear');
       }));
       body.append(tools, el('p',tr('この口座の自己評価 · 誤警告率（違う／該当または違う） ',
         'Self-reported false alerts on this account (no / yes or no) ')+stats.no+'/'+(stats.yes+stats.no)+' · '+

@@ -209,8 +209,7 @@ async function checkOrder(browser, venue, symbol, { chartPage, live = Boolean(ch
     assert.ok(state.takeProfit > 0 && state.stopLoss < 0);
     await panel.click('#save');
     await pauseUntil(() => panel.read(root => !root.getElementById('saved-plans').hidden));
-    const [plans] = await Promise.all([browser.waitForEvent('page'), panel.click('#saved-plans')]);
-    await plans.waitForURL('chrome-extension://**/dashboard.html*');
+    const plans = await panel.openDetail('#saved-plans');
     assert.equal(new URL(plans.url()).searchParams.get('symbol'), symbol);
     await plans.locator('.plan-item h3').filter({ hasText: ' · ' + symbol + ' ' }).first().waitFor();
     const plan = await plans.evaluate(async ({ venue, symbol }) =>
@@ -228,17 +227,17 @@ async function checkOrder(browser, venue, symbol, { chartPage, live = Boolean(ch
       console.log('Ticket', venue === 'jupiter' ? 'collateral' : unit, quantity, '->', await field.inputValue(),
         'USD notionals', state.notional, state.compareNotional, 'saved TP/SL', JSON.stringify(outcomes));
     }
-    await plans.close();
+    await panel.closeDetail(plans);
     if (!live) {
       const tabs = browser.pages().length;
       await panel.click('#order-analysis');
       assert.ok(await panel.read(root => root.getElementById('analysis-dashboard')?.checkVisibility()));
       assert.equal(browser.pages().length, tabs, 'no new tab for the in-panel estimate');
       if (venue === 'bulk') {
-        const [analysis] = await Promise.all([browser.waitForEvent('page'), panel.click('#analysis-dashboard')]);
+        const analysis = await panel.openDetail('#analysis-dashboard');
         await analysis.waitForFunction(({ symbol, expected }) => document.getElementById('asset')?.value === symbol &&
           document.getElementById('notional')?.valueAsNumber === expected, { symbol, expected });
-        await analysis.close();
+        await panel.closeDetail(analysis);
       }
       await panel.click('#panel-order');
       assert.equal(await field.inputValue(), quantity);
@@ -246,7 +245,7 @@ async function checkOrder(browser, venue, symbol, { chartPage, live = Boolean(ch
       if (venue === 'bulk') {
         const editor = await openDailyEditor(page, panel);
         assert.match(await editor.locator('#context').textContent(), new RegExp('BULK · ' + symbol + '\\s'));
-        await editor.close();
+        await panel.closeDetail(editor);
       }
       await page.locator('#market').evaluate((node, ticker) => { node.textContent = node.textContent.replace(ticker, 'SOL'); }, symbol);
       await pauseUntil(() => panel.read(root => root.getElementById('save').disabled &&

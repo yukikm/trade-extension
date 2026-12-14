@@ -64,7 +64,7 @@ async function check(locale) {
     await page.goto(exchange);
     await page.locator('aside[aria-label="Perp Atlas"]').waitFor();
     const panel = await panelDriver(page);
-    const open = locale.startsWith('ja') ? 'この建玉の詳細 ↗' : 'Position details ↗';
+    const open = locale.startsWith('ja') ? 'この建玉の詳細' : 'Position details';
     const select = async () => {
       await page.locator('#target').click();
       await pauseUntil(() => panel.read(root => root.querySelector('#imported-metrics .open-position-review')?.textContent),
@@ -78,7 +78,7 @@ async function check(locale) {
     };
 
     await select();
-    const [review] = await Promise.all([browser.waitForEvent('page'), panel.click(open)]);
+    const review = await panel.openDetail(open);
     const details = review.locator('.review-detail');
     await details.waitFor();
     const url = new URL(review.url());
@@ -105,6 +105,7 @@ async function check(locale) {
     }), true, 'async refresh retains focus on linked details');
     // A market refresh is independent of the one-use link. It must not
     // silently select the first account, even after a failed link lookup.
+    await review.locator('.panel-settings > summary').click();
     for (const trigger of ['#reload', '[data-page="journal"]']) {
       await review.locator(trigger).click();
       assert.equal(await details.count(), 1);
@@ -112,11 +113,14 @@ async function check(locale) {
       assert.equal(await review.locator('.review-tools select').first().inputValue(),
         JSON.stringify(['bulk', 'target-wallet', 'alpha', 'file']));
     }
-    await review.reload();
-    await expired(review);
-    await review.locator('#reload').click();
-    await expired(review);
-    await review.close();
+    await panel.closeDetail(review);
+    // A copied, already-consumed route must remain expired in the standalone viewer.
+    const replay = await browser.newPage();
+    await replay.goto(base + url.search + url.hash);
+    await expired(replay);
+    await replay.locator('#reload').click();
+    await expired(replay);
+    await replay.close();
 
     // Reuse every fill, order ID, price and timestamp under a different wallet.
     // Neither details nor the public candle request may accept the stale key.

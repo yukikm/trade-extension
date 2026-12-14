@@ -7,7 +7,8 @@ import './fundamentals-ui.js';
 
 const { mount, errorText, portName } = globalThis.PerpAtlasFundamentals;
 const make = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
-const installed = () => location.protocol === 'chrome-extension:' && !!globalThis.chrome?.runtime?.id && window === window.top;
+const installed = () => location.protocol === 'chrome-extension:' && !!globalThis.chrome?.runtime?.id &&
+  (window === window.top || document.documentElement.dataset.view === 'dashboard');
 
 export function mountFundamentals(container, { context, closeContext, demo, valid }) {
   const host = make('details', '');

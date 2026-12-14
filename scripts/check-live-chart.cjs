@@ -172,10 +172,7 @@ async function check(context, venue, symbol) {
         if (left === 0.6) await changeResolution(frame, page, plot);
         continue;
       }
-      const [analysis] = await Promise.all([
-        context.waitForEvent('page', { timeout: 10000 }),
-        panel.click('#candle-dashboard'),
-      ]);
+      const analysis = await panel.openDetail('#candle-dashboard');
       await analysis.waitForURL(url => url.protocol === 'chrome-extension:' && url.searchParams.has('bar'));
       assert.equal(new URL(analysis.url()).searchParams.get('symbol'),symbol);
       const packet = JSON.parse(new URL(analysis.url()).searchParams.get('bar'));
@@ -217,7 +214,7 @@ async function check(context, venue, symbol) {
       await analysis.locator('#similar:enabled').click();
       await analysis.getByText('決済締切 ' + end + ' UTC。' + (side === 'long' ? 'ロング' : 'ショート') +
         'の取引を、入口直前の確定' + symbol + '現物5分足で照合します。',{exact:false}).first().waitFor();
-      await analysis.close();
+      await panel.closeDetail(analysis);
       if (left === 0.6) await changeResolution(frame, page, plot);
     }
     if (journey) {

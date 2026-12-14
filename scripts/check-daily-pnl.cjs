@@ -5,8 +5,8 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 const { extension, launchOptions, workerInfo, panelDriver, pauseUntil, openDailyEditor } = require('./extension-browser.cjs');
 
-async function checkHistoryReturn(page) {
-  await page.goto(new URL('dashboard.html?mode=demo', page.url()).href);
+async function checkHistoryReturn(page, origin) {
+  await page.goto(new URL('dashboard.html?mode=demo', origin).href);
   await page.locator('#save:enabled').waitFor();
   await page.locator('#venue').selectOption('phoenix');
   await page.locator('#notional').fill('7777');
@@ -73,9 +73,9 @@ async function installedEditor() {
     await editor.getByRole('button', { name: '試算に反映' }).click();
     await editor.getByText(/10億/).waitFor();
     await editor.locator('#baseline').clear();
-    await editor.keyboard.type('-127.45');
+    await editor.locator('#baseline').pressSequentially('-127.45');
     assert.equal(await editor.locator('#baseline').inputValue(), '-127.45');
-    await Promise.all([editor.waitForEvent('close'), editor.keyboard.press('Enter')]);
+    await Promise.all([panel.waitForClose(editor), editor.locator('#baseline').press('Enter')]);
     const displayed = () => panel.read(root =>
       root.querySelector('#daily-status .private-amount')?.getAttribute('aria-label'));
     await pauseUntil(async () => (await displayed()) === '-$127.45');
@@ -84,25 +84,31 @@ async function installedEditor() {
     await panel.click('#save');
     await pauseUntil(() => panel.read(root => !root.getElementById('saved-plans').hidden));
     const canceled = await openDailyEditor(page, panel);
-    const oldUrl = canceled.url();
-    await Promise.all([canceled.waitForEvent('close'), canceled.getByRole('button', { name: 'キャンセル' }).click()]);
+    const oldUrl = new URL(canceled.url());
+    oldUrl.pathname = '/daily-editor.html';
+    await Promise.all([panel.waitForClose(canceled), canceled.getByRole('button', { name: 'キャンセル' }).click()]);
     const reused = await context.newPage();
-    await reused.goto(oldUrl);
+    await reused.goto(oldUrl.href);
     await reused.getByText(/開き直してください/).waitFor();
     assert.equal(await reused.locator('#baseline').inputValue(), '');
     await reused.close();
     const stale = await openDailyEditor(page, panel);
     assert.equal(await stale.locator('#baseline').inputValue(), '-127.45');
     assert.ok(!stale.url().includes('127.45'));
-    await panel.select('daily-zone', 'UTC');
+    // Model a zone change while its control is behind the editor.
+    await panel.read(root => {
+      const zone = root.getElementById('daily-zone');
+      zone.value = 'UTC';
+      zone.dispatchEvent(new Event('change', { bubbles: true }));
+    });
     await stale.getByRole('button', { name: '試算に反映' }).click();
     await stale.getByText(/開き直してください/).waitFor();
-    await stale.close();
+    await panel.closeDetail(stale);
     assert.equal(await panel.read(root => root.getElementById('d1').parentElement.hidden), true);
     const fresh = await openDailyEditor(page, panel);
     assert.equal(await fresh.locator('#baseline').inputValue(), '');
     await fresh.locator('#baseline').fill('0');
-    await Promise.all([fresh.waitForEvent('close'), fresh.keyboard.press('Enter')]);
+    await Promise.all([panel.waitForClose(fresh), fresh.locator('#baseline').press('Enter')]);
     await pauseUntil(async () => (await displayed()) === '$0.00');
     await panel.click('#clear-daily');
     assert.equal(await panel.read(root => root.getElementById('d1').parentElement.hidden), true);
@@ -120,18 +126,20 @@ async function installedEditor() {
     await pauseUntil(() => panel.read(root => root.getElementById('bulk-daily-status').textContent.includes('保留')));
     const fallback = await openDailyEditor(page, panel);
     await fallback.locator('#baseline').fill('37');
-    await Promise.all([fallback.waitForEvent('close'), fallback.keyboard.press('Enter')]);
+    await Promise.all([panel.waitForClose(fallback), fallback.locator('#baseline').press('Enter')]);
     await pauseUntil(async () => (await displayed())?.includes('37.00'));
     const pending = await openDailyEditor(page, panel);
     await address('So11111111111111111111111111111111111111112');
     assert.equal(await displayed(), undefined);
     await pending.getByRole('button', { name: '試算に反映' }).click();
     await pending.getByText(/開き直してください/).waitFor();
-    await pending.close();
-    const [plans] = await Promise.all([context.waitForEvent('page'), panel.click('#saved-plans')]);
+    await panel.closeDetail(pending);
+    const plans = await panel.openDetail('#saved-plans');
     await plans.locator('.plan-item').filter({ hasText: /自己申告.*127\.45/ }).waitFor();
     console.log('PASS installed extension editor: no venue keystrokes, validation, save, stale editor rejection and reset');
-    await checkHistoryReturn(plans);
+    const url = plans.url();
+    await panel.closeDetail(plans);
+    await checkHistoryReturn(await context.newPage(), url);
   } finally {
     await context.close();
   }
@@ -144,7 +152,9 @@ async function main() {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     page.setDefaultTimeout(8000);
-    const origin = 'http://127.0.0.1:54876';
+    // Native input binding requires an exact venue route. All requests below
+    // are still fulfilled from local fixtures or aborted.
+    const origin = 'https://app.bulk.trade';
     await page.route('**/*', async route => {
       const url = new URL(route.request().url());
       if (url.origin !== origin) {
@@ -174,8 +184,15 @@ async function main() {
           return { ...source, until, spot: source.spot.filter(past), perp: source.perp.filter(past) };
         },
       });
-      const editorUrl = 'chrome-extension://fixture/daily-editor.html';
+      const editorUrl = 'chrome-extension://fixture/panel.html';
       const sender = { id: 'fixture', url: editorUrl };
+      // Simulate the authenticated frame transport for the fixed-clock tests.
+      // installedEditor covers real Chrome sender and document identity.
+      window.PerpAtlasDetails = { mount: () => ({
+        request: message => chrome.runtime.sendMessage(message),
+        owns: (source, view) => source === sender && view === 'daily-editor',
+        close() {}, destroy() {},
+      }) };
       let listener;
       chrome.runtime = { id: sender.id, getURL: () => editorUrl,
         onMessage: { addListener: fn => { listener = fn; } },

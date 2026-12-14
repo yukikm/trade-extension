@@ -1,12 +1,12 @@
 {
   "manifest_version": 3,
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; object-src 'self'; frame-ancestors 'none'"
+    "extension_pages": "script-src 'self'; object-src 'self'; frame-ancestors https://app.bulk.trade https://app.pacifica.fi https://jup.ag https://gmtrade.xyz https://trade.gmtrade.xyz https://phoenix.trade https://www.phoenix.trade https://app.phoenix.trade"
   },
   "name": "Perp Atlas",
   "default_locale": "en",
   "description": "__MSG_description__",
-  "version": "0.25.2",
+  "version": "0.26.1",
   "permissions": [
     "activeTab",
     "scripting",
@@ -79,6 +79,8 @@
         "click-candle-ui.js",
         "click-market-ui.js",
         "auto-history-ui.js",
+        "panel-links.js",
+        "panel-details.js",
         "click-panel.js",
         "submission-notice.js",
         "content.js"
@@ -91,5 +93,22 @@
     "32": "icons/perp-atlas-32.png",
     "48": "icons/perp-atlas-48.png",
     "128": "icons/perp-atlas-128.png"
-  }
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "panel.html"
+      ],
+      "matches": [
+        "https://app.bulk.trade/*",
+        "https://app.pacifica.fi/*",
+        "https://jup.ag/*",
+        "https://gmtrade.xyz/*",
+        "https://trade.gmtrade.xyz/*",
+        "https://phoenix.trade/*",
+        "https://www.phoenix.trade/*",
+        "https://app.phoenix.trade/*"
+      ]
+    }
+  ]
 }

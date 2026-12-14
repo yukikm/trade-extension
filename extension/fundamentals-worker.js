@@ -9,6 +9,7 @@ import { explanationOrigin } from './explanation-endpoint.js';
 import { publicFundamentals } from './fundamentals-endpoint.js';
 import { contextFromUrl } from './venue-context.js';
 import { ready, currentLanguage } from './i18n.js';
+import { isDashboard, isPanelSender } from './panel-sender.js';
 
 const searchKey = 'perp-atlas/fundamentals-session';
 const aiKey = 'perp-atlas/explanation-session';
@@ -138,12 +139,11 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
   api.runtime.onConnect?.addListener(port => {
     if (port.name !== 'perp-fundamentals-v1') return;
     const sender = port.sender, tabId = sender?.tab?.id, documentId = sender?.documentId;
-    const url = sender?.url?.split(/[?#]/)[0];
-    const dashboard = url === api.runtime.getURL('dashboard.html');
-    const handoff = url === api.runtime.getURL('fundamentals.html');
-    const venue = contextFromUrl(sender?.url)?.venue;
-    if (sender?.id !== api.runtime.id || sender.frameId !== 0 || !Number.isInteger(tabId) || !documentId ||
-        (!dashboard && !handoff && !venue)) return port.disconnect();
+    if (sender?.id !== api.runtime.id || !Number.isInteger(tabId) || !documentId) return port.disconnect();
+    const dashboard = isDashboard(sender, api.runtime);
+    const handoff = isPanelSender(sender, api.runtime, 'fundamentals');
+    const venue = sender.frameId === 0 ? contextFromUrl(sender.url)?.venue : null;
+    if (!dashboard && !handoff && !venue) return port.disconnect();
 
     const control = new AbortController(), { signal } = control;
     const view = { close, panelTab: venue ? tabId : null };
@@ -250,14 +250,14 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
     }
     async function claim(key) {
       const pending = transfers.get(key);
-      // A copied URL must not acquire or consume the intended tab's preview.
-      // The new document can connect before tabs.create resolves.
-      if (!pending || sender.url !== pending.url || (await pending.tab).id !== tabId ||
-          transfers.get(key) !== pending || pending.until <= Date.now() || pending.signal.aborted) throw stale();
+      // Only the originating panel's authenticated detail can consume this
+      // receipt. The content script never receives the model input.
+      if (!pending || pending.view.panelTab !== tabId || pending.until <= Date.now() || pending.signal.aborted) throw stale();
       signal.throwIfAborted();
       transfers.delete(key);
       const source = pending.view;
       source.child = view;
+      view.submitted = pending.submitted;
       for (const name of ['locale','context','search','snapshot','model','articles','until','source']) view[name] = source[name];
       await check();
       showArticles();
@@ -283,6 +283,7 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
         refs: selection.refs, market: evidence.market, inputHash: preview.inputHash };
       await check();
       if (Date.now() >= preview.midnight) throw stale();
+      view.submitted?.();
       const response = await sendRequest('analyze', signal, view.ai.token, body, crypto.randomUUID());
       await check();
       const { analysis, remaining } = response ?? {};
@@ -299,14 +300,16 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       }
       if (prior === 'articles' && view.articles.ai && !view.articles.selection.reason) {
         if (venue && op === 'handoff') {
+          // Returning from a preview leaves the original articles available.
+          // Reopening always invalidates the previous receipt and challenge.
+          if (transferred) transfers.delete(transferred);
+          view.child?.close();
           await check();
           transferred = crypto.randomUUID();
           const url = api.runtime.getURL('fundamentals.html') + '#' + transferred;
-          const tab = api.tabs.create({ url });
-          transfers.set(transferred, { view, signal, url, tab, until: Date.now() + 60_000 });
-          try { await tab; }
-          catch (err) { transfers.delete(transferred); throw err; }
-          return reply({ op: 'opened' });
+          transfers.set(transferred, { view, signal, until: Date.now() + 60_000,
+            submitted: () => reply({ op: 'submitted' }) });
+          return reply({ op: 'opened', url }, 'articles');
         }
         if (!venue && op === 'preview') return prepare();
       }

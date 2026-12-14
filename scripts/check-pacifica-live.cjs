@@ -96,11 +96,10 @@ async function checkHold(control, panel, input, expected, message) {
   await estimate(panel, expected);
 }
 
-async function verifyPlan(context, panel, state) {
+async function verifyPlan(panel, state) {
   await panel.click('#save');
   await pauseUntil(() => panel.read((root) => root.getElementById('status').textContent.includes('保存しました')));
-  const [plans] = await Promise.all([context.waitForEvent('page'), panel.click('#saved-plans')]);
-  await plans.waitForURL('chrome-extension://**/dashboard.html*');
+  const plans = await panel.openDetail('#saved-plans');
   const plan = plans.locator('.plan-item');
   await plan.waitFor();
   assert.match(await plan.innerText(), /Pacifica · SOL ショート/);
@@ -185,7 +184,7 @@ async function main() {
       const terms = { quantity, unit: 'USD', side: 'short', entrySource: 'field', price: 60 };
       const state = await estimate(panel, terms);
       console.log('Limit', JSON.stringify(state));
-      if (size === 120) await verifyPlan(context, panel, state);
+      if (size === 120) await verifyPlan(panel, state);
     }
     console.log('PASS Pacifica SOL 本番・拡張 v' + manifest.version +
       '：SOLとUSD、売買方向、Reduce OnlyとTP/SL、指値、保存した2サイズの損益を確認。');

@@ -13,7 +13,7 @@ async function contact(type, token, baseline) {
   if (!route) return null;
   try {
     const response = await chrome.tabs.sendMessage(Number(route[1]),
-      { type, token, baseline }, { frameId: 0 });
+      { type, token, baseline, panelKey:globalThis.PerpAtlasDetail?.key }, { frameId: 0 });
     return response?.ok ? response : null;
   } catch {
     return null; // Tab closed, navigated, or extension reloaded.
@@ -26,9 +26,13 @@ function expired() {
   error.textContent = tr('日付と取引タブを確認し、注文パネルから開き直してください。', 'Check the date and trading tab, then reopen the editor from the order panel.');
 }
 
-document.getElementById('cancel').onclick = () => window.close();
+function closeEditor() {
+  if (globalThis.PerpAtlasDetail) globalThis.PerpAtlasDetail.close();
+  else window.close();
+}
+document.getElementById('cancel').onclick = closeEditor;
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && !event.isComposing) window.close();
+  if (event.key === 'Escape' && !event.isComposing && !event.defaultPrevented) closeEditor();
 });
 form.onsubmit = async event => {
   event.preventDefault();
@@ -42,7 +46,7 @@ form.onsubmit = async event => {
     return;
   }
   submit.disabled = true;
-  if (await contact('daily-apply', state.token, value)) window.close();
+  if (await contact('daily-apply', state.token, value)) closeEditor();
   else expired();
 };
 input.oninput = () => {

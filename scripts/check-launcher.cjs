@@ -147,7 +147,7 @@ async function main() {
             'https://www.phoenix.trade/SOL': phoenixFixture,
             'https://gmtrade.xyz/trade/SOL-USD': gmtradeFixture,
           })[url.origin + url.pathname] || fixture,
-          ...(installed
+          ...(installed && url.search !== '?embed-fixture'
             ? {
                 headers: {
                   'content-security-policy':
@@ -184,7 +184,6 @@ async function main() {
     if (!installed) {
       bg = await context.newPage();
       await bg.goto(fixtureWorker + '/');
-      await bg.exposeFunction('fixtureOpen', (url) => launched.push(new URL(url)));
       await bg.exposeFunction('fixtureUrl', () => venue?.url() || 'about:blank');
       await bg.evaluate(
         async ({ id }) => {
@@ -192,11 +191,11 @@ async function main() {
             action: { onClicked: { addListener: (fn) => (window.action = fn) } },
             runtime: {
               id,
-              getURL: () => 'chrome-extension://' + id + '/',
+              getURL: file => new URL(file, 'chrome-extension://' + id + '/').href,
               onMessage: { addListener: (fn) => (window.receive = fn) },
             },
             tabs: {
-              create: ({ url }) => window.fixtureOpen(url),
+              create: () => { throw Error('a DEX action must not create a tab'); },
               get: async () => ({ url: await window.fixtureUrl() }),
               onUpdated: { addListener: fn => { window.tabUpdated = fn; } },
             },
@@ -207,7 +206,7 @@ async function main() {
         { id }
       );
       await context.exposeBinding('fixtureSend', async ({ frame, page }, message) => {
-        return bg.evaluate(
+        const reply = await bg.evaluate(
           ({ message, sender }) =>
             new Promise((resolve) => {
               if (!window.receive(message, sender, resolve)) resolve(null);
@@ -227,6 +226,13 @@ async function main() {
             },
           }
         );
+        // An uninstalled fixture has no chrome-extension: frame. Inspect the
+        // actual worker route before the installed run tests rendering it.
+        if (reply?.opened && reply.url) {
+          launched.push(new URL(reply.url));
+          return { opened: true };
+        }
+        return reply;
       });
       await context.addInitScript(
         ({ id }) => {
@@ -381,7 +387,12 @@ async function main() {
       assert.equal(await venue.evaluate(() => window.priceReads), 11, 'folding cancels the pending retry');
       await output(3, 101);
     }
-    let handoffDashboard;
+    async function savedPlans() {
+      const plans = await panel.openDetail('#saved-plans');
+      const saved = await plans.evaluate(async () => (await import('./storage.js')).allPlans());
+      await panel.closeDetail(plans);
+      return saved;
+    }
     if (installed) {
       await panel.read(root => {
         root.getElementById('order-rules').open = true;
@@ -397,8 +408,7 @@ async function main() {
       await panel.click('#order-analysis');
       assert.ok(await panel.read(root => root.getElementById('analysis-dashboard')?.checkVisibility()));
       assert.equal(context.pages().length, tabs, 'backtesting stays in the panel');
-      const [dashboard] = await Promise.all([context.waitForEvent('page'), panel.click('#analysis-dashboard')]);
-      await dashboard.waitForURL('chrome-extension://**/dashboard.html*');
+      const dashboard = await panel.openDetail('#analysis-dashboard');
       const handoff = new URL(dashboard.url());
       assert.match(handoff.searchParams.get('order'), /^[a-f0-9-]{36}$/);
       assert.deepEqual([...handoff.searchParams.keys()].sort(), ['order','symbol','venue']);
@@ -407,34 +417,36 @@ async function main() {
         document.querySelector('#presets [role="status"]').textContent.includes('SOL test v1'));
       assert.equal(await dashboard.evaluate(async ()=>(await import('./presets.js')).activePreset(document.getElementById('presets')).id),
         JSON.stringify(['bulk','live','SOL test',1]));
-      await dashboard.reload();
-      await dashboard.waitForFunction(() => document.getElementById('notional').valueAsNumber === 520 &&
+      await panel.closeDetail(dashboard);
+      // Exercise standalone reload and expiry separately from the in-page flow.
+      const standalone = await context.newPage();
+      handoff.pathname = '/dashboard.html';
+      await standalone.goto(handoff.href);
+      await standalone.reload();
+      await standalone.waitForFunction(() => document.getElementById('notional').valueAsNumber === 520 &&
         document.getElementById('compareNotional').valueAsNumber === 260);
-      const missing = await context.newPage();
       const expired = new URL(handoff);
       expired.searchParams.set('order', require('node:crypto').randomUUID());
-      await missing.goto(expired.href);
-      await missing.getByRole('link', {name:'注文条件を使わずに開く'}).click();
-      assert.equal(new URL(missing.url()).searchParams.has('order'), false);
-      await missing.close();
+      await standalone.goto(expired.href);
+      await standalone.getByRole('link', {name:'注文条件を使わずに開く'}).click();
+      assert.equal(new URL(standalone.url()).searchParams.has('order'), false);
+      await standalone.close();
       await venue.bringToFront();
       await panel.click('#panel-order');
       await panel.click('#order-history');
       assert.ok(await panel.read(root => root.getElementById('similar-dashboard')?.checkVisibility()));
-      assert.equal(context.pages().length, tabs + 1, 'only the explicitly opened dashboard exists');
-      const [journal] = await Promise.all([context.waitForEvent('page'), panel.click('#similar-dashboard')]);
-      await journal.waitForURL('chrome-extension://**/dashboard.html*#journal');
+      assert.equal(context.pages().length, tabs, 'no browser tab for similar trades');
+      const journal = await panel.openDetail('#similar-dashboard');
+      assert.equal(new URL(journal.url()).hash, '#journal');
       await journal.waitForFunction(() => document.getElementById('status').textContent.includes('取得できませんでした'));
       await journal.getByRole('button', {name:'全履歴を表示'}).click();
       await journal.getByText('この取引所の履歴はまだありません', {exact:false}).first().waitFor();
-      await journal.close();
-      handoffDashboard = dashboard;
-      await venue.bringToFront();
+      await panel.closeDetail(journal);
       await panel.click('#panel-order');
       await output(4,130);
       await panel.click('#save');
       await pauseUntil(() => panel.read(root=>root.getElementById('status').textContent.includes('保存しました')));
-      const [saved] = await dashboard.evaluate(async ()=>(await import('./storage.js')).allPlans());
+      const [saved] = await savedPlans();
       assert.equal(saved.preset.id, JSON.stringify(['bulk','live','SOL test',1]));
       assert.equal(saved.preset.name, 'SOL test');
       assert.equal(saved.preset.version, 1);
@@ -457,12 +469,10 @@ async function main() {
       panel.read((root) => root.querySelector('#status').textContent.includes('保存しました'))
     );
     if (installed) {
-      const saved = await handoffDashboard.evaluate(async ()=>(await import('./storage.js')).allPlans());
+      const saved = await savedPlans();
       const edited = saved.find(p=>p.feeBps === 4.2);
       assert.equal(edited?.preset,null);
       assert.equal(saved.length,2);
-      await handoffDashboard.close();
-      await venue.bringToFront();
     } else {
       const saved = await bg.evaluate(async () => (await import('/storage.js')).allPlans());
       assert.equal(saved.length, 1);
@@ -490,18 +500,17 @@ async function main() {
         assert.equal(context.pages().length, tabs);
         assert.equal(launched.length, count);
       }
-      const opened = installed ? context.waitForEvent('page') : null;
-      await panel.click('#dashboard');
       let url;
-      if (opened) {
-        const dashboard = await opened;
-        await dashboard.waitForURL('chrome-extension://**/dashboard.html*');
+      if (installed) {
+        const dashboard = await panel.openDetail('#dashboard');
         url = new URL(dashboard.url());
-        await dashboard.close();
+        await panel.closeDetail(dashboard);
       } else {
+        await panel.click('#dashboard');
         url = await pauseUntil(() => (launched.length > count ? launched.at(-1) : null));
       }
       assert.equal(url.protocol, 'chrome-extension:');
+      assert.equal(url.hash, '#journal');
       assert.equal(url.search, expected);
       assert.ok(!url.href.includes('private'));
     }
@@ -693,6 +702,24 @@ async function main() {
       await navigate(url);
       await host.waitFor();
       await review(expected);
+    }
+    if (installed) {
+      // A DEX permitting embeds can try to mount the public bootstrap itself.
+      // Its frame must remain empty even as a genuine journal opens alongside.
+      await navigate('https://app.bulk.trade/trade/SOL-USD?embed-fixture');
+      await host.waitFor();
+      const fake = 'chrome-extension://' + installedId + '/panel.html#' + require('node:crypto').randomUUID();
+      await venue.evaluate(src => {
+        const iframe = document.createElement('iframe');
+        iframe.src = src;
+        document.body.append(iframe);
+      }, fake);
+      const unauthorized = await pauseUntil(() => venue.frame({url:fake}), 5000, 'untrusted bootstrap');
+      await unauthorized.waitForLoadState();
+      await review('?venue=bulk&symbol=SOL');
+      assert.equal(unauthorized.url(), fake);
+      assert.equal(await unauthorized.locator('input, select, button, main').count(), 0);
+      assert.equal(await unauthorized.evaluate(() => document.documentElement.dataset.view), undefined);
     }
     assert.deepEqual(unexpected, []);
     assert.deepEqual(errors, []);

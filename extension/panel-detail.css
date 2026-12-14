@@ -1,0 +1,240 @@
+/* Loaded after the standalone styles only in the private exchange panel. */
+:root {
+  color-scheme: dark;
+  --ink: #f6f6ef;
+  --muted: #b8cbd9;
+  --rule: #354d61;
+  --paper: #142638;
+  --soft: #1d354a;
+  --field: #20374c;
+  --edge: #506579;
+  --accent: #ffc580;
+  --action: #fae6c4;
+  --green: #64dfbe;
+  --red: #ff9283;
+  --gutter: clamp(9px, 3vw, 14px);
+  font: 13px/1.5 system-ui, -apple-system, "Noto Sans CJK JP", sans-serif;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  background: var(--paper);
+  accent-color: var(--accent);
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  scroll-padding-block: 52px 12px;
+}
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #536a7d transparent; }
+:is(fieldset, label, input, button, select, details, form) { min-width: 0; max-width: 100%; }
+button, select, input:not([type="radio"], [type="checkbox"]) {
+  color: var(--ink);
+  background: var(--field);
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  padding: 6px 8px;
+  min-height: 32px;
+  font: inherit;
+}
+form input:not([type="radio"], [type="checkbox"]), form select {
+  background: var(--field);
+  height: 35px;
+  margin-top: 4px;
+  font-size: 13px;
+}
+button:hover:enabled, select:hover { border-color: #94bed8; }
+button:disabled { opacity: .55; cursor: default; }
+a { color: var(--action); text-underline-offset: 3px; }
+:root :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button.primary, .fundamentals :is(.fund-search, .fund-preview, .fund-submit),
+.fund-actions button[aria-pressed="true"], .mc-chart .mc-interval[aria-pressed="true"] {
+  background: var(--action);
+  color: var(--paper);
+  border-color: var(--action);
+  font-weight: 650;
+}
+button.primary:hover:enabled { background: #ffdbad; }
+h1, h1:lang(ja) { font: 650 17px/1.4 system-ui, sans-serif; letter-spacing: normal; }
+h2, #similar-heading { font-size: 15px; }
+h3 { font-size: 14px; }
+details { padding-top: 7px; }
+details[open] > summary { margin-bottom: 7px; }
+summary { padding-block: 4px; color: #dce6ef; font-size: 12px; }
+summary::marker { color: #a2b7ca; }
+summary:hover { color: white; }
+small { font-size: 11px; }
+
+/* The exchange panel supplies the brand, market identity and return button. */
+.brand, .terminal, .landscape, #native-entry, main > footer > span:first-child,
+[data-view="daily-editor"] body > strong, [data-view="fundamentals"] .mast { display: none; }
+.mast { position: sticky; top: 0; z-index: 2; }
+.mast-inner { min-height: 0; padding: 0 var(--gutter); flex-wrap: nowrap; }
+.mast nav { gap: 0; min-width: 0; min-height: 38px; order: 0; }
+.mast .nav {
+  flex: 1;
+  justify-content: center;
+  padding: 5px 2px;
+  border-bottom-width: 2px;
+  font-size: 12px;
+  line-height: 1.35;
+  text-wrap: balance;
+}
+.mast .nav.active { color: var(--action); }
+.mast .nav:focus-visible { outline-offset: -3px; }
+#language { font-size: 12px; min-height: 30px; }
+.page-head, .page-head:has(#mode option[value="live"]:checked) {
+  background: none;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  border: 0;
+}
+/* Its title remains available to heading navigation and screen readers. */
+.page-head h1 { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+#status { color: var(--muted); max-width: 100%; font-size: 12px; margin: 8px 0 0; }
+#status:empty { display: none; }
+#status::before { width: 6px; height: 6px; }
+.panel-settings { padding: 5px 0; margin-bottom: 10px; border: 0; border-bottom: 1px solid var(--rule); }
+.panel-settings > summary { color: var(--action); }
+.source { gap: 6px; margin-top: 0; }
+.source label { background: var(--field); border-color: var(--edge); }
+.source select, .source button { min-height: 32px; }
+.utilities { gap: 4px 14px; }
+.utilities > details > summary { padding-block: 3px; }
+.utilities > details[open] { padding: 5px 9px 10px; }
+main > footer { padding: 12px 0 18px; display: block; color: var(--muted); font: inherit; font-size: 11px; }
+
+/* Keep the figures, chart and selected candle close together. */
+.workspace, .market-column { gap: 12px; }
+.panel { padding: 10px; border-radius: 7px; }
+.market, #review-body, #plans > .panel { width: 100%; padding: 0; border: 0; }
+.overview { padding: 0 0 10px; }
+.overview > div { padding-inline: 7px; }
+.overview > div:first-child { padding-left: 0; }
+.overview > div:last-child { padding-right: 0; }
+.overview > div > span { margin-bottom: 4px; font-size: 11px; line-height: 1.4; }
+.overview small { color: var(--action); background: var(--soft); font-size: 10px; }
+.overview strong { font-size: clamp(14px, 3.8vw, 18px); }
+.market-head { padding: 10px 0; }
+.asset { gap: 7px; min-width: 0; }
+.asset h2, .quote strong { font-size: 17px; letter-spacing: -.02em; }
+.asset h2 small, .asset #contract, .quote span { font-size: 11px; }
+.solmark { width: 32px; height: 32px; flex: none; }
+.solmark:not([data-asset="BTC"], [data-asset="ETH"]) { background: #0b1927; }
+#chart { padding: 7px 0; min-height: 0; }
+.mc-chart {
+  --mc-ink: var(--ink);
+  --mc-muted: var(--muted);
+  --mc-grid: var(--rule);
+  --mc-rise: var(--green);
+  --mc-fall: var(--red);
+  --mc-spot: var(--accent);
+}
+.mc-tools { gap: 6px; margin-bottom: 4px; }
+.mc-legend { gap: 10px; font-size: 11px; }
+.mc-intervals { background: var(--soft); }
+.mc-chart button:hover:enabled:not([aria-pressed=true]) { background: var(--edge); }
+.mc-tag-text { fill: var(--paper); }
+.mc-band { fill: #ffffff12; }
+.mc-nav { flex: none; }
+.candle-foot { background: var(--soft); border: none; border-radius: 6px; padding: 7px 9px; gap: 4px; }
+.candle-foot #selected { max-width: none; width: 100%; }
+.candle-foot strong { font-size: 13px; }
+#candle-metrics:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+  padding: 10px 12px;
+}
+#candle-metrics #selected {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font: 500 11px/1.4 system-ui, sans-serif;
+}
+#candle-metrics div:nth-of-type(-n+2) strong { font-size: 18px; }
+#candle-metrics small { display: block; color: var(--muted); font-size: 10px; }
+#candle-metrics div:nth-of-type(n+3) {
+  border-top: 1px solid var(--rule);
+  padding-top: 7px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  column-gap: 4px;
+}
+#comparison-chart { padding: 0; border: 0; border-bottom: 1px solid var(--rule); }
+#comparison-chart > summary { padding: 10px 0; margin: 0; color: var(--action); }
+#comparison-chart #chart { padding-top: 0; }
+.market > .ai-comparison, #explain-market:not(:empty) { margin: 8px 0; }
+#similar-preview, .fund-host { padding: 8px 0; }
+.result > .row, .ticket > .row { margin-bottom: 9px; padding-bottom: 7px; }
+.ticket form { grid-template-columns: minmax(0, 1fr); gap: 9px; }
+.seg { background: var(--soft); }
+.seg input:checked + span { color: var(--paper); }
+.seg span { padding-block: 6px; }
+.ai-body { padding-left: 9px; font-size: 13px; }
+
+/* Only wide tables scroll horizontally, leaving surrounding actions in place. */
+.review-scroll, .amount-scroll { max-width: 100%; overscroll-behavior-inline: contain; }
+.review-table, table.numbers, .plan-item table { font-size: 12px; }
+th, td, .review-table :is(td, th) { padding: 6px 5px; }
+.amount-scroll table { overflow-wrap: normal; }
+.numbers td:not(:first-child) { font-size: 13px; }
+.numbers td:not(:first-child), .plan-item .amount-scroll td:not(:first-child) { white-space: nowrap; }
+.review-table tbody tr:hover { background: var(--soft); }
+.review-totals td { font-size: 15px; }
+.review-tools { gap: 8px; }
+.review-detail { padding-inline: 9px 0; }
+#auto-review:not(:empty) { padding-bottom: 10px; margin-bottom: 10px; }
+#auto-review .review-scroll { max-height: min(40vh, 22rem); margin-top: 8px; }
+#auto-review tbody tr { padding-block: 8px; gap: 6px; }
+#auto-review td::before { font-size: 11px; }
+#plan-list { margin-top: 9px; }
+.plan-item { padding-block: 10px; }
+.plan-item p { margin: 8px 0; }
+.plan-item button + button { margin-inline-start: 0; }
+
+@media (max-width: 420px) {
+  .ticket .two:has(#takeProfitPrice) { flex-direction: column; }
+  .ticket .two:has(#takeProfitPrice) label { width: 100%; }
+  .amount-scroll :is(th, td) { padding-inline: 3px; }
+  .numbers th { font-size: 11px; }
+  /* Pair each of the five journal totals with its heading on one line. */
+  .review-totals table { display: grid; grid-template-columns: 1fr auto; }
+  .review-totals :is(thead, tbody, tr) {
+    display: grid;
+    grid-row: 1 / span 5;
+    grid-template-rows: subgrid;
+    align-items: center;
+  }
+  .review-totals :is(th, td) { padding-block: 3px; }
+  .review-totals td { text-align: right; font-size: 14px; }
+}
+
+.fund-host, .fund-handoff { font-size: 13px; }
+.fund-handoff { padding-block: 12px; }
+.fund-handoff h1 { margin-bottom: 10px; }
+.fundamentals :is(h3, h4, .fund-reading) { font-size: 14px; }
+.fundamentals :is(.fund-intro, .fund-market, .fund-card, .fund-analysis) { padding: 9px; }
+.fundamentals .fund-analysis { background: var(--soft); color: var(--ink); }
+.fundamentals .fund-analysis details p { color: var(--ink); }
+.fundamentals .fund-analysis :focus-visible { outline-color: var(--accent); }
+
+[data-view="daily-editor"] body { max-width: none; margin: 0; padding: 14px; }
+[data-view="daily-editor"] h1 { margin: 0; }
+[data-view="daily-editor"] p { margin: 6px 0; color: var(--muted); }
+[data-view="daily-editor"] form { margin-top: 15px; }
+#baseline { display: block; width: 100%; font-size: 17px; height: 40px; }
+#error { color: var(--red); }
+[data-view="daily-editor"] footer { display: flex; gap: 9px; margin-top: 16px; }
+[data-view="daily-editor"] footer button { cursor: pointer; min-height: 37px; }
+[data-view="daily-editor"] button[type="submit"] { flex: 1; color: var(--paper); background: var(--action); font-weight: 650; }
+
+.panel-confirm { max-width: min(360px, 90vw); border: 1px solid var(--edge); border-radius: 8px;
+  padding: 16px; background: var(--paper); color: var(--ink); }
+.panel-confirm::backdrop { background: #06121ec9; }
+.panel-confirm p { margin: 0 0 16px; white-space: pre-line; }
+.panel-confirm button + button { margin-left: 10px; color: var(--action); }
+@media (pointer:coarse) {
+  button, .mast .nav, select, summary { min-height: 40px; }
+}
+
+.panel-source { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-block: 6px; min-width: 0; }
+.panel-source input { flex-basis: 100%; width: 100%; min-width: 0; }

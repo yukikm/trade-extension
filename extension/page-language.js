@@ -1,3 +1,4 @@
+import { confirmAction } from './confirm-action.js';
 import { currentLanguage, ready, saveLanguage, tr } from './i18n.js';
 
 // Translate the extension's static markup once, before mounting any controls.
@@ -120,6 +121,7 @@ const labels = {
   '合成データのリプレイを開く': 'Try replay with synthetic data',
 };
 
+if (window !== window.top && !globalThis.PerpAtlasDetail) throw Error('Invalid frame');
 await ready;
 const language = currentLanguage();
 document.documentElement.lang = language;
@@ -142,19 +144,23 @@ if (toggle) {
   toggle.textContent = tr('English', '日本語');
   toggle.lang = tr('en', 'ja');
   toggle.onclick = async () => {
-    if (!confirm(tr(
+    if (!await confirmAction(tr(
       '英語に切り替えるとこのページを再読み込みし、未保存の入力を消去します。開いている取引所のタブは手動で再読み込みしてください。\nSwitch to English and reload?',
       'Switching to Japanese reloads this page and clears unsaved inputs. Refresh existing exchange tabs manually.\n日本語に切り替えますか？'
-    ))) return;
+    ), tr('英語に切り替える','Switch to Japanese'))) return;
     try {
       await saveLanguage(toggle.lang);
       window.dispatchEvent(new Event('perp-language-reload'));
-      location.reload();
+      if (globalThis.PerpAtlasDetail) globalThis.PerpAtlasDetail.replace(location.href);
+      else location.reload();
     } catch {
-      alert(tr('言語設定を保存できませんでした。', 'Could not save your language preference.'));
+      const error = tr('言語設定を保存できませんでした。', 'Could not save your language preference.');
+      if (globalThis.PerpAtlasDetail) toggle.textContent = error;
+      else alert(error);
     }
   };
 }
 document.body.hidden = false;
+globalThis.PerpAtlasDetail?.ready?.();
 if (document.getElementById('draft')) await import('./dashboard.js');
 else if (document.getElementById('baseline')) await import('./daily-editor.js');

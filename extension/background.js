@@ -1,4 +1,5 @@
 import './history-market.js';
+import { installPanelBridge, isDashboard } from './panel-sender.js';
 import { createAutoHistory } from './auto-history-worker.js';
 import { installFundamentalsWorker } from './fundamentals-worker.js';
 import { installPublicReads, publicMarketFetch, scopedMarketFetch } from './public-market-reads.js';
@@ -37,6 +38,7 @@ import { installJupiterGuardIdentity } from './jupiter-guard-identity.js';
 
 import { installExplanationWorker } from './explanation-worker.js';
 
+installPanelBridge(chrome);
 const invalidateFundamentals = installFundamentalsWorker(chrome);
 const invalidateExplanations = installExplanationWorker(chrome);
 installPublicReads(chrome.runtime);
@@ -126,12 +128,12 @@ async function screenMarket(sender, url, context, symbol) {
   return { ...context, symbol, ...(side && { side }) };
 }
 
-function openDashboard(context, section, bar, openerTabId) {
+function dashboardView(context, section, bar) {
   const url = new URL(dashboardUrl(chrome.runtime.getURL('/'), context));
   if (bar) url.searchParams.set('bar', JSON.stringify(bar));
   if (section === 'market') url.searchParams.set('view', 'market');
   if (section === 'plans' || section === 'journal') url.hash = section;
-  return chrome.tabs.create({ url: url.href, ...(['journal','plans'].includes(section) && { openerTabId }) });
+  return { opened:true, url:url.href };
 }
 
 const openings = new Map();
@@ -186,12 +188,15 @@ chrome.action.onClicked.addListener(async (tab) => {
     // Existing DEX tabs predate installation. Install just the extension's
     // declared scripts into the tab identified by the explicit toolbar click.
     const opening = showInTab(tab)
-      .catch(() => openDashboard(context))
+      .then(() => chrome.action.setTitle?.({tabId:tab.id, title:''}).catch(() => {}))
+      .catch(() => chrome.action.setTitle?.({tabId:tab.id, title:tr(
+        'パネルを開けません。取引画面を再読み込みしてください。', 'Cannot open panel. Reload the trading page.'
+      )}).catch(() => {}))
       .finally(() => openings.delete(tab.id));
     openings.set(tab.id, opening);
     return opening;
   }
-  return openDashboard(context);
+  if (!context) return chrome.tabs.create({ url: dashboardUrl(chrome.runtime.getURL('/'), null) });
 });
 
 function contentUrl(message, sender) {
@@ -374,8 +379,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
         : globalThis.PerpAtlasHistoryMarket.fromUrl(url);
       inspection = { ...context, symbol };
     }
-    await openDashboard(inspection, message.section, bar, sender.tab.id);
-    return { opened: true };
+    return dashboardView(inspection, message.section, bar);
   }
   if (message.type === 'live-auto-history') {
     const history = globalThis.PerpAtlasHistoryMarket;
@@ -399,8 +403,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
     // this panel over the extension channel, even if the worker goes to sleep.
     const editor = new URL(chrome.runtime.getURL('daily-editor.html'));
     editor.hash = sender.tab.id + '/' + message.token;
-    await chrome.windows.create({ url: editor.href, type: 'popup', width: 430, height: 405 });
-    return { opened: true };
+    return { opened:true, url:editor.href };
   }
   if (message.type === 'live-candle-news') {
     const bar = chartBar(inspection.venue, message.bar, Date.now(), inspection.symbol);
@@ -580,9 +583,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
       } : {until:expires})}});
     url.searchParams.set('order',token);
     if (similar) url.hash = 'journal';
-    try { await chrome.tabs.create({url:url.href}); }
-    catch (error) { await chrome.storage.session.remove(key); throw error; }
-    return {opened:true};
+    return {opened:true, url:url.href};
   }
   if (message.type === 'live-market') return live.refresh(context.venue, scope, context.symbol, signal);
   if (message.type === 'live-estimate') {
@@ -761,14 +762,12 @@ async function invalidateJournalGuards(scopes) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (message?.type === 'erase-account-notice' && sender.id === chrome.runtime.id && sender.frameId === 0 &&
-      sender.tab && sender.url?.split(/[?#]/)[0] === chrome.runtime.getURL('dashboard.html')) {
+  if (message?.type === 'erase-account-notice' && sender.tab && isDashboard(sender, chrome.runtime)) {
     eraseNotice({ venue: message.venue, account: message.account, markets:message.markets }).then(respond, () => respond({ok:false}));
     return true;
   }
   if (message?.type === 'journal-guard-invalidate') {
-    if (sender.id !== chrome.runtime.id || sender.frameId !== 0 ||
-        sender.url?.split(/[?#]/)[0] !== chrome.runtime.getURL('dashboard.html')) return;
+    if (!isDashboard(sender, chrome.runtime)) return;
     invalidateJournalGuards(message.scopes).then(respond, () => respond({ ok: false }));
     return true;
   }

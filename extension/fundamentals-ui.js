@@ -1,5 +1,5 @@
-// Shared by the isolated exchange panel and extension pages. Only a top-level
-// extension page can receive the model input and its single-use challenge.
+// Shared by the isolated exchange panel and extension pages. Only an authorized
+// extension document can receive the model input and its single-use challenge.
 (() => {
   const { tr } = globalThis.PerpAtlasI18n;
   const portName = 'perp-fundamentals-v1';
@@ -163,9 +163,10 @@
     card.append(headline, copy);
     // The worker has already checked and normalized this exact source URL.
     if (!demo && /^https:\/\/(?:www\.)?(?:benzinga\.com|cryptobriefing\.com)\//i.test(item.url)) {
-      const link = el('a', publisher + tr(' 原文 ↗', ' original ↗'));
+      const inPanel = globalThis.PerpAtlasDetail || globalThis.PerpAtlasDetails;
+      const link = el('a', publisher + (inPanel ? tr(' 原文URL', ' source URL') : tr(' 原文 ↗', ' original ↗')));
       link.href = item.url;
-      link.target = '_blank';
+      if (!inPanel) link.target = '_blank';
       link.rel = 'noopener noreferrer';
       card.append(link);
     } else card.append(note(publisher));
@@ -481,6 +482,10 @@
       targets.clear();
     }
     function dispose() { detach(); root.remove(); }
+    function close() {
+      if (claim) globalThis.PerpAtlasDetail.close();
+      else reset();
+    }
     const watcher = new MutationObserver(() => { if (!current()) reset(); });
     function reset(error) {
       detach();
@@ -520,7 +525,7 @@
         ai.append(note(word(verdicts, 'withheld') + ' · ' + word(reasons, reason)),
           note(tr('AIには送信していません。枠の消費はありません。', 'Nothing was sent to AI. No allowance used.')));
       } else {
-        ai.append(button(tr('AIに送る根拠を確認', 'Preview evidence for AI') + (panel ? ' ↗' : ''),
+        ai.append(button(tr('AIに送る根拠を確認', 'Preview evidence for AI'),
           () => send({ op: panel ? 'handoff' : 'preview' }), 'fund-preview'));
       }
     }
@@ -532,8 +537,8 @@
       challenge = request.challenge;
       status.textContent = request.op === 'search' ? tr('記事を検索中…', 'Searching…') :
         request.op === 'confirm' ? tr('分析中…', 'Analyzing…') : tr('根拠を確認中…', 'Checking evidence…');
-      actions.replaceChildren(button(tr('取り消す', 'Cancel'), () => reset()));
-      ai.replaceChildren();
+      actions.replaceChildren(button(tr('取り消す', 'Cancel'), close));
+      if (request.op !== 'handoff') ai.replaceChildren();
       try { port.postMessage(request); } catch { reset('expired'); }
     }
     function onReply(reply) {
@@ -548,7 +553,7 @@
       pending = null;
       ai.removeAttribute('aria-busy');
       status.textContent = '';
-      actions.replaceChildren(button(tr('閉じる', 'Close'), () => reset()));
+      actions.replaceChildren(button(tr('閉じる', 'Close'), close));
       if (reply.op === 'error') {
         if (reply.erase || !result) return reset(reply.code);
         // Keep the licensed originals visible and put the failure where
@@ -573,11 +578,16 @@
         status.textContent = tr('検索結果', 'Search results');
         if (claim && !result.selection.reason && result.ai) send({ op: 'preview' });
         else showAI();
-      } else if (reply.op === 'opened') {
-        status.textContent = tr('拡張ページで送信内容を確認してください。', 'Review the evidence in the extension tab.');
+      } else if (reply.op === 'opened' && panel && operation === 'handoff') {
+        status.textContent = tr('検索結果', 'Search results');
+        // A different detail may have opened while the worker rechecked the source.
+        if (!root.closest('[data-detail]')) globalThis.PerpAtlasDetails.open(reply.url);
+      } else if (reply.op === 'submitted' && panel) {
+        ai.replaceChildren(note(tr('送信済みです。もう一度分析するには再検索してください。',
+          'Sent. Search again for a new analysis.')), button(tr('検索条件に戻る', 'Back to search'), close));
       } else if (reply.op === 'preview' && !panel) {
         ai.replaceChildren(confirmation(reply, demo,
-          () => send({ op: 'confirm', challenge: reply.challenge }), reset));
+          () => send({ op: 'confirm', challenge: reply.challenge }), reason => reason ? reset(reason) : close()));
         const heading = ai.querySelector('h3');
         heading.tabIndex = -1;
         heading.focus({ preventScroll: true });

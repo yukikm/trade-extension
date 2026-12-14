@@ -66,10 +66,18 @@ const {launchOptions}=require('./extension-browser.cjs');
         chrome.runtime.getManifest=()=>({content_security_policy:{extension_pages:policy}});
         reject({});
       }
+      chrome.runtime.getManifest=()=>({...manifest(),web_accessible_resources:[{resources:['dashboard.html']}]});
+      reject({});
       chrome.runtime.getManifest=manifest;
+      const frame={...port.sender,url:'chrome-extension://fixture/panel.html',frameId:1,documentId:'active'};
+      reject(frame);
+      window.PerpAtlasDetails={owns:(sender,view)=>sender.url===frame.url &&
+        sender.documentId===frame.documentId && view==='dashboard'};
+      reject({...frame,documentId:'stale'});
+      reject({...frame,origin:'https://app.pacifica.fi'});
       chrome.runtime.onConnect.emit(port);
       window.otherLog=[];
-      window.other={...port,onMessage:event(),onDisconnect:event(),postMessage(m){window.otherLog.push(m);}};
+      window.other={...port,sender:frame,onMessage:event(),onDisconnect:event(),postMessage(m){window.otherLog.push(m);}};
       chrome.runtime.onConnect.emit(other);
     });
     const clicks=()=>page.evaluate(()=>actions);

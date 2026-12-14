@@ -261,7 +261,8 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     await selected.waitFor({state:'detached'});
     assert.equal(models.length, 2);
 
-    // The source selection continues to own the preview in the new tab.
+    // The source owns the in-panel preview. Cancel and re-open without
+    // losing the selection, repeating the search, or sending anything.
     const tab = await browser.newPage();
     const exchange = 'https://app.bulk.trade/trade/SOL-USD';
     await tab.route(/^https?:/, route => route.request().url() === exchange ?
@@ -272,12 +273,18 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     await tab.locator('h1').click();
     await panel.click('Search English news');
     await pauseUntil(() => panel.read(root => !!root.querySelector('.fund-preview')), 8000, 'panel news');
-    const [handoff] = await Promise.all([browser.waitForEvent('page', {timeout:8000}),
-      panel.click('Preview evidence for AI ↗')]);
-    await handoff.locator('.fund-submit').waitFor({timeout:8000});
-    assert.match(handoff.url(), /\/fundamentals\.html#[a-f0-9-]{36}$/);
+    const searches = queries.length;
+    const handoff = await panel.openDetail('Preview evidence for AI', '.fund-submit');
+    const previewText = await handoff.locator('pre').innerText();
+    await handoff.getByRole('button', {name:'Cancel', exact:true}).click();
+    await panel.waitForClose(handoff);
+    assert.ok(await panel.read(root => root.querySelector('.fund-preview')?.checkVisibility()));
+    const reopened = await panel.openDetail('Preview evidence for AI', '.fund-submit');
+    assert.equal(await reopened.locator('pre').innerText(), previewText);
+    assert.equal(queries.length, searches);
+    await tab.evaluate(() => history.pushState(null, '', '/trade/ETH-USD'));
+    await panel.waitForClose(reopened);
     await tab.close();
-    await handoff.locator('.fund-submit').waitFor({state:'detached', timeout:8000});
     assert.equal(models.length, 2);
     // No route ticker. Follow only the active heading, including when a
     // switch to a different contract leaves the original tab URL unchanged.
@@ -298,22 +305,30 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     await pauseUntil(() => live.read(root => !!root.querySelector('.fund-preview')), 8000, 'discovered market news');
     assert.equal(queries.at(-1).asset, '1000PEPE');
     assert.equal(new URL(newsRequests.at(-1)).searchParams.get('public_id'), 'cg:pepe-contract');
-    const [market] = await Promise.all([browser.waitForEvent('page', {timeout:8000}), live.click('#market-view')]);
-    await market.waitForURL(url => url.hostname === manifest.id && url.searchParams.get('view') === 'market');
+    const consent = await live.openDetail('Preview evidence for AI', '.fund-submit');
+    const approved = JSON.parse(await consent.locator('pre').innerText());
+    assert.equal(approved.asset, '1000PEPE');
+    assert.equal(models.length, 2);
+    await consent.locator('.fund-submit').click();
+    await consent.locator('.fund-analysis').waitFor({timeout:8000});
+    assert.deepEqual(models[2], approved);
+    await live.closeDetail(consent);
+    assert.ok(await live.read(root => root.querySelector('.fund-card')?.checkVisibility() &&
+      !root.querySelector('.fund-preview')), 'the sources remain visible, sending again requires a fresh search');
+    const market = await live.openDetail('#market-view');
+    assert.equal(new URL(market.url()).searchParams.get('view'), 'market');
     assert.equal(new URL(market.url()).searchParams.get('symbol'), '1000PEPE');
     await market.locator('#save:enabled').waitFor();
     assert.equal(await market.locator('#asset').inputValue(), '1000PEPE');
-    await market.close();
-    await screen.bringToFront();
+    await live.closeDetail(market);
     await live.click('#panel-review');
     const verifyPlans = async symbol => {
-      const [plans] = await Promise.all([browser.waitForEvent('page', {timeout:8000}), live.click('#review-plans')]);
-      await plans.waitForURL(url => url.hostname === manifest.id && url.hash === '#plans');
+      const plans = await live.openDetail('#review-plans');
+      assert.equal(new URL(plans.url()).hash, '#plans');
       assert.equal(new URL(plans.url()).searchParams.get('symbol'), symbol);
       await plans.locator('#plans:visible').waitFor();
       assert.equal(await plans.locator('#asset').inputValue(), symbol ?? '');
-      await plans.close();
-      await screen.bringToFront();
+      await live.closeDetail(plans);
     };
     await verifyPlans('1000PEPE');
     await live.click('#panel-market');
@@ -331,7 +346,7 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     assert.deepEqual(fresh.articles.map(a => a.headline), ['Payments provider adds 1000PEPE support']);
     await box.locator('.fund-submit').click();
     await box.locator('.fund-analysis').waitFor();
-    assert.deepEqual(models[2], fresh);
+    assert.deepEqual(models[3], fresh);
     assert.match(await box.locator('.fund-analysis').innerText(), /Divergent/);
     // A scheduled exchange pause is not evidence of a chain outage.
     // Keep the verified search result, discard the model output and require a new preview.
@@ -349,7 +364,7 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     assert.doesNotMatch(await box.innerText(), /A network outage/);
     await box.getByRole('button', {name:'Back to search'}).press('Enter');
     assert.equal(await box.locator('article').count(), 0);
-    assert.equal(models.length, 4);
+    assert.equal(models.length, 5);
     assert.equal(newsRequests.length, queries.length, 'Every search calls the news API again');
     assert.deepEqual(errors, []);
     console.log('PASS installed fundamentals, independent pairing, matching preview, 1m selection and 5m reselection');

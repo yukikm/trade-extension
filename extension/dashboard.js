@@ -1,6 +1,7 @@
+import { confirmAction } from './confirm-action.js';
 import { initFundamentalsSettings, mountFundamentals } from './fundamentals-page.js';
 import { jupiterReceiptRevision } from './jupiter-receipt.js';
-import { archiveCostSchedule, parseCostSchedule } from './historical-costs.js';
+import { archiveCostSchedule, parseCostSchedule, quoteCurrency } from './historical-costs.js';
 import { costPicker, replayCostDetails } from './historical-cost-ui.js';
 import { publicMarketFetch, scopedMarketFetch } from './public-market-reads.js';
 import { initCandleNewsSettings } from './candle-news-settings.js';
@@ -92,7 +93,7 @@ function chooseAsset(symbol) {
 // An exchange can show fills even without a ticker in the URL. Preserve
 // that scope for review without selecting a different asset for analysis.
 const fromUnspecifiedMarket = !sourceSymbol && ['#journal','#plans'].includes(location.hash) &&
-  Object.hasOwn(venueNames, sourceVenue) && Number.isInteger((await globalThis.chrome?.tabs?.getCurrent?.())?.openerTabId);
+  Object.hasOwn(venueNames, sourceVenue) && Number.isInteger(globalThis.PerpAtlasDetail?.tabId ?? (await globalThis.chrome?.tabs?.getCurrent?.())?.openerTabId);
 const historyOnly = !requestedDemo && !isOrderAsset(sourceSymbol) && (Boolean(sourceSymbol) || fromUnspecifiedMarket);
 if (isOrderAsset(sourceSymbol)) chooseAsset(sourceSymbol);
 else if (historyOnly) {
@@ -193,6 +194,7 @@ marketBox.id = 'explain-market';
 historyBox.id = 'explain-history';
 sizeBox.id = 'explain-size';
 $('selected').parentElement.after(marketBox);
+const comparisonChart = globalThis.PerpAtlasDetail ? setupPanelComparison() : null;
 $('similar-outcomes').before(historyBox);
 $('metrics').closest('.amount-scroll').after(sizeBox);
 
@@ -353,6 +355,11 @@ function sampleCounts(results) {
 function contextPlans() {
   return plans.filter((p) => p.mode === $('mode').value && p.venue === $('venue').value);
 }
+function navigate(page) {
+  // A subframe hash navigation must not add entries to the exchange's Back stack.
+  if (globalThis.PerpAtlasDetail) location.replace('#' + page);
+  else location.hash = page;
+}
 function renderPage({ preserveReview = false, marketArrived = false } = {}) {
   const requested = location.hash.slice(1);
   const reusePlans = marketArrived && page === 'plans' && requested === 'plans';
@@ -360,6 +367,7 @@ function renderPage({ preserveReview = false, marketArrived = false } = {}) {
   if (page && page !== requested && (requested === 'plans' || requested === 'journal')) void refreshPlans();
   if (page === 'journal' && requested !== 'journal') disposeReview($('review-body'));
   const previousPage = page;
+  if (globalThis.PerpAtlasDetail && previousPage && previousPage !== requested) window.scrollTo(0, 0);
   page = Object.hasOwn(pages, requested) ? requested : 'analysis';
   if (previousPage !== page) showFundamentals(fundamentalTarget);
   sizeView?.sync();
@@ -618,14 +626,14 @@ function renderPlans() {
           requestedSimilar = false;
           reviewSelection = null;
           focusPlan = p.id;
-          location.hash = 'journal';
+          navigate('journal');
         };
         box.append(open);
       } else if (!tracking || state === 'conflict') box.append(el('p', state === 'conflict' ? tr('取引レビューで照合内容を確認してください。', 'Check the match in Trade review.') : tr('計画未照合', 'Plan unmatched')));
     }
     const button = el('button', tr('この計画を削除', 'Delete plan'));
     button.onclick = async () => {
-      if (confirm(tr('この計画を端末から削除しますか？', 'Delete this plan from this device?'))) {
+      if (await confirmAction(tr('この計画を端末から削除しますか？', 'Delete this plan from this device?'))) {
         try {
           await removePlan(p.id);
           planChanges.postMessage('deleted');
@@ -696,6 +704,56 @@ function marketTarget(source, start, bar) {
     start, end, time: end, minutes, bar, reads: source.fundamentalsReads, until: source.until,
     spotProvider: minutes === 1 ? 'public' : $('provider').value };
 }
+// The exchange already has a chart. Leave the selected candle, comparison
+// figures and matching trades visible even when the chart is collapsed.
+function setupPanelComparison() {
+  const metrics = $('selected').parentElement;
+  metrics.id = 'candle-metrics';
+  const spread = el('div');
+  const value = el('strong');
+  value.id = 'spot-spread';
+  spread.append(el('span'), value, el('small'));
+  $('selected').after(spread, $('volume').parentElement);
+  const baseline = el('small', tr('直前12本の中央値比', 'vs. prior 12-bar median'));
+  $('volume').after(baseline);
+  const disclosure = el('details');
+  disclosure.id = 'comparison-chart';
+  const summary = el('summary', tr('比較チャートを表示', 'Show comparison chart'));
+  disclosure.append(summary, $('chart'));
+  metrics.after(disclosure);
+  disclosure.ontoggle = () => {
+    summary.textContent = disclosure.open ? tr('比較チャートを閉じる', 'Hide comparison chart')
+      : tr('比較チャートを表示', 'Show comparison chart');
+    if (disclosure.open) drawChart();
+  };
+  marketBox.after($('similar-preview'));
+  return disclosure;
+}
+function updatePanelComparison(ctx, candle) {
+  comparisonChart.hidden = !candle;
+  $('candle-metrics').hidden = !candle;
+  const oracle = data?.priceBasis === 'oracle';
+  const unit = data?.mode === 'live' ? quoteCurrency(data.exchange) : 'USD';
+  const spread = $('spot-spread');
+  const sameUnit = unit === 'USD';
+  spread.previousElementSibling.textContent = sameUnit ? tr('現物終値との乖離', 'Close vs. spot') : tr('騰落率差', 'Return gap');
+  const delta = Number.isFinite(ctx.spotChangePct) && Number.isFinite(ctx.perpChangePct)
+    ? ctx.perpChangePct - ctx.spotChangePct : null;
+  spread.textContent = sameUnit ? pct(ctx.spotSpreadPct) : pct(delta).replace('%', ' pt');
+  spread.nextElementSibling.textContent = oracle ? tr('オラクル − 現物', 'Oracle − spot') :
+    sameUnit ? tr('先物 − 現物', 'Perp − spot') : tr('先物騰落 − 現物騰落', 'Perp return − spot return');
+  spread.parentElement.title = sameUnit ? tr('現物終値を基準にした終値の差', 'Close difference as a percentage of spot close')
+    : tr('先物（USDC）の騰落率 − 現物（USD）の騰落率', 'Perp return (USDC) minus spot return (USD)');
+  text('selected', tr('試算の5分足 · ', '5-min candle · ') + utc(selectedTime));
+  $('market-asset').nextElementSibling.textContent = '/ ' + unit;
+  text('last', unit === 'USD' ? number(candle?.close) : candle ? candle.close.toLocaleString('en-US', {maximumSignificantDigits:8}) : '—');
+  $('last').nextElementSibling.textContent = (oracle ? tr('オラクル終値', 'Oracle close') : tr('先物終値', 'Perp close')) + ' · ' + unit;
+}
+function drawChart() {
+  if (comparisonChart && !comparisonChart.open) return;
+  renderChart($('chart'), { perp: data?.perp, spot: data?.spot, selectedTime, onSelect: selectTime,
+    oracle: data?.priceBasis === 'oracle', unit: data?.mode === 'live' ? quoteCurrency(data.exchange) : 'USD' });
+}
 function selectTime(time) {
   chartReselected = true;
   if (time !== selectedTime || selectedCutoff() !== time + 300_000) $('dailyPnl').value = '';
@@ -720,22 +778,25 @@ function drawMarket() {
     linkedPeriod.textContent = tr('試算の入口は', 'Entry is the closing price of the ') + source + tr('（', ' (') + utc(selectedTime) + tr('開始）の終値です。類似取引の決済締切は ', ' start). Similar trades must close by ') +
       utc(selectedCutoff()) + tr(' です。', '.');
   }
-  renderChart($('chart'), { perp: data?.perp, spot: data?.spot, selectedTime, onSelect: selectTime });
+  drawChart();
   const ctx = (context =
     data && candle
-      ? candleContext({ spot: data.spot, perp: data.perp, time: selectedTime, asOf: selectedCutoff() })
+      ? candleContext({ spot: data.spot, perp: data.perp, venue: data.exchange, mode: data.mode, time: selectedTime, asOf: selectedCutoff() })
       : {});
   $('similar').disabled = !candle;
   $('dailyPnl').disabled = !candle;
   showDailyTime();
-  text('last', number(data?.perp.at(-1)?.close));
   text('contract', venueNames[$('venue').value] + tr(' · 無期限先物', ' · Perpetual'));
-  text('selected', candle ? tr('選択足 ', 'Selected ') + utc(selectedTime) : tr('選択足 —', 'Selected —'));
   text('spot-change', pct(ctx.spotChangePct));
   $('perp-change').previousElementSibling.textContent = data?.priceBasis === 'oracle'
     ? tr('オラクル騰落', 'Oracle change') : tr('先物騰落', 'Perp change');
   text('perp-change', pct(ctx.perpChangePct));
   text('volume', Number.isFinite(ctx.volumeRatio) ? formatVolumeRatio(ctx.volumeRatio) + '×' : '—');
+  if (comparisonChart) updatePanelComparison(ctx, candle);
+  else {
+    text('last', number(data?.perp.at(-1)?.close));
+    text('selected', candle ? tr('選択足 ', 'Selected ') + utc(selectedTime) : tr('選択足 —', 'Selected —'));
+  }
   text('entry', tr('想定入口は選択足の終値 ', 'Assumed entry at the selected close of ') + number(candle?.close));
   const footer = $('sources');
   footer.replaceChildren();
@@ -1167,6 +1228,8 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
         linked.append(el('p', tr('注文パネルから引き継いだ入力 ', 'From the order panel: ') + nativeOrder.inputValue + ' ' +
           nativeOrder.inputUnit + tr(' ／ 読み込み時の元本 ', '  / Notional on load ') + number(nativeOrder.values.notional) +
           tr(' ／ 比較 ', '  / Comparison ') + number(nativeOrder.values.compareNotional)));
+    } else if (fromMarket && comparisonChart) {
+      linked.hidden = true;
     } else if (fromMarket) {
       const spot = result.spot.at(-1), perp = result.perp.at(-1);
       linked.append(el('strong', symbol + tr(' 市況', ' market')), el('p', tr('現物終値 ', 'Spot close ') + number(spot?.close) + tr('（', ' (') + utc(spot?.time) +
@@ -1372,7 +1435,7 @@ for (const btn of document.querySelectorAll('[data-page]'))
     requestedSimilar = false;
     reviewSelection = null;
     if (location.hash === '#' + btn.dataset.page) renderPage({ preserveReview: reviewLink });
-    else location.hash = btn.dataset.page;
+    else navigate(btn.dataset.page);
   };
 listenForAccountErasure();
 window.addEventListener('perp-account-erasing', ({detail}) => {
@@ -1475,7 +1538,7 @@ function showReplayResult() {
 }
 function openSimilar(positionId) {
   reviewSelection = { ...historySelection(), positionId };
-  location.hash = 'journal';
+  navigate('journal');
   if (data.mode === 'demo' && !positionId) {
     renderPage();
     $('title').tabIndex = -1;
@@ -1485,6 +1548,10 @@ function openSimilar(positionId) {
 }
 $('similar').onclick = () => openSimilar();
 $('replay-candle').onclick = () => {
+  if (comparisonChart && !comparisonChart.open) {
+    comparisonChart.open = true;
+    drawChart();
+  }
   const slider = $('chart').querySelector('[role="slider"]');
   slider.focus({ preventScroll: true });
   slider.scrollIntoView({ block: 'nearest' });
@@ -1493,7 +1560,7 @@ $('replay-review').onclick = () => openSimilar();
 $('replay-compare').onclick = () => {
   if (page === 'journal') {
     reviewSelection = null;
-    location.hash = 'analysis';
+    navigate('analysis');
     renderPage();
   }
   // Only this explicit action changes the signal. Manual navigation retains the draft.
@@ -1565,7 +1632,7 @@ $('add-asset').onclick = () => {
 };
 $('asset-cancel').onclick = () => { closePicker(); $('add-asset').focus(); };
 $('asset-code').oninput = event => event.target.setCustomValidity('');
-$('asset-code').onkeydown = event => { if (event.key === 'Escape') $('asset-cancel').click(); };
+$('asset-code').onkeydown = event => { if (event.key === 'Escape') { event.preventDefault(); $('asset-cancel').click(); } };
 $('asset-picker').onsubmit = event => {
   event.preventDefault();
   const code = $('asset-code'), entered = code.value.trim();

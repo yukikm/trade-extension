@@ -117,7 +117,6 @@ function makeChart(container) {
     class: 'mc-surface',
     role: 'slider',
     tabindex: '0',
-    'aria-label': tr('先物5分足を選択。左右キーで1本移動、HomeとEndで先頭または最新の足に移動', 'Select a 5-minute perp candle. Use arrow keys to move one candle, Home for the first and End for the latest.'),
     'aria-orientation': 'horizontal',
     'aria-valuemin': '1',
   });
@@ -212,7 +211,7 @@ function draw(chart) {
   const left = 4,
     right = width - 58,
     top = 12,
-    bottom = 165,
+    bottom = chart.oracle ? 217 : 165,
     volumeTop = 183,
     volumeBottom = 217;
   const height = 244;
@@ -224,7 +223,7 @@ function draw(chart) {
   const y = (val) => bottom - ((val - low + pad) / (high - low + 2 * pad)) * (bottom - top);
   const wickWidth = Math.max(1, Math.min(9, stepX * 0.62));
   const positiveVolumes = series.map((bar) => bar.volume).filter((n) => Number.isFinite(n) && n > 0);
-  const maxVolume = Math.max(0, ...positiveVolumes);
+  const maxVolume = chart.oracle ? 0 : Math.max(0, ...positiveVolumes);
   chart.plot = { left, stepX };
   surface.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
   surface.setAttribute('aria-valuemax', perp.length);
@@ -242,7 +241,7 @@ function draw(chart) {
       price.format(selected.low) +
       tr(' 終値 ', ' Close ') +
       price.format(selected.close) +
-      ' USD'
+      ' ' + chart.unit
   );
   const layer = document.createDocumentFragment();
   const line = (x1, y1, x2, y2, cls) => layer.append(svg('line', { x1, y1, x2, y2, class: cls }));
@@ -313,7 +312,7 @@ function draw(chart) {
       price.format(selected.close)
     )
   );
-  label(left + 1, volumeTop - 4, tr('先物出来高', 'Perp volume'));
+  if (!chart.oracle) label(left + 1, volumeTop - 4, tr('先物出来高', 'Perp volume'));
   const divisions = width >= 550 ? 5 : width >= 375 ? 4 : 2;
   for (let i = 0; i <= divisions; i++) {
     const time = start + Math.round((i * (slots - 1)) / divisions) * STEP;
@@ -336,11 +335,22 @@ function draw(chart) {
 }
 
 /** Update an existing chart in place so keyboard selection retains focus. */
-export function renderChart(container, { perp = [], spot = [], selectedTime, onSelect }) {
+export function renderChart(container, { perp = [], spot = [], selectedTime, onSelect, oracle = false, unit = 'USD' }) {
   let chart = charts.get(container);
   if (!chart || chart.root.parentNode !== container) {
     chart = makeChart(container);
     charts.set(container, chart);
+  }
+  if (chart.oracle !== oracle || chart.unit !== unit) {
+    chart.oracle = oracle;
+    chart.unit = unit;
+    chart.root.querySelector('.mc-perp-legend').textContent = oracle ? tr('オラクル', 'Oracle') :
+      tr('先物', 'Perp') + (unit === 'USD' ? '' : ' · ' + unit);
+    chart.root.querySelector('.mc-spot-legend').textContent = tr('現物終値', 'Spot close') + (unit === 'USD' ? '' : ' · USD');
+    chart.surface.setAttribute('aria-label', (oracle
+      ? tr('オラクル5分足を選択。', 'Select a 5-minute oracle candle. ')
+      : tr('先物5分足を選択。', 'Select a 5-minute perp candle. ')) +
+      tr('左右キーで1本移動、HomeとEndで先頭または最新の足に移動', 'Use arrow keys to move one candle, Home for the first and End for the latest.'));
   }
   if (perp !== chart.perpInput) {
     chart.perpInput = perp;

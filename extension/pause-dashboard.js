@@ -8,13 +8,15 @@ export function watchPauseSources(api,changed) {
   let closed=false;
   async function start() {
     if (!api.tabs?.query || !api.tabs.connect) return;
-    const tabs=await api.tabs.query({});
+    const panel = globalThis.PerpAtlasDetail;
+    const tabs = panel ? [await api.tabs.get(panel.tabId)] : await api.tabs.query({});
+    const name = panel ? 'perp-pause-source-v1/' + panel.key : 'perp-pause-source-v1';
     if (closed) return;
     for (const tab of tabs) {
       const context=contextFromUrl(tab.url);
       if (!context?.symbol || !Number.isInteger(tab.id)) continue;
       let port;
-      try { port=api.tabs.connect(tab.id,{frameId:0,name:'perp-pause-source-v1'}); } catch {continue;}
+      try { port=api.tabs.connect(tab.id,{frameId:0,name}); } catch {continue;}
       ports.add(port);
       port.onDisconnect.addListener(()=>{
         ports.delete(port);

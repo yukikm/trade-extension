@@ -14,9 +14,11 @@
       '部分決済': tr('部分決済', 'Reduce'), '決済': tr('決済', 'Close'),
     };
     const compact = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 7 });
-    const cell = value => {
-      const td = el('td', '', value > 0 ? '$' + compact.format(value) : '—');
-      if (value > 0) td.title = '$' + String(value);
+    const usdc = venue === 'pacifica' || venue === 'phoenix';
+    const cell = (value, native = false) => {
+      const prefix = native && usdc ? '' : '$';
+      const td = el('td', '', value > 0 ? prefix + compact.format(value) : '—');
+      if (value > 0) td.title = prefix + String(value);
       return td;
     };
     const price = n => Number.isFinite(n) && n > 0 ? '$' + number(n) : '—';
@@ -28,11 +30,11 @@
     function prices({ perp, spot, spotSource, spotError, volumeRatio, volumeRatioLabel, previousClose, oracle }) {
       const basis = oracle ? tr('オラクル', 'Oracle') : tr('先物', 'Perp');
       const table = el('table', 'results',
-        el('thead', '', el('tr', '', ...[tr('価格', 'Price'), basis, tr('現物', 'Spot')].map(label => el('th', '', label)))));
+        el('thead', '', el('tr', '', ...[tr('価格', 'Price'), basis + (usdc ? ' · USDC' : ''), tr('現物', 'Spot')].map(label => el('th', '', label)))));
       const body = el('tbody');
       for (const [key, label] of [['open', tr('始値', 'Open')], ['high', tr('高値', 'High')],
         ['low', tr('安値', 'Low')], ['close', tr('終値', 'Close')]]) {
-        body.append(el('tr', '', el('th', '', label), cell(perp[key]), cell(spot?.[key])));
+        body.append(el('tr', '', el('th', '', label), cell(perp[key], true), cell(spot?.[key])));
       }
       table.append(body);
       const result = el('div', 'block',
@@ -40,9 +42,10 @@
         table);
       if (previousClose != null) result.append(note(tr('チャートは前の終値から描画。表は約定足の始値を使用。', 'The chart starts at the previous close. The table uses the first trade.')));
       if (spot) {
-        const spread = 100 * (perp.close - spot.close) / spot.close;
-        result.append(row(tr('現物終値との乖離', 'Close vs. spot'), pct(spread)),
-          row(tr('現物出来高', 'Spot volume'), amount(spot.volume)),
+        if (usdc) result.append(row(tr('先物と現物の騰落率差', 'Perp minus spot return'),
+          pct(change(perp) - change(spot)).replace('%', ' pt')));
+        else result.append(row(tr('現物終値との乖離', 'Close vs. spot'), pct(100 * (perp.close - spot.close) / spot.close)));
+        result.append(row(tr('現物出来高', 'Spot volume'), amount(spot.volume)),
           row(tr('直前12本の出来高中央値との比', 'Volume vs. median of prior 12 bars'),
             Number.isFinite(volumeRatio) ? volumeRatioLabel + '×' : '—'));
         if (!Number.isFinite(volumeRatio) && !spotError)
@@ -122,7 +125,7 @@
         for (const item of reply.articles) {
           const link = el('a', '', item.title);
           link.href = item.url;
-          link.target = '_blank';
+          link.title = tr('出典URLを表示', 'Show source URL');
           link.rel = 'noopener noreferrer';
           output.append(el('div', 'block', note(instant(item.publishedAt) + ' · ' + item.source), link));
           if (item.versionAvailableAt > item.publishedAt)
@@ -210,7 +213,7 @@
       run.className = 'primary';
       run.setAttribute('aria-controls', output.id);
       run.setAttribute('aria-expanded', 'false');
-      const dashboard = button(tr('詳細な検証を別タブで開く ↗', 'Full backtest in new tab ↗'), async () => {
+      const dashboard = button(tr('バックテストの詳細', 'Backtest details'), async () => {
         if (!valid() || dashboard.disabled) return;
         dashboard.disabled = true;
         status.hidden = true;
@@ -222,7 +225,7 @@
         } finally { dashboard.disabled = false; }
       });
       dashboard.id = 'candle-dashboard';
-      dashboard.className = 'external';
+      dashboard.className = 'detail-action';
       const orderInfo = order ? el('div', 'pair', el('span', '', tr('連携中の注文', 'Linked order')),
         figure(sideText(order.side) + ' · ' + amount(order.notional))) :
         note(tr('注文未連携 · 初期設定の元本 $1,000 と $500 で比較します。', 'No linked order · Comparing default sizes of $1,000 and $500.'));

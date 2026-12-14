@@ -109,17 +109,20 @@ export function mountAutoReview(container, venue, ticker, signal) {
   async function read() {
     const current = await tabs.getCurrent();
     if (!current) return;
-    sourceId ??= current.openerTabId;
+    const origin = globalThis.PerpAtlasDetail?.tabId ?? current.openerTabId;
+    sourceId ??= origin;
     const candidates = (await tabs.query({ windowId:current.windowId, url:venueTabPatterns(venue) })).filter(tab => {
       if (contextFromUrl(tab.url)?.venue !== venue || !market.isTradingPage(tab.url)) return false;
       // Only the originating panel may identify a different ticker from
       // its DOM. It verifies the requested symbol again before replying.
-      return tab.id === current.openerTabId || market.fromUrl(tab.url) === symbol;
+      return tab.id === origin || market.fromUrl(tab.url) === symbol;
     });
     if (sourceId == null && candidates.length > 1) return { status:'multiple' };
     if (sourceId == null) sourceId = candidates[0]?.id;
     if (!candidates.some(tab => tab.id === sourceId) || signal.aborted) return;
-    const result = await tabs.sendMessage(sourceId, { type:'read-auto-review', venue, symbol }, { frameId:0 });
+    const panelKey = globalThis.PerpAtlasDetail?.key;
+    const result = await tabs.sendMessage(sourceId, { type:'read-auto-review', venue, symbol,
+      ...(panelKey && {panelKey}) }, { frameId:0 });
     if (result?.status === 'screen' && result.rows?.some(row =>
       symbol ? row.symbol != null && row.symbol !== symbol : !row.symbol)) return;
     return result;

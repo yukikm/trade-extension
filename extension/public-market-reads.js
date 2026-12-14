@@ -1,3 +1,4 @@
+import { isDashboard } from './panel-sender.js';
 // Only public price sources participate. Account data, order actions, AI and
 // authenticated requests always use their caller's original transport.
 const routes = new Map([
@@ -244,8 +245,7 @@ const localGet = createPublicReads({ session: globalThis.chrome?.storage?.sessio
 export function installPublicReads(runtime) {
   runtime.onConnect?.addListener(port => {
     if (port.name !== channel) return;
-    const page = runtime.getURL('dashboard.html');
-    if (port.sender?.id !== runtime.id || port.sender?.frameId !== 0 || port.sender?.url?.split(/[?#]/)[0] !== page) {
+    if (!isDashboard(port.sender, runtime)) {
       port.disconnect(); return;
     }
     const lifetime = new AbortController();
@@ -295,7 +295,7 @@ export async function publicMarketFetch(target, options = {}) {
       (options.credentials && options.credentials !== 'omit') || !marketURL(target))
     return globalThis.fetch(target, options);
   const dashboard = globalThis.location?.protocol === 'chrome-extension:' && globalThis.document &&
-    location.pathname === '/dashboard.html' && globalThis.chrome?.runtime?.connect;
+    (location.pathname === '/dashboard.html' || document.documentElement?.dataset.view === 'dashboard') && globalThis.chrome?.runtime?.connect;
   return responseOf(await (dashboard ? workerGet : localGet)(String(target), options.signal, options[receiptRequest]));
 }
 

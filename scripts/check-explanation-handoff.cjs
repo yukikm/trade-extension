@@ -73,7 +73,7 @@ async function handoff(context, worker) {
   await panel.click('#order-analysis');
   assert.ok(await panel.read(root => root.querySelector('#insight .replay-table')?.checkVisibility()));
   assert.equal(context.pages().length, tabs, 'viewing comparison evidence stays in the panel');
-  const [dashboard] = await Promise.all([context.waitForEvent('page'), panel.click('#order-explain')]);
+  const dashboard = await panel.openDetail('#order-explain');
   const question = dashboard.locator('#explain-size .ai-question');
   // Wait for the local assessment lookup and its final render.
   await dashboard.locator('#save:enabled').waitFor();
@@ -90,9 +90,15 @@ async function handoff(context, worker) {
   await question.click();
   await dashboard.locator('#explain-size .ai-error').waitFor();
   assert.match(await dashboard.locator('#explain-size').innerText(), /31件/);
-  await dashboard.reload();
-  await dashboard.locator('#status').filter({ hasText: '有効期限' }).waitFor();
-  assert.equal(await question.count(), 0);
+  const original = new URL(dashboard.url());
+  await panel.closeDetail(dashboard);
+  assert.ok(await panel.read(root => root.querySelector('#insight .replay-table')?.checkVisibility()));
+  assert.equal(context.pages().length, tabs);
+  // Reopening the one-use receipt in a standalone extension document must fail.
+  original.pathname = '/dashboard.html';
+  await page.goto(original.href);
+  await page.locator('#status').filter({ hasText: '有効期限' }).waitFor();
+  assert.equal(await page.locator('#explain-size .ai-question').count(), 0);
 }
 
 (async () => {

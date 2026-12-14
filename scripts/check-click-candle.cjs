@@ -141,8 +141,8 @@ async function check(locale) {
       await canvas.click();
     };
     const verifyDashboard = async notional => {
-      assert.equal(browser.pages().length, tabs, 'only the explicit dashboard action opens a tab');
-      const [opened] = await Promise.all([browser.waitForEvent('page'), panel.click('#candle-dashboard')]);
+      assert.equal(browser.pages().length, tabs, 'candle detail stays in the trading tab');
+      const opened = await panel.openDetail('#candle-dashboard');
       await opened.waitForURL(url => url.hostname === manifest.id && url.searchParams.has('bar'));
       assert.deepEqual(JSON.parse(new URL(opened.url()).searchParams.get('bar')),
         { exchange:'BULK', symbol:'SOL-USD', start, minutes:5, open:100, high:104, low:99, close:103 });
@@ -162,11 +162,16 @@ async function check(locale) {
         throw error;
       }
       assert.equal(new URL(opened.url()).searchParams.has('order'), notional != null);
+      // The exchange chart remains primary. Show the linked candle's comparison
+      // directly from the matched closes (103 perp, 102 spot), without a chart.
+      await opened.locator('#spot-spread').filter({hasText:/^\+0\.98%$/}).waitFor();
+      assert.ok(await opened.locator('#comparison-chart:not([open]) > summary').isVisible());
+      assert.equal(await opened.locator('#chart [role=slider]').count(), 0);
       if (notional != null) {
         await opened.waitForFunction(value => document.querySelector('#notional').valueAsNumber === value, notional);
         assert.equal(await opened.locator('#draft input[name=side]:checked').inputValue(), 'short');
       }
-      await opened.close();
+      await panel.closeDetail(opened);
     };
     await canvas.click();
     assert.equal(await frame.evaluate(() => window.reads), 0, 'normal chart interaction must not inspect the chart');
@@ -219,9 +224,9 @@ async function check(locale) {
     assert.equal(await panel.read(root => root.getElementById('inspect-candle').disabled), false);
     await canvas.click();
     assert.equal(await frame.evaluate(() => window.exportsStarted), exportsBefore + 1, 'opening review cancels the pick');
-    const [journal] = await Promise.all([browser.waitForEvent('page'), panel.click('#dashboard')]);
+    const journal = await panel.openDetail('#dashboard');
     await journal.waitForURL(url => url.hostname === manifest.id && url.hash === '#journal');
-    await journal.close();
+    await panel.closeDetail(journal);
     await page.bringToFront();
     await panel.click('#panel-order');
     // Switching to Market releases the picker. Clicking a venue input
@@ -287,7 +292,7 @@ async function check(locale) {
     await select('#candle-again', { start:start + 5 * minute, high:108 });
     const closed = await until(s => s.review && s.trades.includes('107'), 'close on the next candle');
     assert.ok(!closed.trades.includes('101') && closed.trades.includes('11.80'));
-    const [review] = await Promise.all([browser.waitForEvent('page'), panel.click(closed.review)]);
+    const review = await panel.openDetail(closed.review);
     await review.waitForURL(url => url.hostname === manifest.id && url.hash === '#journal');
     const detail = review.locator('.review-detail');
     await detail.waitFor();
@@ -299,10 +304,13 @@ async function check(locale) {
     assert.equal(clean.searchParams.get('venue'), 'bulk');
     assert.equal(clean.searchParams.get('symbol'), 'SOL');
     assert.doesNotMatch(clean.href, /fixture|first-leg|next-candle|[a-f0-9]{8}-[a-f0-9-]{27}/);
-    await review.reload();
-    await review.getByText(/trade link expired|取引リンクが期限切れ/).waitFor();
-    assert.equal(await detail.count(), 0, 'a consumed link must not open a default position');
-    await review.close();
+    await panel.closeDetail(review);
+    const replayed = await browser.newPage();
+    clean.pathname = '/dashboard.html';
+    await replayed.goto(clean.href);
+    await replayed.getByText(/trade link expired|取引リンクが期限切れ/).waitFor();
+    assert.equal(await replayed.locator('.review-detail').count(), 0, 'a consumed link must not open a default position');
+    await replayed.close();
 
     // Switching back to the native input must win against a late chart response.
     const delayed = req => new URL(req.url()).searchParams.get('endTime') === String(slowEnd - 1);
@@ -345,7 +353,7 @@ async function check(locale) {
       const {id, venue, symbol, side, notional} = r.value;
       return {id, venue, symbol, side, notional, until:r.validUntil};
     }, pendingKey);
-    // Click/new tab run concurrently (10 s), then navigation and OHLC (8 s each).
+    // Click (10 s), then frame authentication and OHLC (8 s each).
     const minimumRemaining = 10_000 + 2 * browserTimeout + 4000;
     let receipt = await shortReceipt();
     for (let renewal = 0; !receipt || receipt.until - Date.now() < minimumRemaining; renewal++) {
@@ -389,13 +397,13 @@ async function check(locale) {
     await select('#inspect-candle');
     const screen = await until(s => s.metrics.includes('104'), 'screen-only ticker with a verified candle');
     assert.ok(!screen.trades.includes('101'));
-    const [chart] = await Promise.all([browser.waitForEvent('page'), panel.click('#candle-dashboard')]);
+    const chart = await panel.openDetail('#candle-dashboard');
     await chart.waitForURL(url => url.hostname === manifest.id && url.searchParams.has('bar'));
     const params = new URL(chart.url()).searchParams;
     assert.equal(params.get('symbol'), 'NEW.V2');
     assert.equal(JSON.parse(params.get('bar')).symbol, 'NEW.V2-USD');
     assert.equal(params.has('order'), false);
-    await chart.close();
+    await panel.closeDetail(chart);
     await page.bringToFront();
     await page.locator('#market').evaluate(title => { title.textContent = '1000PEPE-USD'; });
     await pauseUntil(() => panel.read(root => root.querySelector('.bar .symbol')?.textContent === '1000PEPE' &&

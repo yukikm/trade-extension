@@ -4,15 +4,21 @@ Perp Atlas adds a pre-trade P&L panel to perpetual markets on BULK, Pacifica, Ph
 
 [日本語の使い方](README.md)
 
-**[Download the Chrome extension ZIP (v0.24.0)](https://github.com/yukikm/trade-extension/releases/download/v0.24.0/perp-atlas-0.24.0.zip)** · [Installation instructions](#install-the-extension) · [Release notes](https://github.com/yukikm/trade-extension/releases/tag/v0.24.0) · [Release source](https://github.com/yukikm/trade-extension/tree/ed0c853f18a5f745bac6ba5621f507eb88034cb1) · [SHA-256](https://github.com/yukikm/trade-extension/releases/download/v0.24.0/perp-atlas-0.24.0-SHA256SUMS-public.txt)
+**[Download the public beta ZIP (v0.26.1)](https://github.com/yukikm/trade-extension/releases/download/v0.26.1-beta/perp-atlas-0.26.1-beta.zip)** · [Release notes and SHA-256](https://github.com/yukikm/trade-extension/releases/tag/v0.26.1-beta)
 
-**[Download the public beta ZIP (v0.25.2)](https://github.com/yukikm/trade-extension/releases/download/v0.25.2-beta/perp-atlas-0.25.2-beta.zip)** · [Release notes and SHA-256](https://github.com/yukikm/trade-extension/releases/tag/v0.25.2-beta)
+On all five exchanges, you can check order estimates, review trades, see saved plans, enter realized P&L and confirm AI requests in one panel. To upgrade an existing beta, replace the contents of its folder, reload the extension at `chrome://extensions` and refresh the trading page. Removing the extension can erase its local data.
+
+**[Download the Chrome extension ZIP (v0.24.0)](https://github.com/yukikm/trade-extension/releases/download/v0.24.0/perp-atlas-0.24.0.zip)** · [Installation instructions](#install-the-extension) · [Release notes](https://github.com/yukikm/trade-extension/releases/tag/v0.24.0) · [Release source](https://github.com/yukikm/trade-extension/tree/ed0c853f18a5f745bac6ba5621f507eb88034cb1) · [SHA-256](https://github.com/yukikm/trade-extension/releases/download/v0.24.0/perp-atlas-0.24.0-SHA256SUMS-public.txt)
 
 The beta follows the selected market on all five exchanges even when the URL stays the same. The published v0.24.0 download above predates automatic activity, history previews, order search from saved plans and the fixes for quote refresh, Japanese GMTrade forms and matching plans across tabs.
 
 The current portable demo uses synthetic trades. A separate offline HTML can be prepared from actual executions after participant consent, market redistribution rights, a re-identification review and independent checks have been verified for that dataset. [Approved replay preparation](docs/detail/approved-replay.md)
 
 ## On the exchange
+
+In the public beta, choose **Market → Market analysis** to see P&L, the gap to spot, relative volume and similar trades alongside the exchange chart and order form. [Show comparison chart](docs/images/jupiter-comparison-0261.png) overlays spot closes on Jupiter’s oracle candles. This example uses the Japanese UI on December 14, 2026, with no wallet connected.
+
+![Jupiter SOL trading page with the Perp Atlas market analysis panel](docs/images/jupiter-panel-0261.png)
 
 This is the [BULK SOL-USD trading page](https://app.bulk.trade/trade/SOL-USD) on December 10, 2026, with no wallet connected. BULK supplies the chart, order book and order form. Perp Atlas adds the green panel on the left. Select a five-minute candle to compare the perp and spot moves over the same interval.
 
@@ -39,7 +45,7 @@ In the extension’s public mode, CoinGecko’s GeckoTerminal supplies spot cand
 
 ## Fundamentals and market data
 
-**Public beta v0.25.2** includes live fundamentals via Cloudflare. Select a market or candle and choose **Search English news**. No code, local server or API key is required. Comparison explanations still require an invitation. Run `npm run package:demo` to build the portable HTML. Replay uses fictional data and works offline without charges.
+**Public beta v0.26.1** includes live fundamentals via Cloudflare. Select a market or candle and choose **Search English news**. No code, local server or API key is required. Comparison explanations still require an invitation. Run `npm run package:demo` to build the portable HTML. Replay uses fictional data and works offline without charges.
 
 1. In **Replay → Pre-trade analysis**, open **Fundamentals and sources**. Use **+ Enter ticker** to try a new listing.
 2. Select **At open → Search English news → Preview evidence for AI → Analyze this evidence**. Follow [F1] to the article or [M1] to the spot move. Use **Back to analysis** to return to the citation.
@@ -51,10 +57,10 @@ The public beta lets you read articles without sending them to AI. The local edi
 
 ## Install the extension
 
-1. For the hosted beta, unzip `perp-atlas-0.25.2-beta.zip`. For the local edition, unzip `perp-atlas-0.24.0.zip` into a folder you can keep. If you have the source code, use the `extension/` folder directly.
+1. For the hosted beta, unzip `perp-atlas-0.26.1-beta.zip`. For the local edition, unzip `perp-atlas-0.24.0.zip` into a folder you can keep. If you have the source code, use the `extension/` folder directly.
 2. In desktop Chrome, open `chrome://extensions` and turn on **Developer mode**.
 3. Click **Load unpacked** and select the folder containing `manifest.json`. Pin **Perp Atlas** from Chrome’s Extensions menu for quick access.
-4. Open the trading page for the market you want to review. The v0.25.2 extension also picks up tabs that are already open. For v0.24.0, reload those tabs.
+4. Open the trading page for the market you want to review. The v0.26.1 extension also picks up tabs that are already open. For v0.24.0, reload those tabs.
 
 To update an unpacked installation, keep the same folder path, replace its contents with the new version and click **Reload** on the extension card. Removing the extension can erase its local data.
 
@@ -182,9 +188,11 @@ Similar-trade statistics from direct GMTrade imports are not saved with a plan. 
 
 ## Explore a market, a trade or an open position
 
-Click a market or a row in the exchange’s own interface, or use **Pick candle** to inspect the exchange chart. Perp Atlas changes the analysis in the same panel. If the panel covers a tab, use **Move right**. In the source build, use **Order**, **Market**, **Pick candle** and **Review** without leaving the exchange. Market, candle and review views follow the selected ticker even when the URL stays the same. If the selector is absent, Perp Atlas checks the exchange URL. Conflicting selections pause market detection. Order estimates also require the market on screen to match the order URL. Returning to **Order** restores the controls and scroll position for the same market. Editing the exchange size updates the estimate.
+Click a market or a row in the exchange’s own interface, or use **Pick candle** to inspect the exchange chart. Perp Atlas changes the analysis in the same panel. If the panel covers a tab, use **Move right**. In the public beta, use **Order**, **Market**, **Pick candle** and **Review** without leaving the exchange. Market, candle and review views follow the selected ticker even when the URL stays the same. If the selector is absent, Perp Atlas checks the exchange URL. Conflicting selections pause market detection. Order estimates also require the market on screen to match the order URL. Returning to **Order** restores the controls and scroll position for the same market. Editing the exchange size updates the estimate.
 
-**Review** shows win rate and net P&L for up to 100 recent closes when a single imported source and account match. It also shows the last plan manually saved in this panel. Actions marked **↗** open outside the panel. Full charts, trade details, all plans and AI confirmation use an extension tab. Manual realized P&L entry uses a private extension window.
+In the public beta, **Market → Market analysis** shows the selected five-minute candle and relative spot volume. The panel compares USD closing prices using the oracle on Jupiter and GMTrade. For Pacifica and Phoenix, the panel shows the difference in percentage returns because the exchange quotes USDC and spot quotes USD. Choose **Show comparison chart** to inspect the two series. Closing the chart preserves your selection. The standalone dashboard still displays its chart by default.
+
+**Review** shows win rate and net P&L for up to 100 recent closes when a single imported source and account match. It also shows the last plan manually saved in this panel. In the public beta, full charts, trade details, saved plans, AI confirmation and realized P&L entry open in the same panel. Use **Back** or Esc to return to your previous position. Use **Widen** for larger tables and **Market, data & AI settings** to change the market or data source. Select a source to view or copy its URL.
 
 **News for a selected candle.** In the dashboard, open **News for selected candles** and grant access. The invite edition also requires a separate news code. Select a closed candle on the exchange and choose **Find news for this candle** to see headlines, publisher links, UTC publication times and gaps in archive coverage. For the regular edition, start the local market API first.
 
@@ -215,7 +223,7 @@ These examples use synthetic data.
 
 If the spot feed returns HTTP 429, wait a moment and click **Candle** to retry the same interval. You can still inspect imported fills when the exchange prices match.
 
-Choose **Position details** on a closing leg or a matched exchange history row to open the full position in a new extension tab, even if it falls outside the last 100 closes. The one-use link expires after 60 seconds. It contains no wallet or trade IDs. Refreshing market data keeps the selected position. If you reload that tab or replace the imported account, select the trade again on the exchange.
+Choose **Position details** on a closing leg or a matched exchange history row to open the full position in the same panel, even if it falls outside the last 100 closes. The one-use link expires after 60 seconds. It contains no wallet or trade IDs. Refreshing market data keeps the selected position. If you reload the exchange page or replace the imported account, select the trade again on the exchange.
 
 ## Estimate an order before placing it
 
@@ -264,7 +272,7 @@ BULK counts realized changes on reductions and closes, signed fees, rebates and 
 
 In BULK simulations with a test freshness limit, entries and additions can pause. A reversal qualifies only when the base quantity matches the market lot rules and exceeds the open position. Reductions, exits, cancellations and unverified actions pass through.
 
-Switching accounts clears any manual fallback and invalidates the previous entry window. Deleting a saved account’s settings stops checks in every tab using that account. Updating a saved limit leaves tracking-only tabs in tracking mode.
+Switching accounts clears any manual fallback and invalidates the previous entry form. Deleting a saved account’s settings stops checks in every tab using that account. Updating a saved limit leaves tracking-only tabs in tracking mode.
 
 ## Track a BULK order and match its fills
 
@@ -300,7 +308,7 @@ npm run package:release
 
 To check a public exchange screen, run `npm run test:chart-live -- pacifica --symbol=BTC --journey`. Choose `bulk`, `pacifica`, `phoenix`, `jupiter` or `gmtrade` and pass the ticker of a listed perpetual market with `--symbol`. In a temporary profile, the test selects a 5-minute candle, zooms and pans the chart, then selects a 15-minute candle. It checks UTC times, OHLC and the cutoff for similar trades. It then changes the size on the same ticket and compares both sets of exit estimates with the saved plan. On Jupiter it changes collateral and checks the displayed position size. The test runs without connecting a wallet, reading account history or placing an order.
 
-The release command builds both ZIPs and the portable HTML under `dist/`, compares them with a separate rebuild and writes `perp-atlas-0.25.2-SHA256SUMS.txt`. Use `npm run check:release` to verify existing files. Run `npm run package:demo` for the portable file alone. To prepare both language walkthroughs, install Playwright’s FFmpeg recorder and the system `ffmpeg` and `ffprobe` commands, then run:
+The release command builds both ZIPs and the portable HTML under `dist/`, compares them with a separate rebuild and writes `perp-atlas-0.26.1-SHA256SUMS.txt`. Use `npm run check:release` to verify existing files. Run `npm run package:demo` for the portable file alone. To prepare both language walkthroughs, install Playwright’s FFmpeg recorder and the system `ffmpeg` and `ffprobe` commands, then run:
 
 ```sh
 npm run package:release

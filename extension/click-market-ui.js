@@ -105,6 +105,9 @@
         block.append(el('div', 'topline', el('h2', '', unit === 'USDC' ? number(m.close) + ' USDC' : '$' + number(m.close)),
           note(m.oracle ? tr('オラクル参照値', 'Oracle reference') : tr('先物終値', 'Perp close'))),
           note(name + ' · ' + tr('確定5分足 · ', 'Closed 5-minute candle · ') + unit + ' · ' + date(m.time)),
+          ...(Number.isFinite(overview?.spotSpreadPct) ? [pair(m.oracle
+            ? tr('オラクルと現物の終値乖離', 'Oracle close vs. spot') : tr('先物と現物の終値乖離', 'Perp close vs. spot'),
+            pct(overview.spotSpreadPct))] : []),
           stats(metric(tr('15分騰落', '15 min'), pct(m.change15), m.change15),
             metric(tr('1時間騰落', '1 hour'), pct(m.change60), m.change60)));
         if (Number.isFinite(m.low) && Number.isFinite(m.high)) {
@@ -129,6 +132,8 @@
           pair(tr('安値・高値', 'Low and high'), number(bar.low) + ' – ' + number(bar.high) + ' USD'),
           pair(tr('現物5分出来高', 'Spot 5-minute volume'), Number.isFinite(bar.volume)
             ? bar.volume.toLocaleString(tr('ja-JP', 'en-US'), { maximumSignificantDigits: 8 }) + ' USD' : '—'));
+        if (overview.relativeVolume)
+          spot.append(pair(tr('現物出来高比（直前12本の中央値比）', 'Spot volume vs. prior 12-bar median'), overview.relativeVolume + '×'));
       } else spot.append(note(status(overview.spotStatus)));
       const disposeFundamentals = globalThis.PerpAtlasFundamentals?.mount(block, { panel: true, valid, context: {
         kind: 'overview', asset: pick.symbol, venue, start: overview.end - 300_000, end: overview.end,
@@ -138,7 +143,7 @@
       for (const row of overview.rows) {
         const source = el('a', '', row.title);
         source.href = row.source;
-        source.target = '_blank';
+        source.title = tr('出典URLを表示', 'Show source URL');
         source.rel = 'noopener noreferrer';
         metrics.append(source);
         if (row.error) metrics.append(note(row.error.includes('HTTP 429') ? status('limited') : status('unavailable') + ' ' + row.error));

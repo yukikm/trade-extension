@@ -1,3 +1,4 @@
+import { isDashboard } from './panel-sender.js';
 import { assistancePermission, assistanceSpec, validAssistance } from './assistance-contract.js';
 import { database } from './storage.js';
 import { readAccountFence } from './account-erasure.js';
@@ -14,7 +15,7 @@ const quota = value => {
   return { standard: value.standard, detail: value.detail };
 };
 
-// A port belongs to one top-level extension document and one preview. A
+// A port belongs to one verified extension document and one preview. A
 // navigation, tab close or local invalidation disconnects it, aborting fetch.
 export function installExplanationWorker(api, fetcher = (...args) => fetch(...args)) {
   const ports = new Map(), owners = new Map(), features = new Map();
@@ -68,8 +69,7 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
     const assistance = port.name === 'perp-assistance-v1';
     if (!assistance && port.name !== 'perp-explanation-v2') return;
     const sender = port.sender;
-    if (sender?.id !== api.runtime.id || sender.frameId !== 0 || !Number.isInteger(sender.tab?.id) ||
-        sender.url?.split(/[?#]/)[0] !== api.runtime.getURL('dashboard.html')) {
+    if (!Number.isInteger(sender?.tab?.id) || !isDashboard(sender, api.runtime)) {
       port.disconnect();
       return;
     }

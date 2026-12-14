@@ -266,9 +266,9 @@
       el('summary', {}, tr('下振れ後の当日損益', 'Daily P&L after downside')),
       box('row',
         label(tr('日付の基準', 'Time zone'), choice('daily-zone', [...zones].map(zone => [zone, zone]))),
-        button('edit-daily', tr('確定損益を入力 ↗', 'Enter realized P&L ↗'))
+        button('edit-daily', tr('確定損益を入力', 'Enter realized P&L'))
       ),
-      el('p', { id: 'daily-note', class: 'note', role: 'status' }, tr('拡張の別ウィンドウで入力します（USD・任意）。', 'Enter an optional USD amount in a separate extension window.')),
+      el('p', { id: 'daily-note', class: 'note', role: 'status' }, tr('当日分をUSDで入力できます（任意）。', 'Optionally enter today’s realized P&L in USD.')),
       button('clear-daily', tr('申告額を消去', 'Clear entered P&L'), { hidden: '' }),
       p('daily-help', 'note', tr(
         '他の建玉を固定し、当日中の決済・費用を照合できた独立評価の下位10%平均を加えます。自己申告額は休止判定の対象外です。',
@@ -337,9 +337,9 @@
       box(
         'row cta',
         button('save', tr('計画を保存', 'Save plan'), { class: 'primary', disabled: '' }),
-        ...(!symbol && !historyOnly ? [button('dashboard', tr('取引レビューを別タブで開く ↗', 'Trade review in new tab ↗'))] : [])
+        ...(!symbol && !historyOnly ? [button('dashboard', tr('取引レビューの詳細', 'Full trade review'))] : [])
       ),
-      button('saved-plans', tr('全計画を別タブで開く ↗', 'Saved plans in new tab ↗'), { hidden: '', class:'external' }),
+      button('saved-plans', tr('保存した計画', 'Saved plans'), { hidden: '', class:'detail-action' }),
       button('jupiter-result', tr('この計画の送信結果リンクを選ぶ', 'Select the submission result link for this plan'), { hidden: '' }),
       button('gm-result', tr('この計画の送信結果リンクを選ぶ','Select submission link for this plan'), {hidden:''})
     );
@@ -397,7 +397,7 @@
     function resetDaily(reason) {
       editor = declaration = null;
       dailyClear.hidden = true;
-      fixed(dailyEdit, tr('確定損益を入力 ↗', 'Enter realized P&L ↗'));
+      fixed(dailyEdit, tr('確定損益を入力', 'Enter realized P&L'));
       fixed(dailyNote, reason);
     }
     function resetPastDate() {
@@ -497,17 +497,20 @@
         void chrome.runtime.sendMessage({type:'live-public-stop', path, token}).catch(() => {});
       }
     }
+    const details = globalThis.PerpAtlasDetails?.mount({
+      shadow, name:names[context.venue], active:() => active() && open && displayedMarket() === viewSymbol,
+      onClose(view) { if (view === 'daily-editor') editor = null; },
+    });
     function send(type, more = {}) {
-      // A navigation can leave the exchange visible (e.g. a separate popup).
-      // Never carry an armed chart shortcut across another panel action.
-      if (['open-analysis', 'live-analysis', 'live-daily-editor', 'live-click-review'].includes(type))
-        cancelCandle();
+      const toDetail = ['open-analysis', 'live-analysis', 'live-daily-editor', 'live-click-review'].includes(type);
+      if (toDetail) cancelCandle();
       if (globalThis.PerpAtlasHistoryMarket.usesSelection(type, more)) {
         if (!active() || !viewSymbol || viewSymbol !== displayedMarket()) return Promise.resolve({ok:false});
         if (viewSymbol !== symbol || !editing) more = { ...more, screenSymbol:viewSymbol };
       } else if (type === 'open-analysis' && historyPage && ['journal','plans'].includes(more.section)) {
         more = { ...more, historySymbol:globalThis.PerpAtlasHistoryMarket.current(context.venue, routeUrl) };
       }
+      if (toDetail && details) return details.request({ type, path, ...more });
       const lane = type === 'live-market' ? 'order' :
         ['live-click-market','live-candle','live-candle-replay','live-click-exits'].includes(type) ? 'inspection' : null;
       if (!lane) return chrome.runtime.sendMessage({ type, path, ...more });
@@ -624,7 +627,7 @@
         ? tr(names[context.venue] + 'の当日確定損益を自動反映中です。', 'Using verified daily P&L from ' + names[context.venue] + '.')
         : accountChanged && (declaration || editor)
           ? tr('照会する口座が変わりました。確定損益を入力し直してください。', 'The account changed. Re-enter your realized P&L.')
-          : tr('確定損益は別ウィンドウで入力できます。', 'Enter your realized P&L in a separate window.'));
+          : tr('当日の確定損益を入力できます。', 'Enter today’s realized P&L.'));
       dailyEdit.parentElement.hidden = Boolean(automatic);
       byId('daily-help').hidden = Boolean(automatic);
       updateEstimate();
@@ -1144,7 +1147,7 @@
       updateEstimate();
     }
     function setOpen(value) {
-      if (!value) { stopWatch?.(); cancelCandle(); stopPublicReads(); }
+      if (!value) { details?.close(false); stopWatch?.(); cancelCandle(); stopPublicReads(); }
       open = value;
       if (!value) accountTracking?.pause();
       insights?.auto?.setVisible(value);
@@ -1416,7 +1419,7 @@
       } catch {
         if (active() && editor?.token === token) {
           editor = null;
-          fixed(dailyNote, tr('入力画面を開けません。取引タブを再読み込みしてください。', 'Could not open the entry window. Reload the trading tab.'));
+          fixed(dailyNote, tr('入力画面を開けません。取引タブを再読み込みしてください。', 'Could not open the editor. Reload the trading tab.'));
         }
       } finally {
         dailyEdit.disabled = false;
@@ -1428,7 +1431,7 @@
       updateEstimate();
     };
     dailyZone.onchange = () => {
-      resetDaily(tr('日付の基準を変更しました。確定損益は別ウィンドウで入力できます。', 'Time zone changed. Enter your realized P&L in a separate window.'));
+      resetDaily(tr('日付の基準を変更しました。当日の確定損益を入力できます。', 'Time zone changed. Enter today’s realized P&L.'));
       updateEstimate();
     };
     for (const id of ['target','stop','ratio','fee','slip','hold','carry','signal-mode','threshold','exit-mode']) byId(id).oninput = () => {
@@ -1446,6 +1449,7 @@
       if (document.hidden || !active()) return;
       const next = displayedMarket();
       if (next === viewSymbol) return;
+      details?.close(false);
       viewSymbol = next;
       if (editing && next !== symbol) {
         ++submissionOperation;
@@ -1476,7 +1480,7 @@
     document.addEventListener('visibilitychange', visible);
     const insights = globalThis.PerpAtlasClick?.mount({
       shadow, context, symbol: viewSymbol, name: names[context.venue], send, active, editing, historyPage, amount, priceFormat, utc,
-      displayedMarket,
+      displayedMarket, closeDetail:() => details?.close(false),
       openCandle, selectCandle, cancelCandle, stopPublicReads, checkOrder,
       linkedOrder: () => viewSymbol === symbol && estimate && estimate.validUntil > Date.now()
         ? { id: estimate.id, notional: estimate.notional, side: byId('side').value } : null,
@@ -1485,6 +1489,7 @@
       reveal: () => { if (!open) setOpen(true); },
     });
     const controller = {
+      details,
       afterOrder() {
         accountTracking?.afterOrder();
         insights?.auto?.reset(2000);
@@ -1522,7 +1527,7 @@
         editor = null;
         declaration = { baseline, enteredAt: now };
         dailyClear.hidden = false;
-        fixed(dailyEdit, tr('確定損益を変更 ↗', 'Edit realized P&L ↗'));
+        fixed(dailyEdit, tr('確定損益を変更', 'Edit realized P&L'));
         fixed(dailyNote, tr('このタブの試算に申告額を反映しました。', 'Applied your reported P&L to estimates in this tab.'));
         updateEstimate();
         return { ok: true };
@@ -1531,6 +1536,7 @@
         setOpen(true);
       },
       destroy() {
+        details?.destroy();
         stopPublicReads();
         cancelCandle();
         dead = true;
@@ -1702,8 +1708,14 @@
   }
   chrome.runtime.onMessage?.addListener((message, sender, reply) => {
     if (sender.id !== chrome.runtime.id) return;
+    if (message?.type === 'panel-detail') {
+      if (sender.tab || sender.url !== chrome.runtime.getURL('background.js')) return;
+      reply(panel?.details?.receive(message) ?? null);
+      return;
+    }
     if (message?.type === 'read-auto-review') {
-      if (sender.url?.split(/[?#]/)[0] !== chrome.runtime.getURL('dashboard.html') || sender.frameId !== 0) return;
+      if (!panel?.details?.owns(sender, 'dashboard', message.panelKey) &&
+          (sender.url?.split(/[?#]/)[0] !== chrome.runtime.getURL('dashboard.html') || sender.frameId !== 0)) return;
       Promise.resolve(panel?.autoReview(message)).then(value => reply(value ?? null), () => reply(null));
       return true;
     }
@@ -1713,7 +1725,7 @@
       return;
     }
     if (message?.type === 'daily-read' || message?.type === 'daily-apply') {
-      if (sender.url?.split('#')[0] !== chrome.runtime.getURL('daily-editor.html')) return;
+      if (!panel?.details?.owns(sender, 'daily-editor', message.panelKey)) return;
       reply(panel?.dailyMessage(message) ?? { ok: false });
       return;
     }

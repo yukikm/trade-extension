@@ -7,7 +7,7 @@
   sheet.replaceSync(`
     .compact #context-nav,.compact #insight,.card[data-insight] #body {display:none}
     #context-nav {display:flex;gap:2px;padding:0 8px;background:#0e1f2e;border-bottom:1px solid #32485b}
-    .card[data-market]:not(.compact) {height:min(800px,calc(100vh - 24px))}
+    .card[data-market]:not(.compact, [data-detail]) {height:min(800px,calc(100vh - 24px))}
     #insight a {color:#fdd4a5}
     #insight .replay-table thead {background:#213b50}
     #insight .replay-table th,#insight .replay-table td {padding:6px 4px}
@@ -20,7 +20,7 @@
     #insight .back {text-align:left;color:#fae6c4;background:transparent;border:none;padding:0;justify-self:start}
     #insight :focus-visible {outline-offset:1px}
     #insight .block:empty {display:none}
-    .card[data-insight]:has(#auto-history) {height:auto}
+    .card[data-insight]:not([data-detail]):has(#auto-history) {height:auto}
     #auto-history-line {display:flex;gap:7px;align-items:center;font-size:11px;background:#1c3449;border-color:#40586c;color:#b8cbd9}
     #auto-history-line b {flex:1;font-weight:500;text-align:right;overflow-wrap:anywhere}
     #auto-history-line > span:last-child {font-size:17px;line-height:1}
@@ -104,7 +104,7 @@
     return false;
   }
 
-  function mount({ shadow, context, symbol, name, send, active, reveal, editing, historyPage, displayedMarket, bound, picking, amount, priceFormat, utc, linkedOrder, openCandle, checkOrder, selectCandle, cancelCandle, stopPublicReads }) {
+  function mount({ shadow, closeDetail, context, symbol, name, send, active, reveal, editing, historyPage, displayedMarket, bound, picking, amount, priceFormat, utc, linkedOrder, openCandle, checkOrder, selectCandle, cancelCandle, stopPublicReads }) {
     const card = shadow.querySelector('.card');
     shadow.adoptedStyleSheets = [...shadow.adoptedStyleSheets, sheet];
     const el = (tag, cls, ...children) => {
@@ -194,7 +194,7 @@
     const date = time => new Date(time).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
 
     function reviewButton(query, valid) {
-      const open = button(tr('この建玉の詳細 ↗', 'Position details ↗'), async () => {
+      const open = button(tr('この建玉の詳細', 'Position details'), async () => {
         if (!valid()) return;
         open.disabled = true;
         const reply = await send('live-click-review', query).catch(() => null);
@@ -203,7 +203,7 @@
         else open.replaceWith(note(tr('取込履歴を確認できません。対象を選び直してください。',
           'Could not verify this position. Select it again.')));
       });
-      open.className = 'open-position-review';
+      open.className = 'open-position-review detail-action';
       return open;
     }
     const replayUI = globalThis.PerpAtlasReplayUI.create({el, note, pair, stats, metric, figure, amount, money, sideText, date});
@@ -451,7 +451,7 @@
         } finally { link.disabled = false; }
       });
       link.id = id;
-      link.className = 'external';
+      link.className = 'detail-action';
       return link;
     }
 
@@ -461,6 +461,9 @@
     }) : null;
 
     function reviewView(valid) {
+      view.append(el('div', 'detail-actions',
+        detailButton(tr('取引レビューの詳細', 'Full trade review'), 'dashboard', 'journal', valid),
+        detailButton(tr('保存した計画', 'Saved plans'), 'review-plans', 'plans', valid)));
       if (auto) {
         view.append(auto.section);
         void auto.refresh();
@@ -479,8 +482,6 @@
           pair(tr('入口価格', 'Entry price'), number(lastPlan.entryPrice)),
           pair(tr('利確 / 損切価格', 'Target / stop price'), number(lastPlan.takeProfitPrice) + ' / ' + number(lastPlan.stopLossPrice))));
       }
-      view.append(detailButton(tr('取引レビューを別タブで開く ↗', 'Trade review in new tab ↗'), 'dashboard', 'journal', valid),
-        detailButton(tr('全計画を別タブで開く ↗', 'All plans in new tab ↗'), 'review-plans', 'plans', valid));
     }
 
     function comparisonView(kind, estimate, valid) {
@@ -500,12 +501,12 @@
       view.append(el('div', 'topline', back, note(name + ' · ' + chartSymbol)), tabs,
         kind === 'analysis' ? replayUI.replay(estimate) : replayUI.similar(estimate));
       if (kind === 'analysis') {
-        view.append(detailButton(tr('詳細な検証を別タブで開く ↗', 'Full backtest in new tab ↗'),
+        view.append(detailButton(tr('バックテストの詳細', 'Backtest details'),
           'analysis-dashboard', 'analysis', valid, estimate.id),
-        detailButton(tr('AI解説を別タブで確認 ↗', 'Review AI explanation in new tab ↗'),
+        detailButton(tr('AI解説を確認', 'Review AI explanation'),
           'order-explain', 'explain', valid, estimate.id));
       } else {
-        view.append(detailButton(tr('類似取引の明細を別タブで開く ↗', 'Matching trades in new tab ↗'),
+        view.append(detailButton(tr('類似取引の明細', 'Matching trades'),
           'similar-dashboard', 'similar', valid, estimate.id));
       }
       tabs.querySelector('[aria-pressed=true]').focus({preventScroll:true});
@@ -516,6 +517,7 @@
       const followsMarket = pick.kind === 'market' || pick.kind === 'candle';
       if (followsMarket && (!chartSymbol || displayedMarket() !== chartSymbol ||
           (pick.kind === 'market' && pick.symbol !== chartSymbol))) return;
+      closeDetail?.();
       const returning = formingWatch && pick === lastCandle;
       if (returning && current === 'candle') {
         formingWatch.refresh();
@@ -609,11 +611,11 @@
         view.prepend(pickBar);
       }
       if (current === 'market') {
-        view.append(button(tr('更新', 'Refresh snapshot'), () => show({ kind: 'market', symbol: asset })));
-        view.append(detailButton(tr('市況チャートを別タブで開く ↗', 'Market chart in new tab ↗'),
-          'market-view', 'market', valid));
+        heading.parentElement.after(el('div', 'detail-actions',
+          detailButton(tr('市況分析', 'Market analysis'), 'market-view', 'market', valid),
+          button(tr('更新', 'Refresh snapshot'), () => show({ kind: 'market', symbol: asset }))));
       }
-      if (!editing && current !== 'position') view.append(detailButton(tr('取引レビューを別タブで開く ↗', 'Trade review in new tab ↗'),
+      if (!editing && current !== 'position') view.append(detailButton(tr('取引レビューの詳細', 'Full trade review'),
         'market-review', 'journal', valid));
     }
 
@@ -624,7 +626,7 @@
       if (target instanceof HTMLInputElement) {
         if (editing && (bound(target) || (e.type === 'click' && globalThis.PerpAtlasBinding.isOrderField(target)))) {
           if (current !== 'order') show({ kind: 'order' });
-          else cancelCandle();
+          else { closeDetail?.(); cancelCandle(); }
         }
         return;
       }

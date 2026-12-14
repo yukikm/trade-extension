@@ -60,7 +60,12 @@ async function main() {
       !root.querySelector('#save').disabled),6000,'linked account and limit estimate');
     await driver.click('#save');
     await pauseUntil(()=>driver.read(root=>!root.querySelector('#saved-plans').hidden),6000,'explicit save');
-    const [page]=await Promise.all([context.waitForEvent('page'),driver.click('#saved-plans')]);
+    let page = await driver.openDetail('#saved-plans');
+    async function reopen() {
+      await driver.closeDetail(page);
+      page = await driver.openDetail('#saved-plans');
+      await page.locator('.plan-item').waitFor();
+    }
     await page.locator('.plan-item').waitFor();
     const read=()=>page.evaluate(async()=>(await (await import('./storage.js')).allPlans())[0]);
     const initial=await read();
@@ -88,7 +93,7 @@ async function main() {
     data=[row];
     let release;
     delayed=new Promise(resolve=>{release=resolve;});
-    const pending = page.waitForRequest(req=>req.url().includes('/orders/history'));
+    const pending = ticket.waitForRequest(req=>req.url().includes('/orders/history'));
     await attach.click();
     await pending;
     await open();
@@ -111,10 +116,10 @@ async function main() {
       [row.created_at,row.updated_at,'partialCancel','110','1']);
     assert.ok(registered.entryReferenceRegisteredAt>=row.created_at);
     assert.equal(reads.length,5);
-    await page.reload();
-    await entry.click();
+    await reopen();
+    await page.locator('.entry-reference summary').click();
     await page.getByRole('button',{name:'Remove registered ID'}).click();
-    await panel.waitFor();
+    await page.locator('.history-candidates').waitFor();
     assert.equal((await read()).entryReference,undefined);
     assert.equal((await read()).entryReferenceEvidence,undefined);
     assert.equal(reads.length,5);
@@ -125,7 +130,7 @@ async function main() {
       const {allPlans,replaceEntryReference}=await import('./storage.js');
       await replaceEntryReference((await allPlans())[0],id,()=>true,{...accepted,checkedAt:Date.now()});
     },{accepted,id});
-    await page.reload();
+    await reopen();
     const saved=await read();
     await page.getByText(/Order ID from the ticket notification.*Accepted.*Ordered 3 · Filled 0 · Cancelled 0 · Remaining 3 SOL.*Checked at/).waitFor();
     const update=page.getByRole('button',{name:'Update saved order status with Pacifica'});

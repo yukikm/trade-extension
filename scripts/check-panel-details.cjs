@@ -1,0 +1,157 @@
+// The exchange and APIs are fixtures. Chrome owns the frames, permissions,
+// extension ports, navigation history and trusted user gestures.
+const assert = require('node:assert/strict');
+const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./extension-browser.cjs');
+
+const venue = 'https://app.bulk.trade/trade/SOL-USD';
+
+async function checkComparisonChart(detail, locale) {
+  const toggle = detail.locator('details#comparison-chart > summary');
+  const chart = detail.locator('#comparison-chart #chart');
+  const slider = chart.getByRole('slider');
+  const selected = detail.locator('#selected');
+  const spread = detail.locator('#spot-spread');
+  const expected = await detail.evaluate(async () => {
+    const { demoMarket } = await import('./market.js');
+    const { spot, perp } = demoMarket('bulk', 'SOL');
+    return [-1, -2].map(i => (perp.at(i).close / spot.at(i).close - 1) * 100);
+  });
+  async function checkMetrics(time, expectedSpread) {
+    assert.ok((await selected.innerText()).includes(time));
+    for (const id of ['selected', 'spot-change', 'perp-change', 'spot-spread', 'volume'])
+      assert.ok(await detail.locator('#' + id).isVisible(), id + ' remains visible without the chart');
+    const displayed = (await spread.innerText()).replace('−', '-');
+    assert.match(displayed, /^[+-]?\d+(?:\.\d+)?%$/);
+    assert.ok(Math.abs(parseFloat(displayed) - expectedSpread) <= 0.005, 'spread uses the selected spot and perp closes');
+  }
+  assert.equal(await toggle.innerText(), locale === 'ja' ? '比較チャートを表示' : 'Show comparison chart');
+  assert.equal(await chart.isVisible(), false);
+  assert.equal(await chart.locator('*').count(), 0, 'no chart rendered until requested');
+  await checkMetrics('23:55 UTC', expected[0]);
+  await toggle.click();
+  await slider.waitFor();
+  const latest = Number(await slider.getAttribute('aria-valuenow'));
+  await slider.press('ArrowLeft');
+  assert.equal(Number(await slider.getAttribute('aria-valuenow')), latest - 1);
+  await toggle.click();
+  await slider.waitFor({state:'hidden'});
+  await checkMetrics('23:50 UTC', expected[1]);
+  // The replay guide can jump straight to the optional chart.
+  await detail.locator('.panel-settings > summary').click();
+  await detail.locator('#replay-candle').click();
+  await slider.waitFor();
+  assert.ok(await slider.evaluate(node => node === document.activeElement));
+  assert.equal(Number(await slider.getAttribute('aria-valuenow')), latest - 1, 'reopening preserves the selected candle');
+  await toggle.click();
+  await slider.waitFor({state:'hidden'});
+  await detail.locator('.panel-settings > summary').click();
+}
+
+async function check(context, locale) {
+  const {worker} = await workerInfo(context, locale);
+  const page = await context.newPage();
+  const opened = [];
+  const record = tab => opened.push(tab);
+  context.on('page', record);
+  try {
+    await page.goto(venue);
+    const panel = await panelDriver(page);
+    const history = await page.evaluate(() => window.history.length);
+    await panel.click('#panel-review');
+    const detail = await panel.openDetail('#dashboard');
+    await detail.locator('#auto-review[data-status=waiting]').waitFor();
+    assert.equal(await detail.locator('#venue').inputValue(), 'bulk');
+    assert.equal(await detail.locator('#asset').inputValue(), 'SOL');
+    assert.equal(await detail.locator('html').getAttribute('lang'), locale);
+    const width = () => detail.evaluate(() => innerWidth);
+    const narrow = await width();
+    await panel.click('#detail-resize');
+    await pauseUntil(async () => await width() > narrow);
+    await panel.click('#detail-resize');
+    await pauseUntil(async () => await width() === narrow);
+    await panel.click('#dock');
+    assert.ok(await panel.read(root => root.host.getBoundingClientRect().left > innerWidth/2));
+    await panel.click('#dock');
+    // No exchange data may be persisted just by browsing details.
+    assert.equal(await worker.evaluate(async () => (await chrome.storage.local.get('perp-atlas/auto-history'))['perp-atlas/auto-history']), undefined);
+    await detail.locator('nav [data-page=plans]').click();
+    await detail.locator('#plans').waitFor();
+    await detail.locator('.plans-empty a').click();
+    await detail.locator('#analysis').waitFor();
+    await detail.locator('.panel-settings > summary').click();
+    await detail.selectOption('#mode','demo');
+    await detail.locator('#save:enabled').waitFor();
+    await detail.locator('.panel-settings > summary').click();
+    await checkComparisonChart(detail, locale);
+    assert.equal(await page.evaluate(() => window.history.length), history);
+    assert.equal(page.url(), venue);
+    assert.deepEqual(opened, []);
+    for (const width of [375, 768, 1280]) {
+      await page.setViewportSize({width,height:720});
+      assert.ok(await panel.read(root => {
+        const {x,y,right,bottom} = root.host.getBoundingClientRect();
+        return x >= 0 && right <= innerWidth && y >= 0 && bottom <= innerHeight;
+      }));
+      assert.ok(await detail.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    }
+    const source = 'https://example.org/reference';
+    await detail.evaluate(href => {
+      const a = Object.assign(document.createElement('a'), {href, target:'_blank', id:'test-source', textContent:'Source'});
+      document.getElementById('analysis').prepend(a);
+    }, source);
+    await detail.locator('#test-source').click();
+    assert.equal(await detail.locator('.panel-source input').inputValue(),source);
+    await detail.locator('.panel-source input').press('Escape');
+    assert.equal(await detail.locator('.panel-source').count(),0);
+    await detail.locator('#save').click();
+    await detail.locator('#save-msg').filter({hasText:/保存しました|Plan saved/}).waitFor();
+    assert.equal(await detail.evaluate(async () => (await (await import('./storage.js')).allPlans())[0].candleTime),
+      Date.UTC(2026, 11, 7, 23, 50), 'saving while collapsed uses the chosen candle');
+    await detail.locator('[data-page=plans]').click();
+    const remove = detail.getByRole('button', {name:/この計画を削除|Delete plan/}).first();
+    await remove.click();
+    await detail.locator('dialog[open]').waitFor();
+    await page.keyboard.press('Escape');
+    await detail.locator('dialog').waitFor({state:'detached'});
+    assert.equal(await detail.locator('.plan-item').count(),1);
+    await remove.click();
+    await detail.locator('dialog button').last().click();
+    await detail.locator('.plans-empty').waitFor();
+    await detail.locator('[data-page=journal]').click();
+    await detail.locator('#journal').waitFor();
+    assert.equal(await page.evaluate(() => window.history.length), history);
+    await page.keyboard.press('Escape');
+    await panel.waitForClose(detail);
+    assert.deepEqual(await panel.read(root => [root.activeElement?.id, root.getElementById('panel-review').getAttribute('aria-pressed')]),
+      ['dashboard','true']);
+    const second = await panel.openDetail('#review-plans');
+    await page.locator('[data-market-selector]').evaluate(node => node.textContent='BTC-USD');
+    await panel.waitForClose(second);
+    assert.equal(await page.locator('#quantity').inputValue(),'2.75');
+    assert.equal(page.url(), venue);
+    assert.deepEqual(opened, []);
+  } finally {
+    context.off('page',record);
+    await page.close();
+  }
+}
+
+(async () => {
+  const context = await launchInstalled('ja-JP',['--host-resolver-rules=MAP * ~NOTFOUND']);
+  try {
+    context.setDefaultTimeout(6500);
+    const errors = [];
+    context.on('weberror', e => errors.push(e.error().message));
+    await context.route(/^https?:/, route => {
+      const request = route.request();
+      if (request.url() === venue) return route.fulfill({contentType:'text/html',
+        headers:{'Content-Security-Policy':"default-src 'self'; frame-src 'none'; require-trusted-types-for 'script'"},
+        body:'<h1 data-market-selector>SOL-USD</h1><form><input id="quantity" type="number" value="2.75"></form>'});
+      if (request.url().startsWith('https://example.org/')) errors.push('Source navigation');
+      return route.fulfill({status:503,body:'Offline'});
+    });
+    for (const locale of ['ja','en']) await check(context,locale);
+    assert.deepEqual(errors,[]);
+    console.log('PASS installed in-panel review, optional comparison chart, spread, width, source links, cancel/delete, focus, history, market switch · JA/EN');
+  } finally {await context.close();}
+})().catch(e => {console.error(e); process.exitCode=1;});

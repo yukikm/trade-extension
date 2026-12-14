@@ -35,6 +35,8 @@ async function check(browser, [venue, url, symbol, header]) {
   await page.route('**/*', route => {
     const req = new URL(route.request().url());
     if (req.href === url) return route.fulfill({contentType:'text/html', body:pageData(symbol,header)});
+    if (req.origin === new URL(url).origin && req.pathname === '/panel.html')
+      return route.fulfill({contentType:'text/html', body:'<!doctype html><body></body>'});
     if (req.origin === new URL(url).origin && /^\/__panel__\/[\w-]+\.js$/.test(req.pathname))
       return route.fulfill({path:path.join(extension,path.basename(req.pathname))});
     if (venue === 'pacifica' && req.hostname === 'api.pacifica.fi') {
@@ -81,6 +83,8 @@ async function check(browser, [venue, url, symbol, header]) {
     });
     window.fromReview = (venue,symbol) => send({type:'read-auto-review',venue,symbol},
       {id,frameId:0,url:runtime.getURL('dashboard.html')+'#journal'});
+    window.attachReview = key => send({type:'panel-detail', op:'attach', key, documentId:'review'},
+      {id,url:runtime.getURL('background.js')});
     await import('/__panel__/background.js');
   });
   for (const file of scripts) await page.addScriptTag({path:path.join(extension,file)});
@@ -112,11 +116,14 @@ async function check(browser, [venue, url, symbol, header]) {
   if (process.env.PANEL_SCREENSHOTS && (expectAccount || !symbol))
     await page.locator('aside').screenshot({path:path.join(process.env.PANEL_SCREENSHOTS,expectAccount?'new-market.png':'all-markets.png')});
   await panel.click('#dashboard');
-  await page.waitForFunction(()=>window.opened);
-  const opened = await page.evaluate(()=>window.opened);
-  assert.equal(opened.openerTabId,5);
-  assert.equal(new URL(opened.url).searchParams.get('symbol'),symbol);
-  assert.equal(new URL(opened.url).hash,'#journal');
+  const key = await pauseUntil(() => panel.read(root =>
+    root.querySelector('#panel-detail iframe')?.src.split('#')[1]), 5000, 'review frame');
+  const opened = await page.evaluate(key => window.attachReview(key), key);
+  assert.equal(opened.view,'dashboard');
+  assert.equal(new URL(opened.href).searchParams.get('symbol'),symbol);
+  assert.equal(new URL(opened.href).hash,'#journal');
+  assert.equal(await page.evaluate(()=>window.opened),undefined);
+  await panel.click('#detail-back');
   if (venue === 'phoenix' || venue === 'bulk') {
     await page.evaluate(venue => {
       if (venue === 'phoenix') document.querySelector('[role=combobox]').textContent='TESTNEXT 5x';

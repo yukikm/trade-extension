@@ -63,6 +63,10 @@ test('unsupported pages use the standalone dashboard', () => {
 test('MV3 launcher host allowlist and context parser match', () => {
   const manifest = JSON.parse(readFileSync(new URL('../extension/manifest.json', import.meta.url)));
   assert.equal(manifest.manifest_version, 3);
+  const { matches } = manifest.content_scripts[0];
+  assert.deepEqual(manifest.web_accessible_resources, [{ resources:['panel.html'], matches }]);
+  const ancestors = manifest.content_security_policy.extension_pages.match(/frame-ancestors ([^;]+)/)[1];
+  assert.deepEqual(ancestors.split(' '), matches.map(pattern => new URL(pattern).origin));
   for (const pattern of manifest.content_scripts[0].matches) {
     const probe = pattern.replace('/*', pattern.includes('jup.ag') ? '/perps' : '/');
     assert.ok(contextFromUrl(probe), pattern);
@@ -110,12 +114,11 @@ test('service worker binds the launcher to the top-level sender and an internal 
     const result = await new Promise((resolve) => {
       assert.equal(handleMessage(message, sender, resolve), true);
     });
-    assert.deepEqual(result, { opened: true });
+    assert.deepEqual(result, { opened: true, url: base + 'dashboard.html?venue=jupiter&symbol=ETH&side=short' });
+    await handleAction({ id: 1, url:'https://app.bulk.trade/trade/SOL-USD' });
+    assert.deepEqual(tabs, [], 'a failed injection on a trading page cannot open a tab');
     await handleAction({ url: 'chrome://settings' });
-    assert.deepEqual(tabs, [
-      base + 'dashboard.html?venue=jupiter&symbol=ETH&side=short',
-      base + 'dashboard.html',
-    ]);
+    assert.deepEqual(tabs, [base + 'dashboard.html']);
 
     const screen = { ...sender, documentId:'trading', url:'https://jup.ag/perps/short/USDC' };
     const openMarket = {type:'open-analysis', path:'/perps/short/USDC', section:'market', screenSymbol:'1000PEPE'};
@@ -137,13 +140,13 @@ test('service worker binds the launcher to the top-level sender and an internal 
     assert.deepEqual(await request({screenSymbol:'../other'}), {ok:false});
     assert.deepEqual(await request({}, sender), {ok:false});
     assert.equal(reads, 0);
-    assert.deepEqual(await request(), {opened:true});
-    assert.equal(tabs.pop(), base + 'dashboard.html?venue=jupiter&symbol=1000PEPE&side=short&view=market');
+    assert.deepEqual(await request(), {opened:true,
+      url:base + 'dashboard.html?venue=jupiter&symbol=1000PEPE&side=short&view=market'});
     probe = { documentId:'different', result:'1000PEPE' };
     assert.deepEqual(await request(), {ok:false});
     probe = { documentId:'trading', result:'PEPE' };
     assert.deepEqual(await request(), {ok:false});
-    assert.equal(tabs.length, 2);
+    assert.deepEqual(tabs, [base + 'dashboard.html']);
   } finally {
     delete globalThis.chrome;
   }

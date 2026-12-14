@@ -24,7 +24,12 @@ async function check(browser, base, locale) {
     window.reply = { status:'ready', checkedAt:Date.UTC(2026,10,15), suffix:'bcdef', partial:true,
       rows:[{ side:'long', time:Date.UTC(2026,10,14), entry:101, price:108, pnl:7, fee:0.2, quantity:1, kind:'close' }] };
     const query = new URLSearchParams(location.search), ticker = query.get('symbol');
-    if (ticker !== 'SOL') {
+    if (ticker === 'SOL') {
+      // The trading tab was opened by another SOL tab with a different account.
+      // In-panel review must use its own document even when both are visible.
+      window.PerpAtlasDetail = { tabId:3 };
+      current.openerTabId = 2;
+    } else {
       const first = { kind:'history', symbol:ticker?.toUpperCase() ?? '1000PEPE', quantity:1000, price:0.0000456 };
       window.reply = { status:'screen', rows:[first] };
       if (ticker === 'new2027') window.reply = { status:'ready', suffix:'bcdef', rows:[{...first, kind:'close'}] };
@@ -65,6 +70,7 @@ async function check(browser, base, locale) {
   assert.doesNotMatch(await preview.innerText(), /bcdef|\+\$7.00/);
   await page.evaluate(() => {
     candidates.pop();
+    delete window.PerpAtlasDetail;
     delete current.openerTabId;
     document.dispatchEvent(new Event('visibilitychange'));
   });

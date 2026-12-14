@@ -1,4 +1,5 @@
 // Shared browser setup for the two distinct acceptance paths.
+const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -180,7 +181,44 @@ async function panelDriver(page) {
       };
     });
   }
-  return { read, click, select, observation, setUnit: (unit) => select('unit', unit) };
+  // Only interact with the installed extension in this trading document.
+  // Watch creation directly to catch transient popups.
+  async function openDetail(label, readySelector = '#mode') {
+    const context = page.context();
+    const { manifest } = await workerInfo(context);
+    const url = page.url();
+    const existing = new Set(page.frames());
+    const opened = [];
+    const record = tab => opened.push(tab);
+    context.on('page', record);
+    try {
+      await click(label);
+      const frame = await pauseUntil(() => {
+        assert.equal(opened.length, 0, label + ' opened a browser tab');
+        return page.frames().find(frame => {
+          if (existing.has(frame) || frame.parentFrame() !== page.mainFrame()) return false;
+          const target = new URL(frame.url() || 'about:blank');
+          return target.protocol === 'chrome-extension:' && target.hostname === manifest.id &&
+            target.pathname === '/panel.html';
+        });
+      }, 8000, 'extension detail frame for ' + label);
+      await frame.locator(readySelector).waitFor({ state: 'attached', timeout: 8000 });
+      assert.equal(page.url(), url, 'the trading route must stay unchanged');
+      assert.equal(opened.length, 0, label + ' opened a browser tab');
+      assert.ok(await read(root => root.getElementById('detail-back')?.checkVisibility()));
+      return frame;
+    } finally {
+      context.off('page', record);
+    }
+  }
+  async function waitForClose(frame) {
+    await pauseUntil(() => frame.isDetached(), 5000, 'return to the trading panel');
+  }
+  async function closeDetail(frame) {
+    await click('#detail-back');
+    await waitForClose(frame);
+  }
+  return { read, click, select, observation, openDetail, closeDetail, waitForClose, setUnit: (unit) => select('unit', unit) };
 }
 
 // With no account snapshot, the order panel's exit amounts assume that
@@ -196,17 +234,9 @@ async function savedEntryOutcomes(plan) {
 }
 
 async function openDailyEditor(page, panel) {
-  const context = page.context();
-  const { manifest } = await workerInfo(context);
   await panel.read(root => { root.getElementById('daily').open = true; });
-  const [editor] = await Promise.all([
-    context.waitForEvent('page', { timeout: 8000 }),
-    panel.click('#edit-daily'),
-  ]);
-  // Never type test data into a page opened by the venue itself.
-  await editor.waitForURL(url => url.protocol === 'chrome-extension:' &&
-    url.hostname === manifest.id && url.pathname === '/daily-editor.html', { timeout: 8000 });
-  await editor.locator('#baseline:enabled').waitFor({ timeout: 5000 });
+  const editor = await panel.openDetail('#edit-daily', '#baseline:enabled');
+  assert.equal(editor.page(), page);
   return editor;
 }
 

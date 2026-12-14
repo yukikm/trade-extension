@@ -39,7 +39,7 @@ async function verifyReduceOnly(page, panel) {
 async function verifyDaily(page, panel) {
   const editor = await openDailyEditor(page, panel);
   await editor.locator('#baseline').fill('50');
-  await Promise.all([editor.waitForEvent('close'), editor.getByRole('button', { name: '試算に反映' }).click()]);
+  await Promise.all([panel.waitForClose(editor), editor.getByRole('button', { name: '試算に反映' }).click()]);
   const projection = await pauseUntil(() => panel.read(root => {
     const amount = id => root.querySelector('#' + id + ' .private-amount')?.getAttribute('aria-label');
     if (root.getElementById('save').disabled || !amount('daily-status')?.includes('50.00')) return null;
@@ -57,11 +57,10 @@ async function verifyDaily(page, panel) {
   return projection;
 }
 
-async function verifySavedPlan(context, panel, state, projection) {
+async function verifySavedPlan(panel, state, projection) {
   await panel.click('#save');
   await pauseUntil(() => panel.read((root) => root.getElementById('status').textContent.includes('保存しました')));
-  const [plans] = await Promise.all([context.waitForEvent('page'), panel.click('#saved-plans')]);
-  await plans.waitForURL('chrome-extension://**/dashboard.html*');
+  const plans = await panel.openDetail('#saved-plans');
   const plan = plans.locator('.plan-item');
   const amounts = await savedEntryOutcomes(plan);
   assert.deepEqual(amounts.slice(0, 2), [
@@ -216,7 +215,7 @@ async function main() {
       const resumed = await observation();
       assert.equal(resumed.quantity, second.quantity);
       const projection = process.argv.includes('--daily') ? await verifyDaily(page, panel) : null;
-      await verifySavedPlan(context, panel, projection ? await observation() : resumed, projection);
+      await verifySavedPlan(panel, projection ? await observation() : resumed, projection);
       console.log('PASS 本番の単位不一致と決済専用で試算を保留し、通常注文の2サイズの損益を保存・再表示しました。');
     }
     assert.notEqual(second.notional, first.notional);
