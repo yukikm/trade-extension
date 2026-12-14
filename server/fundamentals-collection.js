@@ -3,6 +3,8 @@
 import { createHash } from 'node:crypto';
 import { articleText, articleTopic, articleURL, articleUuid, parseInstant, compareInstant, reviewSpan, searchWindow } from '../extension/fundamentals.js';
 import { createArticleLinks } from './fundamentals-links.js';
+import { readPage } from './fundamentals-json.js';
+import { createArchiveHeadlines } from './fundamentals-archive.js';
 import { geckoHeadlines } from './fundamentals-headlines.js';
 import { isMarketSymbol } from '../extension/markets.js';
 import { discoveredSpotSeries, knownSpotSeries, spotSearchUrl } from '../extension/spot-series.js';
@@ -124,18 +126,6 @@ function briefingRow(raw, publicId, asset, review) {
     headline: raw.headline, summary: raw.short_context, url: raw.source_url };
 }
 
-async function readPage(response, limit = 1_048_576) {
-  if (response.status !== 200 || response.headers.has('content-range')) throw Error();
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  let data = '', size = 0;
-  for await (const chunk of response.body) {
-    size += chunk.byteLength;
-    if (size > limit) throw Error();
-    data += decoder.decode(chunk, { stream: true });
-  }
-  return parseUniqueJson(data + decoder.decode());
-}
-
 function coinGeckoAccess(env) {
   const demo = env.COINGECKO_DEMO_API_KEY;
   const pro = nonempty(env.COINGECKO_PRO_API_KEY) ? env.COINGECKO_PRO_API_KEY :
@@ -235,6 +225,7 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
   const read = (query, ...args) => sql.exec(query, ...args).toArray();
   const license = () => readFundamentalsLicense(env, scope, now());
   const controllers = new Set();
+  const readArchive = scope === 'public' ? createArchiveHeadlines(fetcher, now) : null;
   const addLinks = scope === 'public' ? createArticleLinks(fetcher, now) : null;
   let stopped = false;
 
@@ -422,6 +413,11 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
       // A review needs the market even when the article feed is empty or
       // inaccessible. Only complete Crypto Briefing pages can stand alone.
       const marketRead = review && id && coinGeckoAccess(env) && reserveHistory(rights) ? history() : null;
+      // A dated publisher index is independent of the briefing subscription.
+      // It only supplements the portion that the primary feed cannot search.
+      const archiveEnd = Math.min(through, availableFrom - 1);
+      const archive = review && readArchive && !rights.deleted.length && archiveEnd >= from ?
+        readArchive({ asset, from, through:archiveEnd, signal, bucketEnd }).catch(() => null) : undefined;
       let newsFailure;
       try { await readNews(); }
       catch (error) {
@@ -467,7 +463,7 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
         }).catch(() => null) : null;
         check();
       }
-      await links;
+      const [archiveNews] = await Promise.all([archive, links]);
       check();
       if (newsFailure) gaps.push({ from:availableFrom, to:through + 1, reason:newsFailure });
       if (availableFrom > from) gaps.push({ from, to: Math.min(availableFrom, to + 1), reason: 'archive_limit' });
@@ -476,7 +472,7 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
       return { version: 1, ...(review && { reviewVersion:1 }), searchMode: 'on_demand', asset, window: { from, to }, coveredIntervals: [],
         gaps, versions, exclusions, fetchedAt: now(), ...(discoveredPool && { discoveredPool }),
         ...(coinGecko !== undefined && { coinGecko }), ...(coinGeckoWeek && { coinGeckoWeek }),
-        ...(geckoNews !== undefined && { geckoNews }) };
+        ...(geckoNews !== undefined && { geckoNews }), ...(archiveNews !== undefined && { archiveNews }) };
     } catch (error) {
       if (signal.aborted) throw signal.reason;
       if (error instanceof ApiError) throw error;

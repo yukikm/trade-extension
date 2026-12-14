@@ -143,12 +143,18 @@ export function validGeckoHeadline(item, from, through) {
   } catch { return false; }
 }
 
+// Unlike a general news index, this archive may only link to its own stories.
+export function validArchiveHeadline(item, from, through) {
+  return validGeckoHeadline(item, from, through) && item.source === 'crypto.news' &&
+    item.url.startsWith('https://crypto.news/') && validOriginalUrl(item.url);
+}
+
 // Names are optional synonyms. Preserve the exact tagged ticker including
 // multipliers and separators. For ordinary words like NEAR require capitals.
 const names = {SOL:/\bSolana\b/i, BTC:/\bBitcoin\b(?![- ](?:Cash|SV|Gold)\b)/i,
   ETH:/\b(?:Ethereum(?![- ]Classic\b)|Ether)\b/i, HYPE:/\bHyperliquid\b/i, DOGE:/\bDogecoin\b/i, ZEC:/\bZcash\b/i,
   BCH:/\bBitcoin[- ]Cash\b/i, ETC:/\bEthereum[- ]Classic\b/i};
-function mentions(asset, sentence) {
+export function mentions(asset, sentence) {
   if (names[asset]?.test(sentence)) return true;
   const tickers = sentence.match(/[\w]+(?:[.-][\w]+)*/g);
   return !!tickers?.includes(asset);
@@ -269,6 +275,35 @@ export function reviewDisplay(snapshot, context, selection) {
     display.geckoNews = snapshot.geckoNews?.filter(item =>
       validGeckoHeadline(item, window.from + (window.subMs ? 1 : 0), Math.min(window.to, snapshot.fetchedAt))) ?? null;
   }
+  if (window && snapshot.archiveNews !== undefined) {
+    // The server knows only the rounded hour. Assign each headline locally
+    // by publication date and never backdate a later edit into the prior week.
+    const prior = [], later = [];
+    const from = window.from + (window.subMs ? 1 : 0);
+    const through = Math.min(window.to + reviewSpan, snapshot.fetchedAt);
+    for (const item of snapshot.archiveNews ?? []) {
+      const before = item.publishedAt <= window.to;
+      if (validArchiveHeadline(item, from, before ? Math.min(window.to, through) : through) &&
+          mentions(context.asset, item.title))
+        (before ? prior : later).push(item);
+    }
+    const titles = new Set(), urls = new Set();
+    function unique(item) {
+      const title = (item.title ?? item.headline).toLowerCase();
+      const url = item.url || item.originalUrl;
+      const duplicate = titles.has(title) || urls.has(url);
+      titles.add(title);
+      if (url) urls.add(url);
+      return !duplicate;
+    }
+    // Prefer existing full articles and indexed records. A later record
+    // must never suppress a result that was visible at the selection.
+    for (const row of [...selection.articles, ...selection.omitted, ...(display.geckoNews ?? [])]) unique(row);
+    display.archiveNews = snapshot.archiveNews === null ? null :
+      prior.sort((a,b) => b.publishedAt - a.publishedAt).filter(unique).slice(0, 20);
+    for (const row of selection.followUp ?? []) unique(row);
+    display.archiveFollowUp = later.sort((a,b) => a.publishedAt - b.publishedAt).filter(unique).slice(0, 20);
+  }
   const current = selection.coinGecko?.current;
   if (!current || current.at > context.end) return display;
   const prices = [...(snapshot.coinGeckoWeek ?? []), ...snapshot.coinGecko].filter(row => row.at <= current.at);
@@ -308,12 +343,14 @@ export function validPage(query, page, now = Date.now(), firstPage = page) {
       page.versions.length + page.exclusions.length > 50) return false;
   const {from, to} = page.window;
   // Supplemental display data travels only on the first review page.
-  if (page.coinGeckoWeek !== undefined || page.geckoNews !== undefined) {
+  if (page.coinGeckoWeek !== undefined || page.geckoNews !== undefined || page.archiveNews !== undefined) {
     if (page !== firstPage || query.reviewVersion !== 1 ||
         (page.coinGeckoWeek !== undefined && (!page.coinGecko ||
           !validSeries(page.coinGeckoWeek, query.bucketEnd, page.fetchedAt, true, true))) ||
         (page.geckoNews != null && (!Array.isArray(page.geckoNews) || page.geckoNews.length > 20 ||
-          !page.geckoNews.every(item => validGeckoHeadline(item, from, Math.min(to, page.fetchedAt)))))) return false;
+          !page.geckoNews.every(item => validGeckoHeadline(item, from, Math.min(to, page.fetchedAt))))) ||
+        (page.archiveNews != null && (!Array.isArray(page.archiveNews) || page.archiveNews.length > 40 ||
+          !page.archiveNews.every(item => validArchiveHeadline(item, from, Math.min(to, page.fetchedAt)))))) return false;
   }
   const inBounds = at => at && at.time >= from &&
     compareInstant(at, {time:Math.min(to, page.fetchedAt)}) <= 0;

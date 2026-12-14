@@ -5,7 +5,7 @@ import { explanationOrigin } from '../extension/explanation-endpoint.js';
 import { installFundamentalsWorker } from '../extension/fundamentals-worker.js';
 import { installPanelBridge } from '../extension/panel-sender.js';
 import { matchesPosition, positionContexts } from '../extension/fundamentals-position.js';
-import { canonicalHash, searchWindow } from '../extension/fundamentals.js';
+import { canonicalHash, reviewSpan, searchWindow, validPage } from '../extension/fundamentals.js';
 import { prepareAnalysis } from '../server/fundamentals-model.js';
 
 const id = 'a'.repeat(32);
@@ -112,14 +112,16 @@ const bucket = { version: 1, asset: 'SOL', bucketEnd: end + 3600000, hours: 25 }
 const reviewQuery = { ...bucket, reviewVersion: 1 };
 const detail = { market:'現物プールでは価格が上昇しました。', news:'決済への採用は利用機会を広げます。',
   risks:'取引量の裏付けは確認できません。' };
+const publicRemaining = { standard:1, detail:2, standardDailyLimit:null };
 
 function reviewFixture(t, options) {
   const analysis = { synthesis: { refs: ['F1'], summary: '決済サービスへの採用はソラナの需要を支える可能性があります。' } };
   const f = fixture(t, ({ route, body }, state) => {
     if (route === 'quota' && state.noQuota) return Response.json({remaining:{standard:0}});
+    if (route === 'quota' && options?.publicMode) return Response.json({remaining:publicRemaining});
     if (route !== 'analyze') return;
     const value = body.detail && !state.noDetail ? { synthesis:{ ...analysis.synthesis, detail } } : analysis;
-    return Response.json({ analysis:state.invalidOutput ? {} : value, remaining:{ standard:1 } });
+    return Response.json({ analysis:state.invalidOutput ? {} : value, remaining:options?.publicMode ? publicRemaining : { standard:1 } });
   }, options);
   const window = searchWindow(reviewQuery);
   const point = { at: end, priceUsd: 101, marketCapUsd: 1000, volume24hUsd: 300 };
@@ -162,6 +164,69 @@ test('reviews keep the weekly trend and indexed headlines local and respect both
   assert.deepEqual(articles.trend.day.at(-1),[end,101]);
   assert.doesNotMatch(JSON.stringify(input), /Indexed|publisher|trend|geckoNews|999/);
   assert.deepEqual(Object.keys(input.coinGecko), ['current','previous']);
+});
+
+const archived = (publishedAt, title = 'Solana archive ' + publishedAt) => ({
+  publishedAt, title, source:'crypto.news', url:'https://crypto.news/archive-story-' + publishedAt + '/',
+});
+
+test('an archived ZEC daily candle shows both weeks even without a spot bar or wire coverage', async t => {
+  t.mock.timers.enable({ apis:['Date'], now:Date.UTC(2026, 11, 14) });
+  const f = reviewFixture(t, {publicMode:true});
+  const close = Date.UTC(2026, 8, 13);
+  const query = { ...reviewQuery, asset:'ZEC', hours:48, bucketEnd:close };
+  const window = searchWindow(query);
+  const first = archived(close - reviewSpan, 'Zcash before close');
+  const last = archived(close, 'Zcash at close');
+  const next = archived(close + 1, 'Zcash after close');
+  const final = archived(close + reviewSpan, 'Zcash a week later');
+  Object.assign(f.page, { asset:'ZEC', window, searchMode:'on_demand', coveredIntervals:[], versions:[],
+    gaps:[{...window, to:window.to + 1, reason:'archive_limit'}], coinGecko:null,
+    archiveNews:[first, last, next, final, archived(first.publishedAt - 1, 'Zcash too old'),
+      {...archived(close - 10, 'Zcash edited later'), revisedAt:close + 1}, archived(close - 2, 'ZECX rises'),
+      {...last}, {...next}] });
+  f.observation = {market:null};
+  const source = f.open({url:'https://app.bulk.trade/trade/ZEC-USD'});
+  const articles = await source.send({ ...tradeSearch, context:{kind:'candle', review:{kind:'candle'},
+    token:'selected', venue:'bulk', asset:'ZEC', start:close - 86_400_000, minutes:1440, time:close, end:close} });
+  assert.deepEqual(f.calls.map(c => c.body), [query]);
+  assert.deepEqual(articles.archiveNews, [last, first]);
+  assert.deepEqual(articles.archiveFollowUp, [next, final]);
+  assert.deepEqual(articles.selection.articles, []);
+  assert.deepEqual(articles.selection.refs, []);
+  assert.equal(articles.selection.reason, 'no_price');
+});
+
+test('archive links are display-only, clipped at the private time and deduplicated against other sources', async t => {
+  const f = reviewFixture(t);
+  const prior = {...archived(trade.time - 1), revisedAt:trade.time};
+  const next = archived(trade.time + 1);
+  f.page.geckoNews = [archived(trade.time - 3)];
+  f.page.archiveNews = [archived(trade.time - 3, 'Already indexed Solana'), archived(trade.time - 2, version.headline),
+    prior, next, archived(trade.time + reviewSpan + 1), archived(trade.time - reviewSpan - 1)];
+  const { articles, input } = await reviewPanel(f);
+  assert.deepEqual(articles.archiveNews, [prior]);
+  assert.deepEqual(articles.archiveFollowUp, [next]);
+  assert.deepEqual(input.articles.map(row => row.headline), [version.headline]);
+  assert.doesNotMatch(JSON.stringify(input), /crypto\.news|archive|Already indexed/);
+});
+
+test('only the first review page accepts bounded, direct archive links with valid metadata', t => {
+  const {page} = reviewFixture(t);
+  const story = archived(trade.time);
+  const valid = archiveNews => validPage(reviewQuery, {...page, archiveNews});
+  assert.ok(valid(null) && valid([]) && valid(Array(40).fill(story)));
+  assert.ok(!valid(Array(41).fill(story)));
+  for (const patch of [
+    {source:'Other'}, {url:'https://crypto.news.example/archive-story-1/'},
+    {url:'https://unchainedcrypto.com/archive-story-1/'}, {url:'https://crypto.news/redirect/'},
+    {title:'<b>unverified</b>'}, {summary:'untrusted'}, {publishedAt:page.window.from - 1},
+    {revisedAt:story.publishedAt - 1}, {revisedAt:page.window.to + 1},
+  ]) assert.ok(!valid([{...story, ...patch}]));
+  assert.ok(!validPage(reviewQuery, {...page, archiveNews:[story]}, Date.now(), page));
+  const legacy = {...page, reviewVersion:undefined, reviewDetail:undefined, window:searchWindow(bucket), coveredIntervals:[]};
+  assert.ok(validPage(bucket, legacy));
+  assert.ok(!validPage(bucket, {...legacy, archiveNews:[story]}));
 });
 
 test('a chart never substitutes a different baseline for the daily percentage', async t => {
@@ -284,6 +349,7 @@ for (const publicMode of [true, false])
     assert.equal((await prepareAnalysis(sent, f.page, Date.now())).detailed, true);
     assert.deepEqual(f.local, {});
     if (publicMode) {
+      assert.deepEqual(result.remaining, publicRemaining);
       assert.deepEqual(f.sessionAccess, []);
       await f.open(panel).send(tradeSearch);
       assert.notEqual(f.calls[0].options.headers.Authorization, f.calls.at(-1).options.headers.Authorization);

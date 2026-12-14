@@ -8,7 +8,7 @@ import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { betaExtensionOrigin as origin } from '../scripts/beta-identity.js';
-import { canonicalHash, modelInput, selectEvidence, validPage } from '../extension/fundamentals.js';
+import { canonicalHash, modelInput, reviewDisplay, selectEvidence, validPage } from '../extension/fundamentals.js';
 import { exampleRequests, explanationSpec, validExplanation } from '../extension/explanation-contract.js';
 
 const config = JSON.parse(readFileSync(new URL('../server/worker/wrangler.jsonc', import.meta.url)));
@@ -363,7 +363,7 @@ async function publicApp(t, { env = {}, policy = {}, bulletins, publisher, count
   onSearch, asset = 'SOL', noMatch = false, ...options } = {}) {
   const end = Math.floor(Date.now() / 3600000) * 3600000;
   const query = { version: 1, asset, bucketEnd: end, hours: 25 };
-  const coin = asset === 'SOL' ? 'solana' : 'new-coin';
+  const coin = asset === 'SOL' ? 'solana' : asset === 'ZEC' ? 'zcash' : 'new-coin';
   const pool = asset === 'SOL' ? 'orca-sol-usdc' : 'gt:' + asset + ':eth:pool';
   const market = { pool, basis: 'assumed', start: end - 300000, end, price: '1', volume: null, venue: null };
   const license = {
@@ -454,6 +454,40 @@ async function publicApp(t, { env = {}, policy = {}, bulletins, publisher, count
   }
   return { ...app, inputs, query, preview, request: send };
 }
+
+test('a public daily candle outside the briefing archive receives dated links, isolated from model evidence', async t => {
+  const day = 86_400_000;
+  const end = (Math.floor(Date.now() / day) - 90) * day;
+  const contacted = [];
+  const app = await publicApp(t, { asset:'ZEC', publisher(req) {
+    contacted.push(req);
+    return EdgeResponse.json([-1,1].map(n => {
+      const published = new Date(end + n * day).toISOString().slice(0,19);
+      return { title:{rendered:'Zcash network report ' + n}, date_gmt:published, modified_gmt:published,
+        link:'https://crypto.news/zcash-network-' + (n < 0 ? 'earlier' : 'later') + '/' };
+    }));
+  } });
+  const query = { ...app.query, hours:48, bucketEnd:end, reviewVersion:1 };
+  const token = operation();
+  const page = await app.request('search',200,token,query);
+  assert.ok(validPage(query,page));
+  assert.deepEqual(page.gaps.map(g => g.reason), ['archive_limit']);
+  assert.equal(contacted.length,1);
+  const req = contacted[0];
+  assert.equal(new URL(req.url).origin, 'https://crypto.news');
+  assert.doesNotMatch(req.url, /zec|zcash/i);
+  for (const header of ['authorization','x-cg-pro-api-key','x-api-key','cookie','cf-connecting-ip'])
+    assert.equal(req.headers.get(header), null);
+  const market = {start:end - day,end};
+  const context = { ...market,asset:'ZEC',review:{kind:'candle'} };
+  const selected = selectEvidence(context,page,market);
+  const display = reviewDisplay(page,context,selected);
+  assert.equal(display.archiveNews[0].publishedAt,end - day);
+  assert.equal(display.archiveFollowUp[0].publishedAt,end + day);
+  assert.deepEqual(selected.articles, []);
+  assert.deepEqual(selected.refs, []);
+  assert.deepEqual((await app.request('quota',200,token)).remaining, publicRemaining);
+});
 
 test('a public candle review keeps its selected interval, separate sources and single-use model charge', async t => {
   const {request,query,inputs,calls} = await publicApp(t);

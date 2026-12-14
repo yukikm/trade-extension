@@ -103,7 +103,12 @@ async function connectedCandle(worker, panel, page, locale) {
       const expiresAt = globalThis.candleExpiry = fetchedAt + 2000;
       return Response.json({version:1, reviewVersion:1, reviewDetail:true, asset:'SOL', model:'gpt-6.1-terra', window,
         snapshotId:'P'.repeat(42) + number, fetchedAt, expiresAt, searchMode:'on_demand',
-        versions, coinGecko, coveredIntervals:[], gaps:[], exclusions:[], cursor:null});
+        versions, coinGecko, coveredIntervals:[], gaps:[], exclusions:[], cursor:null,
+        ...(number >= 5 && {versions:[], gaps:[{...window,to:window.to+1,reason:'archive_limit'}],
+          archiveNews:[{title:'Earlier Solana report', source:'crypto.news', publishedAt:start,
+            url:'https://crypto.news/earlier-solana-report/'},
+          {title:'Later Solana report', source:'crypto.news', publishedAt:start + 300001,
+            url:'https://crypto.news/later-solana-report/'}].slice(number - 5)})});
     };
   }, {start, headline, summary, revised, detail, window});
   await panel.click('#last-candle');
@@ -193,10 +198,20 @@ async function connectedCandle(worker, panel, page, locale) {
   await click('.fund-card details > summary');
   assert.ok(await panel.read(root => root.querySelector('.fund-card details').open));
   await keepThroughExpiry();
+  await panel.click('#last-candle');
+  await pauseUntil(() => panel.read(root => root.querySelector('.fund-news a.news-original')?.href ===
+    'https://crypto.news/earlier-solana-report/'), 5000, 'archived articles for a past candle');
+  assert.ok(await panel.read(root => root.querySelector('.fund-later:not([open]) a')?.href ===
+    'https://crypto.news/later-solana-report/' && !root.querySelector('.fund-error')));
+  assert.doesNotMatch(await panel.read(root => root.querySelector('.fund-news').innerText),
+    /配信プラン|Outside the provider|Later Solana report/);
+  await panel.click('#last-candle');
+  await pauseUntil(() => panel.read(root => !!root.querySelector('.fund-later[open] a.news-original') &&
+    root.querySelector('.fund-news').innerText.includes('Later Solana report')), 5000, 'later reports visible alone');
   const calls = await worker.evaluate(() => globalThis.restoreCandleSession());
   await pauseUntil(() => panel.read(root => !root.querySelector('.fund-card,.fund-reading,.fund-review-detail')),
     5000, 'revoking the session clears retained news');
-  assert.deepEqual(calls.map(c => c.route), ['search','quota','analyze','search','quota','analyze','search','quota','search']);
+  assert.deepEqual(calls.map(c => c.route), ['search','quota','analyze','search','quota','analyze','search','quota','search','search','search']);
   assert.doesNotMatch(JSON.stringify(calls), /fixture-wallet|fixture-A|fixture-B|first-leg|next-candle/);
 }
 

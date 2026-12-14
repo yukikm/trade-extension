@@ -437,7 +437,8 @@
     region.append(el('h3', demo ? tr('送信前の確認例', 'Example preview') : tr('送信前の確認', 'Review before sending')),
       note(demo ? tr('架空の送信例です。外部通信・課金はありません。', 'Fictional preview. No network or charges.')
         : tr('解説サーバー経由で OpenAI に送信　', 'Via the explanation server to OpenAI · ') + reply.model +
-          tr(' · 通常枠1回（残り ', ' · 1 standard use (remaining ') + reply.remaining.standard + ')'));
+          (reply.remaining.standardDailyLimit === null ? '' :
+            tr(' · 通常枠1回（残り ', ' · 1 standard use (remaining ') + reply.remaining.standard + ')')));
     if (reply.input.evidenceBasis === 'reported_dates') region.append(note(tr(
       '今回取得した記事による参考分析です。配信元の更新日時を使い、当時の本文が確認済みとは扱いません。',
       'This reference analysis uses articles retrieved now and reported update times, without treating their past text as verified.')));
@@ -503,26 +504,31 @@
     const { articles, omitted, followUp = [], gaps, unverified, reason } = result.selection;
     const items = [...articles, ...omitted].sort((a,b) => Date.parse(b.versionAvailableAt) - Date.parse(a.versionAvailableAt));
     const indexed = (result.geckoNews ?? []).filter(row => !items.some(item =>
-      item.url === row.url || item.headline === row.title));
+      item.url === row.url || item.originalUrl === row.url || item.headline === row.title));
+    const archived = result.archiveNews ?? [];
     const historical = !['overview','spot'].includes(result.context.kind);
+    const laterCount = historical && result.review ? followUp.length + (result.archiveFollowUp?.length ?? 0) : 0;
     const period = result.review ? (historical ? tr('直前7日間', 'Prior 7 days') : tr('直近7日間', 'Last 7 days')) :
       tr('旧サーバーの検索範囲', 'Limited search window on the previous server');
     area.replaceChildren();
-    const count = items.length + indexed.length;
+    const count = items.length + indexed.length + archived.length;
     const heading = area.parentElement;
     heading.querySelector('.fund-period')?.remove();
-    const meta = note(period + (count ? tr(' · ' + count + '件', ' · ' + count + ' reports') : ''));
+    const meta = note(period + (count || laterCount ?
+      tr(' · ' + count + '件', ' · ' + count + (count === 1 ? ' report' : ' reports')) : ''));
     meta.classList.add('fund-period');
     heading.insertBefore(meta, area);
-    const missing = gaps.find(g => ['rate_limited','news_unavailable','archive_limit'].includes(g.reason));
+    const missing = gaps.find(g => ['rate_limited','news_unavailable'].includes(g.reason));
+    const outsideArchive = gaps.some(g => g.reason === 'archive_limit');
     if (missing) area.append(note(word({
       rate_limited:['記事APIの利用上限に達しました。取得済みの分だけ表示します。','News rate limit reached. Only retrieved reports are shown.'],
       news_unavailable:['配信元に接続できない期間があります。再取得してください。','News coverage is incomplete. Refresh to retry.'],
-      archive_limit:reasons.archive_limit,
     }, missing.reason)));
-    else if (gaps.length || unverified || ['partial','gap','boundary'].includes(reason))
+    else if (gaps.some(g => g.reason !== 'archive_limit') || unverified || ['partial','gap','boundary'].includes(reason))
       area.append(note(tr('取得できた範囲を表示しています。', 'Only part of this period could be verified.')));
-    if (!count && !missing) area.append(note(reason === 'pool_changed' ? word(reasons, reason) :
+    if (!count && !laterCount && !missing) area.append(note(reason === 'pool_changed' ? word(reasons, reason) :
+      outsideArchive && result.archiveNews === undefined ? word(reasons, 'archive_limit') :
+      outsideArchive && result.archiveNews === null ? tr('過去の記事を取得できませんでした。', 'Could not retrieve archived reports.') :
       result.geckoNews === null ? tr('該当する報道はなく、CoinGeckoの追加検索も利用できませんでした。',
         'No matching reports. CoinGecko news was unavailable.') :
       tr('この期間に確認できた関連記事はありません。', 'No matching reports were verified for this period.')));
@@ -536,14 +542,20 @@
         'Via CoinGecko · By publication date. Original versions unverified. Excluded from AI review.')));
       list(indexed.map(item => headline(item, true)));
     }
+    if (archived.length) {
+      if (items.length || indexed.length) area.append(note(tr('過去記事（閲覧用）', 'Archive · For reading only')));
+      list(archived.map(item => headline(item, true)));
+    }
     if (historical && result.review) {
-      const later = details(tr('その後7日間の報道', 'Following 7 days') + ' (' + followUp.length + ')',
+      const later = details(tr('その後7日間の報道', 'Following 7 days') + ' (' + laterCount + ')',
         note(tr('現在までの取得分です。当時の講評には含めていません。',
-          'Through today. Excluded from the assessment at the selected time.')), ...followUp.map(item => headline(item)));
+          'Through today. Excluded from the assessment at the selected time.')), ...followUp.map(item => headline(item)),
+        ...(result.archiveFollowUp ?? []).map(item => headline(item, true)));
       later.className = 'fund-later';
+      later.open = !count && laterCount > 0;
       area.append(later);
     }
-    return count;
+    return count + laterCount;
   }
 
   function briefReview(ai, articles, output) {
@@ -699,7 +711,8 @@
       note(tr('OpenAIに市況と対象時点までの記事を送ります。', 'Send market data and reports available by the selected time to OpenAI.')),
       ...(trade ? [note(tr('方向と新規・決済などの区分を含みます。口座、数量、損益、正確な約定時刻は送りません。',
         'Includes direction and action. Accounts, sizes, P&L and exact fill times stay on this device.'))] : []),
-      note(tr('1回につき通常枠を1回使用します。残り', 'Each review uses one standard request. Remaining ') + remaining.standard),
+      ...(remaining.standardDailyLimit === null ? [] : [
+        note(tr('1回につき通常枠を1回使用します。残り', 'Each review uses one standard request. Remaining ') + remaining.standard)]),
       details(tr('送信内容を確認', 'Review what will be sent'), payload, note('SHA-256 · ' + inputHash),
         note(reply.model + ' · ' + tr('送信後は取り消せません。応答がない場合も1回分を使用します。OpenAIが不正利用監視のため通常最長30日間保持する場合があります。',
           'Sending is irreversible and counts even without a response. OpenAI may retain data for abuse monitoring for up to 30 days by default.'))));
