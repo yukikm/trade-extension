@@ -198,11 +198,35 @@ const detailInstructions = [
   'If a section lacks evidence, explain the specific gap and its impact briefly. List all reports used for these details in synthesis.refs. In prose omit digits even in names and time spans. Use plain sentences without headings, advice or commands.',
 ].join(' ');
 
-function reviewPrompt({review, market, archive, retrospective, priorObservations}) {
-  if (review.kind === 'trade') return [reviewInstructions,
-    'Write in plain language. Describe the price move that helped or hurt the position. In Japanese prefer simple wording such as 反発で損失が広がるリスク over jargon such as エクスポージャー. Do not assume an actual loss or gain.',
-    'Lead with what the side and action meant in the conditions then. For a close or reduction weigh the risk avoided against exposure given up. For an entry or addition weigh the thesis against the strongest contrary signal. Use neutral terms if the action or side is unknown.',
-    'market.end is the last closed bar before the fill. The execution price, holding period, account outcome and intent are unknown. If there is no preceding evidence say so.',
+// The visible comment must stand on its own even when details are collapsed.
+// Only the pre-fill inputs determine which assessment we ask for.
+function tradeReflection({locale, review, market, coinGecko, priorObservations, articles}) {
+  const {side, action} = review;
+  const focus = {
+    open: 'For an entry, weigh the strongest reason for that direction against a sign the move might be fading.',
+    add: 'For an addition, ask what evidence justified taking MORE risk beyond the case for holding.',
+    reduce: 'For a reduction, weigh the risk removed against the potential benefit and risk of the remaining position.',
+    close: 'For a close, weigh the risk removed against the potential benefit given up by exiting.',
+  }[action];
+  const canAssess = side && focus && (market.price != null || coinGecko?.previous || priorObservations?.length || articles.length);
+  return [
+    'In synthesis.summary write a plain-language reflection on this decision in two or three short sentences. Never score it, label it right or wrong, or judge the trader.',
+    'market.end is the last closed bar before the fill. The plan, intent, execution price, size, holding period and P&L are unknown. Never assume a loss, gain, stop or motive. Describe the risk of a price move instead.',
+    ...(canAssess ? [
+      'Start with a qualified assessment of the specific action: well supported, defensible with a reservation, or worth reconsidering. Explain what was sound or weak using the strongest concrete pre-fill observation. Weigh contrary evidence when present. Matching a trend alone is insufficient.',
+      side === 'long' ? 'A fall hurts a long.' : 'A rise hurts a short.', focus,
+    ] : [
+      'With missing side or action, or no preceding evidence beyond isolated levels or topic labels, withhold judgment. Explain precisely what is missing and why it matters.',
+    ]),
+    'If the evidence is inconclusive say so. Never invent praise or a flaw. End the summary with ONE specific check for next time. Name both observations to compare and explain which competing interpretations it helps distinguish. Use concrete reference points such as the previous day or a report date only when supplied. Avoid vague horizons and trading instructions.',
+    locale === 'ja' ? 'Write short, conversational Japanese. Say plainly what was good or worth reviewing. Begin the final sentence with 次回は. Express the check naturally, e.g. 次回は、〜を比べると、〜かどうかを見分けやすくなります。 Avoid 留保, エクスポージャー, 確認点です, ましょう, ください and すべき.' :
+      'Start the final sentence with “Next time”. Frame the check as a question for reflection. Avoid the words buy, sell, verdict, follow, repeat and should.',
+  ].join(' ');
+}
+
+function reviewPrompt(input) {
+  const {review, market, archive, retrospective, priorObservations} = input;
+  if (review.kind === 'trade') return [reviewInstructions, tradeReflection(input),
     ...(priorObservations ? [
       'Compare coinGecko.current with earlier CoinGecko priorObservations to assess momentum versus the broader trend. These are available samples near one hour, six hours or a week before current. Use at in Unix milliseconds to distinguish horizons. Do not assume missing samples.',
     ] : []),
@@ -210,7 +234,7 @@ function reviewPrompt({review, market, archive, retrospective, priorObservations
       'Archive entries are topics inferred from headline dates and labels, not verified facts. Use availableAt for edits. Respect uncertainty, forecasts and denials. Never reconstruct titles. Use and cite at least one archive topic per period where present.',
     ] : []),
     ...(retrospective ? [
-      'In synthesis.summary, synthesis.detail and synthesis.refs use ONLY evidence outside retrospective (F and A refs). Never use later evidence to judge the original decision.',
+      'In synthesis.summary, synthesis.detail and synthesis.refs use ONLY evidence outside retrospective (F and A refs). Keep the assessment and next-time check independent of later outcomes, even if prices reverse.',
       'Only in synthesis.retrospective.summary, explain in two sentences how the later CoinGecko observations and reports strengthen or challenge that reading. Compare to the earlier observation when possible. Relate the change to the specified side and action without inferring profit, causation or what the trader knew.',
       'Compare timestamps (at in Unix milliseconds) without printing them. A rolling volume change is not order flow. Mention gaps briefly and never assume a full week was observed. List only later reports used in synthesis.retrospective.refs (L and B refs).',
     ] : []),

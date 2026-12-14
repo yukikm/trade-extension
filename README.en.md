@@ -101,7 +101,7 @@ Click a dated fill in the exchange’s trade history. You can also open **Review
 
 | Section | What to check |
 | --- | --- |
-| **Decision at the fill** | How did the market and reported developments support or challenge the entry, increase, reduction or close? Expand **Decision details** for the reasoning. |
+| **Decision at the fill** | How well did the evidence support this action? The comment identifies a strength or a concern and one check for next time. If the evidence is too thin, it explains what is missing. Expand **Decision details** for the reasoning. |
 | **What followed** | Did subsequent prices and reports strengthen or challenge the original reading? Later evidence appears here so you can distinguish hindsight from the decision at the time. |
 | **CoinGecko** | Compare the latest verified spot price before the fill with up to four later observations. Each row shows its UTC time. Your actual P&L, when available, appears separately. |
 | **Related news** | Check the reports before and after the fill, with separate citation markers for each part of the review. |

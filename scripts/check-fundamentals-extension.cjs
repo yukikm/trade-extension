@@ -47,6 +47,10 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
         news:'A payments provider added settlement options for merchants. This may make the asset easier to use.',
         risks:'The report does not establish how many merchants will use the service or explain the price move.',
       } };
+    const tradeComment = {
+      open:'A long entry had some support from rising spot prices and payment adoption. Next time, did the volume increase extend beyond the announcement?',
+      close:'The case for closing the long was mixed because a payment announcement gave little evidence of actual use. Next time, was adoption confirmed by merchants?',
+    };
     const tokens = [
       { symbol:'1000PEPE', address:'asset', coingecko_coin_id:'pepe-contract' },
       { symbol:'USDC', address:'quote', coingecko_coin_id:'usd-coin' },
@@ -104,14 +108,18 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
         assert.ok(input.review);
         assert.ok(request.text.format.schema.properties.synthesis.required.includes('detail'));
         if (models.length === 1) await firstReview.promise;
-        const output = { synthesis:contradict ? { ...synthesis, refs:['F9'] } : synthesis };
+        const output = { synthesis:{ ...synthesis, ...(contradict && {refs:['F9']}) } };
+        if (input.review.kind === 'trade') {
+          assert.match(request.instructions, /Next time/);
+          output.synthesis.summary = tradeComment[input.review.action];
+        } else assert.doesNotMatch(request.instructions, /Next time/);
         if (input.retrospective) {
           assert.equal(input.review.kind, 'trade');
           assert.ok(request.text.format.schema.properties.synthesis.required.includes('retrospective'));
-          output.synthesis = { ...synthesis, retrospective:{
+          output.synthesis.retrospective = {
             summary:'Withdrawal restrictions added uncertainty. Spot prices subsequently fell, but the report alone cannot explain the decline.',
             refs:input.retrospective.articles.map(row => row.ref),
-          }};
+          };
         }
         return Response.json({ status:'completed', output:[{ type:'message', role:'assistant', status:'completed',
           content:[{ type:'output_text', text:JSON.stringify(output) }] }] });
@@ -186,7 +194,8 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
       assert.equal(await host.locator('.fund-preview,.fund-submit,.fund-enable').count(), 0);
       assert.equal(await host.locator('.fund-overview').innerText(), models.at(-1).review.kind === 'trade'
         ? 'Decision at the fill' : 'Overview');
-      assert.equal(await host.locator('.fund-reading').innerText(), synthesis.summary);
+      const {review:target} = models.at(-1);
+      assert.equal(await host.locator('.fund-reading').innerText(), target.kind === 'trade' ? tradeComment[target.action] : synthesis.summary);
       assert.equal(await host.locator('.fund-auto input').isChecked(), true);
       const review = await host.locator('.fund-brief > section:first-child').innerText();
       assert.doesNotMatch(review, /Auto review sends|no extra requests/);
@@ -411,6 +420,7 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     assert.equal(models.length, 7);
     const trade = models.at(-1);
     assert.deepEqual(trade.review, {kind:'trade', side:'long', action:'close'});
+    assert.equal(await live.read(root => root.querySelector('#imported-metrics .fund-reading').innerText), tradeComment.close);
     assert.doesNotMatch(await live.read(root => root.querySelector('#imported-metrics .fund-brief').innerText),
       /Auto review sends|no extra requests|Data provided by/);
     assert.deepEqual(trade.coinGecko, comparison);

@@ -28,18 +28,56 @@ const page = {
   coveredIntervals:[], gaps:[], exclusions:[], versions:[], coinGecko:[point(end - day), point(end)],
 };
 const select = (snapshot, target = context) => selectEvidence(target, snapshot, market);
-async function analysis(snapshot) {
+async function analysis(snapshot, {review:target = review, locale = 'ja', detail = true} = {}) {
   assert.ok(validPage(query, snapshot, now));
-  const selection = select(snapshot);
+  const selection = select(snapshot, {...context, review:target});
   assert.equal(selection.reason, null);
-  const input = modelInput('SOL', 'ja', market, selection.articles, selection.coinGecko, review,
+  const input = modelInput('SOL', locale, market, selection.articles, selection.coinGecko, target,
     selection.archive, selection.retrospective);
-  const request = {version:1, locale:'ja', asset:'SOL', snapshotId:page.snapshotId, market, review, detail:true,
+  const request = {version:1, locale, asset:'SOL', snapshotId:page.snapshotId, market, review:target, ...(detail && {detail}),
     refs:selection.refs, inputHash:await canonicalHash(input), tradeReview:true, ...(selection.archive && {archiveReview:true})};
   const prepared = await prepareAnalysis(request, snapshot, now);
   assert.deepEqual(prepared.input, input);
   return {selection, request, input, body:JSON.parse(prepared.body)};
 }
+
+test('the visible trade comment weighs the actual decision and ends with one process check', async () => {
+  for (const [action, focus] of [['open', /entry/], ['add', /beyond the case for holding/],
+    ['reduce', /remaining position/], ['close', /given up by exiting/]]) {
+    for (const side of ['long', 'short']) {
+      const {body} = await analysis(page, {review:{kind:'trade', side, action}});
+      assert.match(body.instructions, /synthesis\.summary write a plain-language reflection/);
+      assert.match(body.instructions, /qualified assessment/);
+      assert.match(body.instructions, /ONE specific check for next time/);
+      assert.match(body.instructions, /which competing interpretations it helps distinguish/);
+      assert.match(body.instructions, /次回は/);
+      assert.match(body.instructions, side === 'long' ? /fall hurts a long/ : /rise hurts a short/);
+      assert.match(body.instructions, focus);
+    }
+  }
+  const {body, input} = await analysis(page, {locale:'en', detail:false});
+  assert.match(body.instructions, /Next time/);
+  assert.doesNotMatch(body.instructions, /次回は/);
+  assert.ok(validOutput(input,{synthesis:{refs:[],summary:
+    'Reducing the long had limited support in a flat market. Next time, what change in price or activity would distinguish weakness from a pause?'}},false));
+});
+
+test('the trade prompt withholds unsupported judgments and keeps the next check independent of hindsight', async () => {
+  const later = priceUsd => ({coinGeckoAfter:[{...point(end + day), priceUsd}]});
+  for (const [snapshot, target] of [[page, {...review, side:null}], [page, {...review, action:null}],
+    [{...page, coinGecko:[point(end)]}, review], [{...page, coinGecko:null, ...later(120)}, review]]) {
+    const {body} = await analysis(snapshot, {review:target});
+    assert.match(body.instructions, /withhold judgment/);
+    assert.doesNotMatch(body.instructions, /hurts a (long|short)/);
+  }
+  const rise = await analysis({...page, ...later(120)});
+  const fall = await analysis({...page, ...later(80)});
+  assert.equal(rise.body.instructions, fall.body.instructions);
+  assert.match(rise.body.instructions, /assessment and next-time check independent of later outcomes/);
+  const {retrospective, ...before} = rise.input;
+  assert.deepEqual(before, (await analysis(page)).input);
+  assert.notDeepEqual(retrospective, fall.input.retrospective);
+});
 
 test('trade evidence clips the private five-minute interval and both weekly edges, including fractional fills', async () => {
   const earliest = end - reviewSpan + bar, latest = end + reviewSpan;
