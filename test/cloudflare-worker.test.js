@@ -32,6 +32,8 @@ async function start(t, { invites = [invite], persist = false, onCall, news, fun
       if (fundamentals?.upstream && ['https://data.alpaca.markets', 'https://api.cryptobriefing.com',
         'https://pro-api.coingecko.com', 'https://api.coingecko.com'].includes(new URL(req.url).origin))
         return fundamentals.upstream(req);
+      if (fundamentals?.publisher && new URL(req.url).origin !== 'https://api.openai.com')
+        return fundamentals.publisher(req);
       assert.equal(req.url, 'https://api.openai.com/v1/responses');
       assert.equal(req.headers.get('authorization'), 'Bearer offline-model');
       const body = await req.json();
@@ -348,7 +350,8 @@ const operation = () => randomBytes(32).toString('base64url');
 const ip = '192.0.2.10', otherIp = '192.0.2.11';
 
 // Exercise both production Durable Objects. Only the external services are offline.
-async function publicApp(t, { env = {}, policy = {}, count = 1, onSearch, asset = 'SOL', noMatch = false, ...options } = {}) {
+async function publicApp(t, { env = {}, policy = {}, bulletins, publisher, count = bulletins?.length ?? 1,
+  onSearch, asset = 'SOL', noMatch = false, ...options } = {}) {
   const end = Math.floor(Date.now() / 3600000) * 3600000;
   const query = { version: 1, asset, bucketEnd: end, hours: 25 };
   const coin = asset === 'SOL' ? 'solana' : 'new-coin';
@@ -362,6 +365,7 @@ async function publicApp(t, { env = {}, policy = {}, count = 1, onSearch, asset 
   };
   const inputs = [];
   const app = await start(t, { ...options, fundamentals: {
+    publisher,
     env: {
       FUNDAMENTALS_PUBLIC: '1', FUNDAMENTALS_PUBLIC_LICENSE: JSON.stringify(license),
       FUNDAMENTALS_PUBLIC_SALT: 's'.repeat(32), FUNDAMENTALS_PUBLIC_BUDGET_MICROS: '1000000',
@@ -401,6 +405,7 @@ async function publicApp(t, { env = {}, policy = {}, count = 1, onSearch, asset 
           tickers: [{ symbol: asset, asset_class: 'crypto', public_id: 'cg:' + coin }],
           source_url: 'https://cryptobriefing.com/' + coin + '-test/', headline: asset + ' adopted for payments',
           short_context: 'The company said it will use the network for payments for all of its merchants in the United States.',
+          ...(bulletins && { source_type:'news', source_url:null, headline:bulletins[offset + i] }),
         })));
       }
       if (url.origin + url.pathname === 'https://pro-api.coingecko.com/api/v3/news') {
@@ -463,6 +468,58 @@ test('a public candle review keeps its selected interval, separate sources and s
   assert.deepEqual(result.analysis.synthesis.refs,['F1']);
   await request('analyze',409,token,body,{id:randomUUID()});
   assert.equal(calls(),4);
+});
+
+test('public reviews retain a matching Unchained link for display only, without sharing credentials or links', async t => {
+  const headline = 'Solana developers launch a new open payments network';
+  const other = 'Solana developers launch a new private payments network';
+  const originalUrl = 'https://unchainedcrypto.com/solana-developers-launch-a-new-open-payments-network/';
+  const index = 'https://unchainedcrypto.com/sitemap_index.xml';
+  const posts = 'https://unchainedcrypto.com/post-sitemap6.xml';
+  const reads = [];
+  const { request, query, inputs } = await publicApp(t, {
+    bulletins:[headline, other],
+    publisher(req) {
+      reads.push({ url:req.url, method:req.method, headers:Object.fromEntries(req.headers) });
+      const modified = new Date(query.bucketEnd - 601_000).toISOString();
+      const xml = body => new EdgeResponse(body, {headers:{'content-type':'application/xml'}});
+      if (req.url === index)
+        return xml(`<sitemapindex><sitemap><loc>${posts}</loc><lastmod>${modified}</lastmod></sitemap></sitemapindex>`);
+      if (req.url === posts)
+        return xml(`<urlset><url><loc>${originalUrl}</loc><lastmod>${modified}</lastmod></url></urlset>`);
+      return new EdgeResponse('', {status:404});
+    },
+  });
+  const token = operation(), search = { ...query, reviewVersion:1 };
+  const page = await request('search', 200, token, search);
+  assert.ok(validPage(search, page));
+  // Assert outside the optional publisher lookup, which tolerates network failures.
+  assert.deepEqual(reads.filter(r => new URL(r.url).hostname === 'unchainedcrypto.com').map(r => r.url), [index, posts]);
+  for (const { url, method, headers } of reads) {
+    assert.equal(method, 'GET');
+    assert.equal(new URL(url).protocol, 'https:');
+    for (const key of ['authorization','cookie','x-api-key','x-cg-pro-api-key','x-cg-demo-api-key','cf-connecting-ip','origin','referer'])
+      assert.equal(headers[key], undefined);
+    const text = JSON.stringify([url, headers]);
+    for (const secret of [token, ip, code, 'offline-market', 'offline-briefing', 'offline-model', 's'.repeat(32)])
+      assert.ok(!text.includes(secret));
+  }
+  const market = { start:query.bucketEnd - 300_000, end:query.bucketEnd };
+  const review = {kind:'market'};
+  const selected = selectEvidence({ ...market, review, asset:query.asset }, page, market);
+  assert.equal(selected.reason, null);
+  for (const rows of [page.versions, selected.articles]) {
+    assert.equal(rows.length, 2);
+    const match = rows.find(row => row.headline === headline);
+    assert.equal(match.url, null);
+    assert.equal(match.originalUrl, originalUrl);
+    assert.equal(rows.find(row => row.headline === other).originalUrl, undefined);
+  }
+  const input = modelInput(query.asset, 'en', market, selected.articles, selected.coinGecko, review);
+  await request('analyze', 200, token, { version:1, locale:'en', asset:query.asset, market, review,
+    refs:selected.refs, snapshotId:page.snapshotId, inputHash:await canonicalHash(input) }, {id:randomUUID()});
+  assert.deepEqual(inputs, [input]);
+  assert.doesNotMatch(JSON.stringify(inputs), /originalUrl|unchainedcrypto\.com/);
 });
 
 test('public fundamentals binds a newly discovered ticker to one spot pool before charging for analysis', async t => {

@@ -179,6 +179,10 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
       assert.equal(await host.locator('.fund-overview').innerText(), 'Overview');
       assert.equal(await host.locator('.fund-reading').innerText(), synthesis.summary);
       assert.equal(await host.locator('.fund-auto input').isChecked(), true);
+      const review = await host.locator('.fund-brief > section:first-child').innerText();
+      assert.doesNotMatch(review, /Auto review sends|no extra requests/);
+      assert.match(review, /Fetched .* UTC/);
+      assert.equal(await host.locator('.fund-search').innerText(), 'Refresh');
       return models.at(-1);
     }
     // A newer sample inside the rounded search bucket must stay out of
@@ -305,6 +309,37 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     await pauseUntil(() => panel.read(root => !!root.querySelector('.fund-reading')), 8000, 'visible market review');
     assert.equal(models.length, 5);
     assert.equal(queries.length, searches + 1);
+    // A headline opens the original only on click. The summary stays in the
+    // exchange panel, and the publisher gets neither an opener nor a referrer.
+    const articleVisits = [], tabCount = browser.pages().length;
+    await browser.route('https://cryptobriefing.com/**', route => {
+      const request = route.request();
+      if (request.isNavigationRequest()) articleVisits.push([request.url(), request.headers().referer]);
+      return route.fulfill({contentType:'text/html', body:'<h1>Fixture article</h1>'});
+    });
+    await panel.read(root => root.querySelector('.fund-news article details > summary').focus());
+    await tab.keyboard.press('Enter');
+    const summaryOpen = () => panel.read(root => root.querySelector('.fund-news article details').open);
+    assert.ok(await summaryOpen());
+    assert.equal(browser.pages().length, tabCount);
+    const [original] = await Promise.all([
+      browser.waitForEvent('page', {timeout:5000}),
+      panel.click('Exchange pauses Solana withdrawals'),
+    ]);
+    await original.locator('h1').filter({hasText:'Fixture article'}).waitFor({timeout:5000});
+    assert.equal(browser.pages().length, tabCount + 1);
+    assert.deepEqual(articleVisits, [['https://cryptobriefing.com/fixture/2', undefined]]);
+    assert.ok(await original.evaluate(() => window.opener === null && document.referrer === ''));
+    await original.close();
+    await tab.bringToFront();
+    assert.equal(tab.url(), exchange);
+    assert.ok(await summaryOpen());
+    assert.ok(await panel.read(root => !!root.querySelector('.fund-reading') && !root.querySelector('.panel-source')));
+    await panel.read(root => root.querySelector('.fund-news article details > summary').focus());
+    await tab.keyboard.press('Enter');
+    assert.equal(await summaryOpen(), false);
+    assert.equal(articleVisits.length, 1);
+    assert.equal(queries.length, searches + 1);
     await tab.evaluate(() => history.pushState(null, '', '/trade/ETH-USD'));
     await pauseUntil(() => panel.read(root => !root.querySelector('.fund-reading')), 8000, 'stale route cleared');
     await tab.close();
@@ -350,6 +385,8 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     assert.equal(models.length, 7);
     const trade = models.at(-1);
     assert.deepEqual(trade.review, {kind:'trade', side:'long', action:'close'});
+    assert.doesNotMatch(await live.read(root => root.querySelector('#imported-metrics .fund-brief').innerText),
+      /Auto review sends|no extra requests|Data provided by/);
     assert.deepEqual(trade.coinGecko, comparison);
     assert.equal(trade.market.end, base);
     assert.equal(trade.asset, 'SOL');
@@ -432,7 +469,7 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     assert.ok(newsRequests.length >= 8);
     assert.ok(queries.every(q => q.reviewVersion === 1));
     assert.deepEqual(errors, []);
-    console.log('PASS installed fundamentals, paired automatic reviews, single-request details, opt-out, candle and trade cutoffs');
+    console.log('PASS installed fundamentals, paired automatic reviews, single-request details, isolated article tab, opt-out, candle and trade cutoffs');
   } catch (error) {
     console.error('models', models.map(m=>m.review), 'queries', queries.length);
     if (page) console.error(await page.locator('#status,#fundamentals,#fundamentals-settings,#ai-settings,.review-detail .fund-host').allTextContents(), errors);

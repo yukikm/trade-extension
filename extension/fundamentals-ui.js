@@ -477,16 +477,16 @@
     const date = shortTime(indexed ? item.publishedAt : Date.parse(item.versionAvailableAt));
     const label = [publisher, date, item.updated && tr('更新', 'Updated')].filter(Boolean);
     if (indexed && item.revisedAt) label.push(tr('更新 ', 'Updated ') + shortTime(item.revisedAt));
-    // Indexed URLs are independently validated by validGeckoHeadline.
-    const link = indexed || /^https:\/\/(?:www\.)?(?:benzinga\.com|cryptobriefing\.com)\//i.test(item.url);
+    // Direct, indexed and matched sources have separate checks in the worker.
+    const link = indexed ? item.url : item.url || item.originalUrl;
     const title = el(link ? 'a' : 'strong', indexed ? item.title : item.headline);
     title.lang = 'en';
     if (link) {
-      title.href = item.url;
+      title.className = 'news-original';
+      title.href = link;
       title.target = '_blank';
       title.rel = 'noopener noreferrer';
-      if (globalThis.PerpAtlasDetails || globalThis.PerpAtlasDetail)
-        title.title = tr('出典URLを表示', 'Show source URL');
+      title.title = tr('原文を新しいタブで開く', 'Open original in a new tab') + ' · ' + title.hostname;
     }
     const byline = note(label.join(' · '));
     if (item.ref) byline.dataset.fundRef = item.ref;
@@ -687,16 +687,6 @@
     if (result?.review && !current && bar) area.append(note(tr('CoinGeckoの集計値は取得できませんでした。現物プールのデータを表示しています。',
       'CoinGecko totals unavailable. Showing spot pool data.')));
     if (!current && !bar) area.append(note(tr('対象時点の価格を取得できませんでした。', 'Price unavailable for this time.')));
-    if (current || bar) {
-      const source = el('a', 'Data provided by CoinGecko', 'note');
-      source.href = 'https://www.coingecko.com/';
-      source.target = '_blank';
-      source.rel = 'noopener noreferrer';
-      const meta = el('div', '', 'fund-byline');
-      meta.append(source);
-      if (current) meta.append(note(shortTime(current.at)));
-      area.append(meta);
-    }
   }
 
   function reviewConsent(reply, submit, cancel) {
@@ -732,7 +722,7 @@
     const info = el('div', '', 'block'), articles = el('div', '', 'block'), ai = el('div', '', 'block');
     const status = note(''), actions = el('div', '', 'fund-actions');
     status.setAttribute('role', 'status');
-    const prices = el('div', '', 'block fund-prices');
+    const prices = el('div', '', 'block fund-prices'), priceTime = note('');
     const jump = button('', () => {
       const heading = articles.parentElement.querySelector('h3');
       heading.focus({preventScroll:true});
@@ -740,17 +730,26 @@
     }, 'fund-jump');
     function group(title, ...nodes) {
       const group = el('section', '', 'block');
-      group.append(el('h3', title), ...nodes);
+      const heading = el('h3');
+      heading.append(title);
+      group.append(heading, ...nodes);
       return group;
     }
     if (auto) {
       root.className = 'fundamentals block fund-brief';
+      const source = el('a', 'CoinGecko');
+      source.href = 'https://www.coingecko.com/';
+      source.target = '_blank';
+      source.rel = 'noopener noreferrer';
+      source.title = tr('市況データの提供元', 'Market data source');
+      const market = group(source, priceTime, prices);
+      market.classList.add('fund-market-summary');
       const news = group(tr('関連記事', 'Related news'), articles);
       news.classList.add('fund-news');
       news.firstElementChild.tabIndex = -1;
       ai.setAttribute('aria-live', 'polite');
       root.append(group(tr('AIの講評', 'AI review'), status, ai, actions, info),
-        group('CoinGecko', prices), news);
+        market, news);
     } else if (claim) root.append(status, ai);
     else if (!embedded) root.append(el('h3', tr('ファンダメンタル・出典', 'Fundamentals and sources')));
     if (!auto && !claim) root.append(info, status, actions, articles, ai);
@@ -821,11 +820,6 @@
       };
       label.append(toggle, tr('自動講評', 'Auto review'));
       status.before(label);
-      info.append(note(context.review.kind === 'trade' ?
-        tr('自動講評では市況、記事、取引の方向と区分をOpenAIに送信します。口座、数量、損益、正確な約定時刻は送りません。詳細を含めて1回分です。',
-          'Auto review sends market data, news, trade side and action to OpenAI. Accounts, sizes, P&L and exact fill times stay private. Details use no extra requests.') :
-        tr('自動講評では市況と記事をOpenAIに送信します。詳細を含めて1回分です。',
-          'Auto review sends market data and news to OpenAI. Details use no extra requests.')));
     }
     function updatePreference(enabled, userAction) {
       result.automatic = enabled;
@@ -894,6 +888,7 @@
       status.textContent = typeof error === 'string' ? errorText(error) : '';
       articles.replaceChildren();
       prices.replaceChildren();
+      priceTime.textContent = '';
       ai.replaceChildren();
       actions.replaceChildren();
       info.replaceChildren();
@@ -1048,6 +1043,8 @@
         if (auto) {
           if (Number.isFinite(reply.fetchedAt))
             info.append(note(tr('取得 ', 'Fetched ') + utc(reply.fetchedAt).slice(0, 19) + ' UTC'));
+          const observation = result.selection.coinGecko?.current;
+          priceTime.textContent = observation ? shortTime(observation.at) : '';
           briefMarket(prices, context, fallback, result);
           const count = briefNews(articles, result);
           if (count) jump.textContent = tr('関連記事 ' + count + '件 ↓', 'Related news (' + count + ') ↓');

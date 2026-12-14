@@ -80,9 +80,10 @@
     #insight .fund-news h3:focus-visible {outline:2px solid #ffdbad;outline-offset:2px}
     #insight .fund-brief .fund-prices {gap:6px}
     #insight .fund-prices b {font:600 13px/1.4 ui-monospace,monospace;font-variant-numeric:tabular-nums}
-    #insight .fund-prices a {justify-self:start}
-    #insight .fund-quote,#insight .fund-byline {display:flex;align-items:center;flex-wrap:wrap;gap:6px}
-    #insight .fund-byline {justify-content:space-between}
+    #insight .fund-quote {display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+    #insight .fund-market-summary {grid-template-columns:auto minmax(0,1fr);align-items:baseline}
+    #insight .fund-market-summary > .note {text-align:right}
+    #insight .fund-market-summary > .fund-prices {grid-column:1/-1}
     #insight .fund-quote b:first-child {font-size:19px}
     #insight .fund-quote svg {width:108px;max-width:30%;margin-left:auto}
     #insight .fund-stats {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}

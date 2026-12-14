@@ -121,9 +121,10 @@
         }
         output.replaceChildren();
         for (const item of reply.articles) {
-          const link = el('a', '', item.title);
+          const link = el('a', 'news-original', item.title);
           link.href = item.url;
-          link.title = tr('出典URLを表示', 'Show source URL');
+          link.target = '_blank';
+          link.title = tr('原文を新しいタブで開く', 'Open original in a new tab') + ' · ' + link.hostname;
           link.rel = 'noopener noreferrer';
           output.append(el('div', 'block', note(instant(item.publishedAt) + ' · ' + item.source), link));
           if (item.versionAvailableAt > item.publishedAt)

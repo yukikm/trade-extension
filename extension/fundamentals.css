@@ -203,13 +203,15 @@
   align-items: baseline;
 }
 .fund-brief .fund-news > .block { grid-column: 1 / -1; }
-.fund-brief .fund-quote, .fund-brief .fund-byline {
+.fund-brief .fund-quote {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
 }
-.fund-brief .fund-byline { justify-content: space-between; }
+.fund-brief .fund-market-summary { grid-template-columns: auto minmax(0, 1fr); align-items: baseline; }
+.fund-brief .fund-market-summary > .note { text-align: right; }
+.fund-brief .fund-market-summary > .fund-prices { grid-column: 1 / -1; }
 .fund-brief .fund-quote b { font: 600 15px ui-monospace, monospace; font-variant-numeric: tabular-nums; }
 .fund-brief .fund-quote b:first-child { font-size: 19px; }
 .fund-brief .fund-quote svg { width: 108px; max-width: 30%; margin-left: auto; }

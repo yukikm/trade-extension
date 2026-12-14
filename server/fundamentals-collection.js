@@ -2,6 +2,7 @@
 // never articles or a reusable search result.
 import { createHash } from 'node:crypto';
 import { articleText, articleTopic, articleURL, articleUuid, parseInstant, compareInstant, reviewSpan, searchWindow } from '../extension/fundamentals.js';
+import { createArticleLinks } from './fundamentals-links.js';
 import { geckoHeadlines } from './fundamentals-headlines.js';
 import { isMarketSymbol } from '../extension/markets.js';
 import { discoveredSpotSeries, knownSpotSeries, spotSearchUrl } from '../extension/spot-series.js';
@@ -234,6 +235,7 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
   const read = (query, ...args) => sql.exec(query, ...args).toArray();
   const license = () => readFundamentalsLicense(env, scope, now());
   const controllers = new Set();
+  const addLinks = scope === 'public' ? createArticleLinks(fetcher, now) : null;
   let stopped = false;
 
   // Review history and the optional CoinGecko news page share a daily cap.
@@ -431,6 +433,8 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
       check();
       const versions = [], exclusions = [];
       for (const row of rows.values()) (row.exclusion ? exclusions : versions).push(row.exclusion || row.version);
+      const links = review && addLinks && !rights.deleted.length ?
+        addLinks(versions, signal, Math.min(started + 13_500, rights.expiresAt - 500) - now()).catch(() => {}) : null;
       const historyRows = review ? await marketRead :
         briefing && rights.ai && !input.skipCoinGecko && versions.length ? await history() : undefined;
       check();
@@ -463,6 +467,8 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
         }).catch(() => null) : null;
         check();
       }
+      await links;
+      check();
       if (newsFailure) gaps.push({ from:availableFrom, to:through + 1, reason:newsFailure });
       if (availableFrom > from) gaps.push({ from, to: Math.min(availableFrom, to + 1), reason: 'archive_limit' });
       if (through < to && availableFrom <= to)

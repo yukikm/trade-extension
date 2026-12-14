@@ -116,6 +116,13 @@ export function articleURL(raw, source = 'benzinga') {
   } catch { return null; }
 }
 
+// A publisher match is display-only. Both ends accept only direct article
+// paths on the publishers whose public indexes we read, never an arbitrary URL.
+export function validOriginalUrl(url) {
+  return typeof url === 'string' && url.length <= 512 &&
+    /^https:\/\/(?:crypto\.news\/|unchainedcrypto\.com\/|decrypt\.co\/\d+\/|cointelegraph\.com\/news\/|www\.theblock\.co\/(?:post\/\d+|news\/[a-z-]+)\/)[a-z0-9]+(?:-[a-z0-9]+){2,}\/?$/.test(url);
+}
+
 // CoinGecko's news index supplies publication dates but no revision history.
 // Keep these links outside the allowlisted article/model evidence path.
 export function validGeckoHeadline(item, from, through) {
@@ -205,6 +212,7 @@ export function sendIssue({headline, summary, fragmentOnly}, review = false) {
 
 export function validVersion(v, asset) {
   const bulletin = v?.source === 'cryptobriefing' && ['official','story','news'].includes(v.type);
+  if (v?.originalUrl !== undefined && (!bulletin || !validOriginalUrl(v.originalUrl))) return false;
   if (!(v?.source === 'benzinga' ? digits(v.articleId) : v?.source === 'cryptobriefing' && articleUuid(v.articleId)) ||
       typeof v.versionHash !== 'string' || !/^[a-f0-9]{64}$/.test(v.versionHash) ||
       !Array.isArray(v.symbols) || !v.symbols.includes(asset + 'USD') ||

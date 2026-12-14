@@ -126,7 +126,19 @@ async function connectedCandle(worker, panel, page, locale) {
     versionAvailableAt:new Date(start).toISOString(), availabilityBasis:'reported', relation:'inside',
   }], {current:{at:start, priceUsd:101, marketCapUsd:1010000, volume24hUsd:50000}, previous:null}, body.review);
   assert.equal(body.inputHash, await canonicalHash(input));
-  assert.doesNotMatch(await panel.read(root => root.querySelector('.fund-brief').innerText), /999|outage/);
+  assert.doesNotMatch(await panel.read(root => root.querySelector('.fund-brief').innerText), /999|outage|OpenAI|Data provided by/);
+  const compact = await panel.read(root => {
+    const review = root.querySelector('.fund-brief > section');
+    const market = root.querySelector('.fund-market-summary');
+    return {
+      review:review.innerText, source:market.querySelector('h3 a')?.href,
+      time:market.querySelector(':scope > .note')?.innerText, links:market.querySelectorAll('a').length,
+    };
+  });
+  assert.match(compact.review, locale === 'ja-JP' ? /取得 .* UTC/ : /Fetched .* UTC/);
+  assert.equal(compact.source, 'https://www.coingecko.com/');
+  assert.match(compact.time, / UTC$/);
+  assert.equal(compact.links, 1);
   async function click(selector, label = '') {
     const point = await panel.read((root, selector, label) => {
       const control = root.querySelector(selector);

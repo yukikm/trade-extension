@@ -1,5 +1,5 @@
-// Show source addresses on demand, without navigating the trading screen
-// or sending a request to a news site, explorer or third-party API.
+// Only user-activated article headlines can open their verified destinations.
+// Keep the URL preview for other external references in the trading panel.
 (() => {
   function install(root) {
     const { tr } = globalThis.PerpAtlasI18n;
@@ -7,6 +7,9 @@
     function follow(event) {
       const anchor = event.target.closest?.('a[href]');
       if (!anchor || anchor.hasAttribute('download')) return;
+      if (event.isTrusted && (event.type === 'click' || event.button === 1) &&
+          anchor.classList.contains('news-original') && anchor.protocol === 'https:' &&
+          anchor.target === '_blank' && anchor.relList.contains('noopener') && anchor.relList.contains('noreferrer')) return;
       event.preventDefault();
       if (!event.isTrusted || (event.type === 'auxclick' && event.button !== 1)) return;
       const url = new URL(anchor.href);
