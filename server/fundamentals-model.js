@@ -1,7 +1,7 @@
 import schema from '../docs/detail/fundamentals-output.schema.json' with { type: 'json' };
 import {
   canonicalHash, coinGeckoContext, compareArticleIds, compareInstant, modelInput, parseInstant, sendIssue,
-  reviewSpan, validArticleId, validOutput, validReview, validVersion,
+  reviewSections, reviewSpan, reviewTextLimit, validArticleId, validOutput, validReview, validVersion,
 } from '../extension/fundamentals.js';
 import { validSpotMarket } from '../extension/spot-series.js';
 import { isMarketSymbol as supported } from '../extension/markets.js';
@@ -150,16 +150,21 @@ const combinedSchema = {
   } },
 };
 
-// The panel only needs a short assessment and its sources. Limit references
-// to the exact pre-cutoff set, including the case with no usable articles.
-function reviewSchema(articles) {
+// One completion for the entire review. Both formats share the same set of
+// sources from before the cutoff, including the case with no usable articles.
+function reviewSchema(articles, detailed) {
   const refs = articles.length
     ? { type:'array', minItems:1, maxItems:articles.length, items:{ type:'string', enum:articles.map(a => a.ref) } }
     : { type:'array', maxItems:0, items:{ type:'string' } };
+  const paragraph = { type:'string', minLength:1, maxLength:reviewTextLimit };
+  const properties = { refs, summary:paragraph };
+  if (detailed) properties.detail = {
+    type:'object', additionalProperties:false, required:reviewSections,
+    properties:Object.fromEntries(reviewSections.map(key => [key, paragraph])),
+  };
   return {
     type:'object', additionalProperties:false, required:['synthesis'], properties:{
-      synthesis:{ type:'object', additionalProperties:false, required:['refs','summary'],
-        properties:{ refs, summary:{ type:'string', minLength:1, maxLength:400 } } },
+      synthesis:{ type:'object', additionalProperties:false, required:Object.keys(properties), properties },
     },
   };
 }
@@ -177,6 +182,14 @@ const reviewInstructions = [
   'If a source is missing, state the limitation and use only the other evidence. Never invent news, profit, future returns or certainty. No recommendations, trading instructions, predictions, numbers, citations in prose, links or markup.',
 ].join(' ');
 
+const detailInstructions = [
+  'Put the short assessment in synthesis.summary. In synthesis.detail add three distinct paragraphs in the same language without repeating the summary. Aim for two or three sentences per paragraph (about 100 Japanese or 230 English characters each).',
+  'In market, compare the short move with the broader price and volume context where available. Explain what activity adds. Volume alone has no direction and market cap can track price.',
+  'In news, explain which reported development matters, who it affects and why. Compare its timing with the market observations. Where reportedAfterCoinGecko is true the observations predate the report.',
+  'In risks, weigh the strongest conflicting evidence or alternative reading and explain what remains uncertain for this particular selection.',
+  'If a section lacks evidence, explain the specific gap and its impact briefly. List all reports used in synthesis.refs. In prose omit digits even in names and time spans. Use plain sentences without headings, advice or commands.',
+].join(' ');
+
 // The chart selection is the venue candle. The pool often moves in the
 // opposite direction. Derive directions only from validated numeric fields.
 function reviewPrompt({review, market}) {
@@ -192,12 +205,14 @@ function reviewPrompt({review, market}) {
     'Use 先物 for perpetual, オラクル for oracle and 現物 for spot in Japanese.'].join(' ');
 }
 
-// No text is accepted from the extension. The exact model input reconstructed
-// from the licensed snapshot must match the full preview the user approved.
+// The detail flag changes only the output format. The model input is always
+// reconstructed from the same licensed snapshot and checked against its hash.
 export async function prepareAnalysis(request, snapshot, now) {
   const review = request?.review;
+  const detailed = !!review && request.detail === true;
   if ((review !== undefined && !validReview(review)) ||
-      !keys(request, ['version', 'locale', 'asset', 'snapshotId', 'refs', 'market', 'inputHash', ...(review ? ['review'] : [])])) throw invalid();
+      !keys(request, ['version', 'locale', 'asset', 'snapshotId', 'refs', 'market', 'inputHash',
+        ...(review ? ['review'] : []), ...(detailed ? ['detail'] : [])])) throw invalid();
   const { version, locale, asset, snapshotId, refs, market, inputHash } = request;
   if (version !== 1 || !['ja', 'en'].includes(locale) || !supported(asset) || !token(snapshotId) ||
       !digest(inputHash) || !Array.isArray(refs) || (!review && refs.length < 1) || refs.length > 5) throw invalid();
@@ -223,17 +238,19 @@ export async function prepareAnalysis(request, snapshot, now) {
   const maxOutput = review ? 1024 : tier.maxOutput;
   const body = JSON.stringify({
     model: tier.model, reasoning: { effort: tier.effort }, store: false, max_output_tokens: maxOutput,
-    instructions: review ? reviewPrompt(input) : coinGecko ? instructions + ' ' + combinedInstructions : instructions,
+    instructions: review ? reviewPrompt(input) + (detailed ? ' ' + detailInstructions : '') :
+      coinGecko ? instructions + ' ' + combinedInstructions : instructions,
     input: JSON.stringify(input),
     text: { format: { type: 'json_schema', name: 'fundamentals', strict: true,
-      schema: review ? reviewSchema(input.articles) : coinGecko ? combinedSchema : schema } },
+      schema: review ? reviewSchema(input.articles, detailed) : coinGecko ? combinedSchema : schema } },
   });
   const bytes = new TextEncoder().encode(body).length;
   if (bytes > 24 * 1024) throw new ApiError(400, 'input_too_large');
-  return { body, input, ceiling: (bytes + 1024) * tier.input + maxOutput * tier.output };
+  return { body, input, detailed, ceiling: (bytes + 1024) * tier.input + maxOutput * tier.output };
 }
 
 export function runAnalysis(config, prepared, signal, settle) {
   const abort = AbortSignal.any([signal, AbortSignal.timeout(tier.timeout)]);
-  return requestCompletion(config, { ...prepared, tier, validate: validOutput }, abort, settle);
+  const validate = (input, output) => validOutput(input, output, prepared.detailed);
+  return requestCompletion(config, { ...prepared, tier, validate }, abort, settle);
 }

@@ -8,6 +8,7 @@ import { newsPermission } from './candle-news.js';
 import { explanationOrigin } from './explanation-endpoint.js';
 import { publicFundamentals } from './fundamentals-endpoint.js';
 import { contextFromUrl } from './venue-context.js';
+import { automaticReviews, reviewPreference } from './review-preference.js';
 import { ready, currentLanguage } from './i18n.js';
 import { isDashboard, isPanelSender } from './panel-sender.js';
 
@@ -125,15 +126,15 @@ async function loadSearch(query, read) {
 export function installFundamentalsWorker(api, { market = verifiedMarket, account = checkAccount,
   publicMode = publicFundamentals, sendRequest = request.bind(null, publicMode) } = {}) {
   const views = new Set(), transfers = new Map();
-  // Grants are issued only by the authenticated extension preview. Scope them
-  // to the source document, so a navigation cannot transfer approval.
-  const grantPrefix = 'perp-atlas/auto-commentary/';
-  const grantKey = id => grantPrefix + id;
-  async function clearGrants() {
-    const keys = Object.keys(await api.storage.session.get(null)).filter(key => key.startsWith(grantPrefix));
-    if (keys.length) await api.storage.session.remove(keys);
+  // Never trigger a new generation in another tab just because a preference
+  // changed. Only the checkbox that initiated an enable can request it.
+  function notifyPreference(enabled, source) {
+    for (const other of views) {
+      if (!other.articles?.autoDefault || other.articles.automatic === enabled && other !== source) continue;
+      other.articles.automatic = enabled;
+      other.notify?.({ op:'auto-setting', automatic:enabled, userAction:other === source });
+    }
   }
-  api.tabs?.onRemoved?.addListener(id => void api.storage.session.remove(grantKey(id)));
   let changing = false;
   function cancelWhere(matches) {
     for (const view of views) if (matches(view)) view.close();
@@ -145,16 +146,18 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
   });
   api.storage?.onChanged?.addListener((changes, area) => {
     if (area === 'local' && changes['perp-atlas/language']) cancelWhere(() => true);
+    if (area === 'local' && changes[reviewPreference]) {
+      const { newValue } = changes[reviewPreference];
+      notifyPreference(newValue === undefined || newValue === true);
+    }
     if (!publicMode && area === 'session') {
-      if (changes[searchKey] || changes[aiKey]) void clearGrants();
       if (changes[searchKey]) cancelWhere(view => !!view.context);
-      if (changes[aiKey]) cancelWhere(view => !!view.ai);
+      if (changes[aiKey]) cancelWhere(view => !!view.ai || !!view.review);
     }
   });
   api.permissions?.onRemoved?.addListener(({ origins }) => {
     if (origins?.includes(permission)) {
       cancelWhere(() => true);
-      void clearGrants();
       if (!publicMode) void api.storage.session.remove(searchKey);
     }
   });
@@ -190,18 +193,22 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
     async function session(key) {
       return (await api.storage.session.get(key))[key];
     }
-    async function pairing() {
-      // Public access rotates on every query. Private approval belongs to
-      // one pairing, even if the worker slept through its replacement.
-      if (publicMode) return 'public';
-      const ai = view.ai ?? await session(aiKey);
-      return active(ai) ? canonicalHash([view.search.token, ai.token]) : null;
-    }
     async function autoEnabled() {
-      if (!view.review || !view.grant) return false;
-      const saved = await session(grantKey(tabId));
-      return saved?.documentId === view.grant && saved.until > Date.now() &&
-        saved.locale === view.locale && saved.model === view.model && saved.origin === explanationOrigin && saved.pairing === await pairing();
+      return !!view.review && await automaticReviews(api);
+    }
+    async function setAutomatic(enabled) {
+      if (handoff || !view.articles?.autoDefault || signal.aborted) return;
+      try {
+        await api.storage.local.set({ [reviewPreference]:enabled });
+        notifyPreference(enabled, view);
+      } catch {
+        view.notify({ op:'auto-setting', automatic:view.articles.automatic, failed:true });
+      }
+    }
+    // The original, visible source must still own its one-use verification.
+    function cancelAutomatic() {
+      preview = null;
+      reply({op:'cancelled', automatic:view.articles.automatic}, 'articles');
     }
     async function permitted() {
       if (!await api.permissions.contains({ origins: [permission] })) throw failed('permission', true);
@@ -301,7 +308,9 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
         response = await loadSearch(query, read);
       }
       view.review = response.reviewVersion === 1 ? context.review : undefined;
-      view.grant = documentId;
+      // Older servers can still produce the overview. Never retry an AI call
+      // to negotiate output shape after a snapshot has been consumed.
+      view.detail = !!view.review && response.reviewDetail === true;
       const metrics = evidence.market ?? (view.review ? {start:context.start, end:context.end} : null);
       const selection = selectEvidence({ ...context, review:view.review }, response, metrics);
       view.until = Math.min(view.until, response.expiresAt);
@@ -309,9 +318,12 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       view.model = response.model;
       view.articles = { op: 'articles', context, selection, evidence:{ ...evidence, market:metrics },
         ...reviewDisplay(response, context, selection),
-        review:!!view.review, automatic:await autoEnabled(), fetchedAt: response.fetchedAt, searchOnly: !view.model,
+        review:!!view.review, autoDefault:!!view.review, automatic:await autoEnabled(), fetchedAt: response.fetchedAt, searchOnly: !view.model,
         searchMode: response.searchMode, expiresAt: view.until, ai: !!view.model && (publicMode || active(await session(aiKey))) };
       await check();
+      view.notify = message => {
+        if (!signal.aborted) port.postMessage(message);
+      };
       showArticles();
     }
     async function claim(key) {
@@ -325,7 +337,7 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       source.child = view;
       view.submitted = pending.submitted;
       view.finish = pending.finish;
-      for (const name of ['locale','context','search','snapshot','model','articles','until','source','review','grant']) view[name] = source[name];
+      for (const name of ['locale','context','search','snapshot','model','articles','until','source','review','detail']) view[name] = source[name];
       await check();
       showArticles();
     }
@@ -341,6 +353,7 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       await check();
       if (Date.now() >= midnight) throw stale();
       if (!Number.isSafeInteger(remaining?.standard) || remaining.standard <= 0) throw failed('quota_exceeded');
+      if (automatic && !await autoEnabled()) return cancelAutomatic();
       preview = { challenge: crypto.randomUUID(), input, inputHash, midnight, automatic };
       if (automatic) return reply({ op:'verify', challenge:preview.challenge }, 'verify');
       reply({ op: 'preview', challenge: preview.challenge, input, inputHash, model: view.model, remaining }, 'preview');
@@ -349,24 +362,19 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       const { selection, evidence } = view.articles;
       const body = { version: 1, locale: view.locale, asset: view.context.asset, snapshotId: view.snapshot,
         refs: selection.refs, market: evidence.market, inputHash: preview.inputHash,
-        ...(view.review && { review:view.review }) };
-      if (preview.automatic && !await autoEnabled()) throw stale();
+        ...(view.review && { review:view.review }), ...(view.detail && { detail:true }) };
       await check();
+      if (preview.automatic && !await autoEnabled()) return cancelAutomatic();
+      current();
       if (Date.now() >= preview.midnight) throw stale();
       view.sent = true;
       view.submitted?.();
       const response = await sendRequest('analyze', signal, view.ai.token, body, crypto.randomUUID());
       await check();
       const { analysis, remaining } = response ?? {};
-      if (!validOutput(preview.input, analysis)) throw failed('invalid_output');
+      if (!validOutput(preview.input, analysis, view.detail)) throw failed('invalid_output');
       const result = { op: 'result', output: analysis, evaluation: evaluateEvidence(preview.input, analysis), remaining };
       if (view.context.review) {
-        if (preview.enable) {
-          const scope = await pairing();
-          signal.throwIfAborted();
-          if (scope) await api.storage.session.set({ [grantKey(tabId)]:{ documentId:view.grant, locale:view.locale,
-            origin:explanationOrigin, model:view.model, pairing:scope, until:Date.now() + 3_600_000 } });
-        }
         result.automatic = await autoEnabled();
         view.finish?.(result);
       }
@@ -381,7 +389,10 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
         if (!handoff && op === 'search') return search(message);
       }
       if (prior === 'articles' && view.articles.ai && !view.articles.selection.reason) {
-        if (op === 'auto' && !handoff && view.articles.automatic && await autoEnabled()) return prepare(true);
+        if (op === 'auto' && !handoff && view.review) {
+          if (!view.articles.automatic || !await autoEnabled()) return cancelAutomatic();
+          return prepare(true);
+        }
         if (venue && op === 'handoff') {
           // Returning from a preview leaves the original articles available.
           // Reopening always invalidates the previous receipt and challenge.
@@ -400,9 +411,9 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
         preview = null;
         return reply({op:'cancelled'}, 'articles');
       }
+      if (prior === 'verify' && preview?.automatic && op === 'cancel-auto') return cancelAutomatic();
       if (preview && message.challenge === preview.challenge) {
         if (!venue && prior === 'preview' && op === 'confirm') {
-          preview.enable = !!view.review && message.enable === true;
           await check();
           return reply({ op: 'verify', challenge: preview.challenge }, 'verify');
         }
@@ -411,8 +422,8 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       throw failed('invalid_request');
     }
     port.onMessage.addListener(message => {
-      if (message.op === 'disable-auto' && !handoff && view.grant) {
-        void api.storage.session.remove(grantKey(tabId));
+      if (message.op === 'disable-auto' || message.op === 'enable-auto') {
+        void setAutomatic(message.op === 'enable-auto');
         return;
       }
       if (['busy','done'].includes(stage)) return;

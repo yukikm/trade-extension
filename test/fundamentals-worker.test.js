@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { reviewPreference } from '../extension/review-preference.js';
 import { explanationOrigin } from '../extension/explanation-endpoint.js';
 import { installFundamentalsWorker } from '../extension/fundamentals-worker.js';
 import { installPanelBridge } from '../extension/panel-sender.js';
@@ -36,11 +37,15 @@ function fixture(t, hook = () => {}, { publicMode = false } = {}) {
     coveredIntervals: [{ from: end - 86400000, to: end + 3600001, reason: 'observed' }], gaps: [],
     snapshotId: 'P'.repeat(43), expiresAt: now + 300000, fetchedAt: now, versions: [version],
     exclusions: [], cursor: null, model: 'gpt-6.1-terra' };
-  let connect, change, revoke, update, removeTab;
+  const local = {};
+  let connect, change, revoke, update;
   const api = {
     runtime: { id, getURL, onConnect: { addListener: f => { connect = f; } } },
     permissions: { contains: async () => !state.denied, onRemoved: { addListener: f => { revoke = f; } } },
-    storage: { onChanged: { addListener: f => { change = f; } }, session: {
+    storage: { local: {
+      get: async key => ({ [key]:local[key] }),
+      set: async values => { Object.assign(local, values); },
+    }, onChanged: { addListener: f => { change = f; } }, session: {
       get: async key => {
         sessionAccess.push(key);
         return key == null ? { ...storage } : { [key]: storage[key] };
@@ -53,7 +58,6 @@ function fixture(t, hook = () => {}, { publicMode = false } = {}) {
     tabs: {
       sendMessage: async () => ({ view: 'fundamentals' }),
       onUpdated: { addListener: f => { update = f; } },
-      onRemoved: { addListener: f => { removeTab = f; } },
     },
   };
   const state = { calls, checks, page, storage, sessionAccess };
@@ -97,7 +101,7 @@ function fixture(t, hook = () => {}, { publicMode = false } = {}) {
     return { messages, get closed() { return closed; }, close() { disconnect(); },
       post: message => receive(message), send: message => new Promise(done => { resolve = done; receive(message); }) };
   }
-  return Object.assign(state, { attach, open, erase, revoke, change, update, removeTab });
+  return Object.assign(state, { attach, open, erase, revoke, change, update, local });
 }
 
 const panel = { url: 'https://app.bulk.trade/trade/BTC-USD' };
@@ -106,15 +110,20 @@ const trade = { kind: 'trade', asset: 'SOL', venue: 'bulk', mode: 'live', minute
 const tradeSearch = { op: 'search', locale: 'ja', context: trade };
 const bucket = { version: 1, asset: 'SOL', bucketEnd: end + 3600000, hours: 25 };
 const reviewQuery = { ...bucket, reviewVersion: 1 };
-const grantKey = 'perp-atlas/auto-commentary/' + sender.tab.id;
+const detail = { market:'現物プールでは価格が上昇しました。', news:'決済への採用は利用機会を広げます。',
+  risks:'取引量の裏付けは確認できません。' };
 
 function reviewFixture(t, options) {
   const analysis = { synthesis: { refs: ['F1'], summary: '決済サービスへの採用はソラナの需要を支える可能性があります。' } };
-  const f = fixture(t, ({ route }, state) => route === 'analyze' &&
-    Response.json({ analysis: state.invalidOutput ? {} : analysis, remaining: { standard: 1 } }), options);
+  const f = fixture(t, ({ route, body }, state) => {
+    if (route === 'quota' && state.noQuota) return Response.json({remaining:{standard:0}});
+    if (route !== 'analyze') return;
+    const value = body.detail && !state.noDetail ? { synthesis:{ ...analysis.synthesis, detail } } : analysis;
+    return Response.json({ analysis:state.invalidOutput ? {} : value, remaining:{ standard:1 } });
+  }, options);
   const window = searchWindow(reviewQuery);
   const point = { at: end, priceUsd: 101, marketCapUsd: 1000, volume24hUsd: 300 };
-  Object.assign(f.page, { reviewVersion: 1, window,
+  Object.assign(f.page, { reviewVersion: 1, reviewDetail: true, window,
     coveredIntervals: [{ ...window, to: window.to + 1, reason: 'observed' }],
     coinGecko: [point, { ...point, at: end + 1, priceUsd: 999 }] });
   return f;
@@ -125,7 +134,7 @@ async function reviewPanel(f) {
   const source = f.open(panel);
   const articles = await source.send(tradeSearch);
   assert.equal(articles.review, true);
-  assert.equal(articles.automatic, false);
+  assert.equal(articles.automatic, true);
   const { url } = await source.send({ op: 'handoff' });
   const receiver = f.open(handoff);
   await receiver.send({ op: 'claim', token: url.split('#')[1] });
@@ -197,7 +206,7 @@ test('a live fill uses the row asset, the last closed bar and only news availabl
   assert.equal((await receiver.send({ op: 'confirm', challenge })).op, 'verify');
   const result = await receiver.send({ op: 'verified', challenge });
   assert.equal(result.op, 'result');
-  assert.equal(result.automatic, false);
+  assert.equal(result.automatic, true);
   assert.deepEqual(source.messages.at(-1), result);
   const sent = f.calls.at(-1).body;
   assert.deepEqual((await prepareAnalysis(sent, f.page, Date.now())).input, input);
@@ -244,82 +253,121 @@ test('only an unsupported review request falls back to legacy search and explici
   await port.send({ op: 'confirm', challenge, enable: true });
   assert.equal((await port.send({ op: 'verified', challenge })).op, 'result');
   assert.equal(f.calls.at(-1).body.review, undefined);
-  assert.equal(f.storage[grantKey], undefined);
+  assert.deepEqual(f.local, {});
   unsupported = false;
   assert.equal((await f.open().send(tradeSearch)).code, 'source_unavailable');
   assert.deepEqual(f.calls.filter(c => c.route === 'search').map(c => c.body), [reviewQuery, bucket, reviewQuery]);
 });
 
-test('automatic reviews need verified opt-in for this tab and document and recheck revocation before dispatch', async t => {
+for (const publicMode of [true, false])
+  test('automatic reviews default to one verified, detailed generation ' + (publicMode ? 'in beta' : 'when paired'), async t => {
+    const f = reviewFixture(t, {publicMode});
+    if (publicMode) { delete f.storage[searchKey]; delete f.storage[aiKey]; }
+    const source = f.open(panel);
+    const articles = await source.send(tradeSearch);
+    assert.ok(articles.automatic && articles.autoDefault && articles.ai);
+    const verify = await source.send({op:'auto'});
+    assert.equal(verify.op, 'verify');
+    assert.deepEqual(f.calls.map(c => c.route), ['search','quota']);
+    const message = {op:'verified', challenge:verify.challenge};
+    const pending = source.send(message);
+    source.post(message);
+    const result = await pending;
+    assert.deepEqual(result.output.synthesis.detail, detail);
+    assert.equal(result.automatic, true);
+    assert.deepEqual(f.calls.map(c => c.route), ['search','quota','analyze']);
+    const sent = f.calls.at(-1).body;
+    assert.equal(sent.detail, true);
+    assert.deepEqual(sent.review, trade.review);
+    assert.doesNotMatch(JSON.stringify(sent), /private|wallet|ledger|subMs|quantity|openedAt|gross/);
+    assert.ok(!JSON.stringify(sent).includes(String(trade.time)));
+    assert.equal((await prepareAnalysis(sent, f.page, Date.now())).detailed, true);
+    assert.deepEqual(f.local, {});
+    if (publicMode) {
+      assert.deepEqual(f.sessionAccess, []);
+      await f.open(panel).send(tradeSearch);
+      assert.notEqual(f.calls[0].options.headers.Authorization, f.calls.at(-1).options.headers.Authorization);
+      f.revoke({ origins:['http://127.0.0.1/*'] });
+      assert.ok(source.closed);
+    }
+  });
+
+test('opting out persists across documents, revokes pending dispatch and preserves the news', async t => {
   const f = reviewFixture(t);
-  const { source, receiver, challenge } = await reviewPanel(f);
-  await receiver.send({ op: 'confirm', challenge, enable: true });
-  assert.equal(f.storage[grantKey], undefined);
-  assert.equal((await receiver.send({ op: 'verified', challenge })).automatic, true);
-  assert.equal(f.storage[grantKey].documentId, sender.documentId);
-  for (const patch of [{ documentId: 'other' }, { tab: { id: 16 } }]) {
-    const other = f.open({ ...panel, ...patch });
-    assert.equal((await other.send(tradeSearch)).automatic, false);
-    assert.equal((await other.send({ op: 'auto' })).code, 'invalid_request');
-  }
-  const next = f.open(panel);
-  assert.equal((await next.send(tradeSearch)).automatic, true);
-  const verify = await next.send({ op: 'auto' });
-  assert.equal(verify.op, 'verify');
-  assert.equal((await next.send({ op: 'verified', challenge: verify.challenge })).op, 'result');
-  const pending = f.open(panel);
-  await pending.send(tradeSearch);
-  const check = await pending.send({ op: 'auto' });
-  const grant = f.storage[grantKey];
-  source.post({ op: 'disable-auto' });
-  assert.equal(f.storage[grantKey], undefined);
-  assert.equal((await pending.send({ op: 'verified', challenge: check.challenge })).code, 'expired');
-  assert.equal(f.calls.filter(c => c.route === 'analyze').length, 2);
-  f.storage[grantKey] = { ...grant, until: Date.now() };
-  assert.equal((await f.open(panel).send(tradeSearch)).automatic, false);
-  f.removeTab(sender.tab.id);
-  assert.equal(f.storage[grantKey], undefined);
+  const source = f.open(panel), other = f.open({...panel, tab:{id:16}});
+  await source.send(tradeSearch);
+  await other.send(tradeSearch);
+  const verify = await other.send({op:'auto'});
+  assert.deepEqual(await source.send({op:'disable-auto'}), {op:'auto-setting', automatic:false, userAction:true});
+  assert.equal(f.local[reviewPreference], false);
+  assert.deepEqual(other.messages.at(-1), {op:'auto-setting', automatic:false, userAction:false});
+  assert.equal((await other.send({op:'verified', challenge:verify.challenge})).op, 'cancelled');
+  assert.ok(!other.closed);
+  const next = f.open({...panel, documentId:'next'});
+  assert.equal((await next.send(tradeSearch)).automatic, false);
+  assert.equal((await next.send({op:'auto'})).op, 'cancelled');
+  assert.equal(f.calls.filter(c => c.route === 'analyze').length, 0);
+  assert.deepEqual(await next.send({op:'enable-auto'}), {op:'auto-setting', automatic:true, userAction:true});
+  const resumed = await next.send({op:'auto'});
+  assert.equal((await next.send({op:'verified', challenge:resumed.challenge})).op, 'result');
+  assert.equal(f.calls.filter(c => c.route === 'analyze').length, 1);
+  assert.equal((await next.send({op:'disable-auto'})).automatic, false);
+  assert.equal((await f.open().send(tradeSearch)).automatic, false);
 });
 
-for (const [flag, code] of [['denied', 'permission'], ['invalidOutput', 'invalid_output']])
-  test('a failed review never grants automatic access after ' + code, async t => {
+test('a cancelled verification and a changed preference cannot leak a stale request', async t => {
+  const f = reviewFixture(t);
+  const source = f.open(panel);
+  await source.send(tradeSearch);
+  const verify = await source.send({op:'auto'});
+  assert.equal((await source.send({op:'cancel-auto'})).op, 'cancelled');
+  assert.equal((await source.send({op:'verified', challenge:verify.challenge})).code, 'invalid_request');
+  const next = f.open(panel);
+  await next.send(tradeSearch);
+  const second = await next.send({op:'auto'});
+  f.local[reviewPreference] = false;
+  f.change({[reviewPreference]:{newValue:false}}, 'local');
+  assert.equal((await next.send({op:'verified', challenge:second.challenge})).op, 'cancelled');
+  assert.ok(!f.calls.some(c => c.route === 'analyze'));
+});
+
+test('an older review server receives one overview-only request without a detail retry', async t => {
+  const f = reviewFixture(t);
+  delete f.page.reviewDetail;
+  const source = f.open(panel);
+  await source.send(tradeSearch);
+  const {challenge} = await source.send({op:'auto'});
+  const result = await source.send({op:'verified', challenge});
+  assert.ok(result.output.synthesis.summary);
+  assert.equal(result.output.synthesis.detail, undefined);
+  assert.equal(f.calls.at(-1).body.detail, undefined);
+  assert.deepEqual(f.calls.map(c => c.route), ['search','quota','analyze']);
+});
+
+for (const [flag, code] of [['denied','permission'], ['invalidOutput','invalid_output'], ['noDetail','invalid_output'], ['noQuota','quota_exceeded']])
+  test('automatic review stops without retry after ' + flag, async t => {
     const f = reviewFixture(t);
-    const { receiver, challenge } = await reviewPanel(f);
-    await receiver.send({ op: 'confirm', challenge, enable: true });
+    const source = f.open(panel);
+    await source.send(tradeSearch);
     f[flag] = true;
-    assert.equal((await receiver.send({ op: 'verified', challenge })).code, code);
-    assert.equal(f.storage[grantKey], undefined);
+    let response = await source.send({op:'auto'});
+    if (response.op === 'verify') response = await source.send({op:'verified', challenge:response.challenge});
+    assert.equal(response.code, code);
+    assert.equal(f.calls.filter(c => c.route === 'analyze').length, code === 'invalid_output' ? 1 : 0);
+    if (flag !== 'denied') assert.ok(!source.closed && !response.erase);
   });
 
 for (const key of [searchKey, aiKey])
-  test('a new ' + key + ' cannot inherit approval from the previous pairing', async t => {
+  test('an in-flight review cannot be inherited by a new ' + key, async t => {
     const f = reviewFixture(t);
-    const { receiver, challenge } = await reviewPanel(f);
-    await receiver.send({ op: 'confirm', challenge, enable: true });
-    assert.equal((await receiver.send({ op: 'verified', challenge })).automatic, true);
-    assert.ok(!JSON.stringify(f.storage[grantKey]).includes(f.storage[key].token));
-    // A fresh worker may read the new pairing before observing a change event.
-    f.storage[key] = { ...f.storage[key], token: 'v'.repeat(43) };
-    assert.equal((await f.open(panel).send(tradeSearch)).automatic, false);
-    f.change({ [key]: {} }, 'session');
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(f.storage[grantKey], undefined);
-    assert.ok(f.storage[searchKey] && f.storage[aiKey]);
+    const source = f.open(panel);
+    await source.send(tradeSearch);
+    await source.send({op:'auto'});
+    f.storage[key] = { ...f.storage[key], token:'v'.repeat(43) };
+    f.change({[key]:{}}, 'session');
+    assert.ok(source.closed);
+    assert.ok(!f.calls.some(c => c.route === 'analyze'));
   });
-
-test('public automatic reviews can renew search access but cannot outlive host permission', async t => {
-  const f = reviewFixture(t, { publicMode: true });
-  delete f.storage[searchKey];
-  delete f.storage[aiKey];
-  const { receiver, challenge } = await reviewPanel(f);
-  await receiver.send({ op: 'confirm', challenge, enable: true });
-  assert.equal((await receiver.send({ op: 'verified', challenge })).automatic, true);
-  assert.equal((await f.open(panel).send(tradeSearch)).automatic, true);
-  assert.notEqual(f.calls[0].options.headers.Authorization, f.calls.at(-1).options.headers.Authorization);
-  f.revoke({ origins: ['http://127.0.0.1/*'] });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal((await f.open(panel).send(tradeSearch)).automatic, false);
-});
 
 test('bind each selection to the exact ledger position, phase and fractional time in its revision', () => {
   for (const selected of [context, closeContext]) {

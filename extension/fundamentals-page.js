@@ -1,4 +1,5 @@
 import { tr } from './i18n.js';
+import { automaticReviews, reviewPreference } from './review-preference.js';
 import { explanationOrigin } from './explanation-endpoint.js';
 import { publicFundamentals } from './fundamentals-endpoint.js';
 import { example } from './fundamentals-demo.js';
@@ -84,9 +85,47 @@ function openConnections() {
   (search?.hidden ? ai : search)?.scrollIntoView({block:'start'});
 }
 
+// Also expose the preference before the first live selection. Search and
+// AI connections have separate credentials and never change this setting.
+function reviewSettings(panel, mode) {
+  const host = make('details', '');
+  host.className = 'ai-consent';
+  const label = make('label', '');
+  const input = Object.assign(document.createElement('input'), { type:'checkbox', disabled:true });
+  const status = make('p', '');
+  status.setAttribute('role', 'status');
+  label.append(input, tr('自動講評', 'Auto review'));
+  host.append(make('summary', tr('AIの講評', 'AI review')), label, make('p', tr(
+    '銘柄・確定足・取引を選ぶと市況と記事をOpenAIに送信します。取引の方向と区分も使いますが、口座、数量、損益、正確な約定時刻は送りません。概要と詳細で通常枠を1回使用します。設定はこのブラウザで共有されます。',
+    'Selecting a market, closed candle or trade sends market data and reports to OpenAI. Trade reviews include side and action. Accounts, size, P&L and exact fill times stay local. Overview and Details use one standard request together. This setting applies across tabs.')), status);
+  panel.before(host);
+  const show = () => { host.hidden = mode.value !== 'live'; };
+  show();
+  mode.addEventListener('change', show);
+  async function sync(write) {
+    input.disabled = true;
+    status.textContent = '';
+    try {
+      if (write) await chrome.storage.local.set({ [reviewPreference]:input.checked });
+      input.checked = await automaticReviews(chrome);
+    } catch {
+      if (write) input.checked = !input.checked;
+      status.textContent = tr('設定を更新できませんでした。', 'Could not update this setting.');
+    }
+    input.disabled = false;
+  }
+  input.onchange = event => { if (event.isTrusted) void sync(true); };
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes[reviewPreference]) input.checked = changes[reviewPreference].newValue !== false;
+  });
+  void sync(false);
+}
+
 export function initFundamentalsSettings(panel) {
-  if (publicFundamentals || !installed() || !panel) return;
+  if (!installed() || !panel) return;
   const mode = document.getElementById('mode');
+  reviewSettings(panel, mode);
+  if (publicFundamentals) return;
   const heading = make('summary', tr('ファンダメンタル記事の検索', 'Fundamentals search'));
   const label = make('label', tr('検索専用コード', 'Search access code'));
   const input = Object.assign(document.createElement('input'), {

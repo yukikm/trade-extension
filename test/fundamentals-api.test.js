@@ -144,6 +144,7 @@ test('a trade uses parallel feeds, exact weeks on each side, and only as-of repo
   // prior week. The optional index request does not expose the fill.
   assert.equal(lookups.length, 3);
   assert.equal(lookups[2].pathname, '/api/v3/news');
+  assert.equal(page.reviewDetail, true);
   assert.deepEqual(page.geckoNews, []);
   assert.ok(overlapping);
   const news = lookups.find(url => url.hostname === 'api.cryptobriefing.com');

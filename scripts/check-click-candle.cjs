@@ -46,14 +46,23 @@ window.tradingViewApi = { activeChart: () => { window.reads++; return chart; } }
 
 // The worker still builds and rechecks the real candle receipt. Only the
 // loopback service is simulated, with observations on both sides of close.
-async function connectedCandle(worker, panel, locale) {
+async function connectedCandle(worker, panel, page, locale) {
   const headline = 'Solana added to payment network';
   const summary = locale === 'ja-JP' ? '決済への採用と現物の上昇が重なりました。' :
     'Payment adoption coincided with a rise in spot prices.';
-  const { searchWindow } = await import('../extension/fundamentals.js');
+  const detail = locale === 'ja-JP' ? {
+    market:'先物と現物がともに上昇し、現物の出来高も通常を上回りました。',
+    news:'決済網の対応でソラナの利用機会が広がる可能性があります。',
+    risks:'実際の利用が広がったかはまだ分かりません。',
+  } : {
+    market:'Spot and perpetual prices rose together as spot volume exceeded its recent median.',
+    news:'The payment network could give more merchants access to Solana.',
+    risks:'The announcement gives no evidence of actual merchant usage.',
+  };
+  const { searchWindow, canonicalHash, modelInput } = await import('../extension/fundamentals.js');
   const query = { version:1, asset:'SOL', bucketEnd:start + 60 * minute, hours:25, reviewVersion:1 };
   const window = searchWindow(query);
-  await worker.evaluate(async ({start, headline, summary, window}) => {
+  await worker.evaluate(async ({start, headline, summary, detail, window}) => {
     const origin = 'http://127.0.0.1:8787';
     const original = fetch, permitted = chrome.permissions.contains;
     const calls = globalThis.candleCalls = [];
@@ -74,9 +83,9 @@ async function connectedCandle(worker, panel, locale) {
       const route = String(url).split('/').at(-1);
       calls.push({route, body:init.body && JSON.parse(init.body)});
       const fetchedAt = Date.now();
-      const remaining = { standard:3, detail:0 };
+      const remaining = { standard:2 - calls.filter(call => call.route === 'analyze').length, detail:0 };
       if (route === 'quota') return Response.json({remaining});
-      if (route === 'analyze') return Response.json({remaining, analysis:{synthesis:{refs:['F1'], summary}}});
+      if (route === 'analyze') return Response.json({remaining, analysis:{synthesis:{refs:['F1'], summary, detail}}});
       const versions = [start, start + 300001].map((time, i) => {
         const when = new Date(time).toISOString();
         return {articleId:String(i + 1), versionHash:String(i + 1).repeat(64), symbols:['SOLUSD'], source:'benzinga',
@@ -86,32 +95,56 @@ async function connectedCandle(worker, panel, locale) {
       });
       const coinGecko = [start, start + 300001].map((at, i) =>
         ({at, priceUsd:i ? 999 : 101, marketCapUsd:1010000, volume24hUsd:50000}));
-      return Response.json({version:1, reviewVersion:1, asset:'SOL', model:'gpt-6.1-terra', window,
+      return Response.json({version:1, reviewVersion:1, reviewDetail:true, asset:'SOL', model:'gpt-6.1-terra', window,
         snapshotId:'P'.repeat(43), fetchedAt, expiresAt:fetchedAt + 300000, searchMode:'on_demand',
         versions, coinGecko, coveredIntervals:[], gaps:[], exclusions:[], cursor:null});
     };
-  }, {start, headline, summary, window});
+  }, {start, headline, summary, detail, window});
   await panel.click('#last-candle');
-  await pauseUntil(() => panel.read(root => root.querySelector('.fund-preview')?.checkVisibility()), 5000, 'automatic candle lookup');
-  assert.deepEqual(await worker.evaluate(() => globalThis.candleCalls), [{route:'search', body:query}]);
-  const preview = await panel.openDetail(locale === 'ja-JP' ? '講評を依頼' : 'Get AI review', '.fund-enable');
-  const approved = JSON.parse(await preview.locator('pre').textContent());
-  assert.deepEqual(approved.review, {kind:'candle'});
-  assert.deepEqual(approved.articles.map(a => a.headline), [headline]);
-  assert.equal(approved.coinGecko.current.priceUsd, 101);
-  assert.equal(approved.market.end, start + 5 * minute);
-  assert.equal(approved.market.price, '2');
-  await preview.locator('.fund-enable').click();
-  await panel.waitForClose(preview);
   const reviewed = () => pauseUntil(() => panel.read((root, summary) =>
     root.querySelector('.fund-reading')?.textContent === summary, summary), 5000, 'candle review');
   await reviewed();
+  const first = await worker.evaluate(() => globalThis.candleCalls);
+  assert.deepEqual(first.map(c => c.route), ['search','quota','analyze']);
+  assert.deepEqual(first[0].body, query);
+  const body = first[2].body;
+  assert.equal(body.detail, true);
+  assert.deepEqual(body.review, {kind:'candle'});
+  assert.equal(body.market.end, start + 5 * minute);
+  assert.equal(body.market.price, '2');
+  // Verify the actual submitted hash. Neither the later story nor the
+  // post-close price can enter the model input, even within this bucket.
+  assert.deepEqual(body.refs, [{ref:'F1', articleId:'1', versionHash:'1'.repeat(64), relation:'inside'}]);
+  const input = modelInput('SOL', locale.slice(0, 2), body.market, [{
+    ref:'F1', source:'benzinga', headline, summary:'The payment network added Solana.',
+    versionAvailableAt:new Date(start).toISOString(), availabilityBasis:'reported', relation:'inside',
+  }], {current:{at:start, priceUsd:101, marketCapUsd:1010000, volume24hUsd:50000}, previous:null}, body.review);
+  assert.equal(body.inputHash, await canonicalHash(input));
   assert.doesNotMatch(await panel.read(root => root.querySelector('.fund-brief').innerText), /999|outage/);
+  const label = locale === 'ja-JP' ? '詳細' : 'Details';
+  const point = await panel.read((root, label) => {
+    const disclosure = root.querySelector('.fund-review-detail:not([open]) > summary');
+    if (disclosure?.textContent !== label || root.querySelector('.fund-preview,.fund-submit,.fund-enable')) return null;
+    disclosure.scrollIntoView({block:'center'});
+    const rect = disclosure.getBoundingClientRect();
+    return [rect.x + rect.width / 2, rect.y + rect.height / 2];
+  }, label);
+  assert.ok(point, 'the automatic review starts with the details collapsed');
+  await page.mouse.click(...point);
+  assert.deepEqual(await panel.read(root =>
+    Array.from(root.querySelectorAll('details.fund-review-detail[open] p'), p => p.innerText)), Object.values(detail));
+  await page.keyboard.press('Enter');
+  assert.equal(await panel.read(root => root.querySelector('details.fund-review-detail').open), false);
+  assert.deepEqual(await worker.evaluate(() => globalThis.candleCalls), first);
   await panel.click('#last-candle');
   await reviewed();
-  await panel.click(locale === 'ja-JP' ? '自動講評をオフ' : 'Turn off auto review');
+  await panel.click('#last-candle');
+  await pauseUntil(() => panel.read(root => root.querySelector('.fund-error')?.innerText.includes('quota_exceeded')),
+    5000, 'no allowance left');
+  assert.ok(await panel.read(root => !root.querySelector('.fund-reading,.fund-review-detail') &&
+    !!root.querySelector('.fund-prices')?.innerText && !!root.querySelector('.fund-news .fund-card')));
   const calls = await worker.evaluate(() => globalThis.restoreCandleSession());
-  assert.deepEqual(calls.map(c => c.route), ['search','quota','analyze','search','quota','analyze']);
+  assert.deepEqual(calls.map(c => c.route), ['search','quota','analyze','search','quota','analyze','search','quota']);
   assert.doesNotMatch(JSON.stringify(calls), /fixture-wallet|fixture-A|fixture-B|first-leg|next-candle/);
 }
 
@@ -281,7 +314,7 @@ async function check(locale) {
     await until(s => s.metrics.includes('2.50×'), 'first selection opens in the panel');
     assert.deepEqual(await panel.read(root => [...root.querySelectorAll('.fund-brief > section > h3')].map(h => h.innerText)),
       locale === 'ja-JP' ? ['AIの講評','CoinGecko','関連記事'] : ['AI review','CoinGecko','Related news']);
-    await connectedCandle(worker, panel, locale);
+    await connectedCandle(worker, panel, page, locale);
     await verifyDashboard();
     const exportsBefore = await frame.evaluate(() => {
       window.holdExport = Promise.withResolvers();

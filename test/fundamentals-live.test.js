@@ -59,6 +59,8 @@ function setup(failure) {
           const input = JSON.parse(JSON.parse(init.body).input);
           const synthesis = {refs:failure === 'ref' ? ['F2'] : input.articles.length ? ['F1'] : [],
             summary:input.articles.length ? summary : '記事がなく、市場の動きだけでは背景を判断できない。'};
+          if (input.review) synthesis.detail = {market:'現物プールの価格が上昇した。', news:'決済での利用機会が増える可能性がある。',
+            risks:'取引増加が続くかは不明。'};
           const analysis = input.review ? {synthesis} : { focus: 'price', events: [{ ref: 'F1', summary: '決済へのビットコインの採用。',
             stage: 'active', channel: 'demand', effect: 'positive', uncertainty: 'none' }],
             synthesis };
@@ -101,6 +103,7 @@ test('paid review CLI uses the current market, weekly feed and exactly one valid
   assert.equal(input.coinGecko.current.priceUsd,100);
   assert.equal(input.articles[0].ref,'F1');
   assert.deepEqual(body.text.format.schema.required,['synthesis']);
+  assert.deepEqual(Object.keys(reports.at(-1).詳細),['market','news','risks']);
   assert.equal(reports[0].reviewVersion,1);
   assert.equal(reports[0].asOf,new Date(end + 1000).toISOString());
   assert.equal(reports.at(-1).総合所見,summary);

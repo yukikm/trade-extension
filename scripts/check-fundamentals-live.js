@@ -65,13 +65,14 @@ export async function checkFundamentalsLive({ args, env, now = Date.now, fetcher
     const locale = 'ja';
     const inputHash = await canonicalHash(modelInput(asset, locale, market, articles, coinGecko, review));
     const prepared = await prepareAnalysis({ version: 1, locale, asset, snapshotId, refs, market, inputHash,
-      ...(review && {review}) }, snapshot, now());
+      ...(review && {review, detail:true}) }, snapshot, now());
     stage = 'OpenAI';
     const analysis = await runAnalysis({ modelKey: env.OPENAI_API_KEY, fetcher }, prepared,
       new AbortController().signal, value => { cost = value; });
     const sources = articles.filter(a => analysis.synthesis.refs.includes(a.ref))
       .map(({ ref, versionAvailableAt }) => ({ ref, reportedAt: versionAvailableAt }));
-    report({ model: fundamentalsModel, 総合所見: analysis.synthesis.summary, 先行記事: sources, estimatedUSD: usd(cost) });
+    report({ model: fundamentalsModel, 総合所見: analysis.synthesis.summary, ...(review && {詳細:analysis.synthesis.detail}),
+      先行記事: sources, estimatedUSD: usd(cost) });
     return cost !== undefined;
   } catch (error) {
     report({ stage, failure: error instanceof ApiError ? error.code : error?.name === 'TimeoutError' ? 'timeout' : 'unavailable',

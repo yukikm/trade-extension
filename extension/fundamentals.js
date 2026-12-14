@@ -285,6 +285,7 @@ export function validPage(query, page, now = Date.now(), firstPage = page) {
   const expected = searchWindow(query);
   if (page?.version !== 1 || page.asset !== query.asset || !isMarketSymbol(query.asset) ||
       ![undefined,1].includes(query.reviewVersion) || page.reviewVersion !== query.reviewVersion ||
+      (page.reviewDetail !== undefined && (page.reviewVersion !== 1 || page.reviewDetail !== true)) ||
       page.window?.from !== expected.from || page.window?.to !== expected.to ||
       !token(page.snapshotId) || !(page.cursor === null || token(page.cursor)) ||
       !stamp(page.fetchedAt) || page.fetchedAt > now + 60_000 || !stamp(page.expiresAt) ||
@@ -310,7 +311,7 @@ export function validPage(query, page, now = Date.now(), firstPage = page) {
     compareInstant(at, {time:Math.min(to, page.fetchedAt)}) <= 0;
   const interval = g => exact(g, ['from', 'to', 'reason']) && stamp(g.from) && stamp(g.to) && g.from >= from &&
     g.from < g.to && g.to <= to + 1 && typeof g.reason === 'string' && /^[a-z_]{1,64}$/.test(g.reason);
-  return ['snapshotId', 'fetchedAt', 'expiresAt', 'model', 'searchMode', 'discoveredPool', 'reviewVersion'].every(key => page[key] === firstPage[key]) &&
+  return ['snapshotId', 'fetchedAt', 'expiresAt', 'model', 'searchMode', 'discoveredPool', 'reviewVersion', 'reviewDetail'].every(key => page[key] === firstPage[key]) &&
     ['coveredIntervals', 'gaps'].every(key => Array.isArray(page[key]) && page[key].every(interval) &&
       (page === firstPage || canonical(page[key]) === canonical(firstPage[key]))) &&
     (page.searchMode !== 'on_demand' || page.coveredIntervals.length === 0) &&
@@ -539,16 +540,29 @@ function consistentEvent(article, {channel, stage, summary, effect}) {
   return true;
 }
 
-// Validate the strict schema again on receipt. Cross-field checks (including
-// the input's reference order) cannot be delegated to a JSON schema.
-export function validOutput(input, output) {
+export const reviewSections = Object.freeze(['market', 'news', 'risks']);
+export const reviewTextLimit = 400;
+
+// Validate the strict schema again on receipt. Callers that know which format
+// they requested must reject a missing detail or an unsolicited one.
+export function validOutput(input, output, expectDetail) {
   if (input.review) {
-    if (!exact(output, ['synthesis']) || !exact(output.synthesis, ['refs','summary'])) return false;
-    const {refs, summary} = output.synthesis;
+    if (!exact(output, ['synthesis'])) return false;
+    const detailed = expectDetail ?? Object.hasOwn(output.synthesis ?? {}, 'detail');
+    if (!exact(output.synthesis, detailed ? ['refs','summary','detail'] : ['refs','summary'])) return false;
+    const {refs, summary, detail} = output.synthesis;
+    const safeText = text => validSummary(text, input.locale, reviewTextLimit, true);
+    if (!safeText(summary)) return false;
+    if (detailed) {
+      if (!exact(detail, reviewSections)) return false;
+      const paragraphs = reviewSections.map(key => detail[key]);
+      if (!paragraphs.every(safeText) ||
+          new Set([summary, ...paragraphs].map(text => text.trim())).size !== paragraphs.length + 1) return false;
+    }
     return Array.isArray(refs) && (!input.articles.length || refs.length > 0) &&
-      new Set(refs).size === refs.length && refs.every(ref => input.articles.some(article => article.ref === ref)) &&
-      validSummary(summary, input.locale, 400, true);
+      new Set(refs).size === refs.length && refs.every(ref => input.articles.some(article => article.ref === ref));
   }
+  if (expectDetail) return false;
   if (!exact(output, input.coinGecko ? ['events', 'focus', 'synthesis'] : ['events', 'focus']) || !Array.isArray(output.events) ||
       output.events.length < 1 || output.events.length > 5 || output.events.length !== input.articles.length ||
       !['price', 'volume', 'venue'].includes(output.focus) || input.market[output.focus] == null) return false;

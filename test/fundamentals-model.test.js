@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import schema from '../docs/detail/fundamentals-output.schema.json' with { type: 'json' };
-import { canonicalHash, evaluateEvidence, modelInput, validOutput } from '../extension/fundamentals.js';
+import { canonicalHash, evaluateEvidence, modelInput, searchWindow, validOutput } from '../extension/fundamentals.js';
 import { prepareAnalysis, runAnalysis, validateSearch } from '../server/fundamentals-model.js';
 
 const hour = 3_600_000;
@@ -100,6 +100,79 @@ test('only consented model fields are sent, with the fixed schema, separate outp
   assert.ok(Buffer.byteLength(prepared.body) <= 24 * 1024);
   for (const secret of [snapshotId, request.inputHash, request.refs[0].versionHash, snapshot.versions[0].url])
     assert.ok(!prepared.body.includes(secret));
+});
+
+test('one standard review returns an overview and validated detail without changing the evidence or the legacy contract', async () => {
+  const { request, snapshot, input } = await fixture();
+  await assert.rejects(prepareAnalysis({ ...request, detail:true }, snapshot, now), { status:400 });
+  request.review = input.review = { kind:'market' };
+  request.inputHash = await canonicalHash(input);
+  snapshot.reviewVersion = 1;
+  snapshot.window = searchWindow({ bucketEnd:end, reviewVersion:1 });
+  for (const detail of [false, null, 1, 'true', { market:'custom prompt' }])
+    await assert.rejects(prepareAnalysis({ ...request, detail }, snapshot, now), { status:400 });
+  const legacy = await prepareAnalysis(request, snapshot, now);
+  const detailed = await prepareAnalysis({ ...request, detail:true }, snapshot, now);
+  const old = JSON.parse(legacy.body), body = JSON.parse(detailed.body);
+  assert.equal(body.input, old.input);
+  assert.deepEqual(JSON.parse(body.input), input);
+  assert.equal(body.model, old.model);
+  assert.equal(body.max_output_tokens, 1024);
+  assert.equal(detailed.ceiling, Buffer.byteLength(detailed.body) + 1024 + 1024 * 5);
+  assert.match(body.instructions, /synthesis\.detail/);
+  const spec = body.text.format.schema.properties.synthesis;
+  assert.deepEqual(old.text.format.schema.properties.synthesis.required, ['refs','summary']);
+  assert.deepEqual(spec.required, ['refs','summary','detail']);
+  assert.deepEqual(spec.properties.refs.items.enum, ['F1']);
+  assert.deepEqual(spec.properties.detail.required, ['market','news','risks']);
+  assert.equal(spec.properties.detail.additionalProperties, false);
+  const synthesis = { refs:['F1'], summary:'Spot rose as a payment network reported adoption.' };
+  const detail = {
+    market:'Spot activity was above its recent median as the local pool rose.',
+    news:'A payment network added Solana settlement for merchants, expanding its uses.',
+    risks:'Actual transaction volumes from the merchants remain unknown.',
+  };
+  const rich = { synthesis:{ ...synthesis, detail } };
+  let calls = 0;
+  const run = (prepared, value) => runAnalysis({ modelKey:'test', fetcher:async () => {
+    calls++;
+    return Response.json({ status:'completed', output:[{ type:'message', role:'assistant', status:'completed',
+      content:[{ type:'output_text', text:JSON.stringify(value) }] }] });
+  } }, prepared, new AbortController().signal, () => {});
+  assert.deepEqual(await run(detailed, rich), rich);
+  assert.equal(calls, 1);
+  assert.deepEqual(await run(legacy, { synthesis }), { synthesis });
+  await assert.rejects(run(detailed, { synthesis }), { code:'invalid_explanation' });
+  await assert.rejects(run(legacy, rich), { code:'invalid_explanation' });
+  assert.ok(validOutput(input, rich));
+  assert.ok(validOutput(input, { synthesis }));
+  for (const patch of [{ refs:[] }, { refs:['F2'] }, { detail:null }, { detail:[] }, { detail:{ market:'Active.' } },
+    { detail:{ ...detail, extra:'Other.' } }, { detail:{ ...detail, news:synthesis.summary } },
+    { detail:{ ...detail, risks:detail.market } }])
+    assert.equal(validOutput(input, { synthesis:{ ...rich.synthesis, ...patch } }), false);
+  for (const key of ['market','news','risks']) {
+    for (const text of ['', 'Buy now!', 'https://example.org', 'Guaranteed profits.', 'Up 17%', '市場', 'a'.repeat(401)])
+      assert.equal(validOutput(input, { synthesis:{ ...synthesis, detail:{ ...detail, [key]:text } } }, true), false);
+  }
+});
+
+test('Japanese detail supports a spot-only assessment without inventing a reference', async () => {
+  const { request, snapshot, input } = await fixture([], market, end, 25, 'ja');
+  request.review = input.review = { kind:'candle' };
+  request.inputHash = await canonicalHash(input);
+  snapshot.reviewVersion = 1;
+  snapshot.window = searchWindow({ bucketEnd:end, reviewVersion:1 });
+  const prepared = await prepareAnalysis({ ...request, detail:true }, snapshot, now);
+  const body = JSON.parse(prepared.body);
+  assert.match(body.instructions, /selected perpetual candle/);
+  assert.equal(body.text.format.schema.properties.synthesis.properties.refs.maxItems, 0);
+  const detail = { market:'現物プールでは出来高が直近の中央値を上回りました。',
+    news:'参照できる記事がなく、値動きの背景は確認できません。',
+    risks:'短時間の動きだけでは市場全体の方向は判断できません。' };
+  const synthesis = { summary:'先物と現物の価格はともに上昇しました。', refs:[], detail };
+  assert.ok(validOutput(input, { synthesis }, true));
+  assert.equal(validOutput(input, { synthesis:{ ...synthesis, refs:['F1'] } }, true), false);
+  assert.equal(validOutput(input, { synthesis:{ ...synthesis, detail:{ ...detail, news:'今すぐ買ってください。' } } }, true), false);
 });
 
 test('on-demand analysis identifies reported dates as retrospective evidence and rejects mixed provenance', async () => {

@@ -65,6 +65,10 @@
     #insight .fundamentals .fund-card {border-top:1px solid #506579;padding-top:8px}
     #insight .block.fund-brief {gap:12px}
     #insight .fund-brief > section:first-child {background:#213b50;border-radius:8px;padding:12px}
+    #insight .fund-brief > section:has(> .fund-auto) {grid-template-columns:minmax(0,1fr) auto;align-items:center}
+    #insight .fund-brief .fund-auto {display:flex;align-items:center;gap:6px;cursor:pointer}
+    #insight .fund-brief .fund-auto input {cursor:pointer;width:16px;height:16px;min-height:16px;padding:0}
+    #insight .fund-brief .fund-auto ~ * {grid-column:1/-1}
     #insight .fund-brief > section > h3 {font-size:15px;color:#fffaf2}
     #insight .fund-brief :is(p,div):empty {display:none}
     #insight .fund-brief .fund-actions {display:flex;flex-wrap:wrap;align-items:center;gap:8px}
@@ -91,7 +95,10 @@
     #insight .fund-card p[lang] {font-size:12px}
     #insight .fund-brief details {padding:0;border:0}
     #insight .fund-brief summary {color:#c5d3dd;cursor:pointer;font-size:12px}
-    #insight .fund-brief .fund-more-market summary {color:#ffdbad;padding:4px 0}
+    #insight .fund-brief :is(.fund-more-market,.fund-review-detail) summary {color:#ffdbad;padding:4px 0}
+    #insight .fund-brief :is(.fund-overview,.fund-review-detail h4) {font-size:12px;color:#c5d3dd}
+    #insight .fund-brief .fund-review-detail h4 {margin:8px 0 3px}
+    #insight .fund-brief .fund-review-detail p {font-size:14px;line-height:1.6}
     #insight .fund-brief .fund-later {border-top:1px solid #506579;padding-top:8px}
     #insight :is(button,summary,a):focus-visible {outline:2px solid #ffdbad;outline-offset:2px}
     #insight .fundamentals h4 {font-size:14px;margin:0}

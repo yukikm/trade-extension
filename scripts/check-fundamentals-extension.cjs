@@ -41,7 +41,12 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
       current: { at:base, priceUsd:102, marketCapUsd:1020000, volume24hUsd:65000 },
     };
     const synthesis = { refs:['F1'],
-      summary:'Payment adoption could support demand. CoinGecko prices and the spot pool both rose over different periods.' };
+      summary:'Payment adoption could support demand. CoinGecko prices and the spot pool both rose over different periods.',
+      detail:{
+        market:'Higher daily volume indicates more trading activity but does not identify the buyers.',
+        news:'A payments provider added settlement options for merchants. This may make the asset easier to use.',
+        risks:'The report does not establish how many merchants will use the service or explain the price move.',
+      } };
     const tokens = [
       { symbol:'1000PEPE', address:'asset', coingecko_coin_id:'pepe-contract' },
       { symbol:'USDC', address:'quote', coingecko_coin_id:'usd-coin' },
@@ -81,19 +86,24 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
         }));
       },
     });
-    let contradict = false;
+    let contradict = false, holdSearch;
+    const firstReview = Promise.withResolvers();
     server = createMarketServer({ pairingCode, explanationsEnabled: true, modelKey: 'fixture', fundamentalsEnv,
       fundamentalsCollector: {
-        search(query) {
+        async search(query) {
           queries.push(query);
+          if (holdSearch) await holdSearch.promise;
           return collection.search(query);
         }, close: collection.close,
       },
       fetcher: async (url, init) => {
         assert.equal(url, 'https://api.openai.com/v1/responses');
-        const input = JSON.parse(JSON.parse(init.body).input);
+        const request = JSON.parse(init.body);
+        const input = JSON.parse(request.input);
         models.push(input);
         assert.ok(input.review);
+        assert.ok(request.text.format.schema.properties.synthesis.required.includes('detail'));
+        if (models.length === 1) await firstReview.promise;
         const output = { synthesis:contradict ? { ...synthesis, refs:['F9'] } : synthesis };
         return Response.json({ status:'completed', output:[{ type:'message', role:'assistant', status:'completed',
           content:[{ type:'output_text', text:JSON.stringify(output) }] }] });
@@ -129,6 +139,13 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     await page.route(/^https?:/, route => route.abort());
     await page.goto(extension + '/dashboard.html?venue=bulk&symbol=SOL&bar=' + encodeURIComponent(JSON.stringify(bar)));
     await page.locator('#save:enabled').waitFor();
+    const preferences = page.locator('.utilities > details.ai-consent');
+    const dashboardAuto = preferences.getByRole('checkbox', {name:'Auto review'});
+    await preferences.locator('summary').click();
+    await preferences.locator('input:enabled').waitFor();
+    assert.equal(await dashboardAuto.isChecked(), true);
+    assert.match(await preferences.innerText(), /OpenAI/);
+    await preferences.locator('summary').click();
     await page.evaluate(() => { chrome.permissions.request = async () => true; });
     for (const [selector, code, connected] of [
       ['#fundamentals-settings', searchCode, 'Disconnect search'], ['#ai-settings', pairingCode, 'Disconnect'],
@@ -152,15 +169,38 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     }
     assert.equal(queries.length, 0);
     const box = page.locator('#fundamentals');
-    async function preview() {
+    async function openSources() {
       if (!await box.locator('.fund-host[open]').count()) await box.locator('.fund-host > summary').click();
-      await box.locator('.fund-preview').click();
-      return JSON.parse(await box.locator('pre').textContent());
+    }
+    async function reviewed(host, count) {
+      await host.locator('.fund-reading').waitFor();
+      assert.equal(models.length, count);
+      assert.equal(await host.locator('.fund-preview,.fund-submit,.fund-enable').count(), 0);
+      assert.equal(await host.locator('.fund-overview').innerText(), 'Overview');
+      assert.equal(await host.locator('.fund-reading').innerText(), synthesis.summary);
+      assert.equal(await host.locator('.fund-auto input').isChecked(), true);
+      return models.at(-1);
     }
     // A newer sample inside the rounded search bucket must stay out of
     // both the reviewed data and the request sent for this specific candle.
     fundamentalsEnv.COINGECKO_DEMO_API_KEY = 'market-fixture';
-    const minute = await preview();
+    await openSources();
+    await pauseUntil(() => models.length, 8000, 'first automatic submission');
+    // Reading an article while the review is in flight must be possible.
+    const article = box.locator('.fund-card details').last();
+    await article.locator('summary').click();
+    firstReview.resolve();
+    const minute = await reviewed(box, 1);
+    assert.ok(await article.locator('p').isVisible(), 'the result does not collapse an open article');
+    const more = box.locator('details.fund-review-detail');
+    assert.equal(await more.locator('summary').innerText(), 'Details');
+    assert.equal(await more.evaluate(el => el.open), false);
+    await more.locator('summary').click();
+    assert.deepEqual(await more.locator('p:visible').allInnerTexts(), Object.values(synthesis.detail));
+    await more.locator('summary').press('Enter');
+    assert.equal(await more.evaluate(el => el.open), false);
+    assert.equal(queries.length, 1);
+    assert.equal(models.length, 1);
     assert.deepEqual(minute.coinGecko, comparison);
     assert.deepEqual(minute.review, { kind:'candle' });
     assert.match(await box.locator('.fund-prices').innerText(), /1.02M/);
@@ -176,11 +216,6 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     assert.equal(minute.articles[0].source, 'cryptobriefing');
     assert.equal(await box.locator('.fund-card a').first().getAttribute('href'),
       'https://cryptobriefing.com/fixture/2');
-    assert.equal(models.length, 0);
-    await box.locator('.fund-submit').click();
-    await box.locator('.fund-reading').waitFor();
-    assert.deepEqual(models, [minute]);
-    assert.equal(await box.locator('.fund-reading').innerText(), synthesis.summary);
     assert.match(await box.locator('article').last().innerText(), /Cited/);
     // Keep exercising the original, spot-only contract when no key is set.
     delete fundamentalsEnv.COINGECKO_DEMO_API_KEY;
@@ -192,21 +227,17 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     await chart.press('ArrowLeft');
     await chart.press('End');
     assert.equal(await box.locator('.fund-reading').count(), 0);
-    const five = await preview();
+    await openSources();
+    const five = await reviewed(box, 2);
     assert.ok(!Object.hasOwn(five, 'coinGecko'));
     assert.equal(five.market.end, base);
     assert.equal(five.market.price, '-1');
     assert.equal(five.articles.length, 1);
     assert.equal(queries.at(-1).bucketEnd, base);
     assert.equal(await box.locator('.fund-later article').count(), 1);
-    await box.getByRole('button', {name:'Cancel', exact:true}).click();
-    assert.deepEqual(await preview(), five);
-    await box.locator('pre').evaluate(node => { node.textContent = 'Changed after preview'; });
-    await box.locator('.fund-submit').click();
-    await box.getByText(/stale_snapshot/).waitFor();
     await box.locator('.fund-host > summary').click();
     await box.locator('.fund-brief').waitFor({state:'detached'});
-    assert.equal(models.length, 1);
+    assert.equal(models.length, 2);
     // Both fills share the same remote bucket. The later story, the exact
     // fill times and the private ledger identity must stay out of entry input.
     const account = 'fixture-private-wallet';
@@ -232,24 +263,17 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     await page.locator('[data-page="journal"]').click();
     await page.locator('#review-body tr button[aria-expanded=false]').last().click();
     const selected = page.locator('#review-body .review-detail .fund-host');
-    await selected.locator('.fund-preview').waitFor();
-    for (const phase of ['open','close']) {
-      await selected.locator('[value=' + phase + ']').click();
+    for (const phase of ['close','open']) {
+      if (phase === 'open') await selected.locator('[value=open]').click();
+      const input = await reviewed(selected, phase === 'close' ? 3 : 4);
       assert.equal(await selected.locator('pre').count(), 0);
-      await selected.locator('.fund-preview').click();
-      const input = JSON.parse(await selected.locator('pre').textContent());
       assert.deepEqual(input.review, {kind:'trade', action:phase, side:'long'});
       assert.equal(await selected.locator('.fund-later article').count(), phase === 'open' ? 1 : 0);
       assert.equal(input.articles.length, phase === 'open' ? 1 : 2);
       assert.equal(input.market.end, base + (phase === 'open' ? 0 : 600000));
-      assert.ok(!JSON.stringify(input).includes(account));
+      assert.doesNotMatch(JSON.stringify(input), /fixture-private-wallet|quantity|fee|pnl/i);
+      for (const fill of events) assert.ok(!JSON.stringify(input).includes(String(fill.time)));
       assert.deepEqual(queries.at(-1), { version:1, reviewVersion:1, asset:'SOL', hours:25, bucketEnd:base + hour });
-      if (phase === 'close') {
-        await selected.locator('.fund-submit').click();
-        await selected.locator('.fund-reading').waitFor();
-        assert.equal(await selected.locator('.fund-reading').innerText(), synthesis.summary);
-        assert.deepEqual(models, [minute, input]);
-      }
     }
     await page.evaluate(async account => {
       const { previewErasure, confirmErasure } = await import('./account-erasure.js');
@@ -257,10 +281,10 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
       await confirmErasure(scope, await previewErasure(scope), []);
     }, account);
     await selected.waitFor({state:'detached'});
-    assert.equal(models.length, 2);
+    assert.equal(models.length, 4);
 
-    // The source owns the in-panel preview. Cancel and re-open without
-    // losing the selection, repeating the search, or sending anything.
+    // A market search can finish while the panel is collapsed. Only
+    // reopening the panel should send it to the model, exactly once.
     const tab = await browser.newPage();
     const exchange = 'https://app.bulk.trade/trade/SOL-USD';
     await tab.route(/^https?:/, route => route.request().url() === exchange ?
@@ -268,21 +292,23 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     await tab.goto(exchange);
     await tab.locator('aside[aria-label="Perp Atlas"]').waitFor();
     const panel = await panelDriver(tab);
-    await tab.locator('h1').click();
-    await pauseUntil(() => panel.read(root => !!root.querySelector('.fund-preview')), 8000, 'panel news');
+    holdSearch = Promise.withResolvers();
     const searches = queries.length;
-    const handoff = await panel.openDetail('Get AI review', '.fund-submit');
-    const previewText = await handoff.locator('pre').textContent();
-    await handoff.getByRole('button', {name:'Cancel', exact:true}).click();
-    await panel.waitForClose(handoff);
-    assert.ok(await panel.read(root => root.querySelector('.fund-preview')?.checkVisibility()));
-    const reopened = await panel.openDetail('Get AI review', '.fund-submit');
-    assert.equal(await reopened.locator('pre').textContent(), previewText);
-    assert.equal(queries.length, searches);
+    await tab.locator('h1').click();
+    await pauseUntil(() => queries.length > searches, 8000, 'market search');
+    await panel.click('#toggle');
+    holdSearch.resolve();
+    holdSearch = null;
+    await pauseUntil(() => panel.read(root => !!root.querySelector('.compact .fund-card')), 8000, 'collapsed panel news');
+    assert.equal(models.length, 4);
+    await panel.click('#toggle');
+    await pauseUntil(() => panel.read(root => !!root.querySelector('.fund-reading')), 8000, 'visible market review');
+    assert.equal(models.length, 5);
+    assert.equal(queries.length, searches + 1);
     await tab.evaluate(() => history.pushState(null, '', '/trade/ETH-USD'));
-    await panel.waitForClose(reopened);
+    await pauseUntil(() => panel.read(root => !root.querySelector('.fund-reading')), 8000, 'stale route cleared');
     await tab.close();
-    assert.equal(models.length, 2);
+    assert.equal(models.length, 5);
     // No route ticker. Follow only the active heading, including when a
     // switch to a different contract leaves the original tab URL unchanged.
     const screen = await browser.newPage();
@@ -303,18 +329,12 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     await screen.locator('body > h1').evaluate(node => { node.textContent = '1000PEPE-USD'; });
     await ready('1000PEPE');
     assert.equal(await live.read(root => root.querySelector('#panel-order').hidden), true);
-    await pauseUntil(() => live.read(root => !!root.querySelector('.fund-preview')), 8000, 'discovered market news');
+    await pauseUntil(() => live.read(root => !!root.querySelector('.fund-reading')), 8000, 'discovered market review');
     assert.equal(queries.at(-1).asset, '1000PEPE');
     assert.equal(new URL(newsRequests.at(-1)).searchParams.get('public_id'), 'cg:pepe-contract');
-    const consent = await live.openDetail('Get AI review', '.fund-submit');
-    const approved = JSON.parse(await consent.locator('pre').textContent());
-    assert.equal(approved.asset, '1000PEPE');
-    assert.equal(models.length, 2);
-    assert.deepEqual(approved.review, {kind:'market'});
-    await consent.locator('.fund-enable').click();
-    await live.waitForClose(consent);
-    await pauseUntil(() => live.read(root => !!root.querySelector('.fund-reading')), 8000, 'inline review');
-    assert.deepEqual(models[2], approved);
+    assert.equal(models.length, 6);
+    assert.equal(models.at(-1).asset, '1000PEPE');
+    assert.deepEqual(models.at(-1).review, {kind:'market'});
     assert.ok(await live.read(root => root.querySelector('.fund-card')?.checkVisibility() &&
       !root.querySelector('.fund-preview,#market-view')), 'sources and review stay in Market');
     assert.ok(await live.read(root => {
@@ -327,7 +347,8 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     fundamentalsEnv.COINGECKO_DEMO_API_KEY = 'market-fixture';
     await screen.locator('#historical').click();
     await pauseUntil(() => live.read(root => !!root.querySelector('#imported-metrics .fund-reading')), 8000, 'historical trade');
-    const trade = models[3];
+    assert.equal(models.length, 7);
+    const trade = models.at(-1);
     assert.deepEqual(trade.review, {kind:'trade', side:'long', action:'close'});
     assert.deepEqual(trade.coinGecko, comparison);
     assert.equal(trade.market.end, base);
@@ -335,7 +356,15 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     assert.equal(trade.articles.length, 1);
     assert.equal(await live.read(root => root.querySelectorAll('.fund-later article').length), 1);
     assert.ok(!JSON.stringify(trade).includes(String(base + 60123)));
-    await live.click('Turn off auto review');
+    const toggle = await live.read(root => {
+      const input = root.querySelector('.fund-auto input:checked:enabled');
+      input.scrollIntoView({block:'center'});
+      const rect = input.getBoundingClientRect();
+      return [rect.x + rect.width / 2, rect.y + rect.height / 2];
+    });
+    await screen.mouse.click(...toggle);
+    await pauseUntil(() => live.read(root => !root.querySelector('.fund-auto input').checked), 5000, 'auto review disabled');
+    await preferences.locator('input:not(:checked)').waitFor({state:'attached'});
     delete fundamentalsEnv.COINGECKO_DEMO_API_KEY;
     await live.click('#panel-review');
     const verifyPlans = async symbol => {
@@ -349,6 +378,24 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     await verifyPlans('1000PEPE');
     await live.click('#panel-market');
     await ready('1000PEPE');
+    await pauseUntil(() => live.read(root => !!root.querySelector('.fund-card')), 8000, 'news without auto review');
+    assert.ok(await live.read(root => !root.querySelector('.fund-auto input:checked,.fund-reading,.fund-preview')));
+    // The global preference updates other visible controls but must not
+    // submit a selection the user read while automatic reviews were off.
+    await page.bringToFront();
+    await preferences.locator('summary').click();
+    await dashboardAuto.check();
+    await pauseUntil(() => live.read(root => root.querySelector('.fund-auto input')?.checked),
+      5000, 'dashboard opt-in reflected in exchange panel');
+    await screen.bringToFront();
+    await pauseUntil(() => live.read(root => root.querySelector('.fund-brief')?.innerText.includes('next selection')),
+      5000, 'uncharged prior selection');
+    await page.bringToFront();
+    await dashboardAuto.uncheck();
+    await pauseUntil(() => live.read(root => !root.querySelector('.fund-auto input').checked),
+      5000, 'dashboard opt-out reflected in exchange panel');
+    await screen.bringToFront();
+    assert.equal(models.length, 7);
     await screen.locator('body > h1').evaluate(node => node.after(Object.assign(document.createElement('h1'), {textContent:'BTC-USD'})));
     await pauseUntil(() => live.read(root => root.querySelector('#panel-market').hidden &&
       !root.querySelector('.fund-preview') && !root.querySelector('#market-view')), 8000, 'ambiguous selection');
@@ -356,30 +403,36 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     await screen.close();
     await page.goto(extension + '/dashboard.html?venue=bulk&symbol=1000PEPE');
     await page.locator('#save:enabled').waitFor();
-    const fresh = await preview();
+    // A different tab opened after the prior one closes must honor opt-out.
+    await openSources();
+    await box.locator('.fund-card').first().waitFor();
+    const auto = box.getByRole('checkbox', {name:'Auto review'});
+    assert.equal(await auto.isChecked(), false);
+    assert.equal(models.length, 7);
+    const existingQueries = queries.length;
+    await auto.check();
+    const fresh = await reviewed(box, 8);
+    assert.ok(await preferences.locator('input').isChecked());
+    assert.equal(queries.length, existingQueries, 're-enabling uses the unconsumed selection');
     assert.equal(fresh.asset, '1000PEPE');
     assert.equal(fresh.market.pool, 'gt:1000PEPE:eth:sample');
     assert.deepEqual(fresh.articles.map(a => a.headline), ['Payments provider adds 1000PEPE support']);
-    await box.locator('.fund-submit').click();
-    await box.locator('.fund-reading').waitFor();
-    assert.deepEqual(models[4], fresh);
-    assert.equal(await box.locator('.fund-reading').innerText(), synthesis.summary);
     // A fabricated article reference must withhold the review and keep the originals.
     await page.goto(extension + '/dashboard.html?venue=bulk&symbol=SOL&bar=' + encodeURIComponent(JSON.stringify(bar)));
     await page.locator('#save:enabled').waitFor();
     fundamentalsEnv.COINGECKO_DEMO_API_KEY = 'market-fixture';
-    assert.deepEqual(await preview(), minute);
     contradict = true;
-    await box.locator('.fund-submit').click();
+    await openSources();
     await box.locator('.fund-error').waitFor();
+    assert.deepEqual(models.at(-1), minute);
     assert.match(await box.locator('.fund-error').innerText(), /Withheld.*1 standard use/);
     assert.equal(await box.locator('article').count(), 2);
-    assert.equal(await box.locator('.fund-submit,.fund-reading').count(), 0);
-    assert.equal(models.length, 6);
+    assert.equal(await box.locator('.fund-submit,.fund-reading,.fund-review-detail').count(), 0);
+    assert.equal(models.length, 9);
     assert.ok(newsRequests.length >= 8);
     assert.ok(queries.every(q => q.reviewVersion === 1));
     assert.deepEqual(errors, []);
-    console.log('PASS installed fundamentals, independent pairing, matching preview, 1m selection and 5m reselection');
+    console.log('PASS installed fundamentals, paired automatic reviews, single-request details, opt-out, candle and trade cutoffs');
   } catch (error) {
     console.error('models', models.map(m=>m.review), 'queries', queries.length);
     if (page) console.error(await page.locator('#status,#fundamentals,#fundamentals-settings,#ai-settings,.review-detail .fund-host').allTextContents(), errors);
