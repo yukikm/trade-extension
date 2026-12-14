@@ -2,19 +2,34 @@
 
 [Install the Chrome extension and check a live SOL market](README.md#local-setup-for-judges) · [Supported exchanges](README.md#supported-exchanges) · [Trade history](#import-history-into-trade-review) · [Language and data](#language-and-data)
 
-Perp Atlas supports **BULK, Pacifica, Phoenix Perp, Jupiter Perps and GMTrade only**. Use **Market** on an exchange to compare its prices with spot. To open the full dashboard, click the Perp Atlas icon on any tab outside these exchanges. Select **Data → Public market** and choose the exchange and symbol.
+Perp Atlas supports **BULK, Pacifica, Phoenix Perp, Jupiter Perps and GMTrade only**. Open **Market** beside an exchange chart for an AI review, CoinGecko data and related news. To open the full dashboard, click the Perp Atlas icon on any tab outside these exchanges. Select **Data → Public market** and choose the exchange and symbol.
 
 ## Install the extension
 
-1. Download and unzip the [v0.26.1 public beta](https://github.com/yukikm/trade-extension/releases/download/v0.26.1-beta/perp-atlas-0.26.1-beta.zip). Keep the extracted folder. If you are working from a source checkout, use its `extension/` folder directly.
+1. Download and unzip the [v0.27.0 public beta](https://github.com/yukikm/trade-extension/releases/download/v0.27.0-beta/perp-atlas-0.27.0-beta.zip). Keep the extracted folder. If you are working from a source checkout, use its `extension/` folder directly.
 2. Open `chrome://extensions` in desktop Chrome. Enable **Developer mode**, choose **Load unpacked** and select the folder that directly contains `manifest.json`.
 3. Pin Perp Atlas in Chrome’s Extensions menu and open a [supported market](README.md#supported-exchanges). If the panel is closed, click the extension icon. The dashboard opens on other sites.
 
 To update an unpacked installation, replace the contents of the same folder, click **Reload** on the extension card and refresh open trading tabs. Removing the extension can erase local data. Keep only one edition active to avoid duplicate panels.
 
+## Choose what to review
+
+| Your question | Where to start |
+| --- | --- |
+| What is happening now? | **Market** loads the current symbol’s prices and reports. Select **Get AI review** to [review the evidence and approve a request](#fundamentals-and-market-data). |
+| How did similar trades turn out? | **[Pick candle](#inspect-a-candle-without-leaving-the-exchange)** lets you select a closed candle. Run **Backtest this candle** to see wins, average P&L after costs and downside. |
+| How did my trade go? | **Review** shows [recent activity](#view-history-without-saving) and imported closes. Select a dated trade to see its P&L when available and the market at that time. |
+| What could I gain or lose? | **[Order](#estimate-an-order-before-placing-it)** estimates P&L after costs if a new position hits your take-profit or stop level. Perp Atlas never places the order. |
+
+## Use the local panel
+
+The [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.27.0-beta) includes hosted market and news reviews. You can skip this setup when using the beta.
+
+For a source checkout, load the `extension/` folder. To add article search and AI reviews, follow the [personal server setup](server/README.md#personal-local-setup) and run `npm run fundamentals`. In **Market → Connect news and AI**, enter the two separate codes from the terminal. Return to the panel and select **Refresh**.
+
 ## How market comparisons work
 
-Open **Market → Market analysis → Show comparison chart**. Select a closed candle, or focus the chart and press the left or right arrow to move one candle at a time. The market panel uses UTC. Its own five-minute interval can differ from the timeframe selected on the exchange.
+**Market** uses the latest closed five-minute candle. To check a particular interval, use **Pick candle** on the exchange chart and expand **Exchange and spot prices**. The panel uses UTC.
 
 - **Spot price and volume.** [CoinGecko](https://www.coingecko.com/) supplies spot candles through [GeckoTerminal](https://www.geckoterminal.com/). The panel compares the selected candle’s volume with the median of the previous 12 candles. Missing values appear as dashes.
 - **Comparable prices.** For USD markets, the panel expresses the difference between exchange and spot closing prices as a percentage of the spot close. For USDC markets it compares the two percentage moves. Jupiter and GMTrade use reference prices. These prices cannot prove an executable fill.
@@ -25,15 +40,17 @@ When you request missing spot candles, the data provider receives the pool and t
 
 ## Fundamentals and market data
 
-In the [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.26.1-beta), select a market or a closed candle, then choose **Search English news**. The hosted service runs on Cloudflare. News search requires no personal API key, invitation code or local server. AI explanations of size and trade comparisons require a separate invitation.
+In the [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.27.0-beta), select **Market**, a closed candle or a dated trade. The extension requests CoinGecko data and English reports from [Crypto Briefing](server/fundamentals-collection.md) for that asset and time. The hosted service runs on Cloudflare and requires no personal API key or invitation for these reviews. The [source build](#use-the-local-panel) uses the local API.
 
-1. Check the selected asset and interval in **Fundamentals and sources**.
-2. Open an article to check its source. You can read the results without sending them to AI.
-3. For optional analysis, select **Preview evidence for AI**, review the headlines, summaries and market metrics, then choose **Analyze this evidence** only if you want to submit them. Follow each citation to check the underlying article or market observation.
+1. **AI review** assesses the available market data and reports. For the first review, select **Get AI review** and open **Review what will be sent** to inspect the input. Choose **Review once** or **Review this trade once** for one request. You can also cancel and read the prices and articles without sending them to OpenAI.
+2. **CoinGecko** shows the available spot price, change over roughly 24 hours, trading volume, market cap and the selected spot candle. Check the UTC timestamps. The market snapshot and the pool candle may have different observation times.
+3. **Related news** lists reports from the seven days leading up to the selection, ordered by the publisher’s update time. Select a linked headline to view or copy its source URL. Some announcements have only an attributed summary. For a past candle or trade, expand **Following 7 days** to see up to a week of later reporting, limited to what is available today.
 
-Each search queries the news API for English articles matching the selected asset and time window. See the [Crypto Briefing search setup](server/fundamentals-collection.md). There is no background collection or reuse of previous search results. Articles are selected by publisher update dates. Articles updated during or after the candle provide background only. Historical analysis is a retrospective reference using content available now. A result is held for up to five minutes for that operation so the articles you confirm match the articles sent to AI.
+**What the AI sees.** The review uses available prices and up to five eligible reports from the preceding week through the selected time. Later reports stay out of the assessment. For a trade, the input may include direction and action, such as opening a long position. It excludes accounts, size, P&L and exact fill times. The search service receives the asset and a rounded time window. Historical results use the text available today and reported update times. Earlier versions may differ.
 
-The public beta lets you read articles without sending them to AI. The local edition requires a separate search code. A search discloses the asset and a rounded time window. For AI analysis, confirm the **English headlines, summaries and market metrics** before sending. The request excludes accounts, quantities, P&L and exact fill times. The public beta allows up to 10 analyses per IP address per UTC day, subject to a shared service budget. A failed verification never triggers an automatic retry. See the [design](docs/detail/fundamentals.md) and [server setup](server/README.md).
+**Automatic reviews are optional.** Choose **Enable automatic reviews in this tab** to approve the current review and subsequent selections for up to one hour. Choose **Turn off auto review** in the panel or reload the page to stop. Each AI submission uses one standard request, including requests that fail after dispatch. The public beta allows up to 10 requests per IP address per UTC day, subject to a shared service budget. [Comparison explanations](#optional-explanations) require a separate invitation.
+
+**If data is missing**, check the coverage message. An AI review can use the available source when the other is missing. If both are unavailable, no review runs. Search results expire within five minutes. **Refresh** requests fresh data and can start another AI review when automatic reviews are enabled. See the [design](docs/detail/fundamentals.md) and [server setup](server/README.md#fundamentals-sources-and-ai-analysis).
 
 The source build uses the [local API](server/README.md#personal-local-setup). For optional local market context, run `node server/market-api.js` on the same machine as Chrome and choose the local API as the spot source. To supply server credentials, follow [.env.example](.env.example) and run `node --env-file=.env server/market-api.js`. Keep credentials out of the extension.
 
@@ -169,19 +186,17 @@ Similar-trade statistics from direct GMTrade imports are not saved with a plan. 
 
 Click a market or a row in the exchange’s own interface, or use **Pick candle** to inspect the exchange chart. Perp Atlas changes the analysis in the same panel. In the public beta, use **Order**, **Market**, **Pick candle** and **Review** without leaving the exchange. Market, candle and review views follow the selected ticker even when the URL stays the same. If the selector is absent, Perp Atlas checks the exchange URL. Conflicting selections pause market detection. Order estimates also require the market on screen to match the order URL. Returning to **Order** restores the controls and scroll position for the same market. Editing the exchange size updates the estimate.
 
-If the panel covers a control, choose **Move right** or **Move left** to move it to the other side.
-
-In the public beta, **Market → Market analysis** shows the selected five-minute candle and relative spot volume. The panel compares USD closing prices using the oracle on Jupiter and GMTrade. For Pacifica and Phoenix, the panel shows the difference in percentage returns because the exchange quotes USDC and spot quotes USD. Choose **Show comparison chart** to inspect the two series. Closing the chart preserves your selection. The standalone dashboard still displays its chart by default.
+**Move and resize the panel.** Drag the title bar to move the panel and a corner to change its width and height. The browser remembers your layout for each exchange. Double-click an empty part of the title bar to reset it. For keyboard control, focus the dots at the top left or the grip at the bottom right and use the arrow keys.
 
 **Review** shows win rate and net P&L for up to 100 recent closes when a single imported source and account match. It also shows the last plan manually saved in this panel. In the public beta, full charts, trade details, saved plans, AI confirmation and realized P&L entry open in the same panel. Use **Back** or Esc to return to your previous position. Use **Widen** for larger tables and **Market, data & AI settings** to change the market or data source. Select a source to view or copy its URL.
 
-**News for a selected candle.** In the dashboard, open **News for selected candles** and grant access. The invite edition also requires a separate news code. Select a closed candle on the exchange and choose **Find news for this candle** to see headlines, publisher links, UTC publication times and gaps in archive coverage. For the regular edition, start the local market API first.
+**Review a specific entry or exit.** In **Review → Full trade review**, select a position in your imported history. Open **Fundamentals and sources** and choose **At open** or **At close**. Each selection uses the corresponding fill time. The closing view becomes available once the position has closed.
 
 | On the exchange | What appears in Perp Atlas |
 | --- | --- |
-| Select a closed candle | Exchange and spot prices, volume and imported fills for that interval. |
-| Click the current market name or switch markets | The latest closed five-minute price, 15-minute and one-hour changes, and the past hour’s range. Jupiter and GMTrade use oracle prices. When a single source and account match the market, verified net results include win rate and net P&L over up to 100 recent closes. |
-| Open order or trade history and click a row | The prices, size and P&L the row identifies. **Position details** opens the matching imported trade, including split fills. For a verified single entry and exit, **Compare 15, 30 and 60 min exits** checks available historical candles on BULK or on verified markets at Pacifica and Phoenix. |
+| Select a closed candle | The market and news at that close, an optional backtest and any matching imported fills. |
+| Click the current market name or switch markets | **AI review**, **CoinGecko** and **Related news** for the selected symbol. |
+| Open order or trade history and click a fill | The trade time, available P&L and a review of conditions at that time. If the time is missing, choose a dated row or import the history. **Position details** opens a matching imported trade. For a verified single entry and exit, **Compare 15, 30 and 60 min exits** checks available candles on BULK or on verified Pacifica and Phoenix markets. |
 | Open Positions and click a row | A snapshot of the selected position. Where available, see the distance from mark to liquidation. Type a hypothetical exit price or use **−1%** and **+1%** to change it without editing the exchange order. |
 | Return to a supported order field | Your pre-trade estimate and the settings for that market. The first link to a size field requires your selection. |
 
@@ -192,9 +207,12 @@ If you imported history before upgrading, open **Trade review** with **Data** se
 ## Inspect a candle without leaving the exchange
 
 1. On a supported chart, click **Pick candle** and select a closed, standard candlestick within 30 seconds. Press Esc to cancel. Ordinary chart clicks leave the panel alone.
-2. Check the UTC interval and the exchange prices alongside CoinGecko (GeckoTerminal) spot prices for the selected reference pool. Each move runs from open to close. **Close vs. spot** measures the closing price difference as a percentage of the spot close. Volume compares with the median of the preceding 12 equal intervals. Missing values appear as dashes.
-3. When the exchange prices match and a single imported source and account match, see its first 12 execution legs in that interval. Fills exactly at the end belong to the next candle. A reversal has two legs. Where verified, net P&L covers every position fully closed in that candle, including those outside the 12 displayed legs. Direct Jupiter imports show USD sizes. For direct GMTrade imports, **Trade net P&L** shows the total and the number of closes with verified costs out of all closes in the candle.
-4. Use **Pick another candle** to change the interval, or **Candle** to return after checking your order. **Backtest with order settings** compares the displayed sizes using historical prices through the selected close. Without a linked order, the panel uses default sizes. These estimates do not represent actual fills. If the order changed, check **Order** and select **Candle** again.
+2. Check the UTC interval. The [three review sections](#fundamentals-and-market-data) use the close as their cutoff. Expand **Exchange and spot prices** for the open, high, low, close and volume comparison. If the candle is still forming, wait for it to close.
+3. Choose **Backtest this candle**. With no linked order, it compares $1,000 and $500 positions held for 15 minutes in similar five-minute spot conditions. It uses up to three days of prices through the selected close. With a linked estimate, choose **Backtest with order settings** to use your sizes and rules.
+4. Read **Simulated net P&L**. Compare **Wins / total**, **Average** and **Worst 10% avg.** after assumed costs. Open **Method and cost assumptions** for the details. If no setups qualify, choose another candle or change the conditions in **Backtest details**. These results describe past setups and cannot predict a profit.
+5. Use **Pick another candle** to change the selection or **Candle** to return after checking your order. If the order changed, check **Order** and select **Candle** again.
+
+When the exchange prices and one imported account match, the panel shows the first 12 execution legs in that interval. Fills exactly at the end belong to the next candle. A reversal has two legs. Where verified, net P&L covers every position fully closed in that candle, including those outside the 12 displayed legs. Direct Jupiter imports show USD sizes. For direct GMTrade imports, **Trade net P&L** shows the total and the number of closes with verified costs out of all closes in the candle.
 
 If the spot feed returns HTTP 429, wait a moment and click **Candle** to retry the same interval. You can still inspect imported fills when the exchange prices match.
 
@@ -202,9 +220,10 @@ Choose **Position details** on a closing leg or a matched exchange history row t
 
 ## Estimate an order before placing it
 
-1. Open a supported order screen, for example [BULK SOL-USD](https://app.bulk.trade/trade/SOL-USD). Look for the panel in the lower left. Click the extension icon to reopen it.
-2. Match the unit to the exchange, click **Select order size field**, then click the exchange’s size input. On GMTrade, select **Size**. The Japanese form supports estimates and manual saves. Only the English form is a candidate for automatic recording and pauses. With no measured freshness limit in this version, orders go through and plans are not saved automatically in either language. On Jupiter, select the collateral **Amount** field instead. The extension reads the resulting position size shown on the order button.
-3. Check the direction, size, price source and timestamp. Change the comparison size, exit prices or estimated costs to see how they affect P&L. **Backtest this size** compares the two sizes in the panel. Check **Method and cost assumptions**, or switch to **Similar trades** to see imported results for the same asset, side, spot direction and volume range.
+1. Open a supported order screen such as [BULK SOL-USD](https://app.bulk.trade/trade/SOL-USD) and choose **Order** in the panel. Click the extension icon to reopen the panel if needed.
+2. Check the direction and match the unit to the exchange. Click **Select order size field**, then click the exchange’s size input. On GMTrade, select **Size**. On Jupiter, use **Select Amount (collateral) field** and click **Amount**. The extension reads the resulting position size shown on the order button.
+3. Check the size and price reference. **New position · P&L after costs** shows two possible outcomes if the entire size opens a new position. Compare the amount at the take-profit level with the amount at the stop. Open **Target, stop, costs and backtest settings** to change the percentages, comparison size or costs.
+4. Expand **Compare sizes and past results** for the breakdown. **Backtest this size** compares two sizes against past setups. **View similar trades** shows imported results for the same asset, side, spot direction and volume range. Choose **Save plan** to keep an estimate.
 
 Estimates depend on the price reference and cost assumptions. They cannot guarantee an execution price or account for every liquidation or liquidity constraint. Perp Atlas does not sign transactions or submit orders.
 
@@ -269,7 +288,9 @@ npx playwright install chromium
 npm run package
 ```
 
-The build creates `dist/perp-atlas-0.26.1.zip` with `manifest.json` at the archive root. This is the local edition. Use the public beta download for hosted news analysis.
+The build creates `dist/perp-atlas-0.27.0.zip` with `manifest.json` at the archive root. This is the local edition. Use the public beta download for hosted news analysis.
+
+For release checks, run `npm run package:release` to build and verify the local ZIP, hosted beta ZIP and offline demo. Run `npm run check:release -- --browser` to test both packaged editions and the demo in Chromium. Packaging leaves the hosted service unchanged.
 
 To check a public exchange screen, run `npm run test:chart-live -- pacifica --symbol=BTC --journey`. Choose `bulk`, `pacifica`, `phoenix`, `jupiter` or `gmtrade` and pass the ticker of a listed perpetual market with `--symbol`. In a temporary profile, the test selects a 5-minute candle, zooms and pans the chart, then selects a 15-minute candle. It checks UTC times, OHLC and the cutoff for similar trades. It then changes the size on the same ticket and compares both sets of exit estimates with the saved plan. On Jupiter it changes collateral and checks the displayed position size. The test runs without connecting a wallet, reading account history or placing an order.
 
