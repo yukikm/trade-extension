@@ -1249,28 +1249,25 @@
     // Changing view cancels the picker, including a queued MAIN-world injection.
     let selection;
     function cancelCandle(message = '', keepPreview = false) {
-      if (!selection) return;
-      const { token, feedback, controls, listeners, timer } = selection;
+      if (!selection) return false;
+      const { token, onEnd, listeners, timer } = selection;
       selection = null;
       clearTimeout(timer);
       listeners.abort();
-      for (const control of controls) control.disabled = false;
-      fixed(feedback, message);
+      onEnd(message);
       document.dispatchEvent(new Event('perp-atlas:cancel-' + token));
       if (!keepPreview) document.dispatchEvent(new Event('perp-atlas:chart-' + token + '-stop'));
+      return true;
     }
     const pickingField = () => size.status === 'picking' || price.status === 'picking';
-    async function selectCandle(feedback) {
-      if (selection || !active()) return;
-      if (pickingField()) {
-        fixed(feedback, tr('先に注文欄の選択を終了してください。', 'Finish selecting the order field first.'));
-        return;
-      }
-      const controls = [...shadow.querySelectorAll('#inspect-candle,#inspect-market-candle,#candle-again')];
+    async function selectCandle(onEnd) {
+      // End only the field picker. A previously linked input stays bound.
+      sizeBinder?.cancelPick();
+      priceBinder?.cancelPick();
       const token = crypto.randomUUID();
       const listeners = new AbortController();
       const end = () => cancelCandle(tr('足の選択を終了しました。', 'Candle selection ended.'));
-      selection = { token, feedback, controls, listeners, timer: setTimeout(end, 30_000) };
+      selection = { token, onEnd, listeners, timer: setTimeout(end, 30_000) };
       // Injection may still be queued when the user cancels. Only acknowledge
       // a picker that is still current in this document.
       document.addEventListener('perp-atlas:check-' + token, event => {
@@ -1283,9 +1280,6 @@
       document.addEventListener('keydown', escape, options);
       for (const frame of document.querySelectorAll('iframe[id^="tradingview_"]'))
         frame.contentDocument?.addEventListener('keydown', escape, options);
-      for (const control of controls) control.disabled = true;
-      fixed(feedback, tr('30秒以内にチャートのローソク足をクリックしてください。Escで終了します。',
-        'Click a candle on the chart within 30 seconds. Press Esc to cancel.'));
       const result = await send('live-chart', { token }).catch(() => null);
       if (selection?.token !== token || !active()) return;
       cancelCandle(result?.bar ? '' : result?.error || tr('足を特定できませんでした。', 'Could not identify the candle.'),

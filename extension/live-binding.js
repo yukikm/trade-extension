@@ -457,6 +457,7 @@
       publish('lost', last, null, message);
     }
     function cancelPick() {
+      if (!picking) return;
       stopPicker();
       if (target) sync();
       else publish('idle', null, null, tr('注文欄の選択を取り消しました。', 'Field selection canceled.'));
@@ -756,7 +757,7 @@
       const state = refresh();
       return { ...state, input: target, rawValue: state.rawValue ?? null };
     }
-    const api = { orderSnapshot, pick, reset, destroy, snapshot, refresh, canRemember, remember, restore, forget,
+    const api = { orderSnapshot, pick, cancelPick, reset, destroy, snapshot, refresh, canRemember, remember, restore, forget,
       tracks: input => target === input };
     return api;
   }

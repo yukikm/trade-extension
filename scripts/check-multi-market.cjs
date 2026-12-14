@@ -115,9 +115,10 @@ async function checkOrder(browser, venue, symbol, { chartPage, live = Boolean(ch
         await page.locator('.item-select--sizeUnit:visible').filter({ hasText: /^USD$/ }).waitFor();
       }
     }
-    assert.ok(await panel.read(root => !root.getElementById('pick-chart') &&
-      root.querySelectorAll('#inspect-candle:not([hidden]),#last-candle:not([hidden])').length === 1),
-    'one chart entry point per market');
+    assert.ok(await panel.read(root =>
+      !root.querySelector('#pick-chart,#inspect-market-candle') &&
+      root.querySelector('#inspect-candle:enabled[aria-pressed="false"]')?.checkVisibility()),
+    'the same candle picker stays available before and after inspecting a candle');
     const unit = ['bulk', 'gmtrade'].includes(venue) ? 'USD' : symbol;
     const quantity = unit === 'USD' ? '120' : venue === 'jupiter' ? '1' : '0.05';
     if (!live && venue === 'bulk') {
@@ -296,7 +297,7 @@ if (require.main === module) (async () => {
   for (const symbol of markets) {
     const locale = live || symbol === 'BTC' ? 'en-US' : 'ja-JP';
     const browser = await launchInstalled(locale,
-      live ? [] : ['--host-resolver-rules=MAP * ~NOTFOUND']);
+      live ? [] : ['--host-resolver-rules=MAP * ~NOTFOUND'], {offline:!live});
     try {
       browser.setDefaultTimeout(live ? 25000 : 8000);
       await workerInfo(browser, locale);

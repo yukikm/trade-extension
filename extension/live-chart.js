@@ -69,6 +69,9 @@ export async function pickChartBar(path, language = 'ja', token, expected = null
     return fail('');
   const frames = [...document.querySelectorAll('iframe[id^="tradingview_"]')]
     .filter((frame) => frame.checkVisibility() && frame.getBoundingClientRect().width > 0);
+  if (!frames.length)
+    return fail(tr('取引所チャートの表示を待ってから、もう一度「足を選択」を押してください。',
+      'Display one exchange chart and wait for it to load, then press Pick candle again.'));
   if (frames.length !== 1 || location.pathname !== path)
     return fail(tr('取引所チャートが1つ表示された状態で選び直してください。', 'Display one exchange chart and try again.'));
   const frame = frames[0];

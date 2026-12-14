@@ -216,7 +216,7 @@ async function connectedCandle(worker, panel, page, locale) {
 }
 
 async function check(locale) {
-  const browser = await launchInstalled(locale, ['--host-resolver-rules=MAP * ~NOTFOUND']);
+  const browser = await launchInstalled(locale, ['--host-resolver-rules=MAP * ~NOTFOUND'], {offline:true});
   const errors = [], requests = [];
   const slowEnd = start + 15 * minute;
   const release = Promise.withResolvers();
@@ -301,6 +301,18 @@ async function check(locale) {
         return await pauseUntil(async () => { const s = await display(); return s && predicate(s) && s; }, 6000, label);
       } catch (error) { console.error(await display(), errors); throw error; }
     };
+    const checkPicker = async active => {
+      const labels = locale === 'ja-JP' ? ['足を選択', '足を選択中'] : ['Pick candle', 'Picking candle'];
+      const picker = await panel.read(root => {
+        const button = root.getElementById('inspect-candle');
+        return {label:button.textContent.trim(), pressed:button.getAttribute('aria-pressed'),
+          orange:getComputedStyle(button).backgroundColor === 'rgb(255, 146, 95)',
+          visible:button.checkVisibility(), disabled:button.disabled, duplicate:!!root.getElementById('inspect-market-candle')};
+      });
+      assert.deepEqual(picker, {
+        label:labels[Number(active)], pressed:String(active), orange:active, visible:true, disabled:false, duplicate:false,
+      });
+    };
     const arm = async (button, change = {}) => {
       const before = await frame.evaluate(values => {
         window.selection = values;
@@ -308,6 +320,7 @@ async function check(locale) {
       }, { start, minutes:5, high:104, close:103, ...change });
       await panel.click(button);
       await frame.waitForFunction(reads => window.reads > reads, before);
+      await checkPicker(true);
     };
     const select = async (button, change) => {
       await arm(button, change);
@@ -347,6 +360,7 @@ async function check(locale) {
       }
       await panel.closeDetail(opened);
     };
+    await checkPicker(false);
     await canvas.click();
     assert.equal(await frame.evaluate(() => window.reads), 0, 'normal chart interaction must not inspect the chart');
     // Queue the real script until after a cancellation, as with a cold worker.
@@ -364,21 +378,55 @@ async function check(locale) {
       };
     });
     await panel.click('#inspect-candle');
+    await checkPicker(true);
     assert.match(await panel.read(root => root.getElementById('inspect-status').innerText), /market and news|市況と関連記事/);
     await pauseUntil(() => worker.evaluate(() => globalThis.injectionQueued), 3000, 'queued chart picker');
     await canvas.click(); // Escape now goes to the iframe, before MAIN-world injection.
     await page.keyboard.press('Escape');
+    await checkPicker(false);
+    // Start again while the old worker call is still blocked. Its late
+    // response must neither pick a candle nor overwrite the current prompt.
+    await arm('#inspect-candle');
     await worker.evaluate(() => globalThis.resumeInjection());
     await pauseUntil(() => worker.evaluate(() => globalThis.injectionFinished), 3000, 'discard canceled injection');
-    assert.equal(await frame.evaluate(() => window.reads), 0, 'a canceled injection must not read the chart');
+    assert.equal(await frame.evaluate(() => window.reads), 1, 'only the current injection may read the chart');
+    await checkPicker(true);
+    assert.match(await panel.read(root => root.getElementById('inspect-status').innerText), /30/);
+    await panel.click('#inspect-candle');
+    await checkPicker(false);
+    await canvas.click();
+    assert.equal(await frame.evaluate(() => window.exportsStarted || 0), 0, 'clicking the picker again releases the chart');
+
+    // A chart pick supersedes either order picker without changing the
+    // selected source, size unit or the exchange's actual input.
+    await panel.select('source', 'field');
+    await panel.click('#pick-price');
+    assert.match(await panel.read(root => root.getElementById('field-info').textContent), /Click the|クリックしてください/);
+    await arm('#inspect-candle');
+    assert.match(await panel.read(root => root.getElementById('field-info').textContent), /selection canceled|選択を取り消し/);
+    assert.equal((await panel.observation()).entrySource, 'field');
+    await panel.click('#inspect-candle');
+    await checkPicker(false);
+    await panel.select('source', 'market');
     await panel.setUnit('SOL');
     await panel.click('#pick-size');
-    await panel.click('#inspect-candle');
-    assert.match(await panel.read(root => root.getElementById('inspect-status').textContent), /order field first|注文欄の選択を終了/);
-    await page.keyboard.press('Escape');
-    assert.equal(await frame.evaluate(() => window.reads), 0, 'order field and chart pickers are mutually exclusive');
-    await select('#inspect-candle');
+    assert.ok(await panel.read(root => root.getElementById('size-line').checkVisibility()));
+    await arm('#inspect-candle');
+    assert.ok(await panel.read(root => root.getElementById('size-line').hidden && root.getElementById('unit').value === 'SOL'));
+    assert.equal(await page.locator('#quantity').inputValue(), '2');
+    await canvas.click();
     await until(s => s.metrics.includes('2.50×'), 'first selection opens in the panel');
+    await checkPicker(false);
+    // Starting another pick must leave the previous verified candle intact.
+    await arm('#inspect-candle', { start:start + 5 * minute, high:108 });
+    assert.equal(await panel.read(root => root.querySelector('#candle-again:enabled[aria-pressed="true"]')?.textContent),
+      locale === 'ja-JP' ? '選択を解除' : 'Cancel selection');
+    await panel.click('#inspect-candle');
+    await checkPicker(false);
+    assert.ok((await display()).metrics.includes('2.50×'));
+    await panel.click('#panel-order');
+    await panel.click('#last-candle');
+    await until(s => s.metrics.includes('2.50×') && s.labels.includes('12:00'), 'previous candle after canceled reselection');
     assert.deepEqual(await panel.read(root => [...root.querySelectorAll('.fund-brief > section > h3')].map(h => h.innerText)),
       locale === 'ja-JP' ? ['AIの講評','CoinGecko','関連記事'] : ['AI review','CoinGecko','Related news']);
     await connectedCandle(worker, panel, page, locale);
@@ -393,13 +441,15 @@ async function check(locale) {
     await page.keyboard.press('Escape');
     await pauseUntil(() => panel.read(root => /selection ended|選択を終了/.test(root.getElementById('inspect-status').textContent)),
       3000, 'Escape while exporting chart data');
+    await checkPicker(false);
+    assert.ok((await display()).metrics.includes('2.50×'), 'Escape during a new export keeps the selected candle');
     assert.equal(await frame.evaluate(() => { window.holdExport.resolve(); return window.exportsStarted; }), exportsBefore + 1);
     await panel.click('#panel-order');
     await arm('#inspect-candle');
     await panel.click('#panel-review');
     await pauseUntil(() => panel.read(root => root.getElementById('dashboard')?.checkVisibility()), 5000, 'inline review');
     assert.equal(browser.pages().length, tabs, 'opening review stays in the panel');
-    assert.equal(await panel.read(root => root.getElementById('inspect-candle').disabled), false);
+    await checkPicker(false);
     await canvas.click();
     assert.equal(await frame.evaluate(() => window.exportsStarted), exportsBefore + 1, 'opening review cancels the pick');
     const journal = await panel.openDetail('#dashboard');
@@ -411,10 +461,11 @@ async function check(locale) {
     // cancels a new selection started from the market view as well.
     await arm('#inspect-candle');
     await panel.click(locale === 'en-US' ? 'Market' : '銘柄');
+    await checkPicker(false);
     await arm('#inspect-candle');
     await page.locator('#quantity').click();
     await until(s => s.order, 'order field cancels pending selection');
-    assert.equal(await panel.read(root => root.getElementById('inspect-candle').disabled), false);
+    await checkPicker(false);
     await arm('#inspect-candle');
     await canvas.evaluate(node => node.click());
     await page.keyboard.press('Escape');
@@ -470,7 +521,8 @@ async function check(locale) {
     assert.ok(!mismatch.trades && !mismatch.metrics.includes('2.50×'));
 
     await page.locator('#market').click();
-    await select('#inspect-market-candle', { start:start + minute, minutes:1 });
+    await checkPicker(false);
+    await select('#inspect-candle', { start:start + minute, minutes:1 });
     const single = await until(s => s.metrics.includes('<1.00×'), 'a 0.995 ratio must stay below the median');
     assert.match(single.labels, /12:01/);
     assert.equal(single.trades, '', 'an empty fills section is omitted');
@@ -572,8 +624,8 @@ async function check(locale) {
     await until(s => /estimate changed|注文試算が変わりました/.test(s.labels), 'reject stale order');
     assert.equal(browser.pages().length, tabs);
     const clicks = await frame.evaluate(() => window.clicks);
-    assert.equal(clicks.filter(([trusted]) => trusted).length, 12);
-    assert.equal(clicks.length, 13);
+    assert.equal(clicks.filter(([trusted]) => trusted).length, 13);
+    assert.equal(clicks.length, 14);
     assert.ok(clicks.every(([, prevented]) => !prevented));
     // The chart and heading agree on a ticker absent from the route.
     // Neither the previous order nor the previous market's fills may follow it.

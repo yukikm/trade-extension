@@ -89,6 +89,11 @@
     #review-availability {padding:6px 12px;background:#142638;line-height:1.5}
     .card[data-review-unavailable] #insight :is(.review-intro,#auto-history,#review-summary) {display:none}
     #context-nav [aria-pressed=true] {color:#fffaf2;background:#1d354a;border-color:#ff7949}
+    #context-nav #inspect-candle {flex:1.2;min-width:66px}
+    #context-nav #inspect-candle[aria-pressed=true],#insight #candle-again[aria-pressed=true] {
+      background:#ff925f;color:#102131;border-color:#ff925f;font-weight:700
+    }
+    #context-nav #inspect-candle:focus-visible {outline:2px solid #fffaf2;outline-offset:-3px}
     #insight {font-variant-numeric:tabular-nums;overflow-wrap:anywhere;gap:12px}
     #insight .fundamentals .fund-card {border-top:1px solid #506579;padding-top:8px}
     #insight .block.fund-brief {gap:12px}
@@ -201,7 +206,7 @@
     };
     let chartSymbol = symbol;
     const historyOnly = historyPage && !editing;
-    const canPickCandle = () => !!chartSymbol && (editing || historyPage);
+    const tradingPage = editing || historyPage;
     const badge = shadow.querySelector('.bar .symbol');
     badge.textContent = chartSymbol || '';
     const title = {
@@ -240,9 +245,12 @@
     order.hidden = !editing;
     order.setAttribute('aria-pressed', String(editing));
     market.setAttribute('aria-pressed', 'false');
-    const inspect = button(tr('足を選択', 'Pick candle'), inspectCandle);
+    const pickLabel = tr('足を選択', 'Pick candle');
+    const againLabel = tr('別の足を選択', 'Pick another candle');
+    const inspect = button(pickLabel, inspectCandle);
     inspect.id = 'inspect-candle';
-    inspect.hidden = !canPickCandle();
+    inspect.hidden = !tradingPage;
+    inspect.setAttribute('aria-pressed', 'false');
     const candle = button(tr('選択足', 'Candle'), () => show(lastCandle));
     candle.id = 'last-candle';
     candle.hidden = true;
@@ -252,7 +260,7 @@
     feedback.setAttribute('role', 'status');
     nav.after(feedback);
     nav.append(order, market, inspect, candle, review, selected);
-    nav.hidden = !chartSymbol && !editing;
+    nav.hidden = !chartSymbol && !tradingPage;
     const controller = new AbortController();
     let orderScroll = 0, lastPlan;
     let current = 'order', lastRow, lastCandle, formingWatch, revision = 0;
@@ -305,34 +313,41 @@
     });
     let renderCandle = candleRenderer();
 
-    // A late selection must not overwrite a different view or a newly mounted market.
+    function setPicking(waiting) {
+      inspect.textContent = waiting ? tr('足を選択中', 'Picking candle') : pickLabel;
+      inspect.setAttribute('aria-pressed', String(waiting));
+      const again = view.querySelector('#candle-again');
+      if (again) {
+        again.textContent = waiting ? tr('選択を解除', 'Cancel selection') : againLabel;
+        again.setAttribute('aria-pressed', String(waiting));
+      }
+    }
+
+    // Keep the current view until a new candle is actually selected. The
+    // picker releases its own controls synchronously, even on a late reply.
     async function inspectCandle() {
-      if (!canPickCandle() || inspect.disabled || displayedMarket() !== chartSymbol) return;
-      if (current === 'candle') {
-        stopPublicReads?.('inspection');
-        ++revision;
-        stopForming();
-        lastCandle = null;
-        candle.hidden = true;
-        inspect.hidden = false;
-        view.replaceChildren();
+      if (cancelCandle(tr('足の選択を終了しました。', 'Candle selection ended.'))) return;
+      feedback.hidden = false;
+      card.scrollTop = 0;
+      if (!chartSymbol || displayedMarket() !== chartSymbol) {
+        feedback.textContent = tr('銘柄を確認中です。銘柄が表示されたら、もう一度押してください。',
+          'Checking the market. Try again once the symbol appears.');
+        return;
       }
       const hint = note(tr('足を選ぶと、確定時点の市況と関連記事を確認し、似た局面の損益を試算できます。',
         'Pick a candle to review the market and news at its close, then test returns in similar conditions.'));
-      const status = note('');
-      feedback.replaceChildren(hint, status);
-      feedback.hidden = false;
-      card.scrollTop = 0;
+      const status = note(tr('30秒以内にチャートのローソク足をクリックしてください。もう一度押すか、Escで解除できます。',
+        'Click a candle within 30 seconds. Press the button again or Esc to cancel.'));
+      feedback.replaceChildren(status, hint);
+      setPicking(true);
       const own = revision;
-      const bar = await selectCandle(status);
-      if (!active() || revision !== own || displayedMarket() !== chartSymbol) return;
-      if (bar) show({ kind: 'candle', bar });
-      else if (current === 'candle') {
-        const message = status.textContent;
-        show({kind:historyOnly ? 'review' : 'order'});
-        feedback.hidden = false;
+      const bar = await selectCandle(message => {
+        setPicking(false);
         feedback.textContent = message;
-      } else feedback.textContent = status.textContent;
+        feedback.hidden = !message;
+      });
+      if (bar && active() && revision === own && displayedMarket() === chartSymbol)
+        show({ kind: 'candle', bar });
     }
 
     function stopForming() {
@@ -341,7 +356,6 @@
       formingWatch = null;
       lastCandle = null;
       candle.hidden = true;
-      inspect.hidden = !canPickCandle();
     }
 
     function formingCandle(bar, again) {
@@ -352,7 +366,7 @@
       let reading = false;
       const discard = message => {
         if (watch.signal.aborted) return;
-        stopPublicReads?.('inspection');
+        if (current === 'candle') stopPublicReads?.('inspection');
         stopForming();
         if (current === 'candle') view.replaceChildren(note(message || tr('チャートが変わりました。足を選び直してください。',
           'The chart changed. Select a candle again.')), again);
@@ -383,7 +397,6 @@
           document.dispatchEvent(new Event(eventName + '-verified'));
           lastCandle = { kind: 'candle', bar: result.bar };
           candle.hidden = false;
-          inspect.hidden = true;
         }
       }
       const timer = setTimeout(close, Math.max(0, end - Date.now()));
@@ -744,6 +757,7 @@
       if (followsMarket && (!chartSymbol || displayedMarket() !== chartSymbol ||
           (pick.kind === 'market' && pick.symbol !== chartSymbol))) return;
       closeDetail?.();
+      cancelCandle();
       const returning = formingWatch && pick === lastCandle;
       if (returning && current === 'candle') {
         formingWatch.refresh();
@@ -753,20 +767,11 @@
       stopPublicReads?.('inspection');
       const own = ++revision;
       const valid = () => active() && own === revision && (!followsMarket || displayedMarket() === chartSymbol);
-      cancelCandle();
       if (current === 'order' && pick.kind !== 'order') orderScroll = card.scrollTop;
       current = pick.kind;
       feedback.hidden = true;
       if (current === 'candle') lastCandle = pick;
-      inspect.hidden = !canPickCandle() || Boolean(lastCandle);
       candle.hidden = !lastCandle;
-      nav.querySelector('#inspect-market-candle')?.remove();
-      if (current === 'market' && canPickCandle() && lastCandle) {
-        const another = button(tr('足を選択', 'Pick candle'), inspectCandle);
-        another.id = 'inspect-market-candle';
-        candle.before(another);
-        candle.hidden = true;
-      }
       const isRow = current === 'position';
       const history = current === 'history';
       if (history) {
@@ -785,7 +790,7 @@
       badge.textContent = (history ? asset : chartSymbol) || '';
       card.toggleAttribute('data-insight', analysis);
       card.setAttribute('aria-label', analysis ? title[current] ?? candle.textContent : tr('注文前分析', 'Pre-trade analysis'));
-      nav.hidden = !chartSymbol && !lastRow && !editing;
+      nav.hidden = !chartSymbol && !lastRow && !tradingPage;
       const comparing = current === 'analysis' || current === 'similar';
       for (const [node, pressed] of [[order, !analysis || comparing], [market, current === 'market'],
         [selected, isRow], [candle, current === 'candle'], [review, !review.disabled && (current === 'review' || history)]])
@@ -804,8 +809,9 @@
         return;
       }
       if (current === 'candle') {
-        const again = button(tr('別の足を選択', 'Pick another candle'), inspectCandle);
+        const again = button(againLabel, inspectCandle);
         again.id = 'candle-again';
+        again.setAttribute('aria-pressed', 'false');
         view.append(el('div', 'topline', el('h3', '', name), note(tr('選択したローソク足', 'Selected candle'))));
         if (returning) formingWatch.refresh();
         else if (pick.bar.provisional) formingCandle(pick.bar, again);
@@ -904,7 +910,6 @@
           stopForming();
           lastCandle = null;
           candle.hidden = true;
-          inspect.hidden = !canPickCandle();
         }
         if (showing) show({kind:historyOnly ? 'review' : 'order'});
       }
@@ -916,12 +921,10 @@
         stopForming();
         lastRow = lastCandle = lastPlan = null;
         selected.hidden = candle.hidden = feedback.hidden = true;
-        nav.querySelector('#inspect-market-candle')?.remove();
         chartSymbol = next;
         badge.textContent = next || '';
         market.hidden = !next;
-        nav.hidden = !next && !editing;
-        inspect.hidden = !canPickCandle();
+        nav.hidden = !next && !tradingPage;
         renderCandle = candleRenderer();
         auto?.reset();
         if (current === 'order') return;
