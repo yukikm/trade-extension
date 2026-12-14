@@ -6,7 +6,7 @@ Perp Atlas supports **BULK, Pacifica, Phoenix Perp, Jupiter Perps and GMTrade on
 
 ## Install the extension
 
-1. Download and unzip the [v0.30.0 public beta](https://github.com/yukikm/trade-extension/releases/download/v0.30.0-beta/perp-atlas-0.30.0-beta.zip). Keep the extracted folder. If you are working from a source checkout, use its `extension/` folder directly.
+1. Download and unzip the [v0.30.1 public beta](https://github.com/yukikm/trade-extension/releases/download/v0.30.1-beta/perp-atlas-0.30.1-beta.zip). Keep the extracted folder. If you are working from a source checkout, use its `extension/` folder directly.
 2. Open `chrome://extensions` in desktop Chrome. Enable **Developer mode**, choose **Load unpacked** and select the folder that directly contains `manifest.json`.
 3. Pin Perp Atlas in Chrome’s Extensions menu and open a [supported market](README.md#supported-exchanges). If the panel is closed, click the extension icon. The dashboard opens on other sites.
 
@@ -24,7 +24,7 @@ To update an unpacked installation, replace the contents of the same folder, cli
 
 ## Use the local panel
 
-The [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.30.0-beta) includes hosted market and news reviews. You can skip this setup when using the beta.
+The [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.30.1-beta) includes hosted market and news reviews. You can skip this setup when using the beta.
 
 For a source checkout, load the `extension/` folder. To add article search and AI reviews, follow the [personal server setup](server/README.md#personal-local-setup) and run `npm run fundamentals`. In **Market → Connect news and AI**, enter the two separate codes from the terminal. Return to the panel and select **Refresh**.
 
@@ -41,7 +41,7 @@ When you request missing spot candles, the data provider receives the pool and t
 
 ## Fundamentals and market data
 
-In the [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.30.0-beta), select **Market**, a closed candle or a dated trade. The extension requests CoinGecko data and English reports from [Crypto Briefing](server/fundamentals-collection.md) for that asset and time. The hosted service runs on Cloudflare and requires no personal API key or invitation for these reviews. The [source build](#use-the-local-panel) uses the local API.
+In the [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.30.1-beta), select **Market**, a closed candle or a dated trade. The extension requests CoinGecko data and English reports from [Crypto Briefing](server/fundamentals-collection.md) for that asset and time. The hosted service runs on Cloudflare and requires no personal API key or invitation for these reviews. The [source build](#use-the-local-panel) uses the local API.
 
 1. **AI review** assesses the available market data and reports. Markets and candles open with an **Overview**. Trades show **Decision at the fill** and **What followed**. Expand **Details** or **Decision details** for price and volume, the timing of reports and conflicting signals. Expanding the review uses the same response.
 2. **CoinGecko** shows the spot price, changes over about 1 hour, 6 hours, 24 hours and 7 days, daily volume and its change from the previous day, and market cap. The 24-hour graph and range use hourly observations. They can miss intrahour extremes. Open **Market details** for the change in market cap, volume as a share of market cap, pool volume compared with the median of the prior 12 candles and, where available, the exchange move and USD close premium or discount. Check the UTC timestamps. The market snapshot and pool candle may differ in time. Missing comparisons are omitted.
@@ -116,10 +116,12 @@ In **Review**, choose **Analyze last 50 with AI** above the history you want to 
 | History | What counts as one record | What the outcome counts mean |
 | --- | --- | --- |
 | Exchange activity | A closed position on BULK or Phoenix, or a fill on the other exchanges. Several fills can belong to one position. | Reported gross results on closes and reductions, before costs. |
-| On-screen history | An eligible row from the visible exchange table. | The account is unverified, so the review excludes displayed P&L. |
+| On-screen history | An eligible row from the visible exchange table. The account remains unverified. | Gains, losses and zero results on closes and reductions from an explicitly labeled **Realized P&L** column. Whether the exchange includes fees is unknown. |
 | Imported history | A closed position. In **Full trade review**, the selected account and filters apply across pages. | Known net results or [GMTrade trade net results](#gmtrade-fees-and-trade-net-pl). |
 
-Each review uses the newest eligible records from one list. It skips funding payments and unfilled orders. Missing outcomes stay unknown. Open **Counts and date range** to compare the earlier and later halves, long and short positions, actions and known holding times. Closely spaced records and repeated directions refer to adjacent records in the same market. They can reflect split fills.
+Each review uses the newest eligible records from one list. It skips funding payments and unfilled orders. The trade count can exceed the outcome count. For example, if the screen shows 30 opens or adds and 20 closes with realized results, the button shows 50 and the review counts 20 outcomes. Zeros shown on opens or adds never count as break-even results. Missing values and a generic **P&L** column leave the outcome unknown.
+
+Open **Counts and date range** to compare the earlier and later halves, long and short positions, actions and known holding times. Closely spaced records and repeated directions refer to adjacent records in the same market. They can reflect split fills.
 
 **Trading patterns**, **What worked**, **What to improve** and **Next time** come from one standard AI request. Hiding and showing the result uses no further allowance. **Analyze again** starts a new request.
 
@@ -321,7 +323,7 @@ npx playwright install chromium
 npm run package
 ```
 
-The build creates `dist/perp-atlas-0.30.0.zip` with `manifest.json` at the archive root. This is the local edition. Use the public beta download for hosted news analysis.
+The build creates `dist/perp-atlas-0.30.1.zip` with `manifest.json` at the archive root. This is the local edition. Use the public beta download for hosted news analysis.
 
 For release checks, run `npm run package:release` to build and verify the local ZIP, hosted beta ZIP and offline demo. Run `npm run check:release -- --browser` to test both packaged editions and the demo in Chromium. Packaging leaves the hosted service unchanged.
 

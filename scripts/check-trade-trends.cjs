@@ -8,7 +8,7 @@ const { extension, launchInstalled, panelDriver, pauseUntil, workerInfo } = requ
 const { replaceJournal } = require('./history-fixture.cjs');
 
 const output = {
-  ja: { summary:'今回の履歴ではロングの決済が続きました。', strengths:'方向が一貫していました。',
+  ja: { summary:'今回の履歴では同じ方向の決済が続きました。', strengths:'方向が一貫していました。',
     weaknesses:'件数が少なく、好調かどうかは判断できません。', next:'次回は決済前後の値動きを比較すると、タイミングを検証できます。' },
   en: { summary:'Long and short closes occurred equally often.', strengths:'Long positions had more positive outcomes.',
     weaknesses:'More losses appeared on the short side.', next:'Compare the conditions before long and short closes next time.' },
@@ -56,7 +56,7 @@ async function checkPanel(context, worker) {
   await page.route(url, route => route.fulfill({contentType:'text/html',
     body:'<!doctype html><meta charset="utf-8"><h1>SOL-USD</h1>' +
       '<table aria-label="Trade History"><thead><tr><th>Time</th><th>Symbol</th><th>Side</th>' +
-      '<th>Filled Size</th><th>Price</th><th>Realized PnL</th><th>Status</th></tr></thead><tbody>' +
+      '<th>Filled Size</th><th>Price</th><th>PnL</th><th>Status</th></tr></thead><tbody>' +
       row(Date.UTC(2025,5,4)) + row(Date.UTC(2025,5,5)) + '</tbody></table>'}));
   await page.goto(url);
   await page.locator('aside[aria-label="Perp Atlas"]').waitFor();
@@ -77,9 +77,62 @@ async function checkPanel(context, worker) {
   assert.equal(request.locale, 'ja');
   assert.equal(request.stats.source, 'screen');
   assert.equal(request.stats.total.count, 2);
-  assert.equal(request.stats.basis, 'none', 'screen P&L is unverified');
+  assert.equal(request.stats.basis, 'none', 'a generic P&L column does not establish realized results');
   assert.equal(request.marketContext.covered, 2);
   assert.equal(request.marketContext.exits.withMove, 2);
+  await page.close();
+}
+
+async function checkBulkRealized(context, worker) {
+  await worker.evaluate(() => { requests.length = 0; });
+  const page = await context.newPage();
+  const session = await context.newCDPSession(page);
+  await session.send('Emulation.setTimezoneOverride', {timezoneId:'Asia/Tokyo'});
+  const url = 'https://app.bulk.trade/trade/SOL-USD';
+  // BULK renders a sticky header and virtual rows, including a two-part
+  // local clock. Opening fees must never become realized losses.
+  const headers = ['時間','マーケット','方向','価格','サイズ','価値','手数料','ステータス','実現利益'];
+  const rows = ['+$17.35','−$12.43','$0.00','+$5.88','-$0.34'].map((pnl,i) => {
+    const open = i === 4;
+    const cells = ['<span>2025-06-05</span><span>10:0' + (4-i) + ':12</span>', 'SOL-USD',
+      open ? 'ショートオープン' : 'ショートクローズ', '$100.00', open ? '4.92<br>SOL' : '1.23<br>SOL',
+      open ? '$492.00' : '$123.00', '-$0.34', '—', pnl];
+    return '<div class="group flex">' + cells.map(cell => '<div>' + cell + '</div>').join('') + '</div>';
+  });
+  await page.route(url, route => route.fulfill({contentType:'text/html',
+    body:'<!doctype html><meta charset="utf-8"><h1>SOL-USD</h1><style>.flex{display:flex;gap:12px}</style>' +
+      '<div class="w-full"><div class="sticky"><div><div class="flex">' +
+      headers.map(label => '<div><div><h3>' + label + '</h3></div></div>').join('') + '</div></div></div>' +
+      '<div><div><div><div>' + rows.join('') + '</div></div></div></div></div>'}));
+  await page.goto(url);
+  await page.locator('aside[aria-label="Perp Atlas"]').waitFor();
+  const panel = await panelDriver(page);
+  await panel.click('#panel-review');
+  const label = await pauseUntil(() => panel.read(root =>
+    Array.from(root.querySelectorAll('#auto-history .trend-run'), button => button.textContent)
+      .find(text => text.includes('Asia/Tokyo'))), 6000, 'BULK time zone choice');
+  assert.match(label, /5件/);
+  assert.deepEqual(await worker.evaluate(() => requests), []);
+  await panel.click(label);
+  await pauseUntil(() => panel.read((root, text) =>
+    root.querySelector('#auto-history .trend-result')?.innerText.includes(text), output.ja.summary), 6000, 'BULK review');
+  const [request] = await worker.evaluate(() => requests);
+  const {stats} = request;
+  assert.equal(stats.source, 'screen');
+  assert.equal(stats.basis, 'realized');
+  assert.deepEqual(stats.total, {count:5, wins:2, losses:1, flat:1});
+  assert.deepEqual(stats.short, stats.total);
+  assert.deepEqual(stats.open, {count:1, wins:0, losses:0, flat:0});
+  assert.deepEqual(stats.close, {count:4, wins:2, losses:1, flat:1});
+  assert.doesNotMatch(JSON.stringify(request), /\d+\.\d+|"pnl"|"fee"|"price"|"quantity"|"time"|"points"/i);
+  const {lead, breakdown} = await panel.read(root => {
+    const result = root.querySelector('#auto-history .trend-result');
+    return {lead:result.querySelector('p').innerText, breakdown:result.querySelector('details').textContent};
+  });
+  assert.equal(lead, '決済4件中4件で実現損益を確認。利益2件・損失1件・損益ゼロ1件。');
+  assert.match(breakdown, /実現損益/);
+  assert.match(breakdown, /2勝\s*1敗\s*1分/);
+  assert.match(breakdown, /2025-06-05 01:04 UTC/);
   await page.close();
 }
 
@@ -222,9 +275,10 @@ async function checkImported(page, worker) {
     const {worker, manifest:{id}} = await workerInfo(context, 'ja-JP');
     await mockEndpoint(worker);
     await checkPanel(context, worker);
+    await checkBulkRealized(context, worker);
     await checkDashboard(context, worker, id);
     assert.deepEqual(errors, []);
-    console.log('PASS manual trend review in panel and dashboard, 2–50 trades, retry, privacy, scope and responsive layout');
+    console.log('PASS manual trend review in panel and dashboard, BULK realized results, 2–50 trades, retry, privacy, scope and responsive layout');
   } finally {
     await context?.close();
     await fs.rm(copy, {recursive:true, force:true});

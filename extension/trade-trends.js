@@ -26,7 +26,8 @@
     if (basis === 'none') {
       if (unknown(total) !== total.count) return false;
     } else if (unknown(total) === total.count ||
-        !(source === 'auto' && basis === 'gross' || source === 'import' && ['net', 'tradeNet'].includes(basis))) return false;
+        !(source === 'auto' && basis === 'gross' || source === 'screen' && basis === 'realized' ||
+          source === 'import' && ['net', 'tradeNet'].includes(basis))) return false;
     // Each partition must fit the sample, including its unknown outcomes.
     // Some rows lack a direction, action or verified opening time.
     function fits(keys, complete = false) {
@@ -43,7 +44,11 @@
 
   function outcome(row, basis, action) {
     if (basis === 'none' || !['close','reduce'].includes(action)) return;
-    const amount = basis === 'gross' ? row.pnl : Object.hasOwn(row, basis + 'Exact') ? row[basis + 'Exact'] : row[basis];
+    // Screen previews distinguish explicitly realized values from generic
+    // P&L. Use only their sign, without assuming how fees were handled.
+    if (basis === 'realized' && row.pnlKind !== 'realized') return;
+    const amount = basis === 'gross' || basis === 'realized' ? row.pnl :
+      Object.hasOwn(row, basis + 'Exact') ? row[basis + 'Exact'] : row[basis];
     if (!(typeof amount === 'number' || (typeof amount === 'string' && /^[+-]?\d+(?:\.\d+)?$/.test(amount))) ||
         !Number.isFinite(Number(amount))) return;
     return amount > 0 ? 'wins' : amount < 0 ? 'losses' : 'flat';
@@ -70,7 +75,7 @@
     const sample = selected.sort((a,b) => b.time - a.time).slice(0, limit);
     if (!sample.length) return null;
     const tradeNet = ({ row }) => Object.hasOwn(row, 'tradeNet') || Object.hasOwn(row, 'tradeNetExact');
-    const basis = source === 'screen' ? 'none' : !imported ? 'gross' :
+    const basis = source === 'screen' ? 'realized' : !imported ? 'gross' :
       sample.every(tradeNet) ? 'tradeNet' : sample.some(tradeNet) ? 'none' : 'net';
     const stats = { source, basis };
     for (const key of groups) stats[key] = { count:0, wins:0, losses:0, flat:0 };

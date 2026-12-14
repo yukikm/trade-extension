@@ -40,7 +40,7 @@ test('partial reductions are gross observations, opening P&L and unknowns are ex
   assert.equal(validStats(stats), true);
 });
 
-test('unverified on-screen P&L, ambiguous BULK times and private fields stay out', () => {
+test('ambiguous on-screen P&L, unresolved BULK times and private fields stay out', () => {
   const row = { kind:'history', symbol:'SOL', action:'open', side:'long', quantity:12345,
     id:'private', account:'wallet', bulkClock:{times:[now, now-3_600_000]}, pnl:-99999, time:null };
   const opts = { source:'screen', now };
@@ -53,6 +53,34 @@ test('unverified on-screen P&L, ambiguous BULK times and private fields stay out
   assert.deepEqual(stats.within5m, group(0));
   assert.equal(validStats(stats), true);
   assert.doesNotMatch(JSON.stringify(stats), /private|wallet|12345|99999|SOL|BTC|\d{13}/);
+});
+
+test('only explicit realized exit amounts on screen contribute to outcome counts', () => {
+  const opts = { source:'screen', symbol:'SOL', now };
+  const row = { kind:'history', side:'short', action:'close', pnlKind:'realized', pnl:1234.56 };
+  const rows = [
+    row, { ...row, action:'reduce', pnl:-1234.56 }, { ...row, action:null, exit:120, pnl:0 },
+    { ...row, action:'add', pnl:-1 }, { ...row, action:'open', pnl:0 },
+    { ...row, pnlKind:'unrealized' }, { ...row, pnlKind:'unknown' }, { ...row, pnl:null },
+    { ...row, action:null }, { ...row, pnl:NaN },
+  ].map((r, index) => ({ ...r, time:now - index * 60_000 }));
+  const { stats, points } = summarize(rows, opts);
+  assert.equal(validStats(stats), true);
+  assert.equal(stats.basis, 'realized');
+  assert.deepEqual(stats.total, group(10,1,1,1));
+  assert.deepEqual(stats.short, stats.total);
+  assert.deepEqual(stats.close, group(6,1,0,1));
+  assert.deepEqual(stats.reduce, group(1,0,1));
+  assert.deepEqual(stats.open, group(1));
+  assert.deepEqual(stats.add, group(1));
+  assert.deepEqual(stats.newer, group(5,1,1,1));
+  assert.doesNotMatch(JSON.stringify({stats, points}), /1234\.56|pnl/i);
+  for (const basis of ['gross','tradeNet','net','none']) assert.equal(validStats({...stats, basis}), false);
+  assert.equal(validStats({...stats, source:'auto'}), false);
+  const missing = summarize(rows.slice(3), opts).stats;
+  assert.equal(validStats(missing), true);
+  assert.equal(missing.basis, 'none');
+  assert.equal(validStats({...missing, basis:'realized'}), false);
 });
 
 test('imported closes respect fractional cutoff, holding buckets and exact settled outcomes', () => {

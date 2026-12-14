@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import schema from '../docs/detail/fundamentals-output.schema.json' with { type: 'json' };
 import { canonicalHash, evaluateEvidence, modelInput, searchWindow, validOutput } from '../extension/fundamentals.js';
-import { prepareAnalysis, runAnalysis, validateSearch } from '../server/fundamentals-model.js';
+import { prepareAnalysis, prepareTrendAnalysis, runAnalysis, validateSearch } from '../server/fundamentals-model.js';
 
 const hour = 3_600_000;
 const end = Date.parse('2026-01-01T10:00:00Z');
@@ -34,6 +34,29 @@ async function fixture(versions = [article(1, end - hour)], metrics = market, bu
     inputHash: await canonicalHash(input), refs };
   return { request, snapshot, input };
 }
+
+test('screen reviews interpret realized exit fills without treating entries as missing results', () => {
+  const rows = ['open', 'add', 'reduce', 'reduce', 'close'].map((action, i) => ({
+    action, side:'long', time:end + i * 60_000, pnlKind:'realized', pnl:[0, 0, 4.29, -2.14, 0][i],
+  }));
+  function request(records) {
+    const {stats} = globalThis.PerpAtlasTradeTrends.summarize(records, {source:'screen', symbol:'SOL'});
+    return JSON.parse(prepareTrendAnalysis({version:1, locale:'ja', stats}).body);
+  }
+  const {input, instructions} = request(rows);
+  const {stats} = JSON.parse(input);
+  assert.equal(stats.basis, 'realized');
+  assert.deepEqual(stats.total, {count:5, wins:1, losses:1, flat:1});
+  assert.doesNotMatch(input, /4\.29|2\.14/);
+  assert.match(instructions, /Fee treatment is unknown/);
+  assert.match(instructions, /without repeating the totals/);
+  assert.match(instructions, /partial exits can belong to one position/);
+  assert.match(instructions, /Never count them as missing results/);
+  const entries = request(rows.slice(0, 2));
+  assert.equal(JSON.parse(entries.input).stats.basis, 'none');
+  assert.match(entries.instructions, /Never infer that the exchange or trader failed to record/);
+  assert.doesNotMatch(entries.instructions, /The exchange displays realized P&L/);
+});
 
 test('search accepts a market ticker and a coarse UTC window, or an opaque continuation', () => {
   const query = { version: 1, asset: 'SOL', bucketEnd: end + hour, hours: 25 };

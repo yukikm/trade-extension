@@ -13,6 +13,17 @@
     return node;
   }
 
+  function realizedSummary(stats) {
+    const {wins, losses, flat} = stats.total;
+    const known = wins + losses + flat;
+    const exits = stats.close.count + stats.reduce.count;
+    const scope = stats.reduce.count ? tr('決済・縮小', 'Closes and reductions') : tr('決済', 'Closes');
+    return tr(
+      scope + exits + '件中' + known + '件で実現損益を確認。利益' + wins + '件・損失' + losses + '件・損益ゼロ' + flat + '件。',
+      scope + ' with displayed realized P&L · ' + known + '/' + exits + ' · ' + wins + ' positive, ' +
+        losses + ' negative, ' + flat + ' flat.');
+  }
+
   function breakdown({stats, points}, context) {
     const details = element('details');
     const {wins, losses, flat} = stats.total;
@@ -28,7 +39,10 @@
       ['within5m', '同一銘柄で5分以内に続いた取引', 'Same market within 5 min'],
       ['sameSide', '同一銘柄で同じ方向が続いた取引', 'Same market and side as previous'],
     ];
-    if (known) {
+    if (stats.basis === 'realized') {
+      details.append(note(tr('画面に表示された実現損益を約定ごとに集計。新規・増玉は勝敗に含めません。',
+        'Counts use displayed realized P&L per fill. Opens and additions are excluded from outcomes.')));
+    } else if (known) {
       const basis = stats.basis === 'gross' ? tr('費用前損益', 'Gross P&L') :
         stats.basis === 'net' ? tr('純損益', 'Net P&L') : tr('取引純損益', 'Trade net P&L');
       details.append(note(tr(basis + 'を確認できた' + known + '件で勝敗を集計。', 'Outcomes use ' + basis + ' for ' + known + ' records.')));
@@ -116,7 +130,7 @@
           node.querySelector('.trend-run').focus();
           start();
         }));
-        node.append(note(tr('AIには方向・取引区分・市況などの集計のみを送信します。', 'AI receives aggregate counts of sides, actions and market context only.')));
+        node.append(note(tr('AIには方向・勝敗・市況などの集計のみを送信します。', 'AI receives aggregate counts of sides, outcomes and market context only.')));
       } else if (current.points.length < 2) {
         node.append(note(tr('日時のある取引が2件以上で傾向を分析できます。', 'Trend analysis needs at least two dated trades.')));
       } else render(current);
@@ -172,7 +186,9 @@
           const coverage = marketContext ? tr('市況・報道と照合 ' + marketContext.covered + '/' + n + '件',
             'Market or news context for ' + marketContext.covered + '/' + n) :
             tr('市況・報道を照合できず、取引履歴のみで分析', 'History only · no matching market data or news');
-          body.replaceChildren(element('h4', tr('取引の傾向', 'Trading patterns')), element('p', output.summary));
+          body.replaceChildren(element('h4', tr('取引の傾向', 'Trading patterns')));
+          if (stats.basis === 'realized') body.append(element('p', realizedSummary(stats)));
+          body.append(element('p', output.summary));
           for (const [field, title] of [['strengths', tr('良かった点', 'What worked')],
             ['weaknesses', tr('見直せる点', 'What to improve')], ['next', tr('次回の確認', 'Next time')]]) {
             const section = element('section');
