@@ -63,21 +63,35 @@
     #context-nav [aria-pressed=true] {color:#fffaf2;background:#1d354a;border-color:#ff7949}
     #insight {font-variant-numeric:tabular-nums;overflow-wrap:anywhere;gap:12px}
     #insight .fundamentals .fund-card {border-top:1px solid #506579;padding-top:8px}
-    #insight .fund-brief {gap:16px}
+    #insight .block.fund-brief {gap:12px}
     #insight .fund-brief > section:first-child {background:#213b50;border-radius:8px;padding:12px}
     #insight .fund-brief > section > h3 {font-size:15px;color:#fffaf2}
     #insight .fund-brief :is(p,div):empty {display:none}
     #insight .fund-brief .fund-actions {display:flex;flex-wrap:wrap;align-items:center;gap:8px}
     #insight .fund-brief .fund-actions button {font-size:12px;padding:5px 10px}
     #insight .fund-brief .fund-reading {font-size:14px;line-height:1.6}
-    #insight .fund-prices {gap:4px}
+    #insight .fund-brief .fund-jump {color:#ffdbad;border-color:#829bad}
+    #insight .fund-brief .fund-news {grid-template-columns:1fr auto;align-items:baseline}
+    #insight .fund-brief .fund-news > .block {grid-column:1/-1}
+    #insight .fund-news h3:focus-visible {outline:2px solid #ffdbad;outline-offset:2px}
+    #insight .fund-brief .fund-prices {gap:6px}
     #insight .fund-prices b {font:600 13px/1.4 ui-monospace,monospace;font-variant-numeric:tabular-nums}
     #insight .fund-prices a {justify-self:start}
-    #insight .fund-card {gap:4px;line-height:1.45}
+    #insight .fund-quote,#insight .fund-byline {display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+    #insight .fund-byline {justify-content:space-between}
+    #insight .fund-quote b:first-child {font-size:19px}
+    #insight .fund-quote svg {width:108px;max-width:30%;margin-left:auto}
+    #insight .fund-stats {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+    #insight .fund-stats .pair {display:grid;gap:1px;padding:3px 0;font-size:11px}
+    #insight .fund-stats b {text-align:left}
+    #insight .fund-more-market > .block {padding-block:8px}
+    #insight .fund-brief .fund-card {gap:4px;line-height:1.45}
+    #insight .fund-card strong {font-weight:600}
     #insight .fund-card a {color:#ffdbad;font-weight:550;text-underline-offset:3px}
     #insight .fund-card p[lang] {font-size:12px}
     #insight .fund-brief details {padding:0;border:0}
-    #insight .fund-brief summary {color:#c5d3dd}
+    #insight .fund-brief summary {color:#c5d3dd;cursor:pointer;font-size:12px}
+    #insight .fund-brief .fund-more-market summary {color:#ffdbad;padding:4px 0}
     #insight .fund-brief .fund-later {border-top:1px solid #506579;padding-top:8px}
     #insight :is(button,summary,a):focus-visible {outline:2px solid #ffdbad;outline-offset:2px}
     #insight .fundamentals h4 {font-size:14px;margin:0}
@@ -97,7 +111,7 @@
     #insight .note {line-height:1.55}
     #insight .results {table-layout:fixed}
     #insight .results th {vertical-align:bottom}
-    @media (pointer:coarse) {#context-nav button,#insight button {min-height:40px}}
+    @media (pointer:coarse) {#context-nav button,#insight button,#insight .fund-brief :is(a,summary) {min-height:40px}}
   `);
 
   // Require a market control or a full pair. An isolated ticker in an order

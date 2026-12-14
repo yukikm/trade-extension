@@ -1,7 +1,8 @@
 // Fetch only for an authenticated search. SQLite holds request/cost counters,
 // never articles or a reusable search result.
 import { createHash } from 'node:crypto';
-import { articleText, articleTopic, articleURL, articleUuid, parseInstant, compareInstant, searchWindow } from '../extension/fundamentals.js';
+import { articleText, articleTopic, articleURL, articleUuid, parseInstant, compareInstant, reviewSpan, searchWindow } from '../extension/fundamentals.js';
+import { geckoHeadlines } from './fundamentals-headlines.js';
 import { isMarketSymbol } from '../extension/markets.js';
 import { discoveredSpotSeries, knownSpotSeries, spotSearchUrl } from '../extension/spot-series.js';
 import { parseUniqueJson } from './explanation-model.js';
@@ -167,13 +168,13 @@ async function discoverPool(asset, fetcher, signal, access) {
 }
 
 // Request the same underlying coin used for the news query. The rounded
-// bucket covers a possible hour of private selection times, a 24h comparison
-// and some slack for the provider's hourly observations.
+// bucket covers a possible hour of private selection times and some slack
+// for hourly observations. One read covers both the daily and weekly views.
 async function coinGeckoHistory({ env, id, bucketEnd, now, started, fetcher, signal, review }) {
   const access = coinGeckoAccess(env);
   if (!access) return undefined;
   const { host, headers } = access;
-  const from = bucketEnd - 28 * hour;
+  const from = bucketEnd - (review ? 172 : 28) * hour;
   const to = Math.min(bucketEnd, now());
   const url = new URL('https://' + host + '/api/v3/coins/' + encodeURIComponent(id) + '/market_chart/range');
   url.search = new URLSearchParams({ vs_currency: 'usd', from: String(from / 1000), to: String(Math.floor(to / 1000)),
@@ -184,12 +185,12 @@ async function coinGeckoHistory({ env, id, bucketEnd, now, started, fetcher, sig
   const abort = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
   const response = await fetcher(url.href, { method: 'GET', headers, redirect: 'manual', cache: 'no-store',
     credentials: 'omit', signal: abort });
-  const data = await readPage(response, 32_768);
+  const data = await readPage(response, review ? 65_536 : 32_768);
   abort.throwIfAborted();
   // Never zip by array position. An out-of-order, missing or duplicate
   // observation must not attach a different hour's market cap or volume.
   function series(points, allowZero = false) {
-    if (!Array.isArray(points) || !points.length || points.length > 64) throw Error();
+    if (!Array.isArray(points) || !points.length || points.length > (review ? 192 : 64)) throw Error();
     const values = new Map();
     for (const point of points) {
       if (!Array.isArray(point) || point.length !== 2) throw Error();
@@ -235,8 +236,8 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
   const controllers = new Set();
   let stopped = false;
 
-  // Market-only reviews (including dates outside the article archive)
-  // must still be bounded even when there is no news page to reserve.
+  // Review history and the optional CoinGecko news page share a daily cap.
+  // Market-only reviews also count outside the article archive.
   function reserveHistory(rights) {
     const currentDay = Math.floor(now() / day);
     return transaction(() => {
@@ -318,6 +319,7 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
           sort: 'asc', limit: String(limit), include_content: 'false' });
         const { default: identifyLanguage } = await import('lande');
         const tokens = new Set();
+        let mixedCutoff;
         for (let page = 0; ; page++) {
           check();
           newsSignal.throwIfAborted();
@@ -335,47 +337,68 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
             sql.exec('UPDATE fundamental_search_budget SET retry=max(retry,?) WHERE singleton=1', retryAt);
             throw new ApiError(429, 'rate_limited');
           }
-          if (response.status === 401 || response.status === 403) throw new ApiError(503, 'source_unavailable');
+          if (response.status === 401 || response.status === 403) {
+            rows.clear();
+            throw new ApiError(503, 'source_unavailable');
+          }
           const payload = await readPage(response, review ? 4_194_304 : undefined);
           newsSignal.throwIfAborted();
+          check();
           let news, token;
           if (briefing) {
             if (!Array.isArray(payload) || payload.length > limit) throw Error();
             token = payload.length === limit ? payload.at(-1)?.id : null;
-            if (payload.length === limit && !articleUuid(token)) throw Error();
-            // Dense mixed feeds can fill all five pages with only the days
-            // AFTER a historical selection. If the first full page covers
-            // less than a fifth of the interval, spend the remaining pages
-            // on linked articles whose primary subject is this asset.
-            if (review && !page && token && payload.at(-1).timestamp * 1000 > through - (through - availableFrom) / 5) {
+            news = payload;
+          } else ({ news, next_page_token: token } = alpacaPage(payload));
+          // Commit only fully validated pages. Scan the whole page even
+          // after an error to retire conflicting or unverifiable revisions
+          // without dropping unrelated, previously checked headlines.
+          const additions = new Map();
+          const observed = now();
+          let invalidPage = briefing && news.length === limit && !articleUuid(token);
+          for (const item of news) {
+            try {
+              const raw = briefing ? briefingRow(item, publicId, asset, review) : item;
+              const row = briefing && !raw ? null : inspect(raw, asset, source, availableFrom, through, observed, identifyLanguage);
+              if (!row) {
+                if (briefing && review && (rows.has(item?.id) || additions.has(item?.id))) throw Error();
+                continue;
+              }
+              if (rights.deleted.includes(row.id)) continue;
+              const old = rows.get(row.id) ?? additions.get(row.id);
+              if (old && old.versionHash !== row.versionHash) throw Error();
+              if (!old) additions.set(row.id, row);
+            } catch (error) {
+              if (!review || !briefing) throw error;
+              rows.delete(item?.id);
+              invalidPage = true;
+            }
+          }
+          if (invalidPage || (token != null && (!nonempty(token) || token.length > 2048 || tokens.has(token)))) throw Error();
+          for (const [key, row] of additions) rows.set(key, row);
+          if (token == null) break;
+          if (review && briefing) {
+            const oldest = Math.ceil(payload.at(-1).timestamp * 1000);
+            if (!Number.isSafeInteger(oldest)) throw Error();
+            // Keep the first mixed page even when it is too dense to
+            // reach a historical selection in five requests. Search the
+            // narrower feed from its start and deduplicate any overlap.
+            if (!page && oldest > through - (through - availableFrom) / 5) {
+              mixedCutoff = oldest;
               url.searchParams.set('source', 'articles');
               url.searchParams.set('primary', 'true');
               continue;
             }
-            news = payload.map(item => briefingRow(item, publicId, asset, review)).filter(Boolean);
-          } else ({ news, next_page_token: token } = alpacaPage(payload));
-          check();
-          const observed = now();
-          for (const raw of news) {
-            const row = inspect(raw, asset, source, availableFrom, through, observed, identifyLanguage);
-            if (!row || rights.deleted.includes(row.id)) continue;
-            const old = rows.get(row.id);
-            if (old && old.versionHash !== row.versionHash) throw Error();
-            if (!old) rows.set(row.id, row);
-          }
-          if (token == null) break;
-          if (!nonempty(token) || token.length > 2048 || tokens.has(token)) throw Error();
-          if (review && briefing && page === 4) {
-            // Keep the validated results, but mark the unsearched tail of
-            // the provider's newest-first feed as incomplete.
-            const oldest = Math.ceil(payload.at(-1).timestamp * 1000);
-            if (!Number.isSafeInteger(oldest)) throw Error();
-            if (oldest >= availableFrom) gaps.push({from:availableFrom, to:Math.min(through, oldest) + 1, reason:'page_limit'});
-            break;
+            if (page === 4) {
+              mixedCutoff ??= oldest;
+              break;
+            }
           }
           tokens.add(token);
           url.searchParams.set(briefing ? 'after' : 'page_token', token);
         }
+        if (mixedCutoff >= availableFrom)
+          gaps.push({from:availableFrom, to:Math.min(through, mixedCutoff) + 1, reason:'page_limit'});
       }
     }
     try {
@@ -395,29 +418,59 @@ export function createFundamentalsCollection({ sql, transaction, env, scope, now
       }
       const history = () => coinGeckoHistory({ env, id, bucketEnd, now, started, fetcher, signal, review }).catch(() => null);
       // A review needs the market even when the article feed is empty or
-      // inaccessible. A failed page invalidates the entire article set.
+      // inaccessible. Only complete Crypto Briefing pages can stand alone.
       const marketRead = review && id && coinGeckoAccess(env) && reserveHistory(rights) ? history() : null;
       let newsFailure;
       try { await readNews(); }
       catch (error) {
         check();
         if (!review) throw error;
-        rows.clear();
-        newsFailure = error.code === 'rate_limited' ? 'rate_limited' : 'news_unavailable';
+        if (!briefing) rows.clear();
+        newsFailure = error?.code === 'rate_limited' ? 'rate_limited' : 'news_unavailable';
       }
       check();
       const versions = [], exclusions = [];
       for (const row of rows.values()) (row.exclusion ? exclusions : versions).push(row.exclusion || row.version);
-      const coinGecko = review ? await marketRead :
+      const historyRows = review ? await marketRead :
         briefing && rights.ai && !input.skipCoinGecko && versions.length ? await history() : undefined;
       check();
+      // Older clients and the model still use the same 28h series.
+      let coinGecko = historyRows, coinGeckoWeek;
+      if (review && historyRows) {
+        const split = historyRows.findIndex(row => row.at >= bucketEnd - 28 * hour);
+        if (split < 0 || historyRows.length - split > 64) coinGecko = null;
+        else if (split > 0) {
+          coinGecko = historyRows.slice(split);
+          coinGeckoWeek = historyRows.slice(0, split);
+        }
+      }
+
+      // The exact selection stays private. A version in the intersection
+      // of all possible prior weeks guarantees a report for this hour.
+      // The secondary feed lacks deletion IDs, so skip it under a takedown.
+      let geckoNews;
+      const access = review && briefing && id && coinGeckoAccess(env);
+      const newsThrough = Math.min(through, bucketEnd);
+      if (access?.host === 'pro-api.coingecko.com' && newsThrough >= availableFrom && !rights.deleted.length &&
+          !versions.some(v => {
+            const at = parseInstant(v.versionAvailableAt);
+            return at.time >= bucketEnd - reviewSpan && compareInstant(at, {time:bucketEnd - hour}) <= 0;
+          })) {
+        const timeout = Math.min(3000, started + 14_000 - now(), rights.expiresAt - now() - 500);
+        geckoNews = timeout > 0 && reserveHistory(rights) ? await geckoHeadlines({
+          id, headers:access.headers, from:availableFrom, through:newsThrough, fetcher, readPage,
+          signal:AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
+        }).catch(() => null) : null;
+        check();
+      }
       if (newsFailure) gaps.push({ from:availableFrom, to:through + 1, reason:newsFailure });
       if (availableFrom > from) gaps.push({ from, to: Math.min(availableFrom, to + 1), reason: 'archive_limit' });
       if (through < to && availableFrom <= to)
         gaps.push({ from: Math.max(availableFrom, through + 1), to: to + 1, reason: 'delayed' });
       return { version: 1, ...(review && { reviewVersion:1 }), searchMode: 'on_demand', asset, window: { from, to }, coveredIntervals: [],
         gaps, versions, exclusions, fetchedAt: now(), ...(discoveredPool && { discoveredPool }),
-        ...(coinGecko !== undefined && { coinGecko }) };
+        ...(coinGecko !== undefined && { coinGecko }), ...(coinGeckoWeek && { coinGeckoWeek }),
+        ...(geckoNews !== undefined && { geckoNews }) };
     } catch (error) {
       if (signal.aborted) throw signal.reason;
       if (error instanceof ApiError) throw error;

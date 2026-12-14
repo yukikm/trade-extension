@@ -1,5 +1,5 @@
 import { evidenceWindow, selectEvidence, validPage, modelInput, canonicalHash, validOutput,
-  evaluateEvidence, validReview } from './fundamentals.js';
+  evaluateEvidence, validReview, reviewDisplay } from './fundamentals.js';
 import { verifiedMarket } from './fundamentals-market.js';
 import { matchesPosition } from './fundamentals-position.js';
 import { erasureKey } from './account-erasure.js';
@@ -273,8 +273,9 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
           const data = await market(context, {tabId, documentId, signal, spotOnly:true}).catch(() => null);
           if (owner) await account(owner, context);
           if (data?.spot && data.market?.start === context.start && data.market.end === context.end) {
-            const { open, close, volume } = data.spot;
-            return reply({op:'error', code:'settings', fallback:{spot:{open, close, volume}, spotSource:data.label}});
+            const { open, high, low, close, volume } = data.spot;
+            return reply({op:'error', code:'settings', fallback:{spot:{open, high, low, close, volume},
+              spotSource:data.label, relativeVolume:data.market.volume}});
           }
         }
         throw failed('settings');
@@ -307,6 +308,7 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       view.snapshot = response.snapshotId;
       view.model = response.model;
       view.articles = { op: 'articles', context, selection, evidence:{ ...evidence, market:metrics },
+        ...reviewDisplay(response, context, selection),
         review:!!view.review, automatic:await autoEnabled(), fetchedAt: response.fetchedAt, searchOnly: !view.model,
         searchMode: response.searchMode, expiresAt: view.until, ai: !!view.model && (publicMode || active(await session(aiKey))) };
       await check();

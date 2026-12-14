@@ -403,6 +403,13 @@ async function publicApp(t, { env = {}, policy = {}, count = 1, onSearch, asset 
           short_context: 'The company said it will use the network for payments for all of its merchants in the United States.',
         })));
       }
+      if (url.origin + url.pathname === 'https://pro-api.coingecko.com/api/v3/news') {
+        assert.equal(req.headers.get('x-cg-pro-api-key'), 'offline-market');
+        assert.equal(req.headers.get('x-api-key'), null);
+        assert.deepEqual(Object.fromEntries(url.searchParams), {coin_id:coin, type:'news', per_page:'20', page:'1'});
+        return EdgeResponse.json([{type:'news', related_coin_ids:[coin], title:'Secondary headline',
+          posted_at:new Date(end - 7200000).toISOString(), url:'https://publisher.example/recent', source_name:'Publisher'}]);
+      }
       assert.equal(url.origin + url.pathname, coinGecko + '/api/v3/coins/' + coin + '/market_chart/range');
       assert.equal(req.headers.get('x-cg-pro-api-key'), demo ? null : 'offline-market');
       assert.equal(req.headers.get('x-cg-demo-api-key'), demo ? 'offline-demo' : null);
@@ -439,7 +446,8 @@ test('a public candle review keeps its selected interval, separate sources and s
   const token = operation(), search = {...query,reviewVersion:1};
   const page = await request('search',200,token,search);
   assert.ok(validPage(search,page));
-  assert.equal(calls(),2);
+  assert.equal(calls(),3);
+  assert.equal(page.geckoNews[0].title,'Secondary headline');
   const market = {start:query.bucketEnd - 60_000,end:query.bucketEnd};
   const review = {kind:'candle'};
   const selected = selectEvidence({...market,review,asset:query.asset},page,market);
@@ -451,9 +459,10 @@ test('a public candle review keeps its selected interval, separate sources and s
     snapshotId:page.snapshotId,inputHash:await canonicalHash(input)};
   const result = await request('analyze',200,token,body,{id:randomUUID()});
   assert.deepEqual(inputs,[input]);
+  assert.doesNotMatch(JSON.stringify(inputs),/Secondary headline|publisher\.example/);
   assert.deepEqual(result.analysis.synthesis.refs,['F1']);
   await request('analyze',409,token,body,{id:randomUUID()});
-  assert.equal(calls(),3);
+  assert.equal(calls(),4);
 });
 
 test('public fundamentals binds a newly discovered ticker to one spot pool before charging for analysis', async t => {

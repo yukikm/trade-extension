@@ -180,7 +180,8 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
   }
 
   function save(query, result, owner, license) {
-    const { version, asset, window, coveredIntervals, gaps, fetchedAt, versions, exclusions, searchMode, coinGecko, discoveredPool } = result;
+    const { version, asset, window, coveredIntervals, gaps, fetchedAt, versions, exclusions, searchMode,
+      coinGecko, coinGeckoWeek, geckoNews, discoveredPool } = result;
     if (result.cursor != null || !Array.isArray(versions) || !Array.isArray(exclusions)) throw stale();
     const meta = { version, asset, window, coveredIntervals, gaps, fetchedAt, ...(query.reviewVersion === 1 && { reviewVersion: 1 }),
       ...(discoveredPool !== undefined && { discoveredPool }),
@@ -206,7 +207,9 @@ export function createFundamentalsGate({ env, scope, sql, transaction, now = Dat
     for (let i = 0; i < count || !i; i += 50) {
       const start = Math.max(0, i - versions.length);
       const end = Math.max(0, i + 50 - versions.length);
-      const page = { ...meta, snapshotId, expiresAt, model, versions: versions.slice(i, i + 50),
+      const page = { ...meta, snapshotId, expiresAt, model,
+        ...(!i && coinGeckoWeek && { coinGeckoWeek }), ...(!i && geckoNews !== undefined && { geckoNews }),
+        versions: versions.slice(i, i + 50),
         exclusions: exclusions.slice(start, end), cursor: i + 50 < count ? random() : null };
       if (!validPage(query, page, now())) throw stale();
       pages.push(page);

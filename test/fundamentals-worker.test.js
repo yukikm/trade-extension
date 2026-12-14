@@ -133,6 +133,51 @@ async function reviewPanel(f) {
   return { source, receiver, articles, input, challenge };
 }
 
+test('reviews keep the weekly trend and indexed headlines local and respect both private cutoffs', async t => {
+  const f = reviewFixture(t);
+  const hour = 3600000;
+  const prior = hours => ({ ...f.page.coinGecko[0], at:end - hour * hours, priceUsd:200 - hours });
+  f.page.coinGeckoWeek = [prior(168)];
+  f.page.coinGecko.unshift(...Array.from({length:24}, (_, i) => prior(24-i)));
+  const report = publishedAt => ({source:'Example', title:'Indexed report',
+    publishedAt, url:'https://publisher.example/' + publishedAt});
+  const edited = {...report(trade.time - hour), revisedAt:trade.time};
+  f.page.geckoNews = [report(trade.time + 1), report(trade.time), edited,
+    {...report(trade.time - 2 * hour), revisedAt:trade.time + 1}, report(trade.time - 168 * hour - 1)];
+  const { articles, input } = await reviewPanel(f);
+  assert.deepEqual(articles.geckoNews, [report(trade.time), edited]);
+  assert.equal(articles.trend.week,32);
+  assert.equal(articles.trend.hour,199);
+  assert.equal(articles.trend.sixHours,194);
+  assert.equal(articles.trend.day.length,25);
+  assert.deepEqual(articles.trend.day.at(-1),[end,101]);
+  assert.doesNotMatch(JSON.stringify(input), /Indexed|publisher|trend|geckoNews|999/);
+  assert.deepEqual(Object.keys(input.coinGecko), ['current','previous']);
+});
+
+test('a chart never substitutes a different baseline for the daily percentage', async t => {
+  const f = reviewFixture(t);
+  for (let i = 1; i <= 25; i++) {
+    f.page.coinGecko.unshift({...f.page.coinGecko[0], at:end - i * 3600000 + (i === 24 ? 60000 : 0),
+      priceUsd:i === 25 ? 120 : 85});
+  }
+  const { articles } = await reviewPanel(f);
+  assert.equal(articles.selection.coinGecko.previous.priceUsd,120);
+  assert.equal(articles.trend.day,undefined);
+});
+
+test('a missing hourly point removes the trend line and incomplete comparisons', async t => {
+  const f = reviewFixture(t);
+  for (let i = 1; i <= 24; i++) {
+    if (i !== 6) f.page.coinGecko.unshift({...f.page.coinGecko[0],at:end - i * 3600000});
+  }
+  const { articles } = await reviewPanel(f);
+  assert.equal(articles.trend.hour,101);
+  assert.equal(articles.trend.sixHours,undefined);
+  assert.equal(articles.trend.week,undefined);
+  assert.equal(articles.trend.day,undefined);
+});
+
 test('a live fill uses the row asset, the last closed bar and only news available at the fill', async t => {
   const f = reviewFixture(t);
   const at = new Date(trade.time).toISOString(), later = new Date(trade.time + 1).toISOString();

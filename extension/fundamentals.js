@@ -116,6 +116,26 @@ export function articleURL(raw, source = 'benzinga') {
   } catch { return null; }
 }
 
+// CoinGecko's news index supplies publication dates but no revision history.
+// Keep these links outside the allowlisted article/model evidence path.
+export function validGeckoHeadline(item, from, through) {
+  if (!exact(item, ['title','source','url','publishedAt', ...(item?.revisedAt !== undefined ? ['revisedAt'] : [])]) ||
+      !stamp(item.publishedAt) || (item.revisedAt !== undefined && (!stamp(item.revisedAt) ||
+        item.revisedAt <= item.publishedAt || item.revisedAt > through)) ||
+      item.publishedAt < from || item.publishedAt > through ||
+      typeof item.title !== 'string' || !item.title || item.title.length > 320 ||
+      typeof item.source !== 'string' || !item.source || item.source.length > 100 ||
+      item.title !== articleText(item.title) || item.source !== articleText(item.source) ||
+      typeof item.url !== 'string' || item.url.length > 2048 || /[?#\\\s]/u.test(item.url)) return false;
+  try {
+    const url = new URL(item.url);
+    const path = decodeURIComponent(url.pathname);
+    return url.href === item.url && url.protocol === 'https:' && !url.port && !url.username && !url.password &&
+      /^[a-z0-9.-]+\.[a-z]{2,}$/.test(url.hostname) && path !== '/' &&
+      !/\/\/|\\|%[a-f\d]{2}|[\p{Cc}\p{Cf}]|\/(?:out|redirect|go|link|forward)(?:\/|$)/iu.test(path);
+  } catch { return false; }
+}
+
 // Names are optional synonyms. Preserve the exact tagged ticker including
 // multipliers and separators. For ordinary words like NEAR require capitals.
 const names = {SOL:/\bSolana\b/i, BTC:/\bBitcoin\b(?![- ](?:Cash|SV|Gold)\b)/i,
@@ -208,10 +228,12 @@ const validExclusion = v => validArticleId(v?.articleId) && parseInstant(v.known
 
 // A review can show a price without a contemporaneous cap or volume.
 // Missing measurements are explicit and never borrowed from another hour.
-function validSeries(rows, bucketEnd, fetchedAt, review = false) {
-  return Array.isArray(rows) && rows.length > 0 && rows.length <= 64 && rows.every((row, i) =>
+function validSeries(rows, bucketEnd, fetchedAt, review = false, older = false) {
+  const from = bucketEnd - (older ? 172 : 28) * HOUR;
+  const through = Math.min(older ? bucketEnd - 28 * HOUR - 1 : bucketEnd, fetchedAt);
+  return Array.isArray(rows) && rows.length > 0 && rows.length <= (older ? 192 : 64) && rows.every((row, i) =>
     exact(row, ['at', 'priceUsd', 'marketCapUsd', 'volume24hUsd']) &&
-    stamp(row.at) && row.at >= bucketEnd - 28 * HOUR && row.at <= Math.min(bucketEnd, fetchedAt) &&
+    stamp(row.at) && row.at >= from && row.at <= through &&
     (!i || row.at > rows[i - 1].at) &&
     Number.isFinite(row.priceUsd) && row.priceUsd > 0 &&
     ((review && row.marketCapUsd === null) || (Number.isFinite(row.marketCapUsd) && row.marketCapUsd > 0)) &&
@@ -227,6 +249,34 @@ export function coinGeckoContext(snapshot, end) {
   const current = atOrBefore(end);
   const previous = current && atOrBefore(current.at - DAY);
   return current && (previous || review) ? {current, previous:previous ?? null} : null;
+}
+
+// Display only. The server sees a rounded hour, so neither the graph nor
+// comparisons may use the rest of that hour after the selected close.
+export function reviewDisplay(snapshot, context, selection) {
+  if (!context.review || snapshot.reviewVersion !== 1 || selection.reason === 'pool_changed') return {};
+  const display = {};
+  const window = evidenceWindow(context);
+  if (window && snapshot.geckoNews !== undefined) {
+    display.geckoNews = snapshot.geckoNews?.filter(item =>
+      validGeckoHeadline(item, window.from + (window.subMs ? 1 : 0), Math.min(window.to, snapshot.fetchedAt))) ?? null;
+  }
+  const current = selection.coinGecko?.current;
+  if (!current || current.at > context.end) return display;
+  const prices = [...(snapshot.coinGeckoWeek ?? []), ...snapshot.coinGecko].filter(row => row.at <= current.at);
+  const near = hours => {
+    const target = current.at - hours * HOUR;
+    const point = prices.find(row => Math.abs(row.at - target) <= HOUR / 3);
+    return point?.priceUsd;
+  };
+  display.trend = { hour:near(1), sixHours:near(6), week:near(168) };
+  const day = prices.filter(row => current.at - row.at <= DAY + HOUR / 3);
+  // A gap must not look like an uninterrupted path or a full day's range.
+  if (day[0]?.at === selection.coinGecko.previous?.at && day.length > 1 && day.every((row, i) =>
+    !i || row.at - day[i - 1].at <= 1.5 * HOUR)) {
+    display.trend.day = day.map(({at, priceUsd}) => [at, priceUsd]);
+  }
+  return display;
 }
 
 const afterObservation = (date, pair) => compareInstant(parseInstant(date), {time:pair.current.at}) > 0;
@@ -248,6 +298,14 @@ export function validPage(query, page, now = Date.now(), firstPage = page) {
       !Array.isArray(page.versions) || !Array.isArray(page.exclusions) ||
       page.versions.length + page.exclusions.length > 50) return false;
   const {from, to} = page.window;
+  // Supplemental display data travels only on the first review page.
+  if (page.coinGeckoWeek !== undefined || page.geckoNews !== undefined) {
+    if (page !== firstPage || query.reviewVersion !== 1 ||
+        (page.coinGeckoWeek !== undefined && (!page.coinGecko ||
+          !validSeries(page.coinGeckoWeek, query.bucketEnd, page.fetchedAt, true, true))) ||
+        (page.geckoNews != null && (!Array.isArray(page.geckoNews) || page.geckoNews.length > 20 ||
+          !page.geckoNews.every(item => validGeckoHeadline(item, from, Math.min(to, page.fetchedAt)))))) return false;
+  }
   const inBounds = at => at && at.time >= from &&
     compareInstant(at, {time:Math.min(to, page.fetchedAt)}) <= 0;
   const interval = g => exact(g, ['from', 'to', 'reason']) && stamp(g.from) && stamp(g.to) && g.from >= from &&

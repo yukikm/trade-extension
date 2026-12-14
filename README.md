@@ -6,19 +6,19 @@ Review the market now or at the time of a trade, estimate profit and loss before
 
 ## Local setup for judges
 
-**[Download Perp Atlas v0.27.0 beta for Chrome (.zip)](https://github.com/yukikm/trade-extension/releases/download/v0.27.0-beta/perp-atlas-0.27.0-beta.zip)** · [SHA-256](https://github.com/yukikm/trade-extension/releases/download/v0.27.0-beta/perp-atlas-0.27.0-beta-SHA256SUMS.txt) · [Release notes](https://github.com/yukikm/trade-extension/releases/tag/v0.27.0-beta)
+**[Download Perp Atlas v0.27.1 beta for Chrome (.zip)](https://github.com/yukikm/trade-extension/releases/download/v0.27.1-beta/perp-atlas-0.27.1-beta.zip)** · [SHA-256](https://github.com/yukikm/trade-extension/releases/download/v0.27.1-beta/perp-atlas-0.27.1-beta-SHA256SUMS.txt) · [Release notes](https://github.com/yukikm/trade-extension/releases/tag/v0.27.1-beta)
 
 Use desktop Chrome with an internet connection. No wallet, funds, API key or local server required.
 
 1. **Unzip the download.** Keep the extracted folder containing `manifest.json` on your computer.
-2. **Load it in Chrome.** Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked** and select that folder. Check that **Perp Atlas 0.27.0** is enabled.
+2. **Load it in Chrome.** Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked** and select that folder. Check that **Perp Atlas 0.27.1** is enabled.
 3. **Open [Jupiter Perps · SOL](https://jup.ag/perps/long/SOL).** Leave your wallet disconnected. When SOL appears in the panel, choose **Market**. Look for **AI review**, **CoinGecko** and **Related news**. Prices and reports load automatically.
 4. **Try one review.** Select **Get AI review**, inspect what will go to OpenAI and choose **Review once**. You can read the data and news without sending anything to OpenAI. Automatic reviews require a separate choice and last up to one hour in this tab.
 5. **Test a past setup.** Choose **Pick candle**, then click an earlier closed candle on the exchange chart within 30 seconds. Check the UTC interval and select **Backtest this candle**. Look for wins, average profit or loss after costs and the average of the worst 10% of results.
 
-![SOL Market panel showing the AI review, CoinGecko data and the start of Related news](docs/images/market-0270-en.png)
+![SOL Market panel with a 24-hour chart, volume comparisons and dated headlines](docs/images/market-0271-en.png)
 
-*BULK, December 14, 2026. Scroll down in the panel for the article list.*
+*BULK, December 14, 2026. Select the report count to jump to Related news. Expand Market details to compare the exchange and spot pool.*
 
 The review uses up to five eligible reports from the seven days leading up to the selected time. For past candles and trades, **Following 7 days** shows later reporting separately. The AI review excludes those later reports.
 
@@ -50,7 +50,7 @@ Plans and imported history stay in Chrome. Automatic activity is on by default. 
 
 ## How CoinGecko API is used
 
-The public beta requests CoinGecko market data and Crypto Briefing reports for the selected asset and time. **CoinGecko** shows the available spot price, change over roughly 24 hours, trading volume and market cap. Perp Atlas also aligns spot candles from [GeckoTerminal](https://www.geckoterminal.com/) with exchange candles and fill timestamps. [How the review uses market data and news](README.en.md#fundamentals-and-market-data)
+The public beta requests CoinGecko market data and Crypto Briefing reports for the selected asset and time. **CoinGecko** shows price changes over 1 hour, 6 hours, 24 hours and 7 days when observations are available. Compare the change in daily volume with the price move. If coverage is sparse, the panel can also show headlines indexed by CoinGecko. These are for reading only. Perp Atlas also aligns spot candles from [GeckoTerminal](https://www.geckoterminal.com/) with exchange candles and fill timestamps. [How the review uses market data and news](README.en.md#fundamentals-and-market-data)
 
 [Data provided by CoinGecko](https://www.coingecko.com/)
 
@@ -62,9 +62,9 @@ The five integrations read public market and account data from Solana perpetual 
 
 **Move and resize the panel.** Drag the title bar to move the panel and a corner to change its width and height. The browser remembers your layout for each exchange. Double-click an empty part of the title bar to reset it. For keyboard control, focus the dots at the top left or the grip at the bottom right and use the arrow keys.
 
-- **From source** — Run `git clone https://github.com/yukikm/trade-extension.git` and select the [extension/](extension/) folder in **Load unpacked**. The live price check works directly. The [published beta](https://github.com/yukikm/trade-extension/releases/tag/v0.27.0-beta) includes hosted news analysis. The source version uses the [optional local API](server/README.md#personal-local-setup) and [.env.example](.env.example) for that feature.
+- **From source** — Run `git clone https://github.com/yukikm/trade-extension.git` and select the [extension/](extension/) folder in **Load unpacked**. The live price check works directly. The [published beta](https://github.com/yukikm/trade-extension/releases/tag/v0.27.1-beta) includes hosted news analysis. The source version uses the [optional local API](server/README.md#personal-local-setup) and [.env.example](.env.example) for that feature.
 - **Panel missing** — Reload a supported trading page and click **Extensions → Perp Atlas** in Chrome. On other sites this opens the dashboard. To change the interface language, use the dashboard’s top-right language button, then reload the trading tab.
 - **Missing prices or news** — Confirm the symbol and UTC time, then check the message in the affected section. Coverage varies by asset and date. If you see a rate limit, wait before choosing **Refresh**. With automatic reviews enabled, a fresh review uses another request.
 - **Uninstall** — Remove Perp Atlas at `chrome://extensions`. Removing it can erase locally saved plans and history.
 
-[Release source](https://github.com/yukikm/trade-extension/tree/v0.27.0-beta) · [User guide](README.en.md) · [Market data and calculations](README.en.md#how-market-comparisons-work) · [Build and verification](README.en.md#build-and-verify-a-release) · [Formal verification](verification/README.md)
+[Release source](https://github.com/yukikm/trade-extension/tree/v0.27.1-beta) · [User guide](README.en.md) · [Market data and calculations](README.en.md#how-market-comparisons-work) · [Build and verification](README.en.md#build-and-verify-a-release) · [Formal verification](verification/README.md)

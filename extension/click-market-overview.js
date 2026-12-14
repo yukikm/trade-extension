@@ -43,12 +43,13 @@ export function createMarketOverview({ permitted, clock = Date.now, fetcher = pu
     const perp = market ? priceIndex(perpRead.value, end).get(start, end) : null;
     const spotBars = spotRead.value || [];
     const spot = priceIndex(spotBars, end).get(start, end);
+    const context = candleContext({ spot: spotBars, perp: perp ? [perp] : [], venue, time: start, asOf: end });
     if (brief) return { ok:true, overview:{
       ...capture({ spot:spotBars, spotSpec:spotBars.spotSpec, perp:perp ? [perp] : [] }, clock()),
-      end, asOf:now, spot:spot && {open:spot.open, close:spot.close, volume:spot.volume},
+      end, asOf:now, spot:spot && {open:spot.open, high:spot.high, low:spot.low, close:spot.close, volume:spot.volume},
+      relativeVolume:context.volumeRatio,
       spotSource:tr(...poolLabels(symbol, spotBars.spotSpec)), spotStatus:failure(spotRead),
     } };
-    const context = candleContext({ spot: spotBars, perp: perp ? [perp] : [], venue, time: start, asOf: end });
     const input = commentaryInput(start, oracle ? { ...context, perpChangePct:null } : context, null, BAR, symbol);
     if (input && permission.value && previews.get(tabId) === receipt) {
       Object.assign(receipt, { input, token: crypto.randomUUID(), expires: end + BAR });

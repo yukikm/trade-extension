@@ -29,17 +29,18 @@ const expected = [
   { at, priceUsd: 200, marketCapUsd: 1.2e12, volume24hUsd: 3000 },
 ];
 
-function setup(t, { overrides, count = 1, read = () => Response.json(data), now = () => at } = {}) {
+function setup(t, { overrides, count = 1, read = () => Response.json(data), now = () => at, report = article } = {}) {
   const calls = [];
   const env = { FUNDAMENTALS_SEARCH: '1', FUNDAMENTALS_AI: '1', FUNDAMENTALS_LICENSE: JSON.stringify(license),
     CRYPTOBRIEFING_KEY: 'article-fixture', COINGECKO_API_KEY: 'market-fixture', ...overrides };
   const collection = openLocalCollection(env, ':memory:', { now, fetcher(href, init) {
     const url = new URL(href);
     calls.push({ url, init });
-    if (url.hostname !== 'api.cryptobriefing.com') return read(init);
+    if (url.hostname !== 'api.cryptobriefing.com') return read(init, url);
     const after = url.searchParams.get('after');
     const first = after ? Number(after.slice(-12)) + 1 : 0;
-    return Response.json(Array.from({ length: Math.min(count - first, 25) }, (_, i) => article(first + i)));
+    return Response.json(Array.from({ length: Math.min(count - first, Number(url.searchParams.get('limit'))) },
+      (_, i) => report(first + i)));
   } });
   t.after(() => collection.close());
   async function session({ modelKey = 'model-fixture', eligible = true } = {}) {
@@ -134,15 +135,113 @@ test('review history is independent of news availability and model access, and s
 });
 
 test('a live review clips news at today and never includes reports after retrieval', async t => {
-  const {session,calls} = setup(t, {count:0});
+  const published = new Date(at).toISOString();
+  const row = {title:'<b>Solana</b> &amp; payments', type:'news', related_coin_ids:['solana'],
+    url:'https://publisher.example/news?utm_source=cg#anchor', source_name:'Publisher', posted_at:published};
+  const {session,calls} = setup(t, {count:0, read:(_, url) => url.pathname === '/api/v3/news' ?
+    Response.json([row, row, ...[
+      {posted_at:new Date(at + 1).toISOString()}, {posted_at:new Date(end - 169 * hour - 1).toISOString()},
+      {posted_at:published.replace('.000Z','.0001Z')}, {posted_at:'2026-02-31T15:15:00Z'},
+      {updated_at:new Date(at - 1).toISOString()}, {type:'guide'}, {related_coin_ids:['wrong']},
+      {url:'https://example.org/redirect?target=invalid'}, {url:'https://untrusted@example.org/foo'},
+      {url:'javascript:alert(0)'}, {url:'https://example.org/%2f%2fexample.org'},
+      {title:'x'.repeat(321)}, {source_name:''},
+      {url:'https://example.org/duplicate'}, {url:'https://example.org/duplicate',title:'Conflict'},
+    ].map(patch => ({...row, ...patch}))]) : Response.json(data)});
   const search = await session();
   const page = await search({...query,reviewVersion:1});
   assert.deepEqual(page.coinGecko,expected);
-  assert.equal(calls.length,2);
+  assert.equal(calls.length,3);
+  assert.deepEqual(page.geckoNews, [{ title:'Solana & payments', url:'https://publisher.example/news',
+    source:'Publisher', publishedAt:at }]);
+  assert.deepEqual(page.versions,[]);
+  const {url,init} = calls[2];
+  assert.equal(url.origin + url.pathname,'https://pro-api.coingecko.com/api/v3/news');
+  assert.deepEqual(Object.fromEntries(url.searchParams),{coin_id:'solana',type:'news',per_page:'20',page:'1'});
+  assert.deepEqual(init.headers,{'x-cg-pro-api-key':'market-fixture'});
+  assert.equal(init.cache,'no-store');
+  assert.equal(init.redirect,'manual');
+  assert.equal(init.credentials,'omit');
   const news = calls.find(c => c.url.hostname === 'api.cryptobriefing.com').url;
   assert.equal(news.searchParams.get('to_date'),new Date(at).toISOString().slice(0,10));
   assert.equal(news.searchParams.get('from_date'),new Date(end - 169 * hour).toISOString().slice(0,10));
   assert.equal(page.gaps[0].from,at + 1);
+});
+
+test('weekly prices and supplemental headlines are display-only fields on the first review page', async t => {
+  const old = end - 168 * hour;
+  const {session,calls} = setup(t, {count:51, read:(_,url) => Response.json(url.pathname === '/api/v3/news' ?
+    [] : {...data,prices:[...data.prices,[old,120]]})});
+  const search = await session();
+  const first = await search({...query,reviewVersion:1});
+  assert.deepEqual(first.coinGecko,expected);
+  assert.deepEqual(first.coinGeckoWeek,[{at:old,priceUsd:120,marketCapUsd:null,volume24hUsd:null}]);
+  assert.deepEqual(first.geckoNews,[]);
+  assert.equal(calls[0].url.searchParams.get('from'),String((end - 172 * hour) / 1000));
+  assert.equal(calls[0].url.searchParams.get('interval'),'hourly');
+  const last = await search({version:1,snapshotId:first.snapshotId,cursor:first.cursor});
+  assert.equal(last.versions.length,1);
+  assert.deepEqual(last.coinGecko,expected);
+  assert.equal('coinGeckoWeek' in last,false);
+  assert.equal('geckoNews' in last,false);
+  assert.equal(calls.length,3);
+});
+
+test('a primary report inside every possible prior week avoids the supplemental lookup', async t => {
+  const {calls,search} = setup(t,{report:i => ({...article(i),timestamp:(end - hour) / 1000})});
+  const page = await search({...query,reviewVersion:1});
+  assert.equal(calls.length,2);
+  assert.equal(page.versions.length,1);
+  assert.equal('geckoNews' in page,false);
+});
+
+test('a dated edit to an indexed headline needs a valid revision within the selection bucket', async t => {
+  const change = time => ({title:'Edited', type:'news', source_name:'Example', related_coin_ids:['solana'],
+    url:'https://publisher.example/article/' + time, posted_at:new Date(at - hour).toISOString(),
+    updated_at:new Date(time).toISOString()});
+  const {search} = setup(t,{count:0,read:(_,url) => Response.json(url.pathname === '/api/v3/news' ?
+    [change(at - hour - 1),change(at),change(at + 1)] : data)});
+  const result = await search({...query,reviewVersion:1});
+  assert.deepEqual(result.geckoNews.map(row => row.revisedAt), [at]);
+});
+
+test('supplemental headlines honor historical, provider-delay and archive cutoffs', async t => {
+  const row = {title:'News', type:'news', related_coin_ids:['solana'], source_name:'Publisher'};
+  const target = {...query,reviewVersion:1};
+  for (const [now,through] of [[end + 2 * hour,end], [at,at - hour]]) {
+    const first = Math.floor(now / 86400000) * 86400000;
+    const policy = {...license, delayMs:hour, historyDays:1, expiresAt:now + hour};
+    const {search} = setup(t, {count:0, now:() => now, overrides:{FUNDAMENTALS_LICENSE:JSON.stringify(policy)},
+      read:(_,url) => Response.json(url.pathname !== '/api/v3/news' ? data :
+        [first - 1,first,through,through + 1].map(ms => ({...row, url:'https://publisher.example/' + ms,
+          posted_at:new Date(ms).toISOString()})))});
+    const page = await search(target);
+    assert.deepEqual(page.geckoNews.map(item => item.publishedAt),[through,first]);
+  }
+});
+
+test('supplemental news shares the daily cap and never calls the demo host or reimports deleted items', async t => {
+  const target = {...query,reviewVersion:1};
+  for (const overrides of [{COINGECKO_DEMO_API_KEY:'demo'}, {FUNDAMENTALS_DELETIONS:JSON.stringify([article(0).id])},
+    {FUNDAMENTALS_LICENSE:JSON.stringify({...license, requestsPerDay:1})}]) {
+    const {calls,search} = setup(t,{overrides,count:0});
+    const result = await search(target);
+    assert.equal(calls.length,2);
+    assert.deepEqual(result.coinGecko,expected);
+    assert.ok(result.geckoNews == null);
+  }
+});
+
+test('failed or malformed supplemental news cannot erase verified market data or primary reports', async t => {
+  for (const response of [new Response(null,{status:429}), Response.redirect('https://example.org'),
+    Response.json({}), Response.json(Array(21).fill(null)), new Response('x'.repeat(262145))]) {
+    const {calls,search} = setup(t,{read:(_,url) => url.pathname === '/api/v3/news' ? response : Response.json(data)});
+    const page = await search({...query,reviewVersion:1});
+    assert.equal(calls.length,3);
+    assert.equal(page.geckoNews,null);
+    assert.deepEqual(page.coinGecko,expected);
+    assert.equal(page.versions.length,1);
+  }
 });
 
 test('market failure or inconsistent observations preserve the articles and mark history unavailable', async t => {

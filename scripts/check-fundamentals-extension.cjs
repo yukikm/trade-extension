@@ -164,6 +164,10 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     assert.deepEqual(minute.coinGecko, comparison);
     assert.deepEqual(minute.review, { kind:'candle' });
     assert.match(await box.locator('.fund-prices').innerText(), /1.02M/);
+    assert.match(await box.locator('.fund-stats').innerText(), /\+30%/);
+    await box.locator('.fund-more-market > summary').click();
+    assert.match(await box.locator('.fund-more-market').innerText(), /Volume \/ prior 12-bar median/);
+    await box.locator('.fund-more-market > summary').click();
     assert.deepEqual(await box.locator('.fund-brief > section > h3').allInnerTexts(), ['AI review', 'CoinGecko', 'Related news']);
     assert.equal(minute.market.start, bar.start);
     assert.equal(minute.market.price, '1');
@@ -313,6 +317,13 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
     assert.deepEqual(models[2], approved);
     assert.ok(await live.read(root => root.querySelector('.fund-card')?.checkVisibility() &&
       !root.querySelector('.fund-preview,#market-view')), 'sources and review stay in Market');
+    assert.ok(await live.read(root => {
+      const headline = root.querySelector('.fund-news article a').getBoundingClientRect();
+      return headline.top >= root.querySelector('.panel-head').getBoundingClientRect().bottom &&
+        headline.bottom <= root.querySelector('.card').getBoundingClientRect().bottom;
+    }), 'the first report is visible without scrolling');
+    await live.click('Related news (1) ↓');
+    assert.equal(await live.read(root => root.activeElement?.textContent), 'Related news');
     fundamentalsEnv.COINGECKO_DEMO_API_KEY = 'market-fixture';
     await screen.locator('#historical').click();
     await pauseUntil(() => live.read(root => !!root.querySelector('#imported-metrics .fund-reading')), 8000, 'historical trade');

@@ -467,13 +467,15 @@
       review:{kind:'trade', side:side ?? null, action} };
   }
 
-  function headline(item, cited = false) {
-    const publisher = item.source === 'cryptobriefing' ? 'Crypto Briefing' : 'Benzinga';
+  function headline(item, cited = false, indexed = false) {
+    const publisher = indexed ? item.source : item.source === 'cryptobriefing' ? 'Crypto Briefing' : 'Benzinga';
     const card = el('article', '', 'block fund-card');
-    const date = utc(Date.parse(item.versionAvailableAt)).slice(0, 16) + ' UTC';
+    const date = shortTime(indexed ? item.publishedAt : Date.parse(item.versionAvailableAt));
     const label = [publisher, date, item.updated && tr('更新', 'Updated'), cited && tr('講評で引用', 'Cited')].filter(Boolean);
-    const link = /^https:\/\/(?:www\.)?(?:benzinga\.com|cryptobriefing\.com)\//i.test(item.url);
-    const title = el(link ? 'a' : 'strong', item.headline);
+    if (indexed && item.revisedAt) label.push(tr('更新 ', 'Updated ') + shortTime(item.revisedAt));
+    // Indexed URLs are independently validated by validGeckoHeadline.
+    const link = indexed || /^https:\/\/(?:www\.)?(?:benzinga\.com|cryptobriefing\.com)\//i.test(item.url);
+    const title = el(link ? 'a' : 'strong', indexed ? item.title : item.headline);
     title.lang = 'en';
     if (link) {
       title.href = item.url;
@@ -482,7 +484,7 @@
       if (globalThis.PerpAtlasDetails || globalThis.PerpAtlasDetail)
         title.title = tr('出典URLを表示', 'Show source URL');
     }
-    card.append(note(label.join(' · ')), title);
+    card.append(title, note(label.join(' · ')));
     if (item.summary && item.summary !== item.headline) {
       const summary = el('p', item.summary);
       summary.lang = 'en';
@@ -494,23 +496,40 @@
   function briefNews(area, result, cited = []) {
     const { articles, omitted, followUp = [], gaps, unverified, reason } = result.selection;
     const items = [...articles, ...omitted].sort((a,b) => Date.parse(b.versionAvailableAt) - Date.parse(a.versionAvailableAt));
+    const indexed = (result.geckoNews ?? []).filter(row => !items.some(item =>
+      item.url === row.url || item.headline === row.title));
     const historical = !['overview','spot'].includes(result.context.kind);
-    const window = result.review ? (historical ? tr('直前7日間', 'Prior 7 days') : tr('直近7日間', 'Last 7 days')) :
+    const period = result.review ? (historical ? tr('直前7日間', 'Prior 7 days') : tr('直近7日間', 'Last 7 days')) :
       tr('旧サーバーの検索範囲', 'Limited search window on the previous server');
-    area.replaceChildren(note(window + tr(' · 配信元の更新日時順', ' · By reported update time')));
+    area.replaceChildren();
+    const count = items.length + indexed.length;
+    const heading = area.parentElement;
+    heading.querySelector('.fund-period')?.remove();
+    const meta = note(period + (count ? tr(' · ' + count + '件', ' · ' + count + ' reports') : ''));
+    meta.classList.add('fund-period');
+    heading.insertBefore(meta, area);
     const missing = gaps.find(g => ['rate_limited','news_unavailable','archive_limit'].includes(g.reason));
     if (missing) area.append(note(word({
-      rate_limited:['記事APIの利用上限に達しました。時間を置いて再取得してください。','News rate limit reached. Try again later.'],
-      news_unavailable:['記事APIが応答しませんでした。再取得してください。','News feed unavailable. Try again.'],
+      rate_limited:['記事APIの利用上限に達しました。取得済みの分だけ表示します。','News rate limit reached. Only retrieved reports are shown.'],
+      news_unavailable:['配信元に接続できない期間があります。再取得してください。','News coverage is incomplete. Refresh to retry.'],
       archive_limit:reasons.archive_limit,
     }, missing.reason)));
     else if (gaps.length || unverified || ['partial','gap','boundary'].includes(reason))
       area.append(note(tr('取得できた範囲を表示しています。', 'Only part of this period could be verified.')));
-    if (!items.length && !missing) area.append(note(reason === 'pool_changed' ? word(reasons, reason) :
+    if (!count && !missing) area.append(note(reason === 'pool_changed' ? word(reasons, reason) :
+      result.geckoNews === null ? tr('該当する報道はなく、CoinGeckoの追加検索も利用できませんでした。',
+        'No matching reports. CoinGecko news was unavailable.') :
       tr('この期間に確認できた関連記事はありません。', 'No matching reports were verified for this period.')));
-    const cards = items.map(item => headline(item, !!item.ref && cited.includes(item.ref)));
-    area.append(...cards.slice(0, 3));
-    if (cards.length > 3) area.append(details(tr('ほか' + (cards.length - 3) + '件', 'More (' + (cards.length - 3) + ')'), ...cards.slice(3)));
+    function list(cards) {
+      area.append(...cards.slice(0, 3));
+      if (cards.length > 3) area.append(details(tr('ほか' + (cards.length - 3) + '件', 'More (' + (cards.length - 3) + ')'), ...cards.slice(3)));
+    }
+    list(items.map(item => headline(item, !!item.ref && cited.includes(item.ref))));
+    if (indexed.length) {
+      area.append(note(tr('CoinGecko収録の見出し · 公開日順。掲載当時の版は未確認のため、AIの講評には含めていません。',
+        'Via CoinGecko · By publication date. Original versions unverified. Excluded from AI review.')));
+      list(indexed.map(item => headline(item, false, true)));
+    }
     if (historical && result.review) {
       const later = details(tr('その後7日間の報道', 'Following 7 days') + ' (' + followUp.length + ')',
         note(tr('現在までの取得分です。当時の講評には含めていません。',
@@ -518,47 +537,127 @@
       later.className = 'fund-later';
       area.append(later);
     }
+    return count;
   }
 
   const priceFormat = new Intl.NumberFormat('en-US', { maximumSignificantDigits:7 });
   const compactUsd = new Intl.NumberFormat('en-US', { style:'currency', currency:'USD',
     notation:'compact', maximumFractionDigits:2 });
   const percent = new Intl.NumberFormat('en-US', { signDisplay:'exceptZero', maximumFractionDigits:2 });
+  const ratioFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits:2 });
   const shortTime = time => utc(time).slice(0, 16) + ' UTC';
+  const delta = (now, then) => now != null && then > 0 ? (now / then - 1) * 100 : null;
+  function metric(value, type) {
+    const number = Number(value);
+    if (value == null || !Number.isFinite(number)) return null;
+    const raw = priceFormat.format(number);
+    const tiny = type === 'price' && /^0\.(0{3,})([1-9]\d*)$/.exec(raw);
+    const sign = number < 0 ? '−' : '+';
+    const small = number !== 0 && Math.abs(number) < 0.005;
+    const text = type === 'change' ? (small ? sign + '<0.01' : percent.format(number)) + '%' :
+      type === 'share' ? (small ? '<0.01' : ratioFormat.format(number)) + '%' :
+      type === 'ratio' ? (small ? '<0.01' : number !== 1 && ratioFormat.format(number) === '1' ?
+        (number < 1 ? '<1' : '>1') : ratioFormat.format(number)) + '×' :
+      type === 'usd' ? (small ? '<$0.01' : compactUsd.format(number)) :
+      tiny ? '$0.0' + String(tiny[1].length).replace(/\d/g, n => '₀₁₂₃₄₅₆₇₈₉'[n]) + tiny[2].slice(0,4) : '$' + raw;
+    const amount = el('b', text, type === 'change' ? number > 0 ? 'up' : number < 0 ? 'down' : '' : '');
+    if (type === 'price' || type === 'usd') amount.title = '$' + raw;
+    if (tiny) amount.setAttribute('aria-label', '$' + raw);
+    return amount;
+  }
+
+  function trendLine(day) {
+    const svg = tag => document.createElementNS('http://www.w3.org/2000/svg', tag);
+    const chart = svg('svg'), line = svg('polyline');
+    const prices = day.map(([, price]) => price);
+    const low = Math.min(...prices), high = Math.max(...prices);
+    const start = day[0][0], span = day.at(-1)[0] - start;
+    chart.setAttribute('viewBox','0 0 120 32');
+    chart.setAttribute('role','img');
+    chart.setAttribute('aria-label',tr('24時間の1時間ごとの価格推移', 'Hourly prices over 24 hours') +
+      ' · $' + priceFormat.format(low) + ' – $' + priceFormat.format(high));
+    chart.setAttribute('class', prices.at(-1) > prices[0] ? 'up' : prices.at(-1) < prices[0] ? 'down' : '');
+    line.setAttribute('points', day.map(([at, price]) =>
+      (1 + (at - start) / span * 118) + ',' + (high === low ? 16 : 29 - (price - low) / (high - low) * 26)).join(' '));
+    line.setAttribute('stroke', 'currentColor');
+    line.setAttribute('stroke-width', '1.8');
+    line.setAttribute('stroke-linejoin', 'round');
+    line.setAttribute('fill', 'none');
+    chart.append(line);
+    return chart;
+  }
+
   function briefMarket(area, context, fallback, result) {
     const { current, previous } = result?.selection.coinGecko ?? {};
     const { spot, market, label } = result?.evidence ?? {};
+    const trend = result?.trend ?? {};
     const bar = spot ?? fallback?.spot;
+    const width = context.minutes + tr('分足', ' min');
+    const pool = label || fallback?.spotSource || 'GeckoTerminal';
+    const move = market?.price ?? delta(bar?.close, bar?.open);
+    const relative = market?.volume ?? fallback?.relativeVolume;
+    const grid = el('div', '', 'fund-stats');
+    const extra = el('div', '', 'block');
     area.replaceChildren();
-    function line(name, value, type) {
-      if (value == null || !Number.isFinite(Number(value))) return;
-      const number = Number(value);
-      const raw = priceFormat.format(number);
-      const tiny = type === 'price' && /^0\.(0{3,})([1-9]\d*)$/.exec(raw);
-      const text = type === 'change' ? (number && Math.abs(number) < 0.005 ? (number < 0 ? '−' : '+') + '<0.01' : percent.format(number)) + '%' :
-        type === 'usd' ? (number > 0 && number < 0.005 ? '<$0.01' : compactUsd.format(number)) :
-        tiny ? '$0.0' + String(tiny[1].length).replace(/\d/g, n => '₀₁₂₃₄₅₆₇₈₉'[n]) + tiny[2].slice(0,4) : '$' + raw;
+    function line(name, value, type, target = extra) {
+      const amount = metric(value, type);
+      if (!amount) return;
       const pair = el('div', '', 'pair');
-      const amount = el('b', text, type === 'change' ? number > 0 ? 'up' : number < 0 ? 'down' : '' : '');
-      if (type !== 'change') amount.title = '$' + raw;
-      if (tiny) amount.setAttribute('aria-label', '$' + raw);
       pair.append(el('span', name), amount);
-      area.append(pair);
+      target.append(pair);
     }
     if (current) {
-      area.append(note(shortTime(current.at)));
-      line(tr('現物価格', 'Spot price'), current.priceUsd, 'price');
-      if (previous) line(tr('約24時間の騰落率', 'Change · ~24h'), (current.priceUsd / previous.priceUsd - 1) * 100, 'change');
-      line(tr('24時間出来高', '24h volume'), current.volume24hUsd, 'usd');
-      line(tr('時価総額', 'Market cap'), current.marketCapUsd, 'usd');
+      const quote = el('div', '', 'fund-quote');
+      const value = metric(current.priceUsd, 'price');
+      value.setAttribute('aria-label', tr('現物価格 ', 'Spot price ') + (value.title || value.textContent));
+      quote.append(value);
+      const daily = metric(delta(current.priceUsd, previous?.priceUsd), 'change');
+      if (daily) quote.append(daily, el('span', current.at - previous.at === 86_400_000 ? '24h' : '~24h', 'note'));
+      if (trend.day) {
+        quote.append(trendLine(trend.day));
+        const prices = trend.day.map(([, price]) => price);
+        line(tr('24時間安値（毎時）', '24h low · hourly samples'), Math.min(...prices), 'price');
+        line(tr('24時間高値（毎時）', '24h high · hourly samples'), Math.max(...prices), 'price');
+      }
+      area.append(quote);
+      for (const [duration, prior] of [['1h',trend.hour], ['6h',trend.sixHours], ['7d',trend.week]])
+        line(duration, delta(current.priceUsd, prior), 'change', grid);
+      line(tr('24時間出来高', '24h volume'), current.volume24hUsd, 'usd', grid);
+      line(tr('出来高の前日比', 'Volume Δ 24h'), delta(current.volume24hUsd, previous?.volume24hUsd), 'change', grid);
+      line(tr('時価総額', 'Market cap'), current.marketCapUsd, 'usd', grid);
+      line(tr('時価総額の前日比', 'Market cap Δ 24h'), delta(current.marketCapUsd, previous?.marketCapUsd), 'change');
+      if (current.marketCapUsd && current.volume24hUsd != null)
+        line(tr('24時間出来高 / 時価総額', '24h volume / market cap'), 100 * current.volume24hUsd / current.marketCapUsd, 'share');
+      if (previous) extra.append(note(tr('前日比の基準 ', 'Daily comparison from ') + shortTime(previous.at)));
     }
     if (bar) {
-      const provider = label || fallback?.spotSource || 'GeckoTerminal';
-      area.append(note(provider + ' · ' + shortTime(context.end)));
-      const width = context.minutes + tr('分足', ' min');
-      line(width + tr('の終値', ' close'), bar.close, 'price');
-      line(width + tr('の騰落率', ' change'), market?.price ?? (bar.open > 0 ? (bar.close / bar.open - 1) * 100 : null), 'change');
-      if (!current) line(width + tr('の出来高', ' volume'), bar.volume, 'usd');
+      const target = current ? extra : grid;
+      if (current) extra.append(note(pool + ' · ' + shortTime(context.end)));
+      else area.append(note(pool + ' · ' + shortTime(context.end)));
+      line(width + tr('の終値', ' close'), bar.close, 'price', target);
+      line(width + tr('の騰落率', ' change'), move, 'change', target);
+      line(width + tr('の出来高', ' volume'), bar.volume, 'usd', target);
+      line(tr('安値', 'Pool low'), bar.low, 'price');
+      line(tr('高値', 'Pool high'), bar.high, 'price');
+      line(tr('出来高 / 直前12本の中央値', 'Volume / prior 12-bar median'), relative, 'ratio');
+      if (market?.venue) {
+        const venue = market.venue;
+        const kind = venue.basis === 'oracle' ? tr('オラクル', 'Oracle') : tr('先物', 'Perp');
+        line(kind + ' · ' + venue.unit + tr(' 騰落率', ' change'), venue.change, 'change');
+        line(kind + tr('と現物の終値乖離', ' close vs. pool'), venue.spread, 'change');
+      }
+    }
+    if (grid.childElementCount) area.append(grid);
+    if (extra.childElementCount) {
+      const more = details(tr('市況の詳細', 'Market details'), extra);
+      more.className = 'fund-more-market';
+      if (bar && current) {
+        const summary = more.querySelector('summary');
+        summary.append(' · ' + width + tr('の現物 ', ' pool '), metric(move, 'change') ?? '—');
+        const ratio = metric(relative, 'ratio');
+        if (ratio) summary.append(tr(' · 出来高 ', ' · Vol '), ratio);
+      }
+      area.append(more);
     }
     if (result?.review && !current && bar) area.append(note(tr('CoinGeckoの集計値は取得できませんでした。現物プールのデータを表示しています。',
       'CoinGecko totals unavailable. Showing spot pool data.')));
@@ -568,7 +667,10 @@
       source.href = 'https://www.coingecko.com/';
       source.target = '_blank';
       source.rel = 'noopener noreferrer';
-      area.append(source);
+      const meta = el('div', '', 'fund-byline');
+      meta.append(source);
+      if (current) meta.append(note(shortTime(current.at)));
+      area.append(meta);
     }
   }
 
@@ -609,6 +711,11 @@
     const status = note(''), actions = el('div', '', 'fund-actions');
     status.setAttribute('role', 'status');
     const prices = el('div', '', 'block fund-prices');
+    const jump = button('', () => {
+      const heading = articles.parentElement.querySelector('h3');
+      heading.focus({preventScroll:true});
+      heading.scrollIntoView({block:'start', container:'nearest'});
+    }, 'fund-jump');
     function group(title, ...nodes) {
       const group = el('section', '', 'block');
       group.append(el('h3', title), ...nodes);
@@ -616,8 +723,11 @@
     }
     if (auto) {
       root.className = 'fundamentals block fund-brief';
+      const news = group(tr('関連記事', 'Related news'), articles);
+      news.classList.add('fund-news');
+      news.firstElementChild.tabIndex = -1;
       root.append(group(tr('AIの講評', 'AI review'), status, ai, actions),
-        group('CoinGecko', prices), group(tr('関連記事', 'Related news'), articles));
+        group('CoinGecko', prices), news);
     } else if (claim) root.append(status, ai);
     else if (!embedded) root.append(el('h3', tr('ファンダメンタル・出典', 'Fundamentals and sources')));
     if (!auto && !claim) root.append(info, status, actions, articles, ai);
@@ -655,6 +765,7 @@
     }
     function controls(code) {
       actions.replaceChildren();
+      if (result && jump.textContent) actions.append(jump);
       if (settings && ['settings','permission','unauthorized','ai'].includes(code))
         actions.append(button(tr('記事・AIの接続設定', 'Connect news and AI'), settings, 'detail-action'));
       if (!claim) actions.append(button(tr('再取得', 'Refresh'), retry, 'fund-search'));
@@ -666,6 +777,8 @@
     }
     function reset(error) {
       detach();
+      jump.textContent = '';
+      articles.parentElement?.querySelector('.fund-period')?.remove();
       status.textContent = typeof error === 'string' ? errorText(error) : '';
       articles.replaceChildren();
       ai.replaceChildren();
@@ -680,8 +793,13 @@
           if (error === 'settings') status.textContent = tr('記事検索とAIを接続すると講評が表示されます。',
             'Connect news search and AI to see a review.');
           briefMarket(prices, context, fallback);
-          articles.append(note(error === 'settings' ? tr('記事検索が未接続です。', 'News search is not connected.') :
-            tr('記事を取得できませんでした。', 'News unavailable.')));
+          const message = error === 'settings' ? tr('記事検索が未接続です。「記事・AIの接続設定」で検索を接続してください。',
+            'News search is not connected. Choose Connect news and AI to enable search.') :
+            error === 'rate_limited' ? tr('検索上限です。時間を置いて再取得してください。', 'Search limit reached. Try again later.') :
+            ['expired','stale_snapshot'].includes(error) ? tr('記事の表示期限が切れました。再取得してください。',
+              'Reports expired. Refresh to retrieve them again.') :
+            tr('記事を取得できませんでした。上の接続状況をご確認ください。', 'News unavailable. Check the status above.');
+          articles.append(note(message));
           controls(error);
         }
         return;
@@ -783,7 +901,8 @@
         if (reply.expiresAt) expiry = setTimeout(() => reset('expired'), Math.max(0, reply.expiresAt - Date.now()));
         if (auto) {
           briefMarket(prices, context, fallback, result);
-          briefNews(articles, result);
+          const count = briefNews(articles, result);
+          if (count) jump.textContent = tr('関連記事 ' + count + '件 ↓', 'Related news (' + count + ') ↓');
           if (result.automatic && result.ai && !result.selection.reason && !document.hidden && !root.closest('.compact'))
             return send({op:'auto'});
           return showAI();

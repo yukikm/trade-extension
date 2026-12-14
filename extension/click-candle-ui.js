@@ -244,9 +244,9 @@
       metrics.replaceWith(moves(reply.candle), controls, fundamentals, details);
       details.append(metrics);
       if (reply.activity?.count) view.append(trades(reply.activity, valid));
-      const { spot, spotSource, volumeRatioLabel, fundamentalsToken } = reply.candle;
+      const { spot, spotSource, volumeRatio, fundamentalsToken } = reply.candle;
       globalThis.PerpAtlasFundamentals?.mount(fundamentals, {
-        panel:true, auto:true, valid, settings, refresh, fallback:{ spot, spotSource, relativeVolume:volumeRatioLabel },
+        panel:true, auto:true, valid, settings, refresh, fallback:{ spot, spotSource, relativeVolume:volumeRatio },
         context:{ kind:'candle', asset:symbol, venue, start:bar.start, end, time:end, minutes:bar.minutes,
           token:fundamentalsToken },
       });

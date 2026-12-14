@@ -190,3 +190,23 @@
 .fund-brief .fund-reading { font-size: 15px; line-height: 1.6; }
 .fund-brief .fund-later { border-top: 1px solid var(--rule); padding-top: 8px; }
 .fund-brief .fund-later summary { font-weight: 600; }
+.fund-brief .fund-news {
+  grid-template-columns: 1fr auto;
+  align-items: baseline;
+}
+.fund-brief .fund-news > .block { grid-column: 1 / -1; }
+.fund-brief .fund-quote, .fund-brief .fund-byline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.fund-brief .fund-byline { justify-content: space-between; }
+.fund-brief .fund-quote b { font: 600 15px ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+.fund-brief .fund-quote b:first-child { font-size: 19px; }
+.fund-brief .fund-quote svg { width: 108px; max-width: 30%; margin-left: auto; }
+.fund-brief .fund-stats { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 6px; }
+.fund-brief .fund-stats .pair { display: grid; gap: 0; font-size: 12px; }
+.fund-brief .fund-more-market > .block { padding-block: 8px; }
+.fund-brief .fund-more-market summary { cursor: pointer; }
+.fund-brief .fund-news h3:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }

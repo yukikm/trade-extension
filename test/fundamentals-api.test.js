@@ -132,6 +132,7 @@ test('a trade uses parallel feeds, exact weeks on each side, and only as-of repo
       await ready.promise;
       overlapping ??= lookups.length === 2;
       if (request.hostname === 'api.cryptobriefing.com') return Response.json(rows);
+      if (request.pathname === '/api/v3/news') return Response.json([]);
       return Response.json({prices:[[close - day,90],[close,100],[at + 1000,999]],
         market_caps:[[close,0]], total_volumes:[[close - 1,50]]});
     },
@@ -139,7 +140,11 @@ test('a trade uses parallel feeds, exact weeks on each side, and only as-of repo
   const token = await app.pair(), aiToken = await app.model();
   const page = await app.send('search', 200, target, token);
   assert.ok(validPage(target, page, app.clock.now));
-  assert.equal(lookups.length, 2);
+  // All articles fall outside at least one possible private cutoff's
+  // prior week. The optional index request does not expose the fill.
+  assert.equal(lookups.length, 3);
+  assert.equal(lookups[2].pathname, '/api/v3/news');
+  assert.deepEqual(page.geckoNews, []);
   assert.ok(overlapping);
   const news = lookups.find(url => url.hostname === 'api.cryptobriefing.com');
   assert.equal(news.searchParams.get('from_date'), new Date(close - 7 * day).toISOString().slice(0,10));

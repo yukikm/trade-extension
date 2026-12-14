@@ -160,40 +160,108 @@ test('Crypto Briefing pages on actual UUIDs and withholds newer corrections from
   assert.deepEqual(old.gaps, [{ ...old.window, to: old.window.to + 1, reason:'archive_limit' }]);
 });
 
-test('dense reviews prioritize linked articles, cap page costs and stop on repeated cursors', async t => {
-  const target = {...input,reviewVersion:1};
-  const dense = page => Array.from({length:100},(_,i) => ({
-    ...briefingArticle,
-    id:'562d5144-8978-44d2-8ca8-' + String(100 * page + i).padStart(12,'0'),
-    timestamp:at / 1000 - 100 * page - i,
-    tickers:i ? [] : briefingArticle.tickers,
-  }));
-  const setupReview = feed => {
-    const c = setup(t,{config:briefingRights,feed});
-    c.env.CRYPTOBRIEFING_KEY = 'news';
-    return c;
-  };
-  const complete = setupReview(n => Response.json(n === 1 ? dense(n) : [briefingArticle]));
+const target = { ...input, reviewVersion:1 };
+const briefingPage = (page, step = 1) => Array.from({length:100},(_,i) => ({
+  ...briefingArticle,
+  id:'562d5144-8978-44d2-8ca8-' + String(100 * page + i).padStart(12,'0'),
+  timestamp:at / 1000 - 100 * page - i * step,
+  tickers:i ? [] : briefingArticle.tickers,
+}));
+function setupReview(t, feed, config) {
+  const c = setup(t, {config:{ ...briefingRights, ...config }, feed});
+  c.env.CRYPTOBRIEFING_KEY = 'news';
+  return c;
+}
+
+test('dense reviews retain the mixed page when narrowing, deduplicate overlap and cap page costs', async t => {
+  const first = briefingPage(1);
+  const complete = setupReview(t, n => Response.json(n === 1 ? first : [first[0], briefingArticle]));
   const linked = await complete.search(target);
   assert.equal(complete.calls.length,2);
   const narrowed = new URL(complete.calls[1].url).searchParams;
   assert.equal(narrowed.get('primary'),'true');
   assert.equal(narrowed.get('source'),'articles');
   assert.equal(narrowed.has('after'),false);
-  assert.deepEqual(linked.versions.map(v => v.articleId),[briefingArticle.id]);
+  assert.deepEqual(linked.versions.map(v => v.articleId),[first[0].id,briefingArticle.id]);
+  assert.deepEqual(linked.gaps[0], {from:linked.window.from, to:at - 199000 + 1, reason:'page_limit'});
 
-  const repeated = setupReview(() => Response.json(dense(1)));
+  const empty = setupReview(t, n => Response.json(n === 1 ? first : []));
+  assert.deepEqual((await empty.search(target)).versions.map(v => v.articleId), [first[0].id]);
+
+  const repeated = setupReview(t, () => Response.json(first));
   const failed = await repeated.search(target);
   assert.equal(repeated.calls.length,3);
-  assert.deepEqual(failed.versions,[]);
+  assert.deepEqual(failed.versions.map(v => v.articleId),[first[0].id]);
   assert.equal(failed.gaps[0].reason,'news_unavailable');
 
-  const capped = setupReview(n => Response.json(dense(n)));
+  const capped = setupReview(t, n => Response.json(briefingPage(n)));
   const partial = await capped.search(target);
   assert.equal(capped.calls.length,5);
-  assert.equal(partial.versions.length,4);
+  assert.equal(partial.versions.length,5);
   assert.equal(partial.gaps[0].reason,'page_limit');
-  assert.equal(partial.gaps[0].to,at - 599000 + 1);
+  assert.equal(partial.gaps[0].to,at - 199000 + 1);
+});
+
+test('interrupted reviews retain verified pages and identify gaps, including provider and budget limits', async t => {
+  const first = briefingPage(1, 1800);
+  for (const [second, reason] of [
+    [() => new Response(null, {status:500}), 'news_unavailable'],
+    [() => { throw new DOMException('timeout', 'TimeoutError'); }, 'news_unavailable'],
+    [() => new Response('{'), 'news_unavailable'],
+    [() => new Response(null, {status:429, headers:{'retry-after':'120'}}), 'rate_limited'],
+  ]) {
+    const c = setupReview(t, n => n === 1 ? Response.json(first) : second());
+    const result = await c.search(target);
+    assert.equal(new URL(c.calls[1].url).searchParams.get('after'),first.at(-1).id);
+    assert.deepEqual(result.versions.map(v => v.articleId), [first[0].id]);
+    assert.deepEqual(result.gaps[0], {from:result.window.from, to:at + 1, reason});
+    if (reason === 'rate_limited') {
+      c.setTime(at + minute);
+      assert.deepEqual((await c.search(target)).versions, []);
+      assert.equal(c.calls.length, 2);
+    }
+  }
+  const capped = setupReview(t, () => Response.json(first), {requestsPerDay:1});
+  const partial = await capped.search(target);
+  assert.equal(capped.calls.length, 1);
+  assert.deepEqual(partial.versions.map(v => v.articleId), [first[0].id]);
+  assert.equal(partial.gaps[0].reason, 'rate_limited');
+});
+
+test('a malformed or conflicting page cannot restore older revisions or publish unchecked additions', async t => {
+  const first = briefingPage(1, 1800);
+  first[1].tickers = briefingArticle.tickers;
+  const changed = { ...first[1], headline:'Solana changes its update timeline' };
+  const invalid = { ...first[1], version:2, corrected_at:null };
+  for (const second of [
+    [briefingArticle, changed], [briefingArticle, invalid],
+    [{ ...invalid, id:briefingArticle.id }, first[0], changed],
+    [{ ...first[1], tickers:[] }],
+  ]) {
+    const c = setupReview(t, n => Response.json(n === 1 ? first : second));
+    const result = await c.search(target);
+    assert.deepEqual(result.versions.map(v => v.articleId), [first[0].id]);
+    assert.equal(result.gaps[0].reason, 'news_unavailable');
+  }
+});
+
+test('prior review pages do not survive provider denial, cancellation or license revocation', async t => {
+  const first = briefingPage(1, 1800);
+  for (const status of [401,403]) {
+    const c = setupReview(t, n => n === 1 ? Response.json(first) : new Response(null, {status}));
+    assert.deepEqual((await c.search(target)).versions, []);
+  }
+  for (const abort of [true,false]) {
+    const controller = new AbortController();
+    const c = setupReview(t, n => {
+      if (n === 1) return Response.json(first);
+      if (abort) controller.abort();
+      else c.env.FUNDAMENTALS_SEARCH = '0';
+      return Response.json([]);
+    });
+    await assert.rejects(c.search(target, controller.signal),
+      abort ? {name:'AbortError'} : {code:'fundamentals_disabled'});
+  }
 });
 
 test('licensed asset scopes are exact and wildcard permission still queries one selected asset', async t => {
