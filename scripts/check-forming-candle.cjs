@@ -119,6 +119,10 @@ async function checkPanel(page, panel, language) {
       { ...entry, id:'exit-id', time:start - 1800000, side:'sell', price:'105' }] });
   }, start);
   await panel.setUnit('SOL');
+  // This fixture checks the fixed-time exit independently of the default target/stop replay.
+  await panel.read(root => { root.getElementById('order-settings').open = true; });
+  await panel.select('exit-mode', 'time');
+  await panel.read(root => { root.getElementById('order-settings').open = false; });
   await panel.select('side', 'long');
   await panel.click('#pick-size');
   await page.locator('#quantity').click();
@@ -138,11 +142,12 @@ async function checkPanel(page, panel, language) {
   await panel.click('#order-analysis');
   assert.ok(await panel.read(root => root.querySelector('#insight .replay-table')?.checkVisibility()));
   await screen('backtest');
-  await panel.click(language === 'ja' ? '類似取引' : 'Similar trades');
+  await panel.click(language === 'ja' ? '自分の実績' : 'My results');
   assert.ok(await panel.read(root => root.getElementById('similar-dashboard')?.checkVisibility()));
   await panel.click(language === 'ja' ? '← 注文条件に戻る' : '← Back to order');
   assert.ok(Math.abs(await cardScroll() - scroll) < 2, 'return to the same order controls');
-  await panel.click('#order-history');
+  await panel.click('#order-analysis');
+  await panel.click(language === 'ja' ? '自分の実績' : 'My results');
   const history = await panel.read(root => {
     const view = root.getElementById('insight');
     return { text:view.textContent, amounts:[...view.querySelectorAll('[aria-label]')].map(n => n.getAttribute('aria-label')) };

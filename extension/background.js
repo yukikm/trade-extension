@@ -582,14 +582,20 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
     await discardExpiredOrderViews(chrome.storage.session);
     const values = replayTerms(draft);
     const similar = message.section === 'similar';
-    const explain = message.section === 'explain';
+    const matches = message.section === 'matches';
+    // These jumps share the single-use, short-lived order view. Only the
+    // dashboard can read records or request explanation consent.
+    const explain = message.section === 'explain' || matches;
     const expires = draft.validUntil ?? draft.quote.validUntil;
     await chrome.storage.session.set({[key]:{venue:context.venue,symbol:context.symbol,values,similar,
       ...(draft.manualSize && {manualSize:true}),
       inputValue:draft.inputValue,inputUnit:draft.inputUnit,preset:draft.preset ?? null,...(explain ? {
         explain, until: Math.min(expires, Date.now() + 60_000),
-        ...(message.focusHistory === true && draft.similarSnapshot?.stats.count > 0 && {
-          focusHistory:true, historyRevision:draft.similarSnapshot.ledgerRevision,
+        ...(matches ? {openMatches:true, focusHistory:true, historyRevision:draft.similarSnapshot?.ledgerRevision ?? null}
+          : message.focusHistory === true && draft.similarSnapshot?.stats.count > 0 &&
+            {focusHistory:true, historyRevision:draft.similarSnapshot.ledgerRevision}),
+        ...(!matches && message.preview === true && {
+          preview:true, historyRevision:draft.similarSnapshot?.ledgerRevision ?? null,
         }),
         reference: draft.reference ?? null, evaluated: draft.evaluated,
         mean: draft.mean, comparisonMean: draft.comparisonMean,

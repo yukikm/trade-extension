@@ -143,7 +143,9 @@ export function mountExecution(panel, recalculate) {
   const limits = node('small',tr(
     '初期値は検証用の例です。後半30%と前半の1回平均の差を、それぞれの元本に対するbpで判定します。未確定・除外・判定不能も欠損に含めます。将来の利益を予測するものではありません。',
     'Defaults are illustrative. Compares the first 70% with the last 30% in bp of each notional. Pending, excluded and unknown setups count as missing. These are historical scenarios, not forecasts.'));
-  const archive = mountBookArchive(node, recalculate);
+  // A background archive read cannot affect a closed execution model.
+  // Rebuilding the calculation would dismiss the user's active AI preview.
+  const archive = mountBookArchive(node, () => { if (panel.open) recalculate(); });
   panel.append(summary, uploader, clear, fileStatus, archive.box, inputs, output, note, limits);
   panel.addEventListener('toggle',recalculate);
   inputs.addEventListener('input',recalculate);

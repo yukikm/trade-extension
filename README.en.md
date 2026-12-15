@@ -6,7 +6,7 @@ Perp Atlas supports **BULK, Pacifica, Phoenix Perp, Jupiter Perps and GMTrade on
 
 ## Install the extension
 
-1. Download and unzip the [v0.31.0 public beta](https://github.com/yukikm/trade-extension/releases/download/v0.31.0-beta/perp-atlas-0.31.0-beta.zip). Keep the extracted folder. If you are working from a source checkout, use its `extension/` folder directly.
+1. Download and unzip the [v0.32.0 public beta](https://github.com/yukikm/trade-extension/releases/download/v0.32.0-beta/perp-atlas-0.32.0-beta.zip). Keep the extracted folder. If you are working from a source checkout, use its `extension/` folder directly.
 2. Open `chrome://extensions` in desktop Chrome. Enable **Developer mode**, choose **Load unpacked** and select the folder that directly contains `manifest.json`.
 3. Pin Perp Atlas in Chrome’s Extensions menu and open a [supported market](README.md#supported-exchanges). If the panel is closed, click the extension icon. The dashboard opens on other sites.
 
@@ -24,7 +24,7 @@ To update an unpacked installation, replace the contents of the same folder, cli
 
 ## Use the local panel
 
-The [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.31.0-beta) includes hosted market and news reviews. You can skip this setup when using the beta.
+The [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.32.0-beta) includes hosted market and news reviews. You can skip this setup when using the beta.
 
 For a source checkout, load the `extension/` folder. To add article search and AI reviews, follow the [personal server setup](server/README.md#personal-local-setup) and run `npm run fundamentals`. In **Market → Connect news and AI**, enter the two separate codes from the terminal. Return to the panel and select **Refresh**.
 
@@ -41,7 +41,7 @@ When you request missing spot candles, the data provider receives the pool and t
 
 ## Fundamentals and market data
 
-In the [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.31.0-beta), select **Market**, a closed candle or a dated trade. The extension requests CoinGecko data and English reports from [Crypto Briefing](server/fundamentals-collection.md) for that asset and time. The hosted service runs on Cloudflare and requires no personal API key or invitation for these reviews. The [source build](#use-the-local-panel) uses the local API.
+In the [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.32.0-beta), select **Market**, a closed candle or a dated trade. The extension requests CoinGecko data and English reports from [Crypto Briefing](server/fundamentals-collection.md) for that asset and time. The hosted service runs on Cloudflare and requires no personal API key or invitation for these reviews. The [source build](#use-the-local-panel) uses the local API.
 
 1. **AI review** assesses the available market data and reports. Markets and candles open with an **Overview**. Trades show **Decision at the fill** and **What followed**. Expand **Details** or **Decision details** for price and volume, the timing of reports and conflicting signals. Expanding the review uses the same response.
 2. **CoinGecko** shows the spot price, changes over about 1 hour, 6 hours, 24 hours and 7 days, daily volume and its change from the previous day, and market cap. The 24-hour graph and range use hourly observations. They can miss intrahour extremes. Open **Market details** for the change in market cap, volume as a share of market cap, pool volume compared with the median of the prior 12 candles and, where available, the exchange move and USD close premium or discount. Check the UTC timestamps. The market snapshot and pool candle may differ in time. Missing comparisons are omitted.
@@ -225,7 +225,7 @@ Similar-trade statistics from direct GMTrade imports are not saved with a plan. 
 
 ## Explore a market, a trade or an open position
 
-Click a market or a row in the exchange’s own interface, or use **Pick candle** to inspect the exchange chart. Perp Atlas changes the analysis in the same panel. In the public beta, use **Simulator**, **Market**, **Pick candle** and **Review** without leaving the exchange. Market, candle and review views follow the selected ticker even when the URL stays the same. If the selector is absent, Perp Atlas checks the exchange URL. Conflicting selections pause market detection. Order estimates also require the market on screen to match the order URL. Returning to **Simulator** restores the controls and scroll position for the same market. In **Link exchange** mode, editing the linked size field updates the estimate.
+Click a market or a row in the exchange’s own interface, or use **Pick candle** to inspect the exchange chart. Perp Atlas changes the analysis in the same panel. In the public beta, use **Simulator**, **Market**, **Pick candle** and **Review** without leaving the exchange. Market, candle and review views follow the selected ticker even when the URL stays the same. If the selector is absent, Perp Atlas checks the exchange URL. Conflicting selections pause market detection. Order estimates also require the market on screen to match the order URL. Returning to **Simulator** restores the controls and scroll position for the same market. Editing a linked size field on the exchange updates the estimate.
 
 **Move and resize the panel.** Drag the title bar to move the panel and a corner to change its width and height. The browser remembers your layout for each exchange. Double-click an empty part of the title bar to reset it. For keyboard control, focus the dots at the top left or the grip at the bottom right and use the arrow keys.
 
@@ -266,10 +266,12 @@ Choose **Position details** on a closing leg or a matched exchange history row t
 Open a supported trading screen such as [BULK SOL-USD](https://app.bulk.trade/trade/SOL-USD) and choose **Simulator**. You can start without connecting a wallet or linking the order form.
 
 1. Choose **Manual**, check **Side** and type a quantity in the asset or a notional in USD. Entering a price overrides the market reference. Clear the field or choose **Use market price** to follow the market again. If a quote is unavailable, enter a price to continue.
-2. Adjust **Take profit (%)** and **Stop loss (%)**. The table compares estimated P&L after costs for the full size and half the size. Both assume a new position. Change the comparison percentage and cost assumptions under **Costs, comparison size and backtest settings**.
-3. **Your similar trades** summarizes matching imported positions at their original sizes. Open the AI explanation to review the comparison and its evidence. Generating an explanation requires a separate confirmation. **Backtest this size** uses historical entries. **Save plan** keeps this estimate locally.
+2. Set **Take profit (%)** and **Stop loss (%)**. Compare the net result for your full size and half your size. Expand the ten-trade estimate and move the slider to see how many target exits would cover the remaining stop losses at the specified prices.
+3. Check **Historical simulation** for wins, losses and average P&L at the same notional. By default the simulator finds similar five-minute spot moves and volume, checks the target and stop on closed bars, then exits at the next open, with a 15-minute time limit. If there are few matches, choose **Try entering on the hour** to test up to 72 hourly entries regardless of spot conditions.
+4. **Your results in similar markets** uses imported trades at their actual sizes. When enough evidence is available, open the AI comparison to review your results alongside the simulation or compare order sizes. Looking up your allowance and generating an explanation each require a separate action.
+5. **Adjust simulation** changes the comparison size, maximum holding time, costs and historical entry and exit rules. Enter fees and slippage as percentages per side. **Save plan** keeps this estimate on your device.
 
-**Optional exchange link.** Choose **Link exchange** to follow a native order. Match the unit and side to the exchange, click **Select order size field**, then click the exchange’s size input. On GMTrade, select **Size**. On Jupiter, use **Select Amount (collateral) field** and click **Amount**. The extension uses the resulting position size displayed on the order button. Returning to **Manual** unlinks the fields and restores your typed size, side and price.
+**Optional exchange link.** Choose **Order form**, click **Select order size field**, then click the exchange’s size input. The panel detects the unit and asks for the side when needed. On GMTrade, select **Size**. On Jupiter, choose **Select Amount (collateral) field** and click **Amount**. The extension uses the position size displayed on the order button. To use a limit price, select that field separately. Returning to **Manual** unlinks the fields and restores your typed size, side and price.
 
 Estimates depend on the price reference and cost assumptions. They cannot guarantee an execution price or account for every liquidation or liquidity constraint. Perp Atlas does not sign transactions or submit orders.
 
@@ -334,7 +336,7 @@ npx playwright install chromium
 npm run package
 ```
 
-The build creates `dist/perp-atlas-0.31.0.zip` with `manifest.json` at the archive root. This is the local edition. Use the public beta download for hosted news analysis.
+The build creates `dist/perp-atlas-0.32.0.zip` with `manifest.json` at the archive root. This is the local edition. Use the public beta download for hosted news analysis.
 
 For release checks, run `npm run package:release` to build and verify the local ZIP, hosted beta ZIP and offline demo. Run `npm run check:release -- --browser` to test both packaged editions and the demo in Chromium. Packaging leaves the hosted service unchanged.
 

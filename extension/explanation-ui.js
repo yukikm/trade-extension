@@ -297,12 +297,17 @@ export function mountExplanation(container, options, openPort = installed() ? co
       liveMode() && !root.closest('details:not([open])') && currentLanguage() === input.locale && currentHistory();
     function fail(code) {
       stop();
-      const retry = code === 'unauthorized' ? button(tr('接続設定を開く', 'Open connection settings'), () => {
+      const needsPairing = code === 'unauthorized' && ['explain-size', 'explain-history'].includes(container.id);
+      const retry = code === 'unauthorized' ? button(tr('AIの接続設定を開く', 'Open AI connection settings'), () => {
         const settings = document.getElementById('ai-settings');
         settings.open = true;
         settings.querySelector('summary').focus();
       }) : button(tr('もう一度確認', 'Review again'), preview);
-      state.replaceChildren(el('p', errorText(code), 'ai-error'), retry);
+      const message = needsPairing
+        ? tr('上の集計は端末内で計算しました。AIで比較するには、接続コードでAIに接続してください。',
+          'The figures above were calculated on this device. Connect with a pairing code for an AI comparison.')
+        : errorText(code);
+      state.replaceChildren(el('p', message, needsPairing ? 'ai-pairing' : 'ai-error'), retry);
       cancel.textContent = tr('閉じる', 'Close');
     }
     function preview() {

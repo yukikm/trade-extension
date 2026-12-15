@@ -54,7 +54,7 @@ test('saved daily holds and combined replay reasons follow the selected language
   const asOf = Date.UTC(2026, 11, 5, 23, 30);
   const inputs = { spot: [], perp: [], asOf, holdMinutes: 60, thresholdPct: 100, notional: 1000, compareNotional: 500 };
   const daily = { baseline: 15, timeZone: 'UTC', asOf, holdMinutes: 60 };
-  for (const signalMode of ['threshold', 'similar']) {
+  for (const signalMode of ['threshold', 'similar', 'hourly']) {
     language('ja');
     const config = { ...inputs, signalMode, priceBasis: 'oracle' };
     const plan = { historyReason: replay(config).reason, dailyProjection: dailyProjection(daily) };

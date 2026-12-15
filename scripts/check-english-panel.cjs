@@ -24,7 +24,7 @@ async function checkEnglish(panel) {
   assert.ok(display.labels.includes('Close analysis panel'));
   assert.ok(display.labels.includes('Trade review'));
   assert.doesNotMatch([display.text, ...display.labels].join(' '), /[ぁ-んァ-ヶ一-龥]/);
-  for (const label of ['Backtest this size', 'Daily P&L after downside',
+  for (const label of ['View backtest', 'Daily P&L after downside',
     'Order safeguards', 'Save plan', 'Review', 'Saved plans']) assert.ok(display.text.includes(label), label);
 }
 
@@ -196,7 +196,7 @@ async function editorCheck(page, panel) {
     assert.match(failure, /市場APIが HTTP 503.*指値欄または想定入口価格/);
     assert.equal(await page.locator('html').getAttribute('lang'), 'ja');
     assert.equal(await size.inputValue(), '2');
-    assert.equal(await panel.read(root => root.getElementById('save').textContent), 'Save plan');
+    assert.equal(await panel.read(root => root.getElementById('save').textContent), 'Saved');
     assert.deepEqual(errors, []);
     console.log('PASS English MV3 panel, Japanese venue controls, manual estimate, daily editor, saved plan and language override');
   } finally {

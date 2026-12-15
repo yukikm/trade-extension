@@ -13,7 +13,7 @@ const reasons = {
   reversal:['期間によって優位な方向が入れ替わります。','The ranking changes between periods.'],
   missing:['同じ局面の価格または費用が不足しています。','Matched prices or costs are missing.'],
   insufficient:['期間ごとの比較件数が不足しています。','Too few matched observations in a period.'],
-  unsupported:['同じ保有時間で比較するため、時間決済を選択してください。','Select a time exit to compare the same holding period.'],
+  unsupported:['方向の比較には、現物の変動幅か類似局面を選び、時間決済を指定してください。','For direction comparison, select a spot move or similar setups and use a time exit.'],
 };
 function el(tag, text) {
   const node = document.createElement(tag);

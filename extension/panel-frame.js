@@ -1,23 +1,41 @@
 // No page markup, routes or data are available until the isolated controller
 // confirms this exact document. Never accept instructions via window messages.
-let bridge, attached = false;
+let bridge, starting = false, latest;
 const key = location.hash.slice(1);
 if (window !== window.top && window.parent === window.top && /^[a-f0-9-]{36}$/.test(key)) connect();
 
-function connect() {
+function connect(retry = true) {
   const port = chrome.runtime.connect({name:'perp-panel-detail'});
-  bridge = port;
+  const connectedAt = performance.now();
+  let attached = false;
   port.onDisconnect.addListener(() => {
-    // MV3 may suspend an idle worker. Reattach only an already bound document.
-    if (attached && chrome.runtime?.id) { attached = false; connect(); }
+    if (bridge === port) bridge = null;
+    if (!chrome.runtime?.id) return;
+    // A worker can disappear during the first handshake, as well as while
+    // idle. Only retry once without a reply. The controller must authorize
+    // this same key and Chromium document again before anything is rendered.
+    if (attached && performance.now() - connectedAt > 1000) connect();
+    else if (retry) setTimeout(() => connect(false), 180);
   });
   port.onMessage.addListener(route => {
+    if (attached) return;
     attached = true;
-    if (!globalThis.PerpAtlasDetail) start(route).catch(() => notify('error'));
+    bridge = port;
+    // A disconnect can also race the page fetch, or the ready message on
+    // its way back to the controller. Do not consume an AI handoff twice.
+    if (starting) {
+      if (latest) port.postMessage(latest);
+      return;
+    }
+    starting = true;
+    start(route).catch(() => notify('error'));
   });
   port.postMessage({op:'attach',key});
 }
-function notify(op, href) { bridge.postMessage({op, href}); }
+function notify(op, href) {
+  latest = {op, href};
+  bridge?.postMessage(latest);
+}
 
 async function start({ view, href, tabId }) {
   const url = new URL(href);

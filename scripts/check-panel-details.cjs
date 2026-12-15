@@ -6,6 +6,79 @@ const { launchInstalled, workerInfo, panelDriver, pauseUntil } = require('./exte
 const venue = 'https://app.bulk.trade/trade/SOL-USD';
 const ticket = '<h1 data-market-selector>SOL-USD</h1><form><input id="quantity" type="number" value="2.75"></form>';
 
+async function checkDetailRecovery(context, locale) {
+  const { worker } = await workerInfo(context, locale);
+  const page = await context.newPage();
+  const tabs = context.pages().length;
+  try {
+    await page.goto(venue);
+    const panel = await panelDriver(page);
+    await panel.click('#panel-review');
+    // Fail one delivery on either side of the MV3 handshake. The real
+    // controller must bind every attempt, including the retry, to the same
+    // document. Use a synthetic order receipt to exercise #journal offline.
+    await worker.evaluate(async locale => {
+      const send = chrome.tabs.sendMessage;
+      const token = crypto.randomUUID();
+      await chrome.storage.session.set({['perp-atlas/order-view/' + token]:{
+        venue:'bulk', symbol:'SOL', similar:true, until:Date.now() + 60000,
+        values:{side:'short', notional:210, compareNotional:105, signalMode:'similar'},
+      }});
+      const fault = globalThis.detailFault = {
+        drop:locale === 'ja' ? 'attach' : 'ready', documents:[], block:false,
+        restore() { chrome.tabs.sendMessage = send; delete globalThis.detailFault; },
+      };
+      chrome.tabs.sendMessage = async (tabId, message, ...args) => {
+        if (message.type !== 'panel-detail') return send(tabId, message, ...args);
+        if (message.op === 'attach') fault.documents.push(message.documentId);
+        if (message.op === fault.drop) {
+          fault.drop = null;
+          if (message.op === 'attach') await send(tabId, message, ...args);
+          throw Error('Transient delivery failure');
+        }
+        const response = await send(tabId, message, ...args);
+        if (message.op === 'attach' && response?.view === 'dashboard') {
+          if (fault.block) return {...response, href:chrome.runtime.getURL('panel.html')};
+          const route = new URL(response.href);
+          route.searchParams.set('order',token);
+          return {...response, href:route.href};
+        }
+        return response;
+      };
+    }, locale);
+    const frame = await panel.openDetail('#dashboard', '#review-body button:last-child');
+    await pauseUntil(() => worker.evaluate(() => globalThis.detailFault.documents.length >= 2));
+    const documents = await worker.evaluate(() => globalThis.detailFault.documents);
+    assert.equal(documents.length, 2);
+    assert.equal(new Set(documents).size, 1, 'reattach the original document');
+    await pauseUntil(() => panel.read(root => root.getElementById('detail-loading').textContent === ''));
+    const retry = frame.getByRole('button',{name:/相場を再取得|Reload market data/});
+    await retry.click();
+    await retry.waitFor();
+    assert.equal(await frame.locator('#notional').inputValue(),'210');
+    await frame.getByRole('button',{name:/全履歴を表示|Show full history/}).click();
+    await frame.getByText(/この取引所の履歴はまだありません|No history for this exchange yet/).first().waitFor();
+    await panel.closeDetail(frame);
+    // An invalid route must never render. Two consecutive bootstrap failures
+    // leave an explicit recovery action in place, without an automatic loop.
+    await worker.evaluate(() => { globalThis.detailFault.block = true; });
+    await panel.click('#dashboard');
+    await pauseUntil(() => panel.read(root => root.getElementById('detail-retry')?.checkVisibility()));
+    assert.equal(await worker.evaluate(() => globalThis.detailFault.documents.length), 4);
+    assert.equal(await panel.read(root => root.querySelector('#panel-detail iframe') !== null), false);
+    await worker.evaluate(() => { globalThis.detailFault.block = false; });
+    const reopened = await panel.openDetail('#detail-retry', '#review-body button:last-child');
+    assert.equal(new URL(reopened.url()).hash, '#journal');
+    await panel.closeDetail(reopened);
+    assert.equal(await panel.read(root => root.activeElement?.id), 'dashboard');
+    assert.equal(await page.locator('#quantity').inputValue(), '2.75');
+    assert.equal(context.pages().length,tabs);
+  } finally {
+    await worker.evaluate(() => globalThis.detailFault?.restore());
+    await page.close();
+  }
+}
+
 async function checkPanelLayout(context, locale) {
   const { worker } = await workerInfo(context, locale);
   const page = await context.newPage();
@@ -248,6 +321,7 @@ async function check(context, locale) {
       if (request.url().startsWith('https://example.org/')) errors.push('Source navigation');
       return route.fulfill({status:503,body:'Offline'});
     });
+    for (const locale of ['ja','en']) await checkDetailRecovery(context,locale);
     for (const locale of ['ja','en']) await checkPanelLayout(context,locale);
     for (const locale of ['ja','en']) await check(context,locale);
     assert.deepEqual(errors,[]);

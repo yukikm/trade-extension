@@ -85,6 +85,10 @@ test('ticker quotes survive spot outages; SOL size and half size follow the actu
   assert.equal(first.validUntil, a.market.validUntil);
   assert.equal(first.current.takeProfit, 10);
   assert.equal(first.current.mean, null);
+  for (const size of [first.current, first.comparison]) {
+    assert.equal(size.wins, null);
+    assert.equal(size.losses, null);
+  }
   assert.equal(changed.current.takeProfit, 15);
   assert.equal(changed.comparison.takeProfit, 7.5);
   assert.equal(changed.current.stopLoss, -6);
@@ -380,6 +384,7 @@ test('SOL input keeps its fixed base quantity when entry slippage is nonzero; ba
   const res = (await f.service.estimate('bulk', 'scope', { ...draft, entryPrice: 100, slippageBps: 100 }))
     .estimate;
   assert.ok(Math.abs(res.current.takeProfit - (105 * 0.99 - 100 * 1.01) * 2) < 1e-8);
+  assert.equal(res.tenTrades[10], 59);
   await assert.rejects(() =>
     f.service.estimate('bulk', 'scope', { ...draft, entryPrice: 100, unit: 'margin' })
   );
@@ -402,6 +407,7 @@ test('typed base and USD sizes simulate either side on every venue without a quo
       assert.deepEqual([estimate.notional, estimate.compareNotional], [200, 100]);
       assert.deepEqual([estimate.current.takeProfit, estimate.current.stopLoss], [10, -4]);
       assert.deepEqual([estimate.comparison.takeProfit, estimate.comparison.stopLoss], [5, -2]);
+      assert.deepEqual(estimate.tenTrades, [-40, -26, -12, 2, 16, 30, 44, 58, 72, 86, 100]);
       assert.equal(estimate.positionComparison, undefined);
       assert.equal(estimate.assessment, null);
       assert.ok(!estimate.canWatchSubmission);
@@ -410,12 +416,33 @@ test('typed base and USD sizes simulate either side on every venue without a quo
       assert.equal(plan.manualSize, true);
       assert.equal(plan.inputUnit, unit);
       assert.equal(plan.inputValue, value);
+      assert.deepEqual(plan.exits, { takeProfit: 10, stopLoss: -4 });
+      assert.equal(Object.hasOwn(plan, 'tenTrades'), false);
       assert.equal(plan.orderIntent, undefined);
       assert.equal(plan.account, undefined);
       assert.doesNotMatch(plan.assumptions.join(' '), /注文ボタン|order button/);
     }
   }
   assert.deepEqual(f.urls, []);
+});
+
+test('ten fixed-size exits settle before rounding, including exact break-even and loss-making targets', async () => {
+  const { service } = fixture();
+  const calculate = async overrides => (await service.estimate('bulk', 'tab', {
+    ...draft, manualSize: true, entryPrice: 100, unit: 'USD', value: 10, targetPct: 3, stopPct: 2,
+    ...overrides,
+  })).estimate;
+  // Multiplying floating point display values (4 × 0.30 − 6 × 0.20) would show a loss.
+  const even = await calculate({});
+  assert.equal(even.tenTrades[4], 0);
+  assert.equal(even.tenTrades[5], 0.5);
+  // A $0.10 price gain costs $0.0500 on entry and $0.0505 on exit.
+  const costly = await calculate({ targetPct: 1, feeBps: 50 });
+  assert.equal(costly.tenTrades[10], -0.005);
+  const withCarry = await calculate({ targetPct: 1, feeBps: 50, carryBpsPerHour: 50, holdMinutes: 15 });
+  assert.equal(withCarry.tenTrades[10], -0.13);
+  // A distance below the price's precision is not a usable target.
+  assert.equal((await calculate({ targetPct: 1e-18 })).tenTrades, null);
 });
 
 test('typed size can use a live quote but never supplies evidence for a matching native click', async () => {
@@ -539,6 +566,8 @@ test('toolbar installs the declared scripts once in a pre-install tab; SPA save/
     assert.equal(receipt.values.side, 'long');
     assert.equal(receipt.values.notional, 250);
     assert.equal(receipt.values.compareNotional, 125);
+    assert.ok(typed.estimate.tenTrades);
+    assert.doesNotMatch(JSON.stringify([...memory.values()]), /"tenTrades"/);
   } finally {
     delete globalThis.chrome;
   }
@@ -759,6 +788,17 @@ test('half-cent replay means agree across the order panel and saved periods; dai
     assert.equal(estimate.comparison[key], -0.41);
   }
   assert.equal(estimate.current.winMean, null);
+  assert.ok(estimate.evaluated > 0);
+  for (const size of [estimate.current, estimate.comparison]) {
+    assert.equal(size.wins, 0);
+    assert.equal(size.losses, estimate.evaluated);
+  }
+  const { estimate: flat } = await service.estimate('bulk', 'tab', { ...draft, signalMode: 'similar' });
+  assert.equal(flat.evaluated, estimate.evaluated);
+  for (const size of [flat.current, flat.comparison]) {
+    assert.equal(size.wins, 0);
+    assert.equal(size.losses, 0);
+  }
   assert.equal(estimate.dailyProjection.current, null);
   assert.match(estimate.dailyProjection.reason,/独立評価/);
   for (const part of Object.values(plan.results.split)) {
@@ -782,6 +822,10 @@ test('repeating price ratios are settled at the actual order sizes before period
       ...draft, unit: 'USD', value, compareRatio: 3, holdMinutes: 5, signalMode: 'similar',
     });
     assert.equal(estimate.evaluated, 8);
+    for (const size of [estimate.current, estimate.comparison]) {
+      assert.equal(size.wins, 8);
+      assert.equal(size.losses, 0);
+    }
     if (value === 1000) continue;
     const plan = await service.pendingDraft('tab', estimate.id);
     assert.equal(plan.mean, 1.005);

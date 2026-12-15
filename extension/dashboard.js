@@ -40,7 +40,7 @@ import { takeClickReview } from './click-review.js';
 import { reviewSpotCache } from './review-spot.js';
 import { mountSimilarPreview, savedSimilar, regime } from './similar-preview.js';
 import { replaySummary, periodGap } from './replay-summary.js';
-import { formatVolumeRatio } from './spot-regime.js';
+import { formatVolumeRatio, hasSpotRegime } from './spot-regime.js';
 import { reviewUsd } from './review-money.js';
 import { renderChart } from './chart.js';
 import { readReviewChat, disposeReview, planDestinations, renderReview, saveBulkLink } from './review-ui.js';
@@ -155,6 +155,7 @@ let nativeOrder = isOrderAsset(sourceSymbol) ? await takeOrderView(orderToken, s
 let focusComparison = nativeOrder?.explain === true;
 let missingOrder = Boolean(orderToken && !nativeOrder);
 let requestedSimilar = Boolean(nativeOrder?.similar && location.hash === '#journal');
+let similarLoading = false;
 const routeSide = query.get('side');
 if (sourceVenue === 'jupiter' && ['long', 'short'].includes(routeSide))
   $('draft').elements.side.value = routeSide;
@@ -251,7 +252,7 @@ function showPreview() {
   if ($('similar-preview').hidden) {
     preview = mountSimilarPreview({
       data, venue: $('venue').value, cache: spotCache, preferences: previewPreferences,
-      expectedRevision: nativeOrder?.focusHistory ? nativeOrder.historyRevision : undefined,
+      expectedRevision: nativeOrder?.historyRevision,
       onChange: () => {
         sizeView?.sync();
         text('save-msg', '');
@@ -307,6 +308,7 @@ function el(tag, value, cls) {
   return node;
 }
 function signalDescription({ signalMode, reference, thresholdPct }) {
+  if (signalMode === 'hourly') return tr('直近72時間の毎時00分', 'Hourly entries over the last 72 hours');
   if (signalMode !== 'similar') return tr('現物15分変動幅 ', '15-minute spot move ') + thresholdPct + '%';
   return reference
     ? tr('類似局面 · ', 'Similar setups · ') + utc(reference.time) + tr(' 開始の現物5分足が', ' spot candle (5 min) · ') + regime(reference)
@@ -392,15 +394,29 @@ function renderPage({ preserveReview = false, marketArrived = false } = {}) {
   document.title = pages[page] + ' · Perp Atlas';
   if (page === 'journal' && !manualMarket && missingOrder && $('venue').value === sourceVenue && $('mode').value === 'live') {
     disposeReview($('review-body'));
-  } else if (page === 'journal' && requestedSimilar && !data) {
+  } else if (page === 'journal' && requestedSimilar && (!data ||
+      !hasSpotRegime(spotCache.context(data.spot)({ symbol, openedAt:selectedCutoff() })))) {
     disposeReview($('review-body'));
+    const message = el('p', similarLoading
+      ? tr(symbol + 'の値動きと出来高を確認中…', 'Checking ' + symbol + ' price moves and volume…')
+      : tr(symbol + 'の値動きと出来高が揃わず、似た取引を絞り込めません。',
+        'Not enough ' + symbol + ' price and volume data to find similar trades.'));
+    message.setAttribute('role','status');
+    $('review-body').append(message);
+    if (!similarLoading) {
+      const retry = el('button', tr('相場を再取得', 'Reload market data'));
+      retry.type = 'button';
+      retry.onclick = () => load({ refreshMarket:true, keepPosition:true });
+      $('review-body').append(retry);
+    }
     const all = el('button', tr('全履歴を表示', 'Show full history'));
     all.type = 'button';
     all.onclick = () => {
       requestedSimilar = false;
+      reviewSelection = null;
       renderPage();
     };
-    $('review-body').append(el('p', tr('類似取引の表示には基準となる確定足が必要です。', 'Select a closed reference candle to see similar trades.')), all);
+    $('review-body').append(all);
   } else if (page === 'journal') {
     renderReview($('review-body'), {
       previewChat:()=>assistance.previewChat(),
@@ -821,8 +837,11 @@ function drawMarket() {
 }
 function updateSignalControls() {
   const similar = $('signalMode').value === 'similar';
-  $('threshold-field').hidden = $('thresholdPct').disabled = similar;
-  text('signal-note', similar
+  const hourly = $('signalMode').value === 'hourly';
+  $('threshold-field').hidden = $('thresholdPct').disabled = similar || hourly;
+  text('signal-note', hourly
+    ? tr('直近72時間の毎時00分に入ります。値動き・出来高では絞りません。', 'Enter on the hour over the last 72 hours, without a spot move or volume filter.')
+    : similar
     ? tr('現物5分足の騰落方向と出来高区分が一致したら、5分後に入ります。', 'Enter 5 minutes after a match on spot candle direction and relative volume.')
     : tr('UTC毎時20分に、売買方向への変動幅を判定します。', 'At 20 minutes past each UTC hour, check the move in the selected direction.'));
   text('replay-label', similar ? tr('類似局面の仮想損益平均', 'Avg. P&L for similar setups') : tr('市場再生の1回平均', 'Avg. replay P&L'));
@@ -840,7 +859,7 @@ function updateExitControls() {
 function readDraft({ includeExitWidths = false } = {}) {
   const d = { side: $('draft').elements.side.value, signalMode: $('signalMode').value, exitMode: $('exitMode').value };
   d.holdMinutes = Number($('holdMinutes').value);
-  d.thresholdPct = d.signalMode === 'similar' ? 0.5 : $('thresholdPct').valueAsNumber;
+  d.thresholdPct = d.signalMode === 'threshold' ? $('thresholdPct').valueAsNumber : 0.5;
   if (includeExitWidths || d.exitMode === 'bracket') {
     d.targetPct = $('targetPct').valueAsNumber;
     d.stopPct = $('stopPct').valueAsNumber;
@@ -898,6 +917,35 @@ window.addEventListener('perp-behavior-changed',()=>{
 });
 window.addEventListener('perp-account-erasing',()=>sizeView.clear());
 localHistoryChanges.addEventListener('change',()=>sizeView.clear());
+// Wait for the last render before focusing the question. Expanding the
+// preview is local. Quota lookup and generation still require user action.
+function focusOrderComparison() {
+  if (!focusComparison || !nativeOrder || page !== 'analysis' || independent.pending) return;
+  focusComparison = false;
+  const same = matchesOrderView(nativeOrder, calc?.sim);
+  if (!same) $('status').append(tr('　注文パネルの集計と異なります。再取得した市場データで計算し直しました。',
+    ' The sample differs from the order panel. Results were recalculated with refreshed market data.'));
+  const chooseAccount = (nativeOrder.focusHistory || (nativeOrder.preview && nativeOrder.historyRevision != null)) &&
+    !$('similar-filters').hidden && !$('similar-account').value;
+  if (chooseAccount) return $('similar-account').focus();
+  if (nativeOrder.openMatches) {
+    const details = $('similar-outcomes');
+    if (!details.hidden && same) details.open = true;
+    const heading = $('similar-heading');
+    heading.tabIndex = -1;
+    heading.focus({preventScroll:true});
+    heading.scrollIntoView({block:'start'});
+    return;
+  }
+  const historyQuestion = nativeOrder.focusHistory && historyBox.querySelector('.ai-question');
+  const question = historyQuestion || sizeBox.querySelector('.ai-question');
+  question?.focus();
+  if (nativeOrder.preview && same && question && (!nativeOrder.focusHistory || historyQuestion)) {
+    question.click();
+    question.scrollIntoView({block:'start'});
+  }
+}
+
 let positionChange;
 function calculate() {
   try {
@@ -929,6 +977,7 @@ function calculate() {
     showReplayResult();
     showDetails();
     showPreview();
+    if (nativeOrder?.awaitComparison) focusOrderComparison();
   }
 }
 function compute() {
@@ -965,6 +1014,7 @@ function compute() {
     return;
   }
   try {
+    if (draft.signalMode === 'hourly' && data.historyError) throw Error(data.historyError);
     const sim = replay({ ...draft, venue: data.exchange, symbol: data.symbol, costSchedule: data.mode === 'demo' ? null : replayCosts.get(), priceBasis: data.priceBasis, spot: data.spot, perp: data.perp, asOf: selectedCutoff() });
     const exits = scenario({ ...draft, entryPrice });
     const other = scenario({ ...draft, entryPrice, notional: draft.compareNotional });
@@ -1038,7 +1088,9 @@ function compute() {
       list.append(el('summary', tr('直近の該当局面を確認', 'Review recent matches')));
       for (const c of sim.cases.slice(-10).reverse()) {
         const volume = sim.signalMode === 'similar' ? tr(' · 出来高は中央値', ' · Volume ') + (c.volumeRatio >= 1 ? tr('以上', '≥ median') : tr('未満', '< median')) : '';
-        list.append(el('p', utc(c.time) + tr(' 判定 · 現物 ', ' signal · Spot ') + pct(c.changePct) + volume +
+        const entry = sim.signalMode === 'hourly' ? utc(c.entryTime) + tr(' エントリー', ' entry')
+          : utc(c.time) + tr(' 判定 · 現物 ', ' signal · Spot ') + pct(c.changePct) + volume;
+        list.append(el('p', entry +
           tr('　今回 ', ' · Current ') + reviewUsd(c.cashflows.net) + tr('　比較 ', ' · Comparison ') + reviewUsd(c.comparisonAmount)));
       }
       evidence.append(list);
@@ -1138,6 +1190,7 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
   defaults();
   drawMarket();
   calculate();
+  similarLoading = requestedSimilar;
   renderPage({ preserveReview });
   $('reload').hidden = mode !== 'live' || fileMode || !symbol;
   $('provider-label').hidden = mode !== 'live' || fileMode || !symbol;
@@ -1286,23 +1339,20 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
             (result.usdAssumption ? tr('　', ' ') + result.usdAssumption : '')
     );
     if (result.gaps) $('status').append(' · ' + result.gaps);
+    similarLoading = false;
     if (requestedSimilar && location.hash === '#journal') reviewSelection = historySelection();
     defaults();
     drawMarket();
     calculate();
     renderPage({ preserveReview: true, marketArrived: true });
-    if (focusComparison && nativeOrder && page === 'analysis') {
-      focusComparison = false;
-      if (!matchesOrderView(nativeOrder, calc?.sim))
-        $('status').append(tr('　注文パネルの集計と異なります。再取得した市場データで計算し直しました。',
-          ' The sample differs from the order panel. Results were recalculated with refreshed market data.'));
-      // An ambiguous or changed ledger needs an explicit account selection.
-      const historyQuestion = nativeOrder.focusHistory && historyBox.querySelector('.ai-question');
-      const chooseAccount = nativeOrder.focusHistory && !$('similar-filters').hidden && !$('similar-account').value;
-      (chooseAccount ? $('similar-account') : historyQuestion || sizeBox.querySelector('.ai-question'))?.focus();
+    if (focusComparison && nativeOrder) {
+      nativeOrder.awaitComparison = true;
+      focusOrderComparison();
     }
   } catch (err) {
     if (req !== revision) return;
+    similarLoading = false;
+    if (requestedSimilar && page === 'journal' && !data) renderPage();
     text('status', tr('市場データを取得できませんでした。', 'Could not load market data. ') + err.message);
     // A missing venue feed must not hide licensed news for this asset. Use
     // the last closed spot interval only when no specific bar was requested.

@@ -43,6 +43,7 @@ async function main() {
           <label>Collateral <input name="collateral" inputmode="decimal" value="200"></label>
           <label>Password <input type="password" name="pass"></label>
           <label>Notional USD <input type="text" name="notional" value="1,500.40"></label>
+          <label><input id="ambiguous" inputmode="decimal" value="150"><span>USD</span></label>
           <button type="submit">Venue order</button>
         </form>
       </main>`,
@@ -60,7 +61,7 @@ async function main() {
         e.preventDefault();
         window.submits++;
       });
-      for (const field of document.querySelectorAll('[type=password],[name=collateral]')) {
+      for (const field of document.querySelectorAll('[type=password],[name=collateral],#ambiguous')) {
         Object.defineProperty(field, 'value', {
           get: () => {
             throw new Error('Read unrelated field');
@@ -70,10 +71,37 @@ async function main() {
     });
     const choose = async (unit, id = 'binding') =>
       page.evaluate(([id, unit]) => window[id].pick(unit), [id, unit]);
+    const pickSize = () => page.evaluate(() => binding.pickSize());
     const value = (id = 'binding') => page.evaluate((id) => window[id].snapshot(), id);
     const waitValue = (expected, id = 'binding') =>
       page.waitForFunction(([id, v]) => window[id].snapshot().value === v, [id, expected]);
     const field = page.locator('input[name=size]');
+    await pickSize();
+    assert.equal((await value()).unit, null);
+    for (const selector of ['[type=password]', '[name=contracts]', '[name=collateral]', '[name=price]', '#ambiguous']) {
+      await page.locator(selector).click();
+      const state = await value();
+      assert.deepEqual([state.status, state.unit, state.value], ['picking', null, null]);
+      assert.match(state.message, /単位.*注文数量欄/);
+    }
+    await field.evaluate(el => el.click());
+    assert.equal((await value()).status, 'picking', 'untrusted clicks cannot identify a quantity');
+    await page.keyboard.press('Escape');
+    await field.click();
+    assert.equal((await value()).status, 'idle', 'Escape removes the auto picker');
+    await pickSize();
+    await field.click();
+    assert.equal((await value()).unit, 'SOL');
+    await waitValue(1);
+    await pickSize();
+    await page.locator('[name=notional]').click();
+    assert.equal((await value()).unit, 'USD');
+    await waitValue(1500.4);
+    await pickSize();
+    await page.keyboard.press('Escape');
+    assert.equal((await value()).unit, 'USD', 'Canceling a new pick keeps the old verified unit');
+    await waitValue(1500.4);
+    await page.evaluate(() => binding.reset());
     await choose('SOL');
     for (const selector of ['[type=password]', '[name=contracts]', '[name=collateral]', '[name=price]', '[name=notional]']) {
       await page.locator(selector).click();
@@ -175,6 +203,9 @@ async function main() {
     await choose('USD');
     await bulkSize.click();
     assert.equal((await value()).status, 'picking', 'a return to SOL must wait for the market heading');
+    await pickSize();
+    await bulkSize.click();
+    assert.equal((await value()).status, 'picking', 'auto detection also requires the new market heading');
     await page.evaluate(() => {
       binding.destroy();
       window.binding = PerpAtlasBinding.create();
@@ -182,6 +213,10 @@ async function main() {
     await choose('SOL');
     await bulkSize.click();
     assert.equal((await value()).status, 'picking');
+    await pickSize();
+    await bulkSize.click();
+    assert.equal((await value()).unit, 'USD', 'use only the visible choice in the native menu');
+    await waitValue(10);
     await choose('USD');
     await bulkSize.click();
     await waitValue(10);
@@ -219,7 +254,12 @@ async function main() {
       await bulkSize.click();
       assert.equal((await value()).status, 'picking', 'conflicting visible denominations');
     }
+    await pickSize();
+    await bulkSize.click();
+    assert.equal((await value()).status, 'picking', 'auto detection rejects conflicting denominations');
     await page.locator('#bulk-unit').evaluate((el) => { el.parentElement.hidden = true; });
+    await bulkSize.click();
+    assert.equal((await value()).unit, 'SOL');
     await choose('SOL');
     await bulkSize.click();
     await waitValue(10);
@@ -244,6 +284,9 @@ async function main() {
     });
     await bulkSize.click();
     assert.equal((await value()).status, 'picking', 'internal attributes and hidden label text cannot establish a unit');
+    await pickSize();
+    await bulkSize.click();
+    assert.equal((await value()).status, 'picking', 'auto detection ignores hidden labels and attributes');
     await page.locator('label[for=amount_usd] span').evaluate((el) => { el.hidden = false; });
     await bulkSize.click();
     await waitValue(10);
@@ -345,6 +388,16 @@ async function main() {
       window.binding = PerpAtlasBinding.create();
       window.priceBinding = PerpAtlasBinding.create();
     });
+    await pickSize();
+    await page.locator('#price').click();
+    assert.equal((await value()).status, 'picking');
+    await page.locator('#usd').click();
+    assert.equal((await value()).unit, 'USD');
+    await waitValue(200);
+    await pickSize();
+    await page.locator('#sol').click();
+    assert.equal((await value()).unit, 'SOL');
+    await waitValue(1.25);
     await choose('SOL');
     for (const selector of ['#usd', '#pct', '#tp']) {
       await page.locator(selector).click();
@@ -386,6 +439,10 @@ async function main() {
       }, symbol);
     await setMarket('BTC');
     assert.deepEqual((await refresh()).map((s) => [s.status, s.value]), [['lost', null], ['lost', null]]);
+    await pickSize();
+    await page.locator('#usd').click();
+    assert.equal((await value()).status, 'picking');
+    assert.match((await value()).message, /SOL市場/);
     await choose('USD');
     await page.locator('#usd').click();
     assert.equal((await value()).status, 'picking');
@@ -400,12 +457,34 @@ async function main() {
     assert.equal((await value()).status, 'picking');
     await checkPhoenix(page);
     await checkJupiter(page);
+    await checkGMTrade(page);
     assert.deepEqual(errors, []);
     console.log(
-      'PASS  User-chosen order fields, programmatic sizing, separate limit price, unit and route changes, guarded selection, verified opt-in restoration and venue form.'
+      'PASS  Five-venue size detection, explicit units, guarded selection, separate limit price, route changes and verified opt-in restoration.'
     );
   } finally {
     await browser.close();
+  }
+}
+
+async function checkGMTrade(page) {
+  const [url, ticket] = require('./guard-tickets.cjs').gmtrade;
+  await page.route('https://gmtrade.xyz/**', route => route.fulfill({
+    contentType: 'text/html', body: '<main style="margin-top:120px">' + ticket + '</main>',
+  }));
+  await page.goto(url);
+  for (const file of ['history-market.js', 'gmtrade-live-form.js', 'live-binding.js'])
+    await page.addScriptTag({ path: path.join(__dirname, '../extension', file) });
+  await page.evaluate(() => { window.binding = PerpAtlasBinding.create(); });
+  const size = page.locator('.tradeBox-exchangeForm-sizeInputCom input');
+  const unit = page.locator('.item-select--sizeUnit span');
+  for (const denomination of ['SOL', 'USD']) {
+    await unit.evaluate((el, token) => { el.textContent = token; }, denomination);
+    if (denomination === 'USD') assert.equal(await page.evaluate(() => binding.refresh().status), 'lost');
+    await page.evaluate(() => binding.pickSize());
+    await size.click();
+    const state = await page.evaluate(() => binding.refresh());
+    assert.deepEqual([state.unit, state.value, state.side], [denomination, 1.5, 'long']);
   }
 }
 
@@ -431,10 +510,15 @@ async function checkJupiter(page) {
   for (const file of ['jupiter-binding.js', 'live-binding.js'])
     await page.addScriptTag({ path: path.join(__dirname, '../extension', file) });
   await page.evaluate(() => { window.binder = PerpAtlasBinding.create(); binder.pick('SOL'); });
+  assert.match(await page.evaluate(() => binder.snapshot().message), /Amount（担保）/);
   const collateral = page.getByRole('textbox', { name: 'Collateral amount' });
   await collateral.click();
   assert.equal(await page.evaluate(() => binder.refresh().value), 9.93);
+  await page.evaluate(() => binder.pickSize());
+  assert.match(await page.evaluate(() => binder.snapshot().message), /Amount（担保）/);
+  await collateral.click();
   const before = await page.evaluate(() => binder.refresh());
+  assert.deepEqual([before.unit, before.value], ['SOL', 9.93]);
   assert.deepEqual(before.positionOrder, {size:{kind:'displayed', raw:'9.93'}, ticket:{operation:'open', leg:'long'}});
   assert.equal(before.rawValue, null);
   const isAction = (id) => collateral.evaluate((input, id) =>
@@ -601,12 +685,18 @@ async function checkPhoenix(page) {
   await page.locator('#mobile-content-orderEntry').evaluate((el) => { el.hidden = true; });
   await page.locator('#unit').evaluate((el) => { el.textContent = 'USDC'; });
   assert.equal((await refresh())[0].status, 'lost');
+  await page.evaluate(() => binding.pickSize());
+  await size.click();
+  assert.equal((await refresh())[0].status, 'picking', 'Phoenix never accepts a USDC-sized ticket');
   for (const unit of ['SOL', 'USD']) {
     await page.evaluate((unit) => binding.pick(unit), unit);
     await size.click();
     assert.equal((await refresh())[0].status, 'picking');
   }
   await page.locator('#unit').evaluate((el) => { el.textContent = 'SOL'; });
+  await page.evaluate(() => binding.pickSize());
+  await size.click();
+  assert.equal((await refresh())[0].unit, 'SOL');
   await page.evaluate(() => binding.pick('SOL'));
   await size.click();
   await page.locator('#prefix').evaluate((el) => { el.hidden = true; });

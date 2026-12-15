@@ -66,18 +66,36 @@ async function simulate(browser, venue, locale) {
     assert.ok(await page.locator('input').evaluateAll(inputs => inputs.every(i => !i.value)));
     if (venue !== 'bulk') return;
     // A previously linked ticket must stop driving estimates once manual mode resumes.
-    await panel.setUnit('USD');
+    await panel.click('#link-mode');
+    assert.ok(await panel.read(root => root.getElementById('unit').value === '' &&
+      root.getElementById('signal-mode').value === 'similar' && root.getElementById('exit-mode').value === 'bracket'));
+    await panel.click('#pick-size');
+    await panel.click('#pick-size');
+    assert.ok(await panel.read(root => root.getElementById('size-line').hidden));
     await panel.select('side','long');
     await panel.click('#pick-size');
     const ticket = page.locator('#orderForm input');
     await ticket.click();
     await ticket.fill('345');
     await wait(345, 2000, 'long');
+    assert.equal((await panel.observation()).unit, 'USD', 'only the clicked field determines the linked unit');
+    assert.ok(await panel.read(root => root.getElementById('replay-refresh').checkVisibility() &&
+      !root.getElementById('order-ai').checkVisibility() && !root.getElementById('replay-stats').checkVisibility() &&
+      root.getElementById('ten-plan').checkVisibility()), 'missing market data is distinct from zero wins');
     await panel.click('#manual-mode');
     await wait(100, 98.5, 'short');
     await ticket.fill('640');
     await wait(100, 98.5, 'short');
     await panel.read(root => { root.getElementById('order-settings').open = true; });
+    const previous = await panel.observation();
+    await fill('fee','');
+    assert.ok(await cleared());
+    assert.ok(await panel.read(root => root.querySelector('#fee:invalid')?.checkVisibility()));
+    await fill('fee','0.042');
+    const costlier = await wait(100, 98.5, 'short');
+    assert.ok(costlier.takeProfit < previous.takeProfit && costlier.stopLoss < previous.stopLoss);
+    await fill('fee','0.035');
+    assert.equal((await wait(100, 98.5, 'short')).takeProfit,previous.takeProfit);
     await fill('ratio','25');
     await wait(100, 98.5, 'short', 25);
     assert.match(await panel.read(root => root.querySelector('#comparison-title').textContent), /25%/);

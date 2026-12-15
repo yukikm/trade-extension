@@ -4,10 +4,10 @@ import { tr } from './i18n.js';
 import { replayNotes } from './plan-labels.js';
 import { hasSpotRegime, matchesSpotRegime, spotFeatures } from './spot-regime.js';
 import { findExit, historicalExitRule, usableReplayBar } from './replay-exit.js';
+import { isReplaySignal, replaySchedule } from './replay-signal.js';
 import { numeric, positive, positivePrice, decimal, textAmount, displayValue, BPS, UNIT } from './decimal.js';
 const MINUTE = 60_000;
 const BAR = 5 * MINUTE;
-const HOUR = 60 * MINUTE;
 const validTime = (value) => Number.isSafeInteger(value) && value >= 0 && value <= 8.64e15;
 
 export function priceIndex(candles, asOf) {
@@ -169,7 +169,10 @@ export function scenarioSettlement(options) {
 }
 
 export function scenario(options) {
-  const { takeProfit, stopLoss } = scenarioSettlement(options);
+  return scenarioValues(scenarioSettlement(options));
+}
+
+export function scenarioValues({ takeProfit, stopLoss }) {
   return {
     takeProfit: takeProfit ? displayValue(takeProfit.net) : null,
     stopLoss: stopLoss ? displayValue(stopLoss.net) : null,
@@ -200,16 +203,6 @@ function summarize(values, notional) {
   };
 }
 
-function bounds(index) {
-  let first = Infinity;
-  let last = -Infinity;
-  for (const time of index.keys()) {
-    first = Math.min(first, time);
-    last = Math.max(last, time);
-  }
-  return { first, last };
-}
-
 // A missing signal is different from a known non-match. In both modes the
 // signal uses only revisions available when that historical decision was made.
 export function signalAt(index, time, reference, direction, thresholdPct) {
@@ -238,18 +231,19 @@ export function signalAt(index, time, reference, direction, thresholdPct) {
 
 export function replay(options) {
   const { spot, perp, asOf = Date.now(), thresholdPct = 0.5, signalMode = 'threshold' } = options;
-  if (!['threshold', 'similar'].includes(signalMode)) throw new RangeError(tr('局面の選び方を確認してください。', 'Check the entry signal.'));
+  if (!isReplaySignal(signalMode)) throw new RangeError(tr('局面の選び方を確認してください。', 'Check the entry signal.'));
   const similar = signalMode === 'similar';
+  const hourly = signalMode === 'hourly';
   const model = tradeModel(options);
   const exitRule = historicalExitRule(options);
   const referencePrice = options.priceBasis === 'oracle';
   const compare = tradeModel({ ...model, notional: options.compareNotional ?? model.notional / 2 });
-  if (!validTime(asOf) || (!similar && (!numeric(thresholdPct) || thresholdPct < 0))) {
+  if (!validTime(asOf) || (signalMode === 'threshold' && (!numeric(thresholdPct) || thresholdPct < 0))) {
     throw new RangeError(tr('評価時刻と変化率の条件を確認してください。', 'Check the evaluation time and price change threshold.'));
   }
-  const spotIndex = priceIndex(spot, asOf);
+  const spotIndex = hourly ? null : priceIndex(spot, asOf);
   const perpIndex = priceIndex(perp, asOf);
-  // Freeze executions at each candle's close in both modes. Later corrections
+  // Freeze executions at each candle's close. Later corrections
   // must not move a trigger or leak from the holdout into the training sample.
   const executions = { get: (time) => perpIndex.get(time, time + BAR) };
   // An order receipt can span several candles. Preserve confirmed zero trade
@@ -267,38 +261,20 @@ export function replay(options) {
     throw new RangeError('Invalid frozen reference');
   const reference = fixed || (hasSpotRegime(latest) ? latest : null);
   const signalDirection = options.signalSide === 'long' ? 1 : options.signalSide === 'short' ? -1 : model.direction;
-  const spotRange = bounds(spotIndex);
   const hold = model.holdMinutes * MINUTE;
-  // Both strategies pick candidates from spot observations alone. Missing
-  // future execution bars affect settlement, never the decision or its split.
-  const firstDecision = spotRange.first + (similar ? 13 : 4) * BAR;
-  // The latest closed spot candle is the reference, never a historical
-  // candidate. Do not fall back to the threshold rule if that candle is missing.
-  const lastDecision = similar
-    ? (fixed ? Math.floor(asOf / BAR)*BAR - BAR : reference?.time ?? -Infinity)
-    : Math.min(spotRange.last + BAR, asOf);
-  const offset = similar ? 0 : 20 * MINUTE;
-  const interval = similar ? BAR : HOUR;
-  const start = Math.ceil((firstDecision - offset) / interval) * interval + offset;
-  const end = Math.floor((lastDecision - offset) / interval) * interval + offset;
-  const slots = Math.max(0, (end - start) / interval + 1);
+  const { start, end, slots, interval, times } = replaySchedule(signalMode, asOf, spotIndex, reference, fixed);
   const holdoutStart = slots ? start + Math.floor(slots * 7 / 10) * interval : null;
   const cases = [], receiptCases = [], orderSignals = [], decisions = [], costEvidence = [];
-  let missingSpot = 0;
+  let missingSpot = slots - times.length;
   let missingPerp = 0;
   let signals = 0;
   let pending = 0;
   const exclusions = { missingBar: 0, gap: 0, ambiguous: 0 };
 
-  // Count wholly missing decision bars below, without iterating over large gaps.
-  let observed = 0;
-  for (const t of spotIndex.keys()) {
-    const time = t + BAR;
-    if (time % interval !== offset || time < start || time > end) continue;
-    observed++;
+  for (const time of times) {
     const decision = { time, outcome:'missingSpot' };
     decisions.push(decision);
-    const signal = signalAt(spotIndex, time, reference, signalDirection, thresholdPct);
+    const signal = hourly ? { match:true } : signalAt(spotIndex, time, reference, signalDirection, thresholdPct);
     if (!signal) {
       missingSpot++;
       continue;
@@ -306,7 +282,7 @@ export function replay(options) {
     if (!signal.match) { decision.outcome = 'noSignal'; continue; }
     signals++;
     const entryTime = time + BAR;
-    // The spot signal exists even if later candles cannot price the trade.
+    // The signal exists even if later candles cannot price the trade.
     const window = {time, entryTime, exitTime:entryTime + hold, unresolvedExit:exitRule.exitMode !== 'time'};
     orderSignals.push(window);
     const entryBar = executions.get(entryTime);
@@ -391,7 +367,7 @@ export function replay(options) {
       exitTime,
       entryPrice,
       exitPrice,
-      changePct: signal.changePct,
+      ...(!hourly && { changePct: signal.changePct }),
       ...(similar ? { volumeRatio: signal.volumeRatio } : {}),
       exitReason: exit.reason,
       net: displayValue(result.net),
@@ -400,7 +376,6 @@ export function replay(options) {
       comparisonAmount: textAmount(comparison.net),
     });
   }
-  missingSpot += slots - observed;
   cases.sort((a, b) => a.time - b.time);
   orderSignals.sort((a, b) => a.time - b.time);
   function summarizeBoth(rows) {
@@ -421,7 +396,7 @@ export function replay(options) {
     reasons.unshift(tr(...replayNotes.history));
   } else if (similar && !signals) {
     reasons.unshift(tr(...replayNotes.unmatched));
-  } else if (similar && !cases.length) {
+  } else if ((similar || hourly) && !cases.length) {
     reasons.unshift(tr(...replayNotes.pending));
   }
   if (referencePrice) reasons.push(tr(...replayNotes.oracle));
@@ -460,12 +435,15 @@ export function replay(options) {
     reason,
     assumptions: [
       ...(referencePrice ? [tr('オラクル参照足の始値を仮の執行価格として使用。先物の約定出来高・サイズ別流動性は未確認。', 'Uses the opening oracle price as a simulated fill. Perp volume and liquidity by order size are unverified.')] : []),
-      ...(similar ? [
+      ...(hourly ? [
+        tr('直近72時間の毎時00分（UTC）に、当時の始値で入る試算です。5分前に時刻だけで判定し、現物の値動きや出来高は使いません。',
+          'Over the last 72 hours, enter at the opening price on each UTC hour. Schedule each entry 5 minutes in advance, independent of spot movement or volume.'),
+      ] : similar ? [
         tr('現物5分足の騰落方向と出来高区分（直前12本の中央値以上・未満）を基準足と比較。5分ごとに判定し、判定の5分後に先物始値で入る。', 'Every 5 minutes, compare the spot candle’s direction and volume with the reference. Volume is grouped above or at the median of the prior 12 candles, or below it. Enter at the perp open 5 minutes later.'),
         tr('保有期間が重なる局面も別々に試算。連続して売買した成績ではありません。', 'Overlapping positions count separately. These results do not represent sequential trades.'),
       ] : [tr('UTC毎時20分に確定済みの現物終値を15分前と比較し、25分の先物始値で入る。', 'At 20 minutes past each UTC hour, compare the latest closed spot price with its value 15 minutes earlier. Enter at the perp open 5 minutes later.')]),
       tr('先物は各足の終了までに公表された値を使用。', 'Perp prices must be available by candle close.'),
-      ...([spot, perp].some(rows => rows?.some(bar => bar && bar.time + BAR <= asOf &&
+      ...((hourly ? [perp] : [spot, perp]).some(rows => rows?.some(bar => bar && bar.time + BAR <= asOf &&
         (bar.availableAt == null || bar.availabilityBasis === 'assumed')))
         ? [tr('参考試算 · 配信時刻が不明な足は終了時に利用できたと仮定。実際の配信時刻は証明対象外です。',
           'Reference estimate · Bars without publication times are assumed available at close. Actual delivery is outside the proof.')] : []),

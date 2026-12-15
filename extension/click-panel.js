@@ -218,8 +218,8 @@
     const title = {
       order: tr('損益シミュレーション', 'Simulator'), market: tr('銘柄', 'Market'),
       history: tr('取引履歴', 'History'), position: tr('保有中', 'Position'),
-      review: tr('取引レビュー', 'Trade review'), analysis: tr('バックテスト', 'Backtest'),
-      similar: tr('類似取引', 'Similar trades'),
+      review: tr('取引レビュー', 'Trade review'), analysis: tr('過去の試算', 'Historical simulation'),
+      similar: tr('自分の実績', 'My results'),
     };
     const nav = el('nav');
     nav.id = 'context-nav';
@@ -749,8 +749,16 @@
         detailButton(tr('AI解説を確認', 'Review AI explanation'),
           'order-explain', 'explain', valid, estimate.id));
       } else {
-        view.append(detailButton(tr('類似取引の明細', 'Matching trades'),
-          'similar-dashboard', 'similar', valid, estimate.id));
+        // Prefer the matching records and backfill controls over sending the
+        // user to a full journal with no selection or no market reference.
+        if (estimate.similarEvidenceState === 'empty') {
+          view.append(detailButton(tr('履歴を取り込む', 'Import trades'), 'similar-dashboard', 'journal', valid));
+        } else {
+          const label = !estimate.results ? tr('取引履歴を確認', 'Review trade history')
+            : estimate.similar?.count ? tr('取引ごとの損益を見る', 'See individual results')
+            : tr('照合条件を確認', 'Review matching conditions');
+          view.append(detailButton(label, 'similar-dashboard', estimate.results ? 'matches' : 'similar', valid, estimate.id));
+        }
       }
       tabs.querySelector('[aria-pressed=true]').focus({preventScroll:true});
     }

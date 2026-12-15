@@ -1,5 +1,6 @@
 import { tr } from './i18n.js';
 import { historicalExitRule } from './replay-exit.js';
+import { isReplaySignal } from './replay-signal.js';
 const venues = new Set(['bulk', 'pacifica', 'jupiter', 'gmtrade', 'phoenix']);
 const modes = new Set(['live', 'demo']);
 const fields = [
@@ -22,10 +23,10 @@ function scope(venue, mode) {
 
 export function presetDraft(input) {
   const { signalMode = 'threshold' } = input;
-  if (!['threshold', 'similar'].includes(signalMode)) throw new Error(tr('過去の局面の入口条件を選択してください。', 'Select a backtest entry signal.'));
-  // Keep the legacy shape for threshold rules. A similar rule selects a
-  // fresh reference on each run and must not depend on a hidden input.
-  if (signalMode === 'similar') input = { ...input, thresholdPct: 0.5 };
+  if (!isReplaySignal(signalMode)) throw new Error(tr('過去の局面の入口条件を選択してください。', 'Select a backtest entry signal.'));
+  // Keep the legacy shape for threshold rules. Other rules must not depend
+  // on a hidden input.
+  if (signalMode !== 'threshold') input = { ...input, thresholdPct: 0.5 };
   const bounded = (field, min, max) =>
     Number.isFinite(input[field]) && input[field] >= min && input[field] <= max;
   if (
@@ -42,7 +43,7 @@ export function presetDraft(input) {
     const { targetPct, stopPct } = historicalExitRule({ ...input, exitMode: 'bracket' });
     Object.assign(rule, { targetPct, stopPct });
   }
-  if (signalMode === 'similar') rule.signalMode = signalMode;
+  if (signalMode !== 'threshold') rule.signalMode = signalMode;
   return { ...Object.fromEntries(fields.map((key) => [key, input[key]])), ...rule };
 }
 

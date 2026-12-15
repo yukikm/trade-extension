@@ -81,7 +81,7 @@ const ticket = `<main style="margin:80px 0 0 50vw">
       root.getElementById('order-settings').open = true;
       root.getElementById('position-change').open = true;
       for (const id of ['fee','slip']) {
-        const control = root.getElementById(id); control.value = id === 'slip' ? '100' : '0'; control.dispatchEvent(new Event('input'));
+        const control = root.getElementById(id); control.value = id === 'slip' ? '1' : '0'; control.dispatchEvent(new Event('input'));
       }
     });
     await panel.click('Track in this tab');
@@ -144,7 +144,7 @@ const ticket = `<main style="margin:80px 0 0 50vw">
     await page.locator('#reduce').evaluate(n=>n.setAttribute('aria-checked','true'));
     await panel.read(root => {
       const fee = root.getElementById('fee');
-      fee.value = '10';
+      fee.value = '0.1';
       fee.dispatchEvent(new Event('input', {bubbles:true}));
     });
     // 2 SOL at 110 USDC less a 10 bp closing fee on 220 USDC.

@@ -60,6 +60,11 @@ const ticket='<main style="margin:100px 0 0 50vw"><div id="orderForm"><div><div>
     await page.locator('aside[aria-label="Perp Atlas"]').waitFor();
     const panel=await panelDriver(page);
     await panel.setUnit('USD');await panel.click('#pick-size');await page.locator('#size').click();
+    // This fixture checks the fixed-time exit independently of the default target/stop replay.
+    await panel.read(root => { root.getElementById('order-settings').open = true; });
+    await panel.select('exit-mode', 'time');
+    await panel.select('signal-mode', 'threshold');
+    await panel.read(root => { root.getElementById('order-settings').open = false; });
     await panel.select('source','manual');
     await panel.read((root,account)=>{
       for(const [id,value] of [['manual','100'],['ratio','200'],['threshold','0.5']]){

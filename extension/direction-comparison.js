@@ -81,7 +81,10 @@ export function compareDirections(options = {}) {
   const empty = reason => ({ ...context, ...summary([]), periods:[], missing:0, verdict:'uncertain', reason,
     evaluation:{ count:0, baseline:'uncertain', forecast:'uncertain', disagreementRate:null, abstentionRate:null,
       baselineMean:null, forecastMean:null } });
-  if ((options.exitMode ?? 'time') !== 'time' || !['long','short'].includes(signalSide))
+  // This comparison uses spot observations to define the split and gaps.
+  // A clock-only benchmark cannot be treated as a spot threshold signal.
+  if (!['threshold','similar'].includes(options.signalMode ?? 'threshold') ||
+      (options.exitMode ?? 'time') !== 'time' || !['long','short'].includes(signalSide))
     return empty('unsupported');
   const historical = ['long','short'].map(k => options.directionCosts?.[k]?.costSchedule ?? options.costSchedule);
   if (historical.some(Boolean) && !historical.every((s,i) => s?.side === ['long','short'][i])) return empty('missing');

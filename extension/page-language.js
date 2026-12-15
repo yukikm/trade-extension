@@ -65,6 +65,7 @@ const labels = {
   '過去の局面の入口条件': 'Backtest entry signal',
   '直近15分の現物変動幅': '15-minute spot move',
   '選択足に似た局面': 'Match the selected candle',
+  '毎時00分に入る': 'Enter on the hour',
   'UTC毎時20分に、売買方向への変動幅を判定します。': 'Check the price move at 20 minutes past each UTC hour.',
   '保有時間': 'Holding time',
   '5 分': '5 min',

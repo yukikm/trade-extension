@@ -6,6 +6,7 @@ import { tr } from './i18n.js';
 // establish execution.
 import {publicKey} from './account.js';
 import {decimal} from './decimal.js';
+import { isReplaySignal } from './replay-signal.js';
 
 const fieldAmount = value => typeof value === 'string' && /^\d{1,32}(\.\d{1,30})?$/.test(value) &&
   decimal(value) > 0n ? value : null;
@@ -34,7 +35,7 @@ export function nativeEntryPlan(venue, input, draft, now) {
       !['long','short'].includes(side) || !(isEntryPurpose(purpose) ||
         (confirmation && ['bulk','pacifica','phoenix'].includes(venue) && ['reduce','close','unknown'].includes(purpose))) ||
       !['USD',symbol].includes(unit) || !Number.isFinite(value) || value <= 0 ||
-      !['threshold', 'similar'].includes(signalMode) ||
+      !isReplaySignal(signalMode) ||
       input.pdaIndex !== 0 || input.subaccount !== 0)
     throw Error(tr('確定操作の市場・口座・数量・時刻を確認できません。', 'Cannot verify the market, account, size or time of the order action.'));
   const account = publicKey(input.account);

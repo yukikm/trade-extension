@@ -62,6 +62,10 @@ async function handoff(context, worker) {
   await page.locator('aside[aria-label="Perp Atlas"]').waitFor();
   const panel = await panelDriver(page);
   await panel.setUnit('SOL');
+  // This fixture checks the fixed-time exit independently of the default target/stop replay.
+  await panel.read(root => { root.getElementById('order-settings').open = true; });
+  await panel.select('exit-mode', 'time');
+  await panel.read(root => { root.getElementById('order-settings').open = false; });
   await panel.select('side', 'long');
   await panel.click('#pick-size');
   await page.locator('#size').click();
@@ -88,7 +92,8 @@ async function handoff(context, worker) {
   const key = 'perp-atlas/order-view/' + query.get('order');
   assert.deepEqual(await worker.evaluate(key => chrome.storage.session.get(key), key), {});
   await question.click();
-  await dashboard.locator('#explain-size .ai-error').waitFor();
+  await dashboard.locator('#explain-size .ai-pairing').waitFor();
+  await dashboard.getByRole('button',{name:'AIの接続設定を開く'}).waitFor();
   assert.match(await dashboard.locator('#explain-size').innerText(), /31件/);
   const original = new URL(dashboard.url());
   await panel.closeDetail(dashboard);

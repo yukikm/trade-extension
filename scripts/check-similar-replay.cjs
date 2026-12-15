@@ -165,6 +165,11 @@ async function order(context) {
   await page.locator('aside[aria-label="Perp Atlas"]').waitFor();
   const panel = await panelDriver(page);
   await panel.setUnit('SOL');
+  // This fixture checks the fixed-time exit independently of the default target/stop replay.
+  await panel.read(root => { root.getElementById('order-settings').open = true; });
+  await panel.select('exit-mode', 'time');
+  await panel.select('signal-mode', 'threshold');
+  await panel.read(root => { root.getElementById('order-settings').open = false; });
   await panel.select('side', 'long');
   await panel.click('#pick-size');
   await page.locator('#size').click();

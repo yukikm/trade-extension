@@ -434,7 +434,10 @@ async function main() {
       await standalone.close();
       await venue.bringToFront();
       await panel.click('#panel-order');
-      await panel.click('#order-history');
+      // With neither market feed, show the recovery via backtest details.
+      assert.ok(await panel.read(root => root.getElementById('order-actual').hidden));
+      await panel.click('#order-analysis');
+      await panel.click('自分の実績');
       assert.ok(await panel.read(root => root.getElementById('similar-dashboard')?.checkVisibility()));
       assert.equal(context.pages().length, tabs, 'no browser tab for similar trades');
       const journal = await panel.openDetail('#similar-dashboard');
@@ -458,7 +461,7 @@ async function main() {
       assert.equal(saved.inputValue,4);
       await panel.read(root=>{
         const fee = root.getElementById('fee');
-        fee.value = '4.2';
+        fee.value = '0.042';
         fee.dispatchEvent(new Event('input',{bubbles:true}));
       });
       await panel.select('side','long');

@@ -390,7 +390,7 @@
     const mappingEvidence = (input, unit) => fieldEvidence(input, unit, check);
     let target = null,
       unit = null,
-      picking = null,
+      picking = false,
       previous = null,
       monitor,
       observer,
@@ -443,7 +443,7 @@
     }
     function stopPicker() {
       if (!picking) return;
-      picking = null;
+      picking = false;
       if (cancelActivePicker === cancelPick) cancelActivePicker = null;
       trap?.abort();
       mark?.remove();
@@ -589,16 +589,32 @@
       );
     }
     function pick(selectedUnit) {
-      epoch++;
       if (!Object.hasOwn(units, selectedUnit) && (!selectedUnit || selectedUnit !== asset())) throw new TypeError(tr('未知の単位です。', 'Unknown unit.'));
+      startPicker(selectedUnit);
+    }
+    function pickSize() {
+      startPicker(null);
+    }
+    function pickerPrompt(selectedUnit) {
+      if (jupiter && selectedUnit !== 'PRICE')
+        return tr('JupiterのAmount（担保）欄をクリックしてください。', 'Click the Amount (collateral) field on Jupiter.');
+      if (selectedUnit !== null)
+        return tr('取引所の ' + unitName(selectedUnit) + ' 欄をクリックしてください。',
+          'Click the ' + unitName(selectedUnit) + ' field on the exchange.');
+      if (phoenix) return tr('PhoenixのOrder Size（' + asset() + '）欄をクリックしてください。', 'Click the Order Size (' + asset() + ') field on Phoenix.');
+      if (pacifica) return tr('PacificaのAmount欄をクリックしてください。', 'Click the Amount field on Pacifica.');
+      if (gmtrade) return tr('GMTradeのサイズ（Size）欄をクリックしてください。', 'Click the Size field on GMTrade.');
+      return tr('BULKの注文数量欄をクリックしてください。', 'Click the order size field on BULK.');
+    }
+    function startPicker(selectedUnit) {
+      epoch++;
       if (consumed || window !== window.top) return;
       if (target && pageKey() !== originalScope) reset();
       cancelActivePicker?.();
       cancelActivePicker = cancelPick;
       originalScope = pageKey();
-      picking = selectedUnit;
-      const prompt = tr('取引所の ' + unitName(selectedUnit) + ' 欄をクリックしてください。',
-        'Click the ' + unitName(selectedUnit) + ' field on the exchange.');
+      picking = true;
+      const prompt = pickerPrompt(selectedUnit);
       publish('picking', selectedUnit, null, prompt);
       mark = document.createElement('aside');
       mark.lang = globalThis.PerpAtlasI18n?.language || 'ja';
@@ -613,7 +629,9 @@
       instruction.textContent = prompt;
       const cancel = document.createElement('button');
       cancel.type = 'button';
-      cancel.textContent = tr('選択を取消', 'Cancel');
+      cancel.textContent = tr('キャンセル', 'Cancel');
+      cancel.setAttribute('aria-keyshortcuts', 'Escape');
+      cancel.title = 'Esc';
       cancel.addEventListener('click', cancelPick);
       tip.append(instruction, cancel);
       shadow.append(style, tip);
@@ -626,20 +644,28 @@
         const input = event.composedPath()[0];
         if (!(input instanceof HTMLInputElement) || ignoreTarget(event.target) || event.target === mark)
           return;
-        let problem =
-          check(input, selectedUnit) ||
-          (owners.has(input) && owners.get(input) !== api ? tr('この欄は別の値に連動しています。', 'This field is already linked to another value.') : '');
+        let chosen = selectedUnit, problem;
+        if (selectedUnit === null) {
+          // Resolve only this trusted selection. An unlabelled USD field that
+          // also passes the limit-price check cannot establish a size.
+          const matches = [asset(), 'USD', 'PRICE'].filter(candidate => !check(input, candidate));
+          if (matches.length === 1 && matches[0] !== 'PRICE') chosen = matches[0];
+          else problem = tr('数量の単位を確認できません。', 'Could not verify the size unit. ') + prompt;
+        } else problem = check(input, selectedUnit);
+        if (!problem && owners.has(input) && owners.get(input) !== api)
+          problem = tr('この欄は別の値に連動しています。', 'This field is already linked to another value.');
         if (!problem && strictOrder) {
           const order = venueOrder(input);
           if (order?.status === 'lost') problem = order.message;
         }
         if (problem) {
           instruction.textContent = problem;
+          if (selectedUnit === null) publish('picking', null, null, problem);
           return;
         }
         if (event.type === 'keydown') event.preventDefault();
         // A picker click on a field is only observed; normal focus and editing continue.
-        bind(input, selectedUnit);
+        bind(input, chosen);
       }
       window.addEventListener('click', select, options);
       window.addEventListener(
@@ -757,7 +783,7 @@
       const state = refresh();
       return { ...state, input: target, rawValue: state.rawValue ?? null };
     }
-    const api = { orderSnapshot, pick, cancelPick, reset, destroy, snapshot, refresh, canRemember, remember, restore, forget,
+    const api = { orderSnapshot, pick, pickSize, cancelPick, reset, destroy, snapshot, refresh, canRemember, remember, restore, forget,
       tracks: input => target === input };
     return api;
   }

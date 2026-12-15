@@ -33,11 +33,11 @@ export async function readPlanSimilar({venue,symbol,side,cutoff,data,account}) {
   if (!globalThis.indexedDB) return {similarEvidenceState:'unavailable'};
   try {
     const file = await readJournal();
-    if (!file) return {similarEvidenceState:'unavailable'};
+    if (!file) return {similarEvidenceState:'empty'};
     const matching = r => r.venue === venue && (!account || r.account === account);
     const events = file.events.filter(matching), nativePositions = (file.nativePositions ?? []).filter(matching);
     const groups = new Set([...events,...nativePositions].map(accountKey));
-    if (groups.size !== 1) return {similarEvidenceState:groups.size ? 'ambiguous':'unavailable'};
+    if (groups.size !== 1) return {similarEvidenceState:groups.size ? 'ambiguous':'empty'};
     const [group] = groups, owner = JSON.parse(group)[1];
     const scope = {venue,account:owner}, generation = await accountGeneration(scope);
     // Read the fence first and confirm the ledger revision second. An erasure
@@ -56,7 +56,7 @@ export async function readPlanSimilar({venue,symbol,side,cutoff,data,account}) {
     const context = cache.context(data.spot);
     const reference = context({symbol,openedAt:cutoff});
     const evidence = similarTrades({closed,group,selection:{cutoff,side,symbol,reference},context,range:'100'});
-    if (!evidence.coverage.referenceReady) return {similarEvidenceState:'unavailable'};
+    if (!evidence.coverage.referenceReady) return {similarEvidenceState:'missingSpot'};
     return {referenceAccount:owner,referenceGeneration:generation,similarSnapshot:{demo:false,symbol,cutoff,side,
       range:'100',reference,ledgerRevision:revision,...similarEvidence(evidence,group,closed,cache,{...data,symbol},cutoff)}};
   } catch { return {similarEvidenceState:'unavailable'}; }

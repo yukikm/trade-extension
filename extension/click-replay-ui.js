@@ -8,14 +8,19 @@
       const { side, holdMinutes, notional, compareNotional, thresholdPct, signalMode } = terms;
       const area = el('section', 'block');
       const method = el('div', 'block');
-      const description = [sideText(side), holdMinutes + tr('分', ' min'),
-        signalMode === 'similar' ? tr('類似する現物5分足', 'Similar 5-minute spot candles')
+      const exit = terms.exitMode === 'bracket'
+        ? tr('利確 ' + terms.targetPct + '% · 損切 ' + terms.stopPct + '% · 最長' + holdMinutes + '分',
+          'Target ' + terms.targetPct + '% · Stop ' + terms.stopPct + '% · ' + holdMinutes + ' min max')
+        : tr(holdMinutes + '分後に決済', 'Exit after ' + holdMinutes + ' min');
+      const description = [sideText(side), exit,
+        signalMode === 'hourly' ? tr('直近72時間の毎時00分', 'Hourly over the last 72 hours')
+          : signalMode === 'similar' ? tr('類似する現物5分足', 'Similar 5-minute spot candles')
           : tr('現物15分変動幅 ', '15-minute spot move ') + thresholdPct + '%'];
       if (candle) {
         area.append(el('h3', '', tr('費用込みの仮想損益', 'Simulated net P&L')), note(description.join(' · ')));
         area.append(note(tr('選択時点までの最大3日間。', 'Up to 3 days through the selected close.') +
           (priceBasis === 'oracle' ? tr(' オラクル価格で試算。', ' Uses oracle prices.') : '')));
-      } else area.append(el('div', 'topline', el('h3', '', tr('仮想損益 · 全量新規', 'Simulated P&L · new exposure')),
+      } else area.append(el('div', 'topline', el('h3', '', tr('新規注文の損益試算', 'Simulated P&L for a new order')),
         note(date(asOf))), note(description.join(' · ')));
       if (results?.evaluated) {
         const { evaluated, signals, split, missingSpot, missingPerp, pending } = results;
@@ -32,10 +37,11 @@
         }
         row(tr('1回平均', 'Average'), current.mean, comparison.mean);
         row(tr('下位10%平均', 'Worst 10% avg.'), current.worstDecileMean, comparison.worstDecileMean);
-        if (candle) {
+        if (candle || Number.isInteger(current.wins)) {
           rows.append(el('tr', '', el('th', '', tr('利益あり / 全件', 'Wins / total')),
             ...[current, comparison].map(x => el('td', '', figure(x.wins + ' / ' + evaluated)))));
-        } else {
+        }
+        if (!candle) {
           row(tr('利益時平均', 'Average win'), current.winMean, comparison.winMean);
           row(tr('損失時平均', 'Average loss'), current.lossMean, comparison.lossMean);
           for (const [label, period] of [[tr('前半70%', 'First 70%'), split.earlier], [tr('後半30%', 'Last 30%'), split.later]]) {
@@ -70,9 +76,11 @@
           'From the last 100 closes, match this asset and side, then compare spot direction and volume range at entry.')));
       if (!s) {
         area.append(note(similarEvidenceState === 'ambiguous'
-          ? tr('口座を一つに絞れません。取引レビューで口座を選んでください。', 'Multiple accounts found. Choose one in Trade review.')
-          : tr('取込履歴または比較する現物足を確認できません。履歴と公開価格を更新してください。',
-            'History or spot candles are unavailable. Refresh imported trades and public prices.')));
+          ? tr('複数の口座があります。照合する口座を選んでください。', 'Select one of your accounts to compare.')
+          : similarEvidenceState === 'empty'
+          ? tr('この取引所の履歴を取り込むと、似た相場での成績を確認できます。', 'Import trades from this exchange to see your results in similar markets.')
+          : tr('照合に必要な取引履歴または現物の価格データが不足しています。',
+            'Some trade history or spot prices are missing.')));
         return area;
       }
       area.append(pair(tr('現物足を確認 / 同じ銘柄・方向', 'Spot available / same asset and side'), s.available + ' / ' + s.eligible),

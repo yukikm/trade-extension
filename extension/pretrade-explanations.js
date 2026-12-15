@@ -204,7 +204,10 @@ export async function takeOrderView(token, venue, symbol, {
 }
 
 export function matchesOrderView(receipt, sim) {
-  if (!sim || receipt.evaluated !== sim.evaluated || receipt.mean !== sim.current.mean ||
+  // Two different schedules can produce the same counts and means even
+  // though the sampled decisions differ. Only similar has a reference bar.
+  if (!sim || (receipt.values && (receipt.values.signalMode ?? 'threshold') !== sim.signalMode) ||
+      receipt.evaluated !== sim.evaluated || receipt.mean !== sim.current.mean ||
       receipt.comparisonMean !== sim.comparison.mean) return false;
   if (receipt.reference == null || sim.reference == null) return receipt.reference === sim.reference;
   return ['time', 'move', 'volumeRatio', 'rangePct'].every(key => receipt.reference[key] === sim.reference[key]);

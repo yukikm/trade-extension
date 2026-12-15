@@ -1,7 +1,7 @@
 import { publicMarketFetch, scopedMarketFetch, subscribe } from './public-market-reads.js';
 import { tr, currentLanguage } from './i18n.js';
 import { isOrderAsset } from './markets.js';
-import { decimal, numeric, UNIT, timestampDigits } from './decimal.js';
+import { decimal, displayValue, numeric, UNIT, timestampDigits } from './decimal.js';
 import { quoteLabels, candleLabels, planNotes } from './plan-labels.js';
 // This service is used only by the extension worker. A venue is recovered from
 // the sending tab; the page never supplies a fetch URL, a stored plan, or a price feed.
@@ -11,11 +11,12 @@ import { nativeEntryPlan } from './native-plan.js';
 import { orderIntent, watchableIntent } from './order-intent.js';
 import { loadMarket, phoenixAssumption } from './market.js';
 import { currentCandleWindow } from './click-candle.js';
-import { entryNotional, priceIndex, replay, scenario } from './analysis.js';
+import { entryNotional, priceIndex, replay, scenarioSettlement, scenarioValues } from './analysis.js';
 import { hasSpotRegime, spotFeatures } from './spot-regime.js';
 import { replayTerms } from './candle-replay.js';
 import { reviewUsd } from './review-money.js';
 import { replaySummary } from './replay-summary.js';
+import { isReplaySignal } from './replay-signal.js';
 import { publicTradeQuotes } from './public-trade-quotes.js';
 import { gmtradeTicker } from './gmtrade-live-market.js';
 import { positionEstimates } from './position-estimate.js';
@@ -112,8 +113,8 @@ function validateDraft(draft, symbol) {
     holdMinutes = 15, signalMode = 'threshold', thresholdPct: threshold = 0.5, carryBpsPerHour = 0, exitMode = 'time',
     entryPrice,
   } = draft;
-  const thresholdPct = signalMode === 'similar' ? 0.5 : threshold;
-  if (!['threshold', 'similar'].includes(signalMode))
+  const thresholdPct = signalMode === 'threshold' ? threshold : 0.5;
+  if (!isReplaySignal(signalMode))
     throw new Error(tr('過去の局面の入口条件を確認してください。', 'Check the backtest entry signal.'));
   if (
     !finite(value) ||
@@ -153,6 +154,14 @@ function validateDraft(draft, symbol) {
     feeBps,
     slippageBps, holdMinutes, signalMode, thresholdPct, carryBpsPerHour, exitMode,
   };
+}
+
+// Each entry uses the same size and costs. Index by target exits, not wins:
+// even a target exit can be a net loss. Aggregate before converting to Number.
+function tenTradeOutcomes({ takeProfit, stopLoss }) {
+  if (!takeProfit || !stopLoss) return null;
+  return Array.from({ length: 11 }, (_, targets) =>
+    displayValue(BigInt(targets) * takeProfit.net + BigInt(10 - targets) * stopLoss.net));
 }
 
 export function createLiveService({
@@ -445,17 +454,18 @@ export function createLiveService({
     // The model normally fixes USD spent at the slipped entry. A base order
     // instead fixes base units, so keep that exact quantity after entry slippage.
     const limitEntry = reference.priceKind === 'limit-field';
-    const sizeExits = (size) => scenario({
+    const settle = (size) => scenarioSettlement({
       ...terms, limitEntry, notional: entryNotional(size, input.unit, input.side, limitEntry ? 0 : input.slippageBps),
     });
-    const exits = sizeExits(notional);
-    const comparisonExits = sizeExits(compareNotional);
+    const currentSettlement = settle(notional);
+    const exits = scenarioValues(currentSettlement);
+    const comparisonExits = scenarioValues(settle(compareNotional));
     const feed = await getHistory(key);
     const data = feed?.data;
     let sim = null,
       historyReason = feed?.historyError ?? tr(...planNotes.load);
     // Every live estimate requires the current completed window.
-    const similar = terms.signalMode === 'similar';
+    const needsWindow = terms.signalMode !== 'threshold';
     const cutoff = Math.floor(now / BAR) * BAR;
     function forSizes(notional, compareNotional) {
       if (!data || feed.historyError || data.until !== cutoff) return null;
@@ -487,6 +497,8 @@ export function createLiveService({
     function sizedResult(exits, stats) {
       return {
         ...exits,
+        wins: stats?.wins ?? null,
+        losses: stats?.losses ?? null,
         mean: stats?.mean ?? null,
         winMean: stats?.winMean ?? null,
         lossMean: stats?.lossMean ?? null,
@@ -544,7 +556,7 @@ export function createLiveService({
       bulk:venue === 'bulk' && draft.dailySource === 'bulk' ? {net:draft.dailyNetExact,validUntil:draft.dailyValidUntil} : null,
     });
     const validUntil = Math.min(assessment?.status === 'eligible' ? assessment.rule.validUntil : Infinity,
-      snapshot?.validUntil ?? Infinity, reference.validUntil, daily?.validUntil ?? Infinity, similar || sim ? cutoff + BAR : Infinity);
+      snapshot?.validUntil ?? Infinity, reference.validUntil, daily?.validUntil ?? Infinity, needsWindow || sim ? cutoff + BAR : Infinity);
     const usdAssumption = venue === 'phoenix' ? phoenixAssumption() : null;
     const result = {
       id: uuid(),
@@ -564,6 +576,7 @@ export function createLiveService({
       stopLossPrice,
       current,
       comparison,
+      tenTrades: tenTradeOutcomes(currentSettlement),
       evaluated: sim?.evaluated ?? 0,
       signalMode: terms.signalMode,
       reference: sim?.reference ?? null,
