@@ -4,6 +4,7 @@ import { database } from './storage.js';
 import { readAccountFence } from './account-erasure.js';
 import { explanationSpec, validExplanation } from './explanation-contract.js';
 import { explanationOrigin } from './explanation-endpoint.js';
+import { publicFundamentals } from './fundamentals-endpoint.js';
 
 const endpoint = explanationOrigin + '/v2/';
 const key = 'perp-atlas/explanation-session';
@@ -15,9 +16,21 @@ const quota = value => {
   return { standard: value.standard, detail: value.detail };
 };
 
-// A port belongs to one verified extension document and one preview. A
+async function checkHistory(owner) {
+  const scoped = owner.venue && owner.account;
+  if (scoped) await readAccountFence(owner);
+  const db = await database();
+  const revision = await new Promise((resolve, reject) => {
+    const req = db.transaction('journalMeta').objectStore('journalMeta').get(scoped ? 'accounts' : 'revision');
+    req.onsuccess = () => resolve(scoped ? req.result?.[JSON.stringify([owner.venue,owner.account])] : req.result);
+    req.onerror = () => reject(req.error);
+  });
+  if (!revision || revision !== owner.revision) throw failed('invalid_request');
+}
+
+// A port belongs to one verified extension document and one comparison. A
 // navigation, tab close or local invalidation disconnects it, aborting fetch.
-export function installExplanationWorker(api, fetcher = (...args) => fetch(...args)) {
+export function installExplanationWorker(api, fetcher = (...args) => fetch(...args), { publicMode = publicFundamentals } = {}) {
   const ports = new Map(), owners = new Map(), features = new Map();
   let pairing = false;
   let sessionVersion = 0;
@@ -138,10 +151,12 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
         send({ op: 'unpaired' });
         return;
       }
-      if (prior === 'start' && message.op === (assistance ? 'preview' : 'prepare') && message.mode === 'live' &&
+      const compare = publicMode && !assistance && message.op === 'compare' &&
+        (message.mode === undefined || message.mode === 'live');
+      if (prior === 'start' && (compare || (message.op === (assistance ? 'preview' : 'prepare') && message.mode === 'live')) &&
           typeof message.generation === 'string' && /^[a-f0-9-]{36}$/.test(message.generation) &&
           (assistance ? assistanceSpec(message.input) : explanationSpec(message.input))) {
-        dayEnd=(Math.floor(Date.now()/86400000)+1)*86400000;
+        if (!compare) dayEnd=(Math.floor(Date.now()/86400000)+1)*86400000;
         ports.set(port, controller);
         if (assistance) {
           if (message.input.scope !== 'public' && !(message.owner?.account && message.owner?.venue && message.owner?.revision))
@@ -156,6 +171,21 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
         input = assistance ? { version:3,task,locale,scope,facts:[...facts] } :
           { version: 2, task, locale, scope, basis, facts: [...facts], limits: [...limits] };
         generation = message.generation;
+        if (compare) {
+          stage = 'sent';
+          if (scope !== 'public') {
+            const owner = owners.get(port);
+            if (!owner?.revision || (('venue' in owner || 'account' in owner) && !(owner.venue && owner.account)))
+              throw failed('invalid_request');
+            await checkHistory(owner);
+          }
+          signal.throwIfAborted();
+          if (!isDashboard(sender, api.runtime)) throw failed('invalid_request');
+          const data = await request('public/explanations', signal, null, input, crypto.randomUUID());
+          if (!validExplanation(input, data?.explanation)) throw failed('invalid_explanation');
+          send({ op:'result', generation, explanation:data.explanation });
+          return;
+        }
         version = sessionVersion;
         paired = await session();
         signal.throwIfAborted();
@@ -194,15 +224,7 @@ export function installExplanationWorker(api, fetcher = (...args) => fetch(...ar
         stage = 'sent';
         const owner = owners.get(port);
         if (owner) {
-          const scoped = owner.venue && owner.account;
-          if (scoped) await readAccountFence(owner);
-          const db = await database();
-          const revision = await new Promise((resolve, reject) => {
-            const req = db.transaction('journalMeta').objectStore('journalMeta').get(scoped ? 'accounts' : 'revision');
-            req.onsuccess = () => resolve(scoped ? req.result?.[JSON.stringify([owner.venue,owner.account])] : req.result);
-            req.onerror = () => reject(req.error);
-          });
-          if (!revision || revision !== owner.revision) throw failed('invalid_request');
+          await checkHistory(owner);
           signal.throwIfAborted();
         }
         if ((await session()).token!==paired.token) throw failed('unauthorized');

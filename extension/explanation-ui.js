@@ -12,6 +12,13 @@ const installed = () => location.protocol === 'chrome-extension:' && !!globalThi
 const connect = () => chrome.runtime.connect({ name: 'perp-explanation-v2' });
 const active = new Map(), changed = new WeakSet();
 const revisions = new WeakMap(), checks = new WeakMap();
+const orderQuestions = new WeakMap();
+
+// The order panel already received a trusted click. The dashboard can
+// continue it only after taking the matching single-use order receipt.
+export function runOrderComparison(trigger) {
+  if (globalThis.PerpAtlasDetail) orderQuestions.get(trigger)?.();
+}
 
 // Storage events run later, and never reach the tab which made the edit.
 // Bind personal comparisons to the ledger that produced the visible rows.
@@ -148,7 +155,7 @@ export function initExplanationSettings() {
       status.textContent = errorText('unauthorized');
       void update();
     }, current.expiresAt - Date.now() + 1);
-    summary.textContent = (publicFundamentals ? tr('比較のAI解説（招待制） · ', 'AI comparisons (invite only) · ') :
+    summary.textContent = (publicFundamentals ? tr('追加AI機能の接続（招待制） · ', 'Additional AI tools (invite only) · ') :
       tr('AI解説 · ', 'AI explanations · ')) + (connected
       ? tr('接続中', 'Connected') : tr('未接続', 'Disconnected'));
     label.hidden = pair.hidden = connected;
@@ -183,8 +190,8 @@ export function initExplanationSettings() {
   actions.append(label, pair, disconnect);
   panel.append(summary);
   if (publicFundamentals) panel.append(el('p', tr(
-    'ファンダメンタル分析は接続コードなしで使えます。以下は比較のAI解説用です。',
-    'Fundamentals works without a code. This connection is for AI comparisons.')));
+    '損益のAI比較とファンダメンタル分析は接続コードなしで使えます。',
+    'P&L comparisons and market reviews work without a pairing code.')));
   panel.append(el('p', tr(
     explanationOrigin + ' の解説サーバーで発行したコードを使います。APIキーは入力しないでください。自動講評は「AIの講評」の設定で変更できます。',
     'Use the code from the explanation server at ' + explanationOrigin + '. Never enter an API key. Change automatic reviews under AI review.')), actions, status);
@@ -215,14 +222,31 @@ export function mountExplanation(container, options, openPort = installed() ? co
   const input = options.input && structuredClone(options.input);
   const spec = explanationSpec(input);
   const root = el('div', '', 'ai-comparison'), body = el('div', '', 'ai-body');
-  const trigger = button(question, () => body.hidden ? expand() : close(false, true), 'ai-question');
+  const direct = publicFundamentals && !replay && spec && render && openPort && liveMode();
+  const trigger = button(direct ? 'AI · ' + question : question, event => {
+    if (direct && !event.isTrusted) return;
+    if (body.hidden) expand();
+    else close(false, true);
+  }, 'ai-question');
+  if (publicFundamentals) orderQuestions.set(trigger, () => { if (body.hidden) expand(); });
   const hint = el('small');
   const showChange = () => { hint.textContent = tr('条件が変わりました。質問を選び直してください。', 'Conditions changed. Reopen the question.'); };
   if (changed.delete(container)) showChange();
   trigger.setAttribute('aria-expanded', 'false');
   body.hidden = true;
   body.setAttribute('aria-live', 'polite');
-  root.append(trigger, hint, body);
+  root.append(trigger);
+  if (direct) {
+    const note = el('small', input.scope === 'public'
+      ? tr('比較用の分類をOpenAIに送信します。金額は端末内に残ります。',
+        'Shares comparison categories with OpenAI. Amounts stay on this device.')
+      : tr('取引の傾向を分類してOpenAIに送信します。金額や口座は送りません。',
+        'Shares trade patterns with OpenAI. Amounts and accounts stay on this device.'));
+    note.id = 'ai-info-' + crypto.randomUUID();
+    trigger.setAttribute('aria-describedby', note.id);
+    root.append(note);
+  }
+  root.append(hint, body);
   container.append(root);
   let port, dayTimer;
   function stop() {
@@ -270,12 +294,15 @@ export function mountExplanation(container, options, openPort = installed() ? co
     summary.append(el('p', local));
     if (caveat) summary.append(el('p', caveat));
     if (open) summary.append(evidence());
-    body.append(el('strong', [source, title].filter(Boolean).join(' · ')), summary, state, cancel);
+    const sourceLabel = el('strong', [source, title].filter(Boolean).join(' · '));
+    body.append(sourceLabel, summary, state, cancel);
     function showResult(data, example) {
       // Keep the local fallback available without repeating every amount and
       // caveat directly above the finished explanation.
       const original = el('details');
-      original.append(el('summary', tr('端末の集計と根拠を見る', 'See local summary and evidence')), summary);
+      original.append(el('summary', tr('端末の集計と根拠を見る', 'See local summary and evidence')));
+      if (direct) original.append(sourceLabel);
+      original.append(summary);
       state.replaceChildren(result(data, example), original);
     }
     if (!spec || !render) return;
@@ -286,15 +313,50 @@ export function mountExplanation(container, options, openPort = installed() ? co
       return;
     }
     if (!openPort || !liveMode()) return;
-    let generation;
-    // Quota and consent belong to the UTC day shown in the preview. Also
-    // check the clock synchronously in case a background tab's timer slept.
-    const dayEnd = (Math.floor(Date.now() / 86_400_000) + 1) * 86_400_000;
-    dayTimer = setTimeout(() => close(true), dayEnd - Date.now());
     const currentHistory = input.scope === 'public' ? () => true : historyCheck(root);
     checks.set(root, currentHistory);
-    const valid = () => Date.now() < dayEnd && active.has(root) && root.isConnected && !root.closest('[hidden]') &&
+    const valid = () => active.has(root) && root.isConnected && !root.closest('[hidden]') &&
       liveMode() && !root.closest('details:not([open])') && currentLanguage() === input.locale && currentHistory();
+    if (direct) {
+      function retry(code) {
+        stop();
+        cancel.textContent = tr('閉じる', 'Close');
+        state.replaceChildren(el('p', errorText(code === 'unauthorized' ? 'source_unavailable' : code), 'ai-error'),
+          button(tr('もう一度比較する', 'Retry comparison'), e => { if (e.isTrusted) compare(); }));
+      }
+      function compare() {
+        if (!valid()) return close(true);
+        if (port) return;
+        const generation = crypto.randomUUID();
+        cancel.textContent = tr('キャンセル', 'Cancel');
+        state.replaceChildren(el('strong', tr('AIで比較中…', 'Comparing with AI…')));
+        try {
+          const channel = port = openPort();
+          channel.onDisconnect.addListener(() => { if (port === channel) retry('offline'); });
+          channel.onMessage.addListener(reply => {
+            if (channel !== port) return;
+            if (!valid()) return close(true);
+            if (reply?.op === 'error') return retry(reply.code);
+            if (reply?.op !== 'result' || reply.generation !== generation || !validExplanation(input, reply.explanation))
+              return retry('invalid_explanation');
+            stop();
+            showResult(reply.explanation, false);
+            cancel.textContent = tr('閉じる', 'Close');
+          });
+          // Only classification fields reach the API. The worker uses the
+          // optional owner locally to check that the ledger is still current.
+          channel.postMessage({ op:'compare', generation, input,
+            ...(currentHistory.owner && { owner:currentHistory.owner }) });
+        } catch { retry('offline'); }
+      }
+      compare();
+      return;
+    }
+    let generation;
+    // The local edition still uses paired sessions and a UTC daily limit.
+    const dayEnd = (Math.floor(Date.now() / 86_400_000) + 1) * 86_400_000;
+    dayTimer = setTimeout(() => close(true), dayEnd - Date.now());
+    const validPreview = () => Date.now() < dayEnd && valid();
     function fail(code) {
       stop();
       const needsPairing = code === 'unauthorized' && ['explain-size', 'explain-history'].includes(container.id);
@@ -311,7 +373,7 @@ export function mountExplanation(container, options, openPort = installed() ? co
       cancel.textContent = tr('閉じる', 'Close');
     }
     function preview() {
-      if (!valid()) return close(true);
+      if (!validPreview()) return close(true);
       stop();
       const channel = port = openPort();
       generation = crypto.randomUUID();
@@ -320,13 +382,13 @@ export function mountExplanation(container, options, openPort = installed() ? co
       let confirm, consented, allowanceChallenge;
       channel.onMessage.addListener(reply => {
         if (channel !== port) return;
-        if (!valid()) return close(true);
+        if (!validPreview()) return close(true);
         if (reply.op === 'error') return fail(reply.code);
         if (reply.generation !== generation) return fail('invalid_explanation');
         if (reply.op === 'prepared') {
           const lookup = button(tr('利用枠を照会する', 'Check remaining allowance'), event => {
             if (!event.isTrusted || lookup.disabled) return;
-            if (!valid()) return close(true);
+            if (!validPreview()) return close(true);
             lookup.disabled = true;
             allowanceChallenge = reply.challenge;
             lookup.textContent = tr('利用枠を確認中…', 'Checking allowance…');
@@ -357,7 +419,7 @@ export function mountExplanation(container, options, openPort = installed() ? co
           let pending = false;
           confirm = button(tr('この内容で説明を作る', 'Generate this explanation'), event => {
             if (!event.isTrusted || pending || !consented()) return;
-            if (!valid()) return close(true);
+            if (!validPreview()) return close(true);
             pending = confirm.disabled = true;
             confirm.textContent = tr('説明を作成中…', 'Generating…');
             cancel.textContent = tr('キャンセル', 'Cancel');
@@ -391,6 +453,7 @@ export function mountExplanation(container, options, openPort = installed() ? co
     preview();
   }
   return () => {
+    orderQuestions.delete(trigger);
     if (!body.hidden || hint.textContent) changed.add(container);
     close(false);
     root.remove();

@@ -7,10 +7,13 @@ import { DurableObject } from 'cloudflare:workers';
 import { createHash, randomBytes } from 'node:crypto';
 import { betaExtensionOrigin } from '../../scripts/beta-identity.js';
 import { ApiError } from '../market-data.js';
-import { explain, parseUniqueJson, uuid } from '../explanation-model.js';
+import { explain, parseUniqueJson, publicComparison, uuid } from '../explanation-model.js';
+import { explanationSpec } from '../../extension/explanation-contract.js';
 import { createWorkerUsage } from './usage.js';
 import { publicFeed, publicFundamentalsEnv, publicGate, publicRoute, publicSource } from './public-fundamentals.js';
 
+const comparisonPath = '/v2/public/explanations';
+const comparisonGate = 'public-comparisons-v2';
 const routes = new Map([
   ['/v2/pair', 'POST'], ['/v2/quota', 'GET'], ['/v2/explanations', 'POST'], ['/v2/assistance', 'POST'], ['/v2/unpair', 'POST'],
 ]);
@@ -57,6 +60,23 @@ async function readBody(request, allowEmpty = false) {
   } catch { throw invalid(); }
 }
 
+async function comparisonRequest(request, env, origin) {
+  if (origin !== betaExtensionOrigin) throw new ApiError(403, 'forbidden');
+  if (request.method === 'OPTIONS') return respond(origin, 204, null, 'POST, OPTIONS');
+  if (request.method !== 'POST') throw new ApiError(405, 'method_not_allowed');
+  if (request.headers.has('authorization') || request.headers.has('content-encoding') ||
+      !uuid.test(request.headers.get('x-request-id'))) throw invalid();
+  const input = await readBody(request);
+  if (!explanationSpec(input)) throw invalid();
+  // Keep credentials, client IDs and headers out of the shared generation.
+  // Canonical key order also makes identical classifications coalesce.
+  const { version, task, locale, scope, basis, facts, limits } = input;
+  return env.GATE.getByName(comparisonGate).fetch('https://gate.internal' + comparisonPath, {
+    method:'POST', headers:{ origin }, signal:request.signal,
+    body:JSON.stringify({ version, task, locale, scope, basis, facts, limits }),
+  });
+}
+
 async function fundamentalsRequest(request, env, origin, action, path, isPublic) {
   if (origin !== betaExtensionOrigin) throw new ApiError(403, 'forbidden');
   if (request.method === 'OPTIONS') return respond(origin, 204, null, 'POST, OPTIONS');
@@ -89,8 +109,9 @@ export default {
       const news = pathname.startsWith('/news/');
       const publicAction = publicRoute.exec(pathname)?.[1];
       const action = publicAction || fundamentalsRoute.exec(pathname)?.[1];
-      if (!news && !action && !routes.has(pathname)) throw new ApiError(404, 'not_found');
+      if (!news && !action && pathname !== comparisonPath && !routes.has(pathname)) throw new ApiError(404, 'not_found');
       if (!news && search) throw invalid();
+      if (pathname === comparisonPath) return await comparisonRequest(request, env, origin);
       // Extension service workers can omit Origin on authenticated GETs.
       if (origin !== betaExtensionOrigin && !(origin === null && request.method === 'GET' &&
           request.headers.get('sec-fetch-site') !== 'cross-site')) throw new ApiError(403, 'forbidden');
@@ -149,6 +170,10 @@ function readInvites(value, allowEmpty = false) {
 export class ExplanationGate extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
+    if (ctx.id.toString() === env.GATE.idFromName(comparisonGate).toString()) {
+      this.comparisons = new Map();
+      return;
+    }
     this.sql = ctx.storage.sql;
     this.isPublic = ctx.id.toString() === env.GATE.idFromName(publicGate).toString();
     const budgetMicros = this.isPublic ? publicFundamentalsEnv(env).budgetMicros ?? 0 : undefined;
@@ -240,8 +265,45 @@ export class ExplanationGate extends DurableObject {
     return row.user_id;
   }
 
+  // Concurrent identical category sets share one model call. Keep no
+  // completed comparisons, identities, sessions or usage ledger here.
+  async compare(request) {
+    const modelKey = this.env.OPENAI_API_KEY;
+    if (typeof modelKey !== 'string' || !modelKey.trim()) throw disabled();
+    const body = await request.text();
+    const { signal } = request;
+    signal.throwIfAborted();
+    const key = hash(body);
+    let entry = this.comparisons.get(key);
+    if (!entry || entry.controller.signal.aborted) {
+      entry = { controller:new AbortController(), users:0 };
+      entry.result = publicComparison({ modelKey, fetcher:fetchModel }, JSON.parse(body), entry.controller.signal)
+        .finally(() => {
+          if (this.comparisons.get(key) === entry) this.comparisons.delete(key);
+        });
+      this.comparisons.set(key, entry);
+    }
+    entry.users++;
+    const leave = () => {
+      entry.users--;
+      if (entry.users === 0) entry.controller.abort();
+    };
+    signal.addEventListener('abort', leave, { once:true });
+    try {
+      const explanation = await entry.result;
+      signal.throwIfAborted();
+      return { explanation };
+    } finally {
+      signal.removeEventListener('abort', leave);
+    }
+  }
+
   async handle(request) {
     const path = new URL(request.url).pathname;
+    if (this.comparisons) {
+      if (path !== comparisonPath) throw new ApiError(404, 'not_found');
+      return this.compare(request);
+    }
     const id = request.headers.get('x-session-hash');
     const action = (this.isPublic ? publicRoute : fundamentalsRoute).exec(path)?.[1];
     if (this.isPublic && !action) throw new ApiError(404, 'not_found');

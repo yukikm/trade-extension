@@ -4,13 +4,14 @@ import test from 'node:test';
 import { exampleRequests, explanationSpec, validExplanation } from '../extension/explanation-contract.js';
 import { explanationOrigin } from '../extension/explanation-endpoint.js';
 import { installExplanationWorker } from '../extension/explanation-worker.js';
+import { installPanelBridge } from '../extension/panel-sender.js';
 
 const id = 'a'.repeat(32);
 const getURL = path => 'chrome-extension://' + id + '/' + path;
 const sender = { id, url: getURL('dashboard.html?venue=bulk#journal'), tab: { id: 21 }, frameId: 0 };
 const [size, plan, market, mixed, pause, detail] = exampleRequests();
 
-function fixture(respond) {
+function fixture(respond, publicMode = false) {
   let connect, revoke, localChange;
   const calls = [], storage = {}, local = {};
   const api = {
@@ -31,7 +32,7 @@ function fixture(respond) {
     // A compromised response cannot introduce a new destination.
     return Response.json({ remaining, explanation: { focus: 'compare_returns', evidence: market.facts,
       caveat: market.limits[0], next: 'https://example.com' } });
-  });
+  }, { publicMode });
   function open(origin = sender,name = 'perp-explanation-v2') {
     let receive, closed = false, resolve, disconnect;
     connect({
@@ -55,6 +56,117 @@ const approveAllowance = async (send, input, owner) => {
   return send({ op:'allowance-verified', challenge, generation });
 };
 const pair = open => open()({ op: 'pair', code: crypto.randomUUID() });
+const compare = (input, owner) => ({ op:'compare', generation:crypto.randomUUID(), input, owner });
+function comparisonResponse(input) {
+  const spec = explanationSpec(input);
+  return { focus:spec.focus[0], evidence:spec.required, caveat:spec.caveat[0],
+    next:spec.detail ? [spec.next[0]] : spec.next[0] };
+}
+
+test('hosted comparisons use one anonymous POST, no pairing, allowance or application quota', async () => {
+  const { open, calls, api } = fixture((url, init) =>
+    Response.json({ explanation:comparisonResponse(JSON.parse(init.body)) }), true);
+  api.storage.session.get = () => { throw Error('Unexpected session lookup'); };
+  for (let i = 0; i < 15; i++) {
+    const input = i % 2 ? size : market;
+    const send = open(), message = compare(input);
+    assert.deepEqual(await send(message), { op:'result', generation:message.generation, explanation:comparisonResponse(input) });
+    void send(message);
+    const { url, init } = calls[i];
+    assert.equal(url, explanationOrigin + '/v2/public/explanations');
+    assert.deepEqual([init.method, init.credentials, init.redirect, init.referrerPolicy, init.cache],
+      ['POST', 'omit', 'error', 'no-referrer', 'no-store']);
+    assert.deepEqual(Object.keys(init.headers), ['Content-Type','X-Request-Id']);
+    assert.notEqual(init.headers['X-Request-Id'], message.generation);
+    assert.deepEqual(JSON.parse(init.body), input);
+  }
+  assert.equal(calls.length, 15);
+  assert.equal(new Set(calls.map(c => c.init.headers['X-Request-Id'])).size, calls.length);
+});
+
+test('the hosted route rejects other senders, modes, assistance, free-form data and invalid model references', async () => {
+  const local = fixture();
+  assert.equal((await local.open()(compare(size))).code, 'invalid_request');
+  assert.equal(local.calls.length, 0);
+  const { open, calls } = fixture(null, true);
+  assert.equal(open({...sender, url:getURL('panel.html'), documentId:'unknown', frameId:7}), null);
+  assert.equal(open({...sender, id:'other'}), null);
+  assert.equal(open({...sender, url:'https://app.bulk.trade/'}), null);
+  assert.equal((await open(sender, 'perp-assistance-v1')(compare(size))).code, 'invalid_request');
+  for (const message of [{...compare(size), mode:'demo'}, {...compare(size), generation:'invalid'},
+    compare({...size, account:'private'}), compare({...size, facts:[...size.facts,'extra']}),
+    compare(assistanceInput('news', {publication_lead:1,price_change:-2,counterexamples:0}, 'en')),
+    compare(mixed), compare(plan, {account:'wallet', revision:'r1'})])
+    assert.equal((await open()(message)).code, 'invalid_request');
+  assert.equal(calls.length, 0);
+  assert.equal((await open()(compare(market))).code, 'invalid_explanation');
+  assert.equal(calls.length, 1);
+});
+
+test('a bound dashboard panel can compare and host revocation aborts pending work', async () => {
+  const embedded = { ...sender, frameId:3, documentId:crypto.randomUUID(), url:getURL('panel.html') };
+  let connect, attach, disconnect;
+  const attached = Promise.withResolvers(), pending = Promise.withResolvers();
+  installPanelBridge({
+    runtime:{ id, getURL, onConnect:{ addListener:f => { connect = f; } } },
+    tabs:{ sendMessage:async () => ({view:'dashboard', href:sender.url}) },
+  });
+  connect({ name:'perp-panel-detail', sender:embedded, postMessage:attached.resolve,
+    onMessage:{ addListener:f => { attach = f; } }, onDisconnect:{ addListener:f => { disconnect = f; } } });
+  attach({op:'attach', key:crypto.randomUUID()});
+  await attached.promise;
+  const {open, revoke, calls} = fixture(() => pending.promise, true);
+  const send = open(embedded);
+  void send(compare(size));
+  assert.equal(calls.length, 1);
+  revoke({ origins:['http://127.0.0.1/*'] });
+  assert.ok(calls[0].init.signal.aborted);
+  pending.resolve(Response.json({explanation:comparisonResponse(size)}));
+  await assert.rejects(send(compare(size)), /disconnected/);
+  disconnect();
+  assert.equal(open(embedded), null);
+});
+
+test('one-click history comparisons check the live ledger and never forward account or revision', async t => {
+  const owner = {venue:'bulk', account:'private-wallet', revision:'current-account'};
+  const meta = new Map([['accounts', { [JSON.stringify([owner.venue,owner.account])]:owner.revision }],
+                        ['revision','current-ledger']]);
+  const db = {close() {}, transaction() {
+    const tx = { objectStore:() => ({ get(key) {
+      const request = { result:meta.get(key) };
+      queueMicrotask(() => { request.onsuccess?.(); tx.oncomplete?.(); });
+      return request;
+    } }) };
+    return tx;
+  } };
+  const previous = globalThis.indexedDB;
+  globalThis.indexedDB = { open() {
+    const request = {result:db};
+    queueMicrotask(() => request.onsuccess());
+    return request;
+  } };
+  t.after(() => {
+    db.onversionchange?.();
+    if (previous === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = previous;
+  });
+  const { open, calls, eraseAccount } = fixture((url, init) =>
+    Response.json({explanation:comparisonResponse(JSON.parse(init.body))}), true);
+  assert.equal((await open()(compare(mixed,{...owner, revision:'stale'}))).code,'invalid_request');
+  assert.equal((await open()(compare(plan,{revision:'stale'}))).code,'invalid_request');
+  const interrupted = open();
+  void interrupted(compare(mixed,owner));
+  eraseAccount(owner);
+  await assert.rejects(interrupted(compare(mixed,owner)), /disconnected/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length,0);
+  for (const input of [mixed,plan,pause,detail]) {
+    const scope = input === plan ? {revision:'current-ledger'} : owner;
+    assert.equal((await open()(compare(input,scope))).op, 'result');
+    assert.deepEqual(JSON.parse(calls.at(-1).init.body), input);
+  }
+  assert.equal(calls.length,4);
+});
 
 test('only top-level extension dashboards can start a pairing or preview', async () => {
   const { calls, open } = fixture();

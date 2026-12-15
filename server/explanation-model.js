@@ -81,15 +81,30 @@ function readExplanation(payload, input, validate) {
   throw invalid;
 }
 
+function prepare(input, spec, validate) {
+  const name = spec.detail ? 'detail' : 'standard';
+  const tier = tiers[name];
+  return { name, tier, body: modelRequest(input, spec, tier), input, validate };
+}
+
+// Only the closed comparison vocabulary is public. Assistance and the
+// authenticated API keep their feature checks and quota reservations.
+export function publicComparison(config, input, signal) {
+  const spec = explanationSpec(input);
+  if (!spec) throw new ApiError(400, 'invalid_request');
+  const plan = prepare(input, spec, validExplanation);
+  const abort = AbortSignal.any([signal, AbortSignal.timeout(plan.tier.timeout)]);
+  return requestCompletion(config, plan, abort, () => {});
+}
+
 export async function explain(config, usage, session, requestId, input, signal, assistance = false) {
   if (typeof requestId !== 'string' || !uuid.test(requestId)) throw new ApiError(400, 'invalid_request');
   const spec = assistance ? assistanceSpec(input) : explanationSpec(input);
   if (!spec) throw new ApiError(400, 'invalid_request');
   if (assistance && !(config.assistanceFeatures ?? '').split(',').map(value=>value.trim()).includes(input.task))
     throw new ApiError(403,'feature_disabled');
-  const name = spec.detail ? 'detail' : 'standard';
-  const tier = tiers[name];
-  const body = modelRequest(input, spec, tier);
+  const plan = prepare(input, spec, assistance ? validAssistance : validExplanation);
+  const { name, tier, body } = plan;
   // A byte per input token is conservative for the bounded ASCII schema and
   // request. Include additional framing allowance and the full output cap.
   const ceiling = (new TextEncoder().encode(body).length + 1024) * tier.input + tier.maxOutput * tier.output;
@@ -97,11 +112,11 @@ export async function explain(config, usage, session, requestId, input, signal, 
   const abort = AbortSignal.any([signal, timeout, session.controller.signal]);
   abort.throwIfAborted();
   const settle = usage.reserve(session.user, requestId, name, ceiling);
-  return requestCompletion(config, { body, tier, input, validate: assistance ? validAssistance : validExplanation }, abort, settle);
+  return requestCompletion(config, plan, abort, settle);
 }
 
-// Callers validate consent and reserve their respective quotas before invoking
-// the common transport. A missing usage record keeps the full reservation.
+// Metered callers reserve their own quotas before invoking this transport.
+// A missing usage record keeps the full reservation.
 export async function requestCompletion(config, { body, tier, input, validate }, abort, settle) {
   let actual;
   try {

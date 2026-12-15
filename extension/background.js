@@ -2,6 +2,7 @@ import './history-market.js';
 import { installPanelBridge, isDashboard } from './panel-sender.js';
 import { createAutoHistory } from './auto-history-worker.js';
 import { estimateBulkTime } from './bulk-time.js';
+import { publicFundamentals as publicComparisons } from './fundamentals-endpoint.js';
 import { installFundamentalsWorker } from './fundamentals-worker.js';
 import { installPublicReads, publicMarketFetch, scopedMarketFetch } from './public-market-reads.js';
 import { readCandleNews, newsPermission, newsSessionKey } from './candle-news.js';
@@ -345,7 +346,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
     const from = message.fromPath && contentUrl({ path: message.fromPath }, sender);
     const previous = from && contextFromUrl(from);
     return {
-      available: Boolean(context), context,
+      available: Boolean(context), context, ...(publicComparisons && {publicComparisons:true}),
       accountSupported: !!context && !!snapshotMarketId(context.venue, context.symbol),
       marketSymbol: context && marketSymbol(context, url),
       previousMarket: previous && marketSymbol(previous, from),
@@ -596,6 +597,7 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
             {focusHistory:true, historyRevision:draft.similarSnapshot.ledgerRevision}),
         ...(!matches && message.preview === true && {
           preview:true, historyRevision:draft.similarSnapshot?.ledgerRevision ?? null,
+          ...(publicComparisons && message.compareNow === true && { compareNow:true }),
         }),
         reference: draft.reference ?? null, evaluated: draft.evaluated,
         mean: draft.mean, comparisonMean: draft.comparisonMean,

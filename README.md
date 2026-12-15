@@ -6,14 +6,14 @@ Click a trade in your history to see what supported or challenged the decision a
 
 ## Local setup for judges
 
-**[Download Perp Atlas v0.32.1 beta for Chrome (.zip)](https://github.com/yukikm/trade-extension/releases/download/v0.32.1-beta/perp-atlas-0.32.1-beta.zip)** · [SHA-256](https://github.com/yukikm/trade-extension/releases/download/v0.32.1-beta/perp-atlas-0.32.1-beta-SHA256SUMS.txt) · [Release notes](https://github.com/yukikm/trade-extension/releases/tag/v0.32.1-beta)
+**[Download Perp Atlas v0.33.0 beta for Chrome (.zip)](https://github.com/yukikm/trade-extension/releases/download/v0.33.0-beta/perp-atlas-0.33.0-beta.zip)** · [SHA-256](https://github.com/yukikm/trade-extension/releases/download/v0.33.0-beta/perp-atlas-0.33.0-beta-SHA256SUMS.txt) · [Release notes](https://github.com/yukikm/trade-extension/releases/tag/v0.33.0-beta)
 
 Use desktop Chrome with an internet connection. No wallet, funds, API key or local server required.
 
 **Auto review is on by default.** Selecting a market, closed candle or trade sends available market data and up to five Crypto Briefing headlines and summaries to OpenAI. Candle and trade reviews can also use topic categories and dates from up to 20 archived crypto.news articles. Trade reviews include side and action, with evidence from up to seven days before and after the fill. OpenAI receives no account, size, P&L or exact fill time. To read news and prices without AI, open the extension on this GitHub tab before your first selection and clear **Public market → AI review → Auto review**. [Data and usage limits](README.en.md#fundamentals-and-market-data)
 
 1. **Unzip the download.** Keep the extracted folder containing `manifest.json` on your computer.
-2. **Load it in Chrome.** Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked** and select that folder. Check that **Perp Atlas 0.32.1** is enabled.
+2. **Load it in Chrome.** Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked** and select that folder. Check that **Perp Atlas 0.33.0** is enabled.
 3. **Open [Jupiter Perps · SOL](https://jup.ag/perps/long/SOL).** Leave your wallet disconnected. When SOL appears in the panel, choose **Market**. Look for **AI review**, **CoinGecko** and **Related news**. Prices and reports load automatically. The results stay on screen until you select something else or choose **Refresh**.
 4. **Read the review.** The **Overview** appears automatically. Expand **Details** for price and volume, news context and risks. Both sections come from the same request. Opening or closing **Details** uses no additional allowance.
 5. **Test a past setup.** Once the symbol and chart load, choose **Pick candle**. When the button turns orange and reads **Picking candle**, click a closed candle on the exchange chart within 30 seconds. Check the UTC interval and select **Backtest this candle**. Look for wins, average profit or loss after costs and the average of the worst 10% of results.
@@ -26,7 +26,7 @@ Use desktop Chrome with an internet connection. No wallet, funds, API key or loc
 
 Market and candle reviews cover the preceding seven days. An archived crypto.news article can inform a candle review only if its publication and latest edit both precede the close. Look for **Cited** beside the articles the review used. For past candles, **Following 7 days** lists later reports for reading only.
 
-To [compare two order sizes](README.en.md#estimate-an-order-before-placing-it), open **Simulator** and enter a quantity or USD notional. Check the side, entry price, take-profit and stop-loss percentages. The panel shows estimated P&L after costs for the full size and half the size. Move the ten-trade slider to try different numbers of target exits. Check how the same order would have performed in past markets, then compare it with your imported trades. Linking an exchange field is optional. Perp Atlas never places an order.
+To [compare two order sizes](README.en.md#estimate-an-order-before-placing-it), open **Simulator** and enter a quantity or USD notional. Check the side, entry price, take-profit and stop-loss percentages. The panel shows estimated P&L after costs for the full size and half the size. Move the ten-trade slider to try different numbers of target exits. Check how the same order would have performed in past markets, then compare it with your imported trades. When enough historical data is available, choose **Compare sizes with AI** or **Compare my results with AI**. A single click shares comparison categories with OpenAI. Amounts and account details stay on your device. The public beta has no pairing code or usage cap for these comparisons. Linking an exchange field is optional. Perp Atlas never places an order.
 
 Working from this checkout? See the [local panel setup](README.en.md#use-the-local-panel).
 
@@ -74,9 +74,9 @@ The five integrations read public market and account data from Solana perpetual 
 
 **Move and resize the panel.** Drag the title bar to move the panel and a corner to change its width and height. The browser remembers your layout for each exchange. Double-click an empty part of the title bar to reset it. For keyboard control, focus the dots at the top left or the grip at the bottom right and use the arrow keys.
 
-- **From source** — Run `git clone https://github.com/yukikm/trade-extension.git` and select the [extension/](extension/) folder in **Load unpacked**. The live price check works directly. The [published beta](https://github.com/yukikm/trade-extension/releases/tag/v0.32.1-beta) includes hosted news analysis. The source version uses the [optional local API](server/README.md#personal-local-setup) and [.env.example](.env.example) for that feature.
+- **From source** — Run `git clone https://github.com/yukikm/trade-extension.git` and select the [extension/](extension/) folder in **Load unpacked**. The live price check works directly. The [published beta](https://github.com/yukikm/trade-extension/releases/tag/v0.33.0-beta) includes hosted news analysis. The source version uses the [optional local API](server/README.md#personal-local-setup) and [.env.example](.env.example) for that feature.
 - **Panel missing** — Reload a supported trading page and click **Extensions → Perp Atlas** in Chrome. On other sites this opens the dashboard. To change the interface language, use the dashboard’s top-right language button, then reload the trading tab.
 - **Missing prices or news** — Confirm the symbol and UTC time, then check the message in the affected section. Coverage varies by asset and date. If you see a rate limit, wait before choosing **Refresh**. With automatic reviews enabled, a fresh review uses another request.
 - **Uninstall** — Remove Perp Atlas at `chrome://extensions`. Removing it can erase locally saved plans and history.
 
-[Release source](https://github.com/yukikm/trade-extension/tree/v0.32.1-beta) · [User guide](README.en.md) · [Market data and calculations](README.en.md#how-market-comparisons-work) · [Build and verification](README.en.md#build-and-verify-a-release) · [Formal verification](verification/README.md)
+[Release source](https://github.com/yukikm/trade-extension/tree/v0.33.0-beta) · [User guide](README.en.md) · [Market data and calculations](README.en.md#how-market-comparisons-work) · [Build and verification](README.en.md#build-and-verify-a-release) · [Formal verification](verification/README.md)

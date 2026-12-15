@@ -114,10 +114,12 @@ if (['fundamentals-invite','fundamentals-reader','fundamentals-rotate','fundamen
   });
 } else if (command === 'package' && !label) {
   run('scripts/package.js', ['--explanation-origin=' + origin]);
-} else if (['check', 'live', 'preview', 'browser'].includes(command)) {
-  run(['preview', 'browser'].includes(command) ? 'scripts/check-beta-explanations.mjs' : 'scripts/check-worker.mjs',
-    command === 'check' ? [] : [command === 'preview' ? '--preview' : '--live'], {
-      PERP_ATLAS_TEST_ORIGIN: origin, PERP_ATLAS_TEST_EXTENSION: betaExtensionOrigin,
-      PERP_ATLAS_TEST_INVITE: loadWorkerInvite(file(label)).code,
-    });
-} else throw Error('Usage: node scripts/worker.mjs invite|rotate|reissue|news-invite|news-rotate|news-reissue|fundamentals-invite|fundamentals-reader|fundamentals-rotate|fundamentals-reissue|check|preview|live|browser LABEL or deploy|deploy-code|deploy-news-access|deploy-fundamentals-access|package');
+} else if (['preview', 'browser'].includes(command) && !label) {
+  run('scripts/check-beta-explanations.mjs', [command === 'preview' ? '--preview' : '--live'],
+    { PERP_ATLAS_TEST_ORIGIN: origin });
+} else if (['check', 'live'].includes(command)) {
+  run('scripts/check-worker.mjs', command === 'check' ? [] : ['--live'], {
+    PERP_ATLAS_TEST_ORIGIN: origin, PERP_ATLAS_TEST_EXTENSION: betaExtensionOrigin,
+    PERP_ATLAS_TEST_INVITE: loadWorkerInvite(file(label)).code,
+  });
+} else throw Error('Usage: node scripts/worker.mjs invite|rotate|reissue|news-invite|news-rotate|news-reissue|fundamentals-invite|fundamentals-reader|fundamentals-rotate|fundamentals-reissue|check|live LABEL or preview|browser|deploy|deploy-code|deploy-news-access|deploy-fundamentals-access|package');

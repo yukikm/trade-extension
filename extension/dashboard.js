@@ -19,7 +19,8 @@ import { mountSizeView } from './size-view.js';
 import { sizeEntry } from './size-candidates.js';
 import { compareDirections } from './direction-comparison.js';
 import { initAssistanceSettings } from './assistance-settings.js';
-import { initExplanationSettings, mountExplanation } from './explanation-ui.js';
+import { publicFundamentals as publicComparisons } from './fundamentals-endpoint.js';
+import { initExplanationSettings, mountExplanation, runOrderComparison } from './explanation-ui.js';
 import { changePercent as pct, historyExplanation, marketExplanation, matchesOrderView, sizeExplanation, takeOrderView } from './pretrade-explanations.js';
 import { pacificaOrderControl } from './pacifica-order-ui.js';
 import { phoenixOrderControl } from './phoenix-order-ui.js';
@@ -134,6 +135,8 @@ const assistance = initAssistanceSettings({readEvidence(feature) {
   comparisonCache = {source:calc, value};
   return value;
 }});
+// Pairing now belongs only to the optional additional tools in the beta.
+if (publicComparisons) $('assistance-settings').append($('ai-settings'));
 initCandleNewsSettings();
 async function prepareLiveHistory() {
   try { return await refreshStoredHistory(); }
@@ -917,8 +920,8 @@ window.addEventListener('perp-behavior-changed',()=>{
 });
 window.addEventListener('perp-account-erasing',()=>sizeView.clear());
 localHistoryChanges.addEventListener('change',()=>sizeView.clear());
-// Wait for the last render before focusing the question. Expanding the
-// preview is local. Quota lookup and generation still require user action.
+// Wait for the final sample before continuing the order panel's AI click.
+// Reopening the page cannot repeat a consumed comparison.
 function focusOrderComparison() {
   if (!focusComparison || !nativeOrder || page !== 'analysis' || independent.pending) return;
   focusComparison = false;
@@ -941,7 +944,10 @@ function focusOrderComparison() {
   const question = historyQuestion || sizeBox.querySelector('.ai-question');
   question?.focus();
   if (nativeOrder.preview && same && question && (!nativeOrder.focusHistory || historyQuestion)) {
-    question.click();
+    if (publicComparisons) {
+      if (!nativeOrder.compareNow || nativeOrder.until <= Date.now()) return;
+      runOrderComparison(question);
+    } else question.click();
     question.scrollIntoView({block:'start'});
   }
 }

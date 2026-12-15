@@ -1,20 +1,18 @@
 // Default mode builds an isolated HTTPS beta ZIP and mocks the explanation
-// endpoint. --preview uses a matching release ZIP and a real invitation but
-// blocks generation. Only --live spends one standard request on synthetic candles.
+// endpoint. --preview checks the release ZIP and hosted preflight only.
+// Only --live sends one hosted size comparison on synthetic candles.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { betaExtensionId, betaManifestKey } from './beta-identity.js';
-import { explanationSpec } from '../extension/explanation-contract.js';
+import { betaExtensionId, betaExtensionOrigin, betaManifestKey } from './beta-identity.js';
+import { exampleRequests, explanationSpec } from '../extension/explanation-contract.js';
 import openSyntheticComparison from './explanation-browser.cjs';
 
 const previewOnly = process.argv[2] === '--preview';
 const live = previewOnly || process.argv[2] === '--live';
 const origin = live ? process.env.PERP_ATLAS_TEST_ORIGIN : 'https://ai.example.org';
-const invite = live ? process.env.PERP_ATLAS_TEST_INVITE : randomUUID();
 delete process.env.PERP_ATLAS_TEST_INVITE;
 delete process.env.PERP_ATLAS_TEST_ORIGIN;
 delete process.env.DEBUG;
@@ -48,108 +46,83 @@ with zipfile.ZipFile(sys.argv[1]) as expected, zipfile.ZipFile(sys.argv[2]) as a
 
 let stage = 'configuration';
 async function run() {
-  if (process.argv.length !== (live ? 3 : 2) || !origin || !/^https:\/\/[a-z0-9.-]+$/.test(origin) ||
-      !invite || /^sk-/i.test(invite) || !/^[A-Za-z0-9_-]{32,128}$/.test(invite)) throw Error();
+  if (process.argv.length !== (live ? 3 : 2) || !origin || !/^https:\/\/[a-z0-9.-]+$/.test(origin)) throw Error();
   mkdirSync(join(root, 'dist'), { recursive: true });
   const temp = mkdtempSync(join(root, 'dist', '.beta-https-'));
-  let browser, disconnect;
+  let browser;
   try {
     stage = 'ZIP validation';
     const { launchInstalled, workerInfo } = await prepare(temp);
     stage = 'extension identity';
-    const args = live ? [] : ['--host-resolver-rules=MAP * ~NOTFOUND'];
-    browser = await launchInstalled('en-US', args);
-    const { worker, manifest } = await workerInfo(browser);
+    browser = await launchInstalled('en-US', [], { offline: !live || previewOnly });
+    const { worker, manifest } = await workerInfo(browser, 'en');
     assert.equal(manifest.id, betaExtensionId);
     const installed = await worker.evaluate(() => chrome.runtime.getManifest());
     assert.equal(installed.key, betaManifestKey);
     assert.ok(!installed.optional_host_permissions.includes(origin + '/*'));
     assert.ok(installed.host_permissions.includes(origin + '/*'));
-    // Never send the invite to a host inferred from a ZIP or page. Only allow
-    // the exact routes, in order, and at most one explanation request.
-    await worker.evaluate(({ origin, live, previewOnly }) => {
+    // Only allow one explicit, credential-free comparison of the known fixture.
+    const payload = { ...exampleRequests()[0], locale: 'en' };
+    assert.ok(explanationSpec(payload) && payload.scope === 'public' && payload.task === 'size_compare');
+    const endpoint = origin + '/v2/public/explanations';
+    await worker.evaluate(({ endpoint, live, previewOnly, payload }) => {
       const original = fetch;
-      const routes = previewOnly ? ['pair', 'unpair'] : ['pair', 'quota', 'explanations', 'unpair'];
-      const remaining = { standard: 10, detail: 2 };
       globalThis.checks = [];
       globalThis.fetch = async (url, init) => {
-        const route = checks.length && url === origin + '/v2/unpair' ? 'unpair' : routes[checks.length];
-        if (!route || url !== origin + '/v2/' + route) throw Error();
-        const record = { route };
+        const record = {};
         checks.push(record);
-        if (route === 'explanations') {
-          record.preview = JSON.parse(init.body);
-          if (JSON.stringify(Object.entries(record.preview).sort()) !== globalThis.approvedPreview) throw Error();
-        }
-        const mock = () => {
-          if (route === 'pair') return { token: 'a'.repeat(43), expiresAt: Date.now() + 60000, remaining };
-          if (route === 'quota') return { remaining };
-          if (route === 'unpair') return { revoked: true };
-          const { facts, limits } = record.preview;
-          return { explanation: { focus: 'compare_means', evidence: facts.slice(1, 4),
-            caveat: limits[0], next: 'open_sample' }, remaining: { standard: 9, detail: 2 } };
-        };
-        const result = live ? await original(url, init) : Response.json(mock());
+        if (previewOnly || !globalThis.armed || checks.length !== 1 || url !== endpoint ||
+            init?.method !== 'POST' || init.credentials !== 'omit' || init.redirect !== 'error') throw Error();
+        const headers = new Headers(init.headers);
+        const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+        if ([...headers].length !== 2 || headers.get('content-type') !== 'application/json' ||
+            !uuid.test(headers.get('x-request-id'))) throw Error();
+        const sorted = value => JSON.stringify(Object.entries(value).sort());
+        if (sorted(JSON.parse(init.body)) !== sorted(payload)) throw Error();
+        const result = live ? await original(url, init) : Response.json({ explanation: {
+          focus: 'compare_means', evidence: payload.facts.slice(1, 4), caveat: payload.limits[0], next: 'open_sample',
+        } });
         record.status = result.status;
         return result;
       };
-    }, { origin, live, previewOnly });
+    }, { endpoint, live, previewOnly, payload });
     stage = 'synthetic dashboard';
     const errors = [];
     const page = await openSyntheticComparison(browser, { worker, manifest }, errors, origin + '/*', 20000);
-    const settings = page.locator('#ai-settings');
-    await settings.locator('summary').click();
-    stage = 'pairing';
-    await settings.locator('input').fill(invite);
-    await settings.getByRole('button', { name: 'Connect', exact: true }).click();
-    disconnect = settings.getByRole('button', { name: 'Disconnect' });
-    await disconnect.waitFor();
-    stage = 'consent preview';
     await page.locator('#signalMode').selectOption('similar');
     const box = page.locator('#explain-size');
-    await box.locator('.ai-question').click();
-    const allowance = box.getByRole('button', { name: 'Check remaining allowance' });
-    await allowance.waitFor();
-    if (!previewOnly) await allowance.click();
-    const submit = box.getByRole('button', { name: 'Generate this explanation' });
-    await box.locator('pre').waitFor({ state: 'attached' });
-    const payload = JSON.parse(await box.locator('pre').textContent());
-    assert.ok(explanationSpec(payload) && payload.scope === 'public' && payload.task === 'size_compare');
+    const ask = box.locator('.ai-question');
+    await ask.waitFor();
+    assert.ok(await ask.getAttribute('aria-describedby'));
+    await ask.evaluate(button => button.click());
+    assert.equal(await ask.getAttribute('aria-expanded'), 'false');
+    assert.deepEqual(await worker.evaluate(() => checks), []);
     if (previewOnly) {
-      assert.ok(!await submit.count() || await submit.isDisabled());
-      await box.locator('.ai-question').press('Escape');
+      stage = 'public comparison preflight';
+      const response = await fetch(endpoint, {
+        method: 'OPTIONS', redirect: 'error', signal: AbortSignal.timeout(9000),
+        headers: { Origin: betaExtensionOrigin, 'Access-Control-Request-Method': 'POST',
+          'Access-Control-Request-Headers': 'content-type,x-request-id' },
+      });
+      assert.equal(response.status, 204);
+      assert.equal(response.headers.get('access-control-allow-origin'), betaExtensionOrigin);
+      assert.match(response.headers.get('access-control-allow-methods'), /\bPOST\b/);
     } else {
-      assert.ok(await submit.isDisabled());
-      await box.locator('input').check();
-      assert.equal(await worker.evaluate(preview => {
-        globalThis.approvedPreview = JSON.stringify(Object.entries(preview).sort());
-        return checks.length;
-      }, payload), 2);
-      stage = 'explanation';
-      await submit.click();
+      stage = 'one-click comparison';
+      await worker.evaluate(() => { globalThis.armed = true; });
+      await ask.click();
       await box.locator('.ai-result').waitFor();
+      assert.equal(await box.locator('input, .ai-pairing').count(), 0);
+      assert.doesNotMatch(await box.innerText(), /remaining allowance|Generate this explanation/i);
       await box.locator('.ai-result button').click();
     }
-    stage = 'disconnect';
-    await disconnect.click();
-    await settings.getByText('Disconnected.', { exact: true }).waitFor();
-    disconnect = null;
-    const records = await worker.evaluate(() => checks);
-    assert.deepEqual(records, [{ route: 'pair', status: 200 },
-      ...previewOnly ? [] : [{ route: 'quota', status: 200 }, { route: 'explanations', status: 200, preview: payload }], { route: 'unpair', status: 200 }]);
+    assert.deepEqual(await worker.evaluate(() => checks), previewOnly ? [] : [{ status: 200 }]);
     assert.equal(errors.length, 0);
-    console.log(previewOnly ? 'PASS hosted beta ZIP · stable Chrome ID, pairing, preview and disconnect without generation'
-      : 'PASS ' + (live ? 'live' : 'offline') + ' HTTPS beta ZIP · stable Chrome ID, pairing, consent, size comparison and disconnect');
+    console.log(previewOnly ? 'PASS hosted beta ZIP · stable Chrome ID and public preflight without generation'
+      : 'PASS ' + (live ? 'live' : 'offline') + ' HTTPS beta ZIP · stable Chrome ID, one-click size comparison without pairing or quota');
   } finally {
-    try {
-      if (await disconnect?.isVisible()) {
-        await disconnect.click({ timeout: 2000 });
-        await disconnect.waitFor({ state: 'hidden', timeout: 3500 });
-      }
-    } finally {
-      await browser?.close();
-      rmSync(temp, { recursive: true, force: true });
-    }
+    await browser?.close();
+    rmSync(temp, { recursive: true, force: true });
   }
 }
 

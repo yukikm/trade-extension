@@ -44,7 +44,8 @@ async function start(t, { invites = [invite], persist = false, onCall, news, fun
       const spec = input.version === 3 ? assistanceSpec(input) : explanationSpec(input);
       const result = { focus: spec.focus[0], evidence: spec.required, caveat: spec.caveat[0],
         next: spec.detail ? spec.next.slice(0, 2) : spec.next[0] };
-      if (onCall) await onCall();
+      const response = await onCall?.(body, req.headers);
+      if (response) return response;
       return EdgeResponse.json({ status: 'completed', usage: { input_tokens: 120, output_tokens: 45 },
         output: [{ type: 'message', role: 'assistant', status: 'completed',
           content: [{ type: 'output_text', text: JSON.stringify(result) }] }] });
@@ -94,6 +95,92 @@ test('Workers runtime accepts only pinned beta callers, bounded unique input and
   for (let i = 0; i < 8; i++) await send('pair', 401, { body: { code: 'bad-code' } });
   await send('pair', 429, { body: { code } });
   assert.equal(calls(), 0);
+});
+
+test('public comparisons cover all six cases without credentials, usage limits or raw identifiers', async t => {
+  const path = 'public/explanations';
+  const requests = [];
+  const { send, calls } = await start(t, { invites:[], onCall(body, headers) {
+    assert.equal(headers.has('x-request-id'), false);
+    assert.equal(headers.has('origin'), false);
+    assert.equal(body.store, false);
+    assert.equal(body.text.format.strict, true);
+    requests.push(JSON.parse(body.input));
+  } });
+  const examples = exampleRequests();
+  const inputs = [...examples, ...Array(11).fill(examples[0]), ...Array(3).fill({...examples.at(-1), locale:'en'})];
+  for (const body of inputs) {
+    const result = await send(path, 200, { body, id:randomUUID() });
+    assert.deepEqual(Object.keys(result), ['explanation']);
+    assert.ok(validExplanation(body, result.explanation));
+  }
+  assert.deepEqual(requests, inputs);
+  await send('explanations', 401, { body:examples[0], id:randomUUID() });
+  await send('assistance', 401, { body:examples[0], id:randomUUID() });
+  assert.equal(calls(), inputs.length);
+});
+
+test('public comparisons reject wrong callers, unexpected credentials and noncategorical requests before generation', async t => {
+  const { send, pair, calls } = await start(t);
+  const path = 'public/explanations', [body] = exampleRequests(), id = randomUUID();
+  await send(path, 204, {method:'OPTIONS'});
+  await send(path, 403, {method:'OPTIONS', from:'https://example.org'});
+  await send(path, 405, {method:'GET'});
+  await send(path, 403, {body,id,from:null});
+  await send(path, 403, {body,id,from:'chrome-extension://'+'a'.repeat(32)});
+  await send(path+'?x=y', 400, {body,id});
+  await send(path, 400, {body});
+  await send(path, 400, {body,id:'invalid'});
+  const {token} = await pair();
+  await send(path, 400, {body,id,token});
+  for (const invalid of [
+    null, [], { ...body, wallet:'private' }, { ...body, facts:body.facts.with(1,'free text') },
+    { ...body, facts:body.facts.with(1,'larger_mean_positive') }, { ...body, scope:'personal' },
+    assistanceInput('direction',{long_net:5,short_net:-8,holdout_count:100},'en'),
+    JSON.stringify(body).replace('{','{"locale":"en",'),
+    ' '.repeat(4096)+JSON.stringify(body),
+  ]) await send(path, 400, {body:invalid,id});
+  assert.equal(calls(),0);
+  await send(path, 200, {body,id});
+  assert.deepEqual((await send('quota', 200, {token})).remaining, {standard:10,detail:2});
+});
+
+test('public comparisons coalesce only identical in-flight classifications', async t => {
+  const first = Promise.withResolvers(), finish = Promise.withResolvers();
+  const [size,plan] = exampleRequests();
+  const { send, calls } = await start(t, {onCall: async body => {
+    if (JSON.parse(body.input).task === size.task) {
+      first.resolve();
+      await finish.promise;
+    }
+  }});
+  const run = body => send('public/explanations',200,{body,id:randomUUID()});
+  const a = run(size);
+  await Promise.race([first.promise,a]);
+  const b = run(Object.fromEntries(Object.entries(size).reverse()));
+  try {
+    assert.ok(validExplanation(plan,(await run(plan)).explanation));
+  } finally { finish.resolve(); }
+  assert.deepEqual(await a,await b);
+  assert.equal(calls(),2);
+  assert.ok(validExplanation(size,(await run(size)).explanation));
+  assert.equal(calls(),3);
+});
+
+test('public comparisons require a model key, reject unvalidated responses and recover from upstream failures', async t => {
+  const path = 'public/explanations', [body] = exampleRequests();
+  const unavailable = await start(t, {key:''});
+  assert.equal((await unavailable.send(path,503,{body,id:randomUUID()})).code, 'explanations_disabled');
+  assert.equal(unavailable.calls(),0);
+  const responses = [
+    EdgeResponse.json({error:'private'}, {status:429}),
+    EdgeResponse.json({status:'completed',output:[{type:'message',role:'assistant',status:'completed',
+      content:[{type:'output_text',text:JSON.stringify({answer:'untrusted'})}]}]}),
+  ];
+  const {send} = await start(t, {onCall:()=>responses.shift()});
+  assert.equal((await send(path,429,{body,id:randomUUID()})).code, 'rate_limited');
+  assert.equal((await send(path,503,{body,id:randomUUID()})).code, 'invalid_explanation');
+  assert.ok(validExplanation(body,(await send(path,200,{body,id:randomUUID()})).explanation));
 });
 
 test('Durable Object keeps six cases, session and duplicate protection across restarts and rejects rotated invites', async t => {

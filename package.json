@@ -1,6 +1,6 @@
 {
   "name": "perp-atlas",
-  "version": "0.32.1",
+  "version": "0.33.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -60,6 +60,7 @@
     "test:streaks": "node scripts/check-streaks.cjs",
     "test:english": "node scripts/check-english.cjs && node scripts/check-english-panel.cjs",
     "test:simulator": "node scripts/check-simulator.cjs && node scripts/check-simulator-history.cjs",
+    "test:simulator:beta": "node scripts/check-simulator-history.cjs --public-beta",
     "test:candle": "node scripts/check-click-candle.cjs",
     "test:auto-history": "node scripts/check-screen-symbol.cjs && node scripts/check-visible-history.cjs && node scripts/check-dynamic-history.cjs && node scripts/check-auto-history.cjs && node scripts/check-auto-review.cjs",
     "test:clicks": "node scripts/check-click-rows.cjs && node scripts/check-click-panel.cjs && node scripts/check-click-review.cjs",

@@ -456,6 +456,7 @@
           button('replay-refresh',tr('市場データを再取得','Retry market data'),{hidden:''}),
           button('order-ai', tr('AI解説を確認', 'Review AI explanation'), {class:'primary', disabled:''}),
           button('save', tr('計画を保存', 'Save plan'), {disabled:''})),
+        el('p', {id:'order-ai-notice',class:'note',hidden:''}),
         el('section', {id:'order-actual'},
           box('order-heading',el('h3',{id:'actual-heading'},tr('似た相場での自分の実績', 'Your results in similar markets')),
             button('order-history', tr('内訳を見る','View matches'), {class:'minor', disabled:''})),
@@ -494,7 +495,7 @@
     shadow.append(el('section', { class: 'card', 'aria-label': tr('注文前分析', 'Pre-trade analysis') }, box('panel-head', bar), body));
   }
 
-  function createPanel(context, path, forceOpen, marketSymbol, changedMarket, layout, accountSupported = true) {
+  function createPanel(context, path, forceOpen, marketSymbol, changedMarket, layout, accountSupported = true, publicComparisons = false) {
     const routeUrl = location.href;
     const host = document.createElement('aside');
     host.lang = globalThis.PerpAtlasI18n?.language || 'ja';
@@ -1141,6 +1142,11 @@
       return terms?.signalMode === 'similar' && evaluated >= 10 && s?.count >= 10 &&
         s.eligible === s.available && s.matched === s.count;
     }
+    function canCompareSize({evaluated, results, notional, compareNotional}) {
+      const split = results?.split;
+      return evaluated >= 10 && split?.earlier?.count && split?.later?.count &&
+        amount(notional) !== amount(compareNotional);
+    }
     function showReplay(result, draft) {
       const {current, evaluated:n, results, similar:s} = result;
       const hasCases = n > 0 && Number.isInteger(current.wins) && Number.isInteger(current.losses);
@@ -1191,10 +1197,17 @@
       fixed(byId('order-history'), action?.label || tr('内訳を見る','View matches'));
       byId('order-history').dataset.action = action?.kind || 'matches';
       const personal = historyAI(result);
-      const split = results?.split;
-      const sizeAI = n >= 10 && split?.earlier?.count && split?.later?.count &&
-        amount(result.notional) !== amount(result.compareNotional);
-      byId('order-ai').hidden = !personal && !sizeAI;
+      const ai = byId('order-ai');
+      ai.hidden = !personal && !canCompareSize(result);
+      const notice = byId('order-ai-notice');
+      notice.hidden = !publicComparisons || ai.hidden;
+      if (!notice.hidden) {
+        ai.setAttribute('aria-describedby', notice.id);
+        fixed(notice, personal
+          ? tr('実績の件数帯と損益の傾向をOpenAIに送信。金額と口座は端末内に残ります。',
+            'Shares trade count ranges and P&L trends with OpenAI. Amounts and accounts stay local.')
+          : tr('OpenAIには損益の傾向だけを送信します。', 'Only P&L trends are shared with OpenAI.'));
+      }
       if (hasCases && n < 10)
         byId('replay-count').append(tr('（10件未満のため参考値）',' (fewer than 10 cases)'));
       fixed(byId('order-ai'), personal ? tr('AIで実績と試算を比較', 'Compare my results with AI')
@@ -1211,7 +1224,7 @@
       byId('order-actions').hidden = false;
       byId('order-breakdown').hidden = byId('order-replay').hidden = reducing;
       if (reducing) {
-        for (const id of ['order-actual','order-ai','replay-refresh']) byId(id).hidden = true;
+        for (const id of ['order-actual','order-ai','order-ai-notice','replay-refresh']) byId(id).hidden = true;
         return;
       }
       byId('order-pnl').hidden = false;
@@ -1808,7 +1821,7 @@
         checkOrder(id);
         byId('order-ai').disabled = true;
         const reply = await send('live-analysis', {id, section:'explain',
-          focusHistory:historyAI(estimate), preview:true});
+          focusHistory:historyAI(estimate), preview:true, ...(publicComparisons && {compareNow:true})});
         if (!reply?.opened) throw Error(reply?.error || tr('AI解説を開けませんでした。', 'Could not open AI explanations.'));
       } catch (error) {
         if (active() && estimate?.id === id) fixed(byId('action-status'), error.message);
@@ -1980,9 +1993,9 @@
     };
     document.addEventListener('visibilitychange', visible);
     const insights = globalThis.PerpAtlasClick?.mount({
-      shadow, context, symbol: viewSymbol, name: names[context.venue], send, active, editing, historyPage, amount, priceFormat, utc,
+      shadow, context, symbol: viewSymbol, name: names[context.venue], send, active, editing, historyPage, amount, priceFormat, utc, publicComparisons,
       displayedMarket, closeDetail:() => details?.close(false),
-      openCandle, selectCandle, cancelCandle, stopPublicReads, checkOrder,
+      openCandle, selectCandle, cancelCandle, stopPublicReads, checkOrder, canCompareSize,
       linkedOrder: () => viewSymbol === symbol && estimate && estimate.validUntil > Date.now()
         ? { id: estimate.id, notional: estimate.notional, side: byId('side').value } : null,
       bound: input => sizeBinder?.tracks(input) || priceBinder?.tracks(input),
@@ -2205,7 +2218,7 @@
       const previous = lastMarket || result.previousMarket;
       const changedMarket = Boolean(symbol && previous && symbol !== previous);
       lastMarket = symbol;
-      panel = createPanel(result.context, path, forceOpen, symbol, changedMarket, layout, result.accountSupported);
+      panel = createPanel(result.context, path, forceOpen, symbol, changedMarket, layout, result.accountSupported, result.publicComparisons);
     } catch {
       if (own === routeGeneration) panel?.destroy();
     }
