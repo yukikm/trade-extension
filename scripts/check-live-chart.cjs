@@ -179,13 +179,13 @@ async function check(context, venue, symbol) {
       const packet = JSON.parse(new URL(analysis.url()).searchParams.get('bar'));
       if (order) {
         assert.ok(new URL(analysis.url()).searchParams.has('order'));
-        await analysis.waitForFunction(({notional, compareNotional}) =>
+        await analysis.waitForFunction(({notional}) =>
           Math.abs(document.getElementById('notional').valueAsNumber - notional) < 0.011 &&
-          Math.abs(document.getElementById('compareNotional').valueAsNumber - compareNotional) < 0.011,
+          Math.abs(document.getElementById('compareNotional').valueAsNumber - notional / 2) < 0.011,
           order).catch(async error => {
             const fields = await analysis.locator('#notional,#compareNotional').evaluateAll(nodes=>nodes.map(n=>n.value));
             throw Error(error.message + ' received USD sizes ' + fields.join('/') +
-              ' expected ' + order.notional + '/' + order.compareNotional + ' status ' + await analysis.locator('#status').innerText());
+              ' expected ' + order.notional + '/' + order.notional / 2 + ' status ' + await analysis.locator('#status').innerText());
           });
       }
       // Older widget versions report the crosshair time in the chart's display timezone.

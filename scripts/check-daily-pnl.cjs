@@ -81,6 +81,7 @@ async function installedEditor() {
     await pauseUntil(async () => (await displayed()) === '-$127.45');
     assert.deepEqual(await page.evaluate(() => window.edits), []);
     assert.equal(await page.evaluate(() => window.find('127.45', false, false, true)), false);
+    await panel.manage();
     await panel.click('#save');
     await pauseUntil(() => panel.read(root => !root.getElementById('saved-plans').hidden));
     const canceled = await openDailyEditor(page, panel);
@@ -227,23 +228,24 @@ async function main() {
       const field = id => root.getElementById(id);
       return {
         hidden: field('d1').parentElement.hidden, empty: field('clear-daily').hidden,
-        daily: ['d1','d2'].map(id => field(id).querySelector('.private-amount')?.getAttribute('aria-label')),
-        worst: ['l1','l2'].map(id => field(id).textContent),
+        daily: field('d1').querySelector('.private-amount')?.getAttribute('aria-label'),
       };
     });
     assert.equal((await values()).hidden, true);
     await panel.read(root => { root.getElementById('daily').open = true; });
     async function applyDaily(value) {
+      await panel.manage();
       await panel.click('#edit-daily');
       assert.deepEqual(await page.evaluate(value => window.applyDaily(value), value), { ok: true });
     }
     await applyDaily(50);
     await pauseUntil(async () => !(await values()).hidden);
     const saved = await values();
-    assert.deepEqual(saved.daily,['—','—']);
+    assert.equal(saved.daily,'—');
     assert.match(await panel.read(root => root.getElementById('daily-status').textContent),/独立評価/);
     assert.equal(await panel.read(root => [...root.querySelectorAll('.private-amount')].every(node =>
       getComputedStyle(node, '::after').content === JSON.stringify(node.getAttribute('aria-label')))), true);
+    await panel.manage();
     await panel.click('#save');
     await pauseUntil(() => panel.read(root => !root.getElementById('saved-plans').hidden));
     await panel.select('daily-zone', 'UTC');
@@ -252,9 +254,11 @@ async function main() {
     // A ticker fetched just before a five-minute boundary is still valid
     // after it. Reopening the panel must nonetheless refresh the spot window.
     await page.clock.setFixedTime(new Date('2026-12-07T12:04:45Z'));
+    await panel.simulator();
     await panel.click('#refresh');
+    await panel.manage();
     await panel.read(root => {
-      root.getElementById('order-settings').open = true;
+      root.getElementById('order-rules').open = true;
       root.getElementById('timing-test').open = true;
     });
     await panel.select('signal-mode', 'similar');
@@ -269,20 +273,22 @@ async function main() {
     await pauseUntil(async () => (await panel.observation())?.ready);
     assert.equal(await panel.read(root => root.getElementById('s1').textContent), '-<$0.01');
     await page.locator('#size').fill('2');
+    await panel.manage();
     await panel.select('signal-mode', 'threshold');
-    await panel.read(root => { root.getElementById('order-settings').open = false; });
     await page.clock.setFixedTime(new Date('2026-12-07T23:55:00Z'));
+    await panel.simulator();
     await panel.click('#refresh');
     await applyDaily(-15);
     await pauseUntil(() => panel.read(root => root.getElementById('daily-status').textContent.includes('翌日')));
-    assert.deepEqual((await values()).daily, ['—', '—']);
+    assert.equal((await values()).daily, '—');
     await page.clock.setFixedTime(new Date('2026-12-08T00:00:00Z'));
+    await panel.simulator();
     await panel.click('#refresh');
     await pauseUntil(async () => (await values()).empty && (await values()).hidden);
     await page.goto(origin + '/dashboard.html?venue=bulk#plans');
     const row = page.locator('.plan-item tr').filter({ hasText: '下振れ後の当日損益' });
     await row.waitFor();
-    assert.deepEqual((await row.locator('td').allTextContents()).slice(1), saved.daily);
+    assert.equal((await row.locator('td').allTextContents())[1], saved.daily);
     assert.match(await page.locator('.plan-item').innerText(), /自己申告.*Asia\/Tokyo/);
     await page.goto(origin + '/dashboard.html?mode=demo');
     await page.locator('#save:enabled').waitFor();

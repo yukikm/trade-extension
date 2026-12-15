@@ -119,19 +119,19 @@ function differences(report, mode) {
 
 function summary(report, mode, evaluated) {
   const { rows, current, eligible, retrospective, retrospectiveTies } = report;
-  const result = el(eligible.length ? 'details' : 'section');
+  const result = group('details','',el('summary',tr('検証の内訳','Test details')));
   result.id = 'strategy-summary';
   if (!eligible.length) {
     result.append(el('h2',tr('比較できる取引が足りません','Too few trades to compare')),
-      note(tr('全期間10件、前半5件、後半3件以上を満たす条件がありません。入口のルールを変えて試してください。',
-        'No setting had 10 trades overall, 5 early and 3 later. Try another entry rule.')));
+      note(tr('全期間10件、前半5件、後半3件以上を満たす条件がありません。',
+        'No setting had 10 trades overall, 5 early and 3 later.')));
     return result;
   }
   const total = eligible.filter(i => profitable(rows[i])).length;
   const consistent = eligible.filter(i => both(rows[i])).length;
   const best = rows[retrospective], base = rows[current];
   const same = current === retrospective;
-  result.append(el('summary',tr('全期間の結果','Full period') + ' · ' + (total
+  result.append(el('h2',tr('全期間の結果','Full period') + ' · ' + (total
     ? tr(total + '通りで利益', total + ' profitable setups')
     : tr('利益が出た条件はありません','No profitable settings'))));
   const label = same ? tr('今回の設定が全期間で最高','Your settings led overall')
@@ -178,11 +178,42 @@ function verdict(row) {
   return b < 0 ? tr('後半はマイナス','Lost money later') : tr('後半は損益ゼロ','Broke even later');
 }
 
-function comparePlan(report, index, mode, useAI) {
+// Assess the already selected setup. The full-period leader and unmatched
+// fills must never determine which setup comes out ahead on shared signals.
+export function strategyOutcome(report, index) {
+  const shared = report.compare(index,'holdout');
+  if (!shared || shared.count < 3 || !report.eligible.includes(report.current) || !report.eligible.includes(index))
+    return { outcome:'insufficient', shared, thin:true };
+  const before = shared.current.mean, after = shared.candidate.mean;
+  // Do not describe a subset as profitable if the full later sample lost.
+  // Avoid claiming an improvement smaller than the displayed precision.
+  if (after > 0 && after > before && usd(after) !== usd(before) && report.rows[index].holdout.mean > 0)
+    return { outcome:'improved', shared };
+  if (before > 0 && report.rows[report.current].holdout.mean > 0)
+    return { outcome:'plan', shared };
+  return { outcome:'insufficient', shared };
+}
+
+function headline(outcome, shared) {
+  const title = outcome === 'plan'
+    ? tr('後半は元のプランで黒字でした','Your plan was profitable in the later test')
+    : outcome === 'improved'
+      ? shared.current.mean > 0
+        ? tr('後半は候補の利益が上回りました','The alternative earned more in the later test')
+        : tr('後半は条件を変えると黒字でした','The alternative turned a profit in the later test')
+      : tr('利益を裏付ける根拠が足りません','Not enough evidence of profit');
+  const heading = el('h1',title);
+  heading.dataset.outcome = outcome;
+  return heading;
+}
+
+function comparePlan(report, index, mode, useAI, shared) {
   const plan = report.rows[report.current], pick = report.rows[index];
   if (index === report.current) return [
     el('p',tr('候補はあなたの取引プランと同じです。','The selected setup matches your plan.')),
     setup(plan,mode),
+    group('div','leader',tr('後半','Later test · ') + count(plan.holdout.count) +
+      tr('の1回平均（費用込み） ',' · Net average '),cash(plan.holdout.mean,'key-amount')),
   ];
   const metric = (name, get) => {
     const before = get(plan), after = get(pick);
@@ -195,7 +226,6 @@ function comparePlan(report, index, mode, useAI) {
     metric(tr('利確幅','Target'),r => r.exitMode === 'time' ? tr('なし','None') : percent(r.targetPct)),
     metric(tr('損切幅','Stop'),r => r.exitMode === 'time' ? tr('なし','None') : percent(r.stopPct)),
   ];
-  const shared = report.compare(index,'holdout');
   if (shared) {
     const n = count(shared.count);
     rows.push([group('div','',tr('1回平均','Avg. P&L'),el('small',tr('後半の共通' + n,n + ' matched later'))),
@@ -205,34 +235,47 @@ function comparePlan(report, index, mode, useAI) {
     useAI ? tr('AIの候補','AI pick') : tr('比較候補','Local pick')],rows,
     tr('あなたの取引プランと候補の比較','Your trading plan and the selected setup'));
   comparison.className = 'strategy-pick';
-  const result = [comparison];
-  if (!shared) result.push(note(tr('後半に両方を試せた局面がないため、損益は比較できません。',
-    'No later signals could be priced for both setups, so there is no matched comparison.')));
-  else if (shared.count < 3) result.push(note(tr('共通の局面が少なく、損益の差は参考値です。',
-    'Too few matched signals to draw a conclusion.')));
-  return result;
+  return [comparison];
 }
 
 function validateChoice(report, index, mode, explanation) {
   const row = report.rows[index];
   const stage = (label,stats) => group('div','',note(label + ' · ' + count(stats.count)),
     group('div','',el('small',tr('1回平均','Avg.')),amount(stats.mean)),note(tr('勝率 ','Win rate ') + rate(stats)));
-  const title = explanation ? tr('AIが前半だけで選んだ条件','AI pick based only on earlier trades')
-    : tr('前半の平均損益が最高の条件','Highest earlier average P&L');
+  const title = explanation ? tr('AIが前半だけで選んだ条件を後半で検証','AI chose using earlier trades only. We tested the pick on later trades.')
+    : tr('前半の平均損益が最高の条件を後半で検証','The setup with the highest earlier average P&L was tested on later trades.');
+  const {outcome,shared,thin} = strategyOutcome(report,index);
   const result = group('div', explanation ? 'ai-result' : 'local-result',
-    el('h1',title),...comparePlan(report,index,mode,!!explanation),
-    el('h2',tr('候補の成績 · ','Candidate results · ') + verdict(row),'conclusion'),
+    headline(outcome,shared),note(title),...comparePlan(report,index,mode,!!explanation,shared));
+  if (thin) result.append(note(!shared
+    ? tr('後半に共通の局面がなく、損益は比較できません。','No shared signals could be priced in the later period.')
+    : tr('比較できた件数が少なく、損益は参考値です。','Too few comparable trades to evaluate these amounts.')));
+  else if (outcome === 'insufficient') result.append(note(
+    shared.current.mean > 0 || shared.candidate.mean > 0
+      ? tr('共通の局面と後半全体で、損益の傾向が一致しませんでした。','The shared signals and the full later sample gave mixed results.')
+      : tr('後半の共通の局面では、費用を引くと利益が残りませんでした。','There was no profit after costs on the shared later signals.')));
+  else if (shared.count < 10) result.append(note(tr(
+    '後半の比較は' + count(shared.count) + 'のみ。偶然に左右されやすい結果です。',
+    'Only ' + count(shared.count) + ' in the later comparison. Chance can have a large effect on small samples.')));
+  else result.append(note(tr('過去の試算です。多くの条件を試すと偶然でも利益が出ることがあります。',
+    'Historical test. Comparing many setups can produce gains by chance.')));
+  if (shared?.current.overlaps || shared?.candidate.overlaps)
+    result.append(note(tr('後半に保有時間が重なる取引があります。','Some later positions overlap.')));
+  const reason = group('details','reason',el('summary',explanation
+    ? tr('AIがこの条件を選んだ理由','Why AI chose this setup') : tr('候補の選び方','How the setup was selected')));
+  if (explanation) reason.append(el('p',explanation));
+  else reason.append(note(tr('前半に5件以上あった条件を費用込みの1回平均で比べました。',
+    'We compared average net P&L for setups with at least five early trades.')));
+  reason.append(el('h2',tr('候補の成績 · ','Candidate results · ') + verdict(row),'conclusion'),
     group('div','periods',stage(tr('前半（選定）','Early selection'),row.training),el('span','→'),stage(tr('後半（検証）','Later test'),row.holdout)));
-  if (row.holdout.overlaps) result.append(note(tr('後半に保有時間が重なる取引があります。','Some later positions overlap.')));
-  if (explanation) result.append(group('details','reason',
-    el('summary',tr('AIがこの条件を選んだ理由','Why AI chose this setup')),el('p',explanation)));
+  result.append(reason);
   return result;
 }
 
 function analyze(box, report, mode, useAI) {
   const {input,select,render} = strategyInsights(report);
   if (!input) {
-    box.append(note(tr('前半の取引が不足しているため、候補を選べません。','Too few earlier trades to select a candidate.')));
+    box.append(headline('insufficient'),note(tr('前半の取引が不足しているため、候補を選べません。','Too few earlier trades to select a candidate.')));
     return;
   }
   const fallback = () => validateChoice(report, report.trainingRanked[0], mode, null);
@@ -343,6 +386,9 @@ function methodology(report, options, useAI) {
     note(tr('前半は期間の約7割。後半の開始は','The first 70% is the earlier period. Later signals start at ') + timeOf(report.holdoutStart) +
       tr(' UTC。保有上限までの確認が境界をまたぐ場合は全期間のみで集計。全期間10件、前半5件、後半3件以上を一覧に表示します。',
         ' UTC. Horizons crossing that point count only in the full period. Listed setups need 10 trades overall, 5 early and 3 later.')));
+  details.append(note(tr(
+    '両方が集計条件を満たし、後半の共通3件以上と後半全体の両方で利益が残った場合に限り、見出しに黒字と表示します。候補の成績には元のプランで試算できなかった取引も含めます。',
+    'A positive headline requires both setups to qualify and a profit on at least three shared later trades in aggregate and across the full later sample. Candidate results can include trades that could not be priced for your plan.')));
   if (options.signalMode === 'similar') details.append(note(tr(
     '前半も後半も、直近の確定足に似た過去の局面を選んでいます。',
     'Both periods use past signals resembling the latest closed candle.')));
@@ -360,12 +406,10 @@ function renderReport(main, report, options, receipt, baseline) {
   const box = el('section','','validation');
   box.id = 'strategy-validation';
   box.setAttribute('aria-live','polite');
+  const details = summary(report,mode,baseline.evaluated);
+  if (report.eligible.length) details.append(strategyGrid(report,mode));
+  details.append(bracketComparison(options,baseline),methodology(report,options,useAI));
   main.replaceChildren(el('p',receipt.symbol + ' · ' + origin + ' · ' + tr(report.rows.length + '通りを試算、' + report.eligible.length + '通りを集計',
-    report.rows.length + ' tested, ' + report.eligible.length + ' with enough trades'),'eyebrow'),
-    box,note(tr('試算できる件数は条件ごとに異なります。少ない取引で多くの条件を試すと、偶然でも利益が出ることがあります。',
-      'Sample sizes vary. Testing many setups on few trades can produce profits by chance.')),
-    summary(report,mode,baseline.evaluated));
-  if (report.eligible.length) main.append(strategyGrid(report,mode));
-  main.append(bracketComparison(options,baseline),methodology(report,options,useAI));
+    report.rows.length + ' tested, ' + report.eligible.length + ' with enough trades'),'eyebrow'),box,details);
   analyze(box,report,mode,useAI);
 }

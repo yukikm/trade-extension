@@ -127,6 +127,10 @@ async function run(locale, calibrated) {
     }
     const { page, panel, seen, clicks, fresh } = await openTab();
     if (!calibrated) {
+      await panel.simulator();
+      await seen(tr('休止条件に達しました。注文は自動で止まりません。',
+        'A pause threshold was reached. Orders are not blocked automatically.'));
+      await panel.manage();
       await panel.click('#journal-toggle');
       await seen(tr('このタブで休止を記録中です。', 'Recording pauses in this tab.'));
       await page.locator('#buy').click();
@@ -135,15 +139,15 @@ async function run(locale, calibrated) {
       return;
     }
     await fresh();
-    // Hiding optional account tools must leave an active pause visible.
-    await panel.read(root => { root.getElementById('account-tools').open = false; });
+    // The primary simulator must still show an active pause.
+    await panel.simulator();
     assert.ok(await panel.read((root, paused) => {
       const notice = root.getElementById('guard-notice');
       return notice.checkVisibility() && notice.textContent.includes(paused);
     }, tr('待機条件に到達', 'Pause triggered')));
     await page.locator('#buy').click();
     assert.equal(await clicks(), 0);
-    assert.ok(await panel.read(root => root.getElementById('account-tools').open),
+    assert.ok(await panel.read(root => root.getElementById('manage').checkVisibility()),
       'a pause reveals the affected account settings');
     assert.deepEqual(await records(), [], 'guard alone does not opt in');
     await panel.click('#journal-toggle');

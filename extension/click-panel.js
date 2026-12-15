@@ -7,7 +7,7 @@
   sheet.replaceSync(`
     .compact #context-nav,.compact #insight,.card[data-insight] #body {display:none}
     #context-nav {display:flex;gap:2px;padding:0 8px;background:#0e1f2e;border-bottom:1px solid #32485b}
-    .card[data-market]:not(.compact, [data-detail]) {height:var(--panel-height,min(800px,calc(100vh - 24px)))}
+    .card[data-market]:not(.compact,[data-detail]):is([data-insight],:has(#manage:not([hidden]))) {height:var(--panel-height,min(800px,calc(100vh - 24px)))}
     #insight a {color:#fdd4a5}
     #insight .replay-table thead {background:#213b50}
     #insight .replay-table th,#insight .replay-table td {padding:6px 4px}
@@ -77,11 +77,12 @@
     #auto-history .note b {font-weight:inherit}
     #context-nav button {flex:1;min-width:0;background:none;color:#bbcbd8;border:0;border-bottom:3px solid transparent;border-radius:0;min-height:38px;font:600 12px system-ui}
     #context-nav button {padding:7px 3px 5px;overflow-wrap:anywhere}
-    #context-nav #panel-order {flex:0 0 auto;padding-inline:8px}
-    #context-nav:has(#last-candle:not([hidden]),button:last-child:not([hidden])) #panel-order {flex:1.65;min-width:72px;text-wrap:balance;padding-inline:3px}
+    #context-nav {flex-wrap:wrap;padding-inline:4px}
+    #context-nav button {flex:1 1 auto;white-space:nowrap}
+    #context-nav #manage-tab {flex-grow:.8}
     @container (max-width:330px) {
-      #context-nav #panel-order {flex:1.65;min-width:72px;text-wrap:balance;padding-inline:3px}
-      #context-nav {padding-inline:3px}
+      #context-nav {padding-inline:2px;gap:0}
+      #context-nav button {font-size:11px;padding-inline:2px}
     }
     #candle-metrics th:first-child {width:22%}
     #candle-metrics td {white-space:nowrap}
@@ -95,7 +96,7 @@
     #review-availability {padding:6px 12px;background:#142638;line-height:1.5}
     .card[data-review-unavailable] #insight :is(.review-intro,#auto-history,#review-summary) {display:none}
     #context-nav [aria-pressed=true] {color:#fffaf2;background:#1d354a;border-color:#ff7949}
-    #context-nav #inspect-candle {flex:1.2;min-width:66px}
+    #context-nav #inspect-candle {flex:1.1 1 auto}
     #context-nav #inspect-candle[aria-pressed=true],#insight #candle-again[aria-pressed=true] {
       background:#ff925f;color:#102131;border-color:#ff925f;font-weight:700
     }
@@ -216,7 +217,7 @@
     const badge = shadow.querySelector('.bar .symbol');
     badge.textContent = chartSymbol || '';
     const title = {
-      order: tr('損益シミュレーション', 'Simulator'), market: tr('銘柄', 'Market'),
+      order: tr('試算', 'Simulator'), manage: tr('管理','Manage'), market: tr('銘柄', 'Market'),
       history: tr('取引履歴', 'History'), position: tr('保有中', 'Position'),
       review: tr('取引レビュー', 'Trade review'), analysis: tr('過去の試算', 'Historical simulation'),
       similar: tr('自分の実績', 'My results'),
@@ -233,6 +234,13 @@
     body.after(view);
     const order = button(title.order, () => show({ kind: 'order' }));
     order.id = 'panel-order';
+    const managePane = shadow.getElementById('manage');
+    const manage = button(title.manage, () => show({kind:'manage'}));
+    manage.id = 'manage-tab';
+    manage.hidden = !editing || !managePane;
+    manage.setAttribute('aria-pressed','false');
+    manage.setAttribute('aria-controls','manage');
+    order.setAttribute('aria-controls','trade');
     const review = button(tr('取引履歴', 'Review'), () => show({kind:'review'}));
     review.id = 'panel-review';
     review.hidden = !historyPage && !editing;
@@ -265,10 +273,10 @@
     feedback.hidden = true;
     feedback.setAttribute('role', 'status');
     nav.after(feedback);
-    nav.append(order, market, inspect, candle, review, selected);
+    nav.append(order, market, inspect, candle, review, manage, selected);
     nav.hidden = !chartSymbol && !tradingPage;
     const controller = new AbortController();
-    let orderScroll = 0, lastPlan;
+    let orderScroll = 0, manageScroll = 0, lastPlan;
     let current = 'order', lastRow, lastCandle, formingWatch, revision = 0;
     const small = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 4 });
     const number = value => positive(value)
@@ -695,12 +703,13 @@
         review.removeAttribute('aria-describedby');
       }
     }
+    const historyHost = editing && managePane ? managePane : body;
     const auto = historyPage ? globalThis.PerpAtlasAutoHistory?.mount({
-      venue:context.venue, body, send, active, signal:controller.signal, settings:openConnections,
+      venue:context.venue, body:historyHost, send, active, signal:controller.signal, settings:openConnections,
       availability,
       openReview: () => show({kind:'review'}), openTrade:(row, item) => show(row, true, item), el, note, button, figure, sideText, number, money, amount, utc,
     }) : null;
-    if (auto && editing) body.append(availabilityNote, shortcuts);
+    if (auto && editing) historyHost.append(availabilityNote, shortcuts);
 
     function reviewView(valid) {
       view.append(el('p', 'review-intro', tr('取引を選ぶと、AIが約定前後のCoinGeckoの市況と関連記事から、当時の判断とその後の値動きを講評します。',
@@ -729,8 +738,8 @@
     }
 
     function comparisonView(kind, estimate, valid) {
-      const back = button(tr('← 注文条件に戻る', '← Back to order'), () => {
-        show({kind:'order'});
+      const back = button(tr('← 管理に戻る', '← Back to Manage'), () => {
+        show({kind:'manage'});
         shadow.getElementById(kind === 'analysis' ? 'order-analysis' : 'order-history').focus({preventScroll:true});
       });
       back.className = 'back';
@@ -748,7 +757,7 @@
         view.append(detailButton(tr('バックテストの詳細', 'Backtest details'),
           'analysis-dashboard', 'analysis', valid, estimate.id));
         if (!publicComparisons || canSearchStrategies(estimate)) {
-          view.append(detailButton(publicComparisons ? tr('AIで勝てた条件を探す', 'Find profitable setups with AI') :
+          view.append(detailButton(publicComparisons ? tr('AIで他の条件を検証する', 'Test other conditions with AI') :
             tr('AI解説を確認', 'Review AI explanation'), 'order-explain', publicComparisons ? 'brackets' : 'explain', valid, estimate.id));
           if (publicComparisons) view.append(note(tr('OpenAIには前半の成績の傾向だけを送ります。',
             'Only early performance trends are shared with OpenAI.')));
@@ -787,6 +796,7 @@
       const own = ++revision;
       const valid = () => active() && own === revision && (!followsMarket || displayedMarket() === chartSymbol);
       if (current === 'order' && pick.kind !== 'order') orderScroll = card.scrollTop;
+      if (current === 'manage' && pick.kind !== 'manage') manageScroll = card.scrollTop;
       current = pick.kind;
       feedback.hidden = true;
       if (current === 'candle') lastCandle = pick;
@@ -802,7 +812,12 @@
         selected.hidden = false;
         selected.textContent = title[current];
       }
-      const analysis = current !== 'order';
+      const managing = current === 'manage';
+      const analysis = current !== 'order' && !managing;
+      if (editing && managePane) {
+        managePane.hidden = !managing;
+        shadow.getElementById('trade').hidden = managing;
+      }
       if (auto && editing) {
         if (analysis) nav.after(availabilityNote);
         else shortcuts.before(availabilityNote);
@@ -812,16 +827,16 @@
       const asset = pick.tab ? chartSymbol : pick.symbol;
       badge.textContent = (history ? asset : chartSymbol) || '';
       card.toggleAttribute('data-insight', analysis);
-      card.setAttribute('aria-label', analysis ? title[current] ?? candle.textContent : tr('注文前分析', 'Pre-trade analysis'));
+      card.setAttribute('aria-label', analysis || managing ? title[current] ?? candle.textContent : tr('注文前分析', 'Pre-trade analysis'));
       nav.hidden = !chartSymbol && !lastRow && !tradingPage;
       const comparing = current === 'analysis' || current === 'similar';
-      for (const [node, pressed] of [[order, !analysis || comparing], [market, current === 'market'],
+      for (const [node, pressed] of [[order, current === 'order'], [manage, managing || comparing], [market, current === 'market'],
         [selected, isRow], [candle, current === 'candle'], [review, !review.disabled && (current === 'review' || history)]])
         node.setAttribute('aria-pressed', String(pressed));
       view.hidden = !analysis;
       view.replaceChildren();
       if (expand) reveal();
-      card.scrollTop = analysis ? 0 : orderScroll;
+      card.scrollTop = analysis ? 0 : managing ? manageScroll : orderScroll;
       if (!analysis) return;
       if (comparing || current === 'review') {
         if (comparing) comparisonView(current, pick.estimate, valid);
@@ -960,6 +975,7 @@
         lastPlan = { side:terms.side, notional:terms.notional, entryPrice, takeProfitPrice, stopLossPrice };
       },
       order: () => show({ kind: 'order' }),
+      manage: () => show({ kind: 'manage' }),
       review: () => show({ kind: 'review' }),
       market: () => chartSymbol && show({ kind: 'market', symbol: chartSymbol }),
       destroy: () => { ++revision; stopForming(); importedTrends?.dispose(); controller.abort(); },

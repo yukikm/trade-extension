@@ -5,11 +5,14 @@ const path = require('node:path');
 const {chromium} = require('playwright');
 const {extension, launchOptions, panelDriver, pauseUntil} = require('./extension-browser.cjs');
 const origin='https://app.bulk.trade', account='11111111111111111111111111111111';
-const ticket='<main style="margin:100px 0 0 50vw"><div id="orderForm"><div><div><input id="size" inputmode="decimal" value="100"></div><div><div><button aria-haspopup="menu">USD</button></div></div></div><label><input type="checkbox">Reduce Only</label><button type="button">Buy / Long</button><button type="button">Sell / Short</button></div></main>';
+const ticket='<main style="margin:100px 0 0 50vw"><div id="orderForm"><div><div><input id="size" inputmode="decimal" value="200"></div><div><div><button aria-haspopup="menu">USD</button></div></div></div><label><input type="checkbox">Reduce Only</label><button type="button">Buy / Long</button><button type="button">Sell / Short</button></div></main>';
 
 (async()=>{
   const {holdoutFixture,hour}=await import('../test/fixtures/holdout.js');
   const now=Date.now(), data=holdoutFixture(Math.floor(now/hour)*hour-101*hour);
+  // The order panel retains a half-size baseline for saved assessments.
+  data.rule.notionals.reverse();
+  for (const window of data.orders.windows) window.orders.reverse();
   const browser=await chromium.launch(launchOptions(false));
   try {
     const page=await browser.newPage({locale:'en-US'}), errors=[];
@@ -61,16 +64,17 @@ const ticket='<main style="margin:100px 0 0 50vw"><div id="orderForm"><div><div>
     const panel=await panelDriver(page);
     await panel.setUnit('USD');await panel.click('#pick-size');await page.locator('#size').click();
     // This fixture checks the fixed-time exit independently of the default target/stop replay.
+    await panel.manage();
     await panel.read(root => {
-      root.getElementById('order-settings').open = true;
+      root.getElementById('order-rules').open = true;
       root.getElementById('timing-test').open = true;
     });
     await panel.select('exit-mode', 'time');
     await panel.select('signal-mode', 'threshold');
-    await panel.read(root => { root.getElementById('order-settings').open = false; });
+    await panel.simulator();
     await panel.select('source','manual');
     await panel.read((root,account)=>{
-      for(const [id,value] of [['manual','100'],['ratio','200'],['threshold','0.5']]){
+      for(const [id,value] of [['manual','100'],['threshold','0.5']]){
         const field=root.getElementById(id);field.value=value;field.dispatchEvent(new Event('input'));
       }
       root.getElementById('position-change').open=true;
@@ -83,12 +87,13 @@ const ticket='<main style="margin:100px 0 0 50vw"><div id="orderForm"><div><div>
     } catch(error) {
       throw Error(error.message+' · '+await report()+' · '+(await panel.read(root=>root.getElementById('status')?.textContent)??'')+' · '+errors.join(' / '));
     }
-    assert.match(await report(),/\$4\.00 \/ \$8\.00/);
+    assert.match(await report(),/\$8\.00 \/ \$4\.00/);
     assert.match(await report(),/-\$60\.00 \(10\)/);
+    await panel.manage();
     await panel.click('#save');
     const plans=()=>page.evaluate(async()=>(await import('/storage.js')).allPlans());
     await pauseUntil(async()=> (await plans()).length===1);
-    assert.deepEqual((await plans())[0].assessment.sizes.map(x=>[x.mean,x.bottomMean]),[['4','-30'],['8','-60']]);
+    assert.deepEqual((await plans())[0].assessment.sizes.map(x=>[x.mean,x.bottomMean]),[['8','-60'],['4','-30']]);
     await page.evaluate(()=>{window.orderType='limit';});
     await pauseUntil(async()=> (await report()).includes('Expected P&L withheld'));
     await page.evaluate(()=>{window.orderType='market';});
@@ -96,6 +101,7 @@ const ticket='<main style="margin:100px 0 0 50vw"><div id="orderForm"><div><div>
     data.dataset='Corrected fill receipts r2';data.orders.windows[8].orders[0].feeCashUsd=null;
     await page.evaluate(data=>window.replaceEvidence(data),data);
     await pauseUntil(async()=> (await report()).includes('Expected P&L withheld') && (await report()).includes('99 / 100'));
+    await panel.manage();
     await panel.click('#save');
     await pauseUntil(async()=> (await plans()).length===2);
     const held=(await plans()).find(p=>p.assessment.status==='held');

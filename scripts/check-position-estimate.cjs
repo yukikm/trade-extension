@@ -77,8 +77,8 @@ const ticket = `<main style="margin:80px 0 0 50vw">
     const panel = await panelDriver(page);
     await panel.setUnit('SOL'); await panel.click('#pick-size'); await page.locator('#sol').click();
     await panel.select('source','field'); await panel.click('#pick-price'); await page.locator('#price').click();
+    await panel.manage();
     await panel.read(root => {
-      root.getElementById('order-settings').open = true;
       root.getElementById('position-change').open = true;
       for (const id of ['fee','slip']) {
         const control = root.getElementById(id); control.value = id === 'slip' ? '1' : '0'; control.dispatchEvent(new Event('input'));
@@ -88,12 +88,13 @@ const ticket = `<main style="margin:80px 0 0 50vw">
     const view = () => panel.read(root => {
       const area = root.getElementById('position-estimate');
       return {text:area.innerText, values:[...area.querySelectorAll('[aria-label]')].map(n=>n.ariaLabel),
-        newPosition:root.getElementById('order-pnl').checkVisibility()};
+        newPosition:!root.getElementById('order-pnl').hidden};
     });
     await pauseUntil(async()=> (await view()).values.includes('20 USDC'),15000,'actual net closing P&L');
     assert.match((await view()).text,/Reversal|反転/);
-    assert.match((await view()).text,/Partial close|縮小/);
+    assert.doesNotMatch((await view()).text,/Partial close|縮小/,'the estimate only shows the actual size');
     assert.equal((await view()).newPosition,false,'a reversal must not show the all-new P&L as its outcome');
+    await panel.manage();
     await panel.click('#save');
     const plans = () => page.evaluate(async()=> (await import('/storage.js')).allPlans());
     const saved = await pauseUntil(async()=> (await plans())[0],5000,'manually saved plan');

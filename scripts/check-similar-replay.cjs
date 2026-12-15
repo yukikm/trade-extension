@@ -166,21 +166,25 @@ async function order(context) {
   const panel = await panelDriver(page);
   await panel.setUnit('SOL');
   // This fixture checks the fixed-time exit independently of the default target/stop replay.
+  await panel.manage();
   await panel.read(root => {
-    root.getElementById('order-settings').open = true;
+    root.getElementById('order-rules').open = true;
     root.getElementById('timing-test').open = true;
   });
   await panel.select('exit-mode', 'time');
   await panel.select('signal-mode', 'threshold');
-  await panel.read(root => { root.getElementById('order-settings').open = false; });
+  await panel.simulator();
   await panel.select('side', 'long');
   await panel.click('#pick-size');
   await page.locator('#size').click();
   const ready = () => pauseUntil(async () => (await panel.observation())?.ready);
-  const mean = () => panel.read(root => root.getElementById('h1').textContent);
+  const mean = () => panel.read(root => {
+    const stats = root.getElementById('replay-stats');
+    return stats.hidden ? '—' : root.getElementById('replay-mean').textContent;
+  });
   await ready();
   assert.equal(await mean(), '—');
-  await panel.read(root => { root.getElementById('order-settings').open = true; });
+  await panel.manage();
   await panel.select('signal-mode', 'similar');
   await ready();
   assert.notEqual(await mean(), '—');
@@ -200,6 +204,7 @@ async function order(context) {
   assert.equal(await panel.read(root => root.getElementById('signal-mode').value), 'similar');
   assert.notEqual(await mean(), '—');
   const tabs = context.pages().length;
+  await panel.manage();
   await panel.click('#order-analysis');
   const preview = await panel.read(root => {
     const table = root.querySelector('#insight .replay-table');
@@ -226,8 +231,10 @@ async function order(context) {
   await panel.closeDetail(dashboard);
   await panel.click('#panel-order');
   assert.equal(await panel.read(root => root.getElementById('signal-mode').value), 'similar');
+  await panel.manage();
   await panel.click('#save');
-  await pauseUntil(() => panel.read(root => root.getElementById('status').textContent.includes('保存しました')));
+  await pauseUntil(() => panel.read(root => root.getElementById('manage-status').textContent.includes('保存しました')));
+  await panel.manage();
   await panel.click('#order-analysis');
   dashboard = await panel.openDetail('#analysis-dashboard', '#save:enabled');
   const plan = await saved(dashboard, 'live');
@@ -295,6 +302,7 @@ async function order(context) {
   assert.equal(await activeRule(dashboard), null, 'a BULK rule cannot tag a Pacifica plan');
   await panel.closeDetail(dashboard);
   await panel.click('#panel-order');
+  await panel.manage();
   await panel.read(root => { root.getElementById('order-rules').open = false; });
   for (const { rule, percent } of ratios) {
     await panel.read(root => { root.getElementById('order-rules').open = true; });
@@ -302,8 +310,9 @@ async function order(context) {
       [...root.getElementById('rule-list').options].some(opt => opt.value === id), rule.id));
     await panel.select('rule-list', rule.id);
     await panel.click('#apply-rule');
-    assert.equal(await panel.read(root => root.getElementById('ratio').value), percent);
     await ready();
+    assert.equal(await panel.read(root => !!root.getElementById('ratio')),false);
+    assert.equal((await panel.observation()).notional,202,'legacy ratio '+percent+' keeps the entered size');
     await panel.read(root => { root.getElementById('order-rules').open = false; });
   }
 }

@@ -103,9 +103,10 @@ async function check(context, side) {
     await page.getByRole('button', { name: 'Set leverage to ' + multiplier + 'x', exact: true }).click();
     const leveraged = await estimate(last);
     assert.ok(leveraged.quantity > last.quantity);
+    await panel.manage();
     await panel.click('#save');
     await pauseUntil(() =>
-      panel.read((root) => root.getElementById('status').textContent.includes('保存しました'))
+      panel.read((root) => root.getElementById('manage-status').textContent.includes('保存しました'))
     );
     const dashboard = await panel.openDetail('#saved-plans');
     const record = dashboard
@@ -117,11 +118,9 @@ async function check(context, side) {
         await dashboard.locator('#plan-list').innerText() + ' ' + await dashboard.locator('#status').innerText());
     });
     assert.ok((await record.innerText()).includes('注文欄 ' + leveraged.quantity + ' SOL'));
-    assert.deepEqual(await savedEntryOutcomes(record), [
-      [leveraged.takeProfit, leveraged.compareTakeProfit],
-      [leveraged.stopLoss, leveraged.compareStopLoss],
-    ]);
+    assert.deepEqual(await savedEntryOutcomes(record), [leveraged.takeProfit, leveraged.stopLoss]);
     await panel.closeDetail(dashboard);
+    await panel.simulator();
     await page.bringToFront();
     const limit = page.getByRole('tab', { name: 'Limit', exact: true });
     if (await limit.isEnabled()) {

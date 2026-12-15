@@ -361,7 +361,7 @@
     return { setScope, pause };
   }
 
-  function mount({ container, venue, symbol = 'SOL', active, getOrder, getEstimateSide, onEntry, onPause, onDaily, nativeActionsObserved = false }) {
+  function mount({ container, venue, symbol = 'SOL', active, getOrder, getEstimateSide, onEntry, onPause, onDaily, onNotice, nativeActionsObserved = false }) {
     if (!globalThis.PerpAtlasHistoryMarket.isMarketSymbol(symbol)) return;
     const make = (tag, text) => {
       const el = document.createElement(tag);
@@ -603,6 +603,7 @@
       editingRules = false;
       track.hidden = false;
       onDaily?.(null);
+      onNotice?.('');
       planStatus.textContent = '';
       busy = false;
       clearInterval(timer);
@@ -621,6 +622,7 @@
       advice?.update();
       const now = Date.now();
       if (!config.dailyOnly && !config.dailyLimit && !config.lossThreshold) {
+        onNotice?.('');
         scene.hidden = true;
         header.textContent = tr('休止ルール · 条件なし', 'Order safeguards · No rules');
         status.textContent = tr('保存した条件は両方とも無効です。注文操作は通過します。', 'Both saved rules are off. Orders can proceed.');
@@ -643,12 +645,20 @@
       onDaily?.(verified ? { ...daily, validUntil, account:config.account, accountGeneration:config.accountGeneration }
         : { status:'unknown', account:config.account, pdaIndex:config.pdaIndex, subaccount:config.subaccount, timeZone:config.timeZone, reason });
       if (config.dailyOnly) {
+        onNotice?.('');
         scene.hidden = true;
         header.textContent = tr('当日損益 · 自動取得のみ', 'Daily P&L · Tracking only');
         status.textContent = tr('休止ルールは無効です。注文操作は通過します。', 'Safeguards are off. Orders can proceed.');
         return;
       }
+      // A recent observation can warrant a reminder on the simulator even
+      // when the route is observation-only. Never use it to stop an order.
+      const reached = evidence?.rules.some(rule => rule.status === 'active' && rule.until > now);
+      const reminder = tr('休止条件に達しました。注文は自動で止まりません。',
+        'A pause threshold was reached. Orders are not blocked automatically.');
       if (!evidence || now >= evidence.validUntil) {
+        const observed = evidence?.freshness?.reason === 'unmeasured_policy' && now < evidence.observationValidUntil;
+        onNotice?.(observed && reached ? reminder : '');
         scene.hidden = true;
         header.textContent = tr('休止ルール · 根拠を確認中', 'Order safeguards · Checking data');
         const reason = evidence?.freshness?.reason || (evidence?.freshness ? 'expired' : null);
@@ -677,6 +687,7 @@
         : paused.length ? tr('待機条件に到達', 'Pause triggered') : tr('有効', 'Enabled');
       scene.hidden = !scenery.checked || !paused.length;
       header.textContent = tr('休止ルール', 'Order safeguards') + ' · ' + label + (config.ruleVersion ? ' · v' + config.ruleVersion : '');
+      onNotice?.(paused.length ? header.textContent : reached && passing ? reminder : '');
       let scopeNote = '';
       if (passing) scopeNote = venue === 'pacifica' ? pacificaRoute : checks[0]?.reason || tr('対象口座での' + symbol + 'の新規・増玉を確認できません。この注文操作は通過します。',
         'Could not verify an eligible ' + symbol + ' entry or increase for this account. This order can proceed.');
@@ -869,6 +880,7 @@
       }
     }, {signal:signal.signal});
     function discardObservation(reason = 'invalidated') {
+      onNotice?.('');
       timing?.mark(reason);
       advice?.revoke();
       version++;

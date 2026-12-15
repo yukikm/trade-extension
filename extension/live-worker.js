@@ -1,7 +1,7 @@
 import { publicMarketFetch, scopedMarketFetch, subscribe } from './public-market-reads.js';
 import { tr, currentLanguage } from './i18n.js';
 import { isOrderAsset } from './markets.js';
-import { decimal, displayValue, numeric, UNIT, timestampDigits } from './decimal.js';
+import { decimal, numeric, UNIT, timestampDigits } from './decimal.js';
 import { quoteLabels, candleLabels, planNotes } from './plan-labels.js';
 // This service is used only by the extension worker. A venue is recovered from
 // the sending tab; the page never supplies a fetch URL, a stored plan, or a price feed.
@@ -154,14 +154,6 @@ function validateDraft(draft, symbol) {
     feeBps,
     slippageBps, holdMinutes, signalMode, thresholdPct, carryBpsPerHour, exitMode,
   };
-}
-
-// Each entry uses the same size and costs. Index by target exits, not wins:
-// even a target exit can be a net loss. Aggregate before converting to Number.
-function tenTradeOutcomes({ takeProfit, stopLoss }) {
-  if (!takeProfit || !stopLoss) return null;
-  return Array.from({ length: 11 }, (_, targets) =>
-    displayValue(BigInt(targets) * takeProfit.net + BigInt(10 - targets) * stopLoss.net));
 }
 
 export function createLiveService({
@@ -467,16 +459,16 @@ export function createLiveService({
     // Every live estimate requires the current completed window.
     const needsWindow = terms.signalMode !== 'threshold';
     const cutoff = Math.floor(now / BAR) * BAR;
-    function forSizes(notional, compareNotional) {
+    function forSizes(notional, compareNotional, signalMode = terms.signalMode) {
       if (!data || feed.historyError || data.until !== cutoff) return null;
       // Settle at the requested sizes. Rescaling a rounded fill from a
       // fixed-size replay can put its period mean on the wrong side of a cent.
-      const key = [notional, compareNotional, terms.signalMode, terms.side, terms.feeBps, terms.slippageBps, terms.holdMinutes, terms.thresholdPct,
+      const key = [notional, compareNotional, signalMode, terms.side, terms.feeBps, terms.slippageBps, terms.holdMinutes, terms.thresholdPct,
         terms.carryBpsPerHour, terms.exitMode, ...(terms.exitMode === 'bracket' ? [terms.targetPct, terms.stopPct] : [])].join('/');
       let sim = feed.stats.get(key);
       if (!sim) {
         sim = replay({
-          ...terms,
+          ...terms, signalMode,
           notional,
           compareNotional,
           spot: data.spot,
@@ -490,6 +482,17 @@ export function createLiveService({
       return sim;
     }
     sim = forSizes(notional, compareNotional);
+    // Choose by coverage alone, never by return. A saved or explicitly chosen
+    // signal always keeps its original population, even if it yields zero cases.
+    let fallbackFromSimilar;
+    if (draft.autoHourly === true && !draft.ruleId && terms.signalMode === 'similar' && sim?.evaluated < 10) {
+      const hourly = forSizes(notional, compareNotional, 'hourly');
+      if (hourly?.evaluated >= 10) {
+        fallbackFromSimilar = sim.evaluated;
+        terms.signalMode = 'hourly';
+        sim = hourly;
+      }
+    }
     if (sim) historyReason = sim.reason;
     else if (data && !feed.historyError) historyReason = tr(...planNotes.stale);
     // Replay fixes a USD notional at each historical entry; current base inputs
@@ -576,7 +579,7 @@ export function createLiveService({
       stopLossPrice,
       current,
       comparison,
-      tenTrades: tenTradeOutcomes(currentSettlement),
+      ...(fallbackFromSimilar != null && {fallbackFromSimilar}),
       evaluated: sim?.evaluated ?? 0,
       signalMode: terms.signalMode,
       reference: sim?.reference ?? null,

@@ -26,7 +26,7 @@
     // position without overwriting the preferred one on zoom, collapse or resize.
     sheet.replaceSync(`
       :host {
-        --gap-y:12px; --x:0px; --y:100vh;
+        --gap-y:12px; --x:0px; --y:var(--default-y,100vh);
         translate:clamp(12px,var(--x),100vw - 100% - 12px) clamp(var(--gap-y),var(--y),100vh - 100% - var(--gap-y));
       }
       @media(max-height:560px) { :host {--gap-y:6px} }
@@ -93,7 +93,7 @@
     function render(next) {
       state = next;
       position.setProperty('--x', state.x == null ? (state.right ? '100vw' : '0px') : state.x + 'px');
-      position.setProperty('--y', state.y == null ? '100vh' : state.y + 'px');
+      position.setProperty('--y', state.y == null ? 'var(--default-y,100vh)' : state.y + 'px');
       for (const field of ['width', 'height']) {
         const size = state[field];
         card.style.setProperty('--panel-' + field, size == null ? '' : Math.max(field === 'width' ? minWidth : minHeight, size) + 'px');

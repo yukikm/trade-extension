@@ -14,8 +14,7 @@ function historicalSummary(report) {
       el('p',tr('今回の' + report.evaluated + '件のうち、全条件で比較できるのは' + common + '件です。',
         'Only ' + common + ' of ' + report.evaluated + ' entries can be priced for all settings.')),
       note(tr('共通10件以上、前半5件以上、後半3件以上が必要です。5分足で利確と損切の順序が分からない場合や価格が欠けた場合は除外します。',
-        'Requires 10 shared trades with at least 5 early and 3 later. Missing prices and ambiguous target/stop order within a candle are excluded.')),
-      el('p',tr('戻って保有時間や、過去の局面の選び方を変えてみてください。','Go back and change the holding period or entry rule.')));
+        'Requires 10 shared trades with at least 5 early and 3 later. Missing prices and ambiguous target/stop order within a candle are excluded.')));
     return summary;
   }
   const positive = rows.filter(row => row.all.total > 0).length;

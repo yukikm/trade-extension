@@ -21,9 +21,8 @@ async function estimate(panel, { quantity, unit, side, entrySource, price }) {
   assert.ok(state.entryPrice > 0);
   const notional = unit === 'USD' ? quantity : quantity * state.entryPrice;
   assert.ok(Math.abs(notional - state.notional) <= 0.011);
-  assert.ok(Math.abs(notional / 2 - state.compareNotional) <= 0.011);
-  assert.ok(state.takeProfit > state.compareTakeProfit && state.compareTakeProfit > 0);
-  assert.ok(state.stopLoss < state.compareStopLoss && state.compareStopLoss < 0);
+  assert.ok(state.takeProfit > 0);
+  assert.ok(state.stopLoss < 0);
   assert.equal(await panel.read((root) => root.getElementById('side').disabled), true);
   return state;
 }
@@ -97,17 +96,15 @@ async function checkHold(control, panel, input, expected, message) {
 }
 
 async function verifyPlan(panel, state) {
+  await panel.manage();
   await panel.click('#save');
-  await pauseUntil(() => panel.read((root) => root.getElementById('status').textContent.includes('保存しました')));
+  await pauseUntil(() => panel.read((root) => root.getElementById('manage-status').textContent.includes('保存しました')));
   const plans = await panel.openDetail('#saved-plans');
   const plan = plans.locator('.plan-item');
   await plan.waitFor();
   assert.match(await plan.innerText(), /Pacifica · SOL ショート/);
   assert.match(await plan.innerText(), /120 USD/);
-  assert.deepEqual(await savedEntryOutcomes(plan), [
-    [state.takeProfit, state.compareTakeProfit],
-    [state.stopLoss, state.compareStopLoss],
-  ]);
+  assert.deepEqual(await savedEntryOutcomes(plan), [state.takeProfit, state.stopLoss]);
 }
 
 async function main() {
@@ -187,7 +184,7 @@ async function main() {
       if (size === 120) await verifyPlan(panel, state);
     }
     console.log('PASS Pacifica SOL 本番・拡張 v' + manifest.version +
-      '：SOLとUSD、売買方向、Reduce OnlyとTP/SL、指値、保存した2サイズの損益を確認。');
+      '：SOLとUSD、売買方向、Reduce OnlyとTP/SL、指値、保存した計画の損益を確認。');
   } finally {
     await context.close();
   }

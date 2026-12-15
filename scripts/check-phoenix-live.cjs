@@ -20,9 +20,8 @@ async function estimate(panel, quantity, side, source, price) {
   assert.ok(state.entryPrice > 0);
   const notional = quantity * state.entryPrice;
   assert.ok(Math.abs(notional - state.notional) < 0.011);
-  assert.ok(Math.abs(notional / 2 - state.compareNotional) < 0.011);
-  assert.ok(state.takeProfit > state.compareTakeProfit && state.compareTakeProfit > 0);
-  assert.ok(state.stopLoss < state.compareStopLoss && state.compareStopLoss < 0);
+  assert.ok(state.takeProfit > 0);
+  assert.ok(state.stopLoss < 0);
   assert.equal(await panel.read((root) => root.getElementById('side').disabled), true);
   assert.match(await panel.read((root) => root.getElementById('basis').textContent), usdAssumption);
   return state;
@@ -32,7 +31,7 @@ async function checkHeld(panel, field, message) {
   await pauseUntil(() => panel.read((root, field, message) =>
     root.getElementById('save').disabled &&
     root.getElementById(field).textContent.includes(message) &&
-    ['n1', 'n2', 't1', 's1', 't2', 's2'].every((id) => root.getElementById(id).textContent === '—'),
+    ['n1', 't1', 's1'].every((id) => root.getElementById(id).textContent === '—'),
     field, message), 5000, message);
 }
 
@@ -42,8 +41,9 @@ async function pickSize(panel, amount) {
 }
 
 async function verifySavedPlan(panel, state) {
+  await panel.manage();
   await panel.click('#save');
-  await pauseUntil(() => panel.read((root) => root.getElementById('status').textContent.includes('保存しました')));
+  await pauseUntil(() => panel.read((root) => root.getElementById('manage-status').textContent.includes('保存しました')));
   const dashboard = await panel.openDetail('#saved-plans');
   const plan = dashboard.locator('.plan-item');
   await plan.waitFor();
@@ -52,9 +52,7 @@ async function verifySavedPlan(panel, state) {
   assert.match(text, /注文欄 2 SOL/);
   assert.match(text, /注文画面の指値欄/);
   assert.match(text, usdAssumption);
-  assert.deepEqual(await savedEntryOutcomes(plan), [
-    [state.takeProfit, state.compareTakeProfit], [state.stopLoss, state.compareStopLoss],
-  ]);
+  assert.deepEqual(await savedEntryOutcomes(plan), [state.takeProfit, state.stopLoss]);
 }
 
 async function main() {
@@ -127,8 +125,8 @@ async function main() {
     await amount.fill('2');
     let state = await estimate(panel, 2, 'short', 'field', 60);
     // Limit entry at 60. Exit at 58.8 or 60.6 plus 2 bp, with 3.5 bp fees both ways.
-    const outcomes = [2.29, 1.15, -1.31, -0.65];
-    assert.deepEqual([state.takeProfit, state.compareTakeProfit, state.stopLoss, state.compareStopLoss], outcomes);
+    const outcomes = [2.29, -1.31];
+    assert.deepEqual([state.takeProfit, state.stopLoss], outcomes);
 
     const reduce = ticket.getByRole('checkbox', { name: 'Reduce Only', exact: true });
     assert.equal(await reduce.getAttribute('aria-checked'), 'false');

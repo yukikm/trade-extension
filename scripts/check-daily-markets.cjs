@@ -69,7 +69,7 @@ async function check(browser,venue) {
   await panel.click('#pick-size');
   await panel.select('source','manual');
   await panel.read(root=>{
-    for(const [id,v] of Object.entries({manual:'100',ratio:'200',fee:'0',slip:'0',carry:'0'})){
+    for(const [id,v] of Object.entries({manual:'100',fee:'0',slip:'0',carry:'0'})){
       const field=root.getElementById(id);if(field){field.value=v;field.dispatchEvent(new Event('input',{bubbles:true}));}
     }
     root.getElementById('daily').open=true;
@@ -81,11 +81,12 @@ async function check(browser,venue) {
     input.dispatchEvent(new Event('input',{bubbles:true}));
   },account);
   await panel.click('#'+venue+'-daily-only');
-  const values=()=>panel.read(root=>['d1','d2'].map(id=>root.querySelector('#'+id+' .private-amount')?.getAttribute('aria-label')));
+  const value=()=>panel.read(root=>root.querySelector('#d1 .private-amount')?.getAttribute('aria-label'));
   await pauseUntil(async()=>panel.read(root=>root.querySelector('#daily-status .private-amount')?.getAttribute('aria-label')==='$50.00'),
     7000,venue+' account-wide receipts');
-  assert.deepEqual(await values(),['—','—']);
+  assert.equal(await value(),'—');
   assert.match(await panel.read(root=>root.getElementById('daily-status').textContent),/独立評価|Independent matched/);
+  await panel.manage();
   await panel.click('#save');
   await page.waitForFunction(()=>data.saved.length===1);
   const saved=await page.evaluate(()=>data.saved[0].dailyProjection);
@@ -94,7 +95,7 @@ async function check(browser,venue) {
   assert.equal(await page.evaluate(()=>data.clicks),1);
   await page.evaluate(()=>{data.missing=true;});
   await page.clock.setFixedTime(new Date('2026-12-07T12:00:31Z'));
-  await pauseUntil(async()=>!(await values())[0],7000,venue+' expired or missing receipts');
+  await pauseUntil(async()=>!(await value()),7000,venue+' expired or missing receipts');
   assert.deepEqual(errors,[]);
   await page.close();
   console.log('PASS '+venue+' daily-only panel, incomplete independent evidence, saved source, expiry and unpaused order');

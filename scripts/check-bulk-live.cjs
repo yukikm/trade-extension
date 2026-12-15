@@ -43,30 +43,26 @@ async function verifyDaily(page, panel) {
   const projection = await pauseUntil(() => panel.read(root => {
     const amount = id => root.querySelector('#' + id + ' .private-amount')?.getAttribute('aria-label');
     if (root.getElementById('save').disabled || !amount('daily-status')?.includes('50.00')) return null;
-    return { daily: ['d1', 'd2'].map(amount), status: root.getElementById('daily-status').textContent,
-      reasons: ['d1', 'd2'].map(id => root.querySelector('#' + id + ' small')?.textContent) };
-  }), 10000, 'the two daily results');
+    return { daily: amount('d1'), status: root.getElementById('daily-status').textContent,
+      reason: root.querySelector('#d1 small')?.textContent };
+  }), 10000, 'the daily result');
   // A fresh, disconnected profile has no account snapshot or independent
   // settlement sample. The replay tail cannot supply the daily projection.
   assert.match(projection.status, /自己申告/);
-  assert.deepEqual(projection.daily, ['—', '—']);
-  for (const reason of projection.reasons) {
-    assert.match(reason, /独立評価が必要|保有期限が翌日/);
-    assert.ok(projection.status.includes(reason));
-  }
+  assert.equal(projection.daily, '—');
+  assert.match(projection.reason, /独立評価が必要|保有期限が翌日/);
+  assert.ok(projection.status.includes(projection.reason));
   return projection;
 }
 
 async function verifySavedPlan(panel, state, projection) {
+  await panel.manage();
   await panel.click('#save');
-  await pauseUntil(() => panel.read((root) => root.getElementById('status').textContent.includes('保存しました')));
+  await pauseUntil(() => panel.read((root) => root.getElementById('manage-status').textContent.includes('保存しました')));
   const plans = await panel.openDetail('#saved-plans');
   const plan = plans.locator('.plan-item');
   const amounts = await savedEntryOutcomes(plan);
-  assert.deepEqual(amounts.slice(0, 2), [
-    [state.takeProfit, state.compareTakeProfit],
-    [state.stopLoss, state.compareStopLoss],
-  ]);
+  assert.deepEqual(amounts.slice(0, 2), [state.takeProfit, state.stopLoss]);
   assert.equal(amounts.length, projection ? 3 : 2);
   if (process.argv.includes('--similar')) {
     const savedReplay = await plans.evaluate(async () => {
@@ -83,10 +79,10 @@ async function verifySavedPlan(panel, state, projection) {
   }
   if (projection) {
     const shown = await plan.getByRole('row').filter({ hasText: '下振れ後の当日損益' }).locator('td').allTextContents();
-    assert.deepEqual(shown.slice(1), projection.daily);
+    assert.equal(shown[1], projection.daily);
     const details = await plan.innerText();
     assert.match(details, /自己申告 [+$]*50\.00/);
-    assert.ok(details.includes(projection.reasons[0]));
+    assert.ok(details.includes(projection.reason));
     console.log('PASS 当日損益の手入力と試算の保留理由を保存・再表示');
   }
 }
@@ -198,12 +194,13 @@ async function main() {
       );
     }
     if (venueField && process.argv.includes('--similar')) {
+      await panel.manage();
       await panel.read(root => {
-        root.getElementById('order-settings').open = true;
+        root.getElementById('order-rules').open = true;
         root.getElementById('timing-test').open = true;
       });
       await panel.select('signal-mode', 'similar');
-      await panel.read(root => { root.getElementById('order-settings').open = false; });
+      await panel.simulator();
     }
     if (venueField) await venueField.fill(unit === 'SOL' ? '0.5' : '100');
     const first = await observation();
@@ -220,7 +217,7 @@ async function main() {
       assert.equal(resumed.quantity, second.quantity);
       const projection = process.argv.includes('--daily') ? await verifyDaily(page, panel) : null;
       await verifySavedPlan(panel, projection ? await observation() : resumed, projection);
-      console.log('PASS 本番の単位不一致と決済専用で試算を保留し、通常注文の2サイズの損益を保存・再表示しました。');
+      console.log('PASS 本番の単位不一致と決済専用で試算を保留し、通常注文の損益を保存・再表示しました。');
     }
     assert.notEqual(second.notional, first.notional);
     assert.notEqual(second.takeProfit, first.takeProfit);

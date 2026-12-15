@@ -299,7 +299,7 @@ async function main() {
     const first = await output(1, 120);
     await quantity.fill('2');
     const second = await output(2, 120);
-    assert.equal(second.compareNotional, 120);
+    assert.equal(second.notional, 240);
     assert.ok(Math.abs(second.takeProfit - first.takeProfit * 2) < 0.021);
     assert.ok(Math.abs(second.stopLoss - first.stopLoss * 2) < 0.021);
     await venue.locator('#limit').fill('130');
@@ -322,6 +322,7 @@ async function main() {
       await venue.waitForFunction(() => new Set(window.fieldEstimates).size >= 2);
       await output(1.5, 130);
       const beforeAnalysis = launched.length;
+      await panel.manage();
       await panel.click('#order-analysis');
       assert.equal(launched.length, beforeAnalysis);
       await panel.click('#analysis-dashboard');
@@ -394,18 +395,20 @@ async function main() {
       return saved;
     }
     if (installed) {
+      await panel.manage();
       await panel.read(root => {
-        root.getElementById('order-settings').open = true;
         root.getElementById('order-rules').open = true;
         root.getElementById('rule-name').value = 'SOL test';
       });
       await panel.click('#store-rule');
       await pauseUntil(() => panel.read(root => root.getElementById('rule-list').selectedOptions[0]?.textContent === 'SOL test · v1'));
       await panel.click('#apply-rule');
+      await panel.simulator();
       await panel.select('side','short');
       await quantity.fill('4');
       await output(4,130);
       const tabs = context.pages().length;
+      await panel.manage();
       await panel.click('#order-analysis');
       assert.ok(await panel.read(root => root.getElementById('analysis-dashboard')?.checkVisibility()));
       assert.equal(context.pages().length, tabs, 'backtesting stays in the panel');
@@ -436,6 +439,7 @@ async function main() {
       await panel.click('#panel-order');
       // With neither market feed, show the recovery via backtest details.
       assert.ok(await panel.read(root => root.getElementById('order-actual').hidden));
+      await panel.manage();
       await panel.click('#order-analysis');
       await panel.click('自分の実績');
       assert.ok(await panel.read(root => root.getElementById('similar-dashboard')?.checkVisibility()));
@@ -448,8 +452,9 @@ async function main() {
       await panel.closeDetail(journal);
       await panel.click('#panel-order');
       await output(4,130);
+      await panel.manage();
       await panel.click('#save');
-      await pauseUntil(() => panel.read(root=>root.getElementById('status').textContent.includes('保存しました')));
+      await pauseUntil(() => panel.read(root=>root.getElementById('manage-status').textContent.includes('保存しました')));
       const [saved] = await savedPlans();
       assert.equal(saved.preset.id, JSON.stringify(['bulk','live','SOL test',1]));
       assert.equal(saved.preset.name, 'SOL test');
@@ -464,13 +469,15 @@ async function main() {
         fee.value = '0.042';
         fee.dispatchEvent(new Event('input',{bubbles:true}));
       });
+      await panel.simulator();
       await panel.select('side','long');
       await quantity.fill('2');
       await output(2,130);
     }
+    await panel.manage();
     await panel.click('#save');
     await pauseUntil(() =>
-      panel.read((root) => root.querySelector('#status').textContent.includes('保存しました'))
+      panel.read((root) => root.querySelector('#manage-status').textContent.includes('保存しました'))
     );
     if (installed) {
       const saved = await savedPlans();
@@ -552,7 +559,7 @@ async function main() {
     await exits.evaluate((el) => el.setAttribute('aria-checked', 'true'));
     await held('TP/SL');
     await exits.evaluate((el) => el.setAttribute('aria-checked', 'false'));
-    assert.equal((await ready()).compareNotional, 100);
+    assert.equal((await ready()).notional, 200);
     await venue.getByRole('group').evaluate((group) => {
       const [buy, sell] = group.querySelectorAll('button');
       buy.textContent = 'Buy BTC';
@@ -578,6 +585,7 @@ async function main() {
     await held('入力エラー');
     await phoenixSize.evaluate((input) => input.removeAttribute('aria-invalid'));
     await output(2, 60);
+    await panel.manage();
     await panel.click('#save');
     await pauseUntil(() => panel.read((root) => !root.getElementById('saved-plans').hidden));
     await venue.locator('#order-size-input').fill('1');
@@ -630,7 +638,7 @@ async function main() {
     await venue.locator('#size').click();
     await pauseUntil(async () => {
       const value = await panel.observation();
-      return value.ready && value.side === 'long' && value.notional === 240 && value.compareNotional === 120;
+      return value.ready && value.side === 'long' && value.notional === 240;
     }, 5000, 'GMTrade reselected size');
     if (!installed) {
       // Do not extend automatic final-action detection to an unverified localized ticket.
@@ -651,6 +659,7 @@ async function main() {
     await panel.click('#pick-price');
     await venue.locator('#price').click();
     assert.equal((await output(2, 60)).side, 'short');
+    await panel.manage();
     await panel.click('#save');
     await pauseUntil(() => panel.read(root => !root.getElementById('saved-plans').hidden));
     const toggle = () => venue.evaluate(() => {
@@ -735,7 +744,7 @@ async function main() {
         : 'PASS offline DOM + actual extension handlers (fixture transport & market data)'
     );
     console.log(
-      'Native quantity/limit changes, two-size P&L, persistence, empty resets, SPA routes, 5 venue launchers.'
+      'Native quantity/limit changes, after-cost P&L, persistence, empty resets, SPA routes, 5 venue launchers.'
     );
   } finally {
     await context.close();

@@ -13,14 +13,14 @@ const fixture = `<!doctype html><html lang="ja"><meta charset="utf-8">
     <label><input type="checkbox" id="reduce">削減のみ</label>
   </form></body></html>`;
 
-async function checkEnglish(panel) {
+async function checkEnglish(panel, activeLabel = 'Pre-trade analysis') {
   const display = await panel.read(root => ({
     text: root.textContent,
     labels: Array.from(root.querySelectorAll('[aria-label]'), node => node.getAttribute('aria-label')),
     lang: root.host.lang,
   }));
   assert.equal(display.lang, 'en');
-  assert.ok(display.labels.includes('Pre-trade analysis'));
+  assert.ok(display.labels.includes(activeLabel));
   assert.ok(display.labels.includes('Close analysis panel'));
   assert.ok(display.labels.includes('Trade review'));
   assert.doesNotMatch([display.text, ...display.labels].join(' '), /[ぁ-んァ-ヶ一-龥]/);
@@ -91,7 +91,7 @@ async function editorCheck(page, panel) {
     await page.keyboard.type('105');
     await pauseUntil(async () => {
       const state = await panel.observation();
-      return state.ready && state.entryPrice === 105 && state.notional === 210 && state.compareNotional === 105;
+      return state.ready && state.entryPrice === 105 && state.notional === 210;
     });
     assert.equal(await page.locator('#quantity').inputValue(), '1');
     await panel.setUnit('SOL');
@@ -114,43 +114,31 @@ async function editorCheck(page, panel) {
     const outcomes = () => panel.read(root => {
       const get = id => root.getElementById(id);
       return { visible:get('order-pnl').checkVisibility(), target:get('order-target').textContent,
-        stop:get('order-stop').textContent, expanded:get('h1').checkVisibility() };
+        stop:get('order-stop').textContent };
     });
-    assert.deepEqual(await outcomes(), { visible:true, target:'+$2.27', stop:'-$1.33', expanded:false });
+    assert.deepEqual(await outcomes(), { visible:true, target:'+$2.27', stop:'-$1.33' });
     assert.ok(await panel.read(root => {
       const visible = id => root.getElementById(id).checkVisibility();
       return ['n1','t1','s1'].every(visible) &&
-        ['ratio','n2','t2','s2','fee','signal-mode','daily','position-change'].every(id => !visible(id));
-    }), 'show the entered plan first and keep optional comparisons and account tools closed');
-    const comparison = await panel.observation();
-    assert.deepEqual([comparison.compareNotional, comparison.compareTakeProfit, comparison.compareStopLoss],
-      [60, 1.13, -0.67], 'half-size outcomes use the same target, stop and costs');
-    async function toggle(id, key) {
+        ['fee','signal-mode','daily','position-change','save','order-analysis'].every(id => !visible(id)) &&
+        !root.querySelector('#ratio,#order-settings,#account-tools,#ten-plan,#hourly-test');
+    }), 'no size comparisons or additional setup in the main simulator');
+    const entered = await panel.observation();
+    async function keyboardTab(id, key) {
       assert.ok(await panel.read((root, id) => {
-        const summary = root.querySelector('#' + id + ' > summary');
-        summary.focus();
-        return root.activeElement === summary;
+        const tab = root.getElementById(id);
+        tab.focus();
+        return root.activeElement === tab;
       }, id), id + ' keyboard focus');
       await page.keyboard.press(key);
     }
-    await toggle('order-settings', 'Enter');
-    assert.equal((await outcomes()).expanded, false);
-    await toggle('size-test', 'Enter');
-    assert.ok((await outcomes()).expanded);
-    assert.ok(await panel.read(root => {
-      const get = id => root.getElementById(id);
-      const current = ['plan-notional','plan-profit','plan-loss'];
-      return ['ratio', ...current, 'n2','t2','s2'].every(id => get(id).checkVisibility()) &&
-        ['n1','t1','s1'].every((id, i) => get(id).textContent === get(current[i]).textContent);
-    }), 'the size comparison shows the same current plan alongside the alternative');
-    await toggle('size-test', 'Space');
-    assert.equal((await outcomes()).expanded, false);
-    await toggle('cost-test', 'Enter');
-    assert.ok(await panel.read(root => ['fee','slip','carry'].every(id =>
-      root.getElementById(id).checkVisibility())), 'fee settings can be reached without opening the size comparison');
-    await toggle('cost-test', 'Space');
-    await toggle('order-settings', 'Space');
-    assert.deepEqual(await panel.observation(),comparison,'reviewing size scenarios keeps the original plan');
+    await keyboardTab('manage-tab', 'Enter');
+    assert.ok(await panel.read(root => root.getElementById('manage').checkVisibility() &&
+      root.getElementById('daily').checkVisibility() && !root.getElementById('trade').checkVisibility()));
+    await keyboardTab('panel-order', 'Space');
+    assert.ok(await panel.read(root => root.getElementById('trade').checkVisibility() &&
+      !root.getElementById('manage').checkVisibility()));
+    assert.deepEqual(await panel.observation(), entered, 'visiting management keeps the original plan');
     assert.ok(await panel.read(root =>
       getComputedStyle(root.getElementById('n1')).color === getComputedStyle(root.querySelector('.card')).color),
     'neutral amounts should inherit the panel foreground');
@@ -158,7 +146,7 @@ async function editorCheck(page, panel) {
     await page.locator('#short').check();
     await pauseUntil(async () => {
       const state = await panel.observation();
-      return state.ready && state.notional === 240 && state.compareNotional === 120 && state.side === 'short';
+      return state.ready && state.notional === 240 && state.side === 'short';
     });
     // The local position calculator follows the actual base-size digits,
     // even if a size change would be invisible in a binary floating point value.
@@ -178,12 +166,13 @@ async function editorCheck(page, panel) {
     await page.locator('#reduce').check();
     await pauseUntil(() => panel.read(root => root.getElementById('save').disabled &&
       root.getElementById('status').textContent.includes('reduce-only')));
-    assert.deepEqual(await outcomes(), { visible:false, target:'—', stop:'—', expanded:false },
+    assert.deepEqual(await outcomes(), { visible:false, target:'—', stop:'—' },
       'reduce-only cannot leave a new position estimate on screen');
     assert.equal(await panel.read(root => root.getElementById('change-order').value), '');
     assert.equal(await panel.read(root => root.querySelector('[data-change-value]') === null), true);
     await page.locator('#reduce').uncheck();
     await pauseUntil(async () => (await panel.observation()).ready);
+    await panel.manage();
     await panel.read(root => {
       const summary = [...root.querySelectorAll('summary')].find(node => node.textContent === 'Order safeguards');
       summary.parentElement.open = true;
@@ -192,8 +181,8 @@ async function editorCheck(page, panel) {
     await pauseUntil(() => panel.read(root => root.textContent.includes('Check the public address')));
     await editorCheck(page, panel);
     await panel.click('Save plan');
-    await pauseUntil(() => panel.read(root => root.getElementById('status').textContent.includes('Plan saved on this device')));
-    await checkEnglish(panel);
+    await pauseUntil(() => panel.read(root => root.getElementById('manage-status').textContent.includes('Plan saved on this device')));
+    await checkEnglish(panel, 'Manage');
     const plans = await panel.openDetail('#saved-plans');
     await plans.locator('.plan-item').filter({ hasText: '127.45' }).waitFor();
     const [saved] = await plans.evaluate(async () => (await import('./storage.js')).allPlans());

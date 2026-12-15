@@ -121,12 +121,15 @@ async function checkUndatedTrades(context, worker) {
       status:line?.dataset.status, lineDisabled:line?.disabled, journal:root.querySelector('#history-journal')?.checkVisibility()};
   });
   await pauseUntil(async () => (await state())?.status === 'screen', 6000, 'undated GMTrade rows');
-  const inactive = {disabled:true, pressed:'false', visible:true, status:'screen', lineDisabled:true, journal:true};
+  const inactive = {disabled:true, pressed:'false', visible:true, status:'screen', lineDisabled:true, journal:false};
   assert.deepEqual(await state(), inactive, 'manual import alone must not enable the review tab');
+  await panel.manage();
+  assert.equal((await state()).journal,true,'manage retains manual import');
   assert.ok(await panel.read(root => {
     const reason = root.getElementById(root.querySelector('#panel-review').getAttribute('aria-describedby'));
     return reason?.checkVisibility() && reason.textContent.includes('日時');
   }), 'unavailable history should explain the missing execution time');
+  await panel.simulator();
   await page.locator('.Exchange-list-tabs .active').click();
   assert.deepEqual(await state(), inactive, 'clicking the venue tab must not open an unavailable review');
   await page.locator('tbody td').first().click();

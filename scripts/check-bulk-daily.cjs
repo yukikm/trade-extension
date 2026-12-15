@@ -147,8 +147,7 @@ async function main() {
         net: value('bulk-daily-status'), baseline: value('daily-status'),
         status: root.getElementById('bulk-daily-status').textContent,
         projection: root.getElementById('daily-status').textContent,
-        totals: ['d1', 'd2'].map(value),
-        tails: ['l1', 'l2'].map(id => root.getElementById(id).textContent),
+        total: value('d1'),
       };
     });
     const waitForNet = amount => pauseUntil(async () => {
@@ -184,9 +183,10 @@ async function main() {
     await field('日次損失上限（USD）', '100');
     assert.ok(await panel.read(root => !root.textContent.includes('使用する損失条件を入力してください。')));
     assert.equal(await page.evaluate(() => fixture.calls.length), 1);
-    assert.deepEqual(result.totals,['—','—']);
+    assert.equal(result.total,'—');
     assert.match(result.projection,/独立評価/);
     assert.equal(await page.evaluate(() => window.find('127.45', false, false, true)), false);
+    await panel.manage();
     await panel.click('#save');
     await page.waitForFunction(() => fixture.saved.length === 1);
     const saved = await page.evaluate(() => fixture.saved[0].dailyProjection);
@@ -200,7 +200,7 @@ async function main() {
     await mode('delayed');
     await page.clock.fastForward(31000);
     await page.waitForFunction(() => !!fixture.release);
-    assert.deepEqual((await waitForNet(null)).totals, [null, null]);
+    assert.equal((await waitForNet(null)).total, null);
     await field(address, '11111111111111111111111111111112');
     await page.evaluate(() => fixture.release());
     await page.clock.fastForward(1000);
@@ -225,6 +225,7 @@ async function main() {
     await waitForNet(null);
     // A verified buy may differ from the preview. Preserve the bound limit
     // independently of the estimate, including a last-moment field edit.
+    await panel.simulator();
     await panel.select('side', 'short');
     await panel.select('source', 'field');
     await panel.click('#pick-price');
@@ -243,6 +244,7 @@ async function main() {
     await mode('verified');
     await page.clock.fastForward(5000);
     await waitForNet('-$127.45');
+    await panel.manage();
     await panel.click('解除');
     await waitForNet(null);
     // The old limit is still in the form. Neither that draft nor an update
@@ -286,7 +288,7 @@ async function main() {
     await page.clock.fastForward(midnight - 2500 - await page.evaluate(() => Date.now()));
     await panel.click('このタブで有効にする');
     const beforeMidnight = await waitForNet('-$127.45');
-    assert.deepEqual(beforeMidnight.totals, ['—', '—'], 'a 15-minute projection would cross midnight');
+    assert.equal(beforeMidnight.total, '—', 'a 15-minute projection would cross midnight');
     await page.locator('#buy').click();
     assert.equal((await orders()).length, 3);
     await mode('delayed');

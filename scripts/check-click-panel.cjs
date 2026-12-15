@@ -129,7 +129,7 @@ async function check(locale) {
       assert.deepEqual(state.amounts, [], 'No private trade metrics in Market');
       return state;
     };
-    const simulator = lang === 'en' ? 'Simulator' : '損益シミュレーション';
+    const simulator = lang === 'en' ? 'Simulator' : '試算';
     assert.equal((await display()).active, simulator);
     await panel.setUnit('SOL');
     await panel.select('side','long');

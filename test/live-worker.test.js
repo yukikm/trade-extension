@@ -384,7 +384,7 @@ test('SOL input keeps its fixed base quantity when entry slippage is nonzero; ba
   const res = (await f.service.estimate('bulk', 'scope', { ...draft, entryPrice: 100, slippageBps: 100 }))
     .estimate;
   assert.ok(Math.abs(res.current.takeProfit - (105 * 0.99 - 100 * 1.01) * 2) < 1e-8);
-  assert.equal(res.tenTrades[10], 59);
+  assert.equal(res.current.takeProfit, 5.9);
   await assert.rejects(() =>
     f.service.estimate('bulk', 'scope', { ...draft, entryPrice: 100, unit: 'margin' })
   );
@@ -407,7 +407,7 @@ test('typed base and USD sizes simulate either side on every venue without a quo
       assert.deepEqual([estimate.notional, estimate.compareNotional], [200, 100]);
       assert.deepEqual([estimate.current.takeProfit, estimate.current.stopLoss], [10, -4]);
       assert.deepEqual([estimate.comparison.takeProfit, estimate.comparison.stopLoss], [5, -2]);
-      assert.deepEqual(estimate.tenTrades, [-40, -26, -12, 2, 16, 30, 44, 58, 72, 86, 100]);
+      assert.equal(Object.hasOwn(estimate,'tenTrades'), false);
       assert.equal(estimate.positionComparison, undefined);
       assert.equal(estimate.assessment, null);
       assert.ok(!estimate.canWatchSubmission);
@@ -426,23 +426,22 @@ test('typed base and USD sizes simulate either side on every venue without a quo
   assert.deepEqual(f.urls, []);
 });
 
-test('ten fixed-size exits settle before rounding, including exact break-even and loss-making targets', async () => {
+test('single-plan take profit can be negative after fees and holding costs', async () => {
   const { service } = fixture();
   const calculate = async overrides => (await service.estimate('bulk', 'tab', {
     ...draft, manualSize: true, entryPrice: 100, unit: 'USD', value: 10, targetPct: 3, stopPct: 2,
     ...overrides,
   })).estimate;
-  // Multiplying floating point display values (4 × 0.30 − 6 × 0.20) would show a loss.
   const even = await calculate({});
-  assert.equal(even.tenTrades[4], 0);
-  assert.equal(even.tenTrades[5], 0.5);
+  assert.equal(even.current.takeProfit, 0.3);
+  assert.equal(even.current.stopLoss, -0.2);
   // A $0.10 price gain costs $0.0500 on entry and $0.0505 on exit.
   const costly = await calculate({ targetPct: 1, feeBps: 50 });
-  assert.equal(costly.tenTrades[10], -0.005);
+  assert.equal(costly.current.takeProfit, -0.0005);
   const withCarry = await calculate({ targetPct: 1, feeBps: 50, carryBpsPerHour: 50, holdMinutes: 15 });
-  assert.equal(withCarry.tenTrades[10], -0.13);
+  assert.equal(withCarry.current.takeProfit, -0.013);
   // A distance below the price's precision is not a usable target.
-  assert.equal((await calculate({ targetPct: 1e-18 })).tenTrades, null);
+  assert.equal((await calculate({ targetPct: 1e-18 })).current.takeProfit, null);
 });
 
 test('typed size can use a live quote but never supplies evidence for a matching native click', async () => {
@@ -566,7 +565,7 @@ test('toolbar installs the declared scripts once in a pre-install tab; SPA save/
     assert.equal(receipt.values.side, 'long');
     assert.equal(receipt.values.notional, 250);
     assert.equal(receipt.values.compareNotional, 125);
-    assert.ok(typed.estimate.tenTrades);
+    assert.equal(Object.hasOwn(typed.estimate,'tenTrades'), false);
     assert.doesNotMatch(JSON.stringify([...memory.values()]), /"tenTrades"/);
   } finally {
     delete globalThis.chrome;
@@ -870,6 +869,38 @@ test('live similar replay expires at the next spot close and cannot reuse old ba
   assert.match(stale.historyReason, /再取得/);
   await service.refresh('bulk', scope);
   assert.equal((await calculate()).reference.time, until);
+});
+
+test('automatic hourly reference uses coverage, preserves the selected evidence and respects explicit rules', async () => {
+  const until = Math.floor(start / barMs) * barMs;
+  for (const sample of ['missing spot','sufficient','too little history']) {
+    const data = replayWindow(until);
+    if (sample !== 'sufficient') data.spot.pop();
+    if (sample === 'too little history') data.perp = data.perp.slice(-12);
+    let saved;
+    const service = createLiveService({
+      clock:() => start, fetcher:fixture().fetcher, load:async () => data,
+      savePlan:async row => { saved = row; },
+    });
+    await service.refresh('bulk','tab');
+    const input = {...draft, signalMode:'similar', exitMode:'bracket', autoHourly:true};
+    const run = async changes => (await service.estimate('bulk','tab',{...input,...changes})).estimate;
+    const estimate = await run({});
+    const fallback = sample === 'missing spot';
+    assert.equal(estimate.signalMode, fallback ? 'hourly' : 'similar');
+    assert.equal(estimate.fallbackFromSimilar, fallback ? 0 : undefined);
+    assert.equal(estimate.evaluated >= 10, sample !== 'too little history');
+    await service.save('tab',estimate.id);
+    assert.equal(saved.signalMode,estimate.signalMode);
+    assert.equal(saved.mean,estimate.current.mean);
+    assert.deepEqual(saved.results,estimate.results);
+    if (fallback) {
+      const hourly = await run({signalMode:'hourly',autoHourly:false});
+      assert.deepEqual(hourly.current,estimate.current);
+      assert.deepEqual(hourly.results,estimate.results);
+      assert.equal((await run({autoHourly:false})).signalMode,'similar');
+    }
+  }
 });
 
 test('an incomplete latest spot candle holds similar replay until the missing bar is refreshed', async () => {

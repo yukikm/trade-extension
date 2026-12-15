@@ -205,9 +205,9 @@ async function checkOrder(browser, venue, symbol, { chartPage, live = Boolean(ch
     }
     const expected = unit === 'USD' ? state.quantity : state.quantity * state.entryPrice;
     assert.ok(Math.abs(state.notional - expected) < 0.011);
-    assert.ok(Math.abs(state.compareNotional - expected / 2) < 0.011);
     assert.equal(state.side, 'long');
     assert.ok(state.takeProfit > 0 && state.stopLoss < 0);
+    await panel.manage();
     await panel.click('#save');
     await pauseUntil(() => panel.read(root => !root.getElementById('saved-plans').hidden));
     const plans = await panel.openDetail('#saved-plans');
@@ -222,15 +222,14 @@ async function checkOrder(browser, venue, symbol, { chartPage, live = Boolean(ch
     if (chartPage) {
       const saved = plans.locator('.plan-item').filter({hasText: ' · ' + symbol + ' '});
       const outcomes = await savedEntryOutcomes(saved);
-      assert.deepEqual(outcomes, [
-        [state.takeProfit, state.compareTakeProfit], [state.stopLoss, state.compareStopLoss],
-      ]);
+      assert.deepEqual(outcomes, [state.takeProfit, state.stopLoss]);
       console.log('Ticket', venue === 'jupiter' ? 'collateral' : unit, quantity, '->', await field.inputValue(),
-        'USD notionals', state.notional, state.compareNotional, 'saved TP/SL', JSON.stringify(outcomes));
+        'USD notional', state.notional, 'saved TP/SL', JSON.stringify(outcomes));
     }
     await panel.closeDetail(plans);
     if (!live) {
       const tabs = browser.pages().length;
+      await panel.manage();
       await panel.click('#order-analysis');
       assert.ok(await panel.read(root => root.getElementById('analysis-dashboard')?.checkVisibility()));
       assert.equal(browser.pages().length, tabs, 'no new tab for the in-panel estimate');

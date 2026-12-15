@@ -121,6 +121,7 @@ async function check(lang) {
     assert.deepEqual(reads,[owner,owner,owner,owner]);
     if (process.env.PANEL_SCREENSHOTS)
       await page.locator('aside').screenshot({path:path.join(process.env.PANEL_SCREENSHOTS,'order-'+lang+'.png')});
+    await panel.manage();
     await panel.click('#auto-history-line');
     const loaded = await state();
     assert.ok(loaded.labels.some(x=>x.includes('+$4.00')));

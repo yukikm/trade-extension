@@ -58,7 +58,7 @@ async function checkStrategies(report, withAI) {
   const validation = report.locator('#strategy-validation');
   if (withAI) {
     await validation.locator('.ai-result').waitFor();
-    assert.match(await validation.innerText(),/AIが前半だけで選んだ条件/);
+    assert.match(await validation.textContent(),/AIが前半だけで選んだ条件/);
   } else {
     await validation.filter({hasText:'前半の平均損益が最高の条件'}).waitFor();
     assert.equal(await validation.locator('.ai-result').count(),0);
@@ -73,24 +73,23 @@ async function checkStrategies(report, withAI) {
     ['ショート','毎時30分','60分','2%','1%']);
   const pick = columns[1].join(' ');
   assert.match(await table.innerText(),/後半の共通.*件/s);
-  if (withAI) {
-    const rationale = validation.locator('details.reason');
-    await rationale.locator('summary').click();
-    assert.match(await rationale.innerText(),/前半.*件/s);
-    await rationale.locator('summary').click();
-  }
+  assert.equal(await validation.locator('h1').getAttribute('data-outcome'),'improved');
+  const rationale = validation.locator('details.reason');
+  await rationale.locator('summary').click();
+  assert.match(await rationale.innerText(),/前半.*件/s);
+  assert.match(await rationale.innerText(), /後半もプラス/);
+  assert.match(await validation.locator('.periods').innerText(),/前半.*後半/s);
+  await rationale.locator('summary').click();
   if (!await summary.evaluate(e => e.open)) await summary.locator(':scope > summary').click();
   const text = await summary.innerText();
   for (const label of ['ロング','毎時00分','15分','件','勝率','1回平均','+$','-$']) assert.ok(text.includes(label),text);
-  assert.match(await validation.innerText(),/後半もプラス/);
-  assert.match(await validation.locator('.periods').innerText(),/前半.*後半/s);
   assert.doesNotMatch(await report.innerText(), /接続コード|利用枠を照会する|この内容で説明を作る/);
   return pick;
 }
 
 async function checkStrategyGrid(report) {
   const grid = report.locator('#strategy-grid');
-  await grid.locator('summary').click();
+  await grid.locator(':scope > summary').click();
   const visible = grid.locator('tbody tr:visible');
   await visible.first().waitFor();
   assert.match(await grid.locator('thead').innerText(),/全期間.*前半.*後半/s);
@@ -146,7 +145,7 @@ async function checkBrackets(report) {
   assert.match(comparison[1], /^\+\$/);
   assert.match(await report.locator('#bracket-only .validation').innerText(), /前半.*後半.*後半はプラス/s);
   const grid = report.locator('#bracket-grid');
-  await grid.locator('summary').click();
+  await grid.locator(':scope > summary').click();
   await grid.locator('tbody tr').first().waitFor();
   assert.match(await grid.locator('thead').innerText(), /利確\s*\/\s*損切.*前半.*後半/s);
   const rows = await grid.locator('tbody tr').evaluateAll(list =>
@@ -255,21 +254,15 @@ async function check(extensionPath) {
       .map(id => root.getElementById(id).value ?? root.getElementById(id).textContent)),
       ['similar','bracket','0.0%','33件中 0勝 33敗 · 当時の価格で試算','-$0.22']);
     assert.ok(await panel.read(root => root.getElementById('order-ai').checkVisibility() &&
-      !root.getElementById('order-history').checkVisibility() && !root.getElementById('ten-summary').checkVisibility()));
+      !root.getElementById('order-history').checkVisibility() && !root.getElementById('save').checkVisibility() &&
+      root.getElementById('replay-verdict').checkVisibility() && !root.querySelector('#ten-plan,#ratio')));
     const toggle = async id => {
       await panel.read((root,id) => root.querySelector('#' + id + ' > summary').focus(),id);
       await page.keyboard.press('Enter');
     };
-    await toggle('order-settings');
-    assert.match(await panel.read(root => root.getElementById('ten-summary').innerText), /10回中4回/);
-    await panel.read(root => { root.getElementById('ten-plan').open = true; root.getElementById('ten-targets').focus(); });
-    await page.keyboard.press('Home');
-    assert.match(await panel.read(root => root.getElementById('ten-total').textContent), /^-\$/);
-    await page.keyboard.press('End');
-    assert.match(await panel.read(root => root.getElementById('ten-total').textContent), /^\+\$/);
-    await panel.read(root => { root.getElementById('ten-plan').open = false; });
-    await toggle('order-settings');
-    await toggle('account-tools');
+    assert.match(await panel.read(root => root.getElementById('replay-verdict').innerText), /赤字|損失|マイナス/);
+    assert.deepEqual(comparisons, [], 'a complete local verdict must not send a model request');
+    await panel.manage();
     await toggle('order-actual');
     // Reproduce Chrome loading about:srcdoc on insertion despite the correct
     // extension src. Exercise both one-use handoffs with the actual MV3 worker.
@@ -292,14 +285,16 @@ async function check(extensionPath) {
     await panel.closeDetail(matches);
     await pauseUntil(async () => (await panel.observation())?.ready);
     assert.deepEqual(comparisons, [], 'reviewing matches must not send a comparison');
-    const label = beta ? 'AIで勝てた条件を探す' : '勝てた条件を探す';
+    const label = beta ? 'AIで他の条件を検証する' : '他の条件を検証する';
     assert.equal(await panel.read(root => root.getElementById('order-ai').textContent), label);
     for (const id of ['order-history-ai','order-ai']) {
+      if (id === 'order-ai') await panel.simulator();
       assert.ok(await panel.read((root,id) => root.getElementById(id).checkVisibility(),id));
       await panel.read((root,id) => root.getElementById(id).click(),id);
       assert.equal(await panel.read(root => !!root.getElementById('panel-detail')), false,
         'a synthetic click cannot authorize a comparison');
     }
+    await panel.manage();
     const frame = await panel.openDetail('#order-history-ai', '#save:enabled');
     assert.ok(await recovered(), 'AI comparison recovered from an empty srcdoc');
     const question = frame.locator('#explain-history .ai-question');
@@ -326,12 +321,15 @@ async function check(extensionPath) {
     }
     const used = new URL(frame.url());
     await panel.closeDetail(frame);
+    await panel.simulator();
     await panel.select('side', 'short');
     await pauseUntil(async () => (await panel.observation())?.ready);
     assert.deepEqual(await stats(), ['1件', '100.0%', '+$1.00']);
+    await panel.manage();
     assert.equal(await panel.read(root => root.getElementById('order-history-ai').checkVisibility()), false,
       'one personal match cannot enable a personal AI comparison');
     assert.equal(await panel.read(root => root.getElementById('order-ai').textContent), label);
+    await panel.simulator();
     await panel.select('side', 'long');
     await pauseUntil(async () => (await panel.observation())?.ready);
     assert.deepEqual(await stats(), ['12件', '66.7%', '+$1.00']);
@@ -351,6 +349,7 @@ async function check(extensionPath) {
     await replaceJournal(other, next);
     await other.close();
     await page.bringToFront();
+    await panel.manage();
     const changed = await panel.openDetail('#order-history-ai', '#save:enabled');
     const selector = changed.locator('#similar-account');
     await selector.waitFor();
@@ -362,7 +361,10 @@ async function check(extensionPath) {
     // The broad search can test wider stops here. The tightest pair
     // crosses both barriers in every candle, so the nested matched
     // comparison must still withhold its results.
+    await panel.simulator();
     const losing = await panel.openDetail('#order-ai', '#bracket-report');
+    await losing.locator('#strategy-validation h1[data-outcome=insufficient]').waitFor();
+    await losing.locator('#strategy-summary > summary').click();
     await losing.locator('#strategy-summary').filter({hasText:'利益が出た条件はありません'}).waitFor();
     if (beta) {
       await losing.locator('#strategy-validation .ai-result').waitFor();
@@ -379,17 +381,15 @@ async function check(extensionPath) {
     await zec.read(root => root.getElementById('manual-size').focus());
     await page.keyboard.type('2');
     await pauseUntil(async () => (await zec.observation())?.ready);
-    assert.ok(await zec.read(root => root.getElementById('hourly-test').checkVisibility() &&
-      root.getElementById('replay-rule').textContent.includes('出来高') &&
-      !root.getElementById('order-ai').checkVisibility() && root.getElementById('replay-stats').hidden));
-    const before = await zec.observation();
-    await zec.click('#hourly-test');
-    await pauseUntil(async () => (await zec.observation())?.ready);
-    assert.deepEqual(await zec.observation(), before);
-    assert.ok(await zec.read(root => root.getElementById('signal-mode').value === 'hourly' &&
-      root.getElementById('replay-rule').textContent.includes('毎時00分') &&
+    // A fallback is automatic only when enough completed hourly cases exist.
+    await pauseUntil(() => zec.read(root => root.getElementById('replay-rule').textContent.includes('毎時00分') &&
       root.getElementById('replay-count').textContent.includes('/72件を検証') &&
       root.getElementById('replay-stats').checkVisibility() && root.getElementById('order-ai').checkVisibility()));
+    assert.ok(await zec.read(root => !root.querySelector('#hourly-test') &&
+      root.getElementById('replay-rule').textContent.includes('似た相場') &&
+      root.getElementById('replay-verdict').checkVisibility() &&
+      root.getElementById('manual-size').value === '2'), 'explain the broader sample while retaining the plan');
+    const before = await zec.observation();
     assert.equal(await zec.read(root => root.getElementById('order-ai').textContent),label);
     await zec.read(root => root.getElementById('order-ai').click());
     assert.equal(await zec.read(root => !!root.getElementById('panel-detail')),false);
@@ -441,6 +441,7 @@ async function check(extensionPath) {
       // The historical-details button uses the same search. An outage
       // cannot hide the local results or initiate another paid request.
       failOnce = true;
+      await zec.manage();
       await zec.click('#order-analysis');
       const fallback = await zec.openDetail('#order-explain','#bracket-report');
       const retry = fallback.getByRole('button',{name:'AI分析を再試行'});
@@ -452,13 +453,9 @@ async function check(extensionPath) {
       assert.deepEqual(comparisons.slice(3),[comparisons[2],comparisons[2]]);
       assert.equal(retried,pick,'the retry must use the same candidates');
       await zec.closeDetail(fallback);
-      await zec.click('← 注文条件に戻る');
+      await zec.click('← 管理に戻る');
       await pauseUntil(async () => (await zec.observation())?.ready);
     }
-    await zec.click('#hourly-test');
-    await pauseUntil(async () => (await zec.observation())?.ready);
-    assert.ok(await zec.read(root => root.getElementById('signal-mode').value === 'similar' &&
-      !root.getElementById('order-ai').checkVisibility() && root.getElementById('replay-stats').hidden));
     // Enough matching spot signals, but no executed perp bars in the early
     // period. The model cannot be asked to choose from later results alone.
     missingEarly = true;
@@ -468,14 +465,18 @@ async function check(extensionPath) {
     await eth.read(root => root.getElementById('manual-size').focus());
     await page.keyboard.type('2');
     await pauseUntil(async () => (await eth.observation())?.ready);
+    assert.equal(await eth.read(root => root.getElementById('replay-verdict').dataset.outcome), 'insufficient',
+      'a thin replay should not suggest that the plan has a reliable result');
     const insufficient = await eth.openDetail('#order-ai','#bracket-report');
+    await insufficient.locator('#strategy-validation h1[data-outcome=insufficient]').waitFor();
+    await insufficient.locator('#strategy-summary > summary').click();
     await insufficient.locator('#strategy-summary').filter({hasText:'比較できる取引が足りません'}).waitFor();
     assert.equal(await insufficient.locator('#strategy-validation .ai-result').count(),0);
     await eth.closeDetail(insufficient);
     assert.deepEqual(unexpected, []);
     assert.equal(comparisons.length, beta ? 5 : 0);
     console.log(beta ? 'PASS packaged beta, one-click history and strategy search, training-only AI shortlist, offline TP/SL comparison, single-use receipts and manual retry'
-      : 'PASS local long/short, delayed entries, hold times, 25 exit pairs, ten-trade scenario, private match details, history preview, side change and account replacement');
+      : 'PASS local long/short, delayed entries, hold times, 25 exit pairs, profit and insufficient-evidence verdicts, private match details, history preview, side change and account replacement');
   } finally { await context.close(); }
 }
 

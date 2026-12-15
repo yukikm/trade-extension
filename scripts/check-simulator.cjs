@@ -31,22 +31,37 @@ async function simulate(browser, venue, locale) {
       if (value) await page.keyboard.insertText(value);
       else await page.keyboard.press('Backspace');
     };
-    const wait = async (notional, price, side, comparison = notional / 2) =>
+    const wait = async (notional, price, side) =>
       pauseUntil(async () => {
         const state = await panel.observation();
-        return state.ready && state.notional === notional && state.compareNotional === comparison &&
+        return state.ready && state.notional === notional &&
           state.entryPrice === price && state.side === side && state;
       }, 5000, [venue, notional, price, side].join(' '));
     const cleared = () => panel.read(root => root.querySelector('#save').disabled &&
       root.querySelector('#order-pnl').hidden && root.querySelector('#order-actions').hidden &&
       root.querySelector('#n1').textContent === '—' && !root.querySelector('#order-history-preview').children.length);
     assert.ok(await cleared());
+    const simplePlan = () => panel.read(root => {
+      const form = root.getElementById('trade');
+      return !root.querySelector('#ratio,#size-test,#ten-plan,#ten-targets,#order-settings,#account-tools,#hourly-test') &&
+        ['save','order-analysis','order-rules','daily','position-change'].every(id =>
+          root.getElementById('manage').contains(root.getElementById(id))) &&
+        ![...form.querySelectorAll('details')].some(item => item.checkVisibility()) && !root.getElementById('manage').checkVisibility() &&
+        [...form.querySelectorAll('input,select')].filter(field => field.checkVisibility()).map(field => field.id);
+    });
+    const fields = ['side','manual-size','manual-unit','entry','target','stop'];
+    const inputTop = () => panel.read(root => root.getElementById('manual-size').getBoundingClientRect().top);
+    const firstTop = await inputTop();
+    assert.deepEqual(await simplePlan(),fields, 'no extra setup is offered before entering the size');
     assert.ok(await panel.read(root => !root.querySelector('#pick-size').checkVisibility() &&
       root.querySelector('#manual-mode').getAttribute('aria-pressed') === 'true' &&
       root.querySelector('#manual-unit').value === 'ETH'));
     await fill('manual-size', '0.25');
     const initial = await wait(500, 2000, 'long');
-    assert.ok(initial.takeProfit > initial.compareTakeProfit && initial.stopLoss < initial.compareStopLoss);
+    assert.ok(Math.abs(firstTop - await inputTop()) < 2, 'the input stays in place as results appear');
+    assert.ok(initial.takeProfit > 0 && initial.takeProfit < 10 && initial.stopLoss < -5,
+      'default costs must reduce both exit amounts');
+    assert.deepEqual(await simplePlan(), fields, 'show the same form after the first estimate');
     await panel.select('side','short');
     await panel.select('manual-unit','USD');
     await fill('manual-size','210');
@@ -89,44 +104,39 @@ async function simulate(browser, venue, locale) {
     assert.equal((await panel.observation()).unit, 'USD', 'only the clicked field determines the linked unit');
     assert.ok(await panel.read(root => root.getElementById('replay-refresh').checkVisibility() &&
       !root.getElementById('order-ai').checkVisibility() && !root.getElementById('replay-stats').checkVisibility() &&
-      !root.getElementById('ten-plan').checkVisibility()), 'missing market data is distinct from zero wins');
+      root.getElementById('replay-verdict').dataset.outcome === 'insufficient'), 'missing market data is distinct from zero wins');
     await panel.click('#manual-mode');
     await wait(100, 98.5, 'short');
     await ticket.fill('640');
     await wait(100, 98.5, 'short');
     assert.ok(await panel.read(root =>
       ['order-stop','order-target','n1'].every(id => root.getElementById(id).checkVisibility()) &&
-      ['n2','t2','s2','order-history','fee','ratio','daily-zone'].every(id => !root.getElementById(id).checkVisibility())));
-    await toggle('order-settings');
-    await toggle('cost-test');
+      ['order-history','fee','daily-zone','save','order-analysis'].every(id => !root.getElementById(id).checkVisibility())));
     const previous = await panel.observation();
-    await fill('fee','');
-    assert.ok(await cleared());
-    assert.ok(await panel.read(root => root.querySelector('#fee:invalid')?.checkVisibility()));
+    await panel.manage();
+    assert.ok(await panel.read(root => !root.getElementById('trade').checkVisibility() &&
+      root.getElementById('position-change').checkVisibility() && root.getElementById('save').checkVisibility()));
+    await toggle('order-rules');
+    await toggle('cost-test');
     await fill('fee','0.042');
+    await pauseUntil(async () => (await panel.observation())?.ready);
+    await panel.simulator();
     const costlier = await wait(100, 98.5, 'short');
     assert.ok(costlier.takeProfit < previous.takeProfit && costlier.stopLoss < previous.stopLoss);
+    await panel.manage();
+    await fill('fee','');
+    assert.deepEqual(await wait(100, 98.5, 'short'), previous,
+      'an unfinished optional fee uses default costs without blocking the main estimate');
+    assert.ok(await panel.read(root => root.getElementById('store-rule').disabled &&
+      root.getElementById('fee-summary').checkVisibility()), 'do not save an invalid fee as a preset');
+    await panel.simulator();
+    assert.deepEqual(await simplePlan(), fields);
+    await panel.manage();
     await fill('fee','0.035');
-    assert.equal((await wait(100, 98.5, 'short')).takeProfit,previous.takeProfit);
-    await toggle('cost-test');
-    await toggle('size-test');
-    await panel.click('#ratio-200');
-    await wait(100, 98.5, 'short', 200);
-    assert.ok(await panel.read(root => root.getElementById('ratio-200').getAttribute('aria-pressed') === 'true' &&
-      root.getElementById('manual-size').value === '100'));
-    await panel.click('#ratio-50');
-    await wait(100, 98.5, 'short', 50);
-    await fill('ratio','');
-    assert.ok(await cleared());
-    assert.ok(await panel.read(root => root.getElementById('ratio').checkVisibility() &&
-      root.activeElement === root.getElementById('ratio')), 'ratio remains editable on error');
-    await fill('ratio','25');
-    await wait(100, 98.5, 'short', 25);
-    assert.match(await panel.read(root => root.querySelector('#comparison-title').textContent), /25%/);
-    assert.ok(await panel.read(root => ['n2','t2','s2','plan-profit','plan-loss'].every(id => root.getElementById(id).checkVisibility()) &&
-      root.getElementById('plan-profit').textContent === root.getElementById('order-target').textContent &&
-      root.getElementById('plan-loss').textContent === root.getElementById('order-stop').textContent));
-    await toggle('order-settings');
+    await pauseUntil(async () => (await panel.observation())?.ready);
+    await panel.simulator();
+    assert.deepEqual(await wait(100, 98.5, 'short'), previous);
+    assert.deepEqual(await simplePlan(), fields, 'management is not part of a simulator reset');
     for (const width of [320,375,768,1280]) {
       await page.setViewportSize({width,height:820});
       assert.ok(await panel.read(root => {
@@ -134,6 +144,7 @@ async function simulate(browser, venue, locale) {
         return card.scrollWidth <= card.clientWidth + 1 && root.querySelector('#order-stop').checkVisibility();
       }), 'simulator should fit at ' + width);
     }
+    await panel.manage();
     await panel.click('#save');
     await pauseUntil(() => panel.read(root => !root.getElementById('saved-plans').hidden));
     const plans = await panel.openDetail('#saved-plans');
@@ -142,6 +153,7 @@ async function simulate(browser, venue, locale) {
     assert.deepEqual([saved.manualSize, saved.side, saved.inputUnit, saved.inputValue, saved.quote.price, saved.capture],
       [true, 'short', 'USD', 100, 98.5, undefined]);
     await panel.closeDetail(plans);
+    await panel.simulator();
     await fill('manual-size','');
     assert.ok(await cleared());
   } finally { await page.close(); }

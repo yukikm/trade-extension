@@ -37,7 +37,6 @@ async function main() {
     await size.fill('120');
     const market = await estimate('USD', 120, 'long', 'market');
     assert.equal(market.notional, 120);
-    assert.equal(market.compareNotional, 60);
     const marketInfo = await panel.read((root) => root.getElementById('market-info').textContent);
     assert.match(marketInfo, /GMTrade.*(?:オラクル|参照価格足)/);
     console.log(marketInfo);
@@ -59,23 +58,22 @@ async function main() {
     const limit = await estimate('SOL', 2, 'short', 'field');
     assert.equal(limit.entryPrice, 60);
     // Limit entry at 60. Exit at 58.8 or 60.6 plus 2 bp, with 3.5 bp fees both ways.
-    assert.deepEqual([limit.notional, limit.compareNotional, limit.takeProfit, limit.stopLoss], [120, 60, 2.29, -1.31]);
+    assert.deepEqual([limit.notional, limit.takeProfit, limit.stopLoss], [120, 2.29, -1.31]);
     const exits = form.locator('.profitLoss .toggle-switch');
     await exits.click();
     await pauseUntil(() => panel.read((root) => root.getElementById('save').disabled &&
       root.getElementById('status').textContent.includes('TP/SL')));
     await exits.click();
     await estimate('SOL', 2, 'short', 'field');
+    await panel.manage();
     await panel.click('#save');
-    await pauseUntil(() => panel.read((root) => root.getElementById('status').textContent.includes('保存しました')));
+    await pauseUntil(() => panel.read((root) => root.getElementById('manage-status').textContent.includes('保存しました')));
     const dashboard = await panel.openDetail('#saved-plans');
     const saved = dashboard.locator('.plan-item').first();
     await saved.waitFor();
     assert.match(await saved.innerText(), /GMTrade · SOL ショート/);
     assert.match(await saved.innerText(), /注文欄 2 SOL/);
-    assert.deepEqual(await savedEntryOutcomes(saved), [
-      [limit.takeProfit, limit.compareTakeProfit], [limit.stopLoss, limit.compareStopLoss],
-    ]);
+    assert.deepEqual(await savedEntryOutcomes(saved), [limit.takeProfit, limit.stopLoss]);
     console.log('PASS GMTrade SOL/USD (' + locale + '): installed extension v' + manifest.version + ', Market, Limit, units, direction, TP/SL, saved plan');
   } finally {
     await context.close();

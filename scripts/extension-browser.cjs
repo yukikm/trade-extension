@@ -157,6 +157,12 @@ async function panelDriver(page) {
     );
     if (!selected) throw Error('Cannot select ' + id + '=' + value);
   }
+  async function manage() {
+    if (!await read(root => root.getElementById('manage')?.checkVisibility())) await click('#manage-tab');
+  }
+  async function simulator() {
+    if (!await read(root => root.getElementById('trade')?.checkVisibility())) await click('#panel-order');
+  }
   async function setUnit(unit) {
     if (!await read(root => root.getElementById('unit')?.checkVisibility())) await click('#link-mode');
     await select('unit', unit);
@@ -177,11 +183,8 @@ async function panelDriver(page) {
         entryPrice: entry ? number(entry[1]) : null,
         entrySource: get('source')?.value,
         notional: number(text('n1')),
-        compareNotional: number(text('n2')),
         takeProfit: number(text('t1')),
         stopLoss: number(text('s1')),
-        compareTakeProfit: number(text('t2')),
-        compareStopLoss: number(text('s2')),
       };
     });
   }
@@ -222,11 +225,11 @@ async function panelDriver(page) {
     await click('#detail-back');
     await waitForClose(frame);
   }
-  return { read, click, select, observation, openDetail, closeDetail, waitForClose, setUnit };
+  return { read, click, select, manage, simulator, observation, openDetail, closeDetail, waitForClose, setUnit };
 }
 
 // With no account snapshot, the order panel's exit amounts assume that
-// the entire order opens new exposure. Compare the same rows after saving.
+// the entire order opens new exposure. Compare the current size after saving.
 async function savedEntryOutcomes(plan) {
   const table = plan.getByRole('table', { name: '全量を新規と仮定した参考試算', exact: true });
   await table.waitFor({ timeout: 5000 });
