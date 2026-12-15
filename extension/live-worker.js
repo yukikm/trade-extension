@@ -16,7 +16,7 @@ import { hasSpotRegime, spotFeatures } from './spot-regime.js';
 import { replayTerms } from './candle-replay.js';
 import { reviewUsd } from './review-money.js';
 import { replaySummary } from './replay-summary.js';
-import { isReplaySignal } from './replay-signal.js';
+import { isReplaySignal, isScheduledSignal } from './replay-signal.js';
 import { publicTradeQuotes } from './public-trade-quotes.js';
 import { gmtradeTicker } from './gmtrade-live-market.js';
 import { positionEstimates } from './position-estimate.js';
@@ -233,7 +233,10 @@ export function createLiveService({
     // Recover the saved replay window before replacing it with an error.
     const previous = historyError ? await getHistory(market) : markets.get(market);
     if (language !== currentLanguage()) return;
-    if (historyError && previous?.data && !previous.historyError && previous.data.until + BAR > clock())
+    // Preserve a complete window across spot outages, and a usable perp
+    // window across a failed request. Both expire at the next close.
+    if (historyError && previous?.data && previous.data.until + BAR > clock() &&
+        (!previous.historyError || (previous.data.spotUnavailable && !data?.spotUnavailable)))
       return;
     if (previous?.requestedAt > requestedAt && (historyError || !previous.historyError)) return;
     if (previous && previous.data === data && previous.historyError === historyError) {
@@ -246,7 +249,7 @@ export function createLiveService({
       // Keep one public three-day window per market, shared across tabs.
       // This lets an awakened worker recalculate with changed fees and direction.
       const history =
-        data && !historyError
+        data && (!historyError || data.spotUnavailable)
           ? {
               exchange: data.exchange,
               symbol: data.symbol,
@@ -259,6 +262,7 @@ export function createLiveService({
               availabilityBasis: data.availabilityBasis,
               until: data.until,
               spot: data.spot,
+              spotUnavailable: data.spotUnavailable,
               perp: data.perp,
               spotSource: data.spotSource,
               spotSpec: data.spotSpec,
@@ -459,8 +463,12 @@ export function createLiveService({
     // Every live estimate requires the current completed window.
     const needsWindow = terms.signalMode !== 'threshold';
     const cutoff = Math.floor(now / BAR) * BAR;
+    const spotUnavailable = data?.until === cutoff && data.spotUnavailable === true;
+    const noTradedBars = data?.until === cutoff && (!feed.historyError || spotUnavailable) &&
+      data.priceBasis !== 'oracle' && data.perp.length > 0 && !data.perp.some(bar => bar.volume > 0);
     function forSizes(notional, compareNotional, signalMode = terms.signalMode) {
-      if (!data || feed.historyError || data.until !== cutoff) return null;
+      if (!data || data.until !== cutoff || (feed.historyError && !(spotUnavailable && isScheduledSignal(signalMode))))
+        return null;
       // Settle at the requested sizes. Rescaling a rounded fill from a
       // fixed-size replay can put its period mean on the wrong side of a cent.
       const key = [notional, compareNotional, signalMode, terms.side, terms.feeBps, terms.slippageBps, terms.holdMinutes, terms.thresholdPct,
@@ -485,16 +493,23 @@ export function createLiveService({
     // Choose by coverage alone, never by return. A saved or explicitly chosen
     // signal always keeps its original population, even if it yields zero cases.
     let fallbackFromSimilar;
-    if (draft.autoHourly === true && !draft.ruleId && terms.signalMode === 'similar' && sim?.evaluated < 10) {
-      const hourly = forSizes(notional, compareNotional, 'hourly');
-      if (hourly?.evaluated >= 10) {
-        fallbackFromSimilar = sim.evaluated;
-        terms.signalMode = 'hourly';
-        sim = hourly;
+    if (draft.autoHourly === true && !draft.ruleId && terms.signalMode === 'similar' && (sim || spotUnavailable)) {
+      const similarCount = sim?.evaluated ?? 0;
+      for (const mode of ['hourly', 'quarterHourly']) {
+        if (sim?.evaluated >= 10) break;
+        const scheduled = forSizes(notional, compareNotional, mode);
+        // Below ten, keep the largest available sample, preferring the
+        // original signal on a tie. Zero fills never create a fallback.
+        if (scheduled?.evaluated > (sim?.evaluated ?? 0)) {
+          fallbackFromSimilar = similarCount;
+          terms.signalMode = mode;
+          sim = scheduled;
+        }
       }
     }
     if (sim) historyReason = sim.reason;
-    else if (data && !feed.historyError) historyReason = tr(...planNotes.stale);
+    else if (data && data.until !== cutoff && (!feed.historyError || data.spotUnavailable))
+      historyReason = tr(...planNotes.stale);
     // Replay fixes a USD notional at each historical entry; current base inputs
     // are compared at the USD notional equivalent shown in the panel.
     function sizedResult(exits, stats) {
@@ -584,6 +599,8 @@ export function createLiveService({
       signalMode: terms.signalMode,
       reference: sim?.reference ?? null,
       historyReason,
+      spotUnavailable,
+      noTradedBars,
       priceBasis: data?.priceBasis,
       usdAssumption,
     };
@@ -635,7 +652,7 @@ export function createLiveService({
         ...(sim?.assumptions ?? [tr('片道手数料・スリッページ・1時間の保有費用は指定値を仮定。', 'Assumes the specified fee and slippage per side, and hourly holding cost.')]),
         historyReason,
       ],
-      source: [reference.source, ...(sim ? [data.spotSource, data.perpSource] : [])],
+      source: [reference.source, ...(sim && !isScheduledSignal(terms.signalMode) ? [data.spotSource] : []), ...(sim ? [data.perpSource] : [])],
     };
     const intent = orderIntent(snapshot,draft.orderDraft,record);
     if (intent) {

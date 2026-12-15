@@ -16,7 +16,13 @@ const pct = new Intl.NumberFormat('en-US', {maximumFractionDigits:12, useGroupin
 const percent = value => pct.format(value) + '%';
 const rate = stats => stats.count ? percent(Math.round(stats.winRate * 1000) / 10) : '—';
 const number = text => el('span', text, 'num');
-const amount = value => el('span', usd(value), 'num ' + (value > 0 ? 'gain' : value < 0 ? 'loss' : ''));
+const smallAmount = new Intl.NumberFormat('en-US', {maximumSignificantDigits:10});
+function amount(value) {
+  const node = el('span', usd(value), 'num ' + (value > 0 ? 'gain' : value < 0 ? 'loss' : ''));
+  if (Math.abs(value) > 0 && Math.abs(value) < 0.01)
+    node.title = (value < 0 ? '-$' : '+$') + smallAmount.format(Math.abs(value));
+  return node;
+}
 const pair = row => row.exitMode === 'time' ? tr('時間のみ','Time only')
   : percent(row.targetPct) + ' / ' + percent(row.stopPct);
 const rule = row => row.exitMode === 'time' ? tr('時間で決済','Timed exit')

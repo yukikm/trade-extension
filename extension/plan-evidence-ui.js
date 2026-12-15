@@ -1,5 +1,6 @@
 import { tr } from './i18n.js';
 import { reproducePlan } from './plan-evidence.js';
+import { isScheduledSignal } from './replay-signal.js';
 import { getPlan } from './storage.js';
 
 const statuses = {
@@ -61,9 +62,11 @@ export function savedPlanEvidence(plan) {
       }
       if (!result.original) return;
       const {original, market} = result, receipt=current.reproduction;
+      const scheduled = isScheduledSignal(original.signalMode);
+      const sources = scheduled ? [market.perpSource] : [market.spotSource,market.perpSource];
       body.append(line('p',receipt.engine+' · '+tr('入力版 ','Input revision ')+receipt.inputRevision+
         ' · '+tr('基準 ','Cutoff ')+date(receipt.asOf)),
-        line('p',[market.spotSource,market.perpSource].filter(Boolean).join(' · ')+' · SHA-256 '+receipt.market.sha256),
+        line('p',sources.filter(Boolean).join(' · ')+' · SHA-256 '+receipt.market.sha256),
         line('p',tr('評価件数 ','Evaluated ')+original.evaluated+' · '+tr('保存時の合計 ','Original totals ')+
           original.current.totalExact+' / '+original.comparison.totalExact+' USD'));
       if (receipt.costFingerprint) body.append(line('p',tr('時点別費用資料 ','Historical costs ') +
@@ -75,6 +78,9 @@ export function savedPlanEvidence(plan) {
       }
       const intervals=document.createElement('details');
       intervals.append(line('summary',tr('評価・除外した局面と費用','Evaluated and excluded decisions and costs')));
+      if (scheduled) intervals.append(line('p',original.signalMode === 'quarterHourly'
+        ? tr('15分ごとに入る試算です。表示時刻は入口の5分前です。','Entries every 15 minutes. Times shown are 5 minutes before entry.')
+        : tr('毎時00分に入る試算です。表示時刻は入口の5分前です。','Entries on the hour. Times shown are 5 minutes before entry.')));
       for (const row of original.decisions) intervals.append(line('p',date(row.first)+(row.first===row.last?'':' – '+date(row.last))+
         ' · '+tr(...labels[row.reason])));
       for (const c of original.cases) intervals.append(line('p',date(c.time)+' · '+tr('純損益 ','Net ')+c.cashflows.net+' / '+c.comparisonAmount+

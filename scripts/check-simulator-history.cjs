@@ -25,6 +25,105 @@ function hourlyBar(time) {
   return [time, ...(path[slot] ?? (slot === 3 ? [price,101,price,101] : [101,101,101,101])), 10];
 }
 
+// Eight tradable :00 entries and nine each at :15, :30 and :45. Each
+// reaches the stop and fills on the following candle. Anchor the clusters
+// inside the 72h window so the expected counts do not depend on wall time.
+function monBars(end) {
+  const rows = Array.from({length:864}, (_,i) => [end - (864-i)*bar, 0.02, 0.02, 0.02, 0.02, 0]);
+  const first = 12 - (rows[0][0] / bar) % 12;
+  for (let hour = first; hour < rows.length; hour += 8 * 12) {
+    for (let i = hour === first ? 3 : 0; i < 12; i += 3) {
+      const time = rows[hour+i][0];
+      rows[hour+i] = [time, 0.02, 0.02, 0.0197, 0.0197, 10];
+      rows[hour+i+1] = [time+bar, 0.0197, 0.02, 0.0197, 0.02, 10];
+    }
+  }
+  rows.at(-1)[5] = 10; // A current price, too late for a completed trade.
+  return rows;
+}
+
+async function checkSparseMarkets(page, beta, extensionId) {
+  async function plan(symbol, fixedPrice) {
+    await page.goto(venue.replace('SOL',symbol));
+    await page.locator('aside[aria-label="Perp Atlas"]').waitFor();
+    const panel = await panelDriver(page);
+    await panel.read(root => root.getElementById('manual-size').focus());
+    await page.keyboard.type('10');
+    if (fixedPrice) {
+      await panel.read(root => root.getElementById('entry').focus());
+      await page.keyboard.type(fixedPrice);
+    }
+    await pauseUntil(async () => (await panel.observation())?.ready, 10000, symbol + ' plan');
+    return panel;
+  }
+  const mon = await plan('MON');
+  assert.deepEqual(await mon.read(root => ['side','manual-size','target','stop','hold'].map(id =>
+    root.getElementById(id).value)), ['long','10','2','1','15']);
+  assert.match(await mon.read(root => root.getElementById('replay-rule').innerText), /先物.*15分ごと/);
+  assert.match(await mon.read(root => root.getElementById('replay-count').innerText), /^35\/288件を検証 · 0勝 35敗/);
+  assert.ok(await mon.read(root => root.getElementById('replay-stats').checkVisibility() &&
+    root.getElementById('replay-verdict').dataset.outcome === 'loss'));
+  const detail = await mon.openDetail('#order-ai','#bracket-report');
+  const report = detail.locator('#bracket-report');
+  await report.locator('#strategy-summary').waitFor();
+  assert.match(await report.locator('.eyebrow').innerText(), /MON.*15分ごと.*通りを試算/);
+  if (beta) await report.locator('#strategy-validation .ai-result').waitFor();
+  const current = report.locator('#strategy-validation table.strategy-pick tbody tr');
+  await current.first().waitFor();
+  assert.deepEqual(await current.evaluateAll(rows => rows.slice(0,5).map(row => row.cells[1].innerText)),
+    ['ロング','15分ごと','15分','2%','1%']);
+  await mon.closeDetail(detail);
+
+  // A user-selected hourly rule stays hourly even though automatic mode
+  // found more fills. Switching views must retain the manually entered price.
+  await mon.read(root => root.getElementById('entry').focus());
+  await page.keyboard.type('0.021');
+  await mon.manage();
+  await mon.read(root => {
+    root.getElementById('order-rules').open = true;
+    root.getElementById('timing-test').open = true;
+  });
+  await mon.select('signal-mode','hourly');
+  await mon.simulator();
+  await pauseUntil(() => mon.read(root => root.getElementById('replay-count').innerText.startsWith('8/72件を検証')),
+    5000, 'MON explicit hourly replay');
+  assert.equal((await mon.observation()).entryPrice, 0.021);
+
+  // Interrupt a pending history load after the fixed-price estimate is
+  // ready. Headless Chromium keeps background pages visible, so dispatch
+  // the two visibility changes in the installed content script's world.
+  const session = await page.context().newCDPSession(page);
+  let contextId, pending;
+  session.on('Runtime.executionContextCreated', ({context}) => {
+    if (context.origin === 'chrome-extension://' + extensionId) contextId = context.id;
+  });
+  await session.send('Runtime.enable');
+  await page.context().route(url => url.searchParams.get('symbol') === 'DOGE-USD',
+    route => { pending = route; }, {times:1});
+  const doge = await plan('DOGE','0.1');
+  await pauseUntil(() => contextId && pending, 5000, 'DOGE pending history');
+  const visibility = hidden => session.send('Runtime.evaluate', {contextId, expression:
+    (hidden ? 'Object.defineProperty(document,"hidden",{configurable:true,value:true});' : 'delete document.hidden;') +
+    'document.dispatchEvent(new Event("visibilitychange"));'});
+  await visibility(true);
+  await pending.abort();
+  await visibility(false);
+  await session.detach();
+  await pauseUntil(() => doge.read(root => root.getElementById('replay-rule').innerText.includes('約定')),
+    5000, 'DOGE history resumed after tab switch');
+  assert.equal((await doge.observation()).entryPrice, 0.1);
+  assert.ok(await doge.read(root => root.getElementById('replay-verdict').checkVisibility() &&
+    root.getElementById('replay-verdict').dataset.outcome === 'insufficient' &&
+    !root.getElementById('replay-stats').checkVisibility() && !root.getElementById('order-ai').checkVisibility()),
+    'zero volume must not yield fabricated fills or a strategy comparison');
+
+  // A failed request for a known spot pool must not discard valid perp bars.
+  const btc = await plan('BTC');
+  assert.match(await btc.read(root => root.getElementById('replay-rule').innerText), /先物.*毎時00分/);
+  assert.match(await btc.read(root => root.getElementById('replay-count').innerText), /\/72件を検証/);
+  assert.ok(await btc.read(root => root.getElementById('order-ai').checkVisibility()));
+}
+
 function journal() {
   const start = Math.floor(Date.now() / bar) * bar - 30 * bar;
   const fill = { type: 'fill', venue: 'bulk', symbol: 'SOL-USD', account: 'fixture', quantity: 1, fee: '0.5' };
@@ -170,10 +269,10 @@ async function check(extensionPath) {
   const explanationOrigin = beta ? 'https://perp-atlas-explanations.perp-atlas.workers.dev'
     : (await import('../extension/explanation-endpoint.js')).explanationOrigin;
   const { explanationSpec } = await import('../extension/explanation-contract.js');
-  const { ZEC, ETH } = (await import('../extension/spot-series.js')).knownSpotSeries;
+  const { ZEC, ETH, BTC } = (await import('../extension/spot-series.js')).knownSpotSeries;
   const unexpected = [], comparisons = [];
   const context = await launchInstalled('ja-JP', [], { offline: true, extensionPath });
-  let sparse = false, missingEarly = false, failOnce = false;
+  let sparse = false, missingEarly = false, failOnce = false, spotLimited = false;
   try {
     context.setDefaultTimeout(7000);
     await context.route(/^https?:/, async route => {
@@ -203,14 +302,27 @@ async function check(extensionPath) {
         unexpected.push(url.href);
         return route.abort();
       }
-      if (url.href === venue.replace('SOL','ZEC')) return route.fulfill({ contentType:'text/html', body:'<h1>ZEC-USD</h1>' });
-      if (url.href === venue.replace('SOL','ETH')) return route.fulfill({ contentType:'text/html', body:'<h1>ETH-USD</h1>' });
-      if (url.href === venue) return route.fulfill({ contentType: 'text/html', body: '<h1>SOL-USD</h1>' });
+      for (const symbol of ['SOL','ZEC','ETH','MON','DOGE','BTC']) {
+        if (url.href === venue.replace('SOL',symbol))
+          return route.fulfill({ contentType:'text/html', body:'<h1>' + symbol + '-USD</h1>' });
+      }
       const spot = url.hostname === 'api.geckoterminal.com';
       if (!spot && (url.hostname !== 'mainnet-api1.bulk.trade' || url.pathname !== '/api/v1/klines'))
         return route.abort();
       const end = spot ? (Number(url.searchParams.get('before_timestamp')) + 1) * 1000
         : Number(url.searchParams.get('endTime')) + 1;
+      if (spot && ['MON','DOGE'].includes(url.searchParams.get('query')))
+        return route.fulfill({json:{data:[],included:[]}});
+      if (spot && url.pathname.includes(BTC.pool)) {
+        spotLimited = true;
+        return route.fulfill({status:429,headers:{'Retry-After':'60'},json:{}});
+      }
+      const contract = url.searchParams.get('symbol');
+      if (contract === 'MON-USD') return route.fulfill({json:monBars(end)});
+      if (contract === 'DOGE-USD') return route.fulfill({json:Array.from({length:864}, (_,i) =>
+        [end - (864-i)*bar, 0.1, 0.1, 0.1, 0.1, 0])});
+      if (contract === 'BTC-USD') return route.fulfill({json:Array.from({length:864}, (_,i) =>
+        hourlyBar(end - (864-i)*bar))});
       const rows = Array.from({ length: 48 }, (_, i) => [(end - (48 - i) * bar) / (spot ? 1000 : 1), 100, 101, 99, 101, 10]);
       if (sparse || missingEarly) {
         // The hourly test has enough price bars, but no valid volume
@@ -473,8 +585,14 @@ async function check(extensionPath) {
     await insufficient.locator('#strategy-summary').filter({hasText:'比較できる取引が足りません'}).waitFor();
     assert.equal(await insufficient.locator('#strategy-validation .ai-result').count(),0);
     await eth.closeDetail(insufficient);
-    assert.deepEqual(unexpected, []);
     assert.equal(comparisons.length, beta ? 5 : 0);
+    sparse = missingEarly = false;
+    await checkSparseMarkets(page, beta, manifest.id);
+    assert.ok(spotLimited, 'BTC spot request received HTTP 429');
+    assert.deepEqual(unexpected, []);
+    assert.equal(comparisons.length, beta ? 6 : 0, 'only MON requested a strategy comparison');
+    if (beta) assert.equal(comparisons.at(-1).task, 'strategy_select');
+    console.log('PASS BULK MON 35/288 quarter-hour replay and strategy report, DOGE without fills, BTC spot HTTP 429');
     console.log(beta ? 'PASS packaged beta, one-click history and strategy search, training-only AI shortlist, offline TP/SL comparison, single-use receipts and manual retry'
       : 'PASS local long/short, delayed entries, hold times, 25 exit pairs, profit and insufficient-evidence verdicts, private match details, history preview, side change and account replacement');
   } finally { await context.close(); }

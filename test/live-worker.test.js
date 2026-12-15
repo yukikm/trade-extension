@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createLiveService } from '../extension/live-worker.js';
 import { demoMarket, loadMarket } from '../extension/market.js';
+import { reproducePlan } from '../extension/plan-evidence.js';
 
 const barMs = 300_000;
 const start = Date.UTC(2026, 11, 7, 12, 2);
@@ -603,7 +604,10 @@ test('a suspended MV3 worker can save its exact pending plan and reuse only its 
   await assert.rejects(resumed.save(scope, changed.id));
   await assert.rejects(resumed.estimate('bulk', scope, draft));
   await resumed.closeTab(71);
-  assert.deepEqual([...memory.keys()], []);
+  // No document state survives. The shared perp window expires at the
+  // next close, independently of the one-minute quote.
+  assert.deepEqual([...memory.keys()], ['perp-atlas/public-history/bulk']);
+  assert.equal(memory.get('perp-atlas/public-history/bulk').validUntil, Math.floor(start / barMs) * barMs + barMs);
 });
 
 test('a canceled refresh delayed by history storage cannot overwrite or erase the reopened panel quote', async () => {
@@ -871,7 +875,7 @@ test('live similar replay expires at the next spot close and cannot reuse old ba
   assert.equal((await calculate()).reference.time, until);
 });
 
-test('automatic hourly reference uses coverage, preserves the selected evidence and respects explicit rules', async () => {
+test('automatic schedules use coverage, preserve the selected evidence and respect explicit rules', async () => {
   const until = Math.floor(start / barMs) * barMs;
   for (const sample of ['missing spot','sufficient','too little history']) {
     const data = replayWindow(until);
@@ -886,20 +890,126 @@ test('automatic hourly reference uses coverage, preserves the selected evidence 
     const input = {...draft, signalMode:'similar', exitMode:'bracket', autoHourly:true};
     const run = async changes => (await service.estimate('bulk','tab',{...input,...changes})).estimate;
     const estimate = await run({});
-    const fallback = sample === 'missing spot';
-    assert.equal(estimate.signalMode, fallback ? 'hourly' : 'similar');
+    const fallback = sample !== 'sufficient';
+    assert.equal(estimate.signalMode, sample === 'too little history' ? 'quarterHourly' : fallback ? 'hourly' : 'similar');
     assert.equal(estimate.fallbackFromSimilar, fallback ? 0 : undefined);
     assert.equal(estimate.evaluated >= 10, sample !== 'too little history');
+    assert.ok(estimate.evaluated > 0);
     await service.save('tab',estimate.id);
     assert.equal(saved.signalMode,estimate.signalMode);
     assert.equal(saved.mean,estimate.current.mean);
     assert.deepEqual(saved.results,estimate.results);
     if (fallback) {
-      const hourly = await run({signalMode:'hourly',autoHourly:false});
-      assert.deepEqual(hourly.current,estimate.current);
-      assert.deepEqual(hourly.results,estimate.results);
+      const scheduled = await run({signalMode:estimate.signalMode,autoHourly:false});
+      assert.deepEqual(scheduled.current,estimate.current);
+      assert.deepEqual(scheduled.results,estimate.results);
       assert.equal((await run({autoHourly:false})).signalMode,'similar');
     }
+  }
+});
+
+test('a spot outage allows scheduled perp replay across worker restarts, bounded by the current close', async () => {
+  const { session } = sessionStorage();
+  const until = Math.floor(start / barMs) * barMs;
+  let now = start, online = true;
+  // Hourly entries all lose and the denser schedule is profitable. The
+  // automatic choice still stops at the first sufficiently populated sample.
+  const rows = Array.from({length:864}, (_, i) =>
+    [until - (864-i) * barMs, i % 12 === 1 ? 98 : i % 3 === 1 ? 102 : 100, 102, 97, 98, 1]);
+  const options = {
+    session, clock:() => now, readPreset:async () => null,
+    fetcher:async url => {
+      if (url.includes('geckoterminal.com')) return json({}, 429);
+      if (online && url.includes('/klines')) return json(rows);
+      return json({}, 503);
+    },
+  };
+  const input = {...draft, unit:'USD', value:200, manualSize:true, entryPrice:101, holdMinutes:30,
+    exitMode:'bracket', signalMode:'similar', autoHourly:true};
+  const run = async (worker, changes) => (await worker.estimate('bulk','tab',{...input,...changes},'BTC')).estimate;
+  const worker = createLiveService(options);
+  const refresh = await worker.refresh('bulk','tab','BTC');
+  assert.match(refresh.historyError, /429/);
+  const first = await run(worker);
+  assert.equal(first.spotUnavailable, true);
+  assert.equal(first.noTradedBars, false);
+  assert.equal(first.fallbackFromSimilar, 0);
+  assert.equal(first.signalMode, 'hourly');
+  assert.equal(first.evaluated, 72);
+  assert.equal(first.current.losses, 72);
+  assert.ok((await run(worker,{signalMode:'quarterHourly'})).current.mean > 0);
+  assert.equal(first.terms.holdMinutes, 30);
+  assert.equal(first.stopLossPrice, 101 * 0.98);
+  assert.equal(first.takeProfitPrice, 101 * 1.05);
+  for (const change of [{autoHourly:false}, {ruleId:'saved'}, {signalMode:'threshold'}]) {
+    const held = await run(worker,change);
+    assert.equal(held.results,null);
+    assert.equal(held.historyReason,refresh.historyError);
+  }
+  now += 30_000;
+  online = false;
+  const resumed = createLiveService(options);
+  await assert.rejects(resumed.refresh('bulk','second','BTC'));
+  const restored = await run(resumed);
+  assert.deepEqual(restored.results,first.results);
+  assert.equal(restored.spotUnavailable,true);
+  assert.equal((await run(resumed,{signalMode:'hourly',autoHourly:false})).evaluated,72);
+  now = until + barMs;
+  for (const current of [resumed,createLiveService(options)]) {
+    const stale = await run(current);
+    assert.equal(stale.results,null);
+    assert.equal(stale.spotUnavailable,false);
+    assert.equal(stale.noTradedBars,false);
+  }
+});
+
+test('non-overlapping spot and sparse perp bars keep the entered order and a reproducible 15-minute reference', async () => {
+  const until = Math.floor(start / barMs) * barMs;
+  const rows = Array.from({length:48}, (_, i) => [until - (48-i) * barMs, i % 3 === 1 ? 102 : 100, 103, 100, 102, 1]);
+  let saved;
+  const worker = createLiveService({
+    clock:() => start, savePlan:async record => { saved = record; },
+    fetcher:async url => {
+      if (url.includes('geckoterminal.com')) return json({data:{attributes:{
+        ohlcv_list:[[(until - 49 * barMs) / 1000, 100, 101, 99, 100, 10]],
+      }}});
+      if (url.includes('/klines')) return json(rows);
+      return json({},503);
+    },
+  });
+  const refresh = await worker.refresh('bulk','tab');
+  assert.match(refresh.historyError,/同時刻/);
+  const input = {...draft, side:'short', entryPrice:103, holdMinutes:60, signalMode:'similar',
+    autoHourly:true, exitMode:'bracket', targetPct:4, stopPct:2};
+  const run = async changes => (await worker.estimate('bulk','tab',{...input,...changes})).estimate;
+  assert.equal((await run({signalMode:'hourly'})).evaluated,4);
+  const reference = await run({signalMode:'quarterHourly'});
+  const result = await run();
+  assert.equal(result.fallbackFromSimilar,0);
+  assert.equal(result.signalMode,'quarterHourly');
+  assert.equal(result.evaluated,16);
+  assert.equal(result.current.losses,16);
+  assert.deepEqual(result.terms,reference.terms);
+  assert.deepEqual(result.results,reference.results);
+  await worker.save('tab',result.id);
+  assert.equal(saved.signalMode,'quarterHourly');
+  assert.equal((await reproducePlan(saved)).state,'matched');
+});
+
+test('zero or unreported volume cannot manufacture fills or suppress oracle reference prices', async () => {
+  const until = Math.floor(start / barMs) * barMs;
+  for (const [priceBasis,volume] of [['trade',0],['trade',null],['oracle',null]]) {
+    const data = replayWindow(until);
+    data.spot.pop();
+    data.priceBasis = priceBasis;
+    data.perp = data.perp.map(bar => ({...bar,volume}));
+    const worker = createLiveService({clock:() => start, load:async () => data, fetcher:fixture().fetcher});
+    await worker.refresh('bulk','tab');
+    const {estimate} = await worker.estimate('bulk','tab',{...draft,signalMode:'similar',autoHourly:true});
+    assert.equal(estimate.noTradedBars,priceBasis === 'trade');
+    assert.equal(estimate.evaluated,priceBasis === 'trade' ? 0 : 72);
+    assert.equal(estimate.signalMode,priceBasis === 'trade' ? 'similar' : 'hourly');
+    assert.equal(estimate.fallbackFromSimilar,priceBasis === 'trade' ? undefined : 0);
   }
 });
 

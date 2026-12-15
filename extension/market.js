@@ -453,7 +453,10 @@ export async function loadMarket(
     ...(reads.tokens.length && { fundamentalsReads: reads }),
     ...(exchange === 'phoenix' ? { usdAssumption: phoenixAssumption() } : {}),
     ...(allowPerpOnly && !overlaps
-      ? { historyError: spotResult.error || tr(...planNotes.noOverlap) }
+      ? { historyError: spotResult.error || tr(...planNotes.noOverlap),
+          // Only a validated perp series can support a scheduled replay.
+          // A native-only chart preview may have no 5-minute bars at all.
+          ...(perp.length > 0 && { spotUnavailable: true }) }
       : {}),
     spot,
     spotSpec,

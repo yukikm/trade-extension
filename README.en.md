@@ -6,7 +6,7 @@ Perp Atlas supports **BULK, Pacifica, Phoenix Perp, Jupiter Perps and GMTrade on
 
 ## Install the extension
 
-1. Download and unzip the [v0.37.0 public beta](https://github.com/yukikm/trade-extension/releases/download/v0.37.0-beta/perp-atlas-0.37.0-beta.zip). Keep the extracted folder. If you are working from a source checkout, use its `extension/` folder directly.
+1. Download and unzip the [v0.37.1 public beta](https://github.com/yukikm/trade-extension/releases/download/v0.37.1-beta/perp-atlas-0.37.1-beta.zip). Keep the extracted folder. If you are working from a source checkout, use its `extension/` folder directly.
 2. Open `chrome://extensions` in desktop Chrome. Enable **Developer mode**, choose **Load unpacked** and select the folder that directly contains `manifest.json`.
 3. Pin Perp Atlas in Chrome’s Extensions menu and open a [supported market](README.md#supported-exchanges). If the panel is closed, click the extension icon. The dashboard opens on other sites.
 
@@ -24,7 +24,7 @@ To update an unpacked installation, replace the contents of the same folder, cli
 
 ## Use the local panel
 
-The [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.37.0-beta) includes hosted market and news reviews. You can skip this setup when using the beta.
+The [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.37.1-beta) includes hosted market and news reviews. You can skip this setup when using the beta.
 
 For a source checkout, load the `extension/` folder. To add article search and AI reviews, follow the [personal server setup](server/README.md#personal-local-setup) and run `npm run fundamentals`. In **Market → Connect news and AI**, enter the two separate codes from the terminal. Return to the panel and select **Refresh**.
 
@@ -41,7 +41,7 @@ When you request missing spot candles, the data provider receives the pool and t
 
 ## Fundamentals and market data
 
-In the [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.37.0-beta), select **Market**, a closed candle or a dated trade. The extension requests CoinGecko data and English reports from [Crypto Briefing](server/fundamentals-collection.md) for that asset and time. The hosted service runs on Cloudflare and requires no personal API key or invitation for these reviews. The [source build](#use-the-local-panel) uses the local API.
+In the [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.37.1-beta), select **Market**, a closed candle or a dated trade. The extension requests CoinGecko data and English reports from [Crypto Briefing](server/fundamentals-collection.md) for that asset and time. The hosted service runs on Cloudflare and requires no personal API key or invitation for these reviews. The [source build](#use-the-local-panel) uses the local API.
 
 1. **AI review** assesses the available market data and reports. Markets and candles open with an **Overview**. Trades show **Decision at the fill** and **What followed**. Expand **Details** or **Decision details** for price and volume, the timing of reports and conflicting signals. Expanding the review uses the same response.
 2. **CoinGecko** shows the spot price, changes over about 1 hour, 6 hours, 24 hours and 7 days, daily volume and its change from the previous day, and market cap. The 24-hour graph and range use hourly observations. They can miss intrahour extremes. Open **Market details** for the change in market cap, volume as a share of market cap, pool volume compared with the median of the prior 12 candles and, where available, the exchange move and USD close premium or discount. Check the UTC timestamps. The market snapshot and pool candle may differ in time. Missing comparisons are omitted.
@@ -267,7 +267,7 @@ Open a supported trading screen such as [BULK SOL-USD](https://app.bulk.trade/tr
 
 1. Choose **Manual**. Select long or short and enter a quantity in the asset or a notional in USD. Leave the entry price blank to follow the market. Enter a price to try a different entry or if no quote is available.
 2. Check **Take profit (%)** and **Stop loss (%)**. The defaults are 2% and 1%. The panel estimates P&L at each exit using a 0.035% fee and 0.02% slippage per side, with no hourly holding cost by default.
-3. Under **How did it perform?**, check average P&L, win rate and the number of trades. Each historical trade uses the same USD notional at the price available then. By default the panel looks for similar five-minute spot moves and volume and tests a 15-minute holding limit. With fewer than ten usable matches, the default test checks hourly entries over the last 72 hours. If ten or more qualify, it labels the result as an hourly reference. Otherwise the panel reports too little data.
+3. Under **How did it perform?**, check average P&L, win rate and the number of trades. Each historical trade uses the same USD notional at the price available then. By default the panel looks for similar five-minute spot moves and volume and tests a 15-minute holding limit. With fewer than ten usable matches, the panel tests entries on the hour over the last 72 hours, then every 15 minutes if needed. These scheduled tests can run on perp data alone when the spot feed is unavailable. The panel uses the first sample with at least ten completed trades, regardless of profit. If all samples fall short, it shows the largest available count and flags insufficient data.
 
 **Optional AI comparison.** In the public beta, **Test other conditions with AI** appears when there are at least ten entry signals. The default test covers 800 combinations of direction, entry time, holding time, target and stop. AI picks one of up to four candidates using only the first 70% of the time window. The extension compares your plan and the candidate on later market signals where both could be tested.
 
@@ -344,7 +344,7 @@ npx playwright install chromium
 npm run package
 ```
 
-The build creates `dist/perp-atlas-0.37.0.zip` with `manifest.json` at the archive root. This is the local edition. Use the public beta download for hosted news analysis.
+The build creates `dist/perp-atlas-0.37.1.zip` with `manifest.json` at the archive root. This is the local edition. Use the public beta download for hosted news analysis.
 
 For release checks, run `npm run package:release` to build and verify the local ZIP, hosted beta ZIP and offline demo. Run `npm run check:release -- --browser` to test both packaged editions and the demo in Chromium. Packaging leaves the hosted service unchanged.
 

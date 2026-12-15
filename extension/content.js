@@ -333,6 +333,7 @@
         label(tr('過去のどの場面で試す？', 'When to enter'), choice('signal-mode', [
           ['similar', tr('今と値動き・出来高が似たとき', 'Similar spot move and volume')],
           ['hourly', tr('毎時00分に入る', 'On the hour')],
+          ['quarterHourly', tr('15分ごとに入る', 'Every 15 minutes')],
           ['threshold', tr('直近15分の現物変動幅', '15-minute spot move')]
         ])),
         label(tr('直近15分の現物変動幅（%）', '15-minute spot move (%)'), numeric('threshold', '0', '100', '0.5'), { id: 'threshold-label' }),
@@ -664,6 +665,7 @@
         cancelPriceRetry?.();
         ++request;
         fetching = false;
+        historyRefreshAt = 0;
         market = null;
         clearTimeout(expiryTimer);
         byId('refresh').disabled = byId('refresh-history').disabled = false;
@@ -1106,17 +1108,21 @@
     chrome.storage?.onChanged?.addListener(changedAssessment);
     const signedAmount = value => (value > 0 ? '+' : '') + amount(value);
     function showNet(id, value) {
-      fixed(byId(id), signedAmount(value));
-      byId(id).className = value > 0 ? 'up' : value < 0 ? 'down' : '';
+      const node = byId(id);
+      fixed(node, signedAmount(value));
+      node.className = value > 0 ? 'up' : value < 0 ? 'down' : '';
+      // Let small positions show their sub-cent estimates on hover.
+      node.title = value && Math.abs(value) < 0.01
+        ? (value < 0 ? '-$' : '+$') + smallAmount.format(Math.abs(value)) : '';
     }
 
     function historyAI({similar:s, terms, evaluated}) {
       return terms?.signalMode === 'similar' && evaluated >= 10 && s?.count >= 10 &&
         s.eligible === s.available && s.matched === s.count;
     }
-    function canSearchStrategies({results}) {
+    function canSearchStrategies({results, noTradedBars}) {
       // A different delay, hold or exit can make other signals evaluable.
-      return results?.signals >= 10;
+      return !noTradedBars && results?.signals >= 10;
     }
     function showReplay(result, draft) {
       const {current, evaluated:n, results, similar:s} = result;
@@ -1126,9 +1132,11 @@
       const exit = draft.exitMode === 'bracket'
         ? tr('最長' + minutes + '分', minutes + ' min max')
         : tr(minutes + '分後に決済（利確・損切なし）', minutes + ' min exit, no target or stop');
-      const hourly = draft.signalMode === 'hourly';
+      const quarter = draft.signalMode === 'quarterHourly';
+      const scheduled = quarter || draft.signalMode === 'hourly';
       const noReference = draft.signalMode === 'similar' && !result.reference;
-      const rule = hourly ? tr('直近72時間の毎時00分', 'Hourly for 72h')
+      const rule = quarter ? tr('直近72時間、15分ごとに入る', 'Every 15 min for 72h')
+        : scheduled ? tr('直近72時間の毎時00分', 'Hourly for 72h')
         : draft.signalMode === 'similar' ? tr('今と似た相場', 'Similar markets')
         : tr('現物15分変動 ', '15m move ') + draft.thresholdPct + '%';
       const verdict = byId('replay-verdict');
@@ -1149,26 +1157,32 @@
         fixed(byId('replay-rate'), (100 * current.wins / n).toFixed(1) + '%');
         showNet('replay-mean', current.mean);
         if (result.fallbackFromSimilar != null)
-          byId('replay-rule').prepend(tr('似た相場が10件未満のため、毎時の結果を参考表示。', 'Fewer than 10 similar cases. Showing hourly results for context. '));
+          byId('replay-rule').prepend(result.spotUnavailable
+            ? tr('現物データ不足のため先物での参考値。', 'Spot unavailable. Perp-only replay. ')
+            : tr('似た相場が10件未満のため参考値。', 'Fewer than 10 similar cases. Scheduled sample. '));
         const flat = n - current.wins - current.losses;
-        const cases = hourly ? n + '/' + results.slots : n;
-        fixed(byId('replay-count'), tr((hourly ? cases + '件を検証 · ' : cases + '件中 ') + current.wins + '勝 ' + current.losses + '敗' +
+        const cases = scheduled ? n + '/' + results.slots : n;
+        fixed(byId('replay-count'), tr((scheduled ? cases + '件を検証 · ' : cases + '件中 ') + current.wins + '勝 ' + current.losses + '敗' +
           (flat ? ' ' + flat + '分' : '') + ' · 当時の価格で試算',
           cases + ' cases · ' + current.wins + ' wins, ' + current.losses + ' losses' +
           (flat ? ', ' + flat + ' flat' : '') + ' · Fixed notional'));
       } else {
-        const reason = !results
+        const reason = result.noTradedBars
+          ? tr('直近72時間の先物データで、約定のある5分足を確認できません。', 'No trades confirmed in the available 5-minute perp candles from the last 72 hours.')
+          : draft.autoHourly && (results || result.spotUnavailable)
+          ? tr('直近72時間の先物データでは、決済まで確認できた取引がありません。', 'No entries could be verified through exit in the last 72 hours of perp data.')
+          : !results
           ? tr('市場データが足りず、過去の勝率は計算できません。', 'Market data is missing for the historical win rate.')
           : noReference ? tr('直近の値動きや出来高が不足し、似た相場を探せません。', 'Recent price or volume data is missing for matching setups.')
           : !results.signals ? tr('指定した条件に合う局面がありません。', 'No historical setups match the entry rule.')
           : tr('今回の条件で損益を確認できた局面がありません。', 'No setups with verifiable P&L under these conditions.');
         fixed(byId('replay-rule'), reason);
       }
-      byId('replay-refresh').hidden = hasCases || !hasPublic || (results && !noReference && !hourly);
+      byId('replay-refresh').hidden = result.noTradedBars || hasCases || !hasPublic || (results && !noReference && !scheduled);
       byId('replay-refresh').disabled = fetching;
       fixed(byId('replay-refresh'), fetching ? tr('取得中…', 'Loading…') : tr('市場データを再取得','Retry market data'));
-      byId('order-actual').hidden = !s && (!results ||
-        (noReference && result.similarEvidenceState === 'empty'));
+      byId('order-actual').hidden = result.noTradedBars || (!s && (!results ||
+        (noReference && result.similarEvidenceState === 'empty')));
       const action = globalThis.PerpAtlasOrderHistory?.render(byId('order-history-preview'), result, symbol, side);
       fixed(byId('order-history'), action?.label || tr('内訳を見る','View matches'));
       byId('order-history').dataset.action = action?.kind || 'matches';
@@ -1339,6 +1353,9 @@
         if (!Number.isFinite(draft.entryPrice) || draft.entryPrice <= 0)
           return status(tr('正の入口価格（', 'Enter a positive entry price (') +
             (source === 'field' ? priceUnit : 'USD / ' + symbol) + tr('）が必要です。', ').'));
+        // A fixed entry still needs a new replay window at each 5-minute close.
+        // The exit calculator can run while the public candles load.
+        if (!document.hidden && now >= historyRefreshAt) void refreshMarket();
       }
       status(tr('試算中…', 'Calculating…'));
       const draftIdentity = orderIdentity();
@@ -1351,7 +1368,7 @@
           estimate = result.estimate;
           estimate.orderIdentity = draftIdentity;
           if (estimate.validUntil <= Date.now()) return updateEstimate();
-          // The default replay can use an hourly sample when similar cases are scarce.
+          // The default replay can use scheduled entries when similar cases are scarce.
           // Keep the quote, saved plan, AI search and source label on the same replay.
           if (estimate.fallbackFromSimilar != null) draft.signalMode = estimate.signalMode;
           showOrderOutcomes(estimate, draft);
@@ -1415,7 +1432,9 @@
             } else fixed(info, tr('直近の現物5分足と出来高を照合できないため、類似局面の集計を保留しています。',
               'Similar scenarios are unavailable. Could not verify the latest 5-minute spot candle and volume.'));
           }
-          const selection = similar ? '' : draft.signalMode === 'hourly'
+          const selection = similar ? '' : draft.signalMode === 'quarterHourly'
+            ? tr('15分ごとの試算 ' + estimate.evaluated + '件 · ', 'Every 15 minutes · ' + estimate.evaluated + ' cases · ')
+            : draft.signalMode === 'hourly'
             ? tr('毎時00分の試算 ' + estimate.evaluated + '件 · ', 'Hourly entries · ' + estimate.evaluated + ' cases · ')
             : tr(
             '過去平均 ' + estimate.evaluated + '件 · 現物15分変動幅 ' + draft.thresholdPct + '%、',
@@ -1453,8 +1472,11 @@
         Math.max(1, quote.validUntil - Date.now())
       );
     }
+    function mayRefreshHistory() {
+      return hasPublic && open && !document.hidden && orderActive();
+    }
     function mayRefreshMarket() {
-      return hasPublic && open && !document.hidden && priceSource() === 'market' && orderActive();
+      return mayRefreshHistory() && priceSource() === 'market';
     }
     async function refreshMarket() {
       if (fetching || !hasPublic || !orderActive()) return;
@@ -1469,7 +1491,7 @@
         // Space out retries so one burst does not cancel all attempts.
         // A collapsed or background tab must be able to resume immediately.
         for (const delay of [250, 1000]) {
-          if (!result?.canceled || request !== own || !mayRefreshMarket()) break;
+          if (!result?.canceled || request !== own || !mayRefreshHistory()) break;
           const retry = await new Promise(resolve => {
             const timer = setTimeout(() => {
               cancelPriceRetry = null;
@@ -1481,7 +1503,7 @@
               resolve(false);
             };
           });
-          if (!retry || request !== own || !mayRefreshMarket()) break;
+          if (!retry || request !== own || !mayRefreshHistory()) break;
           result = await send('live-market');
         }
         if (!orderActive() || request !== own) return;
@@ -1931,7 +1953,8 @@
     const visible = () => {
       if (document.hidden) { cancelCandle(); stopPublicReads(); }
       else syncMarket();
-      if (!document.hidden && open && (!estimate || estimate.validUntil <= Date.now())) updateEstimate();
+      if (!document.hidden && open && (!estimate || estimate.validUntil <= Date.now() ||
+          (hasPublic && Date.now() >= historyRefreshAt))) updateEstimate();
       if (!mayRefreshMarket()) {
         return;
       }

@@ -3,6 +3,7 @@ import { tr } from './i18n.js';
 import { chartBar, matchChartBar, matchChartSelection, simulationBar } from './live-chart.js';
 import { loadChartMinute, loadMarket } from './market.js';
 import { replaySummary } from './replay-summary.js';
+import { isScheduledSignal } from './replay-signal.js';
 
 // The unlinked candle and its dashboard use the same reference: the latest
 // closed five-minute spot candle as of the selection. A linked order keeps
@@ -40,8 +41,8 @@ export async function candleReplay({ venue, symbol, side }, raw, { now = Date.no
   signal?.throwIfAborted();
   if (simulationBar(bar, data.perp) == null)
     throw Error(tr('選択時点で試算に使える確定5分足がありません。', 'No closed 5-minute candle is available at the selected time.'));
-  if (data.historyError) throw Error(data.historyError);
   const terms = readDraft ? replayTerms(await readDraft()) : { ...defaults, side: side ?? defaults.side };
+  if (data.historyError && !(data.spotUnavailable && isScheduledSignal(terms.signalMode))) throw Error(data.historyError);
   signal?.throwIfAborted();
   const sim = replay({ ...terms, venue, symbol, asOf, priceBasis: data.priceBasis, spot: data.spot, perp: data.perp });
   return {

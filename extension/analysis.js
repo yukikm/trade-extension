@@ -4,7 +4,7 @@ import { tr } from './i18n.js';
 import { replayNotes } from './plan-labels.js';
 import { hasSpotRegime, matchesSpotRegime, spotFeatures } from './spot-regime.js';
 import { findExit, historicalExitRule, usableReplayBar } from './replay-exit.js';
-import { isReplaySignal, replaySchedule } from './replay-signal.js';
+import { isReplaySignal, isScheduledSignal, replaySchedule } from './replay-signal.js';
 import { numeric, positive, positivePrice, decimal, textAmount, displayValue, BPS, UNIT } from './decimal.js';
 const MINUTE = 60_000;
 const BAR = 5 * MINUTE;
@@ -229,11 +229,25 @@ export function signalAt(index, time, reference, direction, thresholdPct) {
   };
 }
 
+function signalAssumption(mode) {
+  if (mode === 'quarterHourly') return tr(
+    '直近72時間の毎時00・15・30・45分（UTC）に、当時の始値で入る試算です。5分前に時刻だけで判定し、現物の値動きや出来高は使いません。',
+    'Over the last 72 hours, enter at the opening price every 15 minutes at :00, :15, :30 and :45 UTC. Schedule each entry 5 minutes in advance, independent of spot movement or volume.');
+  if (mode === 'hourly') return tr(
+    '直近72時間の毎時00分（UTC）に、当時の始値で入る試算です。5分前に時刻だけで判定し、現物の値動きや出来高は使いません。',
+    'Over the last 72 hours, enter at the opening price on each UTC hour. Schedule each entry 5 minutes in advance, independent of spot movement or volume.');
+  if (mode === 'similar') return tr(
+    '現物5分足の騰落方向と出来高区分（直前12本の中央値以上・未満）を基準足と比較。5分ごとに判定し、判定の5分後に先物始値で入る。',
+    'Every 5 minutes, compare the spot candle’s direction and volume with the reference. Volume is grouped above or at the median of the prior 12 candles, or below it. Enter at the perp open 5 minutes later.');
+  return tr('UTC毎時20分に確定済みの現物終値を15分前と比較し、25分の先物始値で入る。',
+    'At 20 minutes past each UTC hour, compare the latest closed spot price with its value 15 minutes earlier. Enter at the perp open 5 minutes later.');
+}
+
 export function replay(options) {
   const { spot, perp, asOf = Date.now(), thresholdPct = 0.5, signalMode = 'threshold' } = options;
   if (!isReplaySignal(signalMode)) throw new RangeError(tr('局面の選び方を確認してください。', 'Check the entry signal.'));
   const similar = signalMode === 'similar';
-  const hourly = signalMode === 'hourly';
+  const scheduled = isScheduledSignal(signalMode);
   const model = tradeModel(options);
   const exitRule = historicalExitRule(options);
   const referencePrice = options.priceBasis === 'oracle';
@@ -241,7 +255,7 @@ export function replay(options) {
   if (!validTime(asOf) || (signalMode === 'threshold' && (!numeric(thresholdPct) || thresholdPct < 0))) {
     throw new RangeError(tr('評価時刻と変化率の条件を確認してください。', 'Check the evaluation time and price change threshold.'));
   }
-  const spotIndex = hourly ? null : priceIndex(spot, asOf);
+  const spotIndex = scheduled ? null : priceIndex(spot, asOf);
   const perpIndex = priceIndex(perp, asOf);
   // Freeze executions at each candle's close. Later corrections
   // must not move a trigger or leak from the holdout into the training sample.
@@ -274,7 +288,7 @@ export function replay(options) {
   for (const time of times) {
     const decision = { time, outcome:'missingSpot' };
     decisions.push(decision);
-    const signal = hourly ? { match:true } : signalAt(spotIndex, time, reference, signalDirection, thresholdPct);
+    const signal = scheduled ? { match:true } : signalAt(spotIndex, time, reference, signalDirection, thresholdPct);
     if (!signal) {
       missingSpot++;
       continue;
@@ -367,7 +381,7 @@ export function replay(options) {
       exitTime,
       entryPrice,
       exitPrice,
-      ...(!hourly && { changePct: signal.changePct }),
+      ...(!scheduled && { changePct: signal.changePct }),
       ...(similar ? { volumeRatio: signal.volumeRatio } : {}),
       exitReason: exit.reason,
       net: displayValue(result.net),
@@ -396,7 +410,7 @@ export function replay(options) {
     reasons.unshift(tr(...replayNotes.history));
   } else if (similar && !signals) {
     reasons.unshift(tr(...replayNotes.unmatched));
-  } else if ((similar || hourly) && !cases.length) {
+  } else if ((similar || scheduled) && !cases.length) {
     reasons.unshift(tr(...replayNotes.pending));
   }
   if (referencePrice) reasons.push(tr(...replayNotes.oracle));
@@ -435,15 +449,10 @@ export function replay(options) {
     reason,
     assumptions: [
       ...(referencePrice ? [tr('オラクル参照足の始値を仮の執行価格として使用。先物の約定出来高・サイズ別流動性は未確認。', 'Uses the opening oracle price as a simulated fill. Perp volume and liquidity by order size are unverified.')] : []),
-      ...(hourly ? [
-        tr('直近72時間の毎時00分（UTC）に、当時の始値で入る試算です。5分前に時刻だけで判定し、現物の値動きや出来高は使いません。',
-          'Over the last 72 hours, enter at the opening price on each UTC hour. Schedule each entry 5 minutes in advance, independent of spot movement or volume.'),
-      ] : similar ? [
-        tr('現物5分足の騰落方向と出来高区分（直前12本の中央値以上・未満）を基準足と比較。5分ごとに判定し、判定の5分後に先物始値で入る。', 'Every 5 minutes, compare the spot candle’s direction and volume with the reference. Volume is grouped above or at the median of the prior 12 candles, or below it. Enter at the perp open 5 minutes later.'),
-        tr('保有期間が重なる局面も別々に試算。連続して売買した成績ではありません。', 'Overlapping positions count separately. These results do not represent sequential trades.'),
-      ] : [tr('UTC毎時20分に確定済みの現物終値を15分前と比較し、25分の先物始値で入る。', 'At 20 minutes past each UTC hour, compare the latest closed spot price with its value 15 minutes earlier. Enter at the perp open 5 minutes later.')]),
+      signalAssumption(signalMode),
+      ...(similar || hold > interval ? [tr('保有期間が重なる局面も別々に試算。連続して売買した成績ではありません。', 'Overlapping positions count separately. These results do not represent sequential trades.')] : []),
       tr('先物は各足の終了までに公表された値を使用。', 'Perp prices must be available by candle close.'),
-      ...((hourly ? [perp] : [spot, perp]).some(rows => rows?.some(bar => bar && bar.time + BAR <= asOf &&
+      ...((scheduled ? [perp] : [spot, perp]).some(rows => rows?.some(bar => bar && bar.time + BAR <= asOf &&
         (bar.availableAt == null || bar.availabilityBasis === 'assumed')))
         ? [tr('参考試算 · 配信時刻が不明な足は終了時に利用できたと仮定。実際の配信時刻は証明対象外です。',
           'Reference estimate · Bars without publication times are assumed available at close. Actual delivery is outside the proof.')] : []),

@@ -28,6 +28,7 @@ import { jupiterReceiptControl } from './jupiter-receipt-ui.js';
 import { jupiterReceiptConflicts } from './jupiter-match.js';
 import { referenceControl } from './reference-ui.js';
 import { isOrderAsset } from './markets.js';
+import { isScheduledSignal } from './replay-signal.js';
 import { showInterventions } from './interventions-ui.js';
 import { tr } from './i18n.js';
 import { planForDisplay } from './plan-labels.js';
@@ -311,6 +312,7 @@ function el(tag, value, cls) {
   return node;
 }
 function signalDescription({ signalMode, reference, thresholdPct }) {
+  if (signalMode === 'quarterHourly') return tr('直近72時間、15分ごとに入る', 'Entries every 15 minutes over the last 72 hours');
   if (signalMode === 'hourly') return tr('直近72時間の毎時00分', 'Hourly entries over the last 72 hours');
   if (signalMode !== 'similar') return tr('現物15分変動幅 ', '15-minute spot move ') + thresholdPct + '%';
   return reference
@@ -840,9 +842,11 @@ function drawMarket() {
 }
 function updateSignalControls() {
   const similar = $('signalMode').value === 'similar';
-  const hourly = $('signalMode').value === 'hourly';
-  $('threshold-field').hidden = $('thresholdPct').disabled = similar || hourly;
-  text('signal-note', hourly
+  const scheduled = isScheduledSignal($('signalMode').value);
+  $('threshold-field').hidden = $('thresholdPct').disabled = similar || scheduled;
+  text('signal-note', $('signalMode').value === 'quarterHourly'
+    ? tr('直近72時間の毎時00・15・30・45分に入ります。現物の値動きや出来高は使いません。', 'Enter every 15 minutes for 72 hours without a spot move or volume filter.')
+    : scheduled
     ? tr('直近72時間の毎時00分に入ります。値動き・出来高では絞りません。', 'Enter on the hour over the last 72 hours, without a spot move or volume filter.')
     : similar
     ? tr('現物5分足の騰落方向と出来高区分が一致したら、5分後に入ります。', 'Enter 5 minutes after a match on spot candle direction and relative volume.')
@@ -1020,7 +1024,7 @@ function compute() {
     return;
   }
   try {
-    if (draft.signalMode === 'hourly' && data.historyError) throw Error(data.historyError);
+    if (isScheduledSignal(draft.signalMode) && data.historyError && !data.spotUnavailable) throw Error(data.historyError);
     const sim = replay({ ...draft, venue: data.exchange, symbol: data.symbol, costSchedule: data.mode === 'demo' ? null : replayCosts.get(), priceBasis: data.priceBasis, spot: data.spot, perp: data.perp, asOf: selectedCutoff() });
     const exits = scenario({ ...draft, entryPrice });
     const other = scenario({ ...draft, entryPrice, notional: draft.compareNotional });
@@ -1094,7 +1098,7 @@ function compute() {
       list.append(el('summary', tr('直近の該当局面を確認', 'Review recent matches')));
       for (const c of sim.cases.slice(-10).reverse()) {
         const volume = sim.signalMode === 'similar' ? tr(' · 出来高は中央値', ' · Volume ') + (c.volumeRatio >= 1 ? tr('以上', '≥ median') : tr('未満', '< median')) : '';
-        const entry = sim.signalMode === 'hourly' ? utc(c.entryTime) + tr(' エントリー', ' entry')
+        const entry = isScheduledSignal(sim.signalMode) ? utc(c.entryTime) + tr(' エントリー', ' entry')
           : utc(c.time) + tr(' 判定 · 現物 ', ' signal · Spot ') + pct(c.changePct) + volume;
         list.append(el('p', entry +
           tr('　今回 ', ' · Current ') + reviewUsd(c.cashflows.net) + tr('　比較 ', ' · Comparison ') + reviewUsd(c.comparisonAmount)));
@@ -1271,8 +1275,10 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
           ? archive
           : await loadMarket(venue, {
               symbol, fetcher, spotProvider: $('provider').value,
+              ...(selectedBar || isScheduledSignal(nativeOrder?.values?.signalMode ?? $('signalMode').value)
+                ? { allowPerpOnly: true } : {}),
               ...(historical ? { endTime: Date.UTC(2026, 11, 7) } : {}),
-              ...(selectedBar ? { endTime: chartEnd, allowPerpOnly: true, chartMinutes: selectedBar.minutes } : {}),
+              ...(selectedBar ? { endTime: chartEnd, chartMinutes: selectedBar.minutes } : {}),
             });
     if (req !== revision) return;
     if (!selectedBar && !result.perp.length) throw new Error(tr('対象期間の先物足は0件です。', 'No perp candles for the selected period.'));

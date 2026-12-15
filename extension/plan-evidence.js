@@ -2,6 +2,7 @@
 // evidence remains in the plan fields covered by the account-erasure policy.
 import { tr } from './i18n.js';
 import { replay } from './analysis.js';
+import { replayInterval } from './replay-signal.js';
 import { replaySummary } from './replay-summary.js';
 import { demoExecutionEvidence, parseExecutionEvidence } from './execution-evidence.js';
 import { assessBundle, parseAssessmentBundle } from './holdout-assessment.js';
@@ -36,7 +37,7 @@ export async function unpackEvidence(part) {
 function caseSnapshot(sim) {
   // Compact gaps, including wholly absent candles, by decision time. A
   // years-long hole in a sparse archive must not allocate a row for each slot.
-  const step = sim.signalMode === 'similar' ? 300000 : 3600000;
+  const step = replayInterval(sim.signalMode);
   const ranges = [];
   function add(first,last,reason) {
     if (last < first) return;
@@ -64,7 +65,7 @@ function packedMarket(data,asOf) {
   const bars = rows => rows.filter(b=>b && b.time+300000<=asOf && (b.availableAt ?? b.time+300000)<=asOf)
     .map(b=>pick(b,barFields));
   const meta = pick(data,marketFields);
-  const packed = packEvidence(JSON.stringify({...meta,spot:bars(data.spot),perp:bars(data.perp)}));
+  const packed = packEvidence(JSON.stringify({...meta,spot:bars(data.spot ?? []),perp:bars(data.perp)}));
   marketCache.set(data,{asOf,packed});
   return packed;
 }

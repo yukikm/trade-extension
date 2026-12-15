@@ -69,6 +69,7 @@ const both = row => row.training.total > 0 && row.holdout.total > 0;
 function entry(delay, mode) {
   const value = String(delay).padStart(2,'0');
   if (mode === 'hourly') return tr('毎時' + value + '分',':' + value + ' hourly');
+  if (mode === 'quarterHourly') return delay ? tr('基準の' + delay + '分後','+' + delay + ' min') : tr('15分ごと','Every 15 min');
   return delay ? tr('元の時刻から' + delay + '分後','+' + delay + ' min') : tr('元の時刻','As set');
 }
 function setup(row, mode) {
@@ -389,6 +390,9 @@ function methodology(report, options, useAI) {
   details.append(note(tr(
     '両方が集計条件を満たし、後半の共通3件以上と後半全体の両方で利益が残った場合に限り、見出しに黒字と表示します。候補の成績には元のプランで試算できなかった取引も含めます。',
     'A positive headline requires both setups to qualify and a profit on at least three shared later trades in aggregate and across the full later sample. Candidate results can include trades that could not be priced for your plan.')));
+  if (options.signalMode === 'quarterHourly') details.append(note(tr(
+    '毎時00・15・30・45分が基準です。15分後と30分後の候補は、後の基準時刻と重なります。',
+    'Base entries fall at :00, :15, :30 and :45. Delays of 15 or 30 minutes overlap later base times.')));
   if (options.signalMode === 'similar') details.append(note(tr(
     '前半も後半も、直近の確定足に似た過去の局面を選んでいます。',
     'Both periods use past signals resembling the latest closed candle.')));
@@ -401,7 +405,8 @@ function methodology(report, options, useAI) {
 function renderReport(main, report, options, receipt, baseline) {
   const mode = options.signalMode;
   const useAI = hosted && receipt.compareNow;
-  const origin = mode === 'hourly' ? tr('直近72時間','Last 72 hours')
+  const origin = mode === 'quarterHourly' ? tr('直近72時間、15分ごと','Every 15 min for 72h')
+    : mode === 'hourly' ? tr('直近72時間','Last 72 hours')
     : mode === 'similar' ? tr('似た相場','Similar markets') : tr('値動きの条件','Price move');
   const box = el('section','','validation');
   box.id = 'strategy-validation';

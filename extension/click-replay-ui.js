@@ -13,7 +13,8 @@
           'Target ' + terms.targetPct + '% · Stop ' + terms.stopPct + '% · ' + holdMinutes + ' min max')
         : tr(holdMinutes + '分後に決済', 'Exit after ' + holdMinutes + ' min');
       const description = [sideText(side), exit,
-        signalMode === 'hourly' ? tr('直近72時間の毎時00分', 'Hourly over the last 72 hours')
+        signalMode === 'quarterHourly' ? tr('直近72時間、15分ごとに入る', 'Every 15 minutes over the last 72 hours')
+          : signalMode === 'hourly' ? tr('直近72時間の毎時00分', 'Hourly over the last 72 hours')
           : signalMode === 'similar' ? tr('類似する現物5分足', 'Similar 5-minute spot candles')
           : tr('現物15分変動幅 ', '15-minute spot move ') + thresholdPct + '%'];
       if (candle) {
