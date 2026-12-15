@@ -313,6 +313,16 @@ async function checkPage() {
     await panel.setUnit('SOL');
     await panel.click('#pick-size');
     await page.getByPlaceholder('Amount').click();
+    await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', `
+      <table aria-label="Positions">
+        <thead><tr><th>Token</th><th>Side</th><th>Size</th><th>Entry</th><th>Mark</th></tr></thead>
+        <tbody><tr><td>SOL</td><td>Short</td><td>9 SOL</td><td>85</td><td>81</td></tr></tbody>
+      </table>`));
+    await panel.manage();
+    await pauseUntil(() => panel.read(root => root.querySelector('#change-held').value === '9' &&
+      root.querySelector('#change-full [data-change-value=realized]')?.ariaLabel.endsWith(' USDC')),
+      3000, 'local screen estimate without a wallet query');
+    await panel.click('#change-manual');
     await panel.read(root => {
       root.querySelector('#position-change').open = true;
       root.querySelector('#change-account').open = true;
@@ -325,6 +335,8 @@ async function checkPage() {
     await pauseUntil(() => panel.read(root => root.querySelector('#change-held').disabled &&
       root.querySelector('#change-held').value === '2'), 10000, 'verified position on the ticket');
     assert.equal(await panel.read(root => root.querySelector('#change-basis').value), '80');
+    assert.ok(await panel.read(root => root.getElementById('change-screen').hidden &&
+      root.getElementById('change-manual').hidden), 'verified holdings take priority over the screen');
     assert.ok(reads >= 6);
     await panel.read(root => {
       const cap = root.querySelector('#position-cap');

@@ -1,5 +1,5 @@
-// Read a clicked row or a visible exchange history table and its local headers.
-// Never read account state, form inputs or change a venue control.
+// Read displayed position and history rows using their local headers.
+// Never inspect hidden account state, read inputs or change a venue control.
 (() => {
   const venues = new Set(['bulk', 'pacifica', 'phoenix', 'jupiter', 'gmtrade']);
   const tables = 'table,[role=table],[role=grid],[role=treegrid]';
@@ -88,8 +88,8 @@
   // Div grids can split their headers and virtualized body into separate
   // wrappers. Only consider a preceding, locally aligned row of column names.
   const bulkColumns = 'time,symbol,side,price,size,notional,fee,status,realized';
-  function grid(target, venue) {
-    for (let row = target, n = 0; row && n < 5; n++, row = row.parentElement) {
+  function grid(target, venue, position = false) {
+    for (let row = target, n = 0; row && n < (position ? 1 : 5); n++, row = row.parentElement) {
       if (!row.matches('div,[role=row]') || row.childElementCount < 3 || row.childElementCount > 32) continue;
       const cells = children(row);
       if (cells.some(c => c.matches('[role=columnheader]'))) return null;
@@ -103,7 +103,7 @@
         if (!visible(header) || header.childElementCount !== row.childElementCount) continue;
         const headers = children(header);
         const keys = headers.map(h => column(text(h))).filter(Boolean);
-        if (i === 4 && (headers.length !== 9 || keys.join() !== bulkColumns)) continue;
+        if (i === 4 && !position && (headers.length !== 9 || keys.join() !== bulkColumns)) continue;
         if (keys.length >= 3 && keys.includes('symbol') && headers.length === cells.length)
           return { root, cells, headers };
       }
@@ -129,9 +129,9 @@
     return !target || target === panel.id ? tabName(text(selected[0])) : null;
   }
 
-  function context(root, venue) {
+  function context(root, venue, positions = false) {
     const automatic = !!venue;
-    let history = false, fills = false;
+    let history = false, fills = false, position = false;
     for (let el = root, i = 0; el && i < 5 && !el.matches('body,html,main'); el = el.parentElement, i++) {
       const id = el.getAttribute('aria-labelledby');
       const label = id ? document.getElementById(id) : null;
@@ -153,6 +153,11 @@
       for (const name of names.filter(Boolean)) {
         if (/\bspot\b|現物/i.test(name) ||
             /^(?:open orders|order book|funding history|account history|recent trades|market trades|未約定注文|注文板|市場取引)$/i.test(tabName(name))) return 'ignore';
+        if (positions) {
+          if (kind(name) === 'history' || /\b(?:history|orders?|fills?|trades?|executions?|closed)\b|履歴|注文|約定|決済済/i.test(name)) return 'ignore';
+          position ||= kind(name) === 'position';
+          continue;
+        }
         if (automatic) {
           if (/^(?:order history|past orders|orders|all trades|public trades|market history|注文履歴|注文|全取引|市場の約定)$/i.test(tabName(name)) ||
               kind(name) === 'position') return 'ignore';
@@ -164,7 +169,7 @@
       if (automatic) history ||= results.has('history');
       else if (results.size) return results.size === 1 ? [...results][0] : 'ignore';
     }
-    return fills ? 'fills' : history ? 'history' : null;
+    return position ? 'position' : fills ? 'fills' : history ? 'history' : null;
   }
 
   function direction(value) {
@@ -352,6 +357,142 @@
     return structure ? parse(structure, venue) : null;
   }
 
+  // The close calculator needs exact decimals. The click reader deliberately
+  // tolerates incomplete rows and rounds to JS numbers, so do not reuse its
+  // estimate or inspect any account, order ID or P&L cells here.
+  function positionColumns(root, headers, venue) {
+    if (!headers || headers.length < 3 || headers.length > 32) return null;
+    const labels = headers.map(el => text(el).replace(/[↑↓▲▼]/g,'').trim());
+    const keys = labels.map(label => {
+      if (/^(?:保有|ポジション)方向$/.test(label)) return 'side';
+      if (/^ポジション数量$/.test(label)) return 'size';
+      if (/^ポジション価値$/.test(label)) return 'notional';
+      return column(label.replace(/[（(]\s*USDC?\s*\/\s*[A-Z0-9._-]+\s*[)）]$/i, ''));
+    });
+    if (!keys.includes('symbol') || keys.some(key => ['exit','filled','time','id'].includes(key)) ||
+        labels.some(label => /^(?:(?:order|trade)\s*(?:side|size|price)|注文|取引数量|約定|決済日時)/i.test(label))) return null;
+    const entry = keys.filter(key => ['entry','entryMark','entryBreak'].includes(key));
+    if (entry.length !== 1 || ['symbol','side','size','mark','status'].some(key => keys.indexOf(key) !== keys.lastIndexOf(key))) return null;
+    const scope = context(root, venue, true);
+    if (scope === 'ignore' || (scope !== 'position' &&
+        !keys.some(key => ['mark','entryMark','liquidation','unrealized'].includes(key)))) return null;
+    return { labels, keys, entry:entry[0] };
+  }
+
+  // Keep all displayed digits, but reject values outside the close calculator's
+  // range. A dollar sign alone is also used for USDC quotes on these venues.
+  const positionDecimal = v => /^(?:\d{1,9}(?:\.\d{1,18})?|1000000000(?:\.0{1,18})?)$/.test(v);
+  function positionPrice(raw, heading, venue, symbol) {
+    const price = amount(raw, heading);
+    if (!(price?.number > 0) || /%/.test(raw) || (price.unit && !['USD','USDC'].includes(price.unit))) return null;
+    const exact = price.exact.replace(/^\+/, '');
+    if (!positionDecimal(exact)) return null;
+    const units = /[（(](USD|USDC)(?:\/([A-Z0-9._-]+))?[)）]$/.exec(heading.toUpperCase().replace(/\s/g, ''));
+    const suffix = /(USD|USDC)$/.exec(raw.toUpperCase())?.[1];
+    if ((units?.[2] && units[2] !== symbol) || (units && suffix && units[1] !== suffix)) return null;
+    const quote = suffix || units?.[1] || (['pacifica','phoenix'].includes(venue) ? 'USDC' : 'USD');
+    return { exact, quote };
+  }
+
+  function displayedPositionCell(cell) {
+    if (!cell) return '';
+    // innerText can still include opacity-zero and aria-hidden variants.
+    // Do not concatenate a hidden value with the displayed one.
+    if (cell.childElementCount) {
+      const nodes = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+      while (nodes.nextNode()) {
+        const parent = nodes.currentNode.parentElement;
+        if (parent instanceof HTMLElement && !visible(parent) && nodes.currentNode.data.trim()) return '';
+      }
+    }
+    return cell.innerText.trim();
+  }
+
+  function positionValues(cells, { keys, labels, entry }, market, venue) {
+    const value = key => displayedPositionCell(cells[keys.indexOf(key)]);
+    if (keys.includes('status') && !/^(?:open|active|保有中|オープン)$/i.test(value('status'))) return null;
+    const sizeText = value('size'), size = amount(sizeText, labels[keys.indexOf('size')]);
+    if (!size || size.unit !== market.symbol || !size.number || /%/.test(sizeText)) return null;
+    const quantity = size.exact.replace(/^[+-]/, '');
+    if (!positionDecimal(quantity)) return null;
+    const sides = new Set(market.sides);
+    // Some direction badges use a labelled icon instead of text.
+    for (const key of ['symbol', 'side', 'size']) {
+      const cell = cells[keys.indexOf(key)];
+      if (!cell) continue;
+      for (const badge of [cell, ...cell.querySelectorAll('img[alt],[aria-label]')]) {
+        if (!visible(badge) || badge.closest(controls)) continue;
+        const label = clean(badge.getAttribute('aria-label') || badge.getAttribute('alt'));
+        if (/^(?:long|short|ロング|ショート)$/i.test(label)) sides.add(direction(label));
+      }
+    }
+    const side = value('side');
+    if (side) {
+      if (!/^(?:long|short|ロング|ショート|買建|売建)$/i.test(side)) return null;
+      sides.add(direction(side));
+    }
+    // A signed base quantity in BULK's position grid is directional.
+    // Never infer a side from an unsigned size, a colour or a Buy/Sell.
+    const signed = size.exact[0] === '-' ? 'short' : size.exact[0] === '+' ? 'long' : null;
+    if (signed && venue === 'bulk' && labels.some(label => /^(?:position\s*value|ポジション価値)$/i.test(label))) sides.add(signed);
+    if (sides.size !== 1 || (signed && !sides.has(signed))) return null;
+    let raw = value(entry), quotedMark = value('mark');
+    if (entry !== 'entry') {
+      const parts = raw.split(/\s*\/\s*|\n+/);
+      if (parts.length !== 2) return null;
+      raw = parts[0];
+      if (entry === 'entryMark') quotedMark = parts[1];
+    }
+    const price = positionPrice(raw, labels[keys.indexOf(entry)], venue, market.symbol);
+    if (!price) return null;
+    const markKey = entry === 'entryMark' ? entry : 'mark';
+    const mark = positionPrice(quotedMark, labels[keys.indexOf(markKey)], venue, market.symbol);
+    return { side:[...sides][0], quantity, basis:price.exact, basisQuote:price.quote,
+      ...(mark?.quote === price.quote && { mark:mark.exact }) };
+  }
+
+  function visiblePosition(venue, symbol) {
+    const selected = ticker(symbol);
+    if (!venues.has(venue) || !selected || ['USD','USDC'].includes(selected)) return null;
+    const editing = 'form,input,select,textarea,[contenteditable],[role=textbox]';
+    const excluded = editing + ',dialog,[role=dialog],aside[aria-label="Perp Atlas"],thead,tfoot';
+    let found = null, scanned = 0;
+    function inspect(row, headers, columns) {
+      if (!visible(row) || row.closest(excluded)) return true;
+      if (++scanned > 200) return false;
+      const cells = children(row);
+      const symbolText = displayedPositionCell(cells[columns.keys.indexOf('symbol')]);
+      const market = marketOf(symbolText.replace(/クロス|分離(?:マージン)?/g, ' ').replace(/(\d)×/g, '$1x'), venue);
+      if (market?.symbol !== selected) return true;
+      // A second matching row, even an incomplete one, could be a different
+      // hedge leg or account. Do not guess which position the user means.
+      if (found || cells.length !== headers.length || row.querySelector(editing + ',' + tables) ||
+          cells.some((cell, i) => [cell, headers[i]].some(el => el.colSpan > 1 || el.rowSpan > 1 ||
+            el.hasAttribute('aria-colspan') || el.hasAttribute('aria-rowspan')) ||
+            cell.getAttribute('aria-colindex') !== headers[i].getAttribute('aria-colindex'))) return false;
+      found = positionValues(cells, columns, market, venue);
+      return !!found;
+    }
+    for (const table of document.querySelectorAll(tables)) {
+      if (table.closest(excluded) || !visible(table)) continue;
+      const headers = semanticHeaders(table), columns = positionColumns(table, headers, venue);
+      if (!columns) continue;
+      for (const row of table.querySelectorAll('tr,[role=row]')) {
+        if (row.closest(tables) !== table || row === headers[0].parentElement) continue;
+        if (!inspect(row, headers, columns)) return null;
+      }
+    }
+    const rows = 'div.grid,[role=row]' + (venue === 'bulk' ? ',div.group.flex' : '');
+    for (const row of document.querySelectorAll(rows)) {
+      if (row.closest(excluded + ',' + tables) || !visible(row)) continue;
+      const layout = grid(row, venue, true);
+      if (!layout || layout.cells[0]?.parentElement !== row) continue;
+      const columns = positionColumns(layout.root, layout.headers, venue);
+      if (columns && !inspect(row, layout.headers, columns)) return null;
+    }
+    return found;
+  }
+
   // Hide identifiers from the parser before it reads any record values.
   function previewColumns(headers) {
     if (headers.length > 32) return null;
@@ -433,5 +574,5 @@
     return rows.sort((a, b) => (b.time ?? 0) - (a.time ?? 0) ||
       (b.bulkClock?.times[0] ?? 0) - (a.bulkClock?.times[0] ?? 0)).slice(0, globalThis.PerpAtlasTradeTrends.limit);
   }
-  globalThis.PerpAtlasRows = Object.freeze({ read, visibleHistory });
+  globalThis.PerpAtlasRows = Object.freeze({ read, visibleHistory, visiblePosition });
 })();

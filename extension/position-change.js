@@ -91,6 +91,10 @@
     const note = text => el('small', text, 'note');
     const inputs = {}, edited = new Set();
     let latest = {}, holding = null, manual = null;
+    // A visible row is a local estimate only. It never becomes an account
+    // snapshot or an input to an order, a saved plan or a safeguard.
+    let screenPosition = null, useManual = false, openedScreen = false;
+    const fromScreen = () => !!holding && holding === screenPosition;
     function field(key, title, options) {
       const label = el('label', title);
       const control = el(options ? 'select' : 'input');
@@ -104,7 +108,11 @@
       control.id = 'change-' + key;
       label.append(control);
       inputs[key] = control;
-      control.addEventListener('input', () => { edited.add(key); draw(); });
+      control.addEventListener('input', () => {
+        if (['heldSide','held','basis'].includes(key)) useManual = true;
+        edited.add(key);
+        draw();
+      });
       return label;
     }
     const row = (...fields) => {
@@ -132,6 +140,10 @@
       draw();
     };
     const source = note(''), positionSource = note('');
+    const toManual = el('button', tr('手入力に切り替え', 'Enter manually'));
+    const toScreen = el('button', tr('画面の保有分を使う', 'Use on-screen position'));
+    const screenSize = el('b', '', 'private-amount'), screenEntry = el('b', '', 'private-amount');
+    const screenBasis = el('div', '', 'screen-basis');
     const position = row(field('heldSide', tr('保有方向', 'Position side'), [empty, ['long',tr('ロング','Long')], ['short',tr('ショート','Short')]]),
       field('held', tr('保有数量','Held size') + ' · ' + symbol));
     const reference = field('reference', tr('決済想定価格 · USD','Exit quote · USD'));
@@ -150,6 +162,25 @@
       'Deducts only this closing fee. Excludes prior costs, funding, borrowing, liquidation and subsequent price moves.'));
     const breakdown = el('div'), costTitle = el('summary'), restoreCosts = el('button', tr('試算の費用に戻す','Use simulator costs'));
     if (overlay) {
+      const switcher = el('div', '', 'change-source');
+      toManual.id = 'change-manual';
+      toScreen.id = 'change-screen';
+      toManual.type = toScreen.type = 'button';
+      toManual.onclick = () => {
+        useManual = true;
+        applyHolding(null);
+        inputs.heldSide.focus();
+      };
+      toScreen.onclick = () => {
+        if (!screenPosition) return;
+        useManual = false;
+        applyHolding(screenPosition);
+        toManual.focus();
+      };
+      switcher.append(positionSource, toManual, toScreen);
+      for (const node of [screenSize, screenEntry]) node.setAttribute('role','img');
+      screenBasis.append(el('span'),screenEntry);
+      prices.prepend(screenBasis);
       quoteValue.type = restorePrice.type = restoreCosts.type = 'button';
       quote.append(el('span'), quoteValue);
       prices.append(quote);
@@ -178,7 +209,7 @@
         details.append(heading, body);
         return details;
       };
-      grid.append(positionSource, position, prices, restorePrice, primary,
+      grid.append(switcher, screenSize, position, prices, restorePrice, primary,
         extra('costs', costTitle, breakdown, costs, restoreCosts, exclusions),
         extra('advanced', el('summary', tr('一部決済・反転を試す', 'Test a partial close or reversal')),
           note(tr('上の全決済とは別に、指定した数量で試算します。','This separate estimate uses the order size below.')),
@@ -199,23 +230,42 @@
         : tr('手数料と滑りは0〜100 bpで入力してください。','Enter fees and slippage from 0 to 100 bp.'),
       oversize: tr('決済専用で保有数量を超えています。取引所の受付数量を確認してください。','Reduce only exceeds your position. Check the size accepted by the exchange.'),
     };
+    function drawPositionSource() {
+      const automatic = fromScreen();
+      root.toggleAttribute('data-holding', !!holding);
+      toManual.hidden = screenSize.hidden = screenBasis.hidden = !automatic;
+      toScreen.hidden = !screenPosition || !!holding;
+      position.hidden = inputs.basis.parentElement.hidden = automatic;
+      if (automatic) {
+        const side = holding.side === 'long' ? tr('ロング','Long') : tr('ショート','Short');
+        screenSize.setAttribute('aria-label', format.format(holding.quantity) + ' ' + symbol + ' · ' + side);
+        screenBasis.firstChild.textContent = tr('平均建値 · ', 'Avg. entry · ') + holding.basisQuote;
+        screenEntry.setAttribute('aria-label', format.format(holding.basis));
+      } else {
+        screenSize.removeAttribute('aria-label');
+        screenEntry.removeAttribute('aria-label');
+      }
+      positionSource.textContent = automatic ? tr('取引所の表示から自動反映', 'From the exchange screen') : holding
+        ? tr('照合済みの保有分で試算します。発注はしません。','Using the verified position. No order is placed.')
+        : tr('手入力で試算します。発注はしません。','Manual estimate. No order is placed.');
+    }
     function drawFull(input, following, limitSide) {
       const unit = holding?.basisQuote ?? 'USD';
-      positionSource.textContent = holding
-        ? tr('照合済みの保有分で試算します。発注はしません。','Using the verified position. No order is placed.')
-        : tr('保有中の取引を入力してください。発注はしません。','Enter your open position. No order is placed.');
+      const automatic = fromScreen();
       const linked = following && read(input.reference) > 0n && !inputs.reference.matches(':focus');
       reference.hidden = linked;
       quote.hidden = !linked;
       restorePrice.hidden = !edited.has('reference') || !(read(linkedReference(unit, holding)) > 0n);
       if (linked) {
-        const origin = latest.limitEntry ? tr('指値','Limit price')
+        const origin = automatic && holding.mark ? tr('マーク価格','Mark price')
+          : latest.limitEntry ? tr('指値','Limit price')
           : latest.source !== 'market' ? tr('試算の価格','Simulator price')
           : latest.priceKind === 'candle-close' ? tr('5分足終値','5m close')
           : latest.priceKind === 'oracle-mid' ? tr('オラクル','Oracle') : tr('市場価格','Market price');
         quote.firstChild.textContent = origin + ' · ' + unit;
         quoteValue.setAttribute('aria-label', format.format(input.reference) + tr('　変更',' · Edit'));
       } else quoteValue.removeAttribute('aria-label');
+      restorePrice.textContent = automatic && holding.mark ? tr('マーク価格に戻す','Use mark price') : tr('試算の価格に戻す','Use simulator price');
       restoreCosts.hidden = !edited.has('fee') && !edited.has('slip');
       costTitle.textContent = tr('費用と内訳','Costs and breakdown') +
         (restoreCosts.hidden ? '' : tr(' · 変更あり',' · Edited'));
@@ -252,18 +302,20 @@
       const input = Object.fromEntries(Object.entries(inputs).map(([key,node]) => [key,node.value]));
       if (holding) Object.assign(input, { heldSide: holding.side, held: holding.quantity, basis: holding.basis });
       const following = !edited.has('reference') && !!input.reference;
-      const limitSide = following && latest.limitEntry ? latest.orderSide : null;
+      const marked = fromScreen() && holding.mark;
+      const limitSide = following && !marked && latest.limitEntry ? latest.orderSide : null;
       if (overlay) drawFull(input, following, limitSide);
       if (input.orderSide === limitSide) input.slip = '0';
       const report = calculate(input);
-      source.textContent = (following ? tr('価格は試算欄に連動。','Price follows the draft. ') : tr('価格は手入力。','Price is manual. ')) +
+      source.textContent = (following && marked ? tr('画面のマーク価格に連動。','Price follows the displayed mark. ')
+        : following ? tr('価格は試算欄に連動。','Price follows the draft. ') : tr('価格は手入力。','Price is manual. ')) +
         (!edited.has('order') && input.order
           ? latest.roundedSize
             ? tr('数量は取引所の丸め表示です。全決済や反転の境界では正確な数量を入力してください。',
               'Size is rounded on the exchange. Enter the exact size to distinguish a close from a reversal.')
             : tr('注文数量は取引所の表示値。','Size follows the displayed exchange quantity.')
           : tr('注文数量は原資産単位で入力します。','Enter order size in base units.'));
-      if (holding) source.textContent = tr('保有方向・数量・建値は照合済みの口座明細。', 'Position side, size and entry from the verified account. ') + source.textContent;
+      if (holding && !fromScreen()) source.textContent = tr('保有方向・数量・建値は照合済みの口座明細。', 'Position side, size and entry from the verified account. ') + source.textContent;
       full.disabled = !(read(input.held) > 0n);
       render(result, input, report);
       alternate.hidden = !input.compare.trim() || !!report.reason;
@@ -314,8 +366,9 @@
     }
     // Updates affect only fields the user has not edited. Expired or
     // invalidated quotes clear calculated amounts immediately.
-    function linkedReference(quote, verifiedHolding) {
-      const referenceQuote = latest.referenceQuote ?? (verifiedHolding ? null : 'USD');
+    function linkedReference(quote, position) {
+      if (position && position === screenPosition && position.mark) return position.mark;
+      const referenceQuote = latest.referenceQuote ?? (position ? null : 'USD');
       return referenceQuote === quote ? latest.reference ?? '' : '';
     }
     function sync(values = {}) {
@@ -330,8 +383,9 @@
       }
       draw();
     }
+    if (overlay) drawPositionSource();
     sync();
-    function setHolding(position) {
+    function applyHolding(position) {
       const keys = ['heldSide', 'held', 'basis'];
       const priorQuote = holding?.basisQuote ?? 'USD', quote = position?.basisQuote ?? 'USD';
       if (!holding && position) manual = { ...Object.fromEntries(keys.map(key => [key, inputs[key].value])),
@@ -341,10 +395,13 @@
         inputs.reference.parentNode.firstChild.textContent = tr('決済想定価格 · ', 'Exit quote · ') + quote;
         edited.delete('reference');
       }
-      if (!position && manual?.editedReference) {
-        inputs.reference.value = manual.reference;
-        edited.add('reference');
-      } else if (!edited.has('reference')) {
+      if (!position && manual) {
+        if (manual.editedReference) {
+          inputs.reference.value = manual.reference;
+          edited.add('reference');
+        } else edited.delete('reference');
+      }
+      if (!edited.has('reference')) {
         inputs.reference.value = linkedReference(quote, position);
       }
       const shown = position ? { heldSide: position.side, held: position.quantity, basis: position.basis } : manual;
@@ -354,9 +411,31 @@
       }
       holding = position;
       if (!position) manual = null;
+      if (overlay) drawPositionSource();
       draw();
     }
-    return { root, sync, setHolding };
+    function setHolding(position) {
+      screenPosition = null;
+      applyHolding(position);
+    }
+    function setScreen(position) {
+      if (!overlay || (holding && !fromScreen())) return;
+      // A delayed render must not take over a manual field while typing.
+      if (!holding && ['heldSide','held','basis'].some(key => inputs[key].matches(':focus'))) useManual = true;
+      if (useManual) {
+        screenPosition = position;
+        toScreen.hidden = !position;
+        return;
+      }
+      if (JSON.stringify(screenPosition) === JSON.stringify(position)) return;
+      screenPosition = position;
+      applyHolding(position);
+      if (position && !openedScreen) {
+        root.open = true;
+        openedScreen = true;
+      }
+    }
+    return { root, sync, setHolding, setScreen };
   }
   globalThis.PerpAtlasPositionChange = Object.freeze({ create, calculate, closingFill, fullClose });
 })();

@@ -19,7 +19,7 @@ button,input,td,th{padding:6px}table{margin:20px 0}input{width:105px}</style>
 <label>Search <input type="search" id="search"></label>
 <div role="tablist"><button role="tab" id="positions">Positions (1)</button><button role="tab" id="history">Trade History</button></div>
 <table aria-label="Positions"><thead><tr><th>Market</th><th>Side</th><th>Size</th><th>Entry</th><th>Mark</th><th>Liq. price</th><th>Unrealized PnL</th><th>Action</th></tr></thead>
-<tbody><tr><td>SOL-USD</td><td>Short</td><td id="open">2 SOL</td><td>110</td><td>105</td><td>$150</td><td>+$10.00</td><td><button id="close">Close</button></td></tr></tbody></table>
+<tbody><tr><td>SOL-USD</td><td>Short</td><td id="open">2 SOL</td><td>110</td><td id="mark">105</td><td>$150</td><td>+$10.00</td><td><button id="close">Close</button></td></tr></tbody></table>
 <table aria-label="Trade History"><thead><tr><th>Market</th><th>Side</th><th>Quantity</th><th>Entry price</th><th>Exit price</th><th>Realized PnL</th><th>Order ID</th></tr></thead>
 <tbody><tr><td>SOL-USD</td><td>Long</td><td>2 SOL</td><td>100</td><td id="closed">105</td><td>$9.80</td><td>order-B</td></tr>
 <tr><td>ETH-USD</td><td>Long</td><td>1 ETH</td><td>3000</td><td id="other">3010</td><td>+$9</td><td>order-Z</td></tr></tbody></table>
@@ -32,6 +32,78 @@ document.querySelector('#btc').onclick=()=>{
   history.pushState({}, '', '/trade/BTC-USD');
 };
 </script></html>`;
+
+// The open short and the settled long have the same ticker and size. Only the
+// former can seed the close estimate. The linked order is a separate draft.
+async function checkScreenPosition(page, panel, dashboard, lang) {
+  const plans = () => dashboard.evaluate(async () => (await import('./storage.js')).allPlans());
+  const closeClicks = () => page.evaluate(() => window.seen.filter(([id]) => id === 'close').length);
+  await panel.simulator();
+  const saved = await plans(), draft = await panel.observation(), clicks = await closeClicks();
+  const positions = page.locator('#positions');
+  const size = page.locator('#open');
+  const screenClose = (held, expected) => pauseUntil(() => panel.read((root, held, expected) => {
+    const result = root.querySelector('#change-full [data-change-value=realized]');
+    return root.querySelector('#manage-tab[aria-pressed=true]') &&
+      root.querySelector('#position-change[open]')?.checkVisibility() &&
+      result?.checkVisibility() && result.ariaLabel === expected &&
+      Object.entries({heldSide:'short', held, basis:'110'}).every(([name, value]) => {
+        const field = root.getElementById('change-' + name);
+        return field.disabled && !field.checkVisibility() && field.value === value;
+      });
+  }, held, expected), 5000, 'visible short of ' + held + ' SOL with ' + expected + ' after costs');
+
+  await panel.manage();
+  await screenClose('2', '$9.88');
+  await positions.click();
+  await screenClose('2', '$9.88');
+  await size.evaluate(cell => { cell.textContent = '1 SOL'; });
+  await screenClose('1', '$4.94');
+  await page.locator('#mark').evaluate(cell => { cell.textContent = '107'; });
+  await screenClose('1', '$2.94');
+  await panel.click(lang === 'en' ? '107 · Edit' : '107　変更');
+  await page.keyboard.insertText('100');
+  await screenClose('1', '$9.94');
+  // A new size confirms the screen refresh ran while the typed exit stayed fixed.
+  await page.locator('#mark').evaluate(cell => { cell.textContent = '105'; });
+  await size.evaluate(cell => { cell.textContent = '2 SOL'; });
+  await screenClose('2', '$19.89');
+  await panel.click(lang === 'en' ? 'Use mark price' : 'マーク価格に戻す');
+  await screenClose('2', '$9.88');
+  await size.evaluate(cell => { cell.closest('tr').hidden = true; });
+  await pauseUntil(() => panel.read(root => !root.querySelector('#change-full [data-change-value=realized]') &&
+    !root.getElementById('change-held').value), 5000, 'hidden position clears the previous estimate');
+  await size.evaluate(cell => { cell.closest('tr').hidden = false; });
+  await screenClose('2', '$9.88');
+
+  await panel.click('#change-manual');
+  assert.ok(await panel.read(root => ['heldSide','held','basis'].every(name => {
+    const field = root.getElementById('change-' + name);
+    return !field.disabled && field.checkVisibility();
+  })), 'manual mode enables the three position inputs');
+  await panel.select('change-heldSide', 'long');
+  for (const [name, value] of [['held','3'],['basis','99']]) {
+    await panel.read((root, name) => root.getElementById('change-' + name).select(), name);
+    await page.keyboard.insertText(value);
+  }
+  const manualClose = () => panel.read(root =>
+    root.querySelector('#change-full [data-change-value=realized]')?.ariaLabel);
+  assert.equal(await manualClose(), '$17.83');
+  await panel.click('#change-screen');
+  await screenClose('2', '$9.88');
+  await panel.click('#change-manual');
+  assert.equal(await manualClose(), '$17.83', 'returning to manual restores the typed position');
+  await panel.click('#change-screen');
+  await screenClose('2', '$9.88');
+
+  await panel.simulator();
+  assert.deepEqual(await panel.observation(), draft, 'the linked order estimate is unchanged');
+  assert.equal(await page.locator('#qty').inputValue(), '2');
+  assert.equal(await closeClicks(), clicks, 'no click on the native close button');
+  assert.deepEqual(await plans(), saved, 'reading a position never saves a plan');
+  await positions.click();
+  await screenClose('2', '$9.88');
+}
 
 async function check(locale) {
   const { spotSeries } = await import('../extension/spot-series.js');
@@ -159,8 +231,9 @@ async function check(locale) {
     await settings.locator('.panel-settings[open] #ai-settings[open]').waitFor();
     await panel.closeDetail(settings);
     await marketFor('SOL', '$128.75');
-    await page.locator('#positions').click();
-    await until(s => s.labels.match(/Select an open position|保有建玉/), 'positions tab');
+    await checkScreenPosition(page, panel, dashboard, lang);
+    if (process.env.PANEL_SCREENSHOTS)
+      await card.screenshot({ path: path.join(process.env.PANEL_SCREENSHOTS, 'plans-position-' + lang + '.png') });
     await page.locator('#open').click();
     const pos = await until(s => s.scenario[0] === '+$10.00', 'short position');
     assert.ok(pos.amounts.includes('42.86%'));
@@ -259,7 +332,7 @@ async function check(locale) {
     await marketFor('ETH', '$3,028.75');
     assert.equal(requests.some(url => /order-B|fixture-wallet|close-1|order-A/.test(url)),false);
     assert.deepEqual(errors, []);
-    console.log('PASS '+lang+' market, trade match, BULK virtual fill in '+timezoneId+', exits, position, order restore and SPA navigation');
+    console.log('PASS '+lang+' market, trade match, BULK virtual fill in '+timezoneId+', exits, automatic and manual positions, order restore and SPA navigation');
   } finally { await browser.close(); }
 }
 (async () => { for (const locale of ['en-US','ja-JP']) await check(locale); })()

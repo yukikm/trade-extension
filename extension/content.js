@@ -167,6 +167,13 @@
     #manage #daily .note {margin-block:6px}
     #manage #position-change .position-primary {padding:8px;background:var(--tint);align-items:center;border-radius:6px}
     #manage #position-change .position-primary b {font-size:16px}
+    #position-tools:has(#position-change[data-holding]) #position-hint {display:none}
+    #position-change .change-source {display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+    #position-change .change-source button {color:var(--warm);border:0;background:transparent;padding:4px 0}
+    #position-change .change-source button:hover {text-decoration:underline}
+    #position-change .fields > b.private-amount {font-size:15px;overflow-wrap:anywhere}
+    #position-change .screen-basis span {display:block;color:var(--hint);font-size:12px}
+    #position-change .screen-basis b {display:flex;align-items:center;min-height:32px;overflow-wrap:anywhere}
     #manage #position-change .position-result small {display:block;margin-top:4px}
     #manage #position-change button.private-amount {font-size:12px;color:var(--warm);min-width:0;overflow-wrap:anywhere}
     #manage #position-change details {border-top:1px solid var(--rule)}
@@ -491,7 +498,8 @@
       el('section',{class:'fields',id:'position-tools'},
         el('h3', {}, tr('保有中の取引', 'Open position')),
         el('section', { id: 'position-estimate', 'aria-live': 'polite' }),
-        p('position-hint','note',tr('取引所でポジションを選ぶか、下で手入力して決済時の損益を試せます。','Select a position on the exchange or enter it below to estimate closing P&L.')),
+        p('position-hint','note',tr('取引所で「ポジション」を開くと、' + symbol + 'の保有分を自動で読み取ります。読み取れないときは手入力できます。',
+          'Open Positions on the exchange to load your ' + symbol + ' position. You can also enter it manually.')),
         el('div',{id:'position-options',class:'fields options'})),
       el('section',{class:'fields'},
         box('order-heading', el('h3', {}, tr('注文前の計画', 'Trade plan')),
@@ -2018,10 +2026,24 @@
       updateEstimate();
       if (mayRefreshMarket()) refreshMarket();
     }
-    const marketTimer = historyPage ? setInterval(syncMarket, 350) : null;
+    // Read only the visible position for the active market. This stays in
+    // the calculator and never feeds orderDraft or the account observer.
+    function syncScreenPosition() {
+      if (!change || !globalThis.PerpAtlasRows?.visiblePosition) return;
+      const showing = open && !document.hidden && !byId('manage').hidden && !card.hasAttribute('data-detail') &&
+        orderActive() && !accountTracking?.tracking();
+      change.setScreen(showing ? globalThis.PerpAtlasRows.visiblePosition(context.venue, symbol) : null);
+    }
+    const positionObserver = new MutationObserver(syncScreenPosition);
+    if (change) {
+      positionObserver.observe(byId('manage'), {attributeFilter:['hidden']});
+      positionObserver.observe(card, {attributeFilter:['data-detail','class']});
+    }
+    const marketTimer = historyPage ? setInterval(() => { syncMarket(); syncScreenPosition(); }, 350) : null;
     const visible = () => {
       if (document.hidden) { cancelCandle(); stopPublicReads(); }
       else syncMarket();
+      syncScreenPosition();
       if (!document.hidden && open && (!estimate || estimate.validUntil <= Date.now() ||
           (hasPublic && Date.now() >= historyRefreshAt))) updateEstimate();
       if (!mayRefreshMarket()) {
@@ -2123,6 +2145,7 @@
         clearTimeout(estimateTimer);
         clearTimeout(dailyTimer);
         clearInterval(marketTimer);
+        positionObserver.disconnect();
         document.removeEventListener('visibilitychange', visible);
         insights?.destroy();
         chrome.storage?.onChanged?.removeListener(changedAssessment);

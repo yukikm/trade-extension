@@ -227,6 +227,7 @@
         return;
       }
       account.value = consent = address;
+      change.setScreen(null);
       enable.disabled = true;
       stop.hidden = false;
       status.textContent = tr('注文口座と市場を照合中…', 'Checking the order account and market…');
@@ -268,7 +269,7 @@
       return venue === 'bulk' && ticketMatches() && !window.dispatchEvent(new CustomEvent(
         'perp-atlas-bulk-wallet-' + channel, { detail:'assessment-market', cancelable:true }));
     }
-    return { observation, bulkMarketOrder, eraseAccount, pause, afterOrder, orderChanged:cap?.refresh, destroy() { halt(''); lifetime.abort(); chrome.runtime.onMessage.removeListener(invalidate); } };
+    return { observation, tracking:() => !!consent, bulkMarketOrder, eraseAccount, pause, afterOrder, orderChanged:cap?.refresh, destroy() { halt(''); lifetime.abort(); chrome.runtime.onMessage.removeListener(invalidate); } };
 
   }
   globalThis.PerpAtlasAccountSnapshot = Object.freeze({ mount, nativeAction, observeNativeActions, ticketMarketMatches });

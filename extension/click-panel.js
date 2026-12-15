@@ -959,6 +959,13 @@
       }
       if (e.type !== 'click') return;
       const row = globalThis.PerpAtlasRows.read(target, context.venue);
+      // The native tab may render its list after the click. Keep the live
+      // calculator visible while it loads, without requiring a row selection.
+      if (editing && row?.tab && row.kind === 'position' && managePane && displayedMarket() === symbol) {
+        if (current !== 'manage') show({kind:'manage'});
+        else reveal();
+        return;
+      }
       if (row) show({ ...row, observedAt: Date.now() });
       else if (marketTarget(target, chartSymbol, context.venue)) show({ kind: 'market', symbol: chartSymbol });
     }
