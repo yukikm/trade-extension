@@ -1,86 +1,98 @@
 # Perp Atlas for Chrome
 
-Click a trade in your history to see what supported or challenged the decision and what happened afterward. Open **Review** to [look for patterns across your last 50 trades](README.en.md#review-recent-trading-patterns). Perp Atlas shows the AI review, CoinGecko prices and relevant news beside the exchange chart.
-
-**Supported on these five exchanges only** — [BULK](https://app.bulk.trade/trade/SOL-USD) · [Pacifica](https://app.pacifica.fi/trade/SOL) · [Phoenix Perp](https://www.phoenix.trade/SOL) · [Jupiter Perps](https://jup.ag/perps/long/SOL) · [GMTrade](https://gmtrade.xyz/trade/SOL-USD)
-
-## Local setup for judges
+**Look back before you trade.** Review your trades with AI and use CoinGecko spot data to see how your next setup would have performed after fees and slippage. Perp Atlas runs beside the chart on **BULK** and [four other Solana perp DEXs](#supported-exchanges).
 
 **[Download Perp Atlas v0.39.2 beta for Chrome (.zip)](https://github.com/yukikm/trade-extension/releases/download/v0.39.2-beta/perp-atlas-0.39.2-beta.zip)** · [SHA-256](https://github.com/yukikm/trade-extension/releases/download/v0.39.2-beta/perp-atlas-0.39.2-beta-SHA256SUMS.txt) · [Release notes](https://github.com/yukikm/trade-extension/releases/tag/v0.39.2-beta)
 
-Use desktop Chrome with an internet connection. No wallet, funds, API key or local server required.
+## Local setup for judges
 
-**Auto review is on by default.** Selecting a market, closed candle or trade sends available market data and up to five Crypto Briefing headlines and summaries to OpenAI. Candle and trade reviews can also use topic categories and dates from up to 20 archived crypto.news articles. Trade reviews include side and action, with evidence from up to seven days before and after the fill. OpenAI receives no account, size, P&L or exact fill time. To read news and prices without AI, open the extension on this GitHub tab before your first selection and clear **Public market → AI review → Auto review**. [Data and usage limits](README.en.md#fundamentals-and-market-data)
+Use desktop Chrome with an internet connection. **No login, wallet, funds, API key or local server required.** Perp Atlas never signs transactions or places orders.
 
-1. **Unzip the download.** Keep the extracted folder containing `manifest.json` on your computer.
-2. **Load it in Chrome.** Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked** and select that folder. Check that **Perp Atlas 0.39.2** is enabled.
-3. **Open [Jupiter Perps · SOL](https://jup.ag/perps/long/SOL).** Leave your wallet disconnected. When SOL appears in the panel, choose **Market**. Look for **AI review**, **CoinGecko** and **Related news**. Prices and reports load automatically. The results stay on screen until you select something else or choose **Refresh**.
-4. **Read the review.** The **Overview** appears automatically. Expand **Details** for price and volume, news context and risks. Both sections come from the same request. Opening or closing **Details** uses no additional allowance.
-5. **Test a past setup.** Once the symbol and chart load, choose **Pick candle**. When the button turns orange and reads **Picking candle**, click a closed candle on the exchange chart within 30 seconds. Check the UTC interval and select **Backtest this candle**. Look for wins, average profit or loss after costs and the average of the worst 10% of results.
+1. **Unzip the beta ZIP above.** Keep the extracted folder that directly contains `manifest.json`. GitHub’s **Code → Download ZIP** gives you the [source version](#run-from-source) instead.
+2. **Load it in Chrome.** Paste `chrome://extensions` into the address bar. Turn on **Developer mode**, click **Load unpacked** and select that folder. Check that **Perp Atlas 0.39.2** is enabled.
+3. **Open [BULK · SOL-USD](https://app.bulk.trade/trade/SOL-USD)**, the market in the demo. Press **Esc** if **Login to BULK** appears. Wait for **SOL** in the Perp Atlas panel. It opens on **Simulator**. Click **Move right** if it covers the chart.
 
-**Pick candle** stays visible after you make a selection. Use it to choose another candle, or open **Candle** to revisit the last result. To cancel, click **Picking candle** again or press Esc. [Candle selection guide](README.en.md#inspect-a-candle-without-leaving-the-exchange)
+**Auto review is on by default.** Selecting a market, candle or fill can send market data and news context to OpenAI. To opt out first, open **Extensions → Perp Atlas** on a non-exchange tab. Choose **Public market**, expand **AI review** and uncheck **Auto review**. [What gets sent](README.en.md#fundamentals-and-market-data)
 
-![SOL with an automatic overview, a collapsed Details section, market data and news](docs/images/market-0280-en.png)
+![Perp Atlas beside the BULK SOL-USD chart, comparing a five-minute perpetual candle with the Orca spot move and showing the market review](docs/images/bulk-sol-candle-0392.png)
 
-*BULK, December 14, 2026. [View the expanded AI review](docs/images/market-0280-details-en.png). Select the report count to jump to Related news. Click a linked title to open the article in a new tab, or expand Summary in place. Expand Market details to compare the exchange and spot pool.*
+*BULK SOL-USD, December 15, 2026, 12:30–12:35 UTC. Price data by [CoinGecko](https://www.coingecko.com/). On-chain data provided by [GeckoTerminal](https://www.geckoterminal.com/).*
 
-Market and candle reviews cover the preceding seven days. An archived crypto.news article can inform a candle review only if its publication and latest edit both precede the close. Look for **Cited** beside the articles the review used. For past candles, **Following 7 days** lists later reports for reading only.
+## Try the BULK demo
 
-Open **[Simulator](README.en.md#estimate-an-order-before-placing-it)** and choose **Manual**. Select long or short, enter the quantity and check the target and stop. The entry price follows the market unless you type a price. The panel shows your estimated gain or loss after costs and how this plan fared in past markets. You can stop here.
+### When SOL jumped on BULK, did spot move too?
 
-Choose **Test other conditions with AI** to compare win rate and average P&L after costs on the same past market signals. If the alternative improved the result, the panel shows which settings changed and how much more it earned per trade. If AI picked your own setup, you see it once. Expand **Test details** to see how the comparison worked. Past results cannot predict your next trade.
+In the screenshot, the perpetual rose **0.89%** and Orca spot rose **1.13%**. Spot volume was **12.88×** the median of the previous 12 candles. Try the same check on any recent five-minute candle.
 
-No account setup or order link is required for the simulator. The public beta sends only comparison categories to OpenAI for this test. Amounts and account details stay on your device. These comparisons require no pairing code and have no usage cap. Perp Atlas never places an order.
+1. Click **Market** in Perp Atlas. Look for **CoinGecko** and **Related news**. With auto review on, wait for **Overview** under **AI review**.
+2. Choose **5m** on BULK and click **Pick candle** in Perp Atlas. You have 30 seconds to click a closed candle with trading volume. Skip the rightmost candle while it’s forming.
+3. Check the UTC interval and compare **Perp** with **Spot**. Scroll down and expand **Exchange and spot prices** to see both closing prices, volume and the pool name.
+4. Scroll back up and click **Backtest this candle**. Compare **Average** and **Worst 10% avg.** for $1,000 and $500 positions held for 15 minutes. Open **Method and cost assumptions** to see how missing data affects the test.
 
-Open **Plans** to save an estimate or [check P&L if you close a position](README.en.md#estimate-a-position-change). Show **Positions** on the exchange to fill in the side, size and average entry automatically when one position matches the selected market. With auto view on, [reminders](README.en.md#automatic-reminders) appear at the top of every panel tab after 5 trades in 5 minutes or 3 losing closes in 30 minutes for the selected market. They use existing activity on your device, make no extra requests and never block orders.
+### Would a different plan have helped?
 
-## Supported exchanges
+The **Simulator** uses the current market, even after you inspect an older candle. Enter the example **in Perp Atlas** and leave BULK’s order form untouched.
 
-Each link opens the SOL perpetual market. After selecting a candle, expand **Exchange and spot prices** to compare the two series. Coverage for other symbols depends on price history, contract units and the available spot pool.
+1. Choose **Simulator → Manual**. Select **Long**, switch the size unit from **SOL** to **USD**, then enter `1000`. Leave **Entry price** on **Market**, **Take profit (%)** at `2` and **Stop loss (%)** at `1`.
+2. Check **Your estimated P&L**. With the default costs, expect about **+$18.89** at the target and **−$11.09** at the stop. If the amounts look much larger, check that the unit is **USD**. Scroll to **How did it perform?** for the historical average and win rate.
+3. Select **Test other conditions with AI** when it becomes available. Compare **Your plan** and **AI pick** on the same historical signals. Expand **Why AI chose this setup** and **Test details** to inspect the comparison.
 
-| Exchange | Price shown for comparison | What to check |
-| --- | --- | --- |
-| [BULK](https://app.bulk.trade/trade/SOL-USD) | Perpetual trade candles in USD | Compare the perpetual close with the spot close. |
-| [Pacifica](https://app.pacifica.fi/trade/SOL) | Perpetual trade candles in USDC | Compare percentage moves across USDC and USD quotes. |
-| [Phoenix Perp](https://www.phoenix.trade/SOL) | Finalized exchange candles in USDC | Compare the exchange and spot returns over the same interval. |
-| [Jupiter Perps](https://jup.ag/perps/long/SOL) | Pyth oracle prices in USD | Compare the oracle close with the spot pool. |
-| [GMTrade](https://gmtrade.xyz/trade/SOL-USD) | Chart reference prices in USD | Check the reference price against spot. |
+| Manual plan and estimated exits | Comparison on later trades |
+| --- | --- |
+| ![A simulated $1,000 long with a 2% target and 1% stop, including estimated costs and 192 historical cases](docs/images/bulk-sol-simulator-0392.png) | ![Both plans lost money on 53 shared test trades despite the AI pick winning 56.6% of the time](docs/images/bulk-sol-comparison-0392.png) |
 
-Oracle and chart reference prices cannot establish the price at which an order would fill.
+**Both plans lost money in this simulation.** The short won 56.6% of the time but lost $0.11 per trade on average after costs. The long lost $1.55 per trade.
+
+**Why the counts differ.** The simulator found 192 cases for the long. AI chose a candidate using only the first 70% of the timeline. In the remaining 30%, both plans could be tested on 53 shared signals. Your sample and results will vary.
+
+**Risk and costs.** The defaults assume a 0.035% fee and 0.02% slippage per side, with zero holding cost. Positions can overlap. Actual fills, liquidity and liquidation can change the outcome. [Simulation method and limits](README.en.md#estimate-an-order-before-placing-it) · On-chain data provided by [GeckoTerminal](https://www.geckoterminal.com/).
 
 ## Review your own trades
 
-**Look for recurring patterns.** In **Review**, choose **Analyze last 50 with AI**. The button counts the latest 2 to 50 eligible trades across markets in that list. You can keep the SOL chart open while reviewing BTC and ETH trades together. One review covers what worked, what to improve and one question to check next time. Expand **Counts and date range** to see the evidence.
+This part of the video requires trade history. You can skip it on a fresh installation.
 
-This review runs only on request. For on-screen history, the extension counts gains, losses and zero results on closes and reductions when the exchange explicitly labels realized P&L. It leaves fee treatment unknown. OpenAI receives aggregate counts without individual records, amounts or exact times. [How the sample is selected](README.en.md#review-recent-trading-patterns)
+- **Find a pattern.** Open **Trade History** on BULK, then **Review** in Perp Atlas. Choose **Analyze last N with AI** to review the latest 2–50 eligible trades across markets. Expand **Counts and date range** to check the sample. [How the review works](README.en.md#review-recent-trading-patterns)
+- **Check one decision.** Click a dated fill. **Decision at the fill** uses earlier evidence. **What followed** shows later price moves and reports separately. [Review or import fills](README.en.md#import-history-into-trade-review)
 
-**Inspect one decision.**
+Automatic history lookup can send your public address to the exchange or its data provider. Use **Review → Turn off auto view** to stop it. The group review sends aggregate counts to OpenAI. Account identifiers, individual fills and amounts stay out of that request. [Language and data settings](README.en.md#language-and-data)
 
-1. **Select a fill.** Click a dated row in the exchange’s trade history or choose **Review** in Perp Atlas and select a row marked **View AI review**. Check the symbol, side, action and UTC time. If the time is unclear, [check how the panel resolves it](README.en.md#view-history-without-saving).
-2. **Read the review.** **Decision at the fill** weighs market observations and reports dated before the trade. **What followed** compares the trade with later price moves and reports when available. Both come from one request. Expand **Decision details** to inspect market conditions, news and risks.
-3. **Check the evidence.** Compare CoinGecko observations before and after the fill and open the linked reports. The price change measures the spot market. Your actual P&L appears separately when available. Choose **Back to trade history** for another fill.
+## Supported exchanges
 
-**If Review is unavailable.** The panel temporarily disables **Review** when its only history source is a table with no readable trade times. GMTrade’s seven-column **Trades** layout has no time column. Its [automatic history lookup](README.en.md#when-review-is-unavailable) requires existing indexer access and a supported USDC-USDC pool. The tab becomes available again when the panel can load recent activity or read a dated fill.
+The demo uses **[BULK](https://app.bulk.trade/trade/SOL-USD)**. Perp Atlas also supports four other Solana perp DEXs. Each link opens SOL.
 
-For older trades or manual imports, click the Perp Atlas icon on this GitHub tab and select **Data → Public market → Trade review**. You can also use **Review → Full trade review** when available. [Import your history](README.en.md#import-history-into-trade-review) and select a position. Closed positions open **At close**. Choose **At open** to review the entry. You can also inspect fills and fees or [match a saved plan to eligible fills](README.en.md#compare-a-plan-with-executions).
+| Exchange | Price compared with spot |
+| --- | --- |
+| [Pacifica](https://app.pacifica.fi/trade/SOL) | Perpetual trade candles in USDC |
+| [Phoenix Perp](https://www.phoenix.trade/SOL) | Finalized exchange candles in USDC |
+| [Jupiter Perps](https://jup.ag/perps/long/SOL) | Pyth oracle prices in USD |
+| [GMTrade](https://gmtrade.xyz/trade/SOL-USD) | Chart reference prices in USD |
 
-Plans and imported history stay in Chrome. Automatic activity is on by default. History lookups send your public address to the exchange or its data provider. Choose **Review → Turn off auto view** to stop automatic lookups. Perp Atlas does not sign transactions, submit orders or block them.
+BULK uses perpetual trade candles in USD. Oracle and chart prices cannot establish an execution price. [Market coverage](README.en.md#how-market-comparisons-work) · [History availability](README.en.md#when-review-is-unavailable)
 
 ## How CoinGecko API is used
 
-The public beta requests [CoinGecko market data](https://www.coingecko.com/) and Crypto Briefing reports for the selected asset and time. **CoinGecko** shows price changes over 1 hour, 6 hours, 24 hours and 7 days when observations are available. Compare the change in daily volume with the price move. If coverage is sparse, the panel can also show headlines indexed by CoinGecko. These are for reading only. Perp Atlas also aligns spot candles from [GeckoTerminal](https://www.geckoterminal.com/) with exchange candles and fill timestamps. [How the review uses market data and news](README.en.md#fundamentals-and-market-data)
+- **Market context.** The [hosted service](server/fundamentals-collection.js) reads `/coins/{id}/market_chart/range` from [CoinGecko](https://www.coingecko.com/). It matches USD prices, market cap and volume by timestamp. The candle review uses observations available through the selected close and keeps later news separate.
+- **Historical tests.** [GeckoTerminal](https://www.geckoterminal.com/) supplies pool candles through `/networks/solana/pools/{pool}/ohlcv/minute`. The [backtest](extension/candle-replay.js) matches five-minute spot direction and volume relative to the prior 12 candles, then uses exchange prices to estimate P&L. If there are too few matches, the Simulator can switch to scheduled entries. Check the rule shown above the results.
 
 ## How Solana is used
 
-The five integrations read public market and account data from Solana perpetual exchanges. For SOL, the Jupiter panel compares Pyth oracle prices with the Orca SOL/USDC pool on Solana. Optional checks can read public Solana transactions to verify Jupiter and GMTrade order submissions.
+The extension compares BULK perpetual candles with spot candles from swaps in the [Orca SOL/USDC pool on Solana](https://www.geckoterminal.com/solana/pools/Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE) over the same UTC interval. The [pool registry](extension/spot-series.js) identifies the pool and token mints. You can verify the move against on-chain activity without connecting a wallet. Optional [order checks](README.en.md#check-one-submission-result) read finalized Solana transactions for Jupiter and GMTrade.
+
+## What we built since December 1, 2026
+
+Perp Atlas started on [December 8](https://github.com/yukikm/trade-extension/commit/c00b397) for [Long Tail · Trading & Financial Markets](https://superteam.fun/earn/listing/long-tail-trading-and-financial-markets-with-coingecko-data). Development during the hackathon included the [first Chrome extension](https://github.com/yukikm/trade-extension/commit/cc64fa7), all five exchange integrations, spot comparisons, trade reviews and the simulator.
 
 ## Setup and troubleshooting
 
-**Move and resize the panel.** Drag the title bar to move the panel and a corner to change its width and height. The browser remembers your layout for each exchange. Double-click an empty part of the title bar to reset it. For keyboard control, focus the dots at the top left or the grip at the bottom right and use the arrow keys.
+- **Panel missing?** Reload BULK after installing. Click **Extensions → Perp Atlas** on the trading tab to reopen it. Drag a corner to resize. To change the language, open Perp Atlas on a non-exchange tab, use the language button and reload BULK.
+- **Missing data?** If a review expires or reports are unavailable, click **Refresh**. If rate-limited, wait before retrying. For a candle with no usable trades, [pick another closed candle](README.en.md#inspect-a-candle-without-leaving-the-exchange).
+- **Different comparison?** The AI test needs at least ten entry signals. **Local pick** indicates a local fallback. If the selected setup matches yours, it appears once. You can still check the target and stop without AI.
+- **Finished testing?** Disable Perp Atlas at `chrome://extensions`. Removing it can erase saved plans and history.
 
-- **From source** — Run `git clone https://github.com/yukikm/trade-extension.git` and select the [extension/](extension/) folder in **Load unpacked**. The live price check works directly. The [published beta](https://github.com/yukikm/trade-extension/releases/tag/v0.39.2-beta) includes hosted news analysis. The source version uses the [optional local API](server/README.md#personal-local-setup) and [.env.example](.env.example) for that feature.
-- **Panel missing** — Reload a supported trading page and click **Extensions → Perp Atlas** in Chrome. On other sites this opens the dashboard. To change the interface language, use the dashboard’s top-right language button, then reload the trading tab.
-- **Missing prices or news** — Confirm the symbol and UTC time, then check the message in the affected section. Coverage varies by asset and date. If you see a rate limit, wait before choosing **Refresh**. With automatic reviews enabled, a fresh review uses another request.
-- **Uninstall** — Remove Perp Atlas at `chrome://extensions`. Removing it can erase locally saved plans and history.
+## Run from source
 
-[Release source](https://github.com/yukikm/trade-extension/tree/v0.39.2-beta) · [User guide](README.en.md) · [Market data and calculations](README.en.md#how-market-comparisons-work) · [Build and verification](README.en.md#build-and-verify-a-release) · [Formal verification](verification/README.md)
+In a [source checkout](https://github.com/yukikm/trade-extension/tree/v0.39.2-beta), select the [`extension/`](extension/) folder in **Load unpacked**. Public price checks work without a build. For hosted news and AI, use the beta ZIP above. Keep only one edition enabled.
+
+For the optional local market API, copy [`.env.example`](.env.example) to `.env` in the repository root. Leave the keys blank for public data. Run `node --env-file=.env server/market-api.js` with Node.js 22.13 or later. The API listens on `http://127.0.0.1:8787`. [Local news and AI](server/README.md#personal-local-setup) require separate credentials. Keep those on the server and never commit `.env`.
+
+[User guide](README.en.md) · [Build and verification](README.en.md#build-and-verify-a-release) · [Formal verification](verification/README.md)
