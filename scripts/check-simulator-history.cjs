@@ -80,13 +80,28 @@ function journal() {
     await page.keyboard.press('End');
     assert.match(await panel.read(root => root.getElementById('ten-total').textContent), /^\+\$/);
     await panel.read(root => { root.getElementById('ten-plan').open = false; });
+    // Reproduce Chrome loading about:srcdoc on insertion despite the correct
+    // extension src. Exercise both one-use handoffs with the actual MV3 worker.
+    await panel.read(root => {
+      const observer = new MutationObserver(() => {
+        const frame = root.querySelector('#panel-detail iframe');
+        if (!frame || frame.hasAttribute('data-empty-at-insert')) return;
+        frame.setAttribute('data-empty-at-insert','');
+        frame.setAttribute('srcdoc','');
+      });
+      observer.observe(root, { childList:true, subtree:true });
+    });
+    const recovered = () => panel.read(root =>
+      !!root.querySelector('#panel-detail iframe[data-empty-at-insert]:not([srcdoc])'));
     const matches = await panel.openDetail('#order-history', '#save:enabled');
+    assert.ok(await recovered(), 'trade details recovered from an empty srcdoc');
     await matches.locator('#similar-outcomes[open]').waitFor();
     assert.ok(await matches.locator('#similar-heading').evaluate(n => n === document.activeElement));
     assert.match(await matches.locator('#similar-trades').innerText(), /\$3\.00/);
     await panel.closeDetail(matches);
     await pauseUntil(async () => (await panel.observation())?.ready);
     const frame = await panel.openDetail('#order-ai', '#save:enabled');
+    assert.ok(await recovered(), 'AI comparison recovered from an empty srcdoc');
     const question = frame.locator('#explain-history .ai-question');
     await question.waitFor();
     assert.ok(await question.evaluate(node => node === document.activeElement));

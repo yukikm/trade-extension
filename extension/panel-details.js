@@ -136,7 +136,16 @@
       frame.referrerPolicy = 'no-referrer';
       frame.title = view === 'daily-editor' ? tr('当日の確定損益','Realized P&L') :
         view === 'fundamentals' ? tr('AI総合分析','AI analysis') : tr('分析と取引レビュー','Analysis and trade review');
-      frame.src = chrome.runtime.getURL('panel.html') + '#' + key;
+      const bootstrap = chrome.runtime.getURL('panel.html') + '#' + key;
+      frame.src = bootstrap;
+      // An empty srcdoc can be added as the frame is inserted. It takes
+      // precedence over src and leaves this view at about:srcdoc. Restore
+      // our own unchanged bootstrap once, before any document is bound.
+      frame.addEventListener('load', () => {
+        if (state?.frame === frame && !state.failed && !state.documentId && active() &&
+            frame.src === bootstrap && frame.getAttribute('srcdoc') === '')
+          frame.removeAttribute('srcdoc');
+      }, {once:true});
       clearTimeout(timer);
       state = {view, href, key, frame, request, retried, scroll:state?.scroll ?? card.scrollTop, focus:state?.focus ?? shadow.activeElement ?? lastFocus};
       revision++;
