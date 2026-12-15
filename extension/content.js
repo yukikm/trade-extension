@@ -439,8 +439,8 @@
         pnl, replay,
         button('replay-refresh',tr('市場データを再取得','Retry market data'),{hidden:''}),
         el('p', {id:'order-ai-notice',class:'note',hidden:''},
-          tr('AI検証では前半の成績の傾向だけをOpenAIに送ります。',
-            'Only early performance trends are shared with OpenAI.')),
+          tr('OpenAIには候補の順位・損益の正負・件数の区分だけを送ります。',
+            'OpenAI receives only ranks, P&L signs and trade count ranges.')),
         button('order-ai', publicComparisons ? tr('AIで他の条件を検証する', 'Test other conditions with AI') :
           tr('他の条件を検証する','Test other conditions'), {disabled:''}),
         p('action-status','status')));

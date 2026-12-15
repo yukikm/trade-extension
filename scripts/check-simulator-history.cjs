@@ -65,13 +65,11 @@ async function checkSparseMarkets(page, beta, extensionId) {
     root.getElementById('replay-verdict').dataset.outcome === 'loss'));
   const detail = await mon.openDetail('#order-ai','#bracket-report');
   const report = detail.locator('#bracket-report');
-  await report.locator('#strategy-summary').waitFor();
-  assert.match(await report.locator('.eyebrow').innerText(), /MON.*15分ごと.*通りを試算/);
-  if (beta) await report.locator('#strategy-validation .ai-result').waitFor();
-  const current = report.locator('#strategy-validation table.strategy-pick tbody tr');
-  await current.first().waitFor();
-  assert.deepEqual(await current.evaluateAll(rows => rows.slice(0,5).map(row => row.cells[1].innerText)),
-    ['ロング','15分ごと','15分','2%','1%']);
+  const comparison = await checkComparison(report,beta);
+  assert.match(await report.locator('.eyebrow').innerText(), /MON.*15分ごと/);
+  assert.deepEqual(comparison[0],['ロング','15分ごと','15分','2%','1%']);
+  assert.deepEqual(comparison[1],['ショート','15分ごと','5分','2%','1%']);
+  assert.match(await report.innerText(), /8件.*(?:偶然|参考|少な)/s);
   await mon.closeDetail(detail);
 
   // A user-selected hourly rule stays hourly even though automatic mode
@@ -88,6 +86,19 @@ async function checkSparseMarkets(page, beta, extensionId) {
   await pauseUntil(() => mon.read(root => root.getElementById('replay-count').innerText.startsWith('8/72件を検証')),
     5000, 'MON explicit hourly replay');
   assert.equal((await mon.observation()).entryPrice, 0.021);
+
+  // Now the positive training leader is the user's own plan. Avoid
+  // presenting identical settings as an improvement.
+  await mon.manage();
+  await mon.select('signal-mode','quarterHourly');
+  await mon.select('hold','5');
+  await mon.simulator();
+  await mon.select('side','short');
+  await pauseUntil(() => mon.read(root => root.getElementById('replay-verdict').dataset.outcome === 'gain' &&
+    !root.getElementById('order-ai').disabled), 5000, 'MON profitable short');
+  const own = await mon.openDetail('#order-ai','#bracket-report');
+  await checkSamePlan(own.locator('#bracket-report'),beta,'plan');
+  await mon.closeDetail(own);
 
   // Interrupt a pending history load after the fixed-price estimate is
   // ready. Headless Chromium keeps background pages visible, so dispatch
@@ -150,39 +161,80 @@ function checkSelection(input, profitable) {
   });
 }
 
-async function checkStrategies(report, withAI) {
-  const summary = report.locator('#strategy-summary');
-  await summary.waitFor();
-  assert.match(await report.locator('.eyebrow').innerText(),/800通りを試算、785通りを集計/);
+// Read rendered text only. The selection and validation periods remain
+// available in the folded details, never in the primary result.
+const technical = /前半|後半|ホールドアウト|学習期間|訓練期間|接続コード|利用枠を照会する|この内容で説明を作る/;
+async function checkResult(report, withAI, outcome) {
   const validation = report.locator('#strategy-validation');
-  if (withAI) {
-    await validation.locator('.ai-result').waitFor();
-    assert.match(await validation.textContent(),/AIが前半だけで選んだ条件/);
-  } else {
-    await validation.filter({hasText:'前半の平均損益が最高の条件'}).waitFor();
-    assert.equal(await validation.locator('.ai-result').count(),0);
-  }
+  if (outcome !== 'insufficient')
+    await validation.locator(withAI ? '.ai-result' : '.local-result').waitFor();
+  const heading = validation.locator('h1');
+  await heading.waitFor();
+  assert.equal(await heading.getAttribute('data-outcome'),outcome);
+  assert.equal(await report.locator('details[open]').count(),0);
+  assert.doesNotMatch(await report.innerText(),technical);
+  if (outcome !== 'insufficient') assert.match(await validation.innerText(),/費用|手数料/);
+  return validation;
+}
+
+async function checkSamePlan(report, withAI, outcome) {
+  const validation = await checkResult(report,withAI,outcome);
+  const positive = outcome === 'plan';
+  assert.match(await validation.locator('h1').innerText(),positive ? /あなたのプラン.*黒字/ : /あなたのプラン.*赤字/);
+  const text = await validation.innerText();
+  assert.match(text,/あなたのプランと同じ/);
+  assert.match(text,positive ? /過去8件の試算/ : /過去7件の試算/);
+  assert.match(text,positive ? /勝率\s*100%/ : /勝率\s*0%/);
+  assert.match(text,positive ? /1回平均.*\+<\$0\.01/s : /1回平均.*-\$0\.22/s);
+  assert.equal(await validation.locator('table.strategy-pick').count(),0);
+}
+
+async function checkComparison(report, withAI) {
+  const validation = await checkResult(report,withAI,'improved');
+  assert.match(await validation.locator('h1').innerText(),/条件を変えると黒字/);
+  assert.match(await validation.innerText(),/同じ相場\d+件で.*比較/);
   const table = validation.locator('table.strategy-pick');
   await table.waitFor();
-  assert.match(await table.locator('thead').innerText(), /あなたの取引プラン/);
-  const columns = await table.locator('tbody tr').evaluateAll(rows =>
-    [1,2].map(c => rows.slice(0,5).map(row => row.cells[c].innerText)));
+  assert.deepEqual((await table.locator('thead th').allInnerTexts()).slice(1),
+    ['あなたのプラン',withAI ? 'AIの候補' : '比較候補']);
+  const rows = await table.locator('tbody tr').evaluateAll(rows =>
+    rows.map(row => [...row.cells].map(cell => cell.innerText)));
+  assert.deepEqual(rows.map(row => row[0]),['売買方向','入る時刻','最長保有','利確幅','損切幅','勝率','1回平均']);
+  assert.deepEqual(rows[5].slice(1),['0%','100%']);
+  assert.deepEqual(await table.locator('tbody .changed').allInnerTexts(),
+    rows.slice(0,5).filter(([,a,b]) => a !== b).map(row => row[2]));
+  assert.match(rows[6][1],/^-<?\$/);
+  assert.match(rows[6][2],/^\+<?\$/);
+  assert.match(await validation.locator('.profit-change').innerText(),/1回平均の損益が\$[\d.]+改善|1回あたりの改善額は1セント未満/);
+  return [1,2].map(c => rows.slice(0,5).map(row => row[c]));
+}
+
+async function checkStrategies(report, withAI) {
+  const columns = await checkComparison(report,withAI);
   assert.deepEqual(columns[0],['ロング','毎時00分','15分','2%','1%']);
   assert.deepEqual(columns[1],withAI ? ['ロング','毎時15分','5分','2%','1%'] :
     ['ショート','毎時30分','60分','2%','1%']);
   const pick = columns[1].join(' ');
-  assert.match(await table.innerText(),/後半の共通.*件/s);
-  assert.equal(await validation.locator('h1').getAttribute('data-outcome'),'improved');
+  const validation = report.locator('#strategy-validation');
   const rationale = validation.locator('details.reason');
   await rationale.locator('summary').click();
-  assert.match(await rationale.innerText(),/前半.*件/s);
+  assert.match(await rationale.innerText(),/前半.*(?:70%|7割).*後半.*(?:30%|3割)/s);
   assert.match(await rationale.innerText(), /後半もプラス/);
   assert.match(await validation.locator('.periods').innerText(),/前半.*後半/s);
   await rationale.locator('summary').click();
-  if (!await summary.evaluate(e => e.open)) await summary.locator(':scope > summary').click();
+  const summary = report.locator('#strategy-summary');
+  await summary.locator(':scope > summary').click();
   const text = await summary.innerText();
+  assert.match(text,/800通りを試算、785通りを集計/);
   for (const label of ['ロング','毎時00分','15分','件','勝率','1回平均','+$','-$']) assert.ok(text.includes(label),text);
-  assert.doesNotMatch(await report.innerText(), /接続コード|利用枠を照会する|この内容で説明を作る/);
+  const method = summary.locator('summary').filter({hasText:'試した条件と集計方法'});
+  await method.click();
+  const explanation = await method.locator('..').innerText();
+  assert.match(explanation,/前半.*7割.*後半.*3割/s);
+  assert.match(explanation,/全期間10件.*前半5件.*後半3件/s);
+  assert.match(explanation,/手数料.*滑り.*保有費用/s);
+  await method.click();
+  await summary.locator(':scope > summary').click();
   return pick;
 }
 
@@ -271,6 +323,7 @@ async function check(extensionPath) {
   const { explanationSpec } = await import('../extension/explanation-contract.js');
   const { ZEC, ETH, BTC } = (await import('../extension/spot-series.js')).knownSpotSeries;
   const unexpected = [], comparisons = [];
+  const firstSelection = Promise.withResolvers();
   const context = await launchInstalled('ja-JP', [], { offline: true, extensionPath });
   let sparse = false, missingEarly = false, failOnce = false, spotLimited = false;
   try {
@@ -285,6 +338,7 @@ async function check(extensionPath) {
         if (schema && request.serviceWorker() && !headers.authorization && !headers.cookie && !headers.referer &&
             /^[0-9a-f-]{36}$/.test(headers['x-request-id'])) {
           comparisons.push(input);
+          if (input.task === 'strategy_select') await firstSelection.promise;
           if (failOnce) {
             failOnce = false;
             return route.fulfill({ status:503, json:{code:'source_unavailable'} });
@@ -474,8 +528,22 @@ async function check(extensionPath) {
     // crosses both barriers in every candle, so the nested matched
     // comparison must still withhold its results.
     await panel.simulator();
+    const notice = await panel.read(root => {
+      const node = root.getElementById('order-ai-notice');
+      return node.checkVisibility() ? node.innerText : '';
+    });
+    if (beta) assert.match(notice,/OpenAI/);
+    else assert.equal(notice,'');
+    assert.doesNotMatch(notice,technical);
     const losing = await panel.openDetail('#order-ai', '#bracket-report');
-    await losing.locator('#strategy-validation h1[data-outcome=insufficient]').waitFor();
+    if (beta) {
+      const loading = losing.locator('#strategy-validation');
+      await loading.waitFor();
+      assert.match(await loading.innerText(),/AI/);
+      assert.doesNotMatch(await losing.locator('#bracket-report').innerText(),technical);
+      firstSelection.resolve();
+    }
+    await checkSamePlan(losing.locator('#bracket-report'),beta,'loss');
     await losing.locator('#strategy-summary > summary').click();
     await losing.locator('#strategy-summary').filter({hasText:'利益が出た条件はありません'}).waitFor();
     if (beta) {
@@ -521,6 +589,7 @@ async function check(extensionPath) {
     assert.equal(await report.locator('#strategy-summary').evaluate(e => e.open),false);
     const pick = await checkStrategies(report, beta);
     if (beta) checkSelection(comparisons[2], true);
+    await report.locator('#strategy-summary > summary').click();
     const changes = report.locator('#strategy-summary .differences');
     await changes.locator('summary').click();
     const pairedRows = await changes.locator('tbody tr').allInnerTexts();
@@ -580,7 +649,9 @@ async function check(extensionPath) {
     assert.equal(await eth.read(root => root.getElementById('replay-verdict').dataset.outcome), 'insufficient',
       'a thin replay should not suggest that the plan has a reliable result');
     const insufficient = await eth.openDetail('#order-ai','#bracket-report');
-    await insufficient.locator('#strategy-validation h1[data-outcome=insufficient]').waitFor();
+    const thin = await checkResult(insufficient.locator('#bracket-report'),false,'insufficient');
+    assert.equal(await thin.locator('table.strategy-pick').count(),0);
+    assert.match(await thin.innerText(),/不足|少な|足りません/);
     await insufficient.locator('#strategy-summary > summary').click();
     await insufficient.locator('#strategy-summary').filter({hasText:'比較できる取引が足りません'}).waitFor();
     assert.equal(await insufficient.locator('#strategy-validation .ai-result').count(),0);
@@ -590,12 +661,13 @@ async function check(extensionPath) {
     await checkSparseMarkets(page, beta, manifest.id);
     assert.ok(spotLimited, 'BTC spot request received HTTP 429');
     assert.deepEqual(unexpected, []);
-    assert.equal(comparisons.length, beta ? 6 : 0, 'only MON requested a strategy comparison');
+    assert.equal(comparisons.length, beta ? 7 : 0, 'only the two MON plans requested strategy comparisons');
     if (beta) assert.equal(comparisons.at(-1).task, 'strategy_select');
+    console.log('PASS matched win rate and net P&L, own-plan gains and losses, insufficient data, folded methods');
     console.log('PASS BULK MON 35/288 quarter-hour replay and strategy report, DOGE without fills, BTC spot HTTP 429');
     console.log(beta ? 'PASS packaged beta, one-click history and strategy search, training-only AI shortlist, offline TP/SL comparison, single-use receipts and manual retry'
       : 'PASS local long/short, delayed entries, hold times, 25 exit pairs, profit and insufficient-evidence verdicts, private match details, history preview, side change and account replacement');
-  } finally { await context.close(); }
+  } finally { firstSelection.resolve(); await context.close(); }
 }
 
 (async () => {

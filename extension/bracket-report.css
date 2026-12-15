@@ -35,8 +35,13 @@ td:last-child,th:last-child {padding-right:0}
 .periods .num {font-weight:650; font-size:16px;}
 .periods > div:last-child {text-align:right}
 #strategy-validation h1[data-outcome] {line-height:1.55;word-break:normal;line-break:strict}
-#strategy-validation h1[data-outcome=plan] {color:var(--green)}
-#strategy-validation h1[data-outcome=improved] {color:var(--action)}
+#strategy-validation h1:is([data-outcome=plan],[data-outcome=improved]) {color:var(--green)}
+#strategy-validation h1[data-outcome=loss] {color:var(--red)}
+#strategy-validation .profit-change {padding-block:4px;font-weight:600;line-height:1.6}
+#strategy-validation .single-result {display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 16px}
+#strategy-validation .single-result .note {width:100%}
+#strategy-validation .single-result div:last-child {margin-left:auto}
+#strategy-validation .reason[open] > p + p {margin-top:8px}
 #strategy-validation .periods .note {font-size:12px}
 #strategy-validation .periods small {display:inline-block;margin-right:4px;color:var(--muted)}
 .differences summary {padding-block:5px;color:var(--accent)}
@@ -70,10 +75,12 @@ div.strategy-pick span {color:var(--muted)}
 .leader .strategy-pick strong,#strategy-validation div.strategy-pick strong {font-size:15px}
 div.strategy-pick small,.reason summary,.strategy-pick .changed {color:var(--accent)}
 table.strategy-pick th:first-child {width:29%}
-table.strategy-pick thead th:last-child {color:var(--ink);font-weight:650}
+table.strategy-pick thead th:not(:first-child) {color:var(--ink);font-weight:650}
 table.strategy-pick .changed {font-weight:650}
 table.strategy-pick small {display:block}
 table.strategy-pick td {font-size:13px}
+table.strategy-pick .key-amount {font-size:clamp(12px,4vw,15px)}
+table.strategy-pick tr:nth-last-child(2):has(.num) td {font-weight:600}
 table.strategy-pick tbody tr:has(.key-amount) {background:var(--soft)}
 table.strategy-pick tbody tr:has(.key-amount) > * {border-bottom:0;padding-block:8px}
 table.strategy-pick tbody tr:has(.key-amount) th {padding-left:6px}

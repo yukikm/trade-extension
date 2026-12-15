@@ -759,8 +759,8 @@
         if (!publicComparisons || canSearchStrategies(estimate)) {
           view.append(detailButton(publicComparisons ? tr('AIで他の条件を検証する', 'Test other conditions with AI') :
             tr('AI解説を確認', 'Review AI explanation'), 'order-explain', publicComparisons ? 'brackets' : 'explain', valid, estimate.id));
-          if (publicComparisons) view.append(note(tr('OpenAIには前半の成績の傾向だけを送ります。',
-            'Only early performance trends are shared with OpenAI.')));
+          if (publicComparisons) view.append(note(tr('OpenAIには候補の順位・損益の正負・件数の区分だけを送ります。',
+            'OpenAI receives only ranks, P&L signs and trade count ranges.')));
         }
       } else {
         // Prefer the matching records and backfill controls over sending the

@@ -6,7 +6,7 @@ Perp Atlas supports **BULK, Pacifica, Phoenix Perp, Jupiter Perps and GMTrade on
 
 ## Install the extension
 
-1. Download and unzip the [v0.37.1 public beta](https://github.com/yukikm/trade-extension/releases/download/v0.37.1-beta/perp-atlas-0.37.1-beta.zip). Keep the extracted folder. If you are working from a source checkout, use its `extension/` folder directly.
+1. Download and unzip the [v0.38.0 public beta](https://github.com/yukikm/trade-extension/releases/download/v0.38.0-beta/perp-atlas-0.38.0-beta.zip). Keep the extracted folder. If you are working from a source checkout, use its `extension/` folder directly.
 2. Open `chrome://extensions` in desktop Chrome. Enable **Developer mode**, choose **Load unpacked** and select the folder that directly contains `manifest.json`.
 3. Pin Perp Atlas in Chrome’s Extensions menu and open a [supported market](README.md#supported-exchanges). If the panel is closed, click the extension icon. The dashboard opens on other sites.
 
@@ -24,7 +24,7 @@ To update an unpacked installation, replace the contents of the same folder, cli
 
 ## Use the local panel
 
-The [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.37.1-beta) includes hosted market and news reviews. You can skip this setup when using the beta.
+The [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.38.0-beta) includes hosted market and news reviews. You can skip this setup when using the beta.
 
 For a source checkout, load the `extension/` folder. To add article search and AI reviews, follow the [personal server setup](server/README.md#personal-local-setup) and run `npm run fundamentals`. In **Market → Connect news and AI**, enter the two separate codes from the terminal. Return to the panel and select **Refresh**.
 
@@ -41,7 +41,7 @@ When you request missing spot candles, the data provider receives the pool and t
 
 ## Fundamentals and market data
 
-In the [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.37.1-beta), select **Market**, a closed candle or a dated trade. The extension requests CoinGecko data and English reports from [Crypto Briefing](server/fundamentals-collection.md) for that asset and time. The hosted service runs on Cloudflare and requires no personal API key or invitation for these reviews. The [source build](#use-the-local-panel) uses the local API.
+In the [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.38.0-beta), select **Market**, a closed candle or a dated trade. The extension requests CoinGecko data and English reports from [Crypto Briefing](server/fundamentals-collection.md) for that asset and time. The hosted service runs on Cloudflare and requires no personal API key or invitation for these reviews. The [source build](#use-the-local-panel) uses the local API.
 
 1. **AI review** assesses the available market data and reports. Markets and candles open with an **Overview**. Trades show **Decision at the fill** and **What followed**. Expand **Details** or **Decision details** for price and volume, the timing of reports and conflicting signals. Expanding the review uses the same response.
 2. **CoinGecko** shows the spot price, changes over about 1 hour, 6 hours, 24 hours and 7 days, daily volume and its change from the previous day, and market cap. The 24-hour graph and range use hourly observations. They can miss intrahour extremes. Open **Market details** for the change in market cap, volume as a share of market cap, pool volume compared with the median of the prior 12 candles and, where available, the exchange move and USD close premium or discount. Check the UTC timestamps. The market snapshot and pool candle may differ in time. Missing comparisons are omitted.
@@ -269,13 +269,14 @@ Open a supported trading screen such as [BULK SOL-USD](https://app.bulk.trade/tr
 2. Check **Take profit (%)** and **Stop loss (%)**. The defaults are 2% and 1%. The panel estimates P&L at each exit using a 0.035% fee and 0.02% slippage per side, with no hourly holding cost by default.
 3. Under **How did it perform?**, check average P&L, win rate and the number of trades. Each historical trade uses the same USD notional at the price available then. By default the panel looks for similar five-minute spot moves and volume and tests a 15-minute holding limit. With fewer than ten usable matches, the panel tests entries on the hour over the last 72 hours, then every 15 minutes if needed. These scheduled tests can run on perp data alone when the spot feed is unavailable. The panel uses the first sample with at least ten completed trades, regardless of profit. If all samples fall short, it shows the largest available count and flags insufficient data.
 
-**Optional AI comparison.** In the public beta, **Test other conditions with AI** appears when there are at least ten entry signals. The default test covers 800 combinations of direction, entry time, holding time, target and stop. AI picks one of up to four candidates using only the first 70% of the time window. The extension compares your plan and the candidate on later market signals where both could be tested.
+In the public beta, choose **Test other conditions with AI** when at least ten entry signals are available. Compare your plan and the AI pick by win rate and average P&L after costs. Both figures use the same market signals. If AI picked your own setup, the panel shows it once.
 
-- A positive result for your plan means its average after costs was positive on both the shared signals and all its later trades.
-- An improvement means the alternative had a higher average on shared signals and stayed positive on both the shared signals and all its later trades.
-- The panel reports insufficient evidence when the samples are too small or the gains fail either check. A smaller loss still counts as a loss.
+- If the alternative improved the result, the panel highlights the changed settings and shows the gain in average net P&L as a percentage or an amount. Otherwise, it highlights your plan if it stayed profitable.
+- If neither setup made money after costs, the panel says so. It reports too few trades and mixed results separately.
 
-Both setups need at least ten trades overall, five early and three later, with at least three shared later signals. Missing prices and unclear exits can change the sample. The best result under **Test details → Full period** can look profitable by chance. The extension selects it in hindsight. This ranking has no effect on the comparison above.
+Expand **Test details** for the breakdown of 800 default combinations of direction, entry time, holding time, target and stop. AI picks one of up to four candidates using only the first 70% of the timeline. The comparison uses signals from the remaining period where both setups could be tested. Each setup needs at least ten trades overall, five in the selection period and three in the test period, including at least three shared test signals.
+
+The panel checks each setup’s average on shared test signals and again across all its trades in the test period. A profit requires both averages to be positive. An improvement also requires a higher displayed average on shared signals. If both setups break even or lose money on both checks, the result is no profit. The full-period ranking uses hindsight and has no effect on the verdict.
 
 **Manage** is a separate tab. Open it to save a plan, view backtest details, check an open position or review [safeguards](#check-order-safeguards). **Save or load settings** lets you adjust costs and timing. Active safeguard notices remain visible in **Simulator**. To compare imported trades with the simulation, use **Compare my results with AI** when both groups have at least ten eligible results and verified market and cost data.
 
@@ -344,7 +345,7 @@ npx playwright install chromium
 npm run package
 ```
 
-The build creates `dist/perp-atlas-0.37.1.zip` with `manifest.json` at the archive root. This is the local edition. Use the public beta download for hosted news analysis.
+The build creates `dist/perp-atlas-0.38.0.zip` with `manifest.json` at the archive root. This is the local edition. Use the public beta download for hosted news analysis.
 
 For release checks, run `npm run package:release` to build and verify the local ZIP, hosted beta ZIP and offline demo. Run `npm run check:release -- --browser` to test both packaged editions and the demo in Chromium. Packaging leaves the hosted service unchanged.
 

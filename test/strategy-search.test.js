@@ -70,6 +70,29 @@ test('a sparse market keeps valid rows and compares against the original only on
   assert.equal(result.compare(j, 'unknown'), null);
 });
 
+test('holdout win rates count ties and exclude wins without a matching fill on the other strategy', () => {
+  const input = { ...market(), holdMinutes: 5 };
+  // The final six hourly signals are held out. A long opens at 100 on
+  // the hour and the delayed short opens at 110, each held five minutes.
+  const exits = [[null, 90], [101, null], [101, 90], [99, 90], [100, 120], [100, 110]];
+  exits.forEach(([long, short], i) => {
+    for (const [offset, price] of [[1, long], [4, short]]) {
+      const index = (14 + i) * 12 + offset;
+      if (price == null) input.perp[index].volume = 0;
+      else input.perp[index] = candle(input.perp[index].time, price);
+    }
+  });
+  const report = searchStrategies(input);
+  const delayed = locate(report, { side: 'short', delayMinutes: 15, holdMinutes: 5, targetPct: 2, stopPct: 1 });
+  assert.equal(report.rows[report.current].holdout.winRate, 2 / 5);
+  assert.equal(report.rows[delayed].holdout.winRate, 3 / 5);
+  const shared = report.compare(delayed, 'holdout');
+  assert.equal(shared.count, 4);
+  const stats = row => [row.count, row.wins, row.losses, row.winRate];
+  assert.deepEqual(stats(shared.current), [4, 1, 1, 1 / 4]);
+  assert.deepEqual(stats(shared.candidate), [4, 2, 1, 2 / 4]);
+});
+
 test('matched comparisons can isolate direction with the same delay and exit rule independently of row zero', () => {
   const input = { ...market(), holdMinutes: 5 };
   input.perp[0].volume = 0;
