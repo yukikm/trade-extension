@@ -54,6 +54,13 @@ function modelRequest(input, spec, tier) {
       'Plan a factual explanation for the selected comparison. Use only the provided classifications.',
       'Choose the most informative focus, rank distinct evidence by relevance, and preserve counterexamples.',
       'Choose a caveat and a matching local follow-up. Never infer motives, causes, or recommend a trade.',
+      ...(input.task === 'bracket_compare' ? [
+        'A fixed grid of take-profit and stop-loss distances was replayed at the same entries after costs.',
+        'Selection used earlier mean net P&L only. training_net is its sign for the selection. selection_current includes ties. selection_unchanged means all matched outcomes were identical.',
+        'The alternative is the training winner or, when current settings won, the training runner-up. later_net and current_net are their respective later signs (alternative vs current). All deltas compare the alternative to current on later entries. timing counts changed exit times.',
+        'Prioritize a reversal of the early advantage (compare_periods), a worse downside despite a higher mean (compare_worst), or win counts masking losses (compare_wins). Otherwise use compare_exits to explain changed or identical exit timing. Target and stop triggers need not be winning and losing fills.',
+        'Use open_exits for exit timing or triggers, open_periods for other comparisons. Do not select settings from later results.',
+      ] : []),
       ...(spec.focus.includes('size_small') ? [
         'For a size scenario, compare only the listed options. Use the binding constraint and the budget buffer after a stop at the upper size. Preserve budget when the buffer is tight. Waiting or deferring is allowed.',
       ] : []),

@@ -97,7 +97,7 @@ test('Workers runtime accepts only pinned beta callers, bounded unique input and
   assert.equal(calls(), 0);
 });
 
-test('public comparisons cover all six cases without credentials, usage limits or raw identifiers', async t => {
+test('public comparisons cover the six original cases without credentials, usage limits or raw identifiers', async t => {
   const path = 'public/explanations';
   const requests = [];
   const { send, calls } = await start(t, { invites:[], onCall(body, headers) {
@@ -118,6 +118,35 @@ test('public comparisons cover all six cases without credentials, usage limits o
   await send('explanations', 401, { body:examples[0], id:randomUUID() });
   await send('assistance', 401, { body:examples[0], id:randomUUID() });
   assert.equal(calls(), inputs.length);
+});
+
+test('public bracket comparisons send only fixed categories and reject private or inconsistent facts', async t => {
+  const path = 'public/explanations';
+  const input = {
+    version:2, locale:'ja', task:'bracket_compare', scope:'public', basis:'matched_entries',
+    facts:['selection_candidate', 'training_net_negative', 'later_net_positive', 'current_net_negative',
+      'later_mean_higher', 'later_wins_more', 'later_worst_lower', 'timing_some',
+      'target_more', 'stop_fewer', 'time_same', 'later_3_9'],
+    limits:['held_out'],
+  };
+  const { send, calls } = await start(t, { invites:[], onCall(body) {
+    assert.deepEqual(JSON.parse(body.input), input);
+    assert.equal(body.store, false);
+    assert.match(body.instructions, /earlier mean net P&L only/);
+    const fields = body.text.format.schema.properties;
+    assert.ok(fields.focus.enum.includes('compare_worst'));
+    assert.deepEqual(fields.next.enum, ['open_periods', 'open_exits']);
+  } });
+  for (const body of [
+    { ...input, targetPct:2 }, { ...input, scope:'personal' },
+    { ...input, facts:input.facts.with(2, 'later_net_49.99') },
+    { ...input, facts:input.facts.with(4, 'later_mean_lower') },
+    { ...input, facts:input.facts.with(9, 'stop_same') },
+  ]) await send(path, 400, { body, id:randomUUID() });
+  assert.equal(calls(), 0);
+  const { explanation } = await send(path, 200, { body:input, id:randomUUID() });
+  assert.ok(validExplanation(input, explanation));
+  assert.equal(calls(), 1);
 });
 
 test('public comparisons reject wrong callers, unexpected credentials and noncategorical requests before generation', async t => {

@@ -41,6 +41,13 @@ async function start({ view, href, tabId }) {
   const url = new URL(href);
   if (!['dashboard','daily-editor','fundamentals'].includes(view) ||
       url.href.split(/[?#]/)[0] !== chrome.runtime.getURL(view + '.html')) throw Error();
+  if (view === 'dashboard' && url.hash === '#brackets') {
+    // The authenticated panel can replay its own frozen snapshot without
+    // booting the dashboard, querying history or refreshing market prices.
+    history.replaceState(null, '', location.pathname + url.search + url.hash);
+    const { openBracketReport } = await import('./bracket-report.js');
+    return openBracketReport(url, notify);
+  }
   const response = await fetch(chrome.runtime.getURL(view + '.html'));
   if (!response.ok) throw Error();
   const page = new DOMParser().parseFromString(await response.text(), 'text/html');

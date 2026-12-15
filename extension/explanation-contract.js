@@ -4,6 +4,8 @@ const signs = prefix => ['negative', 'positive', 'flat'].map(sign => prefix + '_
 const bands = prefix => [prefix + '_10_29', prefix + '_30_plus'];
 const directions = prefix => ['up', 'down', 'flat'].map(sign => prefix + '_' + sign);
 const sizes = prefix => ['larger', 'smaller', 'similar'].map(size => prefix + '_' + size);
+const changes = prefix => ['more', 'fewer', 'same'].map(change => prefix + '_' + change);
+const differences = prefix => ['higher', 'lower', 'same'].map(change => prefix + '_' + change);
 const component = '(size|entry|exit|cost|residual)';
 const largest = new RegExp('^' + component + '_largest_(positive|negative)$');
 const second = new RegExp('^' + component + '_(positive|negative)$');
@@ -23,6 +25,29 @@ export function explanationSpec(input) {
   const spec = (focus, required, next, detail = false) => ({
     focus, required, evidence: [...facts], caveat: [limit], next, detail,
   });
+  if (task === 'bracket_compare' && scope === 'public' && basis === 'matched_entries' &&
+      ['held_out', 'overlapping_periods'].includes(limit) &&
+      matches(facts, ['selection_candidate', 'selection_current', 'selection_unchanged'],
+        signs('training_net'), signs('later_net'), signs('current_net'), differences('later_mean'),
+        changes('later_wins'), differences('later_worst'), ['timing_none', 'timing_some', 'timing_all'],
+        changes('target'), changes('stop'), changes('time'), ['later_3_9', ...bands('later')])) {
+    // All holdout deltas compare the same alternative against the user's settings.
+    const [selection, , alternative, current, mean, wins, worst, timing] = facts;
+    const sign = fact => fact.endsWith('_positive') ? 1 : fact.endsWith('_negative') ? -1 : 0;
+    const direction = sign(alternative) - sign(current);
+    if ((direction || !sign(current)) &&
+        mean !== (direction > 0 ? 'later_mean_higher' : direction < 0 ? 'later_mean_lower' : 'later_mean_same')) return null;
+    const equal = mean === 'later_mean_same' && wins === 'later_wins_same' && worst === 'later_worst_same';
+    if (!equal && (timing === 'timing_none' || selection === 'selection_unchanged')) return null;
+    // Every shared trade exits exactly once. More triggers of one kind
+    // must be offset by fewer of another kind.
+    const exits = facts.slice(8, 11);
+    if (exits.some(x => x.endsWith('_more')) !== exits.some(x => x.endsWith('_fewer'))) return null;
+    const focus = ['compare_periods', 'compare_exits'];
+    if (wins !== 'later_wins_same' || mean !== 'later_mean_same') focus.push('compare_wins');
+    if (worst !== 'later_worst_same') focus.push('compare_worst');
+    return spec(focus, [alternative, current], ['open_periods', 'open_exits']);
+  }
   if (task === 'size_compare' && scope === 'public' && basis === 'common_sample' &&
       ['hypothetical', 'overlapping_periods'].includes(limit) &&
       matches(facts, ['common_sample'], signs('larger_mean'), signs('smaller_mean'),

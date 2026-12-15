@@ -10,6 +10,21 @@ const { replaceJournal } = require('./history-fixture.cjs');
 
 const venue = 'https://app.bulk.trade/trade/SOL-USD';
 const bar = 300_000;
+// Every hour begins at 100. Two paths favour a tighter target or a wider
+// stop. A third keeps falling and penalizes the very widest stop. Repeat
+// these paths in both windows so the winner must change both percentages.
+function hourlyBar(time) {
+  const slot = Math.floor(time / bar) % 12;
+  const phase = Math.floor(time / (12 * bar)) % 6;
+  const path = phase === 0
+    ? [[100,100.1,98.3,98.4], [98.4,98.5,97.8,97.9], [97.9,98,97.8,97.9]]
+    : phase % 2
+      ? [[100,100.8,99.9,100.7], [100.7,100.8,98.9,99], [99,99.1,98.9,99]]
+      : [[100,100.1,98.9,99], [99,100.8,98.9,100.7], [100.7,100.8,100.1,100.2]];
+  const price = path[2][3];
+  return [time, ...(path[slot] ?? (slot === 3 ? [price,101,price,101] : [101,101,101,101])), 10];
+}
+
 function journal() {
   const start = Math.floor(Date.now() / bar) * bar - 30 * bar;
   const fill = { type: 'fill', venue: 'bulk', symbol: 'SOL-USD', account: 'fixture', quantity: 1, fee: '0.5' };
@@ -29,7 +44,7 @@ async function check(extensionPath) {
   const {ZEC:spec} = (await import('../extension/spot-series.js')).knownSpotSeries;
   const unexpected = [], comparisons = [];
   const context = await launchInstalled('ja-JP', [], { offline: true, extensionPath });
-  let sparse = false;
+  let sparse = false, failOnce = false;
   try {
     context.setDefaultTimeout(7000);
     await context.route(/^https?:/, async route => {
@@ -42,6 +57,10 @@ async function check(extensionPath) {
         if (schema && request.serviceWorker() && !headers.authorization && !headers.cookie && !headers.referer &&
             /^[0-9a-f-]{36}$/.test(headers['x-request-id'])) {
           comparisons.push(input);
+          if (failOnce) {
+            failOnce = false;
+            return route.fulfill({ status:503, json:{code:'source_unavailable'} });
+          }
           return route.fulfill({ json: { explanation: {
             focus:schema.focus[0], evidence:schema.required, caveat:schema.caveat[0], next:schema.next[0],
           } } });
@@ -62,8 +81,10 @@ async function check(extensionPath) {
       if (sparse) {
         // The hourly test has enough price bars, but no valid volume
         // baseline can be established for a similar-market replay.
-        const values = Array.from({length:864}, (_,i) => [(end - (864 - i) * bar) / (spot ? 1000 : 1),
-          100, 101, 99, 101, spot ? 0 : 10]);
+        const values = Array.from({length:864}, (_,i) => {
+          const time = end - (864 - i) * bar;
+          return spot ? [time / 1000, 100, 101, 99, 101, 0] : hourlyBar(time);
+        });
         const meta = {base:{address:spec.token,coingecko_coin_id:spec.coin},
           quote:{address:spec.counter,coingecko_coin_id:spec.counterCoin}};
         return route.fulfill({json:spot ? {meta,data:{attributes:{ohlcv_list:values}}} : values});
@@ -125,12 +146,23 @@ async function check(extensionPath) {
     await panel.closeDetail(matches);
     await pauseUntil(async () => (await panel.observation())?.ready);
     assert.deepEqual(comparisons, [], 'reviewing matches must not send a comparison');
-    if (beta) {
-      await panel.read(root => root.getElementById('order-ai').click());
+    const label = beta ? 'AIで利確・損切を比較' : '利確・損切を比較';
+    assert.equal(await panel.read(root => root.getElementById('order-ai').textContent), label);
+    for (const id of ['order-history-ai','order-ai']) {
+      assert.ok(await panel.read((root,id) => root.getElementById(id).checkVisibility(),id));
+      await panel.read((root,id) => root.getElementById(id).click(),id);
       assert.equal(await panel.read(root => !!root.getElementById('panel-detail')), false,
         'a synthetic click cannot authorize a comparison');
     }
-    const frame = await panel.openDetail('#order-ai', '#save:enabled');
+    // All 33 baseline entries cross both of the tightest thresholds in
+    // one candle. Their order cannot be recovered, even for the model.
+    const ambiguous = await panel.openDetail('#order-ai', '#bracket-report');
+    await ambiguous.locator('#bracket-summary').filter({hasText:'比較できる取引が足りません'}).waitFor();
+    assert.equal(await ambiguous.locator('#bracket-report .ai-result').count(),0);
+    await panel.closeDetail(ambiguous);
+    await pauseUntil(async () => (await panel.observation())?.ready);
+    assert.deepEqual(comparisons, [], 'ambiguous exits must stay local');
+    const frame = await panel.openDetail('#order-history-ai', '#save:enabled');
     assert.ok(await recovered(), 'AI comparison recovered from an empty srcdoc');
     const question = frame.locator('#explain-history .ai-question');
     await question.waitFor();
@@ -159,8 +191,12 @@ async function check(extensionPath) {
     await panel.select('side', 'short');
     await pauseUntil(async () => (await panel.observation())?.ready);
     assert.deepEqual(await stats(), ['1件', '100.0%', '+$1.00']);
-    assert.match(await panel.read(root => root.getElementById('order-ai').textContent), /数量別/,
+    assert.equal(await panel.read(root => root.getElementById('order-history-ai').checkVisibility()), false,
       'one personal match cannot enable a personal AI comparison');
+    assert.equal(await panel.read(root => root.getElementById('order-ai').textContent), label);
+    await panel.select('side', 'long');
+    await pauseUntil(async () => (await panel.observation())?.ready);
+    assert.deepEqual(await stats(), ['12件', '66.7%', '+$1.00']);
     // If the ledger changes between the estimate and the explanation, even
     // one remaining account may belong to someone else. Require selection.
     const other = await context.newPage();
@@ -177,7 +213,7 @@ async function check(extensionPath) {
     await replaceJournal(other, next);
     await other.close();
     await page.bringToFront();
-    const changed = await panel.openDetail('#order-ai', '#save:enabled');
+    const changed = await panel.openDetail('#order-history-ai', '#save:enabled');
     const selector = changed.locator('#similar-account');
     await selector.waitFor();
     assert.equal(await selector.inputValue(), '');
@@ -203,32 +239,101 @@ async function check(extensionPath) {
       root.getElementById('replay-rule').textContent.includes('毎時00分') &&
       root.getElementById('replay-count').textContent.includes('/72件を検証') &&
       root.getElementById('replay-stats').checkVisibility() && root.getElementById('order-ai').checkVisibility()));
-    const size = await zec.openDetail('#order-ai','#save:enabled');
-    assert.equal(await size.locator('#signalMode').inputValue(),'hourly');
-    assert.equal(await size.locator('#exitMode').inputValue(),'bracket');
+    assert.equal(await zec.read(root => root.getElementById('order-ai').textContent),label);
+    await zec.read(root => root.getElementById('order-ai').click());
+    assert.equal(await zec.read(root => !!root.getElementById('panel-detail')),false);
+    // Change the visible TP before an input handler can refresh the
+    // pending estimate. Even a real click cannot use this stale receipt.
+    await zec.read(root => { root.getElementById('target').value = '3'; });
+    await zec.click('#order-ai');
+    await pauseUntil(() => zec.read(root => root.getElementById('action-status').textContent.includes('注文試算が変わりました')));
+    assert.equal(await zec.read(root => !!root.getElementById('panel-detail')),false);
+    await zec.read(root => { root.getElementById('target').value = '2'; });
+    assert.equal(comparisons.length,beta ? 1 : 0);
+    const exits = await zec.openDetail('#order-ai','#bracket-report');
+    const report = exits.locator('#bracket-report');
+    await report.waitFor();
+    assert.equal(new URL(exits.url()).hash, '#brackets');
+    const summary = report.locator('#bracket-summary');
+    await summary.waitFor();
+    assert.match(await summary.innerText(), /利確 0\.5%・損切 1\.5%/);
+    assert.deepEqual(await summary.locator('tbody tr').first().locator('td').allInnerTexts(), ['2% / 1%', '0.5% / 1.5%']);
+    const comparison = await summary.locator('tbody tr').filter({hasText:'1回平均'}).locator('td').allInnerTexts();
+    assert.match(comparison[0], /^-\$/);
+    assert.match(comparison[1], /^\+\$/);
+    assert.match(await report.locator('.validation').innerText(), /前半.*後半.*後半はプラス/s);
     if (beta) {
-      const result = size.locator('#explain-size .ai-result');
-      await result.waitFor();
-      assert.match(await result.innerText(), /\$202\.00.*\$101\.00/);
-      assert.doesNotMatch(await size.locator('#explain-size').innerText(), /接続コード|利用枠を照会する|この内容で説明を作る/);
+      await report.locator('.ai-result').waitFor();
       assert.deepEqual(comparisons[1], {
-        version:2, task:'size_compare', locale:'ja', scope:'public', basis:'common_sample',
-        facts:['common_sample','larger_mean_negative','smaller_mean_negative','rate_equal','costs_included'],
-        limits:['hypothetical'],
+        version:2, task:'bracket_compare', locale:'ja', scope:'public', basis:'matched_entries',
+        facts:['selection_candidate','training_net_positive','later_net_positive','current_net_negative',
+          'later_mean_higher','later_wins_more','later_worst_same','timing_some','target_more','stop_fewer','time_same','later_10_29'],
+        limits:['held_out'],
       });
-    } else {
-      await size.locator('#explain-size .ai-body').getByRole('button',{name:'利用枠を照会する'}).waitFor();
-      assert.equal(JSON.parse(await size.locator('#explain-size .ai-body pre').textContent()).task, 'size_compare');
+    } else assert.equal(await report.locator('.ai-result').count(),0);
+    assert.doesNotMatch(await report.innerText(), /接続コード|利用枠を照会する|この内容で説明を作る/);
+    const grid = report.locator('#bracket-grid');
+    await grid.locator('summary').click();
+    await grid.locator('tbody tr').first().waitFor();
+    assert.match(await grid.locator('thead').innerText(), /利確\s*\/\s*損切.*前半.*後半/s);
+    const rows = await grid.locator('tbody tr').evaluateAll(list =>
+      list.map(row => [...row.cells].map(cell => cell.innerText)));
+    assert.equal(rows.length,25);
+    assert.equal(new Set(rows.map(row => row[0])).size,25);
+    assert.match(rows[0][0], /0\.5%\s*\/\s*1\.5%/);
+    assert.ok(rows[0].slice(1,3).every(value => value.includes('+$')), 'both periods profitable');
+    const original = rows.find(row => /(?:^|\s)2%\s*\/\s*1%/.test(row[0]));
+    assert.ok(original?.slice(1,3).every(value => value.includes('-$')), 'current exits lose in both periods');
+    await grid.getByRole('button',{name:/両期間プラス/}).click();
+    const green = grid.locator('tbody tr:visible');
+    assert.ok(await green.count() > 0 && await green.count() < rows.length);
+    assert.ok(await green.evaluateAll(list => list.every(row =>
+      [...row.cells].slice(1,3).every(cell => cell.innerText.startsWith('+$')))));
+    await grid.getByRole('button',{name:/全条件/}).click();
+    assert.equal(await green.count(),rows.length);
+    for (const width of [375,1440]) {
+      await page.setViewportSize({width,height:820});
+      await pauseUntil(() => exits.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+        2500,'no horizontal overflow at ' + width);
     }
-    await zec.closeDetail(size);
+    const consumed = new URL(exits.url());
+    await zec.closeDetail(exits);
+    assert.deepEqual(await zec.observation(),before,'reviewing exit scenarios must not change order inputs');
+    consumed.pathname = '/dashboard.html';
+    const reused = await context.newPage();
+    await reused.goto(consumed.href);
+    await reused.locator('#status').filter({hasText:'有効期限'}).waitFor();
+    assert.equal(await reused.locator('#bracket-grid:visible').count(),0);
+    await reused.close();
+    await page.bringToFront();
+    await pauseUntil(async () => (await zec.observation())?.ready);
+    if (beta) {
+      assert.equal(comparisons.length,2,'reopening the exit search must not generate again');
+      // The historical-details button uses the same search. An outage
+      // cannot hide the local results or initiate another paid request.
+      failOnce = true;
+      await zec.click('#order-analysis');
+      const fallback = await zec.openDetail('#order-explain','#bracket-report');
+      const retry = fallback.getByRole('button',{name:'AI解説を再試行'});
+      await retry.waitFor();
+      assert.match(await fallback.locator('#bracket-summary').innerText(), /0\.5%.*1\.5%/s);
+      assert.equal(await fallback.locator('#bracket-grid tbody tr').count(),25);
+      assert.equal(comparisons.length,3);
+      await retry.click();
+      await fallback.locator('#bracket-report .ai-result').waitFor();
+      assert.deepEqual(comparisons.slice(2),[comparisons[1],comparisons[1]]);
+      await zec.closeDetail(fallback);
+      await zec.click('← 注文条件に戻る');
+      await pauseUntil(async () => (await zec.observation())?.ready);
+    }
     await zec.click('#hourly-test');
     await pauseUntil(async () => (await zec.observation())?.ready);
     assert.ok(await zec.read(root => root.getElementById('signal-mode').value === 'similar' &&
       !root.getElementById('order-ai').checkVisibility() && root.getElementById('replay-stats').hidden));
     assert.deepEqual(unexpected, []);
-    assert.equal(comparisons.length, beta ? 2 : 0);
-    console.log(beta ? 'PASS packaged beta, single-click history and size comparisons, no login or quota requests, one-use receipts, categorical inputs only'
-      : 'PASS sparse-market hourly fallback and AI preview, ten-trade scenario, 33 simulated outcomes, private match details, AI preview, side change and account replacement');
+    assert.equal(comparisons.length, beta ? 4 : 0);
+    console.log(beta ? 'PASS packaged beta, one-click history and TP/SL comparisons, 25 pairs, categorical inputs only, no login or quota, one-use receipts'
+      : 'PASS sparse-market hourly TP/SL search, 25 pairs, ten-trade scenario, private match details, history preview, side change and account replacement');
   } finally { await context.close(); }
 }
 

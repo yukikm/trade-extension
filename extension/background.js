@@ -582,6 +582,23 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
     const key = orderViewPrefix + token;
     await discardExpiredOrderViews(chrome.storage.session);
     const values = replayTerms(draft);
+    if (message.section === 'brackets') {
+      // Pass only the frozen public candles and the simulated terms that
+      // produced this estimate. The detail page never needs an account.
+      const { market, asOf, state } = draft.reproduction ?? {};
+      const until = Math.min(draft.validUntil, Date.now() + 60_000);
+      if (state !== 'recorded' || !market || !Number.isFinite(until) || until <= Date.now() || draft.evaluated < 10)
+        throw Error(tr('試算を更新してから比較してください。', 'Refresh the simulation to compare exits.'));
+      await chrome.storage.session.set({ [key]: {
+        venue:context.venue, symbol:context.symbol, values, explain:true, until,
+        brackets:{ market, asOf }, evaluated:draft.evaluated, mean:draft.mean,
+        comparisonMean:draft.comparisonMean, reference:draft.reference ?? null,
+        compareNow:publicComparisons && message.compareNow === true,
+      } });
+      url.searchParams.set('order',token);
+      url.hash = 'brackets';
+      return { opened:true, url:url.href };
+    }
     const similar = message.section === 'similar';
     const matches = message.section === 'matches';
     // These jumps share the single-use, short-lived order view. Only the

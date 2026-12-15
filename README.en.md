@@ -6,7 +6,7 @@ Perp Atlas supports **BULK, Pacifica, Phoenix Perp, Jupiter Perps and GMTrade on
 
 ## Install the extension
 
-1. Download and unzip the [v0.33.0 public beta](https://github.com/yukikm/trade-extension/releases/download/v0.33.0-beta/perp-atlas-0.33.0-beta.zip). Keep the extracted folder. If you are working from a source checkout, use its `extension/` folder directly.
+1. Download and unzip the [v0.34.0 public beta](https://github.com/yukikm/trade-extension/releases/download/v0.34.0-beta/perp-atlas-0.34.0-beta.zip). Keep the extracted folder. If you are working from a source checkout, use its `extension/` folder directly.
 2. Open `chrome://extensions` in desktop Chrome. Enable **Developer mode**, choose **Load unpacked** and select the folder that directly contains `manifest.json`.
 3. Pin Perp Atlas in Chrome’s Extensions menu and open a [supported market](README.md#supported-exchanges). If the panel is closed, click the extension icon. The dashboard opens on other sites.
 
@@ -24,7 +24,7 @@ To update an unpacked installation, replace the contents of the same folder, cli
 
 ## Use the local panel
 
-The [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.33.0-beta) includes hosted market and news reviews. You can skip this setup when using the beta.
+The [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.34.0-beta) includes hosted market and news reviews. You can skip this setup when using the beta.
 
 For a source checkout, load the `extension/` folder. To add article search and AI reviews, follow the [personal server setup](server/README.md#personal-local-setup) and run `npm run fundamentals`. In **Market → Connect news and AI**, enter the two separate codes from the terminal. Return to the panel and select **Refresh**.
 
@@ -41,7 +41,7 @@ When you request missing spot candles, the data provider receives the pool and t
 
 ## Fundamentals and market data
 
-In the [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.33.0-beta), select **Market**, a closed candle or a dated trade. The extension requests CoinGecko data and English reports from [Crypto Briefing](server/fundamentals-collection.md) for that asset and time. The hosted service runs on Cloudflare and requires no personal API key or invitation for these reviews. The [source build](#use-the-local-panel) uses the local API.
+In the [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.34.0-beta), select **Market**, a closed candle or a dated trade. The extension requests CoinGecko data and English reports from [Crypto Briefing](server/fundamentals-collection.md) for that asset and time. The hosted service runs on Cloudflare and requires no personal API key or invitation for these reviews. The [source build](#use-the-local-panel) uses the local API.
 
 1. **AI review** assesses the available market data and reports. Markets and candles open with an **Overview**. Trades show **Decision at the fill** and **What followed**. Expand **Details** or **Decision details** for price and volume, the timing of reports and conflicting signals. Expanding the review uses the same response.
 2. **CoinGecko** shows the spot price, changes over about 1 hour, 6 hours, 24 hours and 7 days, daily volume and its change from the previous day, and market cap. The 24-hour graph and range use hourly observations. They can miss intrahour extremes. Open **Market details** for the change in market cap, volume as a share of market cap, pool volume compared with the median of the prior 12 candles and, where available, the exchange move and USD close premium or discount. Check the UTC timestamps. The market snapshot and pool candle may differ in time. Missing comparisons are omitted.
@@ -59,9 +59,9 @@ The source build uses the [local API](server/README.md#personal-local-setup). Fo
 
 ## Optional explanations
 
-Choose a question below the relevant table. Pre-trade analysis compares sizes, spot and perp moves, and historical estimates against recorded results. Trade review covers take-profit and stop-loss plan gaps, hypothetical pauses, and losses after a losing streak. The detailed comparison needs at least ten losing positions in each group.
+Choose a question below the relevant table. Pre-trade analysis compares take-profit and stop-loss settings, order sizes, spot and perp moves, and historical estimates against recorded results. Trade review covers take-profit and stop-loss plan gaps, hypothetical pauses, and losses after a losing streak. The detailed comparison needs at least ten losing positions in each group.
 
-In the **public beta**, select **Compare sizes with AI**, **Compare my results with AI** or an eligible AI question. One click sends categories such as the sign of the mean P&L and the trade count range to OpenAI through the hosted service. The model selects a comparison and supporting evidence. The extension fills in amounts locally. Account details, raw fills and notes stay on your device. You need no code, API key or allowance check. Perp Atlas sets no usage cap on these comparisons. If the request fails, you can read the local results and retry. Chrome keeps the two editions’ data separately. Disable the other edition and reload exchange tabs to avoid duplicate panels.
+In the **public beta**, select **Compare exits with AI**, **Compare my results with AI** or an eligible AI question. One click sends categories such as the sign of the mean P&L and the trade count range to OpenAI through the hosted service. The model selects a comparison and supporting evidence. The extension fills in amounts locally. Account details, raw fills and notes stay on your device. You need no code, API key or allowance check. Perp Atlas sets no usage cap on these comparisons. If the request fails, you can read the local results and retry. Chrome keeps the two editions’ data separately. Disable the other edition and reload exchange tabs to avoid duplicate panels.
 
 For the local edition, set `OPENAI_API_KEY` in the server's `.env` and run `EXPLANATIONS_ENABLED=1 node --env-file=.env server/market-api.js`. Under **Public market**, open **AI explanations**, enter the pairing code from the terminal and grant host access. Keep the API key on the server. The spot source can stay on GeckoTerminal.
 
@@ -268,8 +268,10 @@ Open a supported trading screen such as [BULK SOL-USD](https://app.bulk.trade/tr
 1. Choose **Manual**, check **Side** and type a quantity in the asset or a notional in USD. Entering a price overrides the market reference. Clear the field or choose **Use market price** to follow the market again. If a quote is unavailable, enter a price to continue.
 2. Set **Take profit (%)** and **Stop loss (%)**. Compare the net result for your full size and half your size. Expand the ten-trade estimate and move the slider to see how many target exits would cover the remaining stop losses at the specified prices.
 3. Check **Historical simulation** for wins, losses and average P&L at the same notional. By default the simulator finds similar five-minute spot moves and volume, checks the target and stop on closed bars, then exits at the next open, with a 15-minute time limit. If there are few matches, choose **Try entering on the hour** to test up to 72 hourly entries regardless of spot conditions.
-4. **Your results in similar markets** uses imported trades at their actual sizes. When enough evidence is available, open the AI comparison to review your results alongside the simulation or compare order sizes. In the public beta, the comparison starts as soon as you click. Size comparisons require at least ten shared cases spanning both periods. Comparing your history with a simulation requires at least ten results in each group and verified market and cost data.
-5. **Adjust simulation** changes the comparison size, maximum holding time, costs and historical entry and exit rules. Enter fees and slippage as percentages per side. **Save plan** keeps this estimate on your device.
+4. Choose **Compare exits with AI**. Perp Atlas keeps the same entry times, notional, holding limit and costs. It tests each take-profit and stop-loss distance at 0.25, 0.5, 1, 1.5 and 2 times your inputs. Only entries with a clear outcome for every setting count. A timed exit can also serve as the baseline.
+5. Check the number of profitable combinations and the highest average P&L after costs. This is a retrospective result. The second comparison selects the highest average from the first 70% of the time window and checks it on later entries. The AI highlights differences in net results, wins, worst losses or exit timing. Open the table to filter for profit over the full sample or in both periods. The report requires 10 common entries, at least 5 early and 3 later. If there are fewer, you can still inspect any available results locally.
+6. **Your results in similar markets** uses imported trades at their actual sizes. **Compare my results with AI** requires at least ten results in each group and verified market and cost data.
+7. **Adjust simulation** changes the comparison size, maximum holding time, costs and historical entry and exit rules. Enter fees and slippage as percentages per side. **Save plan** keeps this estimate on your device.
 
 **Optional exchange link.** Choose **Order form**, click **Select order size field**, then click the exchange’s size input. The panel detects the unit and asks for the side when needed. On GMTrade, select **Size**. On Jupiter, choose **Select Amount (collateral) field** and click **Amount**. The extension uses the position size displayed on the order button. To use a limit price, select that field separately. Returning to **Manual** unlinks the fields and restores your typed size, side and price.
 
@@ -336,7 +338,7 @@ npx playwright install chromium
 npm run package
 ```
 
-The build creates `dist/perp-atlas-0.33.0.zip` with `manifest.json` at the archive root. This is the local edition. Use the public beta download for hosted news analysis.
+The build creates `dist/perp-atlas-0.34.0.zip` with `manifest.json` at the archive root. This is the local edition. Use the public beta download for hosted news analysis.
 
 For release checks, run `npm run package:release` to build and verify the local ZIP, hosted beta ZIP and offline demo. Run `npm run check:release -- --browser` to test both packaged editions and the demo in Chromium. Packaging leaves the hosted service unchanged.
 

@@ -216,7 +216,7 @@
     node.append(...children);
     return node;
   }
-  function buildPanel(shadow, symbol, historyOnly) {
+  function buildPanel(shadow, symbol, historyOnly, publicComparisons) {
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(panelCss);
     shadow.adoptedStyleSheets = [sheet];
@@ -454,13 +454,19 @@
         replay,
         box('row cta',
           button('replay-refresh',tr('市場データを再取得','Retry market data'),{hidden:''}),
-          button('order-ai', tr('AI解説を確認', 'Review AI explanation'), {class:'primary', disabled:''}),
+          button('order-ai', publicComparisons ? tr('AIで利確・損切を比較', 'Compare exits with AI') :
+            tr('利確・損切を比較','Compare exits'), {class:'primary', disabled:''}),
           button('save', tr('計画を保存', 'Save plan'), {disabled:''})),
-        el('p', {id:'order-ai-notice',class:'note',hidden:''}),
+        el('p', {id:'order-ai-notice',class:'note',hidden:''},
+          tr('OpenAIには試算結果の傾向だけを送信します。','Only simulation trends are shared with OpenAI.')),
         el('section', {id:'order-actual'},
           box('order-heading',el('h3',{id:'actual-heading'},tr('似た相場での自分の実績', 'Your results in similar markets')),
             button('order-history', tr('内訳を見る','View matches'), {class:'minor', disabled:''})),
-          el('div', {id:'order-history-preview'})),
+          el('div', {id:'order-history-preview'}),
+          button('order-history-ai', tr('AIで実績と試算を比較','Compare my results with AI'), {disabled:'',hidden:''}),
+          el('p', {id:'order-history-notice',class:'note',hidden:''},
+            tr('実績の件数帯と損益の傾向をOpenAIに送信。金額と口座は端末内に残ります。',
+              'Shares trade count ranges and P&L trends with OpenAI. Amounts and accounts stay local.'))),
         p('action-status','status')),
       el('section', { id: 'order-assessment', 'aria-live': 'polite' }),
       breakdown,
@@ -511,7 +517,7 @@
     const displayedMarket = () => globalThis.PerpAtlasHistoryMarket.current(context.venue, routeUrl, marketSymbol ?? null);
     const orderActive = () => active() && editing && displayedMarket() === symbol;
     let viewSymbol = displayedMarket();
-    buildPanel(shadow, editing ? symbol : '', historyOnly);
+    buildPanel(shadow, editing ? symbol : '', historyOnly, publicComparisons);
     // Keep panel edits and keyboard shortcuts out of the venue's bubbling handlers.
     for (const type of ['keydown', 'keyup', 'keypress', 'input', 'change', 'click']) {
       shadow.addEventListener(type, (event) => event.stopPropagation());
@@ -713,7 +719,7 @@
     function clearOutputs(text) {
       clearTimeout(estimateTimer);
       estimate = null;
-      for (const id of ['order-history','order-ai','order-analysis','store-rule']) byId(id).disabled = true;
+      for (const id of ['order-history','order-ai','order-history-ai','order-analysis','store-rule']) byId(id).disabled = true;
       byId('save').disabled = watchButton.disabled = true;
       dailyRow.hidden = dailyStatus.hidden = true;
       fixed(dailyStatus, '');
@@ -1142,10 +1148,8 @@
       return terms?.signalMode === 'similar' && evaluated >= 10 && s?.count >= 10 &&
         s.eligible === s.available && s.matched === s.count;
     }
-    function canCompareSize({evaluated, results, notional, compareNotional}) {
-      const split = results?.split;
-      return evaluated >= 10 && split?.earlier?.count && split?.later?.count &&
-        amount(notional) !== amount(compareNotional);
+    function canCompareExits({evaluated, results}) {
+      return evaluated >= 10 && results?.split?.earlier?.count && results.split.later?.count;
     }
     function showReplay(result, draft) {
       const {current, evaluated:n, results, similar:s} = result;
@@ -1196,22 +1200,16 @@
       const action = globalThis.PerpAtlasOrderHistory?.render(byId('order-history-preview'), result, symbol, side);
       fixed(byId('order-history'), action?.label || tr('内訳を見る','View matches'));
       byId('order-history').dataset.action = action?.kind || 'matches';
-      const personal = historyAI(result);
       const ai = byId('order-ai');
-      ai.hidden = !personal && !canCompareSize(result);
-      const notice = byId('order-ai-notice');
-      notice.hidden = !publicComparisons || ai.hidden;
-      if (!notice.hidden) {
-        ai.setAttribute('aria-describedby', notice.id);
-        fixed(notice, personal
-          ? tr('実績の件数帯と損益の傾向をOpenAIに送信。金額と口座は端末内に残ります。',
-            'Shares trade count ranges and P&L trends with OpenAI. Amounts and accounts stay local.')
-          : tr('OpenAIには損益の傾向だけを送信します。', 'Only P&L trends are shared with OpenAI.'));
-      }
+      ai.hidden = !canCompareExits(result);
+      byId('order-ai-notice').hidden = !publicComparisons || ai.hidden;
+      if (publicComparisons) ai.setAttribute('aria-describedby', 'order-ai-notice');
+      const history = byId('order-history-ai');
+      history.hidden = !historyAI(result);
+      byId('order-history-notice').hidden = history.hidden || !publicComparisons;
+      if (publicComparisons) history.setAttribute('aria-describedby','order-history-notice');
       if (hasCases && n < 10)
         byId('replay-count').append(tr('（10件未満のため参考値）',' (fewer than 10 cases)'));
-      fixed(byId('order-ai'), personal ? tr('AIで実績と試算を比較', 'Compare my results with AI')
-        : tr('AIで数量別の損益を比較', 'Compare sizes with AI'));
     }
 
     function showOrderOutcomes(estimate, draft) {
@@ -1404,7 +1402,7 @@
             appliedRuleId = null;
             ruleStatus(tr('保存版と条件が一致しないため、手動設定で試算しました。', 'Inputs differ from the saved version. This estimate uses manual settings.'));
           }
-          for (const id of ['order-history','order-ai','order-analysis','store-rule']) byId(id).disabled = false;
+          for (const id of ['order-history','order-ai','order-history-ai','order-analysis','store-rule']) byId(id).disabled = false;
           const { current, comparison, dailyProjection: daily } = estimate;
           if (daily) {
             dailyRow.hidden = dailyStatus.hidden = false;
@@ -1814,21 +1812,24 @@
         } catch (err) { fixed(byId('action-status'), err.message); }
       };
     }
-    byId('order-ai').onclick = async event => {
-      if (!event.isTrusted || !orderActive() || !estimate) return;
-      const id = estimate.id;
+    async function compareOrder(event, history) {
+      if (!event.isTrusted || !orderActive() || !estimate || event.currentTarget.disabled ||
+          (history ? !historyAI(estimate) : !canCompareExits(estimate))) return;
+      const trigger = event.currentTarget, id = estimate.id;
       try {
         checkOrder(id);
-        byId('order-ai').disabled = true;
-        const reply = await send('live-analysis', {id, section:'explain',
-          focusHistory:historyAI(estimate), preview:true, ...(publicComparisons && {compareNow:true})});
-        if (!reply?.opened) throw Error(reply?.error || tr('AI解説を開けませんでした。', 'Could not open AI explanations.'));
+        trigger.disabled = true;
+        const reply = await send('live-analysis', {id, section:history ? 'explain' : 'brackets',
+          focusHistory:history, preview:true, ...(publicComparisons && {compareNow:true})});
+        if (!reply?.opened) throw Error(reply?.error || tr('比較結果を開けませんでした。', 'Could not open the comparison.'));
       } catch (error) {
         if (active() && estimate?.id === id) fixed(byId('action-status'), error.message);
       } finally {
-        if (active() && estimate?.id === id) byId('order-ai').disabled = false;
+        if (active() && estimate?.id === id) trigger.disabled = false;
       }
-    };
+    }
+    byId('order-ai').onclick = event => compareOrder(event, false);
+    byId('order-history-ai').onclick = event => compareOrder(event, true);
     let savedRules = [];
     const ruleStatus = text => fixed(byId('rule-status'),text);
     async function loadRules(id) {
@@ -1995,7 +1996,7 @@
     const insights = globalThis.PerpAtlasClick?.mount({
       shadow, context, symbol: viewSymbol, name: names[context.venue], send, active, editing, historyPage, amount, priceFormat, utc, publicComparisons,
       displayedMarket, closeDetail:() => details?.close(false),
-      openCandle, selectCandle, cancelCandle, stopPublicReads, checkOrder, canCompareSize,
+      openCandle, selectCandle, cancelCandle, stopPublicReads, checkOrder, canCompareExits,
       linkedOrder: () => viewSymbol === symbol && estimate && estimate.validUntil > Date.now()
         ? { id: estimate.id, notional: estimate.notional, side: byId('side').value } : null,
       bound: input => sizeBinder?.tracks(input) || priceBinder?.tracks(input),

@@ -194,7 +194,7 @@
     return false;
   }
 
-  function mount({ shadow, closeDetail, context, symbol, name, send, publicComparisons, canCompareSize, active, reveal, editing, historyPage, displayedMarket, bound, picking, amount, priceFormat, utc, linkedOrder, openCandle, checkOrder, selectCandle, cancelCandle, stopPublicReads }) {
+  function mount({ shadow, closeDetail, context, symbol, name, send, publicComparisons, canCompareExits, active, reveal, editing, historyPage, displayedMarket, bound, picking, amount, priceFormat, utc, linkedOrder, openCandle, checkOrder, selectCandle, cancelCandle, stopPublicReads }) {
     const card = shadow.querySelector('.card');
     shadow.adoptedStyleSheets = [...shadow.adoptedStyleSheets, sheet];
     const el = (tag, cls, ...children) => {
@@ -652,7 +652,7 @@
         try {
           if (estimateId) checkOrder(estimateId);
           const reply = estimateId ? await send('live-analysis', {id:estimateId, section,
-            ...(publicComparisons && section === 'explain' && { preview:true, compareNow:true })})
+            ...(publicComparisons && section === 'brackets' && { preview:true, compareNow:true })})
             : await send('open-analysis', { section });
           if (!reply?.opened) throw Error(reply?.error || tr('拡張を再読み込みしてください。', 'Reload the extension.'));
         } catch (error) {
@@ -747,11 +747,11 @@
       if (kind === 'analysis') {
         view.append(detailButton(tr('バックテストの詳細', 'Backtest details'),
           'analysis-dashboard', 'analysis', valid, estimate.id));
-        if (!publicComparisons || canCompareSize(estimate)) {
-          view.append(detailButton(publicComparisons ? tr('AIで数量別の損益を比較', 'Compare sizes with AI') :
-            tr('AI解説を確認', 'Review AI explanation'), 'order-explain', 'explain', valid, estimate.id));
-          if (publicComparisons) view.append(note(tr('OpenAIには損益の傾向だけを送信します。',
-            'Only P&L trends are shared with OpenAI.')));
+        if (!publicComparisons || canCompareExits(estimate)) {
+          view.append(detailButton(publicComparisons ? tr('AIで利確・損切を比較', 'Compare exits with AI') :
+            tr('AI解説を確認', 'Review AI explanation'), 'order-explain', publicComparisons ? 'brackets' : 'explain', valid, estimate.id));
+          if (publicComparisons) view.append(note(tr('OpenAIには試算結果の傾向だけを送信します。',
+            'Only simulation trends are shared with OpenAI.')));
         }
       } else {
         // Prefer the matching records and backfill controls over sending the
