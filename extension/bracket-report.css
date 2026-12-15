@@ -17,7 +17,7 @@ p,h1,h2 { margin:0; }
 h2 {font: 650 14px/1.5 system-ui,sans-serif}
 .eyebrow,.note { font-size:12px; color:var(--muted); }
 .eyebrow {color:var(--accent);font-weight:600}
-section,.ai-result {display:grid;gap:7px;min-width:0;grid-template-columns:minmax(0,1fr)}
+section,.ai-result,.local-result {display:grid;gap:7px;min-width:0;grid-template-columns:minmax(0,1fr)}
 .leader { padding:8px 10px; background:var(--soft); border-radius:6px; }
 table {width:100%;border-collapse:collapse; font-size:12px; line-height:1.5; }
 th,td {text-align:right; padding:6px 3px; border-bottom:1px solid var(--rule); font-weight:400; }
@@ -29,11 +29,13 @@ td:last-child,th:last-child {padding-right:0}
 .gain {color:var(--green)}
 .loss {color:var(--red)}
 #bracket-summary tbody tr:nth-child(2) td {font-size:15px;font-weight:650}
-.validation {border-top:1px solid var(--rule);padding-top:12px}
+#bracket-only .validation {border-top:1px solid var(--rule);padding-top:12px}
 .pick {font-size:14px;font-weight:600}
 .periods {display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px;background:var(--soft);border-radius:6px;padding:8px 10px}
 .periods .num {font-weight:650; font-size:16px;}
 .periods > div:last-child {text-align:right}
+#strategy-validation .periods .note {font-size:12px}
+#strategy-validation .periods small {display:inline-block;margin-right:4px;color:var(--muted)}
 .differences summary {padding-block:5px;color:var(--accent)}
 #strategy-summary .differences th:first-child {width:36%}
 .differences th strong {color:var(--ink)}
@@ -57,15 +59,26 @@ details .note + .note, details table + .note {margin-top:7px;}
 #bracket-report table {table-layout:fixed}
 #bracket-report th,#bracket-report td {vertical-align:middle}
 #strategy-summary th:first-child {width:25%}
+#strategy-summary > :not(summary) + * {margin-top:8px}
 .key-amount {font-size:15px;font-weight:650}
-.strategy-pick {display:grid;gap:1px}
-.strategy-pick strong {font-weight:650;color:var(--ink);line-height:1.45}
-.strategy-pick span {color:var(--muted)}
-.leader .strategy-pick strong,#strategy-validation .strategy-pick strong {font-size:15px}
-#strategy-validation h2, .strategy-pick small {color:var(--accent)}
-#strategy-validation .local-result {display:grid;gap:7px}
+div.strategy-pick {display:grid;gap:1px}
+div.strategy-pick strong {font-weight:650;color:var(--ink);line-height:1.45}
+div.strategy-pick span {color:var(--muted)}
+.leader .strategy-pick strong,#strategy-validation div.strategy-pick strong {font-size:15px}
+div.strategy-pick small,.reason summary,.strategy-pick .changed {color:var(--accent)}
+table.strategy-pick th:first-child {width:29%}
+table.strategy-pick thead th:last-child {color:var(--ink);font-weight:650}
+table.strategy-pick .changed {font-weight:650}
+table.strategy-pick small {display:block}
+table.strategy-pick td {font-size:13px}
+table.strategy-pick tbody tr:has(.key-amount) {background:var(--soft)}
+table.strategy-pick tbody tr:has(.key-amount) > * {border-bottom:0;padding-block:8px}
+table.strategy-pick tbody tr:has(.key-amount) th {padding-left:6px}
+table.strategy-pick tbody tr:has(.key-amount) td:last-child {padding-right:6px}
+.reason {border-top:0}
+.reason summary {padding:2px 0}
 .matched {display:flex;align-items:baseline;flex-wrap:wrap;gap:1px 8px;font-size:12px}
-.conclusion {font-weight:600}
+.conclusion {font-weight:600;margin-top:7px}
 .strategy-filters {display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:9px}
 .strategy-filters label {font-size:12px;color:var(--muted)}
 .strategy-filters select {display:block;width:100%;margin-top:3px;font-size:13px}
@@ -83,6 +96,7 @@ details .note + .note, details table + .note {margin-top:7px;}
   #strategy-grid .strategy-pick,#strategy-grid .strategy-pick strong,#strategy-grid .num {font-size:13px;letter-spacing:normal}
 }
 @media(max-width:359px) {
+  table.strategy-pick td {font-size:12px}
   #strategy-grid th:first-child {width:36%}
   #strategy-grid .num {font-size:10px}
   .key-amount {font-size:13px}

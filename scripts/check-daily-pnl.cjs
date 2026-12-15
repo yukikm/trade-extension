@@ -253,7 +253,10 @@ async function main() {
     // after it. Reopening the panel must nonetheless refresh the spot window.
     await page.clock.setFixedTime(new Date('2026-12-07T12:04:45Z'));
     await panel.click('#refresh');
-    await panel.read(root => { root.getElementById('signal-mode').closest('details').open = true; });
+    await panel.read(root => {
+      root.getElementById('order-settings').open = true;
+      root.getElementById('timing-test').open = true;
+    });
     await panel.select('signal-mode', 'similar');
     const reference = () => panel.read(root => root.getElementById('signal-status').textContent);
     await pauseUntil(async () => (await reference()).includes('11:55:00 UTC'));
@@ -267,7 +270,7 @@ async function main() {
     assert.equal(await panel.read(root => root.getElementById('s1').textContent), '-<$0.01');
     await page.locator('#size').fill('2');
     await panel.select('signal-mode', 'threshold');
-    await panel.read(root => { root.getElementById('signal-mode').closest('details').open = false; });
+    await panel.read(root => { root.getElementById('order-settings').open = false; });
     await page.clock.setFixedTime(new Date('2026-12-07T23:55:00Z'));
     await panel.click('#refresh');
     await applyDaily(-15);

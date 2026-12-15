@@ -79,7 +79,7 @@
     input,select {width:100%;min-width:0;font-size:13px;color:#f6f6ef}
     input[type=checkbox] {width:18px;min-height:18px;margin:0;accent-color:#ffc580}
     .row {display:flex;align-items:end;gap:8px}.row>* {flex:1;min-width:0}
-    #trade {gap:10px}
+    #trade {gap:9px;grid-template-columns:minmax(0,1fr);--rule:#385168;--tint:#1d354a;--hint:#b8cbd9;--warm:#fadaac}
     #trade h3 {margin:0;font-size:14px;line-height:1.45}
     .order-heading {display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
     #size-mode {display:flex;gap:2px;padding:2px;background:#0e1f2e;border-radius:7px}
@@ -98,45 +98,62 @@
     #trade #entry::placeholder {color:#f6f6ef}
     #trade #manual-size:placeholder-shown {border-color:#ffc580}
     #use-market {font-size:12px;color:#fae6c4;background:transparent;padding-inline:10px}
-    #order-pnl {display:grid;gap:5px;padding:11px 12px;background:#1d354a;border-radius:8px;overflow-wrap:anywhere}
-    #order-pnl .results {table-layout:fixed}
-    #order-pnl :is(td,th) {padding:4px 0 4px 4px;border-color:#385168}
-    #order-pnl th:first-child {padding-left:0;width:31%}
-    #order-pnl tr:last-child > * {border-bottom:none}
-    #order-pnl tbody tr:not(:first-child) td {font-size:16px;font-weight:650;letter-spacing:-.02em}
-    #order-pnl small {display:block;color:#c5d3dd;font-size:11px;font-weight:400}
+    .step {display:flex;align-items:center;gap:7px}
+    .step > span {display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;
+      background:#354b5d;color:var(--warm);font-size:12px;font-weight:700}
+    #order-actions {gap:9px;grid-template-columns:minmax(0,1fr)}
+    #order-actions > section {display:grid;gap:6px;min-width:0;overflow-wrap:anywhere}
+    #order-pnl {padding:10px 12px;background:var(--tint);border-radius:8px}
+    #order-pnl .outcomes {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding-top:2px}
+    .exit-amount {display:grid;align-content:start;gap:1px;font-size:12px}
+    .exit-amount:first-child {padding-right:8px}
+    .exit-amount + .exit-amount {border-left:1px solid #476077;padding-left:12px}
+    #order-pnl .outcomes b {font-size:20px;letter-spacing:-.02em}
+    .plan-preview {display:grid;gap:9px;color:var(--hint);border-top:1px solid var(--rule);padding-top:9px}
+    .plan-preview p {margin:0}
+    .plan-preview .step {font-size:12px}
+    #trade:not(:has(#manual-mode[aria-pressed=true])) .plan-preview,
+    #trade:not(:has(#manual-size:placeholder-shown)) .plan-preview {display:none}
     #order-pnl .note {color:#c5d3dd}
-    #order-actions {gap:9px}
-    #order-actions > section {display:grid;gap:4px;min-width:0;overflow-wrap:anywhere}
-    #order-actual {border-top:1px solid #385168;padding-top:8px}
+    .notional-line {border-top:1px solid #476077;padding-top:5px;font-size:12px}
+    #order-pnl #usd-assumption:empty {display:none}
     #order-actions .note,#order-breakdown p {font-size:12px}
-    #order-actions .minor {background:none;color:#fadaac;border:0;font-size:12px;padding:3px 0;min-height:26px}
-    #order-actions .minor:hover {text-decoration:underline;text-underline-offset:3px}
-    #order-actions :is(.row,.order-heading) {align-items:center}
-    #order-actions .row > div {min-width:0}
-    #order-actions b {font-size:16px;line-height:1.4;font-weight:650}
-    #order-actions #order-ai {flex:2;font-weight:650}
-    #order-actions .cta button {min-height:38px}
-    #order-actions .cta:has(#order-ai[hidden]) #save {background:none}
+    #trade .minor {background:none;color:var(--warm);border:0;font-size:12px;padding:3px 0;min-height:26px}
+    #trade .minor:hover {text-decoration:underline;text-underline-offset:3px}
+    #order-actions b,#order-history-preview b {font-size:16px;line-height:1.4;font-weight:650}
+    #order-actions #order-ai {min-height:42px;font-weight:700;font-size:14px}
+    #trade #save {justify-self:center;padding-inline:10px}
+    #size-presets {display:flex;gap:6px}
+    #size-presets button {flex:1;min-width:0;padding-inline:4px}
+    #size-presets button[aria-pressed=true] {color:var(--warm);border-color:var(--warm)}
+    #trade #order-ai-notice {text-align:center}
+    #current-size:not(:empty) + span:before {content:" · "}
+    #order-history-ai {width:100%;margin-top:7px}
+    #order-history-notice {margin-top:4px}
     #order-actions #hourly-test {font-size:12px;min-height:34px}
-    #order-actions #replay-refresh {flex:2}
     #order-actions #hourly-test[aria-pressed=true] {min-height:26px;background:transparent;color:#fadaac;border:0;padding:3px 0;justify-self:start}
     #order-actions #replay-count:empty,#size-ratio-example:empty {display:none}
     #guard-notice {font-size:12px;color:#fae6c4;display:block;margin-top:3px}
     #account-tools[open] #guard-notice,#guard-notice:empty {display:none}
     #order-history-preview {display:grid;gap:5px;overflow-wrap:anywhere}
     #replay-stats {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
-    #order-pnl #ten-plan {border-top:1px solid #385168;padding-top:3px}
-    #ten-plan summary {color:#fadaac}
     #ten-plan #ten-total {font-size:16px}
     #ten-targets {padding:0;accent-color:#fadaac;cursor:pointer;min-height:26px}
     #ten-plan .order-heading {font-size:12px}
-    #trade .tools-group {border-top:1px solid #385168;padding-top:4px;min-width:0}
-    #trade .tools-group > summary {padding:6px 0;font-size:13px}
-    #trade .tools-group details > summary {color:#c5d3dd}
-    #trade .settings-title {margin:4px 0 0;color:#fadaac;font-size:12px;font-weight:650}
-    #trade #order-settings .fields {gap:9px}
-    #trade #order-settings .fields + .fields {margin-top:8px;border-top:1px solid #385168;padding-top:7px}
+    #trade .tools-group {border-top:1px solid var(--rule);min-width:0}
+    #trade .tools-group > summary {padding:9px 0 0;font-size:13px;overflow-wrap:anywhere}
+    #trade .drawer-hint {color:var(--hint);font-size:11px;font-weight:400;margin-left:9px}
+    #trade .tools-group[open] > summary {color:var(--warm);margin-bottom:9px}
+    #trade .options {border-radius:8px;background:#102131;padding:4px 10px;gap:3px;grid-template-columns:minmax(0,1fr)}
+    #trade .options > details, #trade .options > div {min-width:0;overflow-wrap:anywhere}
+    #trade .options details > summary {padding:8px 0;color:#e5eef4;font-weight:550;font-size:13px}
+    #trade .options details[open] > summary {color:var(--warm);margin-bottom:2px}
+    #trade .options details[open] {padding-bottom:8px}
+    #trade .options .note {font-size:12px}
+    #trade #order-settings .fields:not(.options) {gap:8px;grid-template-columns:minmax(0,1fr)}
+    #order-breakdown .results {table-layout:fixed}
+    #order-breakdown small {display:block;color:var(--hint);font-size:11px;font-weight:400}
+    #order-breakdown th:first-child {width:36%}
     #trade #linked-order .row {padding:6px 10px;border-radius:6px;background:#1d354a}
     #linked-order[data-linked] .row strong {color:#fff}
     #linked-order[data-linked] {display:flex;align-items:center}
@@ -151,7 +168,8 @@
     #field-ui button {width:100%;margin-top:5px}
     #trade input[aria-invalid=true] {border-color:#ff9283}
     @container (max-width:330px) {
-      #order-pnl tbody tr:not(:first-child) td {font-size:14px}
+      #order-pnl .outcomes b {font-size:17px}
+      #trade .drawer-hint {display:block;margin-left:14px}
       #order-pnl {padding-inline:8px}
       #size-mode button {padding-inline:6px}
     }
@@ -164,7 +182,7 @@
     .chosen button {width:100%;background:#f7f1e7;color:#142638;font-weight:650}
     .chosen[data-linked] button {color:#dce6ef;background:transparent;min-height:28px;padding:4px;font-size:12px;font-weight:500}
     #order-breakdown {overflow-wrap:anywhere}
-    #order-breakdown p {margin:5px 0}
+    #order-breakdown p {margin:0}
     #position-estimate {overflow-wrap:anywhere}
     #position-estimate small {display:block;color:#c5d3dd}
     #position-estimate > div {margin-top:5px}
@@ -189,7 +207,6 @@
     thead th {color:#ebeff2;font-weight:600}
     .up {color:#64dfbe}.down {color:#ff9283}
     .status {font-size:12px;line-height:1.45;margin:0;color:#f6e4c5;overflow-wrap:anywhere}
-    .cta button {font-size:12px;align-self:stretch}
     .bar .symbol {font-size:11px;font-weight:600;color:#c7d5df;letter-spacing:.04em;overflow:hidden;text-overflow:ellipsis}
     .card:not(.compact) {container-type:inline-size}
     .compact .symbol {display:none}
@@ -253,10 +270,11 @@
     manualSize.placeholder = tr('例 2', 'e.g. 2');
     const manualUnit = choice('manual-unit', [[symbol, symbol], ['USD', 'USD']]);
     manualUnit.setAttribute('aria-label', tr('数量の単位', 'Size unit'));
+    const step = (n, title) => el('h3', {class:'step'}, el('span',{'aria-hidden':'true'},n),title);
     const form = box(
       'fields',
       box('order-heading',
-        el('h3', {}, tr('今回の注文', 'Your order')),
+        step(1, tr('あなたの取引プラン','Your trading plan')),
         el('div', {id:'size-mode', role:'group', 'aria-label':tr('入力方法', 'Input method')},
           button('manual-mode', tr('手入力', 'Manual'), {'aria-pressed':'true'}),
           button('link-mode', tr('取引所の注文欄', 'Order form'), {'aria-pressed':'false'}))),
@@ -313,24 +331,10 @@
       ),
       el('p', { id: 'status', role: 'status', class: 'status' })
     );
-    const settings = el('details', { id: 'order-settings', class:'tools-group' },
-      el('summary', {}, tr('試算条件を変える', 'Adjust simulation')),
+    const timing = el('details', {id:'timing-test'},
+      el('summary', {}, tr('入る時刻と保有時間を変える','Change entry and holding times')),
       box('fields',
-        box('row',
-          label(tr('比較する数量 (%)', 'Compare (% of size)'), numeric('ratio', '0.1', '1000', '50')),
-          label(tr('最長保有時間（分）', 'Max hold (min)'), choice('hold', [['5','5'],['15','15'],['30','30'],['60','60']]))
-        ),
-        p('size-ratio-example','note'),
-        el('p', { class:'settings-title' },tr('取引にかかる費用', 'Trading costs')),
-        box('row',
-          label(tr('片道手数料 (%)', 'Fee per side (%)'), numeric('fee', '0', '1', '0.035')),
-          label(tr('片道スリッページ (%)', 'Slippage per side (%)'), numeric('slip', '0', '1', '0.02'))
-        ),
-        label(tr('1時間あたりの保有費用 (%)', 'Holding cost per hour (%)'), numeric('carry', '0', '1', '0')),
-        p('fee-summary','note')),
-      box('fields',
-        el('p', {class:'settings-title'}, tr('過去の相場で試す条件', 'Historical simulation')),
-        label(tr('どんなときに入る？', 'When to enter'), choice('signal-mode', [
+        label(tr('過去のどの場面で試す？', 'When to enter'), choice('signal-mode', [
           ['similar', tr('今と値動き・出来高が似たとき', 'Similar spot move and volume')],
           ['hourly', tr('毎時00分に入る', 'On the hour')],
           ['threshold', tr('直近15分の現物変動幅', '15-minute spot move')]
@@ -341,12 +345,22 @@
             '直近の確定足と騰落方向・出来高区分が同じ局面を5分ごとに探し、5分後に入ります。保有期間が重なる局面も別々に数えます。',
             'Every 5 minutes, match the latest closed candle’s direction and volume category. Enter 5 minutes later. Overlapping trades count separately.'
           )),
+        label(tr('最長保有時間（分）', 'Max hold (min)'), choice('hold', [['5','5'],['15','15'],['30','30'],['60','60']])),
         button('refresh-history', tr('現物・先物の足を再取得', 'Refresh spot and perp candles'), { hidden: '' }),
-        label(tr('いつ決済する？', 'When to exit'), choice('exit-mode', [
+        label(tr('過去の試算でいつ決済する？', 'When to exit in the replay'), choice('exit-mode', [
           ['time', tr('利確・損切を使わず時間で決済', 'Time only, ignore target and stop')], ['bracket', tr('利確・損切、または時間切れ', 'Target, stop or time limit')]
         ]))
       )
     );
+    const costs = el('details', {id:'cost-test'},
+      el('summary', {}, tr('手数料と保有費用を調整する','Adjust fees and holding costs')),
+      box('fields',
+        box('row',
+          label(tr('片道手数料 (%)', 'Fee per side (%)'), numeric('fee', '0', '1', '0.035')),
+          label(tr('約定時の価格のずれ (%)', 'Slippage per side (%)'), numeric('slip', '0', '1', '0.02'))
+        ),
+        label(tr('1時間あたりの保有費用 (%)', 'Holding cost per hour (%)'), numeric('carry', '0', '1', '0')),
+        p('fee-summary','note')));
     const remembered = el(
       'details',
       { id: 'remembered', hidden: '' },
@@ -368,7 +382,7 @@
       );
     }
     const rules = el('details',{id:'order-rules'},
-      el('summary',{},tr('この条件を保存・呼び出す', 'Save or load settings')),
+      el('summary',{},tr('設定を保存・呼び出す', 'Save or load settings')),
       label(tr('ルール名', 'Rule name'),el('input',{id:'rule-name',maxlength:'48'})),
       button('store-rule',tr('現在の条件を保存', 'Save current settings')),
       label(tr('保存した版', 'Saved version'),choice('rule-list',[])),
@@ -376,69 +390,91 @@
       p('rule-status','note'));
     const zones = new Set([Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', 'Asia/Tokyo', 'UTC']);
     const daily = el('details', { id: 'daily' },
-      el('summary', {}, tr('今日の損益に反映してみる', 'Include today’s P&L')),
+      el('summary', {}, tr('今日の損益を加えて試す', 'Include today’s P&L')),
       box('row',
         label(tr('日付の基準', 'Time zone'), choice('daily-zone', [...zones].map(zone => [zone, zone]))),
         button('edit-daily', tr('確定損益を入力', 'Enter realized P&L'))
       ),
-      el('p', { id: 'daily-note', class: 'note', role: 'status' }, tr('当日分をUSDで入力できます（任意）。', 'Optionally enter today’s realized P&L in USD.')),
+      el('p', { id: 'daily-note', class: 'note', role: 'status' }, tr('今日すでに確定した損益をUSDで入力します。損失はマイナスで入力してください。', 'Enter today’s realized P&L in USD. Use a negative amount for a loss.')),
       button('clear-daily', tr('申告額を消去', 'Clear entered P&L'), { hidden: '' }),
       p('daily-help', 'note', tr(
-        '他の建玉を固定し、当日中の決済・費用を照合できた独立評価の下位10%平均を加えます。自己申告額は休止判定の対象外です。',
+        '今日の損益に、過去の試算で成績が悪かった10%の平均を加えます。他の保有分は固定し、手入力した金額は休止の判定に使いません。',
         'Adds the worst 10% mean of matched same-day independent settlements and costs. Other positions stay fixed. Reported P&L is excluded from safeguards.'
       ))
     );
-    settings.append(rules, remembered);
     form.id = 'trade';
     const cells = [
-      [tr('利益が出た局面の平均', 'Average win'), 'w1', 'w2'],
-      [tr('損失が出た局面の平均', 'Average loss'), 'loss1', 'loss2'],
-      [tr('過去局面の平均', 'Historical average'), 'h1', 'h2'],
-      [tr('下位10%の平均', 'Bottom 10% average'), 'l1', 'l2'],
-      [tr('下振れ後の当日損益', 'Daily P&L after downside'), 'd1', 'd2'],
+      [tr('勝った時の平均', 'Average win'), 'w1', 'w2'],
+      [tr('負けた時の平均', 'Average loss'), 'loss1', 'loss2'],
+      [tr('1回平均', 'Historical average'), 'h1', 'h2'],
+      [tr('損益が低い10%の平均', 'Bottom 10% average'), 'l1', 'l2'],
     ];
-    const breakdown = el('details', { id: 'order-breakdown', hidden: '' },
-      el('summary', {}, tr('数量別の内訳と計算方法', 'Breakdown by size and method')),
+    const comparisonRow = (title, left, right) => el('tr', {},
+      el('th', {scope:'row'}, title), el('td', {id:left}, '—'), el('td', {id:right}, '—'));
+    daily.append(el('div', {id:'daily-projection',hidden:''},
+      el('table', {class:'results'},
+        el('thead', {}, el('tr', {},
+          el('th', {scope:'col'}, tr('当日損益','Daily P&L')),
+          el('th', {scope:'col'}, tr('今回','Current')),
+          el('th', {scope:'col',id:'daily-ratio'}))),
+        el('tbody', {}, comparisonRow(tr('下振れした場合','Daily P&L after downside'), 'd1','d2'))),
+      el('p', {id:'daily-status',class:'note',role:'status',hidden:''})));
+    const breakdown = el('div', { id:'order-breakdown', class:'fields', hidden:'' },
+      el('table', {class:'results'},
+        el('thead', {}, el('tr', {},
+          el('th', {scope:'col'}, tr('数量', 'Size')),
+          el('th', {scope:'col'}, tr('今回', 'Current'), el('small', {id:'plan-size'})),
+          el('th', {scope:'col'}, el('span', {id:'comparison-title'}), el('small', {id:'comparison-size'})))),
+        el('tbody', {},
+          comparisonRow(tr('取引金額','Notional'), 'plan-notional','n2'),
+          comparisonRow(tr('利確時','At target'), 'plan-profit','t2'),
+          comparisonRow(tr('損切時','At stop'), 'plan-loss','s2'))),
+      p('basis','note'),
       el('table', {class:'results'},
         el('thead', {}, el('tr', {},
           el('th', {}, tr('過去の試算', 'Simulated')),
           el('th', {}, tr('今回', 'Current')),
           el('th', {id:'compare-label'}))),
-        el('tbody', {}, ...cells.map(([name, a, b]) =>
-          el('tr', {}, el('th', {scope:'row'}, name), el('td', {id:a}, '—'), el('td', {id:b}, '—'))))
-      ),
-      el('p', { id: 'daily-status', class: 'note', role: 'status', hidden: '' }),
-      el('p', { id: 'signal-status', class: 'note', hidden: '' }),
-      p('history-status', 'note')
+        el('tbody', {}, ...cells.map(row => comparisonRow(...row)))),
+      el('p', { id:'signal-status', class:'note', hidden:'' }),
+      p('history-status', 'note'),
+      el('section', { id:'order-assessment', 'aria-live':'polite' })
     );
-    const outcome = (key, id) => el('tr', {},
-      el('th', {id:id + '-label', scope:'row'}),
-      el('td', {id:key+'1'}, el('b', {id}, '—')),
-      el('td', {id:key+'2'}, '—'));
-    const pnl = el('section', {id:'order-pnl', 'aria-live':'polite', hidden:''},
-      box('order-heading', el('h3', {}, tr('新規注文の損益', 'New position P&L')),
-        el('span', {class:'note'}, tr('費用込みの試算', 'After estimated costs'))),
-      el('table', {class:'results'},
-        el('thead', {}, el('tr', {},
-          el('th', {scope:'col'}, tr('注文サイズ', 'Size')),
-          el('th', {scope:'col'}, tr('今回', 'Current'), el('small', {id:'current-size'})),
-          el('th', {scope:'col'}, el('span', {id:'comparison-title'}), el('small', {id:'comparison-size'})))),
-        el('tbody', {},
-          el('tr', {}, el('th', {scope:'row'}, tr('想定元本', 'Notional')),
-            el('td', {id:'n1'}, '—'), el('td', {id:'n2'}, '—')),
-          outcome('t', 'order-target'), outcome('s', 'order-stop'))),
-      p('basis', 'note'),
-      el('details', {id:'ten-plan', hidden:''},
+    // Keep the ratio editable while the result is invalid or recalculating.
+    const sizes = el('details', {id:'size-test'},
+      el('summary', {}, tr('数量を変えて損益を比べる', 'Compare sizes')),
+      box('fields',
+        el('div',{id:'size-presets',role:'group','aria-label':tr('比較する数量','Alternative size')},
+          button('ratio-25',tr('4分の1','Quarter')),
+          button('ratio-50',tr('半分','Half')),
+          button('ratio-200',tr('2倍','Double'))),
+        label(tr('今回の数量に対する割合 (%)','Percentage of the current size'), numeric('ratio', '0.1', '1000', '50')),
+        p('size-ratio-example','note'), breakdown));
+    const ten = el('details', {id:'ten-plan',hidden:''},
         el('summary', {id:'ten-summary'}),
         el('div', {class:'order-heading'},
           el('label', {id:'ten-count',for:'ten-targets'}),el('b', {id:'ten-total','aria-live':'polite'})),
         el('input', {type:'range', min:0, max:10, step:1, value:5, id:'ten-targets',
           'aria-label':tr('10回のうち利確した回数', 'Target exits in 10 trades')}),
         p('ten-hint','note',tr('同じ数量で10回、利確か損切の価格で決済した仮定です。',
-          'Assumes 10 equal-size trades, each closed at the target or stop.'))));
+          'Assumes 10 equal-size trades, each closed at the target or stop.')));
+    const drawerTitle = (title, hint, ...extra) => el('summary',{},
+      el('span', {class:'drawer-label'}, title), el('span',{class:'drawer-hint'},hint),...extra);
+    const settings = el('details', { id:'order-settings',class:'tools-group' },
+      drawerTitle(tr('ほかの条件で試す','Try other settings'),tr('数量・保有時間・費用','Size, timing, fees')),
+      box('fields options',sizes,ten,timing,costs,rules,remembered));
+    const outcome = (key, id) => box('exit-amount',
+      el('span',{id:id+'-label'}),el('div',{id:key+'1'},el('b',{id}, '—')),
+      el('span',{class:'note',id:id+'-price'}));
+    const pnl = el('section', {id:'order-pnl', 'aria-live':'polite', hidden:''},
+      box('order-heading', step(2,tr('このプランの損益','Your estimated P&L')),
+        el('span',{class:'note'}, tr('費用込み','After costs'))),
+      box('outcomes',outcome('t','order-target'),outcome('s','order-stop')),
+      el('div',{class:'notional-line'},el('span',{id:'current-size'}),el('span',{id:'n1'})),
+      p('usd-assumption','note'));
     const metric = (id, title) => box('', el('span',{class:'note'},title),el('div',{},el('b',{id})));
     const replay = el('section', {id:'order-replay'},
-      box('order-heading',el('h3',{},tr('過去の相場で試した結果', 'Historical simulation')),
+      box('order-heading',step(3,tr('過去の相場で比較','Compare past outcomes')),
         button('order-analysis', tr('検証の詳細', 'View backtest'), {class:'minor',disabled:''})),
       p('replay-rule','note'),
       el('div',{id:'replay-stats'},
@@ -447,35 +483,38 @@
         metric('replay-loss',tr('負けた時の平均', 'Avg. loss'))),
       p('replay-count', 'note'),
       button('hourly-test','',{hidden:''}));
+    const previewStep = (n,text) => el('p',{class:'step'},el('span',{'aria-hidden':'true'},n),text);
     form.append(
+      box('plan-preview',
+        previewStep(2,tr('利確・損切したときの金額を確認','See P&L at your target and stop')),
+        previewStep(3,publicComparisons ? tr('過去の相場でAIの候補と比較','Compare your plan with an AI pick')
+          : tr('過去の相場でほかの条件と比較','Compare alternatives on past markets'))),
       el('section', { id: 'position-estimate', 'aria-live': 'polite' }),
-      pnl,
       el('div', { id: 'order-actions', class: 'fields', hidden: '' },
+        pnl,
         replay,
-        box('row cta',
-          button('replay-refresh',tr('市場データを再取得','Retry market data'),{hidden:''}),
-          button('order-ai', publicComparisons ? tr('AIで勝てた条件を探す', 'Find profitable setups with AI') :
-            tr('勝てた条件を探す','Find profitable setups'), {class:'primary', disabled:''}),
-          button('save', tr('計画を保存', 'Save plan'), {disabled:''})),
+        button('replay-refresh',tr('市場データを再取得','Retry market data'),{hidden:''}),
+        button('order-ai', publicComparisons ? tr('AIで勝てた条件を探す', 'Find profitable setups with AI') :
+          tr('勝てた条件を探す','Find profitable setups'), {class:'primary', disabled:''}),
         el('p', {id:'order-ai-notice',class:'note',hidden:''},
-          tr('売買方向・入る時刻・保有時間・利確・損切を比較。OpenAIには前半の成績の傾向だけを送ります。',
-            'Tests sides, entry times, holding limits, targets and stops. OpenAI sees only early performance trends.')),
-        el('section', {id:'order-actual'},
-          box('order-heading',el('h3',{id:'actual-heading'},tr('似た相場での自分の実績', 'Your results in similar markets')),
-            button('order-history', tr('内訳を見る','View matches'), {class:'minor', disabled:''})),
-          el('div', {id:'order-history-preview'}),
-          button('order-history-ai', tr('AIで実績と試算を比較','Compare my results with AI'), {disabled:'',hidden:''}),
-          el('p', {id:'order-history-notice',class:'note',hidden:''},
-            tr('実績の件数帯と損益の傾向をOpenAIに送信。金額と口座は端末内に残ります。',
-              'Shares trade count ranges and P&L trends with OpenAI. Amounts and accounts stay local.'))),
+          tr('OpenAIには前半の試算結果の傾向だけを送ります。',
+            'OpenAI sees only early performance trends.')),
+        button('save', tr('計画を保存', 'Save plan'), {class:'minor',disabled:''}),
         p('action-status','status')),
-      el('section', { id: 'order-assessment', 'aria-live': 'polite' }),
-      breakdown,
       settings,
       el('details', {id:'account-tools',class:'tools-group'},
-        el('summary', {},tr('建玉・当日損益・休止ルール', 'Positions, daily P&L and safeguards'),
+        drawerTitle(tr('自分の取引を管理する','Manage my trades'),tr('履歴・保有中の取引・今日の損益','History, positions, daily P&L'),
           el('span',{id:'guard-notice'})),
-        el('div',{id:'account-options',class:'fields'},daily))
+        el('div',{id:'account-options',class:'fields options'},
+          el('details', {id:'order-actual',hidden:''},
+            el('summary',{id:'actual-heading'},tr('自分の取引履歴と比べる', 'Compare with my past trades')),
+            el('div', {id:'order-history-preview'}),
+            button('order-history-ai', tr('AIで実績と試算を比較','Compare my results with AI'), {disabled:'',hidden:''}),
+            el('p', {id:'order-history-notice',class:'note',hidden:''},
+              tr('実績の件数帯と損益の傾向をOpenAIに送信。金額と口座は端末内に残ります。',
+                'Shares trade count ranges and P&L trends with OpenAI. Amounts and accounts stay local.')),
+            button('order-history', tr('内訳を見る','View matches'), {class:'minor', disabled:''})),
+          daily))
     );
     const bar = el(
       'header',
@@ -539,7 +578,7 @@
     const dailyZone = byId('daily-zone');
     const dailyRow = byId('d1').parentElement;
     const dailyStatus = byId('daily-status');
-    const resultCells = shadow.querySelectorAll('.results tbody td:not(#t1, #s1), #order-target, #order-stop');
+    const resultCells = shadow.querySelectorAll('.results tbody td, #n1, #order-target, #order-stop');
     let manualMode = true;
     let manualSide = context.side || 'long';
     const sizeInput = byId('manual-size'), entryInput = byId('entry');
@@ -722,7 +761,7 @@
       estimate = null;
       for (const id of ['order-history','order-ai','order-history-ai','order-analysis','store-rule']) byId(id).disabled = true;
       byId('save').disabled = watchButton.disabled = true;
-      dailyRow.hidden = dailyStatus.hidden = true;
+      byId('daily-projection').hidden = dailyRow.hidden = dailyStatus.hidden = true;
       fixed(dailyStatus, '');
       for (const node of resultCells) {
         fixed(node, '—');
@@ -731,13 +770,14 @@
       byId('position-estimate')?.replaceChildren();
       byId('order-assessment')?.replaceChildren();
       byId('order-actions').hidden = byId('order-pnl').hidden = byId('order-breakdown').hidden = true;
+      byId('order-actual').hidden = true;
       byId('order-history-preview').replaceChildren();
       byId('ten-plan').hidden = true;
       for (const id of ['ten-count','ten-total','ten-summary','replay-mean','replay-rate','replay-rule',
         'replay-count','replay-loss','action-status']) fixed(byId(id), '');
-      for (const id of ['current-size', 'comparison-size', 'history-status']) fixed(byId(id), '');
+      for (const id of ['current-size', 'plan-size', 'comparison-size', 'order-target-price', 'order-stop-price', 'usd-assumption', 'history-status']) fixed(byId(id), '');
       fixed(byId('basis'), '');
-      fixed(byId('size-ratio-example'), '');
+      fixed(byId('size-ratio-example'), tr('50%なら半分、200%なら2倍です。','50% halves the size, 200% doubles it.'));
       byId('signal-status').hidden = true;
       fixed(byId('signal-status'), '');
       fixed(byId('status'), text);
@@ -1013,7 +1053,7 @@
       const fee = validNumber('fee', 0, 1), slip = validNumber('slip', 0, 1);
       fixed(byId('fee-summary'), fee == null || slip == null || validNumber('carry', 0, 1) == null
         ? tr('各費用は0〜1%で入力してください。', 'Enter each cost between 0% and 1%.')
-        : tr('手数料とスリッページの合計は片道 ', 'Combined one-way fee and slippage ') +
+        : tr('手数料と価格のずれを合わせて片道 ', 'Combined one-way fee and slippage ') +
           priceFormat.format(fee + slip) + '%');
     }
     showCostRate();
@@ -1072,10 +1112,6 @@
     function showAssessment({ assessment, assessmentNote, assessmentExclusions }) {
       const section = byId('order-assessment');
       section.replaceChildren();
-      // Keep the eligibility explanation with the comparison it describes.
-      // A qualified independent estimate is useful alongside the exit amounts.
-      if (assessment?.status === 'eligible') byId('order-breakdown').before(section);
-      else byId('order-breakdown').append(section);
       if (!assessmentNote && !assessment?.sizes?.length) return;
       if (assessment?.status !== 'eligible') {
         section.append(el('p', {class:'note'}, tr('期待損益は推定保留。', 'Expected P&L withheld. ') + (assessmentNote ?? '')));
@@ -1159,12 +1195,12 @@
       const side = draft.side === 'long' ? tr('ロング','Long') : tr('ショート','Short');
       const minutes = draft.holdMinutes;
       const exit = draft.exitMode === 'bracket'
-        ? tr('利確・損切あり · 最長' + minutes + '分', 'Target / stop · ' + minutes + ' min max')
+        ? tr('最長' + minutes + '分', minutes + ' min max')
         : tr(minutes + '分後に決済（利確・損切なし）', minutes + ' min exit, no target or stop');
       const hourly = draft.signalMode === 'hourly';
       const noReference = draft.signalMode === 'similar' && !result.reference;
       const rule = hourly ? tr('直近72時間の毎時00分', 'Hourly for 72h')
-        : draft.signalMode === 'similar' ? tr('似た相場', 'Similar markets')
+        : draft.signalMode === 'similar' ? tr('今と似た相場', 'Similar markets')
         : tr('現物15分変動 ', '15m move ') + draft.thresholdPct + '%';
       const hourlyButton = byId('hourly-test');
       hourlyButton.hidden = !results || (!hourly && (n >= 10 || draft.signalMode !== 'similar'));
@@ -1181,7 +1217,7 @@
         const flat = n - current.wins - current.losses;
         const cases = hourly ? n + '/' + results.slots : n;
         fixed(byId('replay-count'), tr((hourly ? cases + '件を検証 · ' : cases + '件中 ') + current.wins + '勝 ' + current.losses + '敗' +
-          (flat ? ' ' + flat + '分' : '') + ' · 同じ元本で試算',
+          (flat ? ' ' + flat + '分' : '') + ' · 当時の価格で試算',
           cases + ' cases · ' + current.wins + ' wins, ' + current.losses + ' losses' +
           (flat ? ', ' + flat + ' flat' : '') + ' · Fixed notional'));
       } else {
@@ -1231,7 +1267,13 @@
       showTenTrades();
       showReplay(estimate, draft);
       const sizeText = value => displayNumber(value) + ' ' + draft.unit;
-      fixed(byId('current-size'), sizeText(draft.value));
+      fixed(byId('current-size'), draft.unit === 'USD' ? '' : sizeText(draft.value));
+      fixed(byId('plan-size'), sizeText(draft.value));
+      fixed(byId('order-target-price'), tr('決済価格 ', 'Exit ') + displayNumber(estimate.takeProfitPrice));
+      fixed(byId('order-stop-price'), tr('決済価格 ', 'Exit ') + displayNumber(estimate.stopLossPrice));
+      fixed(byId('usd-assumption'), estimate.usdAssumption || '');
+      showNet('plan-profit',estimate.current.takeProfit);
+      showNet('plan-loss',estimate.current.stopLoss);
       const compared = sizeText(draft.value * draft.compareRatio);
       fixed(byId('comparison-size'), compared);
       fixed(byId('size-ratio-example'), tr(
@@ -1258,7 +1300,7 @@
       const source = market?.priceKind === 'candle-close' ? tr('5分足終値', '5m close')
         : market?.priceKind === 'oracle-mid' ? tr('オラクル', 'Oracle') : tr('現在値', 'Market');
       fixed(byId('entry-label'), tr('エントリー価格', 'Entry price') + ' (' + currency + ')' +
-        (useMarket && available ? ' · ' + source : ''));
+        (useMarket && available ? ' · ' + source + tr('を使用', '') : ''));
       entryInput.title = useMarket && available ? byId('market-info').textContent : '';
       entryInput.placeholder = available ? displayNumber(market.price)
         : fetching ? tr('取得中…', 'Loading…') : tr('価格を入力', 'Enter price');
@@ -1283,6 +1325,8 @@
             ? tr(' · 5分足終値', ' · 5m close') : market.priceKind === 'oracle-mid' ? tr(' · オラクル',' · Oracle') : '')
           : fetching ? tr('取得中…','Loading…') : tr('市場価格を取得できません', 'Market price unavailable'));
       }
+      for (const pct of [25,50,200])
+        byId('ratio-' + pct).setAttribute('aria-pressed',String(byId('ratio').valueAsNumber === pct));
       fixed(byId('compare-label'), tr('比較 ', 'Compare ') + (byId('ratio').value || '—') + '%');
       if (!open) return;
       const status = (text) => fixed(byId('status'), text);
@@ -1330,8 +1374,11 @@
         return invalid(byId(draft.targetPct == null ? 'target' : 'stop'),
           tr('利確幅と損切幅は0.000001〜99.99%で入力してください。', 'Set target and stop distances between 0.000001% and 99.99%.'));
       if (Object.values(draft).includes(null) || draft.compareRatio <= 0) {
-        byId('order-settings').open = true;
-        return status(tr('「試算条件を変える」の赤い欄を確認してください。', 'Check the highlighted fields under Adjust simulation.'));
+        const settings = byId('order-settings');
+        settings.open = true;
+        const field = settings.querySelector('input:invalid');
+        if (field) field.closest('details').open = true;
+        return status(tr('「ほかの条件で試す」の赤い欄を確認してください。','Check the highlighted fields under Try other settings.'));
       }
       draft.revision = ++draftRevision;
       const now = Date.now();
@@ -1407,7 +1454,9 @@
           for (const id of ['order-history','order-ai','order-history-ai','order-analysis','store-rule']) byId(id).disabled = false;
           const { current, comparison, dailyProjection: daily } = estimate;
           if (daily) {
+            byId('daily-projection').hidden = byId('order-pnl').hidden;
             dailyRow.hidden = dailyStatus.hidden = false;
+            fixed(byId('daily-ratio'),byId('compare-label').textContent);
             const origin = draft.dailySource ? names[context.venue] + tr(' 自動取得 ', ' automatic P&L ') : tr('自己申告 ', 'Reported P&L ');
             dailyStatus.replaceChildren(origin, privateAmount(daily.baseline),
               tr('（' + daily.timeZone + '）', ' (' + daily.timeZone + ')') + (daily.valuationNote ? ' · ' + daily.valuationNote : '') + (daily.projectionNote ? ' · ' + daily.projectionNote : '') +
@@ -1421,7 +1470,7 @@
             }
           }
           for (const [id, v] of [
-            ['n1', estimate.notional],
+            ['n1', estimate.notional], ['plan-notional',estimate.notional],
             ['n2', estimate.compareNotional],
             ['t2', comparison.takeProfit],
             ['s2', comparison.stopLoss],
@@ -1592,7 +1641,7 @@
     const restoreFields = [];
     function showInputMode() {
       fixed(byId('order-intro'), manualMode
-        ? tr('数量を入力すると、損益を比較できます。発注はしません。', 'Enter a size to compare P&L. This panel never places orders.')
+        ? tr('数量を入れると損益を自動計算します。発注はしません。', 'Enter a size to see P&L. This panel never places orders.')
         : tr(names[context.venue] + 'の注文欄から読み取ります。発注はしません。',
           'Read the ' + names[context.venue] + ' order form. This panel never places orders.'));
       byId('manual-mode').setAttribute('aria-pressed', String(manualMode));
@@ -1944,6 +1993,12 @@
       if (appliedRuleId) ruleStatus(tr('条件を変更したため、手動設定で試算します。', 'Settings changed. This estimate uses manual settings.'));
       appliedRuleId = null;
       updateEstimate();
+    };
+    for (const pct of [25,50,200]) byId('ratio-' + pct).onclick = event => {
+      if (!event.isTrusted || !orderActive()) return;
+      const field = byId('ratio');
+      field.value = String(pct);
+      field.oninput();
     };
     byId('hourly-test').onclick = event => {
       if (!event.isTrusted || !estimate || !orderActive()) return;

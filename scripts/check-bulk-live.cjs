@@ -198,9 +198,12 @@ async function main() {
       );
     }
     if (venueField && process.argv.includes('--similar')) {
-      await panel.read(root => { root.getElementById('signal-mode').closest('details').open = true; });
+      await panel.read(root => {
+        root.getElementById('order-settings').open = true;
+        root.getElementById('timing-test').open = true;
+      });
       await panel.select('signal-mode', 'similar');
-      await panel.read(root => { root.getElementById('signal-mode').closest('details').open = false; });
+      await panel.read(root => { root.getElementById('order-settings').open = false; });
     }
     if (venueField) await venueField.fill(unit === 'SOL' ? '0.5' : '100');
     const first = await observation();

@@ -120,14 +120,17 @@ async function checkPanel(page, panel, language) {
   }, start);
   await panel.setUnit('SOL');
   // This fixture checks the fixed-time exit independently of the default target/stop replay.
-  await panel.read(root => { root.getElementById('order-settings').open = true; });
+  await panel.read(root => {
+    root.getElementById('order-settings').open = true;
+    root.getElementById('timing-test').open = true;
+  });
   await panel.select('exit-mode', 'time');
   await panel.read(root => { root.getElementById('order-settings').open = false; });
   await panel.select('side', 'long');
   await panel.click('#pick-size');
   await page.locator('#quantity').click();
   await pauseUntil(async () => (await panel.observation())?.ready, 5000, 'linked estimate');
-  await panel.read(root => { root.getElementById('signal-mode').closest('details').open = true; });
+  await panel.read(root => { root.getElementById('order-settings').open = true; });
   await panel.select('signal-mode', 'similar');
   await pauseUntil(async () => (await panel.observation())?.ready, 5000, 'similar replay');
   const viewport = page.viewportSize();

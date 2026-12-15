@@ -55,8 +55,6 @@ async function checkStrategies(report, withAI) {
   const summary = report.locator('#strategy-summary');
   await summary.waitFor();
   assert.match(await report.locator('.eyebrow').innerText(),/800通りを試算、785通りを集計/);
-  const text = await summary.innerText();
-  for (const label of ['ロング','毎時00分','15分','件','勝率','1回平均','+$','-$']) assert.ok(text.includes(label),text);
   const validation = report.locator('#strategy-validation');
   if (withAI) {
     await validation.locator('.ai-result').waitFor();
@@ -65,9 +63,25 @@ async function checkStrategies(report, withAI) {
     await validation.filter({hasText:'前半の平均損益が最高の条件'}).waitFor();
     assert.equal(await validation.locator('.ai-result').count(),0);
   }
-  const pick = await validation.locator('.strategy-pick').innerText();
-  assert.match(pick,withAI ? /ロング · 毎時15分 · 最長5分/ : /ショート · 毎時30分 · 最長60分/);
-  assert.match(pick,/利確 2%・損切 1%/);
+  const table = validation.locator('table.strategy-pick');
+  await table.waitFor();
+  assert.match(await table.locator('thead').innerText(), /あなたの取引プラン/);
+  const columns = await table.locator('tbody tr').evaluateAll(rows =>
+    [1,2].map(c => rows.slice(0,5).map(row => row.cells[c].innerText)));
+  assert.deepEqual(columns[0],['ロング','毎時00分','15分','2%','1%']);
+  assert.deepEqual(columns[1],withAI ? ['ロング','毎時15分','5分','2%','1%'] :
+    ['ショート','毎時30分','60分','2%','1%']);
+  const pick = columns[1].join(' ');
+  assert.match(await table.innerText(),/後半の共通.*件/s);
+  if (withAI) {
+    const rationale = validation.locator('details.reason');
+    await rationale.locator('summary').click();
+    assert.match(await rationale.innerText(),/前半.*件/s);
+    await rationale.locator('summary').click();
+  }
+  if (!await summary.evaluate(e => e.open)) await summary.locator(':scope > summary').click();
+  const text = await summary.innerText();
+  for (const label of ['ロング','毎時00分','15分','件','勝率','1回平均','+$','-$']) assert.ok(text.includes(label),text);
   assert.match(await validation.innerText(),/後半もプラス/);
   assert.match(await validation.locator('.periods').innerText(),/前半.*後半/s);
   assert.doesNotMatch(await report.innerText(), /接続コード|利用枠を照会する|この内容で説明を作る/);
@@ -239,7 +253,14 @@ async function check(extensionPath) {
     // the next open. All net losses, independent of the 12 real closes.
     assert.deepEqual(await panel.read(root => ['signal-mode','exit-mode','replay-rate','replay-count','replay-mean']
       .map(id => root.getElementById(id).value ?? root.getElementById(id).textContent)),
-      ['similar','bracket','0.0%','33件中 0勝 33敗 · 同じ元本で試算','-$0.22']);
+      ['similar','bracket','0.0%','33件中 0勝 33敗 · 当時の価格で試算','-$0.22']);
+    assert.ok(await panel.read(root => root.getElementById('order-ai').checkVisibility() &&
+      !root.getElementById('order-history').checkVisibility() && !root.getElementById('ten-summary').checkVisibility()));
+    const toggle = async id => {
+      await panel.read((root,id) => root.querySelector('#' + id + ' > summary').focus(),id);
+      await page.keyboard.press('Enter');
+    };
+    await toggle('order-settings');
     assert.match(await panel.read(root => root.getElementById('ten-summary').innerText), /10回中4回/);
     await panel.read(root => { root.getElementById('ten-plan').open = true; root.getElementById('ten-targets').focus(); });
     await page.keyboard.press('Home');
@@ -247,6 +268,9 @@ async function check(extensionPath) {
     await page.keyboard.press('End');
     assert.match(await panel.read(root => root.getElementById('ten-total').textContent), /^\+\$/);
     await panel.read(root => { root.getElementById('ten-plan').open = false; });
+    await toggle('order-settings');
+    await toggle('account-tools');
+    await toggle('order-actual');
     // Reproduce Chrome loading about:srcdoc on insertion despite the correct
     // extension src. Exercise both one-use handoffs with the actual MV3 worker.
     await panel.read(root => {
@@ -381,6 +405,8 @@ async function check(extensionPath) {
     const report = exits.locator('#bracket-report');
     await report.waitFor();
     assert.equal(new URL(exits.url()).hash, '#brackets');
+    await report.locator('#strategy-summary').waitFor();
+    assert.equal(await report.locator('#strategy-summary').evaluate(e => e.open),false);
     const pick = await checkStrategies(report, beta);
     if (beta) checkSelection(comparisons[2], true);
     const changes = report.locator('#strategy-summary .differences');

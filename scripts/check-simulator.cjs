@@ -12,6 +12,14 @@ async function simulate(browser, venue, locale) {
     const card = page.locator('aside[aria-label="Perp Atlas"]');
     await card.waitFor();
     const panel = await panelDriver(page);
+    const toggle = async id => {
+      assert.ok(await panel.read((root, id) => {
+        const summary = root.querySelector('#' + id + ' > summary');
+        summary.focus();
+        return root.activeElement === summary;
+      },id),id + ' must be keyboard accessible');
+      await page.keyboard.press('Enter');
+    };
     const fill = async (id, value) => {
       assert.ok(await panel.read((root,id) => {
         const input = root.getElementById(id);
@@ -81,12 +89,16 @@ async function simulate(browser, venue, locale) {
     assert.equal((await panel.observation()).unit, 'USD', 'only the clicked field determines the linked unit');
     assert.ok(await panel.read(root => root.getElementById('replay-refresh').checkVisibility() &&
       !root.getElementById('order-ai').checkVisibility() && !root.getElementById('replay-stats').checkVisibility() &&
-      root.getElementById('ten-plan').checkVisibility()), 'missing market data is distinct from zero wins');
+      !root.getElementById('ten-plan').checkVisibility()), 'missing market data is distinct from zero wins');
     await panel.click('#manual-mode');
     await wait(100, 98.5, 'short');
     await ticket.fill('640');
     await wait(100, 98.5, 'short');
-    await panel.read(root => { root.getElementById('order-settings').open = true; });
+    assert.ok(await panel.read(root =>
+      ['order-stop','order-target','n1'].every(id => root.getElementById(id).checkVisibility()) &&
+      ['n2','t2','s2','order-history','fee','ratio','daily-zone'].every(id => !root.getElementById(id).checkVisibility())));
+    await toggle('order-settings');
+    await toggle('cost-test');
     const previous = await panel.observation();
     await fill('fee','');
     assert.ok(await cleared());
@@ -96,10 +108,25 @@ async function simulate(browser, venue, locale) {
     assert.ok(costlier.takeProfit < previous.takeProfit && costlier.stopLoss < previous.stopLoss);
     await fill('fee','0.035');
     assert.equal((await wait(100, 98.5, 'short')).takeProfit,previous.takeProfit);
+    await toggle('cost-test');
+    await toggle('size-test');
+    await panel.click('#ratio-200');
+    await wait(100, 98.5, 'short', 200);
+    assert.ok(await panel.read(root => root.getElementById('ratio-200').getAttribute('aria-pressed') === 'true' &&
+      root.getElementById('manual-size').value === '100'));
+    await panel.click('#ratio-50');
+    await wait(100, 98.5, 'short', 50);
+    await fill('ratio','');
+    assert.ok(await cleared());
+    assert.ok(await panel.read(root => root.getElementById('ratio').checkVisibility() &&
+      root.activeElement === root.getElementById('ratio')), 'ratio remains editable on error');
     await fill('ratio','25');
     await wait(100, 98.5, 'short', 25);
     assert.match(await panel.read(root => root.querySelector('#comparison-title').textContent), /25%/);
-    await panel.read(root => { root.getElementById('order-settings').open = false; });
+    assert.ok(await panel.read(root => ['n2','t2','s2','plan-profit','plan-loss'].every(id => root.getElementById(id).checkVisibility()) &&
+      root.getElementById('plan-profit').textContent === root.getElementById('order-target').textContent &&
+      root.getElementById('plan-loss').textContent === root.getElementById('order-stop').textContent));
+    await toggle('order-settings');
     for (const width of [320,375,768,1280]) {
       await page.setViewportSize({width,height:820});
       assert.ok(await panel.read(root => {

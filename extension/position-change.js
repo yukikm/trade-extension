@@ -121,7 +121,7 @@
     };
     const source = note('');
     grid.append(
-      note(tr('保有中の片建てを手入力します。全量が同じ価格で約定する仮定です。注文欄や保存計画は変わりません。',
+      note(tr('保有数量と平均建値を入れて、今決済した場合の損益を確認できます。全量が同じ価格で決済できると仮定します。',
         'Enter your existing net position. Assumes a full fill at one price. Orders and saved plans stay unchanged.')),
       row(field('heldSide', tr('保有方向', 'Position side'), [empty, ['long',tr('ロング','Long')], ['short',tr('ショート','Short')]]),
         field('held', tr('保有数量','Held size') + ' · ' + symbol)),
@@ -135,7 +135,9 @@
       note(tr('決済分の損益から今回の決済手数料だけを引きます。既払い費用、資金調達、借入、清算、反転後の値動きは含みません。',
         'Deducts only this closing fee. Excludes prior costs, funding, borrowing, liquidation and subsequent price moves.'))
     );
-    root.append(el('summary', tr('縮小・決済・反転を試算', 'Estimate a reduction, close or reversal')), grid);
+    root.append(el('summary', overlay
+      ? tr('保有中の取引を決済したら？','Simulate closing or changing a position')
+      : tr('縮小・決済・反転を試算', 'Estimate a reduction, close or reversal')), grid);
     const messages = {
       side: tr('保有方向と注文方向を選んでください。','Choose both position and order sides.'),
       add: tr('同方向は増玉です。決済を試すには反対方向を選んでください。','This order adds exposure. Choose the opposite side to test an exit.'),

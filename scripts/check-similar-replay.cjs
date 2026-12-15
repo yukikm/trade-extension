@@ -166,7 +166,10 @@ async function order(context) {
   const panel = await panelDriver(page);
   await panel.setUnit('SOL');
   // This fixture checks the fixed-time exit independently of the default target/stop replay.
-  await panel.read(root => { root.getElementById('order-settings').open = true; });
+  await panel.read(root => {
+    root.getElementById('order-settings').open = true;
+    root.getElementById('timing-test').open = true;
+  });
   await panel.select('exit-mode', 'time');
   await panel.select('signal-mode', 'threshold');
   await panel.read(root => { root.getElementById('order-settings').open = false; });
@@ -177,10 +180,7 @@ async function order(context) {
   const mean = () => panel.read(root => root.getElementById('h1').textContent);
   await ready();
   assert.equal(await mean(), '—');
-  await panel.read(root => {
-    const details = root.getElementById('signal-mode').closest('details');
-    if (details) details.open = true;
-  });
+  await panel.read(root => { root.getElementById('order-settings').open = true; });
   await panel.select('signal-mode', 'similar');
   await ready();
   assert.notEqual(await mean(), '—');

@@ -117,16 +117,40 @@ async function editorCheck(page, panel) {
         stop:get('order-stop').textContent, expanded:get('h1').checkVisibility() };
     });
     assert.deepEqual(await outcomes(), { visible:true, target:'+$2.27', stop:'-$1.33', expanded:false });
-    assert.ok(await panel.read(root => ['n1','n2','t1','t2','s1','s2'].every(id =>
-      root.getElementById(id).checkVisibility())), 'compare both sizes without expanding historical results');
+    assert.ok(await panel.read(root => {
+      const visible = id => root.getElementById(id).checkVisibility();
+      return ['n1','t1','s1'].every(visible) &&
+        ['ratio','n2','t2','s2','fee','signal-mode','daily','position-change'].every(id => !visible(id));
+    }), 'show the entered plan first and keep optional comparisons and account tools closed');
     const comparison = await panel.observation();
     assert.deepEqual([comparison.compareNotional, comparison.compareTakeProfit, comparison.compareStopLoss],
       [60, 1.13, -0.67], 'half-size outcomes use the same target, stop and costs');
-    await panel.read(root => root.querySelector('#order-breakdown > summary').focus());
-    await page.keyboard.press('Enter');
-    assert.ok((await outcomes()).expanded);
-    await page.keyboard.press('Space');
+    async function toggle(id, key) {
+      assert.ok(await panel.read((root, id) => {
+        const summary = root.querySelector('#' + id + ' > summary');
+        summary.focus();
+        return root.activeElement === summary;
+      }, id), id + ' keyboard focus');
+      await page.keyboard.press(key);
+    }
+    await toggle('order-settings', 'Enter');
     assert.equal((await outcomes()).expanded, false);
+    await toggle('size-test', 'Enter');
+    assert.ok((await outcomes()).expanded);
+    assert.ok(await panel.read(root => {
+      const get = id => root.getElementById(id);
+      const current = ['plan-notional','plan-profit','plan-loss'];
+      return ['ratio', ...current, 'n2','t2','s2'].every(id => get(id).checkVisibility()) &&
+        ['n1','t1','s1'].every((id, i) => get(id).textContent === get(current[i]).textContent);
+    }), 'the size comparison shows the same current plan alongside the alternative');
+    await toggle('size-test', 'Space');
+    assert.equal((await outcomes()).expanded, false);
+    await toggle('cost-test', 'Enter');
+    assert.ok(await panel.read(root => ['fee','slip','carry'].every(id =>
+      root.getElementById(id).checkVisibility())), 'fee settings can be reached without opening the size comparison');
+    await toggle('cost-test', 'Space');
+    await toggle('order-settings', 'Space');
+    assert.deepEqual(await panel.observation(),comparison,'reviewing size scenarios keeps the original plan');
     assert.ok(await panel.read(root =>
       getComputedStyle(root.getElementById('n1')).color === getComputedStyle(root.querySelector('.card')).color),
     'neutral amounts should inherit the panel foreground');
@@ -185,7 +209,7 @@ async function editorCheck(page, panel) {
     const jp = await panelDriver(other);
     assert.equal(await jp.read(root => root.getElementById('pick-size').textContent), '注文数量欄を選択');
     assert.match(await jp.read(root => root.getElementById('order-intro').innerText), /損益.*発注はしません/);
-    assert.equal(await jp.read(root => root.querySelector('#position-change summary').textContent), '縮小・決済・反転を試算');
+    assert.equal(await jp.read(root => root.querySelector('#position-change summary').textContent), '保有中の取引を決済したら？');
     assert.equal(await jp.read(root => root.querySelector('.card').getAttribute('aria-label')), '注文前分析');
     // The worker briefly caches failed reads. Its previous English failure
     // must not be combined with the Japanese recovery instructions here.

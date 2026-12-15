@@ -61,7 +61,10 @@ const ticket='<main style="margin:100px 0 0 50vw"><div id="orderForm"><div><div>
     const panel=await panelDriver(page);
     await panel.setUnit('USD');await panel.click('#pick-size');await page.locator('#size').click();
     // This fixture checks the fixed-time exit independently of the default target/stop replay.
-    await panel.read(root => { root.getElementById('order-settings').open = true; });
+    await panel.read(root => {
+      root.getElementById('order-settings').open = true;
+      root.getElementById('timing-test').open = true;
+    });
     await panel.select('exit-mode', 'time');
     await panel.select('signal-mode', 'threshold');
     await panel.read(root => { root.getElementById('order-settings').open = false; });

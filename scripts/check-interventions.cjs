@@ -135,8 +135,16 @@ async function run(locale, calibrated) {
       return;
     }
     await fresh();
+    // Hiding optional account tools must leave an active pause visible.
+    await panel.read(root => { root.getElementById('account-tools').open = false; });
+    assert.ok(await panel.read((root, paused) => {
+      const notice = root.getElementById('guard-notice');
+      return notice.checkVisibility() && notice.textContent.includes(paused);
+    }, tr('待機条件に到達', 'Pause triggered')));
     await page.locator('#buy').click();
     assert.equal(await clicks(), 0);
+    assert.ok(await panel.read(root => root.getElementById('account-tools').open),
+      'a pause reveals the affected account settings');
     assert.deepEqual(await records(), [], 'guard alone does not opt in');
     await panel.click('#journal-toggle');
     await seen(tr('このタブで休止を記録中です。', 'Recording pauses in this tab.'));

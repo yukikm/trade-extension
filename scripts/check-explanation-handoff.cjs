@@ -63,14 +63,17 @@ async function handoff(context, worker) {
   const panel = await panelDriver(page);
   await panel.setUnit('SOL');
   // This fixture checks the fixed-time exit independently of the default target/stop replay.
-  await panel.read(root => { root.getElementById('order-settings').open = true; });
+  await panel.read(root => {
+    root.getElementById('order-settings').open = true;
+    root.getElementById('timing-test').open = true;
+  });
   await panel.select('exit-mode', 'time');
   await panel.read(root => { root.getElementById('order-settings').open = false; });
   await panel.select('side', 'long');
   await panel.click('#pick-size');
   await page.locator('#size').click();
   await pauseUntil(async () => (await panel.observation())?.ready);
-  await panel.read(root => { root.getElementById('signal-mode').closest('details').open = true; });
+  await panel.read(root => { root.getElementById('order-settings').open = true; });
   await panel.select('signal-mode', 'similar');
   await pauseUntil(() => panel.read(root => root.getElementById('signal-status').textContent.includes('31件')));
   const tabs = context.pages().length;
