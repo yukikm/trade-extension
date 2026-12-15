@@ -83,7 +83,7 @@ async function installedEditor() {
     assert.equal(await page.evaluate(() => window.find('127.45', false, false, true)), false);
     await panel.manage();
     await panel.click('#save');
-    await pauseUntil(() => panel.read(root => !root.getElementById('saved-plans').hidden));
+    await pauseUntil(() => panel.read(root => /保存しました|Plan saved/.test(root.getElementById('manage-status').textContent)));
     const canceled = await openDailyEditor(page, panel);
     const oldUrl = new URL(canceled.url());
     oldUrl.pathname = '/daily-editor.html';
@@ -247,7 +247,7 @@ async function main() {
       getComputedStyle(node, '::after').content === JSON.stringify(node.getAttribute('aria-label')))), true);
     await panel.manage();
     await panel.click('#save');
-    await pauseUntil(() => panel.read(root => !root.getElementById('saved-plans').hidden));
+    await pauseUntil(() => panel.read(root => /保存しました|Plan saved/.test(root.getElementById('manage-status').textContent)));
     await panel.select('daily-zone', 'UTC');
     assert.equal((await values()).empty, true);
     assert.equal((await values()).hidden, true);

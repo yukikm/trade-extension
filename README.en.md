@@ -6,7 +6,7 @@ Perp Atlas supports **BULK, Pacifica, Phoenix Perp, Jupiter Perps and GMTrade on
 
 ## Install the extension
 
-1. Download and unzip the [v0.38.0 public beta](https://github.com/yukikm/trade-extension/releases/download/v0.38.0-beta/perp-atlas-0.38.0-beta.zip). Keep the extracted folder. If you are working from a source checkout, use its `extension/` folder directly.
+1. Download and unzip the [v0.39.0 public beta](https://github.com/yukikm/trade-extension/releases/download/v0.39.0-beta/perp-atlas-0.39.0-beta.zip). Keep the extracted folder. If you are working from a source checkout, use its `extension/` folder directly.
 2. Open `chrome://extensions` in desktop Chrome. Enable **Developer mode**, choose **Load unpacked** and select the folder that directly contains `manifest.json`.
 3. Pin Perp Atlas in Chrome’s Extensions menu and open a [supported market](README.md#supported-exchanges). If the panel is closed, click the extension icon. The dashboard opens on other sites.
 
@@ -21,10 +21,11 @@ To update an unpacked installation, replace the contents of the same folder, cli
 | How did my trade go? | Click a dated fill in the exchange’s history or select a trade in **Review**. [Check the decision and what followed](#review-a-trade) against CoinGecko data and related news. |
 | Which patterns keep recurring? | In **Review**, choose **Analyze last 50 with AI** to [compare your recent trades](#review-recent-trading-patterns). The button shows the number available. |
 | What could I gain or lose? | **[Simulator](#estimate-an-order-before-placing-it)** estimates P&L after costs if a new position hits your take-profit or stop level. Perp Atlas never places the order. |
+| What if I close my open position? | **[Plans](#estimate-a-position-change)** estimates P&L after the closing fee. You can also save a setup from **Simulator** here. |
 
 ## Use the local panel
 
-The [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.38.0-beta) includes hosted market and news reviews. You can skip this setup when using the beta.
+The [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.39.0-beta) includes hosted market and news reviews. You can skip this setup when using the beta.
 
 For a source checkout, load the `extension/` folder. To add article search and AI reviews, follow the [personal server setup](server/README.md#personal-local-setup) and run `npm run fundamentals`. In **Market → Connect news and AI**, enter the two separate codes from the terminal. Return to the panel and select **Refresh**.
 
@@ -41,7 +42,7 @@ When you request missing spot candles, the data provider receives the pool and t
 
 ## Fundamentals and market data
 
-In the [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.38.0-beta), select **Market**, a closed candle or a dated trade. The extension requests CoinGecko data and English reports from [Crypto Briefing](server/fundamentals-collection.md) for that asset and time. The hosted service runs on Cloudflare and requires no personal API key or invitation for these reviews. The [source build](#use-the-local-panel) uses the local API.
+In the [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.39.0-beta), select **Market**, a closed candle or a dated trade. The extension requests CoinGecko data and English reports from [Crypto Briefing](server/fundamentals-collection.md) for that asset and time. The hosted service runs on Cloudflare and requires no personal API key or invitation for these reviews. The [source build](#use-the-local-panel) uses the local API.
 
 1. **AI review** assesses the available market data and reports. Markets and candles open with an **Overview**. Trades show **Decision at the fill** and **What followed**. Expand **Details** or **Decision details** for price and volume, the timing of reports and conflicting signals. Expanding the review uses the same response.
 2. **CoinGecko** shows the spot price, changes over about 1 hour, 6 hours, 24 hours and 7 days, daily volume and its change from the previous day, and market cap. The 24-hour graph and range use hourly observations. They can miss intrahour extremes. Open **Market details** for the change in market cap, volume as a share of market cap, pool volume compared with the median of the prior 12 candles and, where available, the exchange move and USD close premium or discount. Check the UTC timestamps. The market snapshot and pool candle may differ in time. Missing comparisons are omitted.
@@ -69,9 +70,11 @@ In the local edition, open the question to review the classifications on your de
 
 ## Estimate a position change
 
-- In the exchange panel, open **Manage → Simulate closing or changing a position**. On the dashboard, open **Estimate a reduction, close or reversal**. Enter the held side, quantity and average cost. The calculator separates realized P&L after the closing fee from new exposure and its opening fee. It excludes earlier costs, funding and borrowing. No orders are placed.
-  Scripts on the exchange page may be able to read keystrokes in the panel. Use the extension dashboard to keep position inputs separate from the exchange page. Refreshing the same market there preserves the quantity and average cost you entered. Changing the asset, exchange or data source clears them.
-- Link the native size field and choose **Track in this tab** under **Positions and open orders**. The panel calculates the current and comparison sizes independently using the market lot rules. Both columns show the cost basis and net P&L of the closing portion, plus the added exposure and its fee. When an exit is unknown, the panel shows the known amounts. Bracket exits have separate conditional totals. Saved plans preserve both calculations and their assumptions.
+Open **Plans → P&L if you close the full position**. Choose long or short and enter your held size and average entry price. Check the price source shown beside the estimate. Click the price to change it, or enter an exit quote if none is available. The estimate deducts the closing fee and excludes earlier costs, funding and borrowing. No orders are placed.
+
+- Expand **Costs and breakdown** to adjust fees and slippage in percent. **Test a partial close or reversal** shows a separate estimate for another order size, including any new exposure and opening fee.
+- To use verified holdings, expand **Fill from your account**, enter the public address on your order ticket and choose **Track in this tab**. This queries the exchange or Solana RPC. Closing the section stops tracking. With a linked size field, eligible saved plans retain both the current and comparison calculations.
+- Scripts on the exchange page may be able to read keystrokes in the panel. To keep inputs separate, open **Estimate a reduction, close or reversal** on the extension dashboard. Refreshing the same market there preserves your quantity and average cost. Changing the asset, exchange or data source clears them.
 - In **Reprice with depth or compare order receipts**, compare imported terminal market orders, closing fills and final USD cost statements. [File format](docs/detail/execution-evidence.md)
 - For public BULK, Pacifica and Phoenix data, load a [local historical book and mark file](docs/detail/execution-evidence.md). The source is user-declared. Jupiter and GMTrade provide reference prices for hypothetical exit comparisons, with no claim that the trade could fill there. The GMTrade comparison uses up to 1,000 recent candles and the preceding closed five-minute price for BTC and ETH entries.
 - For eligible manually saved plans, use **Find in exchange history**. For later Pacifica fills, choose **Update saved order status with Pacifica**. For recorded order clicks in **Saved plans**, register the Pacifica order ID, Phoenix fill ID (slot/slotIndex/eventIndex), Jupiter fill transaction ID or GMTrade order address. The extension rechecks that reference at each import. You can also link a specific entry in Trade review. BULK can match an existing order response to an imported order ID. An order click alone never creates a plan. With a one-shot check, the existing plan records the activation time when its result is verified.
@@ -92,7 +95,7 @@ BTC uses Orca cbBTC/USDC on Solana as its spot reference. ETH uses Uniswap v3 WE
 
 ### Review the pause journal
 
-Perp Atlas lets all orders through on all five exchanges in this build. No new pause entries or automatic plans are created from order clicks. In the exchange panel, choose **Manage → Save plan** to keep an estimate.
+Perp Atlas lets all orders through on all five exchanges in this build. No new pause entries or automatic plans are created from order clicks. In the exchange panel, choose **Plans → Save plan** to keep an estimate.
 
 For an existing journal, open **Public market → Trade review → Pause journal**. Each entry stores its time, direction, displayed size, rule evidence and your answer. **Delete this account’s pause journal** stops recording for that account and preserves imported history, plans and rules. Removing imported history leaves the journal intact.
 
@@ -133,7 +136,7 @@ Open **Counts and date range** to compare the earlier and later halves, long and
 
 **New listings appear automatically.** The extension reads the selected market, trading URL and instrument column in the exchange history. Screen reading requires no maintained list of coins. Contract multipliers matter, so 1000PEPE and PEPE remain separate. On Jupiter, the collateral can differ from the position asset. If the page does not identify one selected market, each visible record carries its own ticker.
 
-- The order panel shows the latest available activity with details under **Review**. Select a market in **Public market** to inspect its data. Each live feature checks its required evidence, including order units, contract identity and price history.
+- Open **Review** for recent activity and AI trade reviews. Select a market in **Public market** to inspect its data. Each live feature checks its required evidence, including order units, contract identity and price history.
 - When the connected account and instrument match, the extension fetches recent activity from the exchange. Account checks use standard trading URLs without a query string or fragment. They cover BULK standard accounts, Pacifica in English, Phoenix in English (Cross, PDA 0, subaccount 0), Jupiter Perps and verified GMTrade USDC-USDC pools. BULK and Phoenix return closed positions.
 - If the account or instrument cannot be verified, or the API has no matching records, the extension can show identifiable rows from the visible history table, labelled **Account unverified**. It skips order books, public prints, unfilled orders and hidden rows. A missing table, unfamiliar layout or ambiguous ticker can prevent display.
 - While visible, the panel checks about every four seconds and reuses results for about 90 seconds. It shows up to 50 trades from the first API page or visible table. Pacifica can also show up to 50 funding records alongside fills. Automatic activity is temporary. [Trend reviews](#review-recent-trading-patterns) can use this preview. Journal totals and plan matching use separately imported history.
@@ -150,7 +153,7 @@ Open **Counts and date range** to compare the earlier and later halves, long and
 
 ## Compare a plan with executions
 
-To compare a trade with your original plan on Pacifica, Phoenix, Jupiter or GMTrade, link the size field and, for a limit order, the limit price. Choose **Track in this tab** under positions and open orders. Check the account and direction, then choose **Manage → Save plan** before submitting. Saving is optional. Fills alone cannot recover the original plan.
+To compare a trade with your original plan on Pacifica, Phoenix, Jupiter or GMTrade, link the size field and, for a limit order, the limit price. In **Plans**, [fill the position from your account](#estimate-a-position-change) and keep tracking on. Check the account and direction, then choose **Save plan** before submitting. Saving is optional. Fills alone cannot recover the original plan.
 
 Open **Saved plans** → **Find in exchange history** for eligible opening or increase plans. Select the order or fill and confirm. The extension reads the history again before saving its ID and supporting details to the plan. When the units cannot be compared, as with Jupiter’s rounded display size, the ID is for reference only. For a separate submission check on Jupiter or GMTrade, enter the public transaction link in the saved plan and allow the Solana RPC lookup. For BULK, compare the opening fills in Trade review.
 
@@ -225,7 +228,7 @@ Similar-trade statistics from direct GMTrade imports are not saved with a plan. 
 
 ## Explore a market, a trade or an open position
 
-Click a market or a row in the exchange’s own interface, or use **Pick candle** to inspect the exchange chart. Perp Atlas changes the analysis in the same panel. In the public beta, use **Simulator**, **Market**, **Pick candle**, **Review** and **Manage** without leaving the exchange. Market, candle and review views follow the selected ticker even when the URL stays the same. If the selector is absent, Perp Atlas checks the exchange URL. Conflicting selections pause market detection. Order estimates also require the market on screen to match the order URL. Returning to **Simulator** restores the controls and scroll position for the same market. Editing a linked size field on the exchange updates the estimate.
+Click a market or a row in the exchange’s own interface, or use **Pick candle** to inspect the exchange chart. Switch between **Simulator**, **Market**, **Pick candle**, **Review** and **Plans** without leaving the exchange. Market, candle and review views follow the selected ticker even when the URL stays the same. If the selector is absent, Perp Atlas checks the exchange URL. Conflicting selections pause market detection. Order estimates also require the market on screen to match the order URL. Returning to **Simulator** restores the controls and scroll position for the same market. Editing a linked size field on the exchange updates the estimate.
 
 **Move and resize the panel.** Drag the title bar to move the panel and a corner to change its width and height. The browser remembers your layout for each exchange. Double-click an empty part of the title bar to reset it. For keyboard control, focus the dots at the top left or the grip at the bottom right and use the arrow keys.
 
@@ -278,17 +281,27 @@ Expand **Test details** for the breakdown of 800 default combinations of directi
 
 The panel checks each setup’s average on shared test signals and again across all its trades in the test period. A profit requires both averages to be positive. An improvement also requires a higher displayed average on shared signals. If both setups break even or lose money on both checks, the result is no profit. The full-period ranking uses hindsight and has no effect on the verdict.
 
-**Manage** is a separate tab. Open it to save a plan, view backtest details, check an open position or review [safeguards](#check-order-safeguards). **Save or load settings** lets you adjust costs and timing. Active safeguard notices remain visible in **Simulator**. To compare imported trades with the simulation, use **Compare my results with AI** when both groups have at least ten eligible results and verified market and cost data.
+**Save your estimate.** Open **Plans** to check your entry, target and stop. Choose **Save plan** or **View backtest**. To adjust holding time and costs, open **Simulation settings, accounts and alerts → Timing, costs and saved settings**.
+
+**Compare with your own trades.** If imported trades match the market, direction and similar price and volume conditions, **My results in similar markets** appears under **Trade plan**. Choose **View matches** to inspect them. **Compare my results with AI** requires at least ten eligible results in each group and verified market and cost data. To review past trades on their own, open **[Review](#review-a-trade)**.
 
 **Optional exchange link.** Choose **Order form**, click **Select order size field**, then click the exchange’s size input. The panel detects the unit and asks for the side when needed. On GMTrade, select **Size**. On Jupiter, choose **Select Amount (collateral) field** and click **Amount**. The extension uses the position size displayed on the order button. To use a limit price, select that field separately. Returning to **Manual** unlinks the fields and restores your typed size, side and price.
 
 Estimates depend on the price reference and cost assumptions. They cannot guarantee an execution price or account for every liquidation or liquidity constraint. Perp Atlas does not sign transactions or submit orders.
 
+## Automatic reminders
+
+With [auto view](#view-history-without-saving) on, a reminder appears at the top of every panel tab after **5 fills in 5 minutes** or **3 losing closes in 30 minutes** on the selected market. Partial closes count when available. BULK and Phoenix automatic previews only report closed positions, so both checks use closes there. The threshold requires distinct timestamps. If both apply, the loss reminder takes priority. Choose **×** to dismiss it.
+
+The check runs locally on up to 50 dated trades from one source, either recent exchange activity or the visible history table. Exchange losses use gross P&L. On-screen losses require a value explicitly marked as realized, and the account may be unverified. Imported history, funding and unfilled orders are excluded.
+
+Reminders need no loss limit, make no extra network or AI requests and never block orders. **Review → Turn off auto view** stops both automatic history lookups and these reminders.
+
 ## Check order safeguards
 
 **This build passes all orders through on all five exchanges.** The production freshness limits for positions and history have yet to be measured. Enabling checks lets you inspect source timestamps and request duration. It does not pause orders or automatically save plans from order clicks. The five-second local expiry is an additional ceiling for a calibrated route. [Exchange-specific clock evidence](docs/detail/order-control.md)
 
-Link the order field on the exchange, open **Manage → Order safeguards** and enter the **Public trading account address** for the account you are using. For a cooldown, set **Loss on close that triggers a pause (USD)** and **Pause duration (min)**. All five exchanges support setting a daily loss limit and its time zone. Choose **Enable in this tab** to send your public address to the exchange or its indexer. Use **Disable** to stop. Saving settings does not enable checks in a new tab.
+For optional account-wide loss alerts, link the exchange order field and open **Plans → Simulation settings, accounts and alerts → Account and loss alerts**. Enter the **Public trading account address**. For a cooldown, set **Loss on close that triggers a pause (USD)** and **Pause duration (min)**. All five exchanges support setting a daily loss limit and its time zone. Choose **Enable in this tab** to send your public address to the exchange or its indexer. Use **Disable** to stop. Saving settings does not enable checks in a new tab.
 
 The following table describes the controls the extension recognizes for observation.
 
@@ -304,9 +317,11 @@ On all five exchanges, the posting-day limit adds realized cash across the accou
 
 ## Track daily P&L and set a loss limit
 
-On any of the five exchanges, open **Manage → Order safeguards** to set up automatic tracking. **Manage → Include today’s P&L** shows the daily projection. Enter the public trading address and the time zone for the local day. Phoenix also takes the trader PDA and subaccount indices. GMTrade requires access to its history indexer. Tracking sums posted cash across all markets of the selected account through the observation time. Saved plans retain the source, account, day boundaries and exact baseline. Missing coverage and unverified GMTrade funding claims withhold the projection.
+Open **Plans → Simulation settings, accounts and alerts → Include realized P&L in the plan**. Choose the local time zone and **Enter realized P&L** to save today’s result alongside your plan. Enter losses as negative amounts. Manual amounts never trigger reminders.
 
-For a fresh market entry, the daily projection adds the average of the worst 10% of same-day net receipts from the independent evaluation’s matched cases to today’s P&L. Previously posted costs stay in the baseline. Additions, reductions, closes and reversals remain pending when their fills or additional borrowing and funding at close are unverified. Ineligible samples, an unverified account or an uncertain local posting day also withhold the projection.
+For automatic tracking, open **Account and loss alerts** in the same settings. Enter the public trading address and time zone. Phoenix also takes the trader PDA and subaccount indices. GMTrade requires access to its history indexer. Tracking sums posted cash across all markets of the selected account through the observation time. Saved plans retain the source, account, day boundaries and exact baseline. Missing coverage and unverified GMTrade funding claims withhold the projection.
+
+The daily projection requires a linked USD market order that opens a new position, a verified account with no working orders and eligible settlement data. It adds the average of the worst 10% of same-day net receipts from matched cases to today’s P&L. Previously posted costs stay in the baseline. A manual simulation saves the daily amount without projecting a total.
 
 On BULK, **Track daily P&L only** sends your public address to BULK and may retrieve fills, settlements and funding history from earlier days to verify today’s total.
 
@@ -345,7 +360,7 @@ npx playwright install chromium
 npm run package
 ```
 
-The build creates `dist/perp-atlas-0.38.0.zip` with `manifest.json` at the archive root. This is the local edition. Use the public beta download for hosted news analysis.
+The build creates `dist/perp-atlas-0.39.0.zip` with `manifest.json` at the archive root. This is the local edition. Use the public beta download for hosted news analysis.
 
 For release checks, run `npm run package:release` to build and verify the local ZIP, hosted beta ZIP and offline demo. Run `npm run check:release -- --browser` to test both packaged editions and the demo in Chromium. Packaging leaves the hosted service unchanged.
 

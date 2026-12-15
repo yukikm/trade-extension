@@ -368,7 +368,8 @@
       if (text) el.textContent = text;
       return el;
     };
-    const details = make('details'), header = make('summary',tr('休止ルール', 'Order safeguards')), fields = make('div');
+    const title = tr('損失額の通知と口座設定', 'Account and loss alerts');
+    const details = make('details'), header = make('summary',title), fields = make('div');
     fields.className = 'fields';
     function field(label, type, initial) {
       const wrapper = make('label', label), input = make('input');
@@ -414,8 +415,8 @@
     ));
     help.className = 'note';
     const availability = make('p', tr(
-      'この版は5社とも口座情報の鮮度期限が未設定です。有効にしても観察のみで、注文は止まりません。計画は自動保存されないため、「計画を保存」を使ってください。',
-      'This version has no measured freshness limit for account data at any of the five venues. Enabling rules is for observation only. Orders go through and plans are not saved automatically. Use Save plan to keep an estimate.'
+      '自分で決めた損失額に達すると注意を表示します。取引ペースの注意には設定不要です。有効にしても観察のみで、注文は止まりません。計画は手動で保存してください。',
+      'Choose a loss limit to see a warning when you reach it. Automatic reminders work without a limit. Enabling rules is for observation only. Orders go through and plans are not saved automatically.'
     ));
     availability.className = 'note';
     details.append(header, availability, fields, help, track);
@@ -610,7 +611,7 @@
       disable.hidden = true;
       consent.hidden = apply.hidden = false;
       scene.hidden = true;
-      header.textContent = tr('休止ルール', 'Order safeguards');
+      header.textContent = title;
       status.textContent = formError.textContent = '';
       showFreshness(null);
       lastReason = '';

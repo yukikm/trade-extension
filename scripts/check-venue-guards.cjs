@@ -74,7 +74,7 @@ async function run(venue, symbol, calibrated) {
         input.value = value;
         input.dispatchEvent(new Event('input',{bubbles:true}));
       }
-    }, [tr('休止ルール','Order safeguards'),tr('取引口座の公開アドレス','Public trading account address'),
+    }, [tr('損失額の通知と口座設定','Account and loss alerts'),tr('取引口座の公開アドレス','Public trading account address'),
       tr('待機を始める決済損失（USD）','Loss on close that triggers a pause (USD)'),account]);
     const seen = text => pauseUntil(() => panel.read((root, text) => root.textContent.includes(text), text), 8000, text);
     if (!calibrated) {

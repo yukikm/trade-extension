@@ -54,12 +54,15 @@ async function main() {
     await driver.select('source','field');
     await driver.click('#pick-price');
     await ticket.getByPlaceholder('Price').click();
-    await driver.read(root=>root.querySelector('#position-change').open=true);
+    await driver.read(root=>{
+      root.getElementById('position-change').open=true;
+      root.getElementById('change-account').open=true;
+    });
     await driver.click('Track in this tab');
     await pauseUntil(()=>driver.read(root=>root.querySelector('#position-change').textContent.includes('Positions 0, open orders 0') &&
       !root.querySelector('#save').disabled),6000,'linked account and limit estimate');
     await driver.click('#save');
-    await pauseUntil(()=>driver.read(root=>!root.querySelector('#saved-plans').hidden),6000,'explicit save');
+    await pauseUntil(()=>driver.read(root=>root.getElementById('manage-status').textContent.includes('Plan saved')),6000,'explicit save');
     let page = await driver.openDetail('#saved-plans');
     async function reopen() {
       await driver.closeDetail(page);

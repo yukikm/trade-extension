@@ -3,12 +3,31 @@ import assert from 'node:assert/strict';
 import '../extension/order-decision.js';
 import '../extension/position-change.js';
 
-const { calculate } = globalThis.PerpAtlasPositionChange;
+const { calculate, fullClose } = globalThis.PerpAtlasPositionChange;
 const base = {
   heldSide:'long', held:'2', basis:'100', orderSide:'short', order:'3',
   reference:'110', fee:'100', slip:'100', execution:'net',
 };
 const scenario = overrides => calculate({ ...base, ...overrides });
+
+test('full close only needs the holding, quote and costs, regardless of the draft order', () => {
+  const holding = { heldSide:'short', held:'2.000000000000000001', basis:'101', reference:'100', fee:'0', slip:'0' };
+  const expected = { type:'close', closed:holding.held, remaining:'0', added:'0', price:'100', gross:holding.held,
+    closingFee:'0', realized:holding.held, openingNotional:'0', openingFee:'0' };
+  assert.deepEqual(fullClose(holding), expected);
+  assert.deepEqual(fullClose({ ...base, ...holding }), expected);
+  assert.equal(fullClose(base).type, 'close');
+  assert.equal(fullClose(base).realized, '15.622');
+  for (const key of Object.keys(holding)) assert.ok(fullClose({ ...holding, [key]:'' }).reason, key);
+});
+
+test('only a matching limit side removes full-close slippage', () => {
+  assert.equal(fullClose(base, 'short').price, '110');
+  assert.equal(fullClose(base, 'long').price, '108.9');
+  const short = { ...base, heldSide:'short' };
+  assert.equal(fullClose(short, 'long').price, '110');
+  assert.equal(fullClose(short, 'short').price, '111.1');
+});
 
 test('a reversal separates the fee on the realized leg from new exposure', () => {
   assert.deepEqual(scenario(), {

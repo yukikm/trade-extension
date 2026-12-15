@@ -7,7 +7,13 @@
   sheet.replaceSync(`
     .compact #context-nav,.compact #insight,.card[data-insight] #body {display:none}
     #context-nav {display:flex;gap:2px;padding:0 8px;background:#0e1f2e;border-bottom:1px solid #32485b}
-    .card[data-market]:not(.compact,[data-detail]):is([data-insight],:has(#manage:not([hidden]))) {height:var(--panel-height,min(800px,calc(100vh - 24px)))}
+    .card[data-market][data-insight]:not(.compact,[data-detail]) {height:var(--panel-height,min(800px,calc(100vh - 24px)))}
+    #activity-notice {display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 8px 7px 11px;
+      border-left:3px solid #ffb873;background:#382e28;color:#ffe0b2;font-size:12px;overflow-wrap:anywhere}
+    #activity-notice b {display:block;font-weight:650}
+    #dismiss-activity {flex:none;font-size:18px;width:30px;min-height:30px;padding:0;background:transparent;border-color:transparent}
+    #dismiss-activity:hover {border-color:currentColor}
+    @media (pointer:coarse) {#dismiss-activity {width:40px;min-height:40px}}
     #insight a {color:#fdd4a5}
     #insight .replay-table thead {background:#213b50}
     #insight .replay-table th,#insight .replay-table td {padding:6px 4px}
@@ -217,7 +223,7 @@
     const badge = shadow.querySelector('.bar .symbol');
     badge.textContent = chartSymbol || '';
     const title = {
-      order: tr('試算', 'Simulator'), manage: tr('管理','Manage'), market: tr('銘柄', 'Market'),
+      order: tr('試算', 'Simulator'), manage: tr('保有・計画','Plans'), market: tr('銘柄', 'Market'),
       history: tr('取引履歴', 'History'), position: tr('保有中', 'Position'),
       review: tr('取引レビュー', 'Trade review'), analysis: tr('過去の試算', 'Historical simulation'),
       similar: tr('自分の実績', 'My results'),
@@ -703,13 +709,56 @@
         review.removeAttribute('aria-describedby');
       }
     }
-    const historyHost = editing && managePane ? managePane : body;
+    // Keep the reminder independent of the optional account rules. Updating
+    // the history must never change the open view, focus or order handling.
+    const notice = el('div');
+    notice.id = 'activity-notice';
+    notice.hidden = true;
+    const reason = el('div');
+    reason.setAttribute('role','status');
+    reason.setAttribute('aria-atomic','true');
+    let dismissed, currentNotice;
+    const dismiss = button('×', () => {
+      dismissed = currentNotice;
+      notice.hidden = true;
+    });
+    dismiss.id = 'dismiss-activity';
+    dismiss.setAttribute('aria-label',tr('この注意を閉じる','Dismiss this reminder'));
+    notice.append(reason, dismiss);
+    nav.before(notice);
+    function onActivity(activity) {
+      if (!activity) {
+        notice.hidden = true;
+        reason.replaceChildren();
+        return;
+      }
+      const {source, symbol, token, kind, latest, minutes, count} = activity;
+      currentNotice = JSON.stringify([source, symbol, token, kind, latest]);
+      const screen = source === 'screen';
+      const closesOnly = !screen && ['bulk', 'phoenix'].includes(context.venue);
+      const fact = kind === 'losses'
+        ? tr(minutes + '分間に損失の出た決済が' + count + '件', count + ' losing closes in ' + minutes + ' min') +
+          (screen ? tr('（画面の確定損益）',' (On screen)') : tr('（費用前）',' (gross)'))
+        : closesOnly ? tr(minutes + '分間に決済が' + count + '件', count + ' closes in ' + minutes + ' min')
+        : tr(minutes + '分間に約定が' + count + '件', count + ' fills in ' + minutes + ' min') +
+          (screen ? tr('（画面の履歴）',' (On screen)') : '');
+      const label = symbol + ' · ' + fact;
+      if (reason.firstElementChild?.getAttribute('aria-label') !== label)
+        reason.replaceChildren(figure(label), tr('次の注文の前に、ひと息つきませんか。','Take a moment before your next order.'));
+      notice.hidden = dismissed === currentNotice;
+    }
+    const historyHost = editing ? shadow.getElementById('history-settings') ?? managePane ?? body : body;
     const auto = historyPage ? globalThis.PerpAtlasAutoHistory?.mount({
       venue:context.venue, body:historyHost, send, active, signal:controller.signal, settings:openConnections,
-      availability,
+      availability, onActivity,
       openReview: () => show({kind:'review'}), openTrade:(row, item) => show(row, true, item), el, note, button, figure, sideText, number, money, amount, utc,
     }) : null;
-    if (auto && editing) historyHost.append(availabilityNote, shortcuts);
+    if (auto && editing) {
+      historyHost.prepend(el('strong','',tr('取引ペースの注意表示', 'Automatic reminders')),
+        note(tr('自動取得した履歴や画面の履歴で、同じ銘柄の取引が5分に5件、または損失の出た決済が30分に3件あると、全タブに注意を表示します。注文は止まりません。',
+          'Auto view checks this market’s recent activity or visible history. A reminder appears across tabs after 5 trades in 5 minutes or 3 losing closes in 30 minutes. Orders still go through.')));
+      historyHost.append(availabilityNote, shortcuts);
+    }
 
     function reviewView(valid) {
       view.append(el('p', 'review-intro', tr('取引を選ぶと、AIが約定前後のCoinGeckoの市況と関連記事から、当時の判断とその後の値動きを講評します。',
@@ -738,20 +787,21 @@
     }
 
     function comparisonView(kind, estimate, valid) {
-      const back = button(tr('← 管理に戻る', '← Back to Manage'), () => {
+      const back = button(tr('← 保有・計画に戻る', '← Back to Plans'), () => {
         show({kind:'manage'});
         shadow.getElementById(kind === 'analysis' ? 'order-analysis' : 'order-history').focus({preventScroll:true});
       });
       back.className = 'back';
       const tabs = el('div', 'comparison-nav');
-      for (const section of ['analysis', 'similar']) {
+      const canCompare = estimate.similar?.count || estimate.similarEvidenceState === 'ambiguous';
+      for (const section of canCompare ? ['analysis', 'similar'] : []) {
         const tab = button(title[section], () => {
           if (valid() && section !== kind) show({kind:section, estimate});
         });
         tab.setAttribute('aria-pressed', String(section === kind));
         tabs.append(tab);
       }
-      view.append(el('div', 'topline', back, note(name + ' · ' + chartSymbol)), tabs,
+      view.append(el('div', 'topline', back, note(name + ' · ' + chartSymbol)), canCompare ? tabs : el('h2','',title.analysis),
         kind === 'analysis' ? replayUI.replay(estimate) : replayUI.similar(estimate));
       if (kind === 'analysis') {
         view.append(detailButton(tr('バックテストの詳細', 'Backtest details'),
@@ -765,16 +815,11 @@
       } else {
         // Prefer the matching records and backfill controls over sending the
         // user to a full journal with no selection or no market reference.
-        if (estimate.similarEvidenceState === 'empty') {
-          view.append(detailButton(tr('履歴を取り込む', 'Import trades'), 'similar-dashboard', 'journal', valid));
-        } else {
-          const label = !estimate.results ? tr('取引履歴を確認', 'Review trade history')
-            : estimate.similar?.count ? tr('取引ごとの損益を見る', 'See individual results')
-            : tr('照合条件を確認', 'Review matching conditions');
-          view.append(detailButton(label, 'similar-dashboard', estimate.results ? 'matches' : 'similar', valid, estimate.id));
-        }
+        const label = estimate.similar?.count ? tr('取引ごとの損益を見る', 'See individual results')
+          : tr('比較する口座を選ぶ', 'Choose an account to compare');
+        view.append(detailButton(label, 'similar-dashboard', estimate.results ? 'matches' : 'similar', valid, estimate.id));
       }
-      tabs.querySelector('[aria-pressed=true]').focus({preventScroll:true});
+      (tabs.querySelector('[aria-pressed=true]') ?? back).focus({preventScroll:true});
     }
 
     function show(pick, expand = true, trigger) {

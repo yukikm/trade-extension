@@ -178,6 +178,8 @@ async function checkOrder(browser, venue, symbol, { chartPage, live = Boolean(ch
       const change = await panel.read((root, price, unit, usdc) => {
         const detail = root.getElementById('position-change');
         detail.open = true;
+        const advanced = root.getElementById('change-advanced');
+        advanced.open = true;
         const input = key => root.getElementById('change-' + key);
         const set = (key,value) => {
           input(key).value = value;
@@ -192,14 +194,15 @@ async function checkOrder(browser, venue, symbol, { chartPage, live = Boolean(ch
         if (unit === 'USD') set('order','0.05');
         set('fee','0');
         set('slip','0');
-        const result = key => detail.querySelector('[data-change-value=' + key + ']')?.getAttribute('aria-label');
+        const result = key => advanced.querySelector('[data-change-value=' + key + ']')?.getAttribute('aria-label');
+        const full = root.querySelector('#change-full [data-change-value=realized]')?.getAttribute('aria-label');
         detail.open = false;
-        return { seeded, type:detail.querySelector('[data-change-type]')?.dataset.changeType,
+        return { seeded, full, type:advanced.querySelector('[data-change-type]')?.dataset.changeType,
           realized:result('realized'), added:result('added') };
       },prices[symbol],unit,usdc);
       assert.deepEqual(change, {
         seeded:{ reference:usdc ? '' : String(prices[symbol]), side:'long', order:unit === 'USD' ? '' : '0.05' },
-        type:'reverse', realized:'$3.00', added:'0.02 ' + symbol,
+        full:'$3.00', type:'reverse', realized:'$3.00', added:'0.02 ' + symbol,
       });
       assert.equal(await field.inputValue(), quantity);
     }
@@ -209,7 +212,7 @@ async function checkOrder(browser, venue, symbol, { chartPage, live = Boolean(ch
     assert.ok(state.takeProfit > 0 && state.stopLoss < 0);
     await panel.manage();
     await panel.click('#save');
-    await pauseUntil(() => panel.read(root => !root.getElementById('saved-plans').hidden));
+    await pauseUntil(() => panel.read(root => /保存しました|Plan saved/.test(root.getElementById('manage-status').textContent)));
     const plans = await panel.openDetail('#saved-plans');
     assert.equal(new URL(plans.url()).searchParams.get('symbol'), symbol);
     await plans.locator('.plan-item h3').filter({ hasText: ' · ' + symbol + ' ' }).first().waitFor();

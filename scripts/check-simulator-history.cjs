@@ -634,7 +634,7 @@ async function check(extensionPath) {
       assert.deepEqual(comparisons.slice(3),[comparisons[2],comparisons[2]]);
       assert.equal(retried,pick,'the retry must use the same candidates');
       await zec.closeDetail(fallback);
-      await zec.click('← 管理に戻る');
+      await zec.click('← 保有・計画に戻る');
       await pauseUntil(async () => (await zec.observation())?.ready);
     }
     // Enough matching spot signals, but no executed perp bars in the early

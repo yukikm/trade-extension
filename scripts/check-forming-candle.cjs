@@ -141,7 +141,7 @@ async function checkPanel(page, panel, language) {
   await screen('order');
   await panel.manage();
   await panel.click('#save');
-  await pauseUntil(() => panel.read(root => !root.getElementById('saved-plans').hidden), 5000, 'saved plan');
+  await pauseUntil(() => panel.read(root => /保存しました|Plan saved/.test(root.getElementById('manage-status').textContent)), 5000, 'saved plan');
   await panel.read(root => root.getElementById('order-analysis').scrollIntoView({ block:'center' }));
   const scroll = await cardScroll();
   await panel.manage();
@@ -150,7 +150,7 @@ async function checkPanel(page, panel, language) {
   await screen('backtest');
   await panel.click(language === 'ja' ? '自分の実績' : 'My results');
   assert.ok(await panel.read(root => root.getElementById('similar-dashboard')?.checkVisibility()));
-  await panel.click(language === 'ja' ? '← 管理に戻る' : '← Back to Manage');
+  await panel.click(language === 'ja' ? '← 保有・計画に戻る' : '← Back to Plans');
   assert.ok(Math.abs(await cardScroll() - scroll) < 2, 'return to the same order controls');
   await panel.manage();
   await panel.click('#order-analysis');

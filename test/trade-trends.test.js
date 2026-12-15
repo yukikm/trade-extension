@@ -3,11 +3,58 @@ import assert from 'node:assert/strict';
 import '../extension/history-market.js';
 import '../extension/trade-trends.js';
 
-const { summarize, validStats } = globalThis.PerpAtlasTradeTrends;
+const { summarize, validStats, recentActivity } = globalThis.PerpAtlasTradeTrends;
 const now = Date.UTC(2025, 8, 1);
 const auto = { source:'auto', symbol:'SOL', now };
 const close = { time:now, kind:'close', side:'long', pnl:219.85 };
 const group = (count, wins = 0, losses = 0, flat = 0) => ({ count, wins, losses, flat });
+
+test('recent losses include reductions and take priority over pace until they expire', () => {
+  const loss = { ...close, pnl:-1 };
+  const rows = [
+    loss, { ...close, time:now-60_000 }, { ...loss, kind:'decrease', time:now-120_000 },
+    { ...close, kind:'open', time:now-180_000 }, { ...close, kind:'increase', time:now-240_000 },
+    { ...loss, time:now-30*60_000 },
+  ];
+  assert.deepEqual(recentActivity(rows, auto), { kind:'losses', count:3, minutes:30, latest:now, expires:now+1 });
+  const pace = { kind:'pace', count:5, minutes:5, latest:now, expires:now+60_001 };
+  assert.deepEqual(recentActivity(rows, { ...auto, now:now+1 }), pace);
+  assert.deepEqual(recentActivity(rows, { ...auto, now:now+60_000 }), pace);
+  assert.equal(recentActivity(rows, { ...auto, now:now+60_001 }), null);
+});
+
+test('recent screen losses require explicit realized P&L on reductions or closes', () => {
+  const screen = { ...auto, source:'screen' };
+  const row = { kind:'history', symbol:'SOL', action:'close', pnlKind:'realized', pnl:-1, time:now };
+  const rows = [{ ...row, action:'reduce', time:now-600_000 }, { ...row, time:now-900_000 }];
+  for (const change of [{pnlKind:'unknown'}, {pnlKind:'unrealized'}, {pnl:0}, {pnl:null}, {pnl:NaN},
+    {action:'open'}, {action:'add'}, {action:null}, {time:now+1}, {time:null, bulkClock:{times:[now]}},
+    {unfilled:true}, {kind:'funding'}, {activity:'funding'}, {symbol:'BTC'}])
+    assert.equal(recentActivity([...rows, {...row, ...change}], screen), null);
+  assert.deepEqual(recentActivity([row, ...rows], screen),
+    { kind:'losses', count:3, minutes:30, latest:now, expires:now+900_001 });
+});
+
+test('recent activity requires distinct times but reports the eligible fill count', () => {
+  const rows = Array.from({length:4}, (_,i) => ({ ...close, time:now-i*60_000 }));
+  assert.equal(recentActivity([...rows, close, close], auto), null);
+  assert.deepEqual(recentActivity([...rows, close, { ...close, time:now-300_000 }], auto),
+    { kind:'pace', count:6, minutes:5, latest:now, expires:now+1 });
+  const loss = { ...close, pnl:-1 };
+  const losses = [loss, loss, { ...loss, time:now-60_000 }];
+  assert.equal(recentActivity([...losses, { ...close, time:now-120_000 }], auto), null);
+  assert.deepEqual(recentActivity([...losses, { ...loss, time:now-120_000 }], auto),
+    { kind:'losses', count:4, minutes:30, latest:now, expires:now+1_680_001 });
+});
+
+test('automatic notices require a single selected market and an active preview source', () => {
+  const rows = Array.from({length:5}, (_,i) => ({ ...close, time:now-i*60_000, symbol:'SOL' }));
+  for (const change of [{source:'import'}, {source:'unknown'}, {symbol:null}, {symbol:'BTC'},
+    {symbol:'SOL-USD'}, {now:NaN}]) assert.equal(recentActivity(rows, {...auto, ...change}), null);
+  assert.equal(recentActivity([...rows.slice(1), {...close, symbol:'BTC'}], auto), null);
+  assert.equal(recentActivity(null, auto), null);
+  assert.equal(recentActivity([], auto), null);
+});
 
 test('recent sample filters before limiting, honors scope and preserves same-time fills', () => {
   const bad = [{ ...close, time:now+1 }, { ...close, time:null }, { ...close, unfilled:true },

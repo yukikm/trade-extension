@@ -82,7 +82,7 @@ async function pacifica(page,symbol) {
     });
   });
   await page.locator('#qty').click();
-  await page.getByText('休止ルール', { exact: true }).click();
+  await page.getByText('損失額の通知と口座設定', { exact: true }).click();
   await page.getByLabel('取引口座の公開アドレス').fill(address);
   await page.getByLabel('待機を始める決済損失（USD）').fill('10');
   await page.getByRole('button', { name: 'このタブで有効にする' }).click();
@@ -219,7 +219,7 @@ async function bulkInvalidation(page,symbol) {
       }});
     document.addEventListener=listen;
   }, address);
-  await page.getByText('休止ルール',{exact:true}).click();
+  await page.getByText('損失額の通知と口座設定',{exact:true}).click();
   await page.getByLabel('取引口座の公開アドレス').fill(address);
   await page.getByLabel('日次損失上限（USD）').fill('1');
   await page.getByRole('button',{name:'このタブで有効にする'}).click();
@@ -496,7 +496,7 @@ async function jupiterIdentity(page, symbol) {
       form.addEventListener('click', event => { if (event.target.closest('#submit')) form.requestSubmit(); });
     }, {address,channel,symbol});
     await page.getByLabel('Collateral amount').click();
-    await page.getByText('休止ルール', {exact:true}).click();
+    await page.getByText('損失額の通知と口座設定', {exact:true}).click();
     await page.getByLabel('取引口座の公開アドレス').fill(address);
     await page.getByLabel('日次損失上限（USD）').fill('1');
     await page.getByRole('button',{name:'このタブで有効にする'}).click();

@@ -80,6 +80,7 @@ const ticket = `<main style="margin:80px 0 0 50vw">
     await panel.manage();
     await panel.read(root => {
       root.getElementById('position-change').open = true;
+      root.getElementById('change-account').open = true;
       for (const id of ['fee','slip']) {
         const control = root.getElementById(id); control.value = id === 'slip' ? '1' : '0'; control.dispatchEvent(new Event('input'));
       }
@@ -109,7 +110,7 @@ const ticket = `<main style="margin:80px 0 0 50vw">
     assert.equal(saved.positionComparison.current.total,null);
     assert.equal(saved.positionComparison.comparison.total,'10');
     await panel.read((root,address) => {
-      const details = [...root.querySelectorAll('details')].find(n=>n.querySelector('summary')?.textContent.includes('Order safeguards'));
+      const details = [...root.querySelectorAll('details')].find(n=>n.querySelector('summary')?.textContent.includes('Account and loss alerts'));
       details.open = true;
       const fields = details.querySelector('.fields');
       fields.querySelector('input[type=text]').value = address;

@@ -100,10 +100,13 @@
         : tr('有効にすると、このアドレスで取引所の公開APIを定期照会します。', 'Enabling periodically looks up this address on the exchange’s public API.')),
       enable, stop, status, rows, leg);
     leg.hidden = true;
-    change.root.querySelector('summary').after(root);
+    const lookup = el('details');
+    lookup.id = 'change-account';
+    lookup.append(el('summary', tr('口座から保有分を読み込む', 'Fill from your account')), root);
+    change.root.append(lookup);
     let generation = 0, consent = null, accountGeneration, snapshot, channel, timer, watch, preferred = 'auto';
     const selected = () => consent && account.value.trim() === consent && active() && panelOpen() && !document.hidden &&
-      change.root.isConnected && change.root.open;
+      change.root.isConnected && change.root.open && lookup.open;
     function ticketMatches() {
       if (!selected() || !snapshot || !ticketMarketMatches(venue, symbol) || Date.now() >= snapshot.validUntil || Date.now() < snapshot.fetchedAt) return false;
       if (venue === 'pacifica') return globalThis.PerpAtlasGuard?.pacificaAccount() === consent;
@@ -242,6 +245,7 @@
     const listener = { signal: lifetime.signal };
     const pause = () => { if (consent && !selected()) halt(tr('取得を停止しました。', 'Tracking stopped.')); };
     change.root.addEventListener('toggle', pause, listener);
+    lookup.addEventListener('toggle', pause, listener);
     document.addEventListener('visibilitychange', pause, listener);
     function afterOrder() {
       if (consent) halt(tr('注文操作後のため再取得してください。', 'Refresh after the order action.'));

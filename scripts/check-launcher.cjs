@@ -437,17 +437,19 @@ async function main() {
       await standalone.close();
       await venue.bringToFront();
       await panel.click('#panel-order');
-      // With neither market feed, show the recovery via backtest details.
+      // No comparable results. Import belongs to the dedicated review view.
       assert.ok(await panel.read(root => root.getElementById('order-actual').hidden));
       await panel.manage();
       await panel.click('#order-analysis');
-      await panel.click('自分の実績');
-      assert.ok(await panel.read(root => root.getElementById('similar-dashboard')?.checkVisibility()));
-      assert.equal(context.pages().length, tabs, 'no browser tab for similar trades');
-      const journal = await panel.openDetail('#similar-dashboard');
+      assert.ok(await panel.read(root => !root.querySelector('#similar-dashboard') &&
+        !root.getElementById('insight').innerText.includes('履歴を取り込む')));
+      await panel.click('#panel-review');
+      assert.equal(context.pages().length, tabs, 'no browser tab for trade history');
+      const journal = await panel.openDetail('#dashboard');
       assert.equal(new URL(journal.url()).hash, '#journal');
       await journal.waitForFunction(() => document.getElementById('status').textContent.includes('取得できませんでした'));
-      await journal.getByRole('button', {name:'全履歴を表示'}).click();
+      assert.equal(await journal.getByRole('button', {name:'全履歴を表示'}).count(), 0,
+        'direct review opens full history without a comparison filter');
       await journal.getByText('この取引所の履歴はまだありません', {exact:false}).first().waitFor();
       await panel.closeDetail(journal);
       await panel.click('#panel-order');
@@ -587,7 +589,7 @@ async function main() {
     await output(2, 60);
     await panel.manage();
     await panel.click('#save');
-    await pauseUntil(() => panel.read((root) => !root.getElementById('saved-plans').hidden));
+    await pauseUntil(() => panel.read((root) => /保存しました|Plan saved/.test(root.getElementById('manage-status').textContent)));
     await venue.locator('#order-size-input').fill('1');
     await output(1, 60);
     // On Phoenix the market header can change while the previous route is still visible.
@@ -661,7 +663,7 @@ async function main() {
     assert.equal((await output(2, 60)).side, 'short');
     await panel.manage();
     await panel.click('#save');
-    await pauseUntil(() => panel.read(root => !root.getElementById('saved-plans').hidden));
+    await pauseUntil(() => panel.read(root => /保存しました|Plan saved/.test(root.getElementById('manage-status').textContent)));
     const toggle = () => venue.evaluate(() => {
       for (const el of document.querySelectorAll('.toggle-switch,.toggle-switch-handle')) el.classList.toggle('checked');
     });

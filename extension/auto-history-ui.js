@@ -3,7 +3,7 @@
 (() => {
   const preference = 'perp-atlas/auto-history';
   const { tr } = globalThis.PerpAtlasI18n;
-  function mount({ venue, body, send, active, openReview, openTrade, signal, settings, availability,
+  function mount({ venue, body, send, active, openReview, openTrade, signal, settings, availability, onActivity,
     el, note, button, figure, sideText, number, money, amount, utc }) {
     const selectedMarket = () => globalThis.PerpAtlasHistoryMarket.current(venue);
     let symbol = selectedMarket();
@@ -103,7 +103,22 @@
             'Review will unlock when GMTrade provides dated fills.');
       return '';
     }
+    // This reminder is scoped to the same preview as Review. Its window can
+    // expire while a cached response is unchanged or a refresh is in flight.
+    let activityTimer;
+    function checkActivity() {
+      if (!onActivity) return;
+      clearTimeout(activityTimer);
+      const source = state.status === 'ready' ? 'auto' : state.status === 'screen' ? 'screen' : null;
+      const now = Date.now();
+      const activity = source && live() && visible && !document.hidden && symbol === selectedMarket()
+        && globalThis.PerpAtlasTradeTrends.recentActivity(state.rows, {symbol, source, now});
+      if (!activity) return onActivity(null);
+      onActivity({...activity, source, symbol, token});
+      activityTimer = setTimeout(checkActivity, activity.expires - now);
+    }
     function render() {
+      checkActivity();
       const { status, rows = [], checkedAt, suffix, count, partial } = state;
       const screen = status === 'screen';
       section.dataset.status = line.dataset.status = status;
@@ -159,7 +174,7 @@
       }
     }
     function update(next) {
-      if (JSON.stringify(state) === JSON.stringify(next)) return;
+      if (JSON.stringify(state) === JSON.stringify(next)) return checkActivity();
       state = next;
       render();
     }
@@ -237,11 +252,13 @@
     };
     chrome.storage?.onChanged?.addListener(changed);
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) clearTimeout(timer);
+      if (document.hidden) { clearTimeout(timer); checkActivity(); }
       else reset();
     }, { signal });
     signal.addEventListener('abort', () => {
       clearTimeout(timer);
+      clearTimeout(activityTimer);
+      onActivity?.(null);
       trends.dispose();
       chrome.storage?.onChanged?.removeListener(changed);
     }, { once: true });

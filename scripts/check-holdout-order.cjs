@@ -78,7 +78,8 @@ const ticket='<main style="margin:100px 0 0 50vw"><div id="orderForm"><div><div>
         const field=root.getElementById(id);field.value=value;field.dispatchEvent(new Event('input'));
       }
       root.getElementById('position-change').open=true;
-      root.querySelector('input[maxlength="44"]').value=account;
+      root.getElementById('change-account').open=true;
+      root.querySelector('#change-account input[maxlength="44"]').value=account;
     },account);
     await panel.click('Track in this tab');
     const report=()=>panel.read(root=>root.getElementById('order-assessment').textContent);

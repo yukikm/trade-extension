@@ -99,6 +99,9 @@ async function checkPage() {
         } });
       PerpAtlasAccountSnapshot.observeNativeActions(exchange, () => { tracker.afterOrder(); void send('live-account-changed'); });
     }, { exchange, account });
+    const accountPicker = page.locator('#change-account');
+    assert.equal(await accountPicker.locator('fieldset').isVisible(), false);
+    await accountPicker.locator(':scope > summary').click();
     return page;
   }
   const track = p => p.getByRole('button', { name: 'このタブで自動取得' }).click();
@@ -177,12 +180,13 @@ async function checkPage() {
     await track(a); await held(a);
     await setPacificaMarket(a, 'BTC'); await stopped(a);
     await setPacificaMarket(a, 'SOL');
-    for (const action of ['cancel', 'market', 'collapse', 'destroy']) {
+    for (const action of ['cancel', 'market', 'close lookup', 'collapse', 'destroy']) {
       const count = snapshotReplies().length;
       holdReads = true; await track(a);
       await pauseUntil(() => pending.length, 3000, 'in-flight private lookup');
       if (action === 'cancel') await b.getByRole('button', { name: 'Cancel order' }).click();
       if (action === 'market') await setPacificaMarket(a, 'BTC');
+      if (action === 'close lookup') await a.locator('#change-account > summary').click();
       if (action === 'collapse') await a.evaluate(() => { window.panelOpen = false; tracker.pause(); });
       if (action === 'destroy') await a.evaluate(() => tracker.destroy());
       if (action !== 'market') await pauseUntil(() => pending[0].signal.aborted, 3000, 'worker aborted old request');
@@ -191,6 +195,7 @@ async function checkPage() {
       assert.equal(snapshotReplies().at(-1).res.ok, false, action);
       await stopped(a);
       if (action === 'market') await setPacificaMarket(a, 'SOL');
+      if (action === 'close lookup') await a.locator('#change-account > summary').click();
       if (action === 'collapse') {
         const n = requests.filter(r => r.msg.type === 'live-account-snapshot').length;
         await a.clock.install(); await a.clock.runFor(5500);
@@ -269,7 +274,7 @@ async function checkPage() {
     assert.equal(await a.locator('[data-change-value="realized"]').count(), 0);
     await a.locator('#change-reference').fill('97');
     await a.evaluate(() => change.setHolding({ side: 'long', quantity: '1', basis: '90', basisQuote: 'USDC' }));
-    assert.match(await a.locator('[data-change-value="realized"]').getAttribute('aria-label'), /10.00 USDC/);
+    assert.match(await a.locator('#change-full [data-change-value="realized"]').getAttribute('aria-label'), /10.00 USDC/);
     await a.evaluate(() => change.setHolding(null)); assert.equal(await a.locator('#change-reference').inputValue(), '');
     console.log('PASS Pacifica and Jupiter ticket markets before/after reads and during use, currency checks, two-tab entry, cancellation, close/modify/replace confirmations and unrelated dismissals, collapse/destroy and worker cancellation');
   } finally { release(); await browser.close(); globalThis.fetch = originalFetch; delete globalThis.chrome; delete globalThis.indexedDB; }
@@ -310,6 +315,7 @@ async function checkPage() {
     await page.getByPlaceholder('Amount').click();
     await panel.read(root => {
       root.querySelector('#position-change').open = true;
+      root.querySelector('#change-account').open = true;
       const manual = root.querySelector('#change-held');
       manual.value = '7';
       manual.dispatchEvent(new Event('input'));

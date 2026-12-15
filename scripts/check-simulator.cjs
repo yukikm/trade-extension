@@ -12,6 +12,10 @@ async function simulate(browser, venue, locale) {
     const card = page.locator('aside[aria-label="Perp Atlas"]');
     await card.waitFor();
     const panel = await panelDriver(page);
+    const screenshot = async name => {
+      if (process.env.PANEL_SCREENSHOTS)
+        await card.screenshot({path:require('node:path').join(process.env.PANEL_SCREENSHOTS, name + '-' + locale + '.png')});
+    };
     const toggle = async id => {
       assert.ok(await panel.read((root, id) => {
         const summary = root.querySelector('#' + id + ' > summary');
@@ -56,6 +60,29 @@ async function simulate(browser, venue, locale) {
     assert.ok(await panel.read(root => !root.querySelector('#pick-size').checkVisibility() &&
       root.querySelector('#manual-mode').getAttribute('aria-pressed') === 'true' &&
       root.querySelector('#manual-unit').value === 'ETH'));
+    if (venue === 'bulk') {
+      await panel.manage();
+      assert.ok(await panel.read(root => {
+        const visible = id => root.getElementById(id).checkVisibility();
+        return visible('start-plan') && visible('saved-plans') && !visible('plan-ready') &&
+          !visible('daily') && !visible('order-history') &&
+          ![...root.querySelectorAll('#manage input, #manage select')].some(field => field.checkVisibility());
+      }), 'no empty plan actions, personal import or settings form on arrival');
+      await screenshot('plans-empty');
+      await toggle('position-change');
+      await pauseUntil(() => panel.read(root => !!root.querySelector('#change-reference').value));
+      assert.deepEqual(await panel.read(root => [...root.querySelectorAll('#manage input, #manage select')]
+        .filter(field => field.checkVisibility()).map(field => field.id)), ['change-heldSide','change-held','change-basis']);
+      await panel.select('change-heldSide','long');
+      await fill('change-held','2');
+      await fill('change-basis','1900');
+      assert.ok(await panel.read(root => root.querySelector('#change-full [data-change-value=realized]').ariaLabel === '$197.80' &&
+        !root.getElementById('change-order').checkVisibility() && !root.getElementById('change-fee').checkVisibility()));
+      await screenshot('plans-close');
+      await toggle('position-change');
+      await panel.click('#start-plan');
+      assert.equal(await panel.read(root => root.activeElement?.id),'manual-size');
+    }
     await fill('manual-size', '0.25');
     const initial = await wait(500, 2000, 'long');
     assert.ok(Math.abs(firstTop - await inputTop()) < 2, 'the input stays in place as results appear');
@@ -116,6 +143,12 @@ async function simulate(browser, venue, locale) {
     await panel.manage();
     assert.ok(await panel.read(root => !root.getElementById('trade').checkVisibility() &&
       root.getElementById('position-change').checkVisibility() && root.getElementById('save').checkVisibility()));
+    assert.ok(await panel.read(root => root.getElementById('plan-entry').innerText === '98.5' &&
+      !root.getElementById('order-actual').checkVisibility() &&
+      !root.getElementById('manage').innerText.match(/履歴を取り込む|Import trades|休止ルール|Order safeguards/)));
+    await screenshot('plans-ready');
+    await toggle('more-settings');
+    await screenshot('plans-settings');
     await toggle('order-rules');
     await toggle('cost-test');
     await fill('fee','0.042');
@@ -146,7 +179,7 @@ async function simulate(browser, venue, locale) {
     }
     await panel.manage();
     await panel.click('#save');
-    await pauseUntil(() => panel.read(root => !root.getElementById('saved-plans').hidden));
+    await pauseUntil(() => panel.read(root => /保存しました|Plan saved/.test(root.getElementById('manage-status').textContent)));
     const plans = await panel.openDetail('#saved-plans');
     await plans.locator('.plan-item').filter({hasText: locale === 'ja' ? '手入力' : 'Manual size'}).first().waitFor();
     const saved = await plans.evaluate(async () => (await (await import('./storage.js')).allPlans())[0]);

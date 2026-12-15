@@ -44,7 +44,7 @@ async function run() {
     },label,value);
     await pauseUntil(() => panel.read(root => {
       const section = root.getElementById('guard-observation');
-      if (!section?.hidden || !root.textContent.includes('Order safeguards')) return false;
+      if (!section?.hidden || !root.textContent.includes('Account and loss alerts')) return false;
       section.parentElement.open = true;
       section.open = true;
       return true;

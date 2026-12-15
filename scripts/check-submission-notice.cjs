@@ -89,7 +89,10 @@ async function main() {
     await driver.select('source','field');
     await driver.click('#pick-price');
     await ticket.getByPlaceholder('Price').click();
-    await driver.read(root=>root.querySelector('#position-change').open=true);
+    await driver.read(root=>{
+      root.getElementById('position-change').open=true;
+      root.getElementById('change-account').open=true;
+    });
     await driver.click('Track in this tab');
     await pauseUntil(()=>driver.read(root=>root.querySelector('#position-change').textContent.includes('Positions 0, open orders 0') &&
       !root.querySelector('#save').disabled),12000,'linked account and limit estimate');

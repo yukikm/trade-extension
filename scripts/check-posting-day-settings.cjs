@@ -33,7 +33,7 @@ async function checkVenue(browser, venue, service) {
         chrome.storage = {onChanged:{addListener() {}, removeListener() {}}};
         PerpAtlasGuard.mount({container:document.querySelector('main'), venue, active:()=>true, getOrder:()=>null});
       }, venue);
-      await page.getByText('休止ルール', {exact:true}).click();
+      await page.getByText('損失額の通知と口座設定', {exact:true}).click();
     }
     await open();
     const basis = page.getByLabel('日次上限の集計方法');

@@ -43,7 +43,7 @@ async function tab(browser, language = 'ja') {
   await page.goto(venue);
   await page.locator('aside[aria-label="Perp Atlas"]').waitFor();
   const driver = await panelDriver(page);
-  const header = tr('休止ルール', 'Order safeguards');
+  const header = tr('損失額の通知と口座設定', 'Account and loss alerts');
   await pauseUntil(() => driver.read((root, header) => {
     const details = [...root.querySelectorAll('details')].find(el=>el.querySelector('summary')?.textContent === header);
     if (!details) return false;

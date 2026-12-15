@@ -56,7 +56,7 @@
 
   // Callers supply a single source and account scope. Never merge imported
   // positions with a preview, or guess a time zone from an unresolved row.
-  function summarize(rows, { source, symbol, now = Date.now() } = {}) {
+  function observations(rows, source, symbol, now) {
     const market = globalThis.PerpAtlasHistoryMarket;
     if (!sources.includes(source) || !Array.isArray(rows) || !Number.isSafeInteger(now)) return null;
     const imported = source === 'import';
@@ -77,15 +77,42 @@
     const tradeNet = ({ row }) => Object.hasOwn(row, 'tradeNet') || Object.hasOwn(row, 'tradeNetExact');
     const basis = source === 'screen' ? 'realized' : !imported ? 'gross' :
       sample.every(tradeNet) ? 'tradeNet' : sample.some(tradeNet) ? 'none' : 'net';
-    const stats = { source, basis };
-    for (const key of groups) stats[key] = { count:0, wins:0, losses:0, flat:0 };
-    const points = sample.map(({ row, time, asset }, index) => {
-      const side = sides.includes(row.side) ? row.side : null;
+    for (const point of sample) {
+      const { row } = point;
       const kind = row.activity ?? row.kind;
       const type = imported ? 'close' : kind === 'increase' ? 'add' : kind === 'decrease' ? 'reduce' :
         actions.includes(kind) ? kind : row.action ?? (row.exit > 0 ? 'close' : null);
-      const action = actions.includes(type) ? type : null;
-      const result = outcome(row, basis, action);
+      point.action = actions.includes(type) ? type : null;
+      point.result = outcome(row, basis, point.action);
+    }
+    return { sample, basis };
+  }
+
+  // Recheck against wall time even when the current preview is cached. A
+  // burst of fills with one timestamp cannot trigger a notice by itself.
+  function recentActivity(rows, { source, symbol, now = Date.now() } = {}) {
+    if (!['auto', 'screen'].includes(source) || !globalThis.PerpAtlasHistoryMarket.isMarketSymbol(symbol)) return null;
+    const sample = observations(rows, source, symbol, now)?.sample;
+    if (!sample) return null;
+    function notice(kind, minutes, minimum) {
+      const recent = sample.filter(({ time, result }) =>
+        time >= now - minutes * 60_000 && (kind !== 'losses' || result === 'losses'));
+      if (new Set(recent.map(point => point.time)).size < minimum) return null;
+      return { kind, count:recent.length, minutes, latest:recent[0].time,
+        expires:recent.at(-1).time + minutes * 60_000 + 1 };
+    }
+    return notice('losses', 30, 3) ?? notice('pace', 5, 5);
+  }
+
+  function summarize(rows, { source, symbol, now = Date.now() } = {}) {
+    const records = observations(rows, source, symbol, now);
+    if (!records) return null;
+    const { sample, basis } = records;
+    const imported = source === 'import';
+    const stats = { source, basis };
+    for (const key of groups) stats[key] = { count:0, wins:0, losses:0, flat:0 };
+    const points = sample.map(({ row, time, asset, action, result }, index) => {
+      const side = sides.includes(row.side) ? row.side : null;
       function add(key) {
         stats[key].count++;
         if (result) stats[key][result]++;
@@ -112,5 +139,5 @@
     return { stats, points };
   }
 
-  globalThis.PerpAtlasTradeTrends = Object.freeze({ limit, summarize, validStats });
+  globalThis.PerpAtlasTradeTrends = Object.freeze({ limit, summarize, validStats, recentActivity });
 })();

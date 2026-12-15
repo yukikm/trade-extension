@@ -25,7 +25,8 @@ async function checkEnglish(panel, activeLabel = 'Pre-trade analysis') {
   assert.ok(display.labels.includes('Trade review'));
   assert.doesNotMatch([display.text, ...display.labels].join(' '), /[ぁ-んァ-ヶ一-龥]/);
   for (const label of ['View backtest', 'Daily P&L after downside',
-    'Order safeguards', 'Save plan', 'Review', 'Saved plans']) assert.ok(display.text.includes(label), label);
+    'Account and loss alerts', activeLabel === 'Plans' ? 'Plan saved on this device' : 'Save plan',
+    'Review', 'Saved plans']) assert.ok(display.text.includes(label), label);
 }
 
 async function editorCheck(page, panel) {
@@ -134,7 +135,9 @@ async function editorCheck(page, panel) {
     }
     await keyboardTab('manage-tab', 'Enter');
     assert.ok(await panel.read(root => root.getElementById('manage').checkVisibility() &&
-      root.getElementById('daily').checkVisibility() && !root.getElementById('trade').checkVisibility()));
+      !root.getElementById('daily').checkVisibility() && !root.getElementById('trade').checkVisibility() &&
+      ![...root.querySelectorAll('#manage input, #manage select')].some(field => field.checkVisibility()) &&
+      root.getElementById('save').checkVisibility()));
     await keyboardTab('panel-order', 'Space');
     assert.ok(await panel.read(root => root.getElementById('trade').checkVisibility() &&
       !root.getElementById('manage').checkVisibility()));
@@ -150,8 +153,9 @@ async function editorCheck(page, panel) {
     });
     // The local position calculator follows the actual base-size digits,
     // even if a size change would be invisible in a binary floating point value.
-    const positionType = () => panel.read(root => root.querySelector('[data-change-type]')?.dataset.changeType);
+    const positionType = () => panel.read(root => root.querySelector('#change-advanced [data-change-type]')?.dataset.changeType);
     await panel.read(root => {
+      root.getElementById('change-advanced').open = true;
       for (const [key,value] of Object.entries({ heldSide:'long', held:'2', basis:'99' })) {
         const input = root.getElementById('change-' + key);
         input.value = value;
@@ -169,12 +173,13 @@ async function editorCheck(page, panel) {
     assert.deepEqual(await outcomes(), { visible:false, target:'—', stop:'—' },
       'reduce-only cannot leave a new position estimate on screen');
     assert.equal(await panel.read(root => root.getElementById('change-order').value), '');
-    assert.equal(await panel.read(root => root.querySelector('[data-change-value]') === null), true);
+    assert.equal(await panel.read(root => root.querySelector('#change-advanced [data-change-value]') === null), true);
+    assert.equal(await panel.read(root => root.querySelector('#change-full [data-change-type]')?.dataset.changeType), 'close');
     await page.locator('#reduce').uncheck();
     await pauseUntil(async () => (await panel.observation()).ready);
     await panel.manage();
     await panel.read(root => {
-      const summary = [...root.querySelectorAll('summary')].find(node => node.textContent === 'Order safeguards');
+      const summary = [...root.querySelectorAll('summary')].find(node => node.textContent === 'Account and loss alerts');
       summary.parentElement.open = true;
     });
     await panel.click('Enable in this tab');
@@ -182,7 +187,7 @@ async function editorCheck(page, panel) {
     await editorCheck(page, panel);
     await panel.click('Save plan');
     await pauseUntil(() => panel.read(root => root.getElementById('manage-status').textContent.includes('Plan saved on this device')));
-    await checkEnglish(panel, 'Manage');
+    await checkEnglish(panel, 'Plans');
     const plans = await panel.openDetail('#saved-plans');
     await plans.locator('.plan-item').filter({ hasText: '127.45' }).waitFor();
     const [saved] = await plans.evaluate(async () => (await import('./storage.js')).allPlans());
@@ -198,7 +203,7 @@ async function editorCheck(page, panel) {
     const jp = await panelDriver(other);
     assert.equal(await jp.read(root => root.getElementById('pick-size').textContent), '注文数量欄を選択');
     assert.match(await jp.read(root => root.getElementById('order-intro').innerText), /損益.*発注はしません/);
-    assert.equal(await jp.read(root => root.querySelector('#position-change summary').textContent), '保有中の取引を決済したら？');
+    assert.equal(await jp.read(root => root.querySelector('#position-change summary').textContent), '全決済したときの損益');
     assert.equal(await jp.read(root => root.querySelector('.card').getAttribute('aria-label')), '注文前分析');
     // The worker briefly caches failed reads. Its previous English failure
     // must not be combined with the Japanese recovery instructions here.

@@ -124,7 +124,9 @@ async function checkUndatedTrades(context, worker) {
   const inactive = {disabled:true, pressed:'false', visible:true, status:'screen', lineDisabled:true, journal:false};
   assert.deepEqual(await state(), inactive, 'manual import alone must not enable the review tab');
   await panel.manage();
-  assert.equal((await state()).journal,true,'manage retains manual import');
+  assert.equal((await state()).journal,false,'no import prompt in the main plan view');
+  await panel.read(root => root.getElementById('more-settings').open = true);
+  assert.equal((await state()).journal,true,'manual import remains available in advanced settings');
   assert.ok(await panel.read(root => {
     const reason = root.getElementById(root.querySelector('#panel-review').getAttribute('aria-describedby'));
     return reason?.checkVisibility() && reason.textContent.includes('日時');
