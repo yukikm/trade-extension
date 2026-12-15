@@ -95,6 +95,13 @@ function marketKey(venue, symbol) {
 function validateDraft(draft, symbol) {
   if (!draft || ![symbol, 'USD'].includes(draft.unit) || !['long', 'short'].includes(draft.side))
     throw new Error(tr('注文欄の単位と売買方向を指定してください。', 'Choose an order size unit and direction.'));
+  // A typed size describes a hypothetical entry, never the exchange ticket.
+  // Reject mixed inputs rather than inheriting a stale position or limit.
+  const manualSize = draft.manualSize === true;
+  if (manualSize && (draft.orderDraft != null || draft.requestedUsd != null ||
+      draft.entrySource === 'limit-field' || (draft.entrySource === 'manual' && draft.entryPrice == null)))
+    throw new Error(tr('数量と価格を再確認してください。手入力の試算には取引所の注文欄を使えません。',
+      'Check the size and price. A manual simulation cannot use linked order fields.'));
   const {
     value,
     compareRatio = 0.5,
@@ -134,6 +141,7 @@ function validateDraft(draft, symbol) {
   )
     throw new Error(tr(symbol + 'の想定入口価格と出典を確認してください。', 'Check the ' + symbol + ' entry price and its source.'));
   return {
+    manualSize,
     unit: draft.unit,
     side: draft.side,
     value,
@@ -394,7 +402,7 @@ export function createLiveService({
   async function calculate(venue, scope, draft, symbol, observed) {
     const key = marketKey(venue, symbol);
     const input = validateDraft(draft, symbol);
-    if (['phoenix', 'jupiter'].includes(venue) && input.unit !== symbol)
+    if (!input.manualSize && ['phoenix', 'jupiter'].includes(venue) && input.unit !== symbol)
       throw new Error(tr('注文サイズを' + symbol + '単位に切り替えてください。', 'Switch the order size unit to ' + symbol + '.'));
     const now = clock();
     const reference =
@@ -518,7 +526,9 @@ export function createLiveService({
       } catch {
         assessmentNote = tr('固定評価資料を読み取れません。', 'Could not read the fixed evaluation evidence.');
       }
-    } else assessmentNote = tr('USD元本の成行と、両サイズが新規となる口座・未約定注文の状態を照合してください。',
+    } else if (input.manualSize) assessmentNote = tr('手入力の試算では、現在の建玉や未約定注文を考慮していません。',
+      'Manual simulations exclude current positions and open orders.');
+    else assessmentNote = tr('USD元本の成行と、両サイズが新規となる口座・未約定注文の状態を照合してください。',
       'Verify a USD-sized market order and an account with no working orders for which both sizes open new exposure.');
     if (draft.dailySource && (!draft.dailyAccount || draft.dailySource !== venue ||
         (!draft.dailyEvidence && draft.dailySource !== 'bulk')))
@@ -578,6 +588,7 @@ export function createLiveService({
       symbol,
       mode: 'live',
       dataMode: 'live-order',
+      ...(input.manualSize && { manualSize: true }),
       inputUnit: input.unit,
       inputValue: input.value,
       ...(Number.isSafeInteger(draft.inputRevision) && {inputRevision:draft.inputRevision}),
@@ -603,7 +614,7 @@ export function createLiveService({
       preset,
       usdAssumption,
       assumptions: [
-        ...(venue === 'jupiter' ? [tr('注文ボタンに表示された丸め済みの' + symbol + '建玉数量を使用。', 'Uses the rounded ' + symbol + ' position size on the order button.')] : []),
+        ...(venue === 'jupiter' && !input.manualSize ? [tr('注文ボタンに表示された丸め済みの' + symbol + '建玉数量を使用。', 'Uses the rounded ' + symbol + ' position size on the order button.')] : []),
         ...(usdAssumption ? [usdAssumption] : []),
         ...(sim?.assumptions ?? [tr('片道手数料・スリッページ・1時間の保有費用は指定値を仮定。', 'Assumes the specified fee and slippage per side, and hourly holding cost.')]),
         historyReason,
@@ -717,7 +728,7 @@ export function createLiveService({
     const revision = revisions.get(scope);
     const position = observed?.(action.account);
     return read('pending', scope, action.clickedAt).then(async record => {
-      if (record?.id !== action.estimateId || (revision != null && record.revision !== revision) ||
+      if (record?.id !== action.estimateId || record.manualSize || (revision != null && record.revision !== revision) ||
           (record.observation && (record.observation.account !== action.account || position?.fetchedAt !== record.observation.fetchedAt)))
         return null;
       if (record.assessment?.status === 'eligible' &&

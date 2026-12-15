@@ -54,7 +54,7 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     'smoke', 'launcher', 'live-binding', 'direction', 'live-guard', 'guard-settings', 'launcher --installed',
     'bulk-open', 'native-review', 'review-refresh', 'native-import', 'gmtrade-import', 'daily-pnl',
     'bulk-daily', 'bulk-orders', 'similar', 'similar-replay', 'exit-comparison', 'streaks', 'english',
-    'english-panel', 'click-rows', 'click-panel', 'click-review', 'click-candle',
+    'english-panel', 'simulator', 'simulator-history', 'click-rows', 'click-panel', 'click-review', 'click-candle',
     'guard-replay', 'interventions', 'multi-market', 'dashboard-markets',
     'bulk-receipt', 'history-sync', 'venue-guards', 'execution',
     'explanations', 'explanation-handoff', 'review-explanations', 'replay-journey',

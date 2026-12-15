@@ -164,7 +164,7 @@ async function main() {
     await page.addScriptTag({ path: path.join(__dirname, '../extension/bulk-guard-form.js') });
     const bulkSize = page.locator('input[inputmode=decimal]');
     assert.equal(await bulkSize.evaluate(input => PerpAtlasBinding.isOrderField(input)), true,
-      'the anonymous native size selector should return the panel to Order');
+      'the anonymous native size selector should return the panel to Simulator');
     await choose('PRICE');
     await bulkSize.click();
     assert.equal((await value()).status, 'picking', 'a USD quantity menu is not a limit price');

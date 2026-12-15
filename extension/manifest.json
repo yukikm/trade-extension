@@ -6,7 +6,7 @@
   "name": "Perp Atlas",
   "default_locale": "en",
   "description": "__MSG_description__",
-  "version": "0.30.3",
+  "version": "0.31.0",
   "permissions": [
     "activeTab",
     "scripting",
@@ -78,6 +78,7 @@
         "fundamentals-ui.js",
         "trade-trends-ui.js",
         "click-replay-ui.js",
+        "order-history-preview.js",
         "click-candle-ui.js",
         "click-market-ui.js",
         "auto-history-ui.js",

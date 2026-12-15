@@ -138,7 +138,7 @@ export function savedSimilar(snapshot) {
 
 // Per-market, per-tab controller. The ledger is rebuilt only on navigation or
 // a history change, never on each price, size, or fee keystroke.
-export function mountSimilarPreview({ data, venue, cache, preferences, onChange, openTrade }) {
+export function mountSimilarPreview({ data, venue, cache, preferences, onChange, openTrade, expectedRevision }) {
   const $ = id => document.getElementById('similar-' + id);
   const symbol = data.symbol;
   const demo = data.mode === 'demo';
@@ -178,7 +178,8 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
       account.append(new Option(label, key));
     }
     if (groups.has(preferences.group)) account.value = preferences.group;
-    else if (preferences.group !== undefined) {
+    else if (preferences.group !== undefined || (expectedRevision !== undefined &&
+        (groups.size !== 1 || expectedRevision !== historyRevision))) {
       account.prepend(new Option(tr('口座を選択', 'Select account'), ''));
       account.value = '';
     }
@@ -205,7 +206,9 @@ export function mountSimilarPreview({ data, venue, cache, preferences, onChange,
     stats.replaceChildren();
     $('regime').textContent = '';
     if (!group) {
-      coverage.textContent = tr('参照していた口座の履歴が変更されました。口座を選んでください。', 'The account history changed. Select an account.');
+      coverage.textContent = expectedRevision === undefined
+        ? tr('参照していた口座の履歴が変更されました。口座を選んでください。', 'The account history changed. Select an account.')
+        : tr('試算と比較する口座を選んでください。', 'Choose which account to compare with the simulation.');
       return;
     }
     const { cutoff, side } = selection;

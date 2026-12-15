@@ -77,6 +77,12 @@
     #auto-history .note b {font-weight:inherit}
     #context-nav button {flex:1;min-width:0;background:none;color:#bbcbd8;border:0;border-bottom:3px solid transparent;border-radius:0;min-height:38px;font:600 12px system-ui}
     #context-nav button {padding:7px 3px 5px;overflow-wrap:anywhere}
+    #context-nav #panel-order {flex:0 0 auto;padding-inline:8px}
+    #context-nav:has(#last-candle:not([hidden]),button:last-child:not([hidden])) #panel-order {flex:1.65;min-width:72px;text-wrap:balance;padding-inline:3px}
+    @container (max-width:330px) {
+      #context-nav #panel-order {flex:1.65;min-width:72px;text-wrap:balance;padding-inline:3px}
+      #context-nav {padding-inline:3px}
+    }
     #candle-metrics th:first-child {width:22%}
     #candle-metrics td {white-space:nowrap}
     #insight .fill-line {font-size:12px;padding-bottom:7px;border-bottom:1px solid #32485b}
@@ -210,7 +216,7 @@
     const badge = shadow.querySelector('.bar .symbol');
     badge.textContent = chartSymbol || '';
     const title = {
-      order: tr('注文前', 'Order'), market: tr('銘柄', 'Market'),
+      order: tr('損益シミュレーション', 'Simulator'), market: tr('銘柄', 'Market'),
       history: tr('取引履歴', 'History'), position: tr('保有中', 'Position'),
       review: tr('取引レビュー', 'Trade review'), analysis: tr('バックテスト', 'Backtest'),
       similar: tr('類似取引', 'Similar trades'),
@@ -693,7 +699,7 @@
       availability,
       openReview: () => show({kind:'review'}), openTrade:(row, item) => show(row, true, item), el, note, button, figure, sideText, number, money, amount, utc,
     }) : null;
-    if (auto && editing) body.append(shortcuts);
+    if (auto && editing) body.append(availabilityNote, shortcuts);
 
     function reviewView(valid) {
       view.append(el('p', 'review-intro', tr('取引を選ぶと、AIが約定前後のCoinGeckoの市況と関連記事から、当時の判断とその後の値動きを講評します。',
@@ -784,6 +790,10 @@
         selected.textContent = title[current];
       }
       const analysis = current !== 'order';
+      if (auto && editing) {
+        if (analysis) nav.after(availabilityNote);
+        else shortcuts.before(availabilityNote);
+      }
       importedTrends?.dispose();
       importedTrends = null;
       const asset = pick.tab ? chartSymbol : pick.symbol;

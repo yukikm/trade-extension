@@ -251,6 +251,7 @@ function showPreview() {
   if ($('similar-preview').hidden) {
     preview = mountSimilarPreview({
       data, venue: $('venue').value, cache: spotCache, preferences: previewPreferences,
+      expectedRevision: nativeOrder?.focusHistory ? nativeOrder.historyRevision : undefined,
       onChange: () => {
         sizeView?.sync();
         text('save-msg', '');
@@ -510,7 +511,7 @@ function renderPlans() {
         tr('保存 ', 'Saved ') +
           utc(p.time) +
           (p.dataMode === 'live-order'
-            ? tr('　｜　注文欄 ', '  | Order field ') +
+            ? (p.manualSize ? tr('　｜　手入力 ', '  | Manual size ') : tr('　｜　注文欄 ', '  | Order field ')) +
               p.inputValue +
               ' ' +
               p.inputUnit +
@@ -531,7 +532,7 @@ function renderPlans() {
       ),
       ...(p.orderTicket?.operation === 'reduceOnly' ? [] : [amounts]),
       ...(daily ? [el('p', dailyContext(daily) + ' · ' + (daily.reason || (daily.changes ? tr('独立評価の当日受払の下位10%平均を加算。', 'Adds the worst 10% mean of same-day independent net receipts.') : tr('新規入口の下位10%の平均を加算。他の建玉は固定。', 'Adds the worst 10% average for a fresh entry, holding other positions fixed.'))))] : []),
-      ...(p.venue === 'jupiter' && p.dataMode === 'live-order' ? [el('p',tr('取引所の注文ボタンに表示された丸め済みの' + p.symbol + '建玉数量を使用。', 'Uses the rounded ' + p.symbol + ' position size shown on the exchange order button.'))] : []),
+      ...(p.venue === 'jupiter' && p.dataMode === 'live-order' && !p.manualSize ? [el('p',tr('取引所の注文ボタンに表示された丸め済みの' + p.symbol + '建玉数量を使用。', 'Uses the rounded ' + p.symbol + ' position size shown on the exchange order button.'))] : []),
       ...(p.usdAssumption ? [el('p', p.usdAssumption)] : []),
       el(
         'p',
@@ -1230,7 +1231,8 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
       period.id = 'chart-simulation';
       linked.append(period);
       if (nativeOrder)
-        linked.append(el('p', tr('注文パネルから引き継いだ入力 ', 'From the order panel: ') + nativeOrder.inputValue + ' ' +
+        linked.append(el('p', (nativeOrder.manualSize ? tr('シミュレーションの手入力 ', 'Manual simulation size ') :
+          tr('注文パネルから引き継いだ入力 ', 'From the order panel: ')) + nativeOrder.inputValue + ' ' +
           nativeOrder.inputUnit + tr(' ／ 読み込み時の元本 ', '  / Notional on load ') + number(nativeOrder.values.notional) +
           tr(' ／ 比較 ', '  / Comparison ') + number(nativeOrder.values.compareNotional)));
     } else if (fromMarket && comparisonChart) {
@@ -1294,7 +1296,10 @@ async function load({ refreshMarket = false, keepPosition = false } = {}) {
       if (!matchesOrderView(nativeOrder, calc?.sim))
         $('status').append(tr('　注文パネルの集計と異なります。再取得した市場データで計算し直しました。',
           ' The sample differs from the order panel. Results were recalculated with refreshed market data.'));
-      sizeBox.querySelector('button')?.focus();
+      // An ambiguous or changed ledger needs an explicit account selection.
+      const historyQuestion = nativeOrder.focusHistory && historyBox.querySelector('.ai-question');
+      const chooseAccount = nativeOrder.focusHistory && !$('similar-filters').hidden && !$('similar-account').value;
+      (chooseAccount ? $('similar-account') : historyQuestion || sizeBox.querySelector('.ai-question'))?.focus();
     }
   } catch (err) {
     if (req !== revision) return;

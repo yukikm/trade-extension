@@ -399,6 +399,7 @@ async function check(locale) {
 
     // A chart pick supersedes either order picker without changing the
     // selected source, size unit or the exchange's actual input.
+    await panel.click('#link-mode');
     await panel.select('source', 'field');
     await panel.click('#pick-price');
     assert.match(await panel.read(root => root.getElementById('field-info').textContent), /Click the|クリックしてください/);

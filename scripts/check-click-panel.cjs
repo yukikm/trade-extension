@@ -129,7 +129,8 @@ async function check(locale) {
       assert.deepEqual(state.amounts, [], 'No private trade metrics in Market');
       return state;
     };
-    assert.equal((await display()).active, lang === 'en' ? 'Order' : '注文前');
+    const simulator = lang === 'en' ? 'Simulator' : '損益シミュレーション';
+    assert.equal((await display()).active, simulator);
     await panel.setUnit('SOL');
     await panel.select('side','long');
     await panel.click('#pick-size');
@@ -193,7 +194,7 @@ async function check(locale) {
     assert.ok(!unmatched.amounts.includes('+$9.80'));
     await page.locator('#qty').click();
     await page.locator('#qty').fill('3');
-    await until(s => s.active === (lang === 'en' ? 'Order' : '注文前'), 'return to order');
+    await until(s => s.active === simulator, 'return to simulator');
     await pauseUntil(async () => (await panel.observation())?.notional === 315);
     await page.locator('#closed').click();
     await until(s => s.labels.match(/Matched to imported|取込履歴と一致/), 'match before deletion');

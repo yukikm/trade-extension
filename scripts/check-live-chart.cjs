@@ -103,6 +103,7 @@ async function check(context, venue, symbol) {
     if (process.argv.includes('--order')) {
       assert.equal(venue, 'jupiter', 'This production quantity fixture uses Jupiter collateral.');
       const collateral = page.getByRole('textbox', { name: 'Collateral amount', exact:true });
+      await panel.click('#link-mode');
       await panel.click('#pick-size');
       await collateral.click();
       await collateral.fill('2');

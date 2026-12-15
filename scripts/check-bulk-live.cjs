@@ -167,6 +167,7 @@ async function main() {
         await limit.click();
       }
     } else {
+      await panel.click('#link-mode');
       console.log('本番注文画面で単位を確認し、「注文数量欄を選択」から数量欄をクリックしてください。');
       console.log('方向を選び、試算が出る正の数量を入力し、続いて数量を変えてください。注文送信は不要です。');
     }

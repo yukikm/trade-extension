@@ -126,7 +126,7 @@ async function checkOrder(browser, venue, symbol, { chartPage, live = Boolean(ch
       await pauseUntil(() => panel.read(root => !root.getElementById('insight').hidden));
       await field.click();
       await pauseUntil(() => panel.read(root => root.getElementById('insight').hidden), 3000,
-        'return to Order via the native BULK size field');
+        'return to Simulator via the native BULK size field');
     }
     if (live) {
       // Wait for the public feed and SPA hydration before the first selection.
@@ -288,7 +288,7 @@ async function checkWindowStorage(browser) {
   } finally { await page.close(); }
 }
 
-module.exports = { checkOrder };
+module.exports = { checkOrder, urls, fixture };
 if (require.main === module) (async () => {
   const live = process.argv.includes('--live');
   const markets = live ? (process.argv.includes('--eth') ? ['ETH'] : ['BTC','ETH']) : Object.keys(prices);

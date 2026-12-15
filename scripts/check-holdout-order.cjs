@@ -54,7 +54,7 @@ const ticket='<main style="margin:100px 0 0 50vw"><div id="orderForm"><div><div>
           if(type==='live-save') return service.save('1:fixture',id,()=>snapshot);
           return {ok:false};
         }};
-      for (const file of ['i18n-core','live-direction','live-binding','bulk-guard-form','position-estimate-ui','account-snapshot-ui','content'])
+      for (const file of ['i18n-core','live-direction','live-binding','bulk-guard-form','position-estimate-ui','account-snapshot-ui','panel-layout','content'])
         await import('/'+file+'.js');
     },{data,account});
     await page.locator('aside[aria-label="Perp Atlas"]').waitFor();

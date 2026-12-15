@@ -44,7 +44,7 @@ export function nativeEntryPlan(venue, input, draft, now) {
   const displayedQuantity = venue === 'jupiter' && fieldAmount(input.displayedQuantity);
   const limitPrice = venue === 'bulk' && input.orderType === 'limit' && fieldAmount(input.limitPrice);
   const sameQuantity = input.rawQuantity == null || (rawQuantity && decimal(rawQuantity) === decimal(value));
-  const matched = sameQuantity && draft && (!confirmation ||
+  const matched = sameQuantity && draft && !draft.manualSize && (!confirmation ||
     (draft.inputRevision === confirmation.inputRevision && isEntryPurpose(purpose))) && (draft.symbol ?? 'SOL') === symbol && draft.id === input.estimateId && draft.venue === venue &&
     draft.time <= clickedAt && draft.quote?.validUntil > clickedAt && (draft.validUntil ?? Infinity) > clickedAt &&
     (!limitPrice || draft.quote.priceKind !== 'limit-field' || decimal(draft.quote.price) === decimal(limitPrice)) &&

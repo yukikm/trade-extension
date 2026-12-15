@@ -29,6 +29,7 @@ async function check(context, side) {
     await page
       .locator('#perps-market-sidebar button[aria-label="Select SOL market"][aria-current="true"]')
       .waitFor();
+    await panel.click('#link-mode');
     await panel.click('#pick-size');
     await collateral.click();
     async function estimate(previous) {

@@ -558,6 +558,7 @@ async function main() {
     await held('市場');
     await navigate('https://www.phoenix.trade/SOL');
     await host.waitFor();
+    await panel.click('#link-mode');
     assert.equal(await panel.read((root) => root.getElementById('unit').value), 'SOL');
     await panel.select('source', 'manual');
     await panel.read((root) => {

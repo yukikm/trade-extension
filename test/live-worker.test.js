@@ -388,6 +388,60 @@ test('SOL input keeps its fixed base quantity when entry slippage is nonzero; ba
     await assert.rejects(() => f.service.estimate('bulk', 'scope', { ...draft, entryPrice: 100, value }));
 });
 
+test('typed base and USD sizes simulate either side on every venue without a quote or a linked ticket', async () => {
+  const f = fixture();
+  for (const venue of ['bulk', 'pacifica', 'phoenix', 'gmtrade', 'jupiter']) {
+    for (const unit of ['SOL', 'USD']) {
+      const value = unit === 'USD' ? 200 : 2;
+      const side = unit === 'USD' ? 'short' : 'long';
+      const { estimate } = await f.service.estimate(venue, venue, {
+        ...draft, side, unit, value, manualSize: true, entryPrice: 100, entrySource: 'manual',
+      });
+      assert.equal(estimate.takeProfitPrice, side === 'long' ? 105 : 95);
+      assert.equal(estimate.stopLossPrice, side === 'long' ? 98 : 102);
+      assert.deepEqual([estimate.notional, estimate.compareNotional], [200, 100]);
+      assert.deepEqual([estimate.current.takeProfit, estimate.current.stopLoss], [10, -4]);
+      assert.deepEqual([estimate.comparison.takeProfit, estimate.comparison.stopLoss], [5, -2]);
+      assert.equal(estimate.positionComparison, undefined);
+      assert.equal(estimate.assessment, null);
+      assert.ok(!estimate.canWatchSubmission);
+      await f.service.save(venue, estimate.id);
+      const plan = f.stored.at(-1);
+      assert.equal(plan.manualSize, true);
+      assert.equal(plan.inputUnit, unit);
+      assert.equal(plan.inputValue, value);
+      assert.equal(plan.orderIntent, undefined);
+      assert.equal(plan.account, undefined);
+      assert.doesNotMatch(plan.assumptions.join(' '), /注文ボタン|order button/);
+    }
+  }
+  assert.deepEqual(f.urls, []);
+});
+
+test('typed size can use a live quote but never supplies evidence for a matching native click', async () => {
+  const f = fixture(), scope = '1:document';
+  await f.service.refresh('bulk', scope);
+  const typed = { ...draft, manualSize: true };
+  const { estimate } = await f.service.estimate('bulk', scope, typed);
+  const pending = await f.service.pendingDraft(scope, estimate.id);
+  assert.equal(pending.manualSize, true);
+  assert.equal(pending.quote.priceKind, 'last-trade');
+  const action = {
+    eventId: crypto.randomUUID(), estimateId: estimate.id, account: '1'.repeat(32), pdaIndex: 0, subaccount: 0,
+    side: 'long', unit: 'SOL', value: 2, rawQuantity: '2', purpose: 'open', orderType: 'market', clickedAt: start,
+  };
+  assert.equal(await f.service.clickDraft(scope, action), null);
+  assert.equal((await f.service.capture('bulk', scope, action, undefined, pending)).estimated, false);
+  assert.equal(f.stored[0].capture.estimateId, null);
+  for (const mixed of [
+    { orderDraft: { ticket: { operation: 'open' } } }, { requestedUsd: '200' },
+    { entryPrice: 100, entrySource: 'limit-field' }, { entrySource: 'manual' },
+  ]) {
+    await assert.rejects(f.service.estimate('bulk', scope, { ...typed, ...mixed }), /手入力/);
+  }
+  await assert.rejects(f.service.save(scope, estimate.id));
+});
+
 test('toolbar installs the declared scripts once in a pre-install tab; SPA save/estimate requests verify the current path', async () => {
   const id = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
   const tab = { id: 7, url: 'https://app.bulk.trade/trade/SOL-USD' };
@@ -467,6 +521,24 @@ test('toolbar installs the declared scripts once in a pre-install tab; SPA save/
     }
     tab.url = 'https://app.bulk.trade/trade/DOGE-USD';
     assert.equal((await send({ ...btc, path: '/trade/DOGE-USD' })).ok, false);
+
+    // A typed scenario can have the opposite side from the Jupiter URL.
+    // Keep the size, direction and provenance in the tab receipt alone.
+    const { session, memory } = sessionStorage();
+    chrome.storage = { session };
+    chrome.runtime.getURL = () => 'chrome-extension://' + id + '/';
+    const path = '/perps/short/USDC-ETH';
+    tab.url = sender.url = 'https://jup.ag' + path;
+    const typed = await send({ ...msg, path, draft: { ...msg.draft, manualSize: true, unit: 'USD', value: 250 } });
+    const handoff = await send({ type: 'live-analysis', path, id: typed.estimate.id, section: 'similar' });
+    const url = new URL(handoff.url);
+    assert.equal(url.searchParams.has('side'), false);
+    assert.equal(url.hash, '#journal');
+    const receipt = memory.get('perp-atlas/order-view/' + url.searchParams.get('order'));
+    assert.equal(receipt.manualSize, true);
+    assert.equal(receipt.values.side, 'long');
+    assert.equal(receipt.values.notional, 250);
+    assert.equal(receipt.values.compareNotional, 125);
   } finally {
     delete globalThis.chrome;
   }

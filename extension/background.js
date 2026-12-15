@@ -569,6 +569,9 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
       return {ok:true,id:record.id};
     }
     const url = new URL(dashboardUrl(chrome.runtime.getURL('/'),context));
+    // Jupiter's route can describe the opposite side of a typed scenario.
+    // Carry the simulated side only in the scoped order receipt.
+    if (draft.manualSize) url.searchParams.delete('side');
     if (message.bar) {
       const bar = chartBar(context.venue, message.bar, Date.now(), context.symbol);
       if (!bar) throw Error(tr('選択足の市場または時刻を確認できません。', 'Cannot verify the selected candle’s market or time.'));
@@ -582,8 +585,12 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
     const explain = message.section === 'explain';
     const expires = draft.validUntil ?? draft.quote.validUntil;
     await chrome.storage.session.set({[key]:{venue:context.venue,symbol:context.symbol,values,similar,
+      ...(draft.manualSize && {manualSize:true}),
       inputValue:draft.inputValue,inputUnit:draft.inputUnit,preset:draft.preset ?? null,...(explain ? {
         explain, until: Math.min(expires, Date.now() + 60_000),
+        ...(message.focusHistory === true && draft.similarSnapshot?.stats.count > 0 && {
+          focusHistory:true, historyRevision:draft.similarSnapshot.ledgerRevision,
+        }),
         reference: draft.reference ?? null, evaluated: draft.evaluated,
         mean: draft.mean, comparisonMean: draft.comparisonMean,
       } : {until:expires})}});

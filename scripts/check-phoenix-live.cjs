@@ -93,6 +93,7 @@ async function main() {
     const buy = ticket.getByRole('radio', { name: 'Long/Buy', exact: true });
     const sell = ticket.getByRole('radio', { name: 'Short/Sell', exact: true });
     assert.equal(await buy.getAttribute('aria-checked'), 'true');
+    await panel.click('#link-mode');
     await pickSize(panel, amount);
     await amount.fill('1');
     const market = await estimate(panel, 1, 'long', 'market');

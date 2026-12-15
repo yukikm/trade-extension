@@ -80,9 +80,23 @@ async function editorCheck(page, panel) {
     assert.ok(await panel.read(root => {
       const visible = id => root.getElementById(id).checkVisibility();
       return root.getElementById('order-intro').innerText.includes('never places orders') &&
-        visible('pick-size') && !visible('target') && !visible('order-pnl') && !visible('n1') && !visible('save');
-    }), 'show the next setup step instead of an empty P&L table');
+        visible('link-mode') && !visible('pick-size') && visible('target') && visible('stop') &&
+        !visible('order-pnl') && !visible('n1') && !visible('save');
+    }), 'start with manual estimates, visible exits and no empty P&L table');
+    await panel.read(root => root.getElementById('manual-size').focus());
+    await page.keyboard.type('2');
+    await pauseUntil(() => panel.read(root => root.getElementById('status').innerText.includes('Market price unavailable.')));
+    assert.equal((await panel.observation()).ready, false);
+    await panel.read(root => root.getElementById('entry').focus());
+    await page.keyboard.type('105');
+    await pauseUntil(async () => {
+      const state = await panel.observation();
+      return state.ready && state.entryPrice === 105 && state.notional === 210 && state.compareNotional === 105;
+    });
+    assert.equal(await page.locator('#quantity').inputValue(), '1');
     await panel.setUnit('SOL');
+    assert.ok(await panel.read(root => root.getElementById('pick-size').checkVisibility() &&
+      root.getElementById('manual-mode').checkVisibility()), 'offer field selection and a way back to manual entry');
     assert.match(await panel.read(root => root.getElementById('status').innerText), /click the size field/);
     await panel.click('Select order size field');
     const size = page.locator('#quantity');
@@ -100,9 +114,14 @@ async function editorCheck(page, panel) {
     const outcomes = () => panel.read(root => {
       const get = id => root.getElementById(id);
       return { visible:get('order-pnl').checkVisibility(), target:get('order-target').textContent,
-        stop:get('order-stop').textContent, expanded:get('t1').checkVisibility() };
+        stop:get('order-stop').textContent, expanded:get('h1').checkVisibility() };
     });
     assert.deepEqual(await outcomes(), { visible:true, target:'+$2.27', stop:'-$1.33', expanded:false });
+    assert.ok(await panel.read(root => ['n1','n2','t1','t2','s1','s2'].every(id =>
+      root.getElementById(id).checkVisibility())), 'compare both sizes without expanding historical results');
+    const comparison = await panel.observation();
+    assert.deepEqual([comparison.compareNotional, comparison.compareTakeProfit, comparison.compareStopLoss],
+      [60, 1.13, -0.67], 'half-size outcomes use the same target, stop and costs');
     await panel.read(root => root.querySelector('#order-breakdown > summary').focus());
     await page.keyboard.press('Enter');
     assert.ok((await outcomes()).expanded);
@@ -135,7 +154,7 @@ async function editorCheck(page, panel) {
     await page.locator('#reduce').check();
     await pauseUntil(() => panel.read(root => root.getElementById('save').disabled &&
       root.getElementById('status').textContent.includes('reduce-only')));
-    assert.deepEqual(await outcomes(), { visible:false, target:'', stop:'', expanded:false },
+    assert.deepEqual(await outcomes(), { visible:false, target:'—', stop:'—', expanded:false },
       'reduce-only cannot leave a new position estimate on screen');
     assert.equal(await panel.read(root => root.getElementById('change-order').value), '');
     assert.equal(await panel.read(root => root.querySelector('[data-change-value]') === null), true);

@@ -157,12 +157,16 @@ async function panelDriver(page) {
     );
     if (!selected) throw Error('Cannot select ' + id + '=' + value);
   }
+  async function setUnit(unit) {
+    if (!await read(root => root.getElementById('unit')?.checkVisibility())) await click('#link-mode');
+    await select('unit', unit);
+  }
   function observation() {
     return read((root) => {
       const get = (id) => root.getElementById(id),
         text = (id) => get(id)?.textContent.trim() || '';
       const number = (s) =>
-        /^[-−]?(?:US)?\$?[-−]?\d/.test(s) ? Number(s.replace(/[−]/g, '-').replace(/(?:US)?\$|,/g, '')) : null;
+        /^[+−-]?(?:US)?\$?[+−-]?\d/.test(s) ? Number(s.replace(/[−]/g, '-').replace(/(?:US)?\$|,/g, '')) : null;
       const size = text('size').match(/^([\d,.]+) ([A-Z0-9._-]{1,32})$/);
       const entry = text('basis').match(/^(?:入口|Entry) ([\d,.]+)/);
       return {
@@ -218,7 +222,7 @@ async function panelDriver(page) {
     await click('#detail-back');
     await waitForClose(frame);
   }
-  return { read, click, select, observation, openDetail, closeDetail, waitForClose, setUnit: (unit) => select('unit', unit) };
+  return { read, click, select, observation, openDetail, closeDetail, waitForClose, setUnit };
 }
 
 // With no account snapshot, the order panel's exit amounts assume that
