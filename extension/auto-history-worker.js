@@ -83,7 +83,9 @@ export function createAutoHistory({
         // Deleting a wallet must not immediately start another lookup.
         if (await fence(scope) != null) return { status: 'erased' };
         signal.throwIfAborted();
-        result = await load({ ...scope, symbol, signal });
+        // The chart identifies the source document/account, never the trades
+        // to review. Each entry carries its own verified market.
+        result = await load({ ...scope, symbol, allMarkets:true, signal });
         if (await fence(scope) != null) return { status: 'erased' };
       } catch {
         result = null;

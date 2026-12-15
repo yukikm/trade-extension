@@ -42,10 +42,12 @@ async function check(browser, [venue, url, symbol, header]) {
       return route.fulfill({path:path.join(extension,path.basename(req.pathname))});
     if (venue === 'pacifica' && req.hostname === 'api.pacifica.fi') {
       const account = req.searchParams.get('account');
-      const fill = { account, symbol, amount:'10000', fee:'0.01' };
+      const fill = { account, symbol:'BTC', amount:'10000', fee:'0.01' };
       const data = {
-        info:[{symbol, instrument_type:'perpetual'}],positions:[], 'funding/history':[],
+        info:['BTC','ETH'].map(symbol => ({symbol, instrument_type:'perpetual'})),positions:[], 'funding/history':[],
         'trades/history':empty ? [] : [
+          {...fill,symbol:'ETH',history_id:4,created_at:Date.now()-60000,side:'close_short',price:'0.0025',pnl:'5'},
+          {...fill,symbol:'ETH',history_id:3,created_at:Date.now()-120000,side:'open_short',price:'0.003'},
           {...fill,history_id:2,created_at:Date.now()-240000,side:'close_long',price:'0.003',pnl:'5'},
           {...fill,history_id:1,created_at:Date.now()-2400000,side:'open_long',price:'0.0025'},
         ],
@@ -109,11 +111,14 @@ async function check(browser, [venue, url, symbol, header]) {
   const before = await until(s => s.status === (expectAccount?'ready':'screen'),url);
   assert.equal(before.visible, true);
   assert.equal(before.hidden, !editable);
-  assert.ok(before.heading.includes(symbol || '全銘柄'));
-  assert.equal(before.labels.some(t=>t.includes('TESTNEXT')), !symbol);
+  assert.ok(before.heading.includes('全銘柄'));
+  assert.equal(before.labels.some(t=>t.includes('TESTNEXT')), !expectAccount);
   if (expectAccount) assert.ok(before.labels.some(t=>t.includes('+$5.00')));
   const snapshot = await page.evaluate(([v,s])=>window.fromReview(v,s),[venue,symbol]);
-  assert.equal(snapshot.rows.length, expectAccount || !symbol ? 2 : 1);
+  assert.ok(!Object.hasOwn(snapshot, 'reminderRows'));
+  assert.deepEqual(snapshot.rows.map(r=>r.symbol), expectAccount ? ['ETH','ETH','BTC','BTC'] : [symbol || 'ALPHA_42','TESTNEXT']);
+  assert.match(await panel.read(root => root.querySelector('#auto-history .trend-run').textContent),
+    expectAccount ? /直近4件/ : /直近2件/);
   if (process.env.PANEL_SCREENSHOTS && (expectAccount || !symbol))
     await page.locator('aside').screenshot({path:path.join(process.env.PANEL_SCREENSHOTS,expectAccount?'new-market.png':'all-markets.png')});
   await panel.click('#dashboard');
@@ -137,14 +142,16 @@ async function check(browser, [venue, url, symbol, header]) {
       await pauseUntil(() => panel.read(root => root.querySelector('#unit')?.options[1].value === 'TESTNEXT'), 5000, 'new order ticker');
       await panel.click('#panel-review');
     }
-    const after = await until(s=>s.status==='screen' && s.heading.startsWith('TESTNEXT'),'selected market switch');
+    await pauseUntil(async () => (await page.evaluate(v=>window.fromReview(v,'TESTNEXT'),venue))?.status === 'screen',
+      8000, 'selected market switch');
+    const after = await until(s=>s.status==='screen' && s.heading.includes('全銘柄'),'all markets after switch');
     assert.ok(after.labels.some(t=>t.includes('777 TESTNEXT')));
-    assert.equal(after.labels.some(t=>t.includes(symbol)),false);
+    assert.ok(after.labels.some(t=>t.includes(symbol)), 'chart changes do not filter the same table');
     assert.equal(await page.evaluate(([v,s])=>window.fromReview(v,s),[venue,symbol]),null);
   }
   if (expectAccount) {
-    // There may be a visible fill even if the endpoint's first page only
-    // contains other assets. No old verified result should remain here.
+    // An empty account page can still use the visible table, and must
+    // discard the previous account's verified result.
     empty = true;
     await page.locator('[aria-label="Switch account"]').evaluate(b=>b.title='11111111111111111111111111111112');
     const onScreen = await until(s => s.status === 'screen', 'visible fill on an empty API page');

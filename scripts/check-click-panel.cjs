@@ -247,7 +247,8 @@ async function check(locale) {
     });
     assert.match((await display()).labels, /liquidation level|清算価格/);
     await page.locator('#history').click();
-    await until(s => s.labels.match(/Select a trade|取引を選ぶと/), 'history tab');
+    await until(s => s.labels.match(/across markets|銘柄をまたいで/) &&
+      s.amounts.some(line => line.includes('1 ETH')), 'history tab includes other markets');
     await page.locator('#closed').click();
     const trade = await until(s => s.labels.match(/Matched to imported|取込履歴と一致/) &&
       /not connected|未接続/i.test(s.news), 'matching imported round trip');

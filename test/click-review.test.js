@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { clickSummary, keyedClickHistory, resolveClickPosition } from '../extension/click-history.js';
 import { clickAnalysis } from '../extension/click-service.js';
 import { takeClickReview } from '../extension/click-review.js';
+import { scopeKey } from '../extension/derived-history.js';
+import { SOL_POOLS } from '../extension/gmtrade-pools.js';
 import { parseHistory, reconstructPositions } from '../extension/review.js';
 
 const openedAt = Date.UTC(2025, 3, 8);
@@ -44,18 +46,41 @@ test('a stable match key verifies exact split fills even after an unrelated impo
     assert.equal(await resolveClickPosition(file, { ...record, ...change }), null);
 });
 
-test('history availability returns just a flag for a reviewable import in a unique market scope', async t => {
-  let index = await keyedClickHistory(history());
+function mockClickStore(t, snapshot) {
   const db = { close() {}, transaction() {
-    const tx = { objectStore: name => ({ get: key => ({
-      result: name === 'journalMeta' ? 'current' : index.get(key[1]),
-    }) }) };
-    queueMicrotask(() => tx.oncomplete());
+    const { index, scopes = [], positions = [], published = 'current' } = snapshot();
+    let walk;
+    const tx = { objectStore: name => ({
+      get: key => ({ result: name === 'journalMeta' ?
+        (key === 'revision' ? 'current' : published) : index.get(key[1]) }),
+      getAll([lower, upper]) {
+        const scope = lower[1];
+        assert.deepEqual(lower, ['scope', scope, 'position']);
+        assert.deepEqual(upper, [...lower, []]);
+        return { result:positions.filter(row => JSON.stringify(scopeKey(row)) === JSON.stringify(scope)) };
+      },
+      openKeyCursor([lower, upper]) {
+        const venue = lower[1][0];
+        assert.deepEqual([lower, upper], [['scope', [venue]], ['scope', [venue, []]]]);
+        const request = {}, keys = scopes.filter(key => key[0] === venue);
+        walk = () => {
+          const scope = keys.shift();
+          request.result = scope && { key:['scope', scope, 'day', '2025-04-08'], continue(target) {
+            assert.deepEqual(target, ['scope', scope, []]);
+            walk();
+          } };
+          request.onsuccess();
+        };
+        return request;
+      },
+    }) };
+    queueMicrotask(() => { walk?.(); tx.oncomplete(); });
     return tx;
   } };
   const globals = {
     location: { protocol:'chrome-extension:' }, chrome: { runtime:{ id:'fixture' } },
     navigator: { locks:{ request: (key, options, read) => read() } },
+    IDBKeyRange: { bound: (lower, upper) => [lower, upper] },
     indexedDB: { open() {
       const request = { result:db };
       queueMicrotask(() => request.onsuccess());
@@ -68,6 +93,11 @@ test('history availability returns just a flag for a reviewable import in a uniq
     t.after(() => old ? Object.defineProperty(globalThis, key, old) : delete globalThis[key]);
   }
   t.after(() => db.onversionchange?.());
+}
+
+test('history availability returns just a flag for a reviewable import in a unique market scope', async t => {
+  let index = await keyedClickHistory(history());
+  mockClickStore(t, () => ({ index }));
   const read = (symbol = 'SOL', availabilityOnly = true) => clickAnalysis({venue:'bulk'}, null,
     {type:'live-click-history', symbol, availabilityOnly, recent:true, evidence});
   const yes = {ok:true, available:true}, no = {ok:true, available:false};
@@ -83,6 +113,68 @@ test('history availability returns just a flag for a reviewable import in a uniq
   assert.deepEqual(await read(), no);
   index = await keyedClickHistory(history([...events, {...entry, account:'another'}]));
   assert.deepEqual(await read(), no);
+});
+
+test('venue review orders imported closes by time across markets without selecting or exposing an account', async t => {
+  const btc = events.map(e => ({ ...e, symbol:'BTC-USD', time:e.time + 60_000 }));
+  const eth = events.map(e => ({ ...e, symbol:'ETH-USD', time:e.time - 60_000 }));
+  const other = events.map(e => ({ ...e, venue:'pacifica', account:'second', symbol:'SOL' }));
+  const file = history([...events, ...eth, ...btc, ...other]);
+  const index = await keyedClickHistory(file);
+  const scopes = [entry, btc[0], eth[0], other[0]].map(scopeKey);
+  let published = 'current';
+  mockClickStore(t, () => ({ index, scopes, published }));
+  const read = fields => clickAnalysis({venue:'bulk'}, null,
+    {type:'live-click-history', allMarkets:true, recent:true, ...fields});
+  const { summary } = await read({symbol:null});
+  assert.equal(summary.count, 3);
+  assert.equal(summary.wins, 3);
+  assert.equal(summary.netLabel, '+$59.21');
+  assert.deepEqual(summary.recent.map(item => item.symbol), ['BTC', 'SOL', 'ETH']);
+  assert.deepEqual(summary.trends.points.map(point => point.asset), ['BTC', 'SOL', 'ETH']);
+  assert.equal(summary.trends.stats.within5m.count, 0);
+  assert.doesNotMatch(JSON.stringify(summary), /wallet-one|"sub"|order-A|"fills"/);
+  assert.deepEqual(await read({symbol:'DOGE', evidence, selected:summary.recent[0].matchKey}), {ok:true, summary});
+  assert.deepEqual(await read({availabilityOnly:true, recent:false}), {ok:true, available:true});
+  const selected = await read({allMarkets:false, recent:false, symbol:'BTC', selected:summary.recent[0].matchKey});
+  assert.equal(selected.summary.matched.closedAt, btc.at(-1).time);
+  for (const change of [{account:'second'}, {subaccount:'different'}, {importSource:'file'}, {native:true}]) {
+    scopes.push(scopeKey({...entry, ...change, symbol:'XRP-USD'}));
+    assert.deepEqual(await read(), {ok:true, multiple:true});
+    assert.deepEqual(await read({availabilityOnly:true}), {ok:true, available:false, multiple:true});
+    scopes.pop();
+  }
+  published = 'stale';
+  assert.deepEqual(await read(), {ok:true, summary:null});
+  assert.deepEqual(await read({availabilityOnly:true}), {ok:true, available:false});
+});
+
+test('unmatched ticker spellings and distinct GMTrade pools contribute only to group reviews', async t => {
+  const base = { account:'unique', side:'long', native:true, openedAt, closedAt };
+  const bonk = { ...base, venue:'phoenix', subaccount:'PDA 0 / 0', symbol:'kBONK', netExact:'0.01' };
+  const sol = { ...base, venue:'gmtrade', symbol:'SOL', netExact:null };
+  const [first, second] = SOL_POOLS.keys();
+  const positions = [bonk, {...bonk, closedAt:closedAt + 1},
+    {...sol, market:first, tradeNetExact:'0.05'}, {...sol, market:second, closedAt:closedAt + 1, tradeNetExact:'-0.01'}];
+  const scopes = [bonk, ...positions.slice(2)].map(scopeKey);
+  mockClickStore(t, () => ({index:new Map(), scopes, positions}));
+  const read = venue => clickAnalysis({venue}, null, {type:'live-click-history', allMarkets:true, recent:true});
+  const {summary} = await read('phoenix');
+  assert.deepEqual(summary.recent, []);
+  assert.equal(summary.netLabel, '+$0.02');
+  assert.deepEqual(summary.trends.points.map(p => p.asset), ['KBONK', 'KBONK']);
+  assert.equal(summary.trends.stats.sameSide.count, 1);
+  const pools = (await read('gmtrade')).summary;
+  assert.deepEqual(pools.recent, []);
+  assert.equal(pools.trends.stats.basis, 'tradeNet');
+  assert.deepEqual(pools.trends.stats.total, { count:2, wins:1, losses:1, flat:0 });
+  assert.equal(pools.trends.stats.sameSide.count, 0);
+  assert.equal(pools.trends.stats.within5m.count, 0);
+  assert.ok(!JSON.stringify(pools).includes(first));
+  scopes.push(scopeKey({...bonk, symbol:'KBONK'}));
+  assert.deepEqual(await read('phoenix'), {ok:true, summary:null});
+  scopes.push(scopeKey({...bonk, symbol:'@ACCOUNT', account:'other'}));
+  assert.deepEqual(await read('phoenix'), {ok:true, multiple:true});
 });
 
 test('a used key never selects a matching-looking position on a different account or revised ledger', async () => {

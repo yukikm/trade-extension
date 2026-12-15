@@ -427,3 +427,127 @@ test('unresolved GMTrade markets fall back to the screen without sending a walle
   const result = await read('gmtrade', () => assert.fail('unexpected owner lookup'), { symbol: '1000PEPE' });
   assert.deepEqual(result, { unmapped: true });
 });
+
+function checkAccountPreview(result, symbols) {
+  const { rows } = result;
+  assert.deepEqual(rows.map(r => r.symbol), symbols);
+  const fills = rows.filter(r => r.kind !== 'funding');
+  const { stats, points } = summarize(rows, { source:'auto', now:trendTime });
+  assert.ok(validStats(stats));
+  assert.ok(validTrendPoints(points, stats, trendTime));
+  assert.deepEqual(points.map(p => p.asset), fills.map(r => r.symbol));
+  assert.doesNotMatch(JSON.stringify(result), /"account"|"owner"|"id"|"positionId"|"mint"|"txHash"|[a-zA-Z0-9]{32}/);
+  return stats;
+}
+
+test('BULK account review takes the latest 50 across tickers absent from the chart, excluding ambiguous symbols and isolated accounts', async () => {
+  const data = Array.from({length:52}, (_,i) => ({ ...bulk, symbol:i % 2 ? 'BTC-USD' : 'ETH-USD',
+    sequence:i + 1, openTime:ns(i * 2), closeTime:ns(i * 2 + 1) }));
+  data.push(...['kBONK-USD', 'KBONK-USD', 'BTC-USDC'].map(symbol => ({ ...bulk, symbol, closeTime:ns(150) })),
+    { ...bulk, symbol:'ETH-USD', iso:true, isoPubkey:jupiterMints.SOL, closeTime:ns(160) });
+  const result = await read('bulk', () => bulkResponse(data), { allMarkets:true });
+  assert.equal(result.count, 52);
+  assert.deepEqual(result.reminderRows, []);
+  assert.equal(result.rows[0].time, t + 103);
+  assert.equal(result.rows.at(-1).time, t + 5);
+  const stats = checkAccountPreview(result, Array.from({length:50}, (_,i) => i % 2 ? 'ETH' : 'BTC'));
+  assert.equal(stats.within5m.count, 0);
+  assert.equal(stats.sameSide.count, 0);
+});
+
+test('50 newer off-chart closes cannot displace the selected market’s reminder sample', async () => {
+  const data = Array.from({length:102}, (_,i) => ({ ...bulk, symbol:i < 52 ? 'SOL-USD' : 'BTC-USD',
+    sequence:i + 1, openTime:ns(i * 2), closeTime:ns(i * 2 + 1), realizedPnl:i < 52 ? -1 : 1 }));
+  let calls = 0;
+  const result = await read('bulk', () => { calls++; return bulkResponse(data); }, { allMarkets:true });
+  assert.equal(calls, 1);
+  checkAccountPreview(result, Array(50).fill('BTC'));
+  assert.deepEqual(result.reminderRows, Array.from({length:50}, (_,i) =>
+    ({symbol:'SOL', time:t + 103 - 2*i, kind:'close', pnl:-1})));
+  const notice = globalThis.PerpAtlasTradeTrends.recentActivity(result.reminderRows,
+    {source:'auto', symbol:'SOL', now:t + 204});
+  assert.equal(notice.kind, 'losses');
+  assert.equal(notice.count, 50);
+});
+
+test('Pacifica account preview keeps interleaved positions in receipt order and excludes funding from trends', async () => {
+  const fill = { account, amount:'1', price:'10', fee:'0' };
+  const data = {
+    positions:[], info:['ETH','kBONK'].map(symbol => ({symbol, instrument_type:'perpetual'})),
+    'trades/history':[
+      { ...fill, history_id:1, created_at:t+1, symbol:'ETH', side:'open_long' },
+      { ...fill, history_id:2, created_at:t+2, symbol:'kBONK', side:'open_short' },
+      { ...fill, history_id:3, created_at:t+4, symbol:'ETH', side:'close_long' },
+      { ...fill, history_id:4, created_at:t+5, symbol:'kBONK', side:'close_short' },
+    ],
+    'funding/history':[{ account, history_id:3, created_at:t+3, symbol:'ETH', side:'bid', amount:'1', payout:'0.1' }],
+  };
+  for (const partial of [false,true]) {
+    const result = await read('pacifica', url => {
+      const path = url.pathname.slice('/api/v1/'.length);
+      const more = partial && path === 'trades/history';
+      return Response.json({ success:true, data:data[path], has_more:more, next_cursor:more ? 'next' : null });
+    }, { allMarkets:true, symbol:'ETH' });
+    assert.equal(result.partial, partial);
+    assert.deepEqual(result.reminderRows, [
+      { symbol:'ETH', time:t+4, kind:partial ? 'decrease' : 'close' },
+      { symbol:'ETH', time:t+1, kind:partial ? 'increase' : 'open' },
+    ]);
+    checkAccountPreview(result, partial ? ['KBONK','ETH','KBONK','ETH'] : ['KBONK','ETH','ETH','KBONK','ETH']);
+    assert.deepEqual(result.rows.map(r => r.kind),
+      partial ? ['decrease','decrease','increase','increase'] : ['close','close','funding','open','open']);
+    assert.ok(result.rows.every(r => r.side === (r.symbol === 'ETH' ? 'long' : 'short')));
+  }
+});
+
+test('Phoenix account preview keeps only complete closes on the standard subaccount', async () => {
+  const data = [
+    { ...position, marketSymbol:'BTC' },
+    { ...position, positionId:'second', marketSymbol:'kBONK', closedAt:new Date(t + 2).toISOString() },
+    { ...position, positionId:'third', subaccountIndex:1 },
+    { ...position, positionId:'fourth', complete:false },
+  ];
+  const result = await read('phoenix', () => Response.json({data, hasMore:false}), { allMarkets:true });
+  assert.equal(result.partial, true);
+  checkAccountPreview(result, ['KBONK','BTC']);
+});
+
+test('Jupiter account preview needs at most one market lookup and skips unverifiable mints', async () => {
+  const mint = '1'.repeat(31) + '2';
+  const trades = [jupiterMints.BTC, jupiterMints.ETH, mint, 'BTC'].map((mint, i) => ({
+    ...jupiter, txHash:'tx'+i, positionPubkey:'pos'+i, mint, createdTime:t/1000+i,
+  }));
+  const custom = { owner:account, positionPubkey:'pos2', asset:'kNEW', assetMint:mint, updatedTime:t/1000+2, side:'short' };
+  const requests = [];
+  const lookup = (fills, positions) => read('jupiter', url => {
+    requests.push(url.pathname);
+    const dataList = url.pathname === '/v2/positions' ? positions : fills;
+    return Response.json({count:dataList.length, dataList});
+  }, { allMarkets:true });
+  checkAccountPreview(await lookup(trades.slice(0,2)), ['ETH','BTC']);
+  assert.deepEqual(requests, ['/v2/trades']);
+  requests.length = 0;
+  checkAccountPreview(await lookup(trades, [custom]), ['KNEW','ETH','BTC']);
+  assert.deepEqual(requests, ['/v2/trades','/v2/positions']);
+  assert.deepEqual(await lookup(trades.slice(2), []), { unmapped:true });
+  for (const positions of [[{ ...custom, asset:'SOL' }], [{ ...custom, updatedTime:t/1000 }], [{ ...custom, owner:jupiterMints.BTC }],
+    [custom, { ...custom, asset:'OTHER', positionPubkey:'pos3' }]]) {
+    const result = await lookup(trades, positions);
+    checkAccountPreview(result, ['ETH','BTC']);
+    assert.equal(result.partial, true);
+  }
+});
+
+test('GMTrade account review identifies registered pools separately and never exposes the market token', async () => {
+  const events = indexedEvents(4);
+  events[1].marketToken = 'xiLDzynfr7JEoYinAEunZtdz9ubjVAqa5Ap7gJ9y43L';
+  events[2].marketToken = 'Dqq58gS1TgRMDouUbdvhhzc51XXTNHG921WLxH9X2eB8';
+  events[3].marketToken = jupiterMints.SOL;
+  const result = await read('gmtrade', () => Response.json({data:{tradeEvents:events.toReversed()}}),
+    {account:events[0].user, symbol:'SOL', allMarkets:true});
+  assert.deepEqual(result.rows.map(r => r.market), ['BTC/USD [USDC-USDC]', 'SOL/USD [WSOL-WSOL]', 'SOL/USD [USDC-USDC]']);
+  assert.deepEqual(result.reminderRows, [{symbol:'SOL', time:Date.parse(events[0].ts), kind:'open'}]);
+  assert.equal(result.rows[0].quantity, undefined);
+  const stats = checkAccountPreview(result, ['BTC','SOL','SOL']);
+  assert.equal(stats.within5m.count, 0);
+});

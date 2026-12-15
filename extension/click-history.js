@@ -3,7 +3,7 @@ import { reviewUsd } from './review-money.js';
 import { decimal, displayValue, numeric, textAmount } from './decimal.js';
 import { historyKey, historyRevisionKey, loadStoredHistory, useCommittedHistory, reviewPositions } from './review-history.js';
 import { readJournal, saveJournal } from './journal-db.js';
-import { initializeDerived, readClickProjection } from './derived-history.js';
+import { initializeDerived, readClickProjection, readVenueClickProjection } from './derived-history.js';
 import { tr } from './i18n.js';
 import { closedBy, fileLane } from './review.js';
 import { gmtradeDisplayOrder } from './gmtrade-order.js';
@@ -271,6 +271,7 @@ export function clickSummary(rows, evidence = {}, now = Date.now(), { recent, se
     if (!closedBy(row, now) || row.net == null) continue;
     if (recent && latest.length < 3 && row.matchKey) latest.push({
       matchKey:row.matchKey, side:row.side, closedAt:row.closedAt, net:Number(row.net), netLabel:reviewUsd(row.net),
+      ...(row.symbol && {symbol:row.symbol}),
     });
     const amount = decimal(row.net);
     if (amount > 0n) wins++;
@@ -328,15 +329,19 @@ export async function syncClickHistory() {
   } catch { /* A later dashboard load retries any interrupted migration. */ }
 }
 
-async function withMarketRows(venue, symbol, read) {
-  const key = marketKey(venue, symbol);
-  if (!key || !installed()) return null;
+async function withProjection(load, read) {
+  if (!installed()) return null;
   try {
     return await navigator.locks.request(historyKey, { mode: 'shared' }, async () =>
-      read(await readClickProjection(key)));
+      read(await load()));
   } catch {
     return null;
   }
+}
+
+async function withMarketRows(venue, symbol, read) {
+  const key = marketKey(venue, symbol);
+  return key ? withProjection(() => readClickProjection(key), read) : null;
 }
 
 export async function reviewRowEvidence(evidence) {
@@ -352,18 +357,31 @@ export async function clickHistory(venue, symbol, evidence = {}, options) {
   return withMarketRows(venue, symbol, rows => clickSummary(rows, verified, Date.now(), { ...options, symbol }));
 }
 
+function reviewable(rows) {
+  // A recent close with verified net P&L opens an individual review. Two
+  // dated closes support trends even while their net P&L is unsettled.
+  const now = Date.now(), earliest = Date.UTC(2020, 0, 1) + 300_000;
+  let dated = 0;
+  for (const row of rows ?? []) {
+    if (!closedBy(row, now) || row.closedAt < earliest) continue;
+    if ((row.matchKey && row.net != null) || ++dated >= 2) return true;
+  }
+  return false;
+}
+
 export async function clickHistoryAvailable(venue, symbol) {
-  return Boolean(await withMarketRows(venue, symbol, rows => {
-    // A recent close with verified net P&L opens an individual review. Two
-    // dated closes support trends even while their net P&L is unsettled.
-    const now = Date.now(), earliest = Date.UTC(2020, 0, 1) + 300_000;
-    let dated = 0;
-    for (const row of rows ?? []) {
-      if (!closedBy(row, now) || row.closedAt < earliest) continue;
-      if ((row.matchKey && row.net != null) || ++dated >= 2) return true;
-    }
-    return false;
-  }));
+  return Boolean(await withMarketRows(venue, symbol, reviewable));
+}
+
+// The venue-wide list never attempts a match. Row selection goes back
+// through the exact market and match key, including after a journal change.
+export async function clickVenueHistory(venue, availabilityOnly) {
+  if (!venues.has(venue)) return null;
+  return withProjection(() => readVenueClickProjection(venue), projection => {
+    if (projection?.multiple) return { multiple:true, ...(availabilityOnly && {available:false}) };
+    if (availabilityOnly) return { available:reviewable(projection?.rows) };
+    return { summary:clickSummary(projection?.rows, {}, Date.now(), { recent:true }) };
+  });
 }
 
 export async function clickReviewTarget(venue, { symbol, matchKey, evidence }) {

@@ -47,17 +47,17 @@ export function tradeButton(date, expanded, review) {
   return action;
 }
 
-function description(row, symbol, context) {
+function description(row, context) {
   const side = row.side === 'long' ? tr('ロング', 'Long') : row.side === 'short' ? tr('ショート', 'Short') : '';
   const kind = context?.review.action ?? ({increase:'add', decrease:'reduce'})[row.kind] ??
     row.action ?? (row.exit > 0 ? 'close' : row.kind);
   const label = row.kind === 'funding' ? tr('資金調達', 'Funding') : globalThis.PerpAtlasFundamentals.tradeActionLabel(kind);
-  return [!symbol && row.symbol, side, label].filter(Boolean).join(' · ');
+  return [row.market ?? row.symbol, side, label].filter(Boolean).join(' · ');
 }
 
-function tradeTarget(row, venue, symbol, screen) {
+function tradeTarget(row, venue, screen) {
   if (!globalThis.chrome?.runtime?.id) return null;
-  const context = trade => globalThis.PerpAtlasFundamentals.tradeContext(venue, symbol || row.symbol, trade);
+  const context = trade => globalThis.PerpAtlasFundamentals.tradeContext(venue, row.symbol, trade);
   if (row.time != null) return context(row);
   const times = row.bulkClock?.times;
   if (!screen || venue !== 'bulk' || row.kind !== 'history' || !Array.isArray(times) ||
@@ -71,13 +71,13 @@ function tradeTarget(row, venue, symbol, screen) {
   return choices.length ? { choices, wall:timestamp(times[0]) } : null;
 }
 
-function tradeList(rows, symbol, screen, targets) {
+function tradeList(rows, screen, targets) {
   const entry = rows.some(row => row.entry != null);
   const costs = rows.some(row => row.fee != null);
   const mixed = targets.some(target => target?.choices);
   const labels = [
     mixed ? tr('日時', 'Time') : tr('日時 UTC', 'Time (UTC)'),
-    symbol ? tr('取引', 'Trade') : tr('銘柄・取引', 'Market and trade'), tr('数量・元本', 'Size or value'),
+    tr('銘柄・取引', 'Market and trade'), tr('数量・元本', 'Size or value'),
     ...(entry ? [tr('建値', 'Entry')] : []), tr('約定価格', 'Fill price'),
     ...(costs ? [tr('費用', 'Cost')] : []), screen ? tr('表示損益', 'Displayed P&L') : tr('費用前損益', 'Gross P&L'),
   ];
@@ -87,8 +87,8 @@ function tradeList(rows, symbol, screen, targets) {
       row.time == null ? tr('日時不明', 'Time unknown') : timestamp(row.time) + (mixed ? ' UTC' : '');
     return [
       target ? tradeButton(date, false, true) : date,
-      description(row, symbol, target?.choices ? null : target),
-      row.quantity != null ? units.format(row.quantity) + ' ' + (symbol ?? row.symbol) : reviewUsd(row.notional, false),
+      description(row, target?.choices ? null : target),
+      row.quantity != null ? units.format(row.quantity) + ' ' + row.symbol : reviewUsd(row.notional, false),
       ...(entry ? [price(row.entry)] : []), price(row.exit ?? row.price),
       ...(costs ? [reviewUsd(row.fee, false)] : []), pnl(row.pnl),
     ];
@@ -104,7 +104,7 @@ function display(host, data, venue, symbol) {
   const ready = data.status === 'ready' || screen;
   const rows = ready ? data.rows ?? [] : [];
   const header = el('header');
-  const title = names[venue] + ' · ' + (symbol ?? tr('画面の取引履歴', 'Visible activity'));
+  const title = names[venue] + ' · ' + (screen ? tr('画面内の全銘柄', 'All visible markets') : tr('全銘柄', 'All markets'));
   header.append(el('h2', title), el('span', screen ? tr('画面から取得', 'On screen')
     : ready ? tr('自動取得', 'Auto-updated') : tr('取引所と連携', 'Exchange activity')));
   host.dataset.status = data.status;
@@ -150,10 +150,10 @@ function display(host, data, venue, symbol) {
   host.append(info);
   let current, trends;
   if (rows.length) {
-    const targets = rows.map(row => tradeTarget(row, venue, symbol, screen));
+    const targets = rows.map(row => tradeTarget(row, venue, screen));
     const region = el('section', null, 'trade-review');
     region.tabIndex = -1;
-    const grid = tradeList(rows, symbol, screen, targets);
+    const grid = tradeList(rows, screen, targets);
     let selected;
     function close() {
       current?.dispose();
@@ -182,7 +182,7 @@ function display(host, data, venue, symbol) {
         widget?.dispose();
         widget = null;
         const date = context ? timestamp(context.time) + ' UTC' : target.wall + ' BULK';
-        const title = [symbol, description(row, symbol, context), date].filter(Boolean).join(' · ');
+        const title = [description(row, context), date].join(' · ');
         const heading = el('h3', title, 'trade-heading');
         heading.append(back);
         region.replaceChildren(heading);
@@ -221,7 +221,7 @@ function display(host, data, venue, symbol) {
       // Only an explicit selection of an unzoned BULK screen fill can
       // trigger this lookup. Never accept a time outside the source row.
       show(null, {checking:true});
-      const estimate = await estimateBulkTime({symbol:row.symbol || symbol, side:row.side, action:row.action,
+      const estimate = await estimateBulkTime({symbol:row.symbol, side:row.side, action:row.action,
         quantity:row.quantity, price:row.price, ...row.bulkClock}, {signal:request.signal});
       if (!valid()) return;
       const match = estimate?.estimated && target.choices.find(choice => choice.context.time === estimate.time);
@@ -235,12 +235,12 @@ function display(host, data, venue, symbol) {
       'No verified fill time. Open dated fills on the exchange or import history below.')));
     if (globalThis.chrome?.runtime?.id) {
       trends = globalThis.PerpAtlasTrendUI.create({valid:() => host.isConnected && !host.classList.contains('review-checking')});
-      trends.update({rows, source:screen ? 'screen' : 'auto', symbol, venue});
+      trends.update({rows, source:screen ? 'screen' : 'auto', venue});
       host.append(trends.node);
     }
     host.append(grid, region);
   }
-  else host.append(el('p', tr('この銘柄の取引は取得範囲にありません。', 'No trades for this market in the available history.')));
+  else host.append(el('p', tr('取得範囲に取引がありません。', 'No trades in the available history.')));
   return { verify, dispose() { current?.dispose(); trends?.dispose(); } };
 }
 
@@ -249,7 +249,7 @@ function display(host, data, venue, symbol) {
 export function mountAutoReview(container, venue, ticker, signal) {
   const tabs = globalThis.chrome?.tabs;
   if (!tabs?.getCurrent || !names[venue]) return;
-  // Only the explicit no-market route can show rows from several markets.
+  // The ticker binds this view to its source tab, never to the row assets.
   const symbol = ticker === null ? null : market.normalize(ticker);
   if (!symbol && ticker !== null) return;
   const host = el('section');
@@ -283,8 +283,7 @@ export function mountAutoReview(container, venue, ticker, signal) {
     const panelKey = globalThis.PerpAtlasDetail?.key;
     const result = await tabs.sendMessage(sourceId, { type:'read-auto-review', venue, symbol,
       ...(panelKey && {panelKey}) }, { frameId:0 });
-    if (result?.status === 'screen' && result.rows?.some(row =>
-      symbol ? row.symbol != null && row.symbol !== symbol : !row.symbol)) return;
+    if (result?.rows?.some(row => !market.isMarketSymbol(row.symbol))) return;
     return result;
   }
   async function refresh() {

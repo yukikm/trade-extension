@@ -6,7 +6,7 @@ Perp Atlas supports **BULK, Pacifica, Phoenix Perp, Jupiter Perps and GMTrade on
 
 ## Install the extension
 
-1. Download and unzip the [v0.39.1 public beta](https://github.com/yukikm/trade-extension/releases/download/v0.39.1-beta/perp-atlas-0.39.1-beta.zip). Keep the extracted folder. If you are working from a source checkout, use its `extension/` folder directly.
+1. Download and unzip the [v0.39.2 public beta](https://github.com/yukikm/trade-extension/releases/download/v0.39.2-beta/perp-atlas-0.39.2-beta.zip). Keep the extracted folder. If you are working from a source checkout, use its `extension/` folder directly.
 2. Open `chrome://extensions` in desktop Chrome. Enable **Developer mode**, choose **Load unpacked** and select the folder that directly contains `manifest.json`.
 3. Pin Perp Atlas in Chrome’s Extensions menu and open a [supported market](README.md#supported-exchanges). If the panel is closed, click the extension icon. The dashboard opens on other sites.
 
@@ -25,7 +25,7 @@ To update an unpacked installation, replace the contents of the same folder, cli
 
 ## Use the local panel
 
-The [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.39.1-beta) includes hosted market and news reviews. You can skip this setup when using the beta.
+The [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.39.2-beta) includes hosted market and news reviews. You can skip this setup when using the beta.
 
 For a source checkout, load the `extension/` folder. To add article search and AI reviews, follow the [personal server setup](server/README.md#personal-local-setup) and run `npm run fundamentals`. In **Market → Connect news and AI**, enter the two separate codes from the terminal. Return to the panel and select **Refresh**.
 
@@ -42,7 +42,7 @@ When you request missing spot candles, the data provider receives the pool and t
 
 ## Fundamentals and market data
 
-In the [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.39.1-beta), select **Market**, a closed candle or a dated trade. The extension requests CoinGecko data and English reports from [Crypto Briefing](server/fundamentals-collection.md) for that asset and time. The hosted service runs on Cloudflare and requires no personal API key or invitation for these reviews. The [source build](#use-the-local-panel) uses the local API.
+In the [public beta](https://github.com/yukikm/trade-extension/releases/tag/v0.39.2-beta), select **Market**, a closed candle or a dated trade. The extension requests CoinGecko data and English reports from [Crypto Briefing](server/fundamentals-collection.md) for that asset and time. The hosted service runs on Cloudflare and requires no personal API key or invitation for these reviews. The [source build](#use-the-local-panel) uses the local API.
 
 1. **AI review** assesses the available market data and reports. Markets and candles open with an **Overview**. Trades show **Decision at the fill** and **What followed**. Expand **Details** or **Decision details** for price and volume, the timing of reports and conflicting signals. Expanding the review uses the same response.
 2. **CoinGecko** shows the spot price, changes over about 1 hour, 6 hours, 24 hours and 7 days, daily volume and its change from the previous day, and market cap. The 24-hour graph and range use hourly observations. They can miss intrahour extremes. Open **Market details** for the change in market cap, volume as a share of market cap, pool volume compared with the median of the prior 12 candles and, where available, the exchange move and USD close premium or discount. Check the UTC timestamps. The market snapshot and pool candle may differ in time. Missing comparisons are omitted.
@@ -118,7 +118,7 @@ The review checks up to seven days on each side of the fill, through the latest 
 
 ## Review recent trading patterns
 
-In **Review**, choose **Analyze last 50 with AI** above the history you want to examine. The button shows the actual sample size, from 2 to 50 dated records. When BULK omits the time zone, choose the button matching the exchange clock. Opening the list never starts a group review, even when **Auto review** is on. If the panel’s **Review** tab is disabled, [check which history is available](#when-review-is-unavailable).
+In **Review**, choose **Analyze last 50 with AI** above the history you want to examine. The button counts 2 to 50 dated trades across markets. For example, you can review BTC and ETH trades while the SOL chart is open. Opening the list never starts a group review, even when **Auto review** is on. If the panel’s **Review** tab is disabled, [check which history is available](#when-review-is-unavailable).
 
 | History | What counts as one record | What the outcome counts mean |
 | --- | --- | --- |
@@ -126,7 +126,9 @@ In **Review**, choose **Analyze last 50 with AI** above the history you want to 
 | On-screen history | An eligible row from the visible exchange table. The account remains unverified. | Gains, losses and zero results on closes and reductions from an explicitly labeled **Realized P&L** column. Whether the exchange includes fees is unknown. |
 | Imported history | A closed position. In **Full trade review**, the selected account and filters apply across pages. | Known net results or [GMTrade trade net results](#gmtrade-fees-and-trade-net-pl). |
 
-Each review uses the newest eligible records from one list. It skips funding payments and unfilled orders. The trade count can exceed the outcome count. For example, if the screen shows 30 opens or adds and 20 closes with realized results, the button shows 50 and the review counts 20 outcomes. Zeros shown on opens or adds never count as break-even results. Missing values and a generic **P&L** column leave the outcome unknown.
+Each review uses the newest eligible records from one list across all its markets. The panel keeps exchange activity, visible fills and imported history separate. If your imports span several accounts, subaccounts or sources, select one in **Full trade review**. It skips funding payments and unfilled orders. The trade count can exceed the outcome count. For example, if the screen shows 30 opens or adds and 20 closes with realized results, the button shows 50 and the review counts 20 outcomes. Zeros shown on opens or adds never count as break-even results. Missing values and a generic **P&L** column leave the outcome unknown.
+
+When BULK omits the time zone and the order and spacing of the trades are clear, one click reviews the history alone. The date range uses the BULK clock. Choose **Include market data** and the matching time zone to add prices and news. When clocks differ or the local hour repeats, choose the correct time zone first.
 
 Open **Counts and date range** to compare the earlier and later halves, long and short positions, actions and known holding times. Closely spaced records and repeated directions refer to adjacent records in the same market. They can reflect split fills.
 
@@ -138,11 +140,11 @@ Open **Counts and date range** to compare the earlier and later halves, long and
 
 **Enable the extension and open your usual trading page.** The panel checks for recent activity on BULK, Pacifica, Phoenix, Jupiter Perps and GMTrade. Availability depends on the connected account, market and visible history.
 
-**New listings appear automatically.** The extension reads the selected market, trading URL and instrument column in the exchange history. Screen reading requires no maintained list of coins. Contract multipliers matter, so 1000PEPE and PEPE remain separate. On Jupiter, the collateral can differ from the position asset. If the page does not identify one selected market, each visible record carries its own ticker.
+**New listings appear automatically.** The extension reads the selected market, trading URL and instrument column in the exchange history. Screen reading requires no maintained list of coins. Contract multipliers matter, so 1000PEPE and PEPE remain separate. On Jupiter, the collateral can differ from the position asset. Each visible record carries its own ticker, even when the chart shows a different one.
 
 - Open **Review** for recent activity and AI trade reviews. Select a market in **Public market** to inspect its data. Each live feature checks its required evidence, including order units, contract identity and price history.
-- When the connected account and instrument match, the extension fetches recent activity from the exchange. Account checks use standard trading URLs without a query string or fragment. They cover BULK standard accounts, Pacifica in English, Phoenix in English (Cross, PDA 0, subaccount 0), Jupiter Perps and verified GMTrade USDC-USDC pools. BULK and Phoenix return closed positions.
-- If the account or instrument cannot be verified, or the API has no matching records, the extension can show identifiable rows from the visible history table, labelled **Account unverified**. It skips order books, public prints, unfilled orders and hidden rows. A missing table, unfamiliar layout or ambiguous ticker can prevent display.
+- When the connected account and instrument match, the extension fetches recent activity from the exchange. Account checks use standard trading URLs without a query string or fragment. They cover BULK standard accounts, Pacifica in English, Phoenix in English (Cross, PDA 0, subaccount 0), Jupiter Perps and GMTrade. GMTrade requires a supported USDC-USDC market to verify the account and includes trades from all recognized pools. BULK and Phoenix return closed positions.
+- If the account or instrument cannot be verified, or the API has too few records for a group review, the extension can show identifiable rows from the visible history table, labelled **Account unverified**. It skips order books, public prints, unfilled orders and hidden rows. A missing table, unfamiliar layout or ambiguous ticker can prevent display.
 - While visible, the panel checks about every four seconds and reuses results for about 90 seconds. It shows up to 50 trades from the first API page or visible table. Pacifica can also show up to 50 funding records alongside fills. Automatic activity is temporary. [Trend reviews](#review-recent-trading-patterns) can use this preview. Journal totals and plan matching use separately imported history.
 - Account lookups send the connected public address to the exchange API. The GMTrade history indexer is used only if access was already granted. Automatic activity never requests a signature or additional permission. Choose **Review** → **Turn off auto view** to disable it across tabs.
 - When a BULK row omits the time zone, the panel can check up to 500 recent fills in one additional lookup. This requires an identified account and automatic activity enabled. If there is no match, selecting the row can fetch public BULK minute candles for the market and a window rounded to whole hours. The extension checks UTC and local time against the price range and volume on your device. A single plausible time is labelled as an estimate. Use **Change time zone** to correct it. If the time remains ambiguous, choose the time zone used by the exchange display. If a row has no usable date, select a dated fill or import your history.
@@ -151,7 +153,7 @@ Open **Counts and date range** to compare the earlier and later halves, long and
 
 **GMTrade.** The seven-column **Trades** layout has no explicit time column. Automatic lookup requires a recognized connected account, a supported USDC-USDC pool and previously granted access to the GMTrade history indexer. When manual import is the only option, the extension temporarily disables **Review** in the exchange panel.
 
-**All five exchanges.** The same rule applies when the only available records are visible rows and the extension cannot read a trade time from any of them. The tab becomes available again when automatic activity loads or the panel recognizes a dated fill. One eligible fill supports an individual review. A group review needs at least two. The tab stays enabled if a previous import already supports a review for this market. This check leaves your settings and permissions unchanged.
+**All five exchanges.** The same rule applies when the only available records are visible rows and the extension cannot read a trade time from any of them. The tab becomes available again when automatic activity loads or the panel recognizes a dated fill. One eligible fill supports an individual review. A group review needs at least two. The tab stays enabled if you have reviewable imports for this exchange. This check leaves your settings and permissions unchanged.
 
 **To look up a different account or older activity**, click the Perp Atlas icon on a non-exchange tab and choose **Data → Public market → Trade review → Look up history by public address**. Enter the address and choose **View history without saving**. Phoenix also requires the trader PDA index. Use **Import from file** for an existing JSON file. [Manual imports](#import-history-into-trade-review) remain available in the dashboard while the panel tab is disabled.
 
@@ -364,7 +366,7 @@ npx playwright install chromium
 npm run package
 ```
 
-The build creates `dist/perp-atlas-0.39.1.zip` with `manifest.json` at the archive root. This is the local edition. Use the public beta download for hosted news analysis.
+The build creates `dist/perp-atlas-0.39.2.zip` with `manifest.json` at the archive root. This is the local edition. Use the public beta download for hosted news analysis.
 
 For release checks, run `npm run package:release` to build and verify the local ZIP, hosted beta ZIP and offline demo. Run `npm run check:release -- --browser` to test both packaged editions and the demo in Chromium. Packaging leaves the hosted service unchanged.
 

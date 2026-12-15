@@ -3,7 +3,7 @@ import './trade-trends.js';
 import { bulkSubaccount, completeBulkPages, loadFirstHistoryPage, loadJupiterPreviewMarkets, publicKey, request } from './account.js';
 import { decimal, displayValue, numeric, UNIT } from './decimal.js';
 import { gmtradeOwnerPage } from './gmtrade.js';
-import { GMTRADE_POOLS } from './gmtrade-pools.js';
+import { GMTRADE_POOLS, gmtradeSymbol } from './gmtrade-pools.js';
 import { isMarketSymbol, jupiterMints } from './markets.js';
 import { reconstructPositions } from './review.js';
 
@@ -13,15 +13,54 @@ import { reconstructPositions } from './review.js';
 const { limit } = globalThis.PerpAtlasTradeTrends;
 const { normalize } = globalThis.PerpAtlasHistoryMarket;
 const action = { 新規: 'open', 増玉: 'increase', 部分決済: 'decrease', 決済: 'close', 最終決済: 'close' };
-function recent(records, project, partial = false) {
-  return { count: records.length, rows: records.slice(0, limit).map(project), partial };
-}
+const standardGmPool = symbol => symbol + '/USD [USDC-USDC]';
 
 // Preserve the exact exchange spelling for position reconstruction. A URL
-// may use different case, but a case collision in the result is ambiguous.
+// may use different case. Exclude both sides of a case collision without
+// losing verified trades in the other markets of an account.
 function marketRows(rows, symbol, ticker = row => row.symbol) {
-  const matches = rows.filter(row => normalize(ticker(row)) === symbol);
-  return new Set(matches.map(ticker)).size > 1 ? null : matches;
+  const names = new Map();
+  for (const row of rows) {
+    const raw = ticker(row), asset = normalize(raw);
+    if (!isMarketSymbol(asset) || (symbol && asset !== symbol)) continue;
+    if (!names.has(asset)) names.set(asset, raw);
+    else if (names.get(asset) !== raw) names.set(asset, null);
+  }
+  if (symbol && names.get(symbol) === null) return null;
+  return rows.filter(row => names.get(normalize(ticker(row))));
+}
+
+function projectPage(records, symbol, project, { partial = false, ticker = row => row.symbol, eligible } = {}) {
+  const matched = marketRows(records, symbol, ticker);
+  if (!matched || (!symbol && records.length && !matched.length)) return { unmapped:true };
+  const selected = eligible ? matched.filter(eligible) : matched;
+  const rows = selected.map(record => {
+    const row = project(record);
+    if (!symbol) row.symbol = normalize(ticker(record));
+    return row;
+  });
+  const omitted = selected.length !== matched.length || (!symbol && matched.length !== records.length);
+  return { rows, partial:partial || omitted };
+}
+
+// Both samples use the same verified, newest-first page. Other markets can
+// fill the review without displacing this chart's activity reminders.
+function recent(page, venue, reminderSymbol) {
+  if (page.unmapped) return page;
+  const rows = [], reminderRows = [];
+  let fills = 0, funding = 0;
+  for (const row of page.rows) {
+    const {symbol, time, kind, pnl} = row;
+    if (kind === 'funding') {
+      if (fills < limit && funding++ < limit) rows.push(row);
+      continue;
+    }
+    if (fills++ < limit) rows.push(row);
+    if (symbol === reminderSymbol && reminderRows.length < limit &&
+        (venue !== 'gmtrade' || row.market === standardGmPool(symbol)))
+      reminderRows.push({symbol, time, kind, ...(pnl != null && {pnl})});
+  }
+  return { count:page.rows.length, rows, partial:page.partial, ...(reminderSymbol && {reminderRows}) };
 }
 
 const bulkFields = new Set(['symbol','side','action','price','quantity','priceDigits','quantityDigits','times']);
@@ -113,111 +152,114 @@ function pacificaFill(e, side, kind) {
 
 function pacificaRows(history, symbol, partial) {
   if (partial) {
-    const fills = marketRows(history.fills, symbol, r => r.event.symbol);
-    if (!fills) return { unmapped: true };
-    return recent(fills.reverse(), ({ event, opening }) => {
+    return projectPage(history.fills.toReversed(), symbol, ({ event, opening }) => {
       const side = (event.side === 'buy') === opening ? 'long' : 'short';
       return pacificaFill(event, side, opening ? 'increase' : 'decrease');
-    }, true);
+    }, { partial, ticker:r => r.event.symbol });
   }
 
   // The adapter has already verified a flat start, no crossing fills and the
   // final balance. Recover the position side, not the buy/sell side of an exit.
-  const events = marketRows(history.events, symbol);
-  if (!events) return { unmapped: true };
-  const { open, closed } = reconstructPositions({ events });
-  const rows = [];
-  let fills = 0, funding = 0;
-  for (const position of [...open, ...closed]) {
-    if (fills === limit) break;
-    const side = position.side;
-    // Funding is displayed alongside fills, but never uses a trade slot.
-    for (let i = position.events.length - 1; i >= 0 && fills < limit; i--) {
-      const e = position.events[i];
-      if (e.type === 'funding') {
-        if (funding++ < limit) rows.push({ time: e.time, side, kind:'funding', fee: Number(e.amount) });
-      } else {
-        rows.push(pacificaFill(e, side, action[e.action]));
-        fills++;
-      }
-    }
+  const { open, closed } = reconstructPositions(history);
+  const byId = new Map();
+  for (const {side, events} of [...open, ...closed]) {
+    for (const e of events) byId.set(e.type + '/' + e.id, {side, kind:action[e.action]});
   }
-  return { count: events.length, rows, partial: false };
+  // Positions can overlap across markets. Revisit the source event order,
+  // which also resolves fills sharing the same millisecond.
+  return projectPage(history.events.toReversed(), symbol, e => {
+    const {side, kind} = byId.get(e.type + '/' + e.id);
+    return e.type === 'funding' ? { time:e.time, side, kind:'funding', fee:Number(e.amount) } : pacificaFill(e, side, kind);
+  });
+}
+
+function jupiterPreviewMint(markets, symbol, trades) {
+  const selected = marketRows(markets, symbol);
+  if (!selected?.length) return null;
+  const mint = selected[0].mint;
+  if (Object.values(jupiterMints).includes(mint) || selected.some(p => p.mint !== mint) ||
+      markets.some(p => p.mint === mint && p.symbol !== selected[0].symbol)) return null;
+  const positions = new Map(selected.map(p => [p.id, p]));
+  for (const trade of trades) {
+    const p = positions.get(trade.positionId);
+    if ((p || trade.mint === mint) &&
+        (!p || trade.mint !== mint || p.side !== trade.side || p.updatedAt < trade.time)) return null;
+  }
+  return mint;
 }
 
 async function jupiterRows(account, symbol, fetcher) {
-  let mint = jupiterMints[symbol], positions;
-  if (!mint) {
-    const markets = await loadJupiterPreviewMarkets(account, fetcher);
-    const selected = marketRows(markets, symbol);
-    if (!selected?.length) return { unmapped: true };
-    mint = selected[0].mint;
-    if (Object.values(jupiterMints).includes(mint) || selected.some(p => p.mint !== mint) ||
-        markets.some(p => p.mint === mint && p.symbol !== selected[0].symbol)) return { unmapped: true };
-    positions = new Map(selected.map(p => [p.id, p]));
-  }
+  const labels = new Map(Object.entries(jupiterMints).map(([asset, mint]) => [mint, asset]));
+  let markets = symbol && !jupiterMints[symbol] ? await loadJupiterPreviewMarkets(account, fetcher) : null;
   const { data, partial } = await loadFirstHistoryPage('jupiter', account, fetcher);
-  if (positions) {
-    for (const trade of data) {
-      const p = positions.get(trade.positionId);
-      if (p || trade.mint === mint) {
-        if (!p || trade.mint !== mint || p.side !== trade.side || p.updatedAt < trade.time) return { unmapped: true };
-      }
+  const fills = data.filter(t => t.kind === 'fill');
+  // Resolve new mints from a single owner snapshot, never the chart label or
+  // a mint string returned in place of a ticker by the trade endpoint.
+  if (!symbol && fills.some(t => !labels.has(t.mint) && globalThis.PerpAtlasOrderDecision.validPublicKey(t.mint))) {
+    // An unavailable or invalid snapshot can never supply labels. The trade
+    // page still establishes fills in pinned mints. Flag omissions as partial.
+    try { markets = await loadJupiterPreviewMarkets(account, fetcher); }
+    catch { markets = null; }
+  }
+  if (markets) {
+    for (const asset of symbol ? [symbol] : new Set(markets.map(p => normalize(p.symbol)))) {
+      if (!isMarketSymbol(asset) || jupiterMints[asset]) continue;
+      const mint = jupiterPreviewMint(markets, asset, data);
+      if (mint) labels.set(mint, asset);
+      else if (symbol) return { unmapped:true };
     }
   }
-  return recent(data.filter(t => t.mint === mint && t.kind === 'fill'), t => ({
+  return projectPage(fills, symbol, t => ({
     time: t.time, kind: t.action === 'Increase' ? 'increase' : 'decrease', side: t.side,
     notional: Number(t.size), price: Number(t.price), fee: Number(t.fee),
     ...(t.pnl != null && { pnl: Number(t.pnl) }),
-  }), partial);
+  }), { partial, ticker:t => labels.get(t.mint) });
 }
 
 async function preview(venue, account, symbol, fetcher) {
   if (venue === 'jupiter') return jupiterRows(account, symbol, fetcher);
   if (venue === 'gmtrade') {
-    // The owner feed only names the market token. No account request is
-    // useful until we can resolve this particular pool unambiguously.
-    const markets = [...GMTRADE_POOLS].filter(([, label]) => label === symbol + '/USD [USDC-USDC]');
-    if (markets.length !== 1) return { unmapped: true };
+    // The single-market preview is for one USDC-USDC pool. In account
+    // history retain the public pool label to distinguish same-asset pools.
+    const markets = symbol && [...GMTRADE_POOLS].filter(([, label]) => label === standardGmPool(symbol));
+    if (markets && markets.length !== 1) return { unmapped: true };
     // One recent owner page. No RPC lookups or assumptions about unclaimed funding.
     const { events, next } = await gmtradeOwnerPage(account, { fetcher, checkFunding: false });
-    const fills = events.filter(e => e.market === markets[0][0] && e.action !== '担保等の変更');
-    return recent(fills.reverse().sort((a, b) => b.time - a.time), e => ({
+    const fills = events.filter(e => (!markets || e.market === markets[0][0]) && e.action !== '担保等の変更');
+    return projectPage(fills.reverse().sort((a, b) => b.time - a.time), symbol, e => ({
       time: e.time, kind: action[e.action], side: e.side,
+      ...(!symbol && { market: GMTRADE_POOLS.get(e.market) }),
       ...(e.quantitySol && { quantity: Number(e.quantitySol) }),
       ...(Number(e.executionUsd) > 0 && { price: Number(e.executionUsd) }),
       notional: Math.abs(displayValue(decimal(e.afterUsd) - decimal(e.beforeUsd))),
       ...(['部分決済', '最終決済'].includes(e.action) && { pnl: Number(e.pnl) }),
-    }), next !== null);
+    }), { partial:next !== null, ticker:e => gmtradeSymbol(e.market) });
   }
   const { data, partial } = await loadFirstHistoryPage(venue, account, fetcher);
   if (venue === 'bulk') {
     const { positions, coverage, interval } = data;
     const [, through, asOf] = interval?.split('/') ?? [];
-    const standard = marketRows(positions.filter(p => /-USD$/i.test(p.symbol) && p.subaccount === null),
-      symbol, p => p.symbol.slice(0, -4));
-    if (!standard) return { unmapped: true };
+    const standard = positions.filter(p => /-USD$/i.test(p.symbol) && p.subaccount === null);
     standard.sort((a, b) => b.closedAt - a.closedAt || b.closedSubMs.localeCompare(a.closedSubMs));
-    return recent(standard, p => {
+    return projectPage(standard, symbol, p => {
       const signed = Number(p.signedQuantity);
       return { time: p.closedAt, kind: 'close', side: signed > 0 ? 'long' : signed < 0 ? 'short' : null,
         ...(signed && { quantity: Math.abs(signed) }), entry: Number(p.entry), price: Number(p.exit),
         pnl: Number(p.realized), fee: -Number(p.fees) };
-    }, partial || coverage !== 'complete' || through !== asOf);
+    }, { partial:partial || coverage !== 'complete' || through !== asOf, ticker:p => p.symbol.slice(0, -4) });
   }
   if (venue === 'phoenix') {
-    const standard = marketRows(data.filter(p => p.subaccount === 0), symbol);
-    if (!standard) return { unmapped: true };
-    return recent(standard.filter(p => p.complete), p => ({
+    const standard = data.filter(p => p.subaccount === 0);
+    return projectPage(standard, symbol, p => ({
       time: p.closedAt, kind: 'close', side: p.side, entry: Number(p.avgEntryPrice), price: Number(p.avgExitPrice),
       ...(Number(p.exitSize) > 0 && { quantity: Number(p.exitSize) }), pnl: Number(p.gross), fee: Number(p.totalFees),
-    }), partial || standard.some(p => !p.complete));
+    }), { partial, eligible:p => p.complete });
   }
   if (venue === 'pacifica') return pacificaRows(data, symbol, partial);
   throw Error('Unsupported history venue');
 }
 
-export async function loadAutoHistory({ venue, account, symbol, fetcher = globalThis.fetch, signal }) {
+export async function loadAutoHistory({ venue, account, symbol, allMarkets = false, fetcher = globalThis.fetch, signal }) {
   const ticker = normalize(symbol);
   if (!ticker || publicKey(account) !== account) throw Error('Invalid history scope');
   // Bound the entire lookup, including all parallel requests. Stop
@@ -232,9 +274,9 @@ export async function loadAutoHistory({ venue, account, symbol, fetcher = global
   };
   try {
     active.throwIfAborted();
-    const result = await preview(venue, account, ticker, read);
+    const result = await preview(venue, account, allMarkets === true ? null : ticker, read);
     active.throwIfAborted();
-    return result;
+    return recent(result, venue, allMarkets === true ? ticker : null);
   } finally {
     run.abort();
   }

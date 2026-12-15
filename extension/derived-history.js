@@ -4,9 +4,11 @@ import { cashPostings, cashDays } from './cash-postings.js';
 import { orderIndex, retainOrderLinks } from './plan-link.js';
 import { withNativeReferences } from './native-plan-link.js';
 import { keyedClickHistory, marketKey } from './click-history.js';
+import { gmtradeSymbol } from './gmtrade-pools.js';
 
 export const scopeKey = r => [r.venue, r.account, r.subaccount ?? [], r.symbol,
   r.native ? r.market ?? r.symbol : r.symbol, r.native ? 'native' : r.importSource === 'file' ? 'file' : 'ledger'];
+const accountKey = key => JSON.stringify([...key.slice(0, 3), key.at(-1)]);
 
 function scopes(file) {
   const groups = new Map();
@@ -18,7 +20,6 @@ function scopes(file) {
   // Account receipts post in their own source market once. Other markets in
   // the same import can depend on them for position attribution, not day cash.
   const shared = new Map();
-  const accountKey = key => JSON.stringify([...key.slice(0, 3), key.at(-1)]);
   for (const g of groups.values()) {
     const payments = g.events.filter(e => e.allocation === 'account');
     if (payments.length) {
@@ -138,6 +139,72 @@ export function readClickProjection(market) {
   return verifiedRead(store => {
     const request = store.get(['click', market]);
     return () => request.result ?? null;
+  });
+}
+
+// Market projections deliberately omit account identifiers. Check the scope
+// keys in the same transaction before reading any of those projections.
+export function readVenueClickProjection(venue) {
+  const range = IDBKeyRange.bound(['scope', [venue]], ['scope', [venue, []]]);
+  return verifiedRead(store => {
+    const scopes = store.openKeyCursor(range);
+    const markets = new Map(), projections = [];
+    let account, multiple = false;
+    scopes.onsuccess = () => {
+      const cursor = scopes.result;
+      if (!cursor) {
+        for (const [symbol, keys] of markets) {
+          const market = marketKey(venue, keys[0][3]);
+          if (keys.length === 1 && market) {
+            projections.push({ symbol, request:store.get(['click', market]) });
+            continue;
+          }
+          // Case-sensitive tickers can supply counts without a click target.
+          // Only distinct verified GMTrade pools may share a reference asset.
+          if (keys.length > 1 && !(venue === 'gmtrade' && keys.every(key =>
+            key[5] === 'native' && key[3] === symbol && gmtradeSymbol(key[4]) === symbol))) continue;
+          for (const key of keys) {
+            const prefix = ['scope', key, 'position'];
+            const request = store.getAll(IDBKeyRange.bound(prefix, [...prefix, []]));
+            projections.push({ symbol, request, positions:true });
+          }
+        }
+        return;
+      }
+      const [, key] = cursor.key;
+      if (key[1] !== 'demo') {
+        const scope = accountKey(key);
+        if (account && account !== scope) {
+          multiple = true;
+          return;
+        }
+        account = scope;
+        const symbol = globalThis.PerpAtlasHistoryMarket.spotReferenceAsset({venue, symbol:key[3]});
+        if (symbol) {
+          if (!markets.has(symbol)) markets.set(symbol, []);
+          markets.get(symbol).push(key);
+        }
+      }
+      // Record types are strings. Jump over every posting, day and position
+      // for this scope without loading any journal values.
+      cursor.continue(['scope', key, []]);
+    };
+    return () => {
+      if (multiple) return { multiple:true };
+      const rows = [];
+      for (const {symbol, request, positions} of projections) {
+        for (const row of request.result ?? []) {
+          if (row.closedAt == null) continue;
+          rows.push(positions ? {
+            symbol, market:row.market, side:row.side, openedAt:row.openedAt, closedAt:row.closedAt,
+            closedAfterMs:row.closedAfterMs, net:row.netExact,
+            ...(venue === 'gmtrade' && row.native && { tradeNet:row.tradeNetExact ?? null }),
+          } : { ...row, symbol });
+        }
+      }
+      rows.sort((a, b) => b.closedAt - a.closedAt || Number(!!b.closedAfterMs) - Number(!!a.closedAfterMs));
+      return { rows };
+    };
   });
 }
 

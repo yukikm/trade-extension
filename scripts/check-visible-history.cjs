@@ -43,6 +43,15 @@ const { extension, launchOptions } = require('./extension-browser.cjs');
     assert.deepEqual(await read(), Array.from({ length: 50 }, (_, i) => expected(54 - i)));
     assert.deepEqual(await read('bulk', null), Array.from({ length: 50 }, (_, i) => expected(54 - i)));
 
+    // Trading a different market 50 times must not displace the chart's
+    // loss reminder or confine the review to the older SOL trades.
+    await page.setContent(table(Array.from({length:53}, (_,i) => i < 3 ? fill(i)
+      : fill(i, 'Filled', 'BTC').replace('2 SOL', '2 BTC')).join('')));
+    const preview = await page.evaluate(() => PerpAtlasRows.historyPreview('bulk', 'SOL'));
+    assert.equal(preview.rows.length, 50);
+    assert.ok(preview.rows.every(r => r.symbol === 'BTC'));
+    assert.deepEqual(preview.reminderRows, [expected(2),expected(1),expected(0)]);
+
     const tickers = ['kBONK', '1000PEPE', 'XAU.v2', 'DOGE_FUT', 'LONG-COIN', 'A'.repeat(32)];
     const listed = tickers.map((ticker, i) =>
       fill(i, 'Filled', ticker + ['-PERP', '/USD', ' USD', '_USD_PERP', ' / USD [USDC-USDC]', '-USD'][i])

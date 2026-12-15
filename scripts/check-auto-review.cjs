@@ -31,7 +31,11 @@ async function checkBulkClock(browser) {
   await panel.click('#panel-review');
   const dashboard = await panel.openDetail('#dashboard', '#auto-review[data-status=screen]');
   const preview = dashboard.locator('#auto-review');
-  const row = preview.locator('tbody tr');
+  const rows = preview.locator('tbody tr');
+  assert.equal(await rows.count(), 2);
+  assert.match(await rows.nth(1).innerText(), /1\.23 ETH/);
+  assert.match(await preview.locator('.trend-run').innerText(), /直近2件/);
+  const row = rows.first();
   const review = preview.locator('.trade-review');
   assert.match(await row.innerText(), /2026-12-03 10:15:42 BULK/);
   assert.doesNotMatch(await preview.locator('thead').innerText(), /UTC/);
@@ -83,10 +87,10 @@ async function selectRecentTrade() {
     page.on('pageerror', error => errors.push(error.message));
     await page.addInitScript(() => {
       window.reply = { status:'ready', suffix:'bcdef', checkedAt:Date.UTC(2026,10,9), rows:[
-        { kind:'funding', time:Date.UTC(2026,10,8), fee:1 },
-        { kind:'close', side:'short', time:Date.UTC(2026,10,7,12,30,20), quantity:3, pnl:12, price:125 },
-        { kind:'increase', side:'long', time:Date.UTC(2026,10,6), quantity:1, price:150 },
-        { kind:'history', side:'long', quantity:2, price:100 },
+        { symbol:'SOL', kind:'funding', time:Date.UTC(2026,10,8), fee:1 },
+        { symbol:'BTC', kind:'close', side:'short', time:Date.UTC(2026,10,7,12,30,20), quantity:3, pnl:12, price:125 },
+        { symbol:'ETH', kind:'increase', side:'long', time:Date.UTC(2026,10,6), quantity:1, price:150 },
+        { symbol:'SOL', kind:'history', side:'long', quantity:2, price:100 },
       ] };
       chrome.tabs.getCurrent = async () => ({ windowId:1, openerTabId:3 });
       chrome.tabs.query = async () => [{ id:3, url:'https://app.bulk.trade/trade/SOL-USD' }];
@@ -119,9 +123,10 @@ async function selectRecentTrade() {
     assert.equal(await review.count(), 0, 'synthetic events cannot start a review');
     await rows.nth(1).locator('td').last().click();
     await review.waitFor();
-    assert.match(await detail.innerText(), /SOL · ショート · 決済 · 2026-11-07 12:30:20 UTC/);
+    assert.match(await detail.innerText(), /BTC · ショート · 決済 · 2026-11-07 12:30:20 UTC/);
     await page.waitForFunction(() => searches.length === 1);
     const first = await page.evaluate(() => searches[0]);
+    assert.equal(first.asset, 'BTC');
     assert.deepEqual(first.review, {kind:'trade',side:'short',action:'close'});
     assert.equal(first.time, Date.UTC(2026,10,7,12,30,20));
     assert.ok(!('pnl' in first || 'quantity' in first || 'account' in first));
@@ -138,6 +143,7 @@ async function selectRecentTrade() {
     await rows.nth(2).locator('button').press('Enter');
     await review.waitFor();
     await page.waitForFunction(() => searches.length === 2);
+    assert.equal(await page.evaluate(() => searches[1].asset), 'ETH');
     assert.deepEqual(await page.evaluate(() => searches[1].review), {kind:'trade',side:'long',action:'add'});
     await page.evaluate(() => {
       reply.suffix = 'other';
@@ -166,7 +172,7 @@ async function check(browser, base, locale) {
       { id: 3, url:'https://app.bulk.trade/trade/SOL-USD' },
     ];
     window.reply = { status:'ready', checkedAt:Date.UTC(2026,10,15), suffix:'bcdef', partial:true,
-      rows:[{ side:'long', time:Date.UTC(2026,10,14), entry:101, price:108, pnl:7, fee:0.2, quantity:1, kind:'close' }] };
+      rows:[{ symbol:'SOL', side:'long', time:Date.UTC(2026,10,14), entry:101, price:108, pnl:7, fee:0.2, quantity:1, kind:'close' }] };
     const query = new URLSearchParams(location.search), ticker = query.get('symbol');
     if (ticker === 'SOL') {
       // The trading tab was opened by another SOL tab with a different account.
@@ -207,10 +213,11 @@ async function check(browser, base, locale) {
     if (process.env.REVIEW_SCREENSHOTS) await page.screenshot({path:process.env.REVIEW_SCREENSHOTS+'/'+locale+'-'+width+'.png'});
   }
   await page.evaluate(() => {
-    reply = { status:'screen', rows:[{kind:'history',exit:105.23,quantity:1,pnl:4.23}] };
+    reply = { status:'screen', rows:[{symbol:'ETH',kind:'history',exit:105.23,quantity:1,pnl:4.23}] };
     document.dispatchEvent(new Event('visibilitychange'));
   });
   await preview.getByText('+$4.23').waitFor();
+  assert.match(await preview.innerText(), /1 ETH/);
   assert.doesNotMatch(await preview.innerText(), /bcdef|\+\$7.00/);
   await page.evaluate(() => {
     candidates.pop();

@@ -537,7 +537,8 @@
       const { symbol, id, idKind, time, side, quantity, entry, exit, price, pnl } = pick;
       const query = { symbol, evidence: isTrade ? { id, idKind, time, side, quantity, entry, exit, price, pnl, nativeAmounts: pick.nativeAmounts, positionAddress: pick.positionAddress } : {} };
       if (pick.selected) delete query.evidence;
-      const reply = await send('live-click-history', { ...query, recent:pick.tab, selected:pick.selected }).catch(() => null);
+      const reply = await send('live-click-history', pick.tab
+        ? {allMarkets:true, recent:true} : { ...query, selected:pick.selected }).catch(() => null);
       if (!valid()) return;
       const summary = reply?.summary, trade = summary?.matched;
       block.replaceChildren();
@@ -555,6 +556,9 @@
           block.append(scenario({ ...trade, kind: 'history' }, trade.exit));
       } else if (isTrade) {
         if (!pick.time) block.append(note(tr('取込履歴から該当する決済を一意に照合できません。', 'No unique match in imported closed trades.')));
+      } else if (reply?.multiple) {
+        block.append(note(tr('複数の取込履歴があります。「履歴の取込・一覧」で分析する口座を選んでください。',
+          'Several histories are saved. Choose an account in Full trade review.')));
       } else if (summary?.count || summary?.trends) {
         const n = Math.max(summary.count, summary.trends?.points.length ?? 0);
         block.append(el('h3', '', tr('取込履歴 · 直近' + n + '件の決済',
@@ -566,11 +570,11 @@
         }
         for (const [index, item] of (summary.recent ?? []).entries()) {
           const open = button('', () => {
-            if (valid()) show({kind:'history', symbol, side:item.side, selected:item.matchKey, action:'close'}, true, open);
+            if (valid()) show({kind:'history', symbol:item.symbol, side:item.side, selected:item.matchKey, action:'close'}, true, open);
           });
           open.id = 'recent-close-' + index;
           open.className = 'recent-close topline';
-          open.append(figure(date(item.closedAt) + ' · ' + sideText(item.side)), figure(item.netLabel, item.net),
+          open.append(figure([date(item.closedAt), item.symbol, sideText(item.side)].join(' · ')), figure(item.netLabel, item.net),
             el('span', 'review-hint', tr('AI講評を見る ›', 'View AI review ›')));
           block.append(open);
         }
@@ -761,18 +765,18 @@
     }
 
     function reviewView(valid) {
-      view.append(el('p', 'review-intro', tr('取引を選ぶと、AIが約定前後のCoinGeckoの市況と関連記事から、当時の判断とその後の値動きを講評します。',
-        'Select a trade for an AI review of the decision and what followed, using CoinGecko data and news around the fill.')));
+      view.append(el('p', 'review-intro', tr('銘柄をまたいで直近の取引をまとめて分析できます。1件ずつ振り返るには、取引を選んでください。',
+        'Review recent trades across markets, or select one trade for an individual AI review.')));
       if (auto) {
         view.append(auto.section);
         void auto.refresh();
       }
-      if (chartSymbol && (!auto || chartSymbol === auto.symbol)) {
+      if (tradingPage) {
         const block = el('div', 'block', note(tr('履歴を照合中…', 'Checking imported history…')));
         block.id = 'review-summary';
         block.setAttribute('role', 'status');
         view.append(block);
-        void imported(block, { kind:'history', tab:true, symbol:chartSymbol }, valid);
+        void imported(block, { kind:'history', tab:true }, valid);
       }
       view.append(el('div', 'detail-actions',
         detailButton(tr('履歴の取込・一覧', 'Full trade review'), 'dashboard', 'journal', valid),
@@ -987,11 +991,14 @@
       // The source is matched by market, not by a wallet supplied by the page.
       // Rows and candle activity cannot be reused after that projection changes.
       const affects = symbol => !Array.isArray(markets) || markets.includes(context.venue + '/' + symbol);
-      const resetRow = lastRow && affects(lastRow.tab ? chartSymbol : lastRow.symbol);
+      // The caller already checked the venue. A review list can include
+      // imports with no single-market click key, so always clear that list.
+      const historyList = lastRow?.tab && lastRow.kind === 'history';
+      const resetRow = historyList || (lastRow && affects(lastRow.tab ? chartSymbol : lastRow.symbol));
       const resetCandle = lastCandle && affects(chartSymbol);
       // Both comparison sections reference the same estimate, even while
       // only its public backtest is visible.
-      const resetView = ['review','similar','analysis','market'].includes(current) && affects(chartSymbol);
+      const resetView = current === 'review' || (['similar','analysis','market'].includes(current) && affects(chartSymbol));
       if (affects(chartSymbol)) lastPlan = null;
       if (resetRow || resetCandle || resetView) {
         const showing = (resetRow && ['history','position'].includes(current)) || (resetCandle && current === 'candle') || resetView;

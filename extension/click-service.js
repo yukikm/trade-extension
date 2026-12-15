@@ -1,7 +1,7 @@
 import { isOrderAsset } from './markets.js';
 import { contextFromUrl } from './venue-context.js';
 import { clickMarket } from './click-market.js';
-import { clickHistory, clickHistoryAvailable } from './click-history.js';
+import { clickHistory, clickHistoryAvailable, clickVenueHistory } from './click-history.js';
 import { clickExits } from './click-exits.js';
 import { exitContract } from './market.js';
 
@@ -14,6 +14,12 @@ export function marketSymbol(context, url) {
 export async function clickAnalysis(context, url, message, readSol, fetcher) {
   const { venue } = context;
   const { symbol, type } = message;
+  if (type === 'live-click-history' && message.allMarkets === true &&
+      (message.recent === true || message.availabilityOnly === true)) {
+    const availabilityOnly = message.availabilityOnly === true;
+    const result = await clickVenueHistory(venue, availabilityOnly);
+    return { ok:true, ...(result ?? (availabilityOnly ? { available:false } : { summary:null })) };
+  }
   if (!isOrderAsset(symbol)) return { ok: false };
   if (type === 'live-click-history' && message.availabilityOnly === true)
     return { ok: true, available: await clickHistoryAvailable(venue, symbol) };

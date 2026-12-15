@@ -61,7 +61,7 @@
     ['exit', /^(?:(?:avg|average)?(?:exit|close)(?:price)?|(?:平均)?(?:決済価格|決済値|出口価格))$/],
     ['liquidation', /^(?:(?:est)?liq(?:uidation)?(?:price)?|(?:推定|強制)?清算価格|ロスカット価格)$/],
     ['price', /^(?:(?:avg|average)?(?:fill(?:ed)?|trade|execution|executed|order)?price|価格|(?:平均)?約定価格|注文価格)$/],
-    ['realized', /^(?:rpnl|realizedp(?:n|&)l|closedp(?:n|&)l|(?:確定|実現|決済)損益|実現利益)$/],
+    ['realized', /^(?:rpnl|reali[sz]ed(?:p(?:n|&)l|profit)|closedp(?:n|&)l|(?:確定|実現|決済)損益|実現利益)$/],
     ['unrealized', /^(?:upnl|unrealizedp(?:n|&)l|含み損益|未実現損益|評価損益)$/],
     ['pnl', /^(?:p(?:n|&)l|netp(?:n|&)l|純損益|損益)$/],
     ['fee', /^(?:(?:trading|trade|execution)?fees?|(?:取引|約定)?手数料)$/],
@@ -508,7 +508,7 @@
   // An explicitly labelled history plus trade evidence is required here.
   // Generic price/size rows can be public prints. Keep only one table so
   // responsive duplicates and unrelated account views cannot be pooled.
-  function visibleHistory(venue, symbol) {
+  function readHistoryTable(venue, symbol) {
     const selected = symbol === null ? null : ticker(symbol);
     if (!venues.has(venue) || (symbol !== null && !selected)) return [];
     const rows = [];
@@ -572,7 +572,15 @@
     // Unzoned BULK rows can be ordered by their displayed wall clock
     // relative to one another, but not against a verified UTC timestamp.
     return rows.sort((a, b) => (b.time ?? 0) - (a.time ?? 0) ||
-      (b.bulkClock?.times[0] ?? 0) - (a.bulkClock?.times[0] ?? 0)).slice(0, globalThis.PerpAtlasTradeTrends.limit);
+      (b.bulkClock?.times[0] ?? 0) - (a.bulkClock?.times[0] ?? 0));
   }
-  globalThis.PerpAtlasRows = Object.freeze({ read, visibleHistory, visiblePosition });
+  function visibleHistory(venue, symbol) {
+    return readHistoryTable(venue, symbol).slice(0, globalThis.PerpAtlasTradeTrends.limit);
+  }
+  function historyPreview(venue, reminderSymbol) {
+    const {limit} = globalThis.PerpAtlasTradeTrends;
+    const all = readHistoryTable(venue, null);
+    return {rows:all.slice(0, limit), reminderRows:all.filter(row => row.symbol === reminderSymbol).slice(0, limit)};
+  }
+  globalThis.PerpAtlasRows = Object.freeze({ read, visibleHistory, historyPreview, visiblePosition });
 })();

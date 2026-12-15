@@ -290,7 +290,7 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
     }
     // A trend review is always manual. Nothing is looked up until the source
     // panel has confirmed that the selected history is still on screen.
-    async function prepareTrends({ locale, stats, points }) {
+    async function prepareTrends({ locale, stats, points, historyOnly }) {
       view.trends = true;
       await ready;
       const input = { version:1, locale, stats };
@@ -302,7 +302,9 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
       if (!active(view.ai)) throw failed('settings');
       view.search = publicMode ? null : await session(searchKey);
       view.until = Math.min(view.ai.expiresAt, (Math.floor(Date.now() / 86_400_000) + 1) * 86_400_000);
-      preview = { challenge:crypto.randomUUID(), input, points };
+      // Wall-clock-only samples can establish counts but cannot date a
+      // market query. Discard their points after the usual validation.
+      preview = { challenge:crypto.randomUUID(), input, points:historyOnly === true ? null : points };
       reply({ op:'verify', challenge:preview.challenge }, 'verify-trends');
     }
     async function analyzeTrends() {
@@ -318,7 +320,7 @@ export function installFundamentalsWorker(api, { market = verifiedMarket, accoun
         const { remaining } = await sendRequest('quota', signal, view.ai.token);
         if (!Number.isSafeInteger(remaining?.standard) || remaining.standard <= 0) throw failed('quota_exceeded');
       }
-      if (publicMode || active(view.search)) {
+      if (points && (publicMode || active(view.search))) {
         const marketContext = await collectTrendContext(points, query => {
           // Each lookup owns its own snapshot and continuation chain. Only
           // the rounded market query ever leaves the extension here.

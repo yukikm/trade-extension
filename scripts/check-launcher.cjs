@@ -600,7 +600,7 @@ async function main() {
     // A bare Phoenix route follows the active selector, not a query parameter
     // or a link hard-coded to the old default market.
     assert.equal(await panel.read(root => root.getElementById('unsupported').hidden), true);
-    assert.ok(await panel.read(root => root.querySelector('#auto-history h3')?.textContent.includes('BTC')));
+    assert.ok(await panel.read(root => root.querySelector('#auto-history h3')?.textContent.includes('全銘柄')));
     assert.equal(await panel.read(root => root.getElementById('body').hidden), false);
     await panel.click('#toggle');
     assert.equal(await panel.read(root => root.getElementById('body').hidden), true);

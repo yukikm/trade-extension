@@ -88,6 +88,7 @@ test('auto view rechecks the account and document, coalesces lookups, and limits
   assert.deepEqual(b, a);
   assert.deepEqual(await read(token), a);
   assert.equal(calls.length, 1);
+  assert.equal(calls[0].allMarkets, true);
   settings.time = 91_000;
   settings.fail = true;
   assert.deepEqual(await read(token), { status: 'error' });

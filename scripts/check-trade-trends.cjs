@@ -17,11 +17,13 @@ const output = {
 async function mockEndpoint(worker) {
   await worker.evaluate(output => {
     self.requests = [];
+    self.searched = [];
     self.fetch = async (url, init) => {
       const route = new URL(url).pathname;
       if (route === '/v2/public/fundamentals/search') {
         if (self.noMarket) return Response.json({ code:'source_unavailable' }, { status:503 });
         const {asset, bucketEnd} = JSON.parse(init.body);
+        searched.push(asset);
         const hour = 3_600_000, now = Date.now();
         return Response.json({
           version:1, reviewVersion:1, tradeReview:true, asset, fetchedAt:now, expiresAt:now + 300_000,
@@ -86,13 +88,16 @@ async function reviewScreen(context, worker, url, body, count) {
 }
 
 async function checkPanel(context, worker) {
-  const row = time => '<tr><td>' + time + '</td><td>SOL</td><td>Close Long</td>' +
-    '<td>2 SOL</td><td>$140</td><td>−$2</td><td>Filled</td></tr>';
+  const row = (time, symbol) => '<tr><td>' + time + '</td><td>' + symbol + '</td><td>Close Long</td>' +
+    '<td>2 ' + symbol + '</td><td>$140</td><td>−$2</td><td>Filled</td></tr>';
   const {stats} = await reviewScreen(context, worker, 'https://app.bulk.trade/trade/SOL-USD',
     '<h1>SOL-USD</h1><table aria-label="Trade History"><thead><tr><th>Time</th><th>Symbol</th><th>Side</th>' +
     '<th>Filled Size</th><th>Price</th><th>PnL</th><th>Status</th></tr></thead><tbody>' +
-    row(Date.UTC(2025,5,4)) + row(Date.UTC(2025,5,5)) + '</tbody></table>', 2);
+    row(Date.UTC(2025,5,5), 'BTC') + row(Date.UTC(2025,5,5,0,1), 'ETH') + '</tbody></table>', 2);
   assert.equal(stats.basis, 'none', 'a generic P&L column does not establish realized results');
+  assert.equal(stats.within5m.count, 0);
+  assert.equal(stats.sameSide.count, 0);
+  assert.deepEqual(await worker.evaluate(() => searched.sort()), ['BTC','ETH']);
 }
 
 const gmUrl = 'https://gmtrade.xyz/trade/SOL-USD';
@@ -202,19 +207,23 @@ async function checkOtherVenues(context, worker) {
   }
 }
 
-async function checkBulkRealized(context, worker) {
-  await worker.evaluate(() => { requests.length = 0; });
+async function checkBulkRealized(context, worker, english = false) {
+  await worker.evaluate(() => { requests.length = searched.length = 0; });
   const page = await context.newPage();
   const session = await context.newCDPSession(page);
   await session.send('Emulation.setTimezoneOverride', {timezoneId:'Asia/Tokyo'});
   const url = 'https://app.bulk.trade/trade/SOL-USD';
   // BULK renders a sticky header and virtual rows, including a two-part
   // local clock. Opening fees must never become realized losses.
-  const headers = ['時間','マーケット','方向','価格','サイズ','価値','手数料','ステータス','実現利益'];
+  const headers = english
+    ? ['Time','Market','Side','Price','Size','Value','Fee','Status','Realised Profit']
+    : ['時間','マーケット','方向','価格','サイズ','価値','手数料','ステータス','実現利益'];
   const rows = ['+$17.35','−$12.43','$0.00','+$5.88','-$0.34'].map((pnl,i) => {
     const open = i === 4;
-    const cells = ['<span>2025-06-05</span><span>10:0' + (4-i) + ':12</span>', 'SOL-USD',
-      open ? 'ショートオープン' : 'ショートクローズ', '$100.00', open ? '4.92<br>SOL' : '1.23<br>SOL',
+    const symbol = i%2 ? 'BTC' : 'ETH';
+    const cells = ['<span>2025-06-05</span><span>10:0' + (4-i) + ':12</span>', symbol + '-USD',
+      english ? (open ? 'Open Short' : 'Close Short') : (open ? 'ショートオープン' : 'ショートクローズ'),
+      english ? '100.00' : '$100.00', (open ? '4.92' : '1.23') + '<br>' + symbol,
       open ? '$492.00' : '$123.00', '-$0.34', '—', pnl];
     return '<div class="group flex">' + cells.map(cell => '<div>' + cell + '</div>').join('') + '</div>';
   });
@@ -227,15 +236,32 @@ async function checkBulkRealized(context, worker) {
   await page.locator('aside[aria-label="Perp Atlas"]').waitFor();
   const panel = await panelDriver(page);
   await panel.click('#panel-review');
+  await panel.click('直近5件をAIで分析');
+  await pauseUntil(() => panel.read(root =>
+    root.querySelector('#auto-history .trend-result')?.innerText.includes('取引履歴のみで分析')), 6000, 'BULK clock-only review');
+  assert.deepEqual(await worker.evaluate(() => searched), [], 'never search a guessed instant');
+  const historyOnly = await worker.evaluate(() => requests);
+  assert.equal(historyOnly.length, 1);
+  assert.deepEqual(Object.keys(historyOnly[0]).sort(), ['locale','stats','version']);
+  assert.equal(historyOnly[0].stats.sameSide.count, 0);
+  assert.match(await panel.read(root => root.querySelector('#auto-history .trend-result details').textContent),
+    /10:00 – 2025-06-05 10:04 BULK/);
+  await panel.click('市況も含める');
   const label = await pauseUntil(() => panel.read(root =>
     Array.from(root.querySelectorAll('#auto-history .trend-run'), button => button.textContent)
       .find(text => text.includes('Asia/Tokyo'))), 6000, 'BULK time zone choice');
   assert.match(label, /5件/);
-  assert.deepEqual(await worker.evaluate(() => requests), []);
+  await panel.click('履歴のみの分析に戻る');
+  assert.match(await panel.read(root => root.querySelector('#auto-history .trend-result')?.innerText),
+    /取引履歴のみで分析/);
+  await panel.click('市況も含める');
+  assert.deepEqual(await worker.evaluate(() => requests), historyOnly);
   await panel.click(label);
   await pauseUntil(() => panel.read((root, text) =>
     root.querySelector('#auto-history .trend-result')?.innerText.includes(text), output.ja.summary), 6000, 'BULK review');
-  const [request] = await worker.evaluate(() => requests);
+  const [,request] = await worker.evaluate(() => requests);
+  assert.deepEqual(await worker.evaluate(() => searched.sort()), ['BTC','ETH']);
+  assert.deepEqual(request.stats, historyOnly[0].stats);
   const {stats} = request;
   assert.equal(stats.source, 'screen');
   assert.equal(stats.basis, 'realized');
@@ -265,10 +291,10 @@ async function checkDashboard(context, worker, id) {
   const page = await context.newPage();
   await page.addInitScript(() => {
     const rows = Array.from({length:52}, (_, i) => ({
-      kind:'close', time:Date.UTC(2025,5,1,0,i), side:i%2 ? 'long' : 'short',
+      kind:'close', symbol:i%2 ? 'BTC' : 'ETH', time:Date.UTC(2025,5,1,0,i), side:i%2 ? 'long' : 'short',
       pnl:i%2 ? 4 : -3, price:151, quantity:0.5, fee:0.02,
     }));
-    rows.push({kind:'funding', time:Date.UTC(2025,5,1,1), fee:1});
+    rows.push({kind:'funding', symbol:'SOL', time:Date.UTC(2025,5,1,1), fee:1});
     window.historyReply = {status:'ready', suffix:'abcde', checkedAt:Date.UTC(2025,5,2), rows};
     chrome.tabs.getCurrent = async () => ({windowId:1, openerTabId:3});
     chrome.tabs.query = async () => [{id:3, url:'https://app.bulk.trade/trade/SOL-USD'}];
@@ -299,6 +325,9 @@ async function checkDashboard(context, worker, id) {
   assert.equal(await run.isEnabled(), true);
   const [first] = await page.evaluate(() => starts);
   assert.equal(first.points.length, 50);
+  assert.deepEqual(first.points.slice(0, 2).map(p => p.asset), ['BTC','ETH']);
+  assert.equal(first.stats.sameSide.count, 0);
+  assert.match(await preview.locator('tbody tr').first().innerText(), /0\.5 ETH/);
   assert.equal(first.points[0].time, Date.UTC(2025,5,1,0,51));
   assert.equal(first.points.at(-1).time, Date.UTC(2025,5,1,0,2));
   assert.equal(first.stats.total.count, 50);
@@ -354,7 +383,7 @@ async function checkDashboard(context, worker, id) {
 
 async function checkImported(page, worker) {
   const events = Array.from({length:54}, (_, i) => (i%2 ? ['buy','sell'] : ['sell','buy']).map((side,j) => ({
-    type:'fill', venue:'bulk', account:'fixture-wallet', id:'private-' + i + '-' + j, symbol:'SOL-USD',
+    type:'fill', venue:'bulk', account:'fixture-wallet', id:'private-' + i + '-' + j, symbol:i%2 ? 'BTC-USD' : 'ETH-USD',
     time:Date.UTC(2025,5,1,i, j*20), side, quantity:'1', price:String(100 + j), fee:'0.01',
   }))).flat();
   await replaceJournal(page, {version:1, startsFlat:true, events});
@@ -374,6 +403,32 @@ async function checkImported(page, worker) {
   assert.match(await run.innerText(), /27/);
   assert.ok(!(await history.innerText()).includes(output.en.summary), 'filters invalidate the earlier sample');
   assert.equal(await worker.evaluate(() => requests.length), 3, 'changing filters does not trigger a new analysis');
+
+  // The panel uses the worker's IndexedDB projections, independently of
+  // the dashboard filters and with no trades in the chart's market.
+  const exchange = await page.context().newPage();
+  const url = 'https://app.bulk.trade/trade/SOL-USD';
+  await exchange.route(url, route => route.fulfill({contentType:'text/html',
+    body:'<!doctype html><h1>SOL-USD</h1>'}));
+  await exchange.goto(url);
+  const panel = await panelDriver(exchange);
+  await panel.click('#panel-review');
+  await panel.click('Analyze last 50 with AI');
+  await pauseUntil(() => panel.read((root, text) =>
+    root.querySelector('#review-summary .trend-result')?.innerText.includes(text), output.en.summary),
+    6000, 'cross-market imported review');
+  assert.deepEqual(await worker.evaluate(() => requests.at(-1).stats), stats);
+  assert.match(await panel.read(root => root.querySelector('#recent-close-0 b').ariaLabel), /BTC/);
+  await panel.click('#recent-close-0');
+  await pauseUntil(() => panel.read(root => root.querySelector('.trade-title')?.textContent.includes('BTC')),
+    6000, 'imported close in its own market');
+  await replaceJournal(page, {version:1, startsFlat:true, events:[...events, ...events.slice(0,2).map(e =>
+    ({...e, account:'another-wallet', symbol:'XRP-USD'}))]});
+  await panel.click('#panel-review');
+  await pauseUntil(() => panel.read(root => root.querySelector('#review-summary')?.innerText.includes('Choose an account')),
+    6000, 'account selection instead of pooled closes');
+  assert.equal(await panel.read(root => !!root.querySelector('#review-summary .trend-run')), false);
+  await exchange.close();
 }
 
 (async () => {
@@ -395,6 +450,7 @@ async function checkImported(page, worker) {
     await mockEndpoint(worker);
     await checkPanel(context, worker);
     await checkBulkRealized(context, worker);
+    await checkBulkRealized(context, worker, true);
     await checkUndatedTrades(context, worker);
     await checkOtherVenues(context, worker);
     await checkDashboard(context, worker, id);

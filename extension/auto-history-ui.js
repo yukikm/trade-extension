@@ -37,8 +37,8 @@
       decrease: tr('縮小', 'Decrease'), funding: tr('資金調達', 'Funding'), history: tr('約定', 'Fill'),
     };
     const notices = {
-      waiting: tr('取引所の「取引履歴」を開き、日時のある約定行を選んでください。',
-        'Open the exchange’s trade history and select a dated fill.'),
+      waiting: tr('取引所で「取引履歴」を開くと、日時のある約定をまとめて分析できます。',
+        'Open trade history on the exchange to review dated fills together.'),
       loading: tr('取引履歴を確認中…', 'Checking activity…'),
       unmapped: tr('画面の約定履歴を確認できると、自動で表示します。','Fills appear automatically when visible on the exchange.'),
       permission: tr('画面に表示された履歴のみ読み取ります。GMTradeの照会権限は未許可です。',
@@ -50,10 +50,10 @@
     let state = { status: 'loading' }, token, timer, pending, revision = 0, visible = true;
     let imported;
     const live = () => !signal.aborted && active() && !!chrome.runtime?.id;
-    const describe = row => [!symbol && row.symbol, sideText(row.side),
+    const describe = row => [row.market ?? row.symbol, sideText(row.side),
       row.kind === 'history' ? globalThis.PerpAtlasFundamentals.tradeActionLabel(row.action ?? (row.exit ? 'close' : null))
         : labels[row.kind]].filter(Boolean).join(' · ');
-    const size = row => row.quantity > 0 ? number(row.quantity) + ' ' + (symbol || row.symbol) :
+    const size = row => row.quantity > 0 ? number(row.quantity) + ' ' + row.symbol :
       row.notional > 0 ? amount(row.notional) : '';
     const timestamp = row => {
       const time = row.time ?? row.bulkClock?.times[0];
@@ -61,13 +61,13 @@
         (row.time == null ? ' BULK' : ' UTC');
     };
     const prices = row => [row.entry, row.exit ?? row.price].filter(n => n > 0).map(n => '$' + number(n)).join(' → ');
-    const reviewable = row => row.bulkClock || globalThis.PerpAtlasFundamentals.tradeContext(venue, symbol || row.symbol, row);
+    const reviewable = row => row.bulkClock || globalThis.PerpAtlasFundamentals.tradeContext(venue, row.symbol, row);
     function activity(row) {
       const time = timestamp(row);
       const selectable = openTrade && reviewable(row);
       const item = selectable ? button('', () => {
         if (!live() || symbol !== selectedMarket() || !state.rows?.includes(row)) return;
-        openTrade({ ...row, symbol:row.symbol || symbol, kind:'history', activity:row.kind,
+        openTrade({ ...row, kind:'history', activity:row.kind,
           pnlKind:state.status === 'screen' ? row.pnlKind : 'gross' }, item);
       }) : el('div');
       item.className = 'activity';
@@ -103,16 +103,16 @@
             'Review will unlock when GMTrade provides dated fills.');
       return '';
     }
-    // This reminder is scoped to the same preview as Review. Its window can
-    // expire while a cached response is unchanged or a refresh is in flight.
-    let activityTimer;
+    // Reminders keep their own per-market limit and source. Other markets
+    // filling the review list must not hide a recent run of losses.
+    let activityTimer, reminder;
     function checkActivity() {
       if (!onActivity) return;
       clearTimeout(activityTimer);
-      const source = state.status === 'ready' ? 'auto' : state.status === 'screen' ? 'screen' : null;
+      const source = reminder?.source;
       const now = Date.now();
       const activity = source && live() && visible && !document.hidden && symbol === selectedMarket()
-        && globalThis.PerpAtlasTradeTrends.recentActivity(state.rows, {symbol, source, now});
+        && globalThis.PerpAtlasTradeTrends.recentActivity(reminder.rows, {symbol, source, now});
       if (!activity) return onActivity(null);
       onActivity({...activity, source, symbol, token});
       activityTimer = setTimeout(checkActivity, activity.expires - now);
@@ -151,14 +151,14 @@
         const scope = venue === 'phoenix' ? ' · PDA 0 / 0' : venue === 'bulk' ? tr(' · 通常口座', ' · Standard') : '';
         info.replaceChildren(tr('自動取得 ', 'Auto-updated '), figure('…' + suffix), scope, ' · ' + utc(checkedAt),
           partial ? tr(' · 取得できた範囲のみ', ' · Partial coverage') : '',
-          !first ? tr(' · ' + symbol + 'の該当履歴はありません。', ' · No matching ' + symbol + ' activity.') : '');
+          !first ? tr(' · 取得範囲に取引がありません。', ' · No trades in this range.') : '');
       } else if (screen) {
         info.textContent = tr('画面に表示された明細のみ。口座未照合・保存なし。',
           'Visible rows only. Account unverified. Not saved.');
       } else info.textContent = notices[status];
-      heading.textContent = symbol || tr('画面内の全銘柄', 'All visible markets');
+      heading.textContent = screen ? tr('画面内の全銘柄', 'All visible markets') : tr('全銘柄', 'All markets');
       if (status === 'loading') trends.node.hidden = true;
-      else if (first) trends.update({rows, source:screen ? 'screen' : 'auto', symbol, venue, scope:[token, suffix]});
+      else if (first) trends.update({rows, source:screen ? 'screen' : 'auto', venue, scope:[token, suffix]});
       else trends.dispose();
       if (first) {
         const total = count > rows.length ? rows.length + '/' + count : String(count);
@@ -173,7 +173,8 @@
         list.append(more);
       }
     }
-    function update(next) {
+    function update(next, nextReminder) {
+      reminder = nextReminder;
       if (JSON.stringify(state) === JSON.stringify(next)) return checkActivity();
       state = next;
       render();
@@ -184,8 +185,7 @@
         symbol = selected;
         token = undefined;
         imported = undefined;
-        state = { status:'loading' };
-        render();
+        update({ status:'loading' });
       }
       const current = () => {
         if (!live() || own !== revision) return false;
@@ -204,21 +204,29 @@
       // Do not read the page if the worker could not check the preference.
       if (!reply?.status) return update({ status: 'error' });
       if (reply.status === 'loading') { token = reply.token; reply = { status: 'loading' }; }
-      // The first page may be full of other symbols. A visible fill can
-      // also predate the first completed position on a new market.
+      const {reminderRows, ...preview} = reply;
+      reply = preview;
+      let nextReminder = reminderRows?.length ? {source:'auto', rows:reminderRows} : null;
+      // A first page of closes can be too small for a review even when
+      // the exchange displays several fills. Never pool the two sources.
       if (['waiting','permission','unmapped','error'].includes(reply.status) ||
-          (reply.status === 'ready' && !reply.rows.length)) {
-        const rows = globalThis.PerpAtlasRows.visibleHistory(venue, symbol);
-        if (rows.length) reply = { status: 'screen', rows, count: rows.length };
+          (reply.status === 'ready' && reply.rows.filter(reviewable).length < 2)) {
+        const screen = globalThis.PerpAtlasRows.historyPreview(venue, symbol);
+        const {rows} = screen;
+        nextReminder ??= {source:'screen', rows:screen.reminderRows};
+        if (rows.length && (!reply.rows?.length || rows.filter(reviewable).length >= 2))
+          reply = { status: 'screen', rows, count: rows.length };
+      } else if (reply.status === 'ready' && !nextReminder && symbol) {
+        nextReminder = {source:'screen', rows:globalThis.PerpAtlasRows.visibleHistory(venue, symbol)};
       }
       // A prior import can already provide usable reviews. Ask only for a
       // boolean, once per scope, and never combine the two record sources.
-      if (availability && symbol && unavailable(reply) && imported === undefined) {
-        const local = await send('live-click-history', {symbol, availabilityOnly:true}).catch(() => null);
+      if (availability && unavailable(reply) && imported === undefined) {
+        const local = await send('live-click-history', {allMarkets:true, availabilityOnly:true}).catch(() => null);
         if (!current()) return;
-        imported = local?.available === true;
+        imported = local?.available === true || local?.multiple === true;
       }
-      update(reply);
+      update(reply, nextReminder);
     }
     function refresh() {
       if (!live()) return;
