@@ -45,8 +45,8 @@ async function start({ view, href, tabId }) {
     // The authenticated panel can replay its own frozen snapshot without
     // booting the dashboard, querying history or refreshing market prices.
     history.replaceState(null, '', location.pathname + url.search + url.hash);
-    const { openBracketReport } = await import('./bracket-report.js');
-    return openBracketReport(url, notify);
+    const { openStrategyReport } = await import('./strategy-report.js');
+    return openStrategyReport(url, notify);
   }
   const response = await fetch(chrome.runtime.getURL(view + '.html'));
   if (!response.ok) throw Error();

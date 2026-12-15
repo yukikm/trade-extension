@@ -1,52 +1,8 @@
-import { currentLanguage, ready, tr } from './i18n.js';
-import { publicFundamentals as hosted } from './fundamentals-endpoint.js';
+import { tr } from './i18n.js';
 import { reviewUsd as usd } from './review-money.js';
-import { validExplanation } from './explanation-contract.js';
-import { takeOrderView, matchesOrderView } from './pretrade-explanations.js';
-import { unpackEvidence } from './plan-evidence.js';
-import { replay } from './analysis.js';
 import { searchBrackets } from './bracket-search.js';
-import { bracketInsights, contrastIndex } from './bracket-insights.js';
-
-function el(tag, text = '', cls = '') {
-  const node = document.createElement(tag);
-  if (cls) node.className = cls;
-  if (text) node.textContent = text;
-  return node;
-}
-function group(tag, cls, ...children) {
-  const node = el(tag, '', cls);
-  node.append(...children);
-  return node;
-}
-const pct = new Intl.NumberFormat('en-US', {maximumFractionDigits:12, useGrouping:false});
-const percent = value => pct.format(value) + '%';
-const rate = stats => stats.count ? percent(Math.round(stats.winRate * 1000) / 10) : '—';
-const number = text => el('span', text, 'num');
-const amount = value => el('span', usd(value), 'num ' + (value > 0 ? 'gain' : value < 0 ? 'loss' : ''));
-const pair = row => row.exitMode === 'time' ? tr('時間のみ','Time only')
-  : percent(row.targetPct) + ' / ' + percent(row.stopPct);
-const rule = row => row.exitMode === 'time' ? tr('時間で決済','Timed exit')
-  : tr('利確 ' + percent(row.targetPct) + '・損切 ' + percent(row.stopPct),
-    'Target ' + percent(row.targetPct) + ' · Stop ' + percent(row.stopPct));
-const note = text => el('p', text, 'note');
-const count = n => tr(n + '件', n + (n === 1 ? ' trade' : ' trades'));
-function table(labels, rows, title) {
-  const header = group('tr', '', ...labels.map(label => {
-    const th = el('th',label);
-    th.scope = 'col';
-    return th;
-  }));
-  const body = el('tbody');
-  for (const [label, ...values] of rows) {
-    const th = group('th', '', label);
-    th.scope = 'row';
-    body.append(group('tr', '', th, ...values.map(value => group('td','',value))));
-  }
-  const result = group('table','',group('thead','',header),body);
-  result.setAttribute('aria-label',title);
-  return result;
-}
+import { contrastIndex } from './bracket-insights.js';
+import { el, group, number, amount, rule, pair, rate, percent, note, count, table } from './report-elements.js';
 
 function historicalSummary(report) {
   const { rows, common, status, retrospective, retrospectiveTies } = report;
@@ -181,112 +137,19 @@ function grid(report) {
   return result;
 }
 
-function addInsight(box, report, grid, breakdown) {
-  const { input, render } = bracketInsights(report);
-  if (!input) return;
-  let port;
-  const stop = () => {
-    const previous = port;
-    port = null;
-    previous?.disconnect();
-  };
-  window.addEventListener('pagehide', stop, { once:true });
-  function retry() {
-    stop();
-    const button = el('button', tr('AI解説を再試行','Retry AI explanation'));
-    button.onclick = e => { if (e.isTrusted && !port) compare(); };
-    box.replaceChildren(note(tr('AI解説を取得できませんでした。試算結果はそのまま確認できます。',
-      'AI explanation unavailable. The simulation results are still available.')), button);
-  }
-  function compare() {
-    box.replaceChildren(note(tr('AIが前半と後半の違いを確認中…','AI is checking the two periods…')));
-    const generation = crypto.randomUUID();
-    try {
-      const channel = port = chrome.runtime.connect({name:'perp-explanation-v2'});
-      channel.onDisconnect.addListener(() => { if (port === channel) retry(); });
-      channel.onMessage.addListener(reply => {
-        if (port !== channel) return;
-        if (reply?.op !== 'result' || reply.generation !== generation ||
-            !validExplanation(input,reply.explanation)) return retry();
-        stop();
-        // Prioritize the evidence chosen by the model without duplicating
-        // controls or moving a disclosure the reader has already opened.
-        if (reply.explanation.next === 'open_exits' && !grid.open && !breakdown.open &&
-            !grid.contains(document.activeElement) && !breakdown.contains(document.activeElement)) grid.before(breakdown);
-        box.replaceChildren(group('div','ai-result',el('strong',tr('AI解説','AI insight')),
-          el('p',render(reply.explanation))));
-      });
-      channel.postMessage({op:'compare', generation, input});
-    } catch { retry(); }
-  }
-  compare();
-}
-
-function renderReport(main, report, options, receipt) {
-  const { side, signalMode, holdMinutes } = options;
-  const entry = signalMode === 'hourly' ? tr('直近72時間の毎時00分','Hourly over 72h') : signalMode === 'similar'
-    ? tr('似た相場','Similar setups') : tr('値動きの条件','Price move');
-  const badge = [receipt.symbol, side === 'long' ? tr('ロング','Long') : tr('ショート','Short'),
-    entry, tr('最長' + holdMinutes + '分',holdMinutes + ' min max')].join(' · ');
-  main.replaceChildren(note(badge),el('p',tr('利確・損切 ' + report.rows.length + '通り · 共通' + count(report.common),
-    report.rows.length + ' exit settings · ' + count(report.common) + ' in common'),'eyebrow'), historicalSummary(report));
-  const gridBox = grid(report), breakdown = evidence(report, options);
-  const insight = el('div','','insight');
-  insight.setAttribute('role','status');
-  if (report.status !== 'insufficient') main.append(validation(report),insight);
-  const warning = report.overlaps ? tr('保有時間が重なる取引があります。','Holding periods overlap. ') : '';
-  main.append(note(warning + tr('過去の試算です。少数の取引では結果が大きく変わります。',
-    'Historical simulation. Small samples can produce unstable results.')));
-  if (report.common) main.append(gridBox);
-  main.append(breakdown);
-  if (hosted && receipt.compareNow && report.status !== 'insufficient') addInsight(insight,report,gridBox,breakdown);
-}
-
-function style(href) {
-  const link = document.createElement('link');
-  link.rel = 'stylesheet';
-  link.href = href;
-  return new Promise((resolve,reject) => {
-    link.onload = resolve;
-    link.onerror = reject;
-    document.head.append(link);
+// Keep the matched 25-pair experiment available without another API call.
+export function bracketComparison(options, baseline) {
+  const box = group('details','',el('summary',tr('利確・損切だけを変えた結果','Change only the target and stop')));
+  box.id = 'bracket-only';
+  box.addEventListener('toggle', () => {
+    if (!box.open || box.children.length > 1) return;
+    const report = searchBrackets(options,baseline);
+    box.append(note(tr('今回と同じ売買方向・入口・保有時間で比較。共通' + count(report.common),
+      'Same direction, entry and holding limit as your settings · ' + count(report.common) + ' in common.')),
+      historicalSummary(report));
+    if (report.status !== 'insufficient') box.append(validation(report));
+    if (report.common) box.append(grid(report));
+    box.append(evidence(report,options));
   });
-}
-
-export async function openBracketReport(url, notify) {
-  await Promise.all([ready, style('panel-detail.css'), style('bracket-report.css')]);
-  document.documentElement.lang = currentLanguage();
-  document.title = tr('利確・損切の比較','Compare exits');
-  const main = el('main');
-  main.id = 'bracket-report';
-  main.tabIndex = -1;
-  main.setAttribute('aria-label',document.title);
-  document.body.replaceChildren(main);
-  document.body.hidden = false;
-  document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !event.isComposing) notify('close');
-  });
-  main.append(el('p',tr('同じ局面で利確幅と損切幅を変えて試算中…','Testing exits on the same entries…')));
-  notify('ready');
-  const fail = () => main.replaceChildren(el('h1',tr('もう一度試算してください','Refresh the simulation')),
-    el('p',tr('条件が変わったか、試算の有効期限が切れました。戻って比較をやり直してください。',
-      'The settings changed or the simulation expired. Go back and compare again.')));
-  try {
-    const get = key => url.searchParams.get(key);
-    const receipt = await takeOrderView(get('order'),get('venue'),get('symbol'));
-    if (!receipt?.explain || !receipt.brackets) return fail();
-    const { market, asOf } = receipt.brackets;
-    const data = JSON.parse(await unpackEvidence(market));
-    if (data.until !== asOf || data.exchange !== receipt.venue || data.symbol !== receipt.symbol) return fail();
-    const options = { ...receipt.values, asOf, spot:data.spot, perp:data.perp, priceBasis:data.priceBasis };
-    const baseline = replay(options);
-    if (!matchesOrderView(receipt,baseline)) return fail();
-    const report = searchBrackets(options, baseline);
-    if (Date.now() >= receipt.until || !main.isConnected) return fail();
-    renderReport(main,report,options,receipt);
-    main.focus({preventScroll:true});
-  } catch {
-    main.replaceChildren(el('h1',tr('比較を完了できませんでした','Comparison unavailable')),
-      el('p',tr('戻って市場データを更新してください。','Go back and refresh market data.')));
-  }
+  return box;
 }

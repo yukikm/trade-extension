@@ -14,6 +14,37 @@ const exact = (value, keys) => value && typeof value === 'object' && !Array.isAr
 const matches = (facts, ...slots) => facts.length === slots.length &&
   slots.every((values, i) => values.includes(facts[i]));
 
+// Each early-period finalist is identified only by its position. Equal
+// metrics share a rank. E.g. two first places leave third place next.
+function strategySpec(facts) {
+  if (facts.length % 3) return null;
+  const options = [];
+  for (let i = 0; i < facts.length; i += 3) {
+    const mean = /^option_([1-4])_mean_(positive|flat|negative)_rank_([1-4])$/.exec(facts[i]);
+    const quality = /^option_([1-4])_win_rank_([1-4])_worst_rank_([1-4])$/.exec(facts[i + 1]);
+    const sample = /^option_([1-4])_count_(5_9|10_29|30_plus)_rank_([1-4])$/.exec(facts[i + 2]);
+    if (![mean, quality, sample].every(field => Number(field?.[1]) === options.length + 1)) return null;
+    options.push({
+      sign:mean[2], mean:Number(mean[3]), win:Number(quality[2]), worst:Number(quality[3]),
+      band:['5_9', '10_29', '30_plus'].indexOf(sample[2]), count:Number(sample[3]),
+    });
+  }
+  if (options[0].mean !== 1) return null;
+  for (const option of options) {
+    if (option.sign !== options[0].sign || (option.sign === 'flat' && option.mean !== 1)) return null;
+    for (const key of ['mean','win','worst','count']) {
+      if (option[key] !== 1 + options.filter(other => other[key] < option[key]).length) return null;
+    }
+    if (options.some(other => other.band > option.band && other.count >= option.count)) return null;
+  }
+  const required = facts.filter((_, i) => i % 3 === 0);
+  return {
+    focus:options.map((_, i) => 'choose_' + (i + 1)), required, evidence:required,
+    next:['prioritize_mean', 'prioritize_win_rate', 'prioritize_downside', 'prioritize_coverage'],
+    caveat:['training_only'], detail:false,
+  };
+}
+
 export function explanationSpec(input) {
   if (!exact(input, ['version', 'task', 'locale', 'scope', 'basis', 'facts', 'limits']) ||
       input.version !== 2 || !['ja', 'en'].includes(input.locale)) return null;
@@ -25,6 +56,8 @@ export function explanationSpec(input) {
   const spec = (focus, required, next, detail = false) => ({
     focus, required, evidence: [...facts], caveat: [limit], next, detail,
   });
+  if (task === 'strategy_select' && scope === 'public' && basis === 'early_period' && limit === 'training_only')
+    return strategySpec(facts);
   if (task === 'bracket_compare' && scope === 'public' && basis === 'matched_entries' &&
       ['held_out', 'overlapping_periods'].includes(limit) &&
       matches(facts, ['selection_candidate', 'selection_current', 'selection_unchanged'],

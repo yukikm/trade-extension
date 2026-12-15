@@ -18,7 +18,7 @@ function widths(value, fallback) {
   return choices;
 }
 
-function grid(options, rule) {
+export function bracketGrid(options, rule) {
   const targets = widths(rule.targetPct ?? options.targetPct, 2);
   const stops = widths(rule.stopPct ?? options.stopPct, 1);
   const pairs = [];
@@ -73,7 +73,7 @@ export function searchBrackets(options, baselineSim) {
   const { asOf = Date.now() } = options;
   const settings = { ...options, asOf };
   const base = baselineSim ?? replay(settings);
-  const rules = grid(settings, base.exitRule);
+  const rules = bracketGrid(settings, base.exitRule);
   const { holdoutStart } = base.period;
   let cohort = base.cases.map(row => ({
     time: row.time, entryTime: row.entryTime, lastExit: row.exitTime, outcomes: [compact(row)],

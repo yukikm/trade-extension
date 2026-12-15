@@ -36,15 +36,131 @@ function journal() {
   return { version: 1, startsFlat: true, events };
 }
 
+// The selection prompt contains early ranks, signs and count ranges.
+// No venue, ticker, personal history, raw amounts or later results.
+function checkSelection(input, profitable) {
+  assert.deepEqual(input, {
+    version:2, locale:'ja', task:'strategy_select', scope:'public', basis:'early_period', limits:['training_only'],
+    facts:profitable ? [
+      'option_1_mean_positive_rank_1','option_1_win_rank_1_worst_rank_1','option_1_count_30_plus_rank_2',
+      'option_2_mean_positive_rank_2','option_2_win_rank_1_worst_rank_2','option_2_count_30_plus_rank_1',
+    ] : [
+      'option_1_mean_negative_rank_1','option_1_win_rank_1_worst_rank_1','option_1_count_10_29_rank_2',
+      'option_2_mean_negative_rank_1','option_2_win_rank_1_worst_rank_1','option_2_count_10_29_rank_1',
+    ],
+  });
+}
+
+async function checkStrategies(report, withAI) {
+  const summary = report.locator('#strategy-summary');
+  await summary.waitFor();
+  assert.match(await report.locator('.eyebrow').innerText(),/800通りを試算、785通りを集計/);
+  const text = await summary.innerText();
+  for (const label of ['ロング','毎時00分','15分','件','勝率','1回平均','+$','-$']) assert.ok(text.includes(label),text);
+  const validation = report.locator('#strategy-validation');
+  if (withAI) {
+    await validation.locator('.ai-result').waitFor();
+    assert.match(await validation.innerText(),/AIが前半だけで選んだ条件/);
+  } else {
+    await validation.filter({hasText:'前半の平均損益が最高の条件'}).waitFor();
+    assert.equal(await validation.locator('.ai-result').count(),0);
+  }
+  const pick = await validation.locator('.strategy-pick').innerText();
+  assert.match(pick,withAI ? /ロング · 毎時15分 · 最長5分/ : /ショート · 毎時30分 · 最長60分/);
+  assert.match(pick,/利確 2%・損切 1%/);
+  assert.match(await validation.innerText(),/後半もプラス/);
+  assert.match(await validation.locator('.periods').innerText(),/前半.*後半/s);
+  assert.doesNotMatch(await report.innerText(), /接続コード|利用枠を照会する|この内容で説明を作る/);
+  return pick;
+}
+
+async function checkStrategyGrid(report) {
+  const grid = report.locator('#strategy-grid');
+  await grid.locator('summary').click();
+  const visible = grid.locator('tbody tr:visible');
+  await visible.first().waitFor();
+  assert.match(await grid.locator('thead').innerText(),/全期間.*前半.*後半/s);
+  assert.equal(await visible.count(),12);
+  const first = await visible.first().innerText();
+  await grid.getByRole('button',{name:'次へ'}).click();
+  assert.notEqual(await visible.first().innerText(),first);
+  await grid.getByRole('button',{name:'前へ'}).click();
+  assert.equal(await visible.first().innerText(),first);
+  const filters = {
+    side:['long','short'], entry:['0','5','15','30'], hold:['5','15','30','60'], profit:['both','positive'],
+  };
+  const field = key => grid.locator('#strategy-' + key);
+  for (const [key,values] of Object.entries(filters)) {
+    const actual = await field(key).locator('option').evaluateAll(options => options.map(o => o.value));
+    assert.deepEqual(actual.sort(),['',...values].sort());
+    await field(key).selectOption('');
+  }
+  // Check the cross product rather than merely checking the filter labels.
+  for (const [side,label] of [['short','ショート'],['long','ロング']]) {
+    await field('side').selectOption(side);
+    for (const entry of filters.entry) {
+      await field('entry').selectOption(entry);
+      for (const hold of filters.hold) {
+        await field('hold').selectOption(hold);
+        const rows = await visible.evaluateAll(rows => rows.map(row => row.cells[0].innerText));
+        assert.ok(rows.length && rows.length <= 25,[side,entry,hold,rows.length]);
+        const needle = label + ' · 毎時' + entry.padStart(2,'0') + '分 · 最長' + hold + '分';
+        assert.ok(rows.every(text => text.includes(needle) && /利確 .*%.*損切 .*%/.test(text)),[needle,rows[0]]);
+      }
+    }
+  }
+  for (const key of ['side','entry','hold']) await field(key).selectOption('');
+  for (const profit of filters.profit) {
+    await field('profit').selectOption(profit);
+    const rows = await visible.evaluateAll(list => list.map(row => [...row.cells].map(cell => cell.innerText)));
+    assert.ok(rows.length > 0);
+    const columns = profit === 'positive' ? [1] : [2,3];
+    assert.ok(rows.every(row => columns.every(index => row[index].includes('+$'))));
+  }
+}
+
+// The nested exit-only replay must retain the original 25-way matched
+// comparison. Opening or filtering it must never request another model call.
+async function checkBrackets(report) {
+  await report.locator('#bracket-only > summary').click();
+  const summary = report.locator('#bracket-only #bracket-summary');
+  await summary.waitFor();
+  assert.match(await summary.innerText(), /利確 0\.5%・損切 1\.5%/);
+  assert.deepEqual(await summary.locator('tbody tr').first().locator('td').allInnerTexts(), ['2% / 1%', '0.5% / 1.5%']);
+  const comparison = await summary.locator('tbody tr').filter({hasText:'1回平均'}).locator('td').allInnerTexts();
+  assert.match(comparison[0], /^-\$/);
+  assert.match(comparison[1], /^\+\$/);
+  assert.match(await report.locator('#bracket-only .validation').innerText(), /前半.*後半.*後半はプラス/s);
+  const grid = report.locator('#bracket-grid');
+  await grid.locator('summary').click();
+  await grid.locator('tbody tr').first().waitFor();
+  assert.match(await grid.locator('thead').innerText(), /利確\s*\/\s*損切.*前半.*後半/s);
+  const rows = await grid.locator('tbody tr').evaluateAll(list =>
+    list.map(row => [...row.cells].map(cell => cell.innerText)));
+  assert.equal(rows.length,25);
+  assert.equal(new Set(rows.map(row => row[0])).size,25);
+  assert.match(rows[0][0], /0\.5%\s*\/\s*1\.5%/);
+  assert.ok(rows[0].slice(1,3).every(value => value.includes('+$')), 'both periods profitable');
+  const original = rows.find(row => /(?:^|\s)2%\s*\/\s*1%/.test(row[0]));
+  assert.ok(original?.slice(1,3).every(value => value.includes('-$')), 'current exits lose in both periods');
+  await grid.getByRole('button',{name:/両期間プラス/}).click();
+  const green = grid.locator('tbody tr:visible');
+  assert.ok(await green.count() > 0 && await green.count() < rows.length);
+  assert.ok(await green.evaluateAll(list => list.every(row =>
+    [...row.cells].slice(1,3).every(cell => cell.innerText.startsWith('+$')))));
+  await grid.getByRole('button',{name:/全条件/}).click();
+  assert.equal(await green.count(),rows.length);
+}
+
 async function check(extensionPath) {
   const beta = Boolean(extensionPath);
   const explanationOrigin = beta ? 'https://perp-atlas-explanations.perp-atlas.workers.dev'
     : (await import('../extension/explanation-endpoint.js')).explanationOrigin;
   const { explanationSpec } = await import('../extension/explanation-contract.js');
-  const {ZEC:spec} = (await import('../extension/spot-series.js')).knownSpotSeries;
+  const { ZEC, ETH } = (await import('../extension/spot-series.js')).knownSpotSeries;
   const unexpected = [], comparisons = [];
   const context = await launchInstalled('ja-JP', [], { offline: true, extensionPath });
-  let sparse = false, failOnce = false;
+  let sparse = false, missingEarly = false, failOnce = false;
   try {
     context.setDefaultTimeout(7000);
     await context.route(/^https?:/, async route => {
@@ -61,8 +177,12 @@ async function check(extensionPath) {
             failOnce = false;
             return route.fulfill({ status:503, json:{code:'source_unavailable'} });
           }
+          // Deliberately select a different finalist from the offline
+          // mean leader. A successful render must honor the model choice.
+          const coverage = input.task === 'strategy_select' && sparse;
           return route.fulfill({ json: { explanation: {
-            focus:schema.focus[0], evidence:schema.required, caveat:schema.caveat[0], next:schema.next[0],
+            focus:coverage ? 'choose_2' : schema.focus[0], evidence:schema.required,
+            caveat:schema.caveat[0], next:coverage ? 'prioritize_coverage' : schema.next[0],
           } } });
         }
       }
@@ -71,6 +191,7 @@ async function check(extensionPath) {
         return route.abort();
       }
       if (url.href === venue.replace('SOL','ZEC')) return route.fulfill({ contentType:'text/html', body:'<h1>ZEC-USD</h1>' });
+      if (url.href === venue.replace('SOL','ETH')) return route.fulfill({ contentType:'text/html', body:'<h1>ETH-USD</h1>' });
       if (url.href === venue) return route.fulfill({ contentType: 'text/html', body: '<h1>SOL-USD</h1>' });
       const spot = url.hostname === 'api.geckoterminal.com';
       if (!spot && (url.hostname !== 'mainnet-api1.bulk.trade' || url.pathname !== '/api/v1/klines'))
@@ -78,10 +199,11 @@ async function check(extensionPath) {
       const end = spot ? (Number(url.searchParams.get('before_timestamp')) + 1) * 1000
         : Number(url.searchParams.get('endTime')) + 1;
       const rows = Array.from({ length: 48 }, (_, i) => [(end - (48 - i) * bar) / (spot ? 1000 : 1), 100, 101, 99, 101, 10]);
-      if (sparse) {
+      if (sparse || missingEarly) {
         // The hourly test has enough price bars, but no valid volume
         // baseline can be established for a similar-market replay.
-        const values = Array.from({length:864}, (_,i) => {
+        const spec = missingEarly ? ETH : ZEC;
+        const values = missingEarly ? (spot ? rows : rows.slice(-8)) : Array.from({length:864}, (_,i) => {
           const time = end - (864 - i) * bar;
           return spot ? [time / 1000, 100, 101, 99, 101, 0] : hourlyBar(time);
         });
@@ -146,7 +268,7 @@ async function check(extensionPath) {
     await panel.closeDetail(matches);
     await pauseUntil(async () => (await panel.observation())?.ready);
     assert.deepEqual(comparisons, [], 'reviewing matches must not send a comparison');
-    const label = beta ? 'AIで利確・損切を比較' : '利確・損切を比較';
+    const label = beta ? 'AIで勝てた条件を探す' : '勝てた条件を探す';
     assert.equal(await panel.read(root => root.getElementById('order-ai').textContent), label);
     for (const id of ['order-history-ai','order-ai']) {
       assert.ok(await panel.read((root,id) => root.getElementById(id).checkVisibility(),id));
@@ -154,14 +276,6 @@ async function check(extensionPath) {
       assert.equal(await panel.read(root => !!root.getElementById('panel-detail')), false,
         'a synthetic click cannot authorize a comparison');
     }
-    // All 33 baseline entries cross both of the tightest thresholds in
-    // one candle. Their order cannot be recovered, even for the model.
-    const ambiguous = await panel.openDetail('#order-ai', '#bracket-report');
-    await ambiguous.locator('#bracket-summary').filter({hasText:'比較できる取引が足りません'}).waitFor();
-    assert.equal(await ambiguous.locator('#bracket-report .ai-result').count(),0);
-    await panel.closeDetail(ambiguous);
-    await pauseUntil(async () => (await panel.observation())?.ready);
-    assert.deepEqual(comparisons, [], 'ambiguous exits must stay local');
     const frame = await panel.openDetail('#order-history-ai', '#save:enabled');
     assert.ok(await recovered(), 'AI comparison recovered from an empty srcdoc');
     const question = frame.locator('#explain-history .ai-question');
@@ -221,6 +335,19 @@ async function check(extensionPath) {
     assert.equal(await changed.locator('#explain-history .ai-question').count(), 0);
     await panel.closeDetail(changed);
     if (beta) assert.equal(comparisons.length, 1, 'a different history must not be submitted');
+    // The broad search can test wider stops here. The tightest pair
+    // crosses both barriers in every candle, so the nested matched
+    // comparison must still withhold its results.
+    const losing = await panel.openDetail('#order-ai', '#bracket-report');
+    await losing.locator('#strategy-summary').filter({hasText:'利益が出た条件はありません'}).waitFor();
+    if (beta) {
+      await losing.locator('#strategy-validation .ai-result').waitFor();
+      checkSelection(comparisons[1], false);
+    }
+    await losing.locator('#bracket-only > summary').press('Enter');
+    await losing.locator('#bracket-summary').filter({hasText:'比較できる取引が足りません'}).waitFor();
+    await panel.closeDetail(losing);
+    assert.equal(comparisons.length,beta ? 2 : 0,'opening the local-only exit comparison must stay offline');
     sparse = true;
     await page.goto(venue.replace('SOL','ZEC'));
     await page.locator('aside[aria-label="Perp Atlas"]').waitFor();
@@ -249,48 +376,24 @@ async function check(extensionPath) {
     await pauseUntil(() => zec.read(root => root.getElementById('action-status').textContent.includes('注文試算が変わりました')));
     assert.equal(await zec.read(root => !!root.getElementById('panel-detail')),false);
     await zec.read(root => { root.getElementById('target').value = '2'; });
-    assert.equal(comparisons.length,beta ? 1 : 0);
+    assert.equal(comparisons.length,beta ? 2 : 0);
     const exits = await zec.openDetail('#order-ai','#bracket-report');
     const report = exits.locator('#bracket-report');
     await report.waitFor();
     assert.equal(new URL(exits.url()).hash, '#brackets');
-    const summary = report.locator('#bracket-summary');
-    await summary.waitFor();
-    assert.match(await summary.innerText(), /利確 0\.5%・損切 1\.5%/);
-    assert.deepEqual(await summary.locator('tbody tr').first().locator('td').allInnerTexts(), ['2% / 1%', '0.5% / 1.5%']);
-    const comparison = await summary.locator('tbody tr').filter({hasText:'1回平均'}).locator('td').allInnerTexts();
-    assert.match(comparison[0], /^-\$/);
-    assert.match(comparison[1], /^\+\$/);
-    assert.match(await report.locator('.validation').innerText(), /前半.*後半.*後半はプラス/s);
-    if (beta) {
-      await report.locator('.ai-result').waitFor();
-      assert.deepEqual(comparisons[1], {
-        version:2, task:'bracket_compare', locale:'ja', scope:'public', basis:'matched_entries',
-        facts:['selection_candidate','training_net_positive','later_net_positive','current_net_negative',
-          'later_mean_higher','later_wins_more','later_worst_same','timing_some','target_more','stop_fewer','time_same','later_10_29'],
-        limits:['held_out'],
-      });
-    } else assert.equal(await report.locator('.ai-result').count(),0);
-    assert.doesNotMatch(await report.innerText(), /接続コード|利用枠を照会する|この内容で説明を作る/);
-    const grid = report.locator('#bracket-grid');
-    await grid.locator('summary').click();
-    await grid.locator('tbody tr').first().waitFor();
-    assert.match(await grid.locator('thead').innerText(), /利確\s*\/\s*損切.*前半.*後半/s);
-    const rows = await grid.locator('tbody tr').evaluateAll(list =>
-      list.map(row => [...row.cells].map(cell => cell.innerText)));
-    assert.equal(rows.length,25);
-    assert.equal(new Set(rows.map(row => row[0])).size,25);
-    assert.match(rows[0][0], /0\.5%\s*\/\s*1\.5%/);
-    assert.ok(rows[0].slice(1,3).every(value => value.includes('+$')), 'both periods profitable');
-    const original = rows.find(row => /(?:^|\s)2%\s*\/\s*1%/.test(row[0]));
-    assert.ok(original?.slice(1,3).every(value => value.includes('-$')), 'current exits lose in both periods');
-    await grid.getByRole('button',{name:/両期間プラス/}).click();
-    const green = grid.locator('tbody tr:visible');
-    assert.ok(await green.count() > 0 && await green.count() < rows.length);
-    assert.ok(await green.evaluateAll(list => list.every(row =>
-      [...row.cells].slice(1,3).every(cell => cell.innerText.startsWith('+$')))));
-    await grid.getByRole('button',{name:/全条件/}).click();
-    assert.equal(await green.count(),rows.length);
+    const pick = await checkStrategies(report, beta);
+    if (beta) checkSelection(comparisons[2], true);
+    const changes = report.locator('#strategy-summary .differences');
+    await changes.locator('summary').click();
+    const pairedRows = await changes.locator('tbody tr').allInnerTexts();
+    assert.equal(pairedRows.length,3);
+    assert.match(pairedRows[0],/ロング → ショート.*件.*-\$.*\+\$/s);
+    assert.match(pairedRows[1],/毎時00分 → 毎時30分.*件/s);
+    assert.match(pairedRows[2],/15分 → 60分.*件/s);
+    await changes.locator('summary').click();
+    await checkStrategyGrid(report);
+    await checkBrackets(report);
+    assert.equal(comparisons.length,beta ? 3 : 0,'one click must send only one training shortlist');
     for (const width of [375,1440]) {
       await page.setViewportSize({width,height:820});
       await pauseUntil(() => exits.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
@@ -298,30 +401,30 @@ async function check(extensionPath) {
     }
     const consumed = new URL(exits.url());
     await zec.closeDetail(exits);
-    assert.deepEqual(await zec.observation(),before,'reviewing exit scenarios must not change order inputs');
+    assert.deepEqual(await zec.observation(),before,'reviewing strategies must not change order inputs');
     consumed.pathname = '/dashboard.html';
     const reused = await context.newPage();
     await reused.goto(consumed.href);
     await reused.locator('#status').filter({hasText:'有効期限'}).waitFor();
-    assert.equal(await reused.locator('#bracket-grid:visible').count(),0);
+    assert.equal(await reused.locator('#bracket-grid:visible, #strategy-summary:visible').count(),0);
     await reused.close();
     await page.bringToFront();
     await pauseUntil(async () => (await zec.observation())?.ready);
     if (beta) {
-      assert.equal(comparisons.length,2,'reopening the exit search must not generate again');
+      assert.equal(comparisons.length,3,'reopening the strategy search must not generate again');
       // The historical-details button uses the same search. An outage
       // cannot hide the local results or initiate another paid request.
       failOnce = true;
       await zec.click('#order-analysis');
       const fallback = await zec.openDetail('#order-explain','#bracket-report');
-      const retry = fallback.getByRole('button',{name:'AI解説を再試行'});
+      const retry = fallback.getByRole('button',{name:'AI分析を再試行'});
       await retry.waitFor();
-      assert.match(await fallback.locator('#bracket-summary').innerText(), /0\.5%.*1\.5%/s);
-      assert.equal(await fallback.locator('#bracket-grid tbody tr').count(),25);
-      assert.equal(comparisons.length,3);
+      await checkStrategies(fallback.locator('#bracket-report'),false);
+      assert.equal(comparisons.length,4,'only one failed request before manual retry');
       await retry.click();
-      await fallback.locator('#bracket-report .ai-result').waitFor();
-      assert.deepEqual(comparisons.slice(2),[comparisons[1],comparisons[1]]);
+      const retried = await checkStrategies(fallback.locator('#bracket-report'),true);
+      assert.deepEqual(comparisons.slice(3),[comparisons[2],comparisons[2]]);
+      assert.equal(retried,pick,'the retry must use the same candidates');
       await zec.closeDetail(fallback);
       await zec.click('← 注文条件に戻る');
       await pauseUntil(async () => (await zec.observation())?.ready);
@@ -330,10 +433,23 @@ async function check(extensionPath) {
     await pauseUntil(async () => (await zec.observation())?.ready);
     assert.ok(await zec.read(root => root.getElementById('signal-mode').value === 'similar' &&
       !root.getElementById('order-ai').checkVisibility() && root.getElementById('replay-stats').hidden));
+    // Enough matching spot signals, but no executed perp bars in the early
+    // period. The model cannot be asked to choose from later results alone.
+    missingEarly = true;
+    await page.goto(venue.replace('SOL','ETH'));
+    await page.locator('aside[aria-label="Perp Atlas"]').waitFor();
+    const eth = await panelDriver(page);
+    await eth.read(root => root.getElementById('manual-size').focus());
+    await page.keyboard.type('2');
+    await pauseUntil(async () => (await eth.observation())?.ready);
+    const insufficient = await eth.openDetail('#order-ai','#bracket-report');
+    await insufficient.locator('#strategy-summary').filter({hasText:'比較できる取引が足りません'}).waitFor();
+    assert.equal(await insufficient.locator('#strategy-validation .ai-result').count(),0);
+    await eth.closeDetail(insufficient);
     assert.deepEqual(unexpected, []);
-    assert.equal(comparisons.length, beta ? 4 : 0);
-    console.log(beta ? 'PASS packaged beta, one-click history and TP/SL comparisons, 25 pairs, categorical inputs only, no login or quota, one-use receipts'
-      : 'PASS sparse-market hourly TP/SL search, 25 pairs, ten-trade scenario, private match details, history preview, side change and account replacement');
+    assert.equal(comparisons.length, beta ? 5 : 0);
+    console.log(beta ? 'PASS packaged beta, one-click history and strategy search, training-only AI shortlist, offline TP/SL comparison, single-use receipts and manual retry'
+      : 'PASS local long/short, delayed entries, hold times, 25 exit pairs, ten-trade scenario, private match details, history preview, side change and account replacement');
   } finally { await context.close(); }
 }
 

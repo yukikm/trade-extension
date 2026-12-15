@@ -70,7 +70,7 @@ export function candleContext({ spot, perp, time, venue, mode, asOf = Date.now()
   return { time, spotChangePct: change(spotBar), perpChangePct: change(perpBar), volumeRatio, spotSpreadPct };
 }
 
-function tradeModel({
+export function tradeModel({
   side = 'long',
   notional = 1000,
   holdMinutes = 15,
@@ -97,7 +97,7 @@ function tradeModel({
   };
 }
 
-function settlement(entry, exit, model, limitEntry = false) {
+export function settlement(entry, exit, model, limitEntry = false) {
   const size = decimal(model.notional);
   const sign = BigInt(model.direction);
   const slip = sign * decimal(model.slippageBps);
@@ -111,7 +111,7 @@ function settlement(entry, exit, model, limitEntry = false) {
 
 // A USD order fixes its USD entry budget. Linear futures settle the native
 // price difference at the exit FX, independently of changes to the principal.
-function replayCosts(model, options, entryPrice, exitPrice, entryTime, exitTime, referencePrice) {
+export function replayCosts(model, options, entryPrice, exitPrice, entryTime, exitTime, referencePrice) {
   const { venue, symbol, market, costSchedule } = options;
   const { side, direction } = model;
   const matched = matchesCostSchedule(costSchedule, venue, symbol, side, market) ? costSchedule : null;

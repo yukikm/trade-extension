@@ -42,7 +42,8 @@ async function start(t, { invites = [invite], persist = false, onCall, news, fun
       const input = JSON.parse(body.input);
       if (fundamentals) return fundamentals.complete(input);
       const spec = input.version === 3 ? assistanceSpec(input) : explanationSpec(input);
-      const result = { focus: spec.focus[0], evidence: spec.required, caveat: spec.caveat[0],
+      const result = input.task === 'strategy_select' ? {focus:spec.focus[0], next:spec.next[0]} :
+        { focus: spec.focus[0], evidence: spec.required, caveat: spec.caveat[0],
         next: spec.detail ? spec.next.slice(0, 2) : spec.next[0] };
       const response = await onCall?.(body, req.headers);
       if (response) return response;
@@ -147,6 +148,45 @@ test('public bracket comparisons send only fixed categories and reject private o
   const { explanation } = await send(path, 200, { body:input, id:randomUUID() });
   assert.ok(validExplanation(input, explanation));
   assert.equal(calls(), 1);
+});
+
+test('public strategy selection accepts early ranks only, constrains the model to two fields and validates the resulting choice', async t => {
+  const path = 'public/explanations';
+  const input = {
+    version:2, locale:'ja', task:'strategy_select', scope:'public', basis:'early_period',
+    facts:['option_1_mean_positive_rank_1','option_1_win_rank_1_worst_rank_2','option_1_count_5_9_rank_2',
+      'option_2_mean_positive_rank_2','option_2_win_rank_2_worst_rank_1','option_2_count_10_29_rank_1'],
+    limits:['training_only'],
+  };
+  const pick = {focus:'choose_2',next:'prioritize_downside'};
+  const replies = [{ ...pick, focus:'choose_3' }, { ...pick, next:'submit' }, { ...pick, evidence:[] }, pick];
+  const { send, calls } = await start(t, { invites:[], onCall(body) {
+    assert.deepEqual(JSON.parse(body.input), input);
+    assert.equal(body.store, false);
+    assert.match(body.instructions, /earlier trades only/);
+    assert.doesNotMatch(body.instructions, /evidence array/);
+    const { schema, strict } = body.text.format;
+    assert.ok(strict);
+    assert.equal(schema.additionalProperties, false);
+    assert.deepEqual(schema.required, ['focus','next']);
+    assert.deepEqual(Object.keys(schema.properties), schema.required);
+    assert.deepEqual(schema.properties.focus.enum, ['choose_1','choose_2']);
+    assert.ok(schema.properties.next.enum.includes('prioritize_downside'));
+    return EdgeResponse.json({ status:'completed', output:[{ type:'message', role:'assistant',
+      status:'completed', content:[{type:'output_text', text:JSON.stringify(replies.shift())}] }] });
+  } });
+  const invoke = (body, status) => send(path, status, {body, id:randomUUID()});
+  for (const body of [
+    {...input, side:'short'}, {...input, limits:['full_period']}, {...input, basis:'holdout'},
+    {...input, facts:input.facts.with(1,'option_1_win_rank_1_worst_rank_4')},
+    {...input, facts:input.facts.with(3,'option_2_mean_positive_12.00')},
+  ]) await invoke(body, 400);
+  assert.equal(calls(), 0);
+  for (let i=0; i<3; i++) assert.equal((await invoke(input, 503)).code, 'invalid_explanation');
+  const { explanation } = await invoke(input, 200);
+  assert.deepEqual(explanation, {...pick, evidence:[input.facts[0],input.facts[3]], caveat:'training_only'});
+  assert.ok(validExplanation(input, explanation));
+  assert.equal(calls(), 4);
 });
 
 test('public comparisons reject wrong callers, unexpected credentials and noncategorical requests before generation', async t => {

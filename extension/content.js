@@ -454,11 +454,12 @@
         replay,
         box('row cta',
           button('replay-refresh',tr('市場データを再取得','Retry market data'),{hidden:''}),
-          button('order-ai', publicComparisons ? tr('AIで利確・損切を比較', 'Compare exits with AI') :
-            tr('利確・損切を比較','Compare exits'), {class:'primary', disabled:''}),
+          button('order-ai', publicComparisons ? tr('AIで勝てた条件を探す', 'Find profitable setups with AI') :
+            tr('勝てた条件を探す','Find profitable setups'), {class:'primary', disabled:''}),
           button('save', tr('計画を保存', 'Save plan'), {disabled:''})),
         el('p', {id:'order-ai-notice',class:'note',hidden:''},
-          tr('OpenAIには試算結果の傾向だけを送信します。','Only simulation trends are shared with OpenAI.')),
+          tr('売買方向・入る時刻・保有時間・利確・損切を比較。OpenAIには前半の成績の傾向だけを送ります。',
+            'Tests sides, entry times, holding limits, targets and stops. OpenAI sees only early performance trends.')),
         el('section', {id:'order-actual'},
           box('order-heading',el('h3',{id:'actual-heading'},tr('似た相場での自分の実績', 'Your results in similar markets')),
             button('order-history', tr('内訳を見る','View matches'), {class:'minor', disabled:''})),
@@ -1148,8 +1149,9 @@
       return terms?.signalMode === 'similar' && evaluated >= 10 && s?.count >= 10 &&
         s.eligible === s.available && s.matched === s.count;
     }
-    function canCompareExits({evaluated, results}) {
-      return evaluated >= 10 && results?.split?.earlier?.count && results.split.later?.count;
+    function canSearchStrategies({results}) {
+      // A different delay, hold or exit can make other signals evaluable.
+      return results?.signals >= 10;
     }
     function showReplay(result, draft) {
       const {current, evaluated:n, results, similar:s} = result;
@@ -1201,7 +1203,7 @@
       fixed(byId('order-history'), action?.label || tr('内訳を見る','View matches'));
       byId('order-history').dataset.action = action?.kind || 'matches';
       const ai = byId('order-ai');
-      ai.hidden = !canCompareExits(result);
+      ai.hidden = !canSearchStrategies(result);
       byId('order-ai-notice').hidden = !publicComparisons || ai.hidden;
       if (publicComparisons) ai.setAttribute('aria-describedby', 'order-ai-notice');
       const history = byId('order-history-ai');
@@ -1814,7 +1816,7 @@
     }
     async function compareOrder(event, history) {
       if (!event.isTrusted || !orderActive() || !estimate || event.currentTarget.disabled ||
-          (history ? !historyAI(estimate) : !canCompareExits(estimate))) return;
+          (history ? !historyAI(estimate) : !canSearchStrategies(estimate))) return;
       const trigger = event.currentTarget, id = estimate.id;
       try {
         checkOrder(id);
@@ -1996,7 +1998,7 @@
     const insights = globalThis.PerpAtlasClick?.mount({
       shadow, context, symbol: viewSymbol, name: names[context.venue], send, active, editing, historyPage, amount, priceFormat, utc, publicComparisons,
       displayedMarket, closeDetail:() => details?.close(false),
-      openCandle, selectCandle, cancelCandle, stopPublicReads, checkOrder, canCompareExits,
+      openCandle, selectCandle, cancelCandle, stopPublicReads, checkOrder, canSearchStrategies,
       linkedOrder: () => viewSymbol === symbol && estimate && estimate.validUntil > Date.now()
         ? { id: estimate.id, notional: estimate.notional, side: byId('side').value } : null,
       bound: input => sizeBinder?.tracks(input) || priceBinder?.tracks(input),

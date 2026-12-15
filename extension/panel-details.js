@@ -134,7 +134,7 @@
       const frame = document.createElement('iframe');
       const key = crypto.randomUUID();
       frame.referrerPolicy = 'no-referrer';
-      frame.title = url.hash === '#brackets' ? tr('利確・損切の比較','Compare exits') :
+      frame.title = url.hash === '#brackets' ? tr('売買条件の比較','Compare strategies') :
         view === 'daily-editor' ? tr('当日の確定損益','Realized P&L') :
         view === 'fundamentals' ? tr('AI総合分析','AI analysis') : tr('分析と取引レビュー','Analysis and trade review');
       const bootstrap = chrome.runtime.getURL('panel.html') + '#' + key;

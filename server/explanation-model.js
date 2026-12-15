@@ -34,15 +34,18 @@ export function parseUniqueJson(source) {
 }
 
 function modelRequest(input, spec, tier) {
+  const selecting = input.task === 'strategy_select';
+  const properties = selecting
+    ? { focus:choice(spec.focus), next:choice(spec.next) }
+    : {
+        focus: choice(spec.focus),
+        evidence: choices(spec.evidence, Math.max(1, spec.required.length), Math.max(4, spec.required.length)),
+        caveat: choice(spec.caveat),
+        next: spec.detail ? choices(spec.next, 1, 2) : choice(spec.next),
+      };
   const schema = {
     type: 'object',
-    properties: {
-      focus: choice(spec.focus),
-      evidence: choices(spec.evidence, Math.max(1, spec.required.length), Math.max(4, spec.required.length)),
-      caveat: choice(spec.caveat),
-      next: spec.detail ? choices(spec.next, 1, 2) : choice(spec.next),
-    },
-    required: ['focus', 'evidence', 'caveat', 'next'],
+    properties, required: Object.keys(properties),
     additionalProperties: false,
   };
   return JSON.stringify({
@@ -50,7 +53,13 @@ function modelRequest(input, spec, tier) {
     reasoning: { effort: tier.effort },
     store: false,
     max_output_tokens: tier.maxOutput,
-    instructions: [
+    instructions: selecting ? [
+      'Choose one historical configuration for an unseen later evaluation, using earlier trades only.',
+      'Each option identifies a different simulated combination of direction, entry timing, holding period and exit distances. Choose the matching choose_N and the single most important criterion for that choice.',
+      'Rank 1 is best in each metric. Mean ranks after-cost profit per trade. Worst ranks the lowest single outcome, with a smaller loss ranking higher. Win ranks win rate. Count ranks sample size within the listed bands.',
+      'Balance higher mean against a less severe worst outcome and more observations. Prefer a well-supported result over an isolated high win rate. Use a criterion where your chosen option ranks first.',
+      'No later data is available. A nonpositive mean identifies no profit. This is a historical test, never a trade recommendation.',
+    ].join(' ') : [
       'Plan a factual explanation for the selected comparison. Use only the provided classifications.',
       'Choose the most informative focus, rank distinct evidence by relevance, and preserve counterexamples.',
       'Choose a caveat and a matching local follow-up. Never infer motives, causes, or recommend a trade.',
@@ -83,6 +92,15 @@ function readExplanation(payload, input, validate) {
       message.content[0]?.type !== 'output_text' || typeof message.content[0].text !== 'string') throw invalid;
   try {
     const value = parseUniqueJson(message.content[0].text);
+    if (input.task === 'strategy_select') {
+      // The model picks the option and the reason only. Supply immutable
+      // training evidence here and validate the full client contract below.
+      if (!value || Object.keys(value).length !== 2 || !Object.hasOwn(value, 'focus') ||
+          !Object.hasOwn(value, 'next')) throw invalid;
+      const spec = explanationSpec(input);
+      value.evidence = spec.required;
+      value.caveat = spec.caveat[0];
+    }
     if (validate(input, value)) return value;
   } catch { /* Reject malformed output without exposing it. */ }
   throw invalid;

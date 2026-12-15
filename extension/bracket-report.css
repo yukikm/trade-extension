@@ -6,6 +6,7 @@ body { margin:0; padding:0; }
   grid-template-columns: minmax(0, 1fr);
   max-width: 680px;
   margin: 0 auto;
+  font-size: 13px;
   line-height: 1.55;
   text-wrap: pretty;
 }
@@ -18,7 +19,6 @@ h2 {font: 650 14px/1.5 system-ui,sans-serif}
 .eyebrow {color:var(--accent);font-weight:600}
 section,.ai-result {display:grid;gap:7px;min-width:0;grid-template-columns:minmax(0,1fr)}
 .leader { padding:8px 10px; background:var(--soft); border-radius:6px; }
-.leader strong { color:var(--ink); display:block; font-size:16px; }
 table {width:100%;border-collapse:collapse; font-size:12px; line-height:1.5; }
 th,td {text-align:right; padding:6px 3px; border-bottom:1px solid var(--rule); font-weight:400; }
 th {color:var(--muted);text-align:left;}
@@ -34,9 +34,10 @@ td:last-child,th:last-child {padding-right:0}
 .periods {display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px;background:var(--soft);border-radius:6px;padding:8px 10px}
 .periods .num {font-weight:650; font-size:16px;}
 .periods > div:last-child {text-align:right}
-.insight:empty {display:none}
-.insight {font-size:14px;border-left:3px solid var(--accent);padding:1px 0 1px 10px;}
-.ai-result strong {color:var(--accent);}
+.differences summary {padding-block:5px;color:var(--accent)}
+#strategy-summary .differences th:first-child {width:36%}
+.differences th strong {color:var(--ink)}
+.differences td {font-size:11px}
 button,summary {cursor:pointer}
 button {min-height:36px}
 .filters {display:flex;flex-wrap:wrap;gap:5px;margin-bottom:9px}
@@ -53,3 +54,36 @@ details .note + .note, details table + .note {margin-top:7px;}
   #bracket-summary tbody tr:nth-child(2) td {font-size:13px}
 }
 @media(pointer:coarse) {summary,button {min-height:40px}}
+#bracket-report table {table-layout:fixed}
+#bracket-report th,#bracket-report td {vertical-align:middle}
+#strategy-summary th:first-child {width:25%}
+.key-amount {font-size:15px;font-weight:650}
+.strategy-pick {display:grid;gap:1px}
+.strategy-pick strong {font-weight:650;color:var(--ink);line-height:1.45}
+.strategy-pick span {color:var(--muted)}
+.leader .strategy-pick strong,#strategy-validation .strategy-pick strong {font-size:15px}
+#strategy-validation h2, .strategy-pick small {color:var(--accent)}
+#strategy-validation .local-result {display:grid;gap:7px}
+.matched {display:flex;align-items:baseline;flex-wrap:wrap;gap:1px 8px;font-size:12px}
+.conclusion {font-weight:600}
+.strategy-filters {display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:9px}
+.strategy-filters label {font-size:12px;color:var(--muted)}
+.strategy-filters select {display:block;width:100%;margin-top:3px;font-size:13px}
+.strategy-nav {display:flex;gap:6px;align-items:center;justify-content:space-between;margin:5px 0}
+.strategy-nav button {min-width:23%}
+#strategy-grid th:first-child {width:39%}
+#strategy-grid th,#strategy-grid td {line-height:1.5;padding-block:9px}
+#strategy-grid .strategy-pick {font-size:11px}
+#strategy-grid .strategy-pick strong {font-size:12px}
+#strategy-grid .num {font-size:11px;letter-spacing:-.03em}
+#bracket-only > section {margin-block:7px}
+#bracket-only > section h1 {font-size:15px}
+#bracket-grid th:first-child {width:32%}
+@media(min-width:430px) {
+  #strategy-grid .strategy-pick,#strategy-grid .strategy-pick strong,#strategy-grid .num {font-size:13px;letter-spacing:normal}
+}
+@media(max-width:359px) {
+  #strategy-grid th:first-child {width:36%}
+  #strategy-grid .num {font-size:10px}
+  .key-amount {font-size:13px}
+}

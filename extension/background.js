@@ -587,8 +587,8 @@ async function handle(message, sender, snapshotRequest, clickedDraft, signal) {
       // produced this estimate. The detail page never needs an account.
       const { market, asOf, state } = draft.reproduction ?? {};
       const until = Math.min(draft.validUntil, Date.now() + 60_000);
-      if (state !== 'recorded' || !market || !Number.isFinite(until) || until <= Date.now() || draft.evaluated < 10)
-        throw Error(tr('試算を更新してから比較してください。', 'Refresh the simulation to compare exits.'));
+      if (state !== 'recorded' || !market || !Number.isFinite(until) || until <= Date.now() || !(draft.results?.signals >= 10))
+        throw Error(tr('試算を更新してから比較してください。', 'Refresh the simulation to compare strategies.'));
       await chrome.storage.session.set({ [key]: {
         venue:context.venue, symbol:context.symbol, values, explain:true, until,
         brackets:{ market, asOf }, evaluated:draft.evaluated, mean:draft.mean,

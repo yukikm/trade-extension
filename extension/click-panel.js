@@ -194,7 +194,7 @@
     return false;
   }
 
-  function mount({ shadow, closeDetail, context, symbol, name, send, publicComparisons, canCompareExits, active, reveal, editing, historyPage, displayedMarket, bound, picking, amount, priceFormat, utc, linkedOrder, openCandle, checkOrder, selectCandle, cancelCandle, stopPublicReads }) {
+  function mount({ shadow, closeDetail, context, symbol, name, send, publicComparisons, canSearchStrategies, active, reveal, editing, historyPage, displayedMarket, bound, picking, amount, priceFormat, utc, linkedOrder, openCandle, checkOrder, selectCandle, cancelCandle, stopPublicReads }) {
     const card = shadow.querySelector('.card');
     shadow.adoptedStyleSheets = [...shadow.adoptedStyleSheets, sheet];
     const el = (tag, cls, ...children) => {
@@ -747,11 +747,11 @@
       if (kind === 'analysis') {
         view.append(detailButton(tr('バックテストの詳細', 'Backtest details'),
           'analysis-dashboard', 'analysis', valid, estimate.id));
-        if (!publicComparisons || canCompareExits(estimate)) {
-          view.append(detailButton(publicComparisons ? tr('AIで利確・損切を比較', 'Compare exits with AI') :
+        if (!publicComparisons || canSearchStrategies(estimate)) {
+          view.append(detailButton(publicComparisons ? tr('AIで勝てた条件を探す', 'Find profitable setups with AI') :
             tr('AI解説を確認', 'Review AI explanation'), 'order-explain', publicComparisons ? 'brackets' : 'explain', valid, estimate.id));
-          if (publicComparisons) view.append(note(tr('OpenAIには試算結果の傾向だけを送信します。',
-            'Only simulation trends are shared with OpenAI.')));
+          if (publicComparisons) view.append(note(tr('OpenAIには前半の成績の傾向だけを送ります。',
+            'Only early performance trends are shared with OpenAI.')));
         }
       } else {
         // Prefer the matching records and backfill controls over sending the
